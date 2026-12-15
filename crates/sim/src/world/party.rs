@@ -43,17 +43,7 @@ use crate::notice::Notice;
 use crate::snapshot::{ReadyCheck, SimId};
 use crate::world::Level;
 
-/// The party's calls but the fight (`super::InCombat`): restored from a
-/// snapshot, written by the step.
-#[derive(Resource, Default)]
-pub(super) struct PartyState {
-    pub(super) paused_by: Option<Seat>,
-    pub(super) ready: Option<ReadyCheck>,
-    /// This step is a zero-time step: a break holds, and the step carries an
-    /// action that runs during a pause (`passes_break_with`). No time passes
-    /// in it, and only the pause-safe stages run. Set by `breaks` each step.
-    pub(super) zero_dt: bool,
-}
+pub(super) use sim_world::party::PartyState;
 
 /// A character as the in-combat test sees it.
 #[derive(Debug, Clone, Copy)]

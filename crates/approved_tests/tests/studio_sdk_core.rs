@@ -302,6 +302,7 @@ const GOLDEN_MOUNT: &[(&str, &str)] = &[
 /// a folder's, so `sim_archive/sim` equals `sim_folder/sim`.
 #[test]
 fn golden_mount_digests() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("golden-mount");
     let game_root = install(&scratch);
     let mut actual = Vec::new();
@@ -327,6 +328,7 @@ fn golden_mount_digests() {
 /// packed mod after them, so both orders gave one digest.
 #[test]
 fn full_digest_follows_folder_and_archive_order() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("full-order");
     let game_root = install(&scratch);
     let folder = scratch.folder("hud-pack", &client_mod_files());
@@ -389,6 +391,7 @@ const GOLDEN_RULES_EDITION: u64 = 13_842_860_200_789_461_486;
 #[cfg(feature = "rig")]
 #[test]
 fn golden_install_digests() {
+    approved_tests::init_stage_plugins();
     use kjk_game::installs::open_with_profile_in_store;
     use kjk_game::profile::LoadedProfile;
 
@@ -421,6 +424,7 @@ fn golden_install_digests() {
 #[cfg(feature = "rig")]
 #[test]
 fn install_opens_with_a_packed_mod() {
+    approved_tests::init_stage_plugins();
     use kjk_game::installs::open_with_profile;
     use kjk_game::profile::LoadedProfile;
 
@@ -459,6 +463,7 @@ fn sim_mod_with<'a>(extra: &[(&'a str, &'a [u8])]) -> Vec<(&'a str, &'a [u8])> {
 #[cfg(feature = "rig")]
 #[test]
 fn rule_files_come_from_the_top_of_rules() {
+    approved_tests::init_stage_plugins();
     use kjk_game::profile::LoadedProfile;
 
     let scratch = Scratch::new("nested-rules");
@@ -513,6 +518,7 @@ const RULE_PAIRS: &[[&[u8]; 2]] = &[
 #[cfg(feature = "rig")]
 #[test]
 fn mod_rules_reach_the_sim_digest() {
+    approved_tests::init_stage_plugins();
     use kjk_game::installs::open_with_profile_in_store;
     use kjk_game::profile::LoadedProfile;
 
@@ -554,6 +560,7 @@ fn mod_rules_reach_the_sim_digest() {
 #[cfg(feature = "rig")]
 #[test]
 fn failed_patch_keeps_a_later_packed_mod() {
+    approved_tests::init_stage_plugins();
     use kjk_game::installs::open_with_profile_in_store;
     use kjk_game::profile::LoadedProfile;
 
@@ -676,6 +683,7 @@ assets = true
 /// same from its folder and from its packed archive.
 #[test]
 fn archive_files_read_as_from_a_folder() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("archive-files");
     let game_root = install(&scratch);
     let module = erf(
@@ -733,6 +741,7 @@ fn archive_files_read_as_from_a_folder() {
 /// for a file of `override/` and for a resource of a module.
 #[test]
 fn folder_and_archive_follow_load_order() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("load-order");
     let game_root = install(&scratch);
     let module = |text: &[u8]| erf(ErfKind::Mod, &[("conv_a", ResType::DLG, text)]);
@@ -773,6 +782,7 @@ fn folder_and_archive_follow_load_order() {
 /// half and an archive in a folder below `modules/` are not modules.
 #[test]
 fn all_modules_lists_mod_modules() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("all-modules");
     let game_root = install(&scratch);
     let module = erf(ErfKind::Mod, &[("conv_a", ResType::DLG, b"conv")]);
@@ -835,6 +845,7 @@ fn mod_readout(root: &Path) -> String {
 #[cfg(feature = "rig")]
 #[test]
 fn mod_check_reads_packed_powers_styles_and_text() {
+    approved_tests::init_stage_plugins();
     use kjk::cli_mod::{OutputFormat, exec_check_with_discovery};
 
     let scratch = Scratch::new("check-packed");
@@ -888,6 +899,7 @@ fn mod_check_reads_packed_powers_styles_and_text() {
 /// archive. Each sample has at least one of them.
 #[test]
 fn record_readers_read_packed_mods() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("record-readers");
     let samples = [
         ("desann-tavion-styles", "styles Ok([SaberStyle"),
@@ -952,6 +964,7 @@ Categories = { add = [{ Tag = "kjk_hidden_hangar" }] }
 /// quest and the mod's quest, in that order.
 #[test]
 fn quests_read_from_a_packed_mod() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("quests");
     let game_root = install(&scratch);
     fs::write(
@@ -995,6 +1008,7 @@ fn quests_read_from_a_packed_mod() {
 #[cfg(unix)]
 #[test]
 fn mod_folder_walk_stops_on_loops_and_depth() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("walk-limits");
     let [looped, deep] = walk_traps(&scratch);
     for (root, expected) in [
@@ -1050,6 +1064,7 @@ fn shared_links(scratch: &Scratch) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn shared_folder_links_are_read_once() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("shared-links");
     let root = shared_links(&scratch);
     let listed = record::ModSource::open(&root)
@@ -1077,6 +1092,7 @@ fn shared_folder_links_are_read_once() {
 #[cfg(unix)]
 #[test]
 fn pack_stops_on_link_loops_and_depth() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("pack-limits");
     let [looped, deep] = walk_traps(&scratch);
     for (root, expected) in [
@@ -1097,6 +1113,7 @@ fn pack_stops_on_link_loops_and_depth() {
 /// file does.
 #[test]
 fn folder_and_archive_count_the_same_sim_files() {
+    approved_tests::init_stage_plugins();
     use record::ModSimImpact::{ClientOnly, SimAffecting};
     let scratch = Scratch::new("sim-files");
     let game_root = install(&scratch);
@@ -1243,6 +1260,7 @@ fn sample_modules() -> [(&'static str, Vec<u8>); 2] {
 /// never makes the reader panic or read past the end.
 #[test]
 fn damaged_modules_from_archives_are_refused() {
+    approved_tests::init_stage_plugins();
     let mut noise = Noise(0x9E37_79B9_7F4A_7C15);
     for (path, module) in sample_modules() {
         let (mut refused, mut read) = (0, 0);
@@ -1276,6 +1294,7 @@ fn damaged_modules_from_archives_are_refused() {
 /// without a panic. 64 seeded damaged copies of each are tried.
 #[test]
 fn damaged_modules_in_a_packed_mod_mount() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("damaged-modules");
     let game_root = install(&scratch);
     let mut noise = Noise(0xD1B5_4A32_D192_ED03);
@@ -1314,6 +1333,7 @@ fn damaged_modules_in_a_packed_mod_mount() {
 #[cfg(feature = "rig")]
 #[test]
 fn pack_names_limits_and_unsynced_files() {
+    approved_tests::init_stage_plugins();
     use kjk::cli_mod::OutputFormat;
     use kjk::cli_mod_pkg::{PackCompression, exec_pack};
     let scratch = Scratch::new("pack-report");
@@ -1654,6 +1674,7 @@ fn edited(text: &str, (from, to): Edit) -> String {
 /// a message that says what is wrong.
 #[test]
 fn level_files_round_trip_hash_and_refuse() {
+    approved_tests::init_stage_plugins();
     for case in LEVEL_CASES {
         let read = |text: &str| read_level(case.path, text);
         let file = read(case.text).unwrap_or_else(|error| panic!("{}: {error}", case.path));
@@ -1705,6 +1726,7 @@ const BAKE_PATHS: &[(&str, bool)] = &[
 /// name ends in `.klm` or `.dir.png` after a name of their own.
 #[test]
 fn bake_files_are_named_exactly() {
+    approved_tests::init_stage_plugins();
     for (path, known) in BAKE_PATHS {
         let read = level_data::LevelPath::of(path).expect("a path in bakes/");
         assert_eq!(read.is_ok(), *known, "{path}: {read:?}");
@@ -1716,6 +1738,7 @@ fn bake_files_are_named_exactly() {
 /// kinds shine changes.
 #[test]
 fn kind_reason_is_kept_and_not_hashed() {
+    approved_tests::init_stage_plugins();
     let digest = |text: &str| {
         let file = level_data::KindsFile::parse(text).unwrap();
         (
@@ -1739,6 +1762,7 @@ const JUMPS: &[(f32, bool)] = &[(2.0, false), (1.0, true), (-0.5, true), (-6.0, 
 /// The check of a jump link refuses only a jump that rises too high.
 #[test]
 fn jumps_are_limited_only_upward() {
+    approved_tests::init_stage_plugins();
     for &(rise, passes) in JUMPS {
         let jump = AREA_FILE.replace("kind = \"drop\"", "kind = \"jump\"");
         let text = jump.replace(
@@ -1761,6 +1785,7 @@ fn jumps_are_limited_only_upward() {
 /// is listed once.
 #[test]
 fn kinds_read_kjks_own_light_data() {
+    approved_tests::init_stage_plugins();
     for game in ["k1", "tsl"] {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../data/lights/{game}.toml"));
@@ -1794,6 +1819,7 @@ fn box_entry(name: &str, height: f32) -> String {
 /// replaced or removed. Light kinds and maps merge in the same order.
 #[test]
 fn two_mods_area_files_merge() {
+    approved_tests::init_stage_plugins();
     let light = "\n[[light]]\nname = \"base.light\"\nat = [0.0, 0.0, 2.0]\ncolour = [1.0, 1.0, 1.0]\nradius = 4.0\n";
     let prop = "\n[[prop]]\nname = \"base.crate\"\nsource = \"kotor\"\nmodel = \"plc_crate01\"\nposition = [0.0, 0.0, 0.0]\nyaw = 0.0\nscale = 1.0\nsolid = false\n";
     let sun = "\n[sun]\nat = [0.0, 0.0, 500.0]\ncolour = [1.0, 1.0, 1.0]\nmultiplier = 1.0\nradius = 1000.0\n";
@@ -2094,6 +2120,7 @@ const CAPABILITY_CASES: &[CapabilityCase] = &[
 #[cfg(feature = "rig")]
 #[test]
 fn level_files_need_api_and_capabilities() {
+    approved_tests::init_stage_plugins();
     use kjk::cli_mod::{OutputFormat, exec_check_with_discovery};
     let scratch = Scratch::new("level-capabilities");
     let no_install = vfs::discover(|_| Some("/nonexistent-kjk-path".to_string()));
@@ -2140,6 +2167,7 @@ fn level_files_need_api_and_capabilities() {
 /// Engine API versions compare as numbers, so 0.10 is newer than 0.4.
 #[test]
 fn engine_api_versions_compare_as_numbers() {
+    approved_tests::init_stage_plugins();
     let api = |text| record::EngineApi::parse(text).unwrap();
     assert!(api("0.10") > api("0.4"));
     assert!(api("1.0") > api("0.99"));
@@ -2172,6 +2200,7 @@ const MOD_PATHS: &[(&str, bool)] = &[
 /// every other path.
 #[test]
 fn mod_path_filter_names_what_is_not_part_of_a_mod() {
+    approved_tests::init_stage_plugins();
     for (path, out) in MOD_PATHS {
         assert_eq!(vfs::not_part_of_mod(path), *out, "{path}");
     }
@@ -2196,6 +2225,7 @@ const OUTSIDE_FILES: &[(&str, &[u8])] = &[
 #[cfg(feature = "rig")]
 #[test]
 fn files_outside_the_mod_leave_digests_alone() {
+    approved_tests::init_stage_plugins();
     use kjk_game::installs::open_with_profile_in_store;
     use kjk_game::profile::LoadedProfile;
 
@@ -2257,6 +2287,7 @@ fn files_outside_the_mod_leave_digests_alone() {
 #[cfg(all(unix, feature = "rig"))]
 #[test]
 fn pack_leaves_out_links_to_what_is_not_part_of_a_mod() {
+    approved_tests::init_stage_plugins();
     use kjk::cli_mod::OutputFormat;
     use kjk::cli_mod_pkg::{PackCompression, exec_pack, exec_verify};
 
@@ -2286,6 +2317,7 @@ fn pack_leaves_out_links_to_what_is_not_part_of_a_mod() {
 #[cfg(feature = "rig")]
 #[test]
 fn pack_and_verify_leave_out_what_is_not_part_of_a_mod() {
+    approved_tests::init_stage_plugins();
     use kjk::cli_mod::OutputFormat;
     use kjk::cli_mod_pkg::{PackCompression, exec_pack, exec_verify};
     let scratch = Scratch::new("pack-outside");
@@ -2350,6 +2382,7 @@ fn pack_and_verify_leave_out_what_is_not_part_of_a_mod() {
 #[cfg(feature = "rig")]
 #[test]
 fn level_mod_folder_and_archive_share_sim_digest() {
+    approved_tests::init_stage_plugins();
     use kjk_game::installs::open_with_profile_in_store;
     use kjk_game::profile::LoadedProfile;
 
@@ -2417,6 +2450,7 @@ fn level_mod_folder_and_archive_share_sim_digest() {
 /// This replaces the PR's `level_edit_compared_scripts`.
 #[test]
 fn sim_digest_covers_mod_scripts() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("sim-scripts");
     let game_root = install(&scratch);
     let folder = scratch.folder("scripted", &[("mod.toml", SIM_MOD)]);
@@ -2455,6 +2489,7 @@ fn sim_digest_covers_mod_scripts() {
 #[cfg(feature = "rig")]
 #[test]
 fn install_open_reads_a_packed_mod_once() {
+    approved_tests::init_stage_plugins();
     use kjk_game::installs::open_with_profile_in_store;
     use kjk_game::profile::LoadedProfile;
 

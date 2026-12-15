@@ -118,6 +118,9 @@ pub struct Ui {
     pub(crate) all_saves: Vec<(vfs::Game, ui::vm::SaveView)>,
     /// The campaign `vm.saves` was last filtered for.
     pub(crate) saves_for: Option<vfs::Game>,
+    /// Built-in native combat modes available in this build, used when
+    /// populating `vm.combat` on campaign switches and startup.
+    pub(crate) combat_modes: sim::CombatModeRegistry,
     /// The player pressed a key, a pad's button, the mouse's button or its
     /// wheel this frame, typed, or holds the mouse's button down
     /// (`rest_scene`).
@@ -153,7 +156,7 @@ struct Floating {
 
 impl Ui {
     /// Tag of the HUD control currently hovered by the free pointer, if any.
-    pub(crate) fn hovered_hud_tag(&self) -> Option<String> {
+    pub fn hovered_hud_tag(&self) -> Option<String> {
         self.over.hud.hovered().map(str::to_string)
     }
 
@@ -169,9 +172,9 @@ impl Ui {
     }
 
     /// Synchronous HUD pointer capture check for the current frame's cursor
-    /// position, so view mods never see a 1-frame-stale capture flag.
-    #[cfg(feature = "wasm-mods")]
-    pub(crate) fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
+    /// position, so view mods and the Classic HUD never see a 1-frame-stale
+    /// capture flag.
+    pub fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
         if !self.floating.shown || self.stack.is_open() {
             return false;
         }
@@ -187,12 +190,7 @@ impl Ui {
 
     /// The screens of `stack`, drawn from `assets` and showing `vm`, before
     /// their first frame. `headless` says that the run has no window.
-    pub(crate) fn new(
-        stack: Stack,
-        assets: Option<GuiAssets>,
-        vm: ViewModel,
-        headless: bool,
-    ) -> Ui {
+    pub fn new(stack: Stack, assets: Option<GuiAssets>, vm: ViewModel, headless: bool) -> Ui {
         Ui {
             stack,
             assets,
@@ -218,6 +216,7 @@ impl Ui {
             photo: None,
             all_saves: Vec::new(),
             saves_for: None,
+            combat_modes: sim::CombatModeRegistry::new(),
             pressed: false,
         }
     }
@@ -307,6 +306,12 @@ struct ScreensCamera;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Stepped;
 
+/// Runs after [`Stepped`] and before `Outgoing` action senders so external
+/// HUD plugins can dispatch click events in the same relative order as clicks
+/// handled inside `ui_view::step`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HudEventsDispatched;
+
 /// The floating target block and the floating words are placed with the
 /// frame's camera and drawn (`float_layers`). What projects their points
 /// onto the screen runs before this set.
@@ -327,15 +332,7 @@ type InGame<'w> = (
 
 /// A movie up (it takes the keys and the pointer), the pointer's state (a
 /// HUD click only while it is free), and where a click on a portrait, its
-/// pazaak icon or the solo mode button goes.
-type ClassicHudDispatch<'w> = (
-    Option<ResMut<'w, crate::target_view::Acted>>,
-    Option<ResMut<'w, crate::kotor_hud_model::KotorHudModel>>,
-    Option<Res<'w, crate::settings::ActiveModInputs>>,
-    Option<ResMut<'w, crate::loot::Outgoing>>,
-    Option<Res<'w, crate::sim_host::OwnSeat>>,
-);
-
+/// pazaak icon, the solo mode button, or a target action goes.
 type HudPointer<'w, 's> = (
     Option<Res<'w, crate::movie_view::Showing>>,
     Option<Res<'w, crate::splash::SplashShowing>>,
@@ -346,7 +343,7 @@ type HudPointer<'w, 's> = (
         ResMut<'w, crate::leader_view::SoloAsked>,
         ResMut<'w, crate::view_mods::HudEvents>,
     ),
-    ClassicHudDispatch<'w>,
+    Option<ResMut<'w, crate::target_view::Acted>>,
 );
 
 /// Quads that share a texture, in draw order: positions, texture
@@ -505,10 +502,53 @@ impl UiViewPlugin {
     }
 }
 
+/// Built-in UI layout layers registered by client HUD plugins.
+#[derive(Resource, Default, Clone, Debug)]
+pub(crate) struct BuiltinUiLayers(pub(crate) Vec<ui::assets::BuiltinUiLayer>);
+
+/// Registers a built-in UI layer on `app` and applies it immediately if `Ui`
+/// assets are already loaded.
+pub fn register_builtin_ui_layer(app: &mut App, layer: ui::assets::BuiltinUiLayer) {
+    app.init_resource::<BuiltinUiLayers>();
+    let layers = {
+        let mut reg = app.world_mut().resource_mut::<BuiltinUiLayers>();
+        if !reg.0.contains(&layer) {
+            reg.0.push(layer);
+        }
+        reg.0.clone()
+    };
+    if let Some(mut ui) = app.world_mut().get_resource_mut::<Ui>() {
+        let filtered = builtin_ui_layers_for(&ui.combat_modes, &layers);
+        let Ui { assets, stack, .. } = &mut *ui;
+        if let Some(assets) = assets.as_mut()
+            && assets.set_builtin_ui_layers(filtered)
+        {
+            stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
+        }
+    }
+}
+
+fn builtin_ui_layers_for(
+    combat_modes: &sim::CombatModeRegistry,
+    registered: &[ui::assets::BuiltinUiLayer],
+) -> Vec<ui::assets::BuiltinUiLayer> {
+    registered
+        .iter()
+        .filter(|layer| {
+            combat_modes
+                .entries()
+                .iter()
+                .any(|entry| entry.description().id == layer.mod_id)
+        })
+        .cloned()
+        .collect()
+}
+
 fn poll_screens(
     mut commands: Commands,
     mut ui: ResMut<Ui>,
     pending: Option<ResMut<PendingScreens>>,
+    builtin_layers: Option<Res<BuiltinUiLayers>>,
 ) {
     let Some(pending) = pending else {
         return;
@@ -529,8 +569,12 @@ fn poll_screens(
     drop(guard);
     commands.remove_resource::<PendingScreens>();
     match handle.join() {
-        Ok(Ok(assets)) => {
-            ui.stack.palette = ui::paint::Palette::of(assets.game);
+        Ok(Ok(mut assets)) => {
+            let registered = builtin_layers
+                .as_deref()
+                .map_or(&[][..], |layers| layers.0.as_slice());
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&ui.combat_modes, registered));
+            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
             ui.vm.session.campaign = Some(assets.game);
             ui.assets = Some(assets);
         }
@@ -546,25 +590,47 @@ fn poll_screens(
 
 impl Plugin for UiViewPlugin {
     fn build(&self, app: &mut App) {
-        let assets = self.assets.lock().expect("the UI's assets lock").take();
+        let mut assets = self.assets.lock().expect("the UI's assets lock").take();
         let pending = self.pending.lock().expect("the UI's pending lock").take();
         if assets.is_none() && pending.is_none() {
             warn!("the game's screens cannot be drawn (see above)");
         }
+        let (run_profile, combat_modes) = app
+            .world()
+            .get_resource::<crate::session_flow::RunContext>()
+            .map(|ctx| {
+                (
+                    ctx.profile.as_ref().map(|(_, p)| p.clone()),
+                    ctx.combat_modes.clone(),
+                )
+            })
+            .unwrap_or_else(|| (None, sim::CombatModeRegistry::new()));
+        let registered_layers = app
+            .world()
+            .get_resource::<BuiltinUiLayers>()
+            .map(|layers| layers.0.clone())
+            .unwrap_or_else(Vec::new);
         let mut stack = Stack::new(ui::screens::open);
-        if let Some(assets) = &assets {
-            stack.palette = ui::paint::Palette::of(assets.game);
+        if let Some(assets) = assets.as_mut() {
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&combat_modes, &registered_layers));
+            stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
         }
         let mut vm = ViewModel::default();
+        let stamp = crate::build_stamp();
         vm.session.version = format!(
             "kjk {} ({})",
-            env!("KJK_VERSION"),
-            &env!("KJK_GIT_SHA")[..8.min(env!("KJK_GIT_SHA").len())]
+            stamp.version,
+            &stamp.git_sha[..8.min(stamp.git_sha.len())]
         );
         // NVIDIA's DLSS licence: the SDK credited where the game names itself.
         if cfg!(dlss) {
             vm.session.version = format!("{} {}", vm.session.version, ui::strings::DLSS_CREDIT);
         }
+        vm.combat = crate::combat_modes::combat_options_view_with_modes(
+            run_profile.as_deref(),
+            &combat_modes,
+            crate::combat_modes::ja_missing(),
+        );
         vm.session.campaign = assets.as_ref().map(|assets| assets.game);
         if let Some(start) = self.start
             && !stack.open(start, &vm)
@@ -575,13 +641,15 @@ impl Plugin for UiViewPlugin {
             .world()
             .get_resource::<crate::scene::Headless>()
             .is_some_and(|headless| headless.0);
+        let mut ui = Ui::new(stack, assets, vm, headless);
+        ui.combat_modes = combat_modes;
         app.add_plugins((
             UiMaterialPlugin,
             UiCompositePlugin,
             crate::gui_scene::GuiScenePlugin,
             crate::graphics_guard::GraphicsGuardPlugin,
         ))
-        .insert_resource(Ui::new(stack, assets, vm, headless))
+        .insert_resource(ui)
         .init_resource::<crate::progress::SummaryHold>()
         .init_resource::<UiIntents>()
         .init_resource::<crate::leader_view::Picked>()
@@ -594,41 +662,44 @@ impl Plugin for UiViewPlugin {
         if let Some(pending) = pending {
             app.insert_resource(PendingScreens(std::sync::Mutex::new(Some(pending))));
         }
-        app.add_systems(
-            Update,
-            (
-                poll_screens,
-                requests,
-                step,
-                draw,
-                sync_switch,
-                rest_screens,
-                rest_scene,
-                shift_scene,
-                datapad_art,
+        app.configure_sets(Update, HudEventsDispatched.after(Stepped))
+            .add_systems(
+                Update,
+                (
+                    poll_screens,
+                    requests,
+                    step,
+                    draw,
+                    sync_switch,
+                    sync_campaign_mod_inputs,
+                    rest_screens,
+                    rest_scene,
+                    shift_scene,
+                    datapad_art,
+                )
+                    .chain()
+                    .in_set(Stepped)
+                    .after(console::ConsoleQueue),
             )
-                .chain()
-                .in_set(Stepped)
-                .after(console::ConsoleQueue),
-        )
-        .add_systems(
-            PostUpdate,
-            // After the scene's camera has its place for the frame. Before
-            // the renderer learns of the changed meshes and of what shows,
-            // so the frame draws the layers as placed here.
-            (float_layers, draw.run_if(floated), rest_screens)
-                .chain()
-                .in_set(Floated)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(bevy::asset::AssetEventSystems)
-                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
-                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-        )
-        .add_systems(
-            PostUpdate,
-            host_composite.after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
-        )
-        .add_systems(Last, unclaimed);
+            .add_systems(
+                PostUpdate,
+                // After the scene's camera has its place for the frame. Before
+                // the renderer learns of the changed meshes and of what shows,
+                // so the frame draws the layers as placed here.
+                (float_layers, draw.run_if(floated), rest_screens)
+                    .chain()
+                    .in_set(Floated)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::asset::AssetEventSystems)
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            )
+            .add_systems(
+                PostUpdate,
+                host_composite
+                    .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            )
+            .add_systems(Last, unclaimed);
     }
 }
 
@@ -760,13 +831,13 @@ fn requests(
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
         Option<ResMut<crate::dialogue_view::Called>>,
         ResMut<crate::pazaak_view::WatchAsked>,
-        ResMut<crate::pick_view::Picking>,
+        ResMut<crate::scripted_input::ScriptedPlayInput>,
         Option<ResMut<crate::camera_tune::Orbit>>,
         Option<ResMut<crate::progress::Told>>,
     ),
     (mut world_pad, mut power_wheel, mut photo, mut stim): (
         ResMut<crate::pad::ScriptedPad>,
-        ResMut<crate::wheel_view::Wheel>,
+        Option<ResMut<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::PhotoMode>>,
         Option<ResMut<crate::stim_fx::StimFx>>,
     ),
@@ -783,7 +854,7 @@ fn requests(
         Option<ResMut<crate::console_view::ConsoleLog>>,
         Option<ResMut<console::LineRequests>>,
         Option<ResMut<crate::report::ScriptedReport>>,
-        Option<ResMut<crate::rtwp_debug::RtwpDebugRequests>>,
+        Option<ResMut<crate::hud_api::RtwpDebugRequests>>,
         Option<ResMut<crate::scripted_input::ScriptedPointer>>,
         Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
     ),
@@ -845,7 +916,11 @@ fn requests(
                 }
             }
             ["powerwheel", ..] => {
-                if !power_wheel.script(&words) {
+                if let Some(wheel) = power_wheel.as_deref_mut() {
+                    wheel
+                        .scripted_commands
+                        .push(words.iter().map(|word| (*word).to_string()).collect());
+                } else {
                     warn!(target: "console", "ui: {words:?} is no power wheel request");
                 }
             }
@@ -1110,75 +1185,6 @@ pub(crate) fn console_input(
     }
 }
 
-/// Handles Classic KOTOR HUD action-bar and hostile 3-column target-menu events
-/// through the unified [`crate::kotor_hud_model::KotorHudModel`], returning
-/// `true` when handled.
-#[allow(clippy::too_many_arguments)]
-fn handle_classic_hud_view_event(
-    kind: ui::bus::UiEventKind,
-    (input_id, arg): (&str, i32),
-    hud_mod: Option<&str>,
-    hud_model: Option<&mut crate::kotor_hud_model::KotorHudModel>,
-    acted: Option<&mut crate::target_view::Acted>,
-    bus: &mut ui::bus::UiDataBus,
-    presented: Option<&crate::sim_host::PresentedSnapshot>,
-    own_seat: Option<&crate::sim_host::OwnSeat>,
-    mod_inputs: Option<&crate::settings::ActiveModInputs>,
-    mut outgoing: Option<&mut crate::loot::Outgoing>,
-) -> bool {
-    let Some(model) = hud_model else {
-        return false;
-    };
-    let paused = presented.is_some_and(|p| p.0.current().paused_by.is_some());
-    let own_entity = presented
-        .zip(own_seat)
-        .and_then(|(p, seat)| p.0.current().standing(seat.0))
-        .map_or(mod_abi::NO_ID, |e| e.id.0);
-
-    // Clicking a non-combat engine choice column (e.g. Security or Lock Mine)
-    // on a bashable door/placeable dispatches directly to `target_view::Acted`.
-    if kind == ui::bus::UiEventKind::Click
-        && input_id == "rtwp_target_slot"
-        && let Ok(col) = usize::try_from(arg)
-        && let Some(menu_idx) = model.selected_engine_choice(col)
-    {
-        if col < 3 {
-            model.selected_target_col = col;
-        }
-        if let Some(acted) = acted {
-            acted.0 = true;
-            acted.1 = Some(menu_idx);
-        }
-        if let Some(mod_id) = hud_mod {
-            model.publish_to_bus(bus, mod_id);
-        }
-        return true;
-    }
-
-    let send = |name: &str, payload: Vec<u8>| {
-        // `menu_used` exists only to trigger the optional "Auto-Pause: Menu Used"
-        // pause; skipping it while already paused avoids waking the paused sim
-        // for zero-time steps on every target/action arrow click.
-        if paused && name == "menu_used" {
-            return;
-        }
-        if let (Some(inputs), Some(out), Some(hud_mod)) =
-            (mod_inputs, outgoing.as_deref_mut(), hud_mod)
-            && let Some(resolved) = inputs.0.resolve_action(hud_mod, name)
-        {
-            out.0.extend(session::mod_hooks::mod_input_actions(
-                resolved, payload, paused,
-            ));
-        }
-    };
-
-    let handled = model.handle_ui_event(kind, input_id, arg, own_entity, send);
-    if handled && let Some(mod_id) = hud_mod {
-        model.publish_to_bus(bus, mod_id);
-    }
-    handled
-}
-
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn step(
     mut ui: ResMut<Ui>,
@@ -1214,9 +1220,10 @@ fn step(
         splash,
         cursors,
         (mut picked, mut watch, mut solo, mut hud_events),
-        (mut acted, mut hud_model, mod_inputs, mut outgoing, own_seat),
+        classic_dispatch,
     ): HudPointer,
 ) {
+    let mut acted = classic_dispatch;
     let top = ui.stack.top().map(|screen| screen.0);
     crate::crash::note(|crumbs| {
         if crumbs.screen.as_deref() != top {
@@ -1545,17 +1552,6 @@ fn step(
                     (ui::bus::UiEventKind::Click, "rtwp_target_slot" | "rtwp_action_slot") => {
                         ui::intent::GuiSound::ActionMenuUse
                     }
-                    (
-                        ui::bus::UiEventKind::RightClick
-                        | ui::bus::UiEventKind::WheelUp
-                        | ui::bus::UiEventKind::WheelDown,
-                        "rtwp_target_slot" | "rtwp_action_slot",
-                    )
-                    | (
-                        ui::bus::UiEventKind::Click,
-                        "rtwp_target_up" | "rtwp_target_down" | "rtwp_action_up"
-                        | "rtwp_action_down",
-                    ) => ui::intent::GuiSound::Clicked,
                     _ => ui::intent::GuiSound::Clicked,
                 },
                 ui::hud_layer::Click::Solo
@@ -1591,22 +1587,7 @@ fn step(
                     }
                 }
                 ui::hud_layer::Click::View { input_id, arg } => {
-                    let hud_mod = ui.vm.bus.hud_mod();
-                    let handled = handle_classic_hud_view_event(
-                        kind,
-                        (&input_id, arg),
-                        hud_mod.as_deref(),
-                        hud_model.as_deref_mut(),
-                        acted.as_deref_mut(),
-                        &mut ui.vm.bus,
-                        presented.as_deref(),
-                        own_seat.as_deref(),
-                        mod_inputs.as_deref(),
-                        outgoing.as_deref_mut(),
-                    );
-                    if !handled {
-                        hud_events.push_view(kind, input_id, arg);
-                    }
+                    hud_events.push_view(kind, input_id, arg);
                 }
                 ui::hud_layer::Click::ModInput { mod_id, input_id } => {
                     intents
@@ -2059,6 +2040,30 @@ fn sync_switch(
         composite.tint = active.tint;
     } else {
         composite.progress = -1.0;
+    }
+}
+
+/// Rebuilds built-in combat mode input bindings when the UI campaign changes.
+/// K1 screens then omit TSL-only default bindings such as weapon swap.
+fn sync_campaign_mod_inputs(
+    ui: Res<Ui>,
+    mut mod_inputs: Option<ResMut<crate::settings::ActiveModInputs>>,
+    mut last_campaign: Local<Option<vfs::Game>>,
+) {
+    if ui.combat_modes.is_empty() {
+        return;
+    }
+    let Some(campaign) = ui.vm.session.campaign else {
+        return;
+    };
+    if *last_campaign == Some(campaign) {
+        return;
+    }
+    *last_campaign = Some(campaign);
+    if let Some(mod_inputs) = mod_inputs.as_mut() {
+        mod_inputs
+            .0
+            .merge_combat_modes(&ui.combat_modes, campaign == vfs::Game::Kotor2);
     }
 }
 

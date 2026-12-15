@@ -298,12 +298,19 @@ dependencies = [
  "bumps",
  "collision",
  "collision_odyssey",
+ "combat_action",
+ "combat_api",
+ "combat_builtin",
+ "combat_rtwp",
+ "combat_rtwp_types",
  "commands",
  "console",
  "edit",
  "fmt_ja",
  "fmt_odyssey",
  "game",
+ "game_action_hud",
+ "game_rtwp_hud",
  "glam 0.33.11",
  "launcher",
  "level_data",
@@ -2400,6 +2407,66 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
+name = "combat_action"
+version = "0.0.0"
+dependencies = [
+ "bevy_ecs",
+ "collision",
+ "combat_rules",
+ "rules",
+ "sim_core",
+ "sim_world",
+]
+
+[[package]]
+name = "combat_api"
+version = "0.0.0"
+dependencies = [
+ "rules",
+ "sim_core",
+]
+
+[[package]]
+name = "combat_builtin"
+version = "0.0.0"
+dependencies = [
+ "combat_action",
+ "combat_api",
+ "combat_rtwp",
+ "sim_world",
+]
+
+[[package]]
+name = "combat_rtwp"
+version = "0.0.0"
+dependencies = [
+ "bevy_ecs",
+ "collision",
+ "combat_api",
+ "combat_rtwp_types",
+ "combat_rules",
+ "mod_abi",
+ "rules",
+ "sim_core",
+ "sim_world",
+]
+
+[[package]]
+name = "combat_rtwp_types"
+version = "0.0.0"
+dependencies = [
+ "sim_core",
+]
+
+[[package]]
+name = "combat_rules"
+version = "0.0.0"
+dependencies = [
+ "rules",
+ "sim_core",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3886,6 +3953,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_action_hud"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "bevy",
+ "collision",
+ "console",
+ "fmt_odyssey",
+ "game",
+ "rules",
+ "serde_json",
+ "session",
+ "sim",
+ "ui",
+ "vfs",
+]
+
+[[package]]
+name = "game_rtwp_hud"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "combat_rtwp_types",
+ "console",
+ "game",
+ "golden",
+ "mod_abi",
+ "record",
+ "serde_json",
+ "session",
+ "sim",
+ "ui",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4728,12 +4830,17 @@ dependencies = [
  "clap",
  "collision",
  "collision_odyssey",
+ "combat_action",
+ "combat_builtin",
+ "combat_rtwp_types",
  "commands",
  "console",
  "embed-resource",
  "fmt_ja",
  "fmt_odyssey",
  "game",
+ "game_action_hud",
+ "game_rtwp_hud",
  "golden",
  "image",
  "level_data",
@@ -6866,6 +6973,7 @@ version = "0.0.0"
 dependencies = [
  "asset_odyssey",
  "blake3",
+ "combat_builtin",
  "edit",
  "eframe",
  "egui 0.37.0",
@@ -7071,6 +7179,7 @@ dependencies = [
  "blake3",
  "collision",
  "collision_odyssey",
+ "combat_api",
  "fmt_odyssey",
  "level_data",
  "lz4_flex",
@@ -7127,10 +7236,14 @@ dependencies = [
  "blake3",
  "bumps",
  "collision",
+ "combat_action",
+ "combat_api",
+ "combat_rules",
  "fmt_odyssey",
  "rules",
  "script_ncs",
  "sim_core",
+ "sim_world",
 ]
 
 [[package]]
@@ -7138,6 +7251,19 @@ name = "sim_core"
 version = "0.0.0"
 dependencies = [
  "mod_abi",
+]
+
+[[package]]
+name = "sim_world"
+version = "0.0.0"
+dependencies = [
+ "bevy_ecs",
+ "blake3",
+ "collision",
+ "combat_api",
+ "combat_rules",
+ "rules",
+ "sim_core",
 ]
 
 [[package]]
@@ -7440,6 +7566,7 @@ dependencies = [
  "clap",
  "collision",
  "collision_odyssey",
+ "combat_builtin",
  "console",
  "fmt_ja",
  "fmt_odyssey",

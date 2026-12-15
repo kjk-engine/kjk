@@ -6,9 +6,7 @@ use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
-use sim_core::hooks::{
-    ModCombatExchangeEntry, NO_ID, SimCmdForceLeap, SimCmdPlayCombatExchange, exchange_flags,
-};
+use sim_core::hooks::{ModCombatExchangeEntry, SimCmdForceLeap};
 
 use super::{Fighting, Object, Player, PlayerSheet, Static};
 use crate::combat::Fighter;
@@ -16,15 +14,12 @@ use crate::combat::effects::{self, Modifies};
 use crate::combat::idle::Acting;
 use crate::combat::mind;
 use crate::combat::rounds::{self, Table as RoundsTable};
-use crate::combat::sheet::{Delivery, Sheet};
 use crate::input::{Command, buttons};
 use crate::math::{self, Vec3};
 use crate::motion::{self, Anim, Ground, MotionState, motion_flags};
-use crate::script::actions::Goal;
 use crate::script::effects::blows;
 use crate::snapshot::SimId;
 use crate::walk;
-use crate::wire::{DecodeError, Reader, Writer};
 
 /// Fallback KOTOR `PLAYER` walk speed (m/s) when a level carries no
 /// `creaturespeed.2da` table (box/arena proving grounds).
@@ -68,552 +63,20 @@ const FORCE_LEAP_STANDOFF_M: f32 = 1.4;
 const FORCE_LEAP_EXCHANGE_MS: u16 = 1_500;
 const FORCE_LEAP_HIT_MS: u16 = 100;
 
-/// Hard cap on replicated active combat choreography exchanges carried in
-/// [`crate::snapshot::Snapshot::combat_exchanges`].
-pub const MAX_REPLICATED_EXCHANGES: usize = 64;
+pub use sim_world::ground_nav::{
+    ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_DEFLECTED,
+    FacingGoalEntry, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS, MAX_REPLICATED_EXCHANGES,
+    NavGoalEntry, WeaponGripStyle, classify_exchange_kind, creature_model, opt_sim_id,
+    walks_or_runs_motion,
+};
 
-/// Bit flag on [`CombatExchange::flags`] indicating a deflected blaster bolt.
-pub const EXCHANGE_FLAG_DEFLECTED: u16 = 1 << 3;
-/// Bit flag on [`CombatExchange::flags`] indicating a deflected blaster bolt
-/// reflected back into the shooter (`exchange_flags::REFLECTED`).
+/// Hard cap on active `ForceLeap` arcs stored in snapshots.
+pub const MAX_FORCE_LEAPS: usize = 64;
+
+/// Bit flag on [`CombatExchange::flags`] marking a reflected blaster bolt.
 pub const EXCHANGE_FLAG_REFLECTED: u16 = 1 << 4;
 
-/// Semantic kind of a paired combat choreography exchange replicated to solo
-/// and co-op views in [`crate::snapshot::Snapshot::combat_exchanges`] (PR 5.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[repr(u8)]
-pub enum CombatExchangeKind {
-    #[default]
-    MeleeStrike = 0,
-    SaberClash = 1,
-    Flurry = 2,
-    PowerAttack = 3,
-    CriticalStrike = 4,
-    Parry = 5,
-    Dodge = 6,
-    BlasterFire = 7,
-    BlasterDeflect = 8,
-    ForceCast = 9,
-    GrenadeThrow = 10,
-    ItemUse = 11,
-    ForceLeap = 12,
-    KnockdownStun = 13,
-    HitReact = 14,
-    Death = 15,
-}
-
-impl CombatExchangeKind {
-    const ALL: [CombatExchangeKind; 16] = [
-        Self::MeleeStrike,
-        Self::SaberClash,
-        Self::Flurry,
-        Self::PowerAttack,
-        Self::CriticalStrike,
-        Self::Parry,
-        Self::Dodge,
-        Self::BlasterFire,
-        Self::BlasterDeflect,
-        Self::ForceCast,
-        Self::GrenadeThrow,
-        Self::ItemUse,
-        Self::ForceLeap,
-        Self::KnockdownStun,
-        Self::HitReact,
-        Self::Death,
-    ];
-
-    pub fn from_u8(raw: u8) -> Option<Self> {
-        Self::ALL.get(usize::from(raw)).copied()
-    }
-}
-
-/// Weapon grip style for Odyssey-native supermodel stance and paired exchange
-/// animation selection (PR 5.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[repr(u8)]
-pub enum WeaponGripStyle {
-    Creature = 0,
-    StunBaton = 1,
-    SingleMelee = 2,
-    DoubleBladed = 3,
-    DualMelee = 4,
-    SinglePistol = 5,
-    DualPistol = 6,
-    Rifle = 7,
-    #[default]
-    Unarmed = 8,
-    HeavyWeapon = 9,
-    SingleSaber = 10,
-    DualSaber = 11,
-    DoubleSaber = 12,
-}
-
-impl WeaponGripStyle {
-    const ALL: [WeaponGripStyle; 13] = [
-        Self::Creature,
-        Self::StunBaton,
-        Self::SingleMelee,
-        Self::DoubleBladed,
-        Self::DualMelee,
-        Self::SinglePistol,
-        Self::DualPistol,
-        Self::Rifle,
-        Self::Unarmed,
-        Self::HeavyWeapon,
-        Self::SingleSaber,
-        Self::DualSaber,
-        Self::DoubleSaber,
-    ];
-
-    pub fn from_u8(raw: u8) -> Option<Self> {
-        Self::ALL.get(usize::from(raw)).copied()
-    }
-
-    /// Infers the actor's weapon grip style from its effective [`Sheet`] and
-    /// whether it uses a non-humanoid creature model.
-    pub fn from_sheet(sheet: &Sheet, creature_model: bool) -> Self {
-        if creature_model {
-            return Self::Creature;
-        }
-        let main = sheet.main_weapon();
-        let off = sheet.weapons[1];
-        let main_saber = matches!(main.delivery, Delivery::Saber(_));
-        let off_saber = off.is_some_and(|w| matches!(w.delivery, Delivery::Saber(_)));
-        let wield = sheet.wield_number();
-        match wield {
-            0 => Self::Creature,
-            1 => Self::StunBaton,
-            2 if main_saber => Self::SingleSaber,
-            2 => Self::SingleMelee,
-            3 if main_saber => Self::DoubleSaber,
-            3 => Self::DoubleBladed,
-            4 if main_saber || off_saber => Self::DualSaber,
-            4 => Self::DualMelee,
-            5 => Self::SinglePistol,
-            6 => Self::DualPistol,
-            7 => Self::Rifle,
-            9 => Self::HeavyWeapon,
-            _ => Self::Unarmed,
-        }
-    }
-
-    /// KOTOR `g<n>` / `b<n>` wield class (`0..=9`).
-    pub const fn wield_number(self) -> u8 {
-        match self {
-            Self::Creature => 0,
-            Self::StunBaton => 1,
-            Self::SingleMelee | Self::SingleSaber => 2,
-            Self::DoubleBladed | Self::DoubleSaber => 3,
-            Self::DualMelee | Self::DualSaber => 4,
-            Self::SinglePistol => 5,
-            Self::DualPistol => 6,
-            Self::Rifle => 7,
-            Self::Unarmed => 8,
-            Self::HeavyWeapon => 9,
-        }
-    }
-
-    pub const fn is_saber(self) -> bool {
-        matches!(
-            self,
-            Self::SingleSaber | Self::DualSaber | Self::DoubleSaber
-        )
-    }
-
-    pub const fn is_ranged(self) -> bool {
-        matches!(
-            self,
-            Self::SinglePistol | Self::DualPistol | Self::Rifle | Self::HeavyWeapon
-        )
-    }
-
-    pub const fn is_creature(self) -> bool {
-        matches!(self, Self::Creature)
-    }
-}
-
-/// One active paired combat choreography exchange replicated to solo and co-op
-/// views in [`crate::snapshot::Snapshot::combat_exchanges`] (PR 5.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CombatExchange {
-    pub exchange_id: u32,
-    pub kind: CombatExchangeKind,
-    pub attacker: SimId,
-    pub defender: Option<SimId>,
-    pub swing_row: u16,
-    pub answer_row: u16,
-    pub attacker_grip: WeaponGripStyle,
-    pub defender_grip: WeaponGripStyle,
-    pub start_tick: u64,
-    pub start_ms: u64,
-    pub hit_ms: u16,
-    pub duration_ms: u16,
-    pub flags: u16,
-    pub bolt_style: u8,
-    pub bolt_color: u8,
-}
-
-impl CombatExchange {
-    /// Whether this exchange is still active at simulation time `now_ms`.
-    pub fn is_active_at(&self, now_ms: u64) -> bool {
-        let len = u64::from(self.duration_ms.max(1));
-        now_ms >= self.start_ms && now_ms < self.start_ms.saturating_add(len)
-    }
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u32(self.exchange_id);
-        out.u8(self.kind as u8);
-        out.u32(self.attacker.0);
-        match self.defender {
-            Some(id) => {
-                out.u8(1);
-                out.u32(id.0);
-            }
-            None => out.u8(0),
-        }
-        out.u16(self.swing_row);
-        out.u16(self.answer_row);
-        out.u8(self.attacker_grip as u8);
-        out.u8(self.defender_grip as u8);
-        out.u64(self.start_tick);
-        out.u64(self.start_ms);
-        out.u16(self.hit_ms);
-        out.u16(self.duration_ms);
-        out.u16(self.flags);
-        out.u8(self.bolt_style);
-        out.u8(self.bolt_color);
-    }
-
-    pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
-        let exchange_id = input.u32()?;
-        let kind_at = input.at();
-        let kind = CombatExchangeKind::from_u8(input.u8()?)
-            .ok_or_else(|| input.invalid("combat exchange kind", kind_at))?;
-        let attacker = SimId(input.u32()?);
-        let def_at = input.at();
-        let defender = match input.u8()? {
-            0 => None,
-            1 => Some(SimId(input.u32()?)),
-            _ => return Err(input.invalid("combat exchange defender flag", def_at)),
-        };
-        let swing_row = input.u16()?;
-        let answer_row = input.u16()?;
-        let ag_at = input.at();
-        let attacker_grip = WeaponGripStyle::from_u8(input.u8()?)
-            .ok_or_else(|| input.invalid("combat exchange attacker grip", ag_at))?;
-        let dg_at = input.at();
-        let defender_grip = WeaponGripStyle::from_u8(input.u8()?)
-            .ok_or_else(|| input.invalid("combat exchange defender grip", dg_at))?;
-        let start_tick = input.u64()?;
-        let start_ms = input.u64()?;
-        let hit_ms = input.u16()?;
-        let duration_ms = input.u16()?;
-        let flags = input.u16()?;
-        let bolt_style = input.u8()?;
-        let bolt_color = input.u8()?;
-        Ok(Self {
-            exchange_id,
-            kind,
-            attacker,
-            defender,
-            swing_row,
-            answer_row,
-            attacker_grip,
-            defender_grip,
-            start_tick,
-            start_ms,
-            hit_ms,
-            duration_ms,
-            flags,
-            bolt_style,
-            bolt_color,
-        })
-    }
-
-    pub(crate) fn encode_list(list: &[Self], out: &mut Writer) {
-        let count = list.len().min(MAX_REPLICATED_EXCHANGES);
-        out.u16(count as u16);
-        for item in &list[..count] {
-            item.encode(out);
-        }
-    }
-
-    pub(crate) fn decode_list(input: &mut Reader) -> Result<Vec<Self>, DecodeError> {
-        let at = input.at();
-        let count = usize::from(input.u16()?);
-        if count > MAX_REPLICATED_EXCHANGES {
-            return Err(input.invalid("combat exchanges count", at));
-        }
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            out.push(Self::decode(input)?);
-        }
-        Ok(out)
-    }
-}
-
-/// Authority resource tracking active replicated combat exchanges for
-/// [`crate::snapshot::Snapshot::combat_exchanges`].
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ActiveCombatExchanges {
-    pub entries: Vec<CombatExchange>,
-}
-
-impl ActiveCombatExchanges {
-    pub fn from_snapshot(entries: &[CombatExchange]) -> Self {
-        Self {
-            entries: entries.to_vec(),
-        }
-    }
-
-    /// Adds `exchange` and returns the id it was given.
-    ///
-    /// The id is one above the highest id among the exchanges still active.
-    /// The snapshot stores those exchanges. A world restored from a snapshot
-    /// (a load, or a co-op guest's prediction) therefore numbers its next
-    /// exchange exactly as the world that made the snapshot does.
-    pub fn push(&mut self, mut exchange: CombatExchange) -> u32 {
-        let highest = self.entries.iter().map(|e| e.exchange_id).max();
-        exchange.exchange_id = highest.unwrap_or(0).wrapping_add(1).max(1);
-        // Supersede any older exchange initiated by the same attacker so an
-        // actor has at most one active outgoing choreography at a time.
-        self.entries.retain(|e| e.attacker != exchange.attacker);
-        if self.entries.len() >= MAX_REPLICATED_EXCHANGES {
-            self.entries.remove(0);
-        }
-        self.entries.push(exchange);
-        exchange.exchange_id
-    }
-
-    pub fn prune_expired(&mut self, now_ms: u64) {
-        self.entries.retain(|e| e.is_active_at(now_ms));
-    }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
-}
-
-/// Infers [`CombatExchangeKind`] from a `SimCmd::PlayCombatExchange` command,
-/// weapon grips, and optional `rounds::Table`.
-pub(crate) fn classify_exchange_kind(
-    c: &SimCmdPlayCombatExchange,
-    attacker_grip: WeaponGripStyle,
-    defender_grip: WeaponGripStyle,
-    rounds_table: Option<&RoundsTable>,
-) -> CombatExchangeKind {
-    let ranged = c.flags & exchange_flags::RANGED_BOLT != 0 || attacker_grip.is_ranged();
-    let answer_guard = c.flags & exchange_flags::ANSWER_GUARD != 0;
-    let answer_hurt = c.flags & exchange_flags::ANSWER_HURT != 0;
-
-    if ranged {
-        if answer_guard && defender_grip.is_saber() {
-            return CombatExchangeKind::BlasterDeflect;
-        }
-        return CombatExchangeKind::BlasterFire;
-    }
-
-    // Check if `swing_row` corresponds to a feat swing (`f*a1..4`) or cast/throw/inject in `rounds::Table`.
-    if c.swing_row != rounds::NONE
-        && let Some(table) = rounds_table
-        && let Some((name, _)) = table.rows.iter().find(|&(_, &row)| row == c.swing_row)
-    {
-        let lower = name.as_str();
-        if lower.starts_with('f') && lower.ends_with("a1") {
-            return CombatExchangeKind::CriticalStrike;
-        }
-        if lower.starts_with('f') && lower.ends_with("a2") {
-            return CombatExchangeKind::Flurry;
-        }
-        if lower.starts_with('f') && lower.ends_with("a3") {
-            return CombatExchangeKind::PowerAttack;
-        }
-        if lower.starts_with('f') && lower.ends_with("a4") {
-            return CombatExchangeKind::ForceLeap;
-        }
-        if lower.starts_with("castout") {
-            return CombatExchangeKind::ForceCast;
-        }
-        if lower == "throwgren" {
-            return CombatExchangeKind::GrenadeThrow;
-        }
-        if lower == "inject" {
-            return CombatExchangeKind::ItemUse;
-        }
-        if lower == "die" || lower == "dead" || lower == "dead1" {
-            return CombatExchangeKind::Death;
-        }
-    }
-
-    if attacker_grip.is_saber() && defender_grip.is_saber() && answer_guard {
-        return CombatExchangeKind::SaberClash;
-    }
-    if answer_guard {
-        return CombatExchangeKind::Parry;
-    }
-    if !answer_hurt && c.answer_row != rounds::NONE {
-        return CombatExchangeKind::Dodge;
-    }
-    CombatExchangeKind::MeleeStrike
-}
-
-/// Hard cap on active mod nav goals stored in [`crate::snapshot::Snapshot::mod_nav_goals`].
-pub const MAX_MOD_NAV_GOALS: usize = 256;
-
-/// Active ground-nav goal requested by a `[sim]` mod (`SimCmd::SetNavGoal`).
-///
-/// Persisted in [`crate::snapshot::Snapshot::mod_nav_goals`] so save/load and
-/// co-op snapshot sync preserve active click-to-move and combat-approach paths.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NavGoalEntry {
-    pub goal: Goal,
-    pub target: Option<SimId>,
-    pub face_target: bool,
-    /// `sim_mod_index` of the mod that set this goal, so turning one mod off
-    /// leaves every other active mod's goals intact.
-    pub owner_mod: u16,
-}
-
-impl NavGoalEntry {
-    fn encode(&self, out: &mut Writer) {
-        for value in self.goal.point {
-            out.f32(value);
-        }
-        out.f32(self.goal.range);
-        let flags = u8::from(self.goal.run)
-            | (u8::from(self.face_target) << 1)
-            | (u8::from(self.target.is_some()) << 2);
-        out.u8(flags);
-        if let Some(target) = self.target {
-            out.u32(target.0);
-        }
-        out.u16(self.owner_mod);
-    }
-
-    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
-        let point_at = input.at();
-        let point = [input.f32()?, input.f32()?, input.f32()?];
-        let range = input.f32()?;
-        if !point.iter().all(|v| v.is_finite()) || !range.is_finite() || range < 0.0 {
-            return Err(input.invalid("mod nav goal coordinates", point_at));
-        }
-        let flags_at = input.at();
-        let flags = input.u8()?;
-        if flags & !0b111 != 0 {
-            return Err(input.invalid("mod nav goal flags", flags_at));
-        }
-        let target = if flags & (1 << 2) != 0 {
-            Some(SimId(input.u32()?))
-        } else {
-            None
-        };
-        let owner_mod = if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH) {
-            input.u16()?
-        } else {
-            0
-        };
-        Ok(Self {
-            goal: Goal {
-                point,
-                range,
-                run: flags & 1 != 0,
-            },
-            target,
-            face_target: flags & (1 << 1) != 0,
-            owner_mod,
-        })
-    }
-
-    pub(crate) fn encode_list(list: &[(SimId, Self)], out: &mut Writer) {
-        let count = list.len().min(MAX_MOD_NAV_GOALS);
-        out.u16(count as u16);
-        for (actor, entry) in &list[..count] {
-            out.u32(actor.0);
-            entry.encode(out);
-        }
-    }
-
-    pub(crate) fn decode_list(input: &mut Reader) -> Result<Vec<(SimId, Self)>, DecodeError> {
-        let at = input.at();
-        let count = usize::from(input.u16()?);
-        if count > MAX_MOD_NAV_GOALS {
-            return Err(input.invalid("mod nav goal count", at));
-        }
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            let actor_at = input.at();
-            let actor = SimId(input.u32()?);
-            if out.last().is_some_and(|(last, _)| *last >= actor) {
-                return Err(input.invalid("mod nav goal order", actor_at));
-            }
-            out.push((actor, Self::decode(input)?));
-        }
-        Ok(out)
-    }
-}
-
-/// Hard cap on active arrival-facing goals stored in
-/// [`crate::snapshot::Snapshot::mod_facing_goals`].
-pub const MAX_MOD_FACING_GOALS: usize = MAX_MOD_NAV_GOALS;
-
-/// Active arrival-facing goal owned by a `[sim]` mod (`ModFacingGoals`),
-/// persisted in [`crate::snapshot::Snapshot::mod_facing_goals`] so late join,
-/// resync, and rollback preserve arrival turns.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FacingGoalEntry {
-    pub yaw_deg: f32,
-    pub owner_mod: u16,
-}
-
-impl FacingGoalEntry {
-    fn encode(&self, out: &mut Writer) {
-        out.f32(self.yaw_deg);
-        out.u16(self.owner_mod);
-    }
-
-    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
-        let yaw_at = input.at();
-        let yaw_deg = input.f32()?;
-        if !yaw_deg.is_finite() {
-            return Err(input.invalid("mod facing goal yaw", yaw_at));
-        }
-        let owner_mod = input.u16()?;
-        Ok(Self { yaw_deg, owner_mod })
-    }
-
-    pub(crate) fn encode_list(list: &[(SimId, Self)], out: &mut Writer) {
-        let count = list.len().min(MAX_MOD_FACING_GOALS);
-        out.u16(count as u16);
-        for (actor, entry) in &list[..count] {
-            out.u32(actor.0);
-            entry.encode(out);
-        }
-    }
-
-    pub(crate) fn decode_list(input: &mut Reader) -> Result<Vec<(SimId, Self)>, DecodeError> {
-        let at = input.at();
-        let count = usize::from(input.u16()?);
-        if count > MAX_MOD_FACING_GOALS {
-            return Err(input.invalid("mod facing goal count", at));
-        }
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            let actor_at = input.at();
-            let actor = SimId(input.u32()?);
-            if out.last().is_some_and(|(last, _)| *last >= actor) {
-                return Err(input.invalid("mod facing goal order", actor_at));
-            }
-            out.push((actor, Self::decode(input)?));
-        }
-        Ok(out)
-    }
-}
-
 /// Active deterministic `ForceLeap` ballistic arc tracked by the authority.
-///
-/// The arc is stored in [`crate::snapshot::Snapshot::force_leaps`]. A loaded
-/// save or a co-op guest's prediction therefore finishes a leap that was in
-/// the air when the snapshot was taken.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ForceLeapArc {
     pub actor: SimId,
@@ -624,16 +87,12 @@ pub struct ForceLeapArc {
     pub duration_ms: u32,
     pub apex_units: f32,
     pub yaw_deg: f32,
-    /// The target's weapon grip when the leap started, for the landing
-    /// exchange.
     pub defender_grip: WeaponGripStyle,
-    /// The `[sim]` mod that asked for the leap, for the landing exchange's
-    /// buffered record.
     pub mod_index: u16,
 }
 
 impl ForceLeapArc {
-    fn encode(&self, out: &mut Writer) {
+    pub(crate) fn encode(&self, out: &mut crate::wire::Writer) {
         out.u32(self.actor.0);
         out.u32(self.target.0);
         for value in self.start_origin.into_iter().chain(self.land_origin) {
@@ -647,7 +106,9 @@ impl ForceLeapArc {
         out.u16(self.mod_index);
     }
 
-    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(
+        input: &mut crate::wire::Reader,
+    ) -> Result<Self, crate::wire::DecodeError> {
         let actor = SimId(input.u32()?);
         let target = SimId(input.u32()?);
         let start_origin = [input.f32()?, input.f32()?, input.f32()?];
@@ -674,7 +135,7 @@ impl ForceLeapArc {
         })
     }
 
-    pub(crate) fn encode_list(list: &[Self], out: &mut Writer) {
+    pub(crate) fn encode_list(list: &[Self], out: &mut crate::wire::Writer) {
         let count = list.len().min(MAX_FORCE_LEAPS);
         out.u16(count as u16);
         for arc in &list[..count] {
@@ -682,7 +143,9 @@ impl ForceLeapArc {
         }
     }
 
-    pub(crate) fn decode_list(input: &mut Reader) -> Result<Vec<Self>, DecodeError> {
+    pub(crate) fn decode_list(
+        input: &mut crate::wire::Reader,
+    ) -> Result<Vec<Self>, crate::wire::DecodeError> {
         let at = input.at();
         let count = usize::from(input.u16()?);
         if count > MAX_FORCE_LEAPS {
@@ -692,20 +155,15 @@ impl ForceLeapArc {
     }
 }
 
-/// Hard cap on `ForceLeap` arcs in the air at once. It is also the most arcs
-/// a snapshot stores in [`crate::snapshot::Snapshot::force_leaps`].
-pub const MAX_FORCE_LEAPS: usize = 64;
-
-/// Active `ForceLeap` arcs by actor `SimId.0`.
+/// Active `ForceLeap` arcs keyed by actor `SimId.0`.
 #[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ActiveForceLeaps(pub BTreeMap<u32, ForceLeapArc>);
+pub struct ActiveForceLeaps(pub BTreeMap<u32, ForceLeapArc>);
 
 impl ActiveForceLeaps {
     pub fn from_snapshot(arcs: &[ForceLeapArc]) -> Self {
         Self(arcs.iter().map(|arc| (arc.actor.0, *arc)).collect())
     }
 
-    /// The arcs in actor order, which is the order a snapshot stores them in.
     pub fn to_snapshot(&self) -> Vec<ForceLeapArc> {
         self.0.values().copied().collect()
     }
@@ -729,15 +187,6 @@ impl ActiveLinkCrossings {
     pub fn to_snapshot(&self) -> Vec<(SimId, walk::LinkCrossing)> {
         self.0.iter().map(|(&id, &c)| (SimId(id), c)).collect()
     }
-}
-
-/// Whether `object` is drawn with a creature model rather than a humanoid
-/// body that holds weapons: it has a natural attack, or a body bulk of its
-/// own.
-pub(super) fn creature_model(object: Option<&Object>) -> bool {
-    object
-        .and_then(|o| o.facts.as_deref())
-        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()))
 }
 
 /// Shortest-arc wrap of `deg` into `(-180.0, 180.0]`.
@@ -2218,15 +1667,9 @@ fn stand_for_new_mode(ps: &mut MotionState, fighter: &Fighter) {
 /// blow or a shot meets it, because its walk and run clips do not loop
 /// (`CSWCCreature::AddFireForgetAnimation`).
 pub(crate) fn walks_or_runs(world: &World, entity: Entity) -> bool {
-    world.get::<Player>(entity).is_some_and(|player| {
-        let legs = player.0.legs.anim;
-        legs == Anim::BOTH_WALK1 || motion::is_run(legs)
-    })
-}
-
-/// Convenience helper for converting `SimId` from `NO_ID`-sentinel `u32`.
-pub(crate) fn opt_sim_id(raw: u32) -> Option<SimId> {
-    (raw != NO_ID).then_some(SimId(raw))
+    world
+        .get::<Player>(entity)
+        .is_some_and(|player| walks_or_runs_motion(&player.0))
 }
 
 /// Extracts `WeaponGripStyle` for `entity` in `world` (using effective `Sheet`).

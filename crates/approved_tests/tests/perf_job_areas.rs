@@ -9,6 +9,7 @@ use perf_job::Area;
 
 #[test]
 fn perf_job_area_profile() {
+    approved_tests::init_stage_plugins();
     let file = Path::new("/tools/perf/areas/301nar.json");
     let area = Area::parse(
         r#"{"module": "301nar", "settings": "settings.json", "profile": "../slice/profile-mods.toml"}"#,

@@ -20,6 +20,11 @@
 //! else, so a world with no hooks steps exactly as it did before hooks
 //! existed.
 
+pub use combat_api::{
+    BUILTIN_INDEX_BASE, BUILTIN_INDEX_MAX, CombatModeRegistry, CombatModeRegistryBuilder,
+    ComponentRow, ModeAnimDriver, ModeCaps, ModeComponentSpec, ModeDescription, ModeHudSlot,
+    ModeSettingKind, ModeSettingSpec, RegisteredMode, is_builtin_index,
+};
 pub use sim_core::hooks::*;
 
 use std::cmp::Reverse;
@@ -37,243 +42,8 @@ use crate::script::Cast;
 use crate::script::effects::{Applied, Effect};
 use crate::snapshot::SimId;
 
-/// Per-tick collector enforcing hard count and byte limits on discrete
-/// `Notice::Mod` messages emitted by simulation hooks (Phase 3.1a).
-#[derive(Debug, Default)]
-pub struct ModNoticeSink {
-    per_mod: std::collections::BTreeMap<u16, (usize, usize)>,
-    per_seat: std::collections::BTreeMap<u8, (usize, usize)>,
-    out: Vec<(crate::input::Seat, crate::notice::ModNotice)>,
-    dropped: usize,
-}
-
-impl ModNoticeSink {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Pushes one mod notice for `seat` (or broadcasts to `0..seat_count` when
-    /// `seat` is `None`). Enforces:
-    /// - `payload.len() <= MAX_MOD_NOTICE_PAYLOAD` (256 B)
-    /// - at most 8 notices and 512 payload bytes per mod per tick
-    /// - at most 16 notices and 1,024 payload bytes per seat per tick
-    ///
-    /// Returns `true` if accepted for at least one seat, or `false` if dropped.
-    pub fn push(
-        &mut self,
-        seat: Option<crate::input::Seat>,
-        mod_index: u16,
-        tag: u16,
-        payload: Vec<u8>,
-        seat_count: u8,
-    ) -> bool {
-        use sim_core::hooks::wasm::{
-            MAX_MOD_NOTICE_BYTES_PER_MOD_TICK, MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK,
-            MAX_MOD_NOTICE_PAYLOAD, MAX_MOD_NOTICES_PER_MOD_TICK, MAX_MOD_NOTICES_PER_SEAT_TICK,
-        };
-        let len = payload.len();
-        if len > MAX_MOD_NOTICE_PAYLOAD {
-            self.dropped += 1;
-            return false;
-        }
-        let mod_slot = self.per_mod.entry(mod_index).or_insert((0, 0));
-        if mod_slot.0 + 1 > MAX_MOD_NOTICES_PER_MOD_TICK
-            || mod_slot.1 + len > MAX_MOD_NOTICE_BYTES_PER_MOD_TICK
-        {
-            self.dropped += 1;
-            return false;
-        }
-        let targets: Vec<u8> = match seat {
-            Some(s) => vec![s.0],
-            None => (0..seat_count.max(1)).collect(),
-        };
-        let mut accepted_any = false;
-        for s in targets {
-            let seat_slot = self.per_seat.entry(s).or_insert((0, 0));
-            if seat_slot.0 + 1 > MAX_MOD_NOTICES_PER_SEAT_TICK
-                || seat_slot.1 + len > MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK
-            {
-                self.dropped += 1;
-                continue;
-            }
-            seat_slot.0 += 1;
-            seat_slot.1 += len;
-            self.out.push((
-                crate::input::Seat(s),
-                crate::notice::ModNotice {
-                    mod_index,
-                    tag,
-                    payload: payload.clone(),
-                },
-            ));
-            accepted_any = true;
-        }
-        if accepted_any {
-            mod_slot.0 += 1;
-            mod_slot.1 += len;
-        }
-        accepted_any
-    }
-
-    /// How many notices were dropped due to payload, per-mod, or per-seat caps.
-    pub fn dropped(&self) -> usize {
-        self.dropped
-    }
-
-    /// Drains all accepted notices and resets per-tick counters.
-    pub fn drain(&mut self) -> Vec<(crate::input::Seat, crate::notice::ModNotice)> {
-        self.per_mod.clear();
-        self.per_seat.clear();
-        self.dropped = 0;
-        std::mem::take(&mut self.out)
-    }
-}
-
-/// A set of the things a mode mod replaces. A mod lists the engine stages it
-/// replaces in `[sim].replaces`, and the client parts it provides in
-/// `[client].provides`. The engine checks these capabilities, and never the
-/// mod's id, to know what to turn off while a mode is on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ModeCaps(u16);
-
-impl ModeCaps {
-    /// The empty set.
-    pub const NONE: ModeCaps = ModeCaps(0);
-    /// `"combat.action"`: the game's own firing, lightsaber, strike, grapple
-    /// and projectile stages.
-    pub const COMBAT_ACTION: ModeCaps = ModeCaps(1);
-    /// `"decide.combat_ai"`: the game's own choice of combat targets and
-    /// combat pacing for computer-controlled characters.
-    pub const COMBAT_AI: ModeCaps = ModeCaps(1 << 1);
-    /// `"force.cast"`: Force casting from the real-time Force buttons, the
-    /// power wheel and the action bar, and the upkeep of real-time channels
-    /// and toggled powers.
-    pub const FORCE_CAST: ModeCaps = ModeCaps(1 << 2);
-    /// `"rules.kotor"`: the rules that the real-time mode changes on
-    /// purpose. While a mod replaces them, the engine uses the original rule
-    /// of the game that is running.
-    pub const RULES_KOTOR: ModeCaps = ModeCaps(1 << 3);
-    /// `"items.combat"`: readying and throwing grenades, setting mines, and
-    /// the quick use of medpacs, stims, shields, grenades and mines.
-    pub const ITEMS_COMBAT: ModeCaps = ModeCaps(1 << 4);
-    /// `"ui.kotor_hud"`: KOTOR's HUD, with the action bar, the target menu,
-    /// KOTOR's banners and the solo button.
-    pub const KOTOR_HUD: ModeCaps = ModeCaps(1 << 8);
-    /// `"input.kotor_controls"`: KOTOR's controls, with strafe keys that turn
-    /// the camera, target cycling, camera pan, the pause key as a toggle and
-    /// KOTOR's gamepad layout.
-    pub const KOTOR_CONTROLS: ModeCaps = ModeCaps(1 << 9);
-    /// `"camera.kotor_rig"`: the engine's KOTOR camera rig.
-    pub const KOTOR_RIG: ModeCaps = ModeCaps(1 << 10);
-    /// `"cursor.free"`: a free mouse pointer in place of the real-time
-    /// crosshair.
-    pub const FREE_CURSOR: ModeCaps = ModeCaps(1 << 11);
-
-    /// Every capability with its name in `mod.toml`. The first five are
-    /// engine stages (`[sim].replaces`). The last four are client parts
-    /// (`[client].provides`).
-    pub const NAMED: [(ModeCaps, &'static str); 9] = [
-        (ModeCaps::COMBAT_ACTION, "combat.action"),
-        (ModeCaps::COMBAT_AI, "decide.combat_ai"),
-        (ModeCaps::FORCE_CAST, "force.cast"),
-        (ModeCaps::RULES_KOTOR, "rules.kotor"),
-        (ModeCaps::ITEMS_COMBAT, "items.combat"),
-        (ModeCaps::KOTOR_HUD, "ui.kotor_hud"),
-        (ModeCaps::KOTOR_CONTROLS, "input.kotor_controls"),
-        (ModeCaps::KOTOR_RIG, "camera.kotor_rig"),
-        (ModeCaps::FREE_CURSOR, "cursor.free"),
-    ];
-
-    /// The capability with the name `name` in `mod.toml`.
-    pub fn named(name: &str) -> Option<ModeCaps> {
-        Self::NAMED
-            .iter()
-            .find(|(_, named)| *named == name)
-            .map(|(caps, _)| *caps)
-    }
-
-    /// The names of the capabilities in this set, in the order of `NAMED`.
-    pub fn names(self) -> impl Iterator<Item = &'static str> {
-        Self::NAMED
-            .into_iter()
-            .filter(move |(caps, _)| self.contains(*caps))
-            .map(|(_, name)| name)
-    }
-
-    /// The capabilities in this set or in `other`.
-    pub const fn union(self, other: ModeCaps) -> ModeCaps {
-        ModeCaps(self.0 | other.0)
-    }
-
-    /// The capabilities in both this set and `other`.
-    pub const fn common(self, other: ModeCaps) -> ModeCaps {
-        ModeCaps(self.0 & other.0)
-    }
-
-    /// Whether this set holds every capability of `other`, which is not
-    /// empty.
-    pub const fn contains(self, other: ModeCaps) -> bool {
-        other.0 != 0 && self.0 & other.0 == other.0
-    }
-
-    /// Whether the set is empty.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-}
-
-impl std::ops::BitOr for ModeCaps {
-    type Output = ModeCaps;
-
-    fn bitor(self, other: ModeCaps) -> ModeCaps {
-        self.union(other)
-    }
-}
-
-impl std::ops::BitOrAssign for ModeCaps {
-    fn bitor_assign(&mut self, other: ModeCaps) {
-        *self = self.union(other);
-    }
-}
-
-/// One mod's `[sim]` section as the sim reads it (PR 5.1). The game makes
-/// one for each mod of a profile that replaces built-in stages
-/// (`session::mod_hooks`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SimModeSpec {
-    /// The mod's position among the profile's sim mods (`sim_mod_index`).
-    pub mod_index: u16,
-    /// The engine stages the mod replaces (`[sim].replaces`) and the client
-    /// parts it provides (`[client].provides`).
-    pub caps: ModeCaps,
-    /// Whether characters move on the ground only while the mod is active
-    /// (`locomotion_mode = "ground_nav"`).
-    pub ground_nav: bool,
-    /// Whether a player can turn the mod on and off (`switchable = true`).
-    /// A mod that is not switchable is always active.
-    pub switchable: bool,
-}
-
-impl SimModeSpec {
-    /// Whether the mod replaces the game's firing, lightsaber, strike,
-    /// grapple and projectile stages (`"combat.action"`).
-    pub fn combat_action(&self) -> bool {
-        self.caps.contains(ModeCaps::COMBAT_ACTION)
-    }
-
-    /// Whether the mod replaces the game's choice of combat targets and its
-    /// combat pacing for computer-controlled characters
-    /// (`"decide.combat_ai"`).
-    pub fn combat_ai(&self) -> bool {
-        self.caps.contains(ModeCaps::COMBAT_AI)
-    }
-
-    /// Whether this mod and `other` replace or provide at least one
-    /// capability in common. Two such mods are never active together.
-    pub fn overlaps(&self, other: &SimModeSpec) -> bool {
-        !self.caps.common(other.caps).is_empty()
-    }
-}
+pub use sim_world::modes::SimModeSpec;
+pub use sim_world::notice::ModNoticeSink;
 
 /// The hooks of a world, one ordered list for each kind.
 ///
@@ -288,13 +58,11 @@ pub struct Hooks {
     pub status: HookList<dyn StatusEffect>,
     pub power: HookList<dyn PowerEffect>,
     pub tactic: HookList<dyn AiTactic>,
-    pub saber_move: HookList<dyn SaberMove>,
+    pub saber_move: sim_world::SharedSaberMoves,
     pub action: HookList<dyn ModAction>,
     pub component_tick: HookList<dyn ComponentTick>,
     pub motion: HookList<dyn MotionHook>,
-    /// Authority-only combat tick hooks (`kjk_combat_tick`, ABI v7, PR 5.2).
     pub combat_tick: HookList<dyn CombatTickHook>,
-    /// Authority-only mode switch hooks (`kjk_on_mode_change`, ABI v7, PR 5.2).
     pub mode_change: HookList<dyn ModeChangeHook>,
     /// Stable `sim_mod_index -> mod_id` mapping for deterministic per-mod RNG
     /// namespaces and runtime setting lookups (PR 5.2).
@@ -370,8 +138,6 @@ impl Hooks {
             && self.action.is_empty()
             && self.component_tick.is_empty()
             && self.motion.is_empty()
-            && self.combat_tick.is_empty()
-            && self.mode_change.is_empty()
     }
 
     /// The `held` input bits from `extra` belonging to `mod_index`, shifted
@@ -386,20 +152,117 @@ impl Hooks {
     pub fn action_passes_break(&self, mod_index: u16, tag: u16) -> bool {
         self.pause_actions.contains(&(mod_index, tag))
     }
+
+    /// Replaces the built-in combat mode metadata (mode specs, component
+    /// tables, pause-safe action tags, and settings defaults) in `self` with
+    /// the entries of `registry`. Profile mod entries remain unchanged.
+    pub fn merge_combat_modes(&mut self, registry: &CombatModeRegistry) {
+        let is_builtin_u32 = |idx: u32| u16::try_from(idx).is_ok_and(combat_api::is_builtin_index);
+        self.mod_ids.retain(|&idx, _| !is_builtin_u32(idx));
+        self.sim_modes
+            .retain(|spec| !combat_api::is_builtin_index(spec.mod_index));
+        self.components.retain(|c| !is_builtin_u32(c.mod_index));
+        self.component_lifetimes
+            .retain(|&(idx, _), _| !is_builtin_u32(idx));
+        self.pause_actions
+            .retain(|&(idx, _)| !combat_api::is_builtin_index(idx));
+        self.mod_settings.retain(|s| !is_builtin_u32(s.mod_index));
+        if registry.is_empty() {
+            return;
+        }
+        let mut modes_changed = false;
+        for entry in registry.entries() {
+            let mod_index_u32 = entry.mod_index();
+            let Some(mod_index_u16) = entry.mod_index_u16() else {
+                continue;
+            };
+            let desc = entry.description();
+            // If a legacy manifest-only profile stub with the same mode id
+            // exists at a different index without its own hooks, supersede it
+            // so the built-in native mode owns that id cleanly.
+            let stale_indices: Vec<u32> = self
+                .mod_ids
+                .iter()
+                .filter(|(idx, id)| {
+                    let idx = **idx;
+                    idx != mod_index_u32
+                        && id.eq_ignore_ascii_case(&desc.id)
+                        && registry.by_mod_index(idx).is_none()
+                        && !self.action.keys().any(|k| k.mod_index == idx)
+                })
+                .map(|(&idx, _)| idx)
+                .collect();
+            for stale in stale_indices {
+                self.mod_ids.remove(&stale);
+                self.sim_modes
+                    .retain(|spec| u32::from(spec.mod_index) != stale);
+                self.components.retain(|c| c.mod_index != stale);
+                self.component_lifetimes.retain(|&(idx, _), _| idx != stale);
+                self.pause_actions
+                    .retain(|&(idx, _)| u32::from(idx) != stale);
+                self.mod_settings.retain(|s| s.mod_index != stale);
+                modes_changed = true;
+            }
+            self.mod_ids
+                .entry(mod_index_u32)
+                .or_insert_with(|| desc.id.clone());
+            if !self
+                .sim_modes
+                .iter()
+                .any(|spec| spec.mod_index == mod_index_u16)
+            {
+                self.sim_modes.push(SimModeSpec {
+                    mod_index: mod_index_u16,
+                    caps: desc.caps,
+                    ground_nav: desc.ground_nav,
+                    switchable: desc.switchable,
+                });
+                modes_changed = true;
+            }
+            for comp in &desc.components {
+                if !self.components.iter().any(|existing| {
+                    existing.mod_index == mod_index_u32 && existing.local_index == comp.local_index
+                }) {
+                    self.components.push(ComponentDescriptor {
+                        mod_id: desc.id.clone(),
+                        component_id: comp.component_id.clone(),
+                        size: comp.size,
+                        sync: comp.sync,
+                        mod_index: mod_index_u32,
+                        local_index: comp.local_index,
+                    });
+                }
+                if comp.lifetime != ComponentLifetime::Entity {
+                    self.component_lifetimes
+                        .entry((mod_index_u32, comp.local_index))
+                        .or_insert(comp.lifetime);
+                }
+            }
+            for &tag in &desc.pause_action_tags {
+                self.pause_actions.insert((mod_index_u16, tag));
+            }
+            for setting in &desc.settings {
+                if !self.mod_settings.iter().any(|existing| {
+                    existing.mod_index == mod_index_u32 && existing.key == setting.key
+                }) {
+                    self.mod_settings.push(ModSettingDefault {
+                        mod_index: mod_index_u32,
+                        mod_id: desc.id.clone(),
+                        key: setting.key.clone(),
+                        default: setting.default.clone(),
+                        choices: setting.choices().to_vec(),
+                        sim_relevant: setting.sim_relevant,
+                    });
+                }
+            }
+        }
+        if modes_changed {
+            self.sim_modes.sort_by_key(|spec| spec.mod_index);
+        }
+    }
 }
 
-/// Extracts the `held` input bits for `mod_index` from `extra`, shifted down
-/// to bit 0 so a mod never sees another mod's inputs.
-#[inline]
-pub fn mod_inputs_for(ranges: &[ModInputRange], mod_index: u32, extra: u64) -> u64 {
-    if extra == 0 || ranges.is_empty() {
-        return 0;
-    }
-    ranges
-        .iter()
-        .find(|range| range.mod_index == mod_index)
-        .map_or(0, |range| range.extract(extra))
-}
+pub use sim_world::hooks::{ComponentRowReader, MoveSite, mod_inputs_for};
 
 /// The mods of a profile, as a level carries them (`Level::with_mods`). The
 /// game makes one when it opens an install with a mod profile
@@ -453,157 +316,10 @@ pub trait ModHooks: Send + Sync {
     fn mod_settings(&self) -> &[ModSettingDefault] {
         &[]
     }
-}
 
-/// The empty lightsaber move list, for a site that runs no hooks.
-static NO_MOVE_HOOKS: HookList<dyn SaberMove> = HookList::new();
-
-static NO_STYLE_UNLOCKS: crate::combat::saber::styles::StyleUnlocks =
-    crate::combat::saber::styles::StyleUnlocks::new();
-
-/// What scales a character's lightsaber moves: the code hooks `hooks`,
-/// the level's mod styles `styles` (`Level::styles`), and feat-gated
-/// style unlocks (`Level::style_unlocks`).
-#[derive(Clone, Copy)]
-pub struct MoveSite<'a> {
-    pub hooks: &'a HookList<dyn SaberMove>,
-    pub styles: &'a [crate::combat::saber::styles::Bound],
-    pub unlocks: &'a crate::combat::saber::styles::StyleUnlocks,
-    pub input_ranges: &'a [ModInputRange],
-    pub components: Option<&'a crate::components::ModComponentTables>,
-}
-
-impl MoveSite<'static> {
-    /// A site that runs no hooks.
-    pub fn none() -> MoveSite<'static> {
-        MoveSite {
-            hooks: &NO_MOVE_HOOKS,
-            styles: &[],
-            unlocks: &NO_STYLE_UNLOCKS,
-            input_ranges: &[],
-            components: None,
-        }
-    }
-}
-
-impl MoveSite<'_> {
-    /// Whether nothing would scale a move. A site asks this first and does
-    /// nothing else when it is true.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.hooks.is_empty() && self.styles.is_empty() && self.unlocks.is_empty()
-    }
-
-    /// Evaluates move hooks and mod styles, including feat-gated style
-    /// multipliers whose unlock bit is set in `kit.unlock_mask`, all in strict
-    /// ascending [`HookKey`] order.
-    pub fn eval_for_kit(
-        &self,
-        id: crate::snapshot::SimId,
-        style: Option<crate::combat::saber::Style>,
-        stance_set: u8,
-        saber_move: crate::combat::saber::Move,
-        extra: u64,
-        kit: &crate::combat::saber::Kit,
-    ) -> Option<MoveMod> {
-        self.eval_with_unlock_mask(id, style, stance_set, saber_move, extra, kit.unlock_mask)
-    }
-
-    /// What the hooks and the styles make of the move `saber_move` of the
-    /// character `id`, who fights in `style` and stands in stance set
-    /// `stance_set`. `extra` is the character's `Command::extra` bits; each
-    /// hook receives only its own mod's bits shifted down to bit 0.
-    pub fn eval(
-        &self,
-        id: crate::snapshot::SimId,
-        style: Option<crate::combat::saber::Style>,
-        stance_set: u8,
-        saber_move: crate::combat::saber::Move,
-        extra: u64,
-    ) -> Option<MoveMod> {
-        self.eval_with_unlock_mask(id, style, stance_set, saber_move, extra, 0)
-    }
-
-    fn eval_with_unlock_mask(
-        &self,
-        id: crate::snapshot::SimId,
-        style: Option<crate::combat::saber::Style>,
-        stance_set: u8,
-        saber_move: crate::combat::saber::Move,
-        extra: u64,
-        unlock_mask: u64,
-    ) -> Option<MoveMod> {
-        if self.hooks.is_empty() && self.styles.is_empty() && unlock_mask == 0 {
-            return None;
-        }
-        let base_actor = MoveActor {
-            id: id.0,
-            saber_move: saber_move.index(),
-            stance_set,
-            style: style.map_or(0, |style| style as u8),
-            inputs: 0,
-        };
-        let mut out = MoveMod::default();
-        let mut styles = self.styles.iter().peekable();
-        let mut unlocks = self.unlocks.entries().iter().enumerate().peekable();
-        let mut comp_rows = Vec::new();
-        let drain_before = |limit: Option<HookKey>,
-                            styles: &mut std::iter::Peekable<
-            std::slice::Iter<'_, crate::combat::saber::styles::Bound>,
-        >,
-                            unlocks: &mut std::iter::Peekable<
-            std::iter::Enumerate<std::slice::Iter<'_, crate::combat::saber::styles::StyleUnlock>>,
-        >,
-                            out: &mut MoveMod| {
-            loop {
-                let next_style = styles
-                    .peek()
-                    .filter(|s| limit.is_none_or(|k| s.key < k))
-                    .map(|s| s.key);
-                let next_unlock = unlocks
-                    .peek()
-                    .filter(|(_, u)| limit.is_none_or(|k| u.key < k))
-                    .map(|(_, u)| u.key);
-                match (next_style, next_unlock) {
-                    (Some(sk), Some(uk)) if sk <= uk => {
-                        let bound = styles.next().expect("peeked style");
-                        bound.eval_with_unlock_mask(&base_actor, unlock_mask, out);
-                        *out = out.bounded();
-                    }
-                    (Some(_), None) => {
-                        let bound = styles.next().expect("peeked style");
-                        bound.eval_with_unlock_mask(&base_actor, unlock_mask, out);
-                        *out = out.bounded();
-                    }
-                    (_, Some(_)) => {
-                        let (idx, _) = unlocks.next().expect("peeked unlock");
-                        if let Some(active) = style {
-                            self.unlocks.apply_entry(idx, active, unlock_mask, out);
-                            *out = out.bounded();
-                        }
-                    }
-                    (None, None) => break,
-                }
-            }
-        };
-        for (key, hook) in self.hooks.keyed() {
-            drain_before(Some(key), &mut styles, &mut unlocks, &mut out);
-            let actor = MoveActor {
-                inputs: mod_inputs_for(self.input_ranges, key.mod_index, extra),
-                ..base_actor
-            };
-            if let Some(tables) = self.components {
-                // SaberMove also runs in client prediction, so it sees only
-                // `all_peers` rows of its own mod.
-                tables.collect_rows_for_mod(key.mod_index, &[id], true, &mut comp_rows);
-            } else {
-                comp_rows.clear();
-            }
-            hook.eval_move_with_components(&actor, &comp_rows, &mut out);
-            out = out.bounded();
-        }
-        drain_before(None, &mut styles, &mut unlocks, &mut out);
-        (!out.is_plain()).then_some(out)
+    /// Combat modes provided by this profile.
+    fn combat_modes(&self) -> CombatModeRegistry {
+        CombatModeRegistry::new()
     }
 }
 
@@ -1373,6 +1089,89 @@ pub fn run_mod_action(
     }
 }
 
+/// Runs one `ModAction` hook at `key` with a live ABI v7 [`SimV7Host`]
+/// attached, applying component writes and collecting effect commands.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_one_mod_action_v7(
+    hooks: &Hooks,
+    key: HookKey,
+    hook: &dyn ModAction,
+    ctx: &ActionCtx,
+    slice: &[u8],
+    actor: ObjectId,
+    target_id: u32,
+    next_effect: &mut u32,
+    applied_out: &mut Vec<Applied>,
+    removed_out: &mut Vec<(u32, Option<u32>, u32)>,
+    host: &mut dyn SimV7Host,
+    now: u64,
+) {
+    let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
+    let mut out = EffectCmds::default();
+    let mut comp_writes = Vec::new();
+    // Gather own-mod component rows for actor & target via `host.read_component`.
+    let mut owned_rows: Vec<(u32, u16, Vec<u8>)> = Vec::new();
+    for desc in hooks
+        .components
+        .iter()
+        .filter(|d| d.mod_index == key.mod_index)
+    {
+        for &eid in &[actor.0, target_id] {
+            if eid == NO_ID || (eid == target_id && target_id == actor.0) {
+                continue;
+            }
+            if let Ok(Some(bytes)) = host.read_component(key.mod_index, eid, desc.local_index) {
+                owned_rows.push((eid, desc.local_index, bytes));
+            }
+        }
+    }
+    let comp_rows: Vec<CompRowRef<'_>> = owned_rows
+        .iter()
+        .map(|(entity, comp_index, bytes)| CompRowRef {
+            entity: *entity,
+            comp_index: *comp_index,
+            bytes: bytes.as_slice(),
+        })
+        .collect();
+    hook.on_action_v7(ctx, slice, &comp_rows, &mut out, &mut comp_writes, host);
+    for write in &comp_writes {
+        match write {
+            CompWrite::Set { comp_index, bytes } => {
+                let _ = host.write_component(key.mod_index, actor.0, *comp_index, Some(bytes));
+            }
+            CompWrite::Remove { comp_index } => {
+                let _ = host.write_component(key.mod_index, actor.0, *comp_index, None);
+            }
+        }
+    }
+    for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
+        if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
+            if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
+                continue;
+            }
+            let after = applied_out.len() as u32;
+            removed_out.push((cmd.who, Some(cmd.id), after));
+            continue;
+        }
+        let Some((effect, until)) = cmd_effect(cmd, now) else {
+            continue;
+        };
+        let id = *next_effect;
+        *next_effect = next_effect.wrapping_add(1);
+        applied_out.push(Applied {
+            target: ObjectId(cmd.who),
+            by: actor,
+            effect,
+            until,
+            spell: u16::MAX,
+            id,
+            at: None,
+            save: None,
+            laid: false,
+        });
+    }
+}
+
 /// Runs `ModAction` hooks belonging to `mod_index` with a live ABI v7
 /// [`SimV7Host`] attached (PR 5.2), used by both live `Stage::ModCombat` and
 /// zero-dt `Stage::ModPausedActions`.
@@ -1406,75 +1205,24 @@ pub fn run_mod_action_v7(
         payload_len: slice.len() as u16,
         reserved: ActionCtx::encode_caller(caller_seat.0, host.is_paused()),
     };
-    let mut comp_writes = Vec::new();
-    let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
     for (key, hook) in hooks.action.keyed() {
         if key.mod_index != u32::from(mod_index) {
             continue;
         }
-        let mut out = EffectCmds::default();
-        comp_writes.clear();
-        // Gather own-mod component rows for actor & target via `host.read_component`.
-        let mut owned_rows: Vec<(u32, u16, Vec<u8>)> = Vec::new();
-        for desc in hooks
-            .components
-            .iter()
-            .filter(|d| d.mod_index == key.mod_index)
-        {
-            for &eid in &[actor.0, target_id] {
-                if eid == NO_ID || (eid == target_id && target_id == actor.0) {
-                    continue;
-                }
-                if let Ok(Some(bytes)) = host.read_component(key.mod_index, eid, desc.local_index) {
-                    owned_rows.push((eid, desc.local_index, bytes));
-                }
-            }
-        }
-        let comp_rows: Vec<CompRowRef<'_>> = owned_rows
-            .iter()
-            .map(|(entity, comp_index, bytes)| CompRowRef {
-                entity: *entity,
-                comp_index: *comp_index,
-                bytes: bytes.as_slice(),
-            })
-            .collect();
-        hook.on_action_v7(&ctx, slice, &comp_rows, &mut out, &mut comp_writes, host);
-        for write in &comp_writes {
-            match write {
-                CompWrite::Set { comp_index, bytes } => {
-                    let _ = host.write_component(key.mod_index, actor.0, *comp_index, Some(bytes));
-                }
-                CompWrite::Remove { comp_index } => {
-                    let _ = host.write_component(key.mod_index, actor.0, *comp_index, None);
-                }
-            }
-        }
-        for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
-            if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
-                if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
-                    continue;
-                }
-                let after = applied_out.len() as u32;
-                removed_out.push((cmd.who, Some(cmd.id), after));
-                continue;
-            }
-            let Some((effect, until)) = cmd_effect(cmd, now) else {
-                continue;
-            };
-            let id = *next_effect;
-            *next_effect = next_effect.wrapping_add(1);
-            applied_out.push(Applied {
-                target: ObjectId(cmd.who),
-                by: actor,
-                effect,
-                until,
-                spell: u16::MAX,
-                id,
-                at: None,
-                save: None,
-                laid: false,
-            });
-        }
+        run_one_mod_action_v7(
+            hooks,
+            key,
+            hook,
+            &ctx,
+            slice,
+            actor,
+            target_id,
+            next_effect,
+            applied_out,
+            removed_out,
+            host,
+            now,
+        );
     }
 }
 

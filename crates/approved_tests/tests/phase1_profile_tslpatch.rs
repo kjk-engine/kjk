@@ -163,6 +163,7 @@ fn build_synthetic_tsl_install(install_dir: &Path) {
 
 #[test]
 fn profile_toml_tsl_patch_round_trip() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("roundtrip");
     let install_dir = root.join("install");
     let mod_a = root.join("mods/power_pack_a");
@@ -236,6 +237,7 @@ fn profile_toml_tsl_patch_round_trip() {
 
 #[test]
 fn resolver_virtual_overlay_overrides_tlk_and_modules() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("resolver");
     let install_dir = root.join("install");
     let mod_dir = root.join("mods/virtual_power");
@@ -437,6 +439,7 @@ File0=m01aa.mod
 #[cfg(feature = "rig")]
 #[test]
 fn game_open_with_profile_tsl_patch_end_to_end() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("rig-e2e");
     let install_dir = root.join("install");
     let mod_a = root.join("mods/mod_a");
@@ -669,6 +672,7 @@ File0=m01aa.mod
 
 #[test]
 fn rim_seeded_mod_preserves_base_are_ifo_git_and_patched_utc() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("rim-seeded");
     let install_dir = root.join("install");
     let mod_dir = root.join("mods/rim_patch");
@@ -848,6 +852,7 @@ FirstName(strref)=StrRef0
 
 #[test]
 fn overlay_dirs_respects_profile_order_between_tsl_patch_and_mod_folder() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("overlay-order");
     let install_dir = root.join("install");
     let pre_mod = root.join("mods/pre_folder");
@@ -928,6 +933,7 @@ fn overlay_dirs_respects_profile_order_between_tsl_patch_and_mod_folder() {
 #[cfg(feature = "rig")]
 #[test]
 fn broken_tsl_patch_layer_is_isolated_and_reported() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("broken-layer");
     let install_dir = root.join("install");
     let mod_good_before = root.join("mods/good_before");
@@ -1065,6 +1071,7 @@ fn broken_tsl_patch_layer_is_isolated_and_reported() {
 #[cfg(feature = "rig")]
 #[test]
 fn profile_layer_order_mod_folder_after_tsl_patch_wins_override_collisions() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("rig-layer-order");
     let install_dir = root.join("install");
     let pre_mod = root.join("mods/pre_mod");

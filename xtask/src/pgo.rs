@@ -69,11 +69,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&data).map_err(|error| format!("pgo: {error}"))?;
     let profdata = llvm_profdata(&root)?;
 
-    // The development build that drives the runs.
+    // The development build that drives the runs (`kjk bench` is behind `probes`).
     let mut runner_build = cargo();
-    runner_build
-        .current_dir(&root)
-        .args(["build", "--release", "-p", "launcher"]);
+    runner_build.current_dir(&root).args([
+        "build",
+        "--release",
+        "-p",
+        "launcher",
+        "--features",
+        "probes",
+    ]);
     checked(runner_build, "the development build")?;
 
     // The player's build, counting what it runs.
@@ -96,7 +101,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "launcher",
             "--no-default-features",
             "--features",
-            "wasm-mods",
+            "wasm-mods,combat-action,combat-rtwp",
         ]);
     checked(instrumented, "the instrumented build")?;
 

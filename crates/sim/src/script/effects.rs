@@ -23,6 +23,8 @@
 
 use script_ncs::vm::ObjectId;
 
+use crate::combat::items::CourseWire as _;
+
 use crate::combat::effects::Modifies;
 use crate::wire::{DecodeError, Reader, Writer};
 
@@ -39,100 +41,7 @@ use crate::wire::{DecodeError, Reader, Writer};
 /// failed save against Force Scream (`ForceState::cover_ears`). No
 /// immunity keeps it off, since the save already decided it. It stands for
 /// a stun.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Hold {
-    #[default]
-    Stun,
-    Paralyze,
-    Fear,
-    Sleep,
-    DroidStun,
-    Whirlwind,
-    Choke,
-    Ears,
-}
-
-impl Hold {
-    pub fn immunity(self) -> Option<u8> {
-        use crate::combat::force::crowd::immunity;
-        match self {
-            Hold::Stun => Some(immunity::STUN),
-            Hold::Paralyze => Some(immunity::PARALYSIS),
-            Hold::Fear => Some(immunity::FEAR),
-            Hold::Sleep => Some(immunity::SLEEP),
-            Hold::DroidStun | Hold::Whirlwind | Hold::Choke | Hold::Ears => None,
-        }
-    }
-
-    /// The Sentinel's Force Immunity feat that keeps it off, if any.
-    pub fn feat(self) -> Option<u16> {
-        use crate::combat::sheet::feats;
-        match self {
-            Hold::Stun => Some(feats::FORCE_IMMUNITY_STUN),
-            Hold::Paralyze => Some(feats::FORCE_IMMUNITY_PARALYSIS),
-            Hold::Fear => Some(feats::FORCE_IMMUNITY_FEAR),
-            Hold::Sleep | Hold::DroidStun | Hold::Whirlwind | Hold::Choke | Hold::Ears => None,
-        }
-    }
-
-    /// The KOTOR state it stands for (`combat::effects::state`), whose
-    /// visual (`state::visual`) is what the games show as it takes hold: a
-    /// stun's `VFX_DUR_STUN`, a droid's stun's `VFX_IMP_DROID_DISABLE`,
-    /// nothing for paralysis, horror, sleep, a whirlwind or a choke.
-    pub fn state(self) -> u8 {
-        use crate::combat::effects::state;
-        match self {
-            Hold::Stun | Hold::Ears => state::STUNNED,
-            Hold::Paralyze => state::PARALYZED,
-            Hold::Fear => state::HORRIFIED,
-            Hold::Sleep => state::SLEEP,
-            Hold::DroidStun => state::DROID_STUN,
-            Hold::Whirlwind => state::WHIRLWIND,
-            Hold::Choke => state::CHOKE,
-        }
-    }
-
-    const ALL: [Hold; 8] = [
-        Hold::Stun,
-        Hold::Paralyze,
-        Hold::Fear,
-        Hold::Sleep,
-        Hold::DroidStun,
-        Hold::Whirlwind,
-        Hold::Choke,
-        Hold::Ears,
-    ];
-
-    /// Its byte in a character's Force state (`ForceState::hold`): a stun
-    /// 0 and fear 1, as the fear flag was before it.
-    pub(crate) fn code(self) -> u8 {
-        match self {
-            Hold::Stun => 0,
-            Hold::Fear => 1,
-            Hold::Paralyze => 2,
-            Hold::Sleep => 3,
-            Hold::DroidStun => 4,
-            Hold::Whirlwind => 5,
-            Hold::Choke => 6,
-            Hold::Ears => 7,
-        }
-    }
-
-    pub(crate) fn of_code(code: u8) -> Option<Hold> {
-        [
-            Hold::Stun,
-            Hold::Fear,
-            Hold::Paralyze,
-            Hold::Sleep,
-            Hold::DroidStun,
-            Hold::Whirlwind,
-            Hold::Choke,
-            Hold::Ears,
-        ]
-        .get(usize::from(code))
-        .copied()
-    }
-}
+pub use sim_world::combat::force::Hold;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -710,44 +619,8 @@ impl Discharge {
 pub const SHOT_GRACE_MS: u64 = rules::force::routines::SHOT_GRACE_MS;
 
 /// The animations a blow plays on bodies (`Acting::animation`): a kind
-/// plus the `animations.2da` row whose own clip the views draw: the
-/// attacker's swing (`SWING`), its target's answer to a hit (`HURT`) or to
-/// a blow turned aside (`GUARD`), the answer's row the round chose
-/// (`combat::rounds::Table::answer`).
-pub mod blows {
-    /// The attacker's swing.
-    pub const SWING: u16 = 1000;
-    /// Its target struck by it.
-    pub const HURT: u16 = 2000;
-    /// Its target parrying or dodging it.
-    pub const GUARD: u16 = 3000;
-    /// Rows are below this.
-    pub const ROWS: u16 = 1000;
-
-    /// What `animation` plays and its row, if it is one of these.
-    pub fn of(animation: u16) -> Option<(u16, u16)> {
-        let kind = animation / ROWS * ROWS;
-        matches!(kind, SWING | HURT | GUARD).then_some((kind, animation - kind))
-    }
-
-    /// The target of a scene's shot, struck at `now` (its bolt landed, or
-    /// its grace over without it): it plays its answer `row` (`HURT`), as
-    /// a melee blow's target does, unless its own attack plays, the blow
-    /// killed it (it plays its death) or the table gives it none.
-    pub fn struck(target: &mut crate::combat::fighter::Fighter, row: u16, now: u64) {
-        let attacking = target.acting.is_some_and(|acting| {
-            acting.playing(now) && of(acting.animation).is_some_and(|(kind, _)| kind == SWING)
-        });
-        if row < ROWS && !attacking && !target.dead() {
-            target.acting = Some(crate::combat::idle::Acting {
-                animation: HURT + row,
-                since: now,
-                ms: (crate::script::actions::ROUND_MS / 2) as u32,
-                origin: crate::combat::idle::ActingOrigin::Combat,
-            });
-        }
-    }
-}
+/// plus the `animations.2da` row whose own clip the views draw.
+pub use sim_world::combat::blows;
 
 impl Strike {
     /// When its swing begins (sim ms): its hit's moment into the swing

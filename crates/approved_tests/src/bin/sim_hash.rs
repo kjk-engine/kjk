@@ -4,6 +4,7 @@
 use sim::determinism::{PINNED_TICKS, Setup};
 
 fn main() {
+    approved_tests::init_stage_plugins();
     println!(
         "{}",
         sim::determinism::run(&Setup::pinned(), PINNED_TICKS).final_hash

@@ -23,7 +23,7 @@ use super::{Fighting, Id, Object, SimWorld};
 use crate::StepReason;
 use crate::action::{Action, Verb};
 use crate::combat::Sheet;
-use crate::combat::fighter::Life;
+use crate::combat::fighter::{FighterSimExt as _, Life};
 use crate::input::{Command, Seat, TickInput};
 use crate::module::{ObjectData, ObjectKind, Opens, Placement};
 use crate::notice::Notice;

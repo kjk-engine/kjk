@@ -75,7 +75,9 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// and introduces lobby/idle-only `.kjkmod` co-op sync (`net::mod_sync`).
 /// 20: `Command::holds` widens from `u8` to `u16` to carry view-state flags
 /// (`KEEP_OUT`, `LOWERED`, `EYES`) in bits 8..10.
-pub const PROTOCOL_VERSION: u16 = 20;
+/// 21: built-in combat modes list (`Credentials::combat_modes`) and
+/// `Refusal::CombatModes` (code 18).
+pub const PROTOCOL_VERSION: u16 = 21;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -99,6 +101,13 @@ pub const MAX_TEXT: usize = 128;
 pub const MAX_REFUSAL_GROUP_TEXT: usize = 96;
 /// The most games a `Credentials` names.
 pub const MAX_GAMES: usize = 4;
+/// The most built-in combat modes a `Credentials` or `Refusal::CombatModes` names.
+pub const MAX_COMBAT_MODES: usize = 8;
+/// The longest built-in combat mode id encoded in `Refusal::CombatModes` so
+/// worst-case `Deny` fits inside `MAX_DATAGRAM`.
+pub const MAX_COMBAT_MODE_ID: usize = 48;
+/// The longest built-in combat mode version encoded in `Refusal::CombatModes`.
+pub const MAX_COMBAT_MODE_VERSION: usize = 16;
 /// The most client-only mod IDs reported in `Credentials` / `Lobby` / `Refusal`.
 pub const MAX_CLIENT_MODS: usize = 16;
 /// The most groups per game in a `Credentials`, and in a
@@ -735,6 +744,10 @@ pub struct Credentials {
     /// split out of `build` in protocol v19 so lobby mod sync can negotiate
     /// mismatched modded rule overlays without tripping a false build mismatch).
     pub rules_edition: u64,
+    /// Built-in native combat modes registered in this build as `(id, version)`
+    /// pairs (`CombatModeRegistry::mode_versions()`). Two peers with different
+    /// built-in mode lists cannot play together (`Refusal::CombatModes`).
+    pub combat_modes: Vec<(String, String)>,
     /// Whether this peer supports opt-in lobby/idle `.kjkmod` co-op sync.
     pub sync_capable: bool,
     /// The games the session needs, with their fingerprints.
@@ -749,11 +762,22 @@ pub struct Credentials {
 }
 
 impl Credentials {
+    /// Returns these credentials stamped with the build's registered combat modes.
+    pub fn with_combat_modes(mut self, combat_modes: Vec<(String, String)>) -> Self {
+        self.combat_modes = combat_modes;
+        self
+    }
+
     /// Appends the credentials; fails over the limits (`MAX_GAMES`,
-    /// `MAX_GROUPS`, `MAX_TEXT`), which decode would refuse.
+    /// `MAX_GROUPS`, `MAX_COMBAT_MODES`, `MAX_TEXT`), which decode would refuse.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), WireError> {
         let long = [self.build.as_str(), self.name.as_str()]
             .into_iter()
+            .chain(
+                self.combat_modes
+                    .iter()
+                    .flat_map(|(id, version)| [id.as_str(), version.as_str()]),
+            )
             .chain(self.games.iter().map(|game| game.game.as_str()))
             .chain(
                 self.games
@@ -768,6 +792,7 @@ impl Credentials {
                 max: MAX_TEXT,
             });
         }
+        limit("combat_modes", self.combat_modes.len(), MAX_COMBAT_MODES)?;
         limit("games", self.games.len(), MAX_GAMES)?;
         for game in &self.games {
             limit("groups", game.groups.len(), MAX_GROUPS)?;
@@ -779,6 +804,11 @@ impl Credentials {
         }
         put_text(out, &self.build);
         put_u64(out, self.rules_edition);
+        put_varint(out, self.combat_modes.len() as u64);
+        for (id, version) in &self.combat_modes {
+            put_text(out, id);
+            put_text(out, version);
+        }
         out.push(u8::from(self.sync_capable));
         put_text(out, &self.name);
         match self.reconnect {
@@ -827,6 +857,13 @@ impl Credentials {
     pub fn decode(input: &mut Reader<'_>) -> Result<Credentials, WireError> {
         let build = input.text("build")?;
         let rules_edition = input.u64("rules_edition")?;
+        let mode_count = input.count("combat_modes", MAX_COMBAT_MODES)?;
+        let mut combat_modes = Vec::with_capacity(mode_count);
+        for _ in 0..mode_count {
+            let id = input.text("combat mode id")?;
+            let version = input.text("combat mode version")?;
+            combat_modes.push((id, version));
+        }
         let sync_capable = match input.u8("sync_capable")? {
             0 => false,
             1 => true,
@@ -872,6 +909,7 @@ impl Credentials {
         Ok(Credentials {
             build,
             rules_edition,
+            combat_modes,
             sync_capable,
             games,
             name,
@@ -901,6 +939,12 @@ impl Credentials {
             return Err(Refusal::Build {
                 host: host.build.clone(),
                 here: here.build.clone(),
+            });
+        }
+        if host.combat_modes != here.combat_modes {
+            return Err(Refusal::CombatModes {
+                host: host.combat_modes.clone(),
+                here: here.combat_modes.clone(),
             });
         }
         if host.rules_edition != here.rules_edition {
@@ -1004,6 +1048,11 @@ pub enum Refusal {
     /// The joining player needs mods synced from the host, but the host is in
     /// active gameplay (`.kjkmod` co-op sync is strictly lobby/idle only).
     SyncUnavailable,
+    /// Built-in combat mode lists differ between host and peer (protocol v21).
+    CombatModes {
+        host: Vec<(String, String)>,
+        here: Vec<(String, String)>,
+    },
 }
 
 impl Refusal {
@@ -1145,6 +1194,21 @@ impl Refusal {
                 put_u64(out, *here);
             }
             Refusal::SyncUnavailable => out.push(17),
+            Refusal::CombatModes { host, here } => {
+                out.push(18);
+                for list in [host, here] {
+                    let list = &list[..list.len().min(MAX_COMBAT_MODES)];
+                    put_varint(out, list.len() as u64);
+                    for (id, version) in list {
+                        let id = clip_to(id, MAX_COMBAT_MODE_ID);
+                        put_varint(out, id.len() as u64);
+                        out.extend_from_slice(id.as_bytes());
+                        let version = clip_to(version, MAX_COMBAT_MODE_VERSION);
+                        put_varint(out, version.len() as u64);
+                        out.extend_from_slice(version.as_bytes());
+                    }
+                }
+            }
         }
     }
 
@@ -1222,6 +1286,36 @@ impl Refusal {
                 here: input.u64("client rules_edition")?,
             },
             17 => Refusal::SyncUnavailable,
+            18 => {
+                let mut read_list =
+                    |what: &'static str| -> Result<Vec<(String, String)>, WireError> {
+                        let count = input.count(what, MAX_COMBAT_MODES)?;
+                        let mut modes = Vec::with_capacity(count);
+                        for _ in 0..count {
+                            let id = input.text("combat mode id")?;
+                            if id.len() > MAX_COMBAT_MODE_ID {
+                                return Err(WireError::Limit {
+                                    what: "combat mode id",
+                                    len: id.len(),
+                                    max: MAX_COMBAT_MODE_ID,
+                                });
+                            }
+                            let version = input.text("combat mode version")?;
+                            if version.len() > MAX_COMBAT_MODE_VERSION {
+                                return Err(WireError::Limit {
+                                    what: "combat mode version",
+                                    len: version.len(),
+                                    max: MAX_COMBAT_MODE_VERSION,
+                                });
+                            }
+                            modes.push((id, version));
+                        }
+                        Ok(modes)
+                    };
+                let host = read_list("host combat modes")?;
+                let here = read_list("client combat modes")?;
+                Refusal::CombatModes { host, here }
+            }
             got => {
                 return Err(WireError::Kind {
                     what: "refusal",
@@ -1325,6 +1419,25 @@ impl fmt::Display for Refusal {
                 f,
                 "the host is currently in active gameplay; mod sync is only available while the host is in the lobby or idle"
             ),
+            Refusal::CombatModes { host, here } => {
+                let format_list = |modes: &[(String, String)]| {
+                    if modes.is_empty() {
+                        "none".to_string()
+                    } else {
+                        modes
+                            .iter()
+                            .map(|(id, version)| format!("{id} ({version})"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                };
+                write!(
+                    f,
+                    "the host build includes combat modes [{}], this build includes [{}]",
+                    format_list(host),
+                    format_list(here)
+                )
+            }
         }
     }
 }

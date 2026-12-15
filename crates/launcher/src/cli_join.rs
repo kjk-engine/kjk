@@ -133,6 +133,7 @@ pub(crate) fn run(
         status: &|_| {},
         profile,
         bake,
+        combat_modes: crate::builtin_combat_modes(),
     };
     // The host's module is known once it answers: the screen shows none.
     launch(

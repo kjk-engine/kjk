@@ -18,7 +18,7 @@ use super::SimWorld;
 use crate::action::Action;
 use crate::combat::Sheet;
 use crate::combat::bar::FeatLine;
-use crate::combat::picks::{Melee, Picks, Shown};
+use crate::combat::picks::{Melee, Picks, PicksWire as _, Shown};
 use crate::combat::saber::{Kit, Style};
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, Weapon, feats};
 use crate::combat::specials::Special;

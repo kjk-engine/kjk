@@ -1,0 +1,26 @@
+[package]
+name = "combat_rtwp"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Classic KOTOR real-time-with-pause combat rules."
+
+[features]
+# Enables the `SimV7Host` mock adapter used by unit tests in `approved_tests`.
+mock-host = []
+
+[dependencies]
+bevy_ecs.workspace = true
+collision.workspace = true
+combat_api.workspace = true
+combat_rules.workspace = true
+combat_rtwp_types.workspace = true
+mod_abi.workspace = true
+rules.workspace = true
+sim_core.workspace = true
+sim_world.workspace = true
+
+[lints]
+workspace = true

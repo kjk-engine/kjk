@@ -16,6 +16,7 @@ fn read(relative: &str) -> String {
 /// are the pinned ones. Run with `--nocapture` to print the whole table.
 #[test]
 fn sim_area_edges() {
+    approved_tests::init_stage_plugins();
     let areas = Areas::parse(&read(AREAS_FILE)).expect("the table of areas is valid");
     let names = areas.names();
     let source = approved_tests::workspace().join(SIM_SOURCE);
@@ -87,6 +88,7 @@ fn made_up_areas() -> Areas {
 /// have, and a loop of imports.
 #[test]
 fn sim_area_counter() {
+    approved_tests::init_stage_plugins();
     // Each case is a file, its text, and either the other areas it refers
     // to with whether it has a glob import, or a part of the error.
     type Expected = Result<(&'static [&'static str], bool), &'static str>;
@@ -227,6 +229,7 @@ fn sim_area_counter() {
 /// that two entries match.
 #[test]
 fn sim_area_table() {
+    approved_tests::init_stage_plugins();
     let areas = made_up_areas();
     let without_walk = sim_areas::census(&areas, &made_up_crate("walk.rs", None));
     let problems = without_walk.expect_err("the entry walk matches no file");
@@ -252,6 +255,7 @@ fn sim_area_table() {
 /// and names each kind of wrong pin.
 #[test]
 fn sim_area_pins() {
+    approved_tests::init_stage_plugins();
     let areas = made_up_areas();
     let names = areas.names();
     let mut files = made_up_crate("walk.rs", Some("use crate::combat::Sheet;"));

@@ -5,7 +5,6 @@
 //!
 //! Covers every case of design doc Part 5, Section 1.9, Section 6.3, and Section 9.7.
 
-#[cfg(feature = "wasm")]
 mod classic_mock;
 
 use std::collections::BTreeMap;
@@ -57,26 +56,23 @@ fn seat_body_in(snap: &Snapshot, seat: Seat) -> SimId {
 }
 
 /// Manifest parsing of `[components.<name>].lifetime` (`entity`, `area`, `game`)
-/// and verification of both Classic KOTOR packages.
+/// and verification of the built-in Classic KOTOR mode's component lifetimes.
 #[test]
 fn manifest_component_lifetimes_parse_and_classic_packages_declare_them() {
-    let ws = approved_tests::workspace();
-    for rel in [
-        "mods/kotor-classic-rtwp/mod.toml",
-        "mods/kotor-classic-rtwp-k1/mod.toml",
-    ] {
-        let m = ModManifest::from_file(&ws.join(rel)).expect("classic manifest parses");
-        let lt = |id: &str| {
-            m.components
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| c.lifetime)
-                .unwrap_or_else(|| panic!("{rel} missing component {id}"))
-        };
-        assert_eq!(lt("rtwp_actor"), ModComponentLifetime::Entity, "{rel}");
-        assert_eq!(lt("rtwp_hud_sync"), ModComponentLifetime::Entity, "{rel}");
-        assert_eq!(lt("rtwp_party"), ModComponentLifetime::Area, "{rel}");
-    }
+    approved_tests::init_stage_plugins();
+    use combat_api::ComponentLifetime;
+
+    let desc = combat_rtwp::ClassicMode::default().description();
+    let lt = |id: &str| {
+        desc.components
+            .iter()
+            .find(|c| c.component_id == id)
+            .map(|c| c.lifetime)
+            .unwrap_or_else(|| panic!("ClassicMode missing component {id}"))
+    };
+    assert_eq!(lt("rtwp_actor"), ComponentLifetime::Entity);
+    assert_eq!(lt("rtwp_hud_sync"), ComponentLifetime::Entity);
+    assert_eq!(lt("rtwp_party"), ComponentLifetime::Area);
 
     let ok_toml = r#"
 [mod]
@@ -205,7 +201,7 @@ fn area_level(
     with_hostile: bool,
     mods: Option<Arc<dyn ModHooks>>,
 ) -> Level {
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving module")).clone();
     data.name = module_name.into();
     data.game = "k1".into();
@@ -246,6 +242,7 @@ fn area_level(
 /// row of that mod regardless of lifetime.
 #[test]
 fn lifetimes_across_area_change_and_mode_off() {
+    approved_tests::init_stage_plugins();
     let mods: Arc<dyn ModHooks> = Arc::new(LifetimeTestMod);
     let level_a = area_level("mod_a", true, false, Some(mods.clone()));
     let level_b = area_level("mod_b", false, false, Some(mods));
@@ -375,6 +372,7 @@ fn lifetimes_across_area_change_and_mode_off() {
 ///   exact same snapshot keep `rtwp_party`, `rtwp_actor`, `game_wide`, pause, and `ModPauseState`.
 #[test]
 fn save_load_resets_area_and_classic_pause_while_realtime_and_late_join_preserve() {
+    approved_tests::init_stage_plugins();
     let mods: Arc<dyn ModHooks> = Arc::new(LifetimeTestMod);
     let level = area_level("mod_save", false, false, Some(mods));
 
@@ -483,6 +481,31 @@ fn save_load_resets_area_and_classic_pause_while_realtime_and_late_join_preserve
         "realtime save load MUST keep the saved pause"
     );
 
+    // --- B2. Save with active built-in Classic mode is refused when a build lacks it ---
+    let mut builtin_snap = classic_snap.clone();
+    builtin_snap.active_sim_modes = vec![combat_rtwp::MOD_INDEX];
+    for sec in &mut builtin_snap.authority_components {
+        sec.mod_id = combat_rtwp::MOD_ID.to_string();
+    }
+    let builtin_save = Save {
+        snapshot: builtin_snap,
+        ..save.clone()
+    };
+    let level_without_classic = area_level("mod_save", false, false, None);
+    let missing_err = builtin_save
+        .world_with_rules(
+            &level_without_classic,
+            1,
+            None,
+            Arc::new(rules::RuleBook::defaults()),
+        )
+        .err()
+        .expect("save with active built-in Classic mode must be refused without Classic");
+    assert!(
+        missing_err.contains(combat_rtwp::MOD_ID),
+        "missing built-in mode error should name the mode: {missing_err}"
+    );
+
     // --- C1. Late join (`SimWorld::from_snapshot_with_rules`) keeps EVERYTHING ---
     let mut late_join = SimWorld::from_snapshot_with_rules(
         &classic_snap,
@@ -543,7 +566,6 @@ fn save_load_resets_area_and_classic_pause_while_realtime_and_late_join_preserve
     );
 }
 
-#[cfg(feature = "wasm")]
 mod wasm_tests {
     use super::*;
     use classic_mock::*;
@@ -553,8 +575,8 @@ mod wasm_tests {
     /// get a round and cleanup, also when the mode turns on with all 81 in a fight!
     #[test]
     fn eighty_one_combatants_paging_mode_on_rounds_and_cleanup() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        approved_tests::init_stage_plugins();
+        let mut guest = load_sim_guest();
         let mut host = MockSimHost::new();
 
         // Actor 1: party leader at origin.
@@ -636,8 +658,10 @@ mod wasm_tests {
 
     /// Direct WASM probe of `list_active_combatants_from` returning the exact
     /// total across pages of 64 (0..64 -> 81, 64..128 -> 81, 81..145 -> 81).
+    #[cfg(feature = "wasm")]
     #[test]
     fn list_active_combatants_from_pages_return_exact_total() {
+        approved_tests::init_stage_plugins();
         use wasm_encoder::{
             CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection,
             ImportSection, Instruction, MemorySection, MemoryType, Module, TypeSection, ValType,
@@ -784,6 +808,7 @@ mod wasm_tests {
         module.section(&code);
 
         let bytes = module.finish();
+        use wasm_host::{Guest, GuestHandle, Host, WasmCombatTick, validate};
         let wasm_host = Host::with_cache(None).expect("host");
         let validated = validate("test.paging", &bytes).expect("valid paging wasm");
         let guest = Guest::load_with(&wasm_host, &validated, &[]).expect("load paging wasm");
@@ -818,51 +843,22 @@ mod wasm_tests {
     /// nor delayed (5s door delay), because `rtwp_party` has `lifetime = "area"`.
     #[test]
     fn enemy_sighted_after_area_change_is_neither_skipped_nor_delayed() {
-        let Some(art) = built() else { return };
-        let solved = vec![SolvedMod {
-            manifest: ModManifest::from_file(&art.k1_root.join("mod.toml")).expect("k1 manifest"),
-            root: art.k1_root.clone(),
-            profile_index: None,
-        }];
-        let indices = record::sim_mod_indices(&solved);
-        let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-        let components =
-            mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-        let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
-        let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-        let mut book = rules::RuleBook::defaults();
-        book.apply_mod_toml(
-            &std::fs::read_to_string(art.k1_root.join("rules/rtwp.toml")).expect("rules"),
-            MOD_ID,
-        )
-        .expect("apply rules");
-        let compiled: Arc<dyn ModHooks> = Arc::new(
-            mod_hooks::hooks_of_full(
-                &book,
-                &modules,
-                &|_, _| None,
-                [0xF9; 32],
-                &inputs,
-                &components,
-            )
-            .expect("hooks")
-            .with_state_metadata(kv, Vec::new())
-            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-        );
-
-        let level_a = area_level("area_a", false, true, Some(compiled.clone()));
-        let level_b = area_level("area_b", false, true, Some(compiled));
+        approved_tests::init_stage_plugins();
+        let classic_modes = classic_mock::classic_registry();
+        let level_a =
+            area_level("area_a", false, true, None).with_combat_modes(classic_modes.clone());
+        let level_b = area_level("area_b", false, true, None).with_combat_modes(classic_modes);
         let mut world = SimWorld::new(WorldConfig::one_seat(), level_a).expect("world A");
         let pc = seat_body_in(&world.snapshot(), Seat(0));
 
         // Turn Classic mode ON (keep autopause_enemy_sighted = true).
-        step_at(&mut world, 1, &set_mode(0, true));
+        step_at(&mut world, 1, &set_mode(combat_rtwp::MOD_INDEX, true));
         // Seed `rtwp_party` with an active 10-second enemy-seen window AND 5-second
         // door delay (representing having just spotted an enemy and opened a door
         // right before crossing an area transition!).
         let party_table = world
             .mod_components()
-            .index_of(0, 2)
+            .index_of(u32::from(combat_rtwp::MOD_INDEX), 2)
             .expect("rtwp_party table");
         let now_ms = world.snapshot().time_ms;
         let mut mem = vec![0u8; 48];

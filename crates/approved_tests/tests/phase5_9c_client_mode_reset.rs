@@ -41,6 +41,7 @@ fn probed<N: AsRef<str>>(what: &str, checks: &[(N, Result<String, String>)], at_
 /// existing flags.
 #[test]
 fn view_abi_mode_changed_flag_is_distinct() {
+    approved_tests::init_stage_plugins();
     let existing = frame_flags::PAUSED
         | frame_flags::TALKING
         | frame_flags::CAMERA_TAKEN
@@ -60,6 +61,7 @@ fn view_abi_mode_changed_flag_is_distinct() {
 /// ticks and fires on the first running step, then clears.
 #[test]
 fn stealth_latch_survives_pause_until_running_step() {
+    approved_tests::init_stage_plugins();
     let mut latch = StealthToggleLatch::default();
     latch.request_toggle();
     // Paused ticks do not call `next_bit`; on the first running tick it fires once.
@@ -75,6 +77,9 @@ fn stealth_latch_survives_pause_until_running_step() {
 #[cfg(feature = "rig")]
 #[test]
 fn client_mode_reset_and_gates_headless_bevy() {
-    let checks = kjk_game::combat_modes::client_mode_reset_probes();
-    probed("client mode reset", &checks, 8);
+    approved_tests::init_stage_plugins();
+    let mut checks = kjk_game::combat_modes::client_mode_reset_probes();
+    checks.extend(game_action_hud::mode_gate_probes());
+    checks.extend(game_rtwp_hud::mode_reset_probes());
+    probed("client mode reset", &checks, 9);
 }

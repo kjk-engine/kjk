@@ -10,8 +10,8 @@ use sim::hooks::{
     ActionCtx, CmdKind, EffectCmd, EffectCmds, HookKey, Hooks, ModAction, ModInputRange,
 };
 use sim::{
-    Command, Level, Recorder, Recording, Seat, SimWorld, StepReason, TickInput, TickRate,
-    WorldConfig, step,
+    Command, Recorder, Recording, Seat, SimWorld, StepReason, TickInput, TickRate, WorldConfig,
+    step,
 };
 
 fn manifest_with_inputs(id: &str, name: &str, inputs_toml: &str) -> record::SolvedMod {
@@ -31,6 +31,7 @@ fn manifest_with_inputs(id: &str, name: &str, inputs_toml: &str) -> record::Solv
 /// refused with a message naming the mods. (proposed 2026-12-07, awaiting approval)
 #[test]
 fn mod_held_input_cap_48_is_enforced_and_names_mods() {
+    approved_tests::init_stage_plugins();
     let make_held = |prefix: &str, count: usize| {
         let mut s = String::new();
         for i in 0..count {
@@ -79,8 +80,9 @@ fn mod_held_input_cap_48_is_enforced_and_names_mods() {
 /// (proposed 2026-12-07, awaiting approval)
 #[test]
 fn command_extra_round_trips_across_encodings() {
+    approved_tests::init_stage_plugins();
     let extra_bits: u64 = (1u64 << 16) | (1u64 << 37) | (1u64 << 63);
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
     let start = world.snapshot();
     let rate = TickRate::default();
@@ -161,6 +163,7 @@ fn command_extra_round_trips_across_encodings() {
 /// breaks. (proposed 2026-12-07, awaiting approval)
 #[test]
 fn mod_action_wire_dispatch_and_pause_rules() {
+    approved_tests::init_stage_plugins();
     // 64-byte payload round-trips cleanly via Recording encode/decode.
     let payload64: Vec<u8> = (0u8..64).collect();
     let action = Action::Mod {
@@ -168,7 +171,7 @@ fn mod_action_wire_dispatch_and_pause_rules() {
         tag: 42,
         payload: payload64,
     };
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
     let start = world.snapshot();
     let rate = TickRate::default();
@@ -313,6 +316,7 @@ fn mod_action_wire_dispatch_and_pause_rules() {
 /// (proposed 2026-12-07, awaiting approval)
 #[test]
 fn controls_screen_lists_and_rebinds_mod_keys() {
+    approved_tests::init_stage_plugins();
     use ui::intent::Intent;
     use ui::screen::Screen;
     use ui::screens::key_mapping::{KeyEntry, KeyMapping};
@@ -490,6 +494,7 @@ mod wasm_tests {
     /// (proposed 2026-12-07, awaiting approval)
     #[test]
     fn missing_or_wrong_abi_version_is_refused() {
+        approved_tests::init_stage_plugins();
         let missing = held_move_guest(None);
         let err = match validate("old-mod", &missing) {
             Ok(_) => panic!("missing kjk_abi_version must be refused"),
@@ -521,6 +526,7 @@ mod wasm_tests {
     /// bit (bit 17) triggers only mod 1. (proposed 2026-12-07, awaiting approval)
     #[test]
     fn wasm_held_input_isolation_between_mods() {
+        approved_tests::init_stage_plugins();
         let host = Host::with_cache(None).expect("host");
         let bytes = held_move_guest(Some(ABI_VERSION as i32));
         let v0 = validate("mod-0", &bytes).expect("v0");
@@ -603,7 +609,8 @@ mod wasm_tests {
 #[cfg(feature = "rig")]
 #[test]
 fn mod_cast_merges_with_action_bar_and_cross_modifier_precedence() {
-    use kjk_game::bar_view::{BarUse, merge_bar_use};
+    approved_tests::init_stage_plugins();
+    use kjk_game::hud_api::{BarUse, merge_bar_use};
 
     // Finding 4: merging an action bar slot into a BarUse already carrying a
     // mod cast keeps the mod cast's force power AND combines buttons/holds.

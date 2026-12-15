@@ -1,0 +1,750 @@
+[chapter]
+title = "Classic Combat Rules"
+order = 89
+summary = "These rules apply when the session uses Classic KOTOR combat instead of real-time combat. They govern combat rounds, attack and damage rolls, active feats, party auras, and automatic pauses."
+detail = """
+Classic combat plays out in fixed-length rounds with d20 attack rolls and a
+4-slot action queue per character. Every character fights on its own round
+clock, and melee opponents stagger their rounds so their swings alternate.
+These rules apply only while the Classic combat mode is active.
+"""
+
+[rounds]
+title = "Rounds and Timing"
+summary = "Each character acts once every {rtwp.rounds.round_ms:s}, with its blows delivered across the first {rtwp.rounds.swing_ms:s} of the round."
+
+[rounds.round_ms]
+name = "Combat Round Length"
+type = "u64"
+value = 3000
+unit = "ms"
+range = [500, 60000]
+summary = "One Classic combat round lasts {rtwp.rounds.round_ms:s}."
+detail = "When a character begins an action, the mode schedules all blows of that round and starts the next round once this interval has passed."
+source = "KOTOR and KOTOR 2 combat round clock (3.0 seconds)"
+see = "combat_rtwp::Rules::round_ms"
+
+[rounds.swing_ms]
+name = "Round Swing Window"
+type = "u32"
+value = 1500
+unit = "ms"
+range = [250, 30000]
+summary = "The blows of one Classic combat round land spread across the first {rtwp.rounds.swing_ms:s} of the round."
+detail = "Multiple attacks in a round are spaced evenly inside this window, aligned to the combat animation's first hit moment."
+source = "KOTOR and KOTOR 2 half-round animation window (1.5 seconds)"
+see = "combat_rtwp::d20::roll_round"
+
+[rounds.stagger_ms]
+name = "Melee Duel Stagger"
+type = "u64"
+value = 1500
+unit = "ms"
+range = [0, 30000]
+summary = "When two characters fight each other in melee, the second character waits {rtwp.rounds.stagger_ms:s} after the first character's round begins."
+detail = "Staggering melee opponents by half a round makes their attack animations alternate instead of colliding on the same tick."
+source = "KOTOR and KOTOR 2 melee duel round stagger (1.5 seconds)"
+see = "combat_rtwp::rounds::start_attack"
+
+[rounds.combat_hold_ms]
+name = "Combat State Hold"
+type = "u64"
+value = 3500
+unit = "ms"
+range = [0, 600000]
+summary = "A character stays in the combat state for {rtwp.rounds.combat_hold_ms:s} after its latest combat round starts."
+detail = "Each 3-second round refreshes the timer, and the character leaves combat shortly after the final killing blow."
+source = "KOTOR and KOTOR 2 combat state expiry after the final round"
+see = "combat_rtwp::Rules::combat_hold_ms"
+
+[rounds.apr_cap_k1]
+name = "Maximum Attacks per Round in KOTOR 1"
+type = "u8"
+value = 5
+unit = "count"
+range = [1, 6]
+summary = "In KOTOR 1, a character makes at most {rtwp.rounds.apr_cap_k1:bare} attacks in a single combat round."
+detail = "Extra attacks from dual wielding, Flurry, Rapid Shot, and Force Speed stop adding swings once this cap is reached."
+source = "KOTOR 1 combat round attack limit"
+see = "combat_rtwp::d20::attacks"
+
+[rounds.apr_cap_tsl]
+name = "Maximum Attacks per Round in KOTOR 2"
+type = "u8"
+value = 6
+unit = "count"
+range = [1, 6]
+summary = "In KOTOR 2, a character makes at most {rtwp.rounds.apr_cap_tsl:bare} attacks in a single combat round."
+detail = "KOTOR 2 raises the attack limit by one swing so Juyo and Master Speed can stack with dual wielding and Flurry."
+source = "KOTOR 2 combat round attack limit"
+see = "combat_rtwp::d20::attacks"
+
+[rounds.out_of_sight_chase_m]
+name = "Out of Sight Chase Range"
+type = "f32"
+value = 1.0
+unit = "m"
+range = [0.1, 10.0]
+summary = "When a character chases a target it cannot see, its navigation goal approaches within {rtwp.rounds.out_of_sight_chase_m:bare} meter of the target."
+detail = "The round clock stops the chase as soon as the character gains line of sight within weapon range."
+source = "Classic combat navigation chase goal"
+see = "combat_rtwp::rounds::start_attack"
+
+[rounds.nav_patience]
+name = "Navigation Start Patience"
+type = "u8"
+value = 10
+unit = "ticks"
+range = [1, 100]
+summary = "A character waits up to {rtwp.rounds.nav_patience:bare} simulation ticks for an ordered walk to start moving before treating the walk as stalled."
+detail = "Clearing a stalled navigation flag lets the round clock issue a fresh movement order on the next tick."
+source = "Classic combat navigation watchdog"
+see = "combat_rtwp::queue::follow_nav"
+
+[pauses]
+title = "Automatic Pauses and Targeting"
+summary = "Classic combat watches for nearby enemies within {rtwp.pauses.enemy_sighted_pause_m:bare} meters and re-acquires targets within {rtwp.pauses.enemy_sighted_m:bare} meters."
+
+[pauses.enemy_sighted_m]
+name = "Auto-Target Search Range"
+type = "f32"
+value = 20.0
+unit = "m"
+range = [0.0, 200.0]
+summary = "When a character's target falls, the character picks the nearest visible enemy within {rtwp.pauses.enemy_sighted_m:bare} meters."
+detail = "Only living, hostile, non-stealthed characters with line of sight qualify as the next automatic target."
+source = "KOTOR and KOTOR 2 combat auto-target range"
+see = "combat_rtwp::Rules::sighted_cm"
+
+[pauses.enemy_sighted_pause_m]
+name = "Enemy Sighted Pause Range"
+type = "f32"
+value = 30.0
+unit = "m"
+range = [0.0, 200.0]
+summary = "The Enemy Sighted pause triggers when a player-controlled character out of combat sees a hostile enemy strictly closer than {rtwp.pauses.enemy_sighted_pause_m:bare} meters."
+detail = "In KOTOR 1, detected mines also use this distance for the Mine Sighted pause."
+source = "KOTOR 1 Enemy Sighted check (strictly less than 30 meters)"
+see = "combat_rtwp::sighted::sight"
+
+[pauses.enemy_seen_ms]
+name = "Enemy Sighted Memory"
+type = "u64"
+value = 10000
+unit = "ms"
+range = [0, 600000]
+summary = "After seeing an enemy, the party suppresses repeat Enemy Sighted pauses until no enemy has been visible for {rtwp.pauses.enemy_seen_ms:s}."
+detail = "Leaving combat or entering a conversation clears this memory so a newly sighted enemy pauses the game again."
+source = "KOTOR 1 party enemy-sighted cooldown (10 seconds)"
+see = "combat_rtwp::sighted::tick"
+
+[pauses.door_delay_ms]
+name = "Door Action Pause Delay Window"
+type = "u64"
+value = 5000
+unit = "ms"
+range = [0, 60000]
+summary = "Opening, unlocking, or bashing a door delays the next Enemy Sighted, Mine Sighted, Target Changed, or Menu Used pause for {rtwp.pauses.door_delay_ms:s}."
+detail = "A pause triggered inside this window is held instead of firing immediately while the door swings open."
+source = "KOTOR 1 door-action autopause deferral window (5 seconds)"
+see = "combat_rtwp::sighted::tick"
+
+[pauses.door_recheck_ms]
+name = "Held Door Pause Recheck Delay"
+type = "u64"
+value = 1000
+unit = "ms"
+range = [0, 60000]
+summary = "An automatic pause held back by a door action fires {rtwp.pauses.door_recheck_ms:s} later if no player-controlled character is in combat."
+detail = "If a player-controlled character enters combat before the recheck expires, the held pause is dropped."
+source = "KOTOR 1 door-action autopause recheck delay (1 second)"
+see = "combat_rtwp::sighted::raise_or_hold"
+
+[rolls]
+title = "Attack, Defense, and Damage"
+summary = "These rules govern attack caps, close-range bonuses, sneak attacks, deflection, Strength damage shares, and difficulty scaling in Classic combat."
+
+[rolls.max_blow_damage]
+name = "Maximum Single Blow Damage"
+type = "i32"
+value = 999
+unit = "HP"
+range = [1, 100000]
+summary = "No single weapon blow in Classic combat deals more than {rtwp.rolls.max_blow_damage:bare} vitality points of damage."
+detail = "Final mitigated blow damage is clamped to this ceiling before it is sent to the simulation."
+source = "KOTOR and KOTOR 2 combat damage cap"
+see = "combat_rtwp::rounds::deliver_blow"
+
+[rolls.ranged_close_m]
+name = "Ranged Close-Range Distance in KOTOR 1"
+type = "f32"
+value = 5.0
+unit = "m"
+range = [0.0, 100.0]
+summary = "In KOTOR 1, a ranged attack receives the close-range bonus when the target stands at most {rtwp.rolls.ranged_close_m:bare} meters away."
+detail = "Distance is measured in three dimensions between attacker and target."
+source = "KOTOR 1 ranged close-proximity bonus distance (5 meters)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[rolls.ranged_close_tsl_m]
+name = "Ranged Close-Range Distance in KOTOR 2"
+type = "f32"
+value = 5.0
+unit = "m"
+range = [0.0, 100.0]
+summary = "In KOTOR 2, a ranged attack receives the close-range bonus when the target stands at most {rtwp.rolls.ranged_close_tsl_m:bare} meters away."
+detail = "Distance is measured in three dimensions between attacker and target."
+source = "KOTOR 2 ranged close-proximity bonus distance (5 meters)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[rolls.sneak_range_m]
+name = "Ranged Sneak Attack Range"
+type = "f32"
+value = 10.0
+unit = "m"
+range = [0.0, 100.0]
+summary = "A ranged sneak attack applies only when the target stands at most {rtwp.rolls.sneak_range_m:bare} meters away."
+detail = "Melee sneak attacks do not use this limit because melee reach is already shorter."
+source = "KOTOR and KOTOR 2 sneak attack maximum range (10 meters)"
+see = "combat_rtwp::d20::sneak_eligible"
+
+[rolls.sneak_facing_deg]
+name = "Sneak Attack Rear Angle"
+type = "f32"
+value = 45.0
+unit = "°"
+range = [0.0, 90.0]
+summary = "An attacker standing more than {rtwp.rolls.sneak_facing_deg} off the target's facing direction qualifies for a flanking sneak attack."
+detail = "The facing check applies in both KOTOR 1 and KOTOR 2 alongside stealth and debilitated targets."
+source = "KOTOR and KOTOR 2 sneak attack flanking half-angle (45 degrees)"
+see = "combat_rtwp::d20::behind_target"
+
+[rolls.dodge_cap]
+name = "Dodge Bonus Cap"
+type = "i32"
+value = 10
+unit = "points"
+range = [0, 100]
+summary = "Dodge Defense bonuses from effects stack up to {rtwp.rolls.dodge_cap:bare} points in both games."
+detail = "Negative dodge penalties are not capped and apply in full."
+source = "KOTOR and KOTOR 2 dodge Defense bonus limit (+10)"
+see = "combat_rtwp::d20::defense_against"
+
+[rolls.crit_confirm_juyo_bonus_tsl]
+name = "Juyo Critical Confirmation Bonus"
+type = "i32"
+value = 4
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, Form VII Juyo adds {rtwp.rolls.crit_confirm_juyo_bonus_tsl:bare} points to critical hit confirmation rolls while wielding a lightsaber."
+detail = "This bonus applies only to the confirmation roll and not to the initial attack roll."
+source = "KOTOR 2 Form VII Juyo rules"
+see = "combat_rtwp::forms_tsl::crit_confirm_bonus"
+
+[rolls.strength_offhand_share]
+name = "Off-Hand Strength Damage Share"
+type = "i32"
+value = 50
+unit = "%"
+range = [0, 200]
+summary = "In KOTOR 2, an off-hand melee attack adds {rtwp.rolls.strength_offhand_share} of the character's positive Strength modifier to damage."
+detail = "A negative Strength modifier applies in full rather than being halved."
+source = "KOTOR 2 off-hand Strength damage rule (50%)"
+see = "combat_rtwp::d20::roll_damage"
+
+[rolls.strength_two_hand_share]
+name = "Two-Handed Strength Damage Share"
+type = "i32"
+value = 150
+unit = "%"
+range = [0, 300]
+summary = "In KOTOR 2, a single melee blade or two-handed weapon with an empty off-hand adds {rtwp.rolls.strength_two_hand_share} of the character's positive Strength modifier to damage."
+detail = "Stun batons do not receive this multiplier."
+source = "KOTOR 2 single-blade and two-handed Strength damage rule (150%)"
+see = "combat_rtwp::d20::roll_damage"
+
+[rolls.bbd_reflect_margin]
+name = "Blaster Bolt Reflection Margin"
+type = "i32"
+value = 6
+unit = "points"
+range = [0, 30]
+summary = "A deflected blaster bolt reflects back at the shooter when the deflection roll beats the attack total by at least {rtwp.rolls.bbd_reflect_margin:bare} points."
+detail = "This margin applies in both KOTOR 1 and KOTOR 2."
+source = "KOTOR and KOTOR 2 Blaster Bolt Deflection reflection threshold (+6)"
+see = "combat_rtwp::d20::try_deflect"
+
+[rolls.bbd_force_redirection_bonus_tsl]
+name = "Force Redirection Deflection Bonus"
+type = "i32"
+value = 3
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, active Force Redirection adds {rtwp.rolls.bbd_force_redirection_bonus_tsl:bare} points to every blaster bolt deflection roll."
+detail = "The bonus helps both stop incoming bolts and exceed the reflection margin."
+source = "KOTOR 2 Force Redirection rules (+3)"
+see = "combat_rtwp::d20::try_deflect"
+
+[rolls.attack_effect_cap_k1]
+name = "Attack Effect Bonus Cap in KOTOR 1"
+type = "i32"
+value = 20
+unit = "points"
+range = [0, 200]
+summary = "In KOTOR 1, weapon and effect attack bonuses cap at {rtwp.rolls.attack_effect_cap_k1:bare} points, and penalties cap separately at the same magnitude."
+detail = "Positive and negative attack effect totals are clamped independently before they are combined."
+source = "KOTOR 1 attack bonus effect cap (20)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[rolls.attack_effect_cap_tsl]
+name = "Attack Effect Bonus Cap in KOTOR 2"
+type = "i32"
+value = 60
+unit = "points"
+range = [0, 200]
+summary = "In KOTOR 2, weapon and effect attack bonuses cap at {rtwp.rolls.attack_effect_cap_tsl:bare} points, and penalties cap separately at the same magnitude."
+detail = "KOTOR 2 triples KOTOR 1's cap to accommodate high-level characters and upgrade bonuses."
+source = "KOTOR 2 attack bonus effect cap (60)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[rolls.damage_effect_cap_k1]
+name = "Damage Effect Bonus Cap in KOTOR 1"
+type = "i32"
+value = 36
+unit = "points"
+range = [0, 500]
+summary = "In KOTOR 1, miscellaneous damage effect bonuses cap at {rtwp.rolls.damage_effect_cap_k1:bare} points, and penalties cap separately at the same magnitude."
+detail = "Weapon base dice and Strength bonuses are added outside this cap."
+source = "KOTOR 1 damage effect cap (36)"
+see = "combat_rtwp::d20::roll_damage"
+
+[rolls.damage_effect_cap_tsl]
+name = "Damage Effect Bonus Cap in KOTOR 2"
+type = "i32"
+value = 108
+unit = "points"
+range = [0, 500]
+summary = "In KOTOR 2, miscellaneous damage effect bonuses cap at {rtwp.rolls.damage_effect_cap_tsl:bare} points, and penalties cap separately at the same magnitude."
+detail = "KOTOR 2 triples KOTOR 1's damage effect cap for epic-level gear and powers."
+source = "KOTOR 2 damage effect cap (108)"
+see = "combat_rtwp::d20::roll_damage"
+
+[rolls.misc_damage_crit_mult_k1]
+name = "Critical Multiplies Effect Damage in KOTOR 1"
+type = "bool"
+value = true
+summary = "In KOTOR 1, critical hits {rtwp.rolls.misc_damage_crit_mult_k1:can} multiply miscellaneous damage effect bonuses."
+detail = "When enabled, flat damage bonuses from effects scale with the weapon's critical multiplier."
+source = "KOTOR 1 critical damage calculation"
+see = "combat_rtwp::d20::roll_damage"
+
+[rolls.misc_damage_crit_mult_tsl]
+name = "Critical Multiplies Effect Damage in KOTOR 2"
+type = "bool"
+value = false
+summary = "In KOTOR 2, critical hits {rtwp.rolls.misc_damage_crit_mult_tsl:can} multiply miscellaneous damage effect bonuses."
+detail = "KOTOR 2 adds effect damage bonuses once after applying the critical multiplier."
+source = "KOTOR 2 critical damage calculation"
+see = "combat_rtwp::d20::roll_damage"
+
+[rolls.helpless_ac_penalty]
+name = "Helpless Defender Defense Penalty"
+type = "i32"
+value = 4
+unit = "points"
+range = [0, 20]
+summary = "A stunned, paralyzed, sleeping, knocked-down, or otherwise debilitated defender suffers a {rtwp.rolls.helpless_ac_penalty:bare}-point Defense penalty."
+detail = "The defender also loses its Dexterity bonus to Defense while debilitated."
+source = "KOTOR and KOTOR 2 helpless target Defense penalty (-4)"
+see = "combat_rtwp::d20::defense_against"
+
+[rolls.easy_min_pc_damage_pct]
+name = "Easy Difficulty Party Minimum Damage Weight"
+type = "u32"
+value = 50
+unit = "%"
+range = [0, 100]
+summary = "On Easy difficulty, a party member's weapon damage dice roll at least {rtwp.rolls.easy_min_pc_damage_pct} of each die's maximum value."
+detail = "This matches the Easy difficulty setting in diffsettings.2da."
+source = "KOTOR and KOTOR 2 diffsettings.2da Easy difficulty"
+see = "combat_rtwp::d20::roll_weapon_dice"
+
+[rolls.easy_max_npc_damage_pct]
+name = "Easy Difficulty Enemy Maximum Damage Weight"
+type = "u32"
+value = 50
+unit = "%"
+range = [0, 100]
+summary = "On Easy difficulty, an enemy's weapon damage dice roll at most {rtwp.rolls.easy_max_npc_damage_pct} of each die's maximum value."
+detail = "This matches the Easy difficulty setting in diffsettings.2da."
+source = "KOTOR and KOTOR 2 diffsettings.2da Easy difficulty"
+see = "combat_rtwp::d20::roll_weapon_dice"
+
+[feats]
+title = "Combat Feats"
+summary = "These rules specify the bonuses, penalties, and effect durations of Classic combat feats."
+
+[feats.ignore_pain_share_1]
+name = "Ignore Pain Rank 1 Reduction"
+type = "i32"
+value = 5
+unit = "%"
+range = [0, 100]
+summary = "In KOTOR 2, Ignore Pain I or Inner Strength I reduces incoming damage by {rtwp.feats.ignore_pain_share_1}."
+detail = "Ignore Pain and Inner Strength use the highest rank owned across both feat lines."
+source = "KOTOR 2 Ignore Pain I and Inner Strength I (5%)"
+see = "combat_rtwp::d20::mitigate"
+
+[feats.ignore_pain_share_2]
+name = "Ignore Pain Rank 2 Reduction"
+type = "i32"
+value = 10
+unit = "%"
+range = [0, 100]
+summary = "In KOTOR 2, Ignore Pain II or Inner Strength II reduces incoming damage by {rtwp.feats.ignore_pain_share_2}."
+detail = "Ignore Pain and Inner Strength use the highest rank owned across both feat lines."
+source = "KOTOR 2 Ignore Pain II and Inner Strength II (10%)"
+see = "combat_rtwp::d20::mitigate"
+
+[feats.ignore_pain_share_3]
+name = "Ignore Pain Rank 3 Reduction"
+type = "i32"
+value = 15
+unit = "%"
+range = [0, 100]
+summary = "In KOTOR 2, Ignore Pain III or Inner Strength III reduces incoming damage by {rtwp.feats.ignore_pain_share_3}."
+detail = "Ignore Pain and Inner Strength use the highest rank owned across both feat lines."
+source = "KOTOR 2 Ignore Pain III and Inner Strength III (15%)"
+see = "combat_rtwp::d20::mitigate"
+
+[feats.force_jump_attack_1]
+name = "Force Jump Rank 1 Attack Bonus"
+type = "i32"
+value = 0
+unit = "points"
+range = [0, 20]
+summary = "Force Jump I adds {rtwp.feats.force_jump_attack_1:bare} points to the opening attack roll after a leap."
+detail = "Rank 1 grants the leap itself and sneak-attack eligibility without an extra attack bonus."
+source = "KOTOR and KOTOR 2 Force Jump I (+0 attack)"
+see = "combat_rtwp::feats::force_jump_bonuses"
+
+[feats.force_jump_attack_2]
+name = "Force Jump Rank 2 Attack Bonus"
+type = "i32"
+value = 2
+unit = "points"
+range = [0, 20]
+summary = "Improved Force Jump adds {rtwp.feats.force_jump_attack_2:bare} points to the opening attack roll after a leap."
+detail = "The bonus applies to the first melee attack immediately following the Force Jump leap."
+source = "KOTOR and KOTOR 2 Improved Force Jump (+2 attack)"
+see = "combat_rtwp::feats::force_jump_bonuses"
+
+[feats.force_jump_attack_3]
+name = "Force Jump Rank 3 Attack Bonus"
+type = "i32"
+value = 4
+unit = "points"
+range = [0, 20]
+summary = "Master Force Jump adds {rtwp.feats.force_jump_attack_3:bare} points to the opening attack roll after a leap."
+detail = "The bonus applies to the first melee attack immediately following the Force Jump leap."
+source = "KOTOR and KOTOR 2 Master Force Jump (+4 attack)"
+see = "combat_rtwp::feats::force_jump_bonuses"
+
+[feats.force_jump_damage_1]
+name = "Force Jump Rank 1 Damage Bonus"
+type = "i32"
+value = 0
+unit = "points"
+range = [0, 50]
+summary = "Force Jump I adds {rtwp.feats.force_jump_damage_1:bare} points to the opening damage roll after a leap."
+detail = "Rank 1 grants the leap itself without extra flat weapon damage."
+source = "KOTOR and KOTOR 2 Force Jump I (+0 damage)"
+see = "combat_rtwp::feats::force_jump_bonuses"
+
+[feats.force_jump_damage_2]
+name = "Force Jump Rank 2 Damage Bonus"
+type = "i32"
+value = 2
+unit = "points"
+range = [0, 50]
+summary = "Improved Force Jump adds {rtwp.feats.force_jump_damage_2:bare} points to the opening damage roll after a leap."
+detail = "The damage bonus applies to the first melee strike of the Force Jump round."
+source = "KOTOR and KOTOR 2 Improved Force Jump (+2 damage)"
+see = "combat_rtwp::feats::force_jump_bonuses"
+
+[feats.force_jump_damage_3]
+name = "Force Jump Rank 3 Damage Bonus"
+type = "i32"
+value = 4
+unit = "points"
+range = [0, 50]
+summary = "Master Force Jump adds {rtwp.feats.force_jump_damage_3:bare} points to the opening damage roll after a leap."
+detail = "The damage bonus applies to the first melee strike of the Force Jump round."
+source = "KOTOR and KOTOR 2 Master Force Jump (+4 damage)"
+see = "combat_rtwp::feats::force_jump_bonuses"
+
+[feats.special_attack_defense_1]
+name = "Critical Strike Rank 1 Defense Penalty"
+type = "i32"
+value = 5
+unit = "points"
+range = [0, 50]
+summary = "Critical Strike and Sniper Shot lower the attacker's Defense by {rtwp.feats.special_attack_defense_1:bare} points during the round."
+detail = "The penalty applies as a temporary round modifier for {rtwp.feats.special_attack_defense_ms:s}."
+source = "KOTOR and KOTOR 2 Critical Strike and Sniper Shot (-5 Defense)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.special_attack_defense_2]
+name = "Critical Strike Rank 2 Defense Penalty"
+type = "i32"
+value = 5
+unit = "points"
+range = [0, 50]
+summary = "Improved Critical Strike and Improved Sniper Shot lower the attacker's Defense by {rtwp.feats.special_attack_defense_2:bare} points during the round."
+detail = "The penalty applies as a temporary round modifier for {rtwp.feats.special_attack_defense_ms:s}."
+source = "KOTOR and KOTOR 2 Improved Critical Strike and Improved Sniper Shot (-5 Defense)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.special_attack_defense_3]
+name = "Critical Strike Rank 3 Defense Penalty"
+type = "i32"
+value = 5
+unit = "points"
+range = [0, 50]
+summary = "Master Critical Strike and Master Sniper Shot lower the attacker's Defense by {rtwp.feats.special_attack_defense_3:bare} points during the round."
+detail = "The penalty applies as a temporary round modifier for {rtwp.feats.special_attack_defense_ms:s}."
+source = "KOTOR and KOTOR 2 Master Critical Strike and Master Sniper Shot (-5 Defense)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.special_attack_defense_ms]
+name = "Active Feat Defense Penalty Duration"
+type = "u64"
+value = 3000
+unit = "ms"
+range = [0, 60000]
+summary = "Defense penalties from active combat feats last {rtwp.feats.special_attack_defense_ms:s}."
+detail = "This duration covers Flurry, Rapid Shot, Critical Strike, and Sniper Shot defense penalties."
+source = "KOTOR and KOTOR 2 active feat one-round defense penalty (3.0 seconds)"
+see = "combat_rtwp::rounds::start_attack"
+
+[feats.stun_ms]
+name = "Critical Strike Stun Duration"
+type = "u64"
+value = 6000
+unit = "ms"
+range = [0, 30000]
+summary = "A failed Fortitude save against Critical Strike or Sniper Shot stuns the target for {rtwp.feats.stun_ms:s}."
+detail = "Only the first main-hand landed hit of a Critical Strike or Sniper Shot round tests for stun."
+source = "KOTOR and KOTOR 2 Critical Strike and Sniper Shot stun duration (6.0 seconds)"
+see = "combat_rtwp::rounds::deliver_blow"
+
+[feats.knockdown_ms]
+name = "Power Attack Critical Knockback Duration"
+type = "u64"
+value = 3000
+unit = "ms"
+range = [0, 30000]
+summary = "In KOTOR 2, a failed Fortitude save against a Power Attack or Power Blast critical hit knocks the target down for {rtwp.feats.knockdown_ms:s}."
+detail = "Only the first main-hand critical hit of a Power Attack or Power Blast round tests for knockback."
+source = "KOTOR 2 Power Attack and Power Blast critical knockback (3.0 seconds)"
+see = "combat_rtwp::rounds::deliver_blow"
+
+[feats.rapid_shot_defense_1]
+name = "Rapid Shot Rank 1 Defense Penalty"
+type = "i32"
+value = 4
+unit = "points"
+range = [0, 50]
+summary = "Rapid Shot lowers the attacker's Defense by {rtwp.feats.rapid_shot_defense_1:bare} points during the round."
+detail = "Weapon Rapid Shot properties do not reduce this Defense penalty."
+source = "KOTOR and KOTOR 2 Rapid Shot (-4 Defense)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.rapid_shot_defense_2]
+name = "Rapid Shot Rank 2 Defense Penalty"
+type = "i32"
+value = 2
+unit = "points"
+range = [0, 50]
+summary = "Improved Rapid Shot lowers the attacker's Defense by {rtwp.feats.rapid_shot_defense_2:bare} points during the round."
+detail = "Weapon Rapid Shot properties do not reduce this Defense penalty."
+source = "KOTOR and KOTOR 2 Improved Rapid Shot (-2 Defense)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.rapid_shot_defense_3]
+name = "Rapid Shot Rank 3 Defense Penalty"
+type = "i32"
+value = 1
+unit = "points"
+range = [0, 50]
+summary = "Master Rapid Shot lowers the attacker's Defense by {rtwp.feats.rapid_shot_defense_3:bare} point during the round."
+detail = "Weapon Rapid Shot properties do not reduce this Defense penalty."
+source = "KOTOR and KOTOR 2 Master Rapid Shot (-1 Defense)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.rapid_shot_attack_1]
+name = "Rapid Shot Rank 1 Attack Penalty"
+type = "i32"
+value = 4
+unit = "points"
+range = [0, 50]
+summary = "Rapid Shot lowers the attacker's attack rolls by {rtwp.feats.rapid_shot_attack_1:bare} points during the round."
+detail = "A blaster with the Rapid Shot property eases this penalty by {rtwp.feats.rapid_shot_property_ease:bare} point."
+source = "KOTOR and KOTOR 2 Rapid Shot (-4 attack)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.rapid_shot_attack_2]
+name = "Rapid Shot Rank 2 Attack Penalty"
+type = "i32"
+value = 2
+unit = "points"
+range = [0, 50]
+summary = "Improved Rapid Shot lowers the attacker's attack rolls by {rtwp.feats.rapid_shot_attack_2:bare} points during the round."
+detail = "A blaster with the Rapid Shot property eases this penalty by {rtwp.feats.rapid_shot_property_ease:bare} point."
+source = "KOTOR and KOTOR 2 Improved Rapid Shot (-2 attack)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.rapid_shot_attack_3]
+name = "Rapid Shot Rank 3 Attack Penalty"
+type = "i32"
+value = 1
+unit = "points"
+range = [0, 50]
+summary = "Master Rapid Shot lowers the attacker's attack rolls by {rtwp.feats.rapid_shot_attack_3:bare} point during the round."
+detail = "A blaster with the Rapid Shot property eases this penalty by {rtwp.feats.rapid_shot_property_ease:bare} point."
+source = "KOTOR and KOTOR 2 Master Rapid Shot (-1 attack)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.rapid_shot_property_ease]
+name = "Rapid Shot Weapon Property Ease"
+type = "i32"
+value = 1
+unit = "points"
+range = [0, 10]
+summary = "A weapon with the Rapid Shot property reduces the Rapid Shot attack penalty by {rtwp.feats.rapid_shot_property_ease:bare} point."
+detail = "The ease never turns the penalty into a positive attack bonus and does not alter the Defense penalty."
+source = "KOTOR and KOTOR 2 weapon Rapid Shot property (+1 attack ease)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.dual_strike_attack_1]
+name = "Dual Strike Rank 1 Attack Bonus"
+type = "i32"
+value = 2
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, Dual Strike adds {rtwp.feats.dual_strike_attack_1:bare} points to attacks when an ally targets the same enemy."
+detail = "The bonus applies whenever another living party member is actively targeting the same foe."
+source = "KOTOR 2 Dual Strike (+2 attack)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[feats.dual_strike_attack_2]
+name = "Dual Strike Rank 2 Attack Bonus"
+type = "i32"
+value = 4
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, Improved Dual Strike adds {rtwp.feats.dual_strike_attack_2:bare} points to attacks when an ally targets the same enemy."
+detail = "The bonus applies whenever another living party member is actively targeting the same foe."
+source = "KOTOR 2 Improved Dual Strike (+4 attack)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[feats.dual_strike_attack_3]
+name = "Dual Strike Rank 3 Attack Bonus"
+type = "i32"
+value = 6
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, Master Dual Strike adds {rtwp.feats.dual_strike_attack_3:bare} points to attacks when an ally targets the same enemy."
+detail = "The bonus applies whenever another living party member is actively targeting the same foe."
+source = "KOTOR 2 Master Dual Strike (+6 attack)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[feats.sniper_property_attack_tsl]
+name = "Sniper Weapon Property Attack Bonus"
+type = "i32"
+value = 4
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, using Sniper Shot with a weapon that carries the Sniper property adds {rtwp.feats.sniper_property_attack_tsl:bare} points to attack rolls."
+detail = "This bonus applies only in KOTOR 2 when the active feat is Sniper Shot."
+source = "KOTOR 2 Sniper weapon property (+4 attack with Sniper Shot)"
+see = "combat_rtwp::feats::feat_mods"
+
+[feats.power_attack_shield_drain_tsl]
+name = "Power Attack Extra Shield Drain"
+type = "i32"
+value = 1
+unit = "points"
+range = [0, 10]
+summary = "In KOTOR 2, a Power Attack or Power Blast blow drains {rtwp.feats.power_attack_shield_drain_tsl:bare} extra shield point for each point an energy shield absorbs."
+detail = "This doubles energy shield depletion against Power Attack and Power Blast hits."
+source = "KOTOR 2 Power Attack energy shield drain rule"
+see = "combat_rtwp::d20::mitigate"
+
+[party]
+title = "Party Auras and Items"
+summary = "These rules cover KOTOR 2 passive party attack auras, leader Charisma bonuses, and the free combat item cooldown."
+
+[party.crush_opposition_passive_1]
+name = "Crush Opposition Tier 1 Penalty"
+type = "i32"
+value = 1
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, Crush Opposition III lowers enemies' attack rolls against the party by {rtwp.party.crush_opposition_passive_1:bare} point."
+detail = "Crush Opposition passive ranks do not stack with one another."
+source = "KOTOR 2 Crush Opposition III passive aura (-1 enemy attack)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[party.crush_opposition_passive_2]
+name = "Crush Opposition Tier 2 Penalty"
+type = "i32"
+value = 2
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, Crush Opposition VI lowers enemies' attack rolls against the party by {rtwp.party.crush_opposition_passive_2:bare} points."
+detail = "Crush Opposition passive ranks do not stack with one another."
+source = "KOTOR 2 Crush Opposition VI passive aura (-2 enemy attack)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[party.inspire_followers_passive_1]
+name = "Inspire Followers Tier 1 Bonus"
+type = "i32"
+value = 1
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, Inspire Followers III adds {rtwp.party.inspire_followers_passive_1:bare} point to party members' attack rolls."
+detail = "Inspire Followers passive ranks do not stack with one another."
+source = "KOTOR 2 Inspire Followers III passive aura (+1 party attack)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[party.inspire_followers_passive_2]
+name = "Inspire Followers Tier 2 Bonus"
+type = "i32"
+value = 2
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, Inspire Followers VI adds {rtwp.party.inspire_followers_passive_2:bare} points to party members' attack rolls."
+detail = "Inspire Followers passive ranks do not stack with one another."
+source = "KOTOR 2 Inspire Followers VI passive aura (+2 party attack)"
+see = "combat_rtwp::d20::attack_bonus"
+
+[party.pc_cha_attack_bonus_tsl]
+name = "Leader Charisma Bonus to Companions"
+type = "bool"
+value = true
+summary = "In KOTOR 2, the player character's signed Charisma modifier {rtwp.party.pc_cha_attack_bonus_tsl:can} apply to active companions' attack rolls."
+detail = "Both positive and negative Charisma modifiers apply to companions fighting alongside the player character."
+source = "KOTOR 2 party leader Charisma companion attack bonus"
+see = "combat_rtwp::d20::attack_bonus"
+
+[party.free_item_cooldown_ms]
+name = "Free Inventory Item Cooldown"
+type = "u64"
+value = 3000
+unit = "ms"
+range = [0, 60000]
+summary = "The free inventory item used during combat refreshes every {rtwp.party.free_item_cooldown_ms:s}."
+detail = "Each character may use one item from the inventory screen per round without spending its combat round."
+source = "KOTOR and KOTOR 2 one free inventory item per combat round (3.0 seconds)"
+see = "combat_rtwp::Rules::free_item_cooldown_ms"

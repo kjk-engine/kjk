@@ -48,6 +48,23 @@ pub struct Part {
     pub text: bool,
 }
 
+/// Function building an extra text attachment `(file_name, bytes)` for an F12
+/// bug report.
+pub type ReportPartGather = fn(&World) -> Option<(&'static str, Vec<u8>)>;
+
+/// Extra text files registered by client HUD plugins for F12 bug reports.
+#[derive(Resource, Default)]
+pub(crate) struct ExtraReportParts(pub(crate) Vec<ReportPartGather>);
+
+/// Registers a bug-report attachment builder on `app`.
+pub fn register_report_part(app: &mut App, gather: ReportPartGather) {
+    app.init_resource::<ExtraReportParts>();
+    app.world_mut()
+        .resource_mut::<ExtraReportParts>()
+        .0
+        .push(gather);
+}
+
 /// What names this machine's player: scrubbed from every text.
 #[derive(Default, Clone)]
 pub struct Identity {
@@ -779,13 +796,16 @@ fn make(world: &mut World) {
         .remove_resource::<ShotPerformance>()
         .map(|shot| shot.0);
     if crashed.is_none() {
-        let rtwp = crate::rtwp_debug::gather_now(world);
-        if let Ok(bytes) = serde_json::to_vec_pretty(&rtwp) {
-            parts.push(Part {
-                name: "rtwp.json".into(),
-                bytes,
-                text: true,
-            });
+        if let Some(extra) = world.get_resource::<ExtraReportParts>() {
+            for gather_part in &extra.0 {
+                if let Some((name, bytes)) = gather_part(world) {
+                    parts.push(Part {
+                        name: name.into(),
+                        bytes,
+                        text: true,
+                    });
+                }
+            }
         }
         let performance = performance
             .unwrap_or_else(|| crate::report_perf::text(&crate::report_perf::gather(world, false)));
@@ -824,8 +844,9 @@ fn make(world: &mut World) {
             info!(target: "report", path = %path.display(), bytes = zipped.len(), "report made");
             if player {
                 show_file(&path);
-                let version = concat!(env!("KJK_VERSION"), " (", env!("KJK_GIT_SHA"), ")");
-                open_page(&issue_url(&note, version, &me));
+                let stamp = crate::build_stamp();
+                let version = format!("{} ({})", stamp.version, stamp.git_sha);
+                open_page(&issue_url(&note, &version, &me));
             }
             format!(
                 "The report is saved as {}. Drag it onto the issue's box opened in your browser.",

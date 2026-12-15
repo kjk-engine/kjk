@@ -91,41 +91,7 @@ pub fn laid_kit(
     })
 }
 
-/// A `traps.2da` row.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TrapRow {
-    pub label: String,
-    /// `trapscript`: what springing it runs where the trap names none.
-    pub script: String,
-    /// `setdc`, `detectdcmod`, `disarmdcmod`.
-    pub set_dc: u8,
-    pub detect_mod: u8,
-    pub disarm_mod: u8,
-    /// `trapname` (a strref).
-    pub name: u32,
-    /// `resref`: the kit recovering it gives (empty for none).
-    pub kit: String,
-    /// `model` and `explosionsound`, lowercase.
-    pub model: String,
-    pub sound: String,
-}
-
-/// A trap's facts: its `traps.2da` row and its template's trap fields.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Trap {
-    pub row: u8,
-    pub detectable: bool,
-    pub disarmable: bool,
-    /// KOTOR's "flagged" trap: seen by every creature without a roll (no
-    /// K1 template sets it; scripts and later games may).
-    pub flagged: bool,
-    pub one_shot: bool,
-    pub detect_dc: u8,
-    pub disarm_dc: u8,
-    /// `KeyName`, lowercase; empty for none.
-    pub key: String,
-    pub auto_remove_key: bool,
-}
+pub use sim_world::object::{Trap, TrapRow};
 
 /// How a disarm or recover went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,38 +412,10 @@ pub fn lock_kit_with_rules(
 pub const SHOT_RADIUS_M: f32 = rules::traps::shooting::RADIUS_M;
 pub const SHOT_HEIGHT_M: f32 = rules::traps::shooting::HEIGHT_M;
 
-/// Whether a player's blaster bolt sets off a mine (`world::traps::shot`).
-/// `bits` are the mine's snapshot bits (`snapshot::trap`). The party must
-/// have found the mine, and it must not be disabled. A mine set on a lock
-/// (`on_lock`) blasts by itself and is left alone. The mine's row (`row`)
-/// must be a kit's, which leaves out K1's rock falls. The mine's own
-/// `OnTrapTriggered` script (`own_script`) must be empty or its row's
-/// standard script, compared by name, so a story mine is left alone.
-pub fn shootable(bits: u8, on_lock: bool, own_script: Option<&str>, row: Option<&TrapRow>) -> bool {
-    use crate::snapshot::trap;
-    let Some(row) = row.filter(|row| !row.kit.is_empty() && !row.script.is_empty()) else {
-        return false;
-    };
-    let standard = own_script.is_none_or(|script| {
-        script.is_empty() || script == "default" || script.eq_ignore_ascii_case(&row.script)
-    });
-    bits & trap::PARTY_SEES != 0 && bits & trap::DISABLED == 0 && !on_lock && standard
-}
-
-/// The box a bolt meets of a mine whose middle is `middle` (metres): its
-/// lowest and its highest corner. It reaches `SHOT_RADIUS_M` each way
-/// across the floor and `SHOT_HEIGHT_M` up.
-pub fn shot_box(middle: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    shot_box_with_rules(middle, &rules::DEFAULTS)
-}
-
-/// [`shot_box`] reading a live [`rules::RuleBook`].
-pub fn shot_box_with_rules(middle: [f32; 3], book: &rules::RuleBook) -> ([f32; 3], [f32; 3]) {
-    let [x, y, z] = middle;
-    let shooting = &book.traps.shooting;
-    let (half, height) = (shooting.radius_m, shooting.height_m);
-    ([x - half, y - half, z], [x + half, y + half, z + height])
-}
+pub use sim_world::{
+    trap_centre as centre, trap_shootable as shootable, trap_shot_box as shot_box,
+    trap_shot_box_with_rules as shot_box_with_rules,
+};
 
 /// The template a mine of `row` laid in play is made from.
 pub fn laid_template(row: u8) -> String {
@@ -523,22 +461,6 @@ pub mod animations {
     pub const DISARM: u16 = 10132;
     pub const RECOVER: u16 = 10141;
     pub const SET: u16 = 10140;
-}
-
-/// A trap's middle (metres): its outline's mean, relative to `position`;
-/// `position` for one without an outline (a laid mine).
-pub fn centre(geometry: &[[f32; 3]], position: [f32; 3]) -> [f32; 3] {
-    if geometry.is_empty() {
-        return position;
-    }
-    let n = geometry.len() as f32;
-    let mut sum = [0.0f32; 3];
-    for point in geometry {
-        for (total, value) in sum.iter_mut().zip(point) {
-            *total += value;
-        }
-    }
-    std::array::from_fn(|axis| position[axis] + sum[axis] / n)
 }
 
 /// A trap's middle on `level`'s floor (metres): `centre`, lifted onto the

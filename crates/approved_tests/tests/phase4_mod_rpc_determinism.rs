@@ -158,6 +158,7 @@ fn build_abi_v6_service_wasm(memory_pages: u64) -> Vec<u8> {
 
 #[test]
 fn rpc_hub_cycle_depth_limit_and_fuel_budget() {
+    approved_tests::init_stage_plugins();
     let hub = RpcHub::new();
 
     // Chain of 5 services: B(1) -> C(2) -> D(3) -> E(4) -> F(5)
@@ -270,6 +271,7 @@ fn rpc_hub_cycle_depth_limit_and_fuel_budget() {
 
 #[test]
 fn wasm_abi_v6_service_provider_executes_and_enforces_128kib_image_cap() {
+    approved_tests::init_stage_plugins();
     let host = Host::new().expect("wasmtime host");
 
     // 1. Valid 2-page (128 KiB) ABI v6 service provider loads and runs deterministically!

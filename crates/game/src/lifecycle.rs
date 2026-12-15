@@ -53,6 +53,11 @@ pub struct Installer {
     links: bool,
     /// Optional `--bake <folder>` override for module scenes.
     bake_folder: Option<std::path::PathBuf>,
+    /// Native combat modes attached to every level planned by this installer.
+    combat_modes: sim::CombatModeRegistry,
+    /// Explicit stage plugins attached to every level planned by this
+    /// installer, when set.
+    stage_plugins: Option<Arc<[Arc<dyn sim::StagePlugin>]>>,
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -330,7 +335,34 @@ impl Installer {
             areas,
             links: false,
             bake_folder: None,
+            combat_modes: sim::CombatModeRegistry::new(),
+            stage_plugins: None,
         })
+    }
+
+    /// Attaches `combat_modes` to every level planned by this installer.
+    pub fn with_combat_modes(self, combat_modes: sim::CombatModeRegistry) -> Self {
+        Installer {
+            combat_modes,
+            ..self
+        }
+    }
+
+    /// Attaches explicit stage plugins to every level planned by this
+    /// installer.
+    pub fn with_stage_plugins(
+        self,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim::StagePlugin>]>>,
+    ) -> Self {
+        Installer {
+            stage_plugins: Some(stage_plugins.into()),
+            ..self
+        }
+    }
+
+    /// Native combat modes attached to levels planned by this installer.
+    pub fn combat_modes(&self) -> &sim::CombatModeRegistry {
+        &self.combat_modes
     }
 
     /// Sets an explicit `--bake <folder>` override for scenes loaded by this
@@ -455,7 +487,14 @@ impl Installer {
             &|_| {},
         )
         .map_err(|error| error.to_string())?;
-        plan.level = plan.level.clone().with_mods(self.install.mods()?);
+        plan.level = plan
+            .level
+            .clone()
+            .with_mods(self.install.mods()?)
+            .with_combat_modes(self.combat_modes.clone());
+        if let Some(plugins) = &self.stage_plugins {
+            plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
+        }
         Ok(plan)
     }
 
@@ -501,7 +540,14 @@ impl Installer {
             ((plan, plan_ms), scene)
         });
         let mut plan = plan.map_err(|error| error.to_string())?;
-        plan.level = plan.level.clone().with_mods(self.install.mods()?);
+        plan.level = plan
+            .level
+            .clone()
+            .with_mods(self.install.mods()?)
+            .with_combat_modes(self.combat_modes.clone());
+        if let Some(plugins) = &self.stage_plugins {
+            plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
+        }
         let (scene, scene_ms) = match scene {
             Some(built) => {
                 let (mut scene, ms) = built?;

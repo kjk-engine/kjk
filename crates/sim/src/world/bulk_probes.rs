@@ -19,7 +19,6 @@
 
 use collision::{BoxWorld, CollisionWorld, Contents, Extents, UNIT};
 
-use super::bolts::{Reached, caught_by_blast, lob};
 use super::{Level, body};
 use crate::combat::{Missile, Sheet, grenades, mind, spells};
 use crate::math::{Vec3, scale};
@@ -27,6 +26,8 @@ use crate::module::Bulk;
 use crate::motion::MotionState;
 use crate::probe::{Checks, check};
 use crate::snapshot::SimId;
+use sim_world::Reached;
+use sim_world::bolts::{caught_by_blast, lob};
 
 /// The probe droid's and the rancor's boxes, round K1's census
 /// (`kjk combat bodies k1`).
@@ -179,11 +180,12 @@ fn thrown_at_rancor(off: f32) -> (Vec3, Option<SimId>, bool) {
         power: false,
     };
     let step = 50;
+    let combat = super::state::combat_level(&level);
     let (at, struck) = (step..=grenades::FUSE_MS)
         .step_by(step as usize)
         .find_map(|now| {
             lob(
-                &level,
+                &combat,
                 None,
                 &mut grenade,
                 &bodies,
@@ -194,7 +196,7 @@ fn thrown_at_rancor(off: f32) -> (Vec3, Option<SimId>, bool) {
         })
         .expect("the fuse bursts it");
     let reached = [Reached::body(SimId(1), &rancor, Some(&SEWER_RANCOR))];
-    let caught = caught_by_blast(&level, None, &reached, at, &rules::DEFAULTS)
+    let caught = caught_by_blast(&combat, None, &reached, at, &rules::DEFAULTS)
         .iter()
         .any(|(id, _)| *id == SimId(1));
     (at, struck, caught)

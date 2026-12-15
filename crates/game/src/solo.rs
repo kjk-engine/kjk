@@ -82,8 +82,8 @@ pub struct Hosted {
     after_break: Vec<(Seat, Action)>,
     /// `(mod_index, tag)` pairs of mod actions allowed to pass a tactical break.
     pause_actions: Vec<(u16, u16)>,
-    /// Bitmask of switchable `mod_index`es that replace `items.combat`.
-    items_combat_switchable_mask: u64,
+    /// Sorted switchable `mod_index` values that replace `items.combat`.
+    items_combat_switchable: Vec<u16>,
     /// True if a non-switchable mod replaces `items.combat`.
     items_combat_always: bool,
     /// Cached value from the latest `Break` so `resume_waiting` can wake the
@@ -93,32 +93,34 @@ pub struct Hosted {
 }
 
 /// The break as the last snapshot has it, for the host's commands
-/// (`Hosted::commands_for`): who called it, if one holds.
-#[derive(Clone, Copy, Debug, Default)]
+/// (`Hosted::commands_for`): who called it, if one is active.
+#[derive(Clone, Debug, Default)]
 pub struct Break {
     pub paused_by: Option<Seat>,
-    pub active_modes_mask: u64,
+    pub active_modes: Vec<u16>,
 }
 
 impl Break {
     pub fn of(snapshot: &sim::Snapshot) -> Self {
-        let mut active_modes_mask = 0u64;
-        for &idx in &snapshot.active_sim_modes {
-            if idx < 64 {
-                active_modes_mask |= 1u64 << idx;
-            }
-        }
         Self {
             paused_by: snapshot.paused_by,
-            active_modes_mask,
+            active_modes: snapshot.active_sim_modes.clone(),
         }
+    }
+
+    /// Returns whether `mod_index` is active in this break snapshot.
+    pub fn is_mode_active(&self, mod_index: u16) -> bool {
+        self.active_modes.contains(&mod_index)
     }
 }
 
 impl Hosted {
-    fn items_combat_active(&self, break_: Break) -> bool {
+    fn items_combat_active(&self, break_: &Break) -> bool {
         self.items_combat_always
-            || (break_.active_modes_mask & self.items_combat_switchable_mask) != 0
+            || self
+                .items_combat_switchable
+                .iter()
+                .any(|&idx| break_.is_mode_active(idx))
     }
 
     fn passes_break(&self, seat: Seat, action: &Action) -> bool {
@@ -166,7 +168,7 @@ impl Hosted {
         &mut self.server
     }
 
-    pub(crate) fn commands_for(&mut self, tick: u64, break_: Break) -> TickInput {
+    pub(crate) fn commands_for(&mut self, tick: u64, break_: &Break) -> TickInput {
         let items_combat = self.items_combat_active(break_);
         self.items_combat_active = items_combat;
         let mut input = self.server.commands_for(tick);
@@ -338,7 +340,7 @@ impl OpenNet {
             waiting: VecDeque::new(),
             after_break: Vec::new(),
             pause_actions: Vec::new(),
-            items_combat_switchable_mask: 0,
+            items_combat_switchable: Vec::new(),
             items_combat_always: false,
             items_combat_active: false,
         }));
@@ -473,8 +475,9 @@ pub fn credentials_with_rules_and_client_mods(
     client_mods: &[String],
 ) -> Credentials {
     Credentials {
-        build: env!("KJK_GIT_SHA").to_string(),
+        build: crate::build_stamp().git_sha.to_string(),
         rules_edition: book.handshake_edition(),
+        combat_modes: Vec::new(),
         sync_capable: false,
         games,
         name: name.to_string(),
@@ -486,7 +489,7 @@ pub fn credentials_with_rules_and_client_mods(
 /// Whether this build had changes outside a commit: only the same dirty
 /// build may play with it, and both sides say so.
 pub fn dirty() -> bool {
-    env!("KJK_GIT_SHA").ends_with("-dirty")
+    crate::build_stamp().git_sha.ends_with("-dirty")
 }
 
 /// The process's network clock: microseconds since it was first read.
@@ -588,26 +591,25 @@ impl Solo {
             stances: stances.map_or_else(Vec::new, |sets| sets.base_ids()),
             ..server_config(start.seats(), rate, hosting, join_key, credentials.clone())
         };
-        let pause_actions: Vec<(u16, u16)> = level
-            .mods()
-            .map_or_else(Vec::new, |mods| mods.pause_actions().to_vec());
-        let (mut items_combat_switchable_mask, mut items_combat_always) = (0u64, false);
-        if let Some(mods) = level.mods() {
-            for spec in mods.sim_modes() {
-                if spec.caps.contains(sim::hooks::ModeCaps::ITEMS_COMBAT) {
-                    if spec.switchable {
-                        if spec.mod_index < 64 {
-                            items_combat_switchable_mask |= 1u64 << spec.mod_index;
-                        }
-                    } else {
-                        items_combat_always = true;
-                    }
+        let pause_actions = level.pause_actions();
+        let mut items_combat_switchable = Vec::new();
+        let mut items_combat_always = false;
+        for spec in level.sim_mode_specs() {
+            if spec.caps.contains(sim::hooks::ModeCaps::ITEMS_COMBAT) {
+                if spec.switchable {
+                    items_combat_switchable.push(spec.mod_index);
+                } else {
+                    items_combat_always = true;
                 }
             }
         }
+        items_combat_switchable.sort_unstable();
+        items_combat_switchable.dedup();
         let initial_break = Break::of(start);
         let initial_items_combat = items_combat_always
-            || (initial_break.active_modes_mask & items_combat_switchable_mask) != 0;
+            || items_combat_switchable
+                .iter()
+                .any(|&idx| initial_break.is_mode_active(idx));
         let (hosted, client_end, net, address, recv_buffer) = match socket {
             // The lobby's players are kept: each is welcomed into its seat
             // now that the world exists.
@@ -616,7 +618,7 @@ impl Solo {
                 {
                     let mut locked = lock(&open.hosted);
                     locked.pause_actions = pause_actions;
-                    locked.items_combat_switchable_mask = items_combat_switchable_mask;
+                    locked.items_combat_switchable = items_combat_switchable;
                     locked.items_combat_always = items_combat_always;
                     locked.items_combat_active = initial_items_combat;
                     locked.server.set_allow_client_mods(allow_client_mods);
@@ -653,7 +655,7 @@ impl Solo {
                     waiting: VecDeque::new(),
                     after_break: Vec::new(),
                     pause_actions,
-                    items_combat_switchable_mask,
+                    items_combat_switchable,
                     items_combat_always,
                     items_combat_active: initial_items_combat,
                 }));
@@ -953,7 +955,7 @@ impl Solo {
     /// (`sim::party::passes_break`), and the mod actions whose input
     /// declared `pause_policy = "run_zero_dt"`. The rest wait for the tick
     /// that ends the break.
-    pub fn commands_for(&mut self, tick: u64, break_: Break) -> TickInput {
+    pub fn commands_for(&mut self, tick: u64, break_: &Break) -> TickInput {
         lock(&self.hosted).commands_for(tick, break_)
     }
 

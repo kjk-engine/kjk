@@ -3,12 +3,22 @@
 //! it plays is the game's (`kjk_game`, `crates/game`). The library has two
 //! other doors, both for the approved tests: [`rig_measure`], the skeleton
 //! probes' measures without a window (`timeline_jolt_ceilings`), and
-//! `probes` (with the `probes` feature, on by default), the grass's, the
+//! `probes` (with the `probes` feature, off by default), the grass's, the
 //! weather's and the emitters' checks.
 
 // `outln!`, the game's `println!` for piped output.
 #[macro_use]
 extern crate kjk_game;
+
+#[cfg(all(
+    not(debug_assertions),
+    not(feature = "combat-action"),
+    not(feature = "combat-rtwp"),
+    not(feature = "editor_tools"),
+))]
+compile_error!(
+    "release builds of launcher require at least one combat feature (`combat-action` or `combat-rtwp`), unless `editor_tools` is enabled"
+);
 
 // The saber animation audit's frames and checks, public for the approved
 // test `anim_audit_checks`.
@@ -44,6 +54,21 @@ mod show;
 mod talk_run;
 mod texture_export;
 
+/// Declares modules built with the `checks` feature (on by default, and
+/// implied by `probes`): headless playthroughs, the campaign chain, and what
+/// they share with the checking verbs.
+macro_rules! checks {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[cfg(feature = "checks")]
+            #[cfg_attr(not(feature = "probes"), allow(dead_code))]
+            mod $name;
+        )*
+    };
+}
+
+checks!(chain, fights, motion, playthrough);
+
 /// Declares modules built with the `editor_tools` feature, which the
 /// `probes` feature takes in: the two verbs the level editor runs
 /// (`editor_tools`) and what they use.
@@ -78,6 +103,8 @@ macro_rules! probes {
 // cargo fmt does not follow modules declared through a macro, so new
 // probe modules are declared one by one.
 #[cfg(feature = "probes")]
+mod grapple_probes;
+#[cfg(feature = "probes")]
 mod gui_catalogue;
 #[cfg(feature = "probes")]
 mod gui_monkey;
@@ -91,6 +118,8 @@ mod saber_styles_probes;
 mod sample_mods;
 #[cfg(feature = "probes")]
 mod sith_bleed_probes;
+#[cfg(feature = "probes")]
+mod trace_m4;
 
 // The verbs that check and measure rather than play (`verbs`), and what
 // only they use.
@@ -100,7 +129,6 @@ probes!(
     bench,
     boss_verbs,
     brawl_verbs,
-    chain,
     check,
     clips,
     collision_ja,
@@ -118,7 +146,6 @@ probes!(
     equip_verbs,
     feats_verbs,
     fight_routines_verbs,
-    fights,
     force_verbs,
     formats,
     formats_ja,
@@ -140,7 +167,6 @@ probes!(
     loot_verbs,
     materials,
     merchant_verbs,
-    motion,
     move_verbs,
     nav_scorecard,
     nav_verbs,
@@ -153,7 +179,6 @@ probes!(
     original_verbs,
     pace_verbs,
     party_verbs,
-    playthrough,
     probe,
     real_mods_probes,
     remote_census,
@@ -201,21 +226,25 @@ use kjk_game::{
 };
 #[cfg(feature = "probes")]
 use kjk_game::{
-    acting, alignment_look, cast, character, dangly, fight_rooms, grass, light_probes, material,
-    minigame_bot, model_fx, net_feel, own_fx, pazaak_view, script_fx, shadows, sim_host, skeleton,
-    sound, stage, transcript, weapons, weather,
+    acting, alignment_look, character, dangly, fight_rooms, grass, light_probes, material,
+    model_fx, net_feel, own_fx, pazaak_view, script_fx, shadows, sim_host, skeleton, sound,
+    weapons, weather,
 };
+#[cfg(feature = "checks")]
+use kjk_game::{cast, minigame_bot, stage, transcript};
 
 // The game's light probes, which the bake reads (`detail_bake`). With the
 // verbs (`probes`), the list above names them.
 #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
 use kjk_game::light_probes;
 
-// What the verbs share with `kjk play` (they take the root's names).
+// What the playthroughs and verbs share with `kjk play` (they take the root's names).
+#[cfg(feature = "checks")]
+use cli_play::player_sheet;
 #[cfg(feature = "probes")]
 use {
     cli_host::parse_seats,
-    cli_play::{ByHand, parse_made, player_sheet},
+    cli_play::{ByHand, parse_made},
 };
 
 use std::process::ExitCode;
@@ -614,6 +643,177 @@ enum Command {
         #[command(subcommand)]
         verb: ReportVerb,
     },
+    /// A module played headless goal by goal: walking to what a goal
+    /// names, using it, answering, fighting, on into the next module; a
+    /// goal not met in time is a blocker (`playthrough.rs`)
+    #[cfg(feature = "checks")]
+    Playthrough {
+        /// k1 or tsl
+        game: String,
+        module: String,
+        /// The goals, `;` or new lines between them, or a file of them
+        route: String,
+        /// Arrive at this door or waypoint (by tag)
+        #[arg(long)]
+        arrive: Option<String>,
+        /// The player's sheet, as `kjk play --class`
+        #[arg(long, default_value = "soldier")]
+        class: String,
+        /// A script global set before the first step, NAME=NUMBER;
+        /// repeatable
+        #[arg(long = "global", value_parser = by_hand::parse_global)]
+        globals: Vec<(String, i32)>,
+        /// A script of the first module run for the player at the end of
+        /// the first step, as `kjk play --run`; repeatable
+        #[arg(long = "run")]
+        scripts: Vec<String>,
+        /// The first module's creatures with this tag in the party, as
+        /// `kjk play --follow`; repeatable
+        #[arg(long = "follow")]
+        followers: Vec<String>,
+        /// How long each goal may take (seconds of play)
+        #[arg(long, default_value_t = 90)]
+        goal_seconds: u64,
+        /// The player never drops below 1 HP (the sheet's immortal flag): a
+        /// walk that tests what the scripts do, not the fights' balance
+        #[arg(long)]
+        god: bool,
+        /// The player's blows count ten times over, in KOTOR 2 each with the
+        /// greatest chance to hit: a playtest's fights end quickly (a test
+        /// aid, as `--god`)
+        #[arg(long)]
+        mighty: bool,
+        /// The player's blows count once, though the checkpoint was made
+        /// with `--mighty`: a run that measures the fights (`facts.json`'s
+        /// `fights`, each beside KOTOR's forecast for it)
+        #[arg(long, conflicts_with = "mighty")]
+        fair: bool,
+        /// From a checkpoint: the player's character made again by
+        /// `--build`'s creation, wearing the build's `wear` items for its
+        /// level, and its levels taken again by the build's plan before
+        /// the first goal (the balance bench's reference character; the
+        /// story's state is the checkpoint's)
+        #[arg(long, requires = "build")]
+        remake: bool,
+        /// Starts from a checkpoint made with other level data than this
+        /// build's (a dev aid while the chain is remade: the checkpoint's
+        /// module takes this build's data, the other modules it left are
+        /// met anew; not the run the chain would have made)
+        #[arg(long)]
+        stale: bool,
+        /// Every conversation line heard out (by default the player clicks
+        /// past each, as a player skips dialogue)
+        #[arg(long)]
+        listen: bool,
+        /// This conversation's lines heard out, the others clicked past
+        /// (a route's own bot presses on through a long `--listen`);
+        /// repeatable
+        #[arg(long = "listen-to")]
+        listen_to: Vec<String>,
+        /// The player's rank in a skill, NAME=RANK, as `kjk play --skill`;
+        /// repeatable
+        #[arg(long = "skill", value_parser = by_hand::parse_skill)]
+        skills: Vec<(usize, u8)>,
+        #[command(flatten)]
+        blocks: Blocks,
+        /// The folder the route's `save` goals write their checkpoints to
+        /// (default kjk-artifacts/checkpoints/GAME)
+        #[arg(long)]
+        save_to: Option<std::path::PathBuf>,
+        /// `chaos`: two phantom guests fly remote droids at random, every
+        /// button of their kit pressed; the story kept as a plain run's
+        #[arg(long, value_parser = ["chaos"])]
+        droids: Option<String>,
+        /// A build file (`playthrough::build`): the character a new game
+        /// makes through character creation, and the plan its level-ups
+        /// follow
+        #[arg(long)]
+        build: Option<std::path::PathBuf>,
+        /// Play the route in a 2-seat co-op session over simulated network
+        /// conditions (`playthrough::coop`), Seat 0 and Seat 1 taking turns
+        #[arg(long, conflicts_with = "droids")]
+        coop: bool,
+        /// Network conditions between host and guest under `--coop`
+        #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
+        coop_netem: String,
+        /// Play with the built-in Classic KOTOR combat mode. The player's
+        /// party fights every other fight in classic real time with pause
+        /// and the rest in the action combat, and a few fights switch mode
+        /// halfway through
+        /// (`playthrough::hybrid`). Checkpoints are kept under
+        /// `kjk-artifacts/checkpoints/<game>-hybrid/`
+        #[arg(long, conflicts_with_all = ["droids", "coop"])]
+        hybrid: bool,
+    },
+    /// A game's routes (`data/routes/<game>/`) played through as the chain
+    /// they make, each from the checkpoint its header names, the branches
+    /// beside the main way (`chain.rs`); logs, checkpoints and facts.json in
+    /// one run folder, the checkpoints of each route met kept for the next
+    /// run, an identical route's rerun taken from the cache
+    #[cfg(feature = "checks")]
+    Chain {
+        /// k1 or tsl
+        game: String,
+        /// Routes by file name, each with every route after it; none, all
+        routes: Vec<String>,
+        /// The routes named (none: all) each alone, from the checkpoint kept
+        /// for it (the last met run of the route before it saved it), all at
+        /// once as the jobs allow; `--quick` with none named: every route
+        /// so, a signal in minutes (the serial chain stays the merge gate)
+        #[arg(long, visible_alias = "quick")]
+        alone: bool,
+        /// Playthroughs at once (default: half the cores)
+        #[arg(long)]
+        jobs: Option<usize>,
+        #[command(flatten)]
+        blocks: Blocks,
+        /// How long each goal may take (default: the playthrough's)
+        #[arg(long)]
+        goal_seconds: Option<u64>,
+        /// Every route with `--mighty`, beside its header's flags
+        #[arg(long)]
+        mighty: bool,
+        /// Every route with this skill rank, NAME=RANK, as `playthrough
+        /// --skill`; repeatable
+        #[arg(long = "skill")]
+        skills: Vec<String>,
+        /// Without the game's chain flags (`data/routes/GAME/chain.flags`,
+        /// k1's `--mighty --skill security=2`): each route with its
+        /// header's flags and those given here only
+        #[arg(long)]
+        bare: bool,
+        /// Every route played, none taken from the cache of identical runs
+        /// (same binary, game data, start checkpoint, route and flags)
+        #[arg(long)]
+        no_cache: bool,
+        /// Each route's command and whether the cache has its outcome;
+        /// nothing played
+        #[arg(long)]
+        dry_run: bool,
+        /// The checkpoints `data/routes/GAME/saves.list` names written as
+        /// saves (k1-01, k1-02, ...) from a worktree too; the main checkout
+        /// always writes them
+        #[arg(long)]
+        saves: bool,
+        /// `chaos`: every route alone, from the plain chain's checkpoint,
+        /// with two chaos droids; its story changes at every module left,
+        /// against the last plain chain's, listed for review
+        #[arg(long, value_parser = ["chaos"])]
+        droids: Option<String>,
+        /// Play every route in a 2-seat co-op session (`--coop-netem`),
+        /// keeping checkpoints under `kjk-artifacts/checkpoints/<game>-coop/`
+        #[arg(long, conflicts_with = "droids")]
+        coop: bool,
+        /// Network conditions between host and guest under `--coop`
+        #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
+        coop_netem: String,
+        /// Every route played with `--hybrid`: the Classic KOTOR combat mod
+        /// loaded, and the party's fights alternating between classic
+        /// real time with pause and the action combat. Checkpoints are kept
+        /// under `kjk-artifacts/checkpoints/<game>-hybrid/`
+        #[arg(long, conflicts_with_all = ["droids", "coop"])]
+        hybrid: bool,
+    },
     /// The saves of past releases each release is checked against
     /// (docs/RELEASE.md): captured into a corpus, then loaded on this build
     #[cfg(feature = "probes")]
@@ -697,6 +897,30 @@ enum Command {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+}
+
+/// Where a run stops: at its first blocked goal, by default (each goal
+/// after it would spend `--goal-seconds`, and in a chain no route starts
+/// after it), or not.
+#[cfg(feature = "checks")]
+#[derive(clap::Args)]
+pub(crate) struct Blocks {
+    /// Play on past a blocked goal: every goal after it tried, and in a
+    /// chain every route whose checkpoint was saved (by default a run stops
+    /// at its first block)
+    #[arg(long, overrides_with = "fail_fast")]
+    keep_going: bool,
+    /// The default (kept so older command lines run); undoes an earlier
+    /// `--keep-going`
+    #[arg(long, hide = true, overrides_with = "keep_going")]
+    fail_fast: bool,
+}
+
+#[cfg(feature = "checks")]
+impl Blocks {
+    pub(crate) fn fail_fast(&self) -> bool {
+        self.fail_fast || !self.keep_going
+    }
 }
 
 #[derive(Subcommand)]
@@ -1019,9 +1243,11 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 }
 
 /// Parses and dispatches a `kjk` command line through the same command match as
-/// [`run`] without process-wide startup side effects, for tests verifying that
+/// [`run`], for tests verifying that
 /// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
+    init_build_stamp();
+    sim::set_default_stage_plugins(builtin_stage_plugins());
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
         .map(String::from)
@@ -1042,6 +1268,7 @@ pub fn verify_profile_handlers(
     discovery: &vfs::Discovery,
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
+    sim::set_default_stage_plugins(builtin_stage_plugins());
     let play_res = play::bodies("", "").and_then(|bodies| {
         let options = play::Options {
             aim: None,
@@ -1075,6 +1302,7 @@ pub fn verify_profile_handlers(
             made: None,
             profile: Some(std::sync::Arc::clone(profile)),
             bake: None,
+            combat_modes: builtin_combat_modes(),
         };
         play::load(discovery, &options).map(|_| ())
     });
@@ -1158,8 +1386,18 @@ fn linux_environment() {
     }
 }
 
+/// Supplies this binary's compile-time release tag and git commit to `kjk_game`.
+fn init_build_stamp() {
+    kjk_game::set_build_stamp(kjk_game::BuildStamp {
+        version: env!("KJK_VERSION"),
+        git_sha: env!("KJK_GIT_SHA"),
+    });
+}
+
 /// Parses the command line and runs what it asks for.
 pub fn run() -> ExitCode {
+    init_build_stamp();
+    sim::set_default_stage_plugins(builtin_stage_plugins());
     launch_times::start();
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
@@ -1220,6 +1458,146 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         return ExitCode::from(2);
     }
     match cli.command {
+        #[cfg(feature = "checks")]
+        Some(Command::Playthrough {
+            game,
+            module,
+            route,
+            arrive,
+            class,
+            globals,
+            scripts,
+            followers,
+            goal_seconds,
+            god,
+            mighty,
+            fair,
+            remake,
+            stale,
+            listen,
+            listen_to,
+            skills,
+            blocks,
+            save_to,
+            droids,
+            build,
+            coop,
+            coop_netem,
+            hybrid,
+        }) => {
+            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
+                eprintln!("--coop-netem: {error}");
+                return ExitCode::from(2);
+            }
+            let build = match build.as_deref().map(std::fs::read_to_string).transpose() {
+                Ok(build) => build,
+                Err(error) => {
+                    eprintln!("--build: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            // A file of goals, or the goals themselves.
+            let path = std::path::Path::new(&route);
+            let route = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(error) if route.contains('/') || route.ends_with(".txt") => {
+                    eprintln!("{route}: {error}");
+                    return ExitCode::from(2);
+                }
+                Err(_) => route,
+            };
+            let god = if god {
+                sim::combat::sheet::flags::IMMORTAL
+            } else {
+                0
+            } | if mighty {
+                sim::combat::sheet::flags::MIGHTY
+            } else {
+                0
+            };
+            match player_sheet(&class).map(|sheet| sim::combat::Sheet {
+                flags: sheet.flags | god,
+                ..by_hand::with_skills(sheet, &skills)
+            }) {
+                Ok(sheet) => playthrough::run(
+                    &discover(),
+                    &playthrough::Options {
+                        game,
+                        module,
+                        arrive,
+                        route,
+                        sheet,
+                        globals,
+                        scripts,
+                        followers,
+                        goal_seconds,
+                        fair,
+                        remake,
+                        stale,
+                        listen,
+                        listen_to,
+                        fail_fast: blocks.fail_fast(),
+                        save_to,
+                        droids: droids.is_some(),
+                        build,
+                        coop,
+                        coop_netem,
+                        hybrid,
+                    },
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        #[cfg(feature = "checks")]
+        Some(Command::Chain {
+            game,
+            routes,
+            alone,
+            jobs,
+            blocks,
+            goal_seconds,
+            mighty,
+            skills,
+            bare,
+            no_cache,
+            dry_run,
+            saves,
+            droids,
+            coop,
+            coop_netem,
+            hybrid,
+        }) => {
+            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
+                eprintln!("--coop-netem: {error}");
+                return ExitCode::from(2);
+            }
+            chain::run(
+                &discover(),
+                &chain::Options {
+                    game,
+                    routes,
+                    alone,
+                    jobs: jobs.unwrap_or_else(|| {
+                        std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2)
+                    }),
+                    fail_fast: blocks.fail_fast(),
+                    goal_seconds,
+                    mighty,
+                    skills,
+                    bare,
+                    cache: !no_cache,
+                    dry_run,
+                    saves,
+                    droids: droids.is_some(),
+                    coop,
+                    coop_netem,
+                    hybrid,
+                },
+            )
+        }
         #[cfg(feature = "probes")]
         Some(Command::Verb(verb)) => verbs::run(verb, cli.size, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
@@ -1666,6 +2044,16 @@ fn launch(
     })
 }
 
+/// Built-in stage plugins registered into `sim`'s tick schedule by `kjk`.
+pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
+    combat_builtin::stage_plugins()
+}
+
+/// Built-in native combat modes compiled into this build of `kjk`.
+pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
+    combat_builtin::combat_modes()
+}
+
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
     play_with_context(script, headless, size, scene, None, None)
 }
@@ -1690,6 +2078,36 @@ fn play_with_context(
     };
     let restart_profile = profile.as_ref().map(|(path, _)| path.clone());
     let restart_bake = bake.clone();
+    let plugins: Option<runtime::AddPlugins> = match &scene {
+        runtime::Scene::Empty | runtime::Scene::Launch(_) => {
+            #[cfg(any(feature = "combat-action", feature = "combat-rtwp"))]
+            {
+                Some(Box::new(|app: &mut bevy::prelude::App| {
+                    #[cfg(feature = "combat-action")]
+                    app.add_plugins(game_action_hud::ActionHudPlugin);
+                    #[cfg(feature = "combat-rtwp")]
+                    app.add_plugins(game_rtwp_hud::RtwpPlugin);
+                }))
+            }
+            #[cfg(not(any(feature = "combat-action", feature = "combat-rtwp")))]
+            {
+                None
+            }
+        }
+        runtime::Scene::Sim(_) => {
+            #[cfg(feature = "combat-action")]
+            {
+                Some(Box::new(|app: &mut bevy::prelude::App| {
+                    app.add_plugins(game_action_hud::ActionSimPlugin);
+                }))
+            }
+            #[cfg(not(feature = "combat-action"))]
+            {
+                None
+            }
+        }
+        _ => None,
+    };
     let options = runtime::RunOptions {
         commands,
         script: script.to_string(),
@@ -1697,12 +2115,13 @@ fn play_with_context(
         size,
         games: Box::new(|| games_manifest(&discover())),
         scene,
-        plugins: None,
+        plugins,
         asks_before_closing: false,
         tool_window: None,
         sound: false,
         profile,
         bake,
+        combat_modes: builtin_combat_modes(),
     };
     let exit = runtime::run(options);
     if setup::finished() && !headless {

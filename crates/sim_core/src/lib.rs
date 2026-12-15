@@ -11,10 +11,12 @@ pub mod hooks;
 mod id;
 pub mod math;
 pub mod rng;
+mod row;
 pub mod sim_v7;
 pub mod wire;
 
 pub use hash::SnapshotHash;
 pub use id::{CellId, SimId};
 pub use rng::SimRng;
+pub use row::ComponentRow;
 pub use wire::DecodeError;

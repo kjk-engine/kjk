@@ -20,6 +20,7 @@
 use std::process::ExitCode;
 
 use sim::module::ObjectKind;
+use sim::walk::WalkerExt as _;
 use sim::{Kind, Seat, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
 use vfs::Discovery;
 

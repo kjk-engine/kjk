@@ -73,6 +73,7 @@ fn to_bus_value(v: ViewBusValue) -> BusValue {
 
 #[test]
 fn sith_bleed_hud_wasm_drives_bus_vfx_audio_and_patched_mipc28x6_hud() {
+    approved_tests::init_stage_plugins();
     let dir = sample_dir();
     let manifest =
         record::ModManifest::from_file(&dir.join("mod.toml")).expect("parse sith-bleed-hud");

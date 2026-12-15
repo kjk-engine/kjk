@@ -28,12 +28,10 @@ dump overlay_off_again
 [stage.k1]
 module = "danm13"
 class = "jedi"
-profile = "profiles/classic-k1.toml"
 
 [stage.tsl]
 module = "102per"
 class = "jedi"
-profile = "profiles/classic-tsl.toml"
 
 [[expect]]
 at = "overlay_off"

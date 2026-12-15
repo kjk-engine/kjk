@@ -132,6 +132,7 @@ fn make_jrl(categories: &[(&str, &str)]) -> Vec<u8> {
 /// game's Windows-1252 code page.
 #[test]
 fn quests_keyed_by_tag_and_encoded_in_code_page() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("quests-d24");
     let stock_jrl = make_jrl(&[("BASE_QUEST", "Original Title")]);
     let key = empty_chitin_key();
@@ -289,6 +290,7 @@ records = true
 /// `Walkable`, `Floor`, and `Block` boxes.
 #[test]
 fn area_additions_clip_and_nav_faces() {
+    approved_tests::init_stage_plugins();
     use std::sync::Arc;
 
     use collision::clip_file::ClipFile;
@@ -491,6 +493,7 @@ fn area_additions_clip_and_nav_faces() {
 /// (idempotently), and replaces or clears entries only when `own_lights = true`.
 #[test]
 fn publish_lights_outputs_and_additive_mode() {
+    approved_tests::init_stage_plugins();
     use xtask::publish_lights::{count_area_tables, publish_lights_to};
 
     // 1. All five outputs with `own_lights = true` and skipping new maps.
@@ -966,6 +969,7 @@ mod rig_tests {
     /// changes only `full_profile_digest`.
     #[test]
     fn box_changes_sim_digest_and_light_changes_full_digest() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("box-vs-light");
         let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let manifest = level_manifest("studio-case", "tsl", "areas = true\nlighting = true");
@@ -1085,6 +1089,7 @@ strength = 0.5
     /// A profile without Studio data keeps the exact M2a golden digests.
     #[test]
     fn profile_without_studio_data_keeps_m2a_golden_digests() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("golden-m2a");
         let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let sim_mod = br#"
@@ -1187,6 +1192,7 @@ assets = true
     /// and two players with different collision boxes are refused.
     #[test]
     fn coop_handshake_accepts_lighting_diff_and_refuses_box_diff() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("handshake-lighting-vs-box");
         let game_root = tsl_install(&scratch);
         let discovery = discovery_of(Game::Kotor2, &game_root);
@@ -1217,6 +1223,7 @@ assets = true
             Credentials {
                 build: "sha-m2b".into(),
                 rules_edition: rules::EDITION,
+                combat_modes: Vec::new(),
                 sync_capable: false,
                 games: vec![GameFingerprint {
                     game: "tsl".into(),
@@ -1260,6 +1267,7 @@ assets = true
     /// players makes them fail `Credentials::check`; a non-solid prop passes.
     #[test]
     fn solid_ja_prop_mesh_mismatch_refuses_handshake() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("ja-prop-handshake");
         let game_root = tsl_install(&scratch);
         let discovery = discovery_of(Game::Kotor2, &game_root);
@@ -1312,6 +1320,7 @@ assets = true
                 Credentials {
                     build: "sha-m2b".into(),
                     rules_edition: rules::EDITION,
+                    combat_modes: Vec::new(),
                     sync_capable: false,
                     games: vec![GameFingerprint {
                         game: "tsl".into(),
@@ -1337,6 +1346,7 @@ assets = true
     /// directly through `BakeSource` without writing any file to disk.
     #[test]
     fn packed_bake_loads_through_bake_source_without_disk_writes() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("packed-bake");
         let manifest = level_manifest("packed-bake", "k1", "lighting = true");
 
@@ -1415,6 +1425,7 @@ assets = true
     /// `lib.rs` / `verbs.rs`, and the underlying command handlers.
     #[test]
     fn profile_flag_reaches_every_command() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("profile-wiring");
         let missing_profile = scratch.path().join("missing-profile.toml");
         let missing_str = missing_profile.to_string_lossy().into_owned();
@@ -1623,6 +1634,7 @@ assets = true
     /// both produce fresh opens through the install cache.
     #[test]
     fn install_cache_sees_quick_folder_edits_and_archive_repacks() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("cache-freshness");
         let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let manifest = level_manifest("cache-mod", "tsl", "areas = true");
@@ -1720,6 +1732,7 @@ assets = true
     /// so both the template cache key and the stock cache key miss when a mod changes.
     #[test]
     fn area_cache_keys_change_with_mod() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("area-cache-keys");
         let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let manifest = level_manifest("cache-key-mod", "tsl", "areas = true");
@@ -1770,6 +1783,7 @@ assets = true
     /// the missing mod(s) from the save's `meta.mods`.
     #[test]
     fn missing_mod_save_message_names_missing_mod() {
+        approved_tests::init_stage_plugins();
         let missing = vec![
             saves::SavedModMeta {
                 id: "my-custom-level".into(),
@@ -1833,6 +1847,7 @@ assets = true
     /// (boxes, props, panels, quests, scripts) changes.
     #[test]
     fn fitted_grid_key_follows_light_inputs() {
+        approved_tests::init_stage_plugins();
         let scene = LoadedScene {
             name: "danm13".into(),
             lit: true,
@@ -1925,6 +1940,7 @@ assets = true
     /// Decision D23 lighting rules under Enhanced and Classic lighting.
     #[test]
     fn lighting_rules_d23_enhanced_and_classic() {
+        approved_tests::init_stage_plugins();
         // 1. Mode resolution table:
         // (label, classic, lightmaps, bake_override, mod_bake, mod_lights, accepted_bake, expected)
         type ModeCase = (
@@ -2055,6 +2071,7 @@ assets = true
     /// glows when unlit, and refuses missing or meshless nodes.
     #[test]
     fn lamp_light_mesh() {
+        approved_tests::init_stage_plugins();
         let mut world = IDENTITY;
         world[3] = [10.0, 20.0, 30.0, 1.0];
 
@@ -2137,6 +2154,7 @@ assets = true
     /// listed in the summary when Jedi Academy is absent.
     #[test]
     fn ja_assets_refused_without_ja_and_skipped_in_mod_check() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("ja-assets-d25");
         let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let manifest = level_manifest("ja-decor-mod", "tsl", "areas = true\nja_assets = true");
@@ -2204,6 +2222,7 @@ assets = true
     /// (finding 87).
     #[test]
     fn studio_template_profile_changes_and_prop_safety() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("mod-cmds-and-props");
         let empty_discovery = vfs::Discovery::default();
 
@@ -2372,6 +2391,7 @@ assets = true
     /// on-disk directory name so folder mods work on case-sensitive filesystems.
     #[test]
     fn bake_source_matches_mixed_case_module_dir() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("mixed-case-bake");
         let texel = asset_odyssey::lightmap::pack_texel([0.75, 0.5, 0.25, 1.0]);
         let raw_mip0: Vec<u8> = std::iter::repeat_n(texel, 4).flatten().collect();
@@ -2417,6 +2437,7 @@ assets = true
     /// when Jedi Academy is absent, even under Odyssey-native locomotion (D25).
     #[test]
     fn play_load_names_ja_assets_mod_when_ja_missing() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("play-ja-missing");
         let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let manifest = concat!(
@@ -2472,6 +2493,7 @@ assets = true
             made: None,
             profile: Some(loaded),
             bake: None,
+            combat_modes: sim::CombatModeRegistry::new(),
         };
         let err = match kjk_game::play::load(&discovery, &options) {
             Ok(_) => {
@@ -2490,6 +2512,7 @@ assets = true
     /// non-matching overrides fall back across areas while Classic skips mod bakes.
     #[test]
     fn detail_bake_texture_mean_and_candidate_bakes_order() {
+        approved_tests::init_stage_plugins();
         for (name, outcome) in kjk::probes::detail_bake() {
             if let Err(err) = outcome {
                 panic!("detail_bake probe {name} failed: {err}");

@@ -14,7 +14,7 @@
 use super::{Fighting, Id, PlayerSheet, SimWorld};
 use crate::combat::Sheet;
 use crate::combat::force::{self, Power};
-use crate::combat::picks::{Melee, Picks, Shown};
+use crate::combat::picks::{Melee, Picks, PicksWire as _, Shown};
 use crate::combat::saber::Kit;
 use crate::combat::sheet::{Delivery, Weapon, feats};
 use crate::input::{Command, Seat, TickInput, buttons};

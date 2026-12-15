@@ -58,6 +58,7 @@ use script_ncs::vm::ObjectId;
 
 use super::{Fighting, Id, SimWorld};
 use crate::combat::effects::{self, Lasting, Modifies};
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::sheet::feats::POWER_ATTACK;
 use crate::combat::sheet::{Rows, factions};
 use crate::combat::spells::{

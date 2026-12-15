@@ -139,6 +139,13 @@ fn attach_console() {
 }
 
 fn main() -> ExitCode {
+    // Register the built-in stage plugins so sim worlds build without an unset plugin error.
+    sim::set_default_stage_plugins(combat_builtin::stage_plugins());
+    // The game reads this stamp for crash reports and run manifests (`build.rs`).
+    kjk_game::set_build_stamp(kjk_game::BuildStamp {
+        version: env!("KJK_VERSION"),
+        git_sha: env!("KJK_GIT_SHA"),
+    });
     #[cfg(all(windows, not(debug_assertions)))]
     attach_console();
     let cli = Cli::parse();
@@ -184,6 +191,7 @@ fn main() -> ExitCode {
                 tool_window: Some(NAME),
                 profile: None,
                 bake: None,
+                combat_modes: sim::CombatModeRegistry::new(),
             });
         }
         _ => {
@@ -215,6 +223,7 @@ fn main() -> ExitCode {
             tool_window: Some(STUDIO_WINDOW),
             profile: None,
             bake: None,
+            combat_modes: sim::CombatModeRegistry::new(),
         });
     }
     let new_map = cli
@@ -250,6 +259,7 @@ fn main() -> ExitCode {
         tool_window: Some(STUDIO_WINDOW),
         profile: None,
         bake: None,
+        combat_modes: sim::CombatModeRegistry::new(),
     })
 }
 

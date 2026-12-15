@@ -19,11 +19,11 @@ use sim::{
 fn arena_with_labels(powers: Vec<(u16, String)>, feats: Vec<(u16, String)>) -> Level {
     let lib = Library::new(Catalog::default(), BTreeMap::new(), Talents::default())
         .with_row_labels(powers, feats);
-    Level::arena().with_scripts(lib)
+    approved_tests::arena().with_scripts(lib)
 }
 
 fn empty_entity(id: SimId, sheet: Sheet) -> EntityState {
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("arena");
+    let mut world = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena");
     let mut base = world.snapshot().entities[0];
     base.id = id;
     base.kind = Kind::Avatar(sim::Seat(1));
@@ -33,6 +33,7 @@ fn empty_entity(id: SimId, sheet: Sheet) -> EntityState {
 
 #[test]
 fn save_remaps_powers_and_feats_across_mod_reordering() {
+    approved_tests::init_stage_plugins();
     let powers_a = vec![
         (0, "force_power_push".to_string()),
         (290, "mod_a_nova".to_string()),
@@ -207,6 +208,7 @@ fn save_remaps_powers_and_feats_across_mod_reordering() {
 
 #[test]
 fn save_removes_uninstalled_mod_powers_and_feats_with_warnings() {
+    approved_tests::init_stage_plugins();
     let level_a = arena_with_labels(
         vec![
             (0, "force_power_push".to_string()),
@@ -286,6 +288,7 @@ fn save_removes_uninstalled_mod_powers_and_feats_with_warnings() {
 
 #[test]
 fn save_remaps_stashed_module_creatures_and_preserves_legacy_empty_labels() {
+    approved_tests::init_stage_plugins();
     let level_a = arena_with_labels(
         vec![(0, "base_push".to_string()), (290, "mod_nova".to_string())],
         vec![(0, "base_feat".to_string()), (250, "mod_feat".to_string())],
@@ -360,6 +363,7 @@ fn save_remaps_stashed_module_creatures_and_preserves_legacy_empty_labels() {
 
 #[test]
 fn duplicate_labels_stay_distinct_and_pair_in_order() {
+    approved_tests::init_stage_plugins();
     let powers_a = vec![
         (10, "force_power_push".to_string()),
         (290, "force_power_improved_force_barrier".to_string()),
@@ -481,6 +485,7 @@ fn duplicate_labels_stay_distinct_and_pair_in_order() {
 
 #[test]
 fn blank_four_star_rows_remain_untouched() {
+    approved_tests::init_stage_plugins();
     let level_a = arena_with_labels(
         vec![
             (0, "force_power_push".to_string()),
@@ -543,6 +548,7 @@ fn blank_four_star_rows_remain_untouched() {
 
 #[test]
 fn save_remaps_and_retires_active_pending_and_queued_spells() {
+    approved_tests::init_stage_plugins();
     let level_a = arena_with_labels(
         vec![
             (0, "force_power_push".to_string()),
@@ -914,6 +920,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
 
 #[test]
 fn dropped_item_requirements_and_picks_record_gone_warnings() {
+    approved_tests::init_stage_plugins();
     let level_a = arena_with_labels(
         vec![
             (0, "force_power_push".to_string()),
@@ -994,6 +1001,7 @@ fn dropped_item_requirements_and_picks_record_gone_warnings() {
 
 #[test]
 fn save_fit_preserves_labels_when_level_has_none() {
+    approved_tests::init_stage_plugins();
     let powers_a = vec![
         (0, "force_power_push".to_string()),
         (290, "mod_a_nova".to_string()),
@@ -1022,7 +1030,7 @@ fn save_fit_preserves_labels_when_level_has_none() {
     };
 
     // Fitting against a stripped Level without a script library must preserve saved labels.
-    save.fit(&Level::arena());
+    save.fit(&approved_tests::arena());
     assert_eq!(save.power_labels, powers_a);
     assert_eq!(save.feat_labels, feats_a);
     let sheet_after_empty = save.snapshot.entities[0].sheet.expect("sheet");

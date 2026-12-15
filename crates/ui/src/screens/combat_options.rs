@@ -107,18 +107,19 @@ pub fn combat_choices(vm: &ViewModel) -> Vec<(CombatChoice, String, bool)> {
     let ja = !vm.combat.ja_missing;
     let session = vm.session_rules.as_deref();
     let rules_allowed = |rules: &str| ja && session.is_none_or(|kept| kept == rules);
-    let mut choices = vec![
-        (
+    let mut choices = Vec::new();
+    if !vm.combat.action_combat_missing {
+        choices.push((
             CombatChoice::JediAcademy,
             strings::SABER_RULES_JA.to_string(),
             rules_allowed(MODE_JA),
-        ),
-        (
+        ));
+        choices.push((
             CombatChoice::Advanced,
             strings::SABER_RULES_ADVANCED.to_string(),
             rules_allowed(MODE_ADVANCED),
-        ),
-    ];
+        ));
+    }
     choices.extend((vm.combat.modes.iter()).map(|mode| {
         (
             CombatChoice::Mod(mode.mod_id.clone()),
@@ -259,12 +260,15 @@ fn listed(choices: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The page's rows as `vm` has them now.
 fn lines(vm: &ViewModel) -> Vec<Line> {
-    let mut lines = vec![
-        Line {
+    let mut lines = Vec::new();
+    if !vm.combat.combat_mode_fixed {
+        lines.push(Line {
             name: strings::COMBAT_MODE.into(),
             help: strings::COMBAT_MODE_HELP.into(),
             kind: Kind::Combat,
-        },
+        });
+    }
+    lines.extend([
         Line {
             name: strings::CONTROLS_PRESET.into(),
             help: strings::CONTROLS_PRESET_HELP.into(),
@@ -298,7 +302,7 @@ fn lines(vm: &ViewModel) -> Vec<Line> {
                 default: false,
             },
         },
-    ];
+    ]);
     for group in &vm.combat.mod_settings {
         lines.push(Line {
             name: group.title.clone(),

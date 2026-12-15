@@ -41,6 +41,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
+use combat_action::sabers::sweep::SwingActionExt as _;
 use sim::combat::damage::{self};
 use sim::combat::fighter::{Event, Location, Outcome};
 use sim::combat::saber::{Kit, Move, Style, blades, throw::Flight};
@@ -571,7 +572,7 @@ struct SwingRun {
 /// `keys` held 150 ms by a `style` swordsman (crouched first when
 /// `crouch`) facing `turn` from a dummy `distance` away, over 4 s.
 fn swing_run(level: &Level, style: Style, crouch: bool, keys: Keys, distance: f32, turn: f32) -> SwingRun {
-    let gap = sim::combat::saber::sweep::PASS_GAP_MS;
+    let gap = combat_action::sabers::sweep::PASS_GAP_MS;
     let mut bout = Bout::new(level, [swordsman(style), dummy([None, None])], distance, 1);
     bout.light();
     bout.take_style(0, style);

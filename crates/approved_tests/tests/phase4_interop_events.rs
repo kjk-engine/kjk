@@ -11,7 +11,7 @@ use record::{
 };
 use sim::hooks::{HookKey, Hooks, ModHooks};
 use sim::{
-    ColdCx, DeferredModEvent, EventSubscription, KvNamespaceSpec, KvSync, KvValue, Level, SimWorld,
+    ColdCx, DeferredModEvent, EventSubscription, KvNamespaceSpec, KvSync, KvValue, SimWorld,
     StepReason, TickInput, WorldConfig,
 };
 use vfs::Game;
@@ -27,6 +27,7 @@ fn parse_entry(toml_src: &str, profile_index: usize) -> ModEntry {
 
 #[test]
 fn interface_dag_solver_overrides_and_services_digest() {
+    approved_tests::init_stage_plugins();
     let provider = parse_entry(
         r#"
 [mod]
@@ -163,6 +164,7 @@ engine_api = "0.1"
 
 #[test]
 fn record_id_custom_tag_id_and_custom_record_pack() {
+    approved_tests::init_stage_plugins();
     assert_eq!(validate_interface_id("KJK.Quest@1").unwrap(), "kjk.quest@1");
     assert!(validate_interface_id("missing_major").is_err());
     assert!(validate_interface_id("kjk.quest@0").is_err());
@@ -280,11 +282,12 @@ impl ModHooks for EventTestMods {
 
 #[test]
 fn lossless_mod_event_bus_bounded_waves_deferral_and_rollback() {
+    approved_tests::init_stage_plugins();
     let log = Arc::new(Mutex::new(Vec::new()));
     let mods = Arc::new(EventTestMods {
         log: Arc::clone(&log),
     });
-    let level = Level::arena().with_mods(Some(mods));
+    let level = approved_tests::arena().with_mods(Some(mods));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
 
     // Seed initial event `chain.1` before tick 1.

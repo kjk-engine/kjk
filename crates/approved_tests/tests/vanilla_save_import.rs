@@ -872,6 +872,7 @@ fn key(index: u32, kind: &str, tag: &str) -> OriginKey {
 
 #[test]
 fn vanilla_save_translates_whole() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let translation = translated(game, |_| {});
         let report = &translation.report;
@@ -909,6 +910,7 @@ fn vanilla_save_translates_whole() {
 
 #[test]
 fn globals_taken_by_name() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let mut setup = Setup::new(game);
         setup.globals.push(("B_Unset", Global::Boolean));
@@ -934,6 +936,7 @@ fn globals_taken_by_name() {
 
 #[test]
 fn party_table_facts() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let story = translated(game, |_| {}).story;
         assert_eq!(story.gold, 1752);
@@ -959,6 +962,7 @@ fn party_table_facts() {
 
 #[test]
 fn character_sheet_and_points() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let translation = translated(game, |_| {});
         let player = &translation.story.party[0];
@@ -991,6 +995,7 @@ fn character_sheet_and_points() {
 /// the player character's own waits in `switched_xp`.
 #[test]
 fn experience_while_a_companion_is_in_control() {
+    approved_tests::init_stage_plugins();
     let game = Game::Kotor2;
     let translation = translated(game, |save| {
         save.party = with(
@@ -1019,6 +1024,7 @@ fn experience_while_a_companion_is_in_control() {
 /// has no such columns, get no line.
 #[test]
 fn companion_feats_kjk_grants() {
+    approved_tests::init_stage_plugins();
     let unarmed = |level: u8| (level, 210 + u16::from(level) / 4);
     let cases = [
         (
@@ -1091,6 +1097,7 @@ fn companion_feats_kjk_grants() {
 
 #[test]
 fn items_and_equipment() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let translation = translated(game, |save| {
             let plot_thing = || {
@@ -1228,6 +1235,7 @@ fn named(tag: &str, base: i32, strref: u32) -> GffStruct {
 /// Templates found by name, by tag among modules' own, and ties.
 #[test]
 fn item_templates_and_ties() {
+    approved_tests::init_stage_plugins();
     let game = Game::Kotor2;
     let own = |module: &str, resref: &str, tag: &str, strref: u32| ItemFacts {
         name: strref,
@@ -1309,6 +1317,7 @@ fn item_templates_and_ties() {
 
 #[test]
 fn pazaak_cards_less_the_starting_deck() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let card = |variation| Card::of(variation).expect("a card");
         let mut setup = Setup::new(game);
@@ -1337,6 +1346,7 @@ fn pazaak_cards_less_the_starting_deck() {
 
 #[test]
 fn reputation_as_changes_against_the_table() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let mut setup = Setup::new(game);
         setup.factions.rows[1][2] = 0;
@@ -1368,6 +1378,7 @@ fn reputation_as_changes_against_the_table() {
 /// the game's cell under its middle.
 #[test]
 fn explored_map_in_kjk_grid() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let translation = translated(game, |_| {});
         let [grid] = translation.explored.as_slice() else {
@@ -1396,6 +1407,7 @@ fn explored_map_in_kjk_grid() {
 /// point when it names none.
 #[test]
 fn autosave_arrives_at_its_waypoint() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         for (waypoint, at, facing, at_waypoint) in [
             ("Start_Point", [1.0, 1.0, 0.0], 90.0, true),
@@ -1608,6 +1620,7 @@ fn kept(template: &str, infinite: bool) -> StoryItem {
 
 #[test]
 fn matching_moved_creatures_bags_bashed_doors_and_mods() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let translation = matched(game, matching_facts());
         let module = &translation.story.visited[here(game)];
@@ -1658,6 +1671,7 @@ fn matching_moved_creatures_bags_bashed_doors_and_mods() {
 /// encounter that play woke is kept.
 #[test]
 fn matching_contents_stores_and_encounters() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let translation = matched(game, matching_facts());
         let module = &translation.story.visited[here(game)];
@@ -1705,6 +1719,7 @@ fn matching_contents_stores_and_encounters() {
 /// has no template, and the report says so.
 #[test]
 fn matching_objects_scripts_made() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let translation = matched(game, matching_facts());
         let module = &translation.story.visited[here(game)];
@@ -1755,6 +1770,7 @@ fn matching_objects_scripts_made() {
 /// and body bags that scripts made are kept.
 #[test]
 fn matching_untrusted_marks_nothing_destroyed() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let mut facts = matching_facts();
         facts.placements[0].position = [100.0, 0.0, 0.0];
@@ -1779,6 +1795,7 @@ fn matching_untrusted_marks_nothing_destroyed() {
 /// is neither destroyed nor made again.
 #[test]
 fn matching_placement_a_mod_moved() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let lamps: Vec<String> = (0..10).map(|n| format!("lamp{n}")).collect();
         let at = |n: usize| [100.0 + n as f32, 0.0, 0.0];
@@ -1824,6 +1841,7 @@ fn matching_placement_a_mod_moved() {
 /// with full health, and the report says so.
 #[test]
 fn companions_and_creatures_of_modules_left() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let companion_placed = Placed {
             appearance: Some(7),
@@ -1915,6 +1933,7 @@ fn story_flags(flags: &[(Flag, bool)]) -> StoryFlags {
 ///   party it keeps only Min1HP and Plot.
 #[test]
 fn creature_flags_against_their_templates() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         for in_party in [true, false] {
             let guard_at = |at| Placed {
@@ -2091,6 +2110,7 @@ fn named_mod(fact: &Fact) -> Option<Known> {
 /// Steam Workshop item alone is no evidence.
 #[test]
 fn mod_fingerprints() {
+    approved_tests::init_stage_plugins();
     struct Row {
         what: &'static str,
         game: Game,
@@ -2212,6 +2232,7 @@ fn mod_fingerprints() {
 /// with the install's. Every line about a known mod names it in full.
 #[test]
 fn mods_compared() {
+    approved_tests::init_stage_plugins();
     struct Case {
         what: &'static str,
         game: Game,
@@ -2399,6 +2420,7 @@ fn mods_compared() {
 /// and the mod it needs when the install lacks that one too.
 #[test]
 fn refused_in_a_module_of_a_mod() {
+    approved_tests::init_stage_plugins();
     let game = Game::Kotor2;
     // Whether the install has TSLRCM, the module, the mod that adds it and
     // the mod that one needs.
@@ -2458,6 +2480,7 @@ fn refused_in_a_module_of_a_mod() {
 /// each mod that adds them.
 #[test]
 fn missing_modules_listed_by_mod() {
+    approved_tests::init_stage_plugins();
     let game = Game::Kotor2;
     let mut setup = Setup::new(game);
     setup.globals.extend(declared(Known::Tslrcm));
@@ -2490,6 +2513,7 @@ fn missing_modules_listed_by_mod() {
 /// placements were spared.
 #[test]
 fn mod_placements_by_the_version_the_save_had() {
+    approved_tests::init_stage_plugins();
     let game = Game::Kotor2;
     // The module as TSLRCM makes it: a waypoint and a guard that it added.
     let modded = |module: &str, placed_waypoint: bool| {
@@ -2568,6 +2592,7 @@ fn mod_placements_by_the_version_the_save_had() {
 /// every other broken part becomes a line of the report.
 #[test]
 fn failing_part_by_part() {
+    approved_tests::init_stage_plugins();
     type Break = fn(&mut Synthetic, Game);
     type Check = fn(&Translation, Game) -> bool;
     /// Whether the import is refused because the save's file `file` is
@@ -2683,6 +2708,7 @@ fn failing_part_by_part() {
 /// A save of one game refuses to import into an install of the other.
 #[test]
 fn wrong_game_refused() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let other = if game == Game::Kotor1 {
             Game::Kotor2
@@ -2708,6 +2734,7 @@ fn wrong_game_refused() {
 /// passes without kjk's installs of the games.
 #[test]
 fn placements_listed_in_plan_order() {
+    approved_tests::init_stage_plugins();
     let discovery = approved_tests::discovery();
     let anims = Arc::new(sim::motion::AnimTable::stand_in());
     for (game, modules) in [
@@ -2894,6 +2921,7 @@ fn names_in(dir: &std::path::Path) -> Vec<String> {
 /// logs folder.
 #[test]
 fn build_writes_an_imported_save() {
+    approved_tests::init_stage_plugins();
     type Change = fn(&mut Save, &sim::Level);
     let cases: [(&str, Change); 4] = [
         ("a normal save", |_, _| {}),
@@ -3031,6 +3059,7 @@ fn build_writes_an_imported_save() {
 /// nothing is written: neither a save nor a log.
 #[test]
 fn build_failure_writes_nothing() {
+    approved_tests::init_stage_plugins();
     type Change = fn(&mut Translation);
     let cases: [(Change, build::Check); 2] = [
         // The rebuilt party holds other credits than the original save.
@@ -3066,6 +3095,7 @@ fn build_failure_writes_nothing() {
 /// writes 0004, and the saves there keep every byte.
 #[test]
 fn build_writes_a_new_slot() {
+    approved_tests::init_stage_plugins();
     for game in GAMES {
         let level = ground(game);
         let dir = scratch(&format!("{}-slot", game.key()));

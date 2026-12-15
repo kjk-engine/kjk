@@ -1,5 +1,5 @@
 //! K1's Target Changed and Menu Used pauses (R15 of `PARITY-FIXES.md`), run
-//! in the built Classic mod against the mock host.
+//! in the Classic mode against the mock host.
 //!
 //! In K1 the game pauses for Target Changed when the player presses the next
 //! target or the previous target key while the character that the player
@@ -7,8 +7,6 @@
 //! Menu Used when the player scrolls a column of the target menu or a slot
 //! of the action bar. This pause is off by default. Both pauses wait for the
 //! delay that a door action starts, like every other automatic pause in K1.
-
-#![cfg(all(feature = "wasm", feature = "script-mods"))]
 
 mod classic_mock;
 
@@ -168,10 +166,10 @@ fn run(guest: &mut SimGuest, case: &Case) -> (Vec<u16>, Vec<u16>) {
 
 #[test]
 fn target_changed_and_menu_used_pauses() {
-    let Some(art) = built() else { return };
+    approved_tests::init_stage_plugins();
     let mut failed = Vec::new();
     for case in CASES {
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let (at_once, later) = run(&mut guest, case);
         let ok = at_once == case.at_once && later == case.later;
         let mark = if ok { "ok  " } else { "FAIL" };
@@ -183,71 +181,71 @@ fn target_changed_and_menu_used_pauses() {
     assert!(failed.is_empty(), "failed cases: {failed:?}");
 }
 
-/// Both Classic packages declare the two inputs and the two settings, with
-/// K1's defaults. The sim module's own defaults match them.
+/// The built-in Classic mode declares the two inputs and the two settings, with
+/// K1's defaults. The mode's own defaults match them.
 #[test]
 fn both_packages_declare_the_pauses() {
-    let Some(art) = built() else { return };
-    for root in [&art.tsl_root, &art.k1_root] {
-        let manifest = ModManifest::from_file(&root.join("mod.toml")).expect("manifest");
-        for (id, tag) in [
-            ("target_changed", TAG_TARGET_CHANGED),
-            ("menu_used", TAG_MENU_USED),
-        ] {
-            let input = (manifest.inputs.iter())
-                .find(|i| i.id == id)
-                .unwrap_or_else(|| panic!("{} has no input {id}", root.display()));
-            assert!(
-                matches!(input.kind, record::ModInputKind::Action { tag: t, .. } if t == tag),
-                "{id}: {:?}",
-                input.kind
-            );
-        }
-        for (key, on) in [
-            ("autopause_target_changed", true),
-            ("autopause_menu_used", false),
-        ] {
-            let setting = (manifest.settings.iter())
-                .find(|s| s.key == key)
-                .unwrap_or_else(|| panic!("{} has no setting {key}", root.display()));
-            assert_eq!(setting.default, record::ModSettingValue::Bool(on), "{key}");
-        }
+    approved_tests::init_stage_plugins();
+    use combat_api::{ModeInputKind, ModeSettingKind};
+
+    let desc = combat_rtwp::ClassicMode::default().description();
+    for (id, tag) in [
+        ("target_changed", TAG_TARGET_CHANGED),
+        ("menu_used", TAG_MENU_USED),
+    ] {
+        let input = (desc.inputs.iter())
+            .find(|i| i.input_id == id)
+            .unwrap_or_else(|| panic!("ClassicMode has no input {id}"));
+        assert!(
+            matches!(input.kind, ModeInputKind::Action { tag: t, .. } if t == tag),
+            "{id}: {:?}",
+            input.kind
+        );
+    }
+    for (key, on) in [
+        ("autopause_target_changed", true),
+        ("autopause_menu_used", false),
+    ] {
+        let setting = (desc.settings.iter())
+            .find(|s| s.key == key)
+            .unwrap_or_else(|| panic!("ClassicMode has no setting {key}"));
+        assert_eq!(setting.kind, ModeSettingKind::Bool, "{key}");
+        assert_eq!(
+            setting.default,
+            sim_core::hooks::SimSettingValue::Bool(on),
+            "{key}"
+        );
     }
 }
 
-/// The Classic view module shows K1's words for the two pauses.
+/// The Classic HUD publishes K1's words and strrefs for the two pauses.
 #[test]
 fn view_banners_for_the_pauses() {
-    let Some(art) = built() else { return };
-    let mut view = load_view_guest(art);
+    approved_tests::init_stage_plugins();
+    use ui::bus::{BusValue, UiDataBus};
+    use ui::rtwp::HudInput;
+
     let banners = [
-        (TARGET_CHANGED, "PAUSED: Target Changed"),
-        (MENU_USED, "PAUSED: Menu Used"),
+        (TARGET_CHANGED, "PAUSED: Target Changed", 42481),
+        (MENU_USED, "PAUSED: Menu Used", 42482),
     ];
-    for (idx, (reason, banner)) in banners.into_iter().enumerate() {
-        let mut input = ViewFrameInput {
-            sim_tick: 10 + idx as u64,
-            info: ViewFrameInfo {
-                view_ms: 1000,
-                own_entity: PLAYER,
-                flags: frame_flags::PAUSED,
-                ..Default::default()
-            },
-            notices: vec![(
-                MOD_ID.to_string(),
-                0xFF03,
-                vec![reason as u8, (reason >> 8) as u8, 0xFF, 0],
-            )],
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-            ..Default::default()
+    for (reason, banner, strref) in banners {
+        let mut bus = UiDataBus::default();
+        let input = HudInput {
+            view_ms: 1000,
+            paused: true,
+            pause_reason: Some(reason),
+            ..HudInput::default()
         };
-        input.pointer.flags = pointer_flags::IN_WINDOW;
-        let ViewStepResult::Ok(out) = view.step(Arc::new(input)) else {
-            panic!("view step failed");
-        };
+        ui::rtwp::publish(&mut bus, MOD_ID, &input);
         assert_eq!(
-            out.bus_writes.get("banner"),
-            Some(&ViewBusValue::Text(banner.to_string())),
+            bus.get(&format!("mod:{MOD_ID}:banner")),
+            Some(&BusValue::Text(banner.to_string())),
+            "reason {reason}"
+        );
+        assert_eq!(
+            bus.get(&format!("mod:{MOD_ID}:banner_strref")),
+            Some(&BusValue::Int(strref)),
             "reason {reason}"
         );
     }

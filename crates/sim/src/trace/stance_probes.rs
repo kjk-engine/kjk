@@ -25,9 +25,9 @@ use std::sync::Arc;
 use super::duels::{Missing, duel_anims, duel_skeleton, play};
 use super::stances::{self, synthetic};
 use crate::combat::Fighter;
+use crate::combat::saber::Kit;
 use crate::combat::saber::blades::{self, Shown};
 use crate::combat::saber::moves::Move;
-use crate::combat::saber::{Kit, clash};
 use crate::math::{self, Vec3};
 use crate::motion::{Anim, AnimTable};
 use crate::probe::{Checks, check};
@@ -591,9 +591,9 @@ fn resolved(table: &AnimTable, f: &Fighter) -> Result<[Played; 2], String> {
 
 /// Whether `anim` is a swing's attack, start or return in any style.
 fn swinging(anim: Anim) -> bool {
-    Move::ALL
-        .iter()
-        .any(|m| (m.attack() || m.start() || m.ret()) && clash::attack_anim(anim, m.data().anim))
+    Move::ALL.iter().any(|m| {
+        (m.attack() || m.start() || m.ret()) && sim_world::saber::attack_anim(anim, m.data().anim)
+    })
 }
 
 /// `found` as a check, with `ok` said when nothing was found wrong.
@@ -1046,43 +1046,6 @@ fn scene_keeps_stance() -> Result<String, String> {
     )
 }
 
-fn parry_directions() -> Result<String, String> {
-    use crate::combat::saber::duel::parry_met;
-    const EYE: f32 = 50.0;
-    // A blocker at the origin facing +x, its right toward -y. Each row is
-    // where the blades met (x, y, height against the eyes), whether the
-    // blocker guards behind, and where the parry goes.
-    let rows: [([f32; 3], bool, Met); 11] = [
-        ([20.0, -20.0, 10.0], true, Met::Right),
-        ([20.0, 20.0, 10.0], true, Met::Left),
-        ([20.0, 2.0, 10.0], true, Met::Centre),
-        ([20.0, -4.0, -10.0], true, Met::Right),
-        ([20.0, -1.0, -10.0], true, Met::Centre),
-        ([20.0, 4.0, -10.0], true, Met::Left),
-        ([20.0, 1.0, -30.0], true, Met::LowLeft),
-        ([20.0, 0.0, -30.0], true, Met::LowRight),
-        ([-20.0, -1.0, 0.0], true, Met::Behind),
-        ([-20.0, -1.0, 0.0], false, Met::Centre),
-        ([-20.0, -20.0, 0.0], false, Met::Right),
-    ];
-    let wrong: Vec<String> = rows
-        .iter()
-        .filter_map(|&([x, y, height], behind, expected)| {
-            let found = parry_met([0.0; 3], EYE, 0.0, [x, y, EYE + height], behind);
-            (found != expected).then(|| {
-                format!("A blow met at {x}, {y}, {height} gave {found:?}, where {expected:?} was expected.")
-            })
-        })
-        .collect();
-    none_wrong(
-        wrong,
-        format!(
-            "All {} meeting points gave the parry's direction they should.",
-            rows.len()
-        ),
-    )
-}
-
 /// A duel in which seat 1 swings at seat 0, which holds block and taps
 /// attack, so a perfect block falls inside a window. Seat 0 is a fighter
 /// of `kind` in set `set`. `sets` gives the level the made-up sets.
@@ -1245,7 +1208,6 @@ pub fn probes() -> Checks {
         ("blade_follows", blade_follows()),
         ("scene_keeps_stance", scene_keeps_stance()),
         ("stance_needs_fighter", stance_needs_fighter()),
-        ("parry_directions", parry_directions()),
         ("perfect_parry", perfect_parry()),
     ];
     checks.extend(ATTEMPTS.map(|(name, kind, blades)| (name, attempt_motion(kind, blades))));

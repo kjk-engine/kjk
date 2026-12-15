@@ -136,7 +136,7 @@ fn ground_nav_world(seats: u8) -> (SimWorld, Arc<NavMod>, Vec<SimId>) {
         }],
         queued: Mutex::new(Vec::new()),
     });
-    let level = Level::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
+    let level = approved_tests::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
     let config = WorldConfig {
         seats,
         sheet: Sheet::dev_soldier(),
@@ -171,6 +171,7 @@ fn ground_nav_world(seats: u8) -> (SimWorld, Arc<NavMod>, Vec<SimId>) {
 /// not boot.
 #[test]
 fn ja_absent_odyssey_native_profile_boots_on_stand_ins() {
+    approved_tests::init_stage_plugins();
     let plans = [
         (true, false, JaAssets::Installed),
         (true, true, JaAssets::Installed),
@@ -215,6 +216,7 @@ fn ja_absent_odyssey_native_profile_boots_on_stand_ins() {
 /// start, as the cast's `paired_clip` reads it.
 #[test]
 fn stationary_and_moving_actors_pick_clips_and_cross_fade() {
+    approved_tests::init_stage_plugins();
     let catalog = OdysseyClipCatalog::humanoid_supermodel(true);
     let (still, walking) = (SimId(1), SimId(2));
     let state = |id: SimId, speed_mps: f32| OdysseyActorState {
@@ -291,6 +293,7 @@ fn stationary_and_moving_actors_pick_clips_and_cross_fade() {
 /// Its player's camera heading does not move at any point.
 #[test]
 fn face_target_arrival_turns_smoothly_and_keeps_the_camera_heading() {
+    approved_tests::init_stage_plugins();
     let (mut world, nav, ids) = ground_nav_world(1);
     let pc = ids[0];
     let mut snap = step_at(&mut world, 2, &looking(0.0));
@@ -345,6 +348,7 @@ fn face_target_arrival_turns_smoothly_and_keeps_the_camera_heading() {
 /// with the body otherwise.
 #[test]
 fn turn_body_toward_keeps_or_moves_the_heading() {
+    approved_tests::init_stage_plugins();
     let (mut world, _, ids) = ground_nav_world(1);
     let snap = step_at(&mut world, 2, &looking(0.0));
     let ps = snap.get(ids[0]).unwrap().player.unwrap();
@@ -373,6 +377,7 @@ fn turn_body_toward_keeps_or_moves_the_heading() {
 /// player's camera heading where the player put it.
 #[test]
 fn force_leap_keeps_the_camera_heading() {
+    approved_tests::init_stage_plugins();
     let (mut world, nav, ids) = ground_nav_world(2);
     let (a, b) = (ids[0], ids[1]);
     let mut snap = world.snapshot();
@@ -431,7 +436,7 @@ fn three_seats() -> SimWorld {
         seats: 3,
         ..WorldConfig::one_seat()
     };
-    SimWorld::new(config, Level::arena()).expect("a three-seat world")
+    SimWorld::new(config, approved_tests::arena()).expect("a three-seat world")
 }
 
 /// Any seat may resume any pause: a pause called by a guest ends on the host's
@@ -440,6 +445,7 @@ fn three_seats() -> SimWorld {
 /// Time stands still while a break holds.
 #[test]
 fn any_seat_resumes() {
+    approved_tests::init_stage_plugins();
     use sim::hooks::SimCmdRequestPause;
 
     let (host, one, two) = (Seat(0), Seat(1), Seat(2));
@@ -515,7 +521,7 @@ fn any_seat_resumes() {
             seats: 3,
             ..WorldConfig::one_seat()
         },
-        Level::arena().with_mods(Some(Arc::new(AutoPauseMod))),
+        approved_tests::arena().with_mods(Some(Arc::new(AutoPauseMod))),
     )
     .expect("three-seat mod world");
     let mut mtick = 0;
@@ -537,6 +543,7 @@ fn any_seat_resumes() {
 /// of `first_party_hash()`.
 #[test]
 fn ai_style_wire_round_trip() {
+    approved_tests::init_stage_plugins();
     let action = Action::AiStyle {
         who: SimId(42),
         style: 12,
@@ -560,6 +567,7 @@ fn ai_style_wire_round_trip() {
 /// plain pause that any seat's Resume ends, and refuses an invalid rule byte (2).
 #[test]
 fn old_unpause_snapshot_loads() {
+    approved_tests::init_stage_plugins();
     let mut world = three_seats();
     let mut tick = 0;
     let paused = party_step(&mut world, &mut tick, &[(Seat(0), Action::Break)]);
@@ -676,7 +684,7 @@ fn old_unpause_snapshot_loads() {
     assert_eq!(loaded.mod_pause, None);
 
     // Stepping from the loaded snapshot: any seat's Resume (Seat 2) ends the pause.
-    let mut restored = SimWorld::from_snapshot(&loaded, Level::arena()).expect("restores");
+    let mut restored = SimWorld::from_snapshot(&loaded, approved_tests::arena()).expect("restores");
     let after = step_at(
         &mut restored,
         loaded.tick + 1,
@@ -706,6 +714,7 @@ fn old_unpause_snapshot_loads() {
 /// drives, change nothing.
 #[test]
 fn ai_style_selector_reaches_get_npc_ai_style() {
+    approved_tests::init_stage_plugins();
     let offered: Vec<u8> = ui::screens::pages::AI_STYLES
         .iter()
         .map(|(style, _)| *style)
@@ -715,7 +724,7 @@ fn ai_style_selector_reaches_get_npc_ai_style() {
     // The proving ground with scripts and one ally placed beside the player.
     // The scripts' step, which takes the party's orders while the game runs,
     // only runs in a level with scripts.
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("the proving ground's module")).clone();
     let mut ally = ObjectData::unknown("probe_ally", [1.5, 0.0, 0.0], 0.0);
     ally.sheet = Some(Sheet::commoner());
@@ -800,6 +809,7 @@ fn ai_style_selector_reaches_get_npc_ai_style() {
 /// mod re-emitting `SetNavGoal`.
 #[test]
 fn mod_nav_goals_persist_in_snapshot_and_keep_first_party_hash() {
+    approved_tests::init_stage_plugins();
     let (mut world, nav, ids) = ground_nav_world(1);
     let pc = ids[0];
     let start_snap = step_at(&mut world, 2, &TickInput::default());
@@ -859,6 +869,7 @@ fn mod_nav_goals_persist_in_snapshot_and_keep_first_party_hash() {
 /// cancels the goal when Seat 1 presses manual movement.
 #[test]
 fn manned_companion_avatar_steers_with_mod_nav_goals_and_cancels_on_manual_input() {
+    approved_tests::init_stage_plugins();
     let nav = Arc::new(NavMod {
         specs: vec![SimModeSpec {
             mod_index: 0,
@@ -973,6 +984,7 @@ fn manned_companion_avatar_steers_with_mod_nav_goals_and_cancels_on_manual_input
 /// pause that the host called.
 #[test]
 fn pause_policy_resume_from_any_seat() {
+    approved_tests::init_stage_plugins();
     use record::ActionPausePolicy;
     use session::mod_hooks::mod_input_actions;
 
@@ -981,7 +993,7 @@ fn pause_policy_resume_from_any_seat() {
             seats: 2,
             ..WorldConfig::one_seat()
         },
-        Level::arena(),
+        approved_tests::arena(),
     )
     .expect("two-seat world");
     let mut tick = 0;
@@ -1012,30 +1024,33 @@ fn pause_policy_resume_from_any_seat() {
 ///   resolves directly or through `cursor_icon::fallback` to a real readable
 ///   texture in BOTH K1 and TSL (including `gui_mp_attacku` -> `gui_mp_killu`
 ///   in TSL, and `gui_mp_mineu` / `gui_mp_trapu` -> `gui_mp_dismineu`).
-/// - Both `mods/kotor-classic-rtwp` (TSL) and `mods/kotor-classic-rtwp-k1` (K1)
-///   manifests carry the aligned spec §3.2 gamepad defaults and their HUD
-///   layers apply cleanly to stock `mipc28x6` / `mipc28x6_p`.
+/// - The built-in Classic mode carries the aligned spec §3.2 gamepad defaults
+///   and its built-in HUD layers apply cleanly to stock `mipc28x6` / `mipc28x6_p`.
 #[test]
 fn real_k1_and_tsl_stock_cursors_and_layouts() {
+    approved_tests::init_stage_plugins();
+    use combat_api::ModeHudSlot;
     use mod_abi::view::cursor_icon;
-    use record::ModManifest;
     use vfs::Game;
 
-    let root = approved_tests::workspace();
-    let tsl_root = root.join("mods/kotor-classic-rtwp");
-    let k1_root = root.join("mods/kotor-classic-rtwp-k1");
+    let ui_dir = approved_tests::workspace().join("crates/game_rtwp_hud/src/ui_data");
+    let desc = combat_rtwp::description();
+    let registry = {
+        let mut b = sim::CombatModeRegistry::builder();
+        b.register_builtin(combat_rtwp::MOD_INDEX, combat_rtwp::description())
+            .expect("register ClassicMode");
+        b.build()
+    };
 
-    // Verify aligned gamepad bindings & action-bar layouts in both manifests.
-    for (manifest_path, is_tsl) in [
-        (tsl_root.join("mod.toml"), true),
-        (k1_root.join("mod.toml"), false),
-    ] {
-        let manifest = ModManifest::from_file(&manifest_path).expect("manifest parses");
+    // Verify aligned gamepad bindings & action-bar layouts for both TSL and K1.
+    for is_tsl in [true, false] {
+        let mut inputs = session::mod_hooks::ModInputs::default();
+        inputs.merge_combat_modes(&registry, is_tsl);
         let pad_of = |id: &str| {
-            manifest
-                .inputs
+            inputs
+                .entries
                 .iter()
-                .find(|i| i.id == id)
+                .find(|i| i.input_id == id)
                 .and_then(|i| i.default_gamepad.as_deref())
         };
         assert_eq!(pad_of("pad_target_prev"), Some("LT"));
@@ -1050,11 +1065,11 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
         assert_eq!(pad_of("queue_clear"), Some("X"));
         assert_eq!(pad_of("swap_weapons"), is_tsl.then_some("Y"));
         assert_eq!(
-            manifest.client_hud_slots.as_slice(),
+            desc.hud_slots(is_tsl),
             if is_tsl {
-                record::HudSlotKind::TSL_DEFAULT
+                ModeHudSlot::TSL_DEFAULT
             } else {
-                record::HudSlotKind::K1_DEFAULT
+                ModeHudSlot::K1_DEFAULT
             }
         );
     }
@@ -1064,7 +1079,7 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
     ui_tokens
         .apply_override_json(
             "kjk.kotor.classic_rtwp",
-            &std::fs::read_to_string(tsl_root.join("ui/tokens.json")).expect("tokens"),
+            &std::fs::read_to_string(ui_dir.join("tokens.json")).expect("tokens"),
             &mut BTreeMap::new(),
             &mut Vec::new(),
         )
@@ -1072,12 +1087,8 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
 
     let mut checked_games = 0usize;
     for (game, layout_resref, layer_path) in [
-        (Game::Kotor1, "mipc28x6", k1_root.join("ui/mipc28x6.toml")),
-        (
-            Game::Kotor2,
-            "mipc28x6_p",
-            tsl_root.join("ui/mipc28x6.toml"),
-        ),
+        (Game::Kotor1, "mipc28x6", ui_dir.join("mipc28x6_k1.toml")),
+        (Game::Kotor2, "mipc28x6_p", ui_dir.join("mipc28x6_tsl.toml")),
     ] {
         if discovery.get(game).is_none() {
             continue;
@@ -1159,45 +1170,59 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
 }
 
 // ============================================================================
-// 8. End-to-End WASM Mod Stacking + 2-Player Co-op RTwP Soak & LAN Bandwidth
+// 8. End-to-End Mod Stacking + 2-Player Co-op RTwP Soak & LAN Bandwidth
 // ============================================================================
 
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
-mod wasm_soak {
+mod classic_soak {
     use super::*;
-    use mod_abi::view::{
-        ViewEntity, ViewFrameInfo, ViewPointerState, ViewScreenPoint, WorldPickResult, cursor_icon,
-        entity_flags, frame_flags, pick_flags, pick_kind, pick_object_kind, pointer_flags,
-        screen_flags,
-    };
+    #[cfg(feature = "wasm")]
+    use mod_abi::view::{ViewEntity, ViewFrameInfo, entity_flags, frame_flags};
     use net::handshake::Credentials;
     use net::link::Config as LinkConfig;
     use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};
     use net::{NetTime, Peer};
+    #[cfg(feature = "wasm")]
     use record::{ModManifest, SolvedMod};
+    #[cfg(feature = "wasm")]
     use session::mod_hooks;
     use sim::TickRate;
+    #[cfg(feature = "wasm")]
     use std::collections::BTreeSet;
+    #[cfg(feature = "wasm")]
     use std::path::{Path, PathBuf};
+    #[cfg(feature = "wasm")]
     use std::sync::OnceLock;
+    #[cfg(feature = "wasm")]
     use wasm_host::Host;
+    #[cfg(feature = "wasm")]
     use wasm_host::view::{
-        CompiledView, ViewBusValue, ViewFrameInput, ViewGuest, ViewGuestConfig, ViewStepResult,
-        validate_view,
+        CompiledView, ViewFrameInput, ViewGuest, ViewGuestConfig, ViewStepResult, validate_view,
     };
 
-    const RTWP_ID: &str = "kjk.kotor.classic_rtwp";
+    const RTWP_ID: &str = combat_rtwp::MOD_ID;
+    const RTWP_INDEX: u16 = combat_rtwp::MOD_INDEX;
+
+    fn classic_modes() -> sim::CombatModeRegistry {
+        let mut builder = sim::CombatModeRegistry::builder();
+        builder
+            .register_builtin(RTWP_INDEX, combat_rtwp::description())
+            .expect("register ClassicMode");
+        builder.build()
+    }
+    #[cfg(feature = "wasm")]
     const BLEED_ID: &str = "sith-bleed";
+    #[cfg(feature = "wasm")]
     const BLEED_HUD_ID: &str = "sith-bleed-hud";
+    #[cfg(feature = "wasm")]
     const BLEED_SPELL_ROW: u16 = 310;
 
+    #[cfg(feature = "wasm")]
     struct BuiltStack {
-        rtwp_root: PathBuf,
         bleed_root: PathBuf,
-        rtwp_view_wasm: Vec<u8>,
         bleed_hud_wasm: Vec<u8>,
     }
 
+    #[cfg(feature = "wasm")]
     fn copy_tree(src: &Path, dst: &Path) {
         std::fs::create_dir_all(dst).expect("mkdir");
         for entry in std::fs::read_dir(src).expect("read_dir") {
@@ -1216,6 +1241,7 @@ mod wasm_soak {
         }
     }
 
+    #[cfg(feature = "wasm")]
     fn build_stack() -> Option<&'static BuiltStack> {
         static BUILT: OnceLock<Option<BuiltStack>> = OnceLock::new();
         BUILT
@@ -1223,32 +1249,8 @@ mod wasm_soak {
                 let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phase5-7-stack");
                 let ws = approved_tests::workspace();
 
-                let rtwp_sim_dir = approved_tests::build_wasm(
-                    &ws.join("mods/kotor-classic-rtwp/wasm"),
-                    &scratch.join("target-rtwp-sim"),
-                )?;
-                let rtwp_view_dir = approved_tests::build_wasm(
-                    &ws.join("mods/kotor-classic-rtwp/view_wasm"),
-                    &scratch.join("target-rtwp-view"),
-                )?;
                 let bleed_sim = approved_tests::sith_bleed_module(env!("CARGO_TARGET_TMPDIR"))?;
                 let bleed_hud = approved_tests::sith_bleed_hud_module(env!("CARGO_TARGET_TMPDIR"))?;
-
-                let rtwp_root = scratch.join("mod-rtwp");
-                copy_tree(&ws.join("mods/kotor-classic-rtwp"), &rtwp_root);
-                std::fs::copy(
-                    rtwp_sim_dir.join("kotor_classic_rtwp.wasm"),
-                    rtwp_root.join("kotor_classic_rtwp.wasm"),
-                )
-                .expect("copy rtwp sim wasm");
-                let rtwp_view_wasm =
-                    std::fs::read(rtwp_view_dir.join("kotor_classic_rtwp_view.wasm"))
-                        .expect("read rtwp view wasm");
-                std::fs::write(
-                    rtwp_root.join("kotor_classic_rtwp_view.wasm"),
-                    &rtwp_view_wasm,
-                )
-                .expect("write rtwp view wasm");
 
                 let bleed_root = scratch.join("mod-sith-bleed");
                 copy_tree(&ws.join("samples/mods/sith-bleed"), &bleed_root);
@@ -1256,9 +1258,7 @@ mod wasm_soak {
                     .expect("write bleed sim wasm");
 
                 Some(BuiltStack {
-                    rtwp_root,
                     bleed_root,
-                    rtwp_view_wasm,
                     bleed_hud_wasm: bleed_hud,
                 })
             })
@@ -1272,37 +1272,28 @@ mod wasm_soak {
         payload
     }
 
-    /// Loads `mods/kotor-classic-rtwp` TOGETHER with `samples/mods/sith-bleed`
-    /// (and steps both `kotor_classic_rtwp_view.wasm` and `sith_bleed_hud.wasm`):
+    /// Stacks the built-in Classic combat mode TOGETHER with `samples/mods/sith-bleed`
+    /// and steps `sith_bleed_hud.wasm` alongside `ui::rtwp::publish`:
     /// - Zero stage, component, input, or UI bus conflicts.
     /// - `sith-bleed`'s `kjk_on_damage` scales RTwP lightsaber `DealCombatBlow`
     ///   hits on bleeding targets AND `kjk_component_tick` deterministically
     ///   ticks 4 HP/sec bleed damage alongside RTwP 3-second combat rounds.
-    /// - View WASM emits `gui_mp_killu` in TSL and `gui_mp_attacku` in K1 for
-    ///   both hovered hostile cursor and `reticle_icon`, and `gui_mp_dismineu`
-    ///   for mines.
+    #[cfg(feature = "wasm")]
     #[test]
     fn mod_stacking_classic_rtwp_with_sith_bleed_and_hud() {
+        approved_tests::init_stage_plugins();
         let Some(stack) = build_stack() else {
             return;
         };
 
-        let solved = vec![
-            SolvedMod {
-                manifest: ModManifest::from_file(&stack.rtwp_root.join("mod.toml"))
-                    .expect("rtwp manifest"),
-                root: stack.rtwp_root.clone(),
-                profile_index: None,
-            },
-            SolvedMod {
-                manifest: ModManifest::from_file(&stack.bleed_root.join("mod.toml"))
-                    .expect("bleed manifest"),
-                root: stack.bleed_root.clone(),
-                profile_index: None,
-            },
-        ];
+        let solved = vec![SolvedMod {
+            manifest: ModManifest::from_file(&stack.bleed_root.join("mod.toml"))
+                .expect("bleed manifest"),
+            root: stack.bleed_root.clone(),
+            profile_index: None,
+        }];
         let indices = record::sim_mod_indices(&solved);
-        assert_eq!(indices.len(), 2, "both mods get distinct sim mod indices");
+        assert_eq!(indices.len(), 1, "sith-bleed gets its own sim mod index");
         let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices)
             .expect("inputs stack cleanly");
         let components = mod_hooks::resolve_components_with_indices(&solved, &indices)
@@ -1312,11 +1303,6 @@ mod wasm_soak {
         let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv specs");
 
         let mut book = rules::RuleBook::defaults();
-        book.apply_mod_toml(
-            &std::fs::read_to_string(stack.rtwp_root.join("rules/rtwp.toml")).expect("rtwp rules"),
-            RTWP_ID,
-        )
-        .expect("rtwp rules");
         book.apply_mod_toml(
             &std::fs::read_to_string(stack.bleed_root.join("rules/balance.toml"))
                 .expect("bleed rules"),
@@ -1337,16 +1323,18 @@ mod wasm_soak {
         .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices));
         let hooks: Arc<dyn ModHooks> = Arc::new(hooks);
 
-        // Find the bleed component table index dynamically.
-        let bleed_table = components
-            .iter()
-            .position(|c| c.mod_id == BLEED_ID && c.component_id == "bleed")
-            .expect("bleed component registered");
-
+        approved_tests::init_stage_plugins();
         let (level, start) = sim::timing::crowd(6, true, 0);
+        let level = level.with_combat_modes(classic_modes());
         let mut world =
             SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&hooks))))
                 .expect("stacked world");
+        let bleed_table = world
+            .mod_components()
+            .descriptors()
+            .iter()
+            .position(|c| c.mod_id == BLEED_ID && c.component_id == "bleed")
+            .expect("bleed component registered");
         let mut tick = start.tick;
 
         // Pick Seat 0 (PC) and a living hostile target.
@@ -1362,18 +1350,18 @@ mod wasm_soak {
             .expect("living hostile")
             .id;
 
-        // Turn on Classic KOTOR RTwP mode (mod_index 0).
+        // Turn on Classic KOTOR RTwP mode.
         let mut on = TickInput::default();
         on.act(
             Seat(0),
             Action::SetModMode {
-                mod_index: 0,
+                mod_index: RTWP_INDEX,
                 active: true,
             },
         );
         tick += 1;
         let snap = step_at(&mut world, tick, &on);
-        assert!(snap.active_sim_modes.contains(&0));
+        assert!(snap.active_sim_modes.contains(&RTWP_INDEX));
 
         // 1. Attach `[components.bleed]` via `sith-bleed`'s `kjk_on_damage` hook
         //    (simulating the Force Bleed impact script hit) and verify that a
@@ -1435,7 +1423,7 @@ mod wasm_soak {
         q.act(
             Seat(0),
             Action::Mod {
-                mod_index: 0,
+                mod_index: RTWP_INDEX,
                 tag: 1, // queue_push
                 payload: attack_payload(foe.0),
             },
@@ -1496,23 +1484,9 @@ mod wasm_soak {
             "stacked RTwP + sith-bleed must be bit-exact deterministic"
         );
 
-        // 4. Step BOTH view WASMs (`kotor_classic_rtwp_view` + `sith_bleed_hud`)
-        //    and check zero bus key collisions AND K1 vs TSL hostile cursor icons!
+        // 4. Step `sith_bleed_hud.wasm` alongside the native Classic HUD and
+        //    check zero bus key collisions across namespaces.
         let wasm_host = Host::with_cache(None).expect("wasm host");
-        let rtwp_val = validate_view(RTWP_ID, &stack.rtwp_view_wasm).expect("valid rtwp view");
-        let rtwp_compiled =
-            CompiledView::compile(&wasm_host, &rtwp_val).expect("compile rtwp view");
-        let mut rtwp_view = ViewGuest::new(
-            rtwp_compiled,
-            ViewGuestConfig {
-                mod_id: RTWP_ID.into(),
-                components: vec![format!("{RTWP_ID}:rtwp_hud_sync")],
-                targets: vec![RTWP_ID.into()],
-                notices: vec![RTWP_ID.into()],
-                ..ViewGuestConfig::default()
-            },
-        )
-        .expect("rtwp view guest");
         let bleed_val =
             validate_view(BLEED_HUD_ID, &stack.bleed_hud_wasm).expect("valid bleed hud view");
         let bleed_compiled =
@@ -1527,12 +1501,7 @@ mod wasm_soak {
         )
         .expect("bleed hud view guest");
 
-        for (is_tsl, expected_hostile_cursor) in
-            [(true, cursor_icon::KILL), (false, cursor_icon::ATTACK)]
-        {
-            let mut hud_row = vec![0u8; 32];
-            hud_row[0] = 1;
-            hud_row[1] = 1 | (u8::from(is_tsl) << 2);
+        for is_tsl in [true, false] {
             let mut bleed_row = vec![0u8; 8];
             bleed_row.copy_from_slice(&15_000u64.to_le_bytes());
 
@@ -1559,67 +1528,40 @@ mod wasm_soak {
                         ..Default::default()
                     },
                 ],
-                components: BTreeMap::from([
-                    (format!("{RTWP_ID}:rtwp_hud_sync"), vec![(1, hud_row)]),
-                    (format!("{BLEED_ID}:bleed"), vec![(20, bleed_row)]),
-                ]),
-                pointer: ViewPointerState {
-                    cursor_x: 300.0,
-                    cursor_y: 200.0,
-                    flags: pointer_flags::IN_WINDOW,
-                    ..Default::default()
-                },
-                world_picker: Some(Arc::new(|_, _, _| WorldPickResult {
-                    hit_kind: pick_kind::ACTOR,
-                    entity_id: 20,
-                    object_kind: pick_object_kind::CREATURE,
-                    flags: pick_flags::HOSTILE,
-                    ..Default::default()
-                })),
-                projector: Some(Arc::new(|_| {
-                    Some(ViewScreenPoint {
-                        x: 300.0,
-                        y: 200.0,
-                        depth: 5.0,
-                        nx: 0.0,
-                        ny: 0.0,
-                        // The game's projector marks a point inside the
-                        // window as on the screen, and the view module draws
-                        // a reticle only there.
-                        flags: screen_flags::IN_FRONT | screen_flags::ON_SCREEN,
-                    })
-                })),
+                components: BTreeMap::from([(format!("{BLEED_ID}:bleed"), vec![(20, bleed_row)])]),
                 mode_active_mods: BTreeSet::from([RTWP_ID.to_string()]),
                 ..Default::default()
             });
 
-            let rtwp_out = match rtwp_view.step(Arc::clone(&frame_input)) {
-                ViewStepResult::Ok(o) => o,
-                other => panic!("rtwp view failed: {other:?}"),
-            };
             let bleed_out = match bleed_view.step(frame_input) {
                 ViewStepResult::Ok(o) => o,
                 other => panic!("bleed hud view failed: {other:?}"),
             };
-            assert_eq!(
-                rtwp_out.cursor.as_ref().and_then(|c| c.icon.as_deref()),
-                Some(expected_hostile_cursor),
-                "is_tsl={is_tsl}: hostile cursor"
+            let mut bus = ui::bus::UiDataBus::default();
+            ui::rtwp::publish(
+                &mut bus,
+                RTWP_ID,
+                &ui::rtwp::HudInput {
+                    view_ms: 2000,
+                    tsl: is_tsl,
+                    in_round: true,
+                    ..ui::rtwp::HudInput::default()
+                },
             );
-            assert_eq!(
-                rtwp_out.bus_writes.get("reticle_icon"),
-                Some(&ViewBusValue::Icon(Some("hostilereticle".to_string()))),
-                "is_tsl={is_tsl}: reticle_icon"
-            );
-            // Both view mods live in their own mod namespaces with zero key collisions.
-            assert!(!rtwp_out.bus_writes.is_empty());
+            assert!(!bus.is_empty());
             assert!(!bleed_out.bus_writes.is_empty());
+            for key in bleed_out.bus_writes.keys() {
+                assert!(
+                    bus.get(&format!("mod:{BLEED_HUD_ID}:{key}")).is_none(),
+                    "bleed hud key must live in its own namespace: {key}"
+                );
+            }
         }
     }
 
     /// 2-Player Co-op RTwP Full Session Soak:
     /// - Host (Seat 0, `net::Server`) + Guest (Seat 1, `net::Client`) running
-    ///   the real compiled `mods/kotor-classic-rtwp` WASM module.
+    ///   the built-in Classic combat mode.
     /// - Pause replicated via `Message::Hold`, Guest queues zero-dt paused
     ///   combat actions, Guest's Resume ends Host's pause, and Host's Resume
     ///   ends Guest's pause.
@@ -1629,51 +1571,18 @@ mod wasm_soak {
     ///   (32 B/entity) + wire delta bandwidth well within LAN budget.
     #[test]
     fn coop_rtwp_two_player_soak_pause_mode_switch_and_bandwidth() {
-        let Some(stack) = build_stack() else {
-            return;
-        };
-
-        let solved = vec![SolvedMod {
-            manifest: ModManifest::from_file(&stack.rtwp_root.join("mod.toml"))
-                .expect("rtwp manifest"),
-            root: stack.rtwp_root.clone(),
-            profile_index: None,
-        }];
-        let indices = record::sim_mod_indices(&solved);
-        let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-        let components =
-            mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-        let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
-        let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-        let mut book = rules::RuleBook::defaults();
-        book.apply_mod_toml(
-            &std::fs::read_to_string(stack.rtwp_root.join("rules/rtwp.toml")).expect("rules"),
-            RTWP_ID,
-        )
-        .expect("rules");
-        let hooks: Arc<dyn ModHooks> = Arc::new(
-            mod_hooks::hooks_of_full(
-                &book,
-                &modules,
-                &|_, _| None,
-                [0x77; 32],
-                &inputs,
-                &components,
-            )
-            .expect("rtwp hooks")
-            .with_state_metadata(kv, Vec::new())
-            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-        );
-        let hud_sync_table = components
-            .iter()
-            .position(|c| c.mod_id == RTWP_ID && c.component_id == "rtwp_hud_sync")
-            .expect("rtwp_hud_sync table");
-
+        approved_tests::init_stage_plugins();
         // Build a 2-seat fight from the crowd scenario (keeping Seat 0, Seat 1, and hostiles).
         let (base_level, mut start) = sim::timing::crowd(6, true, 0);
         start.seats_held = 2;
-        let level = base_level.with_mods(Some(Arc::clone(&hooks)));
+        let level = base_level.with_combat_modes(classic_modes());
         let mut host_world = SimWorld::from_snapshot(&start, level.clone()).expect("host world");
+        let hud_sync_table = host_world
+            .mod_components()
+            .descriptors()
+            .iter()
+            .position(|c| c.mod_id == RTWP_ID && c.component_id == "rtwp_hud_sync")
+            .expect("rtwp_hud_sync table");
         let mut mirror_world =
             SimWorld::from_snapshot(&start, level.clone()).expect("guest mirror world");
 
@@ -1695,6 +1604,7 @@ mod wasm_soak {
         let mk_creds = |name: &str| Credentials {
             build: "phase5-7-soak".to_string(),
             rules_edition: 0,
+            combat_modes: Vec::new(),
             sync_capable: false,
             games: Vec::new(),
             name: name.to_string(),
@@ -1797,7 +1707,7 @@ mod wasm_soak {
         let init_in = acts(&[(
             Seat(0),
             Action::SetModMode {
-                mod_index: 0,
+                mod_index: RTWP_INDEX,
                 active: true,
             },
         )]);
@@ -1811,7 +1721,7 @@ mod wasm_soak {
             &init_in,
             &mut held_events,
         );
-        assert!(last_snap.active_sim_modes.contains(&0));
+        assert!(last_snap.active_sim_modes.contains(&RTWP_INDEX));
 
         // 2. Host pauses -> Replicate pause with `server.hold()` (Message::Hold) ->
         //    Guest queues zero-dt attack while paused -> Guest's Resume ends it!
@@ -1849,7 +1759,7 @@ mod wasm_soak {
             (
                 Seat(0),
                 Action::Mod {
-                    mod_index: 0,
+                    mod_index: RTWP_INDEX,
                     tag: 1,
                     payload: attack_payload(foe.0),
                 },
@@ -1857,7 +1767,7 @@ mod wasm_soak {
             (
                 Seat(1),
                 Action::Mod {
-                    mod_index: 0,
+                    mod_index: RTWP_INDEX,
                     tag: 1,
                     payload: attack_payload(foe.0),
                 },
@@ -1985,7 +1895,7 @@ mod wasm_soak {
             &acts(&[(
                 Seat(0),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: RTWP_INDEX,
                     active: false,
                 },
             )]),
@@ -2019,14 +1929,14 @@ mod wasm_soak {
             &acts(&[(
                 Seat(0),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: RTWP_INDEX,
                     active: true,
                 },
             )]),
             &mut held_events,
         );
         assert!(
-            last_snap.active_sim_modes.contains(&0),
+            last_snap.active_sim_modes.contains(&RTWP_INDEX),
             "switched back to Classic KOTOR RTwP mid-combat"
         );
         for _ in 0..30 {
@@ -2079,6 +1989,7 @@ mod wasm_soak {
 /// / `has_los` never panics in `collision::Level::with_states`.
 #[test]
 fn sim_v7_door_states_match_collision_slots_on_sparse_module() {
+    approved_tests::init_stage_plugins();
     use sim::module::{ModuleData, ObjectKind, Opens, Spot};
 
     struct ProbeState {

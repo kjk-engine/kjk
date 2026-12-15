@@ -27,6 +27,7 @@ fn probed<N: AsRef<str>>(what: &str, checks: &[(N, Result<String, String>)], at_
 /// script picks.
 #[test]
 fn scene_fights_under_classic_ground_movement() {
+    approved_tests::init_stage_plugins();
     probed("scene", &sim::scene_probes::parity_combat(), 2);
 }
 
@@ -37,6 +38,7 @@ fn scene_fights_under_classic_ground_movement() {
 /// Needs `--features rig`, because the view's code is in the game's library.
 #[test]
 fn miss_floats_only_for_the_players_melee() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("miss_floats_only_for_the_players_melee skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -49,6 +51,7 @@ fn miss_floats_only_for_the_players_melee() {
 /// view's code is in the game's library.
 #[test]
 fn classic_blaster_rounds_sound_each_shot() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("classic_blaster_rounds_sound_each_shot skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -63,18 +66,17 @@ fn classic_blaster_rounds_sound_each_shot() {
 /// also needs K1 installed, and is skipped without it.
 #[test]
 fn classic_runs_start_as_k1_soldier() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("classic_runs_start_as_k1_soldier skipped: run with --features rig");
     #[cfg(feature = "rig")]
     probed("classic start", &kjk::probes::classic_start(), 1);
 }
 
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod classic_mock;
 
-/// R15 and the door delay. The Classic mod's Enemy Sighted and Mine Sighted
-/// pauses, run in the built mod against the mock host.
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
+/// R15 and the door delay. The Classic mode's Enemy Sighted and Mine Sighted
+/// pauses, run against the mock host.
 mod sighted {
     use super::classic_mock::*;
 
@@ -96,7 +98,7 @@ mod sighted {
     }
 
     impl Walk {
-        fn new(art: &BuiltArtifacts) -> Walk {
+        fn new() -> Walk {
             let mut host = MockSimHost::new();
             host.settings.insert(
                 "autopause_enemy_sighted".into(),
@@ -105,7 +107,7 @@ mod sighted {
             host.actors
                 .insert(PLAYER, fighter(PLAYER, true, [0.0; 3], melee_weapon(false)));
             Walk {
-                guest: load_sim_guest(art),
+                guest: load_sim_guest(),
                 host,
                 now: 1000,
                 pauses: Vec::new(),
@@ -480,13 +482,10 @@ mod sighted {
 
     #[test]
     fn enemy_sighted_table() {
-        let Some(art) = built() else {
-            println!("enemy_sighted_table skipped: the mod did not build");
-            return;
-        };
+        approved_tests::init_stage_plugins();
         let mut failed = Vec::new();
         for (name, run, expected) in CASES {
-            let mut walk = Walk::new(art);
+            let mut walk = Walk::new();
             run(&mut walk);
             if walk.pauses == *expected {
                 println!("ok   {name}: {:?}", walk.pauses);
@@ -503,10 +502,7 @@ mod sighted {
     /// `outcome_words` is on, and the Classic profile leaves it off.
     #[test]
     fn outcome_words_float_only_with_their_option() {
-        let Some(art) = built() else {
-            println!("outcome_words_float_only_with_their_option skipped: the mod did not build");
-            return;
-        };
+        approved_tests::init_stage_plugins();
         let words = [
             feedback_kind::DODGED,
             feedback_kind::PARRY,
@@ -516,7 +512,7 @@ mod sighted {
         // The first roll misses (a natural 1), and the second hits a
         // defender that is immune to the blow's damage.
         for (option, roll) in [(false, 0), (true, 0), (false, 9), (true, 9)] {
-            let mut guest = load_sim_guest(art);
+            let mut guest = load_sim_guest();
             let mut host = MockSimHost::new();
             host.settings
                 .insert("outcome_words".into(), SimSettingValue::Bool(option));
@@ -549,11 +545,9 @@ mod sighted {
     }
 }
 
-/// R10 and R16. The Classic mod's K1 dice rules, run in the built mod
-/// against the mock host. The attacker (id 1) has base attack 10 and every
-/// ability at 10. Its target (id 2) has defence 10, unless a case says
-/// otherwise.
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
+/// R10 and R16. The Classic mode's K1 dice rules, run against the mock host.
+/// The attacker (id 1) has base attack 10 and every ability at 10. Its target
+/// (id 2) has defence 10, unless a case says otherwise.
 mod dice {
     use super::classic_mock::*;
     use super::probed;
@@ -583,8 +577,7 @@ mod dice {
         rolls: &[u32],
         setup: Setup,
     ) -> Vec<SimCmdDealCombatBlow> {
-        let art = built().expect("the Classic mod builds");
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let mut host = MockSimHost::new();
         host.actors.insert(1, fighter(1, true, [0.0; 3], weapon));
         host.actors
@@ -718,10 +711,7 @@ mod dice {
 
     #[test]
     fn k1_dice_table() {
-        let Some(_) = built() else {
-            println!("k1_dice_table skipped: the mod did not build");
-            return;
-        };
+        approved_tests::init_stage_plugins();
         let checks: Vec<(&str, Result<String, String>)> = vec![
             (
                 "K1 has no flanking bonus",
@@ -966,10 +956,7 @@ mod dice {
     /// its own set of helpless conditions.
     #[test]
     fn k1_mitigation_and_defence_table() {
-        let Some(_) = built() else {
-            println!("k1_mitigation_and_defence_table skipped: the mod did not build");
-            return;
-        };
+        approved_tests::init_stage_plugins();
         let checks: Vec<(&str, Result<String, String>)> = vec![
             (
                 "a K1 target with 50% immunity ignores 2 of 5 points, rounded down",

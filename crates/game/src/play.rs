@@ -111,6 +111,8 @@ pub struct Options<'a> {
     pub profile: Option<Arc<crate::profile::LoadedProfile>>,
     /// Optional `--bake <folder>` override for baked lightmaps.
     pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
 }
 
 /// Everything a play run needs: the scene to draw, the sim to host, the
@@ -720,7 +722,8 @@ pub fn load_for(
         && options.save.is_none()
         && options.story.is_none()
         && options.stage == "course";
-    let odyssey_profile = !crate::installs::ja_required_for_profile(options.profile.as_deref());
+    let odyssey_profile =
+        !crate::installs::ja_required_with_modes(options.profile.as_deref(), &options.combat_modes);
     let ja_assets = session::odyssey_anim::JaAssets::plan(
         ja_installed,
         odyssey_profile || proving_ground_stand_in,
@@ -835,10 +838,11 @@ pub fn load_for(
     let (stage, ja) = std::thread::scope(|scope| {
         let profile = options.profile.as_deref();
         let bake = options.bake.as_deref();
+        let combat_modes = &options.combat_modes;
         let stage_anims = Arc::new(anims.clone());
         let stage = scope.spawn(move || {
             timed("kotor stage", || {
-                Stage::named_with_profile_and_bake(
+                Stage::named_with_profile_and_modes(
                     discovery,
                     stage_name,
                     arrive,
@@ -848,6 +852,7 @@ pub fn load_for(
                     players,
                     profile,
                     bake,
+                    combat_modes,
                 )
             })
         });
@@ -1186,7 +1191,17 @@ pub fn load_for(
         .as_ref()
         .and_then(|installer| installer.loaded_profile().cloned().map(Arc::new))
         .or_else(|| options.profile.clone());
-    let odyssey_driver = crate::installs::presentation_odyssey_driver(resolved_profile.as_deref());
+    let odyssey_driver = crate::installs::presentation_odyssey_driver_with_modes(
+        resolved_profile.as_deref(),
+        level.combat_modes(),
+    );
+    let mut mod_inputs = resolved_profile
+        .as_ref()
+        .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
+            loaded.inputs.clone()
+        });
+    let tsl = level.module().is_some_and(|m| m.game == "tsl");
+    mod_inputs.merge_combat_modes(level.combat_modes(), tsl);
     let sim = SimSetup {
         setup: sim::determinism::Setup {
             world: sim::WorldConfig {
@@ -1215,11 +1230,7 @@ pub fn load_for(
         seat: sim::Seat(options.seat),
         step_policy: crate::sim_host::StepPolicy::from_env(),
         rules: active_rules,
-        mod_inputs: resolved_profile
-            .as_ref()
-            .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
-                loaded.inputs.clone()
-            }),
+        mod_inputs,
         view_profile: resolved_profile,
     };
     let view = PlayViewSetup {

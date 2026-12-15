@@ -57,6 +57,8 @@ pub struct RunOptions {
     pub profile: Option<(PathBuf, std::sync::Arc<crate::profile::LoadedProfile>)>,
     /// Active `--bake <folder>` override for main-menu and `--load` sessions.
     pub bake: Option<PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
 }
 
 /// Adds a program's own plugins to the game's app (`RunOptions::plugins`).
@@ -190,6 +192,7 @@ pub fn run(options: RunOptions) -> AppExit {
     if let Some(backup) = backup {
         app.insert_resource(backup);
     }
+    let combat_modes = options.combat_modes.clone();
     // Read before the plugins are added: the rain's material plugins are
     // added only when the profile has a look file with rain.
     let rain = crate::atmosphere::rain_materials_wanted(
@@ -205,11 +208,12 @@ pub fn run(options: RunOptions) -> AppExit {
         .insert_resource(crate::session_flow::RunContext {
             profile: options.profile,
             bake: options.bake,
+            combat_modes: options.combat_modes,
         })
         .insert_resource(player)
         .insert_resource(Manifest(serde_json::json!({
             "run": folder.file_name().map(|name| name.to_string_lossy().into_owned()),
-            "git": env!("KJK_GIT_SHA"),
+            "git": crate::build_stamp().git_sha,
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
             "headless": options.headless,
             "script": options.script,
@@ -438,7 +442,6 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::script_fx::ScriptFxPlugin,
                 crate::blaster_view::BlasterViewPlugin,
                 crate::grenade_view::GrenadeViewPlugin,
-                crate::aim_fx::AimFxPlugin,
                 crate::remote_view::RemoteViewPlugin,
                 // KOTOR's own opening logo movies (`leclogo`, `biologo`,
                 // `legal`) are skipped at startup; `SplashPlugin` plays kjk's
@@ -458,6 +461,21 @@ pub fn run(options: RunOptions) -> AppExit {
         .init_resource::<crate::bolt_hits::BoltHits>();
     }
     if let Some(start) = screens {
+        if !combat_modes.is_empty()
+            && !app
+                .world()
+                .contains_resource::<crate::settings::ActiveModInputs>()
+        {
+            let initial_tsl = app
+                .world()
+                .get_resource::<crate::session_flow::RunContext>()
+                .and_then(|ctx| ctx.profile.as_ref().map(|(_, loaded)| loaded.profile.game))
+                .or_else(crate::menu_figure::newest_campaign)
+                == Some(vfs::Game::Kotor2);
+            let mut mod_inputs = session::mod_hooks::ModInputs::default();
+            mod_inputs.merge_combat_modes(&combat_modes, initial_tsl);
+            app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
+        }
         app.add_plugins((
             crate::settings::SettingsPlugin,
             crate::display::DisplayPlugin,
@@ -470,7 +488,6 @@ pub fn run(options: RunOptions) -> AppExit {
             (
                 crate::target_view::TargetViewPlugin,
                 crate::target_glow::TargetGlowPlugin,
-                crate::lock_on::LockOnPlugin,
                 crate::stim_fx::StimFxPlugin,
             ),
             (
@@ -478,23 +495,14 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::arena::ArenaPlugin,
                 crate::console_view::ConsoleViewPlugin,
                 crate::floaty_view::FloatyViewPlugin,
-                crate::duel_view::DuelViewPlugin,
-                crate::hitmarker_view::HitmarkerViewPlugin,
-                crate::block_reticle_view::BlockReticlePlugin,
                 crate::message_log::MessageLogPlugin,
             ),
             crate::party_calls::PartyCallsPlugin,
             (
                 crate::leader_view::LeaderViewPlugin,
                 crate::holster_view::HolsterViewPlugin,
-                crate::grip_view::GripViewPlugin,
                 crate::weapon_set_view::WeaponSetViewPlugin,
                 crate::form_view::FormViewPlugin,
-                crate::feat_view::FeatViewPlugin,
-                crate::pick_view::PickViewPlugin,
-                crate::bar_view::BarViewPlugin,
-                crate::wheel_view::WheelViewPlugin,
-                crate::bar_setup_view::BarSetupViewPlugin,
             ),
             crate::merchant::MerchantPlugin,
             crate::pazaak_view::PazaakViewPlugin,
@@ -685,8 +693,9 @@ pub fn set_campaign(ui: &mut crate::ui_view::Ui, campaign: vfs::Game) {
             ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
             ui.vm.chargen = None;
             ui.vm.session.campaign = Some(campaign);
-            ui.vm.combat = crate::combat_modes::combat_options_view(
+            ui.vm.combat = crate::combat_modes::combat_options_view_with_modes(
                 None,
+                &ui.combat_modes,
                 discovery.get(vfs::Game::JediAcademy).is_none(),
             );
         }
@@ -738,8 +747,9 @@ pub fn set_campaign_with_profile(
             ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
             ui.vm.chargen = None;
             ui.vm.session.campaign = Some(campaign);
-            ui.vm.combat = crate::combat_modes::combat_options_view(
+            ui.vm.combat = crate::combat_modes::combat_options_view_with_modes(
                 profile,
+                &ui.combat_modes,
                 discovery.get(vfs::Game::JediAcademy).is_none(),
             );
         }
@@ -845,8 +855,8 @@ fn back_saves_up() -> Result<(), String> {
         return Ok(());
     };
     let backups = folder.join(saves::safety::BACKUPS);
-    let made =
-        saves::backup_on_new_version(&root, &backups, env!("KJK_VERSION"), env!("KJK_GIT_SHA"))?;
+    let stamp = crate::build_stamp();
+    let made = saves::backup_on_new_version(&root, &backups, stamp.version, stamp.git_sha)?;
     if let Some(made) = made {
         eprintln!("the saves were kept in {}", made.display());
     }
@@ -910,7 +920,7 @@ pub const KEPT_RUNS: usize = 10;
 /// Where every run's folder is made: under the working folder, or in a
 /// player's build the user's own folder's `logs`.
 pub fn runs() -> PathBuf {
-    if cfg!(feature = "probes") {
+    if cfg!(feature = "checks") {
         return artifacts().join("runs");
     }
     crate::settings::folder().map_or_else(|| artifacts().join("runs"), |folder| folder.join("logs"))
@@ -942,7 +952,7 @@ pub fn create_run_folder() -> std::io::Result<PathBuf> {
         std::process::id()
     );
     let runs = runs();
-    if !cfg!(feature = "probes") {
+    if !cfg!(feature = "checks") {
         prune_runs(&runs, KEPT_RUNS - 1);
     }
     let folder = runs.join(name);
@@ -1022,7 +1032,7 @@ pub fn write_facts(facts: serde_json::Value) -> Option<std::path::PathBuf> {
 
 /// Writes `facts` to `facts.json` in `folder`, and says where.
 pub fn write_facts_in(folder: &Path, mut facts: serde_json::Value) {
-    facts["git"] = env!("KJK_GIT_SHA").into();
+    facts["git"] = crate::build_stamp().git_sha.into();
     let path = folder.join("facts.json");
     let text = serde_json::to_string_pretty(&facts).expect("json values serialize");
     match std::fs::write(&path, text) {

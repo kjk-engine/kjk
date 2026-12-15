@@ -2,12 +2,10 @@
 //! BBD/Reflection, Sneak Attack, All 7 Autopause Triggers, K1+TSL Support,
 //! Real Icons, Detailed Combat Log & Gamepad Controls.
 //!
-//! Exercises the real compiled `kotor_classic_rtwp.wasm` and
-//! `kotor_classic_rtwp_view.wasm` modules via both a deterministic `SimV7Host`
-//! harness (exact table-driven d20/feat/form/BBD/sneak/APR/autopause checks)
-//! and live `SimWorld` / `ViewGuest` integration tests.
-
-#![cfg(all(feature = "wasm", feature = "script-mods"))]
+//! Exercises `combat_rtwp`, `ui::rtwp` and (with `--features rig`)
+//! `game_rtwp_hud` via both a deterministic `SimV7Host` harness (exact
+//! table-driven d20/feat/form/BBD/sneak/APR/autopause checks) and live
+//! `SimWorld` / Classic HUD integration tests.
 
 mod classic_mock;
 
@@ -19,8 +17,8 @@ use classic_mock::*;
 
 #[test]
 fn k1_vs_tsl_power_attack_and_blast_table() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     // Normal hit (d20 = 10 -> raw 9) checking exact K1 (+5/+8/+10) vs TSL (+3/+7/+12)
     // and -3 attack penalty, 0 defense penalty.
@@ -163,8 +161,8 @@ fn k1_vs_tsl_power_attack_and_blast_table() {
 
 #[test]
 fn k1_vs_tsl_flurry_and_rapid_shot_table() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     let cases = [
         // (game, ranged, feat_row, expected_atk_pen, expected_def_pen)
@@ -227,8 +225,8 @@ fn k1_vs_tsl_flurry_and_rapid_shot_table() {
 
 #[test]
 fn crit_strike_sniper_shot_threat_defense_and_stun_dc_knob() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     // 1. Threat range stacking with Keen: W_0 = 2, Keen -> crit_threat = 4,
     // Master Critical Strike (rank 3) -> 4 + 3*2 = 10 -> threatens on d20 >= 11!
@@ -295,8 +293,8 @@ fn crit_strike_sniper_shot_threat_defense_and_stun_dc_knob() {
 
 #[test]
 fn force_jump_leap_opening_bonuses_and_sneak_eligibility() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     // The attacker lands at 14 m, beside a target that stands at 15 m. A
     // target at yaw 0 faces +X, away from the attacker. A target at yaw 180
@@ -365,8 +363,8 @@ fn force_jump_leap_opening_bonuses_and_sneak_eligibility() {
 
 #[test]
 fn passive_feats_close_combat_precise_shot_dueling_twf_finesse() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     // 1. Melee-vs-ranged (+10 K1; +6 / +4 / +2 TSL by defender Close Combat rank).
     for (game, def_cc, expected_bonus) in [(K1, 0, 10), (TSL, 0, 6), (TSL, 1, 4), (TSL, 2, 2)] {
@@ -467,8 +465,8 @@ fn passive_feats_close_combat_precise_shot_dueling_twf_finesse() {
 
 #[test]
 fn apr_caps_speed_fury_exclusion_juyo_and_k1_ranged_quirk() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     // 1. K1 cap = 5 APR (4 main + 1 off) even if extra_attacks tries to stack Speed + Fury (4).
     {
@@ -556,8 +554,8 @@ fn apr_caps_speed_fury_exclusion_juyo_and_k1_ranged_quirk() {
 
 #[test]
 fn bbd_deflect_reflect_and_precise_shot_penalty() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     // 1. Deflect (beats AttackTotal by < 10): Outcome::Deflected (5), BlasterDeflect exchange,
     // DEFLECT log (reflected=0), DEFLECT feedback, NO return blow to shooter.
@@ -703,8 +701,8 @@ fn bbd_deflect_reflect_and_precise_shot_penalty() {
 
 #[test]
 fn sneak_attack_all_conditions_uncanny_dodge_and_immunity() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     // Helper: runs a single attack with 3d6 Sneak Attack (rigged each d6 = 4 -> +12 dmg).
     let run_sneak = |guest: &mut SimGuest,
@@ -777,8 +775,8 @@ fn sneak_attack_all_conditions_uncanny_dodge_and_immunity() {
 
 #[test]
 fn all_seven_saber_forms_four_force_forms_and_saves_vs_fp_inversion() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     // 1. All 7 Lightsaber Forms (258..=264): attack, defense (vs target / vs others),
     // damage (Makashi +3), crit mult (Shien +1x), extra APR (Juyo +1).
@@ -913,8 +911,8 @@ fn all_seven_saber_forms_four_force_forms_and_saves_vs_fp_inversion() {
 
 #[test]
 fn all_seven_autopause_triggers_and_view_banners() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     // Trigger 1: Enemy Sighted (reason 1).
     {
@@ -1077,44 +1075,39 @@ fn all_seven_autopause_triggers_and_view_banners() {
         assert!(host.pauses().is_empty());
     }
 
-    // Verify View WASM displays the exact banner for ALL 7 triggers + manual pause!
-    let mut view = load_view_guest(art);
-    let banners = [
-        (1u16, "PAUSED: Enemy Sighted"),
-        (2, "PAUSED: End of Combat Round"),
-        (3, "PAUSED: Mine Sighted"),
-        (4, "PAUSED: Party Member Downed"),
-        (5, "PAUSED: Target Defeated"),
-        (6, "PAUSED: Weapon Ineffective"),
-        (7, "PAUSED: Party Member Injured"),
-        (100, "PAUSED"),
-    ];
-    for (idx, &(reason, expected_banner)) in banners.iter().enumerate() {
-        let mut input = ViewFrameInput {
-            sim_tick: 10 + idx as u64,
-            info: ViewFrameInfo {
-                view_ms: 1000,
-                own_entity: 1,
-                flags: frame_flags::PAUSED,
-                ..Default::default()
-            },
-            notices: vec![(
-                MOD_ID.to_string(),
-                0xFF03,
-                vec![reason as u8, (reason >> 8) as u8, 0xFF, 0],
-            )],
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-            ..Default::default()
-        };
-        input.pointer.flags = pointer_flags::IN_WINDOW;
-        let ViewStepResult::Ok(out) = view.step(Arc::new(input)) else {
-            panic!("view step failed");
-        };
-        assert_eq!(
-            out.bus_writes.get("banner"),
-            Some(&ViewBusValue::Text(expected_banner.to_string())),
-            "reason={reason}"
-        );
+    // Verify the Classic HUD publishes the exact banner for ALL 7 triggers + manual pause.
+    {
+        use ui::bus::{BusValue, UiDataBus};
+        use ui::rtwp::HudInput;
+
+        let banners = [
+            (1u16, "PAUSED: Enemy Sighted"),
+            (2, "PAUSED: End of Combat Round"),
+            (3, "PAUSED: Mine Sighted"),
+            (4, "PAUSED: Party Member Downed"),
+            (5, "PAUSED: Target Defeated"),
+            (6, "PAUSED: Weapon Ineffective"),
+            (7, "PAUSED: Party Member Injured"),
+            (100, "PAUSED"),
+        ];
+        for &(reason, expected_banner) in &banners {
+            let mut bus = UiDataBus::default();
+            ui::rtwp::publish(
+                &mut bus,
+                MOD_ID,
+                &HudInput {
+                    view_ms: 1000,
+                    paused: true,
+                    pause_reason: Some(reason),
+                    ..HudInput::default()
+                },
+            );
+            assert_eq!(
+                bus.get(&format!("mod:{MOD_ID}:banner")),
+                Some(&BusValue::Text(expected_banner.to_string())),
+                "reason={reason}"
+            );
+        }
     }
 }
 
@@ -1124,8 +1117,8 @@ fn all_seven_autopause_triggers_and_view_banners() {
 
 #[test]
 fn detailed_combat_log_formatting_via_session_formatter() {
-    let Some(art) = built() else { return };
-    let mut guest = load_sim_guest(art);
+    approved_tests::init_stage_plugins();
+    let mut guest = load_sim_guest();
 
     let names = |id: SimId| match id.0 {
         1 => "Carth".to_string(),
@@ -1219,75 +1212,40 @@ fn detailed_combat_log_formatting_via_session_formatter() {
 
 #[test]
 fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
-    let Some(art) = built() else { return };
-    let ws = approved_tests::workspace();
+    approved_tests::init_stage_plugins();
+    let ui_dir = ui_data_dir();
 
-    // 1. Verify K1 package shares WASM crates without duplicating `wasm/` or `view_wasm/`.
-    assert!(!ws.join("mods/kotor-classic-rtwp-k1/wasm").exists());
-    assert!(!ws.join("mods/kotor-classic-rtwp-k1/view_wasm").exists());
-
-    // 2. Both manifests parse cleanly, declare all 7 autopause settings, and pack into `.kjkmod`.
-    let tsl_manifest =
-        ModManifest::from_file(&art.tsl_root.join("mod.toml")).expect("TSL manifest");
-    let k1_manifest = ModManifest::from_file(&art.k1_root.join("mod.toml")).expect("K1 manifest");
-    assert_eq!(tsl_manifest.id, MOD_ID);
-    assert_eq!(k1_manifest.id, MOD_ID);
-    assert_eq!(tsl_manifest.game, Game::Kotor2);
-    assert_eq!(k1_manifest.game, Game::Kotor1);
-    for manifest in [&tsl_manifest, &k1_manifest] {
-        let keys: BTreeSet<&str> = manifest.settings.iter().map(|s| s.key.as_str()).collect();
-        for key in [
-            "autopause_enemy_sighted",
-            "autopause_party_down",
-            "autopause_round_end",
-            "autopause_mine_sighted",
-            "autopause_target_defeated",
-            "autopause_weapon_ineffective",
-            "autopause_party_injured",
-            "crit_stun_dc_base",
-        ] {
-            assert!(keys.contains(key), "missing setting {key}");
-        }
+    // 1. ClassicMode declares all 7+ autopause settings and K1/TSL HUD layouts.
+    let desc = combat_rtwp::description();
+    assert_eq!(desc.id, MOD_ID);
+    let keys: BTreeSet<&str> = desc.settings.iter().map(|s| s.key.as_str()).collect();
+    for key in [
+        "autopause_enemy_sighted",
+        "autopause_party_down",
+        "autopause_round_end",
+        "autopause_mine_sighted",
+        "autopause_target_defeated",
+        "autopause_weapon_ineffective",
+        "autopause_party_injured",
+        "crit_stun_dc_base",
+    ] {
+        assert!(keys.contains(key), "missing setting {key}");
     }
-    // Verify K1 `.kjkmod` roundtrips cleanly.
-    let k1_files: Vec<(String, Vec<u8>)> = MOD_FILES
-        .iter()
-        .chain(&[SIM_MODULE, VIEW_MODULE])
-        .map(|f| {
-            (
-                f.to_string(),
-                std::fs::read(art.k1_root.join(f)).expect("read"),
-            )
-        })
-        .collect();
-    let packed = KjkmArchive::pack_entries(&k1_files, Compression::Deflate).expect("pack k1");
-    let k1_pkg_path = art.k1_root.with_file_name("classic_rtwp_k1.kjkmod");
-    std::fs::write(&k1_pkg_path, packed).expect("write k1 pkg");
-    let k1_pkg = ModSource::open(&k1_pkg_path).expect("open k1 pkg");
-    assert_eq!(k1_pkg.manifest().expect("k1 packed manifest"), k1_manifest);
 
-    // 3. Apply K1 3-slot and TSL 6-slot HUD layers directly to real stock game installs if present.
+    // 2. Apply built-in K1 4-slot and TSL 6-slot HUD layers directly to real stock game installs if present.
     let discovery = approved_tests::discovery();
     let mut ui_tokens = (**ui::tokens::UiTokens::embedded()).clone();
     ui_tokens
         .apply_override_json(
             MOD_ID,
-            &std::fs::read_to_string(art.tsl_root.join("ui/tokens.json")).expect("tokens"),
+            &std::fs::read_to_string(ui_dir.join("tokens.json")).expect("tokens"),
             &mut BTreeMap::new(),
             &mut Vec::new(),
         )
         .expect("tokens apply");
     for (game, layout_resref, layer_path) in [
-        (
-            Game::Kotor1,
-            "mipc28x6",
-            art.k1_root.join("ui/mipc28x6.toml"),
-        ),
-        (
-            Game::Kotor2,
-            "mipc28x6_p",
-            art.tsl_root.join("ui/mipc28x6.toml"),
-        ),
+        (Game::Kotor1, "mipc28x6", ui_dir.join("mipc28x6_k1.toml")),
+        (Game::Kotor2, "mipc28x6_p", ui_dir.join("mipc28x6_tsl.toml")),
     ] {
         if discovery.get(game).is_none() {
             continue;
@@ -1305,279 +1263,244 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
         assert!(errors.is_empty(), "{}: {errors:?}", game.key());
     }
 
-    // 4. Real KOTOR icons in queue slots, target block, K1 3-slot vs TSL 6-slot action bar,
-    // right-click/wheel cycling, Mine Sighted view pick, and pause-safe Xbox gamepad controls!
-    let mut view = load_view_guest(art);
-    let step_view = |view: &mut ViewGuest, input: ViewFrameInput| -> ViewFrameOutput {
-        match view.step(Arc::new(input)) {
-            ViewStepResult::Ok(o) => o,
-            ViewStepResult::Fault(f) => panic!("view fault: {f}"),
-            ViewStepResult::Disabled => panic!("view disabled"),
-        }
-    };
+    // 4. Real KOTOR icons in queue slots for K1 vs TSL (runs unconditionally
+    // without WASM or rig).
+    {
+        use ui::bus::{BusValue, UiDataBus};
+        use ui::rtwp::{HudInput, QueuedSlot};
 
-    let make_hud = |is_tsl: bool| {
-        let mut hud = vec![0u8; 32];
-        hud[0] = 1;
-        hud[1] = 1 | (u8::from(is_tsl) << 2);
-        hud[2] = 4;
-        // Slot 0: Flurry (kind=2, row=11 -> i_flurry01 / if_flurry01)
-        hud[4] = 2;
-        hud[8..10].copy_from_slice(&11u16.to_le_bytes());
-        // Slot 1: Force Lightning (kind=3, row=35 -> ip_lightning)
-        hud[5] = 3;
-        hud[10..12].copy_from_slice(&35u16.to_le_bytes());
-        // Slot 2: Medpac (kind=4, row=1 -> ii_medeqpmnt_002)
-        hud[6] = 4;
-        hud[12..14].copy_from_slice(&1u16.to_le_bytes());
-        // Slot 3: Unknown power (kind=3, row=999 -> fallback gui_mp_useu)
-        hud[7] = 3;
-        hud[14..16].copy_from_slice(&999u16.to_le_bytes());
-        hud
-    };
-
-    let entities = vec![
-        ViewEntity {
-            id: 1,
-            flags: entity_flags::ALIVE | entity_flags::FIGHTER | entity_flags::PARTY,
-            ..Default::default()
-        },
-        ViewEntity {
-            id: 20,
-            flags: entity_flags::ALIVE | entity_flags::FIGHTER | entity_flags::HOSTILE,
-            pos: [5.0, 0.0, 0.0],
-            ..Default::default()
-        },
-        ViewEntity {
-            id: 30,
-            flags: entity_flags::ALIVE | entity_flags::FIGHTER | entity_flags::HOSTILE,
-            pos: [8.0, 2.0, 0.0],
-            ..Default::default()
-        },
-    ];
-    let projector = Arc::new(|p: [f32; 3]| {
-        Some(ViewScreenPoint {
-            x: 100.0 + p[0] * 10.0,
-            y: 200.0,
-            nx: 0.5,
-            ny: 0.5,
-            depth: 5.0,
-            flags: screen_flags::IN_FRONT | screen_flags::ON_SCREEN,
-        })
-    });
-
-    // Frame 1 (K1, paused): check real K1 queue icons; action bar & target menu
-    // slots belong to the engine's `KotorHudModel` (Phase E), not `view_wasm`.
-    let mut f1 = ViewFrameInput {
-        sim_tick: 1,
-        info: ViewFrameInfo {
+        let make_input = |tsl: bool| HudInput {
             view_ms: 1000,
-            own_entity: 1,
-            target_entity: 20,
-            entity_count: 3,
-            flags: frame_flags::PAUSED,
-            ..Default::default()
-        },
-        entities: entities.clone(),
-        components: BTreeMap::from([(
-            format!("{MOD_ID}:rtwp_hud_sync"),
-            vec![(1, make_hud(false))],
-        )]),
-        projector: Some(projector.clone()),
-        mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-        ..Default::default()
-    };
-    f1.pointer.flags = pointer_flags::IN_WINDOW;
-    let out1 = step_view(&mut view, f1);
-    let icon = |s: &str| ViewBusValue::Icon(Some(s.to_string()));
-    assert_eq!(out1.bus_writes.get("queue0"), Some(&icon("i_flurry01")));
-    assert_eq!(out1.bus_writes.get("queue1"), Some(&icon("ip_lightning")));
-    assert_eq!(
-        out1.bus_writes.get("queue2"),
-        Some(&icon("ii_medeqpmnt_002"))
-    );
-    assert_eq!(
-        out1.bus_writes.get("queue3"),
-        Some(&icon(cursor_icon::USE)),
-        "unmapped power row safely falls back to gui_mp_useu"
-    );
-    assert!(
-        !out1.bus_writes.contains_key("target_slot0")
-            && !out1.bus_writes.contains_key("action_slot0"),
-        "Phase E: view_wasm must not overwrite engine KotorHudModel bar/target slots"
-    );
+            tsl,
+            paused: true,
+            in_round: true,
+            queue_len: 4,
+            queue: [
+                QueuedSlot { kind: 2, row: 11 }, // Flurry -> i_flurry01 / if_flurry01
+                QueuedSlot { kind: 3, row: 35 }, // Force Lightning -> ip_lightning
+                QueuedSlot { kind: 4, row: 1 },  // Medpac -> ii_medeqpmnt_002
+                QueuedSlot { kind: 3, row: 999 }, // Unknown power -> fallback gui_mp_useu
+            ],
+            ..HudInput::default()
+        };
+        let mut bus_k1 = UiDataBus::default();
+        ui::rtwp::publish(&mut bus_k1, MOD_ID, &make_input(false));
+        let mut bus_tsl = UiDataBus::default();
+        ui::rtwp::publish(&mut bus_tsl, MOD_ID, &make_input(true));
 
-    // Frame 2 (TSL, paused): `frame_flags::TSL` selects TSL feat icons (`if_flurry01`)
-    // and RT cycles target 20 -> 30 while paused!
-    let mut f2 = ViewFrameInput {
-        sim_tick: 2,
-        info: ViewFrameInfo {
-            view_ms: 1000,
-            own_entity: 1,
-            target_entity: 20,
-            entity_count: 3,
-            flags: frame_flags::PAUSED | frame_flags::TSL,
-            ..Default::default()
-        },
-        entities: entities.clone(),
-        components: BTreeMap::from([(
-            format!("{MOD_ID}:rtwp_hud_sync"),
-            vec![(1, make_hud(true))],
-        )]),
-        view_inputs: ViewInputState {
-            pressed_mask: 1 << 1, // RT next target
-            ..Default::default()
-        },
-        projector: Some(projector.clone()),
-        mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-        ..Default::default()
-    };
-    f2.pointer.flags = pointer_flags::IN_WINDOW;
-    let out2 = step_view(&mut view, f2);
-    assert_eq!(
-        out2.bus_writes.get("queue0"),
-        Some(&icon("if_flurry01")),
-        "frame_flags::TSL selects TSL feat icons"
-    );
-    // The selected target's reticle follows the newly cycled hostile 30
-    // (x = 100 + 8*10 = 180). The `reticle` key holds the hover brackets,
-    // which belong to the object under the mouse pointer.
-    assert_eq!(
-        out2.bus_writes.get("target_reticle"),
-        Some(&ViewBusValue::Vec2 {
-            x: 180.0,
-            y: 200.0,
-            visible: true
-        })
-    );
-    assert!(
-        out2.actions
-            .iter()
-            .any(|a| a.input_id == "set_target" && a.payload == 30u32.to_le_bytes()),
-        "RT must cycle soft-lock target to 30"
-    );
+        let get = |bus: &UiDataBus, key: &str| bus.get(&format!("mod:{MOD_ID}:{key}")).cloned();
+        let icon = |s: &str| BusValue::Icon(Some(s.to_string()));
+        assert_eq!(get(&bus_k1, "queue0"), Some(icon("i_flurry01")));
+        assert_eq!(get(&bus_k1, "queue1"), Some(icon("ip_lightning")));
+        assert_eq!(get(&bus_k1, "queue2"), Some(icon("ii_medeqpmnt_002")));
+        assert_eq!(
+            get(&bus_k1, "queue3"),
+            Some(icon(cursor_icon::USE)),
+            "unmapped power row safely falls back to gui_mp_useu"
+        );
+        assert!(
+            get(&bus_k1, "target_slot0").is_none() && get(&bus_k1, "action_slot0").is_none(),
+            "Classic HUD publisher must not overwrite KotorHudModel bar or target slots"
+        );
+        assert_eq!(
+            get(&bus_tsl, "queue0"),
+            Some(icon("if_flurry01")),
+            "TSL flag selects TSL feat icons"
+        );
 
-    // Frame 3: B button cancels front queued action, clicking a queue slot cancels
-    // that slot, and hovering a detected mine emits `mine_sighted`!
-    let mut f3 = ViewFrameInput {
-        sim_tick: 3,
-        info: ViewFrameInfo {
-            view_ms: 1000,
-            own_entity: 1,
-            target_entity: 30,
-            entity_count: 3,
-            flags: frame_flags::PAUSED | frame_flags::TSL,
-            ..Default::default()
-        },
-        entities,
-        components: BTreeMap::from([(
-            format!("{MOD_ID}:rtwp_hud_sync"),
-            vec![(1, make_hud(true))],
-        )]),
-        view_inputs: ViewInputState {
-            pressed_mask: 1 << 7, // B cancel
-            ..Default::default()
-        },
-        ui_events_by_mod: BTreeMap::from([(
-            MOD_ID.to_string(),
-            vec![ViewUiEvent::new(
-                ui_event_kind::CLICK,
-                "rtwp_queue_cancel",
-                2,
-            )],
-        )]),
-        world_picker: Some(Arc::new(|_: f32, _: f32, _: f32| WorldPickResult {
-            hit_kind: pick_kind::MINE,
-            entity_id: 55,
-            object_kind: pick_object_kind::TRIGGER,
-            flags: pick_flags::HOSTILE,
-            ..Default::default()
-        })),
-        projector: Some(projector),
-        mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-        ..Default::default()
-    };
-    f3.pointer.flags = pointer_flags::IN_WINDOW;
-    let out3 = step_view(&mut view, f3);
-    assert!(
-        out3.actions
-            .iter()
-            .any(|a| a.input_id == "queue_cancel" && a.payload == [0])
-    );
-    assert!(
-        out3.actions
-            .iter()
-            .any(|a| a.input_id == "queue_cancel" && a.payload == [2])
-    );
-    assert!(
-        out3.actions
-            .iter()
-            .any(|a| a.input_id == "mine_sighted" && a.payload == 55u32.to_le_bytes())
-    );
-
-    // 5. Every icon of the queue, the target menu and the action bar is a
-    // texture of the game that shows it (`feat.2da`, `spells.2da` and the
-    // item templates of the engine's HUD), when that game is installed.
-    let slot_key = |key: &str| {
-        ["queue", "target_slot", "action_slot"]
-            .iter()
-            .any(|prefix| key.starts_with(prefix))
-    };
-    for (game, outs) in [
-        (Game::Kotor1, [&out1].as_slice()),
-        (Game::Kotor2, &[&out2, &out3]),
-    ] {
-        if discovery.get(game).is_none() {
-            continue;
-        }
-        let assets = ui::assets::GuiAssets::open(&discovery, game).expect("open install");
-        for (key, value) in outs.iter().flat_map(|out| &out.bus_writes) {
-            if let (true, ViewBusValue::Icon(Some(name))) = (slot_key(key), value) {
-                let textures = [fmt_odyssey::ResType::TPC, fmt_odyssey::ResType::TGA];
-                assert!(
-                    assets.resolver().find_any(name, &textures).is_some(),
-                    "{}: {key} shows {name}, which the game does not have",
-                    game.key()
-                );
+        // 5. Every queue icon is a texture in the corresponding game install when present.
+        let slot_key = |key: &str| {
+            key.strip_prefix(&format!("mod:{MOD_ID}:"))
+                .is_some_and(|local| {
+                    ["queue", "target_slot", "action_slot"]
+                        .iter()
+                        .any(|prefix| local.starts_with(prefix))
+                })
+        };
+        for (game, bus) in [(Game::Kotor1, &bus_k1), (Game::Kotor2, &bus_tsl)] {
+            if discovery.get(game).is_none() {
+                continue;
+            }
+            let assets = ui::assets::GuiAssets::open(&discovery, game).expect("open install");
+            for (key, value) in bus.values() {
+                if let (true, BusValue::Icon(Some(name))) = (slot_key(key), value) {
+                    let textures = [fmt_odyssey::ResType::TPC, fmt_odyssey::ResType::TGA];
+                    assert!(
+                        assets.resolver().find_any(name, &textures).is_some(),
+                        "{}: {key} shows {name}, which the game does not have",
+                        game.key()
+                    );
+                }
             }
         }
     }
 
-    // 6. Each mine is reported once, also after more mines than the view
-    // module remembers (16): the 17th mine replaces the oldest one.
-    let mut hover_mine = |tick: u64, mine: u32| -> bool {
-        let mut input = ViewFrameInput {
-            sim_tick: tick,
-            info: ViewFrameInfo {
-                view_ms: 1000,
-                own_entity: 1,
-                flags: frame_flags::PAUSED,
+    // 6. Pause-safe gamepad target cycling, B cancel, queue-slot click cancel,
+    // mine hover sighting, and the 16-mine deduplication ring.
+    #[cfg(feature = "rig")]
+    {
+        use game_rtwp_hud::controls::{BIT_CANCEL, BIT_TARGET_NEXT};
+        use game_rtwp_hud::rows::HudSync;
+        use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
+        use mod_abi::view::ViewPointerState;
+        use ui::bus::{BusValue, UiDataBus};
+
+        let make_hud_row = |is_tsl: bool| {
+            let mut hud = [0u8; 32];
+            hud[0] = 1;
+            hud[1] = 1 | (u8::from(is_tsl) << 2);
+            hud[2] = 4;
+            hud[4] = 2;
+            hud[8..10].copy_from_slice(&11u16.to_le_bytes());
+            hud[5] = 3;
+            hud[10..12].copy_from_slice(&35u16.to_le_bytes());
+            hud[6] = 4;
+            hud[12..14].copy_from_slice(&1u16.to_le_bytes());
+            hud[7] = 3;
+            hud[14..16].copy_from_slice(&999u16.to_le_bytes());
+            HudSync::decode(&hud)
+        };
+        let entities = vec![
+            ViewEntity {
+                id: 1,
+                flags: entity_flags::ALIVE | entity_flags::FIGHTER | entity_flags::PARTY,
                 ..Default::default()
             },
-            world_picker: Some(Arc::new(move |_: f32, _: f32, _: f32| WorldPickResult {
+            ViewEntity {
+                id: 20,
+                flags: entity_flags::ALIVE | entity_flags::FIGHTER | entity_flags::HOSTILE,
+                pos: [5.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            ViewEntity {
+                id: 30,
+                flags: entity_flags::ALIVE | entity_flags::FIGHTER | entity_flags::HOSTILE,
+                pos: [8.0, 2.0, 0.0],
+                ..Default::default()
+            },
+        ];
+        let pointer = ViewPointerState {
+            flags: pointer_flags::IN_WINDOW,
+            ..Default::default()
+        };
+
+        let mut state = RtwpHudState::default();
+        let mut bus = UiDataBus::default();
+        let mut sent: Vec<(String, Vec<u8>)> = Vec::new();
+        let host = approved_tests::MockClassicHost {
+            entities: entities.clone(),
+            los: true,
+            ..Default::default()
+        }
+        .with_projector(|p: [f32; 3]| {
+            Some(ViewScreenPoint {
+                x: 100.0 + p[0] * 10.0,
+                y: 200.0,
+                nx: 0.5,
+                ny: 0.5,
+                depth: 5.0,
+                flags: screen_flags::IN_FRONT | screen_flags::ON_SCREEN,
+            })
+        });
+
+        // Frame 1 (TSL, paused): RT cycles target 20 -> 30 while paused.
+        let f1 = ClassicFrameInput {
+            view_ms: 1000,
+            dt_secs: 0.016,
+            own_entity: 1,
+            target_entity: 20,
+            tsl: true,
+            paused: true,
+            in_combat: false,
+            debug_overlay: false,
+            pointer,
+            camera_pos: Some([-5.0, 0.0, 2.0]),
+            view_pressed_mask: BIT_TARGET_NEXT,
+            ui_events: &[],
+            pause_reason_notice: None,
+            hud_row: make_hud_row(true),
+        };
+        state.step_frame(MOD_ID, &f1, &host, &mut bus, |id, p| {
+            sent.push((id.into(), p))
+        });
+        assert_eq!(
+            bus.get(&format!("mod:{MOD_ID}:target_reticle")),
+            Some(&BusValue::Vec2 {
+                x: 180.0,
+                y: 200.0,
+                visible: true,
+            })
+        );
+        assert!(
+            sent.iter()
+                .any(|(id, p)| id == "set_target" && p == &30u32.to_le_bytes()),
+            "RT must cycle soft-lock target to 30"
+        );
+
+        // Frame 2: B button cancels front queued action, clicking a queue slot cancels
+        // that slot, and hovering a detected mine emits `mine_sighted`.
+        sent.clear();
+        let mine_host = approved_tests::MockClassicHost {
+            entities,
+            pick: Some(WorldPickResult {
                 hit_kind: pick_kind::MINE,
-                entity_id: mine,
+                entity_id: 55,
                 object_kind: pick_object_kind::TRIGGER,
                 flags: pick_flags::HOSTILE,
                 ..Default::default()
-            })),
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
+            }),
+            los: true,
             ..Default::default()
         };
-        input.pointer.flags = pointer_flags::IN_WINDOW;
-        step_view(&mut view, input)
-            .actions
-            .iter()
-            .any(|a| a.input_id == "mine_sighted")
-    };
-    for (n, mine) in (100..117).enumerate() {
+        let ui_events = [(ui_event_kind::CLICK, "rtwp_queue_cancel".to_string(), 2)];
+        let f2 = ClassicFrameInput {
+            target_entity: 30,
+            view_pressed_mask: BIT_CANCEL,
+            ui_events: &ui_events,
+            ..f1
+        };
+        state.step_frame(MOD_ID, &f2, &mine_host, &mut bus, |id, p| {
+            sent.push((id.into(), p))
+        });
+        assert!(sent.iter().any(|(id, p)| id == "queue_cancel" && p == &[0]));
+        assert!(sent.iter().any(|(id, p)| id == "queue_cancel" && p == &[2]));
         assert!(
-            hover_mine(10 + n as u64, mine),
-            "new mine {mine} is reported"
+            sent.iter()
+                .any(|(id, p)| id == "mine_sighted" && p == &55u32.to_le_bytes())
         );
+
+        // Each mine is reported once, also after more mines than the 16-entry ring.
+        let mut hover_mine = |mine: u32| -> bool {
+            let mut actions = Vec::new();
+            let h = approved_tests::MockClassicHost {
+                pick: Some(WorldPickResult {
+                    hit_kind: pick_kind::MINE,
+                    entity_id: mine,
+                    object_kind: pick_object_kind::TRIGGER,
+                    flags: pick_flags::HOSTILE,
+                    ..Default::default()
+                }),
+                los: true,
+                ..Default::default()
+            };
+            let f = ClassicFrameInput {
+                target_entity: NO_ID,
+                view_pressed_mask: 0,
+                ui_events: &[],
+                hud_row: None,
+                ..f1
+            };
+            state.step_frame(MOD_ID, &f, &h, &mut bus, |id, p| {
+                actions.push((id.to_string(), p))
+            });
+            actions.iter().any(|(id, _)| id == "mine_sighted")
+        };
+        for mine in 100..117 {
+            assert!(hover_mine(mine), "new mine {mine} is reported");
+        }
+        assert!(!hover_mine(116), "the 17th mine is not reported again");
+        assert!(!hover_mine(116), "nor on the next frame");
     }
-    assert!(!hover_mine(40, 116), "the 17th mine is not reported again");
-    assert!(!hover_mine(41, 116), "nor on the next frame");
 }
 
 // ============================================================================
@@ -1586,31 +1509,7 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
 
 #[test]
 fn determinism_save_load_and_live_mid_combat_switch() {
-    let Some(art) = built() else { return };
-    let solved = vec![SolvedMod {
-        manifest: ModManifest::from_file(&art.tsl_root.join("mod.toml")).expect("manifest"),
-        root: art.tsl_root.clone(),
-        profile_index: None,
-    }];
-    let indices = record::sim_mod_indices(&solved);
-    let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-    let components =
-        mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-    let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
-    let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-    let mut book = rules::RuleBook::defaults();
-    book.apply_mod_toml(
-        &std::fs::read_to_string(art.tsl_root.join("rules/rtwp.toml")).expect("rules"),
-        MOD_ID,
-    )
-    .expect("apply rules");
-    let mods: Arc<dyn ModHooks> = Arc::new(
-        mod_hooks::hooks_of_full(&book, &modules, &|_, _| None, [9; 32], &inputs, &components)
-            .expect("hooks")
-            .with_state_metadata(kv, Vec::new())
-            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-    );
-
+    approved_tests::init_stage_plugins();
     let step_one =
         |world: &mut SimWorld, tick: &mut u64, last: &mut Snapshot, act: Option<Action>| {
             *tick += 1;
@@ -1625,16 +1524,15 @@ fn determinism_save_load_and_live_mid_combat_switch() {
         };
 
     let (level, start): (Level, Snapshot) = sim::timing::crowd(6, true, 0);
-    let mut wa = SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&mods))))
-        .expect("wa");
-    let mut wb = SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&mods))))
-        .expect("wb");
+    let level = level.with_combat_modes(classic_registry());
+    let mut wa = SimWorld::from_snapshot(&start, level.clone()).expect("wa");
+    let mut wb = SimWorld::from_snapshot(&start, level.clone()).expect("wb");
     let (mut ta, mut tb) = (start.tick, start.tick);
     let (mut la, mut lb) = (start.clone(), start.clone());
 
     // Live switch into RTwP mid-fight and verify twin runs stay bit-identical.
     let on = Action::SetModMode {
-        mod_index: 0,
+        mod_index: MOD_INDEX,
         active: true,
     };
     step_one(&mut wa, &mut ta, &mut la, Some(on.clone()));
@@ -1657,8 +1555,7 @@ fn determinism_save_load_and_live_mid_combat_switch() {
         step_one(&mut wa, &mut ta, &mut la, None);
     }
     let saved = la.clone();
-    let mut restored =
-        SimWorld::from_snapshot(&saved, level.clone().with_mods(Some(mods))).expect("restored");
+    let mut restored = SimWorld::from_snapshot(&saved, level.clone()).expect("restored");
     let mut tr = saved.tick;
     let mut lr = saved;
     for _ in 0..150 {
@@ -1678,7 +1575,7 @@ fn determinism_save_load_and_live_mid_combat_switch() {
         &mut ta,
         &mut la,
         Some(Action::SetModMode {
-            mod_index: 0,
+            mod_index: MOD_INDEX,
             active: false,
         }),
     );

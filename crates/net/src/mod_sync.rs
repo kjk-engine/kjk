@@ -916,6 +916,12 @@ pub fn evaluate_sync_gate(
             here: peer_creds.build.clone(),
         });
     }
+    if host_creds.combat_modes != peer_creds.combat_modes {
+        return Err(Refusal::CombatModes {
+            host: host_creds.combat_modes.clone(),
+            here: peer_creds.combat_modes.clone(),
+        });
+    }
     if !allow_client_mods && peer_creds.client_mods.count > 0 {
         return Err(Refusal::ClientMods {
             count: peer_creds.client_mods.count,

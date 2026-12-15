@@ -12,7 +12,7 @@ use fmt_odyssey::{ResType, is_sim_restype};
 use net::handshake::{ClientModsSummary, Credentials, GameFingerprint, Refusal};
 use net::wire::{COOKIE_LEN, Handshake, PROOF_LEN, Reader};
 use record::{ModManifest, ModSimImpact, SolvedMod, classify_mod_sim_impact, sim_mod_index_map};
-use sim::{Level, Recorder, Recording, SimWorld, WorldConfig};
+use sim::{Recorder, Recording, SimWorld, WorldConfig};
 use vfs::fingerprint::{Fingerprint, fingerprint};
 use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
 use vfs::{DirIndex, Game, WorkshopFolder};
@@ -49,6 +49,7 @@ fn write(path: &Path, bytes: &[u8]) {
 
 #[test]
 fn restype_classification_is_exhaustive_and_default_strict() {
+    approved_tests::init_stage_plugins();
     let presentation = [
         ResType::TGA,
         ResType::TPC,
@@ -152,6 +153,7 @@ fn fp_for(root: &Path) -> Fingerprint {
 
 #[test]
 fn sim_world_ignores_pixel_tga_and_catches_mdl_lyt_and_additive_txi() {
+    approved_tests::init_stage_plugins();
     let tmp = TempDir::new("sim_world");
     let host_root = tmp.path().join("host");
     let guest_root = tmp.path().join("guest");
@@ -202,6 +204,7 @@ fn sim_world_ignores_pixel_tga_and_catches_mdl_lyt_and_additive_txi() {
 
 #[test]
 fn workshop_texture_order_does_not_alter_sim_world() {
+    approved_tests::init_stage_plugins();
     let tmp = TempDir::new("workshop");
     let a = tmp.path().join("install_a");
     let b = tmp.path().join("install_b");
@@ -243,6 +246,7 @@ fn workshop_texture_order_does_not_alter_sim_world() {
 
 #[test]
 fn client_only_mod_before_sim_mod_keeps_sim_mod_index_and_digest_identical() {
+    approved_tests::init_stage_plugins();
     let tmp = TempDir::new("client_before_sim");
     let game_root = tmp.path().join("game");
     make_install(&game_root);
@@ -416,6 +420,7 @@ sync = "all_peers"
 
 #[test]
 fn tsl_patch_texture_only_mod_is_client_only_while_2da_patch_is_sim_affecting() {
+    approved_tests::init_stage_plugins();
     let tmp = TempDir::new("tsl_patch");
     let tex_mod = tmp.path().join("tex_patch");
     write(
@@ -456,7 +461,8 @@ tsl_patch = true
 
 #[test]
 fn prof_v1_recording_reports_clear_message_and_replays_under_decode_converting() {
-    let level = Level::arena();
+    approved_tests::init_stage_plugins();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 1,
@@ -504,10 +510,12 @@ fn prof_v1_recording_reports_clear_message_and_replays_under_decode_converting()
 
 #[test]
 fn duel_policy_refuses_client_mods_while_coop_accepts() {
+    approved_tests::init_stage_plugins();
     let guest_mod_ids = vec!["sith-bleed-hud".to_string(), "fancy-hud".to_string()];
     let host = Credentials {
         build: "sha-123".into(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: vec![GameFingerprint {
             game: "tsl".into(),
@@ -567,6 +575,7 @@ fn duel_policy_refuses_client_mods_while_coop_accepts() {
 
 #[test]
 fn connect_packet_fits_max_datagram_with_sixteen_long_client_mod_ids() {
+    approved_tests::init_stage_plugins();
     let long_ids: Vec<String> = (0..16)
         .map(|i| format!("very-long-client-only-mod-identifier-{i:02}-padding-to-64-bytes-wxyz"))
         .collect();
@@ -575,6 +584,7 @@ fn connect_packet_fits_max_datagram_with_sixteen_long_client_mod_ids() {
     let creds = Credentials {
         build: "0123456789abcdef rules 0123456789abcdef".into(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: vec![
             GameFingerprint {
@@ -617,13 +627,14 @@ fn connect_packet_fits_max_datagram_with_sixteen_long_client_mod_ids() {
 
 #[test]
 fn server_duel_policy_refuses_guest_and_lobby_receives_client_mod_names_reliably() {
+    approved_tests::init_stage_plugins();
     use net::link::Config as LinkConfig;
     use net::session::msg::LevelRequest;
     use net::session::{Client, ClientConfig, ClientEvent, Server, ServerConfig, ServerEvent};
     use net::{NetTime, Peer};
     use sim::{TickInput, TickRate};
 
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 9,
@@ -644,6 +655,7 @@ fn server_duel_policy_refuses_guest_and_lobby_receives_client_mod_names_reliably
     let make_creds = |name: &str, mods: &[String]| Credentials {
         build: "phase3-policy-test".into(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: Vec::new(),
         name: name.into(),
@@ -766,6 +778,7 @@ fn server_duel_policy_refuses_guest_and_lobby_receives_client_mod_names_reliably
 #[cfg(feature = "rig")]
 #[test]
 fn host_duel_policy_defaults_false_and_skips_mounting_own_view_mods() {
+    approved_tests::init_stage_plugins();
     use std::sync::Arc;
 
     // Duel and ring stages have full friendly fire, so default_allow_client_mods is false.
@@ -777,9 +790,9 @@ fn host_duel_policy_defaults_false_and_skips_mounting_own_view_mods() {
     assert!(!kjk_game::default_allow_client_mods(&duel.level));
     assert!(!kjk_game::default_allow_client_mods(&ring.level));
     assert!(kjk_game::default_allow_client_mods(&course.level));
-    assert!(kjk_game::default_allow_client_mods(&Level::arena()));
+    assert!(kjk_game::default_allow_client_mods(&approved_tests::arena()));
     assert!(kjk_game::default_allow_client_mods(
-        &Level::arena().with_friendly_fire(sim::combat::FriendlyFire::Area),
+        &approved_tests::arena().with_friendly_fire(sim::combat::FriendlyFire::Area),
     ));
 
     // Refusal text helper lists the guest's own client-only mods.
@@ -841,6 +854,7 @@ module = "missing.wasm"
 
 #[test]
 fn lasting_ability_and_skill_amounts_saturate_without_overflow() {
+    approved_tests::init_stage_plugins();
     use sim::combat::effects::{Lasting, Modifies, sheet_now_with_rules};
     use sim::combat::fighter::Fighter;
     use sim::combat::gear::Caps;
@@ -917,6 +931,7 @@ fn make_tpc_bytes(
 
 #[test]
 fn tpc_txi_only_reader_matches_full_parse_across_layouts() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::texture::{
         Texture, parse_tpc_txi, path_sets_additive_blending, read_tpc_txi, read_tpc_txi_at,
     };
@@ -1010,6 +1025,7 @@ fn tpc_txi_only_reader_matches_full_parse_across_layouts() {
 
 #[test]
 fn override_additive_txi_diffs_against_stock_and_caches_in_fingerprint_file() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::erf::{ErfKind, write as write_erf};
     use vfs::fingerprint::world_fingerprint;
 
@@ -1137,6 +1153,7 @@ fn override_additive_txi_diffs_against_stock_and_caches_in_fingerprint_file() {
 /// hashed only when its resource table holds a sim-affecting resource type.
 #[test]
 fn stacked_module_archives_refuse_join_on_lower_copy_diff_and_lips_checks_restypes() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::erf::{ErfKind, write as write_erf};
     use net::handshake::{ClientModsSummary, Credentials, GameFingerprint, Refusal};
 
@@ -1213,6 +1230,7 @@ fn stacked_module_archives_refuse_join_on_lower_copy_diff_and_lips_checks_restyp
         let creds = |w: vfs::fingerprint::WorldData| Credentials {
             build: "sha-t10".into(),
             rules_edition: 0,
+            combat_modes: Vec::new(),
             sync_capable: false,
             games: vec![GameFingerprint {
                 game: "tsl".into(),
@@ -1296,6 +1314,7 @@ fn stacked_module_archives_refuse_join_on_lower_copy_diff_and_lips_checks_restyp
 
 #[test]
 fn tsl_patch_namespaces_ini_walks_option_folders_and_fails_strict() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::erf::{ErfKind, write as write_erf};
     use record::{classify_mod_sim_impact_with_stock, mod_has_txi_or_tpc_files};
     use vfs::resolver::StockTxiLookup;
@@ -1461,6 +1480,7 @@ assets = true
 
 #[test]
 fn talk_lines_number_sim_and_referenced_text_mods_before_client_only_mods() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::tlk::{Tlk, TlkEntry};
     use fmt_odyssey::twoda::TwoDa;
     use record::RecordDB;
@@ -1595,6 +1615,7 @@ fn talk_lines_number_sim_and_referenced_text_mods_before_client_only_mods() {
 #[cfg(feature = "rig")]
 #[test]
 fn local_cache_digests_use_full_layer_content_while_join_uses_sim_digest() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::erf::{ErfKind, write as write_erf};
     use kjk_game::installs::{open, open_with_profile_in_store};
     use kjk_game::profile::LoadedProfile;
@@ -1909,6 +1930,7 @@ sync = "all_peers"
 
 #[test]
 fn mod_path_check_rejects_traversal_windows_paths_and_escaping_symlinks() {
+    approved_tests::init_stage_plugins();
     use std::path::Path;
 
     let tmp_root = TempDir::new("path-check");

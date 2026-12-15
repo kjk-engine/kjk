@@ -22,6 +22,13 @@ asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
+sim_world = { path = "crates/sim_world" }
+combat_action = { path = "crates/combat_action" }
+combat_api = { path = "crates/combat_api" }
+combat_builtin = { path = "crates/combat_builtin", default-features = false }
+combat_rules = { path = "crates/combat_rules" }
+combat_rtwp = { path = "crates/combat_rtwp" }
+combat_rtwp_types = { path = "crates/combat_rtwp_types" }
 mod_abi = { path = "crates/mod_abi" }
 wasm_host = { path = "crates/wasm_host" }
 original_find = { path = "crates/original_find" }
@@ -47,6 +54,8 @@ saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 save_import = { path = "crates/save_import" }
 game = { path = "crates/game" }
+game_action_hud = { path = "crates/game_action_hud" }
+game_rtwp_hud = { path = "crates/game_rtwp_hud" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
 replay_corpus = { path = "crates/replay_corpus" }

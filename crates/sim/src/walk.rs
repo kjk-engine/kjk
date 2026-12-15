@@ -75,251 +75,10 @@ pub fn link_penalties_with_rules(book: &rules::RuleBook) -> collision::nav::Link
     }
 }
 
-/// Whether `at` (actor origin, units) stands on the same floor height as `spot`
-/// (origin, units), within the rule book's `floor_above_m` / `floor_below_m`
-/// vertical search window.
-pub fn on_floor_of(at: Vec3, spot: Vec3, book: &rules::RuleBook) -> bool {
-    let over = (at[2] - spot[2]) * UNIT;
-    let searches = &book.walking.searches;
-    (-searches.floor_above_m..=searches.floor_below_m).contains(&over)
-}
-
-/// Converts a navigation-mesh floor point (metres) to a standing actor origin
-/// (units).
-pub fn floor_to_origin(floor_m: Vec3) -> Vec3 {
-    let [x, y, z] = math::scale(floor_m, 1.0 / UNIT);
-    [x, y, z - motion::SOLE_Z]
-}
-
-/// Hard cap on active navigation link crossings persisted in
-/// [`crate::snapshot::Snapshot::link_crossings`].
-pub const MAX_LINK_CROSSINGS: usize = 128;
-
-/// Phase of an active off-mesh navigation link crossing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkPhase {
-    /// Walking on-foot along the funnelled corridor toward `leave`.
-    Approach,
-    /// `JaDefault` jump only: lining up and accelerating along `leave -> land`
-    /// until forward speed reaches `run_up` or the actor crosses the take-off
-    /// lip.
-    AlignAndRunUp,
-    /// Airborne or stepping off the ledge toward `land`.
-    InTransit,
-}
-
-impl LinkPhase {
-    pub(crate) fn from_u8(raw: u8) -> Option<Self> {
-        match raw {
-            0 => Some(Self::Approach),
-            1 => Some(Self::AlignAndRunUp),
-            2 => Some(Self::InTransit),
-            _ => None,
-        }
-    }
-}
-
-/// Explicit deterministic state of an active off-mesh navigation link crossing.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LinkCrossing {
-    pub phase: LinkPhase,
-    pub link_index: u32,
-    pub reverse: bool,
-    pub kind: collision::nav::LinkKind,
-    /// Actor origin (units) at take-off.
-    pub leave: Vec3,
-    /// Actor origin (units) at landing.
-    pub land: Vec3,
-    /// Sim clock (ms) when the current phase started.
-    pub phase_since_ms: u64,
-    /// `GroundNav` deterministic arc start origin (units).
-    pub arc_start: Vec3,
-    /// `GroundNav` deterministic arc duration (ms).
-    pub arc_duration_ms: u32,
-    /// `GroundNav` deterministic arc apex height (world Z in units).
-    pub arc_apex_units: f32,
-}
-
-impl LinkCrossing {
-    /// Starts an [`LinkPhase::Approach`] crossing for `planned`.
-    pub fn approach(
-        planned: collision::nav::PlannedLink,
-        leave: Vec3,
-        land: Vec3,
-        now_ms: u64,
-    ) -> Self {
-        Self {
-            phase: LinkPhase::Approach,
-            link_index: planned.link_index,
-            reverse: planned.reverse,
-            kind: planned.kind,
-            leave,
-            land,
-            phase_since_ms: now_ms,
-            arc_start: leave,
-            arc_duration_ms: 0,
-            arc_apex_units: leave[2].max(land[2]),
-        }
-    }
-
-    /// Starts a [`LinkPhase::InTransit`] crossing immediately for `GroundNav`
-    /// ballistic arc execution.
-    #[allow(clippy::too_many_arguments)]
-    pub fn in_transit_arc(
-        link_index: u32,
-        reverse: bool,
-        kind: collision::nav::LinkKind,
-        leave: Vec3,
-        land: Vec3,
-        arc_start: Vec3,
-        now_ms: u64,
-        effective_speed_mps: f32,
-        book: &rules::RuleBook,
-    ) -> Self {
-        let (arc_duration_ms, arc_apex_units) =
-            build_ground_nav_arc(kind, arc_start, land, effective_speed_mps, book);
-        Self {
-            phase: LinkPhase::InTransit,
-            link_index,
-            reverse,
-            kind,
-            leave,
-            land,
-            phase_since_ms: now_ms,
-            arc_start,
-            arc_duration_ms,
-            arc_apex_units,
-        }
-    }
-
-    fn encode(&self, out: &mut Writer) {
-        out.u8(self.phase as u8);
-        out.u32(self.link_index);
-        out.u8(u8::from(self.reverse));
-        out.u8(match self.kind {
-            collision::nav::LinkKind::Jump => 0,
-            collision::nav::LinkKind::Drop => 1,
-        });
-        for value in self
-            .leave
-            .into_iter()
-            .chain(self.land)
-            .chain(self.arc_start)
-        {
-            out.f32(value);
-        }
-        out.u64(self.phase_since_ms);
-        out.u32(self.arc_duration_ms);
-        out.f32(self.arc_apex_units);
-    }
-
-    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
-        let phase_at = input.at();
-        let phase = LinkPhase::from_u8(input.u8()?)
-            .ok_or_else(|| input.invalid("link crossing phase", phase_at))?;
-        let link_index = input.u32()?;
-        let rev_at = input.at();
-        let reverse = match input.u8()? {
-            0 => false,
-            1 => true,
-            _ => return Err(input.invalid("link crossing reverse flag", rev_at)),
-        };
-        let kind_at = input.at();
-        let kind = match input.u8()? {
-            0 => collision::nav::LinkKind::Jump,
-            1 => collision::nav::LinkKind::Drop,
-            _ => return Err(input.invalid("link crossing kind", kind_at)),
-        };
-        let vec_at = input.at();
-        let leave = [input.f32()?, input.f32()?, input.f32()?];
-        let land = [input.f32()?, input.f32()?, input.f32()?];
-        let arc_start = [input.f32()?, input.f32()?, input.f32()?];
-        if !leave
-            .into_iter()
-            .chain(land)
-            .chain(arc_start)
-            .all(f32::is_finite)
-        {
-            return Err(input.invalid("link crossing coordinates", vec_at));
-        }
-        let phase_since_ms = input.u64()?;
-        let arc_duration_ms = input.u32()?;
-        let apex_at = input.at();
-        let arc_apex_units = input.f32()?;
-        if !arc_apex_units.is_finite() {
-            return Err(input.invalid("link crossing arc apex", apex_at));
-        }
-        Ok(Self {
-            phase,
-            link_index,
-            reverse,
-            kind,
-            leave,
-            land,
-            phase_since_ms,
-            arc_start,
-            arc_duration_ms,
-            arc_apex_units,
-        })
-    }
-
-    pub(crate) fn encode_list(list: &[(SimId, Self)], out: &mut Writer) {
-        let count = list.len().min(MAX_LINK_CROSSINGS);
-        out.u16(count as u16);
-        for (actor, crossing) in &list[..count] {
-            out.u32(actor.0);
-            crossing.encode(out);
-        }
-    }
-
-    pub(crate) fn decode_list(input: &mut Reader) -> Result<Vec<(SimId, Self)>, DecodeError> {
-        let at = input.at();
-        let count = usize::from(input.u16()?);
-        if count > MAX_LINK_CROSSINGS {
-            return Err(input.invalid("link crossings count", at));
-        }
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            let actor_at = input.at();
-            let actor = SimId(input.u32()?);
-            if out.last().is_some_and(|(last, _)| *last >= actor) {
-                return Err(input.invalid("link crossings order", actor_at));
-            }
-            out.push((actor, Self::decode(input)?));
-        }
-        Ok(out)
-    }
-}
-
-/// Computes deterministic `(duration_ms, apex_z_units)` for a `GroundNav` link
-/// crossing arc from `arc_start` to `land`.
-pub fn build_ground_nav_arc(
-    kind: collision::nav::LinkKind,
-    arc_start: Vec3,
-    land: Vec3,
-    effective_speed_mps: f32,
-    book: &rules::RuleBook,
-) -> (u32, f32) {
-    let horiz_m = math::flat_distance(arc_start, land) * UNIT;
-    let speed = effective_speed_mps.max(1.0);
-    match kind {
-        collision::nav::LinkKind::Jump => {
-            let duration_ms = ((horiz_m / speed) * 1000.0).round().clamp(240.0, 1200.0) as u32;
-            let apex_z = arc_start[2].max(land[2]) + book.walking.links.arc_lip_m / UNIT;
-            (duration_ms, apex_z)
-        }
-        collision::nav::LinkKind::Drop => {
-            let drop_m = ((arc_start[2] - land[2]) * UNIT).max(0.0);
-            let g_mps2 = (book.movement.air.gravity * UNIT).max(1.0);
-            let step_off_s = (horiz_m / speed) * 0.35;
-            let fall_s = (2.0 * drop_m / g_mps2).sqrt();
-            let horiz_min_s = horiz_m / speed;
-            let total_s = (step_off_s + fall_s).max(horiz_min_s);
-            let duration_ms = (total_s * 1000.0).round().clamp(180.0, 2000.0) as u32;
-            (duration_ms, arc_start[2].max(land[2]))
-        }
-    }
-}
+pub use sim_world::walk::{
+    LinkCrossing, LinkPhase, MAX_LINK_CROSSINGS, Walker, build_ground_nav_arc, floor_to_origin,
+    on_floor_of,
+};
 
 /// Whether `player` has landed cleanly on the far side of `crossing`.
 pub fn link_landed(
@@ -1997,14 +1756,7 @@ fn next_corner_index_profile(
     (0..corners.len()).find(|&index| !done(index))
 }
 
-/// The command that runs `player` at `corner`, looking level at it.
-pub fn toward(player: &MotionState, corner: Vec3) -> Command {
-    let (_, yaw) = mind::aim(player.origin, corner);
-    Command {
-        forward: 127,
-        ..mind::looking(player, 0.0, yaw)
-    }
-}
+pub use sim_world::walk::{keys_toward, rebased, toward};
 
 /// Whether `player` may move by its keys `forward`, `right` without
 /// walking into a wall or off a drop: JA probes a
@@ -2099,32 +1851,6 @@ pub fn straight_with_rules(level: &Level, from: Vec3, to: Vec3, book: &rules::Ru
     })
 }
 
-/// The keys (forward, right) that move a character looking along `yaw`
-/// (degrees) toward `dir` (flat), each the share of a full key the way has
-/// along it (`G_UcmdMoveForDir`).
-pub fn keys_toward(yaw: f32, dir: Vec3) -> (i8, i8) {
-    let (ahead, side, _) = math::angle_vectors([0.0, yaw, 0.0]);
-    let mut dir = [dir[0], dir[1], 0.0];
-    if math::normalize(&mut dir) <= f32::EPSILON {
-        return (0, 0);
-    }
-    let key = |axis: Vec3| (math::dot(axis, dir) * 127.0).round().clamp(-127.0, 127.0) as i8;
-    (key(ahead), key(side))
-}
-
-/// The keys that make `command` (a walker's: it looks where it goes) move
-/// `player` the same way while it looks along `yaw` instead.
-pub fn rebased(player: &MotionState, command: &Command, yaw: f32) -> (i8, i8) {
-    let looks = math::short_to_degrees(command.angles[1].wrapping_add(player.view_offset[1]));
-    let (ahead, side, _) = math::angle_vectors([0.0, looks, 0.0]);
-    let way = math::mad(
-        math::scale(ahead, f32::from(command.forward)),
-        f32::from(command.right),
-        side,
-    );
-    keys_toward(yaw, way)
-}
-
 /// How long a walker may go without getting closer to its waypoint
 /// before it plans again (ms).
 pub const STALL_MS: u64 = rules::walking::route::STALL_MS;
@@ -2145,96 +1871,232 @@ fn pathfind_wait_ms(now_ms: u64, goal: Vec3, book: &rules::RuleBook) -> u64 {
         + u64::from(steps) * book.walking.walker.pathfind_wait_step_ms
 }
 
-/// A walk under way: where to, the corner it is making for, the nearest
-/// it has been to that corner and since when, how often it has stalled on
-/// the way there and until when it steps aside, and the bodies KOTOR's
-/// walker met on it (`kotor_step`). A walker keeps to its
-/// waypoint until it reaches it (then plans the next from where it
-/// stands) or stalls (then plans again, passing over a corner it cannot
-/// get near, and every other time steps aside, to the right and the left
-/// by turns, off what its box catches on; KOTOR's walkers never jump):
-/// planning every step instead would let two near-equal ways take turns
-/// and the walker dither between them. A body standing in its way it goes
-/// round (`around`). Fixed-size, so a mind can keep it in a snapshot.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Walker {
-    pub goal: Vec3,
-    pub waypoint: Option<Vec3>,
-    pub next: Option<Vec3>,
-    pub best: f32,
-    pub since_ms: u64,
-    pub stalls: u8,
-    pub aside_until_ms: u64,
-    /// Making for a body's side (`around`), not a corner of the route.
-    pub rounding: bool,
-    /// How many bodies KOTOR's walker has bumped into on this walk
-    /// (`STUCK_STALLS` once it gives up), and the last: who, and where the
-    /// walker stood (units, from above).
-    pub bumps: u8,
-    pub bumped: Option<(SimId, [f32; 2])>,
-    /// Stopped beside an unpushable body on a non-trigger goal (or inside a
-    /// trigger goal's outline) within `walking.walker.arrive_beside_m`.
-    pub arrived_beside: bool,
-    /// Last two blocking bodies remembered across replans (`SimId(0)` = empty).
-    pub avoid: [SimId; 2],
-    /// Smallest `(flat_distance_mm(origin, waypoint) + route_left_mm)` achieved.
-    pub left_best_mm: u32,
-    /// Sim ms when `left_best_mm` last improved by `>= HEADWAY`.
-    pub progress_ms: u64,
-    /// Remaining polyline length from `waypoint` to `goal` (mm).
-    pub route_left_mm: u32,
-    /// `left_best_mm` recorded when entering `stage == 2`.
-    pub stage2_start_mm: u32,
-    /// Count of baseline resets from newly avoided blockers.
-    pub reroutes: u8,
-    /// `0` = normal, `1` = rerouted, `2` = non-hostile pass-through.
-    pub stage: u8,
-    /// Sim ms of last body-triggered replan.
-    pub replanned_ms: u64,
-    /// Sim ms when the walker last returned from `stage == 2` to `stage == 0`.
-    pub stage2_left_ms: u64,
-    /// Active off-mesh navigation link crossing state. Persisted via
-    /// `Snapshot::link_crossings` (outside `Walker::encode` and
-    /// `first_party_hash()`).
-    pub link: Option<LinkCrossing>,
+/// Navigation and steering methods on [`Walker`] that read [`Level`].
+pub trait WalkerExt {
+    fn arrived_with_rules(
+        &self,
+        level: &Level,
+        player: &MotionState,
+        book: &rules::RuleBook,
+    ) -> bool;
+    fn begin_anew(&mut self);
+    fn give_up(&mut self);
+    fn keep_headway(&mut self, now_ms: u64, player: &MotionState);
+    fn keep_headway_with_rules(
+        &mut self,
+        now_ms: u64,
+        player: &MotionState,
+        book: &rules::RuleBook,
+    );
+    fn pause_stall(&mut self, now_ms: u64);
+    fn command(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+    ) -> Command;
+    fn command_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        book: &rules::RuleBook,
+    ) -> Command;
+    fn command_walkmesh(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+    ) -> Command;
+    fn command_walkmesh_avoid(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        me: SimId,
+        avoid_bodies: &[AvoidBody],
+    ) -> Command;
+    #[allow(clippy::too_many_arguments)]
+    fn command_walkmesh_avoid_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        me: SimId,
+        avoid_bodies: &[AvoidBody],
+        book: &rules::RuleBook,
+    ) -> Command;
+    fn command_profile(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        profile: collision::nav::NavProfile,
+    ) -> Command;
+    fn command_profile_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        profile: collision::nav::NavProfile,
+        book: &rules::RuleBook,
+    ) -> Command;
+    fn command_eager(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+    ) -> Command;
+    fn command_round(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        state: &dyn Fn(u32) -> ObjectState,
+        walled: &dyn Fn(u32) -> bool,
+        _: (bool, bool),
+    ) -> Command;
+    #[allow(clippy::too_many_arguments)]
+    fn command_round_profile(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        state: &dyn Fn(u32) -> ObjectState,
+        walled: &dyn Fn(u32) -> bool,
+        _: (bool, bool),
+        profile: collision::nav::NavProfile,
+    ) -> Command;
+    fn around(&mut self, level: &Level, player: &MotionState, bodies: &[Vec3]) -> Option<Vec3>;
+    fn around_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        bodies: &[Vec3],
+        book: &rules::RuleBook,
+    ) -> Option<Vec3>;
+    fn meet_in_way(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        bodies: &[Met],
+        ways: &dyn Ways,
+    ) -> Option<Vec3>;
+    fn meet_in_way_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        bodies: &[Met],
+        ways: &dyn Ways,
+        book: &rules::RuleBook,
+    ) -> Option<Vec3>;
+    fn meet(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        met: &Met,
+        bodies: &[Met],
+        ways: &dyn Ways,
+    ) -> Option<Vec3>;
+    #[allow(clippy::too_many_arguments)]
+    fn meet_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        met: &Met,
+        bodies: &[Met],
+        ways: &dyn Ways,
+        book: &rules::RuleBook,
+    ) -> Option<Vec3>;
+    fn heading(&self) -> Vec3;
+    fn give_up_unable(&mut self, command: &Command, speed_mps: f32);
+    fn passes(&self, met: &Met) -> bool;
+    fn passes_with_rules(&self, met: &Met, book: &rules::RuleBook) -> bool;
 }
 
-impl Walker {
-    pub fn new(goal: Vec3) -> Walker {
-        Walker {
-            goal,
-            waypoint: None,
-            next: None,
-            best: f32::MAX,
-            since_ms: 0,
-            stalls: 0,
-            aside_until_ms: 0,
-            rounding: false,
-            bumps: 0,
-            bumped: None,
-            arrived_beside: false,
-            avoid: [SimId(0); 2],
-            left_best_mm: u32::MAX,
-            progress_ms: 0,
-            route_left_mm: 0,
-            stage2_start_mm: 0,
-            reroutes: 0,
-            stage: 0,
-            replanned_ms: 0,
-            stage2_left_ms: 0,
-            link: None,
-        }
-    }
+trait WalkerPriv {
+    fn turns_at(&self, level: &Level, at: Vec3, book: &rules::RuleBook) -> bool;
+    fn stop_on_bump(&mut self);
+    #[allow(clippy::too_many_arguments)]
+    fn command_round_profile_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        state: &dyn Fn(u32) -> ObjectState,
+        walled: &dyn Fn(u32) -> bool,
+        _: (bool, bool),
+        profile: collision::nav::NavProfile,
+        book: &rules::RuleBook,
+    ) -> Command;
+    fn step_link_state(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        link_ctx: &LinkStepCtx<'_>,
+        book: &rules::RuleBook,
+    ) -> LinkStep;
+    #[allow(clippy::too_many_arguments)]
+    fn command_round_avoid(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        state: &dyn Fn(u32) -> ObjectState,
+        walled: &dyn Fn(u32) -> bool,
+        _: (bool, bool),
+        profile: collision::nav::NavProfile,
+        blocker_penalty_mm: u32,
+        blockers: &[collision::nav::BlockerDisk],
+        link_ctx: &LinkStepCtx<'_>,
+        book: &rules::RuleBook,
+    ) -> Command;
+    #[allow(clippy::too_many_arguments)]
+    fn plan_avoid(
+        &mut self,
+        level: &Level,
+        at: Vec3,
+        _: (&dyn Fn(u32) -> ObjectState, bool),
+        walled: &dyn Fn(u32) -> bool,
+        skip: bool,
+        profile: collision::nav::NavProfile,
+        blocker_penalty_mm: u32,
+        blockers: &[collision::nav::BlockerDisk],
+        link_ctx: &LinkStepCtx<'_>,
+        now_ms: u64,
+        book: &rules::RuleBook,
+    ) -> bool;
+    fn round(&mut self, beside: Vec3);
+    #[allow(clippy::too_many_arguments)]
+    fn bump(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        met: &Met,
+        bodies: &[Met],
+        ways: &dyn Ways,
+        book: &rules::RuleBook,
+    );
+}
 
-    /// Whether `player` stands at the goal (within `REACHED` `arrived` times over).
-    pub fn arrived(&self, player: &MotionState) -> bool {
-        math::flat_distance(self.goal, player.origin)
-            <= rules::DEFAULTS.walking.route.arrived * REACHED
-    }
-
+impl WalkerExt for Walker {
     /// [`Self::arrived`] reading a live [`rules::RuleBook`] and checking height
     /// (`on_floor_of`) whenever `level` carries navigation links (Finding 22).
-    pub fn arrived_with_rules(
+    fn arrived_with_rules(
         &self,
         level: &Level,
         player: &MotionState,
@@ -2250,104 +2112,11 @@ impl Walker {
         }
     }
 
-    /// Whether the walker is actively crossing a link past `Approach`
-    /// (`AlignAndRunUp` or `InTransit`).
-    pub fn is_crossing_link(&self) -> bool {
-        self.link
-            .is_some_and(|crossing| crossing.phase != LinkPhase::Approach)
-    }
-
-    /// Whether the walker is currently in [`LinkPhase::InTransit`].
-    pub fn in_link_transit(&self) -> bool {
-        self.link
-            .is_some_and(|crossing| crossing.phase == LinkPhase::InTransit)
-    }
-
-    /// Whether the walker is past `Approach` on a [`collision::nav::LinkKind::Jump`]
-    /// link (used to temporarily allow running speed on walking moves).
-    pub fn crossing_jump_link(&self) -> bool {
-        self.link.is_some_and(|crossing| {
-            crossing.phase != LinkPhase::Approach && crossing.kind == collision::nav::LinkKind::Jump
-        })
-    }
-
-    /// Unconditionally resets walker escalation and stall tracking (Finding 16).
-    pub fn reset_escalation(&mut self, now_ms: u64) {
-        self.stage = 0;
-        self.progress_ms = now_ms;
-        self.left_best_mm = u32::MAX;
-        self.avoid = [SimId(0); 2];
-        self.stalls = 0;
-        self.bumps = 0;
-        self.bumped = None;
-        self.rounding = false;
-        self.aside_until_ms = 0;
-        self.since_ms = now_ms;
-        self.best = f32::MAX;
-    }
-
-    /// Aborts an active link crossing (timeout, wall hit, or pit fall),
-    /// resets escalation, increments `stalls`, and clears the waypoint so the
-    /// walker replans cleanly from its current position.
-    pub fn abort_link_crossing(&mut self, now_ms: u64) {
-        let next_stalls = self.stalls.saturating_add(1).min(127);
-        self.link = None;
-        self.reset_escalation(now_ms);
-        self.stalls = next_stalls;
-        self.waypoint = None;
-        self.next = None;
-    }
-
-    /// Completes an active link crossing cleanly after landing on the far side.
-    pub fn finish_link_crossing(&mut self, now_ms: u64) {
-        self.link = None;
-        self.reset_escalation(now_ms);
-        self.waypoint = None;
-        self.next = None;
-    }
-
-    /// Whether a body at `at` (its origin) has reached the corner it makes
-    /// for short of the goal, where the walk plans on.
-    fn turns_at(&self, level: &Level, at: Vec3, book: &rules::RuleBook) -> bool {
-        let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
-        let at_goal = math::flat_distance(self.goal, at) <= book.walking.route.arrived * REACHED
-            && (!has_links || on_floor_of(at, self.goal, book));
-        !at_goal
-            && self.waypoint.is_some_and(|corner| {
-                math::flat_distance(corner, at) <= REACHED
-                    && (!has_links || on_floor_of(at, corner, book))
-            })
-    }
-
-    /// Whether the walk can come no nearer its goal: it stalled again and
-    /// again, or KOTOR's walker gave it up (`kotor_step`).
-    pub fn stuck(&self) -> bool {
-        self.stage == 0 && (self.stalls >= STUCK_STALLS || self.bumps >= STUCK_STALLS)
-    }
-
-    /// Whether KOTOR's walker gave up specifically on bumping into a body in
-    /// the way (not on static geometry, an unpushable body on the goal, a
-    /// locked door, or zero speed).
-    pub fn bumped_stuck(&self) -> bool {
-        self.stage == 0
-            && self.bumps >= STUCK_STALLS
-            && self.bumped.is_some()
-            && self.stalls < STUCK_STALLS
-    }
-
-    /// A new move on the walk: its bumps counted afresh, a walk given up on
-    /// them taken up again.
-    pub fn count_bumps_afresh(&mut self) {
-        self.bumps = 0;
-        self.bumped = None;
-        self.arrived_beside = false;
-    }
-
     /// A new move on the walk: a walk of its own, its bumps and stalls
     /// counted afresh, so a move sent again to the spot a walk stalled out
     /// short of is walked, not given up at once (Taris's North Apartments,
     /// the raid's commander sent on and on to the same mark).
-    pub fn begin_anew(&mut self) {
+    fn begin_anew(&mut self) {
         self.count_bumps_afresh();
         self.waypoint = None;
         self.next = None;
@@ -2366,19 +2135,10 @@ impl Walker {
     }
 
     /// Given up, as KOTOR's walker gives up a walk.
-    pub fn give_up(&mut self) {
+    fn give_up(&mut self) {
         self.stage = 0;
         self.bumps = STUCK_STALLS;
         self.bumped = None;
-        self.arrived_beside = false;
-    }
-
-    /// Stopped on bumping into a body that may not be passed through (e.g. a
-    /// hostile target or combat blocker), keeping `self.bumped` so
-    /// [`Walker::bumped_stuck`] still recognizes bodies that `will_clear`.
-    fn stop_on_bump(&mut self) {
-        self.stage = 0;
-        self.bumps = STUCK_STALLS;
         self.arrived_beside = false;
     }
 
@@ -2386,12 +2146,12 @@ impl Walker {
     /// headway is kept as it gets nearer its corner (`command`'s own rule,
     /// taken before the stall is judged), so a walk going nowhere, whatever
     /// moves it, still stalls.
-    pub fn keep_headway(&mut self, now_ms: u64, player: &MotionState) {
+    fn keep_headway(&mut self, now_ms: u64, player: &MotionState) {
         self.keep_headway_with_rules(now_ms, player, &rules::DEFAULTS);
     }
 
     /// [`Self::keep_headway`] reading a live [`rules::RuleBook`].
-    pub fn keep_headway_with_rules(
+    fn keep_headway_with_rules(
         &mut self,
         now_ms: u64,
         player: &MotionState,
@@ -2410,7 +2170,7 @@ impl Walker {
     /// The body cannot walk this step (stunned, knocked back, airborne,
     /// grappled): hold the stall clock so waiting it out does not count as
     /// stalling.
-    pub fn pause_stall(&mut self, now_ms: u64) {
+    fn pause_stall(&mut self, now_ms: u64) {
         self.since_ms = now_ms;
         if self.progress_ms > 0 {
             self.progress_ms = now_ms;
@@ -2420,7 +2180,7 @@ impl Walker {
     /// This step's command for `player` at sim time `now_ms`, planning
     /// through the objects `state` says (`route`) when it must; standing
     /// still at the goal or when no way leads there.
-    pub fn command(
+    fn command(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2431,7 +2191,7 @@ impl Walker {
     }
 
     /// [`Self::command`] reading a live [`rules::RuleBook`].
-    pub fn command_with_rules(
+    fn command_with_rules(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2451,7 +2211,7 @@ impl Walker {
 
     /// [`Walker::command`] on [`collision::nav::NavProfile::Walkmesh`].
     #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-    pub fn command_walkmesh(
+    fn command_walkmesh(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2472,7 +2232,7 @@ impl Walker {
     /// [`Walker::command_walkmesh`] preserving blocker avoidance disks when a
     /// moving target rebuilds `Walker` (`Mind::walk_to`).
     #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-    pub fn command_walkmesh_avoid(
+    fn command_walkmesh_avoid(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2494,7 +2254,7 @@ impl Walker {
 
     /// [`Self::command_walkmesh_avoid`] reading a live [`rules::RuleBook`].
     #[allow(clippy::too_many_arguments)]
-    pub fn command_walkmesh_avoid_with_rules(
+    fn command_walkmesh_avoid_with_rules(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2552,7 +2312,7 @@ impl Walker {
     }
 
     /// [`Walker::command`] parameterized by [`collision::nav::NavProfile`].
-    pub fn command_profile(
+    fn command_profile(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2564,7 +2324,7 @@ impl Walker {
     }
 
     /// [`Self::command_profile`] reading a live [`rules::RuleBook`].
-    pub fn command_profile_with_rules(
+    fn command_profile_with_rules(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2597,7 +2357,7 @@ impl Walker {
     /// `command` for a walk a player steers (the playthrough harness's), not
     /// KOTOR's mover: one that finds no way looks again the next step, with
     /// no pathfinding wait.
-    pub fn command_eager(
+    fn command_eager(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2630,7 +2390,7 @@ impl Walker {
     /// before it looks again (`pathfind_wait_ms`); with `through_shut`, one
     /// with no way plans through the doors that will not open for it
     /// (`ThroughShut`).
-    pub fn command_round(
+    fn command_round(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2651,7 +2411,7 @@ impl Walker {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn command_round_profile(
+    fn command_round_profile(
         &mut self,
         level: &Level,
         player: &MotionState,
@@ -2671,6 +2431,242 @@ impl Walker {
             profile,
             &rules::DEFAULTS,
         )
+    }
+
+    /// After a stall, a body standing in the way to the corner (`bodies`:
+    /// the others' origins, units) is gone round: the walker makes for the
+    /// side of it a body fits on and the navigation mesh holds (`beside`),
+    /// and plans on from there. Not one at the walk's
+    /// goal (whom it follows or fights), nor again while it makes for a
+    /// side of that body. The navigation mesh knows only the level; KOTOR's
+    /// walkers step round a creature in their way. The body gone round, if
+    /// any.
+    fn around(&mut self, level: &Level, player: &MotionState, bodies: &[Vec3]) -> Option<Vec3> {
+        self.around_with_rules(level, player, bodies, &rules::DEFAULTS)
+    }
+
+    /// [`Self::around`] reading a live [`rules::RuleBook`].
+    fn around_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        bodies: &[Vec3],
+        book: &rules::RuleBook,
+    ) -> Option<Vec3> {
+        let corner = self.waypoint.filter(|_| self.stalls > 0)?;
+        let at = player.origin;
+        let way = [corner[0] - at[0], corner[1] - at[1]];
+        let length = (way[0] * way[0] + way[1] * way[1]).sqrt();
+        if length < 1.0 {
+            return None;
+        }
+        let dir = [way[0] / length, way[1] / length];
+        let pass = pass_units(book);
+        let blocking = bodies
+            .iter()
+            .filter_map(|body| {
+                let rel = [body[0] - at[0], body[1] - at[1]];
+                let ahead = rel[0] * dir[0] + rel[1] * dir[1];
+                let side = rel[0] * dir[1] - rel[1] * dir[0];
+                let at_goal = math::flat_distance(*body, self.goal) < pass;
+                let touching = math::flat_distance(*body, at) < pass;
+                ((ahead > 0.0 || touching)
+                    && ahead < (length + pass).min(book.walking.route.ahead_passes * pass)
+                    && side.abs() < pass
+                    && !at_goal)
+                    .then_some((ahead, *body))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        // Not while already making for a side of one.
+        let (_, body) = blocking.filter(|_| !self.rounding)?;
+        let beside = beside(level, at, corner, body, bodies, book)?;
+        self.round(beside);
+        Some(body)
+    }
+
+    /// A walk that its player's keys steer in the Classic mode runs into a
+    /// body in its way, and goes round it as KOTOR's walker does.
+    ///
+    /// The walker stands as `player`, with a personal space of `space`
+    /// metres. `bodies` are the others, and none of them is hostile to the
+    /// walker. The walker runs into the nearest body that stands in its way.
+    /// A body stands in its way when it is ahead of the walker on the way to
+    /// the corner it makes for, when it is less than the passing room
+    /// (`pass_units`) off that way, and when its box is less than the
+    /// passing room from the walker's box. The walk does not run into the
+    /// body at its goal, nor into the one it is already going round
+    /// (`passes`), nor into any body while it makes for a side of one.
+    ///
+    /// The walk then goes round the body it ran into (`bump`, which picks
+    /// a side with `beside_kotor`). A player pushes no one aside. K1's
+    /// walker plots a path round a creature that blocks its step, on the
+    /// side whose way is clear (`CAvoidCreature::PlotPathAroundCreature`).
+    /// The game's own walks, the Classic mode's click to move among them,
+    /// meet bodies this way (`move_actors`).
+    ///
+    /// The ground movement keeps a body's box out of the others. A walk
+    /// steered by keys found no other way past a companion that stood beside
+    /// a corner of its route. On the Ebon Hawk's outer hull in TSL's
+    /// prologue (`002ebo`), a corner of the route stood 0.56 m from 3C-FD.
+    /// T3-M4 slid along the droid and back for good.
+    ///
+    /// Returns where the body gone round stands (its origin, units), if the
+    /// walk went round one.
+    fn meet_in_way(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        bodies: &[Met],
+        ways: &dyn Ways,
+    ) -> Option<Vec3> {
+        self.meet_in_way_with_rules(level, player, space, bodies, ways, &rules::DEFAULTS)
+    }
+
+    /// [`Self::meet_in_way`] reading a live [`rules::RuleBook`].
+    fn meet_in_way_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        bodies: &[Met],
+        ways: &dyn Ways,
+        book: &rules::RuleBook,
+    ) -> Option<Vec3> {
+        if self.rounding {
+            return None;
+        }
+        let corner = self.waypoint?;
+        let at = player.origin;
+        let way = [corner[0] - at[0], corner[1] - at[1]];
+        let length = math::flat_length([way[0], way[1], 0.0]);
+        if length < 1.0 {
+            return None;
+        }
+        let dir = [way[0] / length, way[1] / length];
+        let pass = pass_units(book);
+        let met = bodies
+            .iter()
+            .filter(|met| !met.hostile && !self.passes_with_rules(met, book))
+            .filter(|met| {
+                let rel = [met.at[0] - at[0], met.at[1] - at[1]];
+                let ahead = rel[0] * dir[0] + rel[1] * dir[1];
+                let off = rel[0] * dir[1] - rel[1] * dir[0];
+                ahead > 0.0 && off.abs() < pass && box_apart(at, met.at) < pass
+            })
+            .min_by(|a, b| {
+                math::flat_distance(a.at, at).total_cmp(&math::flat_distance(b.at, at))
+            })?;
+        let met = Met { push: None, ..*met };
+        self.meet_with_rules(level, player, space, &met, bodies, ways, book);
+        self.rounding.then_some(met.at)
+    }
+
+    /// KOTOR's walker standing as `player` (its personal space `space`,
+    /// metres) running into `met`, the others standing as `bodies` (`met`
+    /// among them): one it may push it puts aside (`pushed_aside`) and walks
+    /// on, giving where; any other it bumps into (`bump`).
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
+    fn meet(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        met: &Met,
+        bodies: &[Met],
+        ways: &dyn Ways,
+    ) -> Option<Vec3> {
+        self.meet_with_rules(level, player, space, met, bodies, ways, &rules::DEFAULTS)
+    }
+
+    /// [`Self::meet`] reading a live [`rules::RuleBook`].
+    #[allow(clippy::too_many_arguments)]
+    fn meet_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        met: &Met,
+        bodies: &[Met],
+        ways: &dyn Ways,
+        book: &rules::RuleBook,
+    ) -> Option<Vec3> {
+        let toward = self.heading();
+        let pushed = met.push.and_then(|theirs| {
+            let rest: Vec<Vec3> = bodies
+                .iter()
+                .filter(|other| other.who != met.who)
+                .map(|other| other.at)
+                .chain(std::iter::once(player.origin))
+                .collect();
+            pushed_aside_with_rules(
+                level,
+                player.origin,
+                toward,
+                met.at,
+                space + theirs,
+                &rest,
+                book,
+            )
+        });
+        if pushed.is_none() {
+            self.bump(level, player, space, met, bodies, ways, book);
+        }
+        pushed
+    }
+
+    /// Where the walk heads past the bodies it meets: the corner it makes
+    /// for, or its goal while it goes round a body or has no corner.
+    fn heading(&self) -> Vec3 {
+        self.waypoint
+            .filter(|_| !self.rounding)
+            .unwrap_or(self.goal)
+    }
+
+    /// A walk whose `command` moves it at `speed_mps` none (a body that
+    /// cannot walk) is given up [verify: what KOTOR's walker does then].
+    fn give_up_unable(&mut self, command: &Command, speed_mps: f32) {
+        if (command.forward != 0 || command.right != 0) && speed_mps <= 0.0 {
+            self.give_up();
+        }
+    }
+
+    /// Whether `met` is one this walk does not bump into: the body at its
+    /// goal (whom it follows or fights, `pass` from it), or the one it is
+    /// going round.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
+    fn passes(&self, met: &Met) -> bool {
+        self.passes_with_rules(met, &rules::DEFAULTS)
+    }
+
+    /// [`Self::passes`] reading a live [`rules::RuleBook`].
+    fn passes_with_rules(&self, met: &Met, book: &rules::RuleBook) -> bool {
+        math::flat_distance(met.at, self.goal) < pass_units(book)
+            || (self.rounding && self.bumped.is_some_and(|(was, _)| was == met.who))
+    }
+}
+
+impl WalkerPriv for Walker {
+    /// Whether a body at `at` (its origin) has reached the corner it makes
+    /// for short of the goal, where the walk plans on.
+    fn turns_at(&self, level: &Level, at: Vec3, book: &rules::RuleBook) -> bool {
+        let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+        let at_goal = math::flat_distance(self.goal, at) <= book.walking.route.arrived * REACHED
+            && (!has_links || on_floor_of(at, self.goal, book));
+        !at_goal
+            && self.waypoint.is_some_and(|corner| {
+                math::flat_distance(corner, at) <= REACHED
+                    && (!has_links || on_floor_of(at, corner, book))
+            })
+    }
+
+    /// Stopped on bumping into a body that may not be passed through (e.g. a
+    /// hostile target or combat blocker), keeping `self.bumped` so
+    /// [`Walker::bumped_stuck`] still recognizes bodies that `will_clear`.
+    fn stop_on_bump(&mut self) {
+        self.stage = 0;
+        self.bumps = STUCK_STALLS;
+        self.arrived_beside = false;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3101,135 +3097,6 @@ impl Walker {
         has_route
     }
 
-    /// After a stall, a body standing in the way to the corner (`bodies`:
-    /// the others' origins, units) is gone round: the walker makes for the
-    /// side of it a body fits on and the navigation mesh holds (`beside`),
-    /// and plans on from there. Not one at the walk's
-    /// goal (whom it follows or fights), nor again while it makes for a
-    /// side of that body. The navigation mesh knows only the level; KOTOR's
-    /// walkers step round a creature in their way. The body gone round, if
-    /// any.
-    pub fn around(&mut self, level: &Level, player: &MotionState, bodies: &[Vec3]) -> Option<Vec3> {
-        self.around_with_rules(level, player, bodies, &rules::DEFAULTS)
-    }
-
-    /// [`Self::around`] reading a live [`rules::RuleBook`].
-    pub fn around_with_rules(
-        &mut self,
-        level: &Level,
-        player: &MotionState,
-        bodies: &[Vec3],
-        book: &rules::RuleBook,
-    ) -> Option<Vec3> {
-        let corner = self.waypoint.filter(|_| self.stalls > 0)?;
-        let at = player.origin;
-        let way = [corner[0] - at[0], corner[1] - at[1]];
-        let length = (way[0] * way[0] + way[1] * way[1]).sqrt();
-        if length < 1.0 {
-            return None;
-        }
-        let dir = [way[0] / length, way[1] / length];
-        let pass = pass_units(book);
-        let blocking = bodies
-            .iter()
-            .filter_map(|body| {
-                let rel = [body[0] - at[0], body[1] - at[1]];
-                let ahead = rel[0] * dir[0] + rel[1] * dir[1];
-                let side = rel[0] * dir[1] - rel[1] * dir[0];
-                let at_goal = math::flat_distance(*body, self.goal) < pass;
-                let touching = math::flat_distance(*body, at) < pass;
-                ((ahead > 0.0 || touching)
-                    && ahead < (length + pass).min(book.walking.route.ahead_passes * pass)
-                    && side.abs() < pass
-                    && !at_goal)
-                    .then_some((ahead, *body))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        // Not while already making for a side of one.
-        let (_, body) = blocking.filter(|_| !self.rounding)?;
-        let beside = beside(level, at, corner, body, bodies, book)?;
-        self.round(beside);
-        Some(body)
-    }
-
-    /// A walk that its player's keys steer in the Classic mode runs into a
-    /// body in its way, and goes round it as KOTOR's walker does.
-    ///
-    /// The walker stands as `player`, with a personal space of `space`
-    /// metres. `bodies` are the others, and none of them is hostile to the
-    /// walker. The walker runs into the nearest body that stands in its way.
-    /// A body stands in its way when it is ahead of the walker on the way to
-    /// the corner it makes for, when it is less than the passing room
-    /// (`pass_units`) off that way, and when its box is less than the
-    /// passing room from the walker's box. The walk does not run into the
-    /// body at its goal, nor into the one it is already going round
-    /// (`passes`), nor into any body while it makes for a side of one.
-    ///
-    /// The walk then goes round the body it ran into (`bump`, which picks
-    /// a side with `beside_kotor`). A player pushes no one aside. K1's
-    /// walker plots a path round a creature that blocks its step, on the
-    /// side whose way is clear (`CAvoidCreature::PlotPathAroundCreature`).
-    /// The game's own walks, the Classic mode's click to move among them,
-    /// meet bodies this way (`move_actors`).
-    ///
-    /// The ground movement keeps a body's box out of the others. A walk
-    /// steered by keys found no other way past a companion that stood beside
-    /// a corner of its route. On the Ebon Hawk's outer hull in TSL's
-    /// prologue (`002ebo`), a corner of the route stood 0.56 m from 3C-FD.
-    /// T3-M4 slid along the droid and back for good.
-    ///
-    /// Returns where the body gone round stands (its origin, units), if the
-    /// walk went round one.
-    pub fn meet_in_way(
-        &mut self,
-        level: &Level,
-        player: &MotionState,
-        space: f32,
-        bodies: &[Met],
-        ways: &dyn Ways,
-    ) -> Option<Vec3> {
-        self.meet_in_way_with_rules(level, player, space, bodies, ways, &rules::DEFAULTS)
-    }
-
-    /// [`Self::meet_in_way`] reading a live [`rules::RuleBook`].
-    pub fn meet_in_way_with_rules(
-        &mut self,
-        level: &Level,
-        player: &MotionState,
-        space: f32,
-        bodies: &[Met],
-        ways: &dyn Ways,
-        book: &rules::RuleBook,
-    ) -> Option<Vec3> {
-        if self.rounding {
-            return None;
-        }
-        let corner = self.waypoint?;
-        let at = player.origin;
-        let way = [corner[0] - at[0], corner[1] - at[1]];
-        let length = math::flat_length([way[0], way[1], 0.0]);
-        if length < 1.0 {
-            return None;
-        }
-        let dir = [way[0] / length, way[1] / length];
-        let pass = pass_units(book);
-        let met = bodies
-            .iter()
-            .filter(|met| !met.hostile && !self.passes_with_rules(met, book))
-            .filter(|met| {
-                let rel = [met.at[0] - at[0], met.at[1] - at[1]];
-                let ahead = rel[0] * dir[0] + rel[1] * dir[1];
-                let off = rel[0] * dir[1] - rel[1] * dir[0];
-                ahead > 0.0 && off.abs() < pass && box_apart(at, met.at) < pass
-            })
-            .min_by(|a, b| {
-                math::flat_distance(a.at, at).total_cmp(&math::flat_distance(b.at, at))
-            })?;
-        let met = Met { push: None, ..*met };
-        self.meet_with_rules(level, player, space, &met, bodies, ways, book);
-        self.rounding.then_some(met.at)
-    }
-
     /// Making for `beside`, a side of a body in its way, and planning on
     /// from there.
     fn round(&mut self, beside: Vec3) {
@@ -3237,89 +3104,6 @@ impl Walker {
         self.next = None;
         self.rounding = true;
         self.best = f32::MAX;
-    }
-
-    /// KOTOR's walker standing as `player` (its personal space `space`,
-    /// metres) running into `met`, the others standing as `bodies` (`met`
-    /// among them): one it may push it puts aside (`pushed_aside`) and walks
-    /// on, giving where; any other it bumps into (`bump`).
-    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-    pub fn meet(
-        &mut self,
-        level: &Level,
-        player: &MotionState,
-        space: f32,
-        met: &Met,
-        bodies: &[Met],
-        ways: &dyn Ways,
-    ) -> Option<Vec3> {
-        self.meet_with_rules(level, player, space, met, bodies, ways, &rules::DEFAULTS)
-    }
-
-    /// [`Self::meet`] reading a live [`rules::RuleBook`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn meet_with_rules(
-        &mut self,
-        level: &Level,
-        player: &MotionState,
-        space: f32,
-        met: &Met,
-        bodies: &[Met],
-        ways: &dyn Ways,
-        book: &rules::RuleBook,
-    ) -> Option<Vec3> {
-        let toward = self.heading();
-        let pushed = met.push.and_then(|theirs| {
-            let rest: Vec<Vec3> = bodies
-                .iter()
-                .filter(|other| other.who != met.who)
-                .map(|other| other.at)
-                .chain(std::iter::once(player.origin))
-                .collect();
-            pushed_aside_with_rules(
-                level,
-                player.origin,
-                toward,
-                met.at,
-                space + theirs,
-                &rest,
-                book,
-            )
-        });
-        if pushed.is_none() {
-            self.bump(level, player, space, met, bodies, ways, book);
-        }
-        pushed
-    }
-
-    /// Where the walk heads past the bodies it meets: the corner it makes
-    /// for, or its goal while it goes round a body or has no corner.
-    pub fn heading(&self) -> Vec3 {
-        self.waypoint
-            .filter(|_| !self.rounding)
-            .unwrap_or(self.goal)
-    }
-
-    /// A walk whose `command` moves it at `speed_mps` none (a body that
-    /// cannot walk) is given up [verify: what KOTOR's walker does then].
-    pub fn give_up_unable(&mut self, command: &Command, speed_mps: f32) {
-        if (command.forward != 0 || command.right != 0) && speed_mps <= 0.0 {
-            self.give_up();
-        }
-    }
-
-    /// Whether `met` is one this walk does not bump into: the body at its
-    /// goal (whom it follows or fights, `pass` from it), or the one it is
-    /// going round.
-    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-    pub fn passes(&self, met: &Met) -> bool {
-        self.passes_with_rules(met, &rules::DEFAULTS)
-    }
-
-    /// [`Self::passes`] reading a live [`rules::RuleBook`].
-    pub fn passes_with_rules(&self, met: &Met, book: &rules::RuleBook) -> bool {
-        math::flat_distance(met.at, self.goal) < pass_units(book)
-            || (self.rounding && self.bumped.is_some_and(|(was, _)| was == met.who))
     }
 
     /// A bump into `met` by KOTOR's walker standing as `player`, the others
@@ -4635,32 +4419,13 @@ pub fn pace_kept_with_rules(since_ms: u64, book: &rules::RuleBook) -> f32 {
     1.0 - since_ms.min(ease) as f32 / ease as f32
 }
 
-impl Walker {
-    pub(crate) const BLANK: Walker = Walker {
-        goal: [0.0; 3],
-        waypoint: None,
-        next: None,
-        best: 0.0,
-        since_ms: 0,
-        stalls: 0,
-        aside_until_ms: 0,
-        rounding: false,
-        bumps: 0,
-        bumped: None,
-        arrived_beside: false,
-        avoid: [SimId(0); 2],
-        left_best_mm: u32::MAX,
-        progress_ms: 0,
-        route_left_mm: 0,
-        stage2_start_mm: 0,
-        reroutes: 0,
-        stage: 0,
-        replanned_ms: 0,
-        stage2_left_ms: 0,
-        link: None,
-    };
+pub(crate) trait WalkerWire {
+    fn encode(&self, out: &mut Writer);
+    fn decode(input: &mut Reader) -> Result<Walker, DecodeError>;
+}
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+impl WalkerWire for Walker {
+    fn encode(&self, out: &mut Writer) {
         for value in self.goal {
             out.f32(value);
         }
@@ -4703,7 +4468,7 @@ impl Walker {
         });
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Walker, DecodeError> {
+    fn decode(input: &mut Reader) -> Result<Walker, DecodeError> {
         let goal = [input.f32()?, input.f32()?, input.f32()?];
         let waypoint = read_fixed(
             input,

@@ -5,7 +5,6 @@
 //! - A scripted walk goes round the upright walkmesh faces that cannot be
 //!   walked on, as K1's direct-line test does, in both modes.
 
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod classic_mock;
 
 use collision::nav::{NavMesh, NavProfile, WalkmeshCosts};
@@ -113,6 +112,7 @@ fn route_of(nav: &NavMesh, from: Vec3, to: Vec3, profile: NavProfile) -> Vec<Vec
 /// obstacles keeps its digest, and the obstacles survive the mesh's cache.
 #[test]
 fn a_scripted_walk_goes_round_an_upright_face_that_cannot_be_walked_on() {
+    approved_tests::init_stage_plugins();
     let mut nav = mesh();
     let before = nav.digest();
     let edge_wall = upright(&[[[5.0, -2.0], [5.0, 2.0]]], 0.0, 1.5);
@@ -172,6 +172,7 @@ fn a_scripted_walk_goes_round_an_upright_face_that_cannot_be_walked_on() {
 /// floor is no obstacle.
 #[test]
 fn a_fence_sunk_into_the_floor_is_an_obstacle() {
+    approved_tests::init_stage_plugins();
     let fence: [Wall; 1] = [[[-1.0, 0.0], [1.0, 0.0]]];
     // (its foot, its top, whether it is an obstacle)
     let cases = [
@@ -199,6 +200,7 @@ fn a_fence_sunk_into_the_floor_is_an_obstacle() {
 /// walks out of it, and from its first corner on keeps the radius too.
 #[test]
 fn a_walker_inside_an_open_fence_walks_out_through_the_open_side() {
+    approved_tests::init_stage_plugins();
     let fence: [Wall; 3] = [
         [[0.0, 1.5], [3.0, 1.5]],
         [[3.0, 1.5], [3.0, -1.5]],
@@ -243,6 +245,7 @@ fn a_walker_inside_an_open_fence_walks_out_through_the_open_side() {
 /// ends lies 1.08 m over and under the walk.
 #[test]
 fn a_walk_goes_round_a_fence_on_sloping_ground() {
+    approved_tests::init_stage_plugins();
     let fence: [Wall; 1] = [[[0.0, -3.0], [0.0, 3.0]]];
     let mut nav = mesh_rising(0.36);
     assert_eq!(nav.add_obstacles(&upright(&fence, -2.0, 3.0)), 1);
@@ -267,49 +270,42 @@ fn a_walk_goes_round_a_fence_on_sloping_ground() {
 /// reach the defense.
 #[test]
 fn a_mighty_character_hits_as_often_in_the_classic_mode() {
-    #[cfg(not(all(feature = "wasm", feature = "script-mods")))]
-    println!(
-        "a_mighty_character_hits_as_often_in_the_classic_mode skipped: run with --features wasm,script-mods"
-    );
-    #[cfg(all(feature = "wasm", feature = "script-mods"))]
-    {
-        use classic_mock::*;
-        use mod_abi::sim_v7::sheet_flags;
-        const MISS: u8 = 8;
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
-        // (game, mighty, the attack roll, whether it hits)
-        let cases = [
-            (TSL, true, 2, true),
-            (TSL, true, 1, false),
-            (TSL, true, 20, true),
-            (TSL, false, 2, false),
-            (TSL, false, 19, false),
-            (K1, true, 2, false),
-            (K1, true, 19, false),
-        ];
-        for (game, mighty, d20, hits) in cases {
-            let mut host = MockSimHost::new();
-            let mut attacker = fighter(1, true, [0.0, 0.0, 0.0], melee_weapon(false));
-            if mighty {
-                attacker.sheet.sheet_flags |= sheet_flags::MIGHTY;
-            }
-            let mut defender = fighter(2, false, [1.0, 0.0, 0.0], melee_weapon(false));
-            defender.sheet.defense = 200;
-            host.actors.insert(1, attacker);
-            host.actors.insert(2, defender);
-            // The host's dice give a roll of 0 to sides - 1. The attack roll
-            // comes first, then a critical's confirmation and the damage.
-            host.set_rolls(&[d20 - 1, 0, 0, 0]);
-            run_one_round(&mut guest, &mut host, game, None, 1000);
-            let blows = host.blows();
-            let first = blows.first().expect("the round strikes a blow");
-            assert_eq!(
-                first.outcome != MISS,
-                hits,
-                "game {game}, mighty {mighty}, roll {d20}: outcome {}",
-                first.outcome
-            );
+    approved_tests::init_stage_plugins();
+    use classic_mock::*;
+    use mod_abi::sim_v7::sheet_flags;
+    const MISS: u8 = 8;
+    let mut guest = load_sim_guest();
+    // (game, mighty, the attack roll, whether it hits)
+    let cases = [
+        (TSL, true, 2, true),
+        (TSL, true, 1, false),
+        (TSL, true, 20, true),
+        (TSL, false, 2, false),
+        (TSL, false, 19, false),
+        (K1, true, 2, false),
+        (K1, true, 19, false),
+    ];
+    for (game, mighty, d20, hits) in cases {
+        let mut host = MockSimHost::new();
+        let mut attacker = fighter(1, true, [0.0, 0.0, 0.0], melee_weapon(false));
+        if mighty {
+            attacker.sheet.sheet_flags |= sheet_flags::MIGHTY;
         }
+        let mut defender = fighter(2, false, [1.0, 0.0, 0.0], melee_weapon(false));
+        defender.sheet.defense = 200;
+        host.actors.insert(1, attacker);
+        host.actors.insert(2, defender);
+        // The host's dice give a roll of 0 to sides - 1. The attack roll
+        // comes first, then a critical's confirmation and the damage.
+        host.set_rolls(&[d20 - 1, 0, 0, 0]);
+        run_one_round(&mut guest, &mut host, game, None, 1000);
+        let blows = host.blows();
+        let first = blows.first().expect("the round strikes a blow");
+        assert_eq!(
+            first.outcome != MISS,
+            hits,
+            "game {game}, mighty {mighty}, roll {d20}: outcome {}",
+            first.outcome
+        );
     }
 }

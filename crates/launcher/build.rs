@@ -1,23 +1,32 @@
-#[path = "../game/stamp.rs"]
 mod stamp;
 
 use std::path::{Path, PathBuf};
 
-/// Stamps the commit into the binary as `KJK_GIT_SHA` (`game/stamp.rs`),
-/// stamped again when any crate's source changes except the editors
-/// (`edit`, `save_editor`, `studio_core`, `studio`: kjk is not built of
-/// them, so editing them never rebuilds it); on Windows, builds in the icon
-/// (`kjk.rc`); with Steam, puts Steam's library beside the binary.
+/// Stamps the commit into the binary as `KJK_GIT_SHA` (`stamp.rs`),
+/// stamped again when any crate's source changes except the editors and
+/// test suite (`approved_tests`, `edit`, `save_editor`, `studio_core`,
+/// `studio`: kjk is not built of them, so editing them never rebuilds it);
+/// on Windows, builds in the icon (`kjk.rc`); with Steam, puts Steam's
+/// library beside the binary.
 fn main() {
+    let has_combat_action = std::env::var_os("CARGO_FEATURE_COMBAT_ACTION").is_some();
+    let has_combat_rtwp = std::env::var_os("CARGO_FEATURE_COMBAT_RTWP").is_some();
     let sources: Vec<PathBuf> = std::fs::read_dir("..")
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str();
             !matches!(
-                entry.file_name().to_str(),
-                Some("edit" | "save_editor" | "studio_core" | "studio")
-            )
+                name,
+                Some("approved_tests" | "edit" | "save_editor" | "studio_core" | "studio")
+            ) && (has_combat_action || !matches!(name, Some("combat_action" | "game_action_hud")))
+                && (has_combat_rtwp
+                    || !matches!(
+                        name,
+                        Some("combat_rtwp" | "combat_rtwp_types" | "game_rtwp_hud")
+                    ))
         })
         .map(|entry| entry.path())
         .collect();

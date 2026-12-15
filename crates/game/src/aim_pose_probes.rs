@@ -1094,7 +1094,7 @@ fn steady_sight() -> Result<String, String> {
         ..aiming
     };
     let [aimed, steadied] =
-        [aiming, steadying].map(|shooting| crate::aim_fx::holds_feat(&shooting));
+        [aiming, steadying].map(|shooting| shooting.charging_from.is_some() || shooting.steadying);
     check(
         aiming.aiming && steadied && !aimed,
         format!(

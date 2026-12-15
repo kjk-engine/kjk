@@ -259,6 +259,7 @@ fn cylinder_strip(
 
 #[test]
 fn shoulder_back_chain_on_torso_is_cape_not_flap() {
+    approved_tests::init_stage_plugins();
     let (mut model, ids) = base_humanoid();
     attach_chain(
         &mut model,
@@ -277,6 +278,7 @@ fn shoulder_back_chain_on_torso_is_cape_not_flap() {
 
 #[test]
 fn shoulder_back_cape_does_not_turn_single_belt_flap_into_robe_skirt() {
+    approved_tests::init_stage_plugins();
     let (mut model, ids) = base_humanoid();
     attach_chain(
         &mut model,
@@ -309,6 +311,7 @@ fn shoulder_back_cape_does_not_turn_single_belt_flap_into_robe_skirt() {
 
 #[test]
 fn waist_height_robe_chains_stay_robe_skirt() {
+    approved_tests::init_stage_plugins();
     let (mut model, ids) = base_humanoid();
     attach_chain(
         &mut model,
@@ -334,6 +337,7 @@ fn waist_height_robe_chains_stay_robe_skirt() {
 
 #[test]
 fn unindexed_trousers_and_boots_are_not_a_legs_skirt() {
+    approved_tests::init_stage_plugins();
     // Mimics Stormie97's Cloaked Journeyman Robes `legs` mesh (and high-poly
     // subdivided variants): hip-level tunic overhang above the knee
     // (`z = 0.68..0.95`, `radius = 0.25` -> >12cm from thigh) welded onto bare
@@ -382,6 +386,7 @@ fn unindexed_trousers_and_boots_are_not_a_legs_skirt() {
 
 #[test]
 fn knee_length_tunic_over_separate_trousers_simulates_as_cloth() {
+    approved_tests::init_stage_plugins();
     // Mimics DeadMan's Movie-Style Jedi Master Robes and Kainzorus Prime's
     // Prequel Robes: a knee-length Jedi tunic (`z = 0.58..0.95`, stopping
     // slightly above `knees = 0.54`) worn over separate trousers and boots.
@@ -444,6 +449,7 @@ fn knee_length_tunic_over_separate_trousers_simulates_as_cloth() {
 
 #[test]
 fn merged_boots_in_real_legs_skirt_never_hang_from_pelvis() {
+    approved_tests::init_stage_plugins();
     // Real shin-length flared skirt (`z = 0.95..0.15`, `radius = 0.36`) with
     // separate trouser/shin coverage, AND merged boot/toe vertices welded
     // directly into the skirt's connected component.
@@ -577,6 +583,7 @@ fn merged_boots_in_real_legs_skirt_never_hang_from_pelvis() {
 
 #[test]
 fn zero_share_legs_skirt_piece_is_pruned() {
+    approved_tests::init_stage_plugins();
     // Real skirt geometry with NO separate thighs, shins, or feet -> every
     // leg/foot bone is bare, so every vertex's share drops to 0 and the
     // entire inert piece is pruned instead of hijacking sway slots.

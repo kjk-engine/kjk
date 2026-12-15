@@ -7,6 +7,7 @@ use super::super::super::drivers::probes::poke;
 use super::super::super::{Fighting, Id, Player, SimWorld, Streams};
 use super::super::{Remotes, kit};
 use crate::combat::Fighter;
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::sheet::{Sheet, factions, flags};
 use crate::input::{Command, Seat, TickInput, buttons};
 use crate::math;

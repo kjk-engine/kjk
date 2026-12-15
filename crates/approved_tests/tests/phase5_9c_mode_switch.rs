@@ -10,7 +10,6 @@
 //!   `force.cast`, `Action::Cast` refused while `force.cast` is replaced, and
 //!   save refusal during a pause or pending switch.
 
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod classic_mock;
 
 use std::collections::BTreeMap;
@@ -138,11 +137,12 @@ fn set_mode_input(mod_index: u16, active: bool) -> TickInput {
 }
 
 fn make_world(seats: u8, start_classic: bool) -> (SimWorld, Snapshot) {
+    approved_tests::init_stage_plugins();
     let config = WorldConfig {
         seats,
         ..WorldConfig::one_seat()
     };
-    let mut world = SimWorld::new(config, Level::arena()).expect("arena world");
+    let mut world = SimWorld::new(config, approved_tests::arena()).expect("arena world");
     world.set_hooks(hooks_two_mods());
     let mut snap = step_world(&mut world, 1, &TickInput::default());
     if start_classic {
@@ -657,7 +657,7 @@ fn run_table_row(state_id: usize, dir: Dir, run_mode: RunMode) {
 
     // Restore world from the configured snapshot.
     world
-        .restore_from(&snap, &Level::arena())
+        .restore_from(&snap, &approved_tests::arena())
         .expect("restore configured row");
     if lay_mine_item_added {
         // Insert a `UseKind::Lay` skill use directly into `script_state`.
@@ -690,7 +690,7 @@ fn run_table_row(state_id: usize, dir: Dir, run_mode: RunMode) {
     if run_mode == RunMode::Restored && state_id == 19 {
         let encoded = world.snapshot().encode();
         let decoded = Snapshot::decode(&encoded).expect("decode conv snap");
-        world = SimWorld::from_snapshot(&decoded, Level::arena()).expect("fresh restore");
+        world = SimWorld::from_snapshot(&decoded, approved_tests::arena()).expect("fresh restore");
         world.set_hooks(hooks_two_mods());
     }
 
@@ -825,7 +825,7 @@ fn run_table_row(state_id: usize, dir: Dir, run_mode: RunMode) {
                     assert_eq!(vf.finisher, Some(p0), "{ctx}: finisher set while paused");
                     let encoded = after.encode();
                     let decoded = Snapshot::decode(&encoded).expect("decode paused finisher");
-                    let mut restored = SimWorld::from_snapshot(&decoded, Level::arena())
+                    let mut restored = SimWorld::from_snapshot(&decoded, approved_tests::arena())
                         .expect("restore paused finisher");
                     restored.set_hooks(hooks_two_mods());
                     assert_eq!(
@@ -1010,6 +1010,7 @@ fn run_table_row(state_id: usize, dir: Dir, run_mode: RunMode) {
 /// and a paused step, plus snapshot-restore runs for rows 7, 17, 18 and 19.
 #[test]
 fn mode_switch_handover_table_62_rows() {
+    approved_tests::init_stage_plugins();
     let mut rows_executed = 0usize;
     for state_id in 1..=31 {
         for dir in [Dir::On, Dir::Off] {
@@ -1032,6 +1033,7 @@ fn mode_switch_handover_table_62_rows() {
 /// 4. Switching off and back on in two steps raises it by 2.
 #[test]
 fn mode_epoch_counter_four_cases() {
+    approved_tests::init_stage_plugins();
     let (mut world, snap) = make_world(2, false);
     assert_eq!(snap.mode_epoch, 0);
 
@@ -1058,7 +1060,9 @@ fn mode_epoch_counter_four_cases() {
     //    (c) whole party dead (`lost: Some`)
     let mut dead_snap = s4.clone();
     dead_snap.lost = Some(dead_snap.time_ms);
-    world.restore_from(&dead_snap, &Level::arena()).unwrap();
+    world
+        .restore_from(&dead_snap, &approved_tests::arena())
+        .unwrap();
     let s5 = step_world(&mut world, 5, &set_mode_input(MOD_CLASSIC, false));
     assert_eq!(s5.mode_epoch, 1);
     assert!(s5.active_sim_modes.contains(&MOD_CLASSIC));
@@ -1070,7 +1074,9 @@ fn mode_epoch_counter_four_cases() {
         conv_snap.entities[0].id,
         true,
     ));
-    world.restore_from(&conv_snap, &Level::arena()).unwrap();
+    world
+        .restore_from(&conv_snap, &approved_tests::arena())
+        .unwrap();
     let s6 = step_world(
         &mut world,
         conv_snap.tick + 1,
@@ -1081,7 +1087,9 @@ fn mode_epoch_counter_four_cases() {
     // End the conversation; next step runs pending switch and bumps epoch to 2.
     let mut ended = s6.clone();
     ended.talk.conversations.clear();
-    world.restore_from(&ended, &Level::arena()).unwrap();
+    world
+        .restore_from(&ended, &approved_tests::arena())
+        .unwrap();
     let s7 = step_world(&mut world, ended.tick + 1, &TickInput::default());
     assert_eq!(
         s7.mode_epoch, 2,
@@ -1102,6 +1110,7 @@ fn mode_epoch_counter_four_cases() {
 /// poses survive while real-time combat clips are cleared.
 #[test]
 fn finding_n1_conversation_end_keeps_scripted_and_death_poses() {
+    approved_tests::init_stage_plugins();
     let (mut world, mut snap) = make_world(2, true);
     let p0 = snap.entities[0].id;
     let p1 = snap.entities[1].id;
@@ -1121,7 +1130,7 @@ fn finding_n1_conversation_end_keeps_scripted_and_death_poses() {
         ms: 1500,
         origin: ActingOrigin::Combat,
     });
-    world.restore_from(&snap, &Level::arena()).unwrap();
+    world.restore_from(&snap, &approved_tests::arena()).unwrap();
 
     // Step once while conversation holds the world so `scene::Held.world` becomes true.
     let mut held_snap = step_world(&mut world, snap.tick + 1, &TickInput::default());
@@ -1183,15 +1192,12 @@ fn finding_n1_conversation_end_keeps_scripted_and_death_poses() {
 
 /// Case 5: a Classic round started before a conversation drops its unlanded
 /// blows and deals NO blow after the conversation increments `conversations`.
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 #[test]
 fn case_5_classic_round_started_before_conversation_deals_no_blow_after() {
+    approved_tests::init_stage_plugins();
     use classic_mock::*;
 
-    let Some(art) = built() else {
-        return;
-    };
-    let mut guest = load_sim_guest(art);
+    let mut guest = load_sim_guest();
     let mut host = MockSimHost::new();
     host.hit_ms = 600;
     host.conversations = 0;
@@ -1228,6 +1234,7 @@ fn case_5_classic_round_started_before_conversation_deals_no_blow_after() {
 /// buttons intact.
 #[test]
 fn button_table_strips_per_capability() {
+    approved_tests::init_stage_plugins();
     type StripCase = (&'static str, ModeCaps, bool, Command, fn(&Command) -> bool);
     let cases: [StripCase; 4] = [
         (
@@ -1294,7 +1301,8 @@ fn button_table_strips_per_capability() {
     ];
 
     for (name, caps, ground_nav, cmd, check_cmd) in cases {
-        let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("arena");
+        let mut world =
+            SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena");
         let mut hooks = Hooks::default();
         hooks.sim_modes.push(SimModeSpec {
             mod_index: 0,
@@ -1320,7 +1328,8 @@ fn button_table_strips_per_capability() {
 /// are stripped while `force.cast` is replaced.
 #[test]
 fn realtime_ai_force_presses_stopped_when_force_cast_replaced() {
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("arena");
+    approved_tests::init_stage_plugins();
+    let mut world = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena");
     let mut hooks = Hooks::default();
     hooks.sim_modes.push(SimModeSpec {
         mod_index: 0,
@@ -1361,7 +1370,8 @@ fn realtime_ai_force_presses_stopped_when_force_cast_replaced() {
 /// script cast queued) and accepted when `force.cast` is not replaced.
 #[test]
 fn action_cast_refused_while_force_cast_replaced() {
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("arena");
+    approved_tests::init_stage_plugins();
+    let mut world = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena");
     world.set_hooks(hooks_two_mods());
     step_world(&mut world, 1, &set_mode_input(MOD_CLASSIC, true));
 
@@ -1389,7 +1399,8 @@ fn action_cast_refused_while_force_cast_replaced() {
 /// active.
 #[test]
 fn save_refused_during_pause_or_pending_mode_switch() {
-    let arena = Level::arena();
+    approved_tests::init_stage_plugins();
+    let arena = approved_tests::arena();
     let mut world = SimWorld::new(WorldConfig::one_seat(), arena.clone()).expect("arena");
     let base = step_world(&mut world, 1, &TickInput::default());
     let non_arena = Level::new(

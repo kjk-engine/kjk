@@ -192,10 +192,7 @@ pub(crate) fn cycle_badges(
 /// nothing. The configured modifier button steps on (unless the wheel
 /// itself is bound to it). None while the keys play (the mouse wheel has
 /// no hint).
-pub(crate) fn wheel_badges(
-    actions: Option<&Actions>,
-    pad_map: Option<&PadMap>,
-) -> Option<[String; 2]> {
+pub fn wheel_badges(actions: Option<&Actions>, pad_map: Option<&PadMap>) -> Option<[String; 2]> {
     let Device::Pad(kind) = actions?.device else {
         return None;
     };
@@ -715,7 +712,7 @@ const ATTACKS: [Action; 2] = [Action::Attack, Action::AltAttack];
 /// button then aims (`Action::Aim`), and a character who aims and fires
 /// walks wherever the stick points. `blaster` is asked only when an attack
 /// button is held and the stick is pushed.
-pub(crate) fn step(actions: &Actions, walk: bool, blaster: impl FnOnce() -> bool) -> (i8, i8) {
+pub fn step(actions: &Actions, walk: bool, blaster: impl FnOnce() -> bool) -> (i8, i8) {
     let speed = if walk {
         rules::movement::keys::WALK_AXIS as i8
     } else {
@@ -952,9 +949,9 @@ pub struct ModActions {
 
 /// The bits `Actions` keeps its held and pressed actions in, one for each
 /// `settings::Action`. There are more actions than 64.
-pub(crate) type Bits = u128;
+pub type Bits = u128;
 
-pub(crate) const fn bit(action: Action) -> Bits {
+pub const fn bit(action: Action) -> Bits {
     1 << action as u32
 }
 
@@ -969,7 +966,7 @@ impl Actions {
     }
 
     /// Pressed this frame as `pick_view` has it (a run's commands).
-    pub(crate) fn set_pressed(&mut self, action: Action) {
+    pub fn set_pressed(&mut self, action: Action) {
         self.pressed |= bit(action);
     }
 
@@ -980,7 +977,7 @@ impl Actions {
     }
 
     /// Held or not as `pick_view` has it, whatever the device says.
-    pub(crate) fn set_held(&mut self, action: Action, on: bool) {
+    pub fn set_held(&mut self, action: Action, on: bool) {
         self.held = if on {
             self.held | bit(action)
         } else {
@@ -992,7 +989,7 @@ impl Actions {
 /// The bindings as the prompts show them (the HUD's slots, the request
 /// card, a conversation's Leave): the pad's while one plays.
 #[derive(SystemParam)]
-pub(crate) struct Prompts<'w> {
+pub struct Prompts<'w> {
     keys: Option<Res<'w, KeyMap>>,
     pads: Option<Res<'w, PadMap>>,
     actions: Option<Res<'w, Actions>>,
@@ -1040,7 +1037,7 @@ impl Prompts<'_> {
     /// the keys play and bind it to no key (action bar setup, by default).
     /// A prompt then shows no binding at all rather than an empty one or a
     /// key the player is not using.
-    pub(crate) fn bound_label(&self, action: Action) -> Option<ui::vm::KeyLabel> {
+    pub fn bound_label(&self, action: Action) -> Option<ui::vm::KeyLabel> {
         let chord = self.pads.as_ref().and_then(|pads| pads.chord(action));
         let label = self.label(action);
         let shown = label.badge.is_some() || !label.words.is_empty();
@@ -1050,13 +1047,13 @@ impl Prompts<'_> {
     /// The key or mouse button bound to `action`, named as a screen hears a
     /// press of it (`ui::input::UiInput::raw`, `Input::name`). An action
     /// with no key has an empty name.
-    pub(crate) fn raw_key(&self, action: Action) -> String {
+    pub fn raw_key(&self, action: Action) -> String {
         let keys = self.keys.as_deref().unwrap_or(KeyMap::defaults());
         keys.input(action).map_or(String::new(), Input::name)
     }
 
     /// Whether a controller is in use, rather than the keyboard and mouse.
-    pub(crate) fn pad(&self) -> bool {
+    pub fn pad(&self) -> bool {
         self.actions
             .as_ref()
             .is_some_and(|actions| matches!(actions.device, Device::Pad(_)))
@@ -1241,7 +1238,7 @@ const TALK_PAD: [Action; 1] = [Action::PhotoMode];
 
 /// What has the keys this frame instead of play.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Taken {
+pub enum Taken {
     Play,
     /// A conversation, with no screen or movie over it.
     Talk,
@@ -1300,7 +1297,7 @@ fn bits<'a>(actions: impl IntoIterator<Item = &'a Action>) -> Bits {
 /// bound to a key the conversation reads itself (`dialogue_view::reads`:
 /// a reply's number, or a key that moves through the replies or the
 /// lines). The conversation's use of that key wins.
-pub(crate) fn open_keys(taken: Taken, keys: &KeyMap) -> Option<Bits> {
+pub fn open_keys(taken: Taken, keys: &KeyMap) -> Option<Bits> {
     let screens = bits(SCREEN_ACTIONS.iter().chain(&SCREEN_KEYS));
     let talk = TALK_KEYS.iter().filter(|action| {
         keys.key(**action)
@@ -1335,12 +1332,7 @@ const MOVEMENT: Bits = {
 /// The key that picked the last reply is often still down as play resumes.
 /// The movement keys are never kept. A player who holds W as a screen
 /// closes goes on moving.
-pub(crate) fn gate_keys(
-    open: Option<Bits>,
-    kept: &mut Bits,
-    held: Bits,
-    down: Bits,
-) -> (Bits, Bits) {
+pub fn gate_keys(open: Option<Bits>, kept: &mut Bits, held: Bits, down: Bits) -> (Bits, Bits) {
     let held_kept = held & !MOVEMENT;
     *kept = if open.is_some() {
         held_kept
@@ -1463,8 +1455,9 @@ type Kept<'s> = (
 /// photo mode, the active switchable combat modes, and what the active
 /// modes provide.
 type Overlays<'w> = (
-    Option<Res<'w, crate::pick_view::Picking>>,
-    Option<Res<'w, crate::wheel_view::Wheel>>,
+    Option<Res<'w, crate::hud_api::ActionPickState>>,
+    Option<Res<'w, crate::scripted_input::ScriptedPlayInput>>,
+    Option<Res<'w, crate::hud_api::ActionWheelState>>,
     Option<Res<'w, crate::photo_mode::PhotoMode>>,
     Option<Res<'w, crate::combat_modes::CombatModeIds>>,
     Option<Res<'w, crate::combat_modes::ActiveCombatModes>>,
@@ -1582,7 +1575,7 @@ pub(crate) fn sample(
     mut mod_actions: ResMut<ModActions>,
     mut presses: ResMut<PadPresses>,
     (mut boost, mut was_busy, mut flicked, mut stepping, mut orbited, mut pressed, mut wheeled): Kept,
-    (picking, wheel, photo, mode_ids, active_modes, mode_caps): Overlays,
+    (picking, scripted_play, wheel, photo, mode_ids, active_modes, mode_caps): Overlays,
     scripted: Option<Res<ScriptedPad>>,
     (mut kept_keys, mut kept_mods, mut crouched, mut roll_left): (
         Local<Bits>,
@@ -1592,12 +1585,12 @@ pub(crate) fn sample(
     ),
     aim: Option<Res<crate::play_view::Aim>>,
 ) {
-    if headless.0 && !picking.as_ref().is_some_and(|p| p.keys_scripted()) {
+    if headless.0 && !scripted_play.as_ref().is_some_and(|p| p.keys_scripted()) {
         let pad = scripted.and_then(|scripted| scripted.0);
         // A right stick a run's commands hold (`ui stick`) turns the view as
         // a pad's does, so its speed can be timed.
         let feel = feel.as_deref().copied().unwrap_or_else(PadFeel::default);
-        let look = picking
+        let look = scripted_play
             .and_then(|picking| picking.stick_by_script())
             .map_or(Vec2::ZERO, |stick| rest(stick, feel.dead));
         *actions = Actions {
@@ -1804,7 +1797,7 @@ pub(crate) fn sample(
         let choosing = picking
             .as_ref()
             .filter(|_| !menus)
-            .and_then(|picking| picking.choosing());
+            .and_then(|picking| picking.choosing);
         for (button, step) in PICK_STEPS {
             if choosing.is_some() && pad.just_pressed(button) {
                 next.pick_step += step;
@@ -2862,7 +2855,7 @@ fn rumble(
 
 /// Where `Actions` is read: play's systems run after it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Sampled;
+pub struct Sampled;
 
 /// A pad's player coming to an edit box (a save's name, the character's,
 /// an address) gets Steam's keyboard on the screen, where Steam shows one
@@ -2887,84 +2880,6 @@ fn on_screen_keyboard(
         }
     }
     *shown = typing;
-}
-
-/// Drives Classic KOTOR HUD target-menu navigation from the gamepad (D-pad
-/// Left/Right selects the column, D-pad Up/Down cycles the column's entries,
-/// A or keyboard `R` confirms) while `input.kotor_controls` is provided and no
-/// screen, dialogue, movie, or photo mode holds input (`Part 4.4`).
-#[allow(clippy::too_many_arguments)]
-fn navigate_kotor_hud(
-    presses: Res<PadPresses>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    (replies, showing): (
-        Option<Res<crate::dialogue_view::ReplyInput>>,
-        Option<Res<crate::movie_view::Showing>>,
-    ),
-    photo: Option<Res<crate::photo_mode::PhotoMode>>,
-    mode_caps: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
-    mut hud_model: Option<ResMut<crate::kotor_hud_model::KotorHudModel>>,
-    mut ui: Option<ResMut<crate::ui_view::Ui>>,
-    presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
-    mod_inputs: Option<Res<crate::settings::ActiveModInputs>>,
-    mut outgoing: Option<ResMut<crate::loot::Outgoing>>,
-    mut acted: Option<ResMut<crate::target_view::Acted>>,
-) {
-    let kotor_controls = mode_caps
-        .as_deref()
-        .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::KOTOR_CONTROLS));
-    if !kotor_controls {
-        return;
-    }
-    let busy = ui.as_deref().is_some_and(|ui| ui.stack.is_open())
-        || showing.is_some_and(|s| s.0)
-        || replies.is_some_and(|r| r.active)
-        || photo.is_some_and(|p| p.is_on());
-    if busy {
-        return;
-    }
-    let left = presses.any(&[GamepadButton::DPadLeft]);
-    let right = presses.any(&[GamepadButton::DPadRight]);
-    let up = presses.any(&[GamepadButton::DPadUp]);
-    let down = presses.any(&[GamepadButton::DPadDown]);
-    let confirm = presses.any(&[GamepadButton::South])
-        || keys
-            .as_deref()
-            .is_some_and(|k| k.just_pressed(KeyCode::KeyR));
-    if !(left || right || up || down || confirm) {
-        return;
-    }
-    let Some(model) = hud_model.as_deref_mut() else {
-        return;
-    };
-    let hud_mod = mode_caps
-        .as_deref()
-        .and_then(|caps| caps.provider(sim::hooks::ModeCaps::KOTOR_HUD))
-        .map(str::to_owned)
-        .or_else(|| ui.as_deref().and_then(|u| u.vm.bus.hud_mod()));
-    let paused = presented.is_some_and(|p| p.0.current().paused_by.is_some());
-    model.handle_gamepad_nav(left, right, up, down, confirm, |name, payload| {
-        if let (Some(inputs), Some(out), Some(mod_id)) = (
-            mod_inputs.as_deref(),
-            outgoing.as_deref_mut(),
-            hud_mod.as_deref(),
-        ) && let Some(resolved) = inputs.0.resolve_action(mod_id, name)
-        {
-            out.0.extend(session::mod_hooks::mod_input_actions(
-                resolved, payload, paused,
-            ));
-        }
-    });
-    if confirm
-        && let Some(menu_idx) = model.selected_engine_choice(model.selected_target_col.min(2))
-        && let Some(acted) = acted.as_deref_mut()
-    {
-        acted.0 = true;
-        acted.1 = Some(menu_idx);
-    }
-    if let (Some(ui), Some(mod_id)) = (ui.as_deref_mut(), hud_mod.as_deref()) {
-        model.publish_to_bus(&mut ui.vm.bus, mod_id);
-    }
 }
 
 pub struct PadPlugin;
@@ -2997,7 +2912,6 @@ impl Plugin for PadPlugin {
                     pad_names,
                     connected,
                     heard,
-                    navigate_kotor_hud.after(crate::ui_view::Stepped),
                 ),
             );
         #[cfg(feature = "steam")]

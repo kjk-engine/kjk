@@ -42,7 +42,7 @@ pub struct PlayerRun(pub bool);
 impl PlayerRun {
     /// A probe's run plays a player's with `KJK_PLAYER_RUN=1`.
     pub fn of(headless: bool, script: &str, tool_window: bool) -> Self {
-        let forced = cfg!(feature = "probes")
+        let forced = cfg!(feature = "checks")
             && std::env::var("KJK_PLAYER_RUN").is_ok_and(|value| value == "1");
         Self(forced || !headless && !tool_window && script.trim().is_empty())
     }
@@ -153,10 +153,11 @@ pub fn facts() -> String {
     let learned = LEARNED
         .lock()
         .map_or_else(|_| String::new(), |learned| learned.clone());
+    let stamp = crate::build_stamp();
     format!(
         "kjk {} ({})\nos {} {}\n{learned}",
-        env!("KJK_VERSION"),
-        env!("KJK_GIT_SHA"),
+        stamp.version,
+        stamp.git_sha,
         std::env::consts::OS,
         std::env::consts::ARCH,
     )

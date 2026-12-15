@@ -27,7 +27,7 @@ use session::view_rig::{
     GroundHit, PickTarget, Selectable, SelectionFrame, SelectionMemory, classic_click,
     classic_select, creature_menu_point, nearest_head, pick_world, pick_world_held, soles_of,
 };
-use sim::{Level, SimWorld, WorldConfig};
+use sim::{SimWorld, WorldConfig};
 use ui::bus::{BusValue, MODE_ACTIVE_KEY};
 use ui::screens::hud::{FloatHold, any_blocking_at, fit_name, floated};
 use ui::vm::{TargetAction, TargetPoint, TargetView, ViewModel};
@@ -37,6 +37,7 @@ use ui::vm::{TargetAction, TargetPoint, TargetView, ViewModel};
 /// empty ground keeps the target, unless the player's option clears it.
 #[test]
 fn a_click_selects_and_a_second_click_acts() {
+    approved_tests::init_stage_plugins();
     const A: Option<u32> = Some(1);
     const B: Option<u32> = Some(2);
     // The selected object, the object under the cursor, the option, and the
@@ -115,6 +116,7 @@ fn calm(near: Vec<Selectable>, current: Option<u32>, now_ms: u64, wanted: Option
 
 #[test]
 fn the_selection_follows_kotors_passive_selection() {
+    approved_tests::init_stage_plugins();
     // A friendly object 25 m away behind the character stays selected.
     // At 31 m it has left the list, and the nearest object in the cone is
     // taken.
@@ -189,7 +191,9 @@ fn the_selection_follows_kotors_passive_selection() {
 /// the middle of its movement box, which stands 0.61 metres higher (R1).
 #[test]
 fn the_name_block_floats_over_the_soles() {
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("the arena");
+    approved_tests::init_stage_plugins();
+    let mut world =
+        SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("the arena");
     let creature = world.snapshot().entities[0];
     assert!(creature.player.is_some(), "the arena's first entity moves");
     let soles = soles_of(&creature);
@@ -238,6 +242,7 @@ const WALL: GroundHit = GroundHit {
 
 #[test]
 fn a_world_pick_tests_each_character_from_its_soles() {
+    approved_tests::init_stage_plugins();
     // Two characters 0.6 m apart at the same depth (R23).
     let pair = [character(1, 5.0, -0.3), character(2, 5.0, 0.3)];
     let hit = |ray| pick_world(ray, 40.0, &pair, Some(WALL)).entity_id;
@@ -264,6 +269,7 @@ fn a_world_pick_tests_each_character_from_its_soles() {
 /// cursor is taken, within 10% of the window's diagonal (R23).
 #[test]
 fn the_nearest_head_takes_the_cursor_over_no_object() {
+    approved_tests::init_stage_plugins();
     let viewport = [800.0, 600.0];
     let heads = [
         (1, [300.0, 200.0]),
@@ -288,6 +294,7 @@ fn the_nearest_head_takes_the_cursor_over_no_object() {
 /// its middle, so a reticle can shrink with distance.
 #[test]
 fn bind_size_resizes_a_control_around_its_middle() {
+    approved_tests::init_stage_plugins();
     let mut control = Control {
         tag: "LBL_RTWP_TARGET_RETICLE".into(),
         extent: Rect {
@@ -380,6 +387,7 @@ fn probe_hud(controls: Vec<Control>) -> Gui {
 /// keeps the click from reaching the world.
 #[test]
 fn a_click_on_a_reticle_reaches_the_creature_under_it() {
+    approved_tests::init_stage_plugins();
     let label = |tag: &str, left| Control {
         tag: tag.into(),
         extent: Rect {
@@ -409,6 +417,7 @@ fn a_click_on_a_reticle_reaches_the_creature_under_it() {
 /// brackets have no arrow, so they hide near the sides (R23).
 #[test]
 fn the_target_reticle_becomes_an_arrow_near_the_edge() {
+    approved_tests::init_stage_plugins();
     use std::f32::consts::{FRAC_PI_2, PI};
     let gui = reticle_hud();
     let mut vm = ViewModel::default();
@@ -575,6 +584,7 @@ fn shown(tag: &str, target: &TargetView, pad: bool) -> ui::paint::ControlState {
 /// shows the stack. With a mouse no column stays highlighted (R22).
 #[test]
 fn the_target_block_shows_kotors_columns() {
+    approved_tests::init_stage_plugins();
     let friend = TargetView {
         name: b"Trask Ulgo".to_vec(),
         hp: Some((100, 100)),
@@ -644,6 +654,7 @@ fn the_target_block_shows_kotors_columns() {
 #[cfg(feature = "rig")]
 #[test]
 fn the_reticle_point_follows_kotors_nodes() {
+    approved_tests::init_stage_plugins();
     let checks = kjk_game::target_view::reticle_node_probes();
     for (name, result) in &checks {
         assert!(result.is_ok(), "{name}: {result:?}");
@@ -656,6 +667,7 @@ fn the_reticle_point_follows_kotors_nodes() {
 /// character opens a container and takes its grenade.
 #[test]
 fn a_container_opens_in_combat() {
+    approved_tests::init_stage_plugins();
     let checks = sim::containers::probes();
     let (_, result) = (checks.iter())
         .find(|(name, _)| *name == "opens_in_combat")
@@ -670,6 +682,7 @@ fn a_container_opens_in_combat() {
 /// bottom stands 32 pixels over the target's menu point.
 #[test]
 fn the_name_bar_fits_its_name() {
+    approved_tests::init_stage_plugins();
     let control = |tag: &str, top: i32, height: i32| Control {
         tag: tag.into(),
         extent: Rect {
@@ -745,6 +758,7 @@ fn ui_probe(name: &str) {
 /// finds that middle in window pixels.
 #[test]
 fn the_container_screen_finds_its_item_list() {
+    approved_tests::init_stage_plugins();
     ui_probe("container_list_middle");
 }
 
@@ -753,5 +767,6 @@ fn the_container_screen_finds_its_item_list() {
 /// half opacity and not in grey (R22).
 #[test]
 fn the_target_columns_have_k1s_frames() {
+    approved_tests::init_stage_plugins();
     ui_probe("target_column_frames");
 }

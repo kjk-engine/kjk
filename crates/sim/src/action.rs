@@ -21,6 +21,7 @@
 //! as it is then, but for the holster key, which the moves take before the
 //! body moves.
 
+use crate::combat::sheet::SheetSimExt as _;
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// A module object (a container) by its index in `ModuleData::objects`.

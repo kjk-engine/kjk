@@ -158,6 +158,118 @@ impl ModInputs {
             None
         })
     }
+
+    /// Merges the `[sim]` mode specs, pause-safe action tags, and declared
+    /// inputs of every registered built-in combat mode in `registry` into
+    /// `self`.
+    ///
+    /// If a transitional profile manifest also declared entries under the same
+    /// mode id, those entries are superseded so the built-in mode owns its
+    /// reserved index and bindings without duplicates.
+    pub fn merge_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry, tsl: bool) {
+        if registry.is_empty() {
+            return;
+        }
+        let mut modes_changed = false;
+        for entry in registry.entries() {
+            let Some(mod_index) = entry.mod_index_u16() else {
+                continue;
+            };
+            let desc = entry.description();
+            let mut old_indices = Vec::new();
+            for input in &self.entries {
+                if input.mod_id.eq_ignore_ascii_case(&desc.id)
+                    && input.mod_index != u16::MAX
+                    && input.mod_index != mod_index
+                    && !old_indices.contains(&input.mod_index)
+                {
+                    old_indices.push(input.mod_index);
+                }
+            }
+            if !desc.inputs.is_empty() {
+                self.entries
+                    .retain(|input| !input.mod_id.eq_ignore_ascii_case(&desc.id));
+            } else {
+                for input in &mut self.entries {
+                    if input.mod_id.eq_ignore_ascii_case(&desc.id)
+                        && input.mod_index != u16::MAX
+                        && input.mod_index != mod_index
+                    {
+                        input.mod_index = mod_index;
+                    }
+                }
+            }
+            for old in old_indices {
+                self.sim_modes.retain(|spec| spec.mod_index != old);
+                self.pause_actions.retain(|&(idx, _)| idx != old);
+                modes_changed = true;
+            }
+            if !self
+                .sim_modes
+                .iter()
+                .any(|spec| spec.mod_index == mod_index)
+            {
+                self.sim_modes.push(SimModeSpec {
+                    mod_index,
+                    caps: desc.caps,
+                    ground_nav: desc.ground_nav,
+                    switchable: desc.switchable,
+                });
+                modes_changed = true;
+            }
+            for &tag in &desc.pause_action_tags {
+                if !self.pause_actions.contains(&(mod_index, tag)) {
+                    self.pause_actions.push((mod_index, tag));
+                }
+            }
+            for spec in &desc.inputs {
+                let (entry_index, kind) = match spec.kind {
+                    combat_api::ModeInputKind::Action {
+                        tag,
+                        pause_run_zero_dt,
+                    } => {
+                        let pause_policy = if pause_run_zero_dt {
+                            record::ActionPausePolicy::RunZeroDt
+                        } else {
+                            record::ActionPausePolicy::ResumeAndStep
+                        };
+                        if pause_run_zero_dt && !self.pause_actions.contains(&(mod_index, tag)) {
+                            self.pause_actions.push((mod_index, tag));
+                        }
+                        (
+                            mod_index,
+                            ResolvedModInputKind::Action { tag, pause_policy },
+                        )
+                    }
+                    combat_api::ModeInputKind::View { tag } => (
+                        u16::MAX,
+                        ResolvedModInputKind::View {
+                            tag: u16::from(tag),
+                        },
+                    ),
+                };
+                let (default_key, default_gamepad) = if spec.tsl_only_defaults && !tsl {
+                    (None, None)
+                } else {
+                    (spec.default_key.clone(), spec.default_gamepad.clone())
+                };
+                self.entries.push(ResolvedModInput {
+                    mod_id: desc.id.clone(),
+                    mod_name: desc.name.clone(),
+                    mod_index: entry_index,
+                    input_id: spec.input_id.clone(),
+                    setting_key: format!("modkey.{}.{}", desc.id, spec.input_id),
+                    name: spec.name.clone(),
+                    default_key,
+                    default_gamepad,
+                    kind,
+                });
+            }
+        }
+        if modes_changed {
+            self.sim_modes.sort_by_key(|spec| spec.mod_index);
+        }
+    }
 }
 
 /// The actions the game sends for a mod action input `(mod_index, tag)`
@@ -342,13 +454,16 @@ pub fn resolve_inputs_with_indices(
 
     for &(load_index, pos) in sim_indices {
         let solved_mod = &solved[pos];
-        let mod_index = u16::try_from(load_index).map_err(|_| {
-            format!(
-                "Profile has more than {} sim mods, cannot assign input mod_index for {}",
-                u16::MAX,
-                solved_mod.manifest.id
-            )
-        })?;
+        let mod_index = u16::try_from(load_index)
+            .ok()
+            .filter(|&idx| idx < sim::hooks::BUILTIN_INDEX_BASE)
+            .ok_or_else(|| {
+                format!(
+                    "Profile has more than {} sim mods, cannot assign input mod_index for {}",
+                    sim::hooks::BUILTIN_INDEX_BASE,
+                    solved_mod.manifest.id
+                )
+            })?;
         let start_bit = next_bit;
         let mut mod_held = 0usize;
         for spec in &solved_mod.manifest.inputs {
@@ -468,13 +583,16 @@ pub fn resolve_sim_modes(
         let Some(section) = &manifest.sim else {
             continue;
         };
-        let mod_index = u16::try_from(load_index).map_err(|_| {
-            format!(
-                "Profile has more than {} sim mods, cannot assign a sim mode to {}",
-                u16::MAX,
-                manifest.id
-            )
-        })?;
+        let mod_index = u16::try_from(load_index)
+            .ok()
+            .filter(|&idx| idx < sim::hooks::BUILTIN_INDEX_BASE)
+            .ok_or_else(|| {
+                format!(
+                    "Profile has more than {} sim mods, cannot assign a sim mode to {}",
+                    sim::hooks::BUILTIN_INDEX_BASE,
+                    manifest.id
+                )
+            })?;
         let named = (section.replaces.iter().map(|stage| stage.as_str()))
             .chain(manifest.client_provides.iter().map(|caps| caps.as_str()));
         let mut caps = ModeCaps::NONE;
@@ -897,7 +1015,7 @@ pub struct ProfileMods {
 struct Module {
     load_index: u32,
     hooks: Vec<(String, i32)>,
-    compiled: wasm_host::Compiled,
+    compiled: std::sync::Arc<wasm_host::Compiled>,
 }
 
 impl ProfileMods {
@@ -1344,7 +1462,7 @@ pub fn hooks_of_full_with_mirrors(
             modules.push(Module {
                 load_index: wasm.load_index,
                 hooks: wasm.section.hooks.clone(),
-                compiled,
+                compiled: std::sync::Arc::new(compiled),
             });
         }
         Ok(ProfileMods {
@@ -1416,6 +1534,9 @@ impl ModHooks for ProfileMods {
         };
         #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
+            if module.hooks.is_empty() {
+                continue;
+            }
             let handle = match module.compiled.guest() {
                 Ok(guest) => wasm_host::GuestHandle::new(guest),
                 Err(fault) => {
@@ -1433,6 +1554,68 @@ impl ModHooks for ProfileMods {
             }
         }
         hooks
+    }
+
+    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+        #[cfg(feature = "wasm-mods")]
+        {
+            use sim::hooks::wasm::{EXPORT_COMBAT_TICK, EXPORT_ON_MODE_CHANGE};
+            let mut builder = combat_api::CombatModeRegistry::builder();
+            for module in &self.modules {
+                let tick_priority = module
+                    .hooks
+                    .iter()
+                    .find(|(export, _)| export == EXPORT_COMBAT_TICK)
+                    .map(|(_, priority)| *priority);
+                let mode_change_priority = module
+                    .hooks
+                    .iter()
+                    .find(|(export, _)| export == EXPORT_ON_MODE_CHANGE)
+                    .map(|(_, priority)| *priority);
+                if tick_priority.is_none() && mode_change_priority.is_none() {
+                    continue;
+                }
+                let mod_index = module.load_index;
+                let id = self
+                    .mod_ids
+                    .get(&mod_index)
+                    .cloned()
+                    .unwrap_or_else(|| format!("wasm.mod.{mod_index}"));
+                let version = self
+                    .mod_records
+                    .iter()
+                    .find(|record| record.id == id)
+                    .map_or_else(String::new, |record| record.version.clone());
+                let mut description = combat_api::ModeDescription::new(id, version);
+                if let Some(spec) = self
+                    .sim_modes
+                    .iter()
+                    .find(|spec| u32::from(spec.mod_index) == mod_index)
+                {
+                    description = description
+                        .with_caps(spec.caps)
+                        .with_ground_nav(spec.ground_nav)
+                        .with_switchable(spec.switchable);
+                }
+                let priority = match (tick_priority, mode_change_priority) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (Some(a), None) => a,
+                    (None, Some(b)) => b,
+                    (None, None) => 0,
+                };
+                let key = HookKey {
+                    priority,
+                    mod_index,
+                    entry: 0,
+                };
+                let _ = builder.register(key, description);
+            }
+            builder.build()
+        }
+        #[cfg(not(feature = "wasm-mods"))]
+        {
+            combat_api::CombatModeRegistry::new()
+        }
     }
 
     fn digest(&self) -> [u8; 32] {

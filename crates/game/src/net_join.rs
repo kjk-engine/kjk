@@ -784,7 +784,7 @@ pub(crate) fn advance(
     (mut autopilot, camera_aim, bar_use, picture): (
         Option<ResMut<crate::target_view::Autopilot>>,
         Res<crate::sim_host::CameraAim>,
-        Option<Res<crate::bar_view::BarUse>>,
+        Option<Res<crate::hud_api::BarUse>>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
     (
@@ -950,7 +950,9 @@ pub(crate) fn advance(
             ClientEvent::SaveCopy(copy) => {
                 let kept = crate::save_view::folder()
                     .ok_or_else(|| "no folder for saves here".to_string())
-                    .and_then(|root| saves::copies::receive(&root, &copy, env!("KJK_GIT_SHA")));
+                    .and_then(|root| {
+                        saves::copies::receive(&root, &copy, crate::build_stamp().git_sha)
+                    });
                 match &kept {
                     Ok(id) => info!(target: "saves", id, bytes = copy.len(), "copy kept"),
                     Err(why) => warn!(target: "saves", "copy refused: {why}"),
@@ -1179,7 +1181,7 @@ pub(crate) fn advance(
     let bar = bar_use
         .as_deref()
         .cloned()
-        .unwrap_or(crate::bar_view::BarUse::default());
+        .unwrap_or(crate::hud_api::BarUse::default());
     if let Some(power) = bar.force {
         selected.0 = power;
     }

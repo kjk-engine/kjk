@@ -124,6 +124,10 @@ impl Experience {
         self.balance.get(usize::from(set)).filter(|_| set != 0)
     }
 
+    pub fn balance_rows(&self) -> &[Balance] {
+        &self.balance
+    }
+
     pub(crate) fn digest_into(&self, out: &mut Writer) {
         out.u32(self.plots.len() as u32);
         for (label, xp) in &self.plots {

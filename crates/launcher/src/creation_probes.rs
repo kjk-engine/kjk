@@ -331,10 +331,12 @@ pub fn classic_start_probes() -> Checks {
 pub fn classic_start_mode_probes() -> Checks {
     use crate::cli_play::{classic_chosen, classic_start};
     use ui::screens::combat_options::COMBAT_MODE_KEY;
-    const MODE: &str = "kjk.kotor.classic_rtwp";
+    const MODE: &str = "test.classic_mode";
     let tsl = classic_start(true, false, false, "soldier", false);
     let combat = |ja_missing| ui::vm::CombatOptionsView {
         ja_missing,
+        action_combat_missing: false,
+        combat_mode_fixed: false,
         modes: vec![ui::vm::CombatModeView {
             mod_id: MODE.into(),
             title: "Classic".into(),

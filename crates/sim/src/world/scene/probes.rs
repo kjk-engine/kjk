@@ -14,6 +14,7 @@ use crate::probe::check;
 use crate::script::actions::Target;
 use crate::script::dialogue::{Line, Pick, REPLY_ANGLE, answer};
 use crate::snapshot::{SimId, Snapshot};
+use crate::walk::WalkerExt as _;
 use crate::world::{StepReason, WorldConfig};
 use collision::UNIT;
 use fmt_odyssey::dlg::{Dlg, Link, Node};

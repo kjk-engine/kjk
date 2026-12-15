@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::{Fighter, Sheet};
 use crate::input::Seat;
 use crate::instance::Instances;
@@ -238,7 +239,22 @@ impl SimWorld {
         let empty = crate::inventory::Catalog::new([]);
         let catalog = |level: &Level| level.scripts().map(|library| library.items().clone());
         let (last, next_catalog) = (catalog(self.level()), catalog(&level));
-        // The world in the next module plays by the same rule book and mod settings.
+        // The world in the next module plays by the same rule book, built-in
+        // combat modes, and mod settings.
+        let level = if !level.combat_modes().has_builtin_modes()
+            && self.level().combat_modes().has_builtin_modes()
+        {
+            level.with_combat_modes(self.level().combat_modes().builtin_only())
+        } else {
+            level
+        };
+        let level = match (
+            level.explicit_stage_plugins(),
+            self.level().explicit_stage_plugins(),
+        ) {
+            (None, Some(plugins)) => level.with_stage_plugins(Arc::clone(plugins)),
+            _ => level,
+        };
         let mut next = SimWorld::from_snapshot_with_rules(&after, level, self.rule_book())?;
         *next.mod_settings_mut() = self.mod_settings().clone();
         // Every companion standing in the module left is kept by the party

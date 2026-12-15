@@ -3046,9 +3046,9 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   Enemy Sighted or Mine Sighted pause within 5 seconds. The held pause
   fires 1 second later if no character that a player controls is in
   combat. Otherwise kjk drops it, and the next enemy or mine pauses the
-  game as usual. The numbers are `door_delay_ms` and `door_recheck_ms` in
-  the Classic mod's `rules/rtwp.toml`.
-- Ours:       `mods/kotor-classic-rtwp/wasm/src/sighted.rs`,
+  game as usual. The numbers are `rtwp.pauses.door_delay_ms` and
+  `rtwp.pauses.door_recheck_ms` in `data/rules/rtwp.toml`.
+- Ours:       `crates/combat_rtwp/src/sighted.rs`,
   `sim::world::sim_v7::door_used` (`combat_ctx_flags::DOOR_USED`)
 - Evidence:   `PARITY-FIXES.md` R15, "Door actions delay the pause" and
   "Other differences". The approved test `enemy_sighted_table` in

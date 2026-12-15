@@ -1847,7 +1847,7 @@ pub(crate) fn prewarm(
 /// the settings and the scene then keep its features in step too. Without
 /// that, the first warm-up of a run compiled 35 more pipelines.
 #[derive(Component)]
-pub(crate) struct PrewarmCamera;
+pub struct PrewarmCamera;
 
 /// What `prewarm` and `prewarm_install` draw their stand-ins with.
 struct PrewarmStands<'a, 'w, 's, 'm> {

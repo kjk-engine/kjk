@@ -1,27 +1,23 @@
 //! Phase E of the Classic KOTOR combat mode rework: one source for the action
-//! bar and target menu, shared `mod_abi::kotor_hud` payloads, exact `item_id`
+//! bar and target menu, shared `combat_rtwp_types` action payloads, exact `item_id`
 //! consumption, `rtwp_actor` schema v2 with v1 load compatibility, K1 weapon
 //! set swap refusal, `lay_mine`, `frame_flags::TSL`, and `Action::UseItem`
 //! routing through Classic mode (including during pause).
 //!
 //! Covers every case of design doc Part 4 and Section 9.6.
 
-#[cfg(feature = "wasm")]
 mod classic_mock;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use mod_abi::NO_ID;
-use mod_abi::kotor_hud::{
-    self, QueuePush, UseConsumable, decode_click_move, decode_queue_cancel, decode_queue_push,
-    decode_set_target, decode_use_consumable, decode_use_consumable_legacy, decode_use_feat,
-    decode_use_power, encode_attack, encode_click_move, encode_queue_cancel, encode_queue_push,
-    encode_set_target, encode_use_consumable, encode_use_feat, encode_use_power,
+use combat_rtwp_types::{
+    ClassicAction, QueuePush, USE_CONSUMABLE_LEN, UseConsumable, UseFeat, UsePower, tag,
     use_consumable_flags,
 };
+use mod_abi::NO_ID;
 use mod_abi::sim_v7::{SimCmdLayMine, SimCmdSwitchWeaponSet, consumable_kind, lay_mine_flags};
-use record::{HudSlotKind, ModManifest};
+use record::ModManifest;
 use script_ncs::catalog::Catalog as ScriptCatalog;
 use sim::action::Action;
 use sim::combat::sheet::{Sheet, Weapon, skills};
@@ -79,56 +75,58 @@ fn make_item(template: &str, holder: u32, slot: Option<u8>, stack: u16) -> Item 
     }
 }
 
-/// 1. K1 (4-slot) and TSL (6-slot) bar layouts declared in `mod.toml` `[client].hud_slots`.
+/// 1. K1 (4-slot) and TSL (6-slot) bar layouts declared by `ClassicMode::description`.
 #[test]
 fn k1_and_tsl_bar_layouts_declared_in_manifests() {
-    let ws = approved_tests::workspace();
-    let k1 = ModManifest::from_file(&ws.join("mods/kotor-classic-rtwp-k1/mod.toml"))
-        .expect("K1 manifest parses");
-    let tsl = ModManifest::from_file(&ws.join("mods/kotor-classic-rtwp/mod.toml"))
-        .expect("TSL manifest parses");
+    approved_tests::init_stage_plugins();
+    use combat_api::ModeHudSlot;
 
-    assert_eq!(k1.client_hud_slots.as_slice(), HudSlotKind::K1_DEFAULT);
-    assert_eq!(k1.client_hud_slots.len(), 4);
+    let desc = combat_rtwp::ClassicMode::default().description();
+    assert_eq!(desc.hud_slots_k1.as_slice(), ModeHudSlot::K1_DEFAULT);
+    assert_eq!(desc.hud_slots_k1.len(), 4);
     assert_eq!(
-        k1.client_hud_slots,
+        desc.hud_slots_k1,
         vec![
-            HudSlotKind::ForcePowers,
-            HudSlotKind::Medpacs,
-            HudSlotKind::StimsAndShields,
-            HudSlotKind::Mines,
+            ModeHudSlot::ForcePowers,
+            ModeHudSlot::Medpacs,
+            ModeHudSlot::StimsAndShields,
+            ModeHudSlot::Mines,
         ]
     );
 
-    assert_eq!(tsl.client_hud_slots.as_slice(), HudSlotKind::TSL_DEFAULT);
-    assert_eq!(tsl.client_hud_slots.len(), 6);
+    assert_eq!(desc.hud_slots_tsl.as_slice(), ModeHudSlot::TSL_DEFAULT);
+    assert_eq!(desc.hud_slots_tsl.len(), 6);
     assert_eq!(
-        tsl.client_hud_slots,
+        desc.hud_slots_tsl,
         vec![
-            HudSlotKind::ForcePowers,
-            HudSlotKind::Medpacs,
-            HudSlotKind::Stims,
-            HudSlotKind::Shields,
-            HudSlotKind::GrenadesAndMines,
-            HudSlotKind::Forms,
+            ModeHudSlot::ForcePowers,
+            ModeHudSlot::Medpacs,
+            ModeHudSlot::Stims,
+            ModeHudSlot::Shields,
+            ModeHudSlot::GrenadesAndMines,
+            ModeHudSlot::Forms,
         ]
     );
 
     // K1 swap_weapons has neither default_key nor default_gamepad; TSL keeps KeyB + Y.
-    let k1_swap = k1
-        .inputs
+    let mut k1_inputs = session::mod_hooks::ModInputs::default();
+    k1_inputs.merge_combat_modes(&classic_mock::classic_registry(), false);
+    let k1_swap = k1_inputs
+        .entries
         .iter()
-        .find(|i| i.id == "swap_weapons")
+        .find(|i| i.input_id == "swap_weapons")
         .expect("k1 swap input");
-    assert_eq!(k1_swap.default_key, "");
+    assert_eq!(k1_swap.default_key, None);
     assert_eq!(k1_swap.default_gamepad, None);
 
-    let tsl_swap = tsl
-        .inputs
+    let mut tsl_inputs = session::mod_hooks::ModInputs::default();
+    tsl_inputs.merge_combat_modes(&classic_mock::classic_registry(), true);
+    let tsl_swap = tsl_inputs
+        .entries
         .iter()
-        .find(|i| i.id == "swap_weapons")
+        .find(|i| i.input_id == "swap_weapons")
         .expect("tsl swap input");
-    assert_eq!(tsl_swap.default_key, "KeyB");
+    assert_eq!(tsl_swap.default_key.as_deref(), Some("KeyB"));
     assert_eq!(tsl_swap.default_gamepad.as_deref(), Some("Y"));
 
     // Invalid slot name is rejected.
@@ -163,10 +161,11 @@ hud_slots = ["medpacs"]
     assert!(ModManifest::from_toml(non_switchable).is_err());
 }
 
-/// Pure codec round-trip of every shared `mod_abi::kotor_hud` payload,
+/// Pure codec round-trip of every shared `combat_rtwp_types` payload,
 /// including `use_consumable` with actor & no target and with target & no actor.
 #[test]
 fn shared_kotor_hud_payloads_round_trip() {
+    approved_tests::init_stage_plugins();
     // UseConsumable with actor and NO target (`target = NO_ID`).
     let with_actor_only = UseConsumable {
         kind: consumable_kind::MEDPAC,
@@ -175,9 +174,12 @@ fn shared_kotor_hud_payloads_round_trip() {
         item_id: 202,
         actor: 42,
     };
-    let bytes = encode_use_consumable(with_actor_only);
-    assert_eq!(bytes.len(), kotor_hud::USE_CONSUMABLE_LEN);
-    assert_eq!(decode_use_consumable(&bytes), Some(with_actor_only));
+    let bytes = ClassicAction::UseConsumable(with_actor_only).encode_payload();
+    assert_eq!(bytes.len(), USE_CONSUMABLE_LEN);
+    assert_eq!(
+        ClassicAction::decode(tag::USE_CONSUMABLE, &bytes),
+        Some(ClassicAction::UseConsumable(with_actor_only))
+    );
 
     // UseConsumable with target and NO actor (`actor = NO_ID`).
     let with_target_only = UseConsumable {
@@ -187,41 +189,41 @@ fn shared_kotor_hud_payloads_round_trip() {
         item_id: 505,
         actor: NO_ID,
     };
-    let bytes2 = encode_use_consumable(with_target_only);
-    assert_eq!(decode_use_consumable(&bytes2), Some(with_target_only));
-
-    // Legacy 2-byte and 6-byte payloads decode with item_id = 0.
-    let legacy2 = decode_use_consumable_legacy(&[consumable_kind::STIM, 0]).expect("legacy2");
+    let bytes2 = ClassicAction::UseConsumable(with_target_only).encode_payload();
     assert_eq!(
-        (legacy2.kind, legacy2.target, legacy2.item_id, legacy2.actor),
-        (2, NO_ID, 0, NO_ID)
-    );
-    let mut legacy6 = [0u8; 6];
-    legacy6[0] = consumable_kind::SHIELD;
-    legacy6[2..6].copy_from_slice(&15u32.to_le_bytes());
-    let l6 = decode_use_consumable_legacy(&legacy6).expect("legacy6");
-    assert_eq!(
-        (l6.kind, l6.target, l6.item_id, l6.actor),
-        (3, 15, 0, NO_ID)
+        ClassicAction::decode(tag::USE_CONSUMABLE, &bytes2),
+        Some(ClassicAction::UseConsumable(with_target_only))
     );
 
     // UsePower, UseFeat, QueuePush, Attack, QueueCancel, SetTarget, ClickMove.
-    let power_b = encode_use_power(35, 99, [1.5, -2.5, 3.0]);
-    let power = decode_use_power(&power_b).expect("power");
+    let power_action = ClassicAction::UsePower(UsePower {
+        row: 35,
+        target: 99,
+        point: [1.5, -2.5, 3.0],
+        actor: NO_ID,
+    });
+    let power_b = power_action.encode_payload();
     assert_eq!(
-        (power.row, power.target, power.point, power.actor),
-        (35, 99, [1.5, -2.5, 3.0], NO_ID)
+        ClassicAction::decode(tag::USE_POWER, &power_b),
+        Some(power_action)
     );
 
-    let feat_b = encode_use_feat(11, 88);
-    let feat = decode_use_feat(&feat_b).expect("feat");
-    assert_eq!((feat.row, feat.target, feat.actor), (11, 88, NO_ID));
-
-    let atk_b = encode_attack(66);
-    let atk = decode_queue_push(&atk_b).expect("attack");
+    let feat_action = ClassicAction::UseFeat(UseFeat {
+        row: 11,
+        target: 88,
+        actor: NO_ID,
+    });
+    let feat_b = feat_action.encode_payload();
     assert_eq!(
-        (atk.kind, atk.row, atk.target, atk.actor),
-        (1, 0, 66, NO_ID)
+        ClassicAction::decode(tag::USE_FEAT, &feat_b),
+        Some(feat_action)
+    );
+
+    let atk_action = ClassicAction::attack(66);
+    let atk_b = atk_action.encode_payload();
+    assert_eq!(
+        ClassicAction::decode(tag::QUEUE_PUSH, &atk_b),
+        Some(atk_action)
     );
 
     let qp = QueuePush {
@@ -232,16 +234,35 @@ fn shared_kotor_hud_payloads_round_trip() {
         point: [4.0, 5.0, 6.0],
         actor: NO_ID,
     };
-    assert_eq!(decode_queue_push(&encode_queue_push(qp)), Some(qp));
-
-    assert_eq!(decode_queue_cancel(&encode_queue_cancel(2)), (2, NO_ID));
+    let qp_action = ClassicAction::QueuePush(qp);
     assert_eq!(
-        decode_set_target(&encode_set_target(123)),
-        Some((123, NO_ID))
+        ClassicAction::decode(tag::QUEUE_PUSH, &qp_action.encode_payload()),
+        Some(qp_action)
     );
+
+    let cancel_action = ClassicAction::QueueCancel {
+        slot: 2,
+        actor: NO_ID,
+    };
     assert_eq!(
-        decode_click_move(&encode_click_move([7.0, 8.0, 9.0])),
-        Some(([7.0, 8.0, 9.0], NO_ID))
+        ClassicAction::decode(tag::QUEUE_CANCEL, &cancel_action.encode_payload()),
+        Some(cancel_action)
+    );
+    let target_action = ClassicAction::SetTarget {
+        target: 123,
+        actor: NO_ID,
+    };
+    assert_eq!(
+        ClassicAction::decode(tag::SET_TARGET, &target_action.encode_payload()),
+        Some(target_action)
+    );
+    let move_action = ClassicAction::ClickMove {
+        point: [7.0, 8.0, 9.0],
+        actor: NO_ID,
+    };
+    assert_eq!(
+        ClassicAction::decode(tag::CLICK_MOVE, &move_action.encode_payload()),
+        Some(move_action)
     );
 }
 
@@ -288,7 +309,7 @@ impl ModHooks for StubClassicMode {
 }
 
 fn weapon_swap_level(game: &str, mods: Option<Arc<dyn ModHooks>>) -> Level {
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving module")).clone();
     data.game = game.into();
     data.traps = vec![TrapRow {
@@ -372,6 +393,7 @@ fn right_hand_item_id(world: &SimWorld, pc: SimId) -> Option<u32> {
 /// in TSL Classic and K1 real-time.
 #[test]
 fn k1_classic_refuses_weapon_swap_while_tsl_classic_and_k1_realtime_allow_it() {
+    approved_tests::init_stage_plugins();
     // --- A: K1 Classic (rules.kotor replaced) ---
     let k1_cmds = Arc::new(Mutex::new(Vec::new()));
     let k1_mods: Arc<dyn ModHooks> = Arc::new(StubClassicMode {
@@ -495,6 +517,7 @@ fn k1_classic_refuses_weapon_swap_while_tsl_classic_and_k1_realtime_allow_it() {
 /// consumes 1 mine kit from the party bag.
 #[test]
 fn sim_lay_mine_spawns_party_mine_and_consumes_kit() {
+    approved_tests::init_stage_plugins();
     let cmds = Arc::new(Mutex::new(Vec::new()));
     let mods: Arc<dyn ModHooks> = Arc::new(StubClassicMode {
         caps: ModeCaps::RULES_KOTOR | ModeCaps::COMBAT_ACTION,
@@ -550,8 +573,7 @@ fn sim_lay_mine_spawns_party_mine_and_consumes_kit() {
     );
 }
 
-#[cfg(feature = "wasm")]
-mod wasm_tests {
+mod classic_hud_tests {
     use super::*;
     use classic_mock::*;
 
@@ -594,19 +616,20 @@ mod wasm_tests {
     /// NOT the plain Medpac (101) with the lower id.
     #[test]
     fn advanced_medpac_exact_item_id_is_used_by_round() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        approved_tests::init_stage_plugins();
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
 
-        let payload = encode_use_consumable(UseConsumable {
+        let payload = ClassicAction::UseConsumable(UseConsumable {
             kind: consumable_kind::MEDPAC,
             flags: 0,
             target: 1,
             item_id: 202,
             actor: NO_ID,
-        });
-        host.action(&mut guest, 1, 1, kotor_hud::tag::USE_CONSUMABLE, &payload);
+        })
+        .encode_payload();
+        host.action(&mut guest, 1, 1, tag::USE_CONSUMABLE, &payload);
         host.cmds.clear();
         host.tick(&mut guest, K1, 200, true);
 
@@ -629,21 +652,22 @@ mod wasm_tests {
     /// to another item of the same kind, and emits a combat log line (`ITEM_MISSING`).
     #[test]
     fn missing_queued_item_fails_with_log_and_never_uses_other_item() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        approved_tests::init_stage_plugins();
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
         host.paused = true;
 
         // Queue Advanced Medpac (202) while paused.
-        let payload = encode_use_consumable(UseConsumable {
+        let payload = ClassicAction::UseConsumable(UseConsumable {
             kind: consumable_kind::MEDPAC,
             flags: 0,
             target: 1,
             item_id: 202,
             actor: NO_ID,
-        });
-        host.action(&mut guest, 1, 1, kotor_hud::tag::USE_CONSUMABLE, &payload);
+        })
+        .encode_payload();
+        host.action(&mut guest, 1, 1, tag::USE_CONSUMABLE, &payload);
 
         // Remove 202 before unpausing, leaving plain Medpac (101) in the bag!
         host.actors
@@ -674,8 +698,8 @@ mod wasm_tests {
     /// with `item_id = 0` and uses the first item of its kind.
     #[test]
     fn v1_actor_row_loads_and_uses_first_item_of_kind() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        approved_tests::init_stage_plugins();
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
 
@@ -716,19 +740,20 @@ mod wasm_tests {
     /// with the exact mine kit `item_id`.
     #[test]
     fn k1_mine_slot_emits_lay_mine_with_exact_item_id() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        approved_tests::init_stage_plugins();
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
 
-        let payload = encode_use_consumable(UseConsumable {
+        let payload = ClassicAction::UseConsumable(UseConsumable {
             kind: consumable_kind::MINE,
             flags: 0,
             target: 1,
             item_id: 303,
             actor: NO_ID,
-        });
-        host.action(&mut guest, 1, 1, kotor_hud::tag::USE_CONSUMABLE, &payload);
+        })
+        .encode_payload();
+        host.action(&mut guest, 1, 1, tag::USE_CONSUMABLE, &payload);
         host.cmds.clear();
         host.tick(&mut guest, K1, 200, true);
 
@@ -744,13 +769,13 @@ mod wasm_tests {
         assert_eq!((laid[0].actor, laid[0].item_id), (1, 303));
     }
 
-    /// Shared engine payloads fed directly into the Classic WASM mod:
+    /// Shared engine payloads delivered directly to the native Classic mode:
     /// `use_consumable` with actor & no target (`target = NO_ID`), and with
     /// target & no actor (`actor = NO_ID`).
     #[test]
     fn mod_reads_engine_shared_payloads_including_actor_or_target_omitted() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        approved_tests::init_stage_plugins();
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         let a2 = host.actors.get_mut(&2).expect("actor 2");
         a2.summary.driver_seat = u8::MAX; // AI companion commanded by seat 0
@@ -759,33 +784,35 @@ mod wasm_tests {
         host.activate_mode(&mut guest, K1, 100);
 
         // Case A: actor = 2, target = NO_ID -> queues on actor 2 targeting self (2).
-        let p_actor_no_target = encode_use_consumable(UseConsumable {
+        let p_actor_no_target = ClassicAction::UseConsumable(UseConsumable {
             kind: consumable_kind::STIM,
             flags: 0,
             target: NO_ID,
             item_id: 205,
             actor: 2,
-        });
+        })
+        .encode_payload();
         host.action(
             &mut guest,
             1,
             NO_ID,
-            kotor_hud::tag::USE_CONSUMABLE,
+            tag::USE_CONSUMABLE,
             &p_actor_no_target,
         );
         // Case B: actor = NO_ID, target = 3 -> queues on caller actor 1 targeting enemy 3.
-        let p_target_no_actor = encode_use_consumable(UseConsumable {
+        let p_target_no_actor = ClassicAction::UseConsumable(UseConsumable {
             kind: consumable_kind::MEDPAC,
             flags: 0,
             target: 3,
             item_id: 202,
             actor: NO_ID,
-        });
+        })
+        .encode_payload();
         host.action(
             &mut guest,
             1,
             NO_ID,
-            kotor_hud::tag::USE_CONSUMABLE,
+            tag::USE_CONSUMABLE,
             &p_target_no_actor,
         );
 
@@ -810,80 +837,107 @@ mod wasm_tests {
         );
     }
 
-    /// `frame_flags::TSL` reaches `view_wasm` and `view_wasm` never
-    /// defaults to TSL when the TSL bit is clear and no `rtwp_hud_sync` row exists.
+    /// `HudInput::tsl` selects K1 vs TSL Enemy Sighted strrefs without
+    /// defaulting to TSL when no `rtwp_hud_sync` row exists.
     #[test]
-    fn tsl_bit_reaches_view_wasm_without_defaulting_to_tsl() {
-        let Some(art) = built() else { return };
-        let mut view = load_view_guest(art);
+    fn tsl_bit_selects_k1_and_tsl_banner_strrefs() {
+        approved_tests::init_stage_plugins();
+        use ui::bus::{BusValue, UiDataBus};
+        use ui::rtwp::HudInput;
 
-        let hostile_pick = Arc::new(|_: f32, _: f32, _: f32| WorldPickResult {
-            hit_kind: pick_kind::ACTOR,
-            entity_id: 20,
-            object_kind: pick_object_kind::CREATURE,
-            flags: pick_flags::HOSTILE,
-            ..Default::default()
-        });
-
-        // K1 frame (TSL bit = 0) with NO rtwp_hud_sync row: must use K1 strref (48385) and K1 cursor!
-        let mut f_k1 = ViewFrameInput {
-            sim_tick: 1,
-            info: ViewFrameInfo {
+        let mut bus_k1 = UiDataBus::default();
+        ui::rtwp::publish(
+            &mut bus_k1,
+            MOD_ID,
+            &HudInput {
                 view_ms: 1000,
-                own_entity: 1,
-                target_entity: 20,
-                flags: frame_flags::PAUSED, // NO frame_flags::TSL!
-                ..Default::default()
+                tsl: false,
+                paused: true,
+                pause_reason: Some(1),
+                ..HudInput::default()
             },
-            notices: vec![(MOD_ID.into(), 0xFF03, vec![1, 0, 0xFF, 0])],
-            world_picker: Some(hostile_pick.clone()),
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-            ..Default::default()
-        };
-        f_k1.pointer.flags = pointer_flags::IN_WINDOW;
-        let ViewStepResult::Ok(out_k1) = view.step(Arc::new(f_k1)) else {
-            panic!("k1 view step failed");
-        };
+        );
         assert_eq!(
-            out_k1.bus_writes.get("banner_strref"),
-            Some(&ViewBusValue::Int(48385)),
+            bus_k1.get(&format!("mod:{MOD_ID}:banner_strref")),
+            Some(&BusValue::Int(48385)),
             "K1 frame without row must use K1 Enemy Sighted strref (48385), never default to TSL"
         );
-        assert_eq!(
-            out_k1.cursor.as_ref().and_then(|c| c.icon.as_deref()),
-            Some(cursor_icon::ATTACK),
-            "K1 hostile hover cursor must be gui_mp_attacku"
-        );
 
-        // TSL frame (TSL bit = 1) with NO rtwp_hud_sync row: must use TSL strref (48732) and TSL cursor!
-        let mut f_tsl = ViewFrameInput {
-            sim_tick: 2,
-            info: ViewFrameInfo {
+        let mut bus_tsl = UiDataBus::default();
+        ui::rtwp::publish(
+            &mut bus_tsl,
+            MOD_ID,
+            &HudInput {
                 view_ms: 1000,
-                own_entity: 1,
-                target_entity: 20,
-                flags: frame_flags::PAUSED | frame_flags::TSL,
-                ..Default::default()
+                tsl: true,
+                paused: true,
+                pause_reason: Some(1),
+                ..HudInput::default()
             },
-            notices: vec![(MOD_ID.into(), 0xFF03, vec![1, 0, 0xFF, 0])],
-            world_picker: Some(hostile_pick),
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-            ..Default::default()
-        };
-        f_tsl.pointer.flags = pointer_flags::IN_WINDOW;
-        let ViewStepResult::Ok(out_tsl) = view.step(Arc::new(f_tsl)) else {
-            panic!("tsl view step failed");
-        };
+        );
         assert_eq!(
-            out_tsl.bus_writes.get("banner_strref"),
-            Some(&ViewBusValue::Int(48732)),
+            bus_tsl.get(&format!("mod:{MOD_ID}:banner_strref")),
+            Some(&BusValue::Int(48732)),
             "TSL frame must use TSL Enemy Sighted strref (48732)"
         );
-        assert_eq!(
-            out_tsl.cursor.as_ref().and_then(|c| c.icon.as_deref()),
-            Some(cursor_icon::KILL),
-            "TSL hostile hover cursor must be gui_mp_killu"
-        );
+    }
+
+    /// `ClassicFrameInput::tsl` selects K1 vs TSL hostile hover cursor icons
+    /// without defaulting to TSL when no `rtwp_hud_sync` row exists.
+    #[cfg(feature = "rig")]
+    #[test]
+    fn tsl_bit_selects_k1_and_tsl_hostile_cursor() {
+        approved_tests::init_stage_plugins();
+        use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
+        use mod_abi::view::ViewPointerState;
+        use ui::bus::UiDataBus;
+
+        let host = approved_tests::MockClassicHost {
+            pick: Some(WorldPickResult {
+                hit_kind: pick_kind::ACTOR,
+                entity_id: 20,
+                object_kind: pick_object_kind::CREATURE,
+                flags: pick_flags::HOSTILE,
+                ..Default::default()
+            }),
+            los: true,
+            ..Default::default()
+        };
+        let pointer = ViewPointerState {
+            flags: pointer_flags::IN_WINDOW,
+            ..Default::default()
+        };
+
+        for (tsl, want_strref, want_cursor) in [
+            (false, 48385i64, cursor_icon::ATTACK),
+            (true, 48732i64, cursor_icon::KILL),
+        ] {
+            let mut state = RtwpHudState::default();
+            let mut bus = UiDataBus::default();
+            let frame = ClassicFrameInput {
+                view_ms: 1000,
+                dt_secs: 0.016,
+                own_entity: 1,
+                target_entity: 20,
+                tsl,
+                paused: true,
+                in_combat: false,
+                debug_overlay: false,
+                pointer,
+                camera_pos: Some([-5.0, 0.0, 2.0]),
+                view_pressed_mask: 0,
+                ui_events: &[],
+                pause_reason_notice: Some(1),
+                hud_row: None,
+            };
+            let out = state.step_frame(MOD_ID, &frame, &host, &mut bus, |_, _| {});
+            assert_eq!(
+                bus.get(&format!("mod:{MOD_ID}:banner_strref")),
+                Some(&ui::bus::BusValue::Int(want_strref)),
+                "tsl={tsl} banner_strref"
+            );
+            assert_eq!(out.cursor_icon, want_cursor, "tsl={tsl} hostile cursor");
+        }
     }
 
     /// A Medpac used from the inventory screen (`Action::UseItem`) in
@@ -891,38 +945,9 @@ mod wasm_tests {
     /// the pause break and joins the Classic mod's queue in the same step!
     #[test]
     fn inventory_use_item_routes_through_classic_mod_and_queues_while_paused() {
-        let Some(art) = built() else { return };
-        let solved = vec![SolvedMod {
-            manifest: ModManifest::from_file(&art.k1_root.join("mod.toml")).expect("k1 manifest"),
-            root: art.k1_root.clone(),
-            profile_index: None,
-        }];
-        let indices = record::sim_mod_indices(&solved);
-        let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-        let components =
-            mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-        let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
-        let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-        let mut book = rules::RuleBook::defaults();
-        book.apply_mod_toml(
-            &std::fs::read_to_string(art.k1_root.join("rules/rtwp.toml")).expect("rules"),
-            MOD_ID,
-        )
-        .expect("apply rules");
-        let compiled: Arc<dyn ModHooks> = Arc::new(
-            mod_hooks::hooks_of_full(
-                &book,
-                &modules,
-                &|_, _| None,
-                [0xE1; 32],
-                &inputs,
-                &components,
-            )
-            .expect("hooks")
-            .with_state_metadata(kv, Vec::new())
-            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-        );
-        let level = weapon_swap_level("k1", Some(compiled));
+        approved_tests::init_stage_plugins();
+        let classic_modes = classic_mock::classic_registry();
+        let level = weapon_swap_level("k1", None).with_combat_modes(classic_modes);
 
         let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("sim world");
         let pc = seat_body_in(&world.snapshot(), Seat(0));
@@ -949,7 +974,7 @@ mod wasm_tests {
         world.set_script_state(state);
 
         // Enable Classic mode.
-        step_at(&mut world, 1, &set_mode(0, true));
+        step_at(&mut world, 1, &set_mode(combat_rtwp::MOD_INDEX, true));
         assert!(world.active_sim_modes().replaced(ModeCaps::ITEMS_COMBAT));
 
         // Pause the world!
@@ -959,12 +984,16 @@ mod wasm_tests {
         // Turn off free_item_per_round so Action::UseItem queues a round slot
         // while paused (verifiable in the EXACT same paused step!), and turn off
         // enemy-sighted autopause so unpausing lets the round run to completion.
-        world
-            .mod_settings_mut()
-            .set(0, "free_item_per_round", SimSettingValue::Bool(false));
-        world
-            .mod_settings_mut()
-            .set(0, "autopause_enemy_sighted", SimSettingValue::Bool(false));
+        world.mod_settings_mut().set(
+            u32::from(combat_rtwp::MOD_INDEX),
+            "free_item_per_round",
+            SimSettingValue::Bool(false),
+        );
+        world.mod_settings_mut().set(
+            u32::from(combat_rtwp::MOD_INDEX),
+            "autopause_enemy_sighted",
+            SimSettingValue::Bool(false),
+        );
 
         // Send Action::UseItem for the Advanced Medpac (adv_id) while paused!
         step_at(
@@ -987,7 +1016,7 @@ mod wasm_tests {
         // Check `rtwp_actor` row on `pc` immediately after the paused step!
         let table_idx = world
             .mod_components()
-            .index_of(0, 0)
+            .index_of(u32::from(combat_rtwp::MOD_INDEX), 0)
             .expect("rtwp_actor table");
         let actor_row = world
             .mod_components()
@@ -1029,7 +1058,7 @@ mod wasm_tests {
 #[cfg(feature = "rig")]
 mod hud_model_tests {
     use super::*;
-    use kjk_game::kotor_hud_model::{HudTargetAction, HudTargetEntry, KotorHudModel};
+    use game_rtwp_hud::kotor_hud_model::{HudTargetAction, HudTargetEntry, KotorHudModel};
     use sim::combat::Fighter;
     use ui::bus::UiEventKind;
 
@@ -1066,8 +1095,9 @@ mod hud_model_tests {
 
     #[test]
     fn k1_and_tsl_bar_layouts_and_exact_item_ids_in_hud_model() {
+        approved_tests::init_stage_plugins();
         let lib = sample_library();
-        let mut snapshot = SimWorld::new(WorldConfig::one_seat(), Level::arena())
+        let mut snapshot = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena())
             .expect("arena world")
             .snapshot();
         let goods = Arc::make_mut(&mut snapshot.goods);
@@ -1093,7 +1123,7 @@ mod hud_model_tests {
             &snapshot,
             (SimId(1), &sheet, &fighter),
             Some(&lib),
-            HudSlotKind::K1_DEFAULT,
+            record::HudSlotKind::K1_DEFAULT,
         );
         assert_eq!(k1_slots.len(), 4);
         assert_eq!(k1_model.bar_slots[1].len(), 2);
@@ -1102,7 +1132,11 @@ mod hud_model_tests {
             .confirm_bar_slot(1, 1)
             .expect("medpac slot confirms");
         assert_eq!(input, "use_consumable");
-        let decoded = decode_use_consumable(&payload).expect("valid 14-byte payload");
+        let Some(ClassicAction::UseConsumable(decoded)) =
+            ClassicAction::decode(tag::USE_CONSUMABLE, &payload)
+        else {
+            panic!("valid 14-byte payload");
+        };
         assert_eq!(
             (decoded.kind, decoded.item_id, decoded.target),
             (consumable_kind::MEDPAC, 202, 1)
@@ -1111,7 +1145,11 @@ mod hud_model_tests {
         assert_eq!(k1_model.bar_slots[3].len(), 1);
         let (mine_input, mine_payload) = k1_model.confirm_bar_slot(3, 1).expect("mine confirms");
         assert_eq!(mine_input, "use_consumable");
-        let decoded_mine = decode_use_consumable(&mine_payload).expect("valid mine payload");
+        let Some(ClassicAction::UseConsumable(decoded_mine)) =
+            ClassicAction::decode(tag::USE_CONSUMABLE, &mine_payload)
+        else {
+            panic!("valid mine payload");
+        };
         assert_eq!(
             (decoded_mine.kind, decoded_mine.item_id),
             (consumable_kind::MINE, 303)
@@ -1123,7 +1161,7 @@ mod hud_model_tests {
             &snapshot,
             (SimId(1), &sheet, &fighter),
             Some(&lib),
-            HudSlotKind::TSL_DEFAULT,
+            record::HudSlotKind::TSL_DEFAULT,
         );
         assert_eq!(tsl_slots.len(), 6);
         assert_eq!(tsl_model.bar_slots[4].len(), 2);
@@ -1131,6 +1169,7 @@ mod hud_model_tests {
 
     #[test]
     fn mouse_and_gamepad_reach_identical_target_entries_and_payloads() {
+        approved_tests::init_stage_plugins();
         let mut mouse_model = KotorHudModel {
             active: true,
             target_active: true,
@@ -1203,7 +1242,11 @@ mod hud_model_tests {
         assert_eq!(mouse_sent.len(), 2);
         assert_eq!(mouse_sent[0].0, "menu_used");
         assert_eq!(mouse_sent[1].0, "use_feat");
-        let feat = decode_use_feat(&mouse_sent[1].1).expect("feat payload");
+        let Some(ClassicAction::UseFeat(feat)) =
+            ClassicAction::decode(tag::USE_FEAT, &mouse_sent[1].1)
+        else {
+            panic!("feat payload");
+        };
         assert_eq!((feat.row, feat.target), (11, 77));
 
         mouse_sent.clear();
@@ -1218,7 +1261,11 @@ mod hud_model_tests {
             pad_sent.push((k.into(), p));
         });
         assert_eq!(mouse_sent, pad_sent);
-        let power = decode_use_power(&mouse_sent[1].1).expect("power payload");
+        let Some(ClassicAction::UsePower(power)) =
+            ClassicAction::decode(tag::USE_POWER, &mouse_sent[1].1)
+        else {
+            panic!("power payload");
+        };
         assert_eq!((power.row, power.target), (35, 77));
 
         mouse_sent.clear();
@@ -1230,7 +1277,11 @@ mod hud_model_tests {
             pad_sent.push((k.into(), p));
         });
         assert_eq!(mouse_sent, pad_sent);
-        let gren = decode_use_consumable(&mouse_sent[0].1).expect("grenade payload");
+        let Some(ClassicAction::UseConsumable(gren)) =
+            ClassicAction::decode(tag::USE_CONSUMABLE, &mouse_sent[0].1)
+        else {
+            panic!("grenade payload");
+        };
         assert_eq!(
             (gren.kind, gren.item_id, gren.target),
             (consumable_kind::GRENADE, 505, 77)
@@ -1239,6 +1290,7 @@ mod hud_model_tests {
 
     #[test]
     fn object_target_menu_exposes_bash_feats_and_engine_choices() {
+        approved_tests::init_stage_plugins();
         let mut sheet = sim::combat::sheet::Sheet::dev_jedi();
         sheet.feats = sheet
             .feats
@@ -1279,14 +1331,22 @@ mod hud_model_tests {
         // Confirming col 0 emits `queue_push` targeting the door entity.
         let (name, payload) = model.confirm_target_col(0).expect("confirm Bash");
         assert_eq!(name, "queue_push");
-        let pushed = decode_queue_push(&payload).expect("decode queue_push");
+        let Some(ClassicAction::QueuePush(pushed)) =
+            ClassicAction::decode(tag::QUEUE_PUSH, &payload)
+        else {
+            panic!("decode queue_push");
+        };
         assert_eq!(pushed.target, 901);
 
         // Cycling col 0 selects a melee feat and confirms via `use_feat`.
         assert!(model.cycle_target(0, 1));
         let (feat_name, feat_payload) = model.confirm_target_col(0).expect("confirm melee feat");
         assert_eq!(feat_name, "use_feat");
-        let feat = decode_use_feat(&feat_payload).expect("decode use_feat");
+        let Some(ClassicAction::UseFeat(feat)) =
+            ClassicAction::decode(tag::USE_FEAT, &feat_payload)
+        else {
+            panic!("decode use_feat");
+        };
         assert_eq!(feat.target, 901);
 
         // Col 1 is an EngineChoice(1) (Security): confirm_target_col returns None,

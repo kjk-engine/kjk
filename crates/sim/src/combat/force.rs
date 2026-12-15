@@ -33,41 +33,10 @@ use crate::script::effects::Hold;
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
-/// The JA powers KOTOR's chains map onto (I22 section 6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Power {
-    Push,
-    Pull,
-    Lightning,
-    Drain,
-    Grip,
-    Speed,
-    /// KOTOR's Cure and Heal: JA's team heal (I22's table).
-    Heal,
-    Protect,
-    Absorb,
-    MindTrick,
-    /// KOTOR's own crowd control (stun, stasis, fear, …): a KOTOR effect
-    /// delivered at the crosshair target or over an area (C11).
-    Stun,
-    /// TSL's Fury: JA's rage.
-    Rage,
-    /// TSL's Force Sight: JA's sight.
-    Sight,
-    /// KOTOR's own effect powers JA has no shape for (`combat::effects`):
-    /// Valor on the caster's side, Energy Resistance on the caster (its
-    /// side at level 2), Slow's chain and Supress / Breach at the one aimed
-    /// at.
-    Valor,
-    Resist,
-    Slow,
-    Dispel,
-    /// A power a menu of the game offers that JA has no shape for (TSL's
-    /// Force Barrier, Battle Meditation, Breath Control, Revitalize, ...):
-    /// its impact script does all it does, cast on the caster from its own
-    /// menu, or at the one aimed at from a foe's (`script::Menu`).
-    Scripted,
-}
+pub use sim_world::combat::force::{
+    Channel, Flow, ForceState, Gesture, HoldKind, HoldSave, PendingCast, Power, STREAMS, Stream,
+    Struggled, of_row,
+};
 
 /// Whether a power whose `spells.2da` row has the masks `(forbid,
 /// require)` (`forbiditemmask`, `requireitemmask`) is barred to a
@@ -93,87 +62,6 @@ pub fn data_row(row: u16) -> u16 {
         PULL => crate::combat::spells::FORCE_POWER_FORCE_PUSH,
         row => row,
     }
-}
-
-/// The JA power and level a `spells.2da` row gives (I22's chain table,
-/// and TSL's own powers where JA has their shape: Drain Force I–III is JA's
-/// drain, which takes force points; Master Heal the heal's third level;
-/// Force Crush the grip's third; Mind Trick and Confusion the mind trick's
-/// two; Force Scream an area stun; Fury JA's rage; Force Sight JA's
-/// sight). Force Deflection and Force Redirection are always in effect
-/// and are never cast (`deflection`). Valor, Energy Resistance, Slow's
-/// chain and Supress / Breach are KOTOR effects delivered at the caster,
-/// its side or the one aimed at (`combat::effects`); TSL's powers JA has no
-/// shape for (Battle Meditation, the barriers, Revitalize, ...) map to
-/// none here, and their impact scripts alone cast them
-/// (`Power::Scripted`, `selected`). Keyed by the rows' labels
-/// (`combat::spells`), which K1 and TSL share.
-pub fn of_row(row: u16) -> Option<(Power, u8)> {
-    use crate::combat::spells::*;
-    Some(match row {
-        FORCE_POWER_DRAIN_FORCE => (Power::Drain, 1),
-        FORCE_POWER_IMPROVED_DRAIN_FORCE => (Power::Drain, 2),
-        FORCE_POWER_MASTER_DRAIN_FORCE => (Power::Drain, 3),
-        FORCE_POWER_MASTER_HEAL => (Power::Heal, 3),
-        FORCE_POWER_FORCE_CRUSH => (Power::Grip, 3),
-        FORCE_POWER_MIND_TRICK => (Power::MindTrick, 1),
-        FORCE_POWER_CONFUSION => (Power::MindTrick, 2),
-        FORCE_POWER_DROID_TRICK => (Power::MindTrick, 1),
-        FORCE_POWER_DROID_CONFUSION => (Power::MindTrick, 2),
-        FORCE_POWER_FORCE_SCREAM
-        | FORCE_POWER_IMPROVED_FORCE_SCREAM
-        | FORCE_POWER_MASTER_FORCE_SCREAM => (Power::Stun, 1),
-        FORCE_POWER_FURY => (Power::Rage, 1),
-        FORCE_POWER_IMPROVED_FURY => (Power::Rage, 2),
-        FORCE_POWER_MASTER_FURY => (Power::Rage, 3),
-        WOOKIEE_RAGE_I => (Power::Rage, 1),
-        WOOKIEE_RAGE_II => (Power::Rage, 2),
-        WOOKIEE_RAGE_III => (Power::Rage, 3),
-        FORCE_POWER_FORCE_SIGHT => (Power::Sight, 1),
-        FORCE_POWER_FORCE_PUSH => (Power::Push, 1),
-        FORCE_POWER_FORCE_WHIRLWIND => (Power::Push, 2),
-        FORCE_POWER_FORCE_WAVE => (Power::Push, 3),
-        FORCE_POWER_SHOCK => (Power::Lightning, 1),
-        FORCE_POWER_LIGHTNING => (Power::Lightning, 2),
-        FORCE_POWER_FORCE_STORM => (Power::Lightning, 3),
-        FORCE_POWER_DRAIN_LIFE => (Power::Drain, 2),
-        FORCE_POWER_DEATH_FIELD => (Power::Drain, 3),
-        FORCE_POWER_WOUND => (Power::Grip, 1),
-        FORCE_POWER_CHOKE => (Power::Grip, 2),
-        FORCE_POWER_KILL => (Power::Grip, 3),
-        FORCE_POWER_SPEED_BURST => (Power::Speed, 1),
-        FORCE_POWER_KNIGHT_SPEED => (Power::Speed, 2),
-        FORCE_POWER_SPEED_MASTERY => (Power::Speed, 3),
-        FORCE_POWER_CURE => (Power::Heal, 1),
-        FORCE_POWER_HEAL => (Power::Heal, 2),
-        FORCE_POWER_FORCE_AURA => (Power::Protect, 1),
-        FORCE_POWER_FORCE_SHIELD => (Power::Protect, 2),
-        FORCE_POWER_FORCE_ARMOR => (Power::Protect, 3),
-        FORCE_POWER_RESIST_FORCE => (Power::Absorb, 1),
-        FORCE_POWER_FORCE_IMMUNITY => (Power::Absorb, 2),
-        FORCE_POWER_AFFECT_MIND => (Power::MindTrick, 1),
-        FORCE_POWER_DOMINATE => (Power::MindTrick, 2),
-        FORCE_POWER_STUN
-        | FORCE_POWER_STASIS
-        | FORCE_POWER_MASS_STASIS
-        | FORCE_POWER_FEAR
-        | FORCE_POWER_HORROR
-        | FORCE_POWER_INSANITY
-        | FORCE_POWER_DROID_STUN
-        | FORCE_POWER_DROID_DISABLE
-        | FORCE_POWER_DROID_DESTROY => (Power::Stun, 1),
-        FORCE_POWER_FORCE_VALOR => (Power::Valor, 1),
-        FORCE_POWER_KNIGHT_VALOR => (Power::Valor, 2),
-        FORCE_POWER_MASTER_VALOR => (Power::Valor, 3),
-        FORCE_POWER_RESIST_ENERGY_1 => (Power::Resist, 1),
-        FORCE_POWER_RESIST_ENERGY_2 => (Power::Resist, 2),
-        FORCE_POWER_SLOW => (Power::Slow, 1),
-        FORCE_POWER_AFFLICTION => (Power::Slow, 2),
-        FORCE_POWER_PLAGUE => (Power::Slow, 3),
-        FORCE_POWER_SUPRESS_FORCE => (Power::Dispel, 1),
-        FORCE_POWER_FORCE_BREACH => (Power::Dispel, 2),
-        _ => return None,
-    })
 }
 
 /// The shape names a mod's `powers/*.toml` file uses, one for each `Power`.
@@ -401,136 +289,13 @@ pub fn on_own_side(power: Power) -> bool {
 /// comes from in front, whatever the character holds. Only Force
 /// Redirection lets the bolt go back at its shooter, and it adds to every
 /// deflection roll the character makes. Here a character who knows one
-/// turns bolts without a lit lightsaber (`world::sabers::bolt_block`).
-pub mod deflection {
-    use crate::combat::Sheet;
-    use crate::combat::saber::defence;
-    use crate::combat::spells::{FORCE_POWER_FORCE_REDIRECTION, FORCE_POWER_FORCE_REPULSION};
+/// Force Deflection and Force Redirection (`docs/COMBAT.md`), re-exported from
+/// [`sim_world::combat::force::deflection`].
+pub use sim_world::combat::force::deflection;
 
-    /// What Force Redirection adds to the deflection bonus of every weapon
-    /// `sheet` holds: nothing without it.
-    pub fn bonus(sheet: &Sheet) -> i8 {
-        bonus_with_rules(sheet, &rules::DEFAULTS)
-    }
-
-    /// [`bonus`] reading a live [`rules::RuleBook`].
-    pub fn bonus_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i8 {
-        if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
-            book.force.deflection.redirection_bonus
-        } else {
-            0
-        }
-    }
-
-    /// The bolt level `sheet` turns bolts at without a lightsaber, with
-    /// the deflection bonus `deflect` (its weapon's, `bonus` included); 0
-    /// when it knows neither power. Force Deflection never reaches the
-    /// level that sends a bolt back at its shooter.
-    pub fn bolt_level(sheet: &Sheet, deflect: i8) -> u8 {
-        bolt_level_with_rules(sheet, deflect, &rules::DEFAULTS)
-    }
-
-    /// [`bolt_level`] reading a live [`rules::RuleBook`].
-    pub fn bolt_level_with_rules(sheet: &Sheet, deflect: i8, book: &rules::RuleBook) -> u8 {
-        let [deflection, redirection] = book.force.deflection.level;
-        if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
-            defence::bolt_level_with_rules(redirection, deflect, book)
-        } else if sheet.powers.has(FORCE_POWER_FORCE_REPULSION) {
-            defence::bolt_level_with_rules(deflection, deflect, book).min(deflection)
-        } else {
-            0
-        }
-    }
-
-    /// Like `bolt_level`, rolling any remainder out of
-    /// `sabers::bolts::DEFLECT_PER_LEVEL` with `rng`.
-    pub fn bolt_level_roll(sheet: &Sheet, deflect: i8, rng: &mut crate::rng::SimRng) -> u8 {
-        bolt_level_roll_with_rules(sheet, deflect, rng, &rules::DEFAULTS)
-    }
-
-    /// [`bolt_level_roll`] reading a live [`rules::RuleBook`].
-    pub fn bolt_level_roll_with_rules(
-        sheet: &Sheet,
-        deflect: i8,
-        rng: &mut crate::rng::SimRng,
-        book: &rules::RuleBook,
-    ) -> u8 {
-        let [deflection, redirection] = book.force.deflection.level;
-        if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
-            defence::bolt_level_roll_with_rules(redirection, deflect, rng, book)
-        } else if sheet.powers.has(FORCE_POWER_FORCE_REPULSION) {
-            defence::bolt_level_roll_with_rules(deflection, deflect, rng, book).min(deflection)
-        } else {
-            0
-        }
-    }
-}
-
-/// KOTOR's Force power DC for `caster` (the engine's `GetSpellSaveDC`):
-/// base (`force.rolls.dc_base`, or `force.rolls.scream_dc_base_tsl` for TSL
-/// Force Scream rows) + level + WIS + CHA + Force Focus (`feats.force_focus.dc`
-/// in K1, `feats.force_focus.dc_tsl` in TSL).
-pub fn save_dc(caster: &crate::combat::Sheet) -> i32 {
-    save_dc_with_rules(caster, &rules::DEFAULTS)
-}
-
-/// [`save_dc`] reading a live [`rules::RuleBook`].
-pub fn save_dc_with_rules(caster: &crate::combat::Sheet, book: &rules::RuleBook) -> i32 {
-    save_dc_for_with_rules(caster, None, book)
-}
-
-/// [`save_dc_with_rules`] for a specific `spells.2da` `row` (so TSL Force
-/// Scream rows use `force.rolls.scream_dc_base_tsl`).
-pub fn save_dc_for_with_rules(
-    caster: &crate::combat::Sheet,
-    row: Option<u16>,
-    book: &rules::RuleBook,
-) -> i32 {
-    use crate::combat::sheet::{Ability, feats, flags};
-    let tsl = caster.flags & flags::TSL != 0;
-    let focus_table = if tsl {
-        book.feats.force_focus.dc_tsl
-    } else {
-        book.feats.force_focus.dc
-    };
-    let focus = feats::FORCE_FOCUS
-        .iter()
-        .zip(focus_table)
-        .filter(|(feat, _)| caster.knows(**feat))
-        .map(|(_, bonus)| bonus)
-        .max()
-        .unwrap_or(0);
-    let base = if tsl && row.is_some_and(|r| book.force.rolls.scream_rows_tsl.contains(&r)) {
-        book.force.rolls.scream_dc_base_tsl
-    } else {
-        book.force.rolls.dc_base
-    };
-    base + i32::from(caster.level)
-        + caster.modifier(Ability::Wisdom)
-        + caster.modifier(Ability::Charisma)
-        + focus
-}
-
-/// One's Force resistance (`ResistForce`; 0 for none): the book's
-/// `force.rolls` base + a share a tier + its level under Resist Force or
-/// Force Immunity (absorb `tier` 1 or 2), or what effects grant it
-/// (`granted`), the higher, capped at `force.rolls.resistance_most`. A caster
-/// breaks it when d20 + its level reaches it.
-pub fn resistance(level: u8, tier: u8, granted: i32) -> i32 {
-    resistance_with_rules(level, tier, granted, &rules::DEFAULTS)
-}
-
-/// [`resistance`] reading a live [`rules::RuleBook`].
-pub fn resistance_with_rules(level: u8, tier: u8, granted: i32, book: &rules::RuleBook) -> i32 {
-    let rolls = &book.force.rolls;
-    let from_absorb = match tier.min(2) {
-        0 => 0,
-        tier => {
-            rolls.resistance_base + rolls.resistance_per_tier * i32::from(tier) + i32::from(level)
-        }
-    };
-    from_absorb.max(granted).clamp(0, rolls.resistance_most)
-}
+pub use sim_world::combat::force::{
+    resistance, resistance_with_rules, save_dc, save_dc_for_with_rules, save_dc_with_rules,
+};
 
 /// The crowd-control rows: which reach an area (the rest the crosshair
 /// target), which frighten (ended by damage, C11), which only droids
@@ -570,17 +335,7 @@ pub mod crowd {
         }
     }
 
-    /// `IMMUNITY_TYPE_*` values.
-    pub mod immunity {
-        pub const MIND_SPELLS: u8 = 1;
-        pub const POISON: u8 = 2;
-        pub const FEAR: u8 = 4;
-        /// What TSL's program calls its mine immunity.
-        pub const TRAP: u8 = 5;
-        pub const PARALYSIS: u8 = 6;
-        pub const STUN: u8 = 12;
-        pub const SLEEP: u8 = 13;
-    }
+    pub use sim_world::combat::force::immunity;
 
     /// The feat that makes one immune to `row`, if any.
     pub fn immunity(row: u16) -> Option<u16> {
@@ -657,12 +412,16 @@ pub fn best(powers: &Powers, power: Power, shapes: &Shapes) -> Option<(u16, u8)>
         .map(|(row, _, level)| (row, level))
 }
 
-impl Channel {
+pub(crate) trait ChannelSimExt {
+    fn with_row_before(self, powers: &Powers) -> Channel;
+}
+
+impl ChannelSimExt for Channel {
     /// The channel of a snapshot from before channels kept their row, given
     /// the row it ran as then. That was the lowest row of the channel's
     /// power and level that the caster knows (`powers`), else the caster's
     /// best row of the power. Such a snapshot had no mod shapes.
-    pub(crate) fn with_row_before(self, powers: &Powers) -> Channel {
+    fn with_row_before(self, powers: &Powers) -> Channel {
         let shapes = Shapes::none();
         let row = (0..Powers::ROWS)
             .find(|&row| powers.has(row) && shapes.of_row(row) == Some((self.power, self.level)))
@@ -827,738 +586,110 @@ pub fn choices(powers: &Powers, library: Option<&crate::script::Library>) -> Vec
     rows.into_iter().map(|(.., row)| row).chain(throw).collect()
 }
 
-/// A power channelled while its button is held (JA's grip, lightning,
-/// drain).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Channel {
-    pub power: Power,
-    pub level: u8,
-    /// The `spells.2da` row the channel started with. The channel pays this
-    /// row's cost and runs this row's impact script until it ends, even when
-    /// the caster knows another row of the same power and level.
-    pub row: u16,
-    /// When it runs out unless held on (sim ms), and its next tick.
-    pub until: u64,
-    pub next_tick: u64,
-    /// When it started (sim ms): costs past its first run (C12,
-    /// `ja::CHANNEL_MS`), grip's lift (`ja::GRIP_LIFT_EVERY_MS`) and its one
-    /// crush (`ja::GRIP_CRUSH_MS`).
-    pub from: u64,
-    /// The grip's victim.
-    pub target: Option<SimId>,
+fn encode_channel(channel: &Channel, out: &mut Writer) {
+    out.u8(channel.power as u8);
+    out.u8(channel.level);
+    out.u16(channel.row);
+    out.u64(channel.until);
+    out.u64(channel.next_tick);
+    out.u64(channel.from);
+    write_fixed(out, channel.target.as_ref(), &SimId(0), encode_id);
 }
 
-impl Channel {
-    const BLANK: Channel = Channel {
-        power: Power::Push,
-        level: 1,
-        row: 0,
-        until: 0,
-        next_tick: 0,
-        from: 0,
-        target: None,
+fn decode_channel(input: &mut Reader) -> Result<Channel, DecodeError> {
+    let at = input.at();
+    let power = POWERS
+        .get(usize::from(input.u8()?))
+        .copied()
+        .ok_or(input.invalid("force power", at))?;
+    let at = input.at();
+    let level = input.u8()?;
+    if !(1..=3).contains(&level) {
+        return Err(input.invalid("channel level", at));
+    }
+    let row = if input.since(crate::since::snapshot::POWER_REGISTRY_CHANNEL_ROW) {
+        input.u16()?
+    } else {
+        0
     };
-
-    fn encode(&self, out: &mut Writer) {
-        out.u8(self.power as u8);
-        out.u8(self.level);
-        out.u16(self.row);
-        out.u64(self.until);
-        out.u64(self.next_tick);
-        out.u64(self.from);
-        write_fixed(out, self.target.as_ref(), &SimId(0), encode_id);
-    }
-
-    fn decode(input: &mut Reader) -> Result<Channel, DecodeError> {
-        let at = input.at();
-        let power = POWERS
-            .get(usize::from(input.u8()?))
-            .copied()
-            .ok_or(input.invalid("force power", at))?;
-        let at = input.at();
-        let level = input.u8()?;
-        if !(1..=3).contains(&level) {
-            return Err(input.invalid("channel level", at));
-        }
-        // Older snapshots have no row. `snapshot::decode_entity` gives such
-        // a channel the row it ran as then (`Channel::row_before`).
-        let row = if input.since(crate::since::snapshot::POWER_REGISTRY_CHANNEL_ROW) {
-            input.u16()?
-        } else {
-            0
-        };
-        Ok(Channel {
-            power,
-            level,
-            row,
-            until: input.u64()?,
-            next_tick: input.u64()?,
-            from: input.u64()?,
-            target: read_fixed(input, &SimId(0), decode_id, "grip target flag")?,
-        })
-    }
+    Ok(Channel {
+        power,
+        level,
+        row,
+        until: input.u64()?,
+        next_tick: input.u64()?,
+        from: input.u64()?,
+        target: read_fixed(input, &SimId(0), decode_id, "grip target flag")?,
+    })
 }
 
-/// What a stream of slices takes or gives (`Stream`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Flow {
-    /// Damage of a damage type row (none: untyped), already assessed and
-    /// reduced: its slices skip the target's guards.
-    Hurt(Option<u8>),
-    /// Hit points healed.
-    Heal,
-    /// Force points gained (a positive amount) or lost (a negative one).
-    Pool,
+fn encode_stream(stream: &Stream, out: &mut Writer) {
+    encode_id(&stream.by, out);
+    let (code, row) = match stream.flow {
+        Flow::Hurt(row) => (0, row),
+        Flow::Heal => (1, None),
+        Flow::Pool => (2, None),
+    };
+    out.u8(code);
+    write_fixed(out, row.as_ref(), &0, |row, out| out.u8(*row));
+    out.u32(stream.left as u32);
+    out.u8(stream.slices);
+    out.u64(stream.next);
 }
 
-/// What one roll of a lightning or drain power's impact script dealt,
-/// dealt out in equal slices over `force.channel.impact_every_ms`, one
-/// every `force.channel.stream_every_ms` (hundredths left to deal, slices
-/// left, when the next is due and who cast it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Stream {
-    pub by: SimId,
-    pub flow: Flow,
-    pub left: i32,
-    pub slices: u8,
-    pub next: u64,
-}
-
-/// How many streams a character can take at once: more casters than this
-/// streaming at one target deal the extra rolls whole.
-pub const STREAMS: usize = 4;
-
-impl Stream {
-    /// The slice due now, if one is: an equal part of what is left, the
-    /// last slice taking what rounding left over.
-    fn take(&mut self, now: u64, every_ms: u64) -> Option<i32> {
-        if self.slices == 0 || self.next > now {
-            return None;
-        }
-        let slice = self.left / i32::from(self.slices);
-        self.left -= slice;
-        self.slices -= 1;
-        self.next += every_ms;
-        Some(slice)
-    }
-
-    fn encode(&self, out: &mut Writer) {
-        encode_id(&self.by, out);
-        let (code, row) = match self.flow {
-            Flow::Hurt(row) => (0, row),
-            Flow::Heal => (1, None),
-            Flow::Pool => (2, None),
-        };
-        out.u8(code);
-        write_fixed(out, row.as_ref(), &0, |row, out| out.u8(*row));
-        out.u32(self.left as u32);
-        out.u8(self.slices);
-        out.u64(self.next);
-    }
-
-    fn decode(input: &mut Reader) -> Result<Stream, DecodeError> {
-        let by = decode_id(input)?;
-        let at = input.at();
-        let code = input.u8()?;
-        let row = read_fixed(input, &0, |input| input.u8(), "stream type flag")?;
-        let flow = match code {
-            0 => Flow::Hurt(row),
-            1 => Flow::Heal,
-            2 => Flow::Pool,
-            _ => return Err(input.invalid("stream flow", at)),
-        };
-        Ok(Stream {
-            by,
-            flow,
-            left: input.u32()? as i32,
-            slices: input.u8()?,
-            next: input.u64()?,
-        })
-    }
-}
-
-/// A hand held out (JA's `forceHandExtend`): what it plays on the torso
-/// while it lasts. Grip, lightning and drain hold theirs while they run
-/// (`Channel`); these are the timed ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Gesture {
-    /// Push, and JA's mind trick and our crowd control, which use its hand.
-    Push,
-    Pull,
-    /// A grip's victim at the crush (the whole body when off the ground).
-    Choke,
-    /// A power only its impact script casts (`Power::Scripted`): the hand is
-    /// busy, and the body shows the row's own cast clips
-    /// (`Fighter::acting`, `ForceState::cast_loop`) instead of a JA gesture.
-    Cast,
+fn decode_stream(input: &mut Reader) -> Result<Stream, DecodeError> {
+    let by = decode_id(input)?;
+    let at = input.at();
+    let code = input.u8()?;
+    let row = read_fixed(input, &0, |input| input.u8(), "stream type flag")?;
+    let flow = match code {
+        0 => Flow::Hurt(row),
+        1 => Flow::Heal,
+        2 => Flow::Pool,
+        _ => return Err(input.invalid("stream flow", at)),
+    };
+    Ok(Stream {
+        by,
+        flow,
+        left: input.u32()? as i32,
+        slices: input.u8()?,
+        next: input.u64()?,
+    })
 }
 
 const GESTURES: [Gesture; 4] = [Gesture::Push, Gesture::Pull, Gesture::Choke, Gesture::Cast];
 
-/// What a character's Force is doing (see the module documentation).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ForceState {
-    /// Sim ms at which the pool next regains a point.
-    pub regen_at: u64,
-    /// The part of a hundredth not yet gained, in thousandths: TSL's
-    /// regeneration's (`regenerate_tsl`, the executable's accumulator), or
-    /// KOTOR 1's in combat (`regenerate_fighting`).
-    pub fp_carry: i32,
-    /// The force buttons held last step: instant powers fire on a press.
-    pub held: u16,
-    /// Running toggles: until when (sim ms; 0 off), and the level cast.
-    pub speed_until: u64,
-    pub protect_until: u64,
-    pub absorb_until: u64,
-    pub trick_until: u64,
-    pub speed_level: u8,
-    pub protect_level: u8,
-    pub absorb_level: u8,
-    pub trick_level: u8,
-    /// A channel under way.
-    pub channel: Option<Channel>,
-    /// A timed hand, and until when (sim ms).
-    pub hand: Option<(Gesture, u64)>,
-    /// When each may start again (sim ms): push and pull (shared), grip,
-    /// lightning, drain.
-    pub push_pull_ready: u64,
-    pub grip_ready: u64,
-    pub lightning_ready: u64,
-    pub drain_ready: u64,
-    /// Effects on this character: gripped by whom; stunned (C11's hold),
-    /// then immune until; what holds it (fear's ends on damage; the views
-    /// show each its way); confused (a creature's mind trick: no enemy)
-    /// until.
-    pub gripped_by: Option<SimId>,
-    pub stunned_until: u64,
-    pub immune_until: u64,
-    pub hold: Hold,
-    pub confused_until: u64,
-    /// Seats whose players do not see this character (JA's mind trick on
-    /// players: presentation; the view hides it), one bit per seat.
-    pub tricked: u64,
-    /// A force jump is active (past a normal jump's height, until landing:
-    /// `motion::force_jump`), and when it next pays.
-    pub jumping: bool,
-    pub jump_paid_at: u64,
-    /// Rage (TSL's Fury): until when and at what level, when it next costs
-    /// health, and until when its recovery lasts after it.
-    pub rage_until: u64,
-    pub rage_level: u8,
-    pub rage_paid_at: u64,
-    pub recover_until: u64,
-    /// Sight: until when (the view shows others through walls; it breaks
-    /// mind tricks on its user).
-    pub sight_until: u64,
-    /// The KOTOR state holding it (`effects::state`; 0 for none): the
-    /// highest of its running state effects as last settled
-    /// (`effects::settle`), and until when that effect runs. No cap, no
-    /// immune second: it lasts as long as its effect.
-    pub state: u8,
-    pub state_until: u64,
-    /// When this character last uncovered its ears after a Force Scream
-    /// (sim ms; 0 for never): `cover_ears` refuses another covering until
-    /// `ja::EARS_IMMUNE_MS` after it.
-    pub ears_until: u64,
-    /// The looped clip of a scripted power's cast (`Gesture::Cast`), the
-    /// time its conjuring ends and the time its cast ends (sim ms): the body
-    /// plays the row's conjure clip first, then this clip until the cast
-    /// ends.
-    pub cast_loop: Option<(u16, u64, u64)>,
-    /// The saving throw the running hold rolls each round to break free
-    /// (`None`: it rolls none), when it next rolls (sim ms), and how many
-    /// rolls it failed so far.
-    pub save: Option<HoldSave>,
-    pub save_due: u64,
-    pub rolls: u8,
-    /// How many recent holds this character had, and until when the last
-    /// one counts as recent (sim ms).
-    pub recent: u8,
-    pub recent_until: u64,
-    /// Until when this character's Force points do not regenerate after a
-    /// power it paid for (sim ms; `CAST_PAUSE_MS` after the payment).
-    pub cast_pause_until: u64,
-    /// The lightning and drain rolls still being dealt out to this
-    /// character in slices (`Stream`).
-    pub streams: [Option<Stream>; STREAMS],
-    /// A Classic-mode Force power conjuring toward its cast point, where its
-    /// Force points are spent and its impact script runs (F8).
-    pub pending_cast: Option<PendingCast>,
+fn encode_pending_cast(cast: &PendingCast, out: &mut Writer) {
+    out.u16(cast.spell_row);
+    out.u16(cast.flags);
+    encode_id(&cast.target, out);
+    for bits in cast.at_bits {
+        out.u32(bits);
+    }
+    out.u64(cast.due_ms);
 }
 
-/// A Classic-mode Force power cast waiting for its conjure time to reach the
-/// cast point (`ForceState::pending_cast`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PendingCast {
-    pub spell_row: u16,
-    pub flags: u16,
-    pub target: SimId,
-    /// Target position in metres stored as `f32::to_bits` so `ForceState`
-    /// stays `Eq`.
-    pub at_bits: [u32; 3],
-    pub due_ms: u64,
-}
-
-impl PendingCast {
-    const BLANK: PendingCast = PendingCast {
-        spell_row: 0,
-        flags: 0,
-        target: SimId(0),
-        at_bits: [0; 3],
-        due_ms: 0,
-    };
-
-    pub fn at(&self) -> [f32; 3] {
-        [
-            f32::from_bits(self.at_bits[0]),
-            f32::from_bits(self.at_bits[1]),
-            f32::from_bits(self.at_bits[2]),
-        ]
-    }
-
-    fn encode(&self, out: &mut Writer) {
-        out.u16(self.spell_row);
-        out.u16(self.flags);
-        encode_id(&self.target, out);
-        for bits in self.at_bits {
-            out.u32(bits);
-        }
-        out.u64(self.due_ms);
-    }
-
-    fn decode(input: &mut Reader) -> Result<PendingCast, DecodeError> {
-        Ok(PendingCast {
-            spell_row: input.u16()?,
-            flags: input.u16()?,
-            target: decode_id(input)?,
-            at_bits: [input.u32()?, input.u32()?, input.u32()?],
-            due_ms: input.u64()?,
-        })
-    }
+fn decode_pending_cast(input: &mut Reader) -> Result<PendingCast, DecodeError> {
+    Ok(PendingCast {
+        spell_row: input.u16()?,
+        flags: input.u16()?,
+        target: decode_id(input)?,
+        at_bits: [input.u32()?, input.u32()?, input.u32()?],
+        due_ms: input.u64()?,
+    })
 }
 
 /// How long Force points stop regenerating after a character pays for a
 /// Force power (ms). A Force Jump does not count as a power here.
 pub const CAST_PAUSE_MS: u64 = rules::force::pool::CAST_PAUSE_MS;
 
-/// The saving throw that first allowed a hold: `Sheet::save`'s index (0
-/// Fortitude, 1 Reflex, 2 Will) and its DC.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HoldSave {
-    pub index: u8,
-    pub dc: i32,
+pub(crate) trait ForceStateWire {
+    fn encode(&self, out: &mut Writer);
+    fn decode(input: &mut Reader) -> Result<ForceState, DecodeError>;
 }
 
-/// One roll to break free (`ForceState::roll_free`): the save, the d20,
-/// the total it added (the save and the struggle bonus), and whether it
-/// broke free.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Struggled {
-    pub save: HoldSave,
-    pub roll: i32,
-    pub total: i32,
-    pub saved: bool,
-}
-
-/// What kind of hold `ForceState::hold` applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HoldKind {
-    /// A combat hold: its own duration, shorter when repeated, and the save
-    /// it rolls each round (`None`: it allowed no save).
-    Combat(Option<HoldSave>),
-    /// A story script's or a friend's hold: today's synthetic round, no
-    /// saves, not counted as recent.
-    Story,
-    /// kjk's own powers where no script runs: a synthetic round, no saves,
-    /// counted as recent.
-    Own,
-}
-
-impl ForceState {
-    /// Holds the character for `ms` under C11 (see `HoldKind`), then
-    /// immunity (`ja::IMMUNE_MS`). Nothing while immune, nor after
-    /// `ja::MOST_RECENT` recent holds. Whether it took hold.
-    pub fn hold(&mut self, now: u64, ms: u64, kind: HoldKind) -> bool {
-        self.hold_with_rules(now, ms, kind, &rules::DEFAULTS)
-    }
-
-    /// [`ForceState::hold`] reading a live [`rules::RuleBook`].
-    pub fn hold_with_rules(
-        &mut self,
-        now: u64,
-        ms: u64,
-        kind: HoldKind,
-        book: &rules::RuleBook,
-    ) -> bool {
-        let crowd = &book.force.crowd;
-        if self.immune_until > now {
-            return false;
-        }
-        let recent = if self.recent_until > now {
-            self.recent
-        } else {
-            0
-        };
-        let (length, save) = match kind {
-            HoldKind::Story | HoldKind::Own => (ms.min(crowd.hold_ms), None),
-            HoldKind::Combat(save) => {
-                if recent >= crowd.most_recent {
-                    return false;
-                }
-                let full = ms.min(crowd.longest_ms);
-                let percent = match recent {
-                    0 => 100,
-                    1 => crowd.second_percent,
-                    _ => crowd.third_percent,
-                };
-                ((full * percent / 100).max(full.min(crowd.round_ms)), save)
-            }
-        };
-        self.stunned_until = now + length;
-        self.immune_until = self.stunned_until + crowd.immune_ms;
-        self.save = save;
-        self.save_due = now + crowd.round_ms;
-        self.rolls = 0;
-        if kind != HoldKind::Story {
-            self.recent = recent.saturating_add(1);
-            self.recent_until = self.stunned_until + crowd.recent_ms;
-        }
-        true
-    }
-
-    /// The saving throw due now to break free of the running hold, and its
-    /// struggle bonus (`ja::STRUGGLE_BONUS` for each roll it failed).
-    pub fn due(&self, now: u64) -> Option<(HoldSave, i32)> {
-        self.due_with_rules(now, &rules::DEFAULTS)
-    }
-
-    /// [`ForceState::due`] reading a live [`rules::RuleBook`].
-    pub fn due_with_rules(&self, now: u64, book: &rules::RuleBook) -> Option<(HoldSave, i32)> {
-        let save = self.save?;
-        (self.stunned_until > now && now >= self.save_due).then_some((
-            save,
-            i32::from(self.rolls) * book.force.crowd.struggle_bonus,
-        ))
-    }
-
-    /// A due roll's outcome: a save that succeeded ends the hold now; one
-    /// that failed waits another round (`ja::ROUND_MS`).
-    pub fn struggle(&mut self, now: u64, saved: bool) {
-        self.struggle_with_rules(now, saved, &rules::DEFAULTS);
-    }
-
-    /// [`ForceState::struggle`] reading a live [`rules::RuleBook`].
-    pub fn struggle_with_rules(&mut self, now: u64, saved: bool, book: &rules::RuleBook) {
-        if saved {
-            self.release_with_rules(now, book);
-        } else {
-            self.rolls = self.rolls.saturating_add(1);
-            self.save_due += book.force.crowd.round_ms;
-        }
-    }
-
-    /// Rolls the save due now, if any (`due`): `d20()` plus `save(index)`
-    /// plus the struggle bonus against its DC (`combat::check`), then
-    /// `struggle`. What was rolled.
-    pub fn roll_free(
-        &mut self,
-        now: u64,
-        d20: impl FnOnce() -> i32,
-        save: impl FnOnce(usize) -> i32,
-    ) -> Option<Struggled> {
-        self.roll_free_with_rules(now, d20, save, &rules::DEFAULTS)
-    }
-
-    /// [`ForceState::roll_free`] reading a live [`rules::RuleBook`].
-    pub fn roll_free_with_rules(
-        &mut self,
-        now: u64,
-        d20: impl FnOnce() -> i32,
-        save: impl FnOnce(usize) -> i32,
-        book: &rules::RuleBook,
-    ) -> Option<Struggled> {
-        let (hold, bonus) = self.due_with_rules(now, book)?;
-        let roll = d20();
-        let total = save(usize::from(hold.index)) + bonus;
-        let saved = crate::combat::check(roll, total, hold.dc);
-        self.struggle_with_rules(now, saved, book);
-        Some(Struggled {
-            save: hold,
-            roll,
-            total,
-            saved,
-        })
-    }
-
-    /// Whether a combat hold is refused now for the recent holds alone
-    /// (`ja::MOST_RECENT`), not for the immunity after a hold.
-    pub fn weary(&self, now: u64) -> bool {
-        self.weary_with_rules(now, &rules::DEFAULTS)
-    }
-
-    /// [`ForceState::weary`] reading a live [`rules::RuleBook`].
-    pub fn weary_with_rules(&self, now: u64, book: &rules::RuleBook) -> bool {
-        self.immune_until <= now
-            && self.recent_until > now
-            && self.recent >= book.force.crowd.most_recent
-    }
-
-    /// Ends the running hold now (a fear's on damage, a save that broke
-    /// free): no more rolls, immunity from now, and recent from now.
-    pub fn release(&mut self, now: u64) {
-        self.release_with_rules(now, &rules::DEFAULTS);
-    }
-
-    /// [`ForceState::release`] reading a live [`rules::RuleBook`].
-    pub fn release_with_rules(&mut self, now: u64, book: &rules::RuleBook) {
-        let crowd = &book.force.crowd;
-        if self.stunned_until <= now {
-            return;
-        }
-        if self.recent_until == self.stunned_until + crowd.recent_ms {
-            self.recent_until = now + crowd.recent_ms;
-        }
-        self.stunned_until = now;
-        self.immune_until = now + crowd.immune_ms;
-        self.save = None;
-    }
-
-    /// Covers the ears after a failed save against Force Scream: held for
-    /// `ja::EARS_MS` (`Hold::Ears`). Nothing while another hold runs, nor
-    /// until `ja::EARS_IMMUNE_MS` after the last covering ended (`deaf`).
-    /// Whether it took hold.
-    pub fn cover_ears(&mut self, now: u64) -> bool {
-        self.cover_ears_with_rules(now, &rules::DEFAULTS)
-    }
-
-    /// [`ForceState::cover_ears`] reading a live [`rules::RuleBook`].
-    pub fn cover_ears_with_rules(&mut self, now: u64, book: &rules::RuleBook) -> bool {
-        if self.deaf_with_rules(now, book) || self.stunned_until > now {
-            return false;
-        }
-        self.stunned_until = now + book.force.crowd.ears_ms;
-        self.hold = Hold::Ears;
-        self.save = None;
-        self.rolls = 0;
-        self.ears_until = self.stunned_until;
-        true
-    }
-
-    /// Whether a Force Scream cannot make this character cover its ears
-    /// now: it covers them, or uncovered them less than
-    /// `ja::EARS_IMMUNE_MS` ago.
-    pub fn deaf(&self, now: u64) -> bool {
-        self.deaf_with_rules(now, &rules::DEFAULTS)
-    }
-
-    /// [`ForceState::deaf`] reading a live [`rules::RuleBook`].
-    pub fn deaf_with_rules(&self, now: u64, book: &rules::RuleBook) -> bool {
-        self.ears_until > 0 && now < self.ears_until + book.force.crowd.ears_immune_ms
-    }
-
-    /// Since when this character covers its ears, while it does.
-    pub fn covering_ears(&self, now: u64) -> Option<u64> {
-        self.covering_ears_with_rules(now, &rules::DEFAULTS)
-    }
-
-    /// [`ForceState::covering_ears`] reading a live [`rules::RuleBook`].
-    pub fn covering_ears_with_rules(&self, now: u64, book: &rules::RuleBook) -> Option<u64> {
-        (self.hold == Hold::Ears && self.stunned_until > now)
-            .then(|| self.stunned_until.saturating_sub(book.force.crowd.ears_ms))
-    }
-
-    /// When the running hold began (sim ms). `hold` puts the first saving
-    /// throw one round after the hold begins, and each failed throw puts
-    /// the next one a round later, so the start is that many rounds before
-    /// the next throw. Covering the ears starts `ja::EARS_MS` before it
-    /// ends.
-    pub fn held_since(&self) -> u64 {
-        self.held_since_with_rules(&rules::DEFAULTS)
-    }
-
-    /// [`ForceState::held_since`] reading a live [`rules::RuleBook`].
-    pub fn held_since_with_rules(&self, book: &rules::RuleBook) -> u64 {
-        if self.hold == Hold::Ears {
-            return self.stunned_until.saturating_sub(book.force.crowd.ears_ms);
-        }
-        let rounds = u64::from(self.rolls) + 1;
-        self.save_due
-            .saturating_sub(rounds * book.force.crowd.round_ms)
-    }
-
-    /// Whether regeneration stops now: for `CAST_PAUSE_MS` after a power
-    /// was paid for, while a toggled buff or Force Jump is active, or while
-    /// a channel other than drain runs.
-    pub fn pausing(&self, now: u64) -> bool {
-        self.cast_pause_until > now
-            || self.speed_until > now
-            || self.protect_until > now
-            || self.absorb_until > now
-            || self.trick_until > now
-            || self.rage_until > now
-            || self.sight_until > now
-            || self.jumping
-            || self
-                .channel
-                .is_some_and(|channel| channel.power != Power::Drain)
-    }
-
-    /// Whether a hand is out: no new hand power starts meanwhile.
-    pub fn hand_out(&self, now: u64) -> bool {
-        self.hand.is_some_and(|(_, until)| until > now) || self.channel.is_some()
-    }
-
-    /// Held still: by C11's hold, or by a KOTOR state that holds
-    /// (`effects::state::holds`).
-    pub fn stunned(&self, now: u64) -> bool {
-        self.stunned_until > now
-            || (self.state_until > now && crate::combat::effects::state::holds(self.state))
-    }
-
-    /// The absorb level against an incoming power, 0 when it is off.
-    pub fn absorbing(&self, now: u64) -> u8 {
-        if self.absorb_until > now {
-            self.absorb_level
-        } else {
-            0
-        }
-    }
-
-    /// Ends the running toggles, the channel and the hand (a death).
-    pub fn stop(&mut self) {
-        self.speed_until = 0;
-        self.protect_until = 0;
-        self.absorb_until = 0;
-        self.trick_until = 0;
-        self.channel = None;
-        self.hand = None;
-        self.cast_loop = None;
-        self.tricked = 0;
-        self.jumping = false;
-        self.rage_until = 0;
-        self.sight_until = 0;
-        self.pending_cast = None;
-    }
-
-    /// Ends every real-time Force effect that only a real-time cast can end
-    /// (`modes::transition`, step 4): calls [`Self::stop`] (toggled powers,
-    /// channel, hand, `cast_loop`, Mind Trick, jump, Force Rage, Force Sight),
-    /// clears `streams`, `held`, `jump_paid_at`, `cast_pause_until`, and rage
-    /// recovery timers. If this fighter was held by Force Grip, clears
-    /// `gripped_by`, `hold`, and the grip's stun/save and returns `true` so
-    /// the caller restores gravity, run speed, and `CARRIED`.
-    pub fn stop_realtime(&mut self, now: u64) -> bool {
-        self.stop();
-        self.speed_level = 0;
-        self.protect_level = 0;
-        self.absorb_level = 0;
-        self.trick_level = 0;
-        self.rage_level = 0;
-        self.rage_paid_at = 0;
-        self.recover_until = 0;
-        self.streams = [None; STREAMS];
-        self.held = 0;
-        self.jump_paid_at = 0;
-        self.cast_pause_until = 0;
-        let was_gripped = self.gripped_by.take().is_some();
-        if was_gripped {
-            self.hold = Hold::default();
-            self.stunned_until = self.stunned_until.min(now);
-            self.save = None;
-        }
-        was_gripped
-    }
-
-    /// Whether rage runs, and at what level (0 when it does not).
-    pub fn raging(&self, now: u64) -> u8 {
-        if self.rage_until > now {
-            self.rage_level
-        } else {
-            0
-        }
-    }
-
-    /// The fire time's factor (the weapon step's fire time): `ja::RAGE_REFIRE` raging,
-    /// `ja::RECOVER_REFIRE` in rage's recovery.
-    pub fn refire(&self, now: u64) -> f32 {
-        self.refire_with_rules(now, &rules::DEFAULTS)
-    }
-
-    /// [`ForceState::refire`] reading a live [`rules::RuleBook`].
-    pub fn refire_with_rules(&self, now: u64, book: &rules::RuleBook) -> f32 {
-        if self.rage_until > now {
-            book.force.rage.refire
-        } else if self.recover_until > now {
-            book.force.rage.recover_refire
-        } else {
-            1.0
-        }
-    }
-
-    /// Starts dealing out `total` hundredths from `by` in `slices` equal
-    /// slices, one every `every_ms`: returns the first slice, which is due
-    /// now. A stream already running from `by` of the same flow adds what it
-    /// has left to the new one. With no free slot, or a single slice, all of
-    /// it is due now.
-    pub fn stream(
-        &mut self,
-        by: SimId,
-        flow: Flow,
-        total: i32,
-        slices: u8,
-        (now, every_ms): (u64, u64),
-    ) -> i32 {
-        let same = |stream: &Option<Stream>| {
-            stream.is_some_and(|stream| stream.by == by && stream.flow == flow)
-        };
-        let slot = match self.streams.iter().position(same) {
-            Some(at) => Some(at),
-            None => self.streams.iter().position(Option::is_none),
-        };
-        let Some(slot) = slot.filter(|_| slices > 1) else {
-            return total;
-        };
-        let total = total + self.streams[slot].map_or(0, |old| old.left);
-        let mut stream = Stream {
-            by,
-            flow,
-            left: total,
-            slices,
-            next: now,
-        };
-        let first = stream.take(now, every_ms).unwrap_or(total);
-        self.streams[slot] = Some(stream);
-        first
-    }
-
-    /// The slices due by `now` (who cast each, what it does and how much),
-    /// the streams that dealt their last slice ended.
-    ///
-    /// The streams still running then move to the first slots, in the order
-    /// they had. A snapshot writes only the running streams and a load puts
-    /// them in the first slots, so a state with an empty slot before a
-    /// running stream would not come back from a snapshot as it was. The
-    /// next stream would then take another slot in the loaded world than in
-    /// the world that made the snapshot, and the two would deal their
-    /// slices in another order.
-    pub fn due_slices(&mut self, now: u64, every_ms: u64) -> Vec<(SimId, Flow, i32)> {
-        let mut due = Vec::new();
-        let mut running = [None; STREAMS];
-        let mut count = 0;
-        for mut stream in self.streams.into_iter().flatten() {
-            while let Some(slice) = stream.take(now, every_ms) {
-                due.push((stream.by, stream.flow, slice));
-            }
-            if stream.slices > 0 {
-                running[count] = Some(stream);
-                count += 1;
-            }
-        }
-        self.streams = running;
-        due
-    }
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
+impl ForceStateWire for ForceState {
+    fn encode(&self, out: &mut Writer) {
         out.u64(self.regen_at);
         out.u32(self.fp_carry as u32);
         out.u16(self.held);
@@ -1576,7 +707,7 @@ impl ForceState {
             self.absorb_level,
             self.trick_level,
         ]);
-        write_fixed(out, self.channel.as_ref(), &Channel::BLANK, Channel::encode);
+        write_fixed(out, self.channel.as_ref(), &Channel::BLANK, encode_channel);
         write_fixed(
             out,
             self.hand.as_ref(),
@@ -1637,24 +768,24 @@ impl ForceState {
         let streams: Vec<&Stream> = self.streams.iter().flatten().collect();
         out.u8(streams.len() as u8);
         for stream in streams {
-            stream.encode(out);
+            encode_stream(stream, out);
         }
         write_fixed(
             out,
             self.pending_cast.as_ref(),
             &PendingCast::BLANK,
-            PendingCast::encode,
+            encode_pending_cast,
         );
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<ForceState, DecodeError> {
+    fn decode(input: &mut Reader) -> Result<ForceState, DecodeError> {
         let regen_at = input.u64()?;
         let fp_carry = input.u32()? as i32;
         let held = input.u16()?;
         let [speed_until, protect_until, absorb_until, trick_until] =
             [input.u64()?, input.u64()?, input.u64()?, input.u64()?];
         let [speed_level, protect_level, absorb_level, trick_level] = input.array()?;
-        let channel = read_fixed(input, &Channel::BLANK, Channel::decode, "channel flag")?;
+        let channel = read_fixed(input, &Channel::BLANK, decode_channel, "channel flag")?;
         let hand = read_fixed(
             input,
             &(Gesture::Push, 0),
@@ -1760,14 +891,14 @@ impl ForceState {
                 return Err(input.invalid("stream count", at));
             }
             for slot in &mut state.streams[..count] {
-                *slot = Some(Stream::decode(input)?);
+                *slot = Some(decode_stream(input)?);
             }
         }
         if input.since(crate::since::snapshot::PHASE5_9G_FORCE_RULES) {
             state.pending_cast = read_fixed(
                 input,
                 &PendingCast::BLANK,
-                PendingCast::decode,
+                decode_pending_cast,
                 "pending cast flag",
             )?;
         }

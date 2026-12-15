@@ -1,17 +1,14 @@
 {
   "edges": {
-    "combat -> move_ja": 29,
-    "combat -> world_kotor": 19,
-    "move_ja -> combat": 9,
+    "combat -> move_ja": 11,
+    "combat -> world_kotor": 10,
+    "move_ja -> combat": 5,
     "move_ja -> world_kotor": 3,
-    "world_kotor -> combat": 43,
-    "world_kotor -> move_ja": 14
+    "world_kotor -> combat": 42,
+    "world_kotor -> move_ja": 13
   },
   "glob_imports": [
     "combat/force.rs",
-    "combat/grenades.rs",
-    "combat/items.rs",
-    "combat/sheet.rs",
     "script/dialogue.rs",
     "script/dialogue/answers.rs",
     "script/dialogue/interrupts.rs",
@@ -20,8 +17,6 @@
     "script/dialogue/start.rs",
     "script/dialogue/told.rs",
     "world.rs",
-    "world/bolts.rs",
-    "world/firing.rs",
     "world/harm.rs",
     "world/interaction.rs",
     "world/level.rs",

@@ -15,6 +15,7 @@ use sim::determinism::{PINNED_TICKS, Setup};
 /// merge (`bumps/README.md`).
 #[test]
 fn sim_determinism() {
+    approved_tests::init_stage_plugins();
     let pinned = pinned_hash().expect("the workflows pin one hash");
     let left = hash_left_to_merge().expect("the bump files read");
     let report = sim::determinism::run(&Setup::pinned(), PINNED_TICKS);
@@ -68,6 +69,7 @@ fn sim_determinism() {
 /// the module probes on `end_m01aa` (`kjk collision probes k1 end_m01aa`).
 #[test]
 fn collision_probes() {
+    approved_tests::init_stage_plugins();
     let synthetic = collision::probes::synthetic();
     for probe in &synthetic.0 {
         println!(
@@ -127,6 +129,7 @@ fn collision_probes() {
 /// approved 2026-11-16.
 #[test]
 fn surface_probes() {
+    approved_tests::init_stage_plugins();
     probed("surfaces", &collision_odyssey::probes::probes(), 22);
 }
 
@@ -135,6 +138,7 @@ fn surface_probes() {
 /// 48 kHz, in floats and in 16-, 24- and 32-bit integers (issue 402).
 #[test]
 fn sound_device_layouts() {
+    approved_tests::init_stage_plugins();
     probed("sound device", &audio::probes::device_layouts(), 45);
 }
 
@@ -145,6 +149,7 @@ fn sound_device_layouts() {
 /// Approved 2026-11-23.
 #[test]
 fn bink_decoder_parts() {
+    approved_tests::init_stage_plugins();
     probed("bink decoder", &bink::probes::probes(), 11);
 }
 
@@ -158,6 +163,7 @@ fn near(what: &str, measured: f32, expected: f32, tolerance: f32) {
 /// `ragdoll::probes` on bodies made there (docs/RAGDOLLS.md).
 #[test]
 fn ragdoll_physics() {
+    approved_tests::init_stage_plugins();
     let probes = ragdoll::probes::all();
     for probe in &probes {
         println!(
@@ -192,6 +198,7 @@ fn ragdoll_physics() {
 /// does not judge it.
 #[test]
 fn loose_parts() {
+    approved_tests::init_stage_plugins();
     let probes = loose::probes::all();
     for probe in &probes {
         println!(
@@ -218,6 +225,7 @@ fn loose_parts() {
 /// (docs/MOVEMENT.md).
 #[test]
 fn movement_measures() {
+    approved_tests::init_stage_plugins();
     let m = sim::measure::measure(&sim::motion::AnimTable::stand_in());
 
     // Speeds, units/s: the mean over the last second held. Walking, JA's
@@ -327,6 +335,7 @@ fn movement_measures() {
 /// and KOTOR installs and `--features rig` (kjk's library, Bevy).
 #[test]
 fn timeline_jolt_ceilings() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("timeline_jolt_ceilings skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -340,6 +349,7 @@ fn timeline_jolt_ceilings() {
 /// game's library, Bevy); no installs.
 #[test]
 fn weapon_holdings() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("weapon_holdings skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -360,6 +370,7 @@ fn weapon_holdings() {
 /// rig` (the game's library, Bevy); install-free checks run without game files.
 #[test]
 fn foot_planting() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("foot_planting skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -371,6 +382,7 @@ fn foot_planting() {
 /// install-free checks run without game files.
 #[test]
 fn head_looking() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("head_looking skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -382,6 +394,7 @@ fn head_looking() {
 /// checks run without game files.
 #[test]
 fn transition_blends() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("transition_blends skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -397,6 +410,7 @@ fn transition_blends() {
 /// started only by a grunt heard (#265). Needs `--features rig`; no installs.
 #[test]
 fn grunts() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("grunts skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -409,6 +423,7 @@ fn grunts() {
 /// rig`; no installs (proposed 2026-11-20, awaiting approval).
 #[test]
 fn disruptor_beams() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("disruptor_beams skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -424,6 +439,7 @@ fn disruptor_beams() {
 /// 2026-11-25, awaiting approval).
 #[test]
 fn computer_camera_feeds() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("computer_camera_feeds skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -447,6 +463,7 @@ fn computer_camera_feeds() {
 /// (proposed 2026-11-24, awaiting approval).
 #[test]
 fn photo_camera() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("photo_camera skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -459,6 +476,7 @@ fn photo_camera() {
 /// `FlyCamera` angles. Needs `--features rig`; no installs.
 #[test]
 fn report_camera() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("report_camera skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -482,6 +500,7 @@ fn report_camera() {
 /// (proposed 2026-11-21, awaiting approval).
 #[test]
 fn double_blades_sharing_a_name() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!(
         "double_blades_sharing_a_name skipped: run with --features rig (builds the game's library)"
@@ -519,6 +538,7 @@ fn double_blades_sharing_a_name() {
 /// Needs `--features rig` (proposed 2026-11-29, awaiting approval).
 #[test]
 fn hilt_stow() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("hilt_stow skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -533,6 +553,7 @@ fn hilt_stow() {
 /// 2026-11-20, awaiting approval).
 #[test]
 fn heap_flank_stops_a_walker() {
+    approved_tests::init_stage_plugins();
     probed(
         "heap flank",
         &sim::motion::prop_step_probes::heap_probes(),
@@ -558,6 +579,7 @@ fn heap_flank_stops_a_walker() {
 /// rig`; no installs (proposed 2026-11-18, awaiting approval).
 #[test]
 fn bolt_hits() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("bolt_hits skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -585,6 +607,7 @@ fn bolt_hits() {
 /// 2026-11-18, awaiting approval).
 #[test]
 fn bolt_burns() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("bolt_burns skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -600,6 +623,7 @@ fn bolt_burns() {
 /// 2026-11-18, awaiting approval).
 #[test]
 fn armour_burns() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("armour_burns skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -661,6 +685,7 @@ fn armour_burns() {
 /// installed (proposed 2026-11-17, changed 2026-11-18, awaiting approval).
 #[test]
 fn firing_motion() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("firing_motion skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -684,6 +709,7 @@ fn firing_motion() {
 /// 2026-11-17).
 #[test]
 fn aim_pose() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("aim_pose skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -699,6 +725,7 @@ fn aim_pose() {
 /// hand's, with Master Two-Weapon Fighting at 0 and -2.
 #[test]
 fn equip_numbers() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("equip numbers skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -711,6 +738,7 @@ fn equip_numbers() {
 /// ways. Needs `--features rig`; no installs.
 #[test]
 fn coop_look() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("coop_look skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -727,6 +755,7 @@ fn coop_look() {
 /// not yet approved).
 #[test]
 fn loading_hold() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("loading_hold skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -745,6 +774,7 @@ fn loading_hold() {
 /// 2026-11-22, issue 643, not yet approved).
 #[test]
 fn reload_while_held() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("reload_while_held skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -760,6 +790,7 @@ fn reload_while_held() {
 /// (proposed 2026-11-28, awaiting approval).
 #[test]
 fn sim_worker_queue() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("sim_worker_queue skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -779,6 +810,7 @@ fn sim_worker_queue() {
 /// Needs `--features rig`; no installs (proposed 2026-11-28, awaiting approval).
 #[test]
 fn view_clock() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("view_clock skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -792,6 +824,7 @@ fn view_clock() {
 /// 2026-11-16).
 #[test]
 fn conversation_hides_headgear() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!(
         "conversation_hides_headgear skipped: run with --features rig (builds the game's library)"
@@ -810,6 +843,7 @@ fn conversation_hides_headgear() {
 /// Needs `--features rig`; no installs (approved 2026-11-11).
 #[test]
 fn shown_names() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("shown_names skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -828,6 +862,7 @@ fn shown_names() {
 /// (proposed 2026-10-15)
 #[test]
 fn pazaak_watch_view() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("pazaak_watch_view skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -845,6 +880,7 @@ fn pazaak_watch_view() {
 /// (proposed 2026-10-07)
 #[test]
 fn grass_in_scenes() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("grass_in_scenes skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -862,6 +898,7 @@ fn grass_in_scenes() {
 /// (proposed 2026-11-03)
 #[test]
 fn dangly_spring() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("dangly_spring skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -879,6 +916,7 @@ fn dangly_spring() {
 /// (proposed 2026-11-09)
 #[test]
 fn held_node_straightened() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("held_node_straightened skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -899,6 +937,7 @@ fn held_node_straightened() {
 /// 2026-12-06, awaiting approval).
 #[test]
 fn kept_companion_drawn() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("kept_companion_drawn skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -919,6 +958,7 @@ fn kept_companion_drawn() {
 /// install is missing is skipped. (proposed and approved 2026-11-12)
 #[test]
 fn alignment_looks() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("alignment_looks skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -933,6 +973,7 @@ fn alignment_looks() {
 /// are skipped. (proposed and approved 2026-11-12)
 #[test]
 fn undrawn_creature_named() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("undrawn_creature_named skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -955,6 +996,7 @@ fn undrawn_creature_named() {
 /// approved 2026-11-24)
 #[test]
 fn fight_light_rooms() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("fight_light_rooms skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -971,6 +1013,7 @@ fn fight_light_rooms() {
 /// proposed 2026-11-23, #638)
 #[test]
 fn camera_rooms() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("camera_rooms skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -997,6 +1040,7 @@ fn camera_rooms() {
 /// on 2026-11-16)
 #[test]
 fn capsule_shadows() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("capsule_shadows skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -1014,6 +1058,7 @@ fn capsule_shadows() {
 /// https://github.com/kjk-engine/kjk/issues/1025, approved on 2026-12-05)
 #[test]
 fn stacked_effect_lights() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("stacked_effect_lights skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -1032,6 +1077,7 @@ fn stacked_effect_lights() {
 /// installs (approved 2026-11-23).
 #[test]
 fn lighting_fingerprints() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("lighting_fingerprints skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -1056,6 +1102,7 @@ fn lighting_fingerprints() {
 /// own. Needs `--features rig`; no installs (proposed 2026-11-26).
 #[test]
 fn lighting_fingerprints_by_lightmap() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!(
         "lighting_fingerprints_by_lightmap skipped: run with --features rig (builds the game's library)"
@@ -1077,6 +1124,7 @@ fn lighting_fingerprints_by_lightmap() {
 /// Needs `--features rig`; no installs (approved 2026-11-23).
 #[test]
 fn stored_light_fill() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("stored_light_fill skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -1098,6 +1146,7 @@ fn stored_light_fill() {
 /// installs (approved 2026-11-23).
 #[test]
 fn placeable_light_sets() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("placeable_light_sets skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -1125,6 +1174,7 @@ fn placeable_light_sets() {
 /// refresh proposed 2026-11-26).
 #[test]
 fn lighting_downloads() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("lighting_downloads skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -1143,6 +1193,7 @@ fn lighting_downloads() {
 /// `--features rig`; no installs (approved 2026-11-23).
 #[test]
 fn lighting_bake_in_the_viewer() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!(
         "lighting_bake_in_the_viewer skipped: run with --features rig (builds the game's library)"
@@ -1166,6 +1217,7 @@ fn lighting_bake_in_the_viewer() {
 /// `--features rig`; no installs (proposed 2026-11-26).
 #[test]
 fn lighting_bake_by_lightmap_in_the_viewer() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!(
         "lighting_bake_by_lightmap_in_the_viewer skipped: run with --features rig (builds the game's library)"
@@ -1188,6 +1240,7 @@ fn lighting_bake_by_lightmap_in_the_viewer() {
 /// pack. Needs `--features rig`; no installs (approved 2026-11-23).
 #[test]
 fn lighting_pack_sets() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("lighting_pack_sets skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -1203,6 +1256,7 @@ fn lighting_pack_sets() {
 /// graphics card (proposed 2026-12-10, awaiting approval).
 #[test]
 fn detail_bake_checks() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("detail_bake_checks skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -1231,6 +1285,7 @@ fn detail_bake_checks() {
 /// (proposed 2026-10-08)
 #[test]
 fn weather_in_scenes() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("weather_in_scenes skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -1259,6 +1314,7 @@ fn weather_in_scenes() {
 /// approved 2026-11-12)
 #[test]
 fn particle_limits() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("particle_limits skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -1283,6 +1339,7 @@ fn particle_limits() {
 /// 2026-12-12).
 #[test]
 fn script_room_clips() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("script_room_clips skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -1303,6 +1360,7 @@ fn script_room_clips() {
 /// (proposed 2026-10-13)
 #[test]
 fn harness_chase() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("harness_chase skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -1426,6 +1484,7 @@ mod rig {
 /// installs.
 #[test]
 fn anim_audit_checks() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("anim_audit_checks skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -2373,6 +2432,7 @@ mod audit {
 /// `nwscript.nss` declares (`kjk script check`).
 #[test]
 fn script_vm() {
+    approved_tests::init_stage_plugins();
     passed("script", &script_ncs::probes::all(), 40);
 
     let discovery = discovery();
@@ -2438,6 +2498,7 @@ fn script_vm() {
 /// row has `****` for a model gets none, while its neighbour's model reads.
 #[test]
 fn blank_cells_name_nothing() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::made::{blank_module, gff, node, resref};
     use asset_odyssey::module::{Kind, ModuleIr};
     use fmt_odyssey::gff::GffValue;
@@ -2505,6 +2566,7 @@ fn blank_cells_name_nothing() {
 /// approval).
 #[test]
 fn git_entry_keeps_template_fields() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::made::{blank_module, gff, node, resref};
     use asset_odyssey::module::ModuleIr;
     use fmt_odyssey::gff::GffValue;
@@ -2589,6 +2651,7 @@ fn git_entry_keeps_template_fields() {
 /// installs (awaiting approval).
 #[test]
 fn door_template_tag_follows_game_rule() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::made::{Files, blank_module, gff, node, resref};
     use asset_odyssey::module::{Kind, ModuleIr, Source};
     use fmt_odyssey::ResType;
@@ -2698,6 +2761,7 @@ fn door_template_tag_follows_game_rule() {
 /// was stranded on the landing pad. The module is made here; no installs.
 #[test]
 fn trigger_leads_out_whatever_its_link_flags() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::made::{blank_module, gff, node, resref};
     use asset_odyssey::module::ModuleIr;
     use fmt_odyssey::gff::GffValue;
@@ -2773,6 +2837,7 @@ fn trigger_leads_out_whatever_its_link_flags() {
 /// mesh node with the empty tree. No installs. (approved 2026-11-24)
 #[test]
 fn mod_empty_aabb_tree() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::mdl::{FLAG_AABB, FLAG_HEADER, FLAG_MESH, Model};
 
     // Offsets in the model data, which starts after the 12-byte file header.
@@ -2818,6 +2883,7 @@ fn mod_empty_aabb_tree() {
 /// 2026-11-05).
 #[test]
 fn mod_2da_size_ignored() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::twoda::TwoDa;
 
     let row = |cells: [&str; 2]| cells.map(|cell| cell.as_bytes().to_vec()).to_vec();
@@ -2859,6 +2925,7 @@ fn mod_2da_size_ignored() {
 /// (approved 2026-11-11).
 #[test]
 fn area_music_waits_its_delay() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::sound::Song;
 
     const TRACK: &str = "area/mus_area_ahto";
@@ -2906,6 +2973,7 @@ fn area_music_waits_its_delay() {
 /// installs (proposed 2026-11-07, not yet approved).
 #[test]
 fn weapon_alpha_without_txi_solid() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("weapon_alpha_without_txi_solid skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -2964,6 +3032,7 @@ fn weapon_alpha_without_txi_solid() {
 /// approved).
 #[test]
 fn creature_alpha_without_envmap_solid() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("creature_alpha_without_envmap_solid skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -3051,6 +3120,7 @@ fn creature_alpha_without_envmap_solid() {
 /// and approved 2026-11-12).
 #[test]
 fn punch_through_cut_out() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("punch_through_cut_out skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -3099,6 +3169,7 @@ fn punch_through_cut_out() {
 /// 2026-11-16, not yet approved).
 #[test]
 fn untextured_mesh_drawn() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("untextured_mesh_drawn skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -3153,6 +3224,7 @@ fn untextured_mesh_drawn() {
 /// 2026-11-17, not yet approved).
 #[test]
 fn tga_layouts_read() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::texture::Texture;
 
     // How a layout reads the image's colours (grey, or without alpha).
@@ -3292,6 +3364,7 @@ fn tga_layouts_read() {
 /// No installs (the games' flip-books were surveyed on 2026-11-29).
 #[test]
 fn tpc_flipbook_sheets_and_txi_cycle() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::texture::{TextureFacts, TextureIr};
     use fmt_odyssey::ResType;
     use fmt_odyssey::texture::{PixelFormat, Texture};
@@ -3478,6 +3551,7 @@ fn tpc_flipbook_sheets_and_txi_cycle() {
 /// not yet approved).
 #[test]
 fn tga_mips_made() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::texture::TextureIr;
     use fmt_odyssey::texture::Texture;
     use fmt_odyssey::txi::Txi;
@@ -3584,6 +3658,7 @@ fn tga_mips_made() {
 /// every texel alike. No installs (proposed 2026-11-15, not yet approved).
 #[test]
 fn texture_txi_order() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::texture::TextureIr;
     use fmt_odyssey::ResType;
     use fmt_odyssey::texture::{Texture, texture_txi};
@@ -3693,6 +3768,7 @@ fn texture_txi_order() {
 /// (proposed and approved 2026-11-12).
 #[test]
 fn oversized_textures_fit() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
 
     let texture = |width: u32, height: u32, encoding: Encoding, mips: Vec<Vec<u8>>| TextureIr {
@@ -3773,6 +3849,7 @@ fn oversized_textures_fit() {
 /// 2026-11-12).
 #[test]
 fn weapon_rows_by_columns() {
+    approved_tests::init_stage_plugins();
     use sim::combat::Delivery;
     use sim::combat::sheet::{Blaster, SaberShape, WeaponColumns};
     // Each row: weaponwield, weapontype, damageflags, weaponsize,
@@ -3866,6 +3943,7 @@ fn weapon_rows_by_columns() {
 /// approved).
 #[test]
 fn opaque_alpha_channel_is_no_alpha() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
 
     let image = |format: PixelFormat, data: Vec<u8>| Texture {
@@ -3932,6 +4010,7 @@ fn opaque_alpha_channel_is_no_alpha() {
 /// no installs (proposed 2026-11-08, not yet approved).
 #[test]
 fn lightmapped_cut_out_by_diffuse() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("lightmapped_cut_out_by_diffuse skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -3969,6 +4048,7 @@ fn lightmapped_cut_out_by_diffuse() {
 /// `--features rig`; no installs (proposed 2026-11-26, not yet approved).
 #[test]
 fn water_textures_drawn_as_water() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("water_textures_drawn_as_water skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -4021,6 +4101,7 @@ fn water_textures_drawn_as_water() {
 /// approved).
 #[test]
 fn mod_precedence() {
+    approved_tests::init_stage_plugins();
     probed("precedence", &vfs::probes::probes(), 5);
 }
 
@@ -4033,6 +4114,7 @@ fn mod_precedence() {
 /// 2026-10-30).
 #[test]
 fn coop_data_check() {
+    approved_tests::init_stage_plugins();
     use vfs::fingerprint::{Fingerprint, MAX_WORLD_GROUPS, fingerprint};
     use vfs::{DirIndex, Game};
 
@@ -4140,6 +4222,7 @@ fn coop_data_check() {
 /// kinds are untouched. No installs (proposed 2026-11-03).
 #[test]
 fn store_cap() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-store-cap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let store = store::Store::at(&root);
@@ -4180,6 +4263,7 @@ fn store_cap() {
 /// installs (approved 2026-11-23).
 #[test]
 fn store_keeps_lighting() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-store-gc-lighting-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -4217,6 +4301,7 @@ fn store_keeps_lighting() {
 /// rooms it keeps dry. No installs (proposed 2026-10-07).
 #[test]
 fn area_grass_and_weather() {
+    approved_tests::init_stage_plugins();
     probed(
         "area grass and weather",
         &asset_odyssey::module::probes(),
@@ -4230,6 +4315,7 @@ fn area_grass_and_weather() {
 /// 478, the unseen iriaz of Restored Content for K1CP).
 #[test]
 fn creatures_without_a_template() {
+    approved_tests::init_stage_plugins();
     probed(
         "creatures without a template",
         &asset_odyssey::module::placement_probes(),
@@ -4246,6 +4332,7 @@ fn creatures_without_a_template() {
 /// 2026-12-05.
 #[test]
 fn triggers_lead_out_by_type() {
+    approved_tests::init_stage_plugins();
     probed(
         "triggers lead out by type",
         &asset_odyssey::module::transition_probes(),
@@ -4262,6 +4349,7 @@ fn triggers_lead_out_by_type() {
 /// installs (proposed 2026-10-08).
 #[test]
 fn grass_placement() {
+    approved_tests::init_stage_plugins();
     probed("grass placement", &asset_odyssey::grass::probes(), 10);
 }
 
@@ -4276,6 +4364,7 @@ fn grass_placement() {
 /// steps. No installs (proposed 2026-10-08).
 #[test]
 fn weather_rolls() {
+    approved_tests::init_stage_plugins();
     probed("weather rolls", &asset_odyssey::weather::probes(), 7);
 }
 
@@ -4285,6 +4374,7 @@ fn weather_rolls() {
 /// a game that is not installed (proposed 2026-10-07).
 #[test]
 fn area_grass_and_weather_in_the_games() {
+    approved_tests::init_stage_plugins();
     let discovery = discovery();
     for (game, module) in [
         (vfs::Game::Kotor2, "401dxn"),
@@ -4342,6 +4432,7 @@ fn probed<N: AsRef<str>>(what: &str, checks: &[(N, Result<String, String>)], at_
 /// KOTOR's MP3-behind-a-RIFF voice file's lengths.
 #[test]
 fn dialogue_formats() {
+    approved_tests::init_stage_plugins();
     passed(
         "dialogue format",
         &sim::script::dialogue_probes::formats(),
@@ -4361,6 +4452,7 @@ fn dialogue_formats() {
 /// approved on 2026-11-16). No installs (approved 2026-11-05).
 #[test]
 fn talk_lines_digest() {
+    approved_tests::init_stage_plugins();
     passed("talk lines", &sim::script::dialogue_probes::talk(), 3);
 }
 
@@ -4369,6 +4461,7 @@ fn talk_lines_digest() {
 /// of conversations through their encodings.
 #[test]
 fn dialogue_state() {
+    approved_tests::init_stage_plugins();
     passed("dialogue state", &sim::script::dialogue_probes::kept(), 4);
 }
 
@@ -4383,6 +4476,7 @@ fn dialogue_state() {
 /// approval. The sim alone.
 #[test]
 fn persuade_roll() {
+    approved_tests::init_stage_plugins();
     probed("persuade roll", &sim::persuade_roll_probes::probes(), 5);
 }
 
@@ -4392,6 +4486,7 @@ fn persuade_roll() {
 /// inserted, removed or added (the save migrations design, 3c).
 #[test]
 fn reconcile_numbers() {
+    approved_tests::init_stage_plugins();
     passed("reconcile", &sim::reconcile_probes::checks(), 15);
     passed("reconcile at load", &sim::reconcile_probes::loads(), 17);
 }
@@ -4403,6 +4498,7 @@ fn reconcile_numbers() {
 /// entering the Starboard Section. Needs a K1 install, else skipped.
 #[test]
 fn dialogue_endar_spire() {
+    approved_tests::init_stage_plugins();
     let discovery = discovery();
     if discovery.get(vfs::Game::Kotor1).is_none() {
         println!("skipped: no KOTOR install (set KJK_KOTOR1 in .env)");
@@ -4454,7 +4550,7 @@ fn conversation(discovery: &vfs::Discovery, module: &str, seconds: u64) -> Vec<S
         sheet: sim::combat::Sheet::dev_soldier(),
         guests: sim::Guests::Avatars,
     };
-    let mut world = sim::SimWorld::new(config, sim::Level::arena()).expect("a world");
+    let mut world = sim::SimWorld::new(config, approved_tests::arena()).expect("a world");
     plan.commit(&mut world).expect("the module installs");
     let rate = sim::TickRate::default();
     let (mut reply, mut answered) = (0, std::collections::BTreeSet::new());
@@ -4510,6 +4606,7 @@ fn conversation(discovery: &vfs::Discovery, module: &str, seconds: u64) -> Vec<S
 /// as stand-in words.
 #[test]
 fn ui_catalogue() {
+    approved_tests::init_stage_plugins();
     use ui::catalogue::Problem;
     let problems = ui::catalogue::check(
         &ui::catalogue::folder(),
@@ -4598,6 +4695,7 @@ fn ui_catalogue() {
 /// nearest control that way (`tree_focus_links`).
 #[test]
 fn gui_layouts() {
+    approved_tests::init_stage_plugins();
     let checks = ui::probes::all();
     for check in &checks {
         let mark = if check.ok { "ok  " } else { "FAIL" };
@@ -4643,6 +4741,7 @@ fn gui_layouts() {
 /// archives).
 #[test]
 fn carried_story_items_named() {
+    approved_tests::init_stage_plugins();
     const CARRIED: [&str; 16] = [
         "tat_starpad",
         "tat17_racebond",
@@ -4695,6 +4794,7 @@ fn carried_story_items_named() {
 /// alone, no window, no install.
 #[test]
 fn ui_loot() {
+    approved_tests::init_stage_plugins();
     probed("loot", &sim::containers::probes(), 5);
 }
 
@@ -4741,6 +4841,7 @@ fn ui_loot() {
 /// proving ground.
 #[test]
 fn tsl_party_rules() {
+    approved_tests::init_stage_plugins();
     probed("tsl", &sim::tsl_probes::probes(), 35);
 }
 
@@ -4761,6 +4862,7 @@ fn tsl_party_rules() {
 /// checks (raised from 18, approved by the owner 2026-11-06).
 #[test]
 fn mod_routines() {
+    approved_tests::init_stage_plugins();
     probed("mod routines", &sim::routine_probes::probes(), 26);
 }
 
@@ -4778,6 +4880,7 @@ fn mod_routines() {
 /// same. The sim alone.
 #[test]
 fn corpse_remains() {
+    approved_tests::init_stage_plugins();
     probed("remains", &sim::remains::probes(), 11);
 }
 
@@ -4795,6 +4898,7 @@ fn corpse_remains() {
 /// issue 705, proposed 2026-11-24, awaiting approval).
 #[test]
 fn own_items() {
+    approved_tests::init_stage_plugins();
     probed("own items", &sim::own_item_probes::probes(), 4);
 }
 
@@ -4813,6 +4917,7 @@ fn own_items() {
 /// destroys it while a companion leads). The sim alone.
 #[test]
 fn destroy_fades() {
+    approved_tests::init_stage_plugins();
     probed("destroys", &sim::destroys::probes(), 14);
 }
 
@@ -4839,6 +4944,7 @@ fn destroy_fades() {
 /// end the same. The sim alone.
 #[test]
 fn use_actions() {
+    approved_tests::init_stage_plugins();
     probed("use", &sim::uses::probes(), 44);
 }
 
@@ -4850,6 +4956,7 @@ fn use_actions() {
 /// wall too, is not. The sim alone.
 #[test]
 fn crosshair_action_points() {
+    approved_tests::init_stage_plugins();
     probed(
         "crosshair action point",
         &sim::target::action_point_probes(),
@@ -4866,6 +4973,7 @@ fn crosshair_action_points() {
 /// middle inside the wall, is picked and seen by a use. The sim alone.
 #[test]
 fn crosshair_into_cages() {
+    approved_tests::init_stage_plugins();
     probed("crosshair cage", &sim::target::cage_probes(), 5);
 }
 
@@ -4878,6 +4986,7 @@ fn crosshair_into_cages() {
 /// hull looks out past it. The sim alone.
 #[test]
 fn crosshair_drawn_meshes() {
+    approved_tests::init_stage_plugins();
     probed("crosshair drawn", &sim::target::drawn_probes(), 5);
 }
 
@@ -4905,6 +5014,7 @@ fn crosshair_drawn_meshes() {
 /// approved 2026-11-13, issue 366). The sim alone.
 #[test]
 fn bash_doors() {
+    approved_tests::init_stage_plugins();
     probed("bash", &sim::objects::probes(), 26);
 }
 
@@ -4918,6 +5028,7 @@ fn bash_doors() {
 /// for its `off2on` clip's length before the loop starts. The sim alone.
 #[test]
 fn placeable_looks() {
+    approved_tests::init_stage_plugins();
     probed("placeable looks", &sim::visuals::probes(), 8);
 }
 
@@ -4931,6 +5042,7 @@ fn placeable_looks() {
 /// the same. The sim alone.
 #[test]
 fn map_fog() {
+    approved_tests::init_stage_plugins();
     probed("map", &sim::charting::probes(), 11);
 }
 
@@ -4950,6 +5062,7 @@ fn map_fog() {
 /// two runs end the same. The sim alone.
 #[test]
 fn use_scripts() {
+    approved_tests::init_stage_plugins();
     probed("script use", &sim::uses::script_probes(), 3);
 }
 
@@ -4965,6 +5078,7 @@ fn use_scripts() {
 /// within a talk's reach, and not past it (issue 204). The sim alone.
 #[test]
 fn use_walk() {
+    approved_tests::init_stage_plugins();
     probed("walk", &sim::uses::walk_probes(), 10);
 }
 
@@ -4976,6 +5090,7 @@ fn use_walk() {
 /// every time. The sim alone.
 #[test]
 fn security_walk() {
+    approved_tests::init_stage_plugins();
     probed("security walk", &sim::uses::security_walk_probes(), 7);
 }
 
@@ -4987,6 +5102,7 @@ fn security_walk() {
 /// snapshot; the sim alone.
 #[test]
 fn traps_lifecycle() {
+    approved_tests::init_stage_plugins();
     probed("traps", &sim::traps::probes(), 20);
 }
 
@@ -4998,6 +5114,7 @@ fn traps_lifecycle() {
 /// and disarms it. The sim alone. [approved on 2026-11-16's approval]
 #[test]
 fn mine_walk() {
+    approved_tests::init_stage_plugins();
     probed("mine walk", &sim::traps::walk_probes(), 5);
 }
 
@@ -5008,6 +5125,7 @@ fn mine_walk() {
 /// opener, stealth XP; the sim alone.
 #[test]
 fn stealth_spot() {
+    approved_tests::init_stage_plugins();
     probed("stealth", &sim::stealth::probes(), 20);
 }
 
@@ -5020,6 +5138,7 @@ fn stealth_spot() {
 /// all the same; two runs end the same. The sim alone.
 #[test]
 fn beast_strikes() {
+    approved_tests::init_stage_plugins();
     probed("strike", &sim::strikes::probes(), 8);
 }
 
@@ -5034,6 +5153,7 @@ fn beast_strikes() {
 /// runs end the same. The sim alone.
 #[test]
 fn fight_through_a_hold() {
+    approved_tests::init_stage_plugins();
     probed("hold", &sim::strikes::hold_probes(), 3);
 }
 
@@ -5044,7 +5164,11 @@ fn fight_through_a_hold() {
 /// the snapshot; two runs end the same. The sim alone.
 #[test]
 fn fists_brawl() {
-    probed("fists", &sim::strikes::fist_probes(), 7);
+    approved_tests::init_stage_plugins();
+    let mut checks = sim::strikes::fist_probes();
+    let at = checks.len().saturating_sub(1);
+    checks.insert(at, combat_action::strikes::doorway_punch_probe());
+    probed("fists", &checks, 8);
 }
 
 /// Baton swings (proposed 2026-11-18): on the proving ground a player
@@ -5056,7 +5180,11 @@ fn fists_brawl() {
 /// alone.
 #[test]
 fn baton_swings() {
-    probed("baton", &sim::strikes::baton_probes(), 7);
+    approved_tests::init_stage_plugins();
+    let mut checks = sim::strikes::baton_probes();
+    let at = checks.len().min(3);
+    checks.insert(at, combat_action::strikes::baton_cadence_probe());
+    probed("baton", &checks, 7);
 }
 
 /// The player's blows on a creature that is not its foe (issue #341): on
@@ -5067,6 +5195,7 @@ fn baton_swings() {
 /// The sim alone. (proposed and approved 2026-11-12)
 #[test]
 fn blows_on_a_bystander() {
+    approved_tests::init_stage_plugins();
     probed("bystander", &sim::strikes::bystander_probes(), 3);
 }
 
@@ -5080,6 +5209,7 @@ fn blows_on_a_bystander() {
 /// (approved 2026-10-11)
 #[test]
 fn holster_weapon() {
+    approved_tests::init_stage_plugins();
     probed("sheath", &sim::strikes::sheath_probes(), 12);
 }
 
@@ -5097,6 +5227,7 @@ fn holster_weapon() {
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
+    approved_tests::init_stage_plugins();
     probed("dual pistols", &sim::pair_probes::probes(), 18);
 }
 
@@ -5139,6 +5270,7 @@ fn dual_pistols() {
 /// The sim alone. (proposed 2026-11-17, awaiting approval)
 #[test]
 fn aim() {
+    approved_tests::init_stage_plugins();
     probed("aim", &sim::aim_probes::probes(), 40);
 }
 
@@ -5151,6 +5283,7 @@ fn aim() {
 /// (proposed and approved 2026-11-12)
 #[test]
 fn pistols_in_one_hand() {
+    approved_tests::init_stage_plugins();
     use sim::combat::Delivery;
     use sim::combat::saber::{Held, Kit};
     use sim::combat::sheet::{Sheet, Weapon, build};
@@ -5213,6 +5346,7 @@ fn pistols_in_one_hand() {
 /// back from their bytes. The sim alone. [approved on 2026-11-16's approval]
 #[test]
 fn feat_picks() {
+    approved_tests::init_stage_plugins();
     probed("feat picks", &sim::picks_probes::probes(), 8);
 }
 
@@ -5243,6 +5377,7 @@ fn feat_picks() {
 /// alone. [approved on 2026-11-16]
 #[test]
 fn action_bar_state() {
+    approved_tests::init_stage_plugins();
     probed("action bar", &sim::combat::bar_probes::probes(), 24);
 }
 
@@ -5256,6 +5391,7 @@ fn action_bar_state() {
 /// [approved on 2026-11-16]
 #[test]
 fn power_and_feat_cycle() {
+    approved_tests::init_stage_plugins();
     probed(
         "power and feat cycle",
         &sim::power_cycle_probes::probes(),
@@ -5272,6 +5408,7 @@ fn power_and_feat_cycle() {
 /// (approved 2026-11-16).
 #[test]
 fn armour_bars_powers() {
+    approved_tests::init_stage_plugins();
     probed("armour bars powers", &sim::armour_force_probes::probes(), 4);
 }
 
@@ -5282,7 +5419,10 @@ fn armour_bars_powers() {
 /// 2026-11-17, awaiting approval).
 #[test]
 fn duel_rules() {
-    probed("duel rules", &sim::trace::duel_probes::probes(), 71);
+    approved_tests::init_stage_plugins();
+    let mut checks = sim::trace::duel_probes::probes();
+    checks.extend(combat_action::sabers::probes::duel_probes());
+    probed("duel rules", &checks, 71);
 }
 
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a
@@ -5294,6 +5434,7 @@ fn duel_rules() {
 /// rebalance's checks proposed 2026-11-29).
 #[test]
 fn tsl_force() {
+    approved_tests::init_stage_plugins();
     probed("tsl force", &sim::force_probes::probes(), 24);
 }
 
@@ -5305,6 +5446,7 @@ fn tsl_force() {
 /// approval).
 #[test]
 fn force_scream_ears() {
+    approved_tests::init_stage_plugins();
     probed("force scream", &sim::scream_probes::probes(), 5);
 }
 
@@ -5317,6 +5459,7 @@ fn force_scream_ears() {
 /// alone (proposed 2026-11-19, awaiting approval).
 #[test]
 fn crowd_holds() {
+    approved_tests::init_stage_plugins();
     probed("holds", &sim::hold_probes::probes(), 22);
 }
 
@@ -5330,6 +5473,7 @@ fn crowd_holds() {
 /// (awaiting the owner's approval).
 #[test]
 fn power_rows() {
+    approved_tests::init_stage_plugins();
     probed("power rows", &sim::power_rows_probes::probes(), 8);
 }
 
@@ -5344,6 +5488,7 @@ fn power_rows() {
 /// keeps every talent.
 #[test]
 fn companion_talents() {
+    approved_tests::init_stage_plugins();
     probed(
         "companion talents",
         &sim::companion_talent_probes::probes(),
@@ -5371,6 +5516,7 @@ fn companion_talents() {
 /// kept. (proposed 2026-11-19, awaiting approval)
 #[test]
 fn enemy_talents() {
+    approved_tests::init_stage_plugins();
     probed(
         "enemy talents",
         &sim::companion_talent_probes::enemy_probes(),
@@ -5393,6 +5539,7 @@ fn enemy_talents() {
 /// a vibroblade. It does not cast a buff whose effect already runs on it.
 #[test]
 fn companion_choices() {
+    approved_tests::init_stage_plugins();
     probed("companion choices", &sim::choice_probes::probes(), 22);
 }
 
@@ -5409,6 +5556,7 @@ fn companion_choices() {
 /// weapon only casts nothing. (proposed 2026-11-19, awaiting approval)
 #[test]
 fn enemy_choices() {
+    approved_tests::init_stage_plugins();
     probed("enemy choices", &sim::enemy_choice_probes::probes(), 9);
 }
 
@@ -5425,6 +5573,7 @@ fn enemy_choices() {
 /// awaiting approval)
 #[test]
 fn choice_side_waits() {
+    approved_tests::init_stage_plugins();
     use sim::combat::choose::{SideKind, side_allows, side_wait_ms};
     let used = 1_000;
     for &kind in SideKind::ALL {
@@ -5474,6 +5623,7 @@ fn choice_side_waits() {
 /// character knows (`outranked`).
 #[test]
 fn choice_effects() {
+    approved_tests::init_stage_plugins();
     use sim::combat::choose::{Mark, does_something};
     use sim::combat::spells::{
         FORCE_POWER_BEAST_CONFUSION, FORCE_POWER_BEAST_TRICK, FORCE_POWER_FORCE_BREACH,
@@ -5763,6 +5913,7 @@ fn choice_effects() {
 /// of the second table is one reason, true and false.
 #[test]
 fn choice_reasons() {
+    approved_tests::init_stage_plugins();
     use sim::combat::choose::{Choice, Foes, ROWS_BY_REASON, Reason, Scene, fits, reason_of};
     let buffs = rules::ai::choices::kinds::BUFF;
     let mut seen = std::collections::BTreeMap::new();
@@ -5848,6 +5999,7 @@ fn choice_reasons() {
 /// taken, and a use of another row.
 #[test]
 fn grenades_not_yet_taken() {
+    approved_tests::init_stage_plugins();
     use sim::combat::Sheet;
     use sim::combat::items::Pack;
     const FRAG: u16 = 87;
@@ -5900,6 +6052,7 @@ fn grenades_not_yet_taken() {
 /// launcher.
 #[test]
 fn unthrowable_grenades_forgotten() {
+    approved_tests::init_stage_plugins();
     use sim::combat::grenades::{pull, usable};
     use sim::combat::items::{Carried, Pack};
     const FRAG: u16 = 87;
@@ -5940,6 +6093,7 @@ fn unthrowable_grenades_forgotten() {
 /// never in the list.
 #[test]
 fn choice_ranks() {
+    approved_tests::init_stage_plugins();
     use sim::combat::choose::{Choice, Kind, Option_, Scene, Target, choose, ranked};
     let option = |choice, kind| Option_ {
         choice,
@@ -5997,6 +6151,7 @@ fn choice_ranks() {
 /// off, and the enemy keeps its medpac (awaiting the owner's approval).
 #[test]
 fn medpac_hits() {
+    approved_tests::init_stage_plugins();
     probed("medpac hits", &sim::medpac_hit_probes::probes(), 4);
 }
 
@@ -6009,6 +6164,7 @@ fn medpac_hits() {
 /// (proposed 2026-11-17, awaiting approval)
 #[test]
 fn kotor2_powers_in_kotor1() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("kotor2_powers_in_kotor1 skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6025,6 +6181,7 @@ fn kotor2_powers_in_kotor1() {
 /// (proposed 2026-11-17, awaiting approval)
 #[test]
 fn kotor2_feats_in_kotor1() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("kotor2_feats_in_kotor1 skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6039,6 +6196,7 @@ fn kotor2_feats_in_kotor1() {
 /// (proposed 2026-11-17, awaiting approval)
 #[test]
 fn kotor1_level_50() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("kotor1_level_50 skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6051,6 +6209,7 @@ fn kotor1_level_50() {
 /// `--features rig` and a KOTOR 2 install.
 #[test]
 fn script_feats() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("script_feats skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6069,6 +6228,7 @@ fn script_feats() {
 /// both installs for the second part. (proposed 2026-11-17, awaiting approval)
 #[test]
 fn rows_by_label() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("rows_by_label skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6084,6 +6244,7 @@ fn rows_by_label() {
 /// says so. Needs `--features rig`. (proposed 2026-11-17, awaiting approval)
 #[test]
 fn real_mods() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("real_mods skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6126,6 +6287,7 @@ fn real_mods() {
 /// (proposed 2026-12-05, amended 2026-12-05, awaiting approval)
 #[test]
 fn sith_bleed() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6142,6 +6304,7 @@ fn sith_bleed() {
 /// awaiting approval)
 #[test]
 fn power_registry() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("power_registry skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6164,6 +6327,7 @@ fn power_registry() {
 /// `--features rig`. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn saber_styles() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("saber_styles skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6176,6 +6340,7 @@ fn saber_styles() {
 /// Assemble. The sim alone (proposed 2026-11-17, awaiting approval).
 #[test]
 fn workbench() {
+    approved_tests::init_stage_plugins();
     probed("workbench", &sim::workshop_probes::probes(), 18);
 }
 
@@ -6188,10 +6353,11 @@ fn workbench() {
 /// (which refuses a player's save) and loaded into the module planned again.
 #[test]
 fn saves_round_trip() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-saves-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
 
-    let level = sim::determinism::proving_ground();
+    let level = approved_tests::proving_ground();
     let mut world = sim::SimWorld::new(Setup::pinned().world, level.clone()).expect("a world");
     walk(&mut world, 300);
     let first = save(&root, &mut world, None);
@@ -6227,7 +6393,7 @@ fn saves_round_trip() {
         wanderers: 0,
         ..Setup::pinned().world
     };
-    let mut world = sim::SimWorld::new(config, sim::Level::arena()).expect("a world");
+    let mut world = sim::SimWorld::new(config, approved_tests::arena()).expect("a world");
     plan().commit(&mut world).expect("it installs");
     let mut talking = None;
     for _ in 0..70 * sim::TICK_HZ {
@@ -6362,6 +6528,7 @@ fn refusals(quiet: &sim::Snapshot, level: &sim::Level) {
 /// player's own character standing meanwhile is played by its mind.
 #[test]
 fn guests_drive_companions() {
+    approved_tests::init_stage_plugins();
     probed("drivers", &sim::drivers::probes(), 52);
 }
 
@@ -6379,6 +6546,7 @@ fn guests_drive_companions() {
 /// 637) await approval.
 #[test]
 fn dialogue_coop() {
+    approved_tests::init_stage_plugins();
     probed("coop talk", &sim::coop_talk::probes(), 167);
 }
 
@@ -6427,6 +6595,7 @@ fn dialogue_coop() {
 /// base on Taris) awaits approval.
 #[test]
 fn scene_mode() {
+    approved_tests::init_stage_plugins();
     probed("scene", &sim::scene_probes::all(), 165);
 }
 
@@ -6440,6 +6609,7 @@ fn scene_mode() {
 /// storm beasts on Malachor).
 #[test]
 fn party_calls() {
+    approved_tests::init_stage_plugins();
     probed("party", &sim::party::probes(), 21);
 }
 
@@ -6448,6 +6618,7 @@ fn party_calls() {
 /// through both entry points.
 #[test]
 fn party_choice() {
+    approved_tests::init_stage_plugins();
     probed("party choice", &sim::script::party_choice::probes(), 7);
 }
 
@@ -6456,6 +6627,7 @@ fn party_choice() {
 /// with no companions.
 #[test]
 fn coop_lobby() {
+    approved_tests::init_stage_plugins();
     probed("lobby", &session::lobby::probes(), 14);
 }
 
@@ -6464,6 +6636,7 @@ fn coop_lobby() {
 /// when it gets up (the owner's report of 2026-10-30).
 #[test]
 fn downed_and_revive() {
+    approved_tests::init_stage_plugins();
     probed("falls", &sim::falls::probes(), 19);
 }
 
@@ -6472,6 +6645,7 @@ fn downed_and_revive() {
 /// it: `sim::tucked_probes` (TSL's Jedi Council seated, #277).
 #[test]
 fn tucked_at_furniture() {
+    approved_tests::init_stage_plugins();
     probed("tucked", &sim::tucked_probes::probes(), 4);
 }
 
@@ -6485,6 +6659,7 @@ fn tucked_at_furniture() {
 /// Hawk cockpit skyboxes made at facing 90°).
 #[test]
 fn placeable_facing_is_its_front() {
+    approved_tests::init_stage_plugins();
     probed("facing", &sim::facing_probes::probes(), 4);
 }
 
@@ -6497,6 +6672,7 @@ fn placeable_facing_is_its_front() {
 /// approval).
 #[test]
 fn made_waypoint_is_an_arrival() {
+    approved_tests::init_stage_plugins();
     probed("made_waypoint", &sim::made_waypoint_probes::probes(), 3);
 }
 
@@ -6506,6 +6682,7 @@ fn made_waypoint_is_an_arrival() {
 /// the ledge round the dung pit).
 #[test]
 fn steps_down_where_it_can_walk() {
+    approved_tests::init_stage_plugins();
     probed("step down", &sim::step_down_probes::probes(), 1);
 }
 
@@ -6515,6 +6692,7 @@ fn steps_down_where_it_can_walk() {
 /// Shaddaa's refugee quad, its upper level's doors).
 #[test]
 fn doorway_legs_pass_the_jamb() {
+    approved_tests::init_stage_plugins();
     probed("doorway", &sim::doorway_probes::probes(), 3);
 }
 
@@ -6524,6 +6702,7 @@ fn doorway_legs_pass_the_jamb() {
 /// (issue 280).
 #[test]
 fn characters_solid_and_unstuck() {
+    approved_tests::init_stage_plugins();
     probed("jam", &sim::jam_probes::probes(), 9);
 }
 
@@ -6533,6 +6712,7 @@ fn characters_solid_and_unstuck() {
 /// 2026-11-12).
 #[test]
 fn companions_do_not_shove_players() {
+    approved_tests::init_stage_plugins();
     probed("push", &sim::push_probes::probes(), 3);
 }
 
@@ -6543,6 +6723,7 @@ fn companions_do_not_shove_players() {
 /// on 2026-11-16).
 #[test]
 fn force_deflection_turns_bolts() {
+    approved_tests::init_stage_plugins();
     probed("deflection", &sim::trace::deflection_probes::probes(), 7);
 }
 
@@ -6553,6 +6734,7 @@ fn force_deflection_turns_bolts() {
 /// (proposed 2026-11-17, awaiting the owner's approval).
 #[test]
 fn kick_balance() {
+    approved_tests::init_stage_plugins();
     probed("kick", &sim::trace::duel_probes::kick_probes(), 4);
 }
 
@@ -6561,6 +6743,7 @@ fn kick_balance() {
 /// (changed 2026-11-19, awaiting approval).
 #[test]
 fn unmanned_party_fights() {
+    approved_tests::init_stage_plugins();
     probed("party fights", &sim::party_fights_probes::probes(), 7);
 }
 
@@ -6569,6 +6752,7 @@ fn unmanned_party_fights() {
 /// `sim::party_fights_probes::passing`, the owner's report of 2026-10-30.
 #[test]
 fn downed_leader_passes_control() {
+    approved_tests::init_stage_plugins();
     probed("downed switch", &sim::party_fights_probes::passing(), 3);
 }
 
@@ -6579,6 +6763,7 @@ fn downed_leader_passes_control() {
 /// its character has not taken up.
 #[test]
 fn coop_items_and_levels() {
+    approved_tests::init_stage_plugins();
     probed("coop items", &sim::coop_items::probes(), 22);
 }
 
@@ -6589,6 +6774,7 @@ fn coop_items_and_levels() {
 /// a lightsaber's crystals fitted and taken out; the sim alone.
 #[test]
 fn item_uses() {
+    approved_tests::init_stage_plugins();
     probed("item uses", &sim::item_uses::probes(), 30);
 }
 
@@ -6596,6 +6782,7 @@ fn item_uses() {
 /// cannot ready grenades or use consumables.
 #[test]
 fn hands_locked_blocks_consumables() {
+    approved_tests::init_stage_plugins();
     probed(
         "hands locked consumables",
         &sim::item_uses::hands_locked_probes(),
@@ -6609,6 +6796,7 @@ fn hands_locked_blocks_consumables() {
 /// chosen has no kind and no reason.
 #[test]
 fn choice_kinds() {
+    approved_tests::init_stage_plugins();
     use sim::combat::spells::{NAMED, ROWS_BY_KIND, kind_of_row};
     let mut seen = std::collections::BTreeMap::new();
     for (kind, rows) in ROWS_BY_KIND {
@@ -6649,6 +6837,7 @@ fn choice_kinds() {
 /// expects a score of exactly 0, or a score that passes the threshold.
 #[test]
 fn choice_scores() {
+    approved_tests::init_stage_plugins();
     use sim::combat::choose::{
         Choice, ChoiceWhy, Foes, Kind, Option_, Scene, SpellFacts, Target, choose, kind_of, score,
         score_with_why,
@@ -7492,6 +7681,7 @@ fn choice_scores() {
 /// lowest and the highest `pick`.
 #[test]
 fn choice_waits() {
+    approved_tests::init_stage_plugins();
     use rules::ai::choices::wait_ms::{BOSS, ORDINARY, SKILLED};
     use sim::combat::pace::Tier;
     for (tier, [least, most]) in [
@@ -7526,11 +7716,12 @@ fn choice_waits() {
 /// changed 2026-11-21, awaiting approval)
 #[test]
 fn choice_specials() {
-    use rules::ai::choices::specials::{COMPANION_BOSS_LEVEL, SKILLED_ONE_IN};
-    use rules::ai::duelling::tiers::SPECIAL_ONE_IN as BOSS_ONE_IN;
-    use sim::combat::pace::{
+    approved_tests::init_stage_plugins();
+    use combat_action::mind::pace::{
         Tier, elite, lifted_tier, pays_older, side_away, special_one_in, veteran,
     };
+    use rules::ai::choices::specials::{COMPANION_BOSS_LEVEL, SKILLED_ONE_IN};
+    use rules::ai::duelling::tiers::SPECIAL_ONE_IN as BOSS_ONE_IN;
     // Holds a melee weapon, knows a second rank, its tag, and whether it is
     // an elite.
     let elites = [
@@ -7632,7 +7823,7 @@ fn choice_specials() {
     assert!(Special::JumpAttack.long_for(Some(Style::Staff)));
     // A special move that began at 5 seconds missed unless the fighter hit
     // its target at or after then.
-    use sim::combat::pace::{SpecialWhy, long_allowed, missed};
+    use combat_action::mind::pace::{SpecialWhy, long_allowed, missed};
     let misses = [
         (5_000, 0, true),
         (5_000, 4_999, true),
@@ -7673,6 +7864,7 @@ fn choice_specials() {
 /// awaiting approval)
 #[test]
 fn choice_feats() {
+    approved_tests::init_stage_plugins();
     use rules::ai::choices::feats::{CLOSE_M, FAR_M, HOLD_MS};
     use sim::combat::bar::FeatLine::{self, *};
     use sim::combat::choose::{FeatSight, FeatWhy, feat_kept, feat_line, fire_reason};
@@ -7893,6 +8085,7 @@ fn choice_feats() {
 /// approval)
 #[test]
 fn choice_feat_picks() {
+    approved_tests::init_stage_plugins();
     probed("feat steering", &sim::picks_probes::steer_probes(), 1);
 }
 
@@ -7911,6 +8104,7 @@ fn choice_feat_picks() {
 /// 2026-11-20, awaiting approval)
 #[test]
 fn feat_choices() {
+    approved_tests::init_stage_plugins();
     probed("feat choices", &sim::feat_choice_probes::probes(), 11);
 }
 
@@ -7930,6 +8124,7 @@ fn feat_choices() {
 /// approval)
 #[test]
 fn special_choices() {
+    approved_tests::init_stage_plugins();
     probed("special choices", &sim::special_choice_probes::probes(), 15);
 }
 
@@ -7940,6 +8135,7 @@ fn special_choices() {
 /// approval).
 #[test]
 fn intense_fights() {
+    approved_tests::init_stage_plugins();
     use rules::ai::choices::{INTENSE_HOLD_MS, KEEP_ITEMS};
     use sim::combat::choose::{Member, held_until, intense, intense_now, may_spend};
     let at = |level: u8, health: f32, boss: bool| Member {
@@ -8009,6 +8205,7 @@ fn intense_fights() {
 /// approval).
 #[test]
 fn worn_items_activate() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::made::{Files, gff, node};
     use asset_odyssey::module::Source;
     use fmt_odyssey::ResType;
@@ -8104,6 +8301,7 @@ fn worn_items_activate() {
 /// lasting; TSL's upgrade slots; the encodings. The sim alone, no install.
 #[test]
 fn item_properties() {
+    approved_tests::init_stage_plugins();
     probed("item properties", &sim::inventory::probes::probes(), 30);
 }
 
@@ -8135,6 +8333,7 @@ fn item_properties() {
 /// and Bao-Dur's Remote, added 2026-12-02); the sim alone.
 #[test]
 fn switch_player_character() {
+    approved_tests::init_stage_plugins();
     probed("switch", &sim::switch::probes(), 31);
 }
 
@@ -8143,6 +8342,7 @@ fn switch_player_character() {
 /// module); no install.
 #[test]
 fn encounters_count_drivers() {
+    approved_tests::init_stage_plugins();
     probed("scaling", &sim::scaling::probes(), 12);
     probed("encounter count", &session::encounters::probes(), 3);
 }
@@ -8155,6 +8355,7 @@ fn encounters_count_drivers() {
 /// its executable does (the first row of a name decides).
 #[test]
 fn kill_xp_tables() {
+    approved_tests::init_stage_plugins();
     probed("kill xp tables", &session::journal::probes(), 6);
 }
 
@@ -8169,6 +8370,7 @@ fn kill_xp_tables() {
 /// approval.
 #[test]
 fn minigame_coop() {
+    approved_tests::init_stage_plugins();
     probed("minigame", &sim::minigame::probes::probes(), 16);
 }
 
@@ -8186,6 +8388,7 @@ fn minigame_coop() {
 /// pad reach reads every reach as 0.
 #[test]
 fn minigame_swoop() {
+    approved_tests::init_stage_plugins();
     probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 10);
 }
 
@@ -8202,6 +8405,7 @@ fn minigame_swoop() {
 /// end; the sim alone.
 #[test]
 fn galaxy_and_end() {
+    approved_tests::init_stage_plugins();
     probed("galaxy and end", &sim::galaxy::probes(), 9);
 }
 
@@ -8219,6 +8423,7 @@ fn galaxy_and_end() {
 /// settling as decided; no install.
 #[test]
 fn pazaak() {
+    approved_tests::init_stage_plugins();
     probed("pazaak", &sim::pazaak::probes::probes(), 21);
 }
 
@@ -8256,6 +8461,7 @@ fn pazaak() {
 /// Kill.
 #[test]
 fn feats() {
+    approved_tests::init_stage_plugins();
     probed("feats", &sim::feats::probes(), 20);
 }
 
@@ -8266,6 +8472,7 @@ fn feats() {
 /// `saves::refusal_probes` (what refuses a save) and `saves::story_probes` (a save's story by name, its roster module, a JSON round trip, a slot write with `story.json`, a missing one read as none, a companion who joined and left keeping her items in the story, one who never joined none, an item the module lacks restored from the install's lookup, else lost, the story restored and written again equal but for what each case names as lost, spec 4c, and placements alike told apart by the story's roster, here and in a module left, when a placement is inserted before them, and what story schema 2 added: the party table's settings, the companion played, the puppets, the characters' locals and unspent skill points, the module's and area's locals, the creatures moved, hurt or given a faction, the triggers, the spawn scripts not run again over a module resumed while its load script runs, the arrival at a waypoint, and a story of schema 1 read and restored, and the module objects it keeps: what containers and stores hold, the encounters, the objects scripts made, and the locals of creatures in a module left, here and on the next arrival in a module left, a companion the module places kept as one creature, and a story written before the module objects were kept read and restored, and the flags scripts set on creatures and characters (Min1HP, Plot, IsDestroyable, Commandable, Listening, NotReorienting, ForceAlwaysUpdat and WillNotRender): kept and restored where kjk keeps each one, for a creature placement placed hurt, a creature a script made, the player's character and the companion in the party, Min1HP and Plot for the companion away from the party, the flags the scripts' state keeps for a creature a script made in a module left, a line naming Min1HP when such a creature had it, and a story written before the flags were kept read and restored, added 2026-12-13, awaiting approval); no install.
 #[test]
 fn save_copy_round_trip() {
+    approved_tests::init_stage_plugins();
     probed("save copies", &saves::copies::probes(), 12);
     probed("save refusals", &saves::refusal_probes(), 14);
     probed("save story", &saves::story_probes(), 35);
@@ -8278,6 +8485,7 @@ fn save_copy_round_trip() {
 #[cfg(feature = "editor")]
 #[test]
 fn save_edits() {
+    approved_tests::init_stage_plugins();
     probed("save edits", &edit::probes::all(), 31);
     probed("save editor", &save_editor::probes::all(), 0);
 }
@@ -8292,6 +8500,7 @@ fn save_edits() {
 /// (and failing without the entry or when its story restore lost something), the table printed, a slot written only under a plain name, a panicking save a FAIL row among the others; no install.
 #[test]
 fn save_safety() {
+    approved_tests::init_stage_plugins();
     probed("save safety", &saves::safety_probes(), 13);
     probed("save corpus", &saves::corpus_probes(), 7);
 }
@@ -8305,6 +8514,7 @@ fn save_safety() {
 /// No install is needed.
 #[test]
 fn startup_files() {
+    approved_tests::init_stage_plugins();
     probed("startup files", &saves::startup_probes(), 4);
 }
 
@@ -8317,6 +8527,7 @@ fn startup_files() {
 /// install is needed.
 #[test]
 fn checkpoint_saves_without_test_aids() {
+    approved_tests::init_stage_plugins();
     probed("checkpoint saves", &saves::checkpoint_probes(), 3);
 }
 
@@ -8326,6 +8537,7 @@ fn checkpoint_saves_without_test_aids() {
 /// empty one is refused, and a replay may skip the data check; no install.
 #[test]
 fn flight_recorder() {
+    approved_tests::init_stage_plugins();
     probed("flight", &sim::flight::probes(), 6);
 }
 
@@ -8335,6 +8547,7 @@ fn flight_recorder() {
 /// refused, the host's caps.
 #[test]
 fn save_copy_parts() {
+    approved_tests::init_stage_plugins();
     probed(
         "save copy parts",
         &net_checks(net::session::probes::copy_probes()),
@@ -8350,6 +8563,7 @@ fn save_copy_parts() {
 /// once.
 #[test]
 fn coop_lobby_wire() {
+    approved_tests::init_stage_plugins();
     probed(
         "lobby wire",
         &net_checks(net::session::lobby_probes::probes()),
@@ -8394,6 +8608,7 @@ fn net_checks(probes: net::probes::Probes) -> Vec<(String, Result<String, String
 /// an install, as it does when the module fails to load, reaches the host.
 #[test]
 fn net_core() {
+    approved_tests::init_stage_plugins();
     for (name, run) in net::probes::groups() {
         probed(name, &net_checks(run()), 1);
     }
@@ -8408,6 +8623,7 @@ fn net_core() {
 /// another snapshot. (`kjk net codec` adds 8 seats and KOTOR's walk.)
 #[test]
 fn net_codec() {
+    approved_tests::init_stage_plugins();
     use net::codec::{CLIENT_RING, probes};
     let synthetic = probes::synthetic();
     let checks: Vec<(String, Result<String, String>)> = synthetic
@@ -8492,6 +8708,7 @@ const OWN_SESSION_TESTS: [&str; 7] = [
 /// none panicking.
 #[test]
 fn net_sessions() {
+    approved_tests::init_stage_plugins();
     use net::session::sessions;
     let played: Vec<sessions::Session> = sessions::determinism(1)
         .into_iter()
@@ -8524,6 +8741,7 @@ fn net_sessions() {
 /// checks are.
 #[test]
 fn net_rewinds() {
+    approved_tests::init_stage_plugins();
     use net::session::sessions;
     let played: Vec<sessions::Session> = sessions::determinism(1)
         .into_iter()
@@ -8587,6 +8805,7 @@ fn session_passes(name: &str) -> (net::session::probes::Report, Vec<String>) {
 /// whole and plays on, exact and predicted, its clocks settled.
 #[test]
 fn reload_in_place() {
+    approved_tests::init_stage_plugins();
     let (report, names) = session_passes("reload");
     assert_eq!(report.reloads, 1, "one reload");
     for index in 0..report.clients.len() {
@@ -8600,6 +8819,7 @@ fn reload_in_place() {
 /// again, exact and predicted, its clocks settled.
 #[test]
 fn hold_and_resume() {
+    approved_tests::init_stage_plugins();
     let (report, names) = session_passes("hold");
     for index in 0..report.clients.len() {
         let held = format!("client {index} held and started again");
@@ -8612,9 +8832,10 @@ fn hold_and_resume() {
 /// identically to a fresh `SimWorld::from_snapshot`.
 #[test]
 fn restore_from_matches_from_snapshot() {
+    approved_tests::init_stage_plugins();
     let setup = sim::determinism::Setup::pinned();
-    let arena = sim::Level::arena();
-    let proving = sim::determinism::proving_ground();
+    let arena = approved_tests::arena();
+    let proving = approved_tests::proving_ground();
     let mut live = sim::SimWorld::new(setup.world, arena.clone()).expect("arena world");
 
     let step_firing = |world: &mut sim::SimWorld, count: u64| {
@@ -8785,6 +9006,7 @@ fn restore_from_matches_from_snapshot() {
 /// fit in a single MTU datagram.
 #[test]
 fn net_bandwidth_budget() {
+    approved_tests::init_stage_plugins();
     use net::session::probes;
     use net::session::sessions;
     let lan = sessions::determinism(1)
@@ -8906,6 +9128,7 @@ fn net_bandwidth_budget() {
 /// snapshots, and stay within downlink budget.
 #[test]
 fn session_64p_battle() {
+    approved_tests::init_stage_plugins();
     use net::session::probes;
     use net::session::sessions;
     let lan = sessions::determinism(1)
@@ -9015,6 +9238,7 @@ fn session_64p_battle() {
 /// `sim::player_probes`, no install.
 #[test]
 fn player_creation() {
+    approved_tests::init_stage_plugins();
     probed("creation", &sim::player_probes::creation(), 13);
 }
 
@@ -9024,6 +9248,7 @@ fn player_creation() {
 /// no install.
 #[test]
 fn player_levels_told() {
+    approved_tests::init_stage_plugins();
     probed("levels told", &sim::player_probes::levels_told(), 1);
     probed(
         "multiclass outside the party",
@@ -9039,6 +9264,7 @@ fn player_levels_told() {
 /// 2026-11-12).
 #[test]
 fn multiclass_and_bench_scripts() {
+    approved_tests::init_stage_plugins();
     probed("class at once", &sim::player_probes::class_at_once(), 1);
     probed("bench holds", &sim::player_probes::bench_holds(), 1);
 }
@@ -9049,6 +9275,7 @@ fn multiclass_and_bench_scripts() {
 /// it keep the persona. `sim::player_probes`, no install.
 #[test]
 fn player_persona_scripts() {
+    approved_tests::init_stage_plugins();
     probed("persona", &sim::player_probes::persona_scripts(), 4);
 }
 
@@ -9061,6 +9288,7 @@ fn player_persona_scripts() {
 /// and `pfbbm`.
 #[test]
 fn body_dressed_by_armour() {
+    approved_tests::init_stage_plugins();
     probed("dressing", &sim::player_probes::dressing(), 4);
     let discovery = discovery();
     if discovery.get(vfs::Game::Kotor1).is_none() {
@@ -9110,6 +9338,7 @@ fn body_dressed_by_armour() {
 /// 2026-11-12).
 #[test]
 fn armour_body_from_base_item() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::module::Source;
     use fmt_odyssey::ResType;
     use fmt_odyssey::gff::{Gff, GffValue};
@@ -9179,6 +9408,7 @@ fn armour_body_from_base_item() {
 /// wears `pmbim` (proposed and approved 2026-11-13, issue 368).
 #[test]
 fn tsl_armour_body_letters() {
+    approved_tests::init_stage_plugins();
     let discovery = discovery();
     if discovery.get(vfs::Game::Kotor2).is_none() {
         println!("TSL's armour skipped: no KOTOR 2 install (set KJK_KOTOR2 in .env)");
@@ -9218,6 +9448,7 @@ fn tsl_armour_body_letters() {
 /// and row 669 follow `modela = &638` and wear `pfbnm`.
 #[test]
 fn tsl_appearance_redirects() {
+    approved_tests::init_stage_plugins();
     let discovery = discovery();
     if discovery.get(vfs::Game::Kotor2).is_none() {
         println!("TSL's redirects skipped: no KOTOR 2 install (set KJK_KOTOR2 in .env)");
@@ -9262,6 +9493,7 @@ fn tsl_appearance_redirects() {
 /// `p_handmaidenba` (proposed 2026-11-22).
 #[test]
 fn tsl_sisters_made_dressed() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::creature::{Dressing, resolve_dressed, resolve_with};
     let discovery = discovery();
     if discovery.get(vfs::Game::Kotor2).is_none() {
@@ -9301,6 +9533,7 @@ fn tsl_sisters_made_dressed() {
 /// 2026-11-19, issue 569).
 #[test]
 fn off_hand_rifle_not_held() {
+    approved_tests::init_stage_plugins();
     let discovery = discovery();
     if discovery.get(vfs::Game::Kotor1).is_none() {
         println!("K1's Mandalorian skipped: no KOTOR install (set KJK_KOTOR1 in .env)");
@@ -9321,6 +9554,7 @@ fn off_hand_rifle_not_held() {
 /// and approved 2026-11-12).
 #[test]
 fn reference_nodes_carry_their_models() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::model::ModelIr;
     use fmt_odyssey::mdl::{Face, Mesh, Model, Node, Reference};
 
@@ -9446,6 +9680,7 @@ fn reference_nodes_carry_their_models() {
 /// after them. No installs (proposed and approved 2026-11-15).
 #[test]
 fn unknown_model_nodes_read_plain() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::mdl::Model;
 
     const NODE: usize = 80;
@@ -9546,6 +9781,7 @@ fn unknown_model_nodes_read_plain() {
 /// 2026-11-10, not yet approved).
 #[test]
 fn creature_env_maps() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::creature::EnvMap;
     let named = |name: &str| EnvMap::Named(name.to_string());
     for (cell, area, map) in [
@@ -9602,6 +9838,7 @@ fn creature_env_maps() {
 /// rows with their reasons, and a damaged table never panics.
 #[test]
 fn commands() {
+    approved_tests::init_stage_plugins();
     probed("commands", &commands::probes::probes(), 16);
 }
 
@@ -9609,6 +9846,7 @@ fn commands() {
 /// table of commands.
 #[test]
 fn console_page() {
+    approved_tests::init_stage_plugins();
     let root = approved_tests::workspace();
     let page =
         std::fs::read_to_string(root.join("docs/CONSOLE.md")).unwrap_or_else(|_| String::new());
@@ -9627,6 +9865,7 @@ fn console_page() {
 /// installed, names a row and a column its table has.
 #[test]
 fn rulebook() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::twoda::TwoDa;
     let change = rules::TableChange {
         game: "k1",
@@ -9710,6 +9949,7 @@ fn rulebook() {
 /// (docs/superpowers/specs/2026-10-28-save-migrations-design.md, 2a).
 #[test]
 fn old_saves_load() {
+    approved_tests::init_stage_plugins();
     let dir = approved_tests::workspace().join(sim::fixtures::DIR);
     let (level, sink) = sim::fixtures::kitchen_sink();
     let set = |fields: &[&'static str]| {
@@ -9854,6 +10094,7 @@ fn old_saves_load() {
 /// (docs/superpowers/specs/2026-10-28-save-migrations-design.md, 3b).
 #[test]
 fn stale_stamps_load() {
+    approved_tests::init_stage_plugins();
     let dir = approved_tests::workspace().join(sim::fixtures::DIR);
     let (level, left) = (sim::fixtures::kitchen_sink().0, sim::fixtures::left());
     let stale = |digest: &mut [u8; 32]| digest.iter_mut().for_each(|byte| *byte = !*byte);
@@ -9928,6 +10169,7 @@ fn stale_stamps_load() {
 /// ordered named versions (`sim::since`).
 #[test]
 fn bump_files() {
+    approved_tests::init_stage_plugins();
     let cases: &[(&str, &str, Result<(), &str>)] = &[
         (
             "ok.toml",
@@ -9997,6 +10239,7 @@ fn bump_files() {
 /// A branch numbers `main`'s first and its own after, as its merge will.
 #[test]
 fn bump_files_numbered_as_they_reached_main() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-bumps-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join(bumps::DIR)).expect("a temp dir");
@@ -10073,6 +10316,7 @@ fn bump_files_numbered_as_they_reached_main() {
 #[cfg(unix)]
 #[test]
 fn dir_index_follows_links() {
+    approved_tests::init_stage_plugins();
     use std::os::unix::fs::symlink;
     use vfs::DirIndex;
 
@@ -10117,8 +10361,10 @@ fn dir_index_follows_links() {
 /// The stance sets' sim rules on the made-up skeleton (`kjk sim probes --only "stance sets"`).
 #[test]
 fn stance_sets_sim() {
+    approved_tests::init_stage_plugins();
     let failed: Vec<String> = sim::trace::stance_probes::probes()
         .into_iter()
+        .chain(combat_action::sabers::probes::stance_probes())
         .filter_map(|(name, found)| found.err().map(|why| format!("{name}: {why}")))
         .collect();
     assert!(failed.is_empty(), "{failed:#?}");
@@ -10128,6 +10374,7 @@ fn stance_sets_sim() {
 /// (`kjk_game::stance_sets::probes`). Needs `--features rig`; no installs.
 #[test]
 fn stance_sets_table() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("stance_sets_table skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
@@ -10139,6 +10386,7 @@ fn stance_sets_table() {
 /// refusal carries at most 32 sets with names of at most 24 bytes. No installs.
 #[test]
 fn stance_sets_coop() {
+    approved_tests::init_stage_plugins();
     use net::wire::{
         Credentials, GameFingerprint, MAX_STANCE_NAME, MAX_STANCE_SETS, Reader, Refusal,
         STANCE_GAME,
@@ -10148,6 +10396,7 @@ fn stance_sets_coop() {
     let credentials = |digest: Option<[u8; 32]>| Credentials {
         build: "build".to_string(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: digest
             .map(|digest| GameFingerprint {
@@ -10308,6 +10557,7 @@ fn stance_sets_coop() {
 /// encrypted. (proposed 2026-11-16)
 #[test]
 fn original_warp_list_found() {
+    approved_tests::init_stage_plugins();
     let discovery = discovery();
     let mut checked = 0;
     for (game, mac_program, windows_program) in [
@@ -10564,6 +10814,7 @@ const PREPASS_READS: [&str; 6] = [
 /// Proposed 2026-11-18, awaiting approval.
 #[test]
 fn prepass_readers_declared() {
+    approved_tests::init_stage_plugins();
     fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("the game's sources") {
             let path = entry.expect("an entry").path();
@@ -10616,6 +10867,7 @@ fn prepass_readers_declared() {
 /// `dialogfont10x10a`) and `fnt_console` stay untouched.
 #[test]
 fn small_fonts_keep_non_ascii_names() {
+    approved_tests::init_stage_plugins();
     use ui::draw::{Sizing, SmallFonts, Textures};
     use ui::skin::Source;
 
@@ -10718,6 +10970,7 @@ fn small_fonts_keep_non_ascii_names() {
 /// phantom rest offset during JA poses.
 #[test]
 fn ported_armor_ankle_bind_rotation() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("ported_armor_ankle_bind_rotation skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -10729,6 +10982,7 @@ fn ported_armor_ankle_bind_rotation() {
 /// `rfoot_g`/`lfoot_g` level instead of rolling boots onto their outer edges.
 #[test]
 fn ja_splayed_base_pose_feet_stay_level() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("ja_splayed_base_pose_feet_stay_level skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -10741,6 +10995,7 @@ fn ja_splayed_base_pose_feet_stay_level() {
 /// authored normals untouched.
 #[test]
 fn model_ir_repairs_zero_vertex_normals() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::model::ModelIr;
     use fmt_odyssey::mdl::{Face, Mesh, Model, Node};
 
@@ -10950,6 +11205,7 @@ fn write_synthetic_tlk(path: &std::path::Path, entries: &[&str]) {
 /// leaving K1 mod scripts untouched.
 #[test]
 fn lent_effect_icons_preserve_k1_mod_rows_and_remap() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::ResType;
     use fmt_odyssey::ncs::{Const, Op};
     use script_ncs::probes::Asm;
@@ -11110,7 +11366,7 @@ object GetFirstPC();
     let catalog = script_ncs::Catalog::parse(catalog_src).expect("catalog");
     let library = sim::script::Library::new(catalog, scripts, sim::script::Talents::default())
         .with_lent_icons(icon_map, canonical);
-    let level = sim::determinism::proving_ground().with_scripts(library);
+    let level = approved_tests::proving_ground().with_scripts(library);
     let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level).expect("sim world");
     let mut tick = 0u64;
     let mut step_once = |world: &mut sim::SimWorld| {
@@ -11175,6 +11431,7 @@ object GetFirstPC();
 /// prerequisites referencing it to K1's mod row.
 #[test]
 fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::ResType;
     use fmt_odyssey::ncs::Op;
     use script_ncs::probes::Asm;
@@ -11378,6 +11635,7 @@ fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
 /// (proposed 2026-11-19)
 #[test]
 fn loose_bones() {
+    approved_tests::init_stage_plugins();
     use asset_ja::loose;
     use asset_odyssey::model::ModelIr;
 
@@ -11954,6 +12212,7 @@ pmbnm
 
 #[test]
 fn cut_clip_separates_body_29_from_camera_39() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::dlg::{camera_cut_clip, cut_clip};
     assert_eq!(cut_clip(1028), Some(("cut029".into(), false)));
     assert_eq!(cut_clip(1228), Some(("cut029w".into(), false)));
@@ -11969,6 +12228,7 @@ fn cut_clip_separates_body_29_from_camera_39() {
 
 #[test]
 fn airborne_shotgun_spread_stays_fixed() {
+    approved_tests::init_stage_plugins();
     probed(
         "airborne shotgun spread",
         &sim::bloom_shot_probes::airborne_shotgun_spread_probes(),
@@ -11978,6 +12238,7 @@ fn airborne_shotgun_spread_stays_fixed() {
 
 #[test]
 fn back_attack_hostile_only() {
+    approved_tests::init_stage_plugins();
     probed(
         "back attack hostile only",
         &sim::talk_end_probes::back_attack_hostile_only_probes(),
@@ -11987,6 +12248,7 @@ fn back_attack_hostile_only() {
 
 #[test]
 fn blackout_gap_holds_attacks() {
+    approved_tests::init_stage_plugins();
     probed(
         "blackout gap holds attacks",
         &sim::talk_end_probes::blackout_holds_attack_probes(),
@@ -11996,6 +12258,7 @@ fn blackout_gap_holds_attacks() {
 
 #[test]
 fn key_required_unlock_action() {
+    approved_tests::init_stage_plugins();
     probed(
         "key required unlock action",
         &sim::uses::key_required_unlock_action_probes(),
@@ -12005,6 +12268,7 @@ fn key_required_unlock_action() {
 
 #[test]
 fn door_opening_blocks_until_clear() {
+    approved_tests::init_stage_plugins();
     probed(
         "door opening blocks until clear",
         &sim::uses::door_opening_blocks_probes(),
@@ -12014,6 +12278,7 @@ fn door_opening_blocks_until_clear() {
 
 #[test]
 fn seen_templates_persist_after_loss() {
+    approved_tests::init_stage_plugins();
     probed(
         "seen templates persist after loss",
         &sim::inventory::probes::seen_templates_probes(),
@@ -12023,6 +12288,7 @@ fn seen_templates_persist_after_loss() {
 
 #[test]
 fn single_player_pick_records_reply() {
+    approved_tests::init_stage_plugins();
     probed(
         "single player pick records reply",
         &sim::talk_end_probes::single_player_pick_records_reply_probes(),
@@ -12032,6 +12298,7 @@ fn single_player_pick_records_reply() {
 
 #[test]
 fn picked_reply_survives_recording() {
+    approved_tests::init_stage_plugins();
     probed(
         "picked reply survives recording",
         &sim::talk_end_probes::picked_reply_survives_recording_probes(),
@@ -12041,6 +12308,7 @@ fn picked_reply_survives_recording() {
 
 #[test]
 fn current_planet_travel_refused() {
+    approved_tests::init_stage_plugins();
     probed(
         "current planet travel refused",
         &sim::galaxy::current_planet_travel_refused_probes(),
@@ -12050,6 +12318,7 @@ fn current_planet_travel_refused() {
 
 #[test]
 fn scripted_attack_damaged_during_held() {
+    approved_tests::init_stage_plugins();
     probed(
         "scripted attack damaged during held",
         &sim::held_probes::scripted_attack_damaged_during_held_probes(),
@@ -12059,6 +12328,7 @@ fn scripted_attack_damaged_during_held() {
 
 #[test]
 fn companion_door_walk_during_held() {
+    approved_tests::init_stage_plugins();
     probed(
         "companion door walk during held",
         &sim::uses::companion_door_walk_during_held_probes(),
@@ -12068,6 +12338,7 @@ fn companion_door_walk_during_held() {
 
 #[test]
 fn zero_reply_dlg_barks_without_entering_conversation() {
+    approved_tests::init_stage_plugins();
     probed(
         "zero reply dlg barks without entering conversation",
         &sim::talk_end_probes::zero_reply_dlg_barks_without_entering_conversation_probes(),
@@ -12077,6 +12348,7 @@ fn zero_reply_dlg_barks_without_entering_conversation() {
 
 #[test]
 fn departing_object_dropped_from_stash() {
+    approved_tests::init_stage_plugins();
     probed(
         "departing object dropped from stash",
         &sim::destroys::departing_object_dropped_from_stash_probes(),
@@ -12086,12 +12358,14 @@ fn departing_object_dropped_from_stash() {
 
 #[test]
 fn range_falloff_uses_inverse_distance_curve() {
+    approved_tests::init_stage_plugins();
     probed("range falloff", &audio::probes::range_falloff_probes(), 1);
 }
 
 #[test]
 fn shotgun_aim_and_crouch_narrow_pellets_while_jump_adds_sway() {
-    use sim::combat::bloom::shot_spread_and_sway_with_rules;
+    approved_tests::init_stage_plugins();
+    use combat_action::fire::bloom::shot_spread_and_sway_with_rules;
     use sim::combat::sheet::Blaster;
     use sim::combat::specials::Shooting;
     use sim::combat::weapons::primary;
@@ -12174,6 +12448,7 @@ fn shotgun_aim_and_crouch_narrow_pellets_while_jump_adds_sway() {
 
 #[test]
 fn door_zero_open_ms_does_not_block() {
+    approved_tests::init_stage_plugins();
     let door = sim::ObjectState {
         state: 1,
         opening_ms: 0,
@@ -12191,6 +12466,7 @@ fn door_zero_open_ms_does_not_block() {
 
 #[test]
 fn dual_wield_baton_hits() {
+    approved_tests::init_stage_plugins();
     probed(
         "dual wield baton hits",
         &sim::strikes::dual_wield_baton_probes(),
@@ -12200,6 +12476,7 @@ fn dual_wield_baton_hits() {
 
 #[test]
 fn covers_world_distinguishes_opaque_menus_popups_and_quiet_screens() {
+    approved_tests::init_stage_plugins();
     use std::sync::Arc;
 
     use fmt_odyssey::gui::{Gui, Rect};
@@ -12314,6 +12591,7 @@ fn covers_world_distinguishes_opaque_menus_popups_and_quiet_screens() {
 /// bytes, are then stepped for three seconds and must stay equal.
 #[test]
 fn streams_survive_a_snapshot() {
+    approved_tests::init_stage_plugins();
     use sim::combat::force::{Flow, ForceState};
 
     const EVERY_MS: u64 = 250;
@@ -12401,7 +12679,7 @@ fn streams_survive_a_snapshot() {
     ];
 
     let setup = Setup::pinned();
-    let arena = sim::Level::arena();
+    let arena = approved_tests::arena();
     let base = sim::SimWorld::new(setup.world, arena.clone())
         .expect("an arena world")
         .snapshot();
@@ -12480,6 +12758,7 @@ fn streams_survive_a_snapshot() {
 /// 2026-12-06, awaiting approval).
 #[test]
 fn bowtie_trigger_outline() {
+    approved_tests::init_stage_plugins();
     use sim::module::inside_outline;
     // Pattern 1: edges (1,2) and (3,0) cross (Z-order: TL, TR, BL, BR).
     let z_quad = [
@@ -12537,6 +12816,7 @@ fn bowtie_trigger_outline() {
 /// 2026-12-06, awaiting approval).
 #[test]
 fn static_door_leads_out_only_when_open() {
+    approved_tests::init_stage_plugins();
     probed(
         "static door leads out only when open",
         &sim::talk_end_probes::static_door_leads_out_only_when_open_probes(),
@@ -12553,6 +12833,7 @@ fn static_door_leads_out_only_when_open() {
 /// 2026-12-06, awaiting approval).
 #[test]
 fn computer_terminal_unvoiced_replies_immediate() {
+    approved_tests::init_stage_plugins();
     probed(
         "computer terminal unvoiced replies immediate",
         &sim::talk_end_probes::computer_terminal_unvoiced_replies_immediate_probes(),
@@ -12573,6 +12854,7 @@ fn computer_terminal_unvoiced_replies_immediate() {
 /// Proposed 2026-12-07, changed 2026-12-12 for https://github.com/kjk-engine/kjk/issues/1187, approved 2026-12-12.
 #[test]
 fn rigid_rest_keys_hold_only_rigid_nodes() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::anim::{AnimationIr, NodeTrack, clip_holding_rigid_rest, rigid_rest_turns};
     use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
 
@@ -12732,6 +13014,7 @@ fn rigid_rest_keys_hold_only_rigid_nodes() {
 /// No installs (proposed 2026-12-07, awaiting approval).
 #[test]
 fn skin_normalizes_sub_unit_and_zero_vertex_weights() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::model::ModelIr;
     use fmt_odyssey::mdl::{Face, Mesh, Model, Node, Skin};
 
@@ -12825,6 +13108,7 @@ fn skin_normalizes_sub_unit_and_zero_vertex_weights() {
 #[cfg(feature = "rig")]
 #[test]
 fn frame_gen_gate_rules() {
+    approved_tests::init_stage_plugins();
     use kjk_game::frame_gen::{FgFrameAction, GateInputs, evaluate_gate};
 
     let steady = GateInputs {
@@ -13039,6 +13323,7 @@ fn frame_gen_gate_rules() {
 #[cfg(feature = "rig")]
 #[test]
 fn frame_gen_mode_and_pacing_rate() {
+    approved_tests::init_stage_plugins();
     use kjk_game::display::{Display, paced_rate_for_fg};
     use kjk_game::frame_gen::FrameGenMode;
 
@@ -13076,6 +13361,7 @@ fn frame_gen_mode_and_pacing_rate() {
 /// plain-English player text and clean `ViewModel` defaults.
 #[test]
 fn frame_gen_ui_options_smoke() {
+    approved_tests::init_stage_plugins();
     use ui::vm::ViewModel;
 
     let mut vm = ViewModel::default();
@@ -13100,6 +13386,7 @@ fn frame_gen_ui_options_smoke() {
 /// 5. Matching humanoid control still passes (Visas).
 #[test]
 fn borrowed_clip_rigid_mesh_compatibility() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::anim::{
         AnimationIr, NodeTrack, clip_avoids_nodes, clip_fits_model, clip_without_node_orientations,
         unsafe_rigid_nodes,
@@ -13413,11 +13700,13 @@ fn borrowed_clip_rigid_mesh_compatibility() {
 /// directional side-switch guard delay.
 #[test]
 fn saber_combat_overhaul() {
-    use sim::combat::pace::{self, Tier};
-    use sim::combat::saber::clash::{self, Fencer};
-    use sim::combat::saber::defence;
-    use sim::combat::saber::duel::blade_in_front;
-    use sim::combat::saber::duel::exchange::{self, Guard, PLAIN_BLOCK_COST, Side, Took};
+    approved_tests::init_stage_plugins();
+    use combat_action::mind::pace;
+    use combat_action::sabers::clash::{self, Fencer};
+    use combat_action::sabers::defence;
+    use combat_action::sabers::duel_rules::blade_in_front;
+    use combat_action::sabers::exchange::{self, Guard, PLAIN_BLOCK_COST, Side, Took};
+    use sim::combat::pace::Tier;
     use sim::combat::saber::{Blocked, Kit, Move, SaberState, Style};
     use sim::motion::MotionState;
     use sim::rng::SimRng;
@@ -13722,6 +14011,7 @@ fn saber_combat_overhaul() {
 /// Proposed 2026-12-13, awaiting approval.
 #[test]
 fn every_shader_listed_for_the_bounds_checks() {
+    approved_tests::init_stage_plugins();
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../game/src");
     let checks = std::fs::read_to_string(src.join("shader_checks.rs")).expect("shader_checks.rs");
     let mut missing: Vec<String> = std::fs::read_dir(&src)

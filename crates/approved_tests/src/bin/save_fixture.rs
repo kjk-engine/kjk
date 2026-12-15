@@ -3,6 +3,7 @@
 //! pin` runs when a stored format moves (`bumps/README.md`).
 
 fn main() {
+    approved_tests::init_stage_plugins();
     let root = approved_tests::workspace();
     let root = root.canonicalize().unwrap_or(root);
     let dir = root.join(sim::fixtures::DIR);

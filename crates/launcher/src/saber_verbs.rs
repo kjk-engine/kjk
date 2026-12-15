@@ -152,6 +152,7 @@ impl<'a> Duel<'a> {
             id: sim::SimId(0),
             moves: sim::hooks::MoveSite::none(),
             motion_out: None,
+            action: Some(&combat_action::motion::ActionMotionDriver),
         };
         motion::move_body(
             &mut self.ps,
@@ -1455,7 +1456,7 @@ fn coverage(anims: &AnimTable, report: &mut Report) {
     let missing: Vec<&str> = Anim::ALL
         .iter()
         .filter(|anim| anim.index() >= Anim::BOTH_SABERFAST_STANCE.index())
-        .filter(|anim| !sim::combat::saber::lock::NEVER_PLAYED.contains(anim))
+        .filter(|anim| !combat_action::sabers::lock::NEVER_PLAYED.contains(anim))
         .filter(|anim| anims.get(**anim).frames == 0)
         .map(|anim| anim.name())
         .collect();
