@@ -1158,21 +1158,19 @@ impl PipelineCache {
     /// queue (`reload_report`), and gives back its line when it ends.
     fn follow_reload(&mut self) -> Option<(String, std::time::Instant)> {
         let pipelines = &self.pipelines;
-        let step = reload_report::Reload::follow(
-            &mut self.reload,
-            |id| {
-                matches!(
-                    pipelines[id].state,
-                    CachedPipelineState::Queued
-                        | CachedPipelineState::Creating(_)
-                        | CachedPipelineState::Err(
-                            ShaderCacheError::ShaderNotLoaded(_)
-                                | ShaderCacheError::ShaderImportNotYetAvailable
-                        )
-                )
-            },
-            |id| matches!(pipelines[id].state, CachedPipelineState::Err(_)),
-        );
+        let step = reload_report::Reload::follow(&mut self.reload, |id| {
+            match pipelines[id].state {
+                CachedPipelineState::Queued | CachedPipelineState::Creating(_) => {
+                    reload_report::Progress::Creating
+                }
+                CachedPipelineState::Err(
+                    ShaderCacheError::ShaderNotLoaded(_)
+                    | ShaderCacheError::ShaderImportNotYetAvailable,
+                ) => reload_report::Progress::WaitingForShader,
+                CachedPipelineState::Err(_) => reload_report::Progress::Failed,
+                CachedPipelineState::Ok(_) => reload_report::Progress::Ready,
+            }
+        });
         match step {
             reload_report::Step::Waiting => None,
             // Every pipeline of the reload is ready: the new ones draw from
