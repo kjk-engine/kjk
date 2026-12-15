@@ -33,8 +33,8 @@ struct Costs {
     naga_us: AtomicU64,
     driver_us: AtomicU64,
     driver_pipelines: AtomicU32,
-    longest_us: AtomicU64,
-    longest: Mutex<String>,
+    /// The longest pipeline creation: its time and its label.
+    longest: Mutex<(u64, String)>,
 }
 
 /// Where a reload is, as `Reload::follow` says each frame.
@@ -82,12 +82,27 @@ pub fn note_shader_file(name: &str, written: SystemTime) {
         .push((name.to_owned(), late));
 }
 
+/// Whether the file `name` that the program noticed is the shader at
+/// `path`.
+fn is_file_of(name: &str, path: &str) -> bool {
+    path == name || path.strip_suffix(name).is_some_and(|rest| rest.ends_with('/'))
+}
+
+/// Takes the files noticed that are the shader at `path`.
+fn take_noticed(path: &str) -> Vec<(String, Option<Duration>)> {
+    let mut noticed = NOTICED.lock().unwrap_or_else(PoisonError::into_inner);
+    let (taken, kept) = core::mem::take(&mut *noticed)
+        .into_iter()
+        .partition(|(name, _)| is_file_of(name, path));
+    *noticed = kept;
+    taken
+}
+
 /// Writes a line when a changed shader file replaced the shader at `path`
 /// but no pipeline used a declaration that changed, so nothing is
 /// compiled again.
 pub(crate) fn nothing_queued(path: &str) {
-    let files = core::mem::take(&mut *NOTICED.lock().unwrap_or_else(PoisonError::into_inner));
-    if files.is_empty() {
+    if take_noticed(path).is_empty() {
         return;
     }
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -133,9 +148,9 @@ pub(crate) fn driver<T>(label: Option<&str>, create: impl FnOnce() -> T) -> T {
     let took = micros(started);
     costs.driver_us.fetch_add(took, Ordering::Relaxed);
     costs.driver_pipelines.fetch_add(1, Ordering::Relaxed);
-    if costs.longest_us.fetch_max(took, Ordering::Relaxed) < took {
-        *costs.longest.lock().unwrap_or_else(PoisonError::into_inner) =
-            label.unwrap_or("a pipeline without a label").to_owned();
+    let mut longest = costs.longest.lock().unwrap_or_else(PoisonError::into_inner);
+    if longest.0 < took {
+        *longest = (took, label.unwrap_or("a pipeline without a label").to_owned());
     }
     made
 }
@@ -183,9 +198,7 @@ impl Reload {
         if !reload.shaders.contains(&name) {
             reload.shaders.push(name);
         }
-        reload
-            .files
-            .append(&mut NOTICED.lock().unwrap_or_else(PoisonError::into_inner));
+        reload.files.extend(take_noticed(path));
         for id in pipelines {
             reload.pipelines.insert(id);
             reload.waiting_for_shader.remove(&id);
@@ -293,11 +306,12 @@ impl Reload {
         );
         let driver_pipelines = costs.driver_pipelines.load(Ordering::Relaxed);
         if driver_pipelines > 0 {
+            let longest = costs.longest.lock().unwrap_or_else(PoisonError::into_inner);
             line += &format!(
                 " The driver created {driver_pipelines} pipelines in {:.2} s, and the longest, {}, took {:.2} s.",
                 seconds(costs.driver_us.load(Ordering::Relaxed)),
-                costs.longest.lock().unwrap_or_else(PoisonError::into_inner),
-                seconds(costs.longest_us.load(Ordering::Relaxed)),
+                longest.1,
+                seconds(longest.0),
             );
         }
         line += &format!(
@@ -305,5 +319,18 @@ impl Reload {
             self.longest_frame.as_secs_f64()
         );
         line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_file_of;
+
+    #[test]
+    fn a_noticed_file_is_matched_to_its_shader_path() {
+        assert!(is_file_of("odyssey.wesl", "embedded://kjk/odyssey.wesl"));
+        assert!(is_file_of("lights/fitted.wesl", "embedded://kjk/lights/fitted.wesl"));
+        assert!(!is_file_of("fitted.wesl", "embedded://kjk/unfitted.wesl"));
+        assert!(!is_file_of("glow.wesl", "embedded://kjk/odyssey.wesl"));
     }
 }
