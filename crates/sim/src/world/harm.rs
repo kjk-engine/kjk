@@ -1601,10 +1601,18 @@ pub(super) fn hurt(
         {
             // Under the duel modes a blade's graze flinches by the chance
             // alone (`rules::combat::flinch::BLADE_SHARE`); JA's every blade
-            // blow flinches, and a scene plays by JA's.
+            // blow flinches, and a scene plays by JA's. For multi-swing moves
+            // whose cadence is longer than a whole roll, scale `share` by
+            // `pace(cadence_ms).max(1000)` so a full kata/spin pass counts as a
+            // real cut rather than a graze.
             let cut = match hit.source {
-                Source::Weapon { share, .. } if saber_rules.0.duel() && !scene => {
-                    share >= rulebook.combat.flinch.blade_share
+                Source::Weapon {
+                    cadence_ms, share, ..
+                } if saber_rules.0.duel() && !scene => {
+                    let effective = i64::from(share)
+                        * crate::combat::damage::pace_with_rules(cadence_ms, rulebook).max(1000)
+                        / 1000;
+                    effective >= i64::from(rulebook.combat.flinch.blade_share)
                 }
                 _ => true,
             };

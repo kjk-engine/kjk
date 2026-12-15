@@ -280,37 +280,70 @@ source = "the owner's balance, 2026-10-15"
 see = "sim::combat::saber::sweep::Contact::due_share"
 applies = ["kind:lightsaber", "kind:melee"]
 
-[sweep.pass_gap_ms]
-name = "Swing Gap"
+[sweep.pass_exit_ms]
+name = "Swing Exit Delay"
 type = "u64"
-value = 150
+value = 24
+unit = "ms"
+range = [0, 500]
+summary = "In a move of several swings, a blade counts as having left a target after {sabers.sweep.pass_exit_ms:s} without touching it. That short wait absorbs single-tick edge flicker while letting consecutive swings register promptly."
+source = "the owner's balance, 2026-12-15 (3 ticks at 125 Hz)"
+see = "combat_action::sabers::sweep::SwingActionExt::due_with_early"
+applies = ["kind:lightsaber", "kind:melee"]
+
+[sweep.pass_gap_ms]
+name = "Swing Cooldown"
+type = "u64"
+value = 100
 unit = "ms"
 range = [0, 1000]
-summary = "Some moves swing the blade through a target several times. These are the katas, the butterflies, the spins and the jump attacks of two weapons and of the double-bladed lightsaber. In these moves, each time the blade goes through a target counts as one pass. A blade that goes back into the target within {sabers.sweep.pass_gap_ms:s} of leaving it is still in the same pass."
-source = "ours; JA hits again 100 ms after a hit"
-see = "sim::combat::saber::sweep::Swing::pass_share"
+summary = "Some moves swing the blade through a target several times. These are the katas, the butterflies, the spins and the jump attacks of two weapons and of the double-bladed lightsaber. In these moves, the blade can deal damage to the same target again every {sabers.sweep.pass_gap_ms:s}, both on separate swings and while spinning continuously through the target."
+source = "the owner's balance, 2026-12-15 (JA hits again 100 ms after a hit)"
+see = "combat_action::sabers::sweep::SwingActionExt::due_with_early"
 applies = ["kind:lightsaber", "kind:melee"]
 
 [sweep.pass_blows]
 name = "Swing Damage"
 type = "u32"
-value = 1500
+value = 2000
 unit = "‰"
 range = [100, 5000]
-summary = "In a move of several swings, each pass of the blade through a target deals up to {sabers.sweep.pass_blows:pct} of the damage of an ordinary attack. This way, every swing that hits the target deals damage."
-source = "the owner's balance, 2026-11-05 (JA: every hit of a kata is a whole hit)"
-see = "sim::combat::saber::sweep::Swing::pass_share"
+summary = "In a move of several swings, each pass of the blade through a target deals up to {sabers.sweep.pass_blows:pct} of the damage of an ordinary attack. Every swing that hits the target deals damage."
+source = "the owner's balance, 2026-12-15 (JA: every hit of a kata is a whole hit)"
+see = "combat_action::sabers::sweep::SwingActionExt::pass_share"
+applies = ["kind:lightsaber", "kind:melee"]
+
+[sweep.spin_pass_blows]
+name = "Spin Swing Damage"
+type = "u32"
+value = 1400
+unit = "‰"
+range = [100, 5000]
+summary = "In a rapid spin attack (`SPINATTACK`, `SPINATTACK_DUAL`), each pass of the blade through a target deals up to {sabers.sweep.spin_pass_blows:pct} of the damage of an ordinary attack so damage stays spread across all rapid left-and-right hits while every hit still flinches."
+source = "the owner's balance, 2026-12-15 (JA: rapid multi-hit spins spread across every whirl)"
+see = "combat_action::sabers::sweep::SwingActionExt::pass_share"
 applies = ["kind:lightsaber", "kind:melee"]
 
 [sweep.several_budget]
 name = "Combo Damage Limit"
 type = "u32"
-value = 1500
+value = 2500
 unit = "‰"
 range = [1000, 5000]
-summary = "A move of several swings deals at most {sabers.sweep.several_budget:pct} of one ordinary attack's damage to each target, even when every swing hits. The extra damage makes up for the longer time the move keeps the attacker busy."
-source = "the owner's balance, 2026-11-05 (JA: katas hit harder and cost Force)"
-see = "sim::combat::saber::sweep::Swing::budget"
+summary = "A butterfly, a spin or a two-bladed jump attack deals at most {sabers.sweep.several_budget:pct} of plain swinging's damage over its length to each target. The extra damage makes up for the longer time the move keeps the attacker busy and the cost to start it."
+source = "the owner's balance, 2026-12-15 (JA: specials hit harder and cost Force)"
+see = "combat_action::sabers::sweep::SwingActionExt::budget"
+applies = ["kind:lightsaber", "kind:melee"]
+
+[sweep.kata_budget]
+name = "Kata Damage Limit"
+type = "u32"
+value = 2800
+unit = "‰"
+range = [1000, 5000]
+summary = "A kata deals at most {sabers.sweep.kata_budget:pct} of plain swinging's damage over its length to each target. The higher limit makes up for the kata's long animation and high cost."
+source = "the owner's balance, 2026-12-15 (JA: katas hit harder and cost half the bar)"
+see = "combat_action::sabers::sweep::SwingActionExt::budget"
 applies = ["kind:lightsaber", "kind:melee"]
 
 [sweep.melee_box]
