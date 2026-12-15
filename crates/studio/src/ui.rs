@@ -787,14 +787,6 @@ fn panels(
     let ctx = ctx.clone();
     let state = &mut *state;
     let ui = &mut *ui_state;
-    if !ui.fonts_set {
-        ui.fonts_set = true;
-        crate::theme::apply(&ctx);
-        match ::fonts::system() {
-            Ok(fonts) => use_fonts(&ctx, fonts),
-            Err(why) => state.say(format!("the panels' text has no font: {why}")),
-        }
-    }
     for words in std::mem::take(&mut state.pending_ui) {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         if let Err(why) = ui_command(state, ui, &words) {
@@ -825,6 +817,16 @@ fn panels(
     if pictures.panels_hidden() {
         ctx.request_repaint();
         return;
+    }
+    // The fonts are loaded for the first frame that draws a panel, so a
+    // run that only takes a picture of the view never loads them.
+    if !ui.fonts_set {
+        ui.fonts_set = true;
+        crate::theme::apply(&ctx);
+        match ::fonts::system() {
+            Ok(fonts) => use_fonts(&ctx, fonts),
+            Err(why) => state.say(format!("the panels' text has no font: {why}")),
+        }
     }
 
     let mut root = egui::Ui::new(
