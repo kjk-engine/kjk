@@ -523,6 +523,9 @@ pub(crate) fn uninstall(world: &mut World) {
     if let Some(mut r) = world.get_resource_mut::<Hush>() {
         r.0.clear();
     }
+    if let Some(mut r) = world.get_resource_mut::<HushAll>() {
+        r.0.clear();
+    }
     if let Some(mut r) = world.get_resource_mut::<Now>() {
         r.0.clear();
     }

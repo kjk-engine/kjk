@@ -425,7 +425,7 @@ pub(crate) fn uninstall(world: &mut World) {
         if let Some(camera) = overlay.camera.take() {
             to_despawn.push(camera);
         }
-        to_despawn.extend(overlay.parts.drain(..));
+        to_despawn.append(&mut overlay.parts);
         if let Some(fill) = overlay.fill.take() {
             to_despawn.push(fill);
         }

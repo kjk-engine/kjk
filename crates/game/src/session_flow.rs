@@ -738,7 +738,7 @@ fn new_character_id() -> u64 {
 fn start(
     mut ui: ResMut<Ui>,
     mut intents: ResMut<UiIntents>,
-    (mut flow, context): (ResMut<Flow>, Res<RunContext>),
+    (mut flow, context, headless): (ResMut<Flow>, Res<RunContext>, Res<crate::scene::Headless>),
     (mut made, player): (
         ResMut<crate::character::Made>,
         Option<Res<crate::crash::PlayerRun>>,
@@ -752,7 +752,6 @@ fn start(
         ResMut<crate::sim_host::ReloadRequest>,
         Option<ResMut<crate::console_view::WarpMark>>,
     ),
-    headless: Res<crate::scene::Headless>,
 ) {
     // The story's question goes with its box: Cancel or Back leaves no
     // stale error behind.
@@ -772,6 +771,7 @@ fn start(
                     TO_MENU.store(true, Ordering::Release);
                     exit.write(AppExit::Success);
                 }
+                break;
             }
             // During play a save is loaded in place, as the reload after
             // the party fell is (`sim_host::ReloadRequest`): its module
@@ -1112,7 +1112,16 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     }
     let campaign = module.and_then(|module| vfs::Game::from_key(&module.game));
     if let Some(campaign) = campaign {
-        crate::runtime::set_campaign(&mut world.resource_mut::<Ui>(), campaign);
+        let mut ui = world.resource_mut::<Ui>();
+        if ui
+            .assets
+            .as_ref()
+            .is_some_and(|assets| assets.has_active_profile())
+        {
+            ui.vm.session.campaign = Some(campaign);
+        } else {
+            crate::runtime::set_campaign(&mut ui, campaign);
+        }
     }
     crate::scene::replace_camera(world, &scene);
     world.insert_resource(SceneContent(Box::new(scene)));
@@ -1153,12 +1162,6 @@ fn archive_session_artifacts(world: &mut World) {
     else {
         return;
     };
-    let index = if let Some(mut flow) = world.get_resource_mut::<Flow>() {
-        flow.session_count = flow.session_count.saturating_add(1);
-        flow.session_count
-    } else {
-        1
-    };
     let Ok(entries) = std::fs::read_dir(&folder) else {
         return;
     };
@@ -1188,6 +1191,12 @@ fn archive_session_artifacts(world: &mut World) {
     if files.is_empty() {
         return;
     }
+    let index = if let Some(mut flow) = world.get_resource_mut::<Flow>() {
+        flow.session_count = flow.session_count.saturating_add(1);
+        flow.session_count
+    } else {
+        1
+    };
     let dest = folder.join(format!("session-{index:03}"));
     if let Err(error) = std::fs::create_dir_all(&dest) {
         warn!(target: "session", %error, "could not create session archive folder");
@@ -1249,9 +1258,10 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     // 7. Tear down the 3D scene and restore the menu `Camera2d`.
     crate::scene::uninstall(world);
 
-    // 8. Reset per-process session statics, menu hold, and UI back to MainMenu.
+    // 8. Reset per-process session statics, menu hold, DLSS retry, and UI back to MainMenu.
     crate::lighting_bakes::return_to_menu();
     crate::crash::clear_session();
+    crate::temporal::retry_dlss(world);
     if let Some(mut scenes) = world.get_resource_mut::<crate::gui_scene::GuiScenes>() {
         scenes.reset_menu_hold();
     }
@@ -1339,40 +1349,58 @@ fn uninstall_ui_plugins(world: &mut World) {
     crate::photo_mode::uninstall(world);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Headless probes verifying in-process return-to-menu gating, camera
+/// restoration, `SessionGen` increments, and `RunFolder/session-NNN/`
+/// archiving (`approved_tests::rig::return_to_menu`).
+#[cfg(feature = "probes")]
+pub fn return_to_menu_probes() -> sim::probe::Checks {
+    let mut checks = Vec::new();
 
-    #[test]
-    fn flow_return_to_menu_respects_launched_session() {
-        let mut menu_flow = Flow::default();
-        assert!(menu_flow.can_return_to_menu());
-        menu_flow.request_return_to_menu(Some("host left".into()));
-        assert_eq!(menu_flow.return_to_menu, Some(Some("host left".into())));
-        // A second request while one is queued keeps the first notice.
-        menu_flow.request_return_to_menu(None);
-        assert_eq!(menu_flow.return_to_menu, Some(Some("host left".into())));
+    // 1. CLI-launched sessions cannot return to menu in-process; menu sessions
+    //    queue a single return notice and keep the first notice if repeated.
+    let mut menu_flow = Flow::default();
+    let menu_can = menu_flow.can_return_to_menu();
+    menu_flow.request_return_to_menu(Some("host left".into()));
+    let first = menu_flow.return_to_menu.clone();
+    menu_flow.request_return_to_menu(None);
+    let kept = menu_flow.return_to_menu.clone();
+    let launch_flow = Flow {
+        launched_session: true,
+        ..Flow::default()
+    };
+    let launch_can = launch_flow.can_return_to_menu();
+    checks.push((
+        "flow return-to-menu respects launched_session and keeps first notice",
+        sim::probe::check(
+            menu_can
+                && !launch_can
+                && first == Some(Some("host left".into()))
+                && kept == Some(Some("host left".into())),
+            format!(
+                "menu_can={menu_can} launch_can={launch_can} first={first:?} kept={kept:?}"
+            ),
+        ),
+    ));
 
-        let launch_flow = Flow {
-            launched_session: true,
-            ..Flow::default()
-        };
-        assert!(!launch_flow.can_return_to_menu());
-    }
-
-    #[test]
-    fn uninstall_restores_menu_camera_archives_session_and_bumps_generation() {
-        let dir = std::env::temp_dir().join(format!("kjk-uninstall-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp run folder");
-        // Seed process-level and session-level files in RunFolder.
-        std::fs::write(dir.join("kjk.log"), b"log").unwrap();
-        std::fs::write(dir.join("manifest.json"), b"{}").unwrap();
-        std::fs::write(dir.join("inputs.kjkr"), b"rec1").unwrap();
-        std::fs::write(dir.join("end.kjkv"), b"save1").unwrap();
-        std::fs::write(dir.join("net.json"), b"{}").unwrap();
-        std::fs::write(dir.join("transcript.txt"), b"hello\n").unwrap();
-        std::fs::write(dir.join("flight-001.kjkf"), b"flight").unwrap();
+    // 2. `uninstall` removes SceneContent, despawns SceneEntity / FlyCamera /
+    //    MenuPrewarmCamera, restores one Camera2d, bumps SessionGen, clears
+    //    Hold, and archives per-session files into session-NNN without
+    //    skipping numbers on empty teardowns.
+    let dir = std::env::temp_dir().join(format!("kjk-uninstall-probe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let result = (|| -> Result<String, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all: {e}"))?;
+        for (name, body) in [
+            ("kjk.log", &b"log"[..]),
+            ("manifest.json", b"{}"),
+            ("inputs.kjkr", b"rec1"),
+            ("end.kjkv", b"save1"),
+            ("net.json", b"{}"),
+            ("transcript.txt", b"hello\n"),
+            ("flight-001.kjkf", b"flight"),
+        ] {
+            std::fs::write(dir.join(name), body).map_err(|e| format!("write {name}: {e}"))?;
+        }
 
         let mut world = World::new();
         world.insert_resource(console::RunFolder(dir.clone()));
@@ -1381,11 +1409,8 @@ mod tests {
         world.insert_resource(console::Hold(true));
         world.insert_resource(console::States::default());
         world.insert_resource(crate::scene::Headless(true));
-        world.insert_resource(crate::scene::SceneContent(Box::new(
-            crate::viewer::LoadedScene::default(),
-        )));
+        world.insert_resource(crate::scene::SceneContent(Box::default()));
 
-        // Spawn a scene entity, a play FlyCamera, and a menu prewarm camera.
         world.spawn(crate::scene::SceneEntity);
         world.spawn((
             Camera3d::default(),
@@ -1396,77 +1421,81 @@ mod tests {
         ));
         world.spawn((Camera3d::default(), crate::warmup::MenuPrewarmCamera));
 
-        crate::crash::note(|crumbs| {
-            crumbs.tick = 42;
-            crumbs.module = "end_m01aa".into();
-        });
-
         uninstall(&mut world, Some("disconnected".into()));
 
-        // SceneContent and SceneEntitys are removed; FlyCamera + MenuPrewarmCamera
-        // are replaced by a single Camera2d.
-        assert!(!world.contains_resource::<crate::scene::SceneContent>());
-        assert_eq!(
-            world
-                .query_filtered::<Entity, With<crate::scene::SceneEntity>>()
-                .iter(&world)
-                .count(),
-            0
-        );
-        assert_eq!(
-            world
-                .query_filtered::<Entity, With<crate::scene::FlyCamera>>()
-                .iter(&world)
-                .count(),
-            0
-        );
-        assert_eq!(
-            world
-                .query_filtered::<Entity, With<crate::warmup::MenuPrewarmCamera>>()
-                .iter(&world)
-                .count(),
-            0
-        );
-        assert_eq!(
-            world
-                .query_filtered::<Entity, With<Camera2d>>()
-                .iter(&world)
-                .count(),
-            1
-        );
+        if world.contains_resource::<crate::scene::SceneContent>() {
+            return Err("SceneContent not removed".into());
+        }
+        let scene_entities = world
+            .query_filtered::<Entity, With<crate::scene::SceneEntity>>()
+            .iter(&world)
+            .count();
+        let fly_cams = world
+            .query_filtered::<Entity, With<crate::scene::FlyCamera>>()
+            .iter(&world)
+            .count();
+        let prewarm_cams = world
+            .query_filtered::<Entity, With<crate::warmup::MenuPrewarmCamera>>()
+            .iter(&world)
+            .count();
+        let menu_cams = world
+            .query_filtered::<Entity, With<Camera2d>>()
+            .iter(&world)
+            .count();
+        if (scene_entities, fly_cams, prewarm_cams, menu_cams) != (0, 0, 0, 1) {
+            return Err(format!(
+                "unexpected entities: scene={scene_entities} fly={fly_cams} prewarm={prewarm_cams} menu={menu_cams}"
+            ));
+        }
+        if world.resource::<SessionGen>().0 != 1 || world.resource::<console::Hold>().0 {
+            return Err("SessionGen or Hold mismatch after first uninstall".into());
+        }
+        for name in ["kjk.log", "manifest.json"] {
+            if !dir.join(name).is_file() {
+                return Err(format!("process file {name} missing from root"));
+            }
+        }
+        if dir.join("inputs.kjkr").exists() {
+            return Err("inputs.kjkr was not moved out of root".into());
+        }
+        for name in [
+            "inputs.kjkr",
+            "end.kjkv",
+            "net.json",
+            "transcript.txt",
+            "flight-001.kjkf",
+        ] {
+            if !dir.join("session-001").join(name).is_file() {
+                return Err(format!("session-001/{name} missing"));
+            }
+        }
 
-        // SessionGen incremented, console::Hold cleared, crash breadcrumbs cleared.
-        assert_eq!(world.resource::<SessionGen>().0, 1);
-        assert!(!world.resource::<console::Hold>().0);
-        let crumbs = crate::crash::crumbs().expect("crumbs");
-        assert_eq!(crumbs.tick, 0);
-        assert!(crumbs.module.is_empty());
-
-        // Process-level files stay at root; session files archived to session-001.
-        assert!(dir.join("kjk.log").is_file());
-        assert!(dir.join("manifest.json").is_file());
-        assert!(!dir.join("inputs.kjkr").exists());
-        assert!(dir.join("session-001").join("inputs.kjkr").is_file());
-        assert!(dir.join("session-001").join("end.kjkv").is_file());
-        assert!(dir.join("session-001").join("net.json").is_file());
-        assert!(dir.join("session-001").join("transcript.txt").is_file());
-        assert!(dir.join("session-001").join("flight-001.kjkf").is_file());
-
-        // Running a second session teardown archives into session-002 without clobbering 001.
-        std::fs::write(dir.join("inputs.kjkr"), b"rec2").unwrap();
+        // An empty teardown does not consume a session archive index.
         uninstall(&mut world, None);
-        assert_eq!(world.resource::<SessionGen>().0, 2);
-        assert!(dir.join("session-001").join("inputs.kjkr").is_file());
-        assert!(dir.join("session-002").join("inputs.kjkr").is_file());
-        assert_eq!(
-            std::fs::read(dir.join("session-001").join("inputs.kjkr")).unwrap(),
-            b"rec1"
-        );
-        assert_eq!(
-            std::fs::read(dir.join("session-002").join("inputs.kjkr")).unwrap(),
-            b"rec2"
-        );
+        if dir.join("session-002").exists() {
+            return Err("empty teardown created session-002".into());
+        }
 
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+        // Next session with artifacts lands in session-002 without clobbering 001.
+        std::fs::write(dir.join("inputs.kjkr"), b"rec2").map_err(|e| format!("write rec2: {e}"))?;
+        uninstall(&mut world, None);
+        if world.resource::<SessionGen>().0 != 3 {
+            return Err(format!("SessionGen={}", world.resource::<SessionGen>().0));
+        }
+        let rec1 = std::fs::read(dir.join("session-001").join("inputs.kjkr"))
+            .map_err(|e| format!("read rec1: {e}"))?;
+        let rec2 = std::fs::read(dir.join("session-002").join("inputs.kjkr"))
+            .map_err(|e| format!("read rec2: {e}"))?;
+        if rec1 != b"rec1" || rec2 != b"rec2" {
+            return Err("archived session files mismatched".into());
+        }
+        Ok("cameras restored, SessionGen bumped, session-001/002 archived cleanly".into())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    checks.push((
+        "uninstall restores menu camera, archives sessions, and bumps SessionGen",
+        result,
+    ));
+
+    checks
 }

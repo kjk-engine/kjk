@@ -271,6 +271,11 @@ fn prepare_dlss(
     mut commands: Commands,
 ) {
     if dlss_status.failed() {
+        for (entity, .., dlss_context) in &query {
+            if dlss_context.is_some() {
+                commands.entity(entity).remove::<KjkDlssRenderContext>();
+            }
+        }
         return;
     }
     let Some(sdk) = dlss_sdk.0.get().and_then(Option::as_ref) else {
@@ -334,6 +339,7 @@ fn prepare_dlss(
                     Ok(context) => context,
                     Err(error) => {
                         dlss_status.fail(error);
+                        commands.entity(entity).remove::<KjkDlssRenderContext>();
                         continue;
                     }
                 };
@@ -390,6 +396,11 @@ fn dlss_super_resolution(
     mut ctx: RenderContext,
 ) {
     if dlss_status.failed() {
+        for (entity, .., dlss_context) in &query {
+            if dlss_context.is_some() {
+                commands.entity(entity).remove::<KjkDlssRenderContext>();
+            }
+        }
         return;
     }
     let (

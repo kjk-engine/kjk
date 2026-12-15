@@ -417,16 +417,17 @@ fn dlss_failed(_world: &World) -> bool {
     false
 }
 
-/// Retries a previously failed DLSS context when the player switches back to it.
+/// Retries a previously failed DLSS context when the player switches back to it
+/// or returns to the main menu.
 #[cfg(dlss)]
-fn retry_dlss(world: &World) {
+pub(crate) fn retry_dlss(world: &World) {
     if let Some(status) = world.get_resource::<crate::dlss_pass::DlssStatus>() {
         status.retry();
     }
 }
 
 #[cfg(not(dlss))]
-fn retry_dlss(_world: &World) {}
+pub(crate) fn retry_dlss(_world: &World) {}
 
 /// The project id NVIDIA's runtime asks of every application (any fixed
 /// UUID; this one is kjk's). Inserted before Bevy's plugins (`runtime`).
@@ -451,7 +452,8 @@ fn choose(world: &mut World) {
         retry_dlss(world);
     }
     let dlss_bad = dlss_failed(world);
-    let dlss = dlss_supported(world) && !dlss_bad;
+    let dlss = dlss_supported(world);
+    let dlss_ok = dlss && !dlss_bad;
     // A build without FSR has no status, and it treats FSR as failed.
     let status = world
         .get_resource::<FsrStatus>()
@@ -465,7 +467,7 @@ fn choose(world: &mut World) {
     }
     let fsr = status.as_ref().map_or(FsrNow::Failed, FsrStatus::now);
     let (used, fsr_starting) = match asked {
-        Antialias::Upscale(Upscaler::Dlss, scale) if !dlss => (own_upscaler(scale), None),
+        Antialias::Upscale(Upscaler::Dlss, scale) if !dlss_ok => (own_upscaler(scale), None),
         Antialias::Upscale(Upscaler::Fsr, scale) => match fsr {
             FsrNow::Ready => (asked, None),
             FsrNow::Starting => (own_upscaler(scale), Some(scale)),

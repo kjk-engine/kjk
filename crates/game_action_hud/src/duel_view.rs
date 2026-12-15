@@ -508,7 +508,7 @@ pub(crate) fn uninstall(world: &mut World) {
                 .flatten()
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_else(Vec::new);
     for entity in entities {
         if let Ok(entity) = world.get_entity_mut(entity) {
             entity.despawn();

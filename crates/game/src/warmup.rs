@@ -1073,8 +1073,10 @@ fn finish(
     mut commands: Commands,
     warmup: Res<Warmup>,
     compiled: Res<Compiled>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    cameras: Query<&Camera>,
+    (windows, cameras): (
+        Query<&Window, With<bevy::window::PrimaryWindow>>,
+        Query<&Camera>,
+    ),
     mut warmed: ResMut<WarmedSet>,
     queue: Option<Res<PrewarmQueue>>,
     disk_cache: Option<Res<crate::pipeline_disk_cache::SharedPipelineCache>>,

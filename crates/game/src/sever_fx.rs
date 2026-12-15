@@ -366,7 +366,7 @@ impl SeverFx {
                 0.55 + next_f() * 0.20,
             ),
         };
-        let electric = is_metal && tier != SparkTier::GroundEmber && (idx % 3 == 0);
+        let electric = is_metal && tier != SparkTier::GroundEmber && idx.is_multiple_of(3);
         let flicker_phase = next_f() * std::f32::consts::TAU;
         self.push_spark(
             Spark {
