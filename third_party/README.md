@@ -126,6 +126,14 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    on for Metal and for Vulkan on Linux, where it adds a pre-pass to every
    render pass. On Metal that pre-pass also gives each render pass a Metal
    command buffer of its own (see the wgpu-core entry below).
+5. `bevy_render/src/texture/gpu_image.rs`: an image that is replaced by one
+   with the same texture descriptor keeps its texture, and its new data is
+   written into every mip level and layer, in the image's data order, as
+   wgpu's `create_texture_with_data` writes a new texture. Upstream wrote
+   all the data into mip level 0 as if the image had no mipmaps and no
+   layers. An array with mipmaps then had its second layer filled with the
+   first layer's mipmaps. The in-place texture changes of look work
+   replace images this way.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -136,7 +144,8 @@ every Bevy upgrade for as long as `detail_normals` and the traces use them.
 The `view/window/frame_gen.rs` seam is maintained as a small isolated
 submodule across Bevy upgrades.
 The `settings.rs` patch can be removed once upstream Bevy keeps the flag
-only where DX12 can run.
+only where DX12 can run. The `gpu_image.rs` patch can be removed once
+upstream Bevy writes every mip level and layer of a replaced image.
 
 ## wgpu-core 30.0.1
 
