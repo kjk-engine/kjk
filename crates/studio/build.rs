@@ -6,5 +6,5 @@ mod stamp;
 /// launcher, so `main.rs` hands this stamp to the game at startup. Crash
 /// reports and run manifests written by Studio then name the real release.
 fn main() {
-    stamp::git_sha(&["src", "../studio_core/src"]);
+    stamp::git_sha("studio", &[]);
 }
