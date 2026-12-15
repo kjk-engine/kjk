@@ -136,8 +136,10 @@ pub mod snapshot {
     pub const FIX_SEATED_LYING_SCENES: crate::Since = crate::Since(crate::Stored::Snapshot, 139);
     pub const DYNAMIC_CAMERA_MEDPAC: crate::Since = crate::Since(crate::Stored::Snapshot, 140);
     pub const HYBRID_SABER_BLASTER_SHOTS: crate::Since = crate::Since(crate::Stored::Snapshot, 141);
-    pub const PHASE4_MOD_STATE_AND_MANIFEST: crate::Since = crate::Since(crate::Stored::Snapshot, 142);
-    pub const PHASE5_1_STAGE_REPLACE_PAUSE: crate::Since = crate::Since(crate::Stored::Snapshot, 143);
+    pub const PHASE4_MOD_STATE_AND_MANIFEST: crate::Since =
+        crate::Since(crate::Stored::Snapshot, 142);
+    pub const PHASE5_1_STAGE_REPLACE_PAUSE: crate::Since =
+        crate::Since(crate::Stored::Snapshot, 143);
     pub const PHASE5_4_ODYSSEY_ANIM_NAV: crate::Since = crate::Since(crate::Stored::Snapshot, 144);
     pub const PHASE5_7A_RUNTIME_COOP_AI: crate::Since = crate::Since(crate::Stored::Snapshot, 145);
     pub const PHASE5_9C_MODE_SWITCH: crate::Since = crate::Since(crate::Stored::Snapshot, 146);
@@ -147,8 +149,10 @@ pub mod snapshot {
     pub const PORT_KJK_STUDIO_NAV_LINKS: crate::Since = crate::Since(crate::Stored::Snapshot, 150);
     pub const HELD_FLAGS_WIDE: crate::Since = crate::Since(crate::Stored::Snapshot, 151);
     pub const BUG_FIXES_2026_12_11: crate::Since = crate::Since(crate::Stored::Snapshot, 152);
-    pub const VANILLA_IMPORT_PHASE_2B_STORY: crate::Since = crate::Since(crate::Stored::Snapshot, 153);
-    pub const FIX_NPC_CONVERSATION_CAMERA: crate::Since = crate::Since(crate::Stored::Snapshot, 154);
+    pub const VANILLA_IMPORT_PHASE_2B_STORY: crate::Since =
+        crate::Since(crate::Stored::Snapshot, 153);
+    pub const FIX_NPC_CONVERSATION_CAMERA: crate::Since =
+        crate::Since(crate::Stored::Snapshot, 154);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }
