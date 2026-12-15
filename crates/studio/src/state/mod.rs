@@ -523,6 +523,16 @@ type BakeSeen = (std::time::Instant, u64, Option<PathBuf>, bool);
 impl EditorState {
     /// The state `setup` starts from, with its scene drawn.
     pub fn new(setup: EditSetup) -> Result<(EditorState, LoadedScene), String> {
+        Self::new_viewing(setup, false)
+    }
+
+    /// The editor of `setup`, drawn once, in viewer mode when `viewer` is
+    /// set (`kjk-studio --viewer`), so that turning viewer mode on does not
+    /// draw the whole area a second time.
+    pub fn new_viewing(
+        setup: EditSetup,
+        viewer: bool,
+    ) -> Result<(EditorState, LoadedScene), String> {
         let mut project = setup.project.clone();
         // Built-in lights and lamps from `data/lights/fittings.toml` are kept
         // strictly read-only in `shipped_lights` (decision D23): adding a mod
@@ -584,9 +594,9 @@ impl EditorState {
             collision: None,
             show_collision: false,
             shown_collision: false,
-            viewer: false,
-            shown_viewer: false,
-            viewer_since: None,
+            viewer,
+            shown_viewer: viewer,
+            viewer_since: viewer.then(std::time::Instant::now),
             show_nav: false,
             shown_nav: false,
             draw_failed: None,
