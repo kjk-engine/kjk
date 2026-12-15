@@ -75,7 +75,7 @@ use sim_world::{
 
 use combat_rtwp_types::{ClassicAction, MOD_ID, MOD_INDEX, UseConsumable, use_consumable_flags};
 
-use crate::host::{GrenadeThrowStatus, Host};
+use crate::host::{Host, ItemUseStatus};
 use crate::{Rules, actions, combat_tick, on_action, on_mode_change};
 
 /// [`StagePlugin`] that wires Classic KOTOR real-time-with-pause combat into
@@ -311,12 +311,33 @@ pub(crate) enum ClassicCmd {
         item_id: u32,
         spell_row: u16,
         release_ms: u16,
+        duration_ms: u16,
+        close: bool,
     },
     LobGrenade {
         actor: u32,
         target: u32,
         target_pos_m: [f32; 3],
+        item_id: u32,
         spell_row: u16,
+    },
+    StartItemUse {
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        impact_ms: u16,
+        duration_ms: u16,
+    },
+    ApplyItemUse {
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        instant: bool,
+    },
+    CancelItemExchange {
+        actor: u32,
     },
 }
 
@@ -1433,6 +1454,7 @@ impl<'a> EcsHost<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_grenade_throw(
         &mut self,
         actor: u32,
@@ -1440,9 +1462,11 @@ impl<'a> EcsHost<'a> {
         item_id: u32,
         spell_row: u16,
         release_ms: u16,
-    ) -> GrenadeThrowStatus {
+        duration_ms: u16,
+        close: bool,
+    ) -> ItemUseStatus {
         if self.paused {
-            return GrenadeThrowStatus::Refused(SIM_ERR_PAUSED_FORBIDDEN);
+            return ItemUseStatus::Refused(SIM_ERR_PAUSED_FORBIDDEN);
         }
         if !self
             .snap
@@ -1450,15 +1474,15 @@ impl<'a> EcsHost<'a> {
             .get(&actor)
             .is_some_and(|snap| snap.fighter.alive())
         {
-            return GrenadeThrowStatus::Exhausted;
+            return ItemUseStatus::Exhausted;
         }
         match (self.ops.grenade_deduction_limit)(self.world, item_id, spell_row) {
-            None => return GrenadeThrowStatus::Exhausted,
+            None => return ItemUseStatus::Exhausted,
             Some(None) => {}
             Some(Some(limit)) => {
                 let used = self.reserved_grenades.entry(item_id).or_insert(0);
                 if *used >= limit {
-                    return GrenadeThrowStatus::Exhausted;
+                    return ItemUseStatus::Exhausted;
                 }
                 *used += 1;
             }
@@ -1469,8 +1493,10 @@ impl<'a> EcsHost<'a> {
             item_id,
             spell_row,
             release_ms,
+            duration_ms,
+            close,
         });
-        GrenadeThrowStatus::Started
+        ItemUseStatus::Started
     }
 
     pub(crate) fn lob_grenade(
@@ -1478,6 +1504,7 @@ impl<'a> EcsHost<'a> {
         actor: u32,
         target: u32,
         target_pos_m: [f32; 3],
+        item_id: u32,
         spell_row: u16,
     ) -> Result<(), i32> {
         if self.paused {
@@ -1487,8 +1514,80 @@ impl<'a> EcsHost<'a> {
             actor,
             target,
             target_pos_m,
+            item_id,
             spell_row,
         });
+        Ok(())
+    }
+
+    pub(crate) fn start_item_use(
+        &mut self,
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        impact_ms: u16,
+        duration_ms: u16,
+    ) -> ItemUseStatus {
+        if self.paused {
+            return ItemUseStatus::Refused(SIM_ERR_PAUSED_FORBIDDEN);
+        }
+        if !self
+            .snap
+            .actors
+            .get(&actor)
+            .is_some_and(|snap| snap.fighter.alive())
+        {
+            return ItemUseStatus::Exhausted;
+        }
+        match (self.ops.grenade_deduction_limit)(self.world, item_id, spell_row) {
+            None => return ItemUseStatus::Exhausted,
+            Some(None) => {}
+            Some(Some(limit)) => {
+                let used = self.reserved_grenades.entry(item_id).or_insert(0);
+                if *used >= limit {
+                    return ItemUseStatus::Exhausted;
+                }
+                *used += 1;
+            }
+        }
+        self.cmds.push(ClassicCmd::StartItemUse {
+            actor,
+            target,
+            item_id,
+            spell_row,
+            impact_ms,
+            duration_ms,
+        });
+        ItemUseStatus::Started
+    }
+
+    pub(crate) fn apply_item_use(
+        &mut self,
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        instant: bool,
+    ) -> Result<(), i32> {
+        if self.paused {
+            return Err(SIM_ERR_PAUSED_FORBIDDEN);
+        }
+        self.cmds.push(ClassicCmd::ApplyItemUse {
+            actor,
+            target,
+            item_id,
+            spell_row,
+            instant,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn cancel_item_exchange(&mut self, actor: u32) -> Result<(), i32> {
+        if self.paused {
+            return Err(SIM_ERR_PAUSED_FORBIDDEN);
+        }
+        self.cmds.push(ClassicCmd::CancelItemExchange { actor });
         Ok(())
     }
 }
@@ -1526,6 +1625,8 @@ fn apply_classic_cmds(
                 item_id,
                 spell_row,
                 release_ms,
+                duration_ms,
+                close,
             } => {
                 (ops.exec_script_cmd)(
                     world,
@@ -1538,6 +1639,8 @@ fn apply_classic_cmds(
                         item_id,
                         spell_row,
                         release_ms,
+                        duration_ms,
+                        close,
                     },
                 );
                 continue;
@@ -1546,6 +1649,7 @@ fn apply_classic_cmds(
                 actor,
                 target,
                 target_pos_m,
+                item_id,
                 spell_row,
             } => {
                 (ops.exec_script_cmd)(
@@ -1557,8 +1661,65 @@ fn apply_classic_cmds(
                         actor,
                         target,
                         target_pos_m,
+                        item_id,
                         spell_row,
                     },
+                );
+                continue;
+            }
+            ClassicCmd::StartItemUse {
+                actor,
+                target,
+                item_id,
+                spell_row,
+                impact_ms,
+                duration_ms,
+            } => {
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::StartItemUse {
+                        actor,
+                        target,
+                        item_id,
+                        spell_row,
+                        impact_ms,
+                        duration_ms,
+                    },
+                );
+                continue;
+            }
+            ClassicCmd::ApplyItemUse {
+                actor,
+                target,
+                item_id,
+                spell_row,
+                instant,
+            } => {
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::ApplyItemUse {
+                        actor,
+                        target,
+                        item_id,
+                        spell_row,
+                        instant,
+                    },
+                );
+                continue;
+            }
+            ClassicCmd::CancelItemExchange { actor } => {
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::CancelItemExchange { actor },
                 );
                 continue;
             }
