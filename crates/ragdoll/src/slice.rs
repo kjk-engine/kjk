@@ -94,13 +94,16 @@ pub struct CapMesh {
     pub dominant_slot: Option<u16>,
 }
 
-/// Exterior `0..band_width` scorch collar geometry clipped along the cut plane
-/// for rendering with `body_marks`'s saber burn/glow materials.
+/// Exterior `0..band_width` molten-wrap & scorch collar geometry clipped along
+/// the cut plane, carrying cut-local 3D metric coordinates shared with `CapMesh`.
 #[derive(Debug, Clone, Default)]
 pub struct CollarMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// Cut-local plane-space `(u, v)` coordinates in metres (identical to `CapMesh::uvs`).
     pub uvs: Vec<[f32; 2]>,
+    /// `[abs_plane_dist_m, cut_seed, signed_z_m, 1.0]`.
+    pub colors: Vec<[f32; 4]>,
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
@@ -167,7 +170,14 @@ const PLANE_EPS: f32 = 1.0e-5;
 const WELD_SCALE: f32 = 2000.0; // 0.5 mm spatial weld grid
 const MAX_BRIDGE_GAP: f32 = 0.022; // 2.2 cm KOTOR seam bridge tolerance
 const MIN_LOOP_AREA: f32 = 1.5e-4; // 1.5 cm^2 minimum cappable cross-section
-const COLLAR_PUSH_M: f32 = 0.0025; // 2.5 mm outward push against Z-fighting
+const COLLAR_PUSH_M: f32 = 0.0016; // 1.6 mm outward push against Z-fighting
+/// A cap vertex whose rim distance (the cap colour's red) is below this lies
+/// on the cut's seam with the body and stays on the cut plane.
+pub const CAP_SEAM_RIM_DIST: f32 = 0.05;
+/// How far the cap's rounded lip rises off the cut plane inside the seam.
+pub const CAP_DOME_M: f32 = 0.0022;
+/// How far the cap's slag relief moves a vertex up or down on top of the lip.
+pub const CAP_RELIEF_M: f32 = 0.0014;
 
 #[derive(Clone, Copy)]
 struct CutVert {
@@ -872,6 +882,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     if !args.open_sheet && !cut_segs.is_empty() {
         build_caps(
             args,
+            &inv_skin_matrices,
             skinned,
             (u_axis, v_axis),
             &cut_verts,
@@ -1185,6 +1196,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
 #[allow(clippy::too_many_arguments)]
 fn build_caps(
     args: &SliceArgs<'_>,
+    inv_skin_matrices: &[Mat4],
     skinned: bool,
     (u_axis, v_axis): (Vec3, Vec3),
     cut_verts: &[CutVert],
@@ -1563,19 +1575,37 @@ fn build_caps(
         }
 
         // Triangulate with inset rim ring (rim_dist = 0 on boundary, 1 on inner ring & core).
-        let (cap_pts_2d, cap_rim_dist, cap_tris) = if hole_list.is_empty() {
+        let hole_polys: Vec<Vec<Vec2>> = hole_list
+            .iter()
+            .map(|h| h.iter().map(|&wi| welded_2d[wi]).collect())
+            .collect();
+        let (cap_pts_2d, cap_rim_dist, cap_tris) = if hole_polys.is_empty() {
             triangulate_with_inset_ring(&poly_pts, *area)
         } else {
-            let hole_polys: Vec<Vec<Vec2>> = hole_list
-                .iter()
-                .map(|h| h.iter().map(|&wi| welded_2d[wi]).collect())
-                .collect();
             triangulate_with_holes(&poly_pts, &hole_polys)
         };
 
         if cap_tris.is_empty() {
             continue;
         }
+
+        // Precompute exact 2D distance from each cap vertex to the cut contour
+        // (for the rounded 2-4 mm bevel lip + shallow 1-3 mm organic surface relief).
+        let cap_edge_dist: Vec<f32> = cap_pts_2d
+            .iter()
+            .zip(&cap_rim_dist)
+            .map(|(&p2, &rd)| {
+                if rd < 0.05 {
+                    0.0
+                } else {
+                    let mut d = min_dist_to_poly_edges(p2, &poly_pts);
+                    for hp in &hole_polys {
+                        d = d.min(min_dist_to_poly_edges(p2, hp));
+                    }
+                    d
+                }
+            })
+            .collect();
 
         // Emit Neg cap (normal +N, CCW) and Pos cap (normal -N, CW) using local
         // per-vertex skinning: boundary vertices match the adjacent cut rim 1:1
@@ -1683,26 +1713,81 @@ fn build_caps(
                 }
             }
 
+            // Displace interior vertices into a shallow rounded dome + organic slag relief
+            // while keeping shared boundary vertices strictly locked to the cut plane (zero cracks).
+            let mut posed_cap_pos: Vec<Vec3> = Vec::with_capacity(cap_pts_2d.len());
+            for (&p2, (&rd, &d_edge)) in cap_pts_2d
+                .iter()
+                .zip(cap_rim_dist.iter().zip(&cap_edge_dist))
+            {
+                let relief = if rd < CAP_SEAM_RIM_DIST {
+                    0.0
+                } else {
+                    let bevel_t = smoothstep_f32(0.0, 0.006, d_edge);
+                    let interior_t = smoothstep_f32(0.003, 0.018, d_edge);
+                    CAP_DOME_M * bevel_t
+                        + CAP_RELIEF_M * interior_t * cap_organic_relief(p2, args.cut_seed)
+                };
+                posed_cap_pos.push(to_world(p2) + normal * relief);
+            }
+
+            // Recompute smooth area-weighted vertex normals across the rounded lip & relief.
+            let mut smooth_norms = vec![Vec3::ZERO; posed_cap_pos.len()];
+            for &[a, b, c] in &cap_tris {
+                let (i0, i1, i2) = if flip {
+                    (a as usize, c as usize, b as usize)
+                } else {
+                    (a as usize, b as usize, c as usize)
+                };
+                let e1 = posed_cap_pos[i1] - posed_cap_pos[i0];
+                let e2 = posed_cap_pos[i2] - posed_cap_pos[i0];
+                let mut fn_area = e1.cross(e2);
+                if fn_area.dot(normal) < 0.0 {
+                    fn_area = -fn_area;
+                }
+                smooth_norms[i0] += fn_area;
+                smooth_norms[i1] += fn_area;
+                smooth_norms[i2] += fn_area;
+            }
+            for sn in &mut smooth_norms {
+                *sn = if sn.length_squared() > 1.0e-12 {
+                    sn.normalize()
+                } else {
+                    normal
+                };
+            }
+
+            let inv_rigid_mat = inv_skin_matrices.first().copied().unwrap_or(Mat4::IDENTITY);
+            let rigid_rot_t = Mat3::from_mat4(rigid_mat).transpose();
             let base = cap.positions.len() as u32;
-            for (&p2, &rd) in cap_pts_2d.iter().zip(&cap_rim_dist) {
-                let pw = to_world(p2);
+            for (vi, (&p2, &rd)) in cap_pts_2d.iter().zip(&cap_rim_dist).enumerate() {
+                let pw = posed_cap_pos[vi];
+                let vn = smooth_norms[vi];
+                let signed_z_m = (pw - args.plane.point).dot(args.plane.normal);
                 if skinned {
                     let (fj, fw) =
                         sample_cap_local_skin(p2, rd, &b_pts, &b_skins, &b_edges, eff_fallback);
-                    let mat = skin_matrix_of(args.skin_matrices, fj, fw);
-                    let (rp, rn) = unskin_point_normal(mat, pw, normal);
+                    let (rp, rn) = unskin_point_normal_cached(
+                        args.skin_matrices,
+                        inv_skin_matrices,
+                        fj,
+                        fw,
+                        pw,
+                        vn,
+                    );
                     cap.positions.push(rp);
                     cap.normals.push(rn);
                     cap.uvs.push([p2.x, p2.y]);
-                    cap.colors.push([rd, args.cut_seed, 0.0, 1.0]);
+                    cap.colors.push([rd, args.cut_seed, signed_z_m, 1.0]);
                     cap.joints.push(fj);
                     cap.weights.push(fw);
                 } else {
-                    let (rp, rn) = unskin_point_normal(rigid_mat, pw, normal);
+                    let rp = inv_rigid_mat.transform_point3(pw).to_array();
+                    let rn = (rigid_rot_t * vn).normalize_or_zero().to_array();
                     cap.positions.push(rp);
                     cap.normals.push(rn);
                     cap.uvs.push([p2.x, p2.y]);
-                    cap.colors.push([rd, args.cut_seed, 0.0, 1.0]);
+                    cap.colors.push([rd, args.cut_seed, signed_z_m, 1.0]);
                 }
             }
             for &[a, b, c] in &cap_tris {
@@ -1825,8 +1910,10 @@ fn sample_cap_local_skin(
         let (a, b, t) = best_edge;
         return merge_interp_skin(b_skins[a].0, b_skins[a].1, b_skins[b].0, b_skins[b].1, t);
     }
-    // Interior cap vertex: inverse-distance-squared blend of up to 3 nearest boundary vertices.
-    let mut acc: Vec<(u16, f32)> = Vec::with_capacity(12);
+    // Interior cap vertex: inverse-distance-squared blend of up to 3 nearest boundary vertices
+    // (stack-allocated accumulator — zero heap allocations per vertex).
+    let mut acc = [(0u16, 0.0f32); 12];
+    let mut acc_len = 0usize;
     for &(d2, idx) in &nearest {
         if d2 == f32::MAX {
             continue;
@@ -1836,15 +1923,16 @@ fn sample_cap_local_skin(
         for k in 0..4 {
             if ws[k] > 0.0 {
                 let contrib = ws[k] * inv_w;
-                if let Some(entry) = acc.iter_mut().find(|e| e.0 == js[k]) {
+                if let Some(entry) = acc[..acc_len].iter_mut().find(|e| e.0 == js[k]) {
                     entry.1 += contrib;
-                } else {
-                    acc.push((js[k], contrib));
+                } else if acc_len < acc.len() {
+                    acc[acc_len] = (js[k], contrib);
+                    acc_len += 1;
                 }
             }
         }
     }
-    top4_normalized(&mut acc, fallback)
+    top4_normalized(&mut acc[..acc_len], fallback)
 }
 
 /// Removes consecutive duplicate or nearly collinear vertices from a loop.
@@ -1918,14 +2006,25 @@ fn point_in_pts_2d(p: Vec2, pts: &[Vec2]) -> bool {
     inside
 }
 
+#[inline]
 fn segments_intersect_proper(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2) -> bool {
+    // Fast AABB reject eliminates ~95% of non-intersecting segment pairs before cross products.
+    if a1.x.max(a2.x) < b1.x.min(b2.x)
+        || b1.x.max(b2.x) < a1.x.min(a2.x)
+        || a1.y.max(a2.y) < b1.y.min(b2.y)
+        || b1.y.max(b2.y) < a1.y.min(a2.y)
+    {
+        return false;
+    }
     let cross = |o: Vec2, u: Vec2, v: Vec2| (u.x - o.x) * (v.y - o.y) - (u.y - o.y) * (v.x - o.x);
     let d1 = cross(a1, a2, b1);
     let d2 = cross(a1, a2, b2);
+    if !((d1 > 1.0e-7 && d2 < -1.0e-7) || (d1 < -1.0e-7 && d2 > 1.0e-7)) {
+        return false;
+    }
     let d3 = cross(b1, b2, a1);
     let d4 = cross(b1, b2, a2);
-    ((d1 > 1.0e-7 && d2 < -1.0e-7) || (d1 < -1.0e-7 && d2 > 1.0e-7))
-        && ((d3 > 1.0e-7 && d4 < -1.0e-7) || (d3 < -1.0e-7 && d4 > 1.0e-7))
+    (d3 > 1.0e-7 && d4 < -1.0e-7) || (d3 < -1.0e-7 && d4 > 1.0e-7)
 }
 
 fn poly_is_valid_inset(inner: &[Vec2], outer: &[Vec2]) -> bool {
@@ -2095,14 +2194,57 @@ fn subdivide_interior_rim(
     (pts, rim, cur_tris)
 }
 
-/// Builds a 1-ring inset quad strip (`rim_dist = 0 -> 1`) around a CCW outer
-/// polygon and fills the inner polygon (`rim_dist = 1`) via 2D ear-clipping.
+#[inline]
+fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1.0e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Deterministic low-frequency organic surface relief in `[-1, 1]` for subtle
+/// ±1.4 mm molten slag undulation across the cap interior.
+#[inline]
+fn cap_organic_relief(p: Vec2, seed: f32) -> f32 {
+    let phase = seed * std::f32::consts::TAU;
+    let w1 = (p.x * 46.0 + p.y * 31.0 + phase).sin();
+    let w2 = (p.x * -37.0 + p.y * 54.0 + phase * 1.73 + 1.1).cos();
+    let w3 = ((p.x + p.y) * 78.0 - phase * 0.85).sin();
+    (0.48 * w1 + 0.34 * w2 + 0.18 * w3).clamp(-1.0, 1.0)
+}
+
+/// Subdivides long outer boundary edges (`> max_len`) collinearly so the contour
+/// stays strictly locked to the sliced exterior mesh while giving the bevel ring
+/// ~6-8 mm angular resolution.
+fn subdivide_boundary_edges(outer: &[Vec2], max_len: f32) -> Vec<Vec2> {
+    let n = outer.len();
+    let mut out = Vec::with_capacity(n + (n / 2));
+    for i in 0..n {
+        let a = outer[i];
+        let b = outer[(i + 1) % n];
+        out.push(a);
+        let len2 = a.distance_squared(b);
+        if len2 > max_len * max_len {
+            let steps = (len2.sqrt() / max_len).ceil().clamp(2.0, 3.0) as usize;
+            let inv = 1.0 / steps as f32;
+            for s in 1..steps {
+                out.push(a.lerp(b, s as f32 * inv));
+            }
+        }
+    }
+    out
+}
+
+/// Builds a 1-ring bevel inset quad strip (`rim_dist = 0 -> 1`) around a CCW outer
+/// polygon and fills the inner polygon (`rim_dist = 1`) via 2D ear-clipping (with
+/// interior midpoint refinement on wide caps for smooth shallow slag relief).
 /// Falls back cleanly to a pole-shrunk inset ring or conformal midpoint-subdivided
 /// fill so no interior triangle edge ever stays at `rim_dist = 0` (zero spokes).
 fn triangulate_with_inset_ring(outer: &[Vec2], area: f32) -> (Vec<Vec2>, Vec<f32>, Vec<[u32; 3]>) {
+    let sub_outer = subdivide_boundary_edges(outer, 0.014);
+    let outer = sub_outer.as_slice();
     let n = outer.len();
     let r_eff = (area / std::f32::consts::PI).sqrt();
-    let base_rim = (r_eff * 0.28).clamp(0.012, 0.036);
+    // Intermediate bevel ring 3.5-6.5 mm inside the contour for a rounded lip.
+    let base_rim = (r_eff * 0.14).clamp(0.0035, 0.0065);
 
     // 1. Try progressively smaller mitered insets so narrow limbs still get a clean ring.
     let mut chosen_inner: Option<Vec<Vec2>> = None;
@@ -2137,9 +2279,9 @@ fn triangulate_with_inset_ring(outer: &[Vec2], area: f32) -> (Vec<Vec2>, Vec<f32
         {
             let avg_r =
                 (outer.iter().map(|p| p.distance(pole)).sum::<f32>() / n as f32).max(1.0e-4);
-            let target_frac = (base_rim / avg_r).clamp(0.10, 0.45);
+            let target_frac = (base_rim / avg_r).clamp(0.06, 0.35);
             for mult in [1.0f32, 0.70, 0.45, 0.25] {
-                let f = (target_frac * mult).clamp(0.06, 0.55);
+                let f = (target_frac * mult).clamp(0.04, 0.45);
                 let cand: Vec<Vec2> = outer.iter().map(|&p| p.lerp(pole, f)).collect();
                 if poly_is_valid_inset(&cand, outer) {
                     chosen_inner = Some(cand);
@@ -2153,14 +2295,14 @@ fn triangulate_with_inset_ring(outer: &[Vec2], area: f32) -> (Vec<Vec2>, Vec<f32
     };
 
     if let Some(inner) = chosen_inner {
-        let mut pts = Vec::with_capacity(n * 2);
-        let mut rim = Vec::with_capacity(n * 2);
+        let mut pts = Vec::with_capacity(n * 3);
+        let mut rim = Vec::with_capacity(n * 3);
         pts.extend_from_slice(outer);
         rim.resize(n, 0.0);
         pts.extend_from_slice(&inner);
         rim.resize(n * 2, 1.0);
 
-        let mut tris = Vec::with_capacity(n * 3);
+        let mut tris = Vec::with_capacity(n * 4);
         // Stitch outer (0..n) to inner (n..2n) as CCW quads.
         for i in 0..n {
             let j = (i + 1) % n;
@@ -2171,9 +2313,34 @@ fn triangulate_with_inset_ring(outer: &[Vec2], area: f32) -> (Vec<Vec2>, Vec<f32
             tris.push([o0, o1, i1]);
             tris.push([o0, i1, i0]);
         }
-        // Fill inner polygon with 2D ear-clipping.
-        for [a, b, c] in ear_clip_2d(&inner) {
-            tris.push([n as u32 + a, n as u32 + b, n as u32 + c]);
+        // Fill inner polygon with 2D ear-clipping and refine wide interior spans
+        // so shallow organic relief has smooth interior vertices (no T-junctions).
+        let inner_tris: Vec<[u32; 3]> = ear_clip_2d(&inner)
+            .into_iter()
+            .map(|[a, b, c]| [n as u32 + a, n as u32 + b, n as u32 + c])
+            .collect();
+        if r_eff > 0.025 {
+            // Insert a single centroid fan inside any large inner triangle (keeps inner-ring
+            // edges shared with the bevel strip 100% untouched so zero T-junctions!).
+            for [a, b, c] in inner_tris {
+                let pa = pts[a as usize];
+                let pb = pts[b as usize];
+                let pc = pts[c as usize];
+                let max_e = pa.distance(pb).max(pb.distance(pc)).max(pc.distance(pa));
+                if max_e > 0.022 {
+                    let ctr = (pa + pb + pc) / 3.0;
+                    let ci = pts.len() as u32;
+                    pts.push(ctr);
+                    rim.push(1.0);
+                    tris.push([a, b, ci]);
+                    tris.push([b, c, ci]);
+                    tris.push([c, a, ci]);
+                } else {
+                    tris.push([a, b, c]);
+                }
+            }
+        } else {
+            tris.extend(inner_tris);
         }
         return (pts, rim, tris);
     }
@@ -2267,15 +2434,15 @@ fn triangulate_with_holes(
 
 fn min_dist_to_poly_edges(p: Vec2, poly: &[Vec2]) -> f32 {
     let n = poly.len();
-    let mut best = f32::MAX;
+    let mut best2 = f32::MAX;
     for i in 0..n {
         let a = poly[i];
         let b = poly[(i + 1) % n];
         let ab = b - a;
         let t = ((p - a).dot(ab) / ab.length_squared().max(1.0e-12)).clamp(0.0, 1.0);
-        best = best.min(p.distance(a + ab * t));
+        best2 = best2.min(p.distance_squared(a + ab * t));
     }
-    best
+    best2.sqrt()
 }
 
 /// Robust 2D ear-clipping triangulator for a simple CCW polygon.
@@ -2402,7 +2569,7 @@ fn build_collar(
         }
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Default)]
     struct PolyVert {
         pos: Vec3,
         norm: Vec3,
@@ -2411,39 +2578,51 @@ fn build_collar(
         weights: [f32; 4],
     }
 
-    let clip_poly = |poly: &[PolyVert], keep: &dyn Fn(f32) -> f32| -> Vec<PolyVert> {
-        let mut out = Vec::with_capacity(poly.len() + 2);
+    // Zero-allocation stack polygon clipper (triangle clipped by 2 planes has <= 5 verts).
+    let clip_poly = |poly: &[PolyVert], keep_upper: bool| -> ([PolyVert; 8], usize) {
+        let mut out = [PolyVert::default(); 8];
+        let mut out_len = 0usize;
         let n = poly.len();
         if n == 0 {
-            return out;
+            return (out, 0);
         }
         for i in 0..n {
             let a = poly[i];
             let b = poly[(i + 1) % n];
-            let fa = keep(a.band_d);
-            let fb = keep(b.band_d);
+            let fa = if keep_upper {
+                band - a.band_d
+            } else {
+                a.band_d
+            };
+            let fb = if keep_upper {
+                band - b.band_d
+            } else {
+                b.band_d
+            };
             let in_a = fa >= 0.0;
             let in_b = fb >= 0.0;
-            if in_a {
-                out.push(a);
+            if in_a && out_len < 8 {
+                out[out_len] = a;
+                out_len += 1;
             }
-            if in_a != in_b {
+            if in_a != in_b && out_len < 8 {
                 let t = (fa / (fa - fb)).clamp(0.0, 1.0);
                 let (j, w) = if skinned {
                     merge_interp_skin(a.joints, a.weights, b.joints, b.weights, t)
                 } else {
                     ([0; 4], [1.0, 0.0, 0.0, 0.0])
                 };
-                out.push(PolyVert {
+                out[out_len] = PolyVert {
                     pos: a.pos.lerp(b.pos, t),
                     norm: a.norm.lerp(b.norm, t).normalize_or_zero(),
                     band_d: a.band_d + (b.band_d - a.band_d) * t,
                     joints: j,
                     weights: w,
-                });
+                };
+                out_len += 1;
             }
         }
-        out
+        (out, out_len)
     };
 
     let n_verts = posed_pos.len();
@@ -2474,13 +2653,17 @@ fn build_collar(
                 [1.0, 0.0, 0.0, 0.0]
             },
         };
-        let poly = [mk(i0, d0), mk(i1, d1), mk(i2, d2)];
-        // Clip to band_d >= 0 and band_d <= band.
-        let poly = clip_poly(&poly, &|bd| bd);
-        let poly = clip_poly(&poly, &|bd| band - bd);
-        if poly.len() < 3 {
+        let tri_poly = [mk(i0, d0), mk(i1, d1), mk(i2, d2)];
+        // Clip to band_d >= 0 and band_d <= band without heap allocations.
+        let (buf1, len1) = clip_poly(&tri_poly, false);
+        if len1 < 3 {
             continue;
         }
+        let (buf2, len2) = clip_poly(&buf1[..len1], true);
+        if len2 < 3 {
+            continue;
+        }
+        let poly = &buf2[..len2];
         let other_side = match side {
             Side::Neg => Side::Pos,
             Side::Pos => Side::Neg,
@@ -2490,7 +2673,7 @@ fn build_collar(
             let mut best_w = 0.0f32;
             let mut isl_w: [(u8, f32); 8] = [(0, 0.0); 8];
             let mut isl_len = 0usize;
-            for pv in &poly {
+            for pv in poly {
                 for k in 0..4 {
                     if pv.weights[k] > 0.0
                         && let Some(&isl) = side_islands.get(usize::from(pv.joints[k]))
@@ -2519,21 +2702,6 @@ fn build_collar(
                     }
                 }
             }
-            if best_isl == 0 {
-                let p_ref = poly[0].pos;
-                let mut best_d2 = f32::MAX;
-                for (j, &pos) in args.slot_positions.iter().enumerate() {
-                    if let Some(&isl) = side_islands.get(j)
-                        && isl > 0
-                    {
-                        let d2 = pos.distance_squared(p_ref);
-                        if d2 < best_d2 {
-                            best_d2 = d2;
-                            best_isl = isl;
-                        }
-                    }
-                }
-            }
             best_isl
         } else {
             0
@@ -2556,15 +2724,12 @@ fn build_collar(
             fallback
         };
         let base = collar.positions.len() as u32;
-        for pv in &poly {
+        for pv in poly {
             let pushed = pv.pos + pv.norm * COLLAR_PUSH_M;
-            let frac = (pv.band_d / band).clamp(0.0, 1.0);
             let rel = pv.pos - args.plane.point;
-            let along = rel.dot(u_axis) + rel.dot(v_axis);
-            // Map cut rim (`frac = 0`) to center `v = 0.5` of JA's burn texture,
-            // fading cleanly to `v = 0.98` at `frac = 1`, keeping `u` inside `[0.25, 0.75]`.
-            let u = 0.5 + 0.22 * (along * 9.0 + args.cut_seed * std::f32::consts::TAU).sin();
-            let v = 0.5 + 0.48 * frac;
+            let u_m = rel.dot(u_axis);
+            let v_m = rel.dot(v_axis);
+            let signed_z_m = pv.band_d * sign;
             let (rp, rn, fj, fw) = if skinned {
                 let (fj, fw, _) = filter_skin_for_side(
                     pv.joints,
@@ -2591,7 +2756,10 @@ fn build_collar(
             };
             collar.positions.push(rp);
             collar.normals.push(rn);
-            collar.uvs.push([u, v]);
+            collar.uvs.push([u_m, v_m]);
+            collar
+                .colors
+                .push([pv.band_d, args.cut_seed, signed_z_m, 1.0]);
             if skinned {
                 collar.joints.push(fj);
                 collar.weights.push(fw);

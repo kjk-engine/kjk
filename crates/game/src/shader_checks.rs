@@ -134,6 +134,80 @@ pub fn listed_source(file: &str) -> &'static str {
     }
 }
 
+/// The modules of the main surface shader, `odyssey.wesl`, which imports
+/// each as `kjk::<file name without .wesl>`. Each is also in `SHADERS`.
+pub const ODYSSEY_MODULES: &[&str] = &[
+    "odyssey_ambient.wesl",
+    "odyssey_bindings.wesl",
+    "odyssey_brdf.wesl",
+    "odyssey_casters.wesl",
+    "odyssey_contact_shadow.wesl",
+    "odyssey_fight_lights.wesl",
+    "odyssey_fitted_lights.wesl",
+    "odyssey_ground.wesl",
+    "odyssey_helpers.wesl",
+    "odyssey_light_list.wesl",
+    "odyssey_lightmap.wesl",
+    "odyssey_material_maps.wesl",
+    "odyssey_micro_shadow.wesl",
+    "odyssey_overdraw.wesl",
+    "odyssey_parallax.wesl",
+    "odyssey_probes.wesl",
+    "odyssey_ray_gi.wesl",
+    "odyssey_ray_shadows.wesl",
+    "odyssey_remaster_helpers.wesl",
+    "odyssey_rock_wall.wesl",
+    "odyssey_room_shadow.wesl",
+    "odyssey_shadows.wesl",
+    "odyssey_water.wesl",
+    "odyssey_weather.wesl",
+    "odyssey_wound.wesl",
+];
+
+/// `ODYSSEY_MODULES`, as an iterator.
+pub fn odyssey_modules() -> impl Iterator<Item = &'static str> {
+    ODYSSEY_MODULES.iter().copied()
+}
+
+/// The main surface shader and its modules, one after the other, for the
+/// checks that look for a declaration in whichever file holds it.
+pub fn odyssey_source() -> &'static str {
+    static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SOURCE.get_or_init(|| {
+        std::iter::once("odyssey.wesl")
+            .chain(odyssey_modules())
+            .map(listed_source)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// Registers every module of the main surface shader (`odyssey_modules`),
+/// each under a handle made from its file name.
+pub fn load_odyssey_modules(app: &mut App) {
+    let mut assets = app.world_mut().resource_mut::<Assets<Shader>>();
+    for file in odyssey_modules() {
+        let id = bevy::asset::AssetId::Uuid {
+            uuid: module_uuid(file),
+        };
+        assets
+            .insert(id, wesl(listed_source(file), file))
+            .expect("an internal asset's handle is never removed");
+    }
+}
+
+/// A fixed id for the module `file`: two FNV-1a hashes of its name.
+fn module_uuid(file: &str) -> bevy::asset::uuid::Uuid {
+    let fnv = |seed: u64| {
+        file.bytes().fold(seed, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    let high = fnv(0xcbf2_9ce4_8422_2325);
+    let low = fnv(0x6c62_272e_07bb_0142);
+    bevy::asset::uuid::Uuid::from_u128((u128::from(high) << 64) | u128::from(low))
+}
+
 /// `SHADERS` with the source of each shader.
 #[cfg(not(feature = "disk-shaders"))]
 fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -436,7 +510,74 @@ pub const SHADERS: &[(&str, &str)] = &[
         include_str!("nowhere_fragment.wesl"),
     ),
     ("odyssey.wesl", include_str!("odyssey.wesl")),
+    ("odyssey_ambient.wesl", include_str!("odyssey_ambient.wesl")),
+    (
+        "odyssey_bindings.wesl",
+        include_str!("odyssey_bindings.wesl"),
+    ),
+    ("odyssey_brdf.wesl", include_str!("odyssey_brdf.wesl")),
+    ("odyssey_casters.wesl", include_str!("odyssey_casters.wesl")),
+    (
+        "odyssey_contact_shadow.wesl",
+        include_str!("odyssey_contact_shadow.wesl"),
+    ),
+    (
+        "odyssey_fight_lights.wesl",
+        include_str!("odyssey_fight_lights.wesl"),
+    ),
+    (
+        "odyssey_fitted_lights.wesl",
+        include_str!("odyssey_fitted_lights.wesl"),
+    ),
+    ("odyssey_ground.wesl", include_str!("odyssey_ground.wesl")),
+    ("odyssey_helpers.wesl", include_str!("odyssey_helpers.wesl")),
+    (
+        "odyssey_light_list.wesl",
+        include_str!("odyssey_light_list.wesl"),
+    ),
+    (
+        "odyssey_lightmap.wesl",
+        include_str!("odyssey_lightmap.wesl"),
+    ),
+    (
+        "odyssey_material_maps.wesl",
+        include_str!("odyssey_material_maps.wesl"),
+    ),
+    (
+        "odyssey_micro_shadow.wesl",
+        include_str!("odyssey_micro_shadow.wesl"),
+    ),
+    (
+        "odyssey_overdraw.wesl",
+        include_str!("odyssey_overdraw.wesl"),
+    ),
+    (
+        "odyssey_parallax.wesl",
+        include_str!("odyssey_parallax.wesl"),
+    ),
     ("odyssey_prepass.wesl", include_str!("odyssey_prepass.wesl")),
+    ("odyssey_probes.wesl", include_str!("odyssey_probes.wesl")),
+    ("odyssey_ray_gi.wesl", include_str!("odyssey_ray_gi.wesl")),
+    (
+        "odyssey_ray_shadows.wesl",
+        include_str!("odyssey_ray_shadows.wesl"),
+    ),
+    (
+        "odyssey_remaster_helpers.wesl",
+        include_str!("odyssey_remaster_helpers.wesl"),
+    ),
+    (
+        "odyssey_rock_wall.wesl",
+        include_str!("odyssey_rock_wall.wesl"),
+    ),
+    (
+        "odyssey_room_shadow.wesl",
+        include_str!("odyssey_room_shadow.wesl"),
+    ),
+    ("odyssey_shadows.wesl", include_str!("odyssey_shadows.wesl")),
+    ("odyssey_water.wesl", include_str!("odyssey_water.wesl")),
+    ("odyssey_weather.wesl", include_str!("odyssey_weather.wesl")),
+    ("odyssey_wound.wesl", include_str!("odyssey_wound.wesl")),
     ("particles.wesl", include_str!("particles.wesl")),
     ("rain_fall.wesl", include_str!("rain_fall.wesl")),
     ("rain_map.wesl", include_str!("rain_map.wesl")),
@@ -555,34 +696,45 @@ const CLAMPED: &[(&str, &[&str])] = &[
 ];
 
 /// The reads of `CLAMPED` whose index does not start with `min(`, as
-/// "file:line: text".
+/// "file:line: text". The lists of `odyssey.wesl` are looked for in its
+/// modules too.
 pub fn unclamped_reads() -> Vec<String> {
     let mut found = Vec::new();
-    for (file, lists) in CLAMPED {
-        let Some((_, source)) = sources().find(|(name, _)| name == file) else {
-            found.push(format!("{file}: not among the shaders"));
-            continue;
-        };
-        for (number, line) in source.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("");
-            for list in *lists {
-                let mut rest = code;
-                while let Some(at) = rest.find(list) {
-                    // A longer name that ends in this one (`near_boxes[` in
-                    // `shadows.near_boxes[`) is its own entry.
-                    let before = rest[..at].chars().last();
-                    let after = &rest[at + list.len()..];
-                    let whole =
-                        before.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
-                    if whole && !after.starts_with("min(") {
-                        found.push(format!("{file}:{}: {}", number + 1, line.trim()));
-                    }
-                    rest = after;
-                }
-            }
+    for &(listed, lists) in CLAMPED {
+        let modules = (listed == "odyssey.wesl")
+            .then(odyssey_modules)
+            .into_iter()
+            .flatten();
+        for file in std::iter::once(listed).chain(modules) {
+            let Some((_, source)) = sources().find(|&(name, _)| name == file) else {
+                found.push(format!("{file}: not among the shaders"));
+                continue;
+            };
+            unclamped_in(file, source, lists, &mut found);
         }
     }
     found
+}
+
+/// The reads of `lists` in `source` whose index does not start with `min(`.
+fn unclamped_in(file: &str, source: &str, lists: &[&str], found: &mut Vec<String>) {
+    for (number, line) in source.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        for list in lists {
+            let mut rest = code;
+            while let Some(at) = rest.find(list) {
+                // A longer name that ends in this one (`near_boxes[` in
+                // `shadows.near_boxes[`) is its own entry.
+                let before = rest[..at].chars().last();
+                let after = &rest[at + list.len()..];
+                let whole = before.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+                if whole && !after.starts_with("min(") {
+                    found.push(format!("{file}:{}: {}", number + 1, line.trim()));
+                }
+                rest = after;
+            }
+        }
+    }
 }
 
 /// The `for` loops whose bound reads a value from a buffer or a struct (a
@@ -641,13 +793,13 @@ fn wgsl_array(source: &str, field: &str) -> Option<usize> {
     })
 }
 
-/// The lengths in `odyssey.wesl` and `odyssey_prepass.wesl` that differ
+/// The lengths in `odyssey.wesl` (with its modules) and `odyssey_prepass.wesl` that differ
 /// from the CPU's, as "name: shader N, CPU M". A shader that clamps to a
 /// longer length than the CPU wrote would still read past what the CPU
 /// meant.
 pub fn mismatched_lengths() -> Vec<String> {
     use crate::shadows;
-    let source = listed_source("odyssey.wesl");
+    let source = odyssey_source();
     let prepass = listed_source("odyssey_prepass.wesl");
     let wanted: [(&str, Option<usize>, usize); 22] = [
         ("CASTERS", wgsl_const(source, "CASTERS"), shadows::CASTERS),
