@@ -44,6 +44,7 @@ mod show;
 mod talk_run;
 mod room_export;
 mod texture_export;
+mod wall_bake_cli;
 
 /// Declares modules built with the `editor_tools` feature, which the
 /// `probes` feature takes in: the two verbs the level editor runs
@@ -557,6 +558,20 @@ enum Command {
         #[arg(long, default_value = "tsl")]
         game: String,
         /// A `.glb` file (one room) or a folder
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Shape the rock walls of a module's area (the shape numbers of
+    /// `surface/materials.toml`) and write the bake the game draws them
+    /// from, `surface/shapes/<area>.bin`, into the mod folder of the rock
+    /// file or `--out`. Give the mods with `--profile`. Opens no window.
+    BakeWalls {
+        /// Module, e.g. 402dxn
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// The mod folder to write `surface/shapes/` into
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
@@ -1551,6 +1566,18 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             game,
             out,
         }) => room_export::run(&discover(), &game, &module, &rooms, out),
+        Some(Command::BakeWalls { module, game, out }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            wall_bake_cli::run(
+                &discover(),
+                (&game, &module),
+                profile.as_deref(),
+                out.as_deref(),
+            )
+        }
         Some(Command::ExportModel {
             models,
             module,

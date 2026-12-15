@@ -706,7 +706,7 @@ const WALL_FOOT_SOIL: vec3<f32> = vec3<f32>(0.0185, 0.0131, 0.0055);
 
 // `contact` is how far the pixel stands from the floor, from 0 on it to 1 at
 // twice the height of the pile of soil at the wall's foot, which ends at 0.5
-// (`wall_shape::AreaShape::contact_tangents`), 1 on a wall that does not
+// (`wall_shape::tangents`), 1 on a wall that does not
 // carry it.
 fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, contact: f32) -> GroundPixel {
     let sharp = exp2(bias);

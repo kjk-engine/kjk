@@ -568,6 +568,11 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     for note in notes {
         state.say(note);
     }
+    // Whether the rock walls are drawn from their bake (`wall_bake`), and
+    // why not: a stale or missing bake draws them unshaped.
+    if let Some(shapes) = scene.walls.as_ref().and_then(|walls| walls.shapes.as_ref()) {
+        state.say(shapes.note.clone());
+    }
 
     // Boxes and outlines. The markers are icons over the view (`markers`).
     let mut textures: Vec<(&str, [u8; 4])> = vec![

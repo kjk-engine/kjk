@@ -1775,7 +1775,7 @@ struct PendingStaticPart {
     uv2: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
     /// A shaped rock wall's tangents, which carry how far each corner is
-    /// from the floor (`wall_shape::AreaShape::contact_tangents`).
+    /// from the floor (`wall_shape::tangents`).
     tangents: Option<Vec<[f32; 4]>>,
     indices: Vec<u32>,
     ray_tris: Option<Vec<crate::ray_structures::RayTriLocal>>,
@@ -2245,9 +2245,9 @@ pub(crate) struct Spawner<'t> {
     /// The textures whose room faces the rock walls take over
     /// (`surface_walls::Rock::textures`). Empty without a rock.
     pub(crate) walls: Vec<String>,
-    /// The rock walls' real relief (`wall_shape`), when the rock asks for
-    /// it: their room meshes are cut and pushed into the rock.
-    pub(crate) wall_shape: Option<crate::wall_shape::AreaShape>,
+    /// The rock walls' real relief, from the area's bake (`wall_bake`),
+    /// when the rock asks for it.
+    pub(crate) wall_shapes: Option<std::sync::Arc<crate::wall_bake::WallShapes>>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2652,7 +2652,7 @@ impl<'t> Spawner<'t> {
             area_data: None,
             ground: Vec::new(),
             walls: Vec::new(),
-            wall_shape: None,
+            wall_shapes: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -2881,20 +2881,30 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
-            // A rock wall with real relief is cut and pushed into the rock,
+            // A rock wall with real relief is drawn as its bake shaped it,
             // unless it carries a light per corner, which is the old
-            // corners'.
+            // corners'. Either way it carries how far each corner is from
+            // the floor, for the blend of its foot into the soil.
             let flat_lit = room_flat_light.get(part_index).is_some_and(Option::is_some);
-            let shaped = (is_room && light.is_none() && !flat_lit)
-                .then_some(self.wall_shape.as_ref())
+            let walls = is_room
+                .then_some(self.wall_shapes.as_deref())
                 .flatten()
-                .filter(|shape| shape.shapes(part))
-                .map(|shape| {
-                    let to_game = placement(placed)
-                        * rest_xforms.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
-                    shape.shaped(part, to_game)
-                });
-            let part = shaped.as_ref().unwrap_or(part);
+                .filter(|shapes| shapes.shapes(part));
+            let to_game = || {
+                placement(placed)
+                    * rest_xforms
+                        .get(part.node)
+                        .copied()
+                        .unwrap_or(Mat4::IDENTITY)
+            };
+            let shaped = walls
+                .filter(|_| light.is_none() && !flat_lit)
+                .and_then(|shapes| shapes.shaped(part, to_game()));
+            let contact = match &shaped {
+                Some((_, tangents)) => Some(tangents.clone()),
+                None => walls.and_then(|shapes| shapes.kept(part, to_game())),
+            };
+            let part = shaped.as_ref().map_or(part, |(mesh, _)| mesh);
             let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
@@ -2908,7 +2918,7 @@ impl<'t> Spawner<'t> {
                 stores,
                 (placed, part, is_room),
                 (model_root, &nodes, &rest_xforms),
-                light,
+                (light, contact),
                 merge,
             ) {
                 parts.push(crate::shadow_tiles::SpawnedPart {
@@ -3062,20 +3072,9 @@ impl<'t> Spawner<'t> {
         stores: &mut Stores,
         (placed, part, is_room): (&Placed, &asset_odyssey::model::MeshIr, bool),
         (model_root, nodes, rest_xforms): (Entity, &[Entity], &[Mat4]),
-        light: Option<Vec<[f32; 3]>>,
+        (light, contact): (Option<Vec<[f32; 3]>>, Option<Vec<[f32; 4]>>),
         merge: Option<StaticMerge>,
     ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
-        // A rock wall with real relief carries how far each corner is from
-        // the floor, for the blend of its foot into the soil.
-        let contact = is_room
-            .then_some(self.wall_shape.as_ref())
-            .flatten()
-            .filter(|shape| shape.shapes(part))
-            .map(|shape| {
-                let to_game =
-                    placement(placed) * rest_xforms.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
-                shape.contact_tangents(part, to_game)
-            });
         let tally = &mut self.tally;
         let textures = &self.textures;
         let usage = mesh_usage(placed, part, self.bakes);
@@ -4247,6 +4246,7 @@ pub(crate) fn spawn_scene(
 ) {
     let Some(scene) = scene else { return };
     let started = std::time::Instant::now();
+    let mut laps = crate::launch_times::Laps::logged("scene spawn");
     for entity in &old {
         commands.entity(entity).despawn();
     }
@@ -4302,39 +4302,12 @@ pub(crate) fn spawn_scene(
     }
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
-        let rock = &walls.rock;
-        if rock.shape_depth_m > 0.0 {
-            let shape = crate::wall_shape::Shape {
-                depth: rock.shape_depth_m,
-                size: rock.shape_size_m,
-                layer: rock.shape_layer_m,
-                step: rock.shape_step_m,
-            };
-            let rooms = loaded.rooms.iter().filter_map(|room| room.model).flat_map(|index| {
-                let placed = &loaded.models[index];
-                let rest = node_rest_transforms(&placed.ir.nodes);
-                let frame = placement(placed);
-                placed
-                    .ir
-                    .meshes
-                    .iter()
-                    .map(|part| crate::wall_shape::RoomMesh {
-                        part,
-                        to_game: frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY),
-                    })
-                    .collect::<Vec<_>>()
-            });
-            spawner.wall_shape = Some(crate::wall_shape::AreaShape::build(
-                shape,
-                &rock.textures,
-                &spawner.ground,
-                rooms,
-            ));
-        }
+        spawner.wall_shapes = walls.shapes.clone();
     }
     spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;
+    laps.lap("textures and materials");
     // Lights in Bevy world space: model offset and bearing, then the
     // light node's rest-pose position.
     let mut lights = Vec::new();
@@ -4531,6 +4504,7 @@ pub(crate) fn spawn_scene(
             let _ = crate::shader_data::replace_bytes(&mut buffer, crate::fitted_lights::no_grid());
         }
     }
+    laps.lap("lights");
     let root = commands
         .spawn((
             Transform::from_rotation(game_to_bevy()),
@@ -4603,6 +4577,16 @@ pub(crate) fn spawn_scene(
         }
         model_roots.push(model_root);
         node_entities.push(nodes);
+    }
+    laps.lap("models (rock walls from their bake)");
+    if let Some(shapes) = &spawner.wall_shapes
+        && shapes.missed() > 0
+    {
+        warn!(
+            "walls: {} rock wall meshes of {} are not in the wall shape bake as this spawn places them, and are drawn unshaped",
+            shapes.missed(),
+            loaded.name
+        );
     }
     spawner.room = None;
     spawner.walled = false;
@@ -4797,11 +4781,16 @@ pub(crate) fn spawn_scene(
         active: None,
     });
     commands.insert_resource(crate::shadows::RoomSurfaces(surfaces));
+    laps.lap("the rest");
     crate::launch_times::record(
         "scene spawn (images, meshes, materials)",
         started.elapsed().as_secs_f64() * 1000.0,
     );
     crate::launch_times::mark("scene spawned");
+    info!(
+        "scene spawn: {:.0} ms in all",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
     info!(
         "scene {}: {} models, {tally_drawn} meshes, {} textures ({} as DXT blocks), {} missing, {} refused",
         loaded.name,

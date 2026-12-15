@@ -365,6 +365,9 @@ pub struct AreaWalls {
     /// Which surface the soil is, when the rock has it.
     pub soil_layer: Option<u32>,
     pub surfaces: Surfaces,
+    /// The walls' shapes from the area's bake (`wall_bake`), when the rock
+    /// asks for shaping. The scene loader fills it in.
+    pub shapes: Option<std::sync::Arc<crate::wall_bake::WallShapes>>,
 }
 
 impl AreaWalls {
@@ -435,6 +438,7 @@ impl AreaWalls {
                 colour: crate::ground::with_mips(colours, size, mips, [128; 4]),
                 pbr: crate::ground::with_mips(pbrs, size, mips, [128, 128, 224, 255]),
             },
+            shapes: None,
         }))
     }
 

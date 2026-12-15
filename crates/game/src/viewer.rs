@@ -3317,6 +3317,82 @@ pub fn load_module_with(
     )
 }
 
+/// The rooms of a module's entry area alone, placed as its scene places
+/// them (`module_scene_with`), with the area's remaster data: what `kjk
+/// bake-walls` shapes, without loading the rest of the area.
+pub struct AreaRooms {
+    pub rooms: Vec<RoomView>,
+    pub models: Vec<Placed>,
+    pub area_data: Arc<crate::area_data::AreaData>,
+}
+
+/// The rooms of `module`'s entry area (`AreaRooms`), opening the install
+/// with `profile` when it is of `game`.
+pub fn module_rooms(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Result<AreaRooms, String> {
+    let game = game_of(game)?;
+    let install = match profile.filter(|loaded| loaded.profile.game == game) {
+        Some(loaded) => crate::installs::open_with_profile(discovery, game, loaded, None)?,
+        None => crate::installs::open(discovery, game)?,
+    };
+    let resolver = install.resolver(Some(module))?;
+    let ir = ModuleIr::build(module, &ResolverSource(&resolver))
+        .map_err(|refusal| format!("{module}: {refusal:?}"))?;
+    let area = ir
+        .areas
+        .iter()
+        .find(|area| area.resref == ir.entry_area)
+        .or(ir.areas.first())
+        .ok_or(format!("{module}: no area"))?;
+    let area_data = Arc::new(crate::area_data::AreaData::load(
+        install.level_data(),
+        &ir.name,
+    ));
+    let built = par_map(&area.rooms, |room| {
+        parsed_or_left_out_arc(&resolver, &room.model).map(|parsed| {
+            let ir = ModelIr::from_model(&parsed);
+            let _ = crate::replacement::draw_meshes(&area_data, &ir, true);
+            ir
+        })
+    });
+    let mut rooms = Vec::new();
+    let mut models = Vec::new();
+    for (room, ir) in area.rooms.iter().zip(built) {
+        let model = ir.map(|ir| {
+            models.push(Placed {
+                ir,
+                offset: room.position,
+                facing: 0.0,
+                is_static: true,
+                attach: None,
+                hook: None,
+                hook_local: None,
+                clip: None,
+                envmap: None,
+                room_glow: false,
+            });
+            models.len() - 1
+        });
+        rooms.push(RoomView {
+            name: room.model.clone(),
+            model,
+            visible: room.visible.clone(),
+            sees_all: false,
+            floor: Vec::new(),
+            floor_error: None,
+        });
+    }
+    Ok(AreaRooms {
+        rooms,
+        models,
+        area_data,
+    })
+}
+
 /// A room model's own clips: its `animloop…` clips in the model's order,
 /// and its `scriptloopNN` clips by NN.
 fn room_clips(ir: &ModelIr) -> (Vec<Arc<AnimationIr>>, BTreeMap<u8, Arc<AnimationIr>>) {
@@ -4531,6 +4607,22 @@ pub fn module_scene_with(
     let ground = area_ground(resolver, area, &area_data, &area_walk, &plants);
     let walls = area_data.walls();
     laps.lap("ground");
+    let walls = walls.map(|mut walls| {
+        if let Some(own) = Arc::get_mut(&mut walls) {
+            own.shapes = crate::wall_bake::WallShapes::load(
+                area_data.area(),
+                &own.rock,
+                &crate::wall_bake::floor_textures(ground.as_deref()),
+                &rooms,
+                &models,
+                &area_data,
+                area_data.wall_bake_file(),
+            )
+            .map(Arc::new);
+        }
+        walls
+    });
+    laps.lap("wall shapes");
     let stored = Stored {
         resolver,
         lightmaps: &stored_lightmaps,

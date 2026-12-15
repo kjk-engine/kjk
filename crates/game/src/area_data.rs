@@ -4,8 +4,9 @@
 //! The systems are the flora (`flora/<area>.toml` and its sheet of plant
 //! pictures), the look (`looks/<area>.toml` and the picture of the area's
 //! surroundings, `env/<area>.png`), the light file (`lights/<area>.toml`)
-//! and the replacements of rooms and models (`rooms/<room>.glb` and
-//! `models/<model>.glb`). For each file the latest mod in the load order
+//! the replacements of rooms and models (`rooms/<room>.glb` and
+//! `models/<model>.glb`), and the rock walls with their baked shapes
+//! (`surface/materials.toml`, `surface/shapes/<area>.bin`). For each file the latest mod in the load order
 //! that has one wins. An area without any of them is drawn as kjk main
 //! draws it.
 //!
@@ -241,6 +242,24 @@ impl AreaData {
             .map(Arc::new)
     }
 
+    /// The rock of the walls (`surface_walls`): the first rock of the latest
+    /// mod's material file, without its pictures, or none when no mod has
+    /// one.
+    pub fn rock(&self) -> Result<Option<crate::surface_walls::Rock>, String> {
+        let Some(file) = self.walls.file.as_ref() else {
+            return Ok(None);
+        };
+        let materials = crate::surface_walls::Materials::read(file)
+            .map_err(|why| format!("{}: {why}", file.display()))?;
+        Ok(materials.rocks.first().cloned())
+    }
+
+    /// The area's bake of its rock walls' shapes (`wall_bake`), in the latest
+    /// mod folder that has one.
+    pub fn wall_bake_file(&self) -> Option<&Path> {
+        self.walls.bake.as_deref()
+    }
+
     /// The file that replaces room (`is_room`) or model `name`
     /// (`replacement`), when a mod has one.
     pub fn replacement_file(&self, name: &str, is_room: bool) -> Option<&ModFileRef> {
@@ -396,24 +415,35 @@ impl Part for GroundPart {
 }
 
 /// The material file of the rock walls (`surface/materials.toml`,
-/// `surface_walls`), game-wide, with the pictures it names.
+/// `surface_walls`), game-wide, with the pictures it names, and the area's
+/// bake of the walls' shapes (`surface/shapes/<area>.bin`, `wall_bake`).
 #[derive(Clone, Default)]
 struct WallsPart {
     file: Option<PathBuf>,
+    bake: Option<PathBuf>,
     print: u64,
 }
 
 impl Part for WallsPart {
     const SYSTEM: System = System::Walls;
 
-    fn read(mods: &[ModSource], _area: &str) -> WallsPart {
+    fn read(mods: &[ModSource], area: &str) -> WallsPart {
         let file = mods.iter().rev().find_map(|source| {
             let ModSource::Dir(root) = source else {
                 return None;
             };
             crate::surface_walls::file_of(root)
         });
+        let bake = mods.iter().rev().find_map(|source| {
+            let ModSource::Dir(root) = source else {
+                return None;
+            };
+            Some(crate::wall_bake::file_in(root, area)).filter(|path| path.is_file())
+        });
         let mut hasher = DefaultHasher::new();
+        if let Some(bake) = &bake {
+            stamp_path(bake, &mut hasher);
+        }
         if let Some(file) = &file {
             file.hash(&mut hasher);
             std::fs::read(file).ok().hash(&mut hasher);
@@ -428,6 +458,7 @@ impl Part for WallsPart {
         }
         WallsPart {
             file,
+            bake,
             print: hasher.finish(),
         }
     }
