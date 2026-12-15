@@ -133,6 +133,44 @@ pub(crate) fn parse_size(text: &str) -> Result<(u32, u32), String> {
     Ok((number(width)?, number(height)?))
 }
 
+/// Checks `--viewer`, `--shot` and `--camera`, which only a KOTOR level
+/// opened as GAME MODULE takes. The picker and Jedi Academy levels would
+/// ignore them, and a `--shot` run would then never end.
+fn check_level_flags(cli: &Cli) -> Result<(), String> {
+    let given: Vec<&str> = [
+        (cli.viewer, "--viewer"),
+        (cli.shot.is_some(), "--shot"),
+        (cli.camera.is_some(), "--camera"),
+    ]
+    .into_iter()
+    .filter_map(|(given, flag)| given.then_some(flag))
+    .collect();
+    let kotor_level = cli.module.is_some()
+        && cli
+            .game
+            .as_deref()
+            .is_some_and(|game| !game.eq_ignore_ascii_case("ja"));
+    if !given.is_empty() && !kotor_level {
+        return Err(format!(
+            "{} only work with a KOTOR level, opened as GAME MODULE",
+            given.join(", ")
+        ));
+    }
+    if let Some(shot) = &cli.shot
+        && !shot
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
+        return Err("--shot writes a PNG file, so its name must end in .png".into());
+    }
+    if let Some(camera) = &cli.camera
+        && camera.iter().any(|number| !number.is_finite())
+    {
+        return Err("--camera takes five finite numbers".into());
+    }
+    Ok(())
+}
+
 /// Attaches to the parent terminal console on Windows ONLY when CLI or
 /// headless flags are passed (finding 43: interactive GUI launches stay
 /// detached so Ctrl+C in a terminal never kills an unsaved Studio window).
@@ -142,8 +180,9 @@ fn attach_console() {
     let cli_mode = std::env::args().skip(1).any(|arg| {
         matches!(
             arg.as_str(),
-            "--help" | "-h" | "--version" | "-V" | "--headless" | "--cmds" | "import"
+            "--help" | "-h" | "--version" | "-V" | "--headless" | "--cmds" | "--shot" | "import"
         ) || arg.starts_with("--cmds=")
+            || arg.starts_with("--shot=")
     });
     if cli_mode {
         // SAFETY: AttachConsole takes a process id and fails harmlessly when no
@@ -173,12 +212,8 @@ fn main() -> ExitCode {
         return run_import(cli.module.as_deref(), cli.out.as_deref(), cli.id.as_deref());
     }
 
-    if let Some(shot) = &cli.shot
-        && !shot
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
-    {
-        eprintln!("kjk-studio: --shot writes a PNG file, so its name must end in .png");
+    if let Err(why) = check_level_flags(&cli) {
+        eprintln!("kjk-studio: {why}");
         return ExitCode::from(2);
     }
 
