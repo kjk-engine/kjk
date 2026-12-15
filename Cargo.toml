@@ -79,6 +79,8 @@ symphonia = { version = "0.6.1", default-features = false, features = ["wav", "p
 miniz_oxide = "0.9.1"
 lz4_flex = "0.14.0"
 blake3 = "=1.8.7"
+# File events for the shaders kjk reads from disk (`game::shader_checks`).
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast", "zeroize", "std"] }
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "only_i64", "f32_float", "no_time", "no_module", "no_closure", "no_custom_syntax"] }
 getrandom = "0.3"
