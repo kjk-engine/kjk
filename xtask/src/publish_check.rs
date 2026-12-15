@@ -149,6 +149,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     firewalls(&files, &mut findings);
+    test_harnesses(&files, &mut findings);
+    built_in_shaders(&files, &mut findings);
 
     if findings.is_empty() {
         println!(
@@ -210,6 +212,300 @@ fn firewalls(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
             }
         }
     }
+}
+
+/// Refuses a file in a test harness folder of `crates/approved_tests/tests`
+/// that the folder's `main.rs` does not declare, as Cargo would never build
+/// or run it.
+fn test_harnesses(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
+    let tests = format!("{APPROVED_TESTS}tests/");
+    for (path, _) in files {
+        let Some((folder, file)) = path
+            .strip_prefix(&tests)
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            continue;
+        };
+        let Some(module) = file
+            .strip_suffix(".rs")
+            .filter(|module| *module != "main" && !module.contains('/'))
+        else {
+            continue;
+        };
+        let main = format!("{tests}{folder}/main.rs");
+        let Some((_, harness)) = files.iter().find(|(file, _)| *file == main) else {
+            continue;
+        };
+        let declared = String::from_utf8_lossy(harness).lines().any(|line| {
+            let mut code = line.split("//").next().unwrap_or("").trim();
+            while let Some(attribute) = code.strip_prefix("#[") {
+                code = attribute
+                    .split_once(']')
+                    .map_or("", |(_, rest)| rest)
+                    .trim_start();
+            }
+            let code = code
+                .strip_prefix("pub(crate) ")
+                .or_else(|| code.strip_prefix("pub "))
+                .unwrap_or(code);
+            code == format!("mod {module};")
+        });
+        if !declared {
+            findings.push(Finding {
+                path: path.clone(),
+                line: 0,
+                what: format!("a test that never runs, as {main} does not declare `mod {module};`"),
+            });
+        }
+    }
+}
+
+/// The game's Rust files that take only their shaders' sources through
+/// `shader_checks`, which leaves them out of a `disk-shaders` build.
+const GAME_SOURCES: &str = "crates/game/src/";
+const SHADER_CHECKS: &str = "crates/game/src/shader_checks.rs";
+
+/// Refuses a game file that builds a shader into the program past
+/// `shader_checks`. With the `disk-shaders` feature such a shader would still
+/// be a source of the game, and an edit to it would rebuild the game. The
+/// rule refuses four shapes, with comments left out:
+///
+/// - `include_str!`, `include_bytes!` or wgpu's `include_wgsl!` of a `.wesl`
+///   or `.wgsl` file.
+/// - Bevy's `embedded_asset!` and `load_shader_library!`, which build their
+///   file in.
+/// - `load_internal_asset!` named by any path but `crate::shader_checks::`.
+/// - `load_internal_asset!` by its bare name in a file that does not import
+///   it from `crate::shader_checks`, and a `use` of `load_internal_asset`
+///   from anywhere else.
+fn built_in_shaders(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
+    const OURS: &str = "crate::shader_checks::";
+    for (path, content) in files {
+        if !path.starts_with(GAME_SOURCES) || !path.ends_with(".rs") || path == SHADER_CHECKS {
+            continue;
+        }
+        let code = uncommented(&String::from_utf8_lossy(content));
+        let line_of = |at: usize| code[..at].matches('\n').count() + 1;
+        let mut reported = Vec::new();
+        let mut report = |at: usize, what: &str| {
+            let line = line_of(at);
+            if reported.contains(&line) {
+                return;
+            }
+            reported.push(line);
+            findings.push(Finding {
+                path: path.clone(),
+                line,
+                what: format!(
+                    "{what} builds a shader into the program. Load it through `shader_checks` instead (`shader_source!` or its `load_internal_asset!`)."
+                ),
+            })
+        };
+        let invoked = |at: usize, name: &str| code[at + name.len()..].trim_start().starts_with('!');
+        for include in ["include_str", "include_bytes", "include_wgsl"] {
+            for (at, _) in words(&code, include).filter(|&(at, _)| invoked(at, include)) {
+                let call = parenthesised(&code[at + include.len()..]);
+                if call.contains(".wesl\"") || call.contains(".wgsl\"") {
+                    report(at, &format!("`{include}!` of a shader"));
+                }
+            }
+        }
+        for name in ["embedded_asset", "load_shader_library"] {
+            for (at, _) in words(&code, name).filter(|&(at, _)| invoked(at, name)) {
+                report(at, &format!("Bevy's `{name}!`"));
+            }
+        }
+        let mut imported = false;
+        let mut at = 0;
+        for line in code.split_inclusive('\n') {
+            let start = line.trim_start();
+            let start = start
+                .strip_prefix("pub(crate) ")
+                .or_else(|| start.strip_prefix("pub "))
+                .unwrap_or(start);
+            if start.starts_with("use ") {
+                let statement: String = code[at..]
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .collect();
+                if statement.contains("load_internal_asset")
+                    || statement == "usecrate::shader_checks::*"
+                {
+                    let ours = statement.starts_with("usecrate::")
+                        && (statement.contains("shader_checks::load_internal_asset")
+                            || statement.contains("shader_checks::{")
+                            || statement == "usecrate::shader_checks::*")
+                        && !statement.contains("load_internal_assetas");
+                    if ours {
+                        imported = true;
+                    } else {
+                        report(
+                            at,
+                            "A `use` of a `load_internal_asset!` that is not the game's own",
+                        );
+                    }
+                }
+            }
+            at += line.len();
+        }
+        for (at, _) in words(&code, "load_internal_asset") {
+            let rest = code[at + "load_internal_asset".len()..].trim_start();
+            if !rest.starts_with('!') {
+                continue;
+            }
+            let before = &code[..at];
+            let start = before
+                .char_indices()
+                .rev()
+                .find(|&(_, c)| !(c.is_alphanumeric() || c == '_' || c == ':' || c.is_whitespace()))
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            let spaced = before[start..]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace(" ::", "::")
+                .replace(":: ", "::");
+            let path_before = spaced
+                .rsplit(' ')
+                .next()
+                .filter(|path| path.ends_with("::"))
+                .unwrap_or("");
+            let refused = if path_before.is_empty() {
+                !imported
+            } else {
+                path_before != OURS
+            };
+            if refused {
+                report(at, "A `load_internal_asset!` that is not the game's own");
+            }
+        }
+    }
+}
+
+/// Where `word` stands in `code` as a whole name, not inside a longer one.
+fn words<'a>(code: &'a str, word: &'a str) -> impl Iterator<Item = (usize, &'a str)> + 'a {
+    let name = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices(word).filter(move |(at, _)| {
+        !code[..*at].ends_with(name) && !code[at + word.len()..].starts_with(name)
+    })
+}
+
+/// `text` with its `//` and `/* */` comments left out and its lines kept,
+/// so that a line number still points at the same line. A `//` inside a
+/// string literal, a raw string or a character literal is not a comment.
+fn uncommented(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        let next = chars.get(at + 1).copied();
+        if c == '/' && next == Some('/') {
+            while at < chars.len() && chars[at] != '\n' {
+                at += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            let mut depth = 0;
+            while at < chars.len() {
+                if chars[at] == '/' && chars.get(at + 1) == Some(&'*') {
+                    depth += 1;
+                    at += 2;
+                } else if chars[at] == '*' && chars.get(at + 1) == Some(&'/') {
+                    depth -= 1;
+                    at += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    if chars[at] == '\n' {
+                        out.push('\n');
+                    }
+                    at += 1;
+                }
+            }
+        } else if c == '"' || (c == 'r' && matches!(next, Some('"' | '#')) && raw_start(&chars, at))
+        {
+            let hashes = if c == 'r' {
+                at += 1;
+                let mut hashes = 0;
+                while chars.get(at) == Some(&'#') {
+                    out.push('#');
+                    hashes += 1;
+                    at += 1;
+                }
+                out.insert(out.len() - hashes, 'r');
+                Some(hashes)
+            } else {
+                None
+            };
+            out.push('"');
+            at += 1;
+            while at < chars.len() {
+                let c = chars[at];
+                out.push(c);
+                at += 1;
+                match hashes {
+                    None if c == '\\' => {
+                        if let Some(&escaped) = chars.get(at) {
+                            out.push(escaped);
+                            at += 1;
+                        }
+                    }
+                    None if c == '"' => break,
+                    Some(hashes)
+                        if c == '"' && (0..hashes).all(|i| chars.get(at + i) == Some(&'#')) =>
+                    {
+                        for _ in 0..hashes {
+                            out.push('#');
+                        }
+                        at += hashes;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        } else if c == '\'' {
+            let end = match (next, chars.get(at + 2)) {
+                (Some('\\'), _) => (at + 3..chars.len()).find(|&i| chars[i] == '\''),
+                (Some(_), Some('\'')) => Some(at + 2),
+                _ => None,
+            };
+            let end = end.unwrap_or(at);
+            out.extend(&chars[at..=end]);
+            at = end + 1;
+        } else {
+            out.push(c);
+            at += 1;
+        }
+    }
+    out
+}
+
+/// Whether the `r` at `at` starts a raw string (`r"`, `r#"`, `br"`), not
+/// the end of a name such as `bar"`.
+fn raw_start(chars: &[char], at: usize) -> bool {
+    let name = |at: usize| chars[at].is_alphanumeric() || chars[at] == '_';
+    let byte_raw = at > 0 && chars[at - 1] == 'b' && (at < 2 || !name(at - 2));
+    let after_name = at > 0 && name(at - 1) && !byte_raw;
+    let hashes = chars[at + 1..].iter().take_while(|&&c| c == '#').count();
+    !after_name && chars.get(at + 1 + hashes) == Some(&'"')
+}
+
+/// The text of the parentheses that open `text`, nested ones included, or
+/// all of `text` when they never close.
+fn parenthesised(text: &str) -> &str {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth <= 1 => return &text[..=at],
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    text
 }
 
 /// The allowed dependencies in words, for a finding.

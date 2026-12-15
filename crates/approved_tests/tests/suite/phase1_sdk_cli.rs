@@ -84,7 +84,7 @@ fn sdk_docs_and_skill_exist_with_tier1_contracts() {
 fn tier1_templates_and_parity_contracts_validate() {
     approved_tests::init_stage_plugins();
     let rules_mod = ModManifest::from_toml(
-        include_str!("../../launcher/templates/mod/tier1-rules/mod.toml")
+        include_str!("../../../launcher/templates/mod/tier1-rules/mod.toml")
             .replace("{{ID}}", "sample.rules")
             .replace("{{NAME}}", "Sample Rules")
             .replace("{{GAME}}", "k1")
@@ -92,7 +92,7 @@ fn tier1_templates_and_parity_contracts_validate() {
     )
     .expect("tier1-rules manifest");
     let recs_mod = ModManifest::from_toml(
-        &include_str!("../../launcher/templates/mod/tier1-records/mod.toml")
+        &include_str!("../../../launcher/templates/mod/tier1-records/mod.toml")
             .replace("{{ID}}", "sample.records")
             .replace("{{NAME}}", "Sample Records")
             .replace("{{GAME}}", "tsl"),
@@ -104,13 +104,13 @@ fn tier1_templates_and_parity_contracts_validate() {
     let mut book = RuleBook::defaults();
     let changed = book
         .apply_toml(include_str!(
-            "../../launcher/templates/mod/tier1-rules/rules/balance.toml"
+            "../../../launcher/templates/mod/tier1-rules/rules/balance.toml"
         ))
         .expect("tier1-rules rules must apply cleanly");
     assert!(changed >= 2);
 
     let rec_src =
-        include_str!("../../launcher/templates/mod/tier1-records/records/spells.rec.toml")
+        include_str!("../../../launcher/templates/mod/tier1-records/records/spells.rec.toml")
             .replace("{{GAME}}", "tsl");
     let patches = parse_record_toml(&rec_src, "spells.rec.toml").expect("template record patch");
     assert_eq!(patches.len(), 2);

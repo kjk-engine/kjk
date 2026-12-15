@@ -793,7 +793,7 @@ These changes belong in the engine, in `target_state` in `crates/ui/src/screens/
   - kjk already maps KOTOR 2's highlight colour to K1's yellow for layout colours (`recolour_palette_with`, `skin.rs` lines 155-173). It does not do this for texture pixels.
 - **Three columns.** A hostile should always get three columns. An empty column should be drawn at half opacity with no icon. `build_classic_hostile_actions` should keep empty columns in their place instead of dropping them.
 
-**Test.** A probe in `crates/ui/src/probes/hud.rs`, called from an approved test in `crates/approved_tests/tests/`, should render the target block of a hostile with three columns and no pointer over it.
+**Test.** A probe in `crates/ui_probes/src/probes/hud.rs`, called from an approved test in `crates/approved_tests/tests/`, should render the target block of a hostile with three columns and no pointer over it.
 - It should check that the three frames use the same texture and the same tint.
 - A second case puts the pointer on column 1. It checks that only column 1 uses the highlight texture.
 - A third case has an empty power column. It checks that column 1 is drawn at half opacity and that column 2 shows the grenade.
@@ -999,7 +999,7 @@ The owner wrote "there is something about the door/footlocker ui tooltip that se
 - `floated` should also pass the plain-card rule into the block height (hud.rs:727). A block that shows no buttons then ends at the health bar, as K1's does.
 - If R5's change is made, an unlocked door or footlocker has no actions, and `floated` already ends the block at the health bar. This change to `floated` is needed only while the Classic mode keeps Open as a hidden action.
 - I checked only K1. I did not check TSL's layout or executable. A TSL decompilation would show whether TSL sizes its name bar the same way.
-- A test would be a UI probe in crates/ui/src/probes/hud.rs, called from an approved test in crates/approved_tests/tests/. The probe lays out the block for a door named "Door" with one hidden action. It would check three things:
+- A test would be a UI probe in crates/ui_probes/src/probes/hud.rs, called from an approved test in crates/approved_tests/tests/. The probe lays out the block for a door named "Door" with one hidden action. It would check three things:
   - LBL_NAMEBG is one text line tall.
   - PB_HEALTH starts 1 layout pixel under it.
   - The floated block ends at the health bar, with its bottom edge 32 physical pixels above the menu point. The probe passes a pixel size of 1.0, as the existing probes do, so the test expects 32 layout pixels.
@@ -1209,7 +1209,7 @@ These tests would prove the fix. Each one is a case in an approved test in `crat
 - In the action combat, a lightsaber blocks the player's swing. Nothing floats.
 - An enemy misses the player, in melee or with a blaster. Nothing floats.
 - The player misses with a blaster. Nothing floats.
-- The approved tests that expect a mod miss float need to change (`crates/approved_tests/tests/phase5_2_sim_abi_v7.rs` lines 817 and 966).
+- The approved tests that expect a mod miss float need to change (`crates/approved_tests/tests/suite/phase5_2_sim_abi_v7.rs` lines 817 and 966).
 
 ### R10. Sith troopers killed at once
 
@@ -1818,7 +1818,7 @@ The fix belongs in the engine's view, in `combat_fx`, because that is where the 
 
 **The test.**
 - Add a probe to `combat_fx` behind the `probes` feature, in the same way as `floaty_view::damage_probes`. Call it from an approved test in `crates/approved_tests/tests/`. The probe passes the view a `BlasterFire` exchange fired by another character. The test checks that `cb_sh_blast1` is asked for on the weapon sound channel at the exchange's fire time.
-- Add a check to the Classic test of a sample fight (`crates/approved_tests/tests/phase5_5_classic_rtwp_slice.rs`). A round of ranged attacks should ask for as many shot sounds as the attacker's discharge row has shots.
+- Add a check to the Classic test of a sample fight (`crates/approved_tests/tests/suite/phase5_5_classic_rtwp_slice.rs`). A round of ranged attacks should ask for as many shot sounds as the attacker's discharge row has shots.
 
 **What kjk keeps, and where it differs on purpose.**
 - kjk keeps the small random changes it makes to the pitch and loudness of each shot (`FIRE_RATE`, `FIRE_GAIN`, `FIRE_SHARE`).
@@ -2092,7 +2092,7 @@ The pause fix belongs in the Classic mod. The fix for the frozen pose belongs in
 
 1. Fix the Enemy Sighted pause with the one combined fix in R15 Part 4, which covers this report too.
 2. Fix the frozen hit reaction pose as described in R9.
-3. Add an approved test in `crates/approved_tests/tests/phase5_5_classic_rtwp_slice.rs`, or in a new test file next to it. It queues an attack on a Sith 21 m away, runs for 1 s with the pause rules on, and asserts that the player's distance to the target fell by at least 3 m. kjk's run speed is 4.0 m/s (`crates/sim/src/world/ground_nav.rs` lines 29 to 35). The tests of the Enemy Sighted pause are part of the test in R15 Part 4.
+3. Add an approved test in `crates/approved_tests/tests/suite/phase5_5_classic_rtwp_slice.rs`, or in a new test file next to it. It queues an attack on a Sith 21 m away, runs for 1 s with the pause rules on, and asserts that the player's distance to the target fell by at least 3 m. kjk's run speed is 4.0 m/s (`crates/sim/src/world/ground_nav.rs` lines 29 to 35). The tests of the Enemy Sighted pause are part of the test in R15 Part 4.
 4. To rule out the two other paths, replay this report's flight recording with a trace of the player's walk goal and the mod's NAV flag.
 
 kjk's own melee distances differ from the original by a few tenths of a metre. That difference is listed at the end of this section and is not part of this fix.
@@ -2218,7 +2218,7 @@ This matches the owner's report and the two reports that name Enemy Sighted.
 The mod's own text describes this behaviour on purpose.
 The setting's description in `mods/kotor-classic-rtwp/mod.toml` lines 230-234 says the pause fires "when a hostile character first comes within sight of the party".
 The design spec in `docs/rtwp-cleanroom-spec.md` line 386 says it "fires once per newly spotted hostile group/creature".
-The approved test `all_seven_autopause_triggers_and_view_banners` in `crates/approved_tests/tests/phase5_6_k1_tsl_parity.rs` lines 1399-1419 runs its Enemy Sighted case with the party in combat (line 1417) and expects the pause. So the test locks the bug in.
+The approved test `all_seven_autopause_triggers_and_view_banners` in `crates/approved_tests/tests/suite/phase5_6_k1_tsl_parity.rs` lines 1399-1419 runs its Enemy Sighted case with the party in combat (line 1417) and expects the pause. So the test locks the bug in.
 
 I am highly confident in this cause. The code path is short, the two named reports show the pause in combat, and the pause timing in the log matches soldiers arriving.
 
@@ -2324,7 +2324,7 @@ This is the one combined fix for the Enemy Sighted pause. It also covers R14, wh
 6. When a conversation starts, clear the flag. The time stays as it is. An enemy still in view after the conversation then pauses the game once, if the character is out of combat.
 7. Store the flag and the time in a small party component that survives a save, a load and a co-op snapshot. The actor rows use a fixed encoding (`mods/kotor-classic-rtwp/wasm/src/state.rs` lines 200-225 and 348-372), so a new party component is the cleanest place. When the mode turns on, set the flag if an enemy is already in view, so that turning the mode on during a fight does not pause the game.
 8. Co-op is not settled by the original, which is single-player. The suggested rule is that any player-controlled character's sight counts, that the party shares the one memory, and that the in-combat test uses the character who sees the enemy.
-9. Fix the Enemy Sighted case in `crates/approved_tests/tests/phase5_6_k1_tsl_parity.rs` lines 1399-1419 so that it runs out of combat. Add one table-driven approved test in `crates/approved_tests/tests/` with these cases:
+9. Fix the Enemy Sighted case in `crates/approved_tests/tests/suite/phase5_6_k1_tsl_parity.rs` lines 1399-1419 so that it runs out of combat. Add one table-driven approved test in `crates/approved_tests/tests/` with these cases:
    - The player character is out of combat and an enemy comes into view within 30 m. The game pauses once with reason 1.
    - The player character is in combat and a new enemy comes into view. The game does not pause.
    - A second enemy comes into view while the first is still in view. The game does not pause.

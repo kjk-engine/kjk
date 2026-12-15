@@ -1,6 +1,6 @@
 //! KOTOR's screens without an engine or a sim: a layout and a view-model
-//! in, a draw list and intents out. `probes` holds the checks the approved
-//! test `gui_layouts` runs.
+//! in, a draw list and intents out. The crate `ui_probes` holds the checks
+//! the approved test `gui_layouts` runs.
 
 pub mod antialias;
 pub mod assets;
@@ -21,8 +21,6 @@ pub mod mod_sync;
 pub mod motion;
 pub mod over_play;
 pub mod paint;
-#[cfg(feature = "probes")]
-pub mod probes;
 pub mod radial;
 pub mod raster;
 pub mod render;
@@ -31,9 +29,8 @@ pub mod screen;
 pub mod screens;
 pub mod skin;
 pub mod strings;
-#[cfg(feature = "probes")]
 pub mod sweep;
-mod token_types;
+pub mod token_types;
 pub mod tokens;
 pub mod virtual_screen;
 pub mod vm;

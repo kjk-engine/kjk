@@ -6,7 +6,7 @@
 //!
 //! Covers every case of design doc Part 4 and Section 9.6.
 
-mod classic_mock;
+use crate::classic_mock;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

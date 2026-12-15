@@ -2311,7 +2311,6 @@ const fn feedback_row(choice: &Choice) -> Line {
 /// table yet. Its rows are KOTOR 2's "Tutorial Popups" check box, a
 /// stepped row under KOTOR 2's "Mini Map" words, and a row that opens the
 /// sound page.
-#[cfg(feature = "probes")]
 const SAMPLE: Spec = Spec {
     name: "options_list_sample",
     layout: "optfeedback",
@@ -2343,8 +2342,7 @@ const SAMPLE: Spec = Spec {
 };
 
 /// The probes' list page (`SAMPLE`).
-#[cfg(feature = "probes")]
-pub(crate) fn sample_list(vm: &ViewModel) -> Box<dyn Screen> {
+pub fn sample_list(vm: &ViewModel) -> Box<dyn Screen> {
     opened(&SAMPLE, vm)
 }
 
@@ -2353,7 +2351,6 @@ pub(crate) fn sample_list(vm: &ViewModel) -> Box<dyn Screen> {
 /// game's own settings: its key, the values the row offers, and the value
 /// it shows while the setting is unset (none for a check box). A page
 /// with no list gives none.
-#[cfg(feature = "probes")]
 pub fn page_rows(name: &str) -> Vec<(&'static str, Vec<&'static str>, Option<&'static str>)> {
     let Some(spec) = PAGES.iter().find(|spec| spec.name == name) else {
         return Vec::new();

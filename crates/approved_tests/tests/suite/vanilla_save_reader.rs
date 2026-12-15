@@ -21,7 +21,7 @@ use fmt_odyssey::save::{self, Problem, SWITCH_MARK, VanillaSave};
 
 // --- Building synthetic saves ----------------------------------------------
 
-mod vanilla_gff;
+use crate::vanilla_gff;
 use vanilla_gff::*;
 
 fn item(id: u32, tag: &str, slots: Option<[i32; 6]>) -> GffStruct {

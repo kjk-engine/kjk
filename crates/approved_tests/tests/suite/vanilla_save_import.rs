@@ -9,7 +9,7 @@
 //! `placements_listed_in_plan_order` reads kjk's installs of the games, and
 //! it passes without them.
 
-mod vanilla_gff;
+use crate::vanilla_gff;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

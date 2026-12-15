@@ -18,8 +18,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::shader_checks::load_internal_asset;
 use asset_ja::fx::{self, Kind, Rng};
-use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
+use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};

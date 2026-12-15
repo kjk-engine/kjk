@@ -8,7 +8,7 @@
 //! of the action bar. This pause is off by default. Both pauses wait for the
 //! delay that a door action starts, like every other automatic pause in K1.
 
-mod classic_mock;
+use crate::classic_mock;
 
 use classic_mock::*;
 

@@ -13,10 +13,10 @@ use crate::draw::DrawList;
 use crate::layout_files::Tokens;
 use crate::paint::{ControlState, Painter};
 
-pub(crate) mod datapad;
+pub mod datapad;
 pub(crate) mod radial_wheel;
 mod scroll;
-pub(crate) mod slider;
+pub mod slider;
 mod swatch;
 
 /// A kind of control that kjk adds to KOTOR's.
@@ -121,13 +121,7 @@ pub fn names() -> String {
 }
 
 /// Draws the component `control` is without a [`UiDataBus`].
-#[allow(dead_code)]
-pub(crate) fn paint(
-    control: &Control,
-    state: &ControlState,
-    painter: &mut Painter,
-    out: &mut DrawList,
-) {
+pub fn paint(control: &Control, state: &ControlState, painter: &mut Painter, out: &mut DrawList) {
     paint_with_bus(control, state, None, painter, out);
 }
 

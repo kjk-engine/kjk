@@ -73,7 +73,7 @@ fn classic_runs_start_as_k1_soldier() {
     probed("classic start", &kjk::probes::classic_start(), 1);
 }
 
-mod classic_mock;
+use crate::classic_mock;
 
 /// R15 and the door delay. The Classic mode's Enemy Sighted and Mine Sighted
 /// pauses, run against the mock host.

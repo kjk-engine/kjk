@@ -12,7 +12,7 @@
 //!
 //! Every test here is `#[ignore]`d so that a plain `--features rig` run skips
 //! it. Run them with
-//! `cargo test -p approved_tests --features rig --test studio_baselines -- --ignored --nocapture`.
+//! `cargo test -p approved_tests --features rig --test rig studio_baselines:: -- --ignored --nocapture`.
 
 use std::collections::BTreeMap;
 use std::fs;

@@ -18,7 +18,7 @@
 //! The tests of findings 1, 5, 14, 17 and 19 need `--features rig`, because
 //! their code is in the game's and the launcher's libraries.
 
-mod classic_mock;
+use crate::classic_mock;
 
 /// Prints each probe's finding and fails when any probe failed or fewer
 /// than `at_least` ran.

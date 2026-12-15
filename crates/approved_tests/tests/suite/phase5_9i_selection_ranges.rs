@@ -424,7 +424,7 @@ fn tsl_clear_selection_while_moving() {
     }
 }
 
-mod classic_mock;
+use crate::classic_mock;
 
 mod classic_checks {
     use super::classic_mock::*;

@@ -131,6 +131,11 @@ fsr = ["dep:sp-fidelity", "dep:sp-fidelity-wgpu"]
 # Headless playthrough minigame driver (`minigame_bot`), enabled by
 # `launcher`'s default `checks` feature without pulling in layer probes.
 checks = []
+# Shaders read from this crate's source folder while kjk runs, instead of
+# built into the program, so that a change to a shader rebuilds nothing
+# (docs/BUILD.md). For look-dev builds alone, never a default: a copied
+# binary would read the checkout's shaders as they are now, not its own.
+disk-shaders = []
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on. It also turns on
@@ -150,7 +155,6 @@ probes = [
     "saves/probes",
     "script_ncs/probes",
     "sim/probes",
-    "ui/probes",
     "vfs/probes",
 ]
 

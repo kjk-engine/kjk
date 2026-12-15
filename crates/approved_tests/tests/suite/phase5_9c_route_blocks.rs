@@ -5,7 +5,7 @@
 //! - A scripted walk goes round the upright walkmesh faces that cannot be
 //!   walked on, as K1's direct-line test does, in both modes.
 
-mod classic_mock;
+use crate::classic_mock;
 
 use collision::nav::{NavMesh, NavProfile, WalkmeshCosts};
 

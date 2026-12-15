@@ -54,9 +54,7 @@ commit ends in `-dirty` when a file under one of these watched paths has
 changes that are not committed. Only files that git already tracks count,
 so a new file that was never added does not. A change anywhere else, such
 as in another program, the tests or the docs, neither reruns the script nor
-marks the program `-dirty`. The time this saves on an
-edit to a crate that `kjk` is not built from has not been measured on
-today's `main` yet.
+marks the program `-dirty`.
 
 Once per clone, install the pre-commit hook:
 
@@ -145,9 +143,8 @@ that `cargo kjk-probes` built. For that, the game's `probes` feature also
 turns on the probes of the layers that only the approved tests run
 (`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
 Windows icon file itself, so the tests' build does not turn on the `image`
-crate's `ico` and `bmp` formats. The time this saves has not been measured
-on today's `main` yet. The plain `cargo test --release -p approved_tests`
-does not build the game at all.
+crate's `ico` and `bmp` formats. The plain `cargo test --release -p
+approved_tests` does not build the game at all.
 
 A new worktree's `target/` starts as a copy of the shared build seed,
 before its first `cargo` command. The build seed is one build folder made
@@ -176,6 +173,35 @@ in, so a clone never reuses it, and it is most of a build folder's size.
 Worktrees keep their own `target/`: one shared by all (`CARGO_TARGET_DIR`)
 makes parallel builds wait on its lock and rebuilds our crates at every
 switch of branch.
+
+### Shaders read from disk
+
+A normal build puts every shader of the game into the program. Cargo then
+counts each `.wesl` file as a source of the game, so a change to a shader
+rebuilds the game crate, even when `KJK_SHADER_DIR=src` already makes the
+running game read its shaders from disk. The `disk-shaders` feature leaves
+the shaders out of the program:
+
+```bash
+cargo build --release -p launcher --features disk-shaders
+```
+
+A `kjk` built this way reads each shader from `KJK_SHADER_DIR` when that
+folder holds it, and otherwise from `crates/game/src` of the checkout it
+was built from. A `KJK_SHADER_DIR` that is not a folder stops it at the
+start. It also watches the files it read and compiles a changed shader
+again while it runs, as `KJK_SHADER_DIR=src` does. A change to a shader
+then rebuilds nothing. One shader is the exception: frame generation hands
+`frame_gen/fg_present_compose.wgsl` to wgpu itself, so a change to it
+takes effect only when kjk starts again. The commit stamp of such a build leaves the shaders
+out too, so its `-dirty` mark ignores changes to them. kjk Studio takes
+the same feature:
+`cargo build --release -p studio --features disk-shaders`.
+
+Use it only for look-dev work. A copy of such a binary, kept to compare
+with a later build, would draw with the checkout's shaders as they are
+today, not with its own. Player packages (`cargo xtask dist`) and the
+default build never turn it on.
 
 ## Windows
 

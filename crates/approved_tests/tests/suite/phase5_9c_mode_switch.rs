@@ -10,7 +10,7 @@
 //!   `force.cast`, `Action::Cast` refused while `force.cast` is replaced, and
 //!   save refusal during a pause or pending switch.
 
-mod classic_mock;
+use crate::classic_mock;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
