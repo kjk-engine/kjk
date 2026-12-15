@@ -29,6 +29,7 @@ use bevy::prelude::*;
 use bevy::shader::{Shader, ValidateShader};
 use bevy::time::common_conditions::on_real_timer;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -384,12 +385,93 @@ impl Plugin for ShaderDiskPlugin {
             if crate::perf_server::folder().is_some() {
                 return;
             }
-            app.add_systems(
-                Update,
-                reload_changed.run_if(on_real_timer(Duration::from_millis(250))),
-            );
+            match Watch::start() {
+                Ok(watch) => {
+                    app.insert_resource(watch);
+                    app.add_systems(
+                        Update,
+                        (watch_folders, reload_changed.run_if(touched)).chain(),
+                    );
+                }
+                Err(why) => {
+                    warn!(
+                        "KJK_SHADER_DIR: the shader files are polled, as their changes cannot be watched: {why}"
+                    );
+                    app.add_systems(
+                        Update,
+                        reload_changed.run_if(on_real_timer(Duration::from_millis(250))),
+                    );
+                }
+            }
         }
     }
+}
+
+/// Set by the file watcher when a file of a watched folder changed, and
+/// cleared when the shader files are checked again.
+static TOUCHED: AtomicBool = AtomicBool::new(false);
+
+/// The file watcher of the folders the shaders were read from. Each change
+/// in them sets `TOUCHED`, and the next frame checks the shader files.
+#[derive(Resource)]
+struct Watch {
+    watcher: notify::RecommendedWatcher,
+    folders: std::collections::HashSet<PathBuf>,
+    files: usize,
+}
+
+impl Watch {
+    fn start() -> notify::Result<Watch> {
+        let watcher = notify::recommended_watcher(|event: notify::Result<notify::Event>| {
+            if event.is_ok_and(|event| !event.kind.is_access()) {
+                TOUCHED.store(true, Ordering::Release);
+            }
+        })?;
+        Ok(Watch {
+            watcher,
+            folders: std::collections::HashSet::new(),
+            files: 0,
+        })
+    }
+}
+
+/// Watches the folder of every shader file read since the last frame. A
+/// shader is read when it is first needed, so new files come in while the
+/// program runs.
+fn watch_folders(mut watch: ResMut<Watch>) {
+    let on_disk = lock(&ON_DISK);
+    if on_disk.len() == watch.files {
+        return;
+    }
+    let watch = &mut *watch;
+    watch.files = on_disk.len();
+    for (_, file, _) in on_disk.iter() {
+        let Some(folder) = file.parent() else {
+            continue;
+        };
+        if watch.folders.contains(folder) {
+            continue;
+        }
+        use notify::Watcher as _;
+        match watch
+            .watcher
+            .watch(folder, notify::RecursiveMode::NonRecursive)
+        {
+            Ok(()) => {
+                watch.folders.insert(folder.to_owned());
+            }
+            Err(why) => warn!(
+                "KJK_SHADER_DIR: {} cannot be watched, so its shaders are not compiled again when they change: {why}",
+                folder.display()
+            ),
+        }
+    }
+    // A file read just now may have changed before its folder was watched.
+    TOUCHED.store(true, Ordering::Release);
+}
+
+fn touched() -> bool {
+    TOUCHED.swap(false, Ordering::AcqRel)
 }
 
 /// Reads every shader that came from `shader_dir` from the folder `dir`
@@ -480,6 +562,10 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
             continue;
         };
         *seen = written;
+        // A file saved with the text it had is not compiled again.
+        if lock(&IN_USE).get(name.as_str()) == Some(&source) {
+            continue;
+        }
         bevy::render::render_resource::note_shader_file(name, written);
         replace(&mut shaders, name, &source);
         lock(&IN_USE).insert(name.clone(), source);
