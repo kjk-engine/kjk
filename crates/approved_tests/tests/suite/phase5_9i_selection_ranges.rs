@@ -425,7 +425,7 @@ fn tsl_clear_selection_while_moving() {
 }
 
 #[cfg(all(feature = "wasm", feature = "script-mods"))]
-mod classic_mock;
+use crate::classic_mock;
 
 #[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod wasm_checks {

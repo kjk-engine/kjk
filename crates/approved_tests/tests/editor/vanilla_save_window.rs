@@ -9,7 +9,7 @@
 //! steps of the test's own, and with the editor's own steps on a fake tree
 //! with no install of the games. No window opens.
 
-mod vanilla_gff;
+use crate::vanilla_gff;
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write};

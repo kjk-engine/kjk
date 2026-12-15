@@ -7,8 +7,6 @@
 //! `wasm32-unknown-unknown` is missing, they pass without running
 //! (`approved_tests::build_wasm`).
 
-#![cfg(all(feature = "wasm", feature = "script-mods"))]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};

@@ -7,7 +7,7 @@
 //! Covers every case of design doc section 6.4 and owner decision 10.1.
 
 #[cfg(feature = "wasm")]
-mod classic_mock;
+use crate::classic_mock;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

@@ -11,7 +11,7 @@
 //!   save refusal during a pause or pending switch.
 
 #[cfg(all(feature = "wasm", feature = "script-mods"))]
-mod classic_mock;
+use crate::classic_mock;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

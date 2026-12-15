@@ -19,7 +19,7 @@
 //! their code is in the game's and the launcher's libraries.
 
 #[cfg(all(feature = "wasm", feature = "script-mods"))]
-mod classic_mock;
+use crate::classic_mock;
 
 /// Prints each probe's finding and fails when any probe failed or fewer
 /// than `at_least` ran.

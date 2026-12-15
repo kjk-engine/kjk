@@ -70,7 +70,7 @@ fn classic_runs_start_as_k1_soldier() {
 }
 
 #[cfg(all(feature = "wasm", feature = "script-mods"))]
-mod classic_mock;
+use crate::classic_mock;
 
 /// R15 and the door delay. The Classic mod's Enemy Sighted and Mine Sighted
 /// pauses, run in the built mod against the mock host.

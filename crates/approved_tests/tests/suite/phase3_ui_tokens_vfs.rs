@@ -119,7 +119,7 @@ fn stock_gui() -> Gui {
 
 #[test]
 fn build_rs_generates_no_token_files_and_embedded_layouts_exist() {
-    let build_rs = include_str!("../../ui/build.rs");
+    let build_rs = include_str!("../../../ui/build.rs");
     assert!(
         !build_rs.contains("tokens.rs") && !build_rs.contains("own_tokens.rs"),
         "crates/ui/build.rs must not generate tokens.rs or own_tokens.rs"

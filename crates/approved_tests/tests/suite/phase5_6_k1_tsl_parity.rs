@@ -7,9 +7,7 @@
 //! harness (exact table-driven d20/feat/form/BBD/sneak/APR/autopause checks)
 //! and live `SimWorld` / `ViewGuest` integration tests.
 
-#![cfg(all(feature = "wasm", feature = "script-mods"))]
-
-mod classic_mock;
+use crate::classic_mock;
 
 use classic_mock::*;
 

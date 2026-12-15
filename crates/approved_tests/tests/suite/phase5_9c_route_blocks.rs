@@ -6,7 +6,7 @@
 //!   walked on, as K1's direct-line test does, in both modes.
 
 #[cfg(all(feature = "wasm", feature = "script-mods"))]
-mod classic_mock;
+use crate::classic_mock;
 
 use collision::nav::{NavMesh, NavProfile, WalkmeshCosts};
 

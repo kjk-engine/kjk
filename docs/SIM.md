@@ -224,7 +224,7 @@ To add a system to the tick:
    `crates/sim/src/world/stages.rs`, at the same position. The row names the
    ID, the phase and whether the system runs only on the authority.
 3. Add a row at the same position in the list `PINNED` of the approved
-   tests (`crates/approved_tests/tests/phase2a1_stages.rs`). The row names the
+   tests (`crates/approved_tests/tests/suite/phase2a1_stages.rs`). The row names the
    ID, the phase, the system and whether it runs only on the authority.
 4. Add the row to the table above.
 

@@ -6,7 +6,7 @@
 //! Covers every case of design doc Part 5, Section 1.9, Section 6.3, and Section 9.7.
 
 #[cfg(feature = "wasm")]
-mod classic_mock;
+use crate::classic_mock;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

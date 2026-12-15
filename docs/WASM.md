@@ -483,7 +483,7 @@ approved test `phase2a3_wasm_host` builds only with the cargo feature
 `wasm` of `approved_tests`, so the `ci` workflow's tests job neither
 builds Wasmtime nor runs it. The workflow `wasm-determinism` (below) runs
 it with `--features wasm`. Locally it runs with
-`cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host`.
+`cargo test --release -p approved_tests --features wasm --test wasm phase2a3_wasm_host::`.
 The test builds the guests with
 `cargo build --release --locked --target wasm32-unknown-unknown` into its
 scratch folder (`target/tmp/wasm-guests`). `rust-toolchain.toml` lists the
