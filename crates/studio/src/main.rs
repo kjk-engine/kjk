@@ -31,6 +31,7 @@ mod markers;
 mod nav_links;
 mod outliner;
 mod picker;
+mod picture;
 mod play_lighting;
 mod quest_links;
 mod quests;
@@ -108,9 +109,18 @@ struct Cli {
     /// Headless frame size, e.g. `1600x900`.
     #[arg(long, value_parser = parse_size)]
     size: Option<(u32, u32)>,
+    /// Take one picture of the view alone, without the panels, once it has
+    /// settled, write it to this PNG file and quit. The file is written
+    /// under a temporary name and renamed, so it is whole once it is there.
+    #[arg(long, value_name = "FILE")]
+    shot: Option<PathBuf>,
+    /// Where the camera starts: X Y Z in metres, then yaw and pitch in
+    /// degrees, as the agent link's `camera` command takes them.
+    #[arg(long, num_args = 5, allow_negative_numbers = true, value_names = ["X", "Y", "Z", "YAW", "PITCH"])]
+    camera: Option<Vec<f32>>,
 }
 
-fn parse_size(text: &str) -> Result<(u32, u32), String> {
+pub(crate) fn parse_size(text: &str) -> Result<(u32, u32), String> {
     let (width, height) = text
         .split_once('x')
         .ok_or("use WIDTHxHEIGHT, e.g. 1600x900")?;
@@ -242,13 +252,22 @@ fn main() -> ExitCode {
         }
     };
     picker::record_recent(&setup.project.folder);
-    let (state, scene) = match state::EditorState::new_viewing(setup, cli.viewer) {
+    let (mut state, scene) = match state::EditorState::new_viewing(setup, cli.viewer) {
         Ok(drawn) => drawn,
         Err(error) => {
             eprintln!("kjk-studio: failed to render area: {error}");
             return ExitCode::FAILURE;
         }
     };
+    if let Some(path) = cli.shot {
+        state.picture = Some(picture::Request::new(path, true, None, true));
+    }
+    let camera = cli.camera.map(|numbers| console::CameraPose {
+        position: [numbers[0], numbers[1], numbers[2]],
+        yaw: numbers[3],
+        pitch: numbers[4],
+        fov: None,
+    });
     let headless = cli.headless;
     run(runtime::RunOptions {
         commands,
@@ -257,7 +276,17 @@ fn main() -> ExitCode {
         size,
         games: Box::new(|| serde_json::Value::Null),
         scene: runtime::Scene::Loaded(Box::new(scene)),
-        plugins: Some(Box::new(move |app| ui::install(app, state, headless))),
+        plugins: Some(Box::new(move |app| {
+            ui::install(app, state, headless);
+            if let Some(pose) = camera {
+                app.add_systems(
+                    bevy::app::Startup,
+                    move |mut request: bevy::prelude::ResMut<console::CameraRequest>| {
+                        request.0 = Some(pose);
+                    },
+                );
+            }
+        })),
         asks_before_closing: true,
         sound: true,
         tool_window: Some(STUDIO_WINDOW),

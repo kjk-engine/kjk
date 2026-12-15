@@ -1585,7 +1585,7 @@ fn advance(
                 let done = Arc::new(AtomicBool::new(false));
                 let flag = done.clone();
                 // Saved as the console's `screenshot` saves it.
-                let mut save = console::save_unorm_too(path);
+                let mut save = console::save_picture(path);
                 let shot = match target {
                     console::CaptureTarget::PrimaryWindow => Screenshot::primary_window(),
                     console::CaptureTarget::Image(handle) => Screenshot::image(handle.clone()),
