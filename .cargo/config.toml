@@ -2,3 +2,7 @@
 xtask = "run -q -p xtask --"
 probes = "run --release -p launcher --features probes --"
 kjk-probes = "build --release -p launcher --features probes"
+# Look work: our own crates without ThinLTO, shaders read from disk, in
+# target/dev/ (crates/dev_build, docs/BUILD.md).
+kjk-dev = "run -q -p dev_build -- kjk"
+studio-dev = "run -q -p dev_build -- studio"

@@ -174,6 +174,38 @@ Worktrees keep their own `target/`: one shared by all (`CARGO_TARGET_DIR`)
 makes parallel builds wait on its lock and rebuilds our crates at every
 switch of branch.
 
+### A build for look work
+
+While you work on the look of the game, build with these two aliases:
+
+```bash
+cargo kjk-dev       # target/dev/release/kjk
+cargo studio-dev    # target/dev/release/kjk-studio
+```
+
+Both turn on the `disk-shaders` feature (below), and both build our own
+crates without rustc's local ThinLTO. In the release profile, rustc runs
+ThinLTO over all of a crate's code generation units after every edit,
+however small the edit. For the game, that is most of what a one-line
+change costs. The aliases run `crates/dev_build`, which builds with
+`-C lto=off` for the workspace's own crates only, through cargo's workspace
+wrapper. The dependencies keep their release flags. The code is the
+release code except for inlining between a crate's code generation units,
+so it runs slower by an amount nobody has measured.
+
+These builds go into `target/dev/`, so a release build never picks up a
+crate built without ThinLTO. The first time, `target/dev/release` starts as
+a copy of `target/release`: an APFS clone on macOS, which takes seconds and
+no disk. So the dependencies are never compiled again, and the first build
+compiles only our own crates. Build once with `cargo build --release`
+before the first `cargo kjk-dev` in a new worktree. After a change to
+`Cargo.lock` or to the toolchain, each folder compiles the changed
+dependencies once.
+
+Use the plain release build (`cargo build --release ...`) for every
+measurement, for pictures that go into a pull request, and for anything
+compared with an earlier build.
+
 ### Shaders read from disk
 
 A normal build puts every shader of the game into the program. Cargo then
