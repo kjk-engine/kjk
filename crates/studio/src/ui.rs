@@ -400,7 +400,7 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::listen::hold,
             crate::assets::make_thumbnails,
             state::publish,
-            crate::picture::take,
+            crate::picture::hand_over,
             crate::picture::quit_when_written,
         )
             .chain()
@@ -781,6 +781,7 @@ fn panels(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+    pictures: Res<console::Pictures>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
@@ -819,7 +820,7 @@ fn panels(
     let looking = ui.looking_in_view;
     // A picture of the view alone is being taken: no panel is drawn over
     // it for these frames.
-    if state.picture.as_ref().is_some_and(|picture| picture.bare) || state.picture_hide > 0 {
+    if pictures.panels_hidden() {
         ctx.request_repaint();
         return;
     }

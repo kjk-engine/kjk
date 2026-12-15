@@ -517,8 +517,15 @@ impl Link {
                                 // there again only once the new one is
                                 // written whole.
                                 let _ = std::fs::remove_file(&path);
-                                state.picture =
-                                    Some(crate::picture::Request::new(path, bare, size, false));
+                                state.pictures_asked.push((
+                                    console::PictureRequest {
+                                        path,
+                                        of: None,
+                                        size,
+                                        bare,
+                                    },
+                                    false,
+                                ));
                                 format!(
                                     "ok: {name} is written once the view has settled{}",
                                     if bare { ", without the panels" } else { "" }
@@ -939,13 +946,11 @@ impl Link {
             "light_view": format!("{:?}", state.light_view),
             "pictures": state
                 .pictures
-                .all()
                 .iter()
                 .rev()
-                .take(8)
-                .map(|(path, error)| serde_json::json!({
-                    "file": path.file_name().map(|name| name.to_string_lossy().into_owned()),
-                    "error": error,
+                .map(|outcome| serde_json::json!({
+                    "file": outcome.path.file_name().map(|name| name.to_string_lossy().into_owned()),
+                    "error": outcome.error,
                 }))
                 .collect::<Vec<_>>(),
             "answered": self.answered,

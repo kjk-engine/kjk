@@ -558,6 +558,7 @@ pub fn run(options: RunOptions) -> AppExit {
         crate::frames_in_flight::FramesInFlightPlugin {
             headless: options.headless,
         },
+        crate::picture::PicturePlugin,
     ))
     .add_systems(
         Startup,
