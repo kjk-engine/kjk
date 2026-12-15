@@ -176,7 +176,9 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    touches the imports, the directives or a `const_assert`, or adds a
    declaration under a name that an old declaration mentions.
    `ShaderCache::record_pipeline` takes the variant's shader defs, and
-   `bevy_shader` depends on `wgsl-parse`, which WESL already uses.
+   `bevy_shader` depends on `wgsl-parse`, which WESL already uses. The
+   tests of this patch are in `declarations.rs`
+   (`cargo test -p bevy_shader --lib`).
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
