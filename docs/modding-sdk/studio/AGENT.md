@@ -144,7 +144,7 @@ Studio's Agent workspace also accepts viewport, inspection, template, conversati
 - **Lighting, testing, and export:**
   - `light colour|radius|cone|strip|reason ...`, `light view <off|live|lamps|baked [folder]>`.
   - `bake`, `bake keep`, `bake drop`, `bake renew`, `audit`, `play`, `mod version [<semver>]`, `export [<folder>]`.
-- **Viewer mode:** `viewer on`, `viewer off` and `viewer toggle` show only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline, so the person at the screen sees the level as the game draws it. The F11 key toggles it too. Edits and agent link commands still work while it is on.
+- **Viewer mode:** `viewer on`, `viewer off` and `viewer toggle` show only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline, so the person at the screen sees the level as the game draws it. The F11 key toggles it too, and so does Alt+V, because macOS takes F11 to show the desktop. Edits and agent link commands still work while it is on.
 - **Workspace UI:** `ui file level <module>`, `ui file new <name>`, `ui file open [<project>]`, `ui view [<script>]`, `ui conversation`, `ui link off`, `ui quit`.
 
 ## Examples
