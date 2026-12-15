@@ -26,7 +26,10 @@ use bevy_shader::{
 use bevy_tasks::Task;
 use bevy_utils::default;
 use core::{future::Future, mem};
-use std::sync::{Mutex, PoisonError, RwLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, PoisonError, RwLock,
+};
 use wgpu::{PipelineCompilationOptions, VertexBufferLayout as RawVertexBufferLayout};
 
 /// A pipeline defining the data layout and shader logic for a specific GPU task.
@@ -1376,15 +1379,31 @@ fn requeue(cached: &mut CachedPipeline) {
     }
 }
 
-/// kjk: creates the pipeline `label` with `create` inside a validation
-/// error scope, and times it for the reload report. A pipeline the driver
-/// refuses, such as one whose binding does not match its layout, is an
-/// error of this pipeline alone instead of one that stops the program.
+/// kjk: whether a pipeline that the driver refuses is an error of that
+/// pipeline alone (`catch_refused_pipelines`).
+static CATCH_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// kjk: makes a pipeline that the driver refuses, such as one whose binding
+/// does not match its layout, an error of that pipeline alone. The program
+/// goes on and draws without it. Off by default, as in Bevy: the device's
+/// error handler then gets the error, and by default it quits the program.
+/// kjk turns it on when it reloads its shaders from disk, so that a faulty
+/// edit does not end the session.
+pub fn catch_refused_pipelines(on: bool) {
+    CATCH_REFUSED.store(on, Ordering::Relaxed);
+}
+
+/// kjk: creates the pipeline `label` with `create`, and times it for the
+/// reload report. With `catch_refused_pipelines`, the pipeline is created
+/// inside a validation error scope.
 fn created<T>(
     device: &RenderDevice,
     label: Option<&str>,
     create: impl FnOnce() -> T,
 ) -> Result<T, ShaderCacheError> {
+    if !CATCH_REFUSED.load(Ordering::Relaxed) {
+        return Ok(reload_report::driver(label, create));
+    }
     let scope = device
         .wgpu_device()
         .push_error_scope(wgpu::ErrorFilter::Validation);

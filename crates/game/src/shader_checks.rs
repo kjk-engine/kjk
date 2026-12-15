@@ -379,6 +379,9 @@ impl Plugin for ShaderDiskPlugin {
     fn build(&self, app: &mut App) {
         if let Some(dir) = shader_dir() {
             info!("KJK_SHADER_DIR: shaders are read from {}", dir.display());
+            // A faulty edit leaves its pipelines without a new version
+            // instead of quitting the program.
+            bevy::render::render_resource::catch_refused_pipelines(true);
             // The perf server switches shader folders itself (`use_folder`).
             // Watching the files would cost its main thread a few tenths of
             // a millisecond a frame that a player does not pay.
