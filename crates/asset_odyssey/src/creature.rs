@@ -824,8 +824,11 @@ pub fn row_clips(rows: &[(String, bool)]) -> impl Iterator<Item = (u16, &str)> {
 /// another type finds no row for these and plays nothing. The table is
 /// that mapping for the rows scripts cannot name: `Nod_No` is row 467,
 /// `nodno`; `Collapse` the collapsed loop (`Collapselp`), played once as
-/// its dialog row says.
+/// its dialog row says; and `Choked` (both games' `dialoganimations.2da`
+/// row 150, `looping = 1`) maps to `LOOPED + 72` (`20072`) because
+/// `ANIMATION_LOOPING_CHOKE` shares `116` with the fire-and-forget range.
 pub const DIALOG_CLIPS: &[(&str, u16, &str)] = &[
+    ("Choked", LOOPED + 72, "choke"),
     ("Touch_Heart", 10_462, "touchheart"),
     ("Roll_Eyes", 10_463, "rolleyes"),
     ("Use_Item_On_Other", 10_464, "itemequip"),
