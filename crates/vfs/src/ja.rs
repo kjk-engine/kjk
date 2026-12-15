@@ -127,6 +127,25 @@ pub fn root_pk3(rest: &str) -> bool {
     rest.ends_with(".pk3") && !rest.contains('/')
 }
 
+/// The folders of Jedi Academy's data that kjk never reads. `ui/` holds the
+/// game's menu screens, and `strings/` holds the text those menus show.
+const MENU_FOLDERS: &[&str] = &["ui/", "strings/"];
+
+/// Whether every file in the PK3 at `path` is a menu screen or menu text.
+/// kjk never reads those files. Aspyr's Mac port of Jedi Academy has such
+/// an archive, `assets6.pk3`, with the Mac's own menus, and the Windows
+/// game does not have it. An archive that cannot be read is not counted as
+/// menus only.
+pub fn menus_only(path: &Path) -> bool {
+    Pk3File::open(path).is_ok_and(|pk3| {
+        pk3.entries.iter().all(|entry| {
+            MENU_FOLDERS
+                .iter()
+                .any(|folder| entry.name.starts_with(folder))
+        })
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JaSource {
     /// A loose file of `JaStack::folders[folder]`.

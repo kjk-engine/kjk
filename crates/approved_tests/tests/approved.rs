@@ -4098,7 +4098,10 @@ fn water_textures_drawn_as_water() {
 /// 2026-11-24, not yet approved). The conversations in the override
 /// folders are listed, the game's and the Workshop items', and none of a
 /// module's own (`override_conversations`, proposed 2026-11-27, not yet
-/// approved).
+/// approved). Co-op's check leaves out a Jedi Academy archive that holds
+/// only menu screens and menu text, such as the Mac port's `assets6.pk3`,
+/// and still names an archive that holds menus and any other file
+/// (`ja_mac_menus`, proposed 2026-12-15, not yet approved).
 #[test]
 fn mod_precedence() {
     approved_tests::init_stage_plugins();
