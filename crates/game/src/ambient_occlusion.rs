@@ -55,7 +55,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::pbr::{

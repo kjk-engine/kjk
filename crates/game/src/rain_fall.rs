@@ -32,7 +32,8 @@
 //! exposure over a grid that covers the zones (`rain::RainCover`), and the
 //! shader reads that grid as a 3D texture.
 
-use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::image::ImageSampler;

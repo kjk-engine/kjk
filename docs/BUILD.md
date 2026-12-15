@@ -111,6 +111,33 @@ Worktrees keep their own `target/`: one shared by all (`CARGO_TARGET_DIR`)
 makes parallel builds wait on its lock and rebuilds our crates at every
 switch of branch.
 
+### Shaders read from disk
+
+A normal build puts every shader of the game into the program. Cargo then
+counts each `.wesl` file as a source of the game, so a change to a shader
+rebuilds the game crate, even when `KJK_SHADER_DIR=src` already makes the
+running game read its shaders from disk. The `disk-shaders` feature leaves
+the shaders out of the program:
+
+```bash
+cargo build --release -p launcher --features disk-shaders
+```
+
+A `kjk` built this way reads each shader from `KJK_SHADER_DIR` when that
+folder holds it, and otherwise from `crates/game/src` of the checkout it
+was built from. A `KJK_SHADER_DIR` that is not a folder stops it at the
+start. It also watches the files it read and compiles a changed shader
+again while it runs, as `KJK_SHADER_DIR=src` does. A change to a shader
+then rebuilds nothing. The commit stamp of such a build leaves the shaders
+out too, so its `-dirty` mark ignores changes to them. kjk Studio takes
+the same feature:
+`cargo build --release -p studio --features disk-shaders`.
+
+Use it only for look-dev work. A copy of such a binary, kept to compare
+with a later build, would draw with the checkout's shaders as they are
+today, not with its own. Player packages (`cargo xtask dist`) and the
+default build never turn it on.
+
 ## Where the build time goes
 
 These numbers were measured on 2026-12-14 on a MacBook Pro with an M4 Max

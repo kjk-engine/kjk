@@ -20,7 +20,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::material::OdysseyMaterial;
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::core_3d::{
     AlphaMask3d, Opaque3d, Transparent3d, main_opaque_pass_3d, main_transparent_pass_3d,

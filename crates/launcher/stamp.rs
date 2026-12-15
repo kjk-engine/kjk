@@ -31,8 +31,20 @@ fn git(args: &[&str]) -> Option<String> {
 /// `git add` and `git status` touches it.
 pub fn git_sha(package: &str) {
     let sha = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
-    let dirty =
-        git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|out| !out.is_empty());
+    // With `disk-shaders` the game's shaders are not part of the build, so
+    // the mark leaves out changes to them, as the watched files below do.
+    // `git diff HEAD --name-only -z` names each changed tracked file from the
+    // repository's root, with no status letters and no quotes.
+    let dirty = if std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_some() {
+        git(&["diff", "HEAD", "--name-only", "-z"]).is_some_and(|out| {
+            out.split('\0').filter(|path| !path.is_empty()).any(|path| {
+                !(path.starts_with("crates/game/src/")
+                    && (path.ends_with(".wesl") || path.ends_with(".wgsl")))
+            })
+        })
+    } else {
+        git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|out| !out.is_empty())
+    };
     println!(
         "cargo:rustc-env=KJK_GIT_SHA={sha}{}",
         if dirty { "-dirty" } else { "" }
@@ -72,10 +84,12 @@ pub fn git_sha(package: &str) {
 /// reaches through `Cargo.lock` (itself, the crates it depends on, and the
 /// crates of others carried in `third_party/`, which it may reach through a
 /// registry crate such as Bevy), with the lock file and the workspace's
-/// manifest. A change anywhere else, such as another program or the tests,
-/// does not run the script again. Files outside the crates' folders that a
-/// crate builds in (such as `data/rules/` and `data/lights/`) are not watched
-/// either, so an edit there alone leaves the stamp as it was.
+/// manifest. With `disk-shaders`, the game's files are watched one by one,
+/// all but its shaders. A change anywhere else, such as another program or
+/// the tests, does not run the script again. Files outside the crates'
+/// folders that a crate builds in (such as `data/rules/` and `data/lights/`)
+/// are not watched either, so an edit there alone leaves the stamp as it
+/// was.
 fn sources(package: &str) -> Vec<PathBuf> {
     let root = Path::new("../..");
     let mut sources: Vec<PathBuf> = [root.join("Cargo.lock"), root.join("Cargo.toml")]
@@ -86,6 +100,7 @@ fn sources(package: &str) -> Vec<PathBuf> {
         return sources;
     };
     let packages = packages(&lock);
+    let disk_shaders = std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_some();
     let mut seen = BTreeSet::new();
     let mut next = vec![package];
     while let Some(name) = next.pop() {
@@ -108,6 +123,9 @@ fn sources(package: &str) -> Vec<PathBuf> {
             .map(|parent| root.join(parent).join(name))
             .find(|folder| folder.join("Cargo.toml").is_file());
         match folder {
+            Some(folder) if name == "game" && disk_shaders => {
+                files_but_shaders(&folder, &mut sources);
+            }
             Some(folder) => sources.push(folder),
             None => println!(
                 "cargo:warning=the stamp does not watch `{name}`: no folder of that name in crates/, third_party/ or the root"
@@ -115,6 +133,26 @@ fn sources(package: &str) -> Vec<PathBuf> {
         }
     }
     sources
+}
+
+/// Every file under `folder` but its shaders. With the `disk-shaders`
+/// feature the game reads its shaders from disk, so they are not part of the
+/// build, and a change to one must not run the script and rebuild the
+/// program.
+fn files_but_shaders(folder: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            files_but_shaders(&path, files);
+        } else if !path
+            .extension()
+            .is_some_and(|extension| extension == "wesl" || extension == "wgsl")
+        {
+            files.push(path);
+        }
+    }
 }
 
 /// The lock file's packages by name. Each version says whether it is local

@@ -114,7 +114,9 @@ impl FgCompositor {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fg_present_compose"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("fg_present_compose.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::shader_checks::shader_source!("frame_gen/fg_present_compose.wgsl").into(),
+            ),
         });
         let dummy_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fg_compose_dummy"),

@@ -5,7 +5,8 @@
 //! image (`ui_composite`): blended, colour over and alpha as coverage
 //! (the image premultiplied); added, light that covers nothing.
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
