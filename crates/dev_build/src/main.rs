@@ -210,7 +210,9 @@ fn target_folder() -> PathBuf {
 }
 
 /// Copies the release build into the development folder, without its
-/// incremental state, which a copy never reuses.
+/// incremental state, which a copy never reuses. The copy is made in a
+/// folder beside `to` and renamed once it is complete, so a copy that is
+/// stopped or fails never leaves `to` half filled.
 fn copy_release(release: &Path, to: &Path) -> Result<(), String> {
     eprintln!(
         "dev-build: {} starts as a copy of {}",
@@ -221,35 +223,66 @@ fn copy_release(release: &Path, to: &Path) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("making {}: {error}", parent.display()))?;
     }
-    // On macOS an APFS clone takes seconds and no disk. Elsewhere a copy
-    // that shares blocks when the file system can.
-    let mut copy = if cfg!(target_os = "macos") {
-        let mut copy = Command::new("/bin/cp");
-        copy.arg("-c").arg("-R");
-        copy
-    } else if cfg!(windows) {
-        let mut copy = Command::new("xcopy");
-        copy.args(["/E", "/I", "/Q", "/H"]);
-        copy
-    } else {
-        let mut copy = Command::new("cp");
-        copy.arg("--reflink=auto").arg("-R");
-        copy
+    let copying = to.with_extension("copying");
+    let clear = |folder: &Path| -> Result<(), String> {
+        if folder.exists() {
+            std::fs::remove_dir_all(folder)
+                .map_err(|error| format!("removing {}: {error}", folder.display()))?;
+        }
+        Ok(())
     };
-    let copied = copy.arg(release).arg(to).status();
-    if !copied.is_ok_and(|status| status.success()) {
+    clear(&copying)?;
+    // On macOS an APFS clone takes seconds and no disk. A volume that is not
+    // APFS refuses the clone, and the files are then copied. Elsewhere a copy
+    // that shares blocks when the file system can.
+    let copied = if cfg!(target_os = "macos") {
+        let cloned = Command::new("/bin/cp")
+            .args(["-c", "-R"])
+            .arg(release)
+            .arg(&copying)
+            .status()
+            .is_ok_and(|status| status.success());
+        cloned || {
+            eprintln!("dev-build: the files cannot be cloned here, so they are copied");
+            clear(&copying)?;
+            Command::new("/bin/cp")
+                .arg("-R")
+                .arg(release)
+                .arg(&copying)
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+    } else if cfg!(windows) {
+        Command::new("xcopy")
+            .args(["/E", "/I", "/Q", "/H"])
+            .arg(release)
+            .arg(&copying)
+            .status()
+            .is_ok_and(|status| status.success())
+    } else {
+        Command::new("cp")
+            .args(["--reflink=auto", "-R"])
+            .arg(release)
+            .arg(&copying)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if !copied {
+        clear(&copying)?;
         return Err(format!(
             "copying {} to {} failed",
             release.display(),
             to.display()
         ));
     }
-    let incremental = to.join("incremental");
-    if incremental.is_dir() {
-        std::fs::remove_dir_all(&incremental)
-            .map_err(|error| format!("removing {}: {error}", incremental.display()))?;
-    }
-    Ok(())
+    clear(&copying.join("incremental"))?;
+    std::fs::rename(&copying, to).map_err(|error| {
+        format!(
+            "renaming {} to {}: {error}",
+            copying.display(),
+            to.display()
+        )
+    })
 }
 
 /// A TOML basic string, for cargo's `--config`.
