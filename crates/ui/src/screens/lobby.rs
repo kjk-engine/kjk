@@ -646,7 +646,10 @@ impl Screen for Lobby {
                     named(super::options::CHEAT_RULES, &lobby.cheats)
                 ),
             ),
-            "LBL_ADDRESS" if lobby.host => text(strings::lobby_address(&lobby.address)),
+            "LBL_ADDRESS" if lobby.host => text(strings::lobby_address(
+                &lobby.address,
+                lobby.join_code.as_deref(),
+            )),
             "LBL_DESC" => self.description(vm),
             "BTN_BACK" => text(strings::LOBBY_LEAVE),
             "BTN_INVITE" if lobby.host && lobby.steam => text(strings::LOBBY_INVITE),

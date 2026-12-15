@@ -118,6 +118,9 @@ pub struct Sever {
     pub cut_pose: Vec<Frame>,
     /// Dual-half ragdoll partition returned by `ragdoll::World::slice`.
     pub slice_result: SliceResult,
+    /// Optional part allow-list for scoped cuts (e.g. vibroblade limb/head-only
+    /// dismemberment); `None` means full-body planar dismemberment (lightsabers).
+    pub part_mask: Option<Vec<bool>>,
     /// Post-step world frames of all live bodies (`(orig_part, side, frame)`)
     /// so `+`-side sibling bones initialize on frame 0 with zero snap.
     pub post_body_frames: Vec<(usize, Side, Frame)>,
@@ -521,6 +524,8 @@ fn classify_bevy_mesh_side(
     skin_mats: &[Mat4],
     skinned: bool,
     plane: SlicePlane,
+    allow_pos_slots: Option<&[bool]>,
+    slot_sides: Option<&[Option<Side>]>,
 ) -> Option<Option<Side>> {
     if !mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
         return None;
@@ -546,6 +551,41 @@ fn classify_bevy_mesh_side(
             _ => return None,
         };
         for ((&p0, &js), &ws) in positions.iter().zip(joints).zip(weights) {
+            if let Some(mask) = allow_pos_slots {
+                let mut w_allow = 0.0f32;
+                let mut w_total = 0.0f32;
+                let mut all_pure_pos = slot_sides.is_some();
+                for k in 0..4 {
+                    if ws[k] > 0.0 {
+                        let slot = usize::from(js[k]);
+                        w_total += ws[k];
+                        let in_mask = mask.get(slot).copied().unwrap_or(false);
+                        if in_mask {
+                            w_allow += ws[k];
+                        }
+                        if !in_mask
+                            || slot_sides.and_then(|ss| ss.get(slot).copied().flatten())
+                                != Some(Side::Pos)
+                        {
+                            all_pure_pos = false;
+                        }
+                    }
+                }
+                if w_total <= 0.0 || w_allow < 0.5 * w_total {
+                    any_neg = true;
+                    if any_pos {
+                        return Some(None);
+                    }
+                    continue;
+                }
+                if all_pure_pos {
+                    any_pos = true;
+                    if any_neg {
+                        return Some(None);
+                    }
+                    continue;
+                }
+            }
             let p0 = Vec3::from_array(p0);
             let pw = if ws[1] == 0.0 && ws[2] == 0.0 && ws[3] == 0.0 && ws[0] > 0.0 {
                 skin_mats
@@ -665,6 +705,55 @@ fn wound_kind(edge: Edge, material: Material) -> f32 {
         (Edge::Blade, Material::Flesh) => 2.0,
         (Edge::Blade, Material::Metal) => 3.0,
     }
+}
+
+/// Maps every skeleton node `0..rest.len()` to whether it belongs to the
+/// allowed subtree of a scoped (`part_mask`) limb/head cut.
+fn classify_scoped_nodes(doll: &Doll, part_mask: &[bool]) -> Vec<bool> {
+    let n = doll.rest.len();
+    let mut part_by_node: Vec<Option<usize>> = vec![None; n];
+    for (pi, part) in doll.template.parts.iter().enumerate() {
+        if part.node < n {
+            part_by_node[part.node] = Some(pi);
+        }
+    }
+    for rider in &doll.template.riders {
+        if rider.node < n && part_by_node[rider.node].is_none() {
+            part_by_node[rider.node] = Some(rider.part);
+        }
+    }
+    let mut in_scope: Vec<bool> = (0..n)
+        .map(|node| {
+            let mut cur = Some(node);
+            while let Some(ni) = cur {
+                if let Some(pi) = part_by_node[ni] {
+                    return part_mask.get(pi).copied().unwrap_or(false);
+                }
+                cur = doll.rest[ni].0;
+            }
+            false
+        })
+        .collect();
+    // For integrated-head models (Type A: `torsoupr_g` -> `neck_g` -> `head_g`),
+    // include intermediate non-part neck bones directly above a scoped `Head`
+    // part so neck-level decapitations slice cleanly without pinching. Note
+    // that `classify_nodes` still places `neck_g` on `Side::Neg` (inherited
+    // from `chest`), so neck vertices above the cut plane are rebound onto
+    // `head_g` by `filter_skin_for_side`, while sibling children of `neck_g`
+    // (e.g. hood/hair bones) stay out of scope.
+    for (pi, part) in doll.template.parts.iter().enumerate() {
+        if part_mask.get(pi).copied().unwrap_or(false) && part.group == ragdoll::Group::Head {
+            let mut cur = doll.rest.get(part.node).and_then(|r| r.0);
+            while let Some(ni) = cur {
+                if part_by_node[ni].is_some() {
+                    break;
+                }
+                in_scope[ni] = true;
+                cur = doll.rest[ni].0;
+            }
+        }
+    }
+    in_scope
 }
 
 /// Classifies every skeleton node `0..rest.len()` into `Some(Neg)`, `Some(Pos)`,
@@ -906,6 +995,10 @@ pub fn apply(
         let node_sides = classify_nodes(&sever.doll, &sever.slice_result);
         let (node_neg_islands, node_pos_islands) =
             classify_node_islands(&sever.doll, &sever.slice_result);
+        let scoped_nodes: Option<Vec<bool>> = sever
+            .part_mask
+            .as_deref()
+            .map(|mask| classify_scoped_nodes(&sever.doll, mask));
         let pos_frames = post_step_pos_model_frames(&sever);
         let mut pos_nodes: Vec<Option<Entity>> = vec![None; nodes.len()];
         for i in 0..nodes.len() {
@@ -1168,16 +1261,21 @@ pub fn apply(
             let saved_whole = cloth_info
                 .map(|(own, ..)| own.clone())
                 .unwrap_or_else(|| mesh3d.0.clone());
+            let hook_in_scope = scoped_nodes.as_deref().is_none_or(|scope| {
+                hook_node_idx.is_some_and(|hi| scope.get(hi).copied().unwrap_or(false))
+            });
+            if skin.is_none() && !hook_in_scope {
+                continue;
+            }
 
             // Fast zero-allocation pre-pass for non-straddling rigid meshes (skips
             // cloning all 8 vertex buffers on ~80% of droid/helmet/accessory meshes!).
             if skin.is_none() && cloth_info.is_none() && dangly.is_none() {
                 let wf = sever.cut_root.then(entity_model_frame);
                 let node_mat = Mat4::from_rotation_translation(wf.rotation, wf.translation);
-                if let Some(Some(whole_side)) = meshes
-                    .get(&mesh3d.0)
-                    .and_then(|m| classify_bevy_mesh_side(m, &[node_mat], false, sever.plane))
-                {
+                if let Some(Some(whole_side)) = meshes.get(&mesh3d.0).and_then(|m| {
+                    classify_bevy_mesh_side(m, &[node_mat], false, sever.plane, None, None)
+                }) {
                     let sliced_mat_opt = is_opaque_body.then(|| get_sliced_mat(&mut materials));
                     if whole_side == Side::Pos {
                         let pos_parent = hook_node_idx
@@ -1356,6 +1454,23 @@ pub fn apply(
                         .map(|je| node_index.get(je).copied())
                         .collect();
                     let is_body_skin = joint_body_idx.iter().any(Option::is_some);
+                    // For scoped cuts (vibroblades), skip hooked child models (e.g. `headhook`
+                    // heads) unless their hook bone itself lies inside the allowed subtree.
+                    if !is_body_skin && !hook_in_scope {
+                        continue;
+                    }
+                    let slot_in_scope: Option<Vec<bool>> = if is_body_skin {
+                        scoped_nodes.as_deref().map(|scope| {
+                            joint_body_idx
+                                .iter()
+                                .map(|opt_bi| {
+                                    opt_bi.is_some_and(|bi| scope.get(bi).copied().unwrap_or(false))
+                                })
+                                .collect()
+                        })
+                    } else {
+                        None
+                    };
 
                     let mut skin_mats = Vec::with_capacity(sk.joints.len());
                     let mut slot_positions = Vec::with_capacity(sk.joints.len());
@@ -1423,6 +1538,7 @@ pub fn apply(
                             fallback_slot: (neg_fallback, pos_fallback),
                             open_sheet: is_open_sheet,
                             open_verts: open_verts.as_deref(),
+                            allow_pos_slots: slot_in_scope.as_deref(),
                             cut_seed,
                             collar_width: if is_saber && !is_open_sheet {
                                 COLLAR_WIDTH_M
@@ -1572,6 +1688,8 @@ pub fn apply(
                                     &skin_mats,
                                     true,
                                     sever.plane,
+                                    slot_in_scope.as_deref(),
+                                    Some(&slot_sides),
                                 ) else {
                                     continue;
                                 };
@@ -1651,6 +1769,7 @@ pub fn apply(
                                         fallback_slot: (neg_fallback, pos_fallback),
                                         open_sheet: true,
                                         open_verts: None,
+                                        allow_pos_slots: slot_in_scope.as_deref(),
                                         cut_seed,
                                         collar_width: 0.0,
                                     },
@@ -1968,6 +2087,7 @@ pub fn apply(
                             fallback_slot: (0, 0),
                             open_sheet: is_open_sheet,
                             open_verts: open_verts.as_deref(),
+                            allow_pos_slots: None,
                             cut_seed,
                             collar_width: if is_saber && !is_open_sheet {
                                 COLLAR_WIDTH_M
@@ -2517,5 +2637,218 @@ pub fn uncut(
             .entity(model)
             .insert((ChildOf(hook), hung))
             .remove::<Rehung>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_scoped_nodes_includes_neck_excludes_hood_and_handles_headhook() {
+        // Type A: torsoupr_g (2) -> neck_g (3) -> head_g (4), plus sibling hood (5) under neck_g.
+        let raw_a: &[(&str, Option<usize>, [f32; 3])] = &[
+            ("pelvis_g", None, [0.0, 0.0, 0.95]),
+            ("torso_g", Some(0), [0.0, 0.0, 1.08]),
+            ("torsoupr_g", Some(1), [0.0, 0.0, 1.36]),
+            ("neck_g", Some(2), [0.0, 0.0, 1.48]),
+            ("head_g", Some(3), [0.0, 0.0, 1.54]),
+            ("hood_g", Some(3), [0.0, -0.05, 1.50]),
+            ("lbicep_g", Some(2), [-0.20, 0.0, 1.38]),
+            ("lforearm_g", Some(6), [-0.24, 0.0, 1.10]),
+            ("lhand_g", Some(7), [-0.25, 0.0, 0.85]),
+            ("rbicep_g", Some(2), [0.20, 0.0, 1.38]),
+            ("rforearm_g", Some(9), [0.24, 0.0, 1.10]),
+            ("rhand_g", Some(10), [0.25, 0.0, 0.85]),
+            ("lthigh_g", Some(0), [-0.11, 0.0, 0.92]),
+            ("lshin_g", Some(12), [-0.11, 0.0, 0.50]),
+            ("lfoot_g", Some(13), [-0.11, 0.0, 0.08]),
+            ("rthigh_g", Some(0), [0.11, 0.0, 0.92]),
+            ("rshin_g", Some(15), [0.11, 0.0, 0.50]),
+            ("rfoot_g", Some(16), [0.11, 0.0, 0.08]),
+        ];
+        let nodes_a: Vec<ragdoll::Node> = raw_a
+            .iter()
+            .map(|&(name, parent, pos)| ragdoll::Node {
+                name: name.into(),
+                parent,
+                rest: Frame::new(Vec3::from_array(pos), Quat::IDENTITY),
+            })
+            .collect();
+        let rest_a: Vec<(Option<usize>, Vec3, Quat)> = raw_a
+            .iter()
+            .map(|&(_, parent, pos)| (parent, Vec3::from_array(pos), Quat::IDENTITY))
+            .collect();
+        let tmpl_a = ragdoll::Template::fit(
+            &ragdoll::humanoid::PLAN,
+            &ragdoll::Skeleton {
+                nodes: &nodes_a,
+                skin: &[],
+            },
+        )
+        .expect("type A humanoid fits");
+        let doll_a = Doll {
+            template: Arc::new(tmpl_a),
+            rest: Arc::from(rest_a),
+        };
+        let head_mask: Vec<bool> = doll_a
+            .template
+            .parts
+            .iter()
+            .map(|p| p.group == ragdoll::Group::Head)
+            .collect();
+        let scoped_a = classify_scoped_nodes(&doll_a, &head_mask);
+        assert!(scoped_a[4], "head_g must be in scope");
+        assert!(
+            scoped_a[3],
+            "intermediate neck_g must be in scope for Head cut"
+        );
+        assert!(!scoped_a[2], "chest (torsoupr_g) must stay out of scope");
+        assert!(
+            !scoped_a[5],
+            "sibling hood_g under neck_g must stay out of scope"
+        );
+
+        // Type B: torsoupr_g (2) -> headhook (3) with no neck_g / head_g.
+        let raw_b: &[(&str, Option<usize>, [f32; 3])] = &[
+            ("pelvis_g", None, [0.0, 0.0, 0.95]),
+            ("torso_g", Some(0), [0.0, 0.0, 1.08]),
+            ("torsoupr_g", Some(1), [0.0, 0.0, 1.36]),
+            ("headhook", Some(2), [0.0, 0.0, 1.48]),
+            ("lbicep_g", Some(2), [-0.20, 0.0, 1.38]),
+            ("lforearm_g", Some(4), [-0.24, 0.0, 1.10]),
+            ("lhand_g", Some(5), [-0.25, 0.0, 0.85]),
+            ("rbicep_g", Some(2), [0.20, 0.0, 1.38]),
+            ("rforearm_g", Some(7), [0.24, 0.0, 1.10]),
+            ("rhand_g", Some(8), [0.25, 0.0, 0.85]),
+            ("lthigh_g", Some(0), [-0.11, 0.0, 0.92]),
+            ("lshin_g", Some(10), [-0.11, 0.0, 0.50]),
+            ("lfoot_g", Some(11), [-0.11, 0.0, 0.08]),
+            ("rthigh_g", Some(0), [0.11, 0.0, 0.92]),
+            ("rshin_g", Some(13), [0.11, 0.0, 0.50]),
+            ("rfoot_g", Some(14), [0.11, 0.0, 0.08]),
+        ];
+        let nodes_b: Vec<ragdoll::Node> = raw_b
+            .iter()
+            .map(|&(name, parent, pos)| ragdoll::Node {
+                name: name.into(),
+                parent,
+                rest: Frame::new(Vec3::from_array(pos), Quat::IDENTITY),
+            })
+            .collect();
+        let rest_b: Vec<(Option<usize>, Vec3, Quat)> = raw_b
+            .iter()
+            .map(|&(_, parent, pos)| (parent, Vec3::from_array(pos), Quat::IDENTITY))
+            .collect();
+        let tmpl_b = ragdoll::Template::fit(
+            &ragdoll::humanoid::PLAN,
+            &ragdoll::Skeleton {
+                nodes: &nodes_b,
+                skin: &[],
+            },
+        )
+        .expect("type B humanoid fits");
+        let doll_b = Doll {
+            template: Arc::new(tmpl_b),
+            rest: Arc::from(rest_b),
+        };
+        let head_mask_b: Vec<bool> = doll_b
+            .template
+            .parts
+            .iter()
+            .map(|p| p.group == ragdoll::Group::Head)
+            .collect();
+        let scoped_b = classify_scoped_nodes(&doll_b, &head_mask_b);
+        assert!(scoped_b[3], "headhook must be in scope for Head cut");
+        assert!(!scoped_b[2], "torsoupr_g must stay out of scope");
+    }
+
+    #[test]
+    fn classify_bevy_mesh_side_matches_slice_mesh_on_scoped_and_bent_pos_decals() {
+        let plane = SlicePlane::new(Vec3::new(0.0, 0.0, 0.5), Vec3::Z);
+        let mats = [Mat4::IDENTITY; 3];
+        // Slot 0 = chest (Neg, out of scope), Slot 1 = split arm (in scope), Slot 2 = bent hand (Pos, in scope).
+        let allow = [false, true, true];
+        let slot_sides = [Some(Side::Neg), None, Some(Side::Pos)];
+
+        // Case 1: Decal on bent hand (slot 2 = wholly Pos) whose geometry sits BELOW the plane (z = 0.2)!
+        let bent_hand_data = MeshData {
+            positions: vec![[0.0, 0.0, 0.2], [0.05, 0.0, 0.2], [0.0, 0.05, 0.2]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0]; 3],
+            uvs1: Vec::new(),
+            colors: Vec::new(),
+            joints: vec![[2, 0, 0, 0]; 3],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            indices: vec![0, 1, 2],
+        };
+        let bent_hand_mesh = bevy_mesh_odyssey(&bent_hand_data);
+        let fast = classify_bevy_mesh_side(
+            &bent_hand_mesh,
+            &mats,
+            true,
+            plane,
+            Some(&allow),
+            Some(&slot_sides),
+        );
+        let full = slice_mesh(
+            &bent_hand_data,
+            &SliceArgs {
+                plane,
+                skin_matrices: &mats,
+                slot_side: &|s| slot_sides[usize::from(s)],
+                slot_positions: &[],
+                slot_neg_island: &[],
+                slot_pos_island: &[],
+                fallback_slot: (0, 2),
+                open_sheet: true,
+                open_verts: None,
+                allow_pos_slots: Some(&allow),
+                cut_seed: 0.0,
+                collar_width: 0.0,
+            },
+        );
+        assert_eq!(fast, Some(Some(Side::Pos)));
+        assert_eq!(full.whole_side, Some(Side::Pos));
+
+        // Case 2: Chest-dominant vertex (95% chest, 5% arm) ABOVE the plane must stay Neg in BOTH.
+        let chest_flap_data = MeshData {
+            positions: vec![[0.0, 0.0, 0.8], [0.05, 0.0, 0.8], [0.0, 0.05, 0.8]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0]; 3],
+            uvs1: Vec::new(),
+            colors: Vec::new(),
+            joints: vec![[0, 1, 0, 0]; 3],
+            weights: vec![[0.95, 0.05, 0.0, 0.0]; 3],
+            indices: vec![0, 1, 2],
+        };
+        let chest_flap_mesh = bevy_mesh_odyssey(&chest_flap_data);
+        let fast2 = classify_bevy_mesh_side(
+            &chest_flap_mesh,
+            &mats,
+            true,
+            plane,
+            Some(&allow),
+            Some(&slot_sides),
+        );
+        let full2 = slice_mesh(
+            &chest_flap_data,
+            &SliceArgs {
+                plane,
+                skin_matrices: &mats,
+                slot_side: &|s| slot_sides[usize::from(s)],
+                slot_positions: &[],
+                slot_neg_island: &[],
+                slot_pos_island: &[],
+                fallback_slot: (0, 1),
+                open_sheet: true,
+                open_verts: None,
+                allow_pos_slots: Some(&allow),
+                cut_seed: 0.0,
+                collar_width: 0.0,
+            },
+        );
+        assert_eq!(fast2, Some(Some(Side::Neg)));
+        assert_eq!(full2.whole_side, Some(Side::Neg));
     }
 }

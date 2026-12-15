@@ -86,6 +86,13 @@ jobs:
       - name: approved tests
         run: cargo test --release -p approved_tests
 
+      # Join-code signaling Worker unit tests (Node 24 strips TypeScript natively).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: relay-signal tests
+        run: node --test services/relay-signal/src/worker.test.mjs
+
   clippy:
     name: clippy (ubuntu-latest)
     if: github.event.action != 'closed'
@@ -124,15 +131,16 @@ jobs:
         run: cargo clippy -p launcher --all-targets --no-default-features -- -D warnings
 
       # The default build (`checks`, `combat-action`, `combat-rtwp`, `editor_tools`,
-      # `steam`, `wasm-mods`, without `probes`).
+      # `relay`, `steam`, `wasm-mods`, without `probes`).
       - name: clippy (default features)
         run: cargo clippy -p launcher --all-targets -- -D warnings
 
       # The kjk of kjk Studio's package: the game with WASM mods
       # (`wasm-mods`), real-time and Classic combat (`combat-action`, `combat-rtwp`),
-      # FSR (`fsr`), and the four verbs that kjk Studio runs (`editor_tools`).
+      # FSR (`fsr`), join-code relay (`relay`), and the four verbs that kjk Studio
+      # runs (`editor_tools`).
       - name: clippy (SDK package's kjk)
-        run: cargo clippy -p launcher --all-targets --no-default-features --features wasm-mods,combat-action,combat-rtwp,editor_tools,fsr -- -D warnings
+        run: cargo clippy -p launcher --all-targets --no-default-features --features wasm-mods,combat-action,combat-rtwp,editor_tools,fsr,relay -- -D warnings
 
       # Classic-only build without real-time combat (`combat-action`).
       - name: check (Classic-only)

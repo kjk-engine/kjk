@@ -18,6 +18,9 @@ pub trait Page: Send + Sync {
     /// Its screen's name (as the bar's tabs name it).
     const NAME: &'static str;
     const LAYOUT: &'static str;
+    /// Its lists of items, whose rows are drawn as short as KOTOR 2's
+    /// (`screens::fit_item_rows`).
+    const ITEM_LISTS: &'static [&'static str] = &[];
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState;
     fn list_mode(&self, _list: &str) -> ListMode {
         ListMode::Select
@@ -48,6 +51,11 @@ pub trait Page: Send + Sync {
     /// The button a controller's X presses on the page (`Screen::pad_x`).
     fn pad_x(&self) -> Option<&str> {
         None
+    }
+    /// Whether A on a row of `list` does its primary, as X does
+    /// (`Screen::activates_primary`).
+    fn activates_primary(&self, _list: &str) -> bool {
+        false
     }
     /// Its lists show other rows than when last asked (`Screen::lists_anew`).
     fn lists_anew(&mut self) -> bool {
@@ -195,6 +203,10 @@ impl<P: Page> Screen for Tab<P> {
         self.page.pad_x()
     }
 
+    fn activates_primary(&self, list: &str) -> bool {
+        self.page.activates_primary(list)
+    }
+
     fn back(&mut self, out: &mut Vec<Intent>) {
         out.push(Intent::CloseAll);
     }
@@ -268,6 +280,7 @@ impl<P: Page> Screen for Tab<P> {
     }
 
     fn fit_read(&mut self, gui: &mut Gui, _: &mut dyn Textures, _: Source) {
+        crate::screens::fit_item_rows(gui, P::ITEM_LISTS);
         self.page.fit_read(gui);
     }
 

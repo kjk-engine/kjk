@@ -3508,6 +3508,7 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
         bookmarked: false,
         party: Vec::new(),
         played: None,
+        imported: None,
     };
     let slot = saves::write(&saves_dir, None, &save, &meta).expect("write save");
 

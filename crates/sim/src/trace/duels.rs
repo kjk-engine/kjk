@@ -808,6 +808,7 @@ impl Duel {
                     roster: None,
                     mod_components: Vec::new(),
                     authority_components: Vec::new(),
+                    awaited: Vec::new(),
                 });
                 start.stash = crate::snapshot::Stash::new(left);
             }

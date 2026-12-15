@@ -381,6 +381,12 @@ const GOLDEN_INSTALL: &[(&str, &str)] = &[
     ),
 ];
 
+/// The rule book's edition when `GOLDEN_INSTALL` was recorded. The full
+/// digests hash the edition, and every rule edit changes it, so they are
+/// compared at this edition rather than today's.
+#[cfg(feature = "rig")]
+const GOLDEN_RULES_EDITION: u64 = 13_842_860_200_789_461_486;
+
 /// The golden profiles opened as an install of the smallest TSL game.
 #[cfg(feature = "rig")]
 #[test]
@@ -399,7 +405,15 @@ fn golden_install_digests() {
         let install =
             open_with_profile_in_store(&discovery, Game::Kotor2, &loaded, None, &store).unwrap();
         actual.push((format!("{name}/sim"), hex(install.sim_profile_digest())));
-        actual.push((format!("{name}/full"), hex(install.full_profile_digest())));
+        actual.push((
+            format!("{name}/full"),
+            hex(install.full_profile_digest_at_edition(GOLDEN_RULES_EDITION)),
+        ));
+        assert_eq!(
+            install.full_profile_digest(),
+            install.full_profile_digest_at_edition(loaded.rules.edition()),
+            "{name}/full at the rule book's own edition"
+        );
     }
     assert_golden(GOLDEN_INSTALL, &actual);
 }

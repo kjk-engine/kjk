@@ -63,6 +63,7 @@ pub struct LobbyHost {
     port: u16,
     steam: bool,
     address: String,
+    join_code: Option<String>,
     /// The state last sent to the guests.
     sent: Option<Lobby>,
     /// A save being read after Change Save.
@@ -406,7 +407,8 @@ pub fn open_with_profile(
     let steam = net.steam();
     let port = net.address().map_or(port, |address| address.port());
     let address =
-        local_address().map_or_else(|| format!("port {port}"), |ip| format!("{ip} : {port}"));
+        local_address().map_or_else(|| format!("port {port}"), |ip| format!("{ip}:{port}"));
+    let join_code = net.relay_code().map(str::to_string);
     info!(
         target: "lobby",
         party = ?chosen.current,
@@ -437,6 +439,7 @@ pub fn open_with_profile(
         port,
         steam,
         address,
+        join_code,
         sent: None,
         changing: None,
         notice: None,
@@ -561,9 +564,14 @@ impl LobbyHost {
 
     /// The lobby as this host's screen shows it.
     pub fn view(&self) -> LobbyView {
+        let join_code = self.net.as_ref().map_or_else(
+            || self.join_code.clone(),
+            |net| net.relay_code().map(str::to_string),
+        );
         LobbyView {
             host: true,
             address: self.address.clone(),
+            join_code,
             steam: self.steam,
             ..view(&self.lobby, 0)
         }
@@ -749,6 +757,7 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
         companions,
         slots,
         address: String::new(),
+        join_code: None,
         steam: false,
     }
 }

@@ -14,7 +14,7 @@ pub const HOST: &str = "Host";
 pub const JOIN: &str = "Join";
 pub const OPTIONS: &str = "Options";
 pub const EXIT: &str = "Exit";
-pub const JOIN_ADDRESS: &str = "Enter the host's IP address or a Steam friend's name.";
+pub const JOIN_ADDRESS: &str = "Enter a join code, IP address, or Steam friend's name.";
 pub const JOIN_NAME: &str = "Your name";
 pub const DEFAULT_NAME: &str = "Player";
 pub const OK: &str = "OK";
@@ -419,7 +419,8 @@ pub const VOLUMETRICS: &str = "Volumetrics";
 pub const VOLUMETRICS_OFF: &str = "Off";
 pub const VOLUMETRICS_LOW: &str = "Low";
 pub const VOLUMETRICS_HIGH: &str = "High";
-pub const VOLUMETRICS_HELP: &str = "Volumetric light shafts and fog scattering.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Volumetrics off.";
+pub const VOLUMETRICS_ULTRA: &str = "Ultra (RT)";
+pub const VOLUMETRICS_HELP: &str = "Volumetric light shafts and fog scattering. Low draws the light of fewer lamps in the air than High.\n\nA remaster can give an area a fog grid, which lights the air with every lamp of the area. There, Low draws a coarser fog with no beams, and High draws the beams of the sun and of chosen lamps blocked by walls. Ultra (RT) is offered only in such an area, on a card that traces rays. It uses ray tracing so that walls and characters block the light of every lamp in the fog. Ultra needs Shadows at Ultra, and otherwise draws as High.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Volumetrics off.";
 pub const VOLUMETRICS_STRENGTH: &str = "Volumetric Strength";
 pub const VOLUMETRICS_STRENGTH_HELP: &str = "Scales the intensity of volumetric light shafts. It has an effect only while Volumetrics are on and can run.";
 pub const SOFT_PARTICLES: &str = "Soft Particles";
@@ -757,9 +758,13 @@ pub const LOBBY_LEVEL: &str = "level";
 pub const GAME_KOTOR: &str = "Knights of the Old Republic";
 pub const GAME_KOTOR2: &str = "Knights of the Old Republic II";
 
-/// The lobby's address line: "Friends join at 192.168.1.20 : 7777".
-pub fn lobby_address(address: &str) -> String {
-    format!("Friends join at {address}")
+/// The lobby's address line: "Join code: K4P-9TX (192.168.1.20:7777)" or
+/// "Friends join at 192.168.1.20:7777".
+pub fn lobby_address(address: &str, join_code: Option<&str>) -> String {
+    match join_code {
+        Some(code) => format!("Join code: {code} ({address})"),
+        None => format!("Friends join at {address}"),
+    }
 }
 
 /// The lobby's description of a companion the story has taken away.

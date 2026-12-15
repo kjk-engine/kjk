@@ -1865,7 +1865,7 @@ impl PlayerInput<'_, '_> {
         // only by its commands (`ui key hold lock_on`), and follows too.
         let locked = (self.lock.as_deref())
             .and_then(|lock| lock.aim)
-            .filter(|_| !self.movie_up() && !wheeling && self.photo().is_none())
+            .filter(|_| !self.movie_up() && self.photo().is_none())
             .and_then(|aim| {
                 let view = locked_view(snapshot, seat, look)?;
                 Some(crate::hud_api::lock_follow(
@@ -2412,6 +2412,19 @@ impl Authority {
     fn script_runs(&mut self) -> std::collections::BTreeMap<String, usize> {
         self.settle();
         self.world.script_report().runs.clone()
+    }
+
+    /// Each script error of the run so far, and each script stopped for
+    /// running too long, as `script name: error`.
+    fn script_faults(&mut self) -> Vec<String> {
+        self.settle();
+        let report = self.world.script_report();
+        report
+            .faults
+            .iter()
+            .chain(&report.runaways)
+            .cloned()
+            .collect()
     }
 
     fn is_checked_in(&self) -> bool {
@@ -4705,6 +4718,7 @@ fn advance(
             "module": last.place.as_ref().map(|place| place.module.clone()),
             "census": { "live": census.live, "left_behind": census.stashed },
             "script_runs": authority.script_runs(),
+            "script_faults": authority.script_faults(),
             "frames": authority.frames,
             "frames_without_tick": authority.idle_frames,
             "frames_without_new_tick_while_due": authority.metrics.frames_without_new_tick_while_due,

@@ -72,6 +72,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(paint::all());
     checks.extend(paint::toggle_pictures());
     checks.extend(paint::scroll_bar_look());
+    checks.extend(paint::list_frame_leaves_bar());
     checks.extend(paint::target_column_frames());
     checks.extend(paint::whole_lines());
     checks.extend(paint::row_over_frame());
@@ -94,7 +95,10 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::save_groups());
     checks.extend(menus::save_groups_pad());
     checks.extend(menus::save_party());
+    checks.extend(menus::save_mouse_hints());
+    checks.extend(menus::hint_colour());
     checks.extend(menus::save_shots());
+    checks.extend(menus::item_rows_shorter());
     checks.extend(chargen::all());
     checks.extend(clicks::all());
     checks.extend(virtual_screen::all());

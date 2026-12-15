@@ -490,6 +490,8 @@ impl CommandEncoder {
                     .transpose()
                 {
                     Ok(timestamp_writes) => {
+                        let timestamp_writes = timestamp_writes
+                            .or_else(|| crate::auto_times::take(label.as_deref(), &self.device));
                         let arc_desc = ArcComputePassDescriptor {
                             label,
                             timestamp_writes,
@@ -666,14 +668,22 @@ pub(super) fn encode_compute_pass(
     // We automatically keep extending command buffers over time, and because
     // we want to insert a command buffer _before_ what we're about to record,
     // we need to make sure to close the previous one.
-    parent_state
-        .raw_encoder
-        .close_if_open()
-        .map_pass_err(pass_scope)?;
-    let raw_encoder = parent_state
-        .raw_encoder
-        .open_pass(base.label.as_deref())
-        .map_pass_err(pass_scope)?;
+    //
+    // On Metal a pass with no pre-pass work shares the open Metal command
+    // buffer (see `encode_render_pass`).
+    let shared = device.backend() == wgt::Backend::Metal
+        && device.indirect_validation.is_none()
+        && !parent_state.texture_memory_actions.has_discards();
+    let raw_encoder = if shared {
+        parent_state.raw_encoder.open_if_closed()
+    } else {
+        parent_state
+            .raw_encoder
+            .close_if_open()
+            .map_pass_err(pass_scope)?;
+        parent_state.raw_encoder.open_pass(base.label.as_deref())
+    }
+    .map_pass_err(pass_scope)?;
 
     let mut debug_scope_depth = 0;
 
@@ -923,6 +933,21 @@ pub(super) fn encode_compute_pass(
         intermediate_trackers,
         ..
     } = state;
+
+    // On Metal, barriers record nothing: with no discard fixups the pre-pass
+    // would be an empty Metal command buffer (see `encode_render_pass`).
+    if device.backend() == wgt::Backend::Metal && pending_discard_init_fixups.is_empty() {
+        if !shared {
+            parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
+        }
+        CommandEncoder::insert_barriers_from_tracker(
+            parent_state.raw_encoder.raw.as_mut(),
+            parent_state.tracker,
+            &intermediate_trackers,
+            parent_state.snatch_guard,
+        );
+        return Ok(());
+    }
 
     // Stop the current command encoder.
     parent_state.raw_encoder.close().map_pass_err(pass_scope)?;

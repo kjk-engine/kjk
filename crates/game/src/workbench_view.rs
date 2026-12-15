@@ -3,7 +3,8 @@
 //! read with the game's own tables (`session::workshop`, the rules
 //! `sim::inventory::workshop`'s) and the presented snapshot: what the table
 //! lists for the maker (its skill, level and alignment), each item's price
-//! and whether the skill reaches it, the skill asked ("Repair: 5"), how
+//! and whether the skill reaches it, the skill and both the maker's rank and
+//! the required rank ("Repair: 5 / 12"), how
 //! many the party carries; what the party carries that the bench breaks
 //! down and what each yields by the maker's Repair (Treat Injury at the lab
 //! station). The maker's ranks are its totals with what it wears and what
@@ -15,7 +16,45 @@ use sim::inventory::{Item, PARTY};
 use sim::notice::Bench;
 use sim::script::Library;
 use ui::assets::GuiAssets;
+use ui::draw::Textures;
+use ui::skin::Source;
 use ui::vm::{BreakdownView, RecipeView, WorkbenchView};
+
+/// TSL's `dialog.tlk` line `"Skill Required to Create: "`, prepended to a
+/// craftable item's description on the workbench and lab station.
+const SKILL_REQUIRED: u32 = 115_429;
+
+/// Formats `LBL_RELATEDSKILL` with the skill name, the maker's current rank,
+/// and the rank required to craft the item (for example, `"Repair: 5 / 12"`).
+pub(crate) fn skill_line(skill_name: &[u8], rank: u8, required: u8) -> Vec<u8> {
+    let mut line = skill_name.to_vec();
+    line.extend(format!(": {rank} / {required}").bytes());
+    line
+}
+
+/// Prepends TSL's `"Skill Required to Create: <Skill> <rank>"` line to an
+/// item description when the talk-table prefix and skill name are available.
+pub(crate) fn recipe_description(
+    required_label: &[u8],
+    skill_name: &[u8],
+    required: u8,
+    body: Vec<u8>,
+) -> Vec<u8> {
+    if required_label.is_empty() || skill_name.is_empty() {
+        return body;
+    }
+    let mut out = required_label.to_vec();
+    if !out.ends_with(b" ") {
+        out.push(b' ');
+    }
+    out.extend_from_slice(skill_name);
+    out.extend(format!(" {required}").bytes());
+    if !body.is_empty() {
+        out.extend_from_slice(b"\n\n");
+        out.extend_from_slice(&body);
+    }
+    out
+}
 
 /// The bench a script opened for this player, while its screens are open,
 /// and the game's tables read for it.
@@ -100,16 +139,25 @@ pub fn of(
                 base_item: look.base_item,
                 plot: look.plot,
             };
-            let mut skill = assets
+            let skill_name = assets
                 .cell_text("skills", usize::from(recipe.base_skill), "name")
                 .unwrap_or(Vec::new());
-            skill.extend(format!(": {rank}").bytes());
+            let skill = skill_line(&skill_name, rank, recipe.skill);
+            let required_label = assets
+                .text(Source::Campaign, SKILL_REQUIRED)
+                .unwrap_or(Vec::new());
+            let description = recipe_description(
+                &required_label,
+                &skill_name,
+                recipe.skill,
+                crate::character::described(assets, &look, None, bao_dur_met),
+            );
             Some(RecipeView {
                 row: u16::try_from(row).ok()?,
                 entry: ui::vm::Entry {
                     name: look.name.clone(),
                     icon: Some(look.icon.clone()),
-                    description: crate::character::described(assets, &look, None, bao_dur_met),
+                    description,
                     kind: Some(look.kind),
                     ..ui::vm::Entry::default()
                 },

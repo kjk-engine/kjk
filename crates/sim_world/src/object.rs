@@ -833,9 +833,21 @@ pub struct ObjectState {
 
 /// `ObjectState::trap`'s bits.
 pub mod trap {
+    /// Disabled (`SetTrapDisabled`): it springs no more and is not drawn.
     pub const DISABLED: u8 = 1;
+    /// The party sees it: the party detected or laid it, it is flagged, or
+    /// its faction is the party's or friendly to the party. It is drawn for
+    /// the players, and theirs to recover, and to disarm when it also
+    /// carries `HOSTILE`.
     pub const PARTY_SEES: u8 = 2;
-    pub const ALL: u8 = DISABLED | PARTY_SEES;
+    /// The party sees the trap, and the trap is hostile to the party
+    /// (`sim::traps::hostile`). The sim judges this by the trap's real
+    /// faction. A mine that a character laid or a script made has the
+    /// faction of its maker, which its template does not hold. The party
+    /// may disarm only a trap with this bit.
+    pub const HOSTILE: u8 = 4;
+    /// Every bit there is.
+    pub const ALL: u8 = DISABLED | PARTY_SEES | HOSTILE;
 }
 
 /// `ObjectState::lock`'s values.

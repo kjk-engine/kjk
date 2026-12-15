@@ -51,6 +51,7 @@ mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]
 pub mod aim_pose_probes;
+pub mod air_light;
 pub mod alignment_look;
 pub mod ambience;
 pub mod ambient_fx;
@@ -58,6 +59,7 @@ pub mod ambient_occlusion;
 pub mod anim_audit_log;
 pub mod arena;
 mod armory;
+pub mod atmosphere;
 pub mod bake_fingerprint;
 pub mod bark_view;
 pub mod battle_music;
@@ -81,6 +83,7 @@ pub mod course;
 pub mod crash;
 pub mod dangly;
 pub mod debug_terminal;
+mod detail_normals;
 pub mod dialogue_view;
 pub mod display;
 #[cfg(dlss)]
@@ -90,6 +93,7 @@ pub mod draw_anim;
 pub mod drawn_floor;
 pub mod effects_quality;
 mod emitter_view;
+mod entity_cull;
 mod executors;
 pub mod exposure;
 mod extract_gates;
@@ -102,6 +106,8 @@ mod fixed_bounds;
 pub mod flight_writer;
 pub mod floaty_view;
 mod floor_arena;
+pub mod fog_beams;
+pub mod fog_grid;
 pub mod foot_plant;
 #[cfg(feature = "probes")]
 pub mod foot_plant_probes;
@@ -154,12 +160,15 @@ mod lifecycle_view;
 pub use lifecycle_view::scene_hold_probes;
 mod legacy_blend;
 #[cfg(feature = "probes")]
+pub use entity_cull::probes as entity_cull_probes;
+#[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
+pub mod look_file;
 mod loose_parts;
 mod loose_sim;
 pub mod loose_view;
@@ -169,6 +178,7 @@ pub use loot::pointer_probes as loot_pointer_probes;
 mod made;
 mod map_view;
 pub mod material;
+pub mod material_maps;
 mod menu_figure;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;
@@ -209,16 +219,23 @@ pub mod progress;
 pub mod project_props;
 mod quad_list;
 mod ragdolls;
+pub mod rain;
+pub mod rain_fall;
+pub mod rain_runoff;
+pub mod rain_splashes;
 pub mod recoil;
 pub mod report;
 pub mod report_perf;
+mod room_flat_light;
 pub mod rt_direct;
 pub mod rt_gi;
 mod rulebook_text;
 pub mod scripted_input;
+pub mod sky_haze;
 pub mod splash;
 pub mod ssr;
 pub mod sun;
+pub mod surroundings;
 pub mod view_mods;
 pub mod volumetrics;
 pub mod water_sdf;
@@ -236,9 +253,11 @@ pub mod story_watch;
 pub mod held_probes;
 #[cfg(feature = "probes")]
 pub use loose_parts::probes as loose_turn_probes;
+pub mod live_env;
 pub mod particle_light;
 mod particle_surfaces;
 mod pass_times;
+mod perf_server;
 pub mod ray_structures;
 mod remote_view;
 pub mod render_facts;
@@ -329,6 +348,7 @@ mod weapon_set_view;
 mod weapon_sounds;
 pub mod weapons;
 pub mod weather;
+pub mod weather_air;
 mod wind;
 mod window_icon;
 pub mod workbench_view;
@@ -439,6 +459,10 @@ pub struct HostSpec<'a> {
     /// Steam friends join too (through Steam's relays, no port opened),
     /// where Steam is running.
     pub steam: bool,
+    /// Open a join-code room (STUN UDP hole-punching, no port forwarding).
+    pub relay: bool,
+    /// Optional signaling Worker URL override (otherwise `KJK_RELAY_URL` / default).
+    pub relay_url: Option<&'a str>,
     /// Where what takes a while is told (the loading screen's line).
     pub status: &'a (dyn Fn(String) + Sync),
     /// The co-op lobby already listening, whose players are kept: no port
@@ -465,12 +489,14 @@ pub fn default_allow_client_mods(level: &sim::Level) -> bool {
 }
 
 /// A socket bound to `address` that IPv4 players can reach too, with Steam
-/// beside it when `steam` asks and Steam is running.
+/// beside it when `steam` asks and Steam is running, and a join-code relay
+/// beside it when configured (menu hosting).
 pub fn listen_socket(
     address: std::net::SocketAddr,
     steam: bool,
 ) -> Result<net::io::Socket, String> {
-    listen_socket_for(address, steam, 3)
+    let socket = listen_socket_for(address, steam, 3)?;
+    beside_relay(socket, false, None, 3)
 }
 
 /// Like `listen_socket`, sizing socket buffers for `seats`.
@@ -504,10 +530,13 @@ pub fn host_session(
     }
     let socket = match spec.lobby {
         Some(open) => solo::Listening::Lobby(Box::new(open)),
-        None => solo::Listening::Socket(Box::new(net::netem::Netem::new(
-            listen_socket_for(spec.address, spec.steam, spec.seats)?,
-            spec.conditions,
-        ))),
+        None => {
+            let mut raw = listen_socket_for(spec.address, spec.steam, spec.seats)?;
+            if spec.relay {
+                raw = beside_relay(raw, true, spec.relay_url, spec.seats)?;
+            }
+            solo::Listening::Socket(Box::new(net::netem::Netem::new(raw, spec.conditions)))
+        }
     };
     let ByHandParty {
         followers,
@@ -632,6 +661,50 @@ fn beside_steam(socket: net::io::Socket) -> net::io::Socket {
     #[cfg(not(feature = "steam"))]
     outln!("no Steam in this build: players join by address");
     socket
+}
+
+/// `socket` with a STUN join-code room beside it (`io::Relay`). When `required`
+/// is false (menu lobby), `KJK_RELAY=0` or signaling errors are logged without
+/// blocking local hosting.
+fn beside_relay(
+    socket: net::io::Socket,
+    required: bool,
+    url_override: Option<&str>,
+    seats: u8,
+) -> Result<net::io::Socket, String> {
+    #[cfg(feature = "relay")]
+    {
+        if !required && net::io::RelayConfig::disabled_by_env() {
+            return Ok(socket);
+        }
+        let config = match net::io::RelayConfig::resolve(url_override) {
+            Ok(cfg) => cfg,
+            Err(why) if required => return Err(why),
+            Err(_) => return Ok(socket),
+        };
+        let waker = socket.waker();
+        match net::io::Relay::host(config, seats, solo::clock(), waker) {
+            Ok(relay) => {
+                let code = relay.code().to_string();
+                outln!("join code: {code} (kjk join {code})");
+                Ok(socket.with_relay(relay))
+            }
+            Err(why) if required => Err(why),
+            Err(why) => {
+                outln!("join-code signaling unavailable ({why}): players join by address");
+                Ok(socket)
+            }
+        }
+    }
+    #[cfg(not(feature = "relay"))]
+    {
+        let _ = (url_override, seats);
+        if required {
+            Err("this build does not include join-code support (feature `relay`)".into())
+        } else {
+            Ok(socket)
+        }
+    }
 }
 
 /// The world data (`Fingerprint::world`) of each of `games` this machine

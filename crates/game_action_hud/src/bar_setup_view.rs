@@ -10,7 +10,9 @@
 //! dress, as it refuses equipping one.
 
 use bevy::prelude::*;
-use kjk_game::hud_api::{BAR, OwnSeat, PresentedSnapshot, Prompts, SceneSwap, Ui, UiStepped};
+use kjk_game::hud_api::{
+    ActiveRules, BAR, OwnSeat, PresentedSnapshot, Prompts, SceneSwap, Ui, UiStepped,
+};
 use sim::Snapshot;
 use sim::combat::bar::{Content, Rules};
 use sim::combat::items::Shelf;
@@ -18,7 +20,7 @@ use ui::intent::BarContent;
 use ui::screens::tab::Page;
 use ui::vm::BarSetupView;
 
-use crate::bar_hud::{Stock, bar_description, bar_entry, chosen_items, setup_slots};
+use crate::bar_hud::{Stock, bar_description, bar_entry, chosen_items, laid_kit, setup_slots};
 use crate::bar_view::Means;
 use crate::pick_view::Picking;
 
@@ -90,14 +92,14 @@ fn told_as_kind(entry: &mut ui::vm::WheelEntry, shelf: Shelf, several: bool) {
 /// the item picks this player asked for that the host has not taken yet.
 fn view(
     ui: &mut Ui,
-    (snapshot, library): (&Snapshot, Option<&std::sync::Arc<sim::script::Library>>),
+    (snapshot, level, active): (&Snapshot, &sim::Level, Option<&ActiveRules>),
     (means, rules): (&Means, &Rules),
     picking: Option<&Picking>,
     prompts: &Prompts,
 ) -> BarSetupView {
     let identity = (means.me, &means.sheet, means.fighter);
-    let (chosen, counts) = chosen_items(snapshot, identity, library, picking);
-    let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+    let (chosen, counts) = chosen_items(snapshot, identity, level.scripts(), picking);
+    let mine = laid_kit(snapshot, level, (&means.sheet, means.fighter), active);
     let stock = Stock {
         chosen: &chosen,
         mine: mine.as_ref(),
@@ -145,11 +147,12 @@ fn view(
 #[allow(clippy::type_complexity)]
 pub(crate) fn show(
     ui: Option<ResMut<Ui>>,
-    (presented, own, swap, picking): (
+    (presented, own, swap, picking, active): (
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
         Option<Res<Picking>>,
+        Option<Res<ActiveRules>>,
     ),
     prompts: Prompts,
     mut facts: ResMut<console::DumpFacts>,
@@ -167,9 +170,14 @@ pub(crate) fn show(
         // Only the player's own body has picks the host has not taken yet.
         let own_body = snapshot.body(own.0).is_some_and(|mine| mine.id == body.id);
         let picking = picking.as_deref().filter(|_| own_body);
-        let library = swap.level.scripts();
         crate::bar_view::with_bar_of(snapshot, body, &swap.level, |means, rules| {
-            view(ui, (snapshot, library), (means, rules), picking, &prompts)
+            view(
+                ui,
+                (snapshot, &swap.level, active.as_deref()),
+                (means, rules),
+                picking,
+                &prompts,
+            )
         })
     });
     ui.vm.bar_setup = shown;

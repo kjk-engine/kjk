@@ -81,7 +81,7 @@ pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
 pub(crate) use engine::chooser_casts;
 pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
-pub use engine::{last, local};
+pub use engine::{last, local, local_owner};
 pub use hooks::{Holder, Hook};
 pub use presentation::ENGINE_SCRIPTS;
 

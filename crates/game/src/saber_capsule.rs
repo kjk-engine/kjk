@@ -20,7 +20,8 @@
 //!
 //! The steps stop at the scene's depth, read from the depth prepass texture,
 //! so the emitter's metal and a hand inside the glow hide the haze behind
-//! them. The shader reads the first sample under multi-sample anti-aliasing.
+//! them. Under multi-sample anti-aliasing the shader takes the nearest depth
+//! across all subsamples so glow never bleeds onto the hilt's silhouette edge.
 //! The blade does not ask for the prepass, so the GPU load check still
 //! leaves it out on a GPU fast enough to do without it. While a blade is lit
 //! and the prepass is left out, the main pass's depth is copied into the

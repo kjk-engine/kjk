@@ -2855,7 +2855,8 @@ impl Settings {
     /// Live reactive visual settings built from the saved values without env overrides.
     pub(crate) fn visual_settings_without_env(&self) -> crate::visual_settings::VisualSettings {
         use crate::visual_settings::{
-            BLOOM_BASE, OverlayKey, SsrQuality, TonemapMode, VisualSettings, VolumetricsQuality,
+            BLOOM_BASE, BLOOM_RANGE, EXPOSURE_RANGE, OverlayKey, RT_GI_RANGE, STRENGTH_RANGE,
+            SsrQuality, TonemapMode, VOLUMETRICS_RANGE, VisualSettings, VolumetricsQuality,
         };
         let get = |key: &str| self.values.get(key).map(String::as_str);
         let bool_or = |key: &str, default: bool| {
@@ -2877,13 +2878,28 @@ impl Settings {
         let bloom_scale = f32_or("display.bloom", 1.0, 0.0, 2.5);
         VisualSettings {
             tonemap: get("display.tonemap").map_or(TonemapMode::AgX, TonemapMode::named),
-            bloom_strength: (BLOOM_BASE * bloom_scale).clamp(0.0, 0.30),
-            exposure_bias: f32_or("display.exposure_bias", 0.0, -1.0, 1.0),
+            bloom_strength: (BLOOM_BASE * bloom_scale).clamp(BLOOM_RANGE.0, BLOOM_RANGE.1),
+            exposure_bias: f32_or(
+                "display.exposure_bias",
+                0.0,
+                EXPOSURE_RANGE.0,
+                EXPOSURE_RANGE.1,
+            ),
             dark_room_light: f32_or("display.dark_room_light", 0.0, 0.0, 2.0),
             pbr: bool_or("display.pbr", true),
-            pbr_specular: f32_or("display.pbr_specular", 1.0, 0.25, 1.50),
+            pbr_specular: f32_or(
+                "display.pbr_specular",
+                1.0,
+                STRENGTH_RANGE.0,
+                STRENGTH_RANGE.1,
+            ),
             ao_quality: self.ambient_occlusion(),
-            ao_strength: f32_or("display.ao_strength", 1.0, 0.25, 1.50),
+            ao_strength: f32_or(
+                "display.ao_strength",
+                1.0,
+                STRENGTH_RANGE.0,
+                STRENGTH_RANGE.1,
+            ),
             contact_shadows: bool_or("display.contact_shadows", true),
             modern_water: get("display.water").is_none_or(|v| {
                 let v = v.trim();
@@ -2893,14 +2909,24 @@ impl Settings {
                     && v != "0"
             }),
             ssr_quality: get("display.ssr").map_or(SsrQuality::Full, SsrQuality::named),
-            ssr_strength: f32_or("display.ssr_strength", 1.0, 0.25, 1.50),
+            ssr_strength: f32_or(
+                "display.ssr_strength",
+                1.0,
+                STRENGTH_RANGE.0,
+                STRENGTH_RANGE.1,
+            ),
             volumetrics_quality: get("display.volumetrics")
                 .map_or(VolumetricsQuality::High, VolumetricsQuality::named),
-            volumetrics_strength: f32_or("display.volumetrics_strength", 1.0, 0.0, 2.0),
+            volumetrics_strength: f32_or(
+                "display.volumetrics_strength",
+                1.0,
+                VOLUMETRICS_RANGE.0,
+                VOLUMETRICS_RANGE.1,
+            ),
             soft_particles: bool_or("display.soft_particles", true),
             rt_direct: crate::material::rt_direct_mode_from(true, get("display.rt_direct")),
             rt_gi: bool_or("display.rt_gi", true),
-            rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, 0.0, 3.0),
+            rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, RT_GI_RANGE.0, RT_GI_RANGE.1),
             rt_reflections: bool_or("display.rt_reflections", true),
             overlay_key: get("display.overlay_key").map_or(OverlayKey::Off, OverlayKey::named),
         }
@@ -2908,8 +2934,16 @@ impl Settings {
 
     /// Live reactive visual settings with startup `KJK_*` overrides applied.
     pub fn visual_settings(&self) -> crate::visual_settings::VisualSettings {
-        self.visual_settings_without_env()
-            .with_env(crate::visual_settings::EnvOverrides::global())
+        self.visual_settings_in(&crate::visual_settings::AreaVisual::default())
+    }
+
+    /// The visual settings in an area whose look file tunes `area`, with the
+    /// `KJK_*` overrides over both (`visual_settings::resolve`).
+    pub fn visual_settings_in(
+        &self,
+        area: &crate::visual_settings::AreaVisual,
+    ) -> crate::visual_settings::VisualSettings {
+        crate::visual_settings::resolve(self.visual_settings_without_env(), area)
     }
 
     /// Whether the room's light is darkened where something stands close to
@@ -3606,6 +3640,11 @@ pub struct SettingsPlugin;
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
         let mut settings = Settings::load();
+        // The perf server switches options for each variant it measures.
+        // Those are not the player's choices, so they stay in memory.
+        if crate::perf_server::folder().is_some() {
+            settings.path = None;
+        }
         // A window's run whose last start did not get going with the
         // display it tried opens in a window, and says so.
         let windowed = !app
@@ -3642,6 +3681,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.ambient_occlusion())
             .insert_resource(settings.cloth())
             .insert_resource(settings.visual_settings())
+            .init_resource::<crate::visual_settings::AreaVisual>()
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
@@ -3715,7 +3755,7 @@ impl Settings {
 /// The screens' setting changes, applied, saved and shown back.
 pub(crate) fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
-    mut settings: ResMut<Settings>,
+    (mut settings, area_visual): (ResMut<Settings>, Res<crate::visual_settings::AreaVisual>),
     (mut keys, mut mod_keys, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
         ResMut<ModKeyMap>,
@@ -3728,10 +3768,11 @@ pub(crate) fn apply(
         ResMut<ModPadMap>,
         ResMut<crate::aim_assist_tune::AimAssistTune>,
     ),
-    (mut volumes, mut display, mut camera): (
+    (mut volumes, mut display, mut camera, mut visual): (
         ResMut<Volumes>,
         ResMut<Display>,
         ResMut<camera_tune::CameraTune>,
+        ResMut<crate::visual_settings::VisualSettings>,
     ),
     (mut shadows, mut lighting, mut effects, mut duel): (
         ResMut<crate::shadows::ShadowSettings>,
@@ -3739,10 +3780,9 @@ pub(crate) fn apply(
         ResMut<crate::effects_quality::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, mut cloth, mut visual, ui): (
+    (mut occlusion, mut cloth, ui): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
         ResMut<crate::loose_parts::ClothPhysics>,
-        ResMut<crate::visual_settings::VisualSettings>,
         Option<ResMut<Ui>>,
     ),
 ) {
@@ -3773,7 +3813,7 @@ pub(crate) fn apply(
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
-        visual.set_if_neq(settings.visual_settings());
+        visual.set_if_neq(settings.visual_settings_in(&area_visual));
         crate::scene::set_anisotropy(settings.anisotropy());
         crate::fp_hands::set_sights(settings.aim_sights());
         crate::fp_hands::set_pistol_grip(settings.pistol_grip());
@@ -3795,6 +3835,10 @@ fn follow_area(
     scene: Option<Res<crate::scene::SceneContent>>,
     settings: Res<Settings>,
     mut lighting: ResMut<crate::rolloff::LightingMode>,
+    (mut visual, mut area_visual): (
+        ResMut<crate::visual_settings::VisualSettings>,
+        ResMut<crate::visual_settings::AreaVisual>,
+    ),
     materials: Option<ResMut<Assets<crate::material::OdysseyMaterial>>>,
 ) {
     let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
@@ -3810,6 +3854,14 @@ fn follow_area(
         for _ in materials.iter_mut() {}
     }
     lighting.set_if_neq(settings.lighting());
+    // The area's look file tunes the visual settings while it is drawn.
+    let area = scene
+        .0
+        .look
+        .as_ref()
+        .map_or_else(Default::default, |look| look.visual);
+    area_visual.set_if_neq(area);
+    visual.set_if_neq(settings.visual_settings_in(&area));
 }
 
 #[cfg(feature = "probes")]

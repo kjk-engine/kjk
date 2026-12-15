@@ -450,8 +450,9 @@ pub struct WorkbenchView {
 
 /// An item the workbench may make: its table's row, the item, its tab
 /// (the table's `group`: armour, ranged, melee, lightsaber, other), its
-/// price, whether the maker's skill reaches it, the skill and the maker's
-/// total in it ("Repair: 5"), how many the party carries.
+/// price, whether the maker's skill reaches it, the skill with both the
+/// maker's rank and the required rank ("Repair: 5 / 12"), how many the party
+/// carries.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecipeView {
@@ -561,8 +562,12 @@ pub struct UpgradeItem {
     pub kind: UpgradeKind,
     pub slots: Vec<UpgradeSlot>,
     /// The parts of its description, from which the bench writes it again
-    /// with the visit's changes.
+    /// with the visit's changes. Its requirements are the item's own,
+    /// without those of the upgrades in its slots.
     pub text: ItemText,
+    /// The headings of requirements in the order this game lists them
+    /// (`assets::with_fitted_requirements`).
+    pub headings: Vec<Vec<u8>>,
 }
 
 /// An item's description in parts, as KOTOR 2's upgrade bench writes it
@@ -620,8 +625,18 @@ impl ItemText {
         more: impl Iterator<Item = &'a [u8]>,
         added: &[crate::assets::Edge],
     ) -> Vec<u8> {
-        let mut out: Vec<u8> = self
-            .requirements
+        self.written_under(&self.requirements, fitted, more, added)
+    }
+
+    /// The same, with `requirements` listed in place of its own.
+    pub fn written_under<'a>(
+        &'a self,
+        requirements: &[crate::assets::Requirements],
+        fitted: u32,
+        more: impl Iterator<Item = &'a [u8]>,
+        added: &[crate::assets::Edge],
+    ) -> Vec<u8> {
+        let mut out: Vec<u8> = requirements
             .iter()
             .flat_map(|requirements| requirements.written(fitted))
             .collect();
@@ -686,6 +701,9 @@ pub struct UpgradePart {
     /// threat of the weapon it is fitted to.
     pub edges: Vec<crate::assets::Edge>,
     pub row: Option<u8>,
+    /// What a character needs to use the item it is fitted to, besides the
+    /// item's own requirements (KOTOR 2's upgrade items).
+    pub requirements: Vec<crate::assets::Requirements>,
 }
 
 /// An upgrade the party carries that a slot lists: its object id, how it
@@ -1279,8 +1297,10 @@ pub struct LobbyView {
     pub companions: Vec<LobbyCompanionView>,
     /// The three player slots, the host's first.
     pub slots: [Option<LobbySlotView>; 3],
-    /// Where friends join ("192.168.1.20 : 7777"), shown to the host.
+    /// Where friends join ("192.168.1.20:7777"), shown to the host.
     pub address: String,
+    /// Optional STUN join code ("K4P-9TX"), shown to the host beside `address`.
+    pub join_code: Option<String>,
     /// Steam is running, so Invite Friends is offered.
     pub steam: bool,
 }
@@ -1890,6 +1910,10 @@ pub struct ViewModel {
     /// Shadows at Ultra is offered: the graphics card can trace rays
     /// (`display.shadows`).
     pub ultra_shadows: bool,
+    /// Volumetrics at Ultra is offered: the graphics card can trace rays,
+    /// and the area has a fog grid from its look file, which is the only
+    /// thing Ultra draws differently (`display.volumetrics`).
+    pub ultra_volumetrics: bool,
     /// Lighting at Enhanced Lightmaps is offered: a lighting download is
     /// installed for the game being played (`display.lighting`).
     pub baked_lighting: bool,

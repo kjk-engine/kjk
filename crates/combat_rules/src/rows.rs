@@ -306,6 +306,8 @@ pub mod feats {
     pub const PERSONAL_CLOAKING_SHIELD: u16 = 201;
     pub const MENTOR: u16 = 202;
     pub const IMPLANT_SWITCHING: u16 = 203;
+    /// KOTOR 2 player background feat (`rules::feats::war_veteran`).
+    pub const WAR_VETERAN: u16 = 206;
     /// Echani Strike I to III (Handmaiden).
     pub const ECHANI_STRIKE: [u16; 3] = [209, 210, 211];
     /// Unarmed Specialist I to VIII.

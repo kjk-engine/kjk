@@ -623,6 +623,8 @@ pub(crate) fn host_from_lobby(
                     password: None,
                     made: character.as_ref(),
                     steam: true,
+                    relay: false,
+                    relay_url: None,
                     status: &status,
                     lobby: Some(net),
                     profile: context.loaded_profile(),

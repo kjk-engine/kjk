@@ -812,6 +812,23 @@ impl World {
         swing_vel: Vec3,
         ahead: f32,
     ) -> Option<SliceResult> {
+        self.slice_parts(id, plane, blade_axis, swing_vel, ahead, None)
+    }
+
+    /// Slices the ragdoll along [`SlicePlane`], optionally restricting which
+    /// template parts may split or enter `Side::Pos` (`part_mask = None` slices
+    /// the whole body for lightsabers; `Some(mask)` keeps all masked-out parts,
+    /// such as torso core and non-target limbs, intact on `Side::Neg` for
+    /// vibroblades and other edged melee weapons).
+    pub fn slice_parts(
+        &mut self,
+        id: Id,
+        plane: SlicePlane,
+        blade_axis: Vec3,
+        swing_vel: Vec3,
+        ahead: f32,
+        part_mask: Option<&[bool]>,
+    ) -> Option<SliceResult> {
         let slot = id.0 as usize;
         let ragdoll = self.ragdolls.get_mut(slot).and_then(Option::as_mut)?;
         if ragdoll.sliced || plane.normal.length_squared() < 0.5 {
@@ -835,7 +852,42 @@ impl World {
         // First classify every part solid against the plane.
         let mut classes = Vec::with_capacity(n_parts);
         for (i, part) in template.parts.iter().enumerate() {
-            let class = classify_and_split_solid(&part.solid, places[i], plane);
+            let allowed = part_mask.is_none_or(|mask| mask.get(i).copied().unwrap_or(false));
+            let class = if allowed {
+                classify_and_split_solid(&part.solid, places[i], plane)
+            } else {
+                SolidClass::Neg
+            };
+            classes.push(class);
+        }
+        // For scoped limb/head cuts, keep allowed descendants of a severed `+`
+        // parent coherent on `Side::Pos` so a bent elbow/knee never strands a
+        // distal forearm/shin/foot back on `Side::Neg` or cuts it twice.
+        if let Some(mask) = part_mask {
+            for (i, part) in template.parts.iter().enumerate() {
+                if !mask.get(i).copied().unwrap_or(false) {
+                    continue;
+                }
+                let Some(p) = part.parent else {
+                    continue;
+                };
+                if !mask.get(p).copied().unwrap_or(false) {
+                    continue;
+                }
+                let parent_severed_to_pos = match classes[p] {
+                    SolidClass::Pos => true,
+                    SolidClass::Split { .. } => part.joint.is_some_and(|j| {
+                        let anchor_w = places[p].then(j.on_parent).translation;
+                        plane.signed_distance(anchor_w) >= 0.0
+                    }),
+                    SolidClass::Neg => false,
+                };
+                if parent_severed_to_pos {
+                    classes[i] = SolidClass::Pos;
+                }
+            }
+        }
+        for class in &classes {
             match class {
                 SolidClass::Neg => any_neg = true,
                 SolidClass::Pos => any_pos = true,
@@ -844,7 +896,6 @@ impl World {
                     any_pos = true;
                 }
             }
-            classes.push(class);
         }
         if !any_neg || !any_pos {
             return None;
@@ -961,6 +1012,53 @@ impl World {
             self.physics.remove_impulse_joint(old.handle);
             let orig_p = ragdoll.body_meta[old.parent_body].orig_part;
             let orig_c = ragdoll.body_meta[old.child_body].orig_part;
+            // If both parent and child stayed wholly on the same side (e.g. every
+            // masked-out torso and non-target limb pair during a scoped vibroblade
+            // cut), always keep their joint regardless of where the infinite plane
+            // passes relative to the anchor.
+            let p_only_neg = part_bodies[orig_p].0.is_some() && part_bodies[orig_p].1.is_none();
+            let c_only_neg = part_bodies[orig_c].0.is_some() && part_bodies[orig_c].1.is_none();
+            let p_only_pos = part_bodies[orig_p].0.is_none() && part_bodies[orig_p].1.is_some();
+            let c_only_pos = part_bodies[orig_c].0.is_none() && part_bodies[orig_c].1.is_some();
+            if (p_only_neg && c_only_neg)
+                || (part_mask.is_some()
+                    && p_only_neg
+                    && part_bodies[orig_c].0.is_some()
+                    && part_bodies[orig_c].1.is_some())
+            {
+                let pb = part_bodies[orig_p].0.unwrap();
+                let cb = part_bodies[orig_c].0.unwrap();
+                let handle = insert_joint(
+                    &mut self.physics,
+                    ragdoll.bodies[pb],
+                    ragdoll.bodies[cb],
+                    old.hung,
+                );
+                ragdoll.active_joints.push(ActiveJoint {
+                    parent_body: pb,
+                    child_body: cb,
+                    handle,
+                    hung: old.hung,
+                });
+                continue;
+            }
+            if p_only_pos && c_only_pos {
+                let pb = part_bodies[orig_p].1.unwrap();
+                let cb = part_bodies[orig_c].1.unwrap();
+                let handle = insert_joint(
+                    &mut self.physics,
+                    ragdoll.bodies[pb],
+                    ragdoll.bodies[cb],
+                    old.hung,
+                );
+                ragdoll.active_joints.push(ActiveJoint {
+                    parent_body: pb,
+                    child_body: cb,
+                    handle,
+                    hung: old.hung,
+                });
+                continue;
+            }
             let anchor_w = places[orig_p].then(old.hung.on_parent).translation;
             let anchor_d = plane.signed_distance(anchor_w);
             let both_split = part_bodies[orig_p].0.is_some()
@@ -1025,8 +1123,10 @@ impl World {
         // Classify Template::auto riders against the plane.
         let mut rider_bodies = Vec::with_capacity(template.riders.len());
         for rider in &template.riders {
+            let allowed =
+                part_mask.is_none_or(|mask| mask.get(rider.part).copied().unwrap_or(false));
             let world_at = places[rider.part].then(rider.on_part).translation;
-            let side = if plane.signed_distance(world_at) >= 0.0 {
+            let side = if allowed && plane.signed_distance(world_at) >= 0.0 {
                 Side::Pos
             } else {
                 Side::Neg
@@ -2161,11 +2261,21 @@ fn classify_and_split_solid(solid: &Solid, place: Frame, plane: SlicePlane) -> S
             let wb = place.point(b);
             let da = plane.signed_distance(wa);
             let db = plane.signed_distance(wb);
+            let cap_axis = (wb - wa).normalize_or_zero();
+            // Lateral split only applies when the plane runs roughly parallel to
+            // the capsule axis (e.g. vertical overhead cleave down the spine/head),
+            // never for a transverse cut across a neck or limb!
+            let lateral_plane =
+                cap_axis.length_squared() < 0.5 || cap_axis.dot(plane.normal).abs() < 0.55;
             if da <= STRADDLE_MARGIN && db <= STRADDLE_MARGIN {
                 // Check for lateral split (e.g. vertical overhead chop cleaving straight
                 // down the spine/head parallel to the capsule axis).
                 let mid_d = 0.5 * (da + db);
-                if radius >= 0.055 && mid_d > -radius * 0.78 && da.max(db) > -radius * 0.85 {
+                if lateral_plane
+                    && radius >= 0.055
+                    && mid_d > -radius * 0.78
+                    && da.max(db) > -radius * 0.85
+                {
                     let local_n = (place.rotation.inverse() * plane.normal).normalize_or_zero();
                     let w_neg = (radius - mid_d).max(0.03);
                     let w_pos = (radius + mid_d).max(0.03);
@@ -2190,7 +2300,11 @@ fn classify_and_split_solid(solid: &Solid, place: Frame, plane: SlicePlane) -> S
             }
             if da >= -STRADDLE_MARGIN && db >= -STRADDLE_MARGIN {
                 let mid_d = 0.5 * (da + db);
-                if radius >= 0.055 && mid_d < radius * 0.78 && da.min(db) < radius * 0.85 {
+                if lateral_plane
+                    && radius >= 0.055
+                    && mid_d < radius * 0.78
+                    && da.min(db) < radius * 0.85
+                {
                     let local_n = (place.rotation.inverse() * plane.normal).normalize_or_zero();
                     let w_neg = (radius - mid_d).max(0.03);
                     let w_pos = (radius + mid_d).max(0.03);

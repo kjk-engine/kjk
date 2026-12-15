@@ -680,7 +680,7 @@ fn show(
         }
         return;
     };
-    let Some(fighter) = entity.fighter else {
+    let Some(fighter) = entity.fighter.as_ref() else {
         return;
     };
     // The power used last, among those its sheet knows.
@@ -726,7 +726,7 @@ fn show(
     };
     // The bars count the most as effects and worn items leave it, as the
     // sim holds the points to it (Master Valor's Constitution raises both).
-    let most = sim::combat::effects::sheet_now(sheet, &fighter, snapshot.time_ms);
+    let most = sim::combat::effects::sheet_now(sheet, fighter, snapshot.time_ms);
     let health = fighter.hp as f32 / (f32::from(most.max_hp) * 100.0);
     set(
         hud.hp,
@@ -837,7 +837,7 @@ fn show(
         let feat = feat_slot(
             ui,
             &sheet,
-            &fighter,
+            fighter,
             (
                 prompts.label(Action::NextFeat),
                 prompts.label(Action::DuelAltAttack),
@@ -853,10 +853,8 @@ fn show(
         } else {
             sim::combat::passive::Game::K1
         };
-        let has_stealth_unit = sheet.flags & sim::combat::sheet::flags::STEALTH_UNIT != 0
-            || sim::combat::passive::stealth_without_unit(&sheet.feats, game);
-        let can_stealth = fighter.covert.stealth
-            || (has_stealth_unit && sheet.skills[sim::combat::sheet::skills::STEALTH] > 0);
+        let can_stealth =
+            fighter.covert.stealth || sim::combat::passive::can_enter_stealth(&sheet, game);
         ui.vm.hud = Some(ui::vm::HudView {
             minimap,
             form,
@@ -869,7 +867,7 @@ fn show(
             ..kotor_view(
                 ui,
                 &most,
-                &fighter,
+                fighter,
                 (
                     sim::persona::of(&snapshot.personas, own.0),
                     made.as_deref(),

@@ -2095,7 +2095,13 @@ impl CommandEncoder {
                     multiview_mask: None,
                 };
                 match fill_arc_desc(desc, &mut arc_desc, &self.device) {
-                    Ok(()) => (RenderPass::new(self, arc_desc), None),
+                    Ok(()) => {
+                        if arc_desc.timestamp_writes.is_none() {
+                            arc_desc.timestamp_writes =
+                                crate::auto_times::take(label.as_deref(), &self.device);
+                        }
+                        (RenderPass::new(self, arc_desc), None)
+                    }
                     Err(err) => (
                         RenderPass::new_invalid(self, &label, err.map_pass_err(scope)),
                         None,
@@ -2305,14 +2311,26 @@ pub(super) fn encode_render_pass(
     // We automatically keep extending command buffers over time, and because
     // we want to insert a command buffer _before_ what we're about to record,
     // we need to make sure to close the previous one.
-    parent_state
-        .raw_encoder
-        .close_if_open()
-        .map_pass_err(pass_scope)?;
-    let raw_encoder = parent_state
-        .raw_encoder
-        .open_pass(base.label.as_deref())
-        .map_pass_err(pass_scope)?;
+    //
+    // On Metal, barriers and query resets record nothing. A pass needs a
+    // pre-pass only to clear a surface discarded earlier in this command
+    // buffer, or for indirect validation. Without either, the pass goes into
+    // the Metal command buffer that is already open, because every Metal
+    // command buffer costs a slot that Metal blocks on while the GPU still
+    // runs earlier ones.
+    let shared = device.backend() == wgt::Backend::Metal
+        && device.indirect_validation.is_none()
+        && !parent_state.texture_memory_actions.has_discards();
+    let raw_encoder = if shared {
+        parent_state.raw_encoder.open_if_closed()
+    } else {
+        parent_state
+            .raw_encoder
+            .close_if_open()
+            .map_pass_err(pass_scope)?;
+        parent_state.raw_encoder.open_pass(base.label.as_deref())
+    }
+    .map_pass_err(pass_scope)?;
 
     let (scope, pending_discard_init_fixups, mut pending_query_resets) = {
         let mut pending_query_resets = QueryResetMap::new();
@@ -2713,12 +2731,31 @@ pub(super) fn encode_render_pass(
 
         let pending_discard_init_fixups = state.pass.pending_discard_init_fixups;
 
-        parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
         (trackers, pending_discard_init_fixups, pending_query_resets)
     };
 
     let encoder = &mut parent_state.raw_encoder;
     let tracker = &mut parent_state.tracker;
+
+    // On Metal, with nothing to clear and no indirect validation, the
+    // pre-pass would be an empty Metal command buffer. The trackers are still
+    // updated, and a shared buffer stays open for the next pass.
+    if device.backend() == wgt::Backend::Metal
+        && pending_discard_init_fixups.is_empty()
+        && device.indirect_validation.is_none()
+    {
+        if !shared {
+            encoder.close().map_pass_err(pass_scope)?;
+        }
+        CommandEncoder::insert_barriers_from_scope(
+            encoder.raw.as_mut(),
+            tracker,
+            &scope,
+            parent_state.snatch_guard,
+        );
+        return Ok(());
+    }
+    encoder.close().map_pass_err(pass_scope)?;
 
     {
         let transit = encoder

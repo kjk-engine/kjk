@@ -1081,6 +1081,11 @@ strength = 0.5
         }
     }
 
+    /// The rule book's edition when the M2a golden digests were recorded.
+    /// The full digests hash the edition, and every rule edit changes it, so
+    /// they are compared at this edition rather than today's.
+    const GOLDEN_RULES_EDITION: u64 = 13_842_860_200_789_461_486;
+
     /// A profile without Studio data keeps the exact M2a golden digests.
     #[test]
     fn profile_without_studio_data_keeps_m2a_golden_digests() {
@@ -1171,9 +1176,14 @@ assets = true
                 "{name}/sim"
             );
             assert_eq!(
-                hex(install.full_profile_digest()),
+                hex(install.full_profile_digest_at_edition(GOLDEN_RULES_EDITION)),
                 *expected_full,
                 "{name}/full"
+            );
+            assert_eq!(
+                install.full_profile_digest(),
+                install.full_profile_digest_at_edition(loaded.rules.edition()),
+                "{name}/full at the rule book's own edition"
             );
         }
     }

@@ -196,6 +196,14 @@ pub trait Screen: Send + Sync {
     fn pad_hints(&self, _vm: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
         None
     }
+    /// The hints along its foot while no pad plays, for what the mouse and
+    /// the keys do on it that no button of its own shows (a save's
+    /// bookmark, its rename): each the input's icon, drawn in the pad's
+    /// buttons' look (`icons::RIGHT_CLICK`), and its words. None shows no
+    /// hints.
+    fn mouse_hints(&self, _vm: &ViewModel) -> Option<Vec<(&'static str, Vec<u8>)>> {
+        None
+    }
     /// Whether the list `list` chooses its row as the cursor moves to it
     /// (`select`: the save picked): Activate on a row then does its
     /// primary (Load), as a double click does, not choose it again.
@@ -810,6 +818,22 @@ fn beneath(gui: &mut Gui, under: Gui) {
 
 /// The frame KOTOR 2's full-screen layouts are made for.
 const KOTOR2_FRAME: (i32, i32) = (800, 600);
+
+/// The colour the hint bar writes its words in for layout `gui`: the
+/// colour the layout writes its buttons' words in (not an icon's), passing
+/// over a button whose words are lit in the highlight colour
+/// (`skin::is_hilight`), as the journal's are, so that every screen's hints
+/// share the interface's colour. `None` (the palette's base colour) where
+/// no button's words have a colour of their own.
+pub(crate) fn hint_tint(gui: &Gui) -> Option<[f32; 3]> {
+    gui.walk()
+        .filter(|control| control.kind == Kind::Button)
+        .filter_map(|control| control.text.as_ref())
+        .filter(|text| text.strref.is_some() || !text.text.is_empty())
+        .map(|text| text.color)
+        .find(|color| !color.is_some_and(crate::skin::is_hilight))
+        .flatten()
+}
 
 /// Whether `gui` is a full-screen layout of KOTOR 2's: its root fills the
 /// 800 × 600 frame. Popups (smaller roots) and KOTOR 1's 640 × 480 layouts
@@ -1657,6 +1681,20 @@ impl Stack {
         entry.hints(gui, vm, &painter)
     }
 
+    /// The hints along the top screen's foot as drawn: the pad's while a
+    /// pad plays, else the mouse's and the keys' (`Screen::mouse_hints`).
+    pub fn foot_hints(&self, assets: &mut dyn Assets, vm: &ViewModel) -> Vec<Hint> {
+        let Some(entry) = self.entries.last() else {
+            return Vec::new();
+        };
+        let Some(gui) = entry.shown() else {
+            return Vec::new();
+        };
+        let mut painter = Painter::new(assets, self.palette);
+        painter.source = entry.source;
+        entry.foot_hints(gui, vm, &painter)
+    }
+
     /// The text the top screen gives `tag`, when it gives one.
     pub fn text_of(&self, tag: &str, vm: &ViewModel) -> Option<Vec<u8>> {
         self.state_of(tag, vm)?.text
@@ -2100,6 +2138,10 @@ impl Stack {
             let mut painter = brush.painter(assets, entry.source);
             painter.bus = Some(&vm.bus);
             painter.pulse = pulse;
+            // A menu's descriptions show their scroll bars at all times. A
+            // popup's message shows its bar only while it does not fit.
+            painter.menu =
+                (entry.gui.as_ref()).is_some_and(|gui| !popup_named(gui, entry.screen.layout()));
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);
             out.centre = entry.beside;
@@ -2172,20 +2214,14 @@ impl Stack {
                     );
                 }
             }
-            // The pad's hints over the top screen, while a pad plays.
+            // The pad's hints over the top screen, while a pad plays; else
+            // the mouse's and the keys', on a screen that has some.
             if at + 1 == count
-                && vm.pad_playing
                 && let (Some(gui), Some(size)) = (entry.shown(), size)
+                && let hints = entry.foot_hints(gui, vm, &painter)
+                && !hints.is_empty()
             {
-                let hints = entry.hints(gui, vm, &painter);
-                // In the colour the layout writes its buttons' words in
-                // (not an icon's).
-                let tint = gui
-                    .walk()
-                    .filter(|control| control.kind == Kind::Button)
-                    .filter_map(|control| control.text.as_ref())
-                    .find(|text| text.strref.is_some() || !text.text.is_empty())
-                    .and_then(|text| text.color);
+                let tint = hint_tint(gui);
                 let reach = if barred.is_some() || entry.dock.is_some() {
                     0.0
                 } else {
@@ -3606,6 +3642,22 @@ impl Entry {
         }
     }
 
+    /// The hints along the screen's foot: the pad's while a pad plays,
+    /// else the screen's own for the mouse and the keys
+    /// (`Screen::mouse_hints`), where it has some.
+    fn foot_hints(&self, gui: &Gui, vm: &ViewModel, painter: &Painter) -> Vec<Hint> {
+        if vm.pad_playing {
+            return self.hints(gui, vm, painter);
+        }
+        (self.screen.mouse_hints(vm).into_iter().flatten())
+            .map(|(input, words)| Hint {
+                buttons: Vec::new(),
+                inputs: vec![input],
+                words,
+            })
+            .collect()
+    }
+
     /// The pad's hints for what has the focus and the screen: select, its
     /// row's or slot's double click, its second, back or cancel, its
     /// accept, and its tabs; each named by its button's own words.
@@ -3617,6 +3669,7 @@ impl Entry {
         };
         let hint = |buttons: &[&'static str], words: Vec<u8>| Hint {
             buttons: buttons.to_vec(),
+            inputs: Vec::new(),
             words,
         };
         let mut hints = Vec::new();

@@ -1932,6 +1932,14 @@ impl Engine<'_> {
     /// (`generic_combat_script`). A boss's own script is not in that list,
     /// so the boss still casts its set pieces.
     ///
+    /// The chooser chooses only for a creature that fights someone
+    /// (`world::minds`). So a creature outside the party keeps a Force power
+    /// or an item that its AI uses on the creature itself (`on_itself`),
+    /// such as a medpac, while it fights no one. K1 queues such a talent
+    /// whatever the creature fights. The Jedi of the Endar Spire's duel,
+    /// loaded at 1 hit point, picks a medpac every round and never attacks
+    /// until the medpac is used.
+    ///
     /// A feat is left to the chooser only when it belongs to one of the six
     /// feat lines the chooser picks (`FeatLine`), such as Flurry or Rapid
     /// Shot. A creature its scripts set to attack with its weapon only
@@ -1944,7 +1952,7 @@ impl Engine<'_> {
     /// fight as it does anywhere else. So the fighters of a scripted duel,
     /// such as the Jedi and the Sith Apprentice on the Endar Spire, use the
     /// powers that their own AI script picks.
-    fn leaves_talent_to_chooser(&self, who: ObjectId, talent: Use) -> bool {
+    fn leaves_talent_to_chooser(&self, who: ObjectId, talent: Use, on_itself: bool) -> bool {
         use crate::combat::bar::FeatLine;
         use crate::combat::{items, spells};
         if self.view.combat_ai_replaced || self.view.held {
@@ -1959,6 +1967,7 @@ impl Engine<'_> {
             return false;
         }
         let party = self.character(who).is_some_and(|c| c.party);
+        let fights_no_one = self.character(who).is_some_and(|c| c.target.is_none());
         let generic = || (self.event.ai_script.as_deref()).is_some_and(generic_combat_script);
         match talent {
             Use::Feat(row) => FeatLine::of(row).is_some() && (party || generic()),
@@ -1973,7 +1982,7 @@ impl Engine<'_> {
                         Some(items::Use::Heal { .. } | items::Use::Squad { .. })
                     )
                 } else {
-                    generic()
+                    generic() && !(on_itself && fights_no_one)
                 }
             }
         }
@@ -2391,7 +2400,21 @@ impl Engine<'_> {
             // wider than `GetFirstPC`, which names main characters only.
             GetIsPC => truth(self.is_pc(object(args, 0))),
             GetModule => Value::Object(MODULE),
-            GetModuleName => string(view.module.title.as_str()),
+            // K1 answers with the module's name as the IFO writes it
+            // (`Mod_Name`). TSL answers with the module's file name, the
+            // name the module was loaded by. In TSL's own modules the two
+            // are usually the same (101PER's IFO reads "101PER"), so mostly
+            // a mod tells them apart. Edge of Darkness's 091EBO reuses
+            // 003EBO's IFO, so its `Mod_Name` reads "003EBO", and companion
+            // scripts that check for 003EBO then ask for a conversation the
+            // module lacks. kjk keeps the file name in lower case. That
+            // makes no difference to a comparison, because NWScript
+            // compares strings without regard to case.
+            GetModuleName => string(if view.module.game == TSL {
+                view.module.name.as_str()
+            } else {
+                view.module.title.as_str()
+            }),
             GetTimeHour | GetTimeMinute | GetTimeSecond | GetTimeMillisecond => {
                 Value::Int(clock(view.now_ms, view.module.minutes_per_hour, bound))
             }
@@ -2899,7 +2922,8 @@ impl Engine<'_> {
                     .and_then(|_| self.instance(object(args, 0)))
                     .map_or(0.0, |facts| facts.challenge),
             ),
-            // The module's resref (`GetModuleName` is its title).
+            // The module's resref (`GetModuleName` is K1's title, and the
+            // resref too in TSL).
             GetModuleFileName => string(view.module.name.as_str()),
             // KOTOR's Xbox Live packages: K1's PC and Mac releases ship the
             // first, Yavin Station (`liv_m99aa`, `planetary.2da` row 11),
@@ -3073,7 +3097,13 @@ impl Engine<'_> {
                     // that target with the line the engine chose. A feat
                     // used at a location, or on the character itself, is
                     // used on whom it fights, so it attacks that one.
-                    Some(talent) if self.leaves_talent_to_chooser(caller, talent) => {
+                    Some(talent)
+                        if self.leaves_talent_to_chooser(
+                            caller,
+                            talent,
+                            bound == ActionUseTalentOnObject && target == caller,
+                        ) =>
+                    {
                         self.log_own_talent(caller, talent, false);
                         let fought = || self.character(caller).and_then(|c| c.target);
                         let on = Some(target)
@@ -5089,7 +5119,7 @@ impl Engine<'_> {
             }
             GetRunScriptVar => Value::Int(self.event.script_var),
             GetUserDefinedEventNumber => Value::Int(self.event.number),
-            GetLoadFromSaveGame => Value::Int(0),
+            GetLoadFromSaveGame => Value::Int(i32::from(state.load_from_save)),
             DelayCommand => {
                 if let Some(code) = action(args, 1) {
                     let ms = u64::from(seconds_ms(float(args, 0)));
@@ -5507,10 +5537,9 @@ impl Engine<'_> {
                 let stealth = self.library.constant("SKILL_STEALTH") == Some(skill);
                 match self.character(caller) {
                     Some(c) if stealth => {
-                        use crate::combat::sheet::{flags, skills};
+                        let game = crate::combat::passive::Game::named(&self.view.module.game);
                         let on = !c.stealth
-                            && c.worn.skills[skills::STEALTH] > 0
-                            && c.worn.flags & flags::STEALTH_UNIT != 0
+                            && crate::combat::passive::can_enter_stealth(&c.worn, game)
                             && !c.in_combat;
                         self.out.changes.push(Change::Stealth { who: caller, on });
                     }
@@ -7747,7 +7776,9 @@ fn local_for_owner_with_rules(
 /// area's, each module's own (they share the ids `MODULE` and `AREA`
 /// across modules): a key in the range above objects' ids, from the
 /// module's name [a hash: two modules' could meet; verify none do].
-fn local_owner(module: &str, id: ObjectId) -> u32 {
+/// A save's story keeps the module's and the area's locals of each
+/// module under the same keys (`saves::Story`).
+pub fn local_owner(module: &str, id: ObjectId) -> u32 {
     if id != MODULE && id != AREA {
         return id.0;
     }

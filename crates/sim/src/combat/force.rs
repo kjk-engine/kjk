@@ -101,6 +101,18 @@ pub fn shape_name(power: Power) -> &'static str {
         .map_or("scripted", |&(name, _)| name)
 }
 
+/// How long a toggled power runs at `level` (`1..=3`) according to `book`.
+pub fn toggle_length(power: Power, level: u8, book: &rules::RuleBook) -> u64 {
+    let index = usize::from(level.clamp(1, 3) - 1);
+    match power {
+        Power::Speed => book.force.speed.length_ms[index],
+        Power::MindTrick => book.force.mind_trick.length_ms[index],
+        Power::Rage => book.force.rage.length_ms[index],
+        Power::Sight => book.force.sight.length_ms[index],
+        _ => book.force.protect.length_ms,
+    }
+}
+
 /// Why a mod's own `spells.2da` row cannot take the shape of `power`, or
 /// `None` when it can. The engine reads facts of specific first-party rows
 /// for the shapes it refuses, so a mod row would not cast as the

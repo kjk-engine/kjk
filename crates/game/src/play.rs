@@ -395,7 +395,9 @@ pub fn compose(
     let mut probes = Default::default();
     let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
-    let (mut fitted_lights, mut water_sdf) = (None, None);
+    let (mut fitted_lights, mut water_sdf, mut surroundings, mut rain_map, mut look, mut runoff) =
+        (None, None, None, None, None, None);
+    let mut beams = None;
     let mut name = body.label.clone();
     // A module's scene comes first: its rooms and doors name their models
     // by index.
@@ -441,6 +443,11 @@ pub fn compose(
         stored_lightmaps = module.stored_lightmaps;
         fitted_lights = module.fitted_lights;
         water_sdf = module.water_sdf;
+        surroundings = module.surroundings;
+        rain_map = module.rain_map;
+        look = module.look;
+        runoff = module.runoff;
+        beams = module.beams;
     }
     let mut blades = Vec::new();
     let mut arms = BTreeMap::new();
@@ -496,6 +503,11 @@ pub fn compose(
         stored_lightmaps,
         fitted_lights,
         water_sdf,
+        surroundings,
+        rain_map,
+        look,
+        runoff,
+        beams,
         entry: None,
         missing_models,
         rooms,
@@ -1530,12 +1542,14 @@ fn kotor_body(
         acted,
         loose,
         head_arc_v,
+        head_rigid,
     } = dressed;
     let body_rig = BodyRig::new(&models[0].ir, rig, hold)
         .walking(gait)
         .with_acted(acted)
         .wearing(loose)
-        .with_head_arc_v(head_arc_v);
+        .with_head_arc_v(head_arc_v)
+        .holding_head(head_rigid);
     let body_rig = Arc::new(body_rig);
     Ok((models, textures, missing, Some(body_rig)))
 }
@@ -1555,6 +1569,8 @@ pub(crate) struct Dressed {
     /// The solver of its robe skirts and capes (`loose_parts::worn`).
     pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
     pub head_arc_v: Option<f32>,
+    /// How the clips of the body's chain may move the head's rigid nodes.
+    pub head_rigid: viewer::HeadRigid,
 }
 
 /// `wear`'s body (in its texture) standing at `at`, dressed, in an area
@@ -1583,6 +1599,12 @@ pub(crate) fn dress(
                 .ok_or("headhook: not in the body")?;
             Some((head, hook_node, body.nodes[hook_node].world))
         }
+    };
+    let head_rigid = match &head {
+        Some((head, _, _)) => {
+            viewer::head_rigid_in_chain(cache, resolver, resolver.game, &body, head)?
+        }
+        None => viewer::HeadRigid::default(),
     };
     let hands = viewer::clip(cache, resolver, Game::Kotor1, &body, HANDS)?
         .ok_or(format!("{HANDS}: in no model of {body_name}'s chain"))?;
@@ -1622,6 +1644,7 @@ pub(crate) fn dress(
         acted,
         loose,
         head_arc_v: wear.head_arc_v,
+        head_rigid,
     })
 }
 

@@ -10,6 +10,8 @@
 //!   and C's `atof` work them;
 //! - a script calling each of them reads what the routine gives (bound,
 //!   its arguments in their order);
+//! - `GetModuleName` is K1's IFO name and TSL's file name, on a module
+//!   whose IFO names another module (`module_name_by_game`);
 //! - in a world of three creatures (two of one faction, challenge ratings 2
 //!   and 5; one of another): the faction's leader is the higher rated, its
 //!   members walk in order, none of them a player's; `ChangeFaction` moves
@@ -46,7 +48,10 @@
 //!   (`INVENTORY_DISTURB_TYPE_REMOVED`) and put back (`ADDED`), and an
 //!   in-game page shown and turned running `k_pend_screenchg` (closed, not).
 //! - every `SWMG_` routine `script::minigame` matches on is the one its
-//!   list counts bound (`script::bound`, `kjk script check`), no more.
+//!   list counts bound (`script::bound`, `kjk script check`), no more;
+//! - `GetLoadFromSaveGame` returns 1 to a script that runs in the first
+//!   step after a story restore resumed a module (`State::load_from_save`),
+//!   the step clears the flag, and a script in the next step reads 0.
 
 use std::collections::BTreeMap;
 
@@ -305,6 +310,8 @@ pub fn probes() -> Checks {
     checks.extend(left_checks());
     checks.extend(k1_checks());
     checks.push(("door_found_by_both_tags", door_found_by_both_tags()));
+    checks.push(("module_name_by_game", module_name_by_game()));
+    checks.push(("load_from_save_game", load_from_save_game()));
     checks.push((
         "strings_and_maths_scripted",
         ran("probe_strings_maths").and_then(|snapshot| {
@@ -324,6 +331,49 @@ pub fn probes() -> Checks {
         }),
     ));
     checks
+}
+
+/// The script that sets token 1 to what `GetLoadFromSaveGame` returns.
+const LOAD_FROM_SAVE: &str = "probe_load_from_save";
+
+/// A script run in the step after the flag of a story restore
+/// (`State::load_from_save`) is set reads 1 from `GetLoadFromSaveGame`.
+/// The step clears the flag, so the same script in the next step reads 0.
+fn load_from_save_game() -> Result<String, String> {
+    const CATALOG: &str = r#"
+// 0
+void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
+// 1
+string IntToString(int nInteger);
+// 2
+int GetLoadFromSaveGame();
+"#;
+    let mut asm = Asm::default();
+    token(&mut asm, 1, &[call(2, 0), call(1, 1)]);
+    asm.op(Op::Retn);
+    let library = crate::probe::library(CATALOG, [(LOAD_FROM_SAVE, asm.build())]);
+    let level = crate::determinism::proving_ground().with_scripts(library);
+    let mut world =
+        SimWorld::new(crate::WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
+    step(&mut world);
+    let mut seen = Vec::new();
+    // The flag is set before the first run only: the second run finds it
+    // as the first step left it.
+    for set in [true, false] {
+        let mut state = world.script_state().clone();
+        state.load_from_save |= set;
+        state
+            .pending
+            .push(Pending::new(LOAD_FROM_SAVE, crate::script::MODULE));
+        world.set_script_state(state);
+        let after = step(&mut world);
+        seen.push((read(&after, 1), world.script_state().load_from_save));
+    }
+    let want = [("1".to_string(), false), ("0".to_string(), false)];
+    check(
+        seen == want,
+        format!("(token, flag after the step) with the flag set, then not: {seen:?}"),
+    )
 }
 
 /// A KOTOR 1 door keeps its template's tag, and its GIT entry can write
@@ -380,6 +430,53 @@ fn door_found_by_both_tags() -> Result<String, String> {
     check(
         read == ["elevator", "elevator", "0"],
         format!("tokens {read:?}"),
+    )
+}
+
+/// `GetModuleName` and `GetModuleFileName` on a module whose IFO names
+/// another module, as Edge of Darkness's 091EBO reuses 003EBO's IFO. K1's
+/// `GetModuleName` answers with the IFO's `Mod_Name` ("003EBO"), and TSL's
+/// with the module's file name ("091ebo"). `GetModuleFileName` answers
+/// with the file name in both games. Tokens 1 and 2 hold the two answers.
+fn module_name_by_game() -> Result<String, String> {
+    const NAMES: &str = r#"
+// 0
+void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
+// 1
+string GetModuleName();
+// 2
+string GetModuleFileName();
+"#;
+    let names = |game: &str| -> Result<Vec<String>, String> {
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+        data.game = game.into();
+        data.name = "091ebo".into();
+        data.title = "003EBO".into();
+        let mut asm = Asm::default();
+        token(&mut asm, 1, &[call(1, 0)]);
+        token(&mut asm, 2, &[call(2, 0)]);
+        asm.op(Op::Retn);
+        let library = crate::probe::library(NAMES, [("probe_module_name", asm.build())]);
+        let snapshot = ran_on(
+            ground.with_module(data).with_scripts(library),
+            "probe_module_name",
+        )?;
+        (1..=2)
+            .map(|n| {
+                snapshot
+                    .talk
+                    .tokens
+                    .get(&n)
+                    .cloned()
+                    .ok_or_else(|| format!("{game}: token {n} was not set"))
+            })
+            .collect()
+    };
+    let (k1, tsl) = (names("k1")?, names("tsl")?);
+    check(
+        k1 == ["003EBO", "091ebo"] && tsl == ["091ebo", "091ebo"],
+        format!("K1 {k1:?}, TSL {tsl:?}"),
     )
 }
 

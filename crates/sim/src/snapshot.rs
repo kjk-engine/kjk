@@ -1001,6 +1001,93 @@ pub struct Stashed {
     pub mod_components: Vec<crate::components::ComponentSection>,
     /// Stashed `authority_only` mod component sections for this module (Phase 2B.3).
     pub authority_components: Vec<crate::components::ComponentSection>,
+    /// The creatures a story restore kept in it (`saves::Story::restore`),
+    /// which the next arrival makes from the module's templates
+    /// (`crate::reconcile`). Play never leaves one here.
+    pub awaited: Vec<Awaited>,
+}
+
+/// A creature of a module left that a story restore kept only by what the
+/// story says of it. The restore does not have the module's templates, so
+/// the creature has no entity until the party next arrives. The arrival
+/// makes it from its template, as entity `id`, without its spawn script,
+/// and stocks its template's items (`crate::reconcile`). Its locals wait
+/// under `id` in the scripts' state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Awaited {
+    pub id: SimId,
+    /// Its number in the stash's numbering: a placement's, or one past the
+    /// placements for a creature made in play (`Stashed::spawned`).
+    pub number: u32,
+    /// Where the origin of its collision box stands (units) and which way
+    /// it faces (degrees). With none, it stands where its placement puts it.
+    pub at: Option<([f32; 3], f32)>,
+    /// Its hit points (hundredths). With none, it has the hit points its
+    /// template places it with.
+    pub hp: Option<i32>,
+    /// The faction a script put it in. With none, it keeps its template's.
+    pub faction: Option<u8>,
+}
+
+fn encode_awaited(awaited: &[Awaited], out: &mut Writer) {
+    out.u32(awaited.len() as u32);
+    for creature in awaited {
+        out.u32(creature.id.0);
+        out.u32(creature.number);
+        out.u8(u8::from(creature.at.is_some()));
+        if let Some(([x, y, z], yaw)) = creature.at {
+            for value in [x, y, z, yaw] {
+                out.f32(value);
+            }
+        }
+        out.u8(u8::from(creature.hp.is_some()));
+        if let Some(hp) = creature.hp {
+            out.u32(hp as u32);
+        }
+        out.u8(u8::from(creature.faction.is_some()));
+        if let Some(faction) = creature.faction {
+            out.u8(faction);
+        }
+    }
+}
+
+fn decode_awaited(input: &mut Reader) -> Result<Vec<Awaited>, DecodeError> {
+    fn flag(input: &mut Reader, what: &'static str) -> Result<bool, DecodeError> {
+        let at = input.at();
+        match input.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(input.invalid(what, at)),
+        }
+    }
+    (0..input.u32()?)
+        .map(|_| {
+            let id = SimId(input.u32()?);
+            let number = input.u32()?;
+            let at = if flag(input, "awaited place flag")? {
+                Some(([input.f32()?, input.f32()?, input.f32()?], input.f32()?))
+            } else {
+                None
+            };
+            let hp = if flag(input, "awaited hit points flag")? {
+                Some(input.u32()? as i32)
+            } else {
+                None
+            };
+            let faction = if flag(input, "awaited faction flag")? {
+                Some(input.u8()?)
+            } else {
+                None
+            };
+            Ok(Awaited {
+                id,
+                number,
+                at,
+                hp,
+                faction,
+            })
+        })
+        .collect()
 }
 
 /// The modules left, by name, shared: they change only at an install, so a
@@ -1050,11 +1137,19 @@ impl Stash {
             crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
             crate::components::encode_sections(&stashed.mod_components, &mut out);
             crate::components::encode_sections(&stashed.authority_components, &mut out);
+            encode_awaited(&stashed.awaited, &mut out);
         }
-        let ids_end = modules
+        let entities = modules
             .iter()
             .flat_map(|stashed| &stashed.entities)
-            .map(|entity| entity.id.0.saturating_add(1))
+            .map(|entity| entity.id);
+        let awaited = modules
+            .iter()
+            .flat_map(|stashed| &stashed.awaited)
+            .map(|creature| creature.id);
+        let ids_end = entities
+            .chain(awaited)
+            .map(|id| id.0.saturating_add(1))
             .max()
             .unwrap_or(0);
         let digest = *blake3::hash(&out.0).as_bytes();
@@ -1123,6 +1218,11 @@ impl Stash {
                     encode_entities_first_party(&stashed.entities, &mut out);
                     encode_spawned(&stashed.spawned, &mut out);
                     crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
+                    // Only when there are some, so the hash of a stash
+                    // without them stays what older builds made it.
+                    if !stashed.awaited.is_empty() {
+                        encode_awaited(&stashed.awaited, &mut out);
+                    }
                 }
                 *blake3::hash(&out.0).as_bytes()
             }
@@ -1178,6 +1278,11 @@ impl Stash {
                 } else {
                     (Vec::new(), Vec::new())
                 };
+            let awaited = if input.since(crate::since::snapshot::VANILLA_IMPORT_PHASE_2B_STORY) {
+                decode_awaited(input)?
+            } else {
+                Vec::new()
+            };
             modules.push(Stashed {
                 place,
                 entities,
@@ -1185,6 +1290,7 @@ impl Stash {
                 roster,
                 mod_components,
                 authority_components,
+                awaited,
             });
         }
         Ok(Stash::new(modules))
@@ -2075,6 +2181,21 @@ impl Snapshot {
     /// too.
     pub fn talk_for(&self, seat: Seat) -> Option<&Conversation> {
         self.stands_in(seat).or_else(|| self.talk.party())
+    }
+
+    /// Whether `talk` hears a skip that seat `seat` sends now, as the
+    /// conversations' pass hears one (`dialogue::advance`): `talk` is the
+    /// conversation the seat answers (`talk_for`, not one it only
+    /// watches), the seat drives a body, and the conversation is not held
+    /// (`Conversation::on_hold`: paused by a script, or waiting on a party
+    /// member). Whether the skip then ends the line is
+    /// `dialogue::skip_ends_line`'s. A view stops a line's voice on a skip
+    /// only where both hold, so a skip the world does not hear never
+    /// leaves the line waiting out its time in silence.
+    pub fn hears_skip(&self, seat: Seat, talk: &Conversation) -> bool {
+        self.body(seat).is_some()
+            && self.talk_for(seat).is_some_and(|mine| mine.id == talk.id)
+            && !talk.on_hold()
     }
 
     /// The conversation `seat`'s body stands in (R3), if any.
@@ -4288,8 +4409,13 @@ fn decode_entity(
             damage: input.u16()?,
             trap: {
                 let at = input.at();
+                let all = if input.since(crate::since::snapshot::BUG_FIXES_2026_12_11) {
+                    trap::ALL
+                } else {
+                    trap::ALL & !trap::HOSTILE
+                };
                 match input.u8()? {
-                    bits if bits & !trap::ALL == 0 => bits,
+                    bits if bits & !all == 0 => bits,
                     _ => return Err(input.invalid("trap", at)),
                 }
             },

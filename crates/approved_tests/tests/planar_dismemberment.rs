@@ -218,6 +218,7 @@ fn planar_slice_skinned_and_rigid_roundtrip() {
             fallback_slot: (0, 1),
             open_sheet: false,
             open_verts: None,
+            allow_pos_slots: None,
             cut_seed: 0.37,
             collar_width: 0.025,
         },
@@ -268,6 +269,7 @@ fn planar_slice_skinned_and_rigid_roundtrip() {
             fallback_slot: (0, 0),
             open_sheet: false,
             open_verts: None,
+            allow_pos_slots: None,
             cut_seed: 0.71,
             collar_width: 0.025,
         },
@@ -303,6 +305,7 @@ fn planar_slice_concave_and_hollow_rings() {
             fallback_slot: (0, 0),
             open_sheet: false,
             open_verts: None,
+            allow_pos_slots: None,
             cut_seed: 0.1,
             collar_width: 0.02,
         },
@@ -329,6 +332,7 @@ fn planar_slice_concave_and_hollow_rings() {
             fallback_slot: (0, 0),
             open_sheet: false,
             open_verts: None,
+            allow_pos_slots: None,
             cut_seed: 0.2,
             collar_width: 0.02,
         },
@@ -376,6 +380,7 @@ fn planar_slice_open_sheet_cloth_never_caps() {
                 fallback_slot: (0, 0),
                 open_sheet: open_flag,
                 open_verts: None,
+                allow_pos_slots: None,
                 cut_seed: 0.5,
                 collar_width: 0.0,
             },
@@ -407,6 +412,7 @@ fn planar_slice_fast_whole_side_bypass() {
             fallback_slot: (0, 0),
             open_sheet: false,
             open_verts: None,
+            allow_pos_slots: None,
             cut_seed: 0.0,
             collar_width: 0.025,
         },
@@ -797,6 +803,7 @@ fn creature_model_census_if_installed() {
                             fallback_slot: (neg_fb, pos_fb),
                             open_sheet: false,
                             open_verts: None,
+                            allow_pos_slots: None,
                             cut_seed: 0.42,
                             collar_width: 0.025,
                         },
@@ -969,6 +976,7 @@ fn multi_bone_vertical_cut_preserves_local_rim_and_cap_skinning() {
             fallback_slot: (0, 0),
             open_sheet: false,
             open_verts: None,
+            allow_pos_slots: None,
             cut_seed: 0.25,
             collar_width: 0.025,
         },
@@ -1278,6 +1286,7 @@ fn wardroid_torso_cross_section_if_installed() {
                 fallback_slot: (0, 0),
                 open_sheet: false,
                 open_verts: None,
+                allow_pos_slots: None,
                 cut_seed: 0.42,
                 collar_width: 0.025,
             },
@@ -1330,6 +1339,494 @@ fn saber_sweep_early_lethal_delivers_mid_swing_without_double_hit() {
     assert!(
         d3.is_empty(),
         "early lethal delivery on a single swing must spend full budget and never double-hit"
+    );
+}
+
+/// Regression test: vibroblade scoped mesh slicing (`allow_pos_slots`) slices
+/// ONLY the targeted arm even when the infinite cut plane passes horizontally
+/// straight through the torso and opposite arm.
+#[test]
+fn vibroblade_scoped_mesh_slice_never_cuts_torso_or_other_limb() {
+    approved_tests::init_stage_plugins();
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    let mut indices = Vec::new();
+
+    // Build 3 parallel vertical cylinders at x = 0 (torso, slot 0),
+    // x = -0.30 (left arm, slot 1), and x = +0.30 (right arm, slot 2).
+    let tubes = [(0.0f32, 0.14f32, 0u16), (-0.30, 0.06, 1), (0.30, 0.06, 2)];
+    for (cx, r, slot) in tubes {
+        let base = positions.len() as u32;
+        let cyl = make_cylinder(0.0, 1.0, r, 16, 4, false);
+        for p in &cyl.positions {
+            positions.push([p[0] + cx, p[1], p[2]]);
+            joints.push([slot, 0, 0, 0]);
+            weights.push([1.0, 0.0, 0.0, 0.0]);
+        }
+        normals.extend_from_slice(&cyl.normals);
+        uvs.extend_from_slice(&cyl.uvs);
+        indices.extend(cyl.indices.iter().map(|&i| i + base));
+    }
+    let mesh = MeshData {
+        positions,
+        normals,
+        uvs,
+        uvs1: Vec::new(),
+        colors: Vec::new(),
+        joints,
+        weights,
+        indices,
+    };
+    let mats = [Mat4::IDENTITY; 3];
+    // Horizontal plane at z = 0.50 (normal -Z) passes through ALL three tubes!
+    let plane = SlicePlane::new(Vec3::new(-0.30, 0.0, 0.50), -Vec3::Z);
+    let allow_left_arm = [false, true, false];
+    let out = slice_mesh(
+        &mesh,
+        &SliceArgs {
+            plane,
+            skin_matrices: &mats,
+            slot_side: &|s| match s {
+                1 => None, // left arm is split
+                _ => Some(Side::Neg),
+            },
+            slot_positions: &[
+                Vec3::new(0.0, 0.0, 0.5),
+                Vec3::new(-0.30, 0.0, 0.5),
+                Vec3::new(0.30, 0.0, 0.5),
+            ],
+            slot_neg_island: &[1, 1, 1],
+            slot_pos_island: &[0, 1, 0],
+            fallback_slot: (0, 1),
+            open_sheet: false,
+            open_verts: None,
+            allow_pos_slots: Some(&allow_left_arm),
+            cut_seed: 0.25,
+            collar_width: 0.0,
+        },
+    );
+
+    assert!(out.straddled, "left arm should straddle the cut plane");
+    assert!(
+        !out.pos.indices.is_empty(),
+        "severed left arm half must exist"
+    );
+    assert!(
+        !out.neg_cap.indices.is_empty() && !out.pos_cap.indices.is_empty(),
+        "severed left arm must have watertight caps"
+    );
+    // Every vertex in `out.pos` MUST belong exclusively to left arm (slot 1, x < -0.15)!
+    for (p, j) in out.pos.positions.iter().zip(&out.pos.joints) {
+        assert_eq!(j[0], 1, "non-left-arm slot {:?} leaked into pos mesh", j);
+        assert!(
+            p[0] < -0.15,
+            "torso or right-arm vertex at x={} leaked into pos mesh",
+            p[0]
+        );
+    }
+    // Cap area must match ONE arm tube (pi * 0.06^2 ~= 0.0113 m^2), NOT torso!
+    let arm_area = std::f32::consts::PI * 0.06 * 0.06;
+    assert!(
+        (out.neg_cap.area - arm_area).abs() < 0.003,
+        "cap area {:.5} should match single left arm ({:.5}), not torso",
+        out.neg_cap.area,
+        arm_area
+    );
+    assert!(
+        (out.neg_cap.centroid.x - (-0.30)).abs() < 0.02,
+        "cap centroid should be on left arm (x=-0.30), got {:?}",
+        out.neg_cap.centroid
+    );
+    // Torso (slot 0) and right arm (slot 2) vertices below z=0.50 MUST still be present in `out.neg`!
+    let torso_below = out
+        .neg
+        .positions
+        .iter()
+        .zip(&out.neg.joints)
+        .filter(|(p, j)| j[0] == 0 && p[2] < 0.25)
+        .count();
+    let rarm_below = out
+        .neg
+        .positions
+        .iter()
+        .zip(&out.neg.joints)
+        .filter(|(p, j)| j[0] == 2 && p[2] < 0.25)
+        .count();
+    assert!(
+        torso_below > 0,
+        "torso below cut plane must stay intact on neg"
+    );
+    assert!(
+        rarm_below > 0,
+        "right arm below cut plane must stay intact on neg"
+    );
+}
+
+/// Regression test: `World::slice_parts` scoped to a single arm, leg, or head
+/// leaves ALL `Group::Core` (pelvis, belly, chest) and every other limb intact
+/// on `Side::Neg` (`separated_pelvis_from_chest == false`).
+#[test]
+fn vibroblade_humanoid_world_slice_arms_legs_head_only() {
+    approved_tests::init_stage_plugins();
+    use ragdoll::{Group, PartSplit};
+
+    // Standard upright KOTOR humanoid skeleton matching `ragdoll::humanoid::PLAN`.
+    let raw: &[(&str, Option<usize>, [f32; 3])] = &[
+        ("pelvis_g", None, [0.0, 0.0, 0.95]),
+        ("torso_g", Some(0), [0.0, 0.0, 1.08]),
+        ("torsoupr_g", Some(1), [0.0, 0.0, 1.36]),
+        ("neck_g", Some(2), [0.0, 0.0, 1.48]),
+        ("head_g", Some(3), [0.0, 0.0, 1.54]),
+        ("lbicep_g", Some(2), [-0.20, 0.0, 1.38]),
+        ("lforearm_g", Some(5), [-0.24, 0.0, 1.10]),
+        ("lhand_g", Some(6), [-0.25, 0.0, 0.85]),
+        ("rbicep_g", Some(2), [0.20, 0.0, 1.38]),
+        ("rforearm_g", Some(8), [0.24, 0.0, 1.10]),
+        ("rhand_g", Some(9), [0.25, 0.0, 0.85]),
+        ("lthigh_g", Some(0), [-0.11, 0.0, 0.92]),
+        ("lshin_g", Some(11), [-0.11, 0.0, 0.50]),
+        ("lfoot_g", Some(12), [-0.11, 0.0, 0.08]),
+        ("rthigh_g", Some(0), [0.11, 0.0, 0.92]),
+        ("rshin_g", Some(14), [0.11, 0.0, 0.50]),
+        ("rfoot_g", Some(15), [0.11, 0.0, 0.08]),
+    ];
+    let nodes: Vec<ragdoll::Node> = raw
+        .iter()
+        .map(|&(name, parent, pos)| ragdoll::Node {
+            name: name.into(),
+            parent,
+            rest: Frame::new(Vec3::from_array(pos), Quat::IDENTITY),
+        })
+        .collect();
+    let skel = ragdoll::Skeleton {
+        nodes: &nodes,
+        skin: &[],
+    };
+    let template =
+        Arc::new(Template::fit(&ragdoll::humanoid::PLAN, &skel).expect("humanoid plan fits"));
+    let places: Vec<Frame> = template.parts.iter().map(|p| p.rest).collect();
+
+    let cases: &[(&str, Group, SlicePlane)] = &[
+        (
+            "left arm horizontal through chest height",
+            Group::ArmLeft,
+            SlicePlane::new(Vec3::new(-0.22, 0.0, 1.24), -Vec3::Z),
+        ),
+        (
+            "right leg horizontal through thigh height",
+            Group::LegRight,
+            SlicePlane::new(Vec3::new(0.11, 0.0, 0.72), -Vec3::Z),
+        ),
+        (
+            "head at neck",
+            Group::Head,
+            SlicePlane::new(Vec3::new(0.0, 0.0, 1.555), Vec3::Z),
+        ),
+    ];
+
+    for &(label, target_group, plane) in cases {
+        let mut world = World::new();
+        let id = world.spawn(template.clone(), &places, Vec3::ZERO, false);
+        let mask: Vec<bool> = template
+            .parts
+            .iter()
+            .map(|p| p.group == target_group)
+            .collect();
+        let res = world
+            .slice_parts(
+                id,
+                plane,
+                Vec3::Y,
+                Vec3::new(4.0, 0.0, 0.0),
+                0.0,
+                Some(&mask),
+            )
+            .unwrap_or_else(|| panic!("{label}: slice_parts must succeed"));
+        assert!(
+            !res.separated_pelvis_from_chest,
+            "{label}: vibroblade must never separate pelvis from chest"
+        );
+        let mut any_target_severed = false;
+        for (i, part) in template.parts.iter().enumerate() {
+            if part.group == target_group {
+                if res.part_split[i] != PartSplit::Neg {
+                    any_target_severed = true;
+                }
+            } else {
+                assert_eq!(
+                    res.part_split[i],
+                    PartSplit::Neg,
+                    "{label}: non-target part '{}' ({:?}) must stay intact on Neg",
+                    part.name,
+                    part.group
+                );
+            }
+        }
+        assert!(
+            any_target_severed,
+            "{label}: target group {target_group:?} must actually sever"
+        );
+        // Every remaining `-`-side body MUST stay connected in primary island 0
+        // (no broken torso/other-limb joints creating detached `Neg` islands!).
+        for (i, part) in template.parts.iter().enumerate() {
+            if let Some(neg_body) = res.part_bodies[i].0 {
+                assert_eq!(
+                    res.body_islands[neg_body], 0,
+                    "{label}: neg body for '{}' must stay in primary island 0 (got {})",
+                    part.name, res.body_islands[neg_body]
+                );
+            }
+            if target_group == Group::Head && part.group == Group::Head {
+                assert_eq!(
+                    res.part_split[i],
+                    PartSplit::Pos,
+                    "{label}: neck decapitation must sever the whole head cleanly onto Pos"
+                );
+            }
+        }
+    }
+}
+
+/// Regression test for review findings #2 & #3: joined shoulder-to-arm tube
+/// with mixed-weight vertices (`95% chest / 5% arm`, `50/50`, `100% arm`) and
+/// a tilted plane — chest-dominant vertices must NEVER leak into `out.pos`,
+/// and every cap rim vertex must sit cleanly on the cut plane.
+#[test]
+fn vibroblade_joined_shoulder_mixed_weights_and_tilted_plane() {
+    approved_tests::init_stage_plugins();
+    let segs = 20usize;
+    let rings = 8usize;
+    let r = 0.07f32;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    let mut indices = Vec::new();
+
+    // Tube along +X from x = 0.0 (chest) to x = 0.40 (elbow).
+    // Rings 0..=2: 100% chest (slot 0)
+    // Ring 3 (x=0.15): 95% chest / 5% arm (chest-dominant shoulder skin!)
+    // Ring 4 (x=0.20): 50% chest / 50% arm (shoulder seam)
+    // Rings 5..=8 (x=0.25..0.40): 100% arm (slot 1)
+    for ri in 0..=rings {
+        let x = 0.40 * (ri as f32 / rings as f32);
+        let (j, w) = match ri {
+            0..=2 => ([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+            3 => ([0, 1, 0, 0], [0.95, 0.05, 0.0, 0.0]),
+            4 => ([0, 1, 0, 0], [0.50, 0.50, 0.0, 0.0]),
+            _ => ([1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        };
+        for si in 0..segs {
+            let a = std::f32::consts::TAU * (si as f32 / segs as f32);
+            let (s, c) = a.sin_cos();
+            positions.push([x, r * c, r * s]);
+            normals.push([0.0, c, s]);
+            uvs.push([si as f32 / segs as f32, ri as f32 / rings as f32]);
+            joints.push(j);
+            weights.push(w);
+        }
+    }
+    for ri in 0..rings {
+        let base = (ri * segs) as u32;
+        let next = ((ri + 1) * segs) as u32;
+        for si in 0..segs {
+            let s0 = si as u32;
+            let s1 = ((si + 1) % segs) as u32;
+            indices.extend_from_slice(&[base + s0, next + s1, base + s1]);
+            indices.extend_from_slice(&[base + s0, next + s0, next + s1]);
+        }
+    }
+    let mesh = MeshData {
+        positions,
+        normals,
+        uvs,
+        uvs1: Vec::new(),
+        colors: Vec::new(),
+        joints,
+        weights,
+        indices,
+    };
+    let mats = [Mat4::IDENTITY; 2];
+    // 45° tilted plane at x = 0.30 (normal ~(0.707, 0.707, 0)): clears the chest
+    // seam across the full limb radius while slicing the arm cleanly.
+    let plane = SlicePlane::new(Vec3::new(0.30, 0.0, 0.0), Vec3::new(1.0, 0.65, 0.0));
+    let out = slice_mesh(
+        &mesh,
+        &SliceArgs {
+            plane,
+            skin_matrices: &mats,
+            slot_side: &|s| if s == 0 { Some(Side::Neg) } else { None },
+            slot_positions: &[Vec3::new(0.05, 0.0, 0.0), Vec3::new(0.32, 0.0, 0.0)],
+            slot_neg_island: &[1, 1],
+            slot_pos_island: &[0, 1],
+            fallback_slot: (0, 1),
+            open_sheet: false,
+            open_verts: None,
+            allow_pos_slots: Some(&[false, true]),
+            cut_seed: 0.3,
+            collar_width: 0.0,
+        },
+    );
+    assert!(out.straddled);
+    assert!(!out.neg_cap.indices.is_empty() && !out.pos_cap.indices.is_empty());
+    // No chest-dominant vertex (x <= 0.16) may ever enter `out.pos`.
+    for p in &out.pos.positions {
+        assert!(
+            p[0] > 0.20,
+            "chest/shoulder-dominant vertex at x={} leaked into out.pos",
+            p[0]
+        );
+    }
+    // Every cap rim vertex must lie within 1 mm of the cut plane!
+    for cap in [&out.neg_cap, &out.pos_cap] {
+        for p in &cap.positions {
+            let d = plane.signed_distance(Vec3::from_array(*p)).abs();
+            assert!(
+                d < 1.0e-3,
+                "cap vertex drifted {d:.5} m off tilted cut plane"
+            );
+        }
+    }
+}
+
+/// Regression test locking in unmasked lightsaber joint preservation when two
+/// connected parts both land wholly on `Side::Pos` while their joint anchor
+/// lies slightly on `Side::Neg`.
+#[test]
+fn saber_unmasked_preserves_same_side_pos_joint_when_anchor_on_neg() {
+    approved_tests::init_stage_plugins();
+    let nodes = vec![
+        ragdoll::Node {
+            name: "pelvis_g".into(),
+            parent: None,
+            rest: Frame::new(Vec3::new(0.0, 0.0, 0.95), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "torso_g".into(),
+            parent: Some(0),
+            rest: Frame::new(Vec3::new(0.0, 0.0, 1.08), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "torsoupr_g".into(),
+            parent: Some(1),
+            rest: Frame::new(Vec3::new(0.0, 0.0, 1.36), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "neck_g".into(),
+            parent: Some(2),
+            rest: Frame::new(Vec3::new(0.0, 0.0, 1.48), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "head_g".into(),
+            parent: Some(3),
+            rest: Frame::new(Vec3::new(0.0, 0.0, 1.54), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "lbicep_g".into(),
+            parent: Some(2),
+            rest: Frame::new(Vec3::new(-0.20, 0.0, 1.38), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "lforearm_g".into(),
+            parent: Some(5),
+            rest: Frame::new(Vec3::new(-0.24, 0.0, 1.10), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "lhand_g".into(),
+            parent: Some(6),
+            rest: Frame::new(Vec3::new(-0.25, 0.0, 0.85), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "rbicep_g".into(),
+            parent: Some(2),
+            rest: Frame::new(Vec3::new(0.20, 0.0, 1.38), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "rforearm_g".into(),
+            parent: Some(8),
+            rest: Frame::new(Vec3::new(0.24, 0.0, 1.10), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "rhand_g".into(),
+            parent: Some(9),
+            rest: Frame::new(Vec3::new(0.25, 0.0, 0.85), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "lthigh_g".into(),
+            parent: Some(0),
+            rest: Frame::new(Vec3::new(-0.11, 0.0, 0.92), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "lshin_g".into(),
+            parent: Some(11),
+            rest: Frame::new(Vec3::new(-0.11, 0.0, 0.50), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "lfoot_g".into(),
+            parent: Some(12),
+            rest: Frame::new(Vec3::new(-0.11, 0.0, 0.08), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "rthigh_g".into(),
+            parent: Some(0),
+            rest: Frame::new(Vec3::new(0.11, 0.0, 0.92), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "rshin_g".into(),
+            parent: Some(14),
+            rest: Frame::new(Vec3::new(0.11, 0.0, 0.50), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "rfoot_g".into(),
+            parent: Some(15),
+            rest: Frame::new(Vec3::new(0.11, 0.0, 0.08), Quat::IDENTITY),
+        },
+    ];
+    let skel = ragdoll::Skeleton {
+        nodes: &nodes,
+        skin: &[],
+    };
+    let template = Arc::new(Template::fit(&ragdoll::humanoid::PLAN, &skel).expect("humanoid"));
+    let mut places: Vec<Frame> = template.parts.iter().map(|p| p.rest).collect();
+    // Pose upper arm & forearm in a V pointing +X at the elbow so BOTH tucked
+    // capsules lie wholly on `Side::Pos` (`normal = -X`) while their shared
+    // elbow joint anchor at the vertex lies slightly on `Side::Neg`.
+    let upper = template
+        .parts
+        .iter()
+        .position(|p| p.name == "upper arm left")
+        .unwrap();
+    let lower = template
+        .parts
+        .iter()
+        .position(|p| p.name == "forearm left")
+        .unwrap();
+    places[upper].rotation = Quat::from_rotation_y(-0.65);
+    places[lower].rotation = Quat::from_rotation_y(0.85);
+    let mut world = World::new();
+    let id = world.spawn(template.clone(), &places, Vec3::ZERO, false);
+    let live = world.places(id).expect("spawned places");
+    let elbow_joint = template.parts[lower].joint.expect("elbow joint");
+    let elbow_w = live[upper].then(elbow_joint.on_parent).translation;
+    let plane = SlicePlane::new(elbow_w + Vec3::new(-0.004, 0.0, 0.0), -Vec3::X);
+    assert!(
+        plane.signed_distance(elbow_w) < 0.0,
+        "elbow anchor must lie on Neg for this regression test"
+    );
+    let res = world
+        .slice(id, plane, Vec3::Y, Vec3::new(-4.0, 0.0, 0.0), 0.0)
+        .expect("unmasked lightsaber slice must succeed");
+    assert_eq!(res.part_split[upper], ragdoll::PartSplit::Pos);
+    assert_eq!(res.part_split[lower], ragdoll::PartSplit::Pos);
+    let up_pos = res.part_bodies[upper].1.expect("upper arm on Pos");
+    let lo_pos = res.part_bodies[lower].1.expect("forearm on Pos");
+    assert_eq!(
+        res.body_islands[up_pos], res.body_islands[lo_pos],
+        "same-side Pos upper arm and forearm must stay jointed in the same island even when elbow anchor is on Neg"
     );
 }
 

@@ -144,6 +144,25 @@ impl Explored {
         }
     }
 
+    /// `module`'s grid of `cells` (columns, then rows), with each cell
+    /// explored where `explored` says so for its column and row. An import
+    /// of a saved map from the original games makes one this way.
+    pub fn from_cells(
+        module: &str,
+        cells: [u8; 2],
+        explored: impl Fn(usize, usize) -> bool,
+    ) -> Explored {
+        let mut grid = Explored::new(module, cells);
+        for row in 0..usize::from(cells[1]) {
+            for column in 0..usize::from(cells[0]) {
+                if explored(column, row) {
+                    grid.explore([column, row]);
+                }
+            }
+        }
+        grid
+    }
+
     fn at(&self, [column, row]: [usize; 2]) -> usize {
         row * usize::from(self.cells[0]) + column
     }

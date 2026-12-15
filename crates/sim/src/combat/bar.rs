@@ -10,7 +10,7 @@ use sim_world::combat::bar::{Bit, EMPTY, OTHER_BITS};
 
 use crate::combat::force;
 use crate::combat::items::Shelf;
-use crate::combat::sheet::{Powers, Rows, Sheet, flags, skills};
+use crate::combat::sheet::{Powers, Rows, Sheet, skills};
 use crate::combat::spells;
 use crate::script::Library;
 use crate::wire::{DecodeError, Reader, Writer};
@@ -134,9 +134,7 @@ fn others<'a>(sheet: &'a Sheet, rules: &Rules) -> impl Iterator<Item = Content> 
         .filter(|shelf| carries(sheet, *shelf))
         .map(Content::Item);
     let mines = rules.mines && sheet.skills[skills::DEMOLITIONS] > 0;
-    let stealth = sheet.skills[skills::STEALTH] > 0
-        && (sheet.flags & flags::STEALTH_UNIT != 0
-            || crate::combat::passive::stealth_without_unit(&sheet.feats, rules.game));
+    let stealth = crate::combat::passive::can_enter_stealth(sheet, rules.game);
     items
         .chain(mines.then_some(Content::Mine))
         .chain(stealth.then_some(Content::Stealth))

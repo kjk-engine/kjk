@@ -17,6 +17,18 @@ KJK_AA=taa KJK_MOTION_DEBUG=1 kjk …   # the motion vectors TAA/DLSS read, draw
 KJK_DEPTH_PREPASS=none kjk …          # sets the depth prepass's coverage for the run (none or full) in place of the GPU load check. The old value rooms now gives full. TAA, the upscalers and ambient occlusion still get the full one (`game::prepasses`, docs/PREPASSES.md)
 KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: capsules and boxes only
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
+KJK_SHADER_DIR=src kjk …              # kjk's shaders read from this checkout's crates/game/src instead of the copies built in (or from any folder named), and compiled again while kjk runs when a file changes (`game::shader_checks`)
+KJK_WEATHER=rain kjk …                # forces the weather of an area whose look file has a weather profile (rain, snow, clear; roll by default), for pictures and films (docs/WEATHER-AND-FOG.md)
+KJK_WEATHER_ROLL_S=30 kjk …           # rolls the weather of an area whose look file has a weather profile every 30 s instead of every 300, to watch it change
+KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game::fog_grid`)
+KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game::fog_beams`)
+KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game::sky_haze`)
+KJK_FOG_GRID_DEBUG=1 kjk …            # the fog grid's light in the air drawn four times as bright in place of the frame
+KJK_FOG_BEAMS_DUMP=folder kjk …       # each beam's shadow map written to the folder as a grey picture when the area loads
+KJK_RAIN_DEBUG=2 kjk …                # the look file's raindrops show one light alone: 1 the ambient, 2 the area's lamps, 3 the light cones, 4 the frame round each drop (`game::rain_fall`)
+KJK_RAIN_RUNOFF_DEBUG=1 kjk …         # the drip edges of the rain's runoff drawn in place of the water, from blue for the odd drop to red for a stream (`game::rain_runoff`)
+KJK_PASS_TIMES=1 kjk …                # each timed pass's GPU time logged as a mean over 100 frames; KJK_PASS_TIMES_WINDOW=30 takes the mean over 30 (`game::pass_times`)
+KJK_PERF_SERVE=folder kjk …           # kjk runs as the perf server, taking jobs from that folder; KJK_PERF_PASSES=128 times up to 128 passes a frame (96 by default), and KJK_PERF_DUMP=10 logs the raw timestamps of 10 frames. The client is perf-job (crates/perf_job/README.md)
 KJK_MERGE_ROOMS=off kjk …             # each room part drawn on its own: a room's still, opaque parts that share a material are otherwise drawn as one mesh (`game::scene`)
 KJK_MERGE_CELL_M=8 kjk …              # a room's merged meshes split into squares of this many metres, for a bench; 0, the default, keeps one mesh per material for the whole room
 KJK_MERGE_PROPS=off kjk …             # each placeable part drawn on its own: a placeable's still, opaque parts that share a material are otherwise drawn as one mesh
@@ -94,11 +106,15 @@ ends the run with exit code 1; a script that does not parse exits with 2.
 | `wait 2s`, `wait 500ms`, `wait 30f` | the time, or that many frames, has passed |
 | `screenshot [name]` | no render pipeline has been compiling for 3 frames (60 s limit), then `<name>.png` exists (10 s) |
 | `film 8s [name]` | as `screenshot`, then every frame for that long (wall time) went to `<name>.rgb` (raw RGB, one frame after another, written on its own thread; about 1.4 GB for 10 s at 1280×720), and `<name>.txt` gives the size (`1280x720`), then each frame's ms since the first |
+| `film 80s name 30fps` | as `film`, but the game's time moves exactly 1/30 of a second for each rendered frame, however long each frame takes to draw, and every frame is recorded. So the same script films the same frames every time. The film clock that `path` plays on starts again at 0 on the film's first frame. The rate must be from 16 to 120 frames a second |
 | `dump [name]` | `<name>.json` is written: frame, elapsed time, entity count, facts such as the render adapter |
 | `wait world`, `wait loading`, `wait loading_screen` | the state a plugin publishes is true (no module loading; one loading; its screen up) |
 | `module end_m01ab [tag]` | the module is installed (`kjk play`), arriving at the tag's door or waypoint, and the world is up |
 | `travel end_m01ab [tag]` | the same install asked for, done as soon as the game takes it: what follows runs while it loads (`wait loading_screen; screenshot`) |
 | `camera 20 20 1.5 90 0 [60]` | at once: the camera at x y z (metres, game space) looking along yaw and pitch (degrees), with a vertical field of view if given |
+| `path keys.txt`, `path off` | at once: the camera follows the keys of the file on the film clock, or is let go. Each line of the file is one key, `seconds x y z yaw pitch fov`, in rising time, and `#` starts a comment. Between keys the camera follows a Catmull-Rom curve. It starts and ends at rest, and two equal keys in a row hold the shot. A key that ends in `cut` makes the camera jump to it. The film clock starts at 0 when `path` runs and moves with the game's time |
+| `rain 0 1 30 8`, `rain off` | at once: in an area whose look file has a weather profile, how hard it rains goes from the first number to the second (each from 0 to 1) over the third, in seconds, starting the fourth number of seconds into the film clock (0 when left out). It eases in and out, and holds the first number before and the second after. The fog, the puddles and the wet surfaces follow it as they follow the weather. `rain off` hands the rain back to the weather. The film clock starts again at 0 when `rain` runs, unless a camera path is playing, whose clock the ramp then follows |
+| `ui photo own hide`, `ui photo own show` | at once: the main character is hidden, or shown again, whether photo mode is on or not, for a film the camera makes alone |
 | `ui open inventory`, `ui press BTN_OK`, … | at once: the request handed to the game's screens (`UI.md` lists them) |
 | `vfx 2007 end_trask [9] [source]` | at once: a `visualeffects.2da` row played on the creature with that tag, as a script's would be, for that many seconds, a beam from the source's tag |
 | `anim 2.5`, `anim run` | at once: animation and game time are held at that second (`kjk play` steps the sim up to it), or run with the clock again |
@@ -442,7 +458,12 @@ has no GPU timings at all.
 Three switches change how kjk runs, to measure against.
 
 `KJK_EXEC` names the schedules that run on one thread. By default these
-are `main,render,graph`. With `none`, Bevy's multithreaded executor runs
+are `allmain,render,graph`. `main` names the main app's `First`,
+`PreUpdate`, `Update`, `PostUpdate` and `Last`. `allmain` names every
+schedule of the main app's frame: `main`'s five, the fixed-step
+schedules, `StateTransition`, `SpawnScene` and the others. The startup
+schedules are never run on one thread. `main,render,graph` was the default
+before December 2026. With `none`, Bevy's multithreaded executor runs
 every schedule. On macOS, a run with a window keeps `render`
 multithreaded, because its surface is made on the main thread.
 

@@ -45,6 +45,9 @@ pub(super) struct Fake {
     pub(super) recoloured_skin: bool,
     /// Every texture asked for, with the source it was read from, in order.
     pub(super) asked: Vec<(Source, String)>,
+    /// More texture names the art lacks, which a probe adds (beside every
+    /// name starting "missing").
+    pub(super) missing: BTreeSet<&'static str>,
 }
 
 impl Fake {
@@ -64,6 +67,7 @@ impl Fake {
             fonts: BTreeSet::new(),
             recoloured_skin: false,
             asked: Vec::new(),
+            missing: BTreeSet::new(),
         }
     }
 
@@ -78,7 +82,7 @@ impl Fake {
 impl Textures for Fake {
     fn texture(&mut self, source: Source, name: &str) -> Option<TextureId> {
         self.asked.push((source, name.to_string()));
-        if name.starts_with("missing") {
+        if name.starts_with("missing") || self.missing.contains(name) {
             return None;
         }
         let next = TextureId(self.names.len() as u32 + 1);
@@ -738,13 +742,14 @@ pub(super) fn shorter_words_inside_frame() -> Vec<Check> {
 }
 
 /// A list's scroll bar as KOTOR 2 draws it (`Painter::scrollbar`), for a
-/// bar 16 wide and 200 tall with a frame 4 deep, an arrow picture and a
-/// thumb picture, all 16 by 16:
-/// - with 3 rows that all show, the bar still shows. Its frame stands
-///   between the arrows, from 16 to 184 down. The thumb fills the track
-///   inside the frame, 4 in from each of its edges. Both arrows show, the
-///   lower one upside down, at the pulsing alpha, and they are kept as
-///   pulsing quads (`Painter::pulses`);
+/// bar whose place is 16 wide and 200 tall, with a frame 4 deep, an arrow
+/// picture and a thumb picture, all 16 by 16. The bar is drawn 12.8 wide,
+/// from 101.6 across:
+/// - shown at all times, with 3 rows that all show, the bar still shows.
+///   Its frame stands between the arrows, from 12.8 to 187.2 down. The
+///   thumb fills the track inside the frame, 4 in from each of its edges.
+///   Both arrows show, the lower one upside down, at the pulsing alpha, and
+///   they are kept as pulsing quads (`Painter::pulses`);
 /// - with 20 rows, 5 of them showing from the 10th, the thumb is a quarter
 ///   of the track long, two thirds of the way down what it can move, and
 ///   both arrows still show;
@@ -796,8 +801,8 @@ pub(super) fn scroll_bar_look() -> Vec<Check> {
         expect(
             &format!("two arrows, the lower upside down: {arrows:?}"),
             arrows.len() == 2
-                && close(arrows[0].rect, [100.0, 0.0, 16.0, 16.0])
-                && close(arrows[1].rect, [100.0, 184.0, 16.0, 16.0])
+                && close(arrows[0].rect, [101.6, 0.0, 12.8, 12.8])
+                && close(arrows[1].rect, [101.6, 187.2, 12.8, 12.8])
                 && arrows[1].uv == [0.0, 1.0, 1.0, 0.0],
         )
         .and_then(|()| {
@@ -813,20 +818,20 @@ pub(super) fn scroll_bar_look() -> Vec<Check> {
                 &format!("the frame between the arrows: {edges:?}"),
                 edges.len() == 4
                     && edges.iter().all(|quad| {
-                        quad.rect[1] >= 16.0 - 1e-3 && quad.rect[1] + quad.rect[3] <= 184.0 + 1e-3
+                        quad.rect[1] >= 12.8 - 1e-3 && quad.rect[1] + quad.rect[3] <= 187.2 + 1e-3
                     }),
             )
         })
         .and_then(|()| {
             expect(
                 &format!("the thumb fills the track while every row shows: {thumb:?}"),
-                thumb.len() == 1 && close(thumb[0].rect, [104.0, 20.0, 8.0, 160.0]),
+                thumb.len() == 1 && close(thumb[0].rect, [105.6, 16.8, 4.8, 166.4]),
             )
         })
         .and_then(|()| {
             expect(
                 &format!("a quarter long and two thirds down: {moved:?}"),
-                moved.len() == 1 && close(moved[0].rect, [104.0, 100.0, 8.0, 40.0]),
+                moved.len() == 1 && close(moved[0].rect, [105.6, 100.0, 4.8, 41.6]),
             )
         })
         .and_then(|()| expect("both arrows while it scrolls", arrows_scrolling.len() == 2))
@@ -848,6 +853,97 @@ pub(super) fn scroll_bar_look() -> Vec<Check> {
         .map(|()| {
             "frame between pulsing arrows, thumb in the frame, shown while all fit unless read"
                 .into()
+        })
+    })]
+}
+
+/// A list box with a frame and a scroll bar inside its box at the right
+/// (`Painter::list_frame`, `Painter::list`):
+/// - the list's frame stops 1 before the bar's place, so the bar stands
+///   outside the frame, while 20 rows scroll in it, and while its 3 rows
+///   all show;
+/// - while its 3 rows all show, the bar is not drawn, and while 20 rows
+///   scroll, it is.
+pub(super) fn list_frame_leaves_bar() -> Vec<Check> {
+    use fmt_odyssey::gui::Image;
+    let mut fake = Fake::new();
+    let bar = Control {
+        kind: Kind::ScrollBar,
+        dir: Some(Image {
+            image: "arrow".into(),
+            ..Image::default()
+        }),
+        thumb: Some(Image {
+            image: "thumb".into(),
+            ..Image::default()
+        }),
+        ..button("SCROLLBAR", [180, 0, 16, 200], b"")
+    };
+    let list = Control {
+        kind: Kind::ListBox,
+        border: Some(frame("c")),
+        proto: Some(Box::new(Control {
+            kind: Kind::Label,
+            ..button("PROTOITEM", [0, 0, 170, 20], b"")
+        })),
+        scrollbar: Some(Box::new(bar)),
+        ..button("LB_GAMES", [0, 0, 200, 200], b"")
+    };
+    let mut painter = Painter::new(&mut fake, Palette::k1());
+    let drawn = |painter: &mut Painter<'_>, rows: usize, read: bool| {
+        let state = ControlState {
+            list: Some(crate::paint::ListView {
+                rows: (0..rows)
+                    .map(|_| crate::paint::Row {
+                        text: b"a".to_vec(),
+                        ..crate::paint::Row::default()
+                    })
+                    .collect(),
+                fit: read,
+                ..crate::paint::ListView::default()
+            }),
+            ..ControlState::default()
+        };
+        let mut out = DrawList::default();
+        painter.control(&list, &state, &mut out);
+        out
+    };
+    let pick = drawn(&mut painter, 3, false);
+    let fits = drawn(&mut painter, 3, true);
+    let overflows = drawn(&mut painter, 20, true);
+    painter.menu = true;
+    let in_menu = drawn(&mut painter, 3, true);
+    let right_edge = |out: &DrawList| {
+        (out.quads.iter())
+            .filter(|quad| fake.named(quad.texture).as_deref() == Some("c"))
+            .map(|quad| quad.rect[0] + quad.rect[2])
+            .fold(0.0f32, f32::max)
+    };
+    let arrows = |out: &DrawList| {
+        (out.quads.iter())
+            .filter(|quad| fake.named(quad.texture).as_deref() == Some("arrow"))
+            .count()
+    };
+    let edges = [&pick, &fits, &overflows, &in_menu].map(right_edge);
+    let shown = [&pick, &fits, &overflows, &in_menu].map(arrows);
+    vec![check("list_frame_leaves_bar", {
+        expect(
+            &format!(
+                "the frame's right edge for 3 rows to pick, 3 rows to read, 20 rows to read, and 3 rows to read in a menu: {edges:?}"
+            ),
+            near(edges[0], 179.0)
+                && near(edges[1], 200.0)
+                && near(edges[2], 179.0)
+                && near(edges[3], 179.0),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the bar's arrows for the same lists: {shown:?}"),
+                shown == [2, 0, 2, 2],
+            )
+        })
+        .map(|()| {
+            "the frame stops before the bar while it shows. Rows to pick and a menu's words always show it. Other words show it only while they do not fit".into()
         })
     })]
 }

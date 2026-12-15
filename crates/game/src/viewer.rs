@@ -346,6 +346,19 @@ pub struct LoadedScene {
     pub fitted_lights: Option<crate::fitted_lights::Prebuilt>,
     /// The area water SDF texture and params prebuilt off the main thread.
     pub water_sdf: Option<(bevy::image::Image, crate::water_sdf::WaterSdfParams)>,
+    /// The area's surroundings for missed reflections, read and blurred off
+    /// the main thread, when a texture pack has a picture of them.
+    pub surroundings: Option<crate::surroundings::Surroundings>,
+    /// The area's rain occlusion map, made off the main thread.
+    pub rain_map: Option<Arc<crate::rain::RainMap>>,
+    /// The area's look file from the profile's mods (`look_file::Look`),
+    /// read once on the loader thread.
+    pub look: Option<Arc<crate::look_file::Look>>,
+    /// The drip points of the rain's runoff, made off the main thread.
+    pub runoff: Option<Arc<crate::rain_runoff::RunoffPoints>>,
+    /// The fog grid's beam maps (`fog_beams::prebuild`), drawn off the main
+    /// thread.
+    pub beams: Option<Arc<crate::fog_beams::Built>>,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -482,13 +495,19 @@ impl SceneGrass {
 }
 
 impl LoadedScene {
+    /// The area's light, with its fog as its look file sets it
+    /// (`weather_air::look_fog`).
     pub fn area_light(&self) -> AreaLight {
         AreaLight {
             ambient: self.ambient,
-            fog: self.fog,
+            fog: crate::weather_air::look_fog(
+                self.fog,
+                crate::look_file::Look::area(self.look.as_deref()),
+            ),
             shadowed: self.lit,
             probed: self.lit,
             dark_unlit: self.baked && self.dark_unlit,
+            baked: self.baked,
             fitted: crate::fitted_lights::wanted_in_mode(self.lighting_mode),
         }
     }
@@ -549,12 +568,32 @@ pub struct CreatureView {
     /// Its template is a hologram's (`CreatureLook::hologram`): it is drawn
     /// as one (`holo_view`).
     pub hologram: bool,
-    /// Lowercase node names on its hung head that carry a rigid (unskinned)
-    /// mesh whose rest frame diverges too far from a supermodel in the body's
-    /// chain (`Face::new` skips binding any borrowed clip that keys them);
-    /// `None` when none exist (the common case).
-    pub head_unsafe: Option<Arc<std::collections::HashSet<String>>>,
+    /// How the clips of its body's chain may move its hung head's rigid
+    /// nodes (`head_rigid_in_chain`).
+    pub head_rigid: HeadRigid,
 }
+
+/// How the clips of a body's chain may move the rigid nodes of the head hung
+/// on it (`head_rigid_in_chain`). `Face::new` binds the body's clips on the
+/// head by it. Each field is `None` when the head has no such node, which is
+/// the common case.
+#[derive(Clone, Default)]
+pub struct HeadRigid {
+    /// Lowercase names of the head's nodes that carry a rigid (unskinned)
+    /// mesh whose rest frame diverges too far from a supermodel in the
+    /// body's chain. `Face::new` skips binding any clip that keys them.
+    pub unsafe_nodes: Option<Arc<std::collections::HashSet<String>>>,
+    /// The head's nodes that carry a rigid mesh of their own and whose rest
+    /// is turned from the rest of the same node in the body or a supermodel.
+    /// Each comes with that model's rest
+    /// (`asset_odyssey::anim::rigid_rest_turns`). `Face::new` holds such a
+    /// node at the head's own rest when a clip keys it at that rest only.
+    pub rest_turns: Option<Arc<RestTurns>>,
+}
+
+/// Node names (lowercase), each with the rests that clips may key it at, as
+/// `asset_odyssey::anim::rigid_rest_turns` gives them.
+pub type RestTurns = HashMap<String, Vec<[f32; 4]>>;
 
 /// The KOTOR clips a creature's state picks, from its model or its
 /// supermodels; `None` where the chain has none.
@@ -987,6 +1026,29 @@ pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
         return Some((*arc).clone());
     }
     result
+}
+
+/// A companion map of a texture pack, read and decoded by its whole name
+/// (`Resolver::read_mod_only_texture`), with the numbers its TXI sets to
+/// tune the texture it belongs to (`material_maps::tuning_of`). It is not
+/// kept in the texture cache, whose keys are found by the cut name.
+fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+    let (texture, txi) = match resolver.read_mod_only_texture(name)? {
+        Ok(read) => read,
+        Err(why) => {
+            warn!("companion map {name} does not read: {why}");
+            return None;
+        }
+    };
+    let Some(decoded) = TextureIr::from_texture(&texture, txi.as_ref()) else {
+        warn!("companion map {name} does not decode");
+        return None;
+    };
+    let mut fitted = crate::scene::fit_to_gpu(&decoded, Some(name)).unwrap_or(decoded);
+    if let Some(txi) = &txi {
+        fitted.facts.tuning = crate::material_maps::tuning_of(txi);
+    }
+    Some(fitted)
 }
 
 impl LoadedScene {
@@ -2839,7 +2901,7 @@ pub(crate) fn textures<'m>(
     // (`BladeSpec::own`). A blade a mod ships is meshes its hilt grows from
     // nothing (`BladeSpec::meshes`).
     let mut names: Vec<String> = Vec::new();
-    let mut companions: Vec<String> = Vec::new();
+    let mut diffuse: BTreeSet<String> = BTreeSet::new();
     let mut objects_envmaps = Vec::new();
     for placed in models {
         objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
@@ -2867,16 +2929,17 @@ pub(crate) fn textures<'m>(
             .filter_map(|m| m.texture.as_deref())
             .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
         {
-            let lower = name.to_ascii_lowercase();
-            companions.push(format!("{lower}_n"));
-            companions.push(format!("{lower}_rm"));
+            diffuse.insert(name.to_ascii_lowercase());
         }
     }
     load_many(names, &mut textures, Some(&mut missing));
-    // Env maps the loaded textures' TXI names, and the objects'.
+    // Env maps the loaded textures' TXI names, and the objects'. A TXI's
+    // `DEFAULT` placeholder resolves to the area's default env map at spawn
+    // time, not a literal texture named `default`.
     let envmaps: Vec<String> = textures
         .values()
         .filter_map(|texture: &TextureIr| texture.facts.envmap.clone())
+        .filter(|name| !name.eq_ignore_ascii_case("default"))
         .chain(objects_envmaps)
         .collect();
     load_many(envmaps, &mut textures, Some(&mut missing));
@@ -2890,13 +2953,26 @@ pub(crate) fn textures<'m>(
         })
         .collect();
     load_many(bumps, &mut textures, Some(&mut missing));
-    // Optional bump/normal maps for non-water surfaces and Override companion PBR textures (`_n`, `_rm`).
+    // Optional bump/normal maps for non-water surfaces.
     let all_bumps: Vec<String> = textures
         .values()
         .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
-        .chain(companions)
         .collect();
     load_many(all_bumps, &mut textures, None);
+    // The companion maps a mod's override folder holds, each under its own
+    // key (`material_maps::companions`).
+    let companions: Vec<(String, String)> = diffuse
+        .iter()
+        .flat_map(|name| crate::material_maps::companions(name))
+        .filter(|(file, _)| resolver.mod_only_texture(file))
+        .collect();
+    let decoded = par_map(&companions, |(file, _)| companion_texture(resolver, file));
+    for ((_, key), tex) in companions.into_iter().zip(decoded) {
+        if let Some(tex) = tex {
+            textures.insert(key, tex);
+        }
+    }
+    crate::material_maps::settle_rm_maps(&mut textures);
     (textures, missing)
 }
 
@@ -3812,6 +3888,18 @@ pub fn module_scene_with(
     // Lamps placed by hand (built-in and mod `[[lamp]]`, under D23).
     let lamps = crate::lamps::place(resolver, game, module, &level_data, classic, &mut models);
     let (mut textures, mut missing) = textures(resolver, &models);
+    if let Some(default_env) = creatures.default_envmap.as_deref()
+        && !textures.contains_key(default_env)
+        && textures.values().any(|tex| {
+            tex.facts
+                .envmap
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("default"))
+        })
+        && let Some(tex) = texture(resolver, default_env)
+    {
+        textures.insert(default_env.to_string(), tex);
+    }
     if let Some(sky) = &sky {
         textures.extend(sky.textures.clone());
         missing.retain(|name| !sky.textures.contains_key(name));
@@ -3882,6 +3970,11 @@ pub fn module_scene_with(
         stored_lightmaps,
         fitted_lights: None,
         water_sdf: None,
+        surroundings: None,
+        rain_map: None,
+        look: crate::look_file::Look::read(resolver, module),
+        runoff: None,
+        beams: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -3957,12 +4050,26 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
+    scene.surroundings = crate::surroundings::read(
+        resolver,
+        module,
+        scene.look.as_deref().map(|look| &look.table),
+    );
+    laps.lap("surroundings");
+    // Only an area whose look file has rain has a rain map (`rain::wanted`).
+    scene.rain_map = crate::rain::build(&scene);
+    laps.lap("rain map");
+    scene.runoff = crate::rain_runoff::prebuild(&scene);
+    laps.lap("rain runoff");
     if crate::fitted_lights::wanted_in_rt_mode(scene.lighting_mode, scene.baked)
         && std::env::var_os("KJK_FITTED_DUMP").is_none()
     {
         scene.fitted_lights = Some(crate::fitted_lights::build_for_scene(&scene, game.key()));
         laps.lap("fitted lights");
     }
+    // The fog grid's beam maps need the fitted lights.
+    scene.beams = crate::fog_beams::prebuild(&scene);
+    laps.lap("fog beams");
     Ok(scene)
 }
 
@@ -4504,22 +4611,18 @@ impl CreatureLoad {
             ..at(body)
         });
         self.placed += 1;
-        let mut head_unsafe = None;
+        let mut head_rigid = HeadRigid::default();
         if let (Some(head), Some(hook), Some(hook_node)) = (&look.head, hook, hook_node) {
             match cached(loaded, resolver, head)? {
                 Some(mut ir) => {
                     retexture_head(&mut ir, look.head_texture.as_deref());
-                    head_unsafe = head_unsafe_nodes_in_chain(
-                        loaded,
-                        resolver,
-                        game,
-                        &models[body_index].ir,
-                        &ir,
-                    )?;
+                    head_rigid =
+                        head_rigid_in_chain(loaded, resolver, game, &models[body_index].ir, &ir)?;
                     models.push(Placed {
                         attach: Some(hook),
                         hook: Some((body_index, hook_node)),
-                        clip: idle.clone(),
+                        clip: (idle.as_ref())
+                            .map(|clip| held_at_rest(clip, head_rigid.rest_turns.as_deref())),
                         envmap,
                         ..at(ir)
                     });
@@ -4575,7 +4678,7 @@ impl CreatureLoad {
             injured_anim_off,
             aligned: look.head_row.map(|_| aligned),
             hologram: look.hologram,
-            head_unsafe,
+            head_rigid,
         }))
     }
 
@@ -4818,6 +4921,29 @@ impl ModelCache<'_, '_> {
     }
 }
 
+/// The clip `name` that the function `clip` finds in the chain of
+/// `models[at]`, as that model plays it. A model hung on another model, such
+/// as a head on its body, holds its rigid nodes at its own rest where the
+/// clip keys them only at the rest of the model it hangs on or of one of
+/// that model's supermodels (`head_rest_turns_in_chain`).
+pub fn placed_clip(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    game: Game,
+    (models, at): (&[Placed], usize),
+    name: &str,
+) -> Result<Option<Arc<AnimationIr>>, String> {
+    let model = &models[at];
+    let Some(found) = clip(cache, resolver, game, &model.ir, name)? else {
+        return Ok(None);
+    };
+    let Some(body) = model.hook.and_then(|(body, _)| models.get(body)) else {
+        return Ok(Some(found));
+    };
+    let turns = head_rest_turns_in_chain(cache, resolver, game, &body.ir, &model.ir)?;
+    Ok(Some(held_at_rest(&found, turns.as_deref())))
+}
+
 /// A clip by name from a model or its supermodel chain (as reone
 /// finds it: the model's own first, then its supermodel's).
 /// The chain stops at `null`, an empty name, a missing model, or a model
@@ -4885,47 +5011,66 @@ pub(crate) fn clip_in(
     Ok(None)
 }
 
-const UNSAFE_RIGID_CACHE_CAP: usize = 512;
+/// How many `(game, target, parent)` pairs each of `pair_cached`'s caches keeps.
+const PAIR_CACHE_CAP: usize = 512;
 
-type UnsafeRigidCache = LruCache<String, Option<Arc<std::collections::HashSet<String>>>>;
+/// A cache of what is worked out for a `(game, target, parent)` pair of
+/// models. `None` stands for an empty result, so a pair with nothing to
+/// adapt allocates nothing.
+type PairCache<T> = Mutex<Option<LruCache<String, Option<Arc<T>>>>>;
 
-/// Per-`(game, target, parent)` cache of
-/// `asset_odyssey::anim::unsafe_rigid_nodes` (`None` when empty, so safe pairs
-/// allocate nothing and check in O(1)).
-static UNSAFE_RIGID_CACHE: Mutex<Option<UnsafeRigidCache>> = Mutex::new(None);
-
-fn unsafe_rigid_nodes_cached(
+/// `compute` for the pair `target` and `parent` in `game`, kept in `cache`
+/// and worked out only the first time. `compute` returns `None` for an
+/// empty result.
+fn pair_cached<T>(
+    cache: &PairCache<T>,
     game: Game,
-    target: &ModelIr,
-    parent: &ModelIr,
-) -> Option<Arc<std::collections::HashSet<String>>> {
+    (target, parent): (&ModelIr, &ModelIr),
+    compute: impl FnOnce() -> Option<T>,
+) -> Option<Arc<T>> {
     let key = format!(
         "{game:?} {} {}",
         target.name.to_ascii_lowercase(),
         parent.name.to_ascii_lowercase()
     );
     {
-        let mut cache = UNSAFE_RIGID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache
-            .get_or_insert_with(|| LruCache::new(UNSAFE_RIGID_CACHE_CAP, usize::MAX))
+            .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
             .get(&key)
         {
             return found.clone();
         }
     }
-    let nodes = asset_odyssey::anim::unsafe_rigid_nodes(target, parent);
-    let entry = (!nodes.is_empty()).then(|| Arc::new(nodes));
-    let mut cache = UNSAFE_RIGID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = compute().map(Arc::new);
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     cache
-        .get_or_insert_with(|| LruCache::new(UNSAFE_RIGID_CACHE_CAP, usize::MAX))
+        .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
         .insert(key, entry.clone(), 0);
     entry
 }
 
+/// `asset_odyssey::anim::unsafe_rigid_nodes` by pair, so safe pairs check in
+/// O(1).
+static UNSAFE_RIGID_CACHE: PairCache<std::collections::HashSet<String>> = Mutex::new(None);
+
+fn unsafe_rigid_nodes_cached(
+    game: Game,
+    target: &ModelIr,
+    parent: &ModelIr,
+) -> Option<Arc<std::collections::HashSet<String>>> {
+    pair_cached(&UNSAFE_RIGID_CACHE, game, (target, parent), || {
+        let nodes = asset_odyssey::anim::unsafe_rigid_nodes(target, parent);
+        (!nodes.is_empty()).then_some(nodes)
+    })
+}
+
 /// Adapts a clip borrowed from `parent` for `target`:
+/// - First, rigid nodes of `target` that the clip keys only at `parent`'s
+///   rest are held at `target`'s own rest (`held_at_rest`).
 /// - When `target` has no unsafe rigid-mesh nodes relative to `parent` (or the
-///   clip does not turn any of them), returns the shared `Arc<AnimationIr>`
-///   untouched with zero allocation.
+///   clip no longer turns any of them), returns that clip. It is the shared
+///   `Arc<AnimationIr>`, untouched, when no node was held.
 /// - For talking clips (`tlk*`), vetoes the borrowed clip so models like
 ///   `n_rakata` keep their upright speaking pose (#682).
 /// - For non-talking borrowed clips (`die`, `listen`, `hturnl`, `meditate`,
@@ -4938,18 +5083,107 @@ fn adapt_borrowed_clip(
     clip: Arc<AnimationIr>,
     talking: bool,
 ) -> Option<Arc<AnimationIr>> {
-    let Some(unsafe_nodes) = unsafe_rigid_nodes_cached(game, target, parent) else {
-        return Some(clip);
+    let clip = held_at_rest(
+        &clip,
+        rigid_rest_turns_cached(game, target, parent).as_deref(),
+    );
+    match unsafe_rigid_nodes_cached(game, target, parent) {
+        Some(unsafe_nodes) if !asset_odyssey::anim::clip_avoids_nodes(&clip, &unsafe_nodes) => {
+            (!talking).then(|| {
+                Arc::new(asset_odyssey::anim::clip_without_node_orientations(
+                    &clip,
+                    &unsafe_nodes,
+                ))
+            })
+        }
+        _ => Some(clip),
+    }
+}
+
+/// `clip` as a model plays it when the rigid nodes in `turns` hold the
+/// model's own rest (`asset_odyssey::anim::clip_holding_rigid_rest`). It is
+/// `clip` itself when no node is held or there are no `turns`.
+pub(crate) fn held_at_rest(clip: &Arc<AnimationIr>, turns: Option<&RestTurns>) -> Arc<AnimationIr> {
+    turns
+        .and_then(|turns| asset_odyssey::anim::clip_holding_rigid_rest(clip, turns))
+        .map_or_else(|| Arc::clone(clip), Arc::new)
+}
+
+/// `asset_odyssey::anim::rigid_rest_turns` by pair.
+static RIGID_REST_TURNS_CACHE: PairCache<RestTurns> = Mutex::new(None);
+
+fn rigid_rest_turns_cached(
+    game: Game,
+    target: &ModelIr,
+    parent: &ModelIr,
+) -> Option<Arc<RestTurns>> {
+    pair_cached(&RIGID_REST_TURNS_CACHE, game, (target, parent), || {
+        let turns = asset_odyssey::anim::rigid_rest_turns(target, parent);
+        (!turns.is_empty()).then_some(turns)
+    })
+}
+
+/// `rigid_rest_turns_cached` for `head`, against `body` and against each
+/// supermodel down `body`'s chain. A node gets the rest of every one of
+/// these models whose rest differs from the head's, because the head plays
+/// clips from all of them (`clip_in`). Unlike `head_unsafe_nodes_in_chain`,
+/// the body itself is checked too, because the body's own clips also play
+/// on the head. Returns `None` when no model gives any node.
+fn head_rest_turns_in_chain(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    game: Game,
+    body: &ModelIr,
+    head: &ModelIr,
+) -> Result<Option<Arc<RestTurns>>, String> {
+    let mut combined: Option<RestTurns> = None;
+    let mut add = |parent: &ModelIr| {
+        let turns = rigid_rest_turns_cached(game, head, parent);
+        for (node, rests) in turns.iter().flat_map(|turns| turns.iter()) {
+            (combined.get_or_insert_with(HashMap::new))
+                .entry(node.clone())
+                .or_default()
+                .extend(rests);
+        }
     };
-    if asset_odyssey::anim::clip_avoids_nodes(&clip, &unsafe_nodes) {
-        return Some(clip);
+    add(body);
+    for_each_supermodel(cache, resolver, body, add)?;
+    Ok(combined.map(Arc::new))
+}
+
+/// Calls `visit` on each supermodel down `body`'s chain, nearest first,
+/// stopping at the first one that is missing or already seen.
+fn for_each_supermodel(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    body: &ModelIr,
+    mut visit: impl FnMut(&ModelIr),
+) -> Result<(), String> {
+    let mut seen = vec![body.name.to_ascii_lowercase()];
+    let mut next = next_supermodel(body, &mut seen);
+    while let Some(super_name) = next {
+        let Some(parent) = read_into(cache, resolver, &super_name)? else {
+            break;
+        };
+        visit(parent);
+        next = next_supermodel(parent, &mut seen);
     }
-    if talking {
-        return None;
-    }
-    Some(Arc::new(
-        asset_odyssey::anim::clip_without_node_orientations(&clip, &unsafe_nodes),
-    ))
+    Ok(())
+}
+
+/// Both rules for `head`'s rigid nodes under the clips of `body`'s chain
+/// (`head_unsafe_nodes_in_chain` and `head_rest_turns_in_chain`).
+pub(crate) fn head_rigid_in_chain(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    game: Game,
+    body: &ModelIr,
+    head: &ModelIr,
+) -> Result<HeadRigid, String> {
+    Ok(HeadRigid {
+        unsafe_nodes: head_unsafe_nodes_in_chain(cache, resolver, game, body, head)?,
+        rest_turns: head_rest_turns_in_chain(cache, resolver, game, body, head)?,
+    })
 }
 
 /// Union of `unsafe_rigid_nodes_cached` for `head` against every supermodel in
@@ -4963,19 +5197,13 @@ fn head_unsafe_nodes_in_chain(
     head: &ModelIr,
 ) -> Result<Option<Arc<std::collections::HashSet<String>>>, String> {
     let mut combined: Option<std::collections::HashSet<String>> = None;
-    let mut seen = vec![body.name.to_ascii_lowercase()];
-    let mut next = next_supermodel(body, &mut seen);
-    while let Some(super_name) = next {
-        let Some(parent) = cached(cache, resolver, &super_name)? else {
-            break;
-        };
-        if let Some(nodes) = unsafe_rigid_nodes_cached(game, head, &parent) {
+    for_each_supermodel(cache, resolver, body, |parent| {
+        if let Some(nodes) = unsafe_rigid_nodes_cached(game, head, parent) {
             combined
                 .get_or_insert_with(std::collections::HashSet::new)
                 .extend(nodes.iter().cloned());
         }
-        next = next_supermodel(&parent, &mut seen);
-    }
+    })?;
     Ok(combined.map(Arc::new))
 }
 

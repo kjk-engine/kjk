@@ -649,7 +649,7 @@ fn slots_fitted() -> Checks {
         made(&mut state, "lens"),
         made(&mut state, "lens_rare"),
     );
-    let fitted = state.fit(&catalog, &mut out, saber, part, None);
+    let fitted = state.fit(&catalog, &mut out, saber, part, None, &rules::DEFAULTS);
     let held = state.items.get(&saber).cloned();
     let attack = held.as_ref().and_then(|held| {
         let facts = catalog.get("pistol")?;
@@ -665,7 +665,7 @@ fn slots_fitted() -> Checks {
                 )
             })
     });
-    let refused = state.fit(&catalog, &mut out, saber, rare, None);
+    let refused = state.fit(&catalog, &mut out, saber, rare, None, &rules::DEFAULTS);
     let out_again = state.unfit(&catalog, &mut out, saber, 3);
     let back = state
         .carried(PARTY)

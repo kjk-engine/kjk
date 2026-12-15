@@ -1415,27 +1415,29 @@ fn answer(
         {
             input.pick = Some(Pick::Skip);
             // A skip the world will take stops the line's voice now, not
-            // when the next line arrives (`show`).
+            // when the next line arrives (`show`). One it will not hear (a
+            // conversation this seat only watches, or one a script has
+            // paused while its camera moves) or will not let end the line
+            // (an unskippable line) leaves the voice playing: the line
+            // plays out as it would have.
             let skip_after_ms = rules
                 .as_deref()
                 .map_or(rules::DEFAULTS.dialogue.lines.skip_after_ms, |rules| {
                     rules.0.dialogue.lines.skip_after_ms
                 });
-            let ends = swap
-                .as_deref()
-                .and_then(|swap| swap.level.scripts())
-                .is_some_and(|library| {
-                    sim::script::dialogue::skip_ends_line(
-                        library,
-                        talk,
-                        snapshot.time_ms,
-                        skip_after_ms,
-                    )
-                });
-            let may_skip = snapshot
-                .talk_for(own.0)
-                .is_some_and(|mine| mine.id == talk.id);
-            if may_skip && ends {
+            let ends = snapshot.hears_skip(own.0, talk)
+                && swap
+                    .as_deref()
+                    .and_then(|swap| swap.level.scripts())
+                    .is_some_and(|library| {
+                        sim::script::dialogue::skip_ends_line(
+                            library,
+                            talk,
+                            snapshot.time_ms,
+                            skip_after_ms,
+                        )
+                    });
+            if ends {
                 input.skipped = Some((talk.id, talk.entry, talk.shown_ms));
             }
             take(&mut swallowed);

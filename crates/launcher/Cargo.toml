@@ -79,7 +79,7 @@ sha2 = { version = "0.10", optional = true }
 embed-resource = "3.0.12"
 
 [features]
-default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "steam", "wasm-mods"]
+default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
 # Headless playthrough and campaign chain verification (`kjk chain`,
 # `kjk playthrough`) without compiling the layers' probe code.
 checks = ["game/checks"]
@@ -112,6 +112,8 @@ probes = [
 editor_tools = ["collision/audit"]
 # Hosting and joining through Steam (`game/steam`); off, by address only.
 steam = ["game/steam"]
+# Hosting and joining by short room code (`game/relay`: STUN UDP hole-punching).
+relay = ["game/relay"]
 # DLSS as an anti-aliasing choice (`game/dlss`); needs NVIDIA's SDK to build.
 dlss = ["game/dlss"]
 # WASM mods (`game/wasm-mods`, docs/WASM.md). The players' build has it

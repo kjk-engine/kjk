@@ -14,7 +14,7 @@
 //! - Dynamic-only combat bounce GI (lightsabers, blasters, explosions) in C0, gated by CPU combat bounds
 //! - Clamped Chebyshev radial visibility moments & automatic probe relocation
 //!
-//! Only registered and compiled when `RayStructures` is available (non-Metal HW RT GPUs).
+//! Only registered and compiled when `RayStructures` is available (HW RT GPUs).
 //! Controlled via `KJK_RTGI=off` (or `KJK_RT=off`), `KJK_RTGI_STRENGTH=<f32>`,
 //! and `KJK_RTGI_DEBUG=1|2`.
 

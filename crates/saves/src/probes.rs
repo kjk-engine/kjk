@@ -3,6 +3,10 @@
 use super::*;
 use sim::probe::check;
 
+mod flags;
+mod objects;
+mod schema_2;
+
 /// A refusal case: its name, the refusal expected, the change made.
 type Case<'a> = (
     &'static str,
@@ -235,13 +239,18 @@ pub fn refusal_probes() -> Vec<(&'static str, Result<String, String>)> {
 /// - a story without hints starts each at its first row;
 /// - a new game starts every hint at its first row with no module visited;
 /// - the hint rows go down their columns and start over at a blank cell,
-///   and KOTOR 2's planets keep their own rows.
+///   and KOTOR 2's planets keep their own rows;
+/// - what story schema 2 added is kept, restored and read from a story of
+///   schema 1 (`schema_2`);
+/// - the flags scripts set on creatures and characters are kept, restored
+///   where kjk keeps each one, and read as none from a story without them
+///   (`flags`).
 pub fn story_probes() -> sim::probe::Checks {
     let (level, save) = sim::fixtures::kitchen_sink();
     let story = Story::of(&save, &level);
     let root = std::env::temp_dir().join(format!("kjk-save-story-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let checks = vec![
+    let mut checks = vec![
         ("story_of_sink", of_sink(&story)),
         ("story_roster_module", roster_module(&level, &save)),
         ("story_companions_items", companions_items(&level, &save)),
@@ -290,6 +299,9 @@ pub fn story_probes() -> sim::probe::Checks {
             scales_creatures_by_pc_level(),
         ),
     ];
+    checks.extend(schema_2::checks());
+    checks.extend(objects::checks());
+    checks.extend(flags::checks());
     let _ = std::fs::remove_dir_all(&root);
     checks
 }
@@ -595,6 +607,20 @@ fn companions_items(level: &sim::Level, save: &sim::Save) -> Result<String, Stri
     check(missing.is_empty(), format!("missing: {missing:?}"))
 }
 
+/// `world`, of `level`, as a save of it has it.
+fn saved(world: &mut sim::SimWorld, level: &sim::Level) -> sim::Save {
+    sim::Save {
+        hz: sim::TICK_HZ,
+        level: level.id(),
+        snapshot: world.snapshot(),
+        script: world.script_state().clone(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
+    }
+}
+
 /// What a round trip leaves out of the comparison: what it is, why it
 /// cannot come back, and the change that blanks it in both stories.
 type Exclusion = (&'static str, &'static str, fn(&mut Story));
@@ -610,17 +636,7 @@ fn round_trip(
     lost: &[&str],
 ) -> Result<String, String> {
     let (mut world, said) = story.restore(level, 1, &|_| None)?;
-    let again = sim::Save {
-        hz: sim::TICK_HZ,
-        level: level.id(),
-        snapshot: world.snapshot(),
-        script: world.script_state().clone(),
-        stances: world.stance_ids(),
-        power_labels: world.power_labels(),
-        feat_labels: world.feat_labels(),
-        mods: world.saved_mods(),
-    };
-    let (mut before, mut after) = (story.clone(), Story::of(&again, level));
+    let (mut before, mut after) = (story.clone(), Story::of(&saved(&mut world, level), level));
     for (_, _, blank) in excluded {
         blank(&mut before);
         blank(&mut after);
@@ -631,10 +647,21 @@ fn round_trip(
         .filter(|words| !said.iter().any(|line| line.contains(**words)))
         .collect();
     let named: Vec<&str> = excluded.iter().map(|(what, _, _)| *what).collect();
+    // The modules kept otherwise, as written before and after, to show
+    // where a difference in "visited" is.
+    let mut modules = Vec::new();
+    if differ.contains(&"visited") {
+        let names: std::collections::BTreeSet<&String> =
+            before.visited.keys().chain(after.visited.keys()).collect();
+        let both = names
+            .into_iter()
+            .map(|name| (name, before.visited.get(name), after.visited.get(name)));
+        modules.extend(both.filter(|(_, was, is)| was != is));
+    }
     check(
         differ.is_empty() && off <= story::PLACE_SLACK_M && unsaid.is_empty(),
         format!(
-            "differ {differ:?}, place {off:.2} m off, lost {said:?}, unsaid {unsaid:?}, excluded {named:?}"
+            "differ {differ:?}, place {off:.2} m off, lost {said:?}, unsaid {unsaid:?}, excluded {named:?}, modules apart {modules:?}"
         ),
     )
 }
@@ -761,8 +788,8 @@ fn restores_items_elsewhere(level: &sim::Level, save: &sim::Save) -> Result<Stri
 
 /// An item with every field set to something other than a default comes
 /// back from its story entry as it was, on an item made from its template,
-/// but for the holder and `infinite`, which the story leaves out on
-/// purpose. A field `Item` gains and the story misses shows here.
+/// but for the holder, which the story leaves out on purpose. A field
+/// `Item` gains and the story misses shows here.
 fn item_carries_every_field() -> Result<String, String> {
     use sim::inventory::Item;
     let item = Item {
@@ -794,11 +821,7 @@ fn item_carries_every_field() -> Result<String, String> {
         fitted: Vec::new(),
     };
     story::StoryItem::of(&item).apply(&mut made);
-    let expected = Item {
-        holder: 9,
-        infinite: false,
-        ..item
-    };
+    let expected = Item { holder: 9, ..item };
     check(
         made == expected,
         format!("restored {made:?}, expected {expected:?}"),

@@ -210,6 +210,9 @@ const SLOTS: [(&str, &str, &str, u32, u32, u8); 11] = [
     ),
 ];
 
+/// KOTOR's slashed circle, the icon of a slot's "None" row.
+const NONE_ICON: &str = "inone";
+
 /// The icon an empty slot shows for `me`: `i` and the slot's name, with a
 /// `d` between them for a droid.
 fn empty_icon(me: &CharacterView, name: &str) -> String {
@@ -267,6 +270,12 @@ pub struct Equip {
     /// The slot looked at (its button and number), and the row chosen.
     slot: Option<(&'static str, u8)>,
     chosen: Option<usize>,
+    /// The slot whose button last had the focus (under the pointer or the
+    /// pad's cursor): while no slot is chosen, its name shows in the bar
+    /// above the list and the list shows what it can equip, as KOTOR 2's
+    /// equip screen does. It stays when the focus leaves the slots, so the
+    /// list can be scrolled.
+    looked: Option<(&'static str, u8)>,
     /// The row the list's cursor is on: described while none is chosen.
     pointed: usize,
     /// The headgear eye has the focus: its tip shows.
@@ -347,9 +356,18 @@ impl Equip {
     /// With KOTOR 2's feedback option "Hide Unequippable" on, the items the
     /// member may not wear are left out instead of drawn red.
     fn listed(&self, me: &CharacterView, vm: &ViewModel) -> Vec<Listed> {
-        let Some((_, slot)) = self.slot else {
-            return Vec::new();
-        };
+        self.slot
+            .map_or_else(Vec::new, |(_, slot)| Equip::fits(slot, me, vm))
+    }
+
+    /// The slot whose list and name show: the one chosen, else the one
+    /// last looked at.
+    fn shown(&self) -> Option<(&'static str, u8)> {
+        self.slot.or(self.looked)
+    }
+
+    /// `slot`'s list (`listed`).
+    fn fits(slot: u8, me: &CharacterView, vm: &ViewModel) -> Vec<Listed> {
         let hide = crate::feedback::on(&vm.settings, crate::feedback::HIDE_UNEQUIPPABLE);
         let worn = me.worn.iter().find(|(at, _)| *at == slot);
         let fitting = me.owned.iter().filter(|owned| {
@@ -377,6 +395,7 @@ impl Equip {
 impl Page for Equip {
     const NAME: &'static str = "equip";
     const LAYOUT: &'static str = "equip";
+    const ITEM_LISTS: &'static [&'static str] = &["LB_ITEMS"];
 
     /// Escape (a pad's B) with a slot's list open goes back to the slots, as
     /// the page's Back button does, and does not close the menu.
@@ -466,24 +485,32 @@ impl Page for Equip {
                 Some((_, hidden)) => image(Some(crate::icons::eye_texture(!hidden))),
                 None => hidden(),
             },
+            // The slot chosen or looked at, as KOTOR 2 names the slot under
+            // the pointer.
             "LBL_SLOTNAME" => ControlState {
-                strref: self.slot.and_then(|(slot, _)| slot_name(&me, slot)),
+                strref: self.shown().and_then(|(slot, _)| slot_name(&me, slot)),
                 skin_strref: true,
-                text: self.slot.is_none().then(Vec::new),
+                text: self.shown().is_none().then(Vec::new),
                 ..ControlState::default()
             },
-            "LB_ITEMS" if self.slot.is_some() => {
+            // The slot's list, also while it is only looked at (none
+            // chosen): KOTOR 2 lists what the slot under the pointer can
+            // equip, never the whole inventory.
+            "LB_ITEMS" => {
+                let Some((_, slot)) = self.shown() else {
+                    return rows(&[], None);
+                };
+                // KOTOR's slashed circle beside "None".
                 let none = Entry {
                     name: b"None".to_vec(),
+                    icon: Some(NONE_ICON.into()),
                     ..Entry::default()
                 };
-                let slot = self.slot.map_or(u8::MAX, |(_, slot)| slot);
                 // In red, as both games' `CSWGuiInGameItemEntry::SetCanUse`
                 // draws one the member may not wear, or (K1's) an off hand's
                 // that does not go with its main hand's weapon.
                 let refused = |owned: &Owned| why_red(&me, slot, owned).is_some();
-                let (entries, red): (Vec<Entry>, Vec<bool>) = self
-                    .listed(&me, vm)
+                let (entries, red): (Vec<Entry>, Vec<bool>) = Equip::fits(slot, &me, vm)
                     .into_iter()
                     .map(|row| match row {
                         Listed::Carried(owned) => (owned.entry.clone(), refused(&owned)),
@@ -495,7 +522,8 @@ impl Page for Equip {
                         Listed::Off => (none.clone(), false),
                     })
                     .unzip();
-                let mut state = rows(&entries, self.chosen);
+                let chosen = self.slot.and(self.chosen);
+                let mut state = rows(&entries, chosen);
                 if let Some(list) = state.list.as_mut() {
                     // The worn row's mark goes on a line of its own; the
                     // rows are still chosen.
@@ -506,11 +534,6 @@ impl Page for Equip {
                     }
                 }
                 state
-            }
-            "LB_ITEMS" => {
-                let entries: Vec<Entry> =
-                    me.owned.iter().map(|owned| owned.entry.clone()).collect();
-                rows(&entries, None)
             }
             "LB_DESC" | "LBL_CANTEQUIP" | "BTN_PREVNPC" | "BTN_NEXTNPC" => hidden(),
             "BTN_SWAPWEAPONS" => enabled(dresses(vm)),
@@ -613,8 +636,20 @@ impl Page for Equip {
         (list == "LB_ITEMS").then_some("BTN_EQUIP")
     }
 
+    /// In a slot's list, a pad's A wears the item it is on, as X does.
+    fn activates_primary(&self, list: &str) -> bool {
+        list == "LB_ITEMS" && self.slot.is_some()
+    }
+
+    /// On the slots, with no slot's list open, a pad's X switches weapons
+    /// (`BTN_SWAPWEAPONS`). In a slot's list X wears the item, as A does.
+    fn pad_x(&self) -> Option<&str> {
+        self.slot.is_none().then_some("BTN_SWAPWEAPONS")
+    }
+
+    /// Each slot's list opens at its top, whether chosen or looked at.
     fn lists_anew(&mut self) -> bool {
-        let slot = self.slot.map(|(_, slot)| slot);
+        let slot = self.shown().map(|(_, slot)| slot);
         std::mem::replace(&mut self.cursor_in, slot) != slot
     }
 
@@ -629,6 +664,9 @@ impl Page for Equip {
 
     fn focused(&mut self, tag: &str, _: &ViewModel) {
         self.eye_focused = tag == EYE;
+        if let Some((_, button, .., slot)) = SLOTS.iter().find(|(_, button, ..)| *button == tag) {
+            self.looked = Some((button, *slot));
+        }
     }
 
     fn left(&mut self, tag: &str) {
@@ -771,6 +809,7 @@ impl Page for Inventory {
 
     const NAME: &'static str = "inventory";
     const LAYOUT: &'static str = "inventory";
+    const ITEM_LISTS: &'static [&'static str] = &["LB_ITEMS"];
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let me = character(vm);

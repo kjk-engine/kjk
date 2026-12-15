@@ -328,13 +328,14 @@ fn wheeled_description() -> Vec<Option<(f32, f32)>> {
         pointer: Some([320.0 + 50.0, 120.0 + 50.0]),
         ..keys(&[])
     };
-    // The bar's thumb: the quad 2 in from the bar's left (`paint::scrollbar`).
+    // The bar's thumb: the bar is drawn 8 wide in its place 10 wide, and the
+    // thumb stands 2 in from the bar's left, 4 wide (`paint::bar_parts`).
     let thumb = |frame: crate::screen::Frame| {
         frame
             .layers
             .iter()
             .flat_map(|layer| &layer.quads)
-            .find(|quad| quad.rect[0] == 102.0 && quad.rect[2] == 6.0)
+            .find(|quad| (quad.rect[0] - 103.0).abs() < 1e-3 && (quad.rect[2] - 4.0).abs() < 1e-3)
             .map(|quad| (quad.rect[1], quad.rect[1] + quad.rect[3]))
     };
     [0.0, -1.0, -500.0]

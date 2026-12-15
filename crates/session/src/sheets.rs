@@ -1286,7 +1286,7 @@ fn in_triangle(triangle: &[[f32; 2]; 3], point: [f32; 2]) -> bool {
 /// The table has no column for the player's own faction (row 0), so how a
 /// faction regards the player is how the player regards it (the player's
 /// row), and the player regards itself as friendly.
-fn repute(tables: &mut Tables) -> Repute {
+pub(crate) fn repute(tables: &mut Tables) -> Repute {
     let Some(table) = tables.table("repute") else {
         return Repute::default();
     };

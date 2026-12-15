@@ -153,6 +153,11 @@ pub struct ItemLook {
     /// What a character needs to use it, under a heading each
     /// (`requirements`), which its description lists before its stats.
     pub requirements: Vec<Requirements>,
+    /// The requirements of an item whose own description lists none
+    /// (`NO_REQUIREMENTS`), such as a lightsaber crystal's. The lightsaber
+    /// it is fitted to lists them (`ItemLook::requirements_when_fitted`).
+    /// Empty for every other item.
+    pub unlisted_requirements: Vec<Requirements>,
     /// What it does, a line each (`stats`): its base damage or defence,
     /// then its properties, each in force or not by its upgrade
     /// (`ItemLook::in_force`).
@@ -222,6 +227,47 @@ impl Requirements {
         }
         out
     }
+}
+
+/// An item's requirements `own` with those of the upgrades fitted to it
+/// (`fitted`, KOTOR 2's upgrade items) added under the same headings. A
+/// line already listed is not repeated, and the headings keep the games'
+/// order (`order`, the headings as written). An upgrade's line that comes
+/// with an `upgrade.2da` row of its own is left out, because a fitted
+/// upgrade item has no upgrades fitted to it.
+pub fn with_fitted_requirements<'a>(
+    own: &[Requirements],
+    fitted: impl IntoIterator<Item = &'a Requirements>,
+    order: &[Vec<u8>],
+) -> Vec<Requirements> {
+    let mut out = own.to_vec();
+    for section in fitted {
+        let lines = section.lines.iter().filter(|line| line.upgrade.is_none());
+        let at = match out.iter().position(|mine| mine.heading == section.heading) {
+            Some(at) => at,
+            None => {
+                out.push(Requirements {
+                    heading: section.heading.clone(),
+                    lines: Vec::new(),
+                });
+                out.len() - 1
+            }
+        };
+        for line in lines {
+            if !out[at].lines.iter().any(|mine| mine.line == line.line) {
+                out[at].lines.push(line.clone());
+            }
+        }
+    }
+    out.retain(|section| !section.lines.is_empty());
+    let rank = |heading: &[u8]| {
+        order
+            .iter()
+            .position(|known| known == heading)
+            .unwrap_or(order.len())
+    };
+    out.sort_by_key(|section| rank(&section.heading));
+    out
 }
 
 /// The `upgrade.2da` row an item property comes with (its `UpgradeType`),
@@ -306,6 +352,15 @@ pub fn fitted_row(fitted: u32, row: u8) -> bool {
 }
 
 impl ItemLook {
+    /// What a character needs to use the item this upgrade is fitted to,
+    /// listed or not in the upgrade's own description.
+    pub fn requirements_when_fitted(&self) -> &[Requirements] {
+        match self.requirements.is_empty() {
+            true => &self.unlisted_requirements,
+            false => &self.requirements,
+        }
+    }
+
     /// Its stats in force with the upgrades `fitted` (bits, as
     /// `sim::inventory::Item::upgrades`) besides its template's own, as
     /// `session::items` has them (`sim::inventory::has_upgrade`).
@@ -2102,11 +2157,12 @@ impl GuiAssets {
         } else {
             ItemKind::Misc
         };
-        let requirements = if item_type.is_some_and(|kind| NO_REQUIREMENTS.contains(&kind)) {
-            Vec::new()
-        } else {
-            self.requirements(base, properties)
-        };
+        let (requirements, unlisted_requirements) =
+            if item_type.is_some_and(|kind| NO_REQUIREMENTS.contains(&kind)) {
+                (Vec::new(), self.requirements(base, properties))
+            } else {
+                (self.requirements(base, properties), Vec::new())
+            };
         let stats = self.stats(base, properties);
         let critical = base.and_then(|row| self.critical(row));
         let edges = self.edges(properties);
@@ -2117,6 +2173,7 @@ impl GuiAssets {
             cost: root.uint("Cost").unwrap_or(0),
             description,
             requirements,
+            unlisted_requirements,
             stats,
             critical,
             edges,
@@ -2128,6 +2185,21 @@ impl GuiAssets {
             base_item: base.and_then(|row| u16::try_from(row).ok()).unwrap_or(0),
             plot: root.int("Plot").is_some_and(|plot| plot != 0),
         })
+    }
+
+    /// The headings of an item's requirements as this game writes them, in
+    /// the order its descriptions list them (`with_fitted_requirements`).
+    pub fn requirement_headings(&mut self) -> Vec<Vec<u8>> {
+        [
+            ATTRIBUTES_REQUIRED,
+            FEATS_REQUIRED,
+            GENDER_REQUIRED,
+            RACE_REQUIRED,
+            USEABLE_BY,
+        ]
+        .into_iter()
+        .filter_map(|heading| self.text(Source::Campaign, heading))
+        .collect()
     }
 
     /// The `itempropdef.2da` rows this game's item descriptions list among

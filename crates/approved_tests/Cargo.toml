@@ -36,15 +36,21 @@ level_data.workspace = true
 loose = { workspace = true, features = ["probes"] }
 loose_wear.workspace = true
 map_build.workspace = true
+# `vanilla_save_reader` builds Nintendo Switch files (zlib) and zips.
+miniz_oxide.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
 mod_abi.workspace = true
-net = { workspace = true, features = ["probes"] }
+net = { workspace = true, features = ["probes", "relay"] }
 original_find.workspace = true
 patcher.workspace = true
+# `perf_job_areas`: the perf server's area files.
+perf_job.workspace = true
 ragdoll = { workspace = true, features = ["probes"] }
 record.workspace = true
 # `replay_corpus_*`: the replay corpus's tool, without kjk or game data.
 replay_corpus.workspace = true
 rules.workspace = true
+save_import.workspace = true
 saves = { workspace = true, features = ["probes"] }
 script_ncs = { workspace = true, features = ["probes"] }
 serde_json.workspace = true
@@ -146,6 +152,18 @@ required-features = ["wasm"]
 [[test]]
 name = "studio_baselines"
 required-features = ["rig"]
+
+# The look files' weather keys (`game::look_file`), run by hand with
+# `--features rig`, as they read the game's library.
+[[test]]
+name = "look_files"
+required-features = ["rig"]
+
+# The save editor's window for importing saves of the original games: only
+# with the editor's API, like `save_edits`.
+[[test]]
+name = "vanilla_save_window"
+required-features = ["editor"]
 
 [lints]
 workspace = true

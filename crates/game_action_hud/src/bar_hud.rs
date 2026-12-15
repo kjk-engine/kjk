@@ -5,8 +5,8 @@
 
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    BAR, BarUse, HudShown, OwnSeat, PAD_BAR, PresentedSnapshot, Prompts, SceneSwap, Ui, UiStepped,
-    body_sheet, described_row, hud_installed, item_icon,
+    ActiveRules, BAR, BarUse, HudShown, OwnSeat, PAD_BAR, PresentedSnapshot, Prompts, SceneSwap,
+    Ui, UiStepped, body_sheet, described_row, hud_installed, item_icon,
 };
 use sim::combat::{force, items};
 use sim::traps::LaidKit;
@@ -68,6 +68,18 @@ pub const MINE_ICON: &str = "g_i_trapkit001";
 /// The HUD's own stealth toggle picture (`TB_STEALTH`), which the stealth
 /// mode slot shows.
 const STEALTH_ICON: &str = "i_mistealth";
+
+/// The kit the character whose own sheet is `sheet` lays next, as the lay
+/// picks it (`sim::next_mine_kit`), under the session's rule book.
+pub fn laid_kit(
+    snapshot: &sim::Snapshot,
+    level: &sim::Level,
+    sheets: (&sim::combat::Sheet, &sim::combat::Fighter),
+    active: Option<&ActiveRules>,
+) -> Option<sim::traps::LaidKit> {
+    let book = active.map_or(&rules::DEFAULTS, |active| &*active.0);
+    sim::next_mine_kit(&snapshot.goods, level, sheets, snapshot.time_ms, book)
+}
 
 /// What the party has that the bar's slots show: the item each kind's
 /// slot uses now (`chosen`), the kit the next mine lay sets (`mine`), and
@@ -355,6 +367,7 @@ fn show_bar(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
     swap: Option<Res<SceneSwap>>,
+    active_rules: Option<Res<ActiveRules>>,
     prompts: Prompts,
     picking: Option<Res<Picking>>,
     bar_use: Option<Res<BarUse>>,
@@ -376,19 +389,23 @@ fn show_bar(
     let Some((entity, sheet)) = body_sheet(snapshot, own.0, &swap.level) else {
         return;
     };
-    let Some(fighter) = entity.fighter else {
+    let Some(fighter) = entity.fighter.as_ref() else {
         return;
     };
     if want_bar && let Some(ui) = ui.as_deref_mut() {
         let library = swap.level.scripts();
         let (chosen, counts) = chosen_items(
             snapshot,
-            (entity.id, &sheet, &fighter),
+            (entity.id, &sheet, fighter),
             library,
             picking.as_deref(),
         );
-        let mine =
-            library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+        let mine = laid_kit(
+            snapshot,
+            &swap.level,
+            (&sheet, fighter),
+            active_rules.as_deref(),
+        );
         let (now, devices) = with_bar(snapshot, own.0, &swap.level, |means, _| {
             (slots_now(means), means.devices.clone())
         })
@@ -437,7 +454,7 @@ fn show_bar(
             .iter()
             .flatten()
             .filter_map(|content| match content {
-                sim::combat::bar::Content::Feat(line) if lit(*content, &sheet, &fighter) => {
+                sim::combat::bar::Content::Feat(line) if lit(*content, &sheet, fighter) => {
                     Some(format!("{line:?}"))
                 }
                 _ => None,

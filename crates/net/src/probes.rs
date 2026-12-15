@@ -109,7 +109,7 @@ pub type Group = (&'static str, fn() -> Probes);
 
 /// Every group, in the order `all` runs them.
 pub fn groups() -> Vec<Group> {
-    vec![
+    let mut list: Vec<Group> = vec![
         ("wire", wire_probes),
         ("reliable", || reliable(RELIABLE_SECONDS)),
         ("rtt", rtt),
@@ -126,7 +126,10 @@ pub fn groups() -> Vec<Group> {
             crate::session::probes::transport_fix_probes,
         ),
         ("rewinds", crate::session::rewind_probes::probes),
-    ]
+    ];
+    #[cfg(feature = "relay")]
+    list.push(("relay", crate::relay_probes::probes));
+    list
 }
 
 /// Every probe.
