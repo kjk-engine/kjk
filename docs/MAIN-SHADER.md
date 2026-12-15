@@ -55,3 +55,18 @@ The main shader has one variant for each combination of feature switches that th
 `KJK_WIDE_SHADERS=off` draws a look-dev build with one variant per combination, as players' builds do. A wide variant draws the same picture as the variants it replaces. What it costs per frame is not measured: it runs the tests on every pixel, and its opaque surfaces carry `ALPHA_TEST`'s `discard`, which can turn off the early depth test. Frame times are only measured on the specialised variants.
 
 To make another switch soft, it must only change the fragment shader's statements: no pipeline state, no binding and nothing in the prepass. Add it to `SOFT_SWITCHES` and to `OdysseyKey::soft_switches` in the same place, and give it its wide value in `OdysseyKey::widened`.
+
+### Numbers read from a table
+
+In a look-dev build, a float number written in a function of the main shader can be changed without a compile, once the function is armed.
+
+- The first time an edit changes only numbers in a function, the function is armed. That edit compiles the variants that use it, once. From then on, every float number in that function is read from a table on the graphics card, the look-dev values at binding 47 (`lookdev_values` in `odyssey_bindings.wesl`).
+- A later edit that changes only numbers in armed functions writes the new numbers into the table and compiles nothing. The shader reload's log line then says that no pipeline was queued, and the program says which function's numbers it wrote.
+- An edit that changes numbers and code in one save compiles what the code changed, and writes the numbers of the armed functions. An armed function whose code changes is compiled again and armed with its new numbers.
+- Numbers in a `const` declaration or in a `const_assert` stay in the text, because WGSL needs their values as it compiles. So do whole numbers, and every number outside a function, such as a module's `const`. An edit of one of those compiles as before.
+- The armed functions are kept in a file in the build folder (`target/lookdev/armed-<folder>.txt`, one for each shader folder). A restarted program arms them again before it first compiles the shader, so the first number edit after a restart compiles nothing either.
+- The table holds 16,384 numbers. When it is full, a function is no longer armed, and the log says so. A restart empties it, keeping only the functions in the file.
+
+An armed function reads each number from a buffer, so its compiled code is slower, and Metal takes longer to make its pipeline. That is why only the functions that are edited are armed, and not every function.
+
+The code is in `crates/game/src/lookdev.rs` (`shader_edited`) and in `third_party/bevy_shader/src/lookdev.rs` (`arm`, `numbers_of`). The shader cache compares an armed function's text with its numbers masked (`third_party/bevy_shader/src/declarations.rs`), so an edit of its numbers alone changes no declaration.

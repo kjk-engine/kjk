@@ -523,3 +523,7 @@ struct RtDirectGrid {
 const MAX_LIGHTS: u32 = 32u;
 const TILE_MASK_WORDS: u32 = 144u;
 const ANIMATED_SLOTS: u32 = 1024u;
+
+// In a look-dev build, the look-dev values (`lookdev.rs`): the numbers of the
+// functions whose numbers are read from a table, after the spare values.
+@if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(47) var<storage, read> lookdev_values: array<f32>;

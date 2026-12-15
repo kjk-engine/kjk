@@ -188,9 +188,14 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    passes through them before WESL reads it. An `@if` on a statement that
    names a soft switch becomes an ordinary `if` that tests the switch at
    run time (`docs/MAIN-SHADER.md`, "In a look-dev build"). The text is
-   changed in place, so every line keeps its number. Its tests run with
-   `cargo test -p bevy_shader --lib`, which builds the module without the
-   feature.
+   changed in place, so every line keeps its number. The float numbers of
+   the functions the program arms (`lookdev::arm`) are read from a table,
+   and `declarations.rs` compares an armed function's text with its numbers
+   masked, so an edit of those numbers alone queues no pipeline. In a
+   look-dev build a module's declarations are read as it loads, so that a
+   function armed by its first edit counts as changed by that edit. Its
+   tests run with `cargo test -p bevy_shader --lib`, which builds the
+   module without the feature.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports

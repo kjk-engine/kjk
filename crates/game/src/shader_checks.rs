@@ -574,6 +574,10 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
             continue;
         }
         bevy::render::render_resource::note_shader_file(name, written);
+        #[cfg(feature = "disk-shaders")]
+        if let Some(old) = lock(&IN_USE).get(name.as_str()) {
+            crate::lookdev::shader_edited(name, old, &source);
+        }
         replace(&mut shaders, name, &source);
         lock(&IN_USE).insert(name.clone(), source);
         info!("KJK_SHADER_DIR: {name} changed and is compiled again");
