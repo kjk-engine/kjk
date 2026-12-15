@@ -13,7 +13,7 @@
 //! point of it. The panel then shows the light of the floor around it. The
 //! mesh takes the light as its vertex colour, as a placeable that the bake
 //! lit does (`placeable_light`), and the shader reads it in place of the
-//! probes (`odyssey.wesl`'s `VERTEX_LIGHT`). A mesh that is not in the plane
+//! probes (`odyssey_bindings.wesl`'s `VERTEX_LIGHT`). A mesh that is not in the plane
 //! of any lightmapped surface, a lamp hung in the air, keeps its light as
 //! it was. An area whose bake asks for its unlit rooms to be dark
 //! (`AreaLight::dark_unlit`, Nar Shaddaa's tunnels) is left out.
@@ -43,7 +43,7 @@ const REACH: f32 = 20.0;
 /// take the light. The rest take the mean of the others.
 const FOUND_SHARE: f32 = 0.75;
 /// The shader shows a lightmap stored as 8 bits at twice its level, and a
-/// `.klm` one at its level (`odyssey.wesl`'s `BAKED_GAIN`). A vertex's
+/// `.klm` one at its level (`odyssey_bindings.wesl`'s `BAKED_GAIN`). A vertex's
 /// light is stored as the 8-bit lightmaps are.
 const BAKED_GAIN: f32 = 2.0;
 

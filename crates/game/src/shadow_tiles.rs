@@ -3,7 +3,7 @@
 //! the lamps and the sun that light them most (`shadows::tile_lights`). The
 //! placeables get kept tiles under the area's lamps and sun that light them
 //! most (`shadows::kept_lights`). The surface shader reads a tile instead of
-//! tracing a character's capsules or a placeable's box (`odyssey.wesl`'s
+//! tracing a character's capsules or a placeable's box (`odyssey_shadows.wesl`'s
 //! `tile_visibility`). A tile is drawn from the caster's own meshes, so a
 //! character's shadow has hands, a weapon and a robe, and a plant's has
 //! leaves.
