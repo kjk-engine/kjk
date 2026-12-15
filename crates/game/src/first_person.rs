@@ -15,7 +15,7 @@
 //! (`FirstPerson::eye`). So the gun cannot move against the view.
 //!
 //! What of the own body stands near the eye is cut away as it is drawn for
-//! the eye (`NEAR_CUT_TAG`, `odyssey.wesl` `near_cut`): its armour, its
+//! the eye (`NEAR_CUT_TAG`, `odyssey_light_list.wesl` `near_cut`): its armour, its
 //! robe, its shoulders, a hood and anything else at the head. The weapons it
 //! holds are not cut. Its shadow is whole, and other players see the whole
 //! body.
@@ -197,7 +197,7 @@ pub(crate) struct UnseenMesh;
 
 /// The bit of a mesh's `MeshTag` that marks a mesh of the own body looked
 /// through (`near_cut_tags`). The shaders cut away what of such a mesh
-/// stands near the eye (`odyssey.wesl` and `odyssey_prepass.wesl`,
+/// stands near the eye (`odyssey_light_list.wesl` and `odyssey_prepass.wesl`,
 /// `near_cut`). Everything within 13 cm of the eye is cut, which takes a
 /// hood, a collar and the armour round the neck. Within 22 cm, everything
 /// more than 55° off the way the eye looks is cut as well. That reaches the

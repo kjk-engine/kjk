@@ -95,7 +95,7 @@ impl<'a> SceneProp<'a> {
 const PROP_GLOW: f32 = 0.45;
 
 /// How much stronger a baked lightmap shows than it is stored
-/// (`BAKED_GAIN` in `odyssey.wesl`).
+/// (`BAKED_GAIN` in `odyssey_bindings.wesl`).
 const BAKED_GAIN: f32 = 2.0;
 
 /// How far over the floor (metres) a prop's light is read: where the light

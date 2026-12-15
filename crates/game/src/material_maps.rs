@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 
 /// What a material with maps reads besides `OdysseyParams`
-/// (`odyssey.wesl`'s `MapParams`).
+/// (`odyssey_bindings.wesl`'s `MapParams`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct MapParams {
     /// x: how bright the glow map is, 0 without one. y: the height map's
