@@ -160,7 +160,9 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
         copy_release(&release, &started)?;
     }
     let plists = dev.join("plists");
-    write_plists(&plists)?;
+    if cfg!(target_os = "macos") {
+        write_plists(&plists)?;
+    }
     let name = if package[1] == "studio" {
         "kjk-studio"
     } else {
