@@ -746,16 +746,12 @@ impl Flora {
         })
     }
 
-    /// The flora of the file text `text`, for tests.
-    #[cfg(test)]
-    pub fn parse_for_test(text: &str, density: f32) -> Result<Flora, String> {
+    /// The flora of the file text `text`, as if read from `file` under
+    /// `root`, without following `same_as`.
+    #[doc(hidden)]
+    pub fn parse(root: &Path, file: PathBuf, text: &str, density: f32) -> Result<Flora, String> {
         let parsed: FileToml = toml::from_str(text).map_err(|e| e.to_string())?;
-        Flora::from_toml(
-            Path::new("/r"),
-            PathBuf::from("/r/flora/test.toml"),
-            parsed,
-            density,
-        )
+        Flora::from_toml(root, file, parsed, density)
     }
 
     /// Whether any layer grows beside the walkmesh.
@@ -920,156 +916,5 @@ impl Layer {
                 NONE
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const FILE: &str = r#"
-sheet = "grass/test/flora.png"
-vars = ["pathy = 1 - smooth(0.4, 2.2, path)"]
-
-[[kinds]]
-name = "grass"
-cell = 0
-carpet = true
-
-[[kinds]]
-name = "trampled"
-cell = 6
-
-[[kinds]]
-name = "fern"
-cell = 2
-scale = 1.6
-
-[[layers]]
-name = "base"
-height = "feet"
-density = { normal = 1.5 }
-pick = "first"
-grow = [
-  { kind = "trampled", when = "pathy" },
-  { kind = "grass", when = "1" },
-]
-
-[[layers]]
-name = "mid"
-height = "head"
-density = { normal = 0.5, dense = 0.75 }
-pick = "strongest"
-cover = "strongest * (1 - pathy)"
-grow = [{ kind = "fern", when = "1 - smooth(0.2, 0.5, light)" }]
-clear_m = 2
-"#;
-
-    fn flora(density: f32) -> Flora {
-        let parsed: FileToml = toml::from_str(FILE).unwrap();
-        Flora::from_toml(
-            Path::new("/r"),
-            PathBuf::from("/r/flora/x.toml"),
-            parsed,
-            density,
-        )
-        .unwrap()
-    }
-
-    fn place(path: f32, light: f32, i: usize) -> Place {
-        let mut measures = [12.0; MEASURES.len()];
-        measures[2] = path;
-        measures[3] = 1.0;
-        measures[4] = light;
-        Place {
-            measures,
-            at: [(i % 100) as f32 * 0.37, (i / 100) as f32 * 0.41, 0.0],
-            barred: false,
-        }
-    }
-
-    #[test]
-    fn a_file_reads_with_its_densities() {
-        let f = flora(1.0);
-        assert_eq!(f.sheet, PathBuf::from("/r/grass/test/flora.png"));
-        assert_eq!(f.layers[0].count, 1.5);
-        assert_eq!(f.layers[1].count, 0.5);
-        assert_eq!(flora(2.0).layers[0].count, 3.0);
-        assert_eq!(flora(2.0).layers[1].count, 0.75);
-        assert_eq!(flora(4.0).layers[1].count, 2.0);
-    }
-
-    #[test]
-    fn first_pick_takes_paths_then_grass() {
-        let f = flora(1.0);
-        let base = &f.layers[0];
-        assert!((0..1000).all(|i| base.choose(&place(12.0, 0.5, i)) == 0));
-        assert!((0..1000).all(|i| base.choose(&place(0.0, 0.5, i)) == 1));
-    }
-
-    #[test]
-    fn strongest_pick_grows_in_shade_and_not_on_paths() {
-        let f = flora(1.0);
-        let mid = &f.layers[1];
-        assert!((0..1000).all(|i| mid.choose(&place(12.0, 0.9, i)) == NONE));
-        assert!((0..1000).all(|i| mid.choose(&place(12.0, 0.0, i)) == 2));
-        assert!((0..1000).all(|i| mid.choose(&place(0.0, 0.0, i)) == NONE));
-        let mut barred = place(12.0, 0.0, 0);
-        barred.barred = true;
-        assert_eq!(mid.choose(&barred), NONE);
-    }
-
-    #[test]
-    fn shading_comes_from_the_kind_then_the_file_then_the_default() {
-        let text = FILE
-            .replace(
-                "vars = [\"pathy",
-                "shading = { occlusion = 0.7, tips = 0.3 }\nvars = [\"pathy",
-            )
-            .replace(
-                "scale = 1.6\n",
-                "scale = 1.6\nshading = { tips = 0.05, round = 0.9 }\n",
-            );
-        let f = Flora::parse_for_test(&text, 1.0).unwrap();
-        let grass = f.kinds[0].shading;
-        assert_eq!(grass.occlusion, 0.7);
-        assert_eq!(grass.tips, 0.3);
-        assert_eq!(grass.round, Shading::default().round);
-        let fern = f.kinds[2].shading;
-        assert_eq!(fern.occlusion, 0.7);
-        assert_eq!(fern.tips, 0.05);
-        assert_eq!(fern.round, 0.9);
-        assert_eq!(flora(1.0).kinds[0].shading, Shading::default());
-    }
-
-    #[test]
-    fn sway_comes_from_the_kind_then_the_file_then_the_default() {
-        let text = FILE
-            .replace(
-                "vars = [\"pathy",
-                "sway = { bend = 0.2, flutter = 0.03 }\nvars = [\"pathy",
-            )
-            .replace(
-                "scale = 1.6\n",
-                "scale = 1.6\nsway = { flutter = 0.01, speed = 9.0 }\n",
-            );
-        let f = Flora::parse_for_test(&text, 1.0).unwrap();
-        let grass = f.kinds[0].sway;
-        assert_eq!(grass.bend, 0.2);
-        assert_eq!(grass.flutter, 0.03);
-        assert_eq!(grass.lean, Sway::default().lean);
-        let fern = f.kinds[2].sway;
-        assert_eq!(fern.bend, 0.2);
-        assert_eq!(fern.flutter, 0.01);
-        assert_eq!(fern.speed, 4.0, "a speed past 4 a second is cut to 4");
-        assert_eq!(flora(1.0).kinds[0].sway, Sway::default());
-    }
-
-    #[test]
-    fn mistakes_in_a_file_are_named() {
-        let bad = FILE.replace("kind = \"fern\"", "kind = \"palm\"");
-        let parsed: FileToml = toml::from_str(&bad).unwrap();
-        let err = Flora::from_toml(Path::new("/r"), PathBuf::new(), parsed, 1.0).unwrap_err();
-        assert!(err.contains("palm"), "{err}");
     }
 }

@@ -112,32 +112,33 @@ pub fn blank_mesh(count: usize) -> Mesh {
 /// (on its quarter when the shape is quartered), v rising up the plant;
 /// `shade` the blade's own brightness.
 #[derive(Clone, Copy, Debug)]
-struct ShapeVertex {
-    place: Vec3,
-    sway: f32,
-    uv: Vec2,
-    shade: f32,
+#[doc(hidden)]
+pub struct ShapeVertex {
+    pub place: Vec3,
+    pub sway: f32,
+    pub uv: Vec2,
+    pub shade: f32,
     /// On a card that lies on the ground (the flora's `carpet_cell`).
-    ground: bool,
+    pub ground: bool,
     /// On the card that lies across the plant, showing it from above (the
     /// kind's `top_cell`).
-    top: bool,
+    pub top: bool,
     /// A real mesh's own normal, in the template's space (Z up).
-    normal: Option<Vec3>,
+    pub normal: Option<Vec3>,
     /// The frond or leaf of a real mesh it belongs to (`find_fronds`): x a
     /// number from 0 to 1 that the frond's vertices share, y how much of
     /// the frond's turn it takes (0 at its root, 1 at its tip; 1 on a stiff
     /// blade, which turns about its stalk), z how much it flutters
     /// (0 to 1), w how far along the frond it is (0 its root, 1 its
     /// farthest point). All 0 on cards and blades.
-    frond: Vec4,
+    pub frond: Vec4,
     /// The root of its frond, in the same space as `place`.
-    root: Vec3,
+    pub root: Vec3,
     /// On a stiff blade (a floating part), the point of its stem it hangs
     /// from, in the same space as `place`, and the share of the frond's
     /// turn that point takes. The blade then follows that point and rocks
     /// about it. `None` elsewhere.
-    stalk: Option<(Vec3, f32)>,
+    pub stalk: Option<(Vec3, f32)>,
 }
 
 /// The shapes a tuft can take and how they are drawn.
@@ -805,7 +806,8 @@ const FROND_STEPS: usize = 8;
 /// about it as one piece. A vertex flutters the further it is from the frond's middle
 /// line, which follows the frond's points in `FROND_STEPS` steps from root
 /// to tip, and not near the root.
-fn find_fronds(template: &mut [ShapeVertex], ids: &[usize]) {
+#[doc(hidden)]
+pub fn find_fronds(template: &mut [ShapeVertex], ids: &[usize]) {
     let n = template.len().min(ids.len());
     if n < 3 {
         return;
@@ -1037,17 +1039,18 @@ fn cell_colours(art: &TextureIr, columns: u32, cell: u32) -> Option<(Vec3, Vec3)
 /// What the shading (`flora::Shading`) needs to know of one vertex of a
 /// plant, measured on its whole shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct PlantMeasure {
+#[doc(hidden)]
+pub struct PlantMeasure {
     /// The way out from the plant's middle, in the template's space: the
     /// normal of the rounded mass the plant shades as.
-    out: Vec3,
+    pub out: Vec3,
     /// Its height as a share of the plant's tallest point.
-    up: f32,
+    pub up: f32,
     /// Its reach from the plant's upright axis, as a share of the plant's
     /// widest reach.
-    reach: f32,
+    pub reach: f32,
     /// How far along the plant it is, from 0 (the root) to 1 (the tips).
-    tip: f32,
+    pub tip: f32,
 }
 
 /// The middle of the rounded mass a plant shades as, as a share of its
@@ -1060,7 +1063,8 @@ const MIDDLE_UP: f32 = 0.35;
 /// along the plant it is, and its way out from the plant's middle. The plant's root is the template's origin.
 /// The cards that lie on the ground or across the plant, and a template
 /// with no height, take neutral measures.
-fn plant_measures(template: &[ShapeVertex]) -> Vec<PlantMeasure> {
+#[doc(hidden)]
+pub fn plant_measures(template: &[ShapeVertex]) -> Vec<PlantMeasure> {
     let neutral = PlantMeasure {
         out: Vec3::Z,
         up: 1.0,
@@ -1126,7 +1130,8 @@ const RELIEF_MOST: u32 = 2048;
 /// typical leaf's half width. A leaf's half width is taken as the 80th
 /// percentile of the distance of its texels to the outline. Texels outside
 /// the leaves are flat. `None` when the picture has no cut-out leaves.
-fn relief(art: &TextureIr) -> Option<TextureIr> {
+#[doc(hidden)]
+pub fn relief(art: &TextureIr) -> Option<TextureIr> {
     let rgba = rgba_of(art)?;
     let (mut w, mut h) = (art.width as usize, art.height as usize);
     // The level no wider than `RELIEF_MOST`, by halving the full picture.
@@ -1899,7 +1904,8 @@ pub enum Gate {
     Zone(Vec<[f32; 3]>),
 }
 
-const FIELD_REACH_M: f32 = 12.0;
+#[doc(hidden)]
+pub const FIELD_REACH_M: f32 = 12.0;
 const FIELD_CELL_M: f32 = 2.0;
 
 /// What a walkmesh surface is to the plants.
@@ -2324,7 +2330,8 @@ pub fn place_fields(
 /// Segments and triangles seen from above, by the cells of a 2 m grid they
 /// reach: the exact edges and the bare ground of the track (`track_field`).
 #[derive(Default)]
-struct SegmentGrid {
+#[doc(hidden)]
+pub struct SegmentGrid {
     segments: std::collections::HashMap<(i32, i32), Vec<(Vec2, Vec2)>>,
     triangles: std::collections::HashMap<(i32, i32), Vec<[Vec2; 3]>>,
 }
@@ -2341,13 +2348,13 @@ impl SegmentGrid {
             .filter(move |_| !big)
     }
 
-    fn add(&mut self, a: Vec2, b: Vec2) {
+    pub fn add(&mut self, a: Vec2, b: Vec2) {
         for cell in Self::cells(a.min(b), a.max(b)) {
             self.segments.entry(cell).or_default().push((a, b));
         }
     }
 
-    fn add_triangle(&mut self, t: [Vec2; 3]) {
+    pub fn add_triangle(&mut self, t: [Vec2; 3]) {
         for cell in Self::cells(t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2])) {
             self.triangles.entry(cell).or_default().push(t);
         }
@@ -2413,7 +2420,8 @@ impl TrackField {
 /// A cell's track value is the highest edge distance within
 /// `TRACK_REACH_M`, less its own: on a corridor of bare ground, the
 /// distance to its middle line.
-fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> TrackField {
+#[doc(hidden)]
+pub fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> TrackField {
     let reach = (TRACK_REACH_M / TRACK_CELL_M).ceil() as i32;
     let mut wanted: std::collections::HashSet<(i32, i32)> = Default::default();
     for p in points {
@@ -2741,409 +2749,4 @@ pub fn ranked(values: &[f32]) -> Vec<f32> {
         out[index] = rank as f32 / last;
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_round_leaf_bulges_in_its_middle_and_rolls_down_at_its_edges() {
-        let size = 64usize;
-        let mut rgba = vec![0u8; size * size * 4];
-        for y in 0..size {
-            for x in 0..size {
-                let (dx, dy) = (x as f32 - 32.0, y as f32 - 32.0);
-                if dx.hypot(dy) < 20.0 {
-                    rgba[(y * size + x) * 4..(y * size + x) * 4 + 4].copy_from_slice(&[0, 200, 0, 255]);
-                }
-            }
-        }
-        let art = TextureIr {
-            width: size as u32,
-            height: size as u32,
-            encoding: Encoding::Rgba8,
-            mips: vec![rgba],
-            cube: false,
-            frames: 1,
-            facts: asset_odyssey::texture::TextureFacts::default(),
-            faces: Vec::new(),
-            frame_mips: Vec::new(),
-        };
-        let relief = relief(&art).expect("a leaf has a relief");
-        let at = |x: usize, y: usize| {
-            let i = (y * size + x) * 4;
-            let p = &relief.mips[0][i..i + 4];
-            (p[0], i16::from(p[1]) - 128, i16::from(p[2]) - 128)
-        };
-        let (middle, _, _) = at(32, 32);
-        let (edge, right_slope, _) = at(50, 32);
-        let (_, _, up_slope) = at(32, 14);
-        assert_eq!(middle, 255, "the middle is the highest");
-        assert!(edge < 200, "the edge is low: {edge}");
-        assert!(
-            right_slope < -20,
-            "the height falls toward the right edge: {right_slope}"
-        );
-        assert!(up_slope > 20, "and rises from the bottom edge: {up_slope}");
-        assert_eq!(at(2, 2).0, 0, "outside the leaf is flat");
-    }
-
-    #[test]
-    fn each_frond_is_found_and_a_floating_leaf_joins_its_stem() {
-        let at = |x: f32, y: f32, z: f32| ShapeVertex {
-            place: Vec3::new(x, y, z),
-            sway: z,
-            uv: Vec2::ZERO,
-            shade: 1.0,
-            ground: false,
-            top: false,
-            normal: Some(Vec3::Z),
-            frond: Vec4::ZERO,
-            root: Vec3::ZERO,
-            stalk: None,
-        };
-        // Two thin fronds from the ground, as strips of two triangles, and
-        // a leaf that floats just past the second frond's tip.
-        let strip = |dx: f32, dy: f32, from: f32, to: f32| {
-            let (a, b) = (
-                at(dx * from, dy * from, from),
-                at(dx * from + 0.02, dy * from, from),
-            );
-            let (c, d) = (at(dx * to, dy * to, to), at(dx * to + 0.02, dy * to, to));
-            [a, b, c, b, d, c]
-        };
-        let mut plant: Vec<ShapeVertex> = Vec::new();
-        plant.extend(strip(0.5, 0.0, 0.0, 1.0));
-        plant.extend(strip(-0.5, 0.0, 0.0, 0.6));
-        plant.extend(strip(-0.5, 0.0, 0.62, 0.9));
-        // Each strip numbers its own points, as an OBJ file does: the two
-        // fronds touch at the root but share no point.
-        let ids: Vec<usize> = plant
-            .iter()
-            .enumerate()
-            .map(|(c, v)| {
-                let strip = c / 6;
-                let at = (v.place * 1000.0).round();
-                strip * 1_000_000 + (at.x as i64 + 500) as usize * 1000 + at.z as usize
-            })
-            .collect();
-        find_fronds(&mut plant, &ids);
-        let first = plant[0].frond;
-        let second = plant[6].frond;
-        let leaf = plant[12].frond;
-        assert_ne!(first.x, second.x, "two fronds, two numbers");
-        assert_eq!(
-            second.x, leaf.x,
-            "the floating leaf joins the frond under it"
-        );
-        assert!(plant[..6].iter().all(|v| v.frond.x == first.x));
-        assert!(first.y < 0.01 && plant[2].frond.y > 0.95, "root 0, tip near 1: {first:?}");
-        assert!(plant[..6].iter().all(|v| v.root == Vec3::ZERO), "the root is the lowest point");
-        let stem_tip = plant[6..12].iter().map(|v| v.frond.y).fold(0.0f32, f32::max);
-        let stalk = plant[12].stalk.expect("the leaf hangs from its stem");
-        assert_eq!(stalk.0, Vec3::new(-0.3, 0.0, 0.6), "it hangs from the stem's tip");
-        assert_eq!(stalk.1, stem_tip, "which takes the stem tip's share of the turn");
-        assert!(plant[12..].iter().all(|v| v.stalk == Some(stalk) && v.frond.y == 1.0));
-        assert!(plant[..12].iter().all(|v| v.stalk.is_none()));
-        assert!(leaf.w > 0.6, "the leaf is far along its frond: {leaf:?}");
-        assert!(first.z < 0.01, "the root does not flutter: {first:?}");
-    }
-
-    #[test]
-    fn a_plant_is_dark_at_its_middle_base_and_lit_at_its_top_and_tips() {
-        let at = |x: f32, z: f32| ShapeVertex {
-            place: Vec3::new(x, 0.0, z),
-            sway: z,
-            uv: Vec2::ZERO,
-            shade: 1.0,
-            ground: false,
-            top: false,
-            normal: None,
-            frond: Vec4::ZERO,
-            root: Vec3::ZERO,
-            stalk: None,
-        };
-        let mut ground = at(0.3, 0.0);
-        ground.ground = true;
-        let plant = [
-            at(0.0, 0.0),
-            at(0.0, 1.0),
-            at(0.5, 0.3),
-            at(-0.25, 0.5),
-            ground,
-        ];
-        let m = plant_measures(&plant);
-        assert!(
-            m[0].up < 0.01 && m[0].reach < 0.01 && m[0].tip < 0.01,
-            "{:?}",
-            m[0]
-        );
-        assert!(m[1].up > 0.99 && m[1].out.z > 0.99, "{:?}", m[1]);
-        assert!(m[2].reach > 0.99 && m[2].tip > 0.99, "{:?}", m[2]);
-        assert!(
-            (m[3].up - 0.5).abs() < 0.01 && (m[3].reach - 0.5).abs() < 0.01,
-            "{:?}",
-            m[3]
-        );
-        assert!(m[3].out.x < 0.0, "{:?}", m[3]);
-        assert!(m[0].out.z < 0.0, "the base faces down: {:?}", m[0]);
-        assert_eq!((m[4].up, m[4].reach), (1.0, 1.0));
-    }
-
-    #[test]
-    fn track_is_the_distance_from_the_middle_of_a_path() {
-        // A bare path 4 m wide along x, between two edges of grass.
-        let (mut edges, mut bare) = (SegmentGrid::default(), SegmentGrid::default());
-        let corner = |x: f32, y: f32| Vec2::new(x, y);
-        bare.add_triangle([corner(0.0, 0.0), corner(20.0, 0.0), corner(20.0, 4.0)]);
-        bare.add_triangle([corner(0.0, 0.0), corner(20.0, 4.0), corner(0.0, 4.0)]);
-        edges.add(corner(0.0, 0.0), corner(20.0, 0.0));
-        edges.add(corner(0.0, 4.0), corner(20.0, 4.0));
-        let points = [corner(10.1, 2.1), corner(10.1, 0.6), corner(10.1, -1.0)];
-        let field = track_field(&points, &edges, &bare);
-        assert!(field.at(points[0]) < 0.3, "{}", field.at(points[0]));
-        assert!(
-            (field.at(points[1]) - 1.0).abs() < 0.3,
-            "{}",
-            field.at(points[1])
-        );
-        assert_eq!(field.at(points[2]), FIELD_REACH_M);
-    }
-
-    /// The rules of Dxun's plants as they were written in code before the
-    /// flora files (commit 400675a92), to check that Dxun's file gives the
-    /// same plants.
-    #[allow(dead_code)]
-    mod before_the_file {
-        use super::super::Fields;
-        use bevy::prelude::*;
-        const FIELD_REACH_M: f32 = 12.0;
-        /// The kinds of plant of a flora sheet, by cell (bottom row first). The
-        /// base layer draws `BASE`, `BASE_B` and `TRAMPLED`; the medium layer the
-        /// rest.
-        pub mod kind {
-            /// Short jungle grass, the even base under everything.
-            pub const BASE: u8 = 0;
-            /// Tall grass with seed heads, in the open.
-            pub const TALL: u8 = 1;
-            /// Ferns, in shade, by water and by rocks.
-            pub const FERN: u8 = 2;
-            /// Broad leaves, in deep shade by water and rocks.
-            pub const BROAD: u8 = 3;
-            /// Low plants with flowers, in sunny clearings.
-            pub const FLOWERS: u8 = 4;
-            /// A leafy weed (nettle), along rocks and walls.
-            pub const WEED: u8 = 5;
-            /// Short trampled grass and straw, along paths.
-            pub const TRAMPLED: u8 = 6;
-            /// A second short jungle grass, so the base does not repeat.
-            pub const BASE_B: u8 = 7;
-            /// Purple broad leaves, Onderon's glimmering broadleaf, in shade.
-            pub const PURPLE: u8 = 8;
-            /// The base layer's carpet seen from above, on the cards that lie on
-            /// the ground under its tufts.
-            pub const CARPET: u8 = 9;
-            /// Reeds and cattails, at the water's edge.
-            pub const REEDS: u8 = 10;
-            /// Pastel blue ferns, in shade.
-            pub const BLUE_FERN: u8 = 11;
-            /// Pastel lilac bushes, in half shade and by rocks.
-            pub const LILAC: u8 = 12;
-            /// Broad-leaved bank plants (anthurium), on wet ground behind the
-            /// reeds.
-            pub const BANK: u8 = 13;
-            /// A medium layer tuft that grows nothing.
-            pub const NONE: u8 = 255;
-            /// The kinds whose own colour is kept: the area's colour only sets
-            /// their brightness.
-            pub const COLOURED: [u8; 3] = [PURPLE, BLUE_FERN, LILAC];
-        }
-
-        /// A smooth noise from 0 to 1 over the ground, `scale_m` metres to a wave.
-        fn drift(p: Vec2, scale_m: f32, seed: u32) -> f32 {
-            let q = p / scale_m;
-            let (i, f) = (q.floor(), q - q.floor());
-            let corner = |x: f32, y: f32| {
-                let h = ((x as i32 as u32).wrapping_mul(0x8da6_b343)
-                    ^ (y as i32 as u32).wrapping_mul(0xd816_3841)
-                    ^ seed.wrapping_mul(0xcb1a_b31f))
-                .wrapping_mul(0x9e37_79b9);
-                (h >> 8) as f32 / (1u32 << 24) as f32
-            };
-            let s = f * f * (Vec2::splat(3.0) - 2.0 * f);
-            let (a, b) = (corner(i.x, i.y), corner(i.x + 1.0, i.y));
-            let (c, d) = (corner(i.x, i.y + 1.0), corner(i.x + 1.0, i.y + 1.0));
-            let top = a + (b - a) * s.x;
-            let bottom = c + (d - c) * s.x;
-            top + (bottom - top) * s.y
-        }
-
-        fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
-            let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        }
-
-        /// A number from 0 to 1 that stays with the point `p`.
-        fn point_dice(p: [f32; 3], salt: u32) -> f32 {
-            let h = (p[0].to_bits() ^ p[1].to_bits().rotate_left(13) ^ salt)
-                .wrapping_mul(0x85eb_ca6b)
-                .rotate_left(7)
-                .wrapping_mul(0xc2b2_ae35);
-            (h >> 8) as f32 / (1u32 << 24) as f32
-        }
-
-        /// The plant of each tuft at `points` (game space), from its `fields` and
-        /// its `light` (0 the darkest ground of the area, 1 the brightest). The
-        /// tufts before `medium_from` are the base layer's: short grass, trampled
-        /// grass on paths. The rest are the medium layer's: each grows the plant
-        /// whose group covers its point, or nothing (`kind::NONE`). A group is
-        /// where a smooth noise about a dozen metres across passes a threshold on
-        /// ground that suits its plant; its middle is solid and its edge about
-        /// two metres wide.
-        pub fn kinds(
-            points: &[[f32; 3]],
-            fields: &[Fields],
-            light: &[f32],
-            medium_from: usize,
-        ) -> Vec<u8> {
-            use kind::*;
-            points
-                .iter()
-                .enumerate()
-                .map(|(index, point)| {
-                    let at = Vec2::new(point[0], point[1]);
-                    let f = fields.get(index).copied().unwrap_or(Fields {
-                        water: FIELD_REACH_M,
-                        obstacle: FIELD_REACH_M,
-                        path: FIELD_REACH_M,
-                        up: 1.0,
-                        walk: 0.0,
-                        gate: FIELD_REACH_M,
-                        track: FIELD_REACH_M,
-                        submerged: false,
-                        over_walk: true,
-                    });
-                    if f.submerged {
-                        return NONE;
-                    }
-                    let pathy = 1.0 - smooth(0.4, 2.2, f.path);
-                    if index < medium_from {
-                        if point_dice(*point, 1) < pathy {
-                            return TRAMPLED;
-                        }
-                        return if drift(at, 14.0, 4) > 0.5 {
-                            BASE_B
-                        } else {
-                            BASE
-                        };
-                    }
-                    let lit = light.get(index).copied().unwrap_or(0.5);
-                    let shade = 1.0 - smooth(0.2, 0.5, lit);
-                    let wet = 1.0 - smooth(1.5, 6.0, f.water);
-                    let rocky = 1.0 - smooth(0.8, 4.0, f.obstacle);
-                    let steep = smooth(0.92, 0.7, f.up);
-                    let sunny = (1.0 - shade) * (1.0 - 0.6 * wet);
-                    let group = |seed: u32, scale: f32, share: f32| {
-                        let edge = 1.0 - share;
-                        smooth(edge - 0.06, edge + 0.06, drift(at, scale, seed))
-                    };
-                    // The shore: reeds right at the water, bank plants behind them.
-                    let shore = 1.0 - smooth(1.5, 4.5, f.water);
-                    let bank = (1.0 - smooth(3.5, 8.0, f.water)) * (1.0 - shore);
-                    let mut w = [0.0f32; 14];
-                    // Reeds grow in clumps with gaps, so the water shows between them.
-                    w[REEDS as usize] = shore * group(9, 5.0, 0.45);
-                    w[BANK as usize] = bank * group(10, 9.0, 0.4);
-                    // In some zones about 20 metres across, the ferns' groups turn
-                    // pastel blue and the broad leaves' and the weed's lilac, so
-                    // the colours stand as whole groups.
-                    let blue_zone = smooth(0.5, 0.6, drift(at, 20.0, 13));
-                    let lilac_zone = smooth(0.5, 0.6, drift(at, 20.0, 14));
-                    w[FERN as usize] = (0.7 * wet)
-                        .max(0.9 * shade)
-                        .max(0.8 * rocky)
-                        .max(0.7 * steep)
-                        * group(2, 12.0, 0.5);
-                    w[BROAD as usize] = shade * wet.max(rocky) * group(5, 11.0, 0.5);
-                    w[PURPLE as usize] = shade * group(3, 13.0, 0.25);
-                    w[WEED as usize] = rocky * (1.0 - 0.5 * shade) * group(7, 10.0, 0.4);
-                    w[TALL as usize] = sunny * (1.0 - rocky) * group(1, 14.0, 0.35);
-                    w[BLUE_FERN as usize] = w[FERN as usize] * blue_zone;
-                    w[FERN as usize] *= 1.0 - blue_zone;
-                    w[LILAC as usize] = w[BROAD as usize].max(w[WEED as usize]) * lilac_zone;
-                    w[BROAD as usize] *= 1.0 - lilac_zone;
-                    w[WEED as usize] *= 1.0 - lilac_zone;
-                    w[FLOWERS as usize] = sunny * group(6, 11.0, 0.3);
-                    let present = w.iter().copied().fold(0.0, f32::max) * (1.0 - pathy);
-                    if point_dice(*point, 2) >= present {
-                        return NONE;
-                    }
-                    // Where two groups meet, the stronger takes most of the tufts.
-                    let total: f32 = w.iter().map(|x| x.powi(4)).sum();
-                    let mut pick = point_dice(*point, 3) * total;
-                    for (k, weight) in w.iter().enumerate() {
-                        let weight = weight.powi(4);
-                        if weight > 0.0 && pick < weight {
-                            return k as u8;
-                        }
-                        pick -= weight;
-                    }
-                    NONE
-                })
-                .collect()
-        }
-    }
-
-    /// Dxun's flora file (`kjk-support/dxun-grass/remaster/flora/401dxn.toml`)
-    /// as it was written from the rules above.
-    const DXUN: &str = include_str!("../tests/data/flora-dxun.toml");
-
-    #[test]
-    fn dxun_file_gives_the_plants_the_code_gave() {
-        let flora = crate::flora::Flora::parse_for_test(DXUN, 2.0).unwrap();
-        let mut seed = 0x1234_5678u32;
-        let mut unit = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            (seed >> 8) as f32 / (1u32 << 24) as f32
-        };
-        let (mut points, mut fields, mut lights) = (Vec::new(), Vec::new(), Vec::new());
-        for _ in 0..40_000 {
-            points.push([unit() * 200.0 - 100.0, unit() * 200.0 - 100.0, unit() * 5.0]);
-            fields.push(Fields {
-                water: unit() * 12.0,
-                obstacle: unit() * 12.0,
-                path: unit() * 4.0,
-                up: 0.6 + unit() * 0.4,
-                walk: 0.0,
-                gate: 12.0,
-                track: 12.0,
-                submerged: unit() < 0.02,
-                over_walk: true,
-            });
-            lights.push(unit());
-        }
-        let half = points.len() / 2;
-        let old = before_the_file::kinds(&points, &fields, &lights, half);
-        let mut differ = 0;
-        for i in 0..points.len() {
-            let layer = &flora.layers[usize::from(i >= half)];
-            let f = fields[i];
-            let chosen = layer.choose(&crate::flora::Place {
-                measures: [
-                    f.water, f.obstacle, f.path, f.up, lights[i], f.walk, f.gate, f.track,
-                ],
-                at: points[i],
-                barred: f.submerged,
-            });
-            let cell = flora
-                .kinds
-                .get(usize::from(chosen))
-                .map_or(crate::flora::NONE, |k| k.cell as u8);
-            differ += usize::from(cell != old[i]);
-        }
-        assert_eq!(differ, 0, "{differ} of {} tufts differ", points.len());
-    }
 }

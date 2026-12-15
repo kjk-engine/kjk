@@ -3,6 +3,9 @@
 //! declared here, which `cargo xtask publish-check` checks.
 
 mod dismemberment_cuts;
+mod flora_files;
+mod flora_rules;
+mod grass_shapes;
 mod look_files;
 mod studio_baselines;
 mod wall_shape_reference;
