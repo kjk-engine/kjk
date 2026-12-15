@@ -131,7 +131,7 @@ const PROBED: u32 = 32768;
 const LAMP_TEXELS: u32 = 65536;
 /// A room's surface with no lightmap, in an area whose bake asks for its
 /// unlit rooms to be dark (`AreaLight::dark_unlit`). Under the baked trial
-/// it takes `odyssey.wesl`'s `BAKED_UNLIT_LIGHT` and the fitted lights, not
+/// it takes `odyssey_bindings.wesl`'s `BAKED_UNLIT_LIGHT` and the fitted lights, not
 /// half of full light.
 const DARK_UNLIT: u32 = 131072;
 /// A room's surface with a lightmap, opaque or not. Under the baked trial
@@ -156,7 +156,7 @@ const WATER: u32 = 4194304;
 /// stored gamma-encoded values even while the scene camera is linear.
 const ON_TOP: u32 = 1 << 23;
 /// The lightmap is true linear HDR (`Rgba16Float` `.klm`): skip gamma decode
-/// and `BAKED_GAIN` scaling in `odyssey.wesl`.
+/// and `BAKED_GAIN` scaling in `odyssey_bindings.wesl`.
 const LINEAR_LIGHTMAP: u32 = 1 << 24;
 /// A non-water diffuse texture carries a grayscale height bump map (`bumpmaptexture`).
 const HAS_BUMPMAP: u32 = 1 << 25;
@@ -1939,7 +1939,7 @@ pub struct GroundBound {
     cover_data: Handle<Image>,
 }
 
-/// How an area's weather draws on a material (`odyssey.wesl`'s
+/// How an area's weather draws on a material (`odyssey_bindings.wesl`'s
 /// `WeatherParams`), from its look file (`look_file::AreaLook`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct WeatherParams {
@@ -2095,7 +2095,7 @@ fn maps_entries() -> [BindGroupLayoutEntry; 4] {
     ]
 }
 
-/// The binding of the rain map's sampler (`odyssey.wesl`'s
+/// The binding of the rain map's sampler (`odyssey_bindings.wesl`'s
 /// `rain_map_sampler`), which `as_bind_group` adds to `WeatherBound`'s.
 const RAIN_MAP_SAMPLER_BINDING: u32 = 39;
 
@@ -2170,18 +2170,18 @@ fn weather_entries() -> [BindGroupLayoutEntry; 6] {
     ]
 }
 
-/// The binding of the scene's acceleration structure (`odyssey.wesl`'s
+/// The binding of the scene's acceleration structure (`odyssey_bindings.wesl`'s
 /// `scene_rays`, `ray_structures`).
 const RAYS_BINDING: u32 = 17;
 
 /// The binding of the numbers of the merged placeables' and doors'
-/// geometries (`odyssey.wesl`'s `ray_numbers`, `RayStructures::numbers`).
+/// geometries (`odyssey_bindings.wesl`'s `ray_numbers`, `RayStructures::numbers`).
 const NUMBERS_BINDING: u32 = 18;
 
-/// The binding of Phase 6 live DDGI diffuse GI probe volume (`odyssey.wesl`'s `ddgi`).
+/// The binding of Phase 6 live DDGI diffuse GI probe volume (`odyssey_bindings.wesl`'s `ddgi`).
 const DDGI_BINDING: u32 = 30;
 
-/// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey.wesl`'s `rt_direct`).
+/// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey_bindings.wesl`'s `rt_direct`).
 const RT_DIRECT_BINDING: u32 = 31;
 
 impl OdysseyMaterial {

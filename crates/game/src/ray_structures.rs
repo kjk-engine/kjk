@@ -1,7 +1,7 @@
 //! The scene's acceleration structures (`docs/LIGHTING-PLAN.md`, steps 6c
 //! and 6d). A shader traces rays against them with a ray query. Under
 //! Shadows at Ultra, each light's shadow is one ray toward the light
-//! (`odyssey.wesl`'s `ray_visibility`). The debug view `KJK_SHADOW_DEBUG=5`
+//! (`odyssey_ray_shadows.wesl`'s `ray_visibility`). The debug view `KJK_SHADOW_DEBUG=5`
 //! also traces rays against them (`ray_debug`).
 //!
 //! The structures can be built on a card that offers ray queries
@@ -712,7 +712,7 @@ pub struct RayStructures {
     empty_tlas: Tlas,
     /// The number of each geometry of the placeables' merged structures, as
     /// the mesh's own instance would carry it. The shader reads it at a hit on
-    /// a merged structure (`odyssey.wesl`'s `ray_number`).
+    /// a merged structure (`odyssey_ray_shadows.wesl`'s `ray_number`).
     numbers: Buffer,
     /// Per-geometry header for merged room BLAS geometries (`vec2<u32>`: `first_tri`, `(tri_count << 8) | room`).
     room_geoms: Buffer,
@@ -1038,7 +1038,7 @@ const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 
 /// The geometry flags of a mesh. A mesh cut by a texture is not opaque, so
 /// a later part can reject a hit on it. Under Ultra every hit comes as a
-/// candidate, and such a mesh casts whole (`odyssey.wesl`'s
+/// candidate, and such a mesh casts whole (`odyssey_ray_shadows.wesl`'s
 /// `ray_visibility`).
 fn geometry_flags(opaque: bool) -> AccelerationStructureGeometryFlags {
     if opaque {

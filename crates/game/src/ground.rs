@@ -961,7 +961,8 @@ impl AreaGround {
     }
 }
 
-/// What `odyssey.wesl` reads of the ground (`GroundParams` there).
+/// What the main surface shader reads of the ground (`GroundParams` in
+/// `odyssey_ground.wesl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct GroundParams {
     /// xy: the mask's corner (game X and Y), z: 1 over the cell's side,
