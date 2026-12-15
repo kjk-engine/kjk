@@ -54,9 +54,7 @@ commit ends in `-dirty` when a file under one of these watched paths has
 changes that are not committed. Only files that git already tracks count,
 so a new file that was never added does not. A change anywhere else, such
 as in another program, the tests or the docs, neither reruns the script nor
-marks the program `-dirty`. The time this saves on an
-edit to a crate that `kjk` is not built from has not been measured on
-today's `main` yet.
+marks the program `-dirty`.
 
 Once per clone, install the pre-commit hook:
 
@@ -145,9 +143,8 @@ that `cargo kjk-probes` built. For that, the game's `probes` feature also
 turns on the probes of the layers that only the approved tests run
 (`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
 Windows icon file itself, so the tests' build does not turn on the `image`
-crate's `ico` and `bmp` formats. The time this saves has not been measured
-on today's `main` yet. The plain `cargo test --release -p approved_tests`
-does not build the game at all.
+crate's `ico` and `bmp` formats. The plain `cargo test --release -p
+approved_tests` does not build the game at all.
 
 A new worktree's `target/` starts as a copy of the shared build seed,
 before its first `cargo` command. The build seed is one build folder made
