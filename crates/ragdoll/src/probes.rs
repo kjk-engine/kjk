@@ -687,6 +687,7 @@ fn planar_slice_probe() -> Probe {
             fallback_slot: (0, 1),
             open_sheet: false,
             open_verts: None,
+            allow_pos_slots: None,
             cut_seed: 0.37,
             collar_width: 0.025,
         },

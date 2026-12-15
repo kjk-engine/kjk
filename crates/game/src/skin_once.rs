@@ -32,7 +32,8 @@
 use std::num::NonZero;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef};
 use bevy::prelude::*;
 use bevy::render::RenderApp;

@@ -19,8 +19,13 @@
 //!
 //! The enemy's cases (`enemy_probes`, `kjk sim probes --only "enemy
 //! talents"`) are run the same way:
-//! - an enemy's generic combat script drops a Force power and a medpac,
-//!   because the engine chooses both for an enemy;
+//! - an enemy's generic combat script drops a Force power, because the
+//!   engine chooses it for an enemy;
+//! - the same script drops a medpac that an enemy fighting the player uses
+//!   on itself, because the engine chooses that too;
+//! - a hurt enemy that fights no one keeps the medpac it uses on itself,
+//!   and then carries one medpac fewer, because the engine chooses only for
+//!   an enemy that fights someone;
 //! - the same script's feat becomes an attack on the feat's target, and the
 //!   script keeps a droid's own weapon;
 //! - a feat from a script that is not in the list is kept;
@@ -77,10 +82,11 @@ const POWERS: i32 = 1;
 const HEALING: i32 = 2;
 const FEATS: i32 = 4;
 
-/// The medpacs the party carries at the start.
+/// The medpacs that the caller's side carries at the start. The party
+/// carries them for the companion, and the enemy carries its own.
 const MEDPACS: u16 = 3;
 
-/// The companion's hit points in the medpac case.
+/// The caller's hit points in a case where it is hurt.
 const HURT_HP: i32 = 5;
 
 const MATE: &str = "probe_mate";
@@ -292,13 +298,13 @@ struct Seen {
     fired_with_talent: bool,
     /// The caller fired a gun's feat special.
     fired: bool,
-    /// The medpacs the party had at the end.
+    /// The medpacs the caller's side had at the end.
     medpacs: u16,
 }
 
 /// The proving ground with the companion `MATE` in the player's party and
-/// `FOE` beside it. Each knows `POWER`, and the party carries `MEDPACS`
-/// medpacs. The case's caller runs its script once at the start.
+/// `FOE` beside it. Each knows `POWER`, and the caller's side carries
+/// `MEDPACS` medpacs. The case's caller runs its script once at the start.
 fn run(case: &Case) -> Result<Seen, String> {
     let ground = crate::determinism::proving_ground();
     let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
@@ -394,9 +400,6 @@ fn run(case: &Case) -> Result<Seen, String> {
     let fighter = mate.fighter.as_mut().ok_or("a companion without a fight")?;
     fighter.mind.leader = Some(Seat(0));
     fighter.faction = Some(crate::combat::sheet::factions::PLAYER);
-    if case.hurt {
-        fighter.hp = HURT_HP;
-    }
     let mate = mate.id;
     state.party.available.insert(
         0,
@@ -424,13 +427,20 @@ fn run(case: &Case) -> Result<Seen, String> {
         fighter.combat_until = u64::MAX / 2;
     }
     let foe = foe.id;
-    let medpacs = state
-        .make_item(&items, "medpac", PARTY, MEDPACS, None)
-        .ok_or("no medpac")?;
-    let caller = match case.caller {
-        Caller::Mate => mate,
-        Caller::Foe => foe,
+    let (caller, holder) = match case.caller {
+        Caller::Mate => (mate, PARTY),
+        Caller::Foe => (foe, foe.0),
     };
+    if case.hurt {
+        let hurt = (start.entities.iter_mut())
+            .find(|entity| entity.id == caller)
+            .and_then(|entity| entity.fighter.as_mut())
+            .ok_or("a caller without a fight")?;
+        hurt.hp = HURT_HP;
+    }
+    let medpacs = state
+        .make_item(&items, "medpac", holder, MEDPACS, None)
+        .ok_or("no medpac")?;
     state
         .pending
         .push(Pending::new(case.script, ObjectId(caller.0)));
@@ -563,7 +573,7 @@ const ENEMY: Case = Case {
     caller: Caller::Foe,
     ..PLAIN
 };
-const ENEMY_CASES: [Case; 13] = [
+const ENEMY_CASES: [Case; 14] = [
     Case {
         name: "generic_power_dropped",
         script: GENERIC_POWER,
@@ -628,7 +638,15 @@ const ENEMY_CASES: [Case; 13] = [
     Case {
         name: "generic_medpac_dropped",
         script: GENERIC_MEDPAC,
-        wanted: |seen| !seen.talent,
+        aims: true,
+        wanted: |seen| !seen.talent && seen.medpacs == MEDPACS,
+        ..ENEMY
+    },
+    Case {
+        name: "generic_medpac_used_without_a_target",
+        script: GENERIC_MEDPAC,
+        hurt: true,
+        wanted: |seen| seen.talent && seen.medpacs + 1 == MEDPACS,
         ..ENEMY
     },
     Case {

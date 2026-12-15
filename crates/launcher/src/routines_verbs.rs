@@ -248,10 +248,17 @@ pub fn routines(discovery: &Discovery, game: &str, module: &str) -> ExitCode {
                 ),
             );
         }
+        // K1 answers with the IFO's Mod_Name as shown, TSL with the
+        // module's file name.
         let module_name = strings(&probe, "kjk_module");
+        let (expected, what) = if tsl {
+            (&data.name, "the module's file name")
+        } else {
+            (&data.title, "the IFO's Mod_Name as shown")
+        };
         report.check(
-            !module_name.is_empty() && module_name == data.title,
-            format!("GetModuleName: {module_name:?} (the IFO's Mod_Name as shown)"),
+            !module_name.is_empty() && module_name == *expected,
+            format!("GetModuleName: {module_name:?} ({what})"),
         );
         let area = strings(&probe, "kjk_area");
         report.check(

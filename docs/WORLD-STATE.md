@@ -232,7 +232,16 @@ on the authority; a save carries it.
   crystals, one of anything else (`properties::room`), a full kind only in
   place of the fitted one named (it goes back to the party). A colour
   crystal makes a lightsaber the template of its colour for its hilt, its
-  old crystal back to the party, what is fitted kept. `Action::Unfit {
+  old crystal back to the party, what is fitted kept. Both games pick the
+  crystal's `upcrystals.2da` column by the hilt's base item `itemtype`
+  (40 short, 41 regular, 39 double-bladed; `ItemFacts::hilt`) and make
+  whatever template that column names. The new lightsaber may be of
+  another kind: Edge of Darkness's DupliSaber hilts name one lightsaber in
+  all three columns. If the wearer may then no longer hold it in its hand
+  (a double-bladed lightsaber in the off hand), it goes back to the party,
+  as KOTOR 2's bench does. A new main hand lightsaber that the off hand's
+  weapon no longer goes with sends that weapon back to the party, as an
+  equip does. `Action::Unfit {
   item, row }` (wire 27) takes one out. Refusals: `Notice::CannotUpgrade`.
   Approved test `item_uses` (`upgrades`).
 - **TSL's upgrades**: an item of an `UpgradeLevel` has slots by its base
@@ -623,11 +632,12 @@ kjk play --stage end_m01aa --arrive end_door02 --skill security=2 --headless \
 - **Detecting:** every creature, each 100 ms, finds the armed traps within
   20 m of their 1.5 m circle by Awareness + 1d10 + 10 (5 less running)
   against the detect DC; a party member's find is the party's: "This mine
-  appears to be a: …" (1517).
+  appears to be a: …" (1517). The party also sees, untold, every trap of
+  its own faction or a faction friendly to it.
 - **Disarming and recovering** (the use menu: `Action::Disarm`,
   `Recover`, wire 25, 26), offered only to a character with Demolitions
-  ranks, within 3 m (the walk there stops 0.6 m outside the mine's
-  circle), take 4.5 s standing still, playing `disablemine`; take 20 out
+  ranks. Disarm is offered only on a trap hostile to the party. Both are
+  within 3 m (the walk there stops 0.6 m outside the mine's circle), take 4.5 s standing still, playing `disablemine`; take 20 out
   of combat (a d20 in it) against the disarm DC (recover: 10 more); a DC
   above 35 fails; short by more than 10 (recover: 5) springs it on the
   user. A recovered trap's kit goes to the party. Lines 1529 and 1531
@@ -636,8 +646,9 @@ kjk play --stage end_m01aa --arrive end_door02 --skill security=2 --headless \
   (Security likewise, `*Impossible*` from DC 60, nothing on a success).
   A failure may be tried again. In TSL a success gives the party XP
   (Experience, below); in K1 it gives none.
-- **Laying** (O, `buttons::LAY_MINE`): the deadliest kit carried
-  (`traps::best_kit`) set at the feet in 2 s, against the row's `setdc`
+- **Laying** (O, `buttons::LAY_MINE`): the deadliest kit carried that
+  the layer can set, else the deadliest kit carried (`traps::best_kit`),
+  set at the feet in 2 s, against the row's `setdc`
   (1530), a failure keeping the kit; the mine the layer's and its faction's, its DCs from the check,
   seen by the party, at most 15 of the party's in an area; kept through
   saves.

@@ -239,7 +239,12 @@ pub mod water_spectrum;
 pub use minigame_view::takes_view;
 #[cfg(feature = "probes")]
 pub use prepasses::load_check_probes;
-pub use ragdolls::doll_fits;
+pub use ragdolls::{
+    Doll, SwingPass, blade_hit_part, blade_joint_clears, blade_part_frame, blade_primary_part,
+    blade_severable_parts, build_blade_slice_plane, doll_fits, part_subtree_mask,
+    resolve_blade_local_plane,
+};
+pub use severing::{bevy_mesh_odyssey, classify_bevy_mesh_side, classify_scoped_nodes};
 #[cfg(feature = "probes")]
 pub use ui_view::{hide_probes, world_rest_probes};
 pub mod catalogue_view;
@@ -306,6 +311,7 @@ pub use solo::reload_probes as solo_reload_probes;
 pub mod sound;
 mod speed_blur;
 pub mod stage;
+pub mod stamp;
 mod stance;
 pub mod stance_sets;
 mod stealth_view;

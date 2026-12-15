@@ -336,7 +336,7 @@ fn body(assets: &dyn Pictures, words: &Words, scale: f32, ground: [u8; 3]) -> Op
 /// The rows of `drawn` (RGBA8, `width` pixels wide) from the first to the
 /// last that holds a pixel whose contrast with `ground` is above
 /// `BODY_CONTRAST`.
-pub(crate) fn ink_rows(drawn: &[u8], width: u32, ground: [u8; 3]) -> Option<u32> {
+pub fn ink_rows(drawn: &[u8], width: u32, ground: [u8; 3]) -> Option<u32> {
     let rows: Vec<bool> = (drawn.chunks((width * 4).max(1) as usize))
         .map(|row| {
             (row.chunks(4))
@@ -349,7 +349,7 @@ pub(crate) fn ink_rows(drawn: &[u8], width: u32, ground: [u8; 3]) -> Option<u32>
 }
 
 /// The contrast ratio of two colours, from 1 to 21, as WCAG 2 defines it.
-pub(crate) fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     let luminance = |rgb: [u8; 3]| {
         let linear = |c: u8| {
             let c = f32::from(c) / 255.0;

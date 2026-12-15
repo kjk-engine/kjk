@@ -31,6 +31,9 @@ level_data.workspace = true
 loose = { workspace = true, features = ["probes"] }
 loose_wear.workspace = true
 map_build.workspace = true
+# `vanilla_save_reader` builds Nintendo Switch files (zlib) and zips.
+miniz_oxide.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
 mod_abi.workspace = true
 net = { workspace = true, features = ["probes", "relay"] }
 original_find.workspace = true
@@ -42,6 +45,7 @@ record.workspace = true
 # `replay_corpus_*`: the replay corpus's tool, without kjk or game data.
 replay_corpus.workspace = true
 rules.workspace = true
+save_import.workspace = true
 saves = { workspace = true, features = ["probes"] }
 script_ncs = { workspace = true, features = ["probes"] }
 serde_json.workspace = true
@@ -55,7 +59,8 @@ sim = { workspace = true, features = ["probes"] }
 sim_core.workspace = true
 studio_core.workspace = true
 tracing.workspace = true
-ui = { workspace = true, features = ["probes"] }
+ui.workspace = true
+ui_probes.workspace = true
 vfs = { workspace = true, features = ["probes"] }
 xtask = { path = "../../xtask" }
 # The WASM mod host and the adversarial modules its test builds
@@ -82,61 +87,30 @@ editor = ["dep:edit", "dep:save_editor"]
 wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]
 script-mods = ["dep:script_host", "session/script-mods"]
 
+# Each folder in `tests/` with a `main.rs` is one test binary that holds the
+# files of that folder. The WASM mod host's tests (`tests/wasm`): only with
+# `--features wasm`, which the workflow `wasm-determinism` passes.
 [[test]]
-name = "phase2a3_wasm_host"
-required-features = ["wasm"]
-
-[[test]]
-name = "phase2a3_wasm_mods"
-required-features = ["wasm"]
-
-[[test]]
-name = "phase4_mod_rpc_determinism"
+name = "wasm"
 required-features = ["wasm"]
 
 [[test]]
 name = "phase4_script_determinism"
 required-features = ["script-mods"]
 
+# The tests of `tests/rig` read the game's library. They run by hand with
+# `--features rig`, never in CI. They are the kjk Studio port's baseline
+# probes, the look files' weather keys (`game::look_file`) and the steps of
+# a dismemberment cut.
 [[test]]
-name = "phase2a3_wasm_timing"
-required-features = ["wasm"]
-
-[[test]]
-name = "phase3_mod_notices"
-required-features = ["wasm"]
-
-[[test]]
-name = "phase3_view_wasm"
-required-features = ["wasm"]
-
-[[test]]
-name = "phase3_sample_view_mod"
-required-features = ["wasm"]
-
-[[test]]
-name = "mod_view_abi_v2"
-required-features = ["wasm"]
-
-[[test]]
-name = "mod_hybrid_saber_blaster"
-required-features = ["wasm"]
-
-[[test]]
-name = "mod_predicted_motion_abi_v5"
-required-features = ["wasm"]
-
-# The kjk Studio port's baseline probes, run by hand
-# (docs/pr767-port/tools/record-baselines.sh), never in CI.
-[[test]]
-name = "studio_baselines"
+name = "rig"
 required-features = ["rig"]
 
-# The look files' weather keys (`game::look_file`), run by hand with
-# `--features rig`, as they read the game's library.
+# The save editor's window for importing saves of the original games: only
+# with the editor's API, like `save_edits`.
 [[test]]
-name = "look_files"
-required-features = ["rig"]
+name = "editor"
+required-features = ["editor"]
 
 [lints]
 workspace = true

@@ -108,11 +108,11 @@ pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
 pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
 pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{
-    AreaSound, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade, Feedback, Going,
-    Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity, Progress,
-    ReadyCheck, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed, Status,
-    StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, room_key,
-    sound, trap,
+    AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
+    Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
+    Progress, ReadyCheck, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed,
+    Status, StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin,
+    room_key, sound, trap,
 };
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
@@ -232,6 +232,7 @@ pub use world::strikes::{player_punch_apart_m, player_punch_reach_m};
 pub use world::switch;
 #[cfg(feature = "probes")]
 pub use world::talk_end_probes;
+pub use world::traps::next_kit as next_mine_kit;
 #[cfg(feature = "probes")]
 pub use world::tsl_probes;
 #[cfg(feature = "probes")]

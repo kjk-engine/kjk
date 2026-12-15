@@ -1415,7 +1415,7 @@ fn facts(
     assets: Option<&mut ui::assets::GuiAssets>,
 ) -> Facts {
     let mut facts = Facts {
-        version: concat!(env!("KJK_VERSION"), " (", env!("KJK_GIT_SHA"), ")").into(),
+        version: crate::stamp::long_version().into(),
         ..Facts::default()
     };
     let Some(swap) = swap else {

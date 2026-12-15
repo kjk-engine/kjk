@@ -1349,6 +1349,8 @@ impl Save {
                 entities: &mut snapshot.entities,
                 spawned: Arc::make_mut(&mut snapshot.spawned),
                 roster: &mut roster,
+                // Only a module left lists creatures to make.
+                awaited: &mut Vec::new(),
                 next_id: &mut snapshot.next_id,
                 snap: restamp.is_some(),
             };

@@ -87,12 +87,21 @@ From the repository (or worktree) root:
 
 ```bash
 cargo fmt --all -- --check \
-  && cargo clippy -q --workspace --all-targets --all-features -- -D warnings \
+  && cargo clippy -q -p ui -p game --all-targets -- -D warnings \
   && cargo test --release -p approved_tests -p launcher --test approved
 ```
 
+The clippy command names each crate the commit changes, here `ui` and
+`game`.
+
+Before a merge, clippy runs on the whole workspace instead:
+`cargo clippy -q --workspace --all-targets --all-features -- -D warnings`.
+The scoped clippy does not see a crate that uses a changed one, and the
+whole workspace's run does.
+
 Naming `launcher` builds the tests with the same dependency features as
-`kjk`, so they reuse its build instead of compiling the sim a second time.
+`kjk`, so they reuse its build instead of compiling the game and the sim a
+second time.
 CI runs the plain `cargo test --release -p approved_tests`.
 
 A change to what the verbs share with play also gets

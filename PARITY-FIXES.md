@@ -206,6 +206,10 @@ should confirm this difference.
 | R21 | kjk-report-20261210-063157 | G | The action mode's roll attack snaps into the combat-ready stance | Checked |
 | R22 | kjk-report-20261210-063234 | A | The grenade icon over enemies has a blue outline | Checked |
 | R23 | kjk-report-20261210-063323 | A | The hover jumps between enemies in a crowd | Checked |
+| V1 | none | D | The Jedi of the end_cut04 duel never uses its medpac after an imported save | Checked and fixed |
+
+V1 is not one of the owner's reports. The work on importing original saves
+found it on 13 December 2026, and its section is the last one in this file.
 
 The areas are:
 - **A.** Targeting, the reticle and the HUD.
@@ -789,7 +793,7 @@ These changes belong in the engine, in `target_state` in `crates/ui/src/screens/
   - kjk already maps KOTOR 2's highlight colour to K1's yellow for layout colours (`recolour_palette_with`, `skin.rs` lines 155-173). It does not do this for texture pixels.
 - **Three columns.** A hostile should always get three columns. An empty column should be drawn at half opacity with no icon. `build_classic_hostile_actions` should keep empty columns in their place instead of dropping them.
 
-**Test.** A probe in `crates/ui/src/probes/hud.rs`, called from an approved test in `crates/approved_tests/tests/`, should render the target block of a hostile with three columns and no pointer over it.
+**Test.** A probe in `crates/ui_probes/src/probes/hud.rs`, called from an approved test in `crates/approved_tests/tests/`, should render the target block of a hostile with three columns and no pointer over it.
 - It should check that the three frames use the same texture and the same tint.
 - A second case puts the pointer on column 1. It checks that only column 1 uses the highlight texture.
 - A third case has an empty power column. It checks that column 1 is drawn at half opacity and that column 2 shows the grenade.
@@ -995,7 +999,7 @@ The owner wrote "there is something about the door/footlocker ui tooltip that se
 - `floated` should also pass the plain-card rule into the block height (hud.rs:727). A block that shows no buttons then ends at the health bar, as K1's does.
 - If R5's change is made, an unlocked door or footlocker has no actions, and `floated` already ends the block at the health bar. This change to `floated` is needed only while the Classic mode keeps Open as a hidden action.
 - I checked only K1. I did not check TSL's layout or executable. A TSL decompilation would show whether TSL sizes its name bar the same way.
-- A test would be a UI probe in crates/ui/src/probes/hud.rs, called from an approved test in crates/approved_tests/tests/. The probe lays out the block for a door named "Door" with one hidden action. It would check three things:
+- A test would be a UI probe in crates/ui_probes/src/probes/hud.rs, called from an approved test in crates/approved_tests/tests/. The probe lays out the block for a door named "Door" with one hidden action. It would check three things:
   - LBL_NAMEBG is one text line tall.
   - PB_HEALTH starts 1 layout pixel under it.
   - The floated block ends at the health bar, with its bottom edge 32 physical pixels above the menu point. The probe passes a pixel size of 1.0, as the existing probes do, so the test expects 32 layout pixels.
@@ -1205,7 +1209,7 @@ These tests would prove the fix. Each one is a case in an approved test in `crat
 - In the action combat, a lightsaber blocks the player's swing. Nothing floats.
 - An enemy misses the player, in melee or with a blaster. Nothing floats.
 - The player misses with a blaster. Nothing floats.
-- The approved tests that expect a mod miss float need to change (`crates/approved_tests/tests/phase5_2_sim_abi_v7.rs` lines 817 and 966).
+- The approved tests that expect a mod miss float need to change (`crates/approved_tests/tests/suite/phase5_2_sim_abi_v7.rs` lines 817 and 966).
 
 ### R10. Sith troopers killed at once
 
@@ -1814,7 +1818,7 @@ The fix belongs in the engine's view, in `combat_fx`, because that is where the 
 
 **The test.**
 - Add a probe to `combat_fx` behind the `probes` feature, in the same way as `floaty_view::damage_probes`. Call it from an approved test in `crates/approved_tests/tests/`. The probe passes the view a `BlasterFire` exchange fired by another character. The test checks that `cb_sh_blast1` is asked for on the weapon sound channel at the exchange's fire time.
-- Add a check to the Classic test of a sample fight (`crates/approved_tests/tests/phase5_5_classic_rtwp_slice.rs`). A round of ranged attacks should ask for as many shot sounds as the attacker's discharge row has shots.
+- Add a check to the Classic test of a sample fight (`crates/approved_tests/tests/suite/phase5_5_classic_rtwp_slice.rs`). A round of ranged attacks should ask for as many shot sounds as the attacker's discharge row has shots.
 
 **What kjk keeps, and where it differs on purpose.**
 - kjk keeps the small random changes it makes to the pitch and loudness of each shot (`FIRE_RATE`, `FIRE_GAIN`, `FIRE_SHARE`).
@@ -2088,7 +2092,7 @@ The pause fix belongs in the Classic mod. The fix for the frozen pose belongs in
 
 1. Fix the Enemy Sighted pause with the one combined fix in R15 Part 4, which covers this report too.
 2. Fix the frozen hit reaction pose as described in R9.
-3. Add an approved test in `crates/approved_tests/tests/phase5_5_classic_rtwp_slice.rs`, or in a new test file next to it. It queues an attack on a Sith 21 m away, runs for 1 s with the pause rules on, and asserts that the player's distance to the target fell by at least 3 m. kjk's run speed is 4.0 m/s (`crates/sim/src/world/ground_nav.rs` lines 29 to 35). The tests of the Enemy Sighted pause are part of the test in R15 Part 4.
+3. Add an approved test in `crates/approved_tests/tests/suite/phase5_5_classic_rtwp_slice.rs`, or in a new test file next to it. It queues an attack on a Sith 21 m away, runs for 1 s with the pause rules on, and asserts that the player's distance to the target fell by at least 3 m. kjk's run speed is 4.0 m/s (`crates/sim/src/world/ground_nav.rs` lines 29 to 35). The tests of the Enemy Sighted pause are part of the test in R15 Part 4.
 4. To rule out the two other paths, replay this report's flight recording with a trace of the player's walk goal and the mod's NAV flag.
 
 kjk's own melee distances differ from the original by a few tenths of a metre. That difference is listed at the end of this section and is not part of this fix.
@@ -2214,7 +2218,7 @@ This matches the owner's report and the two reports that name Enemy Sighted.
 The mod's own text describes this behaviour on purpose.
 The setting's description in `mods/kotor-classic-rtwp/mod.toml` lines 230-234 says the pause fires "when a hostile character first comes within sight of the party".
 The design spec in `docs/rtwp-cleanroom-spec.md` line 386 says it "fires once per newly spotted hostile group/creature".
-The approved test `all_seven_autopause_triggers_and_view_banners` in `crates/approved_tests/tests/phase5_6_k1_tsl_parity.rs` lines 1399-1419 runs its Enemy Sighted case with the party in combat (line 1417) and expects the pause. So the test locks the bug in.
+The approved test `all_seven_autopause_triggers_and_view_banners` in `crates/approved_tests/tests/suite/phase5_6_k1_tsl_parity.rs` lines 1399-1419 runs its Enemy Sighted case with the party in combat (line 1417) and expects the pause. So the test locks the bug in.
 
 I am highly confident in this cause. The code path is short, the two named reports show the pause in combat, and the pause timing in the log matches soldiers arriving.
 
@@ -2320,7 +2324,7 @@ This is the one combined fix for the Enemy Sighted pause. It also covers R14, wh
 6. When a conversation starts, clear the flag. The time stays as it is. An enemy still in view after the conversation then pauses the game once, if the character is out of combat.
 7. Store the flag and the time in a small party component that survives a save, a load and a co-op snapshot. The actor rows use a fixed encoding (`mods/kotor-classic-rtwp/wasm/src/state.rs` lines 200-225 and 348-372), so a new party component is the cleanest place. When the mode turns on, set the flag if an enemy is already in view, so that turning the mode on during a fight does not pause the game.
 8. Co-op is not settled by the original, which is single-player. The suggested rule is that any player-controlled character's sight counts, that the party shares the one memory, and that the in-combat test uses the character who sees the enemy.
-9. Fix the Enemy Sighted case in `crates/approved_tests/tests/phase5_6_k1_tsl_parity.rs` lines 1399-1419 so that it runs out of combat. Add one table-driven approved test in `crates/approved_tests/tests/` with these cases:
+9. Fix the Enemy Sighted case in `crates/approved_tests/tests/suite/phase5_6_k1_tsl_parity.rs` lines 1399-1419 so that it runs out of combat. Add one table-driven approved test in `crates/approved_tests/tests/` with these cases:
    - The player character is out of combat and an enemy comes into view within 30 m. The game pauses once with reason 1.
    - The player character is in combat and a new enemy comes into view. The game does not pause.
    - A second enemy comes into view while the first is still in view. The game does not pause.
@@ -2500,3 +2504,258 @@ Tests:
   - The replay with screenshots is in `20261210-065506-74515`.
   - The Dantooine runs are in `20261210-070616-86384` (Classic on, then off), `20261210-070620-86412` (Classic never on) and `20261210-071023-90340` (weapons drawn in the Classic mode).
   - The run from the report's save is in `20261210-070437-83935`.
+
+## Edge of Darkness reports (13 December 2026)
+
+The mod author of KotOR IV: Edge of Darkness (EoD) sent two in-game bug reports from kjk v0.25.0 on Windows, in the Discord thread about the mod. Both come from module 091EBO, EoD's Ebon Hawk. EoD is a TSL mod, so both causes were checked in the Mac TSL binary, which keeps its symbol names. These two fixes are made on branch `fix/eod-hawk-dialogs-upcrystals`.
+
+### E1. Two conversations on the Ebon Hawk never start (kjk-report-20261213-204922)
+
+#### 1. Reported problem
+
+The player talks to Darth Tyrus, an NPC with a Sith head, and nothing happens. His conversation `dtyrus.dlg` should start. The mod author says that a second NPC on the Hawk has the same problem.
+
+#### 2. What we think the problem is
+
+Darth Tyrus is placed from EoD's `dtyrus.utc`. It is a copy of Kreia's template, with tag `dtyrus`, conversation `dtyrus` and TSL's own `k_hen_kreiadlg` as its dialogue script. That script checks whether `GetModuleName()` is "003EBO" and the global `262TEL_Escape_Telos` is 0. If both are true, it starts Kreia's conversation `003Kreia`. Otherwise it starts the creature's own conversation.
+
+EoD's module 091EBO reuses 003EBO's `module.ifo`. Its `Mod_Name` is talk table line 75791, which reads "003EBO". kjk's `GetModuleName` answered with `Mod_Name` in both games (`crates/sim/src/script/engine.rs`). So the script took the Kreia branch, and `003kreia.dlg` does not exist in 091EBO, so nothing started. EoD never sets `262TEL_Escape_Telos` before this point.
+
+The second NPC is Titus (`titus.utc`, tag `Atton`). His dialogue script is TSL's own `k_hen_attondlg`, which has the same check and asks for `003Atton` instead.
+
+The same cause explains the 13 December report of a player stuck on the Ravager after the Nihilus scene (TSLRCM traveled to a module the script built from `GetModuleName`).
+
+#### 3. How the original game does it
+
+- K1's `GetModuleName` answers with the module's localized `Mod_Name`. K1's `GetModuleFileName` answers with the module's resref.
+- TSL's `GetModuleName` asks `CServerExoApp::GetModuleName`, which reads the module name kept in the server info object. `CSWSModule::LoadModuleStart` sets that name from its own argument, which is the file name the module was loaded by. So TSL's routine answers with the file name, here "091EBO", and the script starts `dtyrus.dlg`.
+- TSL's script engine compares strings without regard to case (`CExoString::CompareNoCase`), as kjk's does.
+
+#### 4. How kjk does it now
+
+`GetModuleName` answers with the module's file name in TSL and with `Mod_Name` in K1. kjk keeps the file name in lower case, which makes no difference to a comparison. The probe `module_name_by_game` in the "mod routines" group runs a module whose IFO names another module, in each game.
+
+### E2. The workbench lists only some of EoD's lightsaber hilts (kjk-report-20261213-205242)
+
+#### 1. Reported problem
+
+The player opens the workbench with DupliSaber hilts in the inventory. The mod author says that the hilt list is shorter than EoD's `upcrystals.2da` allows, as if kjk does not read the whole table.
+
+#### 2. What we think the problem is
+
+kjk reads all 469 rows of EoD's `upcrystals.2da`. A console in EoD's DupliSaber adds hilt items to the player's inventory. Each hilt has a row whose three columns (`shortmdlvar`, `longmdlvar`, `doublemdlvar`) all name the same lightsaber. That lightsaber may be short, regular or double-bladed.
+
+kjk's `Catalog::recolour` (`crates/sim/src/inventory.rs`) looked for a template in the crystal's row with the same base item as the lightsaber on the bench. A hilt that makes a lightsaber of another kind never matched, so the workbench never listed it and a fit was refused.
+
+#### 3. How the original game does it
+
+K1 (`CSWGuiUpgrade::OnSlotSelected` and `OnUpgradeSelected` in the decompilation) and TSL (the same functions in the Mac binary) work the same way:
+- The colour slot lists every colour crystal in the party's inventory that has an `upcrystals.2da` row, except the one already fitted. Neither game checks what the row's columns name.
+- A fit picks the column by the bench lightsaber's base item `itemtype`. Type 39 picks `doublemdlvar`, 40 picks `shortmdlvar` and 41 picks `longmdlvar`. The game makes the item that column names and moves the upgrades across. It does not check the new item's base item.
+- TSL's `CSWGuiUpgradeItemSelect::FinishUpgrading` then checks with `CSWSCreature::CanEquipItem` whether the wearer may still equip the new item in its slot. If not, the item goes into the party's inventory.
+
+#### 4. How kjk does it now
+
+- `ItemFacts::hilt` tells the three kinds apart by the base item's `weaponwield` and `weaponsize`, which match `itemtype` 39, 40 and 41 in both games' `baseitems.2da`. Only items with those item types count as lightsabers.
+- A crystal's templates keep their column's place, with an empty string for a blank column.
+- `Catalog::recolour` returns the template in the column for the lightsaber's kind, with no check of its base item. The workbench lists every carried crystal for which it returns a template other than the lightsaber's own.
+- If the new lightsaber is of another base item and its wearer may no longer hold it in that hand, it goes back to the party. A new main hand lightsaber that the off hand's weapon no longer goes with sends that weapon back to the party, as an equip does. The original's own `CanEquipItem` check was not traced further, so this second part follows kjk's equip rules.
+- The probes `hilt_makes_double_in_main_hand` and `hilt_double_leaves_off_hand` in the item uses group cover both hands.
+
+## Talents that a creature uses on itself (V1)
+
+This section covers one problem, V1. The work on importing original K1 saves
+found it on 13 December 2026. The fix is made on the branch
+`fix/ai-self-talent-without-target`. The line numbers in this section are
+from that branch.
+
+### V1. The Jedi of the end_cut04 duel never uses its medpac after an imported save
+
+#### 1. Reported problem
+
+A worker on the importer took the owner's K1 save on the Endar Spire (the
+save "TEST", module end_m01aa), imported it into kjk and played the
+project's Endar Spire route from the bunk room, headless. The route met 21 of
+its 22 goals. It blocked at the `talk` that plays the conversation
+`end_cut04`, in which a Jedi duels a Sith Apprentice. The conversation stayed
+paused at entry 2 for 94 seconds, until the goal ran out of time.
+
+The game's data for this moment:
+- The Jedi is `n_sithappren002` with the tag `end_jedi01`. The Sith
+  Apprentice, called the dark Jedi below, is `n_sithappren001` with the tag
+  `end_darkjedi01`. Section R19 describes both templates.
+- Entry 2 of `end_cut04` runs `k_pend_cut19`. That script pauses the
+  conversation, waits 3 seconds, and then lets the dark Jedi drop below 1 hit
+  point (`SetMinOneHP` with FALSE). It does not resume the conversation.
+- The dark Jedi's death script is `k_pend_cut21`. It makes the scene object
+  `end_jedicut` resume the conversation.
+- So the conversation waits at entry 2 until the dark Jedi dies. The player
+  and Trask stand in the next room, so only the Jedi fights the dark Jedi.
+
+In the original save the Jedi has 1 of its 8 hit points, and the import keeps
+that. In a new game the Jedi has all 8 hit points when it first decides what
+to do.
+
+#### 2. What we think the problem is
+
+kjk leaves the Jedi's medpac to its own chooser, and the chooser never
+chooses for a creature that fights no one. A run proved this (see the trace
+below).
+
+**How kjk handles the script's choice.**
+- The Jedi's AI scripts are the generic ones (`k_def_combend01`,
+  `k_def_attacked01`, `k_def_damage01`). At 1 hit point they pick an
+  Advanced Med Pack (`spells.2da` row 65) and use it on the Jedi itself with
+  `ActionUseTalentOnObject`.
+- For a creature outside the party, kjk drops a Force power or an item that a
+  generic combat script queues, and leaves it to kjk's own chooser
+  (`leaves_talent_to_chooser`, `crates/sim/src/script/engine.rs` 1955-1989).
+  This was true whatever the talent's target was.
+- kjk's chooser runs only for a fighter whose mind is engaged with a target
+  (`chooses`, `crates/sim/src/world/minds.rs` 2290-2294). The mind is engaged
+  only while it has a fight target (`minds.rs` 1522-1527).
+- A creature whose AI scripts run gets a fight target only from its scripts.
+  That is an attack or a hostile talent the script queued, or the target the
+  creature kept while its fight goes on (`minds.rs` 1254-1310). A talent used
+  on the creature itself names no foe, so it never gives the creature a
+  target.
+
+**Why only the imported save stalls.**
+- In a new game the Jedi's first decision, at 8 of 8 hit points, is an attack
+  on the dark Jedi. From then on the Jedi has a fight target, and the chooser
+  can use the medpac for it later.
+- After the import the Jedi's first decision, at 1 of 8 hit points, is the
+  medpac. kjk drops it. The Jedi does not attack, so it never gets a fight
+  target, and the chooser never runs for it. Every round its scripts pick the
+  medpac again. The dark Jedi never dies, and the conversation never resumes.
+
+**The trace.** On 13 December 2026 the owner's save was imported again with
+the importer of phase 4b, which has no fix, and the same route was played
+headless. A temporary line in `minds.rs`, never committed, printed the
+chooser's inputs for the Jedi on every look, five times a second.
+- The route met 21 of its 22 goals and blocked at the same `talk`, with
+  `end_cut04` paused at entry 2.
+- The Jedi was looked at 936 times in 195 seconds. Each time, its mind's task
+  was Idle, it had no fight target and no intent from a script, and it had 1
+  hit point. The chooser never ran for it.
+- The choice log (`KJK_CHOICE_LOG=1`) showed the Jedi's scripts leaving the
+  Advanced Med Pack to the chooser about every 3 seconds, from
+  `k_def_combend01`, `k_def_attacked01` and `k_def_damage01`. It showed no
+  choice made for the Jedi.
+
+#### 3. How the original game does it
+
+**Confirmed.** In the original, a script's talent on an object goes straight
+into the user's action queue. Nothing checks the user's combat target.
+- The script command (`CSWVirtualMachineCommands::ExecuteCommandActionUseTalent`,
+  `matching/src/b/vm_commands_action.cpp`) takes the talent and the target
+  off the script's stack. It hands both to the creature's routine that adds
+  the talent's actions (`CSWSCreature::AddUseTalentOnObjectActions`,
+  `matching/src/a/sws_creature3.cpp`, NONMATCH).
+- That routine checks two things only. The target must be a creature, and the
+  user must take commands (the Commandable flag that the creature reads from
+  its template).
+- For a Force power or an item's spell, the routine first looks for an item
+  in the user's own inventory that casts it. If it finds one, it uses that
+  item on the target (`CSWSCreature::UseItem`,
+  `matching/src/a/sws_creature_use_item_s11.cpp`, NONMATCH). Otherwise it
+  adds the actions that cast the power.
+- `UseItem` checks that the user can use the item, that the item's property
+  casts a spell, and that the property has a use left. It then adds the
+  actions that cast the item's spell at the target.
+- Neither routine reads the user's attack target or whether it is in combat.
+
+So the original's Jedi uses its Advanced Med Pack on itself in the first
+round. With its hit points back, its scripts then attack the dark Jedi, as
+they do in a new game.
+
+The original has no chooser of its own. Its creatures do what their AI
+scripts pick. The decompilation covers K1 only, so the TSL behaviour is
+unchecked. kjk applies the fix to both games.
+
+#### 4. How kjk should do it
+
+The fix belongs where kjk decides whether the script or its own chooser picks
+a talent, `leaves_talent_to_chooser`.
+
+**The fix (made).**
+- A creature outside the party keeps a Force power or an item that its own AI
+  uses on the creature itself, while the creature has no fight target. kjk
+  then queues it, as K1 does (`engine.rs` 1985). The minds use a kept item
+  through the item, as they already do for a boss's own talent (`minds.rs`
+  2190, and `crates/sim/src/world/scripts.rs` 1353).
+- "Used on the creature itself" means `ActionUseTalentOnObject` with the
+  creature as its target (`engine.rs` 3089). `ActionUseTalentAtLocation` is
+  not included, because kjk uses such a talent at whom the creature fights.
+- A feat is not included. The chooser's feat lines are attacks, and a feat
+  used on the creature itself is already turned into an attack on whom it
+  fights.
+- While the creature has a fight target, the chooser still chooses its powers
+  and items, as before. The chooser uses a medpac for a hurt creature that
+  fights someone.
+- A party member is not changed. The approved test `companion_talents`
+  expects a droid companion to drop the energy shield that its own AI uses on
+  itself, because the engine chooses a party member's powers and items. A
+  companion that fights no one also never reaches the chooser, so the same
+  question applies to it. That is a decision for the owner.
+
+**What the fix does not cover.** A generic combat script of a creature with
+no fight target can also use a power on another creature, for example a heal
+on an ally or a power on a foe. kjk still drops such a talent, and the
+chooser still does not run for the creature. This fix does not change that,
+because it is not the cause of this stall.
+
+**The tests.** The probe group "enemy talents" (`kjk sim probes --only
+"enemy talents"`, `crates/sim/src/world/companion_talent_probes.rs`) has a
+new case, `generic_medpac_used_without_a_target`. A hurt enemy with no fight
+target runs a generic combat script that uses a medpac on the enemy itself.
+The enemy carries 3 medpacs of its own and ends the case with 2. The case
+`generic_medpac_dropped` now gives the enemy a fight target, the player, and
+still expects the medpac to be dropped and all 3 medpacs kept.
+
+**What changes in a new game.** A creature outside the party that fights no
+one now uses the medpac or the Force power that its generic combat script
+uses on itself. Before the fix it did nothing with it. This happens when the
+creature's combat script runs before the creature has attacked anyone, for
+example when another creature attacks or damages it first.
+
+**Checks run on 13 December 2026.** Every run was headless.
+- With the fix, the probe group "enemy talents" passed 15 of 15 probes.
+- Without the fix, the new probe failed. The enemy queued no talent and kept
+  all 3 of its medpacs.
+- The trace in part 2 was run on the importer of phase 4b without the fix.
+
+**Checks run on Colab on 13 December 2026.** The base was commit 396b2c1f3,
+the commit the branch starts from. Every run was headless.
+- The golden runs passed 25 of 25 on the branch and 25 of 25 on the base.
+- On the base, the K1 hybrid chain met all 29 routes. The TSL hybrid chain
+  met 65 of 68 routes. It blocked in `malachor_remote` at the exit
+  `TO_902MAL`, and the 2 routes after it were skipped.
+- On the branch with only the medpac fix, the K1 hybrid chain blocked in
+  `taris_sith_base`. Enemies now used their medpacs, so the fights went
+  differently, and the branch fought 11 fights in the Sith base where the
+  base fought 10. The
+  hybrid harness switches between the classic and the action mode at each
+  fight, so the branch walked out of the elevator in the classic mode. That
+  walk swung for good between a wall west of the elevator and its corner. The
+  walk stalled against the wall and stepped to the right, reached its corner,
+  and counted its stalls afresh. The side of a sidestep is read from that
+  count, so the rest of the sidestep turned to the left and took the body
+  0.9 m back east along the wall.
+- A walk now ends its sidestep when it reaches its corner
+  (`crates/sim/src/walk.rs`). The scene probe `sidestep_ends_at_the_corner`
+  checks it. The probe fails without the change, with the walk stepping to
+  the left at the corner.
+- With both changes, the K1 hybrid chain met all 29 routes, the same as the
+  base. The TSL hybrid chain met 65 of 68 routes, also the same as the base.
+  It blocked in `malachor_remote`, but at an earlier goal than the base. The
+  goal was a walk to (146, -95), and a storm beast kept the party in combat
+  there. Replayed alone
+  from the branch's own checkpoint, the route blocks at the same goal with
+  both changes, with the medpac fix only, and with neither change. So the
+  earlier block comes from the state the chain reaches before Malachor, not
+  from the route itself.
+- Without the walker change, the TSL hybrid chain also blocked in
+  `nar_shaddaa_goto`. The trigger by Goto's hub starts its conversation only
+  when T3-M4 or Mira stands near the Exile, and both were 13 m to 23 m behind.
+  With the walker change, that route met all 144 of its goals.

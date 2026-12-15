@@ -7,7 +7,8 @@
 
 use std::collections::BTreeMap;
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};

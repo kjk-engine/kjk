@@ -17,8 +17,9 @@
 
 use std::sync::Arc;
 
+use crate::shader_checks::load_internal_asset;
 use asset_odyssey::texture::Blending;
-use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
+use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};

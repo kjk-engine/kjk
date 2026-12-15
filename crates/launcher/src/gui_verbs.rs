@@ -16,7 +16,7 @@ use ui::sweep::{paint, palette, sweep_install};
 use vfs::{Discovery, Game};
 
 pub fn probes() -> ExitCode {
-    let checks = ui::probes::all();
+    let checks = ui_probes::all();
     for check in &checks {
         let mark = if check.ok { "ok  " } else { "FAIL" };
         outln!("{mark} {}: {}", check.name, check.detail);

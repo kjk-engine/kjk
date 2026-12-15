@@ -15,6 +15,7 @@ on:
       - "crates/map_build/**"
       - "crates/fonts/**"
       - "crates/game/**"
+      - "crates/launcher/stamp.rs"
       - "crates/vfs/**"
       - "crates/record/**"
       - "crates/console/**"
@@ -26,7 +27,7 @@ on:
       - "crates/fmt_ja/**"
       - "crates/script_ncs/**"
       - "crates/store/**"
-      - "crates/approved_tests/tests/studio_editor.rs"
+      - "crates/approved_tests/tests/suite/studio_editor.rs"
       - "third_party/transform-gizmo/**"
       - "third_party/transform-gizmo-egui/**"
       - ".github/workflows/studio.yml"
@@ -40,6 +41,7 @@ on:
       - "crates/map_build/**"
       - "crates/fonts/**"
       - "crates/game/**"
+      - "crates/launcher/stamp.rs"
       - "crates/vfs/**"
       - "crates/record/**"
       - "crates/console/**"
@@ -51,7 +53,7 @@ on:
       - "crates/fmt_ja/**"
       - "crates/script_ncs/**"
       - "crates/store/**"
-      - "crates/approved_tests/tests/studio_editor.rs"
+      - "crates/approved_tests/tests/suite/studio_editor.rs"
       - "third_party/transform-gizmo/**"
       - "third_party/transform-gizmo-egui/**"
       - ".github/workflows/studio.yml"
@@ -88,7 +90,7 @@ jobs:
         run: cargo clippy -p studio -p studio_core -p level_data -p map_build --all-targets -- -D warnings
 
       - name: studio_editor tests
-        run: cargo test --release -p approved_tests --test studio_editor
+        run: cargo test --release -p approved_tests --test suite -- "studio_editor::"
 
   studio-short-demo:
     name: proving-ground short demo (${{ matrix.os }})

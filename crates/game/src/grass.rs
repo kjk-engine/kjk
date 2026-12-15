@@ -74,8 +74,9 @@
 //! seen against, and each tuft's colour turns a little by a hash of its
 //! point.
 
+use crate::shader_checks::load_internal_asset;
 use asset_odyssey::grass::Tuft;
-use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
+use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, VisibilityRange};
 use bevy::core_pipeline::prepass::MotionVectorPrepass;

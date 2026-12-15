@@ -298,7 +298,7 @@ Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame i
 
 At runtime, the host emits a rate-limited `ServerEvent::ModComponentBudget` warning (at occurrences 1, 10, 100, ...) whenever a single mod's changed component sections exceed 1,024 bytes on a snapshot frame (`MOD_COMPONENT_FRAME_WARN_BYTES`). `kjk net bandwidth` reports each mod's component sections under its own `mod component: <mod_id>` group.
 
-Measured in 3-player LAN sessions (`seats = 3`, 125 Hz sim, 62.5 Hz snapshots, `crates/approved_tests/tests/phase2b_bandwidth.rs`):
+Measured in 3-player LAN sessions (`seats = 3`, 125 Hz sim, 62.5 Hz snapshots, `crates/approved_tests/tests/suite/phase2b_bandwidth.rs`):
 
 | Case | Entities | Downlink (mean / max) | Added by mod | Avg frags/frame | Single-datagram |
 |---|---:|---:|---:|---:|---:|

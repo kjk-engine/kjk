@@ -2408,6 +2408,19 @@ impl Authority {
         self.world.script_report().runs.clone()
     }
 
+    /// Each script error of the run so far, and each script stopped for
+    /// running too long, as `script name: error`.
+    fn script_faults(&mut self) -> Vec<String> {
+        self.settle();
+        let report = self.world.script_report();
+        report
+            .faults
+            .iter()
+            .chain(&report.runaways)
+            .cloned()
+            .collect()
+    }
+
     fn is_checked_in(&self) -> bool {
         self.stepper.as_ref().is_some_and(Stepper::is_checked_in)
     }
@@ -2811,8 +2824,8 @@ fn store(
         character: made.character,
         party: made.party,
         played: made.played,
-        build: Some(env!("KJK_GIT_SHA").into()),
-        version: Some(env!("KJK_VERSION").into()),
+        build: Some(crate::stamp::git_sha().into()),
+        version: Some(crate::stamp::version().into()),
         game: snapshot
             .place
             .as_ref()
@@ -3314,7 +3327,7 @@ fn send_copies(solo: &mut Solo, host: String, id: &str, meta: &saves::Meta, worl
             .filter(|name| !name.is_empty())
             .map_or_else(|| solo.name(), str::to_string),
         slot: id.to_string(),
-        build: env!("KJK_GIT_SHA").to_string(),
+        build: crate::stamp::git_sha().to_string(),
     };
     let copy = saves::copies::pack(meta, world, &received);
     match solo.save_copy(&copy) {
@@ -4699,6 +4712,7 @@ fn advance(
             "module": last.place.as_ref().map(|place| place.module.clone()),
             "census": { "live": census.live, "left_behind": census.stashed },
             "script_runs": authority.script_runs(),
+            "script_faults": authority.script_faults(),
             "frames": authority.frames,
             "frames_without_tick": authority.idle_frames,
             "frames_without_new_tick_while_due": authority.metrics.frames_without_new_tick_while_due,

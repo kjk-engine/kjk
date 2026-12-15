@@ -32,9 +32,9 @@ const KINDS: [(&str, UpgradeKind); 4] = [
 
 const ITEMS: &str = "LB_UPGRADELIST";
 
-/// `item`'s description as the bench tells it: its stats with the
-/// `upgrade.2da` bits `fitted`, then the stats of what `holds` puts in
-/// TSL's slots, then its text.
+/// `item`'s description as the bench tells it: its requirements with those
+/// of what `holds` puts in TSL's slots, its stats with the `upgrade.2da`
+/// bits `fitted`, then the stats of what is in the slots, then its text.
 fn written<'a>(
     item: &'a UpgradeItem,
     holds: impl Fn(usize) -> Option<&'a UpgradePart>,
@@ -44,6 +44,16 @@ fn written<'a>(
         .filter(|at| item.slots[*at].at.is_some())
         .filter_map(holds)
         .collect();
+    let text = &item.text;
+    let needs = parts.iter().flat_map(|part| &part.requirements);
+    let requirements = match needs.clone().next() {
+        Some(_) => std::borrow::Cow::Owned(crate::assets::with_fitted_requirements(
+            &text.requirements,
+            needs,
+            &item.headings,
+        )),
+        None => std::borrow::Cow::Borrowed(&text.requirements),
+    };
     let added = parts
         .iter()
         .flat_map(|part| part.stats.iter().map(Vec::as_slice));
@@ -51,7 +61,7 @@ fn written<'a>(
         .iter()
         .flat_map(|part| part.edges.iter().cloned())
         .collect();
-    item.text.written(fitted, added, &edges)
+    text.written_under(&requirements, fitted, added, &edges)
 }
 
 /// A label showing `words`.
@@ -125,6 +135,16 @@ impl Screen for UpgradeSelect {
 
     fn layout(&self) -> &str {
         "upgradesel"
+    }
+
+    /// Its item rows are as short as KOTOR 2's (`screens::fit_item_rows`).
+    fn fit_read(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        _: &mut dyn crate::draw::Textures,
+        _: crate::skin::Source,
+    ) {
+        crate::screens::fit_item_rows(gui, &[ITEMS]);
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
@@ -494,6 +514,16 @@ impl Screen for Upgrade {
 
     fn layout(&self) -> &str {
         "upgrade"
+    }
+
+    /// Its item rows are as short as KOTOR 2's (`screens::fit_item_rows`).
+    fn fit_read(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        _: &mut dyn crate::draw::Textures,
+        _: crate::skin::Source,
+    ) {
+        crate::screens::fit_item_rows(gui, &[FITTING]);
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {

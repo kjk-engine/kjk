@@ -558,9 +558,6 @@ impl ModelIr {
         };
         let mut built = Built::default();
         ir.add(&model.root, None, &IDENTITY, 1.0, (0, &mut built));
-        for animation in &mut ir.animations {
-            animation.strip_rest_orientations(&ir.nodes);
-        }
         for (mesh, source, owner) in built.skins {
             let node = ir.meshes[mesh].node;
             ir.meshes[mesh].skin = skin(&ir.nodes, &built.models[owner], node, source);

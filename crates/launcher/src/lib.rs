@@ -229,7 +229,7 @@ use vfs::{DirIndex, Game, Source};
 #[command(
     name = "kjk",
     about = "kjk: KOTOR worlds with Jedi Academy combat",
-    version = concat!(env!("KJK_VERSION"), " (", env!("KJK_GIT_SHA"), ")")
+    version = kjk_game::stamp::long_version()
 )]
 struct Cli {
     #[command(subcommand)]

@@ -105,6 +105,94 @@ itself. Every change is listed and can be undone, the save is checked
 before it is written, and the save as it was is kept beside it
 (<id>.backup-<time>). On the Steam Deck it runs in Desktop Mode.
 
+Importing a save of the original games
+--------------------------------------
+The save editor can turn a save of the original KOTOR or KOTOR 2 into a
+kjk save, so you can go on from where you are. It only reads your
+original save and never changes it.
+
+1. Open the save editor and press \"Import a KOTOR save…\". The button
+   is at the top of the list of kjk saves, beside \"Choose folder…\".
+2. A window opens. On its left it lists the saves of KOTOR and KOTOR 2
+   that the editor found on this computer, newest first. Each row shows
+   the save's picture, its name, the game, the area and the time played.
+   If your save is not in the list, press \"Choose folder…\" or
+   \"Choose .zip…\" above the list. Then pick the save's own
+   folder, such as \"000002 - Game1\", a folder that contains saves, or
+   a .zip file that contains a save.
+3. Pick a save and press Check. The editor reads the whole save and shows
+   a report in four groups. \"Brought over as it was\" lists what comes
+   over unchanged. \"Brought over with a difference\" lists what comes
+   over changed, and how. \"Not brought over\" lists what is lost. \"Mods\"
+   compares the mods of the game that made the save with the mods of
+   kjk's install. A line that starts with \"!\" is a warning. Check
+   changes nothing. \"Copy the report\" copies the report's text.
+4. Press Import. The editor builds the new save and checks it before it
+   writes anything. The new save has the original save's name with
+   \"(from KOTOR)\" or \"(from KOTOR 2)\" after it. The editor writes it
+   into kjk's saves folder and opens it. You can load it in kjk like any
+   other save.
+
+The import brings over these things:
+  - your character and your companions, with their classes, levels, XP,
+    skills, feats, Force powers, equipment, looks and portraits
+  - the party, your credits and your items
+  - the journal, and the story's progress, which the game keeps in its
+    global variables
+  - the explored part of each area's map
+  - each area your party has visited as you left it: opened doors,
+    defeated enemies, emptied containers, the stock of each store and
+    the objects that the game's scripts made
+  - your party's place in the area it is in
+
+These things do not come over:
+  - scripted events that were waiting to happen. A timed event, such as
+    a wave of reinforcements, may not happen. Save in a quiet place
+    before you import to avoid this.
+  - Force powers, stims and other effects that were still running
+  - items that lay on the floor
+  - the pazaak side deck, the swoop race records, the message log, the
+    conversation log, and the game's date and time
+  - wounds and new places of creatures in the areas your party has left.
+    Those creatures are back at their places with full health when your
+    party returns.
+
+A few things come over with a difference. In kjk every companion has the
+same XP as your character, while in the original game a companion has
+less. A save made in combat brings the enemies back to their places, on
+full alert.
+
+Mods. kjk's install can have mods too, from the game's folder or from the
+Steam Workshop. The report compares the mods of the game that made your
+save with the mods of kjk's install.
+  - When the game that made your save had a mod that kjk's install does
+    not have, the import goes ahead. The report names the mod and lists
+    what is left out. To keep everything, install the mod into the game
+    folder kjk uses, or subscribe to it on the Steam Workshop, then import
+    the save again.
+  - When your party stands in an area that only a mod adds, the import is
+    refused. M4-78 from the M4-78 Enhancement Project is one such area.
+    Install the mod for kjk, then import the save again.
+  - A KOTOR 2 save from a game without mods can be imported into kjk with
+    The Sith Lords Restored Content Mod (TSLRCM), but the report warns you
+    first. TSLRCM's own readme says that saves made without it do not
+    work with it. What TSLRCM adds or changes before your save's point in
+    the story will not happen.
+
+When a check fails, nothing is written. Copy the report and post it in
+the bug reports on kjk's Discord, so kjk can learn to import that save.
+
+The import also runs from the command line, without a window:
+  kjk-save-editor --import \"<save folder or .zip>\" [--saves <folder>] [--check] [--report <file>]
+  --saves <folder>   writes the new save into this kjk saves folder
+                     instead of kjk's own
+  --check            builds and checks the new save, prints the report,
+                     and writes nothing
+  --report <file>    also writes the report into this file
+The exit code is 0 when the import succeeded, 1 when it was refused or a
+check failed, and 2 when the command line is wrong. On macOS the program
+is kjk Save Editor.app/Contents/MacOS/kjk-save-editor.
+
 Movies need ffmpeg on the PATH; without it they are skipped.
 
 Co-op: friends join by the host's address, as on a LAN; over the internet

@@ -417,6 +417,17 @@ type FingerPose = (usize, Quat, bool);
 /// Precomputed finger rotations keyed by `(wield, is_right)` ready stance.
 type StanceFingers = BTreeMap<(u16, bool), Vec<FingerPose>>;
 
+/// What a hung head's face is bound with besides the body's clips. A
+/// creature's or a disguise's comes from its view (`viewer::CreatureView`),
+/// and a player's from its rig.
+#[derive(Default)]
+struct HeadHolds {
+    /// How the body's clips may move the head's rigid nodes.
+    rigid: crate::viewer::HeadRigid,
+    /// The body's dead clip, which shuts the lids.
+    dead: Option<Arc<AnimationIr>>,
+}
+
 /// A KOTOR body lined up with JA's skeleton, and its nodes' rest pose.
 pub struct BodyRig {
     pub(crate) retargeter: Retargeter<'static>,
@@ -437,6 +448,11 @@ pub struct BodyRig {
     pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
     /// Its head's vertical look arc (`appearance.2da`'s `head_arc_v`).
     pub head_arc_v: Option<f32>,
+    /// A player's head: how the body's clips may move its rigid nodes
+    /// (`viewer::HeadRigid`). A creature's rig is shared by every head on
+    /// its body and keeps the default, because the creature's view gives
+    /// them.
+    head_rigid: crate::viewer::HeadRigid,
     /// The node the breathing stance leans (`stance::LEANS`), found once.
     leans_node: Option<usize>,
     /// Whether each node is one the breathing turns (`stance::NODES`).
@@ -507,6 +523,7 @@ impl BodyRig {
             held: Vec::new(),
             loose: None,
             head_arc_v: None,
+            head_rigid: crate::viewer::HeadRigid::default(),
             leans_node,
             breath_nodes,
             weapon_hook,
@@ -522,6 +539,12 @@ impl BodyRig {
     pub fn with_head_arc_v(mut self, head_arc_v: Option<f32>) -> BodyRig {
         self.head_arc_v = head_arc_v;
         self
+    }
+
+    /// A player's head, whose rigid nodes the body's clips move by
+    /// `head_rigid`.
+    pub(crate) fn holding_head(self, head_rigid: crate::viewer::HeadRigid) -> BodyRig {
+        BodyRig { head_rigid, ..self }
     }
 
     /// The body with its scripted clips, its standing one telling which
@@ -4639,6 +4662,11 @@ impl Cast {
                     .get(usize::from(seat.0) % self.player_rigs.len().max(1))
                     .cloned();
                 let head_arc_v = rig.as_ref().and_then(|rig| rig.head_arc_v);
+                let head = HeadHolds {
+                    rigid: (rig.as_ref())
+                        .map_or_else(Default::default, |rig| rig.head_rigid.clone()),
+                    ..HeadHolds::default()
+                };
                 let gait = rig.as_ref().map(|rig| rig.gait.clone());
                 let look = rig.map_or(Look::Ja, |rig| {
                     let acted = match (scene.models.get(model), models.get(model)) {
@@ -4650,7 +4678,7 @@ impl Cast {
                     Look::retargeted(rig, acted)
                 });
                 let mut body =
-                    self.embodied((model, look, gait, droid), scene, models, commands)?;
+                    self.embodied((model, look, gait, droid), head, scene, models, commands)?;
                 body.head_arc_v = head_arc_v;
                 Some(body)
             }
@@ -4725,8 +4753,13 @@ impl Cast {
             clips: [&view.clips.pause, &view.clips.walk, &view.clips.run].map(Clone::clone),
             strides: view.clips.strides,
         };
+        let head = HeadHolds {
+            rigid: view.head_rigid.clone(),
+            dead: view.clips.dead.clone(),
+        };
         let mut body = self.embodied(
             (view.body, look, Some(gait), droid),
+            head,
             scene,
             models,
             commands,
@@ -4738,10 +4771,12 @@ impl Cast {
 
     /// Model `model` as a body posed by `look`, with the ragdoll it falls
     /// as; one placed playing its idle clip (a creature's, a disguise's)
-    /// stops playing it.
+    /// stops playing it. `head` is what its hung head's face is bound with
+    /// besides the body's clips (`face::Face::new`).
     fn embodied(
         &mut self,
         (model, look, gait, droid): (usize, Look, Option<crate::gait::GaitClips>, bool),
+        head: HeadHolds,
         scene: &LoadedScene,
         models: &[Option<(Entity, Vec<Entity>)>],
         commands: &mut Commands,
@@ -4754,6 +4789,7 @@ impl Cast {
         let face = Self::face(
             (model, root),
             (&look, gait.as_ref()),
+            head,
             scene,
             models,
             commands,
@@ -4867,6 +4903,7 @@ impl Cast {
     fn face(
         (model, root): (usize, Entity),
         (look, gait): (&Look, Option<&crate::gait::GaitClips>),
+        holds: HeadHolds,
         scene: &LoadedScene,
         models: &[Option<(Entity, Vec<Entity>)>],
         commands: &mut Commands,
@@ -4890,14 +4927,11 @@ impl Cast {
             .map(Animator::clip)
             .chain(gaits);
         let standing = gait.and_then(|gait| gait.clips[0].as_ref());
-        let view = scene.creature_views.iter().find(|view| view.body == model);
-        let dead = view.and_then(|view| view.clips.dead.as_ref());
-        let head_unsafe = view.and_then(|view| view.head_unsafe.as_deref());
         crate::face::Face::new(
             (placed, nodes),
             clips,
-            [standing, dead],
-            head_unsafe,
+            [standing, holds.dead.as_ref()],
+            &holds.rigid,
             crate::stance::phase(root),
         )
     }

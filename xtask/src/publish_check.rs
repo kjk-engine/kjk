@@ -149,6 +149,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     firewalls(&files, &mut findings);
+    test_harnesses(&files, &mut findings);
+    built_in_shaders(&files, &mut findings);
 
     if findings.is_empty() {
         println!(
@@ -210,6 +212,147 @@ fn firewalls(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
             }
         }
     }
+}
+
+/// Refuses a file in a test harness folder of `crates/approved_tests/tests`
+/// that the folder's `main.rs` does not declare, as Cargo would never build
+/// or run it.
+fn test_harnesses(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
+    let tests = format!("{APPROVED_TESTS}tests/");
+    for (path, _) in files {
+        let Some((folder, file)) = path
+            .strip_prefix(&tests)
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            continue;
+        };
+        let Some(module) = file
+            .strip_suffix(".rs")
+            .filter(|module| *module != "main" && !module.contains('/'))
+        else {
+            continue;
+        };
+        let main = format!("{tests}{folder}/main.rs");
+        let Some((_, harness)) = files.iter().find(|(file, _)| *file == main) else {
+            continue;
+        };
+        let declared = String::from_utf8_lossy(harness).lines().any(|line| {
+            let mut code = line.split("//").next().unwrap_or("").trim();
+            while let Some(attribute) = code.strip_prefix("#[") {
+                code = attribute
+                    .split_once(']')
+                    .map_or("", |(_, rest)| rest)
+                    .trim_start();
+            }
+            let code = code
+                .strip_prefix("pub(crate) ")
+                .or_else(|| code.strip_prefix("pub "))
+                .unwrap_or(code);
+            code == format!("mod {module};")
+        });
+        if !declared {
+            findings.push(Finding {
+                path: path.clone(),
+                line: 0,
+                what: format!("a test that never runs, as {main} does not declare `mod {module};`"),
+            });
+        }
+    }
+}
+
+/// The game's Rust files that take only their shaders' sources through
+/// `shader_checks`, which leaves them out of a `disk-shaders` build.
+const GAME_SOURCES: &str = "crates/game/src/";
+const SHADER_CHECKS: &str = "crates/game/src/shader_checks.rs";
+
+/// Refuses a game file that builds a shader into the program past
+/// `shader_checks`: `include_str!` of a `.wesl` or `.wgsl` file, or Bevy's
+/// `load_internal_asset!`, imported (also by a glob of Bevy's asset crate)
+/// or named by its path. With the
+/// `disk-shaders` feature such a shader would still be a source of the
+/// game, and an edit to it would rebuild the game. Comments are left out.
+fn built_in_shaders(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
+    for (path, content) in files {
+        if !path.starts_with(GAME_SOURCES) || !path.ends_with(".rs") || path == SHADER_CHECKS {
+            continue;
+        }
+        let code = uncommented(&String::from_utf8_lossy(content));
+        let line_of = |at: usize| code[..at].matches('\n').count() + 1;
+        let mut reported = Vec::new();
+        let mut report = |at: usize, what: &str| {
+            let line = line_of(at);
+            if reported.contains(&line) {
+                return;
+            }
+            reported.push(line);
+            findings.push(Finding {
+                path: path.clone(),
+                line,
+                what: format!(
+                    "{what} builds a shader into the program. Load it through `shader_checks` instead (`shader_source!` or its `load_internal_asset!`)."
+                ),
+            })
+        };
+        for (at, _) in code.match_indices("include_str!") {
+            let call = parenthesised(&code[at + "include_str!".len()..]);
+            if call.contains(".wesl\"") || call.contains(".wgsl\"") {
+                report(at, "`include_str!` of a shader");
+            }
+        }
+        for (at, _) in code.match_indices("load_internal_asset") {
+            let path_before = code[..at]
+                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+                .next()
+                .unwrap_or("");
+            if path_before.contains("bevy") {
+                report(at, "Bevy's `load_internal_asset!`");
+            }
+        }
+        let mut at = 0;
+        for line in code.split_inclusive('\n') {
+            let start = line.trim_start();
+            let start = start
+                .strip_prefix("pub(crate) ")
+                .or_else(|| start.strip_prefix("pub "))
+                .unwrap_or(start);
+            if start.starts_with("use ") {
+                let statement = code[at..].split(';').next().unwrap_or("");
+                let bevy = statement.contains("bevy");
+                let named = statement.contains("load_internal_asset");
+                let glob = statement.contains("bevy_asset::*")
+                    || statement.match_indices("asset::*").any(|(glob_at, _)| {
+                        !statement[..glob_at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    });
+                if bevy && (named || glob) {
+                    report(at, "Bevy's `load_internal_asset!`");
+                }
+            }
+            at += line.len();
+        }
+    }
+}
+
+/// `text` with every `//` comment cut off its line, line for line.
+fn uncommented(text: &str) -> String {
+    text.lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The text of the parentheses that open `text`, nested ones included, or
+/// all of `text` when they never close.
+fn parenthesised(text: &str) -> &str {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth <= 1 => return &text[..=at],
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    text
 }
 
 /// The allowed dependencies in words, for a finding.

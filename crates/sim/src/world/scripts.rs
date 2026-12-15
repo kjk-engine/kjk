@@ -1967,6 +1967,9 @@ pub(super) fn scripts(
         move_meter.swap_into(&mut scripts.report);
         move_meter.finish(&mut scripts.report, &scripts.state);
     }
+    // A story restore's load is over once its first step's scripts have
+    // run: from now on `GetLoadFromSaveGame` returns 0 again.
+    scripts.state.load_from_save = false;
     // The power hooks on the casts of mod rows that have a shape and no
     // impact script. Each such row is a Force power, since its shape is one.
     if !hooks.power.is_empty() && !shaped.0.is_empty() {
@@ -2807,7 +2810,7 @@ impl SimWorld {
                     .filter_map(|(number, facts)| Some((*ids.get(&number)?, facts)))
                     .collect();
                 let book = self.world.resource::<super::RuleBookRes>().0.clone();
-                let balanced = come_alive(state, library, &placed, &book);
+                let balanced = come_alive(state, library, &placed, &book, true);
                 self.balance(balanced);
             }
             let mut players: Vec<(u8, ObjectId)> = self
@@ -2902,27 +2905,53 @@ impl SimWorld {
 
     /// The module's saved objects reconciled with its data (`report`): its
     /// new placements come alive, in their order, as on a first arrival.
+    /// The creatures a story restore kept (`Report::resumed`) take their
+    /// templates' items and KOTOR II's enemy scaling, but run no spawn
+    /// script, and then the hit points the story gave them.
     pub(crate) fn reconciled_with(&mut self, report: crate::reconcile::Report) {
         let level = self.level().clone();
         if let Some(library) = level.scripts() {
-            let mut added: Vec<(u32, u32, std::sync::Arc<crate::module::ObjectData>)> = self
-                .world
-                .query::<(&Id, &Object)>()
-                .iter(&self.world)
-                .filter(|(id, _)| report.added.contains(&id.0))
-                .filter_map(|(id, object)| Some((object.index, id.0.0, object.facts.clone()?)))
-                .collect();
-            added.sort_by_key(|(number, _, _)| *number);
-            let placed: Vec<(u32, &crate::module::ObjectData)> = added
-                .iter()
-                .map(|(_, id, facts)| (*id, facts.as_ref()))
-                .collect();
+            let resumed: Vec<SimId> = report.resumed.iter().map(|(id, _)| *id).collect();
+            let added = self.facts_of(&report.added);
+            let kept = self.facts_of(&resumed);
             let book = self.world.resource::<super::RuleBookRes>().0.clone();
             let state = &mut self.world.resource_mut::<Scripts>().into_inner().state;
-            let balanced = come_alive(state, library, &placed, &book);
+            let mut balanced = come_alive(state, library, &placed_of(&added), &book, true);
+            balanced.extend(come_alive(state, library, &placed_of(&kept), &book, false));
             self.balance(balanced);
+            let hurt: Vec<(SimId, i32)> = report
+                .resumed
+                .iter()
+                .filter_map(|(id, hp)| Some((*id, (*hp)?)))
+                .collect();
+            for (id, mut fighting) in self
+                .world
+                .query::<(&Id, &mut Fighting)>()
+                .iter_mut(&mut self.world)
+            {
+                if let Some(&(_, hp)) = hurt.iter().find(|(of, _)| *of == id.0) {
+                    fighting.0.hp = hp;
+                }
+            }
         }
         self.world.resource_mut::<super::Module>().reconciled = Some(report);
+    }
+
+    /// The facts of the objects `ids` names, with each one's number and
+    /// id, in their numbers' order.
+    fn facts_of(
+        &mut self,
+        ids: &[SimId],
+    ) -> Vec<(u32, u32, std::sync::Arc<crate::module::ObjectData>)> {
+        let mut found: Vec<_> = self
+            .world
+            .query::<(&Id, &Object)>()
+            .iter(&self.world)
+            .filter(|(id, _)| ids.contains(&id.0))
+            .filter_map(|(id, object)| Some((object.index, id.0.0, object.facts.clone()?)))
+            .collect();
+        found.sort_by_key(|(number, _, _)| *number);
+        found
     }
 
     /// The saved continuations dropped as this world loaded or entered its
@@ -2950,22 +2979,33 @@ impl SimWorld {
     }
 }
 
+/// Each object of `found` (`SimWorld::facts_of`) as its id and facts.
+fn placed_of(
+    found: &[(u32, u32, std::sync::Arc<crate::module::ObjectData>)],
+) -> Vec<(u32, &crate::module::ObjectData)> {
+    found
+        .iter()
+        .map(|(_, id, facts)| (*id, facts.as_ref()))
+        .collect()
+}
+
 /// Placements come alive (each its entity's id and facts): every one's
-/// starting items (I19), then the creatures' spawn scripts. What it gives
-/// back is each creature KOTOR II's enemy scaling grows, with its sheet so
-/// scaled (`combat::balance`), for the caller to put on it before those
-/// scripts run (`SimWorld::balance`).
+/// starting items (I19), then, with `spawns`, the creatures' spawn
+/// scripts. What it gives back is each creature KOTOR II's enemy scaling
+/// grows, with its sheet so scaled (`combat::balance`), for the caller to
+/// put on it before those scripts run (`SimWorld::balance`).
 fn come_alive(
     state: &mut State,
     library: &crate::script::Library,
     placed: &[(u32, &crate::module::ObjectData)],
     book: &rules::RuleBook,
+    spawns: bool,
 ) -> Vec<(u32, Sheet, u8)> {
     for (id, facts) in placed {
         let creature = facts.kind == crate::module::ObjectKind::Creature;
         state.stock(library, *id, &facts.inventory, creature);
     }
-    for (id, facts) in placed {
+    for (id, facts) in placed.iter().filter(|_| spawns) {
         if let Some(script) = Hook::Spawn.of(facts) {
             state.pending.push(Pending::new(script, ObjectId(*id)));
         }

@@ -2087,7 +2087,10 @@ pub(super) fn think(
         // on a look tick (`combat::choose`). The generic combat scripts'
         // Force powers and items are left to that choice
         // (`Engine::leaves_talent_to_chooser`), so the script's talent here
-        // is a feat, a droid's weapon or a boss's own power. While a
+        // is a feat, a droid's weapon or a boss's own power. It is also a
+        // power or an item that a creature outside the party uses on
+        // itself while it fights no one, because only a creature that
+        // fights someone chooses. While a
         // conversation holds the world, the chooser chooses nothing and the
         // script's talent is always kept. On a stage
         // without AI scripts every creature chooses. The button of a

@@ -1,7 +1,7 @@
 //! GFF V3.2: the generic tree format behind most KOTOR data (areas, instance
 //! lists, templates, dialogues, GUIs).
 //!
-//! Header (56 bytes): file type (4), version `V3.2`, then (offset, count)
+//! Header (56 bytes): file type (4), version `V3.2` (or `V2.0`), then (offset, count)
 //! pairs for structs, fields, labels, field data, field indices and list
 //! indices; the last three counts are in bytes.
 //! Struct (12 bytes): id, data, field count. With one field, `data` is that
@@ -453,7 +453,10 @@ impl Gff {
     pub fn parse(bytes: &[u8]) -> Result<Gff, FormatError> {
         let reader = Reader::new(FORMAT, bytes);
         let head = reader.slice(0, 8)?;
-        if &head[4..8] != b"V3.2" {
+        // Every GFF file of the games has `V3.2`. The K1 code asks for
+        // `V2.0` when it writes a save's `GLOBALVARS.res`, with the same
+        // writer and so the same layout, so that version reads too.
+        if !matches!(&head[4..8], b"V3.2" | b"V2.0") {
             return Err(FormatError::Signature {
                 format: FORMAT,
                 found: head.try_into().expect("8 bytes"),
