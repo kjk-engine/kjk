@@ -290,12 +290,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                     Source::SpirV(data) => ShaderCacheSource::SpirV(data.as_ref()),
                     Source::Wesl(_) => {
                         if let Some(module_path) = wesl_module_path(&shader.import_path) {
-                            let mut compiler_options = wesl::CompileOptions {
-                                imports: true,
-                                condcomp: true,
-                                visibility: false,
-                                ..Default::default()
-                            };
+                            let mut compiler_options = wesl_options();
 
                             let mut closure_defs = Vec::new();
                             let mut visited = HashSet::new();
@@ -382,6 +377,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                                 id,
                                 &module_path,
                                 &self.module_path_to_asset_id,
+                                compiler_options.mangler,
                             );
                             dependencies = LinkedDependencies {
                                 ids,
@@ -537,12 +533,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             Source::SpirV(data) => PreparedShaderSource::SpirV(data.as_ref().to_vec()),
             Source::Wesl(_) => {
                 if let Some(module_path) = wesl_module_path(&shader.import_path) {
-                    let mut compiler_options = wesl::CompileOptions {
-                        imports: true,
-                        condcomp: true,
-                        visibility: false,
-                        ..Default::default()
-                    };
+                    let mut compiler_options = wesl_options();
 
                     let mut closure_defs = Vec::new();
                     let mut visited = HashSet::new();
@@ -619,6 +610,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                         id,
                         &module_path,
                         &self.module_path_to_asset_id,
+                        compiler_options.mangler,
                     );
                     dependencies = LinkedDependencies {
                         ids,
@@ -962,6 +954,17 @@ impl<'a> wesl::Resolver for ShaderResolver<'a> {
         let asset_id = self.module_path_to_asset_id.get(&module_path)?;
         let shader = self.shaders.get(asset_id)?;
         Some(shader.path.clone())
+    }
+}
+
+/// kjk: the options every WESL link of the cache starts from. The mangler
+/// they name is also the one `VariantUsage` mangles a changed name with.
+fn wesl_options() -> wesl::CompileOptions {
+    wesl::CompileOptions {
+        imports: true,
+        condcomp: true,
+        visibility: false,
+        ..Default::default()
     }
 }
 
