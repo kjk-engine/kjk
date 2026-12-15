@@ -3,13 +3,13 @@
 //!
 //! The page has these rows:
 //!
-//! - **Combat Mode.** The player chooses Jedi Academy, Advanced, or one of
-//!   the switchable `[sim]` modes of the active profile, such as a mod's
-//!   Classic KOTOR mode. Jedi Academy and Advanced are greyed when Jedi
-//!   Academy's files are not mounted, and the first mod mode is then the
+//! - **Combat Mode.** The player chooses Jedi Academy, Advanced, the
+//!   built-in Classic KOTOR mode, or a switchable `[sim]` mode of a mod in
+//!   the active profile. Jedi Academy and Advanced are greyed when Jedi
+//!   Academy's files are not mounted, and the first other mode is then the
 //!   default. While a session runs, Jedi Academy and Advanced keep the
 //!   session's saber rules, so only the session's own choice of the two is
-//!   offered beside the mod modes.
+//!   offered beside the other modes.
 //! - **Controls Preset.** Classic KOTOR (the default) or Modern WASD and
 //!   right mouse button.
 //! - **Click-to-Move.** On by default.
