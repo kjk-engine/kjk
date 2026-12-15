@@ -485,9 +485,8 @@ fn choose(world: &mut World) {
     if *temporal != now {
         // In a build with FSR, FSR that is starting is not missing, and a
         // failed FSR or DLSS logs its own warning (`fsr_pass`, `dlss_pass`).
-        let missing = asked != used
-            && !(is_fsr(asked) && status.is_some())
-            && !(is_dlss(asked) && dlss_bad);
+        let missing =
+            asked != used && !(is_fsr(asked) && status.is_some()) && !(is_dlss(asked) && dlss_bad);
         if missing {
             warn!(target: "display", ?asked, ?used, "the upscaler asked for is not available here, so TAA draws instead");
         }

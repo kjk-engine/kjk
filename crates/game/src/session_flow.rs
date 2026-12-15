@@ -296,7 +296,10 @@ impl Plugin for SessionFlowPlugin {
                     .after(crate::ui_view::Stepped)
                     .after(crate::save_view::Acted),
             )
-            .add_systems(Last, (finish, return_to_menu).chain().in_set(SessionLifecycle))
+            .add_systems(
+                Last,
+                (finish, return_to_menu).chain().in_set(SessionLifecycle),
+            )
             .add_systems(Startup, |mut ui: ResMut<Ui>| {
                 ui.vm.campaigns = crate::installs::campaigns(&crate::discover());
             });
@@ -1376,9 +1379,7 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
                 && !launch_can
                 && first == Some(Some("host left".into()))
                 && kept == Some(Some("host left".into())),
-            format!(
-                "menu_can={menu_can} launch_can={launch_can} first={first:?} kept={kept:?}"
-            ),
+            format!("menu_can={menu_can} launch_can={launch_can} first={first:?} kept={kept:?}"),
         ),
     ));
 

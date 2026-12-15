@@ -15,5 +15,8 @@ fn in_process_return_to_menu_probes() {
         .map(|(name, _)| *name)
         .collect();
     assert!(checks.len() >= 2, "return-to-menu probes went missing");
-    assert!(failed.is_empty(), "return-to-menu probes failed: {failed:?}");
+    assert!(
+        failed.is_empty(),
+        "return-to-menu probes failed: {failed:?}"
+    );
 }

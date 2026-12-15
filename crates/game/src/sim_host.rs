@@ -4788,11 +4788,7 @@ fn advance(
 #[derive(Resource, Default)]
 struct TranscriptWritten(usize);
 
-fn write_transcript_for(
-    authority: &Authority,
-    folder: &std::path::Path,
-    written: &mut usize,
-) {
+fn write_transcript_for(authority: &Authority, folder: &std::path::Path, written: &mut usize) {
     let talk = authority.world.talk();
     if talk.len() < *written {
         *written = 0;
@@ -4906,9 +4902,7 @@ pub(crate) fn uninstall(world: &mut World) {
         .map(|folder| folder.0.clone());
     if let Some(mut authority) = world.remove_resource::<Authority>() {
         if let Some(folder) = folder.as_deref() {
-            let mut written = world
-                .get_resource::<TranscriptWritten>()
-                .map_or(0, |w| w.0);
+            let mut written = world.get_resource::<TranscriptWritten>().map_or(0, |w| w.0);
             write_transcript_for(&authority, folder, &mut written);
             flush_authority(&mut authority, folder);
         } else {

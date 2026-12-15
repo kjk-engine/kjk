@@ -1469,7 +1469,9 @@ pub(crate) fn uninstall(world: &mut World) {
     let folder = world
         .get_resource::<RunFolder>()
         .map(|folder| folder.0.clone());
-    if let (Some(folder), Some(mut joined)) = (folder.as_deref(), world.get_resource_mut::<Joined>()) {
+    if let (Some(folder), Some(mut joined)) =
+        (folder.as_deref(), world.get_resource_mut::<Joined>())
+    {
         flush_joined(&mut joined, folder);
     }
     world.remove_resource::<Joined>();

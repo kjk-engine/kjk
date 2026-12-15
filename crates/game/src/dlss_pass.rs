@@ -467,18 +467,15 @@ fn dlss_super_resolution(
         .context
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dlss_command_buffer = match dlss_context.render(
-        render_parameters,
-        ctx.command_encoder(),
-        &adapter,
-    ) {
-        Ok(buffer) => buffer,
-        Err(error) => {
-            dlss_status.fail(error);
-            time_span.end(ctx.command_encoder());
-            return;
-        }
-    };
+    let dlss_command_buffer =
+        match dlss_context.render(render_parameters, ctx.command_encoder(), &adapter) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                dlss_status.fail(error);
+                time_span.end(ctx.command_encoder());
+                return;
+            }
+        };
 
     ctx.add_command_buffer(dlss_command_buffer);
     time_span.end(ctx.command_encoder());
