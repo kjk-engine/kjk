@@ -1152,6 +1152,25 @@ const STUCK_UNLOADED: f32 = 2.0;
 struct Stall {
     since: Option<Instant>,
     stuck: HashSet<usize>,
+    /// The stuck pipelines that failed to compile. Such a pipeline is
+    /// queued again by the next shader edit, and then counts as waiting.
+    failed: HashSet<usize>,
+    /// How many pipelines waited the frame before.
+    pending: usize,
+}
+
+impl Stall {
+    /// Counts the stuck pipeline `n` as waiting again.
+    fn release(&mut self, n: usize, counts: &Counts) {
+        if self.stuck.remove(&n) {
+            self.failed.remove(&n);
+            counts
+                .stuck
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&n);
+        }
+    }
 }
 
 /// Counts what the pipeline cache has compiled, for the main world, and
@@ -1176,14 +1195,23 @@ fn watch(
         .any(|w| w.physical_width == 0 || w.physical_height == 0);
     let warm = counts.stage.load(Ordering::Relaxed) == WARM;
     let stall = &mut *stall;
-    let waiting_set: HashSet<usize> = (cache.waiting_pipelines())
-        .filter(|n| !stall.stuck.contains(n))
-        .collect();
+    let waiting_set: HashSet<usize> = cache.waiting_pipelines().collect();
     let mut pending = Vec::new();
     let (mut compiling, mut unloaded) = (false, false);
     let mut new = 0;
     for (n, pipeline) in cache.pipelines().enumerate() {
-        if waiting_set.contains(&n) {
+        // A stuck pipeline counts again once it is compiled, or once a
+        // shader edit queues again one that failed.
+        let queued_again = stall.failed.contains(&n)
+            && waiting_set.contains(&n)
+            && matches!(
+                pipeline.state,
+                CachedPipelineState::Queued | CachedPipelineState::Creating(_)
+            );
+        if queued_again || matches!(pipeline.state, CachedPipelineState::Ok(_)) {
+            stall.release(n, counts);
+        }
+        if waiting_set.contains(&n) && !stall.stuck.contains(&n) {
             match &pipeline.state {
                 CachedPipelineState::Ok(_) => {}
                 CachedPipelineState::Creating(_) => {
@@ -1206,6 +1234,7 @@ fn watch(
                         "pipeline failed to compile; no picture waits for it"
                     );
                     stall.stuck.insert(n);
+                    stall.failed.insert(n);
                 }
             }
         }
@@ -1217,13 +1246,6 @@ fn watch(
         }
         ready[n] = true;
         new += 1;
-        if stall.stuck.remove(&n) {
-            counts
-                .stuck
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&n);
-        }
         if warm {
             counts.late.fetch_add(1, Ordering::Relaxed);
             warn!(
@@ -1235,9 +1257,12 @@ fn watch(
         }
     }
     counts.waiting.store(pending.len(), Ordering::Relaxed);
-    if new > 0 || pending.is_empty() {
+    // A reload compiles pipelines that were ready before, so `new` stays 0
+    // while it goes on: fewer pipelines waiting also counts as progress.
+    if new > 0 || pending.is_empty() || pending.len() < stall.pending {
         stall.since = None;
     }
+    stall.pending = pending.len();
     let stalled = stall
         .since
         .get_or_insert_with(Instant::now)
