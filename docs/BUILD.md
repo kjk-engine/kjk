@@ -163,16 +163,46 @@ To build the seed, run this from a checkout of `origin/main`:
 
 ```bash
 CARGO_TARGET_DIR=~/Library/Caches/kjk-seed/target cargo build --release -p launcher --bin kjk
+CARGO_TARGET_DIR=~/Library/Caches/kjk-seed/target cargo kjk-dev
+CARGO_TARGET_DIR=~/Library/Caches/kjk-seed/target cargo studio-dev
 ```
 
 Build it again when `Cargo.lock` or `rust-toolchain.toml` on `origin/main`
-change. Delete the seed's `release/incremental` and `debug/incremental`
-folders afterwards. Incremental state is tied to the folder it was built
+change. Delete the seed's `release/incremental`, `release-dev/incremental` and
+`debug/incremental` folders afterwards. Incremental state is tied to the folder it was built
 in, so a clone never reuses it, and it is most of a build folder's size.
 
 Worktrees keep their own `target/`: one shared by all (`CARGO_TARGET_DIR`)
 makes parallel builds wait on its lock and rebuilds our crates at every
 switch of branch.
+
+### A build for look work
+
+While you work on the look of the game, build with these two aliases:
+
+```bash
+cargo kjk-dev       # target/release-dev/kjk
+cargo studio-dev    # target/release-dev/kjk-studio
+```
+
+Both build with the `release-dev` profile and with the `disk-shaders`
+feature (below).
+
+The `release-dev` profile is the release profile without rustc's local
+ThinLTO (`lto = "off"`). In the release profile, rustc runs ThinLTO over all
+of the game's code generation units after every edit, however small the
+edit, and that is most of the time a one-line change to the game costs.
+`release-dev` keeps `opt-level` 3, so its code is the release code except
+for inlining between those units. That makes it run slower by an amount
+nobody has measured.
+
+`release-dev` builds into its own folder, `target/release-dev/`, with its
+own copy of every dependency. The build seed holds that copy too, so a new
+worktree pays only for our own crates in it.
+
+Use the plain release build (`cargo build --release ...`) for every
+measurement, for pictures that go into a pull request, and for anything
+compared with an earlier build.
 
 ### Shaders read from disk
 

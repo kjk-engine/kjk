@@ -2,3 +2,7 @@
 xtask = "run -q -p xtask --"
 probes = "run --release -p launcher --features probes --"
 kjk-probes = "build --release -p launcher --features probes"
+# Look work: the release-dev profile (no ThinLTO) with shaders read from
+# disk. The programs land in target/release-dev/ (docs/BUILD.md).
+kjk-dev = "build --profile release-dev -p launcher --bin kjk --features disk-shaders"
+studio-dev = "build --profile release-dev -p studio --features disk-shaders"
