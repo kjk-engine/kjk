@@ -171,6 +171,13 @@ const WELD_SCALE: f32 = 2000.0; // 0.5 mm spatial weld grid
 const MAX_BRIDGE_GAP: f32 = 0.022; // 2.2 cm KOTOR seam bridge tolerance
 const MIN_LOOP_AREA: f32 = 1.5e-4; // 1.5 cm^2 minimum cappable cross-section
 const COLLAR_PUSH_M: f32 = 0.0016; // 1.6 mm outward push against Z-fighting
+/// A cap vertex whose rim distance (the cap colour's red) is below this lies
+/// on the cut's seam with the body and stays on the cut plane.
+pub const CAP_SEAM_RIM_DIST: f32 = 0.05;
+/// How far the cap's rounded lip rises off the cut plane inside the seam.
+pub const CAP_DOME_M: f32 = 0.0022;
+/// How far the cap's slag relief moves a vertex up or down on top of the lip.
+pub const CAP_RELIEF_M: f32 = 0.0014;
 
 #[derive(Clone, Copy)]
 struct CutVert {
@@ -1713,12 +1720,13 @@ fn build_caps(
                 .iter()
                 .zip(cap_rim_dist.iter().zip(&cap_edge_dist))
             {
-                let relief = if rd < 0.05 {
+                let relief = if rd < CAP_SEAM_RIM_DIST {
                     0.0
                 } else {
                     let bevel_t = smoothstep_f32(0.0, 0.006, d_edge);
                     let interior_t = smoothstep_f32(0.003, 0.018, d_edge);
-                    0.0022 * bevel_t + 0.0014 * interior_t * cap_organic_relief(p2, args.cut_seed)
+                    CAP_DOME_M * bevel_t
+                        + CAP_RELIEF_M * interior_t * cap_organic_relief(p2, args.cut_seed)
                 };
                 posed_cap_pos.push(to_world(p2) + normal * relief);
             }
