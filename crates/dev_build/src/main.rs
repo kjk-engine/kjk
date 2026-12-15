@@ -13,19 +13,35 @@
 //! `target/dev/release` is missing, it starts as a copy of
 //! `target/release` (an APFS clone on macOS), so no dependency is compiled
 //! again. The programs also read their shaders from disk (`disk-shaders`).
+//!
+//! On macOS each program carries an Info.plist with a bundle identifier of
+//! its own (`io.github.kjk.dev` and `io.github.kjk.dev.studio`), written
+//! into the program by the linker. Metal then keeps a shader cache folder
+//! for it alone. A bare program shares Metal's one folder with every
+//! other program on the Mac that has no bundle identifier, and that folder
+//! missed often: a start paid up to 7 s of Metal compiles that a cache of
+//! its own reduces to nothing.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// Set for the inner cargo, so that this program knows it runs as cargo's
-/// workspace wrapper.
+/// workspace wrapper. Its value is the folder that holds the programs'
+/// Info.plist files.
 const AS_WRAPPER: &str = "KJK_DEV_BUILD_WRAPPER";
+
+/// The programs that get an Info.plist of their own: rustc's crate name of
+/// each and its bundle identifier.
+const BUNDLES: [(&str, &str); 2] = [
+    ("kjk", "io.github.kjk.dev"),
+    ("kjk_studio", "io.github.kjk.dev.studio"),
+];
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if std::env::var_os(AS_WRAPPER).is_some() {
-        return wrap_rustc(&args);
+    if let Some(plists) = std::env::var_os(AS_WRAPPER) {
+        return wrap_rustc(&args, Path::new(&plists));
     }
     match build(&args) {
         Ok(code) => code,
@@ -38,8 +54,10 @@ fn main() -> ExitCode {
 
 /// Runs rustc as cargo asked, without local ThinLTO. Cargo passes rustc's
 /// path first. A `RUSTC_WRAPPER` such as sccache, which cargo puts in front
-/// of this program, may call it with rustc's arguments alone.
-fn wrap_rustc(args: &[OsString]) -> ExitCode {
+/// of this program, may call it with rustc's arguments alone. On macOS the
+/// link of `kjk` and `kjk-studio` also writes the program's Info.plist from
+/// `plists` into it.
+fn wrap_rustc(args: &[OsString], plists: &Path) -> ExitCode {
     let names_rustc = args.first().is_some_and(|first| {
         Path::new(first)
             .file_stem()
@@ -49,11 +67,72 @@ fn wrap_rustc(args: &[OsString]) -> ExitCode {
         Some((first, rest)) if names_rustc => (first.clone(), rest),
         _ => (OsString::from("rustc"), args),
     };
-    let status = Command::new(rustc)
-        .args(rest)
-        .args(["-C", "lto=off"])
-        .status();
-    exit_code(status)
+    let mut rustc = Command::new(rustc);
+    rustc.args(rest).args(["-C", "lto=off"]);
+    if cfg!(target_os = "macos")
+        && let Some(name) = program_crate(rest)
+    {
+        let plist = plists.join(format!("{name}.plist"));
+        rustc.arg("-C").arg(format!(
+            "link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{}",
+            plist.display()
+        ));
+    }
+    exit_code(rustc.status())
+}
+
+/// The crate name when rustc's arguments build one of `BUNDLES`' programs.
+fn program_crate(args: &[OsString]) -> Option<&'static str> {
+    let value_of = |flag: &str| {
+        args.windows(2)
+            .filter(|pair| pair[0] == flag)
+            .map(|pair| pair[1].to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    if !value_of("--crate-type").iter().any(|kind| kind == "bin") {
+        return None;
+    }
+    let names = value_of("--crate-name");
+    BUNDLES
+        .iter()
+        .map(|(name, _)| *name)
+        .find(|name| names.iter().any(|given| given == name))
+}
+
+/// Whether the program at `path` carries an Info.plist. A Mach-O file
+/// lists its sections' names in its load commands, at its start.
+fn has_plist(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(256 * 1024).read_to_end(&mut start))
+        .is_ok_and(|_| start.windows(12).any(|bytes| bytes == b"__info_plist"))
+}
+
+/// Writes each program's Info.plist into `folder`, with its bundle
+/// identifier. A file that already holds the same text is left alone, so
+/// its time does not change.
+fn write_plists(folder: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(folder)
+        .map_err(|error| format!("making {}: {error}", folder.display()))?;
+    for (name, id) in BUNDLES {
+        let text = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+             \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\"><dict>\n\
+             <key>CFBundleIdentifier</key><string>{id}</string>\n\
+             <key>CFBundleName</key><string>{name}</string>\n\
+             </dict></plist>\n"
+        );
+        let path = folder.join(format!("{name}.plist"));
+        if std::fs::read_to_string(&path).is_ok_and(|had| had == text) {
+            continue;
+        }
+        std::fs::write(&path, text)
+            .map_err(|error| format!("writing {}: {error}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn build(args: &[OsString]) -> Result<ExitCode, String> {
@@ -80,6 +159,21 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
         }
         copy_release(&release, &started)?;
     }
+    let plists = dev.join("plists");
+    write_plists(&plists)?;
+    let name = if package[1] == "studio" {
+        "kjk-studio"
+    } else {
+        "kjk"
+    };
+    let program_path = started.join(name);
+    if cfg!(target_os = "macos") && program_path.is_file() && !has_plist(&program_path) {
+        // Built before the programs carried an Info.plist: cargo does not
+        // know the link changed, so it links the program again only if
+        // the program is gone.
+        std::fs::remove_file(&program_path)
+            .map_err(|error| format!("removing {}: {error}", program_path.display()))?;
+    }
     let me = std::env::current_exe().map_err(|error| format!("this program's path: {error}"))?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = Command::new(cargo)
@@ -92,17 +186,12 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
             toml_string(&me.to_string_lossy())
         ))
         .args(rest)
-        .env(AS_WRAPPER, "1")
+        .env(AS_WRAPPER, &plists)
         .status();
     let built = status.as_ref().is_ok_and(std::process::ExitStatus::success);
     let code = exit_code(status);
     if built {
-        let name = if package[1] == "studio" {
-            "kjk-studio"
-        } else {
-            "kjk"
-        };
-        eprintln!("dev-build: {}", started.join(name).display());
+        eprintln!("dev-build: {}", program_path.display());
     }
     Ok(code)
 }
