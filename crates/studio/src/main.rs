@@ -101,6 +101,10 @@ struct Cli {
     /// Run without a window, rendering into an off-screen image.
     #[arg(long)]
     headless: bool,
+    /// Start in viewer mode: only the view, with no panel or editor
+    /// overlay, as the `viewer on` command gives.
+    #[arg(long)]
+    viewer: bool,
     /// Headless frame size, e.g. `1600x900`.
     #[arg(long, value_parser = parse_size)]
     size: Option<(u32, u32)>,
@@ -238,7 +242,7 @@ fn main() -> ExitCode {
         }
     };
     picker::record_recent(&setup.project.folder);
-    let (state, scene) = match state::EditorState::new(setup) {
+    let (state, scene) = match state::EditorState::new_viewing(setup, cli.viewer) {
         Ok(drawn) => drawn,
         Err(error) => {
             eprintln!("kjk-studio: failed to render area: {error}");
