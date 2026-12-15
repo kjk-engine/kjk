@@ -405,39 +405,59 @@ impl AreaWalls {
                 image::imageops::resize(&p, size, size, image::imageops::FilterType::Triangle)
             }
         };
+        // The other pictures in pairs of colour and data, in the array's
+        // order: the rock's data, then the macro, moss and soil layers that
+        // the rock has. Each is read and fitted on a thread of its own.
+        let mut paths: Vec<&PathBuf> = vec![&rock.pbr];
+        let mut layers_of = [None; 3];
+        let pairs = [
+            (&rock.macro_picture, &rock.macro_pbr),
+            (&rock.moss_picture, &rock.moss_pbr),
+            (&rock.soil_picture, &rock.soil_pbr),
+        ];
+        for (layer, pair) in layers_of.iter_mut().zip(pairs) {
+            if let (Some(c), Some(p)) = pair {
+                paths.extend([c, p]);
+                *layer = Some(paths.len() as u32 / 2);
+            }
+        }
+        let [macro_layer, moss_layer, soil_layer] = layers_of;
+        let read_and_fit = |path: &PathBuf| read(path).map(fit);
+        let others: Vec<Result<image::RgbaImage, String>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = paths
+                .iter()
+                .map(|path| scope.spawn(move || read_and_fit(path)))
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().expect("a picture thread panicked"))
+                .collect()
+        });
+        let mut others = others.into_iter();
         let mut colours = vec![Some(colour)];
-        let mut pbrs = vec![Some(fit(read(&rock.pbr)?))];
-        let mut has_macro = false;
-        if let (Some(c), Some(p)) = (&rock.macro_picture, &rock.macro_pbr) {
-            colours.push(Some(fit(read(c)?)));
-            pbrs.push(Some(fit(read(p)?)));
-            has_macro = true;
-        }
-        let mut moss_layer = None;
-        if let (Some(c), Some(p)) = (&rock.moss_picture, &rock.moss_pbr) {
-            moss_layer = Some(colours.len() as u32);
-            colours.push(Some(fit(read(c)?)));
-            pbrs.push(Some(fit(read(p)?)));
-        }
-        let mut soil_layer = None;
-        if let (Some(c), Some(p)) = (&rock.soil_picture, &rock.soil_pbr) {
-            soil_layer = Some(colours.len() as u32);
-            colours.push(Some(fit(read(c)?)));
-            pbrs.push(Some(fit(read(p)?)));
+        let mut pbrs = vec![Some(others.next().expect("the rock's data")?)];
+        while let (Some(c), Some(p)) = (others.next(), others.next()) {
+            colours.push(Some(c?));
+            pbrs.push(Some(p?));
         }
         let mips = size.max(1).ilog2() + 1;
         let layers = colours.len() as u32;
+        let (colour, pbr) = std::thread::scope(|scope| {
+            let colour = scope.spawn(|| crate::ground::with_mips(colours, size, mips, [128; 4]));
+            let pbr = crate::ground::with_mips(pbrs, size, mips, [128, 128, 224, 255]);
+            (colour.join().expect("a mipmap thread panicked"), pbr)
+        });
         Ok(Some(AreaWalls {
             rock: rock.clone(),
-            has_macro,
+            has_macro: macro_layer.is_some(),
             moss_layer,
             soil_layer,
             surfaces: Surfaces {
                 size,
                 mips,
                 layers,
-                colour: crate::ground::with_mips(colours, size, mips, [128; 4]),
-                pbr: crate::ground::with_mips(pbrs, size, mips, [128, 128, 224, 255]),
+                colour,
+                pbr,
             },
             shapes: None,
         }))

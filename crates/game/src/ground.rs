@@ -766,25 +766,37 @@ impl GroundMask {
 }
 
 /// Each picture of `pictures` with its mipmaps, one after the other, and
-/// `blank` in place of a missing one.
+/// `blank` in place of a missing one. Each picture's mipmaps are made on a
+/// thread of its own.
 pub(crate) fn with_mips(
     pictures: Vec<Option<image::RgbaImage>>,
     size: u32,
     mips: u32,
     blank: [u8; 4],
 ) -> Vec<u8> {
-    let mut data = Vec::new();
-    for picture in pictures {
+    let one = |picture: Option<image::RgbaImage>| {
         let mut level =
             picture.unwrap_or_else(|| image::RgbaImage::from_pixel(size, size, image::Rgba(blank)));
+        let mut data = Vec::new();
         for _ in 0..mips {
             data.extend_from_slice(level.as_raw());
             let half = (level.width() / 2).max(1);
             level =
                 image::imageops::resize(&level, half, half, image::imageops::FilterType::Triangle);
         }
-    }
-    data
+        data
+    };
+    let parts: Vec<Vec<u8>> = std::thread::scope(|scope| {
+        let threads: Vec<_> = pictures
+            .into_iter()
+            .map(|picture| scope.spawn(move || one(picture)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("a mipmap thread panicked"))
+            .collect()
+    });
+    parts.concat()
 }
 
 /// The surfaces' pictures as one texture array: each layer's slice with
