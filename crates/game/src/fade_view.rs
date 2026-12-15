@@ -31,11 +31,30 @@ pub struct FadeViewPlugin;
 
 impl Plugin for FadeViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<FadeLayer>().add_systems(
             Update,
             fade.in_set(FadeSet)
                 .run_if(resource_exists::<PresentedSnapshot>),
         );
+    }
+}
+
+/// Holds the fade overlay's camera and quad so session teardown can despawn
+/// them when returning to the main menu mid-fade.
+#[derive(Resource, Default)]
+struct FadeLayer(Option<Layer>);
+
+/// Despawns the fade camera and quad on return to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    let layer = world
+        .get_resource_mut::<FadeLayer>()
+        .and_then(|mut res| res.0.take());
+    if let Some(layer) = layer {
+        for entity in [layer.quad, layer.camera] {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
     }
 }
 
@@ -71,8 +90,9 @@ fn fade(
     mut shown: Query<&mut Visibility>,
     mut cameras: Query<&mut Camera>,
     mut facts: ResMut<console::DumpFacts>,
-    mut layer: Local<Option<Layer>>,
+    mut layer_res: ResMut<FadeLayer>,
 ) {
+    let layer = &mut layer_res.0;
     let fade = presented.0.current().fade;
     let now_ms = view_ms(&presented.0) as u64;
     let alpha = covered(&presented.0);

@@ -464,6 +464,15 @@ fn show(
     }
 }
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<Seated>() {
+        *r = Seated::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<WatchAsked>() {
+        *r = WatchAsked::default();
+    }
+}
+
 /// The sounds of what changed at the table shown since it was last seen
 /// (`sounded`), and its player's credits as the match ends. A table first
 /// seen (a join, a watch begun) sounds nothing.
@@ -478,6 +487,7 @@ fn heard(
     mut last: Local<Option<(Match, bool)>>,
 ) {
     let (Some(presented), Some(own)) = (presented, own) else {
+        *last = None;
         return;
     };
     let at = table_of(presented.0.current(), own.0);

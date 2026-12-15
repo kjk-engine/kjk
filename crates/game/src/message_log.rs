@@ -53,7 +53,14 @@ fn combat(
     ui: Option<ResMut<Ui>>,
     mut incoming_mod: Option<ResMut<IncomingModCombatLogs>>,
     mut seen: Local<BTreeMap<sim::SimId, u16>>,
+    session_gen: Option<Res<crate::session_flow::SessionGen>>,
+    mut seen_gen: Local<u64>,
 ) {
+    let generation = session_gen.map_or(0, |session| session.0);
+    if *seen_gen != generation {
+        *seen_gen = generation;
+        seen.clear();
+    }
     let (Some(swap), Some(mut ui)) = (swap, ui) else {
         return;
     };

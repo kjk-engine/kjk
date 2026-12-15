@@ -2160,6 +2160,9 @@ fn felt(
     mut shakes: MessageWriter<Rumble>,
 ) {
     let Some(presented) = presented else {
+        if !seen.is_empty() {
+            seen.clear();
+        }
         return;
     };
     let snapshot = presented.0.current();
@@ -2880,6 +2883,19 @@ fn on_screen_keyboard(
         }
     }
     *shown = typing;
+}
+
+/// Clears per-session action / input buffers when returning to the main menu.
+pub(crate) fn reset_session(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<Actions>() {
+        *r = Actions::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ModActions>() {
+        *r = ModActions::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<PadPresses>() {
+        *r = PadPresses::default();
+    }
 }
 
 pub struct PadPlugin;

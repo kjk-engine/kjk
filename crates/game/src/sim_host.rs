@@ -1351,6 +1351,9 @@ impl Plugin for SimHostPlugin {
             .init_resource::<PresentedDoors>()
             .init_resource::<DismemberSlowRequest>()
             .init_resource::<crate::net_graph::HostGraph>()
+            .init_resource::<CursorState>()
+            .init_resource::<AutosaveDue>()
+            .init_resource::<TranscriptWritten>()
             .add_systems(
                 Update,
                 publish_host_net_graph.run_if(resource_exists::<Authority>),
@@ -1934,6 +1937,14 @@ pub(crate) fn photo_cursor(photo: bool, was_photo: &mut bool, talking: bool) -> 
     (photo || was && talking).then_some(photo)
 }
 
+/// Tracks cursor-grab transitions across frames, reset when returning to menu.
+#[derive(Resource, Default)]
+pub(crate) struct CursorState {
+    was_open: Option<bool>,
+    was_photo: bool,
+    was_overlay: bool,
+}
+
 /// In a window, the mouse turns the player: the cursor is held and hidden;
 /// a screen opening lets it go, the last one closing (or a click) takes it
 /// again; a conversation's screen frees it meanwhile (`dialogue_view`).
@@ -1944,7 +1955,7 @@ pub(crate) fn grab_cursor(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     replies: Option<Res<crate::dialogue_view::ReplyInput>>,
     mut swallowed: ResMut<crate::swallow::Swallowed>,
-    (mut was_open, mut was_photo, mut was_overlay): (Local<Option<bool>>, Local<bool>, Local<bool>),
+    mut cursor_state: ResMut<CursorState>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
     (photo, overlay, mod_cursor, presented): (
         Option<Res<crate::photo_mode::PhotoMode>>,
@@ -1960,7 +1971,7 @@ pub(crate) fn grab_cursor(
     // and shown. As it closes, play decides the cursor again from scratch,
     // so a screen or a conversation that opened meanwhile keeps it free.
     let overlay = overlay.is_some_and(|overlay| overlay.0);
-    match crate::reshade::overlay_cursor(overlay, &mut was_overlay) {
+    match crate::reshade::overlay_cursor(overlay, &mut cursor_state.was_overlay) {
         crate::reshade::OverlayCursor::Free => {
             for mut cursor in &mut windows {
                 if cursor.grab_mode != CursorGrabMode::None || !cursor.visible {
@@ -1970,14 +1981,14 @@ pub(crate) fn grab_cursor(
             }
             return;
         }
-        crate::reshade::OverlayCursor::Decide => *was_open = None,
+        crate::reshade::OverlayCursor::Decide => cursor_state.was_open = None,
         crate::reshade::OverlayCursor::Leave => {}
     }
     // Photo mode holds the cursor, so the mouse looks with no button held,
     // in a conversation too; one left in a conversation frees it again.
     let photo = photo.is_some_and(|photo| photo.is_on());
     let talking = replies.is_some_and(|input| input.active);
-    if let Some(held) = photo_cursor(photo, &mut was_photo, talking) {
+    if let Some(held) = photo_cursor(photo, &mut cursor_state.was_photo, talking) {
         for mut cursor in &mut windows {
             cursor.grab_mode = if held {
                 CursorGrabMode::Locked
@@ -2021,17 +2032,17 @@ pub(crate) fn grab_cursor(
                 cursor.visible = shown;
             }
         }
-        *was_open = None;
+        cursor_state.was_open = None;
         return;
     }
-    let release = open && *was_open != Some(true);
+    let release = open && cursor_state.was_open != Some(true);
     let clicked = buttons
         .as_ref()
         .is_some_and(|b| b.just_pressed(MouseButton::Left));
     let free = windows
         .iter()
         .any(|cursor| cursor.grab_mode == CursorGrabMode::None);
-    let take = !open && (*was_open != Some(false) || clicked);
+    let take = !open && (cursor_state.was_open != Some(false) || clicked);
     if let Some(buttons) = buttons.as_deref().filter(|_| take && clicked && free) {
         swallowed.button(MouseButton::Left, buttons);
     }
@@ -2040,13 +2051,13 @@ pub(crate) fn grab_cursor(
     // click): the press was the screen's, not play's (`swallow`).
     if let Some(buttons) = buttons
         .as_deref()
-        .filter(|_| !open && *was_open == Some(true))
+        .filter(|_| !open && cursor_state.was_open == Some(true))
     {
         for button in [MouseButton::Left, MouseButton::Right] {
             swallowed.button(button, buttons);
         }
     }
-    *was_open = Some(open);
+    cursor_state.was_open = Some(open);
     for mut cursor in &mut windows {
         if release {
             cursor.grab_mode = CursorGrabMode::None;
@@ -2900,7 +2911,7 @@ pub struct FromSave;
 /// A module that came from a save owes none: a game loaded from the menu,
 /// or a save loaded in place (issue 643). The autosave is tried each second
 /// until nothing refuses it.
-#[derive(Default)]
+#[derive(Resource, Default)]
 struct AutosaveDue {
     installs: Option<usize>,
     owed: bool,
@@ -3178,7 +3189,7 @@ pub fn autosave_probes() -> sim::probe::Checks {
 /// is the authority), live, not an arena, with Autosave on.
 fn autosave(
     mut authority: ResMut<Authority>,
-    mut due: Local<AutosaveDue>,
+    mut due: ResMut<AutosaveDue>,
     (player, settings): (
         Option<Res<crate::crash::PlayerRun>>,
         Option<Res<crate::settings::Settings>>,
@@ -4774,17 +4785,10 @@ fn advance(
     );
 }
 
-/// The conversations' lines as they happen, to `transcript.txt` in the run
-/// folder (the authority's own, resolved against the level they were said
-/// in).
-fn write_transcript(
-    authority: Option<Res<Authority>>,
-    folder: Res<RunFolder>,
-    mut written: Local<usize>,
-) {
-    let Some(authority) = authority else {
-        return;
-    };
+#[derive(Resource, Default)]
+struct TranscriptWritten(usize);
+
+fn write_transcript_for(authority: &Authority, folder: &std::path::Path, written: &mut usize) {
     let talk = authority.world.talk();
     if talk.len() < *written {
         *written = 0;
@@ -4816,7 +4820,7 @@ fn write_transcript(
         .code_page()
         .readable(&fmt_odyssey::code_page_bytes(&text));
     *written = talk.len();
-    let path = folder.0.join("transcript.txt");
+    let path = folder.join("transcript.txt");
     let appended = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -4827,19 +4831,26 @@ fn write_transcript(
     }
 }
 
-/// When the run ends: a live session's recording (`inputs.kjkr`) and a save
-/// of where it stopped (`end.kjkv`) go into the run folder.
-fn write_session(
-    mut exits: MessageReader<AppExit>,
-    mut authority: ResMut<Authority>,
+/// The conversations' lines as they happen, to `transcript.txt` in the run
+/// folder (the authority's own, resolved against the level they were said
+/// in).
+fn write_transcript(
+    authority: Option<Res<Authority>>,
     folder: Res<RunFolder>,
+    mut written: ResMut<TranscriptWritten>,
 ) {
-    if exits.read().next().is_none() {
+    let Some(authority) = authority else {
         return;
-    }
-    let authority = &mut *authority;
+    };
+    write_transcript_for(&authority, &folder.0, &mut written.0);
+}
+
+/// Settles the sim worker, shuts down solo/flight writers, and writes
+/// `inputs.kjkr` / `end.kjkv` into `folder`. Shared between `AppExit` and
+/// in-process return to the main menu (`uninstall`).
+fn flush_authority(authority: &mut Authority, folder: &std::path::Path) {
     authority.settle();
-    authority.solo.shutdown(&folder.0);
+    authority.solo.shutdown(folder);
     // The flight recorder's last ticks, waited for on the disk.
     if let Some(mut flight) = authority.flight.take() {
         flight.flush(&authority.last);
@@ -4862,10 +4873,109 @@ fn write_session(
         mods: authority.world.saved_mods(),
     };
     for (name, bytes) in [("inputs.kjkr", recording), ("end.kjkv", save.encode())] {
-        let path = folder.0.join(name);
+        let path = folder.join(name);
         match std::fs::write(&path, bytes) {
             Ok(()) => info!(target: "sim", "wrote {}", path.display()),
             Err(error) => error!(target: "sim", "{}: {error}", path.display()),
         }
     }
+}
+
+/// When the run ends: a live session's recording (`inputs.kjkr`) and a save
+/// of where it stopped (`end.kjkv`) go into the run folder.
+fn write_session(
+    mut exits: MessageReader<AppExit>,
+    mut authority: ResMut<Authority>,
+    folder: Res<RunFolder>,
+) {
+    if exits.read().next().is_none() {
+        return;
+    }
+    flush_authority(&mut authority, &folder.0);
+}
+
+/// Flushes and removes the active sim authority, snapshots, and session-scoped
+/// host resources on in-process return to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    let folder = world
+        .get_resource::<RunFolder>()
+        .map(|folder| folder.0.clone());
+    if let Some(mut authority) = world.remove_resource::<Authority>() {
+        if let Some(folder) = folder.as_deref() {
+            let mut written = world.get_resource::<TranscriptWritten>().map_or(0, |w| w.0);
+            write_transcript_for(&authority, folder, &mut written);
+            flush_authority(&mut authority, folder);
+        } else {
+            authority.settle();
+        }
+    }
+    world.remove_resource::<AuthoritySnapshot>();
+    world.remove_resource::<PresentedSnapshot>();
+    world.remove_resource::<SceneSwap>();
+    world.remove_resource::<OwnSeat>();
+    world.remove_resource::<WorldHere>();
+    world.remove_resource::<PlayerCursor>();
+    world.remove_resource::<SelectedPower>();
+    world.remove_resource::<Loading>();
+    world.remove_resource::<FromSave>();
+    world.remove_resource::<crate::settings::ActiveModInputs>();
+    if let Some(mut r) = world.get_resource_mut::<Waited>() {
+        *r = Waited::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<CameraAim>() {
+        *r = CameraAim::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ReloadRequest>() {
+        *r = ReloadRequest::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Frozen>() {
+        *r = Frozen::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<MenuHush>() {
+        *r = MenuHush::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::swallow::Swallowed>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<PresentedDoors>() {
+        *r = PresentedDoors::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<DismemberSlowRequest>() {
+        *r = DismemberSlowRequest::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<CursorState>() {
+        *r = CursorState::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<AutosaveDue>() {
+        *r = AutosaveDue::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<TranscriptWritten>() {
+        *r = TranscriptWritten::default();
+    }
+    if let Some(mut states) = world.get_resource_mut::<console::States>() {
+        states.0.clear();
+    }
+    if let Some(mut tick) = world.get_resource_mut::<console::WorldTick>() {
+        tick.0 = None;
+    }
+    if let Some(mut held) = world.get_resource_mut::<console::HeldTick>() {
+        held.0 = None;
+    }
+    if let Some(mut req) = world.get_resource_mut::<console::ModuleRequest>() {
+        *req = console::ModuleRequest::default();
+    }
+    if let Some(mut clock) = world.get_resource_mut::<console::GameClock>() {
+        clock.0 = None;
+    }
+    let headless = world
+        .get_resource::<Headless>()
+        .is_some_and(|headless| headless.0);
+    if !headless {
+        let mut windows = world.query_filtered::<&mut CursorOptions, With<PrimaryWindow>>();
+        for mut cursor in windows.iter_mut(world) {
+            cursor.grab_mode = CursorGrabMode::None;
+            cursor.visible = true;
+        }
+    }
+    crate::pad::reset_session(world);
 }

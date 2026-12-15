@@ -713,6 +713,16 @@ pub struct ScriptFx {
     drawn_ms: Option<f64>,
 }
 
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<ScriptFx>();
+    if let Some(mut r) = world.get_resource_mut::<OwnScreen>() {
+        *r = OwnScreen::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<HookVisuals>() {
+        *r = HookVisuals::default();
+    }
+}
+
 /// A session's script effects, their models read from `installer`.
 pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     world.insert_resource(ScriptFx {

@@ -296,6 +296,7 @@ pub fn line_probes() -> sim::probe::Checks {
 struct VideoEffects {
     installer: Option<Arc<Installer>>,
     rows: Option<Vec<Row>>,
+    lines: LineEffect,
 }
 
 /// A session's video effects, their table read from `installer`.
@@ -303,7 +304,13 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     world.insert_resource(VideoEffects {
         installer,
         rows: None,
+        lines: LineEffect::default(),
     });
+}
+
+/// Removes session video effects when returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<VideoEffects>();
 }
 
 /// On the last camera drawing the world (`grade`) while a row grades or noises its frame: the
@@ -364,7 +371,7 @@ fn grade(
     cameras: Query<(Entity, Option<&VideoGrade>), SceneCamera>,
     faders: Query<(Entity, &Camera, Option<&VideoGrade>), With<FadeCamera>>,
     mut facts: ResMut<console::DumpFacts>,
-    (mut frame, mut lines): (Local<u32>, Local<LineEffect>),
+    mut frame: Local<u32>,
     mut commands: Commands,
 ) {
     let seat = own.map_or(sim::Seat(0), |own| own.0);
@@ -383,7 +390,8 @@ fn grade(
     let game = swap
         .as_ref()
         .map_or_else(Game::default, |swap| swap.level.game());
-    let current = lines
+    let current = effects
+        .lines
         .follow(line, game)
         .or_else(|| snapshot.video_effect_for(seat));
     if facts.wanted() {

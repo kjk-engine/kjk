@@ -264,6 +264,24 @@ impl Plugin for BodyMarksPlugin {
     }
 }
 
+/// Removes body-mark materials/state and despawns any stray mark entities
+/// when returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Looks>();
+    if let Some(mut state) = world.get_resource_mut::<State>() {
+        *state = State::default();
+    }
+    let marks: Vec<Entity> = world
+        .query_filtered::<Entity, With<Mark>>()
+        .iter(world)
+        .collect();
+    for entity in marks {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+}
+
 /// The marks' images, from the textures the combat effects loaded.
 pub fn install(
     commands: &mut Commands,
