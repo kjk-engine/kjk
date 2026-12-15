@@ -476,6 +476,18 @@ player, because the engine's chooser chooses only for an enemy that fights
 someone. It still expects the medpac to be dropped and all 3 medpacs to be
 kept. Both probes run in the test `enemy_talents` and through
 `kjk sim probes --only "enemy talents"` (`PARITY-FIXES.md`, V1).
+The probes `generic_power_attacks_without_a_target` and
+`generic_power_on_ally_does_not_attack_ally` of the group "enemy talents"
+were proposed on 2026-12-15 and await approval, and the test `enemy_talents`
+now expects at least 17 probes. In `generic_power_attacks_without_a_target`,
+a hostile enemy with no fight target runs a generic combat script that uses a
+Force power on the player; the power is dropped for the engine's chooser and
+the enemy queues an attack on the player instead, so it does not stand idle
+out of combat. In `generic_power_on_ally_does_not_attack_ally`, a hostile
+enemy with no fight target runs a generic combat script that uses a Force
+power on an ally of its own faction; the power is dropped and no attack is
+queued on the ally. Both probes run in `enemy_talents` and through
+`kjk sim probes --only "enemy talents"`.
 The scene probe `sidestep_ends_at_the_corner` was proposed on 2026-12-13 and
 awaits approval, and the test `scene_mode` now expects at least 165 probes.
 In the probe a walk stands still until it stalls and steps to the right. On
