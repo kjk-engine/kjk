@@ -437,6 +437,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_link_that_started_before_an_edit_is_not_stored() {
+        let mut cache = cache();
+        let edge_id = id(10);
+        cache.set_shader(
+            edge_id,
+            Shader::from_wesl(EDGE_MODULE, "embedded://test_pkg/edge.wesl"),
+        );
+        cache.set_shader(
+            id(11),
+            Shader::from_wesl(SHADOW_MODULE, "embedded://test_pkg/shadow.wesl"),
+        );
+        let root = id(20);
+        cache.set_shader(root, Shader::from_wesl(ROOT, "shaders/opaque.wesl"));
+        cache.get(1, root, &edge(false)).unwrap();
+        let prepared = cache.prepare_uncached(root, &edge(true)).unwrap();
+        let edited = EDGE_MODULE.replace("return 0.25;", "return 0.3;");
+        cache.set_shader(
+            edge_id,
+            Shader::from_wesl(edited, "embedded://test_pkg/edge.wesl"),
+        );
+        let (module, dependencies, generation) = prepared.finish().unwrap();
+        assert!(module.contains("0.25"), "the link read the text before the edit");
+        assert!(
+            cache
+                .insert_compiled_checked(
+                    0,
+                    root,
+                    &edge(true),
+                    std::sync::Arc::new(module),
+                    dependencies,
+                    generation,
+                )
+                .is_err(),
+            "no stored variant used edge_light, yet the link made before its edit is refused"
+        );
+    }
+
     const BLOCK_FILE: &str = "
     @if(LAYERS) {
     fn edge_light() -> f32 { return 0.25; }
