@@ -134,6 +134,16 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    layers. An array with mipmaps then had its second layer filled with the
    first layer's mipmaps. The in-place texture changes of look work
    replace images this way.
+6. `bevy_render/src/render_resource/reload_report.rs` (new), with calls in
+   `pipeline_cache.rs`: one log line, under the target `shader_reload`,
+   for every shader that is replaced while pipelines use it. The line
+   gives how many pipelines were queued again and when they were all
+   ready, how long after the file was written the program noticed it
+   (`note_shader_file`, which kjk's `shader_checks` calls), the time of
+   the WESL links, of naga's modules and of the driver's pipeline
+   creation, and the frame that first drew them. On macOS the driver's
+   time holds naga's Metal output, Metal's library compile and Metal's
+   pipeline state together, because wgpu-hal times none of them apart.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -145,7 +155,8 @@ The `view/window/frame_gen.rs` seam is maintained as a small isolated
 submodule across Bevy upgrades.
 The `settings.rs` patch can be removed once upstream Bevy keeps the flag
 only where DX12 can run. The `gpu_image.rs` patch can be removed once
-upstream Bevy writes every mip level and layer of a replaced image.
+upstream Bevy writes every mip level and layer of a replaced image. The
+reload report has no upstream counterpart and is carried as it is.
 
 ## wgpu-core 30.0.1
 
