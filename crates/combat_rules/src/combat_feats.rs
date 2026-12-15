@@ -528,11 +528,13 @@ pub fn targeting_with_rules(feats: &Feats, is_ranged: bool, book: &rules::RuleBo
     by_tier(feats, &feats::TARGETING, &book.feats.targeting.attack, 0)
 }
 
-/// Whether `feats` allows Stealth Mode without a stealth field generator in
-/// `game`: KOTOR 1's Force Camouflage (`97`) or KOTOR 2's Personal Cloaking
-/// Shield (`201`).
+/// Whether a feat in `feats` allows Stealth Mode without a stealth field
+/// generator in `game`. The feat is KOTOR 1's Force Camouflage (`97`) or
+/// KOTOR 2's Personal Cloaking Shield (`201`). This is only the feat half of
+/// the rule. KOTOR 2's Force Camouflage powers also allow it, and
+/// `sim_world::combat::passive::stealth_without_unit` checks both halves.
 #[inline]
-pub fn stealth_without_unit(feats: &Feats, game: Game) -> bool {
+pub fn stealth_feat_without_unit(feats: &Feats, game: Game) -> bool {
     match game {
         Game::K1 => feats.has(feats::FORCE_CAMOUFLAGE),
         Game::Tsl => feats.has(feats::PERSONAL_CLOAKING_SHIELD),

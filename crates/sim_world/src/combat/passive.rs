@@ -46,7 +46,7 @@ pub fn force_camouflage_bonus(powers: &Powers, book: &rules::RuleBook) -> i32 {
 /// Camouflage power (`156`..=`158`).
 #[inline]
 pub fn stealth_without_unit(sheet: &Sheet, game: Game) -> bool {
-    combat_feats::stealth_without_unit(&sheet.feats, game)
+    combat_feats::stealth_feat_without_unit(&sheet.feats, game)
         || (game == Game::Tsl && has_tsl_force_camouflage(&sheet.powers))
 }
 
