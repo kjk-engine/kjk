@@ -37,6 +37,33 @@ struct Costs {
     longest: Mutex<String>,
 }
 
+/// Whether a pipeline created again after a reload is created off the
+/// render thread on macOS (`compile_reloads_off_thread`).
+static OFF_THREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes every pipeline that a shader reload creates again, and that keeps
+/// drawing its last one meanwhile, be created on a worker thread on macOS,
+/// as on other systems. Off by default: kjk turns it on when it reads its
+/// shaders from disk. Pipelines that are new are created as before.
+pub fn compile_reloads_off_thread(on: bool) {
+    OFF_THREAD.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn reloads_off_thread() -> bool {
+    OFF_THREAD.load(Ordering::Relaxed)
+}
+
+/// Where a reload is, as `Reload::follow` says each frame.
+pub(crate) enum Step {
+    /// Its pipelines are not all ready, or there is no reload.
+    Waiting,
+    /// They are all ready since this frame: these are its pipelines.
+    Ready(Vec<CachedPipelineId>),
+    /// The frame that first drew them is on the GPU: the line to write,
+    /// and when they were ready.
+    Done(String, Instant),
+}
+
 /// The reload under way, while there is one.
 static COSTS: Mutex<Option<Arc<Costs>>> = Mutex::new(None);
 
@@ -105,6 +132,10 @@ pub(crate) struct Reload {
     pipelines: HashSet<CachedPipelineId>,
     costs: Arc<Costs>,
     ready: Option<(Instant, usize)>,
+    /// When the last frame followed the reload, and the longest time
+    /// between two frames since it started.
+    last_frame: Instant,
+    longest_frame: Duration,
 }
 
 impl Reload {
@@ -125,6 +156,8 @@ impl Reload {
                 pipelines: HashSet::default(),
                 costs,
                 ready: None,
+                last_frame: Instant::now(),
+                longest_frame: Duration::ZERO,
             }
         });
         let name = path.rsplit('/').next().unwrap_or(path).to_owned();
@@ -138,31 +171,41 @@ impl Reload {
         reload.ready = None;
     }
 
+    /// Whether `id` is one of the reload's pipelines.
+    pub(crate) fn holds(&self, id: CachedPipelineId) -> bool {
+        self.pipelines.contains(&id)
+    }
+
     /// Called once a frame, after the queue is processed (in the frame's
     /// `Render` step, before its render graph). `pending` says whether a
     /// pipeline is still queued or being created, and `failed` whether it
-    /// failed. In the frame after the last pipeline became ready, that
-    /// frame's work is on the GPU, so the reload ends and its line is
-    /// given back, with the time the pipelines were ready. The caller
-    /// writes it once the GPU has finished that work.
+    /// failed. In the frame its last pipeline is ready, it gives its
+    /// pipelines back, so that they all draw from that frame on. In the next
+    /// frame, whose work holds that first frame, it ends and gives its line
+    /// back. The caller writes the line once the GPU has finished that work.
     pub(crate) fn follow(
         under_way: &mut Option<Reload>,
         pending: impl Fn(CachedPipelineId) -> bool,
         failed: impl Fn(CachedPipelineId) -> bool,
-    ) -> Option<(String, Instant)> {
-        let reload = under_way.as_mut()?;
+    ) -> Step {
+        let Some(reload) = under_way.as_mut() else {
+            return Step::Waiting;
+        };
+        let now = Instant::now();
+        reload.longest_frame = reload.longest_frame.max(now - reload.last_frame);
+        reload.last_frame = now;
         if let Some((ready, failures)) = reload.ready {
             let line = reload.line(ready, failures);
             *under_way = None;
             *COSTS.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            return Some((line, ready));
+            return Step::Done(line, ready);
         }
         if reload.pipelines.iter().any(|&id| pending(id)) {
-            return None;
+            return Step::Waiting;
         }
         let failures = reload.pipelines.iter().filter(|&&id| failed(id)).count();
         reload.ready = Some((Instant::now(), failures));
-        None
+        Step::Ready(reload.pipelines.iter().copied().collect())
     }
 
     /// Writes `line` with the time from `ready` to now, when the GPU has
@@ -211,6 +254,10 @@ impl Reload {
                 seconds(costs.longest_us.load(Ordering::Relaxed)),
             );
         }
+        line += &format!(
+            " The longest frame meanwhile took {:.2} s.",
+            self.longest_frame.as_secs_f64()
+        );
         line
     }
 }

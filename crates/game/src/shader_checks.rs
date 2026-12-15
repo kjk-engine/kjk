@@ -311,6 +311,13 @@ impl Plugin for ShaderDiskPlugin {
             if crate::perf_server::folder().is_some() {
                 return;
             }
+            // A reloaded shader's pipelines keep drawing their last version
+            // while the new one is created, on a worker thread on macOS too.
+            // KJK_RELOAD_ON_RENDER_THREAD=1 creates them on the render thread
+            // as before, which stops the frames until they are ready.
+            let on_render_thread =
+                std::env::var("KJK_RELOAD_ON_RENDER_THREAD").is_ok_and(|value| value == "1");
+            bevy::render::render_resource::compile_reloads_off_thread(!on_render_thread);
             match Watch::start() {
                 Ok(watch) => {
                     app.insert_resource(watch);
