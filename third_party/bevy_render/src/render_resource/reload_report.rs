@@ -81,6 +81,21 @@ pub fn note_shader_file(name: &str, written: SystemTime) {
         .push((name.to_owned(), late));
 }
 
+/// Writes a line when a changed shader file replaced the shader at `path`
+/// but no pipeline used a declaration that changed, so nothing is
+/// compiled again.
+pub(crate) fn nothing_queued(path: &str) {
+    let files = core::mem::take(&mut *NOTICED.lock().unwrap_or_else(PoisonError::into_inner));
+    if files.is_empty() {
+        return;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    bevy_log::info!(
+        target: "shader_reload",
+        "shader reload: {name} changed. No pipeline uses a declaration that changed, so none was queued."
+    );
+}
+
 fn costs() -> Option<Arc<Costs>> {
     COSTS.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }

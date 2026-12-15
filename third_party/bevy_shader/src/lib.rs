@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+mod declarations;
 mod shader;
 mod shader_cache;
 pub use shader::*;

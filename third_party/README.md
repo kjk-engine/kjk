@@ -162,6 +162,21 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      worker thread when `compile_reloads_off_thread` is on, which kjk does
      when it reads its shaders from disk. New pipelines are created as
      before, so the start and kjk's warm-up do not change.
+8. `bevy_shader/src/shader_cache.rs` and `bevy_shader/src/declarations.rs`
+   (new): a shader edit queues again only the pipelines whose variant used
+   a declaration that changed. Each linked WESL variant keeps the names of
+   the declarations it used from each module (WESL's
+   `CompileResult::used_items`), and the cache keeps which pipelines use
+   each variant. When a WESL shader is replaced, its old and new sources
+   are compared declaration by declaration, as wgsl_parse prints them, so
+   an edit of a comment or of spacing changes nothing. A variant that used
+   none of the changed declarations keeps its module, and its pipelines
+   keep drawing. Upstream dropped every variant of the shader and of every
+   shader that imports it. Every variant is still dropped when the edit
+   touches the imports, the directives or a `const_assert`, or adds a
+   declaration under a name that an old declaration mentions.
+   `ShaderCache::record_pipeline` takes the variant's shader defs, and
+   `bevy_shader` depends on `wgsl-parse`, which WESL already uses.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -174,7 +189,8 @@ submodule across Bevy upgrades.
 The `settings.rs` patch can be removed once upstream Bevy keeps the flag
 only where DX12 can run. The `gpu_image.rs` patch can be removed once
 upstream Bevy writes every mip level and layer of a replaced image. The
-reload report has no upstream counterpart and is carried as it is.
+reload report and the declaration-level invalidation have no upstream
+counterpart and are carried as they are.
 
 ## wgpu-core 30.0.1
 

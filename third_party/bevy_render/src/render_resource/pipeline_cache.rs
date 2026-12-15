@@ -251,7 +251,7 @@ fn resolve_shader(
             shader_cache
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
-                .record_pipeline(pipeline, id);
+                .record_pipeline(pipeline, id, shader_defs);
             return Ok(module);
         }
     }
@@ -270,7 +270,7 @@ fn resolve_shader(
             shader_cache
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
-                .record_pipeline(pipeline, id);
+                .record_pipeline(pipeline, id, shader_defs);
             Ok(module)
         } else {
             let linking = std::time::Instant::now();
@@ -659,6 +659,7 @@ impl PipelineCache {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         let path = shader.path.clone();
+        let replaced = shader_cache.is_loaded(id);
         let pipelines_to_queue = shader_cache.set_shader(id, shader);
         if !pipelines_to_queue.is_empty() {
             reload_report::Reload::begin(
@@ -666,6 +667,8 @@ impl PipelineCache {
                 &path,
                 pipelines_to_queue.iter().copied(),
             );
+        } else if replaced {
+            reload_report::nothing_queued(&path);
         }
         for cached_pipeline in pipelines_to_queue {
             requeue(&mut self.pipelines[cached_pipeline]);
