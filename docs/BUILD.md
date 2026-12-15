@@ -202,6 +202,19 @@ before the first `cargo kjk-dev` in a new worktree. After a change to
 `Cargo.lock` or to the toolchain, each folder compiles the changed
 dependencies once.
 
+On macOS, each of the two programs also carries an Info.plist with a
+bundle identifier of its own: `io.github.kjk.dev` for `kjk` and
+`io.github.kjk.dev.studio` for kjk Studio. The linker writes it into the
+program (`-sectcreate __TEXT __info_plist`), so the program needs no app
+bundle around it. Metal then keeps the program's compiled shaders in a
+folder of their own, such as
+`$(getconf DARWIN_USER_CACHE_DIR)io.github.kjk.dev.studio`. A program
+without a bundle identifier shares Metal's one cache folder with every
+other such program on the Mac, and that folder misses often. On 402dxn,
+kjk Studio's 147 pipelines took 1.5 s at a warm start with a folder of
+its own, and from 1.5 to 15.8 s on the shared folder. The first start
+after a shader change still compiles everything once.
+
 Use the plain release build (`cargo build --release ...`) for every
 measurement, for pictures that go into a pull request, and for anything
 compared with an earlier build.
