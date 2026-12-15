@@ -454,15 +454,5 @@ impl Walker {
         self.bumps = 0;
         self.bumped = None;
         self.arrived_beside = false;
-        self.avoid = [SimId(0); 2];
-        self.left_best_mm = u32::MAX;
-        self.progress_ms = 0;
-        self.route_left_mm = 0;
-        self.stage2_start_mm = 0;
-        self.reroutes = 0;
-        self.stage = 0;
-        self.replanned_ms = 0;
-        self.stage2_left_ms = 0;
-        self.link = None;
     }
 }
