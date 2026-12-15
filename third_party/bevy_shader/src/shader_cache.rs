@@ -747,13 +747,18 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                 })
                 .cloned()
                 .collect();
+            // A pipeline of a dropped variant is queued even when a kept
+            // variant also holds it, as one pipeline does when its two
+            // stages use one shader with different defs.
             for defs in &stale {
                 data.processed_shaders.remove(defs);
                 data.usage.remove(defs);
-                data.variant_pipelines.remove(defs);
+                if let Some(pipelines) = data.variant_pipelines.remove(defs) {
+                    pipelines_to_queue.extend(pipelines);
+                }
             }
-            // A pipeline that no kept variant holds is queued: one of a
-            // dropped variant, or one whose last link failed.
+            // A pipeline that no kept variant holds is queued too: one whose
+            // last link failed.
             let kept: HashSet<CachedPipelineId> =
                 data.variant_pipelines.values().flatten().copied().collect();
             pipelines_to_queue.extend(

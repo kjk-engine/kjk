@@ -475,6 +475,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_pipeline_with_two_variants_of_one_shader_is_queued_when_one_is_dropped() {
+        let mut cache = cache();
+        let main = id(1);
+        cache.set_shader(main, Shader::from_wesl(ONE_FILE, "shaders/main.wesl"));
+        cache.get(5, main, &edge(true)).unwrap();
+        cache.get(5, main, &edge(false)).unwrap();
+        assert_eq!(
+            edit(&mut cache, main, "return 0.25;", "return 0.3;"),
+            vec![5],
+            "the variant with EDGE on calls edge_light, and the one with EDGE off is kept"
+        );
+    }
+
     const BLOCK_FILE: &str = "
     @if(LAYERS) {
     fn edge_light() -> f32 { return 0.25; }
