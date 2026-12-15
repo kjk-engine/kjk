@@ -3,7 +3,7 @@ use crate::shader::*;
 use alloc::borrow::Cow;
 use alloc::sync::Arc;
 use bevy_asset::AssetId;
-use bevy_platform::collections::{hash_map::EntryRef, HashMap, HashSet};
+use bevy_platform::collections::{HashMap, HashSet, hash_map::EntryRef};
 use core::hash::Hash;
 use thiserror::Error;
 use tracing::debug;
@@ -437,15 +437,12 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                 .iter()
                 .filter(|import| matches!(import, ShaderImport::AssetPath(_)))
                 .count();
-            let n_resolved_asset_imports = self
-                .data
-                .get(&id)
-                .map_or(0, |data| {
-                    data.resolved_imports
-                        .keys()
-                        .filter(|import| matches!(import, ShaderImport::AssetPath(_)))
-                        .count()
-                });
+            let n_resolved_asset_imports = self.data.get(&id).map_or(0, |data| {
+                data.resolved_imports
+                    .keys()
+                    .filter(|import| matches!(import, ShaderImport::AssetPath(_)))
+                    .count()
+            });
             if n_asset_imports != n_resolved_asset_imports {
                 return Err(ShaderCacheError::ShaderImportNotYetAvailable);
             }
@@ -520,15 +517,12 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                 .iter()
                 .filter(|import| matches!(import, ShaderImport::AssetPath(_)))
                 .count();
-            let n_resolved_asset_imports = self
-                .data
-                .get(&id)
-                .map_or(0, |data| {
-                    data.resolved_imports
-                        .keys()
-                        .filter(|import| matches!(import, ShaderImport::AssetPath(_)))
-                        .count()
-                });
+            let n_resolved_asset_imports = self.data.get(&id).map_or(0, |data| {
+                data.resolved_imports
+                    .keys()
+                    .filter(|import| matches!(import, ShaderImport::AssetPath(_)))
+                    .count()
+            });
             if n_asset_imports != n_resolved_asset_imports {
                 return Err(ShaderCacheError::ShaderImportNotYetAvailable);
             }
@@ -609,17 +603,16 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                         &constants_source,
                     );
 
-                    let compiled =
-                        wesl::compile(&module_path, &compiler_options, &shader_resolver)
-                            .map_err(|error| {
-                                if is_module_not_found(&error) {
-                                    ShaderCacheError::ShaderImportNotYetAvailable
-                                } else {
-                                    ShaderCacheError::ProcessShaderError(
-                                        error.diagnostic().render_plain(),
-                                    )
-                                }
-                            })?;
+                    let compiled = wesl::compile(&module_path, &compiler_options, &shader_resolver)
+                        .map_err(|error| {
+                            if is_module_not_found(&error) {
+                                ShaderCacheError::ShaderImportNotYetAvailable
+                            } else {
+                                ShaderCacheError::ProcessShaderError(
+                                    error.diagnostic().render_plain(),
+                                )
+                            }
+                        })?;
 
                     let (ids, usage) = VariantUsage::read(
                         &compiled,
@@ -1008,9 +1001,20 @@ mod tests {
         assert!(compiled.contains("* 2.0"));
         assert!(compiled.contains("+ 0.1"));
 
-        let (maths, lighting, _) = test_shaders();
+        // kjk: a shader set again with the same declarations queues nothing
+        // (`ShaderCache::set_shader`), so each one is set again edited.
+        let (_, lighting, _) = test_shaders();
+        assert!(cache.set_shader(lighting_id, lighting).is_empty());
+        let lighting = Shader::from_wesl(
+            "fn brighten(x: f32) -> f32 { return x + 0.2; }",
+            "embedded://bevy_pbr/render/lighting.wesl",
+        );
         assert!(cache.set_shader(lighting_id, lighting).contains(&0));
         let _ = cache.get(0, root_id, &[ShaderDefVal::Bool("BRIGHT".into(), true)]);
+        let maths = Shader::from_wesl(
+            "fn double(x: f32) -> f32 { return x * 3.0; }",
+            "embedded://bevy_render/maths.wesl",
+        );
         assert!(cache.set_shader(maths_id, maths).contains(&0));
     }
 
