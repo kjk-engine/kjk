@@ -514,7 +514,7 @@ fn sync_classic_bar(
     else {
         return;
     };
-    let Some(fighter) = entity.fighter else {
+    let Some(fighter) = entity.fighter.as_ref() else {
         return;
     };
     let library = swap.as_ref().and_then(|swap| swap.level.scripts());
@@ -530,7 +530,7 @@ fn sync_classic_bar(
     let slots = hud_model.rebuild_bar(
         ui.assets.as_mut(),
         snapshot,
-        (entity.id, &sheet, &fighter),
+        (entity.id, &sheet, fighter),
         library,
         &layout,
     );

@@ -174,10 +174,10 @@ fn own_bar(
         .zip(swap.as_ref())
         .and_then(|(own, swap)| body_sheet(snapshot, own.0, &swap.level))
         .and_then(|(entity, sheet)| {
-            let fighter = entity.fighter?;
+            let fighter = entity.fighter.as_ref()?;
             gauges(snapshot.saber_rules, &sheet)
                 .stamina
-                .then(|| bars(&fighter, sheet.level, real.elapsed_secs_f64() * 1000.0))
+                .then(|| bars(fighter, sheet.level, real.elapsed_secs_f64() * 1000.0))
         });
 }
 
