@@ -400,7 +400,8 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::listen::hold,
             crate::assets::make_thumbnails,
             state::publish,
-            take_shot,
+            crate::picture::take,
+            crate::picture::quit_when_written,
         )
             .chain()
             .run_if(resource_exists::<EditorState>),
@@ -512,57 +513,6 @@ pub(crate) fn egui_writes_gamma(mut shaders: ResMut<Assets<bevy::shader::Shader>
     };
     let path = shader.path.clone();
     *shader = bevy::shader::Shader::from_wesl(patched, path);
-}
-
-/// How many frames the panels stay out after a picture of the view alone
-/// is taken (`take_shot`).
-pub(crate) const BARE_AFTER: u8 = 2;
-
-/// The picture of the window the agent link asked for (`shot`), written to
-/// its file as a PNG once the next frame is drawn. A run without a window
-/// draws into an image (`console::CaptureTarget::Image`), and the picture
-/// is taken of that image.
-fn take_shot(
-    mut commands: Commands,
-    mut state: ResMut<EditorState>,
-    headless: Res<crate::file::Headless>,
-    target: Option<Res<console::CaptureTarget>>,
-) {
-    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-    let screenshot = || match target.as_deref() {
-        Some(console::CaptureTarget::Image(image)) if headless.0 => {
-            Some(Screenshot::image(image.clone()))
-        }
-        _ if headless.0 => None,
-        _ => Some(Screenshot::primary_window()),
-    };
-    // A picture of the view alone: the panels are left out for a few
-    // frames (`panels`), the picture is taken in the middle of them, and
-    // they come back once it is taken. The frame the picture is asked in
-    // is the one drawn next, so the panels stay out past it.
-    if let Some((path, frames)) = state.pending_bare.take() {
-        if frames == BARE_AFTER {
-            match screenshot() {
-                Some(shot) => {
-                    commands.spawn(shot).observe(save_to_disk(path.clone()));
-                }
-                None => state.say("shot: this run has no window or image to picture"),
-            }
-        }
-        if frames > 0 {
-            state.pending_bare = Some((path, frames - 1));
-        }
-        return;
-    }
-    let Some(path) = state.pending_shot.take() else {
-        return;
-    };
-    match screenshot() {
-        Some(shot) => {
-            commands.spawn(shot).observe(save_to_disk(path));
-        }
-        None => state.say("shot: this run has no window or image to picture"),
-    }
 }
 
 /// A panel matched to the level's surface nearest to it
@@ -869,7 +819,7 @@ fn panels(
     let looking = ui.looking_in_view;
     // A picture of the view alone is being taken: no panel is drawn over
     // it for these frames.
-    if state.pending_bare.is_some() {
+    if state.picture.as_ref().is_some_and(|picture| picture.bare) || state.picture_hide > 0 {
         ctx.request_repaint();
         return;
     }

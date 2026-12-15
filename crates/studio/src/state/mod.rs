@@ -470,13 +470,16 @@ pub struct EditorState {
     /// An installed level's built-in lights and lamps from `data/lights/fittings.toml`
     /// shown read-only in Studio (decision D23).
     pub(crate) shipped_lights: (Vec<studio_core::Light>, Vec<studio_core::Lamp>),
-    /// A picture of the window the agent link asked for, and the file it
-    /// goes to (`ui::take_shot`).
-    pub(crate) pending_shot: Option<PathBuf>,
-    /// A picture of the view alone that the agent link asked for
-    /// (`shot view`): its file, and how many frames are still drawn
-    /// without the panels before it is taken.
-    pub(crate) pending_bare: Option<(PathBuf, u8)>,
+    /// The picture the agent link or `--shot` asked for, until it is taken
+    /// (`picture::take`).
+    pub(crate) picture: Option<crate::picture::Request>,
+    /// How many more frames are drawn without the panels after a picture
+    /// of the view alone was taken.
+    pub(crate) picture_hide: u8,
+    /// The pictures written so far, for `live.json` and `--shot`.
+    pub(crate) pictures: crate::picture::Written,
+    /// Whether Studio quits once its picture is written (`--shot`).
+    pub(crate) quit_after_picture: bool,
     /// What the command running now answers beyond "ok", for the agent
     /// link: the number of a node it made, or what it found.
     pub(crate) answer: Option<String>,
@@ -649,8 +652,10 @@ impl EditorState {
             hidden: Vec::new(),
             refusal: None,
             shipped_lights,
-            pending_shot: None,
-            pending_bare: None,
+            picture: None,
+            picture_hide: 0,
+            pictures: Default::default(),
+            quit_after_picture: false,
             answer: None,
             refused: None,
             listening: Default::default(),

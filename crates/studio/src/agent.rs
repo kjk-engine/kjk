@@ -161,6 +161,34 @@ pub struct Link {
     pub(crate) off: bool,
 }
 
+/// The file and size of a picture the link asks for (`shot [view] [NAME.png]
+/// [WIDTHxHEIGHT]`): a file of the link's folder, `view.png` when none is
+/// named, and the size for a run without a window, the current one when
+/// none is named.
+fn picture_words(words: &[&str]) -> Result<(String, Option<(u32, u32)>), String> {
+    let usage = "shot takes a file of the link's folder ending in .png and a size like \
+                 1920x1080, both optional: shot view rock.png 1920x1080";
+    let mut name = None;
+    let mut size = None;
+    for word in words {
+        if let Ok(parsed) = crate::parse_size(word) {
+            size = Some(parsed);
+        } else if word.ends_with(".png")
+            && word.len() > 4
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            && !word.starts_with('.')
+            && name.is_none()
+        {
+            name = Some((*word).to_string());
+        } else {
+            return Err(usage.to_string());
+        }
+    }
+    Ok((name.unwrap_or_else(|| "view.png".to_string()), size))
+}
+
 /// A line's words. A part between double quotes is one word, spaces and
 /// all, so a value can have a space in it.
 fn words_of(line: &str) -> Vec<String> {
@@ -474,21 +502,33 @@ impl Link {
                             "ground view takes masks, shade, kotor or off".to_string()
                         }
                     },
-                    // A picture of the view alone, with no panel over it.
-                    ["shot", "view"] => {
-                        let path = self.folder.join("view.png");
-                        let _ = std::fs::remove_file(&path);
-                        state.pending_bare = Some((path, crate::ui::BARE_AFTER + 3));
-                        "ok: view.png is written, without the panels, in a few frames".to_string()
-                    }
-                    // A picture of the window as the person sees it.
-                    ["shot"] => {
-                        let path = self.folder.join("view.png");
-                        // The old picture goes first, so the file is there
-                        // again only once the new one is written.
-                        let _ = std::fs::remove_file(&path);
-                        state.pending_shot = Some(path);
-                        "ok: view.png is written once the next frame is drawn".to_string()
+                    // A picture of the view alone, with no panel over it
+                    // (`shot view`), or of the window as the person sees it
+                    // (`shot`), to a file of the link's folder, at a size.
+                    ["shot", rest @ ..] => {
+                        let (bare, rest) = match rest {
+                            ["view", rest @ ..] => (true, rest),
+                            rest => (false, rest),
+                        };
+                        match picture_words(rest) {
+                            Ok((name, size)) => {
+                                let path = self.folder.join(&name);
+                                // The old picture goes first, so the file is
+                                // there again only once the new one is
+                                // written whole.
+                                let _ = std::fs::remove_file(&path);
+                                state.picture =
+                                    Some(crate::picture::Request::new(path, bare, size, false));
+                                format!(
+                                    "ok: {name} is written once the view has settled{}",
+                                    if bare { ", without the panels" } else { "" }
+                                )
+                            }
+                            Err(why) => {
+                                self.link_state.record_error(line);
+                                why
+                            }
+                        }
                     }
                     ["ground", x, y] => match (state::number(x), state::number(y)) {
                         (Ok(x), Ok(y)) => match state::surfaces_at(state, x, y) {
@@ -897,6 +937,17 @@ impl Link {
                 "save_ms": state.timings.save_ms.round(),
             },
             "light_view": format!("{:?}", state.light_view),
+            "pictures": state
+                .pictures
+                .all()
+                .iter()
+                .rev()
+                .take(8)
+                .map(|(path, error)| serde_json::json!({
+                    "file": path.file_name().map(|name| name.to_string_lossy().into_owned()),
+                    "error": error,
+                }))
+                .collect::<Vec<_>>(),
             "answered": self.answered,
             "answers": self
                 .answers

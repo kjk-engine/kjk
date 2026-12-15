@@ -360,7 +360,7 @@ pub mod viewer_rig;
 pub mod visual_settings;
 pub mod walk;
 mod wardrobe;
-mod warmup;
+pub mod warmup;
 mod weapon_set_view;
 mod weapon_sounds;
 pub mod weapons;

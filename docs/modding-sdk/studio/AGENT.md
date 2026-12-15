@@ -20,6 +20,8 @@ Nothing listens on the network. Only a local program with write access to the li
 
 If `live.json` is missing or stale, the link is off; ask the user to enable it in the **Agent** workspace.
 
+One picture needs no link. `kjk-studio tsl 402dxn --headless --viewer --size 1920x1080 --camera X Y Z YAW PITCH --shot /path/rock.png` opens the level at that camera, takes the picture of the view once it has settled, as `shot view` does, writes it to the file and quits. The exit code says whether the picture was written.
+
 ## Unified Command Bus (`studio_core::bus::CommandBus`)
 
 Every command in kjk Studio — whether triggered from the GUI window, passed via `--cmds`, or sent through the agent link's `inbox.txt` — runs through `studio_core::bus::CommandBus::dispatch`. This guarantees identical state transitions and undo history across all three paths:
@@ -129,7 +131,7 @@ Studio's Agent workspace also accepts viewport, inspection, template, conversati
   - `conversation <name> show` → `conversation.json` (lines, replies, scripts, journal entries, and links).
   - `properties` → `properties.json` (all item property definitions and table rows).
   - `level` → `level.json` (complete level dump including counts, lighting, nav stats, quests, items, scripts, and problems).
-  - `shot` / `shot view` → `view.png` (full window or viewport-only screenshot). In a headless run the picture is taken of the image Studio draws into.
+  - `shot [<name>.png] [<width>x<height>]` / `shot view [<name>.png] [<width>x<height>]` → a picture of the whole window, or of the view alone without the panels, written to `<name>.png` in the link folder (`view.png` when no name is given). In a headless run the picture is taken of the image Studio draws into, first brought to the size given. The picture is taken once every pipeline of the frame is compiled and 10 frames in a row have been drawn so. The file is written under a temporary name and renamed, so it is whole as soon as it exists, and an older file of that name is removed when the picture is asked for. `live.json`'s `pictures` lists the latest pictures written, newest first, each with its file and its error if it failed.
   - `ground <x> <y>` / `floor <x> <y>` — answers surface or walkable floor heights at `(x, y)`.
 - **Camera and placement:** `camera <x> <y> <z> <yaw> <pitch>`, `frame`, `drop`, `add room <model> [home | <x> <y> <z>]`, `entry [<x> <y> <z>]`, `seam`, `nav on|off`, `add <creature|placeable|door|waypoint|trigger|sound|store|encounter> <template> <x> <y> <z>`.
 - **Behaviour, items, quests, conversations, scripts:**
