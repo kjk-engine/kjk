@@ -172,9 +172,9 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
     if cfg!(target_os = "macos") && program_path.is_file() && !has_plist(&program_path) {
         // Built before the programs carried an Info.plist: cargo does not
         // know the link changed, so it links the program again only if
-        // the program is gone.
-        std::fs::remove_file(&program_path)
-            .map_err(|error| format!("removing {}: {error}", program_path.display()))?;
+        // rustc's own output in `deps` is gone. Without it, cargo would put
+        // the old program back from there.
+        remove_program(&started, name)?;
     }
     let me = std::env::current_exe().map_err(|error| format!("this program's path: {error}"))?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -196,6 +196,33 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
         eprintln!("dev-build: {}", program_path.display());
     }
     Ok(code)
+}
+
+/// Removes the program `name` from the build folder `folder`, and rustc's
+/// outputs of its crate in `deps` (`kjk-<hash>`, without an extension), so
+/// that cargo links it again.
+fn remove_program(folder: &Path, name: &str) -> Result<(), String> {
+    let crate_name = name.replace('-', "_");
+    let mut doomed = vec![folder.join(name)];
+    let deps = folder.join("deps");
+    let listed = std::fs::read_dir(&deps)
+        .map_err(|error| format!("reading {}: {error}", deps.display()))?;
+    for entry in listed.flatten() {
+        let path = entry.path();
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let ours = file
+            .strip_prefix(&crate_name)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|hash| !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()));
+        if ours && path.extension().is_none() {
+            doomed.push(path);
+        }
+    }
+    for path in doomed {
+        std::fs::remove_file(&path)
+            .map_err(|error| format!("removing {}: {error}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// The folder cargo builds into: `CARGO_TARGET_DIR`, or the workspace's
@@ -313,5 +340,31 @@ fn exit_code(status: std::io::Result<std::process::ExitStatus>) -> ExitCode {
             eprintln!("dev-build: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remove_program;
+
+    #[test]
+    fn a_program_is_removed_with_its_crate_outputs_alone() {
+        let folder = std::env::temp_dir().join(format!("dev-build-{}", std::process::id()));
+        let deps = folder.join("deps");
+        std::fs::create_dir_all(&deps).expect("a temporary folder");
+        let files = [
+            "kjk",
+            "deps/kjk-0123abcd",
+            "deps/kjk-0123abcd.d",
+            "deps/kjk_studio-4567ef",
+            "deps/kjk_game-89ab",
+        ];
+        for file in files {
+            std::fs::write(folder.join(file), b"").expect("a file");
+        }
+        remove_program(&folder, "kjk").expect("removed");
+        let left: Vec<bool> = files.iter().map(|file| folder.join(file).exists()).collect();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(left, [false, false, true, true, true]);
     }
 }
