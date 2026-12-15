@@ -19,7 +19,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime};
 
-use bevy_platform::collections::HashSet;
+use bevy_platform::collections::{HashMap, HashSet};
 
 use bevy_shader::CachedPipelineId;
 
@@ -63,6 +63,23 @@ pub(crate) enum Step {
     /// and when they were ready.
     Done(String, Instant),
 }
+
+/// Where one pipeline of a reload is, as the pipeline cache says.
+pub(crate) enum Progress {
+    /// Queued or being created.
+    Creating,
+    /// Waiting for a shader or an import that is not loaded.
+    WaitingForShader,
+    /// Created.
+    Ready,
+    /// Failed, and a new try would fail the same way.
+    Failed,
+}
+
+/// How long a reload waits for a pipeline whose shader or import is not
+/// loaded. An import whose path has a typo never loads, and the reload
+/// then counts that pipeline as failed, so that later edits still show.
+const SHADER_WAIT: Duration = Duration::from_secs(5);
 
 /// The reload under way, while there is one.
 static COSTS: Mutex<Option<Arc<Costs>>> = Mutex::new(None);
@@ -151,6 +168,8 @@ pub(crate) struct Reload {
     /// between two frames since it started.
     last_frame: Instant,
     longest_frame: Duration,
+    /// Since when each pipeline has waited for a shader that is not loaded.
+    waiting_for_shader: HashMap<CachedPipelineId, Instant>,
 }
 
 impl Reload {
@@ -173,6 +192,7 @@ impl Reload {
                 ready: None,
                 last_frame: Instant::now(),
                 longest_frame: Duration::ZERO,
+                waiting_for_shader: HashMap::default(),
             }
         });
         let name = path.rsplit('/').next().unwrap_or(path).to_owned();
@@ -182,7 +202,10 @@ impl Reload {
         reload
             .files
             .append(&mut NOTICED.lock().unwrap_or_else(PoisonError::into_inner));
-        reload.pipelines.extend(pipelines);
+        for id in pipelines {
+            reload.pipelines.insert(id);
+            reload.waiting_for_shader.remove(&id);
+        }
         reload.ready = None;
     }
 
@@ -192,16 +215,16 @@ impl Reload {
     }
 
     /// Called once a frame, after the queue is processed (in the frame's
-    /// `Render` step, before its render graph). `pending` says whether a
-    /// pipeline is still queued or being created, and `failed` whether it
-    /// failed. In the frame its last pipeline is ready, it gives its
+    /// `Render` step, before its render graph). `progress` says where each
+    /// pipeline is. A pipeline that has waited `SHADER_WAIT` for a shader
+    /// that is not loaded counts as failed. In the frame its last pipeline
+    /// is ready, it gives its
     /// pipelines back, so that they all draw from that frame on. In the next
     /// frame, whose work holds that first frame, it ends and gives its line
     /// back. The caller writes the line once the GPU has finished that work.
     pub(crate) fn follow(
         under_way: &mut Option<Reload>,
-        pending: impl Fn(CachedPipelineId) -> bool,
-        failed: impl Fn(CachedPipelineId) -> bool,
+        progress: impl Fn(CachedPipelineId) -> Progress,
     ) -> Step {
         let Some(reload) = under_way.as_mut() else {
             return Step::Waiting;
@@ -215,10 +238,34 @@ impl Reload {
             *COSTS.lock().unwrap_or_else(PoisonError::into_inner) = None;
             return Step::Done(line, ready);
         }
-        if reload.pipelines.iter().any(|&id| pending(id)) {
+        let mut pending = false;
+        let mut failures = 0;
+        for &id in &reload.pipelines {
+            // A pipeline that waits for a shader is queued again every other
+            // frame, so its clock runs until it is created or fails.
+            let progress = progress(id);
+            if let Progress::WaitingForShader = progress {
+                reload.waiting_for_shader.entry(id).or_insert(now);
+            }
+            let given_up = reload
+                .waiting_for_shader
+                .get(&id)
+                .is_some_and(|since| now - *since >= SHADER_WAIT);
+            match progress {
+                Progress::Creating | Progress::WaitingForShader if given_up => failures += 1,
+                Progress::Creating | Progress::WaitingForShader => pending = true,
+                Progress::Ready => {
+                    reload.waiting_for_shader.remove(&id);
+                }
+                Progress::Failed => {
+                    reload.waiting_for_shader.remove(&id);
+                    failures += 1;
+                }
+            }
+        }
+        if pending {
             return Step::Waiting;
         }
-        let failures = reload.pipelines.iter().filter(|&&id| failed(id)).count();
         reload.ready = Some((Instant::now(), failures));
         Step::Ready(reload.pipelines.iter().copied().collect())
     }
