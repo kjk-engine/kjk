@@ -807,12 +807,14 @@ fn panels(
     let right_just_pressed = buttons
         .as_ref()
         .is_some_and(|buttons| buttons.just_pressed(MouseButton::Right));
-    let active_ws = crate::workspace::active(ui.workspace);
+    // Viewer mode draws the view over the whole window, whatever the
+    // workspace.
+    let has_view = state.viewer || crate::workspace::active(ui.workspace).uses_viewport();
     // Only enter fly-look when right-click starts inside the 3D viewport and
     // not over a floating egui layer; keep it active until released.
-    if right_just_pressed && active_ws.uses_viewport() && over_view_now {
+    if right_just_pressed && has_view && over_view_now {
         ui.looking_in_view = true;
-    } else if !right_down || !active_ws.uses_viewport() {
+    } else if !right_down || !has_view {
         ui.looking_in_view = false;
     }
     let looking = ui.looking_in_view;
@@ -920,10 +922,7 @@ fn panels(
     let typing = ctx.egui_wants_keyboard_input();
     // Finding 52: only allow FlyControls while right-click fly-look began inside
     // the 3D viewport (never over panels) and no dialog/text field owns input.
-    controls.paused = typing
-        || elsewhere
-        || !crate::workspace::active(ui.workspace).uses_viewport()
-        || !ui.looking_in_view;
+    controls.paused = typing || elsewhere || !has_view || !ui.looking_in_view;
     if let Some(keys) = keys
         && !typing
         && !looking
