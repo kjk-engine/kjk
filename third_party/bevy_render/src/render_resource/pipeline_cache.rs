@@ -2,6 +2,7 @@ use bevy_material::descriptor::{
     BindGroupLayoutDescriptor, CachedComputePipelineId, ComputePipelineDescriptor,
     MeshPipelineDescriptor, PipelineDescriptor, RenderPipelineDescriptor,
 };
+use super::reload_report;
 use smallvec::SmallVec;
 
 use crate::{
@@ -41,6 +42,11 @@ pub enum Pipeline {
 pub struct CachedPipeline {
     pub descriptor: PipelineDescriptor,
     pub state: CachedPipelineState,
+    /// kjk: the pipeline that draws while this one is created again after
+    /// a shader reload, and after a reload whose new pipeline failed. The
+    /// getters return it before `state`'s. A reload drops it once all of
+    /// its pipelines are ready, so they change in the same frame.
+    pub kept: Option<Pipeline>,
 }
 
 /// State of a cached pipeline inserted into a [`PipelineCache`].
@@ -130,6 +136,12 @@ impl LayoutCache {
     }
 }
 
+/// Without wgpu's `std` feature, its error scope stack is one for all
+/// threads, so shader loads on worker threads hold this lock around their
+/// scope. kjk turns `std` on, which makes the scopes per thread: the
+/// pipelines' own scopes (`created`) need no lock.
+static ERROR_SCOPE_LOCK: Mutex<()> = Mutex::new(());
+
 fn load_module(
     render_device: &RenderDevice,
     shader_source: ShaderCacheSource,
@@ -152,7 +164,6 @@ fn load_module(
     // wgpu's error scope stack is per-device (not per-thread), so concurrent
     // shader loads on worker threads must serialize push/pop of the validation
     // scope while `wesl::compile` continues to run in parallel upstream.
-    static ERROR_SCOPE_LOCK: Mutex<()> = Mutex::new(());
     let _scope_guard = ERROR_SCOPE_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -264,7 +275,7 @@ fn resolve_shader(
         } else {
             let linking = std::time::Instant::now();
             let prepared = cache.prepare_uncached(id, shader_defs);
-            super::reload_report::wesl_linked(linking);
+            reload_report::wesl_linked(linking);
             // Release the read lock before calling `create_shader_module` so slow
             // drivers compiling a shader do not starve writers (`set_shader` or
             // `insert_compiled` on sibling worker threads).
@@ -273,7 +284,7 @@ fn resolve_shader(
                 let _span = bevy_log::info_span!("shader module").entered();
                 let making = std::time::Instant::now();
                 let made = prepared.finish();
-                super::reload_report::naga_made(making);
+                reload_report::naga_made(making);
                 made
             });
             match compiled {
@@ -323,7 +334,7 @@ pub struct PipelineCache {
     render_pipeline_hook: Option<fn(&mut RenderPipelineDescriptor)>,
     /// kjk: the shader reload under way, for its log line
     /// (`reload_report`).
-    reload: Option<super::reload_report::Reload>,
+    reload: Option<reload_report::Reload>,
 }
 
 impl PipelineCache {
@@ -486,13 +497,23 @@ impl PipelineCache {
     /// state with [`PipelineCache::get_render_pipeline_state()`].
     #[inline]
     pub fn get_render_pipeline(&self, id: CachedRenderPipelineId) -> Option<&RenderPipeline> {
-        if let CachedPipelineState::Ok(
-            Pipeline::RenderPipeline(pipeline) | Pipeline::MeshPipeline(pipeline),
-        ) = &self.pipelines.get(id.id())?.state
+        if let Pipeline::RenderPipeline(pipeline) | Pipeline::MeshPipeline(pipeline) =
+            self.shown(id.id())?
         {
             Some(pipeline)
         } else {
             None
+        }
+    }
+
+    /// kjk: the pipeline that draws for `id`: the one kept through a
+    /// reload, or else the one created.
+    fn shown(&self, id: CachedPipelineId) -> Option<&Pipeline> {
+        let cached = self.pipelines.get(id)?;
+        match (&cached.kept, &cached.state) {
+            (Some(kept), _) => Some(kept),
+            (None, CachedPipelineState::Ok(pipeline)) => Some(pipeline),
+            _ => None,
         }
     }
 
@@ -521,9 +542,7 @@ impl PipelineCache {
     /// state with [`PipelineCache::get_compute_pipeline_state()`].
     #[inline]
     pub fn get_compute_pipeline(&self, id: CachedComputePipelineId) -> Option<&ComputePipeline> {
-        if let CachedPipelineState::Ok(Pipeline::ComputePipeline(pipeline)) =
-            &self.pipelines.get(id.id())?.state
-        {
+        if let Pipeline::ComputePipeline(pipeline) = self.shown(id.id())? {
             Some(pipeline)
         } else {
             None
@@ -558,6 +577,7 @@ impl PipelineCache {
         new_pipelines.push(CachedPipeline {
             descriptor: PipelineDescriptor::RenderPipelineDescriptor(Box::new(descriptor)),
             state: CachedPipelineState::Queued,
+            kept: None,
         });
         id
     }
@@ -587,6 +607,7 @@ impl PipelineCache {
         new_pipelines.push(CachedPipeline {
             descriptor: PipelineDescriptor::ComputePipelineDescriptor(Box::new(descriptor)),
             state: CachedPipelineState::Queued,
+            kept: None,
         });
         id
     }
@@ -616,6 +637,7 @@ impl PipelineCache {
         new_pipelines.push(CachedPipeline {
             descriptor: PipelineDescriptor::MeshPipelineDescriptor(Box::new(descriptor)),
             state: CachedPipelineState::Queued,
+            kept: None,
         });
         id
     }
@@ -639,14 +661,14 @@ impl PipelineCache {
         let path = shader.path.clone();
         let pipelines_to_queue = shader_cache.set_shader(id, shader);
         if !pipelines_to_queue.is_empty() {
-            super::reload_report::Reload::begin(
+            reload_report::Reload::begin(
                 &mut self.reload,
                 &path,
                 pipelines_to_queue.iter().copied(),
             );
         }
         for cached_pipeline in pipelines_to_queue {
-            self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
+            requeue(&mut self.pipelines[cached_pipeline]);
             self.waiting_pipelines.insert(cached_pipeline);
         }
     }
@@ -659,13 +681,14 @@ impl PipelineCache {
             .unwrap_or_else(PoisonError::into_inner);
         let pipelines_to_queue = shader_cache.remove(shader);
         for cached_pipeline in pipelines_to_queue {
-            self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
+            requeue(&mut self.pipelines[cached_pipeline]);
             self.waiting_pipelines.insert(cached_pipeline);
         }
     }
 
     fn start_create_render_pipeline(
         &mut self,
+        off_thread: bool,
         id: CachedPipelineId,
         descriptor: RenderPipelineDescriptor,
     ) -> CachedPipelineState {
@@ -783,17 +806,19 @@ impl PipelineCache {
                     cache: wgpu_cache.as_deref(),
                 };
 
-                Ok(Pipeline::RenderPipeline(super::reload_report::driver(
-                    descriptor.label,
-                    || device.create_render_pipeline(&descriptor),
-                )))
+                created(&device, descriptor.label, || {
+                    device.create_render_pipeline(&descriptor)
+                })
+                .map(Pipeline::RenderPipeline)
             },
             self.synchronous_pipeline_compilation,
+            off_thread,
         )
     }
 
     fn start_create_compute_pipeline(
         &mut self,
+        off_thread: bool,
         id: CachedPipelineId,
         descriptor: ComputePipelineDescriptor,
     ) -> CachedPipelineState {
@@ -853,17 +878,19 @@ impl PipelineCache {
                     cache: wgpu_cache.as_deref(),
                 };
 
-                Ok(Pipeline::ComputePipeline(super::reload_report::driver(
-                    descriptor.label,
-                    || device.create_compute_pipeline(&descriptor),
-                )))
+                created(&device, descriptor.label, || {
+                    device.create_compute_pipeline(&descriptor)
+                })
+                .map(Pipeline::ComputePipeline)
             },
             self.synchronous_pipeline_compilation,
+            off_thread,
         )
     }
 
     fn start_create_mesh_pipeline(
         &mut self,
+        off_thread: bool,
         id: CachedPipelineId,
         descriptor: MeshPipelineDescriptor,
     ) -> CachedPipelineState {
@@ -1000,12 +1027,13 @@ impl PipelineCache {
                     cache: wgpu_cache.as_deref(),
                 };
 
-                Ok(Pipeline::MeshPipeline(super::reload_report::driver(
-                    descriptor.label,
-                    || device.create_mesh_pipeline(&descriptor),
-                )))
+                created(&device, descriptor.label, || {
+                    device.create_mesh_pipeline(&descriptor)
+                })
+                .map(Pipeline::MeshPipeline)
             },
             self.synchronous_pipeline_compilation,
+            off_thread,
         )
     }
     /// Process the pipeline queue and create all pending pipelines if possible.
@@ -1045,15 +1073,20 @@ impl PipelineCache {
                     name = cached_pipeline_label(&cached_pipeline.descriptor)
                 )
                 .entered();
+                // kjk: a pipeline created again after a reload keeps drawing
+                // its last one meanwhile, so it may be created off the
+                // render thread (`compile_reloads_off_thread`).
+                let off_thread =
+                    cached_pipeline.kept.is_some() && reload_report::reloads_off_thread();
                 cached_pipeline.state = match &cached_pipeline.descriptor {
                     PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
-                        self.start_create_render_pipeline(id, *descriptor.clone())
+                        self.start_create_render_pipeline(off_thread, id, *descriptor.clone())
                     }
                     PipelineDescriptor::ComputePipelineDescriptor(descriptor) => {
-                        self.start_create_compute_pipeline(id, *descriptor.clone())
+                        self.start_create_compute_pipeline(off_thread, id, *descriptor.clone())
                     }
                     PipelineDescriptor::MeshPipelineDescriptor(descriptor) => {
-                        self.start_create_mesh_pipeline(id, *descriptor.clone())
+                        self.start_create_mesh_pipeline(off_thread, id, *descriptor.clone())
                     }
                 };
             }
@@ -1061,6 +1094,7 @@ impl PipelineCache {
             CachedPipelineState::Creating(task) => match bevy_tasks::futures::check_ready(task) {
                 Some(Ok(pipeline)) => {
                     cached_pipeline.state = CachedPipelineState::Ok(pipeline);
+                    self.drop_kept_outside_reload(cached_pipeline, id);
                     return;
                 }
                 Some(Err(err)) => cached_pipeline.state = CachedPipelineState::Err(err),
@@ -1092,11 +1126,24 @@ impl PipelineCache {
                 }
             },
 
-            CachedPipelineState::Ok(_) => return,
+            CachedPipelineState::Ok(_) => {
+                self.drop_kept_outside_reload(cached_pipeline, id);
+                return;
+            }
         }
 
         // Retry
         self.waiting_pipelines.insert(id);
+    }
+
+    /// kjk: a pipeline created again outside any reload (after
+    /// `remove_shader`) shows its new pipeline at once.
+    fn drop_kept_outside_reload(&self, cached_pipeline: &mut CachedPipeline, id: CachedPipelineId) {
+        if cached_pipeline.kept.is_some()
+            && !self.reload.as_ref().is_some_and(|reload| reload.holds(id))
+        {
+            cached_pipeline.kept = None;
+        }
     }
 
     pub(crate) fn process_pipeline_queue_system(
@@ -1108,7 +1155,7 @@ impl PipelineCache {
             && let Some(queue) = queue
         {
             queue.on_submitted_work_done(move || {
-                super::reload_report::Reload::write(&line, ready);
+                reload_report::Reload::write(&line, ready);
             });
         }
     }
@@ -1117,7 +1164,7 @@ impl PipelineCache {
     /// queue (`reload_report`), and gives back its line when it ends.
     fn follow_reload(&mut self) -> Option<(String, std::time::Instant)> {
         let pipelines = &self.pipelines;
-        super::reload_report::Reload::follow(
+        let step = reload_report::Reload::follow(
             &mut self.reload,
             |id| {
                 matches!(
@@ -1131,7 +1178,23 @@ impl PipelineCache {
                 )
             },
             |id| matches!(pipelines[id].state, CachedPipelineState::Err(_)),
-        )
+        );
+        match step {
+            reload_report::Step::Waiting => None,
+            // Every pipeline of the reload is ready: the new ones draw from
+            // this frame on, all together. A pipeline that failed keeps its
+            // last one.
+            reload_report::Step::Ready(ids) => {
+                for id in ids {
+                    let cached = &mut self.pipelines[id];
+                    if matches!(cached.state, CachedPipelineState::Ok(_)) {
+                        cached.kept = None;
+                    }
+                }
+                None
+            }
+            reload_report::Step::Done(line, ready) => Some((line, ready)),
+        }
     }
 
     pub(crate) fn extract_shaders(
@@ -1262,6 +1325,7 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
 fn create_pipeline_task(
     task: impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static,
     sync: bool,
+    _off_thread: bool,
 ) -> CachedPipelineState {
     if !sync {
         return CachedPipelineState::Creating(bevy_tasks::AsyncComputeTaskPool::get().spawn(task));
@@ -1281,9 +1345,54 @@ fn create_pipeline_task(
 fn create_pipeline_task(
     task: impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static,
     _sync: bool,
+    off_thread: bool,
 ) -> CachedPipelineState {
+    // kjk: on macOS a pipeline created again after a reload, which keeps
+    // drawing its last one meanwhile, is created on a worker thread, so the
+    // render thread does not stop for it (`compile_reloads_off_thread`).
+    #[cfg(all(target_os = "macos", feature = "multi_threaded"))]
+    if off_thread {
+        return CachedPipelineState::Creating(bevy_tasks::AsyncComputeTaskPool::get().spawn(task));
+    }
+    #[cfg(not(all(target_os = "macos", feature = "multi_threaded")))]
+    let _ = off_thread;
     match bevy_tasks::block_on(task) {
         Ok(pipeline) => CachedPipelineState::Ok(pipeline),
         Err(err) => CachedPipelineState::Err(err),
     }
+}
+
+/// kjk: queues `cached` to be created again. The pipeline that draws for it
+/// now is kept and draws until the new one is ready (`CachedPipeline::kept`).
+fn requeue(cached: &mut CachedPipeline) {
+    let was = mem::replace(&mut cached.state, CachedPipelineState::Queued);
+    if cached.kept.is_none()
+        && let CachedPipelineState::Ok(pipeline) = was
+    {
+        cached.kept = Some(pipeline);
+    }
+}
+
+/// kjk: creates the pipeline `label` with `create` inside a validation
+/// error scope, and times it for the reload report. A pipeline the driver
+/// refuses, such as one whose binding does not match its layout, is an
+/// error of this pipeline alone instead of one that stops the program.
+fn created<T>(
+    device: &RenderDevice,
+    label: Option<&str>,
+    create: impl FnOnce() -> T,
+) -> Result<T, ShaderCacheError> {
+    let scope = device
+        .wgpu_device()
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    let made = reload_report::driver(label, create);
+    if let Some(Some(wgpu::Error::Validation { description, .. })) =
+        bevy_tasks::futures::now_or_never(scope.pop())
+    {
+        return Err(ShaderCacheError::CreateShaderModule(format!(
+            "the pipeline {} was refused: {description}",
+            label.unwrap_or("without a label")
+        )));
+    }
+    Ok(made)
 }

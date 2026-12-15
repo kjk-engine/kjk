@@ -144,6 +144,24 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    creation, and the frame that first drew them. On macOS the driver's
    time holds naga's Metal output, Metal's library compile and Metal's
    pipeline state together, because wgpu-hal times none of them apart.
+7. `bevy_render/src/render_resource/pipeline_cache.rs`: a shader reload
+   that never stops the frames or the program.
+   - A pipeline that a reload queues again keeps its last pipeline
+     (`CachedPipeline::kept`), and the getters return that one, so the
+     old look draws while the new one is created. When every pipeline of
+     the reload is ready, they all change in the same frame. A pipeline
+     whose new version fails keeps its last one, and its error is logged.
+   - Each pipeline is created inside a validation error scope
+     (`created`). A pipeline the driver refuses, such as one whose binding
+     is not in its layout, is an error of that pipeline instead of one that
+     stops the program. kjk turns on wgpu's `std` feature, which makes the
+     error scopes per thread, so pipelines on several threads each have
+     their own.
+   - On macOS, Bevy creates every pipeline on the render thread, inside
+     one frame. A pipeline that keeps its last one is now created on a
+     worker thread when `compile_reloads_off_thread` is on, which kjk does
+     when it reads its shaders from disk. New pipelines are created as
+     before, so the start and kjk's warm-up do not change.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports

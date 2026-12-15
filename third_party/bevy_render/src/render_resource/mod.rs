@@ -28,7 +28,7 @@ pub use gpu_array_buffer::*;
 pub use pipeline::*;
 pub use pipeline_cache::*;
 pub use pipeline_specializer::*;
-pub use reload_report::note_shader_file;
+pub use reload_report::{compile_reloads_off_thread, note_shader_file};
 pub use sparse_buffer_vec::*;
 pub use specializer::*;
 pub use storage_buffer::*;
