@@ -21,10 +21,11 @@ audio.workspace = true
 movie.workspace = true
 bevy.workspace = true
 bevy_post_process.workspace = true
-# The look-dev rewrites of the main shader (`disk-shaders`, `lookdev.rs`).
-bevy_shader = { version = "0.20.1", default-features = false, features = ["lookdev"], optional = true }
-# The spare slots of a look-dev build (`lookdev.toml`, `lookdev.rs`).
-toml = { version = "1", optional = true }
+# What the main shader is made of: its modules, its soft switches and its
+# spare slots (docs/MAIN-SHADER.md).
+main_shader.workspace = true
+# The look-dev rewrites of the main shader (`disk-shaders`, `lookdev`).
+shader_lookdev = { workspace = true, optional = true }
 vfs.workspace = true
 fmt_odyssey.workspace = true
 script_ncs.workspace = true
@@ -81,6 +82,10 @@ rfd.workspace = true
 # without a review.
 sp-fidelity = { version = "=0.3.4", features = ["frame-generation"], optional = true }
 sp-fidelity-wgpu = { version = "=0.3.4", features = ["frame-generation"], optional = true }
+
+# The rule against shipped shaders that name a spare slot (`build.rs`).
+[build-dependencies]
+main_shader.workspace = true
 
 # The step thread's priority on macOS (`src/sim_worker.rs`), the local
 # time zone that the save screens show a save's time in (`src/save_view.rs`),
@@ -142,7 +147,7 @@ checks = []
 # binary would read the checkout's shaders as they are now, not its own.
 # It also watches the shader files (`notify`). Without it, a program run
 # with KJK_SHADER_DIR checks the files every 250 ms.
-disk-shaders = ["dep:notify", "dep:bevy_shader", "dep:toml"]
+disk-shaders = ["dep:notify", "dep:shader_lookdev"]
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on. It also turns on

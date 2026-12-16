@@ -1,3 +1,4 @@
+use crate::SourceHook;
 use crate::declarations::{ModuleDeclarations, VariantUsage};
 use crate::shader::*;
 use alloc::borrow::Cow;
@@ -170,6 +171,9 @@ pub struct ShaderCache<ShaderModule, RenderDevice> {
     /// kjk: the declarations of each WESL shader that was replaced once,
     /// to compare with its next version.
     declarations: HashMap<AssetId<Shader>, ModuleDeclarations>,
+    /// kjk: what changes this cache's links and comparisons
+    /// (`set_source_hook`).
+    source_hook: Option<Arc<dyn SourceHook>>,
 }
 
 /// A compile time shader value definition to be inlined into the shader source.
@@ -227,7 +231,18 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             waiting_on_import: Default::default(),
             missing_import_logged: Default::default(),
             declarations: Default::default(),
+            source_hook: None,
         }
+    }
+
+    /// kjk: sets the hook that changes the text of each WESL module for a
+    /// link, and the text an edit compares a function by (`SourceHook`).
+    /// It belongs to this cache, so another app in the same process is not
+    /// affected. Set it before the shaders it changes are loaded: a module
+    /// loaded before keeps the comparisons it was read with until its next
+    /// edit. A later call replaces it.
+    pub fn set_source_hook(&mut self, hook: Arc<dyn SourceHook>) {
+        self.source_hook = Some(hook);
     }
 
     /// Whether a shader is loaded at `id`.
@@ -350,9 +365,14 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                                 &self.shaders,
                                 &constants_source,
                             );
-                            #[cfg(feature = "lookdev")]
-                            let shader_resolver =
-                                shader_resolver.for_link(&module_path, &compiler_options.features);
+                            let shader_resolver = match self.source_hook.as_deref() {
+                                Some(hook) => shader_resolver.for_link(
+                                    hook,
+                                    &module_path,
+                                    &compiler_options.features,
+                                ),
+                                None => shader_resolver,
+                            };
 
                             let compiled =
                                 wesl::compile(&module_path, &compiler_options, &shader_resolver)
@@ -596,9 +616,12 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                         &self.shaders,
                         &constants_source,
                     );
-                    #[cfg(feature = "lookdev")]
-                    let shader_resolver =
-                        shader_resolver.for_link(&module_path, &compiler_options.features);
+                    let shader_resolver = match self.source_hook.as_deref() {
+                        Some(hook) => {
+                            shader_resolver.for_link(hook, &module_path, &compiler_options.features)
+                        }
+                        None => shader_resolver,
+                    };
 
                     let compiled = wesl::compile(&module_path, &compiler_options, &shader_resolver)
                         .map_err(|error| {
@@ -780,17 +803,20 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         new: &Shader,
     ) -> Option<HashSet<String>> {
         let Some(old) = self.shaders.get(&id) else {
-            // kjk: in a look-dev build a module's declarations are read as
-            // it loads, while its armed functions are those of that time.
-            // Read later, at its first edit, a function armed by that edit
-            // would look unchanged (`lookdev::arm`).
-            #[cfg(any(feature = "lookdev", test))]
-            if let Source::Wesl(source) = &new.source {
-                let module = wesl_module_path(&new.import_path).map(|path| path.to_string());
-                if let Some(declarations) = ModuleDeclarations::parse_in(source, module.as_deref())
-                {
-                    self.declarations.insert(id, declarations);
-                }
+            // kjk: with a hook, a module's declarations are read as it
+            // loads, with the texts the hook compares its functions by at
+            // that time. Read later, at its first edit, they would take the
+            // hook's texts of that edit, and a function the hook compares
+            // differently from then on would look unchanged. A cache
+            // without a hook reads them at the first edit.
+            if let Some(hook) = self.source_hook.as_deref()
+                && let Source::Wesl(source) = &new.source
+                && let Some(module) = wesl_module_path(&new.import_path).map(|path| path.to_string())
+                && hook.compares(&module)
+                && let Some(declarations) =
+                    ModuleDeclarations::parse_in(source, Some(&module), Some(hook))
+            {
+                self.declarations.insert(id, declarations);
             }
             return None;
         };
@@ -799,14 +825,19 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             self.declarations.remove(&id);
             return None;
         };
-        #[cfg(any(feature = "lookdev", test))]
-        let module = wesl_module_path(&new.import_path).map(|path| path.to_string());
-        #[cfg(not(any(feature = "lookdev", test)))]
-        let module: Option<String> = None;
-        let new_declarations = ModuleDeclarations::parse_in(new_source, module.as_deref());
+        let module = self
+            .source_hook
+            .as_deref()
+            .and_then(|_| wesl_module_path(&new.import_path))
+            .map(|path| path.to_string());
+        let hook = self
+            .source_hook
+            .as_deref()
+            .filter(|hook| module.as_deref().is_some_and(|module| hook.compares(module)));
+        let new_declarations = ModuleDeclarations::parse_in(new_source, module.as_deref(), hook);
         let old_declarations = match self.declarations.remove(&id) {
             Some(declarations) => Some(declarations),
-            None => ModuleDeclarations::parse_in(old_source, module.as_deref()),
+            None => ModuleDeclarations::parse_in(old_source, module.as_deref(), hook),
         };
         let same_shader = old.path == new.path
             && old.import_path == new.import_path
@@ -910,10 +941,13 @@ pub struct ShaderResolver<'a> {
     module_path_to_asset_id: &'a HashMap<wesl::syntax::ModulePath, AssetId<Shader>>,
     shaders: &'a HashMap<AssetId<Shader>, Shader>,
     constants_source: &'a str,
-    /// kjk: the root module of the link and its features, which the
-    /// look-dev rewrites read (`lookdev`).
-    #[cfg(feature = "lookdev")]
-    link: Option<(&'a wesl::syntax::ModulePath, &'a wesl::Features)>,
+    /// kjk: the cache's hook, with the root module of the link and its
+    /// features, which the hook reads (`SourceHook::rewrite`).
+    link: Option<(
+        &'a dyn SourceHook,
+        &'a wesl::syntax::ModulePath,
+        &'a wesl::Features,
+    )>,
 }
 
 impl<'a> ShaderResolver<'a> {
@@ -929,20 +963,19 @@ impl<'a> ShaderResolver<'a> {
             module_path_to_asset_id,
             shaders,
             constants_source,
-            #[cfg(feature = "lookdev")]
             link: None,
         }
     }
 
     /// kjk: the resolver of a link of `root` with `features`, whose modules
-    /// pass through the look-dev rewrites (`lookdev::rewrite`).
-    #[cfg(feature = "lookdev")]
+    /// pass through `hook` (`SourceHook::rewrite`).
     pub fn for_link(
         mut self,
+        hook: &'a dyn SourceHook,
         root: &'a wesl::syntax::ModulePath,
         features: &'a wesl::Features,
     ) -> Self {
-        self.link = Some((root, features));
+        self.link = Some((hook, root, features));
         self
     }
 }
@@ -974,9 +1007,8 @@ impl<'a> wesl::Resolver for ShaderResolver<'a> {
                 "shader asset not loaded".to_string(),
             )
         })?;
-        #[cfg(feature = "lookdev")]
-        if let Some((root, features)) = self.link {
-            match crate::lookdev::rewrite(root, &module_path, shader.source.as_str(), features) {
+        if let Some((hook, root, features)) = self.link {
+            match hook.rewrite(root, &module_path, shader.source.as_str(), features) {
                 Ok(Some(text)) => return Ok(Cow::Owned(text.to_string())),
                 Ok(None) => {}
                 Err(why) => {

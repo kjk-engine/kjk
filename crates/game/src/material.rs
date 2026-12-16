@@ -453,6 +453,8 @@ impl Plugin for OdysseyMaterialPlugin {
         crate::lookdev::install(app);
         load_internal_asset!(app, LIGHTING, "lighting.wesl", crate::shader_checks::wesl);
         load_internal_asset!(app, SHADER, "odyssey.wesl", crate::shader_checks::wesl);
+        #[cfg(feature = "disk-shaders")]
+        crate::lookdev::set_root_defs(app);
         crate::shader_checks::load_odyssey_modules(app);
         load_internal_asset!(
             app,
@@ -857,11 +859,10 @@ pub struct OdysseyBound {
     #[cfg(feature = "disk-shaders")]
     #[storage(47, read_only, visibility(fragment))]
     lookdev_values: Handle<ShaderBuffer>,
-    /// In a look-dev build, the spare textures and their one sampler
-    /// (`lookdev::SPARE_TEXTURES`).
+    /// In a look-dev build, the spare textures, which the material's
+    /// `water_spectrum_sampler` samples (`lookdev::SPARE_TEXTURES`).
     #[cfg(feature = "disk-shaders")]
     #[texture(48, visibility(fragment))]
-    #[sampler(52, visibility(fragment))]
     lookdev_texture_0: Handle<Image>,
     #[cfg(feature = "disk-shaders")]
     #[texture(49, visibility(fragment))]
@@ -3045,7 +3046,7 @@ fn tiled_and_split_probes() -> sim::probe::Checks {
         &area,
     );
     plain.params.flags = UNLIT;
-    let plain_key = OdysseyKey::from(&plain);
+    let plain_key = OdysseyKey::specialised(&plain);
     let mut shadowed_area = area;
     shadowed_area.shadowed = true;
     let mut lit_lm = OdysseyMaterial::new(
@@ -3060,7 +3061,7 @@ fn tiled_and_split_probes() -> sim::probe::Checks {
     lit_lm.dir_lightmap = Some(base_img.clone());
     lit_lm.pbr_rm = Some(base_img);
     lit_lm.params.flags |= HAS_DIR_LIGHTMAP | HAS_PBR_RM;
-    let lit_key = OdysseyKey::from(&lit_lm);
+    let lit_key = OdysseyKey::specialised(&lit_lm);
     let keys_ok = plain_key.plain_unlit
         && !plain_key.has_lightmap
         && !plain_key.has_dir_lightmap
@@ -3455,7 +3456,6 @@ impl OdysseyKey {
         let split = split_shaders_enabled();
         let mapped = self.enhanced && !self.particles && material.maps.is_some();
         OdysseyKey {
-            alpha_test: true,
             has_lightmap: true,
             has_dir_lightmap: self.enhanced,
             has_pbr_rm: self.enhanced,
@@ -3471,47 +3471,63 @@ impl OdysseyKey {
         }
     }
 
-    /// Whether each soft switch is on, in the order of `SOFT_SWITCHES`.
-    /// `specialize` turns on the ones that are on, and a look-dev build
-    /// writes them into the material's uniform as bits.
-    fn soft_switches(&self, split: bool) -> [bool; SOFT_SWITCHES.len()] {
-        [
-            self.alpha_test,
-            (!split || self.has_lightmap) && !self.particles,
-            self.enhanced && (!split || self.has_dir_lightmap) && !self.particles,
-            self.enhanced && (!split || self.has_pbr_rm) && !self.particles,
-            (!split || self.shadowed) && !self.particles,
-            split && self.plain_unlit && !self.particles,
-            self.room_unlit,
-            self.slot_tint,
-            self.emissive_map,
-            self.height_map && self.packed_height,
-            self.paint_coat,
-            self.weather && self.wet,
-        ]
+    /// Each soft switch with whether it is on, in the order of
+    /// `SOFT_SWITCHES`. `specialize` turns on the ones that are on, and a
+    /// look-dev build writes them into the material's uniform as bits.
+    fn soft_switches(&self, split: bool) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+        SOFT_SWITCHES
+            .iter()
+            .map(move |(name, on)| (*name, on(self, split)))
     }
 }
 
-/// The main shader's soft switches: the feature switches that only guard
-/// statements, and that a look-dev build tests at run time
-/// (`lookdev::wide`). `OdysseyKey::soft_switches` gives their values in
-/// this order, and bit `i` of `OdysseyParams::switches` is switch `i`.
-/// `HAS_HEIGHT_MAP` is not one: it declares `uv` by a call of `parallax_uv`
-/// on a name it declares before, which a run-time test cannot hold.
-pub(crate) const SOFT_SWITCHES: [&str; 12] = [
-    "ALPHA_TEST",
-    "HAS_LIGHTMAP_TEX",
-    "HAS_DIR_LIGHTMAP_TEX",
-    "HAS_PBR_RM_TEX",
-    "SHADOWED_SURFACE",
-    "PLAIN_UNLIT_SURFACE",
-    "ROOM_SURFACE",
-    "SLOT_TINT",
-    "HAS_EMISSIVE_MAP",
-    "HAS_PACKED_HEIGHT",
-    "HAS_PAINT_COAT",
-    "WET_SURFACE",
+/// Whether a soft switch is on for a key, with whether the shaders are
+/// split (`split_shaders_enabled`).
+type SoftSwitchOn = fn(&OdysseyKey, bool) -> bool;
+
+/// The main shader's soft switches (`main_shader::SOFT_SWITCHES`): the
+/// feature switches that only guard statements, and that a look-dev build
+/// tests at run time (`lookdev::wide`). Each name stands beside the
+/// condition that turns it on, which players' builds push as a switch of
+/// the variant. Bit `i` of `OdysseyParams::switches` is switch `i`. The
+/// check below this table makes the game fail to compile when its names
+/// differ from the home crate's list, or come in another order.
+pub(crate) const SOFT_SWITCHES: [(&str, SoftSwitchOn); main_shader::SOFT_SWITCHES.len()] = [
+    ("HAS_LIGHTMAP_TEX", |key, split| {
+        (!split || key.has_lightmap) && !key.particles
+    }),
+    ("HAS_DIR_LIGHTMAP_TEX", |key, split| {
+        key.enhanced && (!split || key.has_dir_lightmap) && !key.particles
+    }),
+    ("HAS_PBR_RM_TEX", |key, split| {
+        key.enhanced && (!split || key.has_pbr_rm) && !key.particles
+    }),
+    ("SHADOWED_SURFACE", |key, split| {
+        (!split || key.shadowed) && !key.particles
+    }),
+    ("PLAIN_UNLIT_SURFACE", |key, split| {
+        split && key.plain_unlit && !key.particles
+    }),
+    ("ROOM_SURFACE", |key, _| key.room_unlit),
+    ("SLOT_TINT", |key, _| key.slot_tint),
+    ("HAS_EMISSIVE_MAP", |key, _| key.emissive_map),
+    ("HAS_PACKED_HEIGHT", |key, _| {
+        key.height_map && key.packed_height
+    }),
+    ("HAS_PAINT_COAT", |key, _| key.paint_coat),
+    ("WET_SURFACE", |key, _| key.weather && key.wet),
 ];
+
+const _: () = {
+    let mut bit = 0;
+    while bit < SOFT_SWITCHES.len() {
+        assert!(
+            main_shader::is_soft_switch(bit, SOFT_SWITCHES[bit].0),
+            "material::SOFT_SWITCHES must name main_shader::SOFT_SWITCHES in its order"
+        );
+        bit += 1;
+    }
+};
 
 /// The bits of `material`'s soft switches in its own variant
 /// (`OdysseyParams::switches`).
@@ -3519,9 +3535,8 @@ pub(crate) const SOFT_SWITCHES: [&str; 12] = [
 pub(crate) fn soft_switch_bits(material: &OdysseyMaterial) -> u32 {
     OdysseyKey::specialised(material)
         .soft_switches(split_shaders_enabled())
-        .iter()
         .enumerate()
-        .filter(|(_, on)| **on)
+        .filter(|(_, (_, on))| *on)
         .fold(0, |bits, (bit, _)| bits | 1 << bit)
 }
 
@@ -3949,9 +3964,12 @@ impl Material for OdysseyMaterial {
             if key.height_map {
                 fragment.shader_defs.push("HAS_HEIGHT_MAP".into());
             }
-            for (name, on) in SOFT_SWITCHES.iter().zip(key.soft_switches(split)) {
+            if key.alpha_test {
+                fragment.shader_defs.push("ALPHA_TEST".into());
+            }
+            for (name, on) in key.soft_switches(split) {
                 if on {
-                    fragment.shader_defs.push((*name).into());
+                    fragment.shader_defs.push(name.into());
                 }
             }
             #[cfg(feature = "disk-shaders")]

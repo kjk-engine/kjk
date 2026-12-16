@@ -24,7 +24,7 @@ use wesl::syntax::{
 };
 use wgsl_parse::SyntaxNode;
 
-use crate::Shader;
+use crate::{Shader, SourceHook};
 
 /// The declarations of one module's source.
 pub(crate) struct ModuleDeclarations {
@@ -37,10 +37,14 @@ pub(crate) struct ModuleDeclarations {
 }
 
 impl ModuleDeclarations {
-    /// Parses the WESL source of the module `module`. In a look-dev build
-    /// the numbers of its armed functions are masked (`lookdev::arm`), so
-    /// that an edit of those numbers alone changes no declaration.
-    pub(crate) fn parse_in(source: &str, module: Option<&str>) -> Option<Self> {
+    /// Parses the WESL source of the module `module`. With a hook, each
+    /// function is compared by the text the hook gives for it
+    /// (`SourceHook::compared`).
+    pub(crate) fn parse_in(
+        source: &str,
+        module: Option<&str>,
+        hook: Option<&dyn SourceHook>,
+    ) -> Option<Self> {
         let unit: TranslationUnit = source.parse().ok()?;
         let mut declarations = Self {
             named: HashMap::default(),
@@ -55,6 +59,7 @@ impl ModuleDeclarations {
         let mut place = Place {
             source,
             module,
+            hook,
             functions: HashMap::default(),
         };
         for declaration in &unit.global_declarations {
@@ -126,42 +131,31 @@ impl ModuleDeclarations {
     }
 }
 
-/// Where a declaration of a module stands, for the look-dev masking of an
-/// armed function's numbers.
+/// Where a declaration of a module stands, for the text the hook compares
+/// a function by.
 struct Place<'a> {
-    #[cfg_attr(
-        not(any(feature = "lookdev", test)),
-        expect(dead_code, reason = "read by the look-dev masking")
-    )]
     source: &'a str,
-    #[cfg_attr(
-        not(any(feature = "lookdev", test)),
-        expect(dead_code, reason = "read by the look-dev masking")
-    )]
     module: Option<&'a str>,
-    /// How many functions of each name came before, for their keys.
-    #[cfg_attr(
-        not(any(feature = "lookdev", test)),
-        expect(dead_code, reason = "read by the look-dev masking")
-    )]
+    hook: Option<&'a dyn SourceHook>,
+    /// How many functions of each name came before.
     functions: HashMap<String, usize>,
 }
 
 impl Place<'_> {
-    /// The text a function is compared by when it is armed: its own, with
-    /// its numbers masked.
-    #[cfg(any(feature = "lookdev", test))]
+    /// The text the hook compares a function by, when it gives one.
     fn compared(&mut self, declaration: &GlobalDeclarationNode) -> Option<String> {
+        let hook = self.hook?;
+        let module = self.module?;
         let GlobalDeclaration::Function(function) = declaration.node() else {
             return None;
         };
-        let key = crate::lookdev::key_of(&function.ident.name(), &mut self.functions);
-        crate::lookdev::compared(self.source, self.module?, &key, declaration)
-    }
-
-    #[cfg(not(any(feature = "lookdev", test)))]
-    fn compared(&mut self, _declaration: &GlobalDeclarationNode) -> Option<String> {
-        None
+        let count = self
+            .functions
+            .entry(function.ident.name().to_string())
+            .or_default();
+        let earlier = *count;
+        *count += 1;
+        hook.compared(module, self.source, declaration, earlier)
     }
 }
 
@@ -346,39 +340,57 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_armed_function_compiles_once_then_takes_its_numbers_from_the_table() {
-        // A path of its own, since the armed functions are the process's.
-        let path = "shaders/armed.wesl";
-        let module = "package::shaders::armed";
-        let mut cache = cache();
-        let main = id(1);
-        cache.set_shader(main, Shader::from_wesl(ONE_FILE, path));
-        cache.get(0, main, &edge(true)).unwrap();
-        cache.get(1, main, &edge(false)).unwrap();
-        let mut set = |text: String| {
-            let queued = queued(cache.set_shader(main, Shader::from_wesl(text, path)));
-            cache.get(0, main, &edge(true)).unwrap();
-            cache.get(1, main, &edge(false)).unwrap();
-            queued
-        };
+    /// A hook that links `edge_light` with 0.75 in place of its 0.25, and
+    /// compares it by its name alone, as if each edit of it changed only
+    /// what the hook keeps out of the comparison.
+    struct SameEdgeLight;
 
-        // The first edit of a number arms the function and compiles it.
-        assert!(crate::lookdev::arm(module, "edge_light#0", &[0.3]));
+    impl crate::SourceHook for SameEdgeLight {
+        fn rewrite(
+            &self,
+            _root: &wesl::syntax::ModulePath,
+            _module: &wesl::syntax::ModulePath,
+            source: &str,
+            _features: &wesl::Features,
+        ) -> Result<Option<alloc::sync::Arc<str>>, String> {
+            Ok(source
+                .contains("return 0.25;")
+                .then(|| source.replace("return 0.25;", "return 0.75;").into()))
+        }
+
+        fn compared(
+            &self,
+            _module: &str,
+            _source: &str,
+            node: &wesl::syntax::GlobalDeclarationNode,
+            earlier: usize,
+        ) -> Option<String> {
+            let wesl::syntax::GlobalDeclaration::Function(function) = node.node() else {
+                return None;
+            };
+            (function.ident.name().to_string() == "edge_light")
+                .then(|| format!("edge_light {earlier}"))
+        }
+    }
+
+    #[test]
+    fn a_hook_changes_the_link_and_what_an_edit_compares() {
+        let mut cache = cache();
+        cache.set_source_hook(alloc::sync::Arc::new(SameEdgeLight));
+        let main = id(1);
+        cache.set_shader(main, Shader::from_wesl(ONE_FILE, "shaders/main.wesl"));
+        let linked = cache.get(0, main, &edge(true)).unwrap();
+        assert!(linked.contains("0.75"), "the link takes the hook's text: {linked}");
+        cache.get(1, main, &edge(false)).unwrap();
         assert_eq!(
-            set(ONE_FILE.replace("return 0.25;", "return 0.3;")),
-            vec![0]
+            edit(&mut cache, main, "return 0.25;", "return 0.3;"),
+            Vec::<usize>::new(),
+            "the hook compares edge_light by its name, so the edit changes nothing"
         );
-        // Later edits of its numbers alone compile nothing.
-        assert!(crate::lookdev::write(module, "edge_light#0", &[0.35]));
         assert_eq!(
-            set(ONE_FILE.replace("return 0.25;", "return 0.35;")),
-            Vec::<usize>::new()
-        );
-        // An edit of its code compiles it again.
-        assert_eq!(
-            set(ONE_FILE.replace("return 0.25;", "return 0.35 * soft_shadow();")),
-            vec![0]
+            edit(&mut cache, main, "return 1.0;", "return 0.9;"),
+            vec![0, 1],
+            "soft_shadow is compared by its own text"
         );
     }
 
@@ -555,7 +567,10 @@ mod tests {
             Shader::from_wesl(edited, "embedded://test_pkg/edge.wesl"),
         );
         let (module, dependencies, generation) = prepared.finish().unwrap();
-        assert!(module.contains("0.25"), "the link read the text before the edit");
+        assert!(
+            module.contains("0.25"),
+            "the link read the text before the edit"
+        );
         assert!(
             cache
                 .insert_compiled_checked(

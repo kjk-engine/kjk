@@ -72,6 +72,7 @@ mod phase5_9h_combat_rules;
 mod phase5_9i_selection_ranges;
 mod planar_dismemberment;
 mod replay_corpus;
+mod shader_lookdev_rewrite;
 mod studio_editor;
 mod studio_formats_and_ja;
 mod studio_level_data;

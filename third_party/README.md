@@ -185,24 +185,29 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    `bevy_shader` depends on `wgsl-parse`, which WESL already uses. The
    tests of this patch are in `declarations.rs`
    (`cargo test -p bevy_shader --lib`).
-9. `bevy_shader/src/lookdev.rs` (new), with its cargo feature `lookdev`
-   and a call in `ShaderResolver::resolve_source` (`shader_cache.rs`):
-   the rewrites of the main shader's text in kjk's look-dev builds, which
-   the game's `disk-shaders` feature turns on. When the program has set
-   them (`lookdev::set`), each module of a variant of the chosen shader
-   passes through them before WESL reads it. An `@if` on a statement that
-   names a soft switch becomes an ordinary `if` that tests the switch at
-   run time (`docs/MAIN-SHADER.md`, "In a look-dev build"). The text is
-   changed in place, so every line keeps its number. The float numbers of
-   the functions the program arms (`lookdev::arm`) are read from a table,
-   and `declarations.rs` compares an armed function's text with its numbers
-   masked, so an edit of those numbers alone queues no pipeline. In a
-   look-dev build a module's declarations are read as it loads, so that a
-   function armed by its first edit counts as changed by that edit. A soft
-   switch may name a feature switch (`SoftSwitch::when`) that a variant
-   needs to read its test; in a variant without it the test is `false`. Its
-   tests run with `cargo test -p bevy_shader --lib`, which builds the
-   module without the feature.
+
+9. `bevy_shader/src/source_hook.rs` (new), with its calls in
+   `shader_cache.rs` and `declarations.rs`, and
+   `PipelineCache::set_shader_source_hook` in `bevy_render`: a hook that a
+   program sets on one shader cache (`ShaderCache::set_source_hook`). It
+   has two parts.
+   - `SourceHook::rewrite` gives the text of a WESL module for one link,
+     with the link's root module and features. `ShaderResolver` calls it
+     where it hands a module's source to WESL, and an error fails the link
+     with the shader's path.
+   - `SourceHook::compared` gives the text that an edit compares a function
+     by, in place of its own text. With a hook, a module's declarations are
+     read as it loads, so that the first edit compares against the texts
+     of that time.
+
+   The hook belongs to one cache, like `set_render_pipeline_hook`, so
+   another app in the same process is not affected. A cache without a hook
+   links and compares every module as upstream does. These two calls are
+   the copy's whole part of kjk's look-dev rewrite of the main shader
+   (`docs/MAIN-SHADER.md`, "In a look-dev build"). The rewrite itself, its
+   table of numbers and its tests are kjk's own code, in
+   `crates/shader_lookdev` and `crates/approved_tests`. The copy's test of
+   the hook is in `declarations.rs` (`cargo test -p bevy_shader --lib`).
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -215,8 +220,8 @@ submodule across Bevy upgrades.
 The `settings.rs` patch can be removed once upstream Bevy keeps the flag
 only where DX12 can run. The `gpu_image.rs` patch can be removed once
 upstream Bevy writes every mip level and layer of a replaced image. The
-reload report and the declaration-level invalidation have no upstream
-counterpart and are carried as they are.
+reload report, the declaration-level invalidation and the source hook have
+no upstream counterpart and are carried as they are.
 
 ## wgpu-core 30.0.1
 
