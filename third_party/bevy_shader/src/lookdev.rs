@@ -1257,7 +1257,9 @@ fn table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
 /// Arms the function `function` of `module` with its numbers `values`, in
 /// the order of its text, or writes them when it is armed with as many.
 /// The next link of a variant that uses it reads them from the table.
-/// Returns `false` when the table has no room left.
+/// Returns `false` when the table has no room left. A function armed
+/// before with another count is then no longer armed, and keeps its numbers
+/// in its text.
 pub fn arm(module: &str, function: &str, values: &[f32]) -> bool {
     table(|table| {
         let key = (module.to_string(), function.to_string());
@@ -1270,6 +1272,9 @@ pub fn arm(module: &str, function: &str, values: &[f32]) -> bool {
         }
         let at = table.values.len();
         if at + values.len() > TABLE_LEN {
+            if table.armed.remove(&key).is_some() {
+                table.generation += 1;
+            }
             return false;
         }
         table.values.extend_from_slice(values);
@@ -1347,7 +1352,11 @@ pub fn numbers_of(source: &str) -> Option<Vec<FunctionNumbers>> {
 }
 
 /// The text of the function `node` of `source`, as `declarations.rs`
-/// compares it: with its numbers masked when it is armed in `module`.
+/// compares it: with its numbers masked when it is armed in `module` with
+/// as many numbers, after a line that says where they are in the table.
+/// That line makes the armed text differ from the unarmed one even when
+/// every number of the function is `0.0`, and makes a new place in the
+/// table count as a change.
 pub(crate) fn compared(
     source: &str,
     module: &str,
@@ -1357,10 +1366,20 @@ pub(crate) fn compared(
     let GlobalDeclaration::Function(function) = node.node() else {
         return None;
     };
-    if !is_armed(module, key) {
+    let (at, len) = table(|table| {
+        table
+            .armed
+            .get(&(module.to_string(), key.to_string()))
+            .copied()
+    })?;
+    let numbers = numbers_in(function);
+    if numbers.len() != len {
         return None;
     }
-    Some(masked(source, node, &numbers_in(function)))
+    Some(format!(
+        "// armed at {at}, {len} numbers\n{}",
+        masked(source, node, &numbers)
+    ))
 }
 
 /// Calls `visit` with each function of `declarations`, inside `@if` blocks

@@ -383,6 +383,27 @@ mod tests {
     }
 
     #[test]
+    fn an_armed_function_whose_numbers_were_all_zero_compiles_once() {
+        let path = "shaders/zero.wesl";
+        let module = "package::shaders::zero";
+        let zero = ONE_FILE.replace("return 0.25;", "return 0.0;");
+        let mut cache = cache();
+        let main = id(1);
+        cache.set_shader(main, Shader::from_wesl(zero.clone(), path));
+        cache.get(0, main, &edge(true)).unwrap();
+        cache.get(1, main, &edge(false)).unwrap();
+
+        // Masked, the armed text is the unarmed one, yet the arming edit
+        // must compile the function so that it reads the table.
+        assert!(crate::lookdev::arm(module, "edge_light#0", &[0.5]));
+        let queued = queued(cache.set_shader(
+            main,
+            Shader::from_wesl(zero.replace("return 0.0;", "return 0.5;"), path),
+        ));
+        assert_eq!(queued, vec![0]);
+    }
+
+    #[test]
     fn one_file_edit_of_a_comment_queues_nothing() {
         let (mut cache, main) = one_file();
         assert_eq!(
@@ -555,7 +576,10 @@ mod tests {
             Shader::from_wesl(edited, "embedded://test_pkg/edge.wesl"),
         );
         let (module, dependencies, generation) = prepared.finish().unwrap();
-        assert!(module.contains("0.25"), "the link read the text before the edit");
+        assert!(
+            module.contains("0.25"),
+            "the link read the text before the edit"
+        );
         assert!(
             cache
                 .insert_compiled_checked(
