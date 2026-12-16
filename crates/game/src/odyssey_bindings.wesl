@@ -1,7 +1,6 @@
 // The main surface shader's bindings, the structs that Rust writes, and the
-// flags and lengths that Rust must match. The ground's bindings are in
-// odyssey_ground.wesl. It is split out of the main surface shader,
-// `odyssey.wesl`, which imports it.
+// flags and lengths that Rust must match. It is split out of the main
+// surface shader, `odyssey.wesl`, which imports it.
 
 @if(MATERIAL_WEATHER) import kjk::rain_map;
 
