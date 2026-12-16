@@ -307,8 +307,7 @@ fn spawn(
         bakes: true,
         ..Batch::default()
     };
-    let mut spawner =
-        spawning.spawner((&textures, Some(&scene.images)), scene.area_light(), batch);
+    let mut spawner = spawning.spawner((&textures, Some(&scene.images)), scene.area_light(), batch);
     let mut nodes = Vec::new();
     for n in first..scene.models.len() {
         let (_, its) = spawner.placed(

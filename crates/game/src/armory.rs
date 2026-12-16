@@ -24,6 +24,7 @@ use std::time::Instant;
 
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::TextureIr;
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use console::DumpFacts;
@@ -31,9 +32,9 @@ use sim::combat::sheet::Sheet;
 use sim::{Instances, Kind, SimId};
 
 use crate::lifecycle::ModuleResolver;
+use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::scene::{LiveBlades, SceneContent, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
-use crate::spawn::{AnimatedMaterials, ModelAssets, Spawner};
 use crate::viewer::{self, BladeSpec, Placed};
 use crate::weapons::{self, Armed, Arms, Owner, Sabers};
 
@@ -321,14 +322,31 @@ impl Armory {
 /// creature is looked at only once its sheet is in the snapshot (its
 /// equipment changed).
 #[allow(clippy::too_many_arguments)]
-pub fn arm(
+pub fn arm<H: RenderHub>(
+    armory: ResMut<Armory>,
+    presented: Res<PresentedSnapshot>,
+    scene: (Res<SceneSwap>, Res<SceneContent>),
+    roots: Query<Entity, With<SceneRoot>>,
+    held: (ResMut<Rearms>, ResMut<LiveBlades>),
+    commands: Commands,
+    mut models: StaticSystemParam<H::Models>,
+    facts: ResMut<DumpFacts>,
+) {
+    let models = H::Models::models(&mut models);
+    arm_with(
+        armory, presented, scene, roots, held, commands, models, facts,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn arm_with(
     mut armory: ResMut<Armory>,
     presented: Res<PresentedSnapshot>,
     (swap, scene): (Res<SceneSwap>, Res<SceneContent>),
     roots: Query<Entity, With<SceneRoot>>,
     (mut rearms, mut lives): (ResMut<Rearms>, ResMut<LiveBlades>),
     mut commands: Commands,
-    (mut assets, mut animated): (ModelAssets, ResMut<AnimatedMaterials>),
+    models: &mut dyn SpawnModels,
     mut facts: ResMut<DumpFacts>,
 ) {
     let armory = &mut *armory;
@@ -428,38 +446,35 @@ pub fn arm(
             None => continue,
         };
         armory.holds.insert(owner, holding);
-        let (images, mut stores) = assets.split();
-        let mut spawner = Spawner::sharing(
-            &ready.textures,
-            scene.0.area_light(),
-            images,
-            &scene.0.images,
-        );
         // Each weapon takes the number of the body it is hung on
         // (`light_probes::Unowned`), so it is lit as the hand that holds it.
-        spawner.unowned = true;
+        let batch = Batch {
+            unowned: true,
+            ..Batch::default()
+        };
+        let mut spawner = models.spawner(
+            (&ready.textures, Some(&scene.0.images)),
+            scene.0.area_light(),
+            batch,
+        );
         // Out of the scene's model indices: never a body's or a room's.
         let spawned: Vec<(Entity, Vec<Entity>)> = ready
             .models
             .iter()
             .map(|placed| {
                 let at = (root, Transform::IDENTITY);
-                let (model, nodes) =
-                    spawner.model(&mut commands, &mut stores, (placed, usize::MAX, false), at);
+                let (model, nodes) = spawner.model(&mut commands, (placed, usize::MAX, false), at);
                 // Shown once hung in a hand (`weapons::Wielded::draw`).
                 commands.entity(model).insert(Visibility::Hidden);
                 (model, nodes)
             })
             .collect();
-        let first = spawner.live_blades(
-            &mut commands,
-            &mut stores,
-            &mut lives,
-            (&ready.blades, |model| spawned[model].0),
-        );
+        let first = spawner.live_blades(&mut commands, &mut lives, &ready.blades, &|model| {
+            spawned[model].0
+        });
         // Their flip-books cycle (a mod's glowing vibroblade edge, a shipped
         // blade's) and their scrolling textures move.
-        animated.adopt(&mut spawner);
+        spawner.animate();
         let arms = ready.arms.map(|held| {
             held.map(|held| {
                 let (root, nodes) = &spawned[held.model];

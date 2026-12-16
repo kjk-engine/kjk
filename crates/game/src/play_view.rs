@@ -1016,7 +1016,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
                 // cuts are undone before and applied after
                 // (`severing::SeveringPlugin`).
                 (
-                    crate::armory::arm,
+                    crate::armory::arm::<H>,
                     crate::headgear::note_talks,
                     crate::made::track,
                     crate::wardrobe::dress::<H>,
