@@ -264,7 +264,7 @@ fn find(
 
 /// A mesh's triangles in the game's space, and its open edges, each with
 /// the normal of its triangle.
-fn triangles_and_open_edges(
+pub(crate) fn triangles_and_open_edges(
     part: &asset_odyssey::model::MeshIr,
     to_game: Mat4,
 ) -> (Vec<[Vec3; 3]>, Vec<(Vec3, Vec3, Vec3)>) {
@@ -311,7 +311,7 @@ fn cell(p: Vec3) -> [i32; 3] {
 }
 
 /// The distance from `p` to the triangle `t`.
-fn distance_to_triangle(p: Vec3, t: &[Vec3; 3]) -> f32 {
+pub(crate) fn distance_to_triangle(p: Vec3, t: &[Vec3; 3]) -> f32 {
     // Ericson, "Real-Time Collision Detection", 5.1.5: the closest point.
     let (a, b, c) = (t[0], t[1], t[2]);
     let ab = b - a;

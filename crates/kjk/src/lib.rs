@@ -56,6 +56,7 @@ mod show;
 mod talk_run;
 mod texture_export;
 mod wall_bake_cli;
+mod wall_room_cli;
 
 /// Declares modules built with the `checks` feature (on by default, and
 /// implied by `probes`): headless playthroughs, the campaign chain, and what
@@ -621,6 +622,16 @@ enum Command {
         /// Only the seams within R metres of X Y Z: four numbers
         #[arg(long, num_args = 4, value_names = ["X", "Y", "Z", "R"], allow_negative_numbers = true)]
         near: Option<Vec<f32>>,
+    },
+    /// Measure the room between the edge of a module's walkable ground and
+    /// the foot of its rock walls: how much of the edge runs how far from
+    /// the rock. Give the mods with `--profile`. Opens no window.
+    WallRoom {
+        /// Module, e.g. 402dxn
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
     },
     /// Write placeable and door models as `.glb` files, to make a mod's
     /// `models/<model>.glb` replacements from. Opens no window.
@@ -2005,6 +2016,13 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 most,
                 near.map(|n| (bevy::math::Vec3::new(n[0], n[1], n[2]), n[3])),
             )
+        }
+        Some(Command::WallRoom { module, game }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            wall_room_cli::run(&discover(), (&game, &module), profile.as_deref())
         }
         Some(Command::ExportModel {
             models,
