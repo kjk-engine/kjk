@@ -229,6 +229,7 @@ impl Plugin for ConsolePlugin {
             frame: 0,
             started: Instant::now(),
             settled: 0,
+            finished: None,
             clip: None,
         })
         .insert_resource(pipelines.clone())
@@ -332,6 +333,8 @@ struct Queue {
     started: Instant,
     /// Frames in a row with no pipeline waiting.
     settled: u32,
+    /// When the script ran out of commands.
+    finished: Option<Instant>,
     /// A clip being made: the game's time it started, and each screenshot's
     /// since.
     clip: Option<(f64, Vec<f64>)>,
@@ -528,10 +531,19 @@ fn run_queue(
 
     if queue.active.is_none() {
         let Some(command) = queue.pending.pop_front() else {
-            // The pictures asked are all written before the run ends.
-            if queue.exit_when_done && !pictures.busy() {
-                info!(target: "console", "headless script finished; exiting");
-                exit.write(AppExit::Success);
+            // The pictures asked are all written before the run ends, for at
+            // most `CAPTURE_LIMIT` three times over: a frame that Bevy never
+            // captures would hold the end for ever.
+            if queue.exit_when_done {
+                let finished = *queue.finished.get_or_insert_with(Instant::now);
+                let late = finished.elapsed() > CAPTURE_LIMIT * 3;
+                if late && pictures.busy() {
+                    warn!(target: "console", "pictures still being written after 30 s; exiting all the same");
+                }
+                if late || !pictures.busy() {
+                    info!(target: "console", "headless script finished; exiting");
+                    exit.write(AppExit::Success);
+                }
             }
             return;
         };

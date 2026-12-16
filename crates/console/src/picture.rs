@@ -151,7 +151,10 @@ impl Pictures {
         ticket: Option<u64>,
         note: Option<String>,
     ) -> impl FnMut(On<ScreenshotCaptured>) + use<> {
-        let mut writing = Some(Writing::new(&self.writing));
+        let mut writing = Some(Writing::new(
+            &self.writing,
+            ticket.map(|ticket| (ticket, path.clone(), self.shared.clone())),
+        ));
         let shared = self.shared.clone();
         let asked = Instant::now();
         move |captured: On<ScreenshotCaptured>| {
@@ -246,19 +249,41 @@ impl Pictures {
 }
 
 /// One picture whose file is being written, counted in `Pictures::writing`
-/// until it is dropped.
-struct Writing(Arc<AtomicUsize>);
+/// until it is dropped, with its ticket. A picture whose ticket has no
+/// outcome when it is dropped gets an error: Bevy dropped its screenshot
+/// without capturing it, or its writer thread panicked.
+struct Writing {
+    count: Arc<AtomicUsize>,
+    ticket: Option<(u64, PathBuf, Arc<Mutex<Shared>>)>,
+}
 
 impl Writing {
-    fn new(count: &Arc<AtomicUsize>) -> Self {
+    fn new(count: &Arc<AtomicUsize>, ticket: Option<(u64, PathBuf, Arc<Mutex<Shared>>)>) -> Self {
         count.fetch_add(1, Ordering::AcqRel);
-        Self(count.clone())
+        Self {
+            count: count.clone(),
+            ticket,
+        }
     }
 }
 
 impl Drop for Writing {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        if let Some((ticket, path, shared)) = self.ticket.take() {
+            let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if !shared.outcomes.iter().any(|(done, _)| *done == ticket) {
+                error!(target: "console", "picture: {}: the frame was never captured", path.display());
+                shared.add_outcome(
+                    ticket,
+                    Outcome {
+                        path,
+                        error: Some("the frame was never captured".to_string()),
+                        note: None,
+                    },
+                );
+            }
+        }
+        self.count.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
