@@ -51,6 +51,7 @@ pub static HUB: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate 
         crate::rain_runoff::AREA_BUILDER,
         crate::fitted_lights::AREA_BUILDER,
         crate::fog_beams::AREA_BUILDER,
+        crate::water_falls::AREA_BUILDER,
     ],
     vertex_attributes: &crate::warmup::ATTRIBUTES,
     probes: crate::shaders::PROBES,

@@ -58,5 +58,6 @@ pub mod ssr;
 mod view_materials;
 pub mod volumetrics;
 pub mod warmup;
+pub mod water_falls;
 pub mod weather;
 pub mod weather_air;

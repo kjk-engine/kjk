@@ -19,6 +19,7 @@ import kjk::odyssey_shadows::{no_casters};
 import kjk::odyssey_fight_lights::{fight_highlights_pbr};
 @if(FITTED_LIGHTS) import kjk::odyssey_fitted_lights::{fitted_lights};
 import kjk::odyssey_brdf::{ggx_spec};
+@if(FALL_FEET) import kjk::odyssey_water_fall::{foot_foam};
 
 // Water's colour and alpha (`WATER`): the env map reflected about the
 // surface as the bump map's heights turn it, at full light. The bump's
@@ -420,6 +421,12 @@ fn water_modern_core(
         foam = max(foam, wf_foam);
     }
 
+@if(FALL_FEET) {
+    // The foam and rings where a fall lands (`odyssey_water_fall.wesl`).
+    let feet = foot_foam(in.world_position.xyz);
+    foam = max(foam, feet.x);
+    bump_offset = bump_offset + vec3<f32>(feet.z, 0.0, feet.w);
+}
     let total_slope_xz = ws.slope * (1.0 - waterfall_t) + shore_slope + cliff_slope;
     let wave_slope = vec3<f32>(-total_slope_xz.x, 0.0, -total_slope_xz.y);
     let raw_water_n = normal - bump_offset + wave_slope;
