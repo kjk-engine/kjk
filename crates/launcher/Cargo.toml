@@ -18,6 +18,9 @@ path = "src/kjk.rs"
 kjk = { path = "../kjk", default-features = false }
 # The rendering systems in crates of their own (`kjk_game::systems`).
 game_grass = { path = "../game_grass" }
+# Bevy's own features from the command line (`--features bevy/...`), as CI's
+# screenshot job builds kjk. kjk already builds Bevy, so this adds nothing.
+bevy.workspace = true
 
 [build-dependencies]
 # kjk.exe's icon (`kjk.rc`), through the toolchain's resource compiler.
