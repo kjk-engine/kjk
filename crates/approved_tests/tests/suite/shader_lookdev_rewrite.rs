@@ -180,6 +180,13 @@ fn a_new_copy_of_an_outer_variable_that_is_written_later_does_not_move() {
 }
 
 #[test]
+fn a_new_copy_of_an_outer_variable_written_after_an_opened_block_does_not_move() {
+    let source = "fn f() -> f32 {\n    var a = 1.0;\n    @if(LIT) {\n        @if(EDGE) {\n            var a = 2.0;\n        }\n    }\n    a = a + 1.0;\n    return a;\n}\n";
+    let why = soft(source, &["LIT"]).unwrap_err();
+    assert!(why.contains("falls back"), "{why}");
+}
+
+#[test]
 fn a_branch_the_variant_drops_is_not_walked() {
     let source = "fn helper() -> f32 { return 1.0; }\nfn f() -> f32 {\n    @if(HARD) {\n        @if(EDGE) {\n            let x = helper();\n        }\n        let y = x;\n    }\n    return 0.0;\n}\n@if(HARD) {\n    fn g() -> f32 {\n        @if(EDGE) {\n            let z = helper();\n        }\n        return z;\n    }\n}\n";
     let text = soft(source, &[]).unwrap();
