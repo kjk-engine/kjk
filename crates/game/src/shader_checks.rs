@@ -126,38 +126,23 @@ fn disk_path(file: &str) -> PathBuf {
     src.join(file)
 }
 
-/// The source of the shader `file` of `SHADERS`, or of a module of the
-/// main shader that a rendering system registered, or an empty text when
-/// neither lists it, which the checks that read it then report.
+/// The source of the shader `file` of `SHADERS`, or an empty text when
+/// `SHADERS` does not list it, which the checks that read it then report.
 pub fn listed_source(file: &str) -> &'static str {
     match SHADERS.iter().find(|&&(name, _)| name == file) {
         #[cfg(feature = "disk-shaders")]
         Some(&(name, _)) => disk_source(name),
         #[cfg(not(feature = "disk-shaders"))]
         Some(&(_, source)) => source,
-        None => registered_source(file),
+        None => "",
     }
 }
 
 /// The modules of the main surface shader, `odyssey.wesl`, which imports
-/// each as `kjk::<file name without .wesl>`: the game's
-/// (`main_shader::MODULES`, each also in `SHADERS`), then those that
-/// rendering systems registered (`main_shader::register`).
+/// each as `kjk::<file name without .wesl>` (`main_shader::MODULES`). Each
+/// is also in `SHADERS`.
 pub fn odyssey_modules() -> impl Iterator<Item = &'static str> {
-    main_shader::MODULES.iter().copied().chain(
-        main_shader::registered()
-            .into_iter()
-            .map(|module| module.file),
-    )
-}
-
-/// The built-in text of a module of the main shader that a rendering
-/// system registered, or an empty text.
-fn registered_source(file: &str) -> &'static str {
-    main_shader::registered()
-        .into_iter()
-        .find(|module| module.file == file)
-        .map_or("", |module| module.source)
+    main_shader::MODULES.iter().copied()
 }
 
 /// The main surface shader and its modules, one after the other, for the
@@ -202,24 +187,13 @@ fn module_uuid(file: &str) -> bevy::asset::uuid::Uuid {
 /// `SHADERS` with the source of each shader.
 #[cfg(not(feature = "disk-shaders"))]
 fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
-    SHADERS.iter().copied().chain(registered_sources())
+    SHADERS.iter().copied()
 }
 
 /// `SHADERS` with the source of each shader, read from disk.
 #[cfg(feature = "disk-shaders")]
 fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
-    SHADERS
-        .iter()
-        .map(|&(name, _)| (name, disk_source(name)))
-        .chain(registered_sources())
-}
-
-/// The modules of the main shader that rendering systems registered, with
-/// their built-in texts.
-fn registered_sources() -> impl Iterator<Item = (&'static str, &'static str)> {
-    main_shader::registered()
-        .into_iter()
-        .map(|module| (module.file, module.source))
+    SHADERS.iter().map(|&(name, _)| (name, disk_source(name)))
 }
 
 /// Whether kjk's shaders are compiled with wgpu's runtime checks.

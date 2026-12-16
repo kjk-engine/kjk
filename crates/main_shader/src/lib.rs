@@ -2,14 +2,11 @@
 //! (docs/MAIN-SHADER.md): its modules, its soft switches, its spare slots
 //! and the settings of its look-dev rewrites. The game, its build script,
 //! the approved tests and the probes read them here, so that each has one
-//! home. A rendering system in a crate of its own adds its module of the
-//! main shader here too ([`register`]).
+//! home.
 //!
 //! This crate depends on nothing, so that a build script can use it. The
 //! text rewrite that a look-dev build makes with these settings is the
 //! crate `shader_lookdev`.
-
-use std::sync::{Mutex, PoisonError};
 
 /// The file of the main shader's root module.
 pub const ROOT_FILE: &str = "odyssey.wesl";
@@ -50,48 +47,17 @@ pub const MODULES: &[&str] = &[
     "odyssey_wound.wesl",
 ];
 
-/// A module of the main shader that a rendering system in a crate of its
-/// own holds: what any of its shaders gives, a file name, a text and a
-/// path, and nothing that only this crate understands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Module {
-    /// Its file name, such as `odyssey_rain.wesl`. The root imports it as
-    /// `kjk::<file name without .wesl>`, and `KJK_SHADER_DIR` replaces it
-    /// with the file of this name.
-    pub file: &'static str,
-    /// Its text, as the program is built with it (`include_str!`).
-    pub source: &'static str,
-    /// Where the file lives in the repository, such as
-    /// `crates/game_rain/src/odyssey_rain.wesl`, for the checks that read
-    /// it from disk.
-    pub path: &'static str,
-}
-
-static REGISTERED: Mutex<Vec<Module>> = Mutex::new(Vec::new());
-
-/// Adds a rendering system's module to the main shader, before the program
-/// builds an app. A second call with the same file changes nothing.
-pub fn register(module: Module) {
-    let mut registered = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
-    if !registered.iter().any(|known| known.file == module.file) {
-        registered.push(module);
-    }
-}
-
-/// The modules that rendering systems registered ([`register`]).
-pub fn registered() -> Vec<Module> {
-    REGISTERED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-}
-
-/// Whether the file `file` holds the root or a module of the main shader:
-/// one of the game's ([`MODULES`]) or a registered one.
+/// Whether the file `file` holds the root or a module of the main shader.
 pub fn is_main_shader_file(file: &str) -> bool {
-    file == ROOT_FILE
-        || MODULES.contains(&file)
-        || registered().iter().any(|module| module.file == file)
+    file == ROOT_FILE || MODULES.contains(&file)
+}
+
+/// Whether the module `module`, as WESL names it, is the root or a module
+/// of the main shader.
+pub fn is_main_shader_module(module: &str) -> bool {
+    std::iter::once(ROOT_FILE)
+        .chain(MODULES.iter().copied())
+        .any(|file| module_path(file) == module)
 }
 
 /// The module that the file `file` holds, as WESL names it, such as
@@ -177,23 +143,56 @@ pub const VALUES_LEN: usize = NUMBERS_AT + TABLE_LEN;
 /// look-dev build, and that declares the look-dev bindings.
 pub const LOOKDEV: &str = "LOOKDEV";
 
-/// The spare slots of the look-dev build that the shader file `file` names
-/// (docs/MAIN-SHADER.md, "Spare slots"): the module `kjk::lookdev` of the
-/// spare values and textures, a spare switch (`LOOKDEV_` and a name), or
-/// the look-dev bindings, which [`HOME_FILE`] alone declares. Comments
-/// count too. A shipped shader may name none of them.
+/// The names of the spare slots of the look-dev build (docs/MAIN-SHADER.md,
+/// "Spare slots"): the module `kjk::lookdev` of the spare values and
+/// textures, a spare switch (`LOOKDEV_` and a name), and the look-dev
+/// bindings. The first `NAMED_ANYWHERE` may be in no shipped shader. The
+/// bindings may be in [`HOME_FILE`] alone, which declares them.
+const SPARE_SLOT_NAMES: [&str; 4] = [
+    "kjk::lookdev",
+    "LOOKDEV_",
+    "lookdev_values",
+    "lookdev_texture_",
+];
+
+/// How many of `SPARE_SLOT_NAMES` [`HOME_FILE`] may not hold either.
+const NAMED_ANYWHERE: usize = 2;
+
+/// The spare slots of the look-dev build that the shader file `file` names.
+/// Comments count too. A shipped shader may name none of them.
 pub fn spare_slots_in(file: &str, source: &str) -> Vec<&'static str> {
-    let mut found = Vec::new();
-    let mut names = vec!["kjk::lookdev", "LOOKDEV_"];
-    if file != HOME_FILE {
-        names.extend(["lookdev_values", "lookdev_texture_"]);
-    }
-    for name in names {
-        if source.contains(name) {
-            found.push(name);
+    SPARE_SLOT_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index < NAMED_ANYWHERE || file != HOME_FILE)
+        .map(|(_, name)| *name)
+        .filter(|name| source.contains(name))
+        .collect()
+}
+
+/// Whether `source`, the text of a shader that is not [`HOME_FILE`], names
+/// a spare slot of the look-dev build, as [`spare_slots_in`] finds them. A
+/// `const fn`, so that a shader's text built into the program can be
+/// checked while its crate compiles.
+pub const fn names_spare_slot(source: &str) -> bool {
+    let text = source.as_bytes();
+    let mut n = 0;
+    while n < SPARE_SLOT_NAMES.len() {
+        let name = SPARE_SLOT_NAMES[n].as_bytes();
+        let mut at = 0;
+        while at + name.len() <= text.len() {
+            let mut k = 0;
+            while k < name.len() && text[at + k] == name[k] {
+                k += 1;
+            }
+            if k == name.len() {
+                return true;
+            }
+            at += 1;
         }
+        n += 1;
     }
-    found
+    false
 }
 
 /// The settings of the text rewrite that a look-dev build makes in each
