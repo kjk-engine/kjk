@@ -708,6 +708,7 @@ fn write_axis_and_finish(
     prev_age: i32,
     vis0_w: f32,
     need_dyn: bool,
+    baked_dyn_only: bool,
 ) {
     let a_dir = axis_dir(axis);
     var sum_r = vec3<f32>(0.0);
@@ -780,11 +781,19 @@ fn write_axis_and_finish(
         let seed = sample_cascade_prev(true, probe_pos, a_dir, false);
         seeded = seed.w > 0.05;
         if seeded {
-            irrad = vec4<f32>(sanitize_hdr(mix(seed.rgb, cur_r, 0.25)), cur_vis.x);
+            irrad = vec4<f32>(
+                sanitize_hdr(select(mix(seed.rgb, cur_r, 0.25), seed.rgb, baked_dyn_only)),
+                cur_vis.x,
+            );
         }
     }
 
-    ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[axis] = irrad;
+    // In `baked_dyn_only` mode C0 skipped static lighting evaluation, so preserve
+    // existing static `irrad` (only seeding newly assigned cells from C1) so debug
+    // views and live switches to `RtDirectMode::All` never read darkened probes.
+    if !baked_dyn_only || !same_cell {
+        ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[axis] = irrad;
+    }
     if !is_far && (need_dyn || !same_cell) {
         ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[axis] = dyn_irrad;
     }
@@ -913,6 +922,7 @@ fn update_far(
             cs.w,
             vis0_w,
             false,
+            false,
         );
     }
 }
@@ -1008,6 +1018,7 @@ fn update_near(
             cs.w,
             vis0_w,
             need_dyn,
+            baked_dyn_only,
         );
     }
 }

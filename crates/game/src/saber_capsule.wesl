@@ -26,13 +26,14 @@ struct Capsule {
 
 // `saber_capsule::Part::Core`.
 const PART_CORE: u32 = 1u;
-// The ray steps half a tube radius at a time with midpoint quadrature, so a
-// ray across the tube from the side takes 4 steps and a grazing ray down the
-// blade takes at most 12 (glow) or 8 (core) steps.
-const STEP: f32 = 0.5;
+// The inner core keeps fine 0.25-radius steps (up to 12) so side-on and
+// grazing views hit the bright shaft cleanly without shimmer; the wider outer
+// glow steps 0.5 radii at a time (up to 12) with midpoint quadrature.
+const CORE_STEP: f32 = 0.25;
+const GLOW_STEP: f32 = 0.5;
 const MIN_STEPS: f32 = 4.0;
 const GLOW_STEPS: f32 = 12.0;
-const CORE_STEPS: f32 = 8.0;
+const CORE_STEPS: f32 = 12.0;
 // The core's density is its texture over this many core widths. With it,
 // the core seen from the side matches JA's core quad in side-on renders of
 // the four K1 colours.
@@ -158,8 +159,9 @@ fn shade(in: Varyings) -> Shaded {
     if span.y <= span.x {
         discard;
     }
+    let step_scale = select(GLOW_STEP, CORE_STEP, core);
     let most = select(GLOW_STEPS, CORE_STEPS, core);
-    let steps = u32(clamp(ceil((span.y - span.x) / (STEP * radius)), MIN_STEPS, most));
+    let steps = u32(clamp(ceil((span.y - span.x) / (step_scale * radius)), MIN_STEPS, most));
     let step = (span.y - span.x) / f32(steps);
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < steps; i = i + 1u) {

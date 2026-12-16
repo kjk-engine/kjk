@@ -1776,14 +1776,31 @@ fn upload(
     let ultra = settings == ShadowSettings::Ultra;
     let mut merged: Vec<Caster> = Vec::new();
     let mut near: Vec<(&Caster, Vec3, f32)> = if settings.on() {
-        // Merge severed limb casters back into their owner's model under every
-        // shadow tier so a dismembered corpse never duplicates shadow casters,
-        // capsule loops, shadow tiles, or SkinOnce/BLAS work.
+        // Merge severed limb casters back into their owner's model under Ultra
+        // (for stable SkinOnce/BLAS slots), and on lower tiers only when the
+        // merged capsules fit within `CAPSULES` and stay within 1.5x of the
+        // body's own bounding radius so scattered limbs keep crisp tiles.
         for caster in &casters.bodies {
             if caster.capsules.is_empty() {
                 continue;
             }
-            if let Some(existing) = merged.iter_mut().find(|c| c.model == caster.model) {
+            if let Some(existing) = merged.iter_mut().find(|c| {
+                if c.model != caster.model {
+                    return false;
+                }
+                if ultra {
+                    return true;
+                }
+                if c.capsules.len() + caster.capsules.len() > CAPSULES {
+                    return false;
+                }
+                let (_, existing_r) = bounds(&c.capsules);
+                let (_, limb_r) = bounds(&caster.capsules);
+                let mut combined = c.capsules.clone();
+                combined.extend_from_slice(&caster.capsules);
+                let (_, merged_r) = bounds(&combined);
+                merged_r <= 1.5 * existing_r.max(limb_r)
+            }) {
                 if existing.limb && !caster.limb {
                     existing.root = caster.root;
                     existing.limb = false;

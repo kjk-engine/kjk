@@ -671,6 +671,12 @@ impl FfxWgpuBackend {
     /// Attaches a `wgpu::Queue` so `stage_constants` reuses a persistent staging
     /// buffer via `queue.write_buffer` instead of allocating a new upload buffer
     /// on every dispatch.
+    ///
+    /// # Caller contract
+    /// Each encoder returned by [`Self::ffx_take_command_list_wgpu`] must be
+    /// submitted to `queue` before the next dispatch on this backend begins,
+    /// because `ffx_take_command_list_wgpu` resets the staging cursor to 0 for
+    /// the following command list.
     pub fn set_queue(&mut self, queue: wgpu::Queue) {
         self.queue = Some(queue);
     }
@@ -709,7 +715,7 @@ impl FfxWgpuBackend {
     fn prune_texture_buffers(&mut self) {
         let epoch = self.frame_epoch;
         self.texture_buffers.retain(|backing| {
-            epoch.saturating_sub(backing.last_used) <= 60
+            epoch.saturating_sub(backing.last_used) <= 4
                 || self
                     .handles
                     .values()
@@ -1122,6 +1128,11 @@ impl FfxWgpuBackend {
                 );
             }
             (Object::Texture(from), Object::Texture(to)) => {
+                // If the copy only overwrites part of `to`, flush any pending
+                // buffer-side writes on `to` first so untouched texels are kept.
+                if from.size() != to.size() {
+                    self.ensure_texture_synced(encoder, to)?;
+                }
                 // The whole source subresource, which may be smaller than the
                 // destination (SDK-P8).
                 encoder.copy_texture_to_texture(
@@ -2105,7 +2116,11 @@ impl FfxWgpuBackend {
                 .entries
                 .get(&(FFX_WGSL_BINDING_OFFSET_SRV + binding.slot_index))
                 .is_some_and(|entry| matches!(entry.ty, wgpu::BindingType::Buffer { .. }));
-            let list = if is_buf { &mut buf_reads } else { &mut tex_reads };
+            let list = if is_buf {
+                &mut buf_reads
+            } else {
+                &mut tex_reads
+            };
             if !list.contains(&resource.resource) {
                 list.push(resource.resource);
             }
@@ -2120,7 +2135,11 @@ impl FfxWgpuBackend {
                 .entries
                 .get(&(FFX_WGSL_BINDING_OFFSET_UAV + binding.slot_index))
                 .is_some_and(|entry| matches!(entry.ty, wgpu::BindingType::Buffer { .. }));
-            let list = if is_buf { &mut buf_writes } else { &mut tex_writes };
+            let list = if is_buf {
+                &mut buf_writes
+            } else {
+                &mut tex_writes
+            };
             if !list.contains(&resource.resource) {
                 list.push(resource.resource);
             }
@@ -2211,8 +2230,11 @@ impl FfxWgpuBackend {
                     .iter_mut()
                     .find(|backing| backing.texture == texture)
                 {
+                    let tex_written = tex_writes.contains(&resource);
                     backing.sync = if buf_writes.contains(&resource) {
                         TextureBufferSync::BufferDirty
+                    } else if tex_written {
+                        TextureBufferSync::TextureDirty
                     } else if need_to_buf {
                         TextureBufferSync::Clean
                     } else {
@@ -2498,7 +2520,13 @@ impl FfxInterface for FfxWgpuBackend {
                 self.handles.remove(&resource.handle_id);
             }
         }
-        self.prune_texture_buffers();
+        // Immediately release buffer backings whose textures no longer belong
+        // to any live handle (e.g., on resize or when disabling frame gen).
+        self.texture_buffers.retain(|backing| {
+            self.handles
+                .values()
+                .any(|handle| handle.object == Object::Texture(backing.texture.clone()))
+        });
         self.clear_groups.clear();
         Ok(())
     }
@@ -2709,7 +2737,13 @@ impl FfxInterface for FfxWgpuBackend {
                     .retain(|backing| backing.texture != *texture);
             }
         }
-        self.prune_texture_buffers();
+        // Immediately release buffer backings whose textures no longer belong
+        // to any live handle (e.g., on resize or when disabling frame gen).
+        self.texture_buffers.retain(|backing| {
+            self.handles
+                .values()
+                .any(|handle| handle.object == Object::Texture(backing.texture.clone()))
+        });
         self.clear_groups.clear();
         Ok(())
     }

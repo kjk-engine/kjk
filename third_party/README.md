@@ -74,21 +74,22 @@ The copy is sp-fidelity-wgpu 0.3.4 from crates.io, under the MIT licence in
      passes and triple-buffered frame-generation slots hit cached bind groups
      instead of recreating views and descriptor sets every frame.
    - Tracks `TextureBufferSync` (`Clean` / `BufferDirty` / `TextureDirty`) and a
-     60-frame TTL (`frame_epoch` / `last_used`) on texture-buffer mirrors so
-     external optical-flow resources (`of_vector`, `of_scd`) stay cached across
-     frames instead of being pruned and rebuilt every frame, skipping redundant
-     full-res `to_buffer` / `to_texture` transfer dispatches and fast-pathing
-     zero clears on buffer-backed textures to `encoder.clear_buffer`.
+     short epoch TTL on texture-buffer mirrors so external optical-flow
+     resources (`of_vector`, `of_scd`) stay cached across frames instead of
+     being pruned and rebuilt every frame. `restore_buffer_bindings` only
+     flushes when an observer is attached, zero clears on buffer-backed textures
+     fast-path to `encoder.clear_buffer`, and `destroy_backend_context` releases
+     dead backings immediately.
    - Adds `set_queue` and a reusable bump-allocated `constant_staging` buffer in
      `stage_constants` so FSR upscaling and frame generation reuse a single
      upload buffer instead of allocating 3–4 transient CBV buffers per frame.
 3. `src/presentation/pacing.rs`: ramps `FramePacing::sample` smoothly from the
-   first sample after a reset (1..10 samples) instead of returning `0` for 10
-   frames and clumping early frame-generated presents.
+   first valid interval after a reset instead of returning `0` for 10 frames and
+   clumping early frame-generated presents.
 
 The copy can be removed once upstream `sp-fidelity-wgpu` leaves backend
-selection to the caller, exposes pipeline cache wiring, and batches CB uploads /
-clear bind groups.
+selection to the caller, exposes pipeline cache and queue wiring, tracks
+texture-buffer dirty state across frames, and warm-starts frame pacing.
 
 ## bevy_render 0.20.1 & bevy_shader 0.20.1
 
@@ -137,10 +138,7 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      render thread calls the hooks when it starts and ends a frame's
      commands, before and after it presents the primary window, and before
      and after it configures the primary window's surface. kjk uses these
-     calls to time each frame and to send NVIDIA's latency markers. When a
-     `WindowPresenter` handles presentation, `hooks.render_end` is deferred
-     until after `p.present(...)` submits the frame-generation and compose
-     encoders so low-latency frame timing covers the full frame.
+     calls to time each frame and to send NVIDIA's latency markers.
 4. `bevy_render/src/renderer/mod.rs`: the raw Vulkan instance is made only
    when the allowed backends include Vulkan, so `WGPU_BACKEND=dx12` still
    picks DX12. When a Vulkan driver loads but offers no usable adapter, the

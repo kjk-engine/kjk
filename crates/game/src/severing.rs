@@ -2583,26 +2583,38 @@ pub fn cool(
         .as_deref()
         .map(|p| (crate::sim_host::view_ms(&p.0) / 1000.0) as f32)
         .unwrap_or_else(|| crate::scene::animation_seconds(&time, &held));
-    let mut updated: BTreeMap<AssetId<OdysseyMaterial>, f32> = BTreeMap::new();
+    let mut updated: BTreeMap<AssetId<OdysseyMaterial>, (f32, f32)> = BTreeMap::new();
     for (entity, mut searing, material) in &mut searing {
         let since = *searing.since.get_or_insert(now);
         let age_s = (now - since).clamp(0.0, searing.duration);
         updated
             .entry(material.0.id())
-            .and_modify(|a| *a = a.min(age_s))
-            .or_insert(age_s);
+            .and_modify(|(a, dur)| {
+                if age_s < *a {
+                    *a = age_s;
+                    *dur = searing.duration;
+                }
+            })
+            .or_insert((age_s, searing.duration));
         if age_s >= searing.duration {
             commands.entity(entity).remove::<Searing>();
         }
     }
-    for (id, age_s) in updated {
-        // Quantize cooling material updates (~30 Hz while freshly molten, ~10 Hz
-        // during the slow char tail) so Bevy does not re-extract and re-upload
-        // every seared material at 150+ FPS for 18 seconds.
-        let min_step = if age_s < 2.0 { 0.03 } else { 0.10 };
-        if let Some(mat) = caps.get(id)
+    for (id, (age_s, duration)) in updated {
+        // Keep full frame-rate smoothness during the steep initial exponential
+        // glow drop (`< 0.6 s`), then quantize updates during the slower char
+        // cooldown so Bevy does not re-extract every seared material at 150+ FPS.
+        let min_step = if age_s < 0.6 {
+            0.0
+        } else if age_s < 3.0 {
+            0.04
+        } else {
+            0.10
+        };
+        if min_step > 0.0
+            && let Some(mat) = caps.get(id)
             && (mat.params.uv_offset.x - age_s).abs() < min_step
-            && age_s < 17.99
+            && age_s < duration - 0.01
         {
             continue;
         }

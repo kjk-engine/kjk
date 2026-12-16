@@ -1104,6 +1104,10 @@ impl FgPresenterInner {
         }
 
         let (done_tx, done_rx) = mpsc::channel();
+        // With VSync (`Fifo`/`FifoRelaxed`/`AutoVsync`), aim slightly early so
+        // paced presents below the refresh ceiling still make their VBlank,
+        // while `presenter_loop` automatically skips software waits whenever
+        // swapchain acquisition itself is already VSync-saturated at refresh.
         let vsync = matches!(
             ctx.surface_config.present_mode,
             wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed | wgpu::PresentMode::AutoVsync
@@ -1120,7 +1124,7 @@ impl FgPresenterInner {
             reset: is_reset,
             generated: produce_interpolated,
             tuning: FramePacingTuning {
-                safety_margin_ms: 0.1,
+                safety_margin_ms: if vsync { 0.5 } else { 0.1 },
                 variance_factor: 0.1,
                 allow_hybrid_spin: true,
                 hybrid_spin_ms: 2,
@@ -1283,6 +1287,9 @@ fn presenter_loop(
     #[cfg(target_os = "windows")]
     let _timer_guard = TimerResolutionGuard::acquire();
     let mut last_present: Option<Instant> = None;
+    let mut vsync_saturated = false;
+    let mut saturated_streak: u8 = 0;
+    let mut free_streak: u8 = 0;
     while let Ok(job) = rx.recv() {
         if stop.load(Ordering::Acquire) {
             let _ = job.done.send(PresentOutcome {
@@ -1292,12 +1299,23 @@ fn presenter_loop(
         }
         if job.reset || !job.generated {
             last_present = None;
+            vsync_saturated = false;
+            saturated_streak = 0;
+            free_streak = 0;
+        }
+        if !job.vsync {
+            vsync_saturated = false;
+            saturated_streak = 0;
+            free_streak = 0;
         }
         let mut needs_reconfigure = false;
+        let mut pair_swapchain_wait = Duration::ZERO;
+        let mut presented_count = 0usize;
         for frame in job.frames {
             if stop.load(Ordering::Acquire) {
                 break;
             }
+            let acquire_start = Instant::now();
             let surface_tex = match job.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(tex)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
@@ -1316,6 +1334,7 @@ fn presenter_loop(
                     continue;
                 }
             };
+            pair_swapchain_wait += acquire_start.elapsed();
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(if frame.interpolated {
                     "fg_present_interp"
@@ -1348,12 +1367,13 @@ fn presenter_loop(
             // Submit the swapchain copy BEFORE waiting for the pacing deadline
             // (matching AMD's presentation loop) so the copy executes in
             // parallel with the wait and both interpolated and real frames are
-            // evenly spaced from `last_present`. When VSync (`Fifo`/`FifoRelaxed`)
-            // is active, `get_current_texture` + `present` already pace onto
-            // consecutive VBlanks; sleeping afterwards would push presents past
-            // the VBlank and cause sawtooth frame times.
+            // evenly spaced from `last_present`. When VSync is already
+            // back-pressuring swapchain acquire/present at the monitor's
+            // refresh ceiling, skip the software sleep so presents never
+            // double-wait across VBlanks; below ceiling (including VRR
+            // G-Sync/FreeSync + VSync), keep `hybrid_wait_until` active.
             queue.submit([encoder.finish()]);
-            if !job.vsync
+            if !(job.vsync && vsync_saturated)
                 && let Some(prev) = last_present
                 && !job.interval.is_zero()
             {
@@ -1364,9 +1384,27 @@ fn presenter_loop(
                 status.record_present_interval_ms(now.duration_since(prev).as_secs_f64() * 1000.0);
             }
             last_present = Some(now);
+            let present_start = Instant::now();
             crate::latency::presenter_present_start(frame.latency_frame, frame.interpolated);
             queue.present(surface_tex);
             crate::latency::presenter_present_end(frame.latency_frame, frame.interpolated);
+            pair_swapchain_wait += present_start.elapsed();
+            presented_count += 1;
+        }
+        if job.vsync && presented_count > 0 {
+            if pair_swapchain_wait >= Duration::from_millis(2) {
+                saturated_streak = saturated_streak.saturating_add(1);
+                free_streak = 0;
+                if saturated_streak >= 2 {
+                    vsync_saturated = true;
+                }
+            } else {
+                free_streak = free_streak.saturating_add(1);
+                saturated_streak = 0;
+                if free_streak >= 3 {
+                    vsync_saturated = false;
+                }
+            }
         }
         let _ = job.done.send(PresentOutcome { needs_reconfigure });
     }

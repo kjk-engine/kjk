@@ -530,7 +530,6 @@ fn mark(
     // Each struck body's meshes as posed now, worked out once this frame
     // however many blades, marks and burns meet it.
     let mut posed: BTreeMap<SimId, Vec<Posed>> = BTreeMap::new();
-    let mut marked_hits: BTreeSet<(SimId, SimId)> = BTreeSet::new();
     for &(by, victim, _) in &state.hits {
         if state.severed_bodies.contains(&victim) {
             continue;
@@ -542,23 +541,17 @@ fn mark(
         if blades.is_empty() {
             continue;
         }
-        // Broad-phase sphere cull before running full CPU vertex skinning:
-        // skip `posed_of` whenever every striker blade is farther than 2.6 m
-        // from the victim's root transform.
-        if let Some(root_pos) = roots
+        // Broad-phase sphere cull in game space before running full CPU vertex
+        // skinning: skip `posed_of` whenever every striker blade is farther
+        // than 4.5 m from the victim's root (covering even large creatures).
+        if let Some(root_bevy) = roots
             .0
             .get(&victim)
             .and_then(|&root| places.get(root).ok())
             .map(|gt| gt.translation())
+            && !blade_near_victim_root(&blades, root_bevy)
         {
-            let near_victim = blades.iter().any(|&[hilt, tip]| {
-                let mid = (hilt + tip) * 0.5;
-                let reach = (tip - hilt).length() * 0.5 + 2.6;
-                mid.distance_squared(root_pos) <= reach * reach
-            });
-            if !near_victim {
-                continue;
-            }
+            continue;
         }
         let body = posed
             .entry(victim)
@@ -570,14 +563,8 @@ fn mark(
                     at,
                     ray: tip - hilt,
                 });
-                marked_hits.insert((by, victim));
             }
         }
-    }
-    if !marked_hits.is_empty() {
-        state
-            .hits
-            .retain(|&(by, victim, _)| !marked_hits.contains(&(by, victim)));
     }
     for asked in wanted {
         let body = posed
@@ -1413,6 +1400,41 @@ fn picked(values: &VertexAttributeValues, order: &[usize]) -> Option<VertexAttri
         VertexAttributeValues::Uint32(all) => VertexAttributeValues::Uint32(pick(all, order)),
         _ => return None,
     })
+}
+
+/// Broad-phase sphere test comparing game-space saber blades against a victim's
+/// Bevy-space root transform before running full CPU vertex skinning.
+fn blade_near_victim_root(blades: &[[Vec3; 2]], root_bevy: Vec3) -> bool {
+    let root_game = game_to_bevy().inverse() * root_bevy;
+    blades.iter().any(|&[hilt, tip]| {
+        let mid = (hilt + tip) * 0.5;
+        let reach = (tip - hilt).length() * 0.5 + 4.5;
+        mid.distance_squared(root_game) <= reach * reach
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broad_phase_converts_victim_root_to_game_space() {
+        // Victim far from the world origin where Bevy-space (x, z, -y) differs
+        // strongly from game-space (x, y, z).
+        let victim_game = Vec3::new(42.0, 85.0, 6.0);
+        let victim_bevy = game_to_bevy() * victim_game;
+        let near_blade = [
+            victim_game + Vec3::new(0.4, 0.2, 1.0),
+            victim_game + Vec3::new(0.4, 1.4, 1.0),
+        ];
+        assert!(blade_near_victim_root(&[near_blade], victim_bevy));
+
+        let far_blade = [
+            victim_game + Vec3::new(10.0, 0.0, 1.0),
+            victim_game + Vec3::new(11.0, 0.0, 1.0),
+        ];
+        assert!(!blade_near_victim_root(&[far_blade], victim_bevy));
+    }
 }
 
 #[cfg(feature = "probes")]
