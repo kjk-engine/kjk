@@ -15,6 +15,9 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+# Mesh simplification: the rock walls' shaped meshes are simplified to
+# about 1 cm of error (`wall_shape::simplify`).
+meshopt = "0.7"
 vfs = { path = "crates/vfs" }
 fmt_odyssey = { path = "crates/fmt_odyssey" }
 fmt_ja = { path = "crates/fmt_ja" }

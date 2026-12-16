@@ -594,7 +594,7 @@ impl AreaShape {
             self.corner(&cut[m].0[k - starts[m]], to_game, to_local)
         });
         let mut moved = moved.into_iter();
-        targets
+        let shaped: Vec<Shaped> = targets
             .iter()
             .zip(cut)
             .map(|(target, (verts, triangles))| {
@@ -632,7 +632,10 @@ impl AreaShape {
                 out.indices = triangles.into_iter().flatten().collect();
                 Shaped { mesh: out, contact }
             })
-            .collect()
+            .collect();
+        on_all_cores(shaped.len(), 1, |i| {
+            simplify(&shaped[i], targets[i].to_game)
+        })
     }
 
     /// The corners and triangles of `target` cut to the step.
@@ -897,6 +900,99 @@ fn corner_normals(
             (*d + turn).normalize_or(*d)
         })
         .collect()
+}
+
+/// How far the simplified rock may stray from the shaped rock, in metres.
+const SIMPLIFY_ERROR_M: f32 = 0.02;
+/// How much a change of a corner's normal counts in the simplification,
+/// against a metre of its place.
+const SIMPLIFY_NORMAL_WEIGHT: f32 = 0.05;
+/// How much a change of a corner's `contact` (the soil at the foot of the
+/// wall) counts, against a metre of its place.
+const SIMPLIFY_CONTACT_WEIGHT: f32 = 0.5;
+
+/// `shaped` with as few triangles as keep every point of it within
+/// `SIMPLIFY_ERROR_M` of where the shaping put it, its normals and its
+/// soil nearly as they were, and its open edges where they were. The
+/// shaping cuts flat stretches as finely as ledges and joints; this takes
+/// back the pieces that only lie flat. Locking the open edges keeps the
+/// seams between meshes and the foot of the wall still, so no crack opens.
+fn simplify(shaped: &Shaped, to_game: Mat4) -> Shaped {
+    let mesh = &shaped.mesh;
+    let n = mesh.positions.len();
+    if n < 3 || mesh.indices.len() < 3 || shaped.contact.len() != n {
+        return Shaped {
+            mesh: mesh.clone(),
+            contact: shaped.contact.clone(),
+        };
+    }
+    let game: Vec<[f32; 3]> = mesh
+        .positions
+        .iter()
+        .map(|p| to_game.transform_point3(Vec3::from_array(*p)).to_array())
+        .collect();
+    let has_normals = mesh.normals.len() == n;
+    let mut attributes = Vec::with_capacity(n * 4);
+    for i in 0..n {
+        let normal = if has_normals {
+            mesh.normals[i]
+        } else {
+            [0.0; 3]
+        };
+        attributes.extend_from_slice(&[normal[0], normal[1], normal[2], shaped.contact[i]]);
+    }
+    let weights = [
+        SIMPLIFY_NORMAL_WEIGHT,
+        SIMPLIFY_NORMAL_WEIGHT,
+        SIMPLIFY_NORMAL_WEIGHT,
+        SIMPLIFY_CONTACT_WEIGHT,
+    ];
+    let locks = vec![false; n];
+    let indices = meshopt::simplify_with_attributes_and_locks_decoder(
+        &mesh.indices,
+        &game,
+        &attributes,
+        &weights,
+        4 * std::mem::size_of::<f32>(),
+        &locks,
+        0,
+        SIMPLIFY_ERROR_M,
+        meshopt::SimplifyOptions::LockBorder | meshopt::SimplifyOptions::ErrorAbsolute,
+        None,
+    );
+    // Keep only the corners the simplified triangles use, in the order
+    // they first appear.
+    let mut remap = vec![u32::MAX; n];
+    let mut out = mesh.clone();
+    out.positions.clear();
+    out.normals.clear();
+    out.uv1.clear();
+    out.uv2.clear();
+    let mut contact = Vec::new();
+    let has_uv1 = mesh.uv1.len() == n;
+    let has_uv2 = mesh.uv2.len() == n;
+    out.indices = indices
+        .iter()
+        .map(|&i| {
+            let i = i as usize;
+            if remap[i] == u32::MAX {
+                remap[i] = out.positions.len() as u32;
+                out.positions.push(mesh.positions[i]);
+                if has_normals {
+                    out.normals.push(mesh.normals[i]);
+                }
+                if has_uv1 {
+                    out.uv1.push(mesh.uv1[i]);
+                }
+                if has_uv2 {
+                    out.uv2.push(mesh.uv2[i]);
+                }
+                contact.push(shaped.contact[i]);
+            }
+            remap[i]
+        })
+        .collect();
+    Shaped { mesh: out, contact }
 }
 
 /// Within this many metres of the walkable ground, rock is cut at the
