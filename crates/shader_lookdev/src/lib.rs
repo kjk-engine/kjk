@@ -911,13 +911,16 @@ impl Soften<'_> {
                      above the chain it would run on every path"
                 ));
             }
-            let outer = !closed && self.in_scope(name);
+            let falls_back = !closed && self.in_scope(name);
             // A `var` that takes the outer variable's value where no branch
             // runs is a new variable there too, so a later write would miss
             // the outer one.
-            if outer && var {
+            if falls_back && var {
+                // The statements after the chain, and after the blocks
+                // around it that WESL opens.
                 let later: String = after
                     .iter()
+                    .chain(outer.iter().flat_map(|statements| statements.iter()))
                     .map(|statement| without_comments(&self.source[statement.span().range()]))
                     .collect();
                 if writes(&later, name) {
@@ -927,12 +930,12 @@ impl Soften<'_> {
                     );
                 }
             }
-            if same && !outer {
+            if same && !falls_back {
                 values.truncate(1);
             }
             // Without an @else, a name declared before the chain keeps its
             // value where no branch runs.
-            if outer {
+            if falls_back {
                 values.push((Some(name.clone()), Condition::True));
             }
             // The last live link is the fallback, and each one before it
