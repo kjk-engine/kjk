@@ -13,9 +13,9 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
 use bevy::prelude::*;
 
-use crate::lifecycle_view::{OverlayCamera, SceneCamera, unlit};
-use crate::material::OdysseyMaterial;
+use crate::lifecycle_view::{OverlayCamera, SceneCamera};
 use crate::sim_host::{PresentedSnapshot, view_ms};
+use crate::view_material::ViewMaterial;
 
 /// The fade's layer; its camera's order is between the scene's (1) and the
 /// loading screen's (10).
@@ -27,13 +27,21 @@ const ORDER: isize = 5;
 #[derive(Component)]
 pub(crate) struct FadeCamera;
 
-pub struct FadeViewPlugin;
+/// The fade's plugin, which draws the fade with the material `M`.
+pub struct FadeViewPlugin<M>(std::marker::PhantomData<fn() -> M>);
 
-impl Plugin for FadeViewPlugin {
+impl<M> Default for FadeViewPlugin<M> {
+    fn default() -> Self {
+        FadeViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<M: ViewMaterial> Plugin for FadeViewPlugin<M> {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            fade.in_set(FadeSet)
+            fade::<M>
+                .in_set(FadeSet)
                 .run_if(resource_exists::<PresentedSnapshot>),
         );
     }
@@ -45,10 +53,10 @@ pub(crate) struct FadeSet;
 
 /// The fade's camera and quad, once a fade has come; the scene camera its
 /// target was copied from.
-struct Layer {
+struct Layer<M: Asset> {
     camera: Entity,
     quad: Entity,
-    material: Handle<OdysseyMaterial>,
+    material: Handle<M>,
     copied: Option<Entity>,
 }
 
@@ -62,16 +70,16 @@ pub(crate) fn covered(presented: &sim::Presented) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fade(
+fn fade<M: ViewMaterial>(
     mut commands: Commands,
     presented: Res<PresentedSnapshot>,
     scene: Query<(Entity, Option<&bevy::camera::RenderTarget>), SceneCamera>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut materials: ResMut<Assets<M>>,
     mut shown: Query<&mut Visibility>,
     mut cameras: Query<&mut Camera>,
     mut facts: ResMut<console::DumpFacts>,
-    mut layer: Local<Option<Layer>>,
+    mut layer: Local<Option<Layer<M>>>,
 ) {
     let fade = presented.0.current().fade;
     let now_ms = view_ms(&presented.0) as u64;
@@ -120,7 +128,7 @@ fn fade(
                 FadeCamera,
             ))
             .id();
-        let material = materials.add(unlit(Vec4::ZERO, None));
+        let material = materials.add(M::overlay(Vec4::ZERO, None));
         // To the screen's edges, whatever its shape.
         let quad = commands
             .spawn((
@@ -151,10 +159,10 @@ fn fade(
     let tint = Vec4::new(r, g, b, alpha);
     if materials
         .get(&layer.material)
-        .is_some_and(|material| material.params.tint != tint)
+        .is_some_and(|material| material.tint() != tint)
         && let Some(mut material) = materials.get_mut(&layer.material)
     {
-        material.params.tint = tint;
+        material.set_tint(tint);
     }
     if let Ok(mut visibility) = shown.get_mut(layer.quad) {
         *visibility = if alpha > 0.0 {

@@ -30,12 +30,10 @@ use bevy::prelude::*;
 use sim::Kind;
 use sim::module::ObjectKind;
 
-use crate::lights::{AreaLight, Lighting};
 use crate::material::OdysseyMaterial;
 use crate::pipelines::{Compiled, WarmingUp};
 use crate::scene::{self, Animator, SceneContent, SceneModel};
 use crate::sim_host::{Loading, PresentedSnapshot};
-use crate::surface::Surface;
 use crate::ui_view::Ui;
 
 /// The loading screen's layer, how long an in-game transition waits before
@@ -431,26 +429,7 @@ pub type SceneCamera = (
 /// tint's alpha, over whatever its camera's target already shows
 /// (`OdysseyMaterial::on_top`).
 pub(crate) fn unlit(tint: Vec4, texture: Option<Handle<Image>>) -> OdysseyMaterial {
-    let mut material = OdysseyMaterial::new(
-        tint,
-        texture,
-        None,
-        None,
-        Surface::Blend,
-        &Lighting {
-            self_illum: [0.0; 3],
-            ambient: [1.0; 3],
-            diffuse: [1.0; 3],
-            alpha: 1.0,
-            is_static: false,
-            is_room: true,
-            room_flat: false,
-            fogged: false,
-        },
-        &AreaLight::ambient([1.0; 3]),
-    );
-    material.set_on_top();
-    material
+    <OdysseyMaterial as crate::view_material::ViewMaterial>::overlay(tint, texture)
 }
 
 /// A quad in the screen's 640 × 480 layout (GUI pixels, top left origin),

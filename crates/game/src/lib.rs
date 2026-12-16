@@ -353,6 +353,8 @@ pub mod upscale;
 mod use_view;
 pub mod video_effect;
 pub mod view_clock;
+pub mod view_material;
+mod view_materials;
 mod view_rng;
 pub mod viewer;
 pub mod viewer_ja;
