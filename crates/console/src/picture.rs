@@ -112,7 +112,10 @@ impl Pictures {
 
     /// Takes the next picture: the frame the caller captures now. `clock`
     /// is the game's time it shows. Returns what writes the captured frame.
-    pub fn take_next(&mut self, clock: Option<f64>) -> Option<impl FnMut(On<ScreenshotCaptured>)> {
+    pub fn take_next(
+        &mut self,
+        clock: Option<f64>,
+    ) -> Option<impl FnMut(On<ScreenshotCaptured>) + use<>> {
         let (ticket, request) = self.queue.pop_front()?;
         if request.bare {
             // The frame captured is the one drawn next, so the panels stay
@@ -131,7 +134,11 @@ impl Pictures {
     /// What writes a captured frame to `path` on a worker thread, and records
     /// the result under `ticket`. A frame that is never captured counts as
     /// written once the screenshot is gone.
-    pub fn writer(&self, path: PathBuf, ticket: Option<u64>) -> impl FnMut(On<ScreenshotCaptured>) {
+    pub fn writer(
+        &self,
+        path: PathBuf,
+        ticket: Option<u64>,
+    ) -> impl FnMut(On<ScreenshotCaptured>) + use<> {
         let mut writing = Some(Writing::new(&self.writing));
         let shared = self.shared.clone();
         let asked = Instant::now();

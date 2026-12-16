@@ -191,7 +191,7 @@ impl VariantUsage {
         let Some(path) = &used.mangled_under else {
             return changed.iter().any(|name| used.names.contains(name));
         };
-        let mangler = alloc::boxed::Box::<dyn Mangler>::from(used.mangler);
+        let mangler = Box::<dyn Mangler>::from(used.mangler);
         changed
             .iter()
             .any(|name| used.names.contains(&mangler.mangle(path, name)))
