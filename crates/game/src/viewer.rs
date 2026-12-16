@@ -3998,7 +3998,7 @@ impl GroundJob {
                 let prepared = grass.prepared.as_ref()?;
                 Some(crate::grass::standing_plants(grass, &prepared.0))
             })
-            .unwrap_or_default();
+            .unwrap_or_else(Vec::new);
         Ok(GroundJob {
             source,
             area_data: Arc::clone(&scene.area_data),

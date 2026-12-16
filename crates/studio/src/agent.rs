@@ -979,7 +979,7 @@ impl Link {
                     .area_data
                     .as_deref()
                     .map(kjk_game::area_data::AreaData::refused)
-                    .unwrap_or_default()
+                    .unwrap_or_else(Vec::new)
                     .into_iter()
                     .map(|(system, why)| serde_json::json!({"system": system.name(), "why": why}))
                     .collect::<Vec<_>>(),
