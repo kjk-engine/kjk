@@ -1,6 +1,6 @@
 # The main surface shader
 
-The main surface shader draws every Odyssey mesh: rooms, characters, placeables, water and particles. Its entry file is `crates/game/src/odyssey.wesl`. The rest of its code is in WESL modules beside it, one per topic, which `odyssey.wesl` imports as `kjk::odyssey_<topic>`.
+The main surface shader draws every Odyssey mesh: rooms, characters, placeables, water and particles. Its entry file is `crates/game_render/src/odyssey.wesl`. The rest of its code is in WESL modules beside it, one per topic, which `odyssey.wesl` imports as `kjk::odyssey_<topic>`.
 
 ## The files
 
@@ -24,15 +24,15 @@ Each file says at its top what it holds. A module imports every declaration it u
 
 A new system writes its shader code in a module of its own, not in `odyssey.wesl`. It does these things:
 
-1. It names the file `odyssey_<topic>.wesl` and puts it in `crates/game/src`.
-2. It adds the file to `MODULES` in `crates/main_shader/src/lib.rs` and to `SHADERS` in `crates/game/src/shader_checks.rs`. `MODULES` registers it so that `odyssey.wesl` can import it, and is the one list of the main shader's modules that the game, the approved tests and the probes read. `SHADERS` builds it into the program and runs the shader bounds probes on it.
+1. It names the file `odyssey_<topic>.wesl` and puts it in `crates/game_render/src`, the rendering hub's folder.
+2. It adds the file to `MODULES` in `crates/main_shader/src/lib.rs`. `MODULES` is the one list of the main shader's modules. The hub's build script writes each module of it as one of the hub's shaders (`game_render::shaders::MAIN_MODULES`), which registers it so that `odyssey.wesl` can import it, builds it into a players' program, and runs the probes of the group "system shaders" on it. The approved tests read the same list.
 
-A module of the main shader lives in `crates/game/src` for now. A rendering system in a crate of its own cannot add one yet (docs/SYSTEM-CRATES.md, "What is not open yet"). The system's own shaders are checked against the spare slots while its crate compiles. The macro `system_shader!` does it with `main_shader::names_spare_slot`, a `const fn`.
+A module of the main shader lives in the hub. A rendering system in a crate of its own cannot add one yet (docs/SYSTEM-CRATES.md, "What is not open yet"). A players' build refuses a shader of the hub that names a spare slot of the look-dev build: the hub's build script scans them (`main_shader::spare_slots_in`), as the game's build script scans the game's own shaders. A system's own shaders are checked while its crate compiles, by the macro `system_shader!` with `main_shader::names_spare_slot`, a `const fn`.
 3. It imports what it uses from other modules, and `odyssey.wesl` imports what it needs from the new module. An import of a declaration that exists only under a feature switch carries the same switch: `@if(SWITCH) import kjk::odyssey_<topic>::{name};`.
-4. It declares a new binding in `odyssey_bindings.wesl`, and adds the same entry to the bind group layout in `crates/game/src/material.rs`, which is written by hand.
+4. It declares a new binding in `odyssey_bindings.wesl`, and adds the same entry to the bind group layout in `crates/game_render/src/material.rs`, which is written by hand.
 5. If it reads a prepass texture, it adds its file to `PREPASS_READERS` in `crates/approved_tests/tests/approved.rs`.
 
-`KJK_SHADER_DIR=src` reads the modules from disk like every other kjk shader, and an edit to a module recompiles the shader at once (`docs/RUN.md`).
+`KJK_SHADER_DIR=crates/game_render/src` reads the main shader and its modules from disk, and an edit to a module recompiles the shader at once (`docs/RUN.md`). A development build with the `disk-shaders` feature reads them from that folder without the setting. `KJK_SHADER_DIR=src` names the game crate's folder, which no longer holds them, and kjk then warns that it reads none of the hub's shaders from there.
 
 ## In a look-dev build
 
@@ -40,7 +40,7 @@ A look-dev build is one made with the `disk-shaders` feature, such as the ones `
 
 ### Wide variants
 
-The main shader has one variant for each combination of feature switches that the scene uses. In a look-dev build, eleven of those switches are tested at run time instead. They are listed in `SOFT_SWITCHES` in `crates/main_shader/src/lib.rs`, and they are called soft switches. The game keeps the condition that turns each one on beside its name, in `SOFT_SWITCHES` in `crates/game/src/material.rs`, and it does not compile when the two lists differ in their names or their order. `HAS_HEIGHT_MAP` is not one of them: its branch declares the texture coordinate `uv` with a call of `parallax_uv`, which a run-time test cannot hold, so a material with a height map still has variants of its own. `ALPHA_TEST` is not one either: it guards a `discard`, and a `discard` tested at run time would stay in the shader of every opaque surface, where it turns off the graphics card's early depth test. So an alpha-tested material has variants of its own too. The scene then draws with a few wide variants, and an edit of a function compiles those few in place of one variant per combination.
+The main shader has one variant for each combination of feature switches that the scene uses. In a look-dev build, eleven of those switches are tested at run time instead. They are listed in `SOFT_SWITCHES` in `crates/main_shader/src/lib.rs`, and they are called soft switches. The game keeps the condition that turns each one on beside its name, in `SOFT_SWITCHES` in `crates/game_render/src/material.rs`, and it does not compile when the two lists differ in their names or their order. `HAS_HEIGHT_MAP` is not one of them: its branch declares the texture coordinate `uv` with a call of `parallax_uv`, which a run-time test cannot hold, so a material with a height map still has variants of its own. `ALPHA_TEST` is not one either: it guards a `discard`, and a `discard` tested at run time would stay in the shader of every opaque surface, where it turns off the graphics card's early depth test. So an alpha-tested material has variants of its own too. The scene then draws with a few wide variants, and an edit of a function compiles those few in place of one variant per combination.
 
 - A soft switch is a switch of the material's key that only changes the fragment shader's statements. In a look-dev build the material's key leaves it out, and the material's own value of it is a bit of `OdysseyParams::switches` in its uniform.
 - When a variant is linked, each `@if` on a statement that names a soft switch becomes an ordinary `if` that tests that bit. The rewrite is kjk's crate `shader_lookdev`, which the game hands to the copied shader cache through its hook (`bevy_shader::SourceHook`, third_party/README.md). It changes the text in place, so an error still points at the line of the file.
@@ -72,11 +72,11 @@ A number read from the table is not known when the shader compiles, so the compi
 
 So the last look of a tuned function is checked with `KJK_LOOKDEV_DISARM=1`, which compiles every number in the text, as a players' build does.
 
-The code is in `crates/game/src/lookdev/numbers.rs` (`shader_edited`) and in `crates/shader_lookdev` (`arm`, `numbers_of`). The shader cache compares an armed function's text with its numbers masked, which the hook gives it (`shader_lookdev::compared`), so an edit of its numbers alone changes no declaration.
+The code is in `crates/game_render/src/lookdev/numbers.rs` (`shader_edited`) and in `crates/shader_lookdev` (`arm`, `numbers_of`). The shader cache compares an armed function's text with its numbers masked, which the hook gives it (`shader_lookdev::compared`), so an edit of its numbers alone changes no declaration.
 
 ### Spare slots
 
-A new value, texture or switch of the main shader needs a Rust build and a restart, because `crates/game/src/material.rs` holds the material's uniform values, its bindings and its switches by hand. A look-dev build has spare ones, named in the file `lookdev.toml` in the shader folder (by default `crates/game/src/lookdev.toml`, which git ignores). The program reads the file again within a quarter of a second of a save.
+A new value, texture or switch of the main shader needs a Rust build and a restart, because `crates/game_render/src/material.rs` holds the material's uniform values, its bindings and its switches by hand. A look-dev build has spare ones, named in the file `lookdev.toml` in the shader folder (by default `crates/game_render/src/lookdev.toml`, which git ignores). The program reads the file again within a quarter of a second of a save.
 
 ```toml
 # Up to 32 spare values. Each becomes a function kjk::lookdev::NAME() that

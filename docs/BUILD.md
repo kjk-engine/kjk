@@ -15,13 +15,23 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
 
 ## The crates of the programs
 
-- `crates/game` (package `game`, library `kjk_game`): the runtime. The
-  Bevy app (window, rendering, the play view, the screens, sound and
-  movies), the sim's host, and the sessions it hosts or joins. Its
-  `probes` feature builds the game's own checks and the layers' probes.
+- `crates/game` (package `game`, library `kjk_game`): the game without its
+  rendering hub. It holds the play view, the screens, sound and movies,
+  the sim's host, the sessions it hosts or joins, the passes after the
+  scene, and the plain data that the rendering reads (the scene's
+  components, the lights, the settings). Its `probes` feature builds the
+  game's own checks and the layers' probes.
+- `crates/game_render` (package and library `game_render`): the rendering
+  hub, above the game. It holds the main material and the main shader
+  (`odyssey.wesl` and its modules), the spawner of KOTOR's models, the
+  scene's passes, the shadows, the weather and the fog, the particles, the
+  warm-up of the pipelines, and the run of the game (`runtime`). Nothing in
+  `game` names it. A view of the game that needs the hub, such as the
+  wardrobe or the armory, goes through the interfaces of
+  `kjk_game::model_spawn` and `kjk_game::model_fx`, which the hub answers.
 - `crates/kjk` (package `kjk`, library `kjk`): the command line, the verbs
   that check and measure, the playthroughs and chain, the probes. It
-  builds on `game`; nothing in `game` names it. Its default features
+  builds on `game` and `game_render`; nothing in either names it. Its default features
   enable `checks` (`kjk chain` and `kjk playthrough`, alongside
   unconditional `kjk golden`, `kjk report replay`, `kjk module` and
   `kjk play`) without compiling the layers' probe code. The opt-in
@@ -30,7 +40,7 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
   `game/probes`, the layers' probes, and the remaining checking verbs
   (`kjk sim probes`, `kjk gui probes`, `kjk bench`, etc.).
 - `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
-  Studio, built on `game`.
+  Studio, built on `game` and `game_render`.
 - `crates/launcher` (package `launcher`, the program `kjk`) and
   `crates/studio` (package `studio`, the program `kjk-studio`): the two
   programs. Each is a few lines that run its library with the rendering
@@ -49,12 +59,19 @@ named after their libraries, which the hot-patching tool needs.
 
 ### Rendering systems in crates of their own
 
-A rendering system that can live apart from the game is a crate above it,
-named for the system: `crates/game_grass`, whose package and library are
-both `game_grass`, holds the grass of the areas and its shader. Only the two
-programs depend on it. Neither the game nor the programs' libraries do, so
-an edit in the system compiles the system and the two programs, not the
-game. Each system crate reaches the game through one constant,
+A rendering system that can live apart from the hub is a crate above it,
+named for the system. `crates/game_grass`, whose package and library are
+both `game_grass`, holds the grass of the areas and its shader.
+`crates/game_effects` holds the effects drawn over the scene and its
+characters: the glow shells, the holograms, stealth, the target's glow,
+the fights' and the Force's effects, the area's laid-out effects and the
+dismemberment's cuts. Only the two programs depend on these crates.
+Neither the game, the hub nor the programs' libraries do, so an edit in a
+system compiles the system and the two programs, not the game or the hub.
+A new rendering system goes in a crate of its own when it can. It goes in
+the hub when the main material binds its data, as the rain's and the
+fog's are, because a system crate cannot yet add a module or a binding to
+the main shader. Each system crate reaches the game through one constant,
 `kjk_game::systems::SystemCrate`, which its programs hand to their
 libraries. [`SYSTEM-CRATES.md`](SYSTEM-CRATES.md) is the page for adding
 one: the crate, each field of that constant, and what a system crate must
@@ -259,8 +276,8 @@ compared with an earlier build.
 ### Shaders read from disk
 
 A normal build puts every shader of the game into the program. Cargo then
-counts each `.wesl` file as a source of the game, so a change to a shader
-rebuilds the game crate, even when `KJK_SHADER_DIR=src` already makes the
+counts each `.wesl` file as a source of its crate, so a change to a shader
+rebuilds that crate, even when `KJK_SHADER_DIR=src` already makes the
 running game read its shaders from disk. The `disk-shaders` feature leaves
 the shaders out of the program:
 
@@ -269,8 +286,10 @@ cargo build --release -p launcher --features disk-shaders
 ```
 
 A `kjk` built this way reads each shader from `KJK_SHADER_DIR` when that
-folder holds it, and otherwise from `crates/game/src` of the checkout it
-was built from. A `KJK_SHADER_DIR` that is not a folder stops it at the
+folder holds it, and otherwise from its crate's source folder in the
+checkout it was built from: `crates/game/src` for the game's own shaders,
+`crates/game_render/src` for the main shader and the hub's, and a system
+crate's `src` for that system's. A `KJK_SHADER_DIR` that is not a folder stops it at the
 start. It also watches the files it read and compiles a changed shader
 again while it runs, as `KJK_SHADER_DIR=src` does. A change to a shader
 then rebuilds nothing. One shader is the exception: frame generation hands

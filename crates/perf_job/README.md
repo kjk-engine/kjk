@@ -52,7 +52,7 @@ An area file gives the module to load, the `KJK_*` settings to start it with, th
 perf-job --home ~/kjk-perf run cantina-check \
     --area crates/perf_job/areas/tar_m02ae.json \
     --variant "base" \
-    --variant "mine shaders=/path/to/kjk/crates/game/src" \
+    --variant "mine shaders=/path/to/kjk/crates/game_render/src" \
     --out perf-runs
 ```
 

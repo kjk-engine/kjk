@@ -236,7 +236,7 @@ pub(super) fn spare_module(spare: &Spare) -> String {
     }
     format!(
         "// The spare values and textures that lookdev.toml names, in a look-dev\n\
-         // build (`crates/game/src/lookdev/spare.rs`). A shipped shader may not use this module.\n\
+         // build (`crates/game_render/src/lookdev/spare.rs`). A shipped shader may not use this module.\n\
          @if(LOOKDEV) {{\n{read}}}\n@if(!LOOKDEV) {{\n{fallback}}}\n"
     )
 }

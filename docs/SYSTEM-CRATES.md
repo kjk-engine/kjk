@@ -1,19 +1,23 @@
 # Rendering systems in crates of their own
 
-This page is for a person who moves a rendering system out of the game crate
-into a crate of its own. The grass (`crates/game_grass`) is the first such
-crate, and it is the example throughout.
+This page is for a person who moves a rendering system out of the rendering
+hub (`crates/game_render`) into a crate of its own. The grass
+(`crates/game_grass`) was the first such crate, and it is the example
+throughout. The effects (`crates/game_effects`) are the second.
 
 ## Why a system lives in a crate of its own
 
-Rust compiles a crate as one unit, so an edit anywhere in the game crate
-compiles all of it. A rendering system in a crate of its own sits above the
-game. Only the two programs, `kjk` (`crates/launcher`) and `kjk-studio`
-(`crates/studio`), depend on it. The game and the programs' libraries
+Rust compiles a crate as one unit, so an edit anywhere in a crate compiles
+all of it. The game (`crates/game`, library `kjk_game`) holds what is not
+rendering. The rendering hub (`crates/game_render`) sits above it and holds
+the main material, the spawner, the scene's passes and the run of the game.
+A rendering system in a crate of its own sits above both. Only the two
+programs, `kjk` (`crates/launcher`) and `kjk-studio` (`crates/studio`),
+depend on it. The game, the hub and the programs' libraries
 (`crates/kjk` and `crates/kjk_studio`) do not. So an edit in the system
-compiles the system and the two programs, and not the game or the libraries.
-`cargo tree -e normal -p kjk` and `cargo tree -e normal -p kjk_studio` show
-no system crate.
+compiles the system and the two programs, and not the game, the hub or the
+libraries. `cargo tree -e normal -p kjk`, `cargo tree -e normal -p
+kjk_studio` and `cargo tree -e normal -p game_render` show no system crate.
 
 ## The crate
 
@@ -22,18 +26,22 @@ no system crate.
   `game_grass`. Leave out the `[lib]` section, so that the library takes the
   package's name. The hot-patching tool finds a library by its package's
   name, and the commit stamp finds a package by its folder's name.
-- **Its dependencies.** It depends on `game` and on whatever else it needs.
-  Nothing in the workspace depends on it but the two programs.
-- **Its features.** It has a `probes` feature that turns on `game/probes`,
-  and a `disk-shaders` feature that turns on `game/disk-shaders`. The
+- **Its dependencies.** It depends on `game`, on `game_render` when it uses
+  the hub's items (the main material, the particles' lists, the warm-up's
+  registrations), and on whatever else it needs. Nothing in the workspace
+  depends on it but the two programs.
+- **Its features.** It has a `probes` feature that turns on `game/probes`
+  (and `game_render/probes` when it depends on the hub), and a
+  `disk-shaders` feature that turns on `game/disk-shaders` (and
+  `game_render/disk-shaders`). The
   programs turn on the system's feature with their own:
   `crates/launcher/Cargo.toml` lists `game_<system>/probes` under its
   `probes` feature, and both programs list `game_<system>/disk-shaders`
   under their `disk-shaders` feature.
 - **The programs.** Each program hands its commit stamp and its systems to
   its library. Add the new system after the systems already there:
-  `kjk::run(stamp, &[game_grass::SYSTEM])` in `crates/launcher/src/kjk.rs`,
-  and `kjk_studio::run(stamp, &[game_grass::SYSTEM])` in
+  `kjk::run(stamp, &[game_grass::SYSTEM, game_effects::SYSTEM])` in
+  `crates/launcher/src/kjk.rs`, and the same list in
   `crates/studio/src/kjk_studio.rs`.
 
 ## The one registration: `SystemCrate`
@@ -163,9 +171,9 @@ own marker `GrassOf(room)`.
 
 ## Ordering against the game
 
-The system orders its systems against sets that the game declares, never
-against a function of the game. The sets so far are `scene::SceneSpawn` and
-`scene::RoomsCulled`, `pipelines::WarmupStart`, `weather::FlashLit`,
+The system orders its systems against sets that the game or the hub
+declares, never against a function of either. The sets so far are `scene::SceneSpawn` and
+`scene::RoomsCulled`, `pipelines::WarmupStart`, the hub's `weather::FlashLit`,
 `scene_view::AssetsCounted`, `passes::SsrPass`,
 `passes::VolumetricsPass` and `settings::AreaFollowed`. The grass spawns its
 patches after `SceneSpawn` and before `WarmupStart`, so that the warm-up
@@ -189,6 +197,15 @@ new set in the game.
   (`include_str!` of a `.wesl` or `.wgsl` file). `cargo xtask
   publish-check` refuses that in the game and in every `crates/game_*`
   crate. A shader goes through `system_shader!`.
+- It must not name its shaders with `system_shader!(checked_by_build_script
+  ..)`. That form is the rendering hub's alone. It leaves the check of spare
+  slots to the hub's build script, which scans the hub's shaders with the
+  main shader's own exceptions (`main_shader::spare_slots_in`), because the
+  main shader declares the look-dev bindings itself. The form does not
+  compile in a crate without `crate::SPARE_SLOTS_SCANNED`, the mark that
+  the hub's build script writes beside its scan. A system crate uses
+  `system_shader!("file.wesl")`, which makes the check while the crate
+  compiles.
 
 ## What is not open yet
 
@@ -198,6 +215,16 @@ each with a pipeline of its own. The crate `main_shader`
 shader, with its soft switches and its spare slots. A system crate cannot
 yet add a module or a binding to the main shader.
 
-A system whose shader needs a slot in the main material's bind group, such
-as the rain, cannot leave the game through these hooks yet. Nor can a system
-whose game code reads its data. Those wait for the cut of the game crate.
+A system whose shader needs a slot in the main material's bind group cannot
+leave the hub through these hooks yet. The rain and the fog are such
+systems. The main material binds the rain's map and its puddle map, and the
+volumetric lights, and the reflections read the rain's area and clock. They
+stay in the hub until a system crate can add a module and its bindings to
+the main shader: the main material would then own its bindings for wetness
+and for volumetric lights as plain data, which the rain and the fog fill.
+
+The shell effect (`game_render::shell`) also stays in the hub, because the
+duel HUD (`crates/game_action_hud`) draws a shell around each fighter with
+it. So an edit in the hub compiles the duel HUD again. That ends when the
+shell becomes data that a plugin of the hub draws, as the script effects'
+glows are (`script_glow_view`).

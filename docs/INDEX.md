@@ -8,8 +8,8 @@ area you touch.
 
 | file | about | when to read |
 |---|---|---|
-| [`BUILD.md`](BUILD.md) | toolchain pin, Windows MSVC requirement, first build, running `kjk`; the crates of the programs (`game`, the libraries `kjk` and `kjk_studio`, the programs `launcher` and `studio`) and the rendering systems in crates of their own (`game_grass`) | before your first build |
-| [`SYSTEM-CRATES.md`](SYSTEM-CRATES.md) | how a rendering system lives in a crate of its own: the crate, its one registration (`SystemCrate`) field by field with the grass as the example, and what a system crate must not do | before you move a rendering system out of the game crate |
+| [`BUILD.md`](BUILD.md) | toolchain pin, Windows MSVC requirement, first build, running `kjk`; the crates of the programs (`game`, the rendering hub `game_render`, the libraries `kjk` and `kjk_studio`, the programs `launcher` and `studio`) and the rendering systems in crates of their own (`game_grass`, `game_effects`) | before your first build |
+| [`SYSTEM-CRATES.md`](SYSTEM-CRATES.md) | how a rendering system lives in a crate of its own: the crate, its one registration (`SystemCrate`) field by field with the grass as the example, and what a system crate must not do | before you move a rendering system out of the rendering hub |
 | [`RELEASE.md`](RELEASE.md) | the player's build (`cargo xtask dist`), its packages, the first-run setup, where a player's files go | before making a release, or touching the setup |
 | [`BUG-REPORTS.md`](BUG-REPORTS.md) | F12's bug report zip (what it holds, where it goes) and `kjk report show` / `replay` | before opening a player's report, or touching what a report holds |
 | [`RULEBOOK.md`](RULEBOOK.md) | every number the game's rules use and what it does, generated from `data/rules/*.toml` (`data/rules/README.md`); `kjk rules` adds the game data's | any number a rule plays by: change it there, never in code |

@@ -524,7 +524,7 @@ const TILE_MASK_WORDS: u32 = 144u;
 const ANIMATED_SLOTS: u32 = 1024u;
 
 // Bindings 47 to 51 are the look-dev build's, so no system may take them.
-// In a look-dev build, the look-dev values (`crates/game/src/lookdev`): the
+// In a look-dev build, the look-dev values (`crates/game_render/src/lookdev`): the
 // spare values, one value for each spare switch, then the numbers of the
 // functions whose numbers are read from a table. Then the spare textures,
 // which `water_spectrum_sampler` samples. A shader reads the spare values and
