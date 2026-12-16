@@ -17,6 +17,13 @@
 //! struct members) is declared. It may therefore only appear without a
 //! negation there.
 //!
+//! **Numbers read from a table.** A function is armed with [`arm`] when one
+//! of its numbers is first edited. From the next link on, each float number
+//! written in an armed function is read from a table on the graphics card
+//! ([`NumberTable`]), and a later edit that changes only its numbers writes
+//! the table ([`write`]) and compiles nothing: the shader cache compares an
+//! armed function's text with its numbers masked (`declarations.rs`).
+//!
 //! The text is changed in place, span by span, so that every line keeps
 //! its number and an error still points at the line of the file.
 
@@ -49,6 +56,22 @@ pub struct Lookdev {
     pub home: String,
     /// The soft switches.
     pub soft: Vec<SoftSwitch>,
+    /// Where the armed functions read their numbers ([`arm`]), or `None`
+    /// to keep every number in the text.
+    pub numbers: Option<NumberTable>,
+}
+
+/// Where the shader reads the numbers of the armed functions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NumberTable {
+    /// The WGSL array the numbers are read from, such as
+    /// `kjk::odyssey_bindings::lookdev_values`.
+    pub array: String,
+    /// The index in that array of the table's first number.
+    pub first: usize,
+    /// The feature switch a variant has on when it declares the array.
+    /// Variants without it keep their numbers in the text.
+    pub when: String,
 }
 
 /// A soft switch and its run-time test.
@@ -59,6 +82,9 @@ pub struct SoftSwitch {
     /// A WGSL expression of type `bool` that is true when the switch is on,
     /// such as `(kjk::odyssey_bindings::params.lookdev.x & 4u) != 0u`.
     pub test: String,
+    /// A feature switch the variant must have on to read `test`. In a
+    /// variant without it, the switch is off: its test is `false`.
+    pub when: Option<String>,
 }
 
 static STATE: RwLock<Option<Arc<Lookdev>>> = RwLock::new(None);
@@ -99,10 +125,12 @@ pub(crate) fn rewrite(
         return Ok(None);
     }
     let module = module.to_string();
+    let generation = table(|table| table.generation);
     let key = {
         let mut hasher = bevy_platform::hash::FixedHasher.build_hasher();
         module.hash(&mut hasher);
         source.hash(&mut hasher);
+        generation.hash(&mut hasher);
         let mut flags: Vec<_> = features.flags.iter().collect();
         flags.sort_by(|a, b| a.0.cmp(b.0));
         for (name, feature) in flags {
@@ -119,7 +147,18 @@ pub(crate) fn rewrite(
     {
         return Ok(done.clone());
     }
-    let text = soften(source, &module, &lookdev, features)?.map(Arc::from);
+    let read = lookdev
+        .numbers
+        .as_ref()
+        .filter(|numbers| features.flags.get(&numbers.when) == Some(&Feature::Enable))
+        .and_then(|numbers| read_numbers(source, &module, &lookdev.home, numbers));
+    let text = match &read {
+        Some(read) => {
+            Some(soften(read, &module, &lookdev, features)?.unwrap_or_else(|| read.clone()))
+        }
+        None => soften(source, &module, &lookdev, features)?,
+    }
+    .map(Arc::from);
     let mut done = REWRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
     let done = done.get_or_insert_with(HashMap::default);
     // The cache holds the texts of the last edits only.
@@ -157,7 +196,14 @@ pub fn soften(
     let tests: HashMap<&str, String> = on
         .iter()
         .map(|switch| {
-            let test = if module == lookdev.home {
+            let readable = switch
+                .when
+                .as_ref()
+                .is_none_or(|when| features.flags.get(when) == Some(&Feature::Enable));
+            let test = if !readable {
+                // The variant cannot read the test, so the switch is off.
+                "false".to_owned()
+            } else if module == lookdev.home {
                 switch.test.replace(&home, "")
             } else {
                 switch.test.clone()
@@ -1185,6 +1231,360 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
+/// The most numbers the table holds.
+pub const TABLE_LEN: usize = 16 * 1024;
+
+/// The armed functions and their numbers.
+#[derive(Default)]
+struct Table {
+    /// Where each armed function's numbers start in `values`, and how many
+    /// it has, by module and function key ([`FunctionNumbers::key`]).
+    armed: HashMap<(String, String), (usize, usize)>,
+    values: Vec<f32>,
+    /// Counts the armings, which change the rewritten texts.
+    generation: u64,
+    /// Whether `values` changed since [`take_table`].
+    changed: bool,
+}
+
+static TABLE: Mutex<Option<Table>> = Mutex::new(None);
+
+fn table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
+    let mut table = TABLE.lock().unwrap_or_else(PoisonError::into_inner);
+    f(table.get_or_insert_with(Table::default))
+}
+
+/// Arms the function `function` of `module` with its numbers `values`, in
+/// the order of its text, or writes them when it is armed with as many.
+/// The next link of a variant that uses it reads them from the table.
+/// Returns `false` when the table has no room left.
+pub fn arm(module: &str, function: &str, values: &[f32]) -> bool {
+    table(|table| {
+        let key = (module.to_string(), function.to_string());
+        if let Some(&(at, len)) = table.armed.get(&key)
+            && len == values.len()
+        {
+            table.values[at..at + len].copy_from_slice(values);
+            table.changed = true;
+            return true;
+        }
+        let at = table.values.len();
+        if at + values.len() > TABLE_LEN {
+            return false;
+        }
+        table.values.extend_from_slice(values);
+        table.armed.insert(key, (at, values.len()));
+        table.generation += 1;
+        table.changed = true;
+        true
+    })
+}
+
+/// Writes the numbers of an armed function that has as many. Returns
+/// `false` when it is not armed, or is armed with another count.
+pub fn write(module: &str, function: &str, values: &[f32]) -> bool {
+    table(|table| {
+        let key = (module.to_string(), function.to_string());
+        match table.armed.get(&key) {
+            Some(&(at, len)) if len == values.len() => {
+                table.values[at..at + len].copy_from_slice(values);
+                table.changed = true;
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Whether the function `function` of `module` is armed.
+pub fn is_armed(module: &str, function: &str) -> bool {
+    table(|table| {
+        table
+            .armed
+            .contains_key(&(module.to_string(), function.to_string()))
+    })
+}
+
+/// The armed functions, by module and function key.
+pub fn armed() -> Vec<(String, String)> {
+    table(|table| table.armed.keys().cloned().collect())
+}
+
+/// The table's numbers, when they changed since the last call.
+pub fn take_table() -> Option<Vec<f32>> {
+    table(|table| core::mem::take(&mut table.changed).then(|| table.values.clone()))
+}
+
+/// One function of a module, with its numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunctionNumbers {
+    /// The function's key: its name, then `#` and how many functions of
+    /// that name come before it in the module (`shade#0`), since `@if` may
+    /// give a module two functions of one name.
+    pub key: String,
+    /// The function's text as `wgsl_parse` prints it, with every number
+    /// that the table would hold written as `0.0`. Two versions of the
+    /// function with the same masked text differ only by those numbers.
+    pub masked: String,
+    /// Those numbers, in the order of the text.
+    pub values: Vec<f32>,
+}
+
+/// Every function of a module's source with its numbers, or `None` when
+/// the source does not parse.
+pub fn numbers_of(source: &str) -> Option<Vec<FunctionNumbers>> {
+    let unit: TranslationUnit = source.parse().ok()?;
+    let mut out = Vec::new();
+    for_functions(&unit.global_declarations, &mut |key, node, function| {
+        let numbers = numbers_in(function);
+        out.push(FunctionNumbers {
+            key,
+            masked: masked(source, node, &numbers),
+            values: numbers.iter().map(|(_, value)| *value).collect(),
+        });
+    });
+    Some(out)
+}
+
+/// The text of the function `node` of `source`, as `declarations.rs`
+/// compares it: with its numbers masked when it is armed in `module`.
+pub(crate) fn compared(
+    source: &str,
+    module: &str,
+    key: &str,
+    node: &GlobalDeclarationNode,
+) -> Option<String> {
+    let GlobalDeclaration::Function(function) = node.node() else {
+        return None;
+    };
+    if !is_armed(module, key) {
+        return None;
+    }
+    Some(masked(source, node, &numbers_in(function)))
+}
+
+/// Calls `visit` with each function of `declarations`, inside `@if` blocks
+/// too, with its key.
+fn for_functions(
+    declarations: &[GlobalDeclarationNode],
+    visit: &mut impl FnMut(String, &GlobalDeclarationNode, &wesl::syntax::Function),
+) {
+    fn walk(
+        declarations: &[GlobalDeclarationNode],
+        seen: &mut HashMap<String, usize>,
+        visit: &mut impl FnMut(String, &GlobalDeclarationNode, &wesl::syntax::Function),
+    ) {
+        for declaration in declarations {
+            match declaration.node() {
+                GlobalDeclaration::Function(function) => {
+                    let name = function.ident.name().to_string();
+                    let count = seen.entry(name.clone()).or_default();
+                    let key = format!("{name}#{count}");
+                    *count += 1;
+                    visit(key, declaration, function);
+                }
+                GlobalDeclaration::Compound(block) => walk(&block.body, seen, visit),
+                _ => {}
+            }
+        }
+    }
+    walk(declarations, &mut HashMap::default(), visit);
+}
+
+/// The key a function has among the functions of `declarations` that come
+/// before it, as [`FunctionNumbers::key`] gives it.
+pub(crate) fn key_of(name: &str, earlier: &mut HashMap<String, usize>) -> String {
+    let count = earlier.entry(name.to_string()).or_default();
+    let key = format!("{name}#{count}");
+    *count += 1;
+    key
+}
+
+/// The function `node` of `source` printed with each of `numbers` as `0.0`.
+fn masked(
+    source: &str,
+    node: &GlobalDeclarationNode,
+    numbers: &[(wgsl_parse::span::Span, f32)],
+) -> String {
+    let span = node.span();
+    let edits = numbers
+        .iter()
+        .map(|(number, _)| Edit {
+            start: number.start - span.start,
+            end: number.end - span.start,
+            text: String::from("0.0"),
+        })
+        .collect();
+    let text = apply(&source[span.range()], edits);
+    match text.parse::<GlobalDeclaration>() {
+        Ok(declaration) => declaration.to_string(),
+        Err(_) => node.to_string(),
+    }
+}
+
+/// The numbers the table would hold for `function`: each float number in
+/// its statements, in the order of the text, but those of a `const`
+/// declaration or a `const_assert`, whose values WGSL needs as it compiles.
+fn numbers_in(function: &wesl::syntax::Function) -> Vec<(wgsl_parse::span::Span, f32)> {
+    let mut numbers = Vec::new();
+    for statement in &function.body.statements {
+        statement_numbers(statement, &mut numbers);
+    }
+    numbers.sort_by_key(|(span, _)| span.start);
+    numbers
+}
+
+fn statement_numbers(statement: &StatementNode, out: &mut Vec<(wgsl_parse::span::Span, f32)>) {
+    let list = |statements: &[StatementNode], out: &mut Vec<_>| {
+        for statement in statements {
+            statement_numbers(statement, out);
+        }
+    };
+    match statement.node() {
+        Statement::Compound(compound) => list(&compound.statements, out),
+        Statement::Assignment(item) => {
+            expression_numbers(&item.lhs, out);
+            expression_numbers(&item.rhs, out);
+        }
+        Statement::If(item) => {
+            expression_numbers(&item.if_clause.expression, out);
+            list(&item.if_clause.body.statements, out);
+            for clause in &item.else_if_clauses {
+                expression_numbers(&clause.expression, out);
+                list(&clause.body.statements, out);
+            }
+            if let Some(clause) = &item.else_clause {
+                list(&clause.body.statements, out);
+            }
+        }
+        Statement::Switch(item) => {
+            expression_numbers(&item.expression, out);
+            for clause in &item.clauses {
+                list(&clause.body.statements, out);
+            }
+        }
+        Statement::Loop(item) => {
+            list(&item.body.statements, out);
+            if let Some(continuing) = &item.continuing {
+                list(&continuing.body.statements, out);
+                if let Some(break_if) = &continuing.break_if {
+                    expression_numbers(&break_if.expression, out);
+                }
+            }
+        }
+        Statement::For(item) => {
+            for part in [&item.initializer, &item.update].into_iter().flatten() {
+                statement_numbers(part, out);
+            }
+            if let Some(condition) = &item.condition {
+                expression_numbers(condition, out);
+            }
+            list(&item.body.statements, out);
+        }
+        Statement::While(item) => {
+            expression_numbers(&item.condition, out);
+            list(&item.body.statements, out);
+        }
+        Statement::Return(item) => {
+            if let Some(value) = &item.expression {
+                expression_numbers(value, out);
+            }
+        }
+        Statement::FunctionCall(item) => {
+            for argument in &item.call.arguments {
+                expression_numbers(argument, out);
+            }
+        }
+        Statement::Declaration(declaration) => {
+            if declaration.kind != DeclarationKind::Const
+                && let Some(value) = &declaration.initializer
+            {
+                expression_numbers(value, out);
+            }
+        }
+        Statement::Void
+        | Statement::Increment(_)
+        | Statement::Decrement(_)
+        | Statement::Break(_)
+        | Statement::Continue(_)
+        | Statement::Discard(_)
+        | Statement::ConstAssert(_) => {}
+    }
+}
+
+fn expression_numbers(
+    expression: &wesl::syntax::ExpressionNode,
+    out: &mut Vec<(wgsl_parse::span::Span, f32)>,
+) {
+    match expression.node() {
+        Expression::Literal(LiteralExpression::AbstractFloat(value)) => {
+            out.push((expression.span(), *value as f32));
+        }
+        Expression::Literal(LiteralExpression::F32(value)) => {
+            out.push((expression.span(), *value));
+        }
+        Expression::Literal(_) | Expression::TypeOrIdentifier(_) => {}
+        Expression::Parenthesized(inner) => expression_numbers(&inner.expression, out),
+        Expression::NamedComponent(component) => expression_numbers(&component.base, out),
+        Expression::Indexing(indexing) => {
+            expression_numbers(&indexing.base, out);
+            expression_numbers(&indexing.index, out);
+        }
+        Expression::Unary(unary) => expression_numbers(&unary.operand, out),
+        Expression::Binary(binary) => {
+            expression_numbers(&binary.left, out);
+            expression_numbers(&binary.right, out);
+        }
+        Expression::FunctionCall(call) => {
+            for argument in &call.arguments {
+                expression_numbers(argument, out);
+            }
+        }
+    }
+}
+
+/// `source` with the numbers of its armed functions read from the table,
+/// or `None` when `module` has no armed function. A function whose count of
+/// numbers is not the one it was armed with keeps its numbers: the program
+/// arms it again before the next link.
+fn read_numbers(source: &str, module: &str, home: &str, numbers: &NumberTable) -> Option<String> {
+    let armed: HashMap<String, (usize, usize)> = table(|table| {
+        table
+            .armed
+            .iter()
+            .filter(|((armed_in, _), _)| armed_in == module)
+            .map(|((_, key), place)| (key.clone(), *place))
+            .collect()
+    });
+    if armed.is_empty() {
+        return None;
+    }
+    let unit: TranslationUnit = source.parse().ok()?;
+    let array = if module == home {
+        numbers.array.replace(&format!("{home}::"), "")
+    } else {
+        numbers.array.clone()
+    };
+    let mut edits = Vec::new();
+    for_functions(&unit.global_declarations, &mut |key, _, function| {
+        let Some(&(at, len)) = armed.get(&key) else {
+            return;
+        };
+        let spans = numbers_in(function);
+        if spans.len() != len {
+            return;
+        }
+        for (index, (span, _)) in spans.iter().enumerate() {
+            edits.push(Edit {
+                start: span.start,
+                end: span.end,
+                text: format!("{array}[{}]", numbers.first + at + index),
+            });
+        }
+    });
+    (!edits.is_empty()).then(|| apply(source, edits))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1197,12 +1597,15 @@ mod tests {
                 SoftSwitch {
                     name: "EDGE".into(),
                     test: "(kjk::bindings::params.bits & 1u) != 0u".into(),
+                    when: None,
                 },
                 SoftSwitch {
                     name: "TRIM".into(),
                     test: "(kjk::bindings::params.bits & 2u) != 0u".into(),
+                    when: None,
                 },
             ],
+            numbers: None,
         }
     }
 
@@ -1232,6 +1635,21 @@ mod tests {
         assert_eq!(text.lines().count(), source.lines().count());
         // The result still parses.
         text.parse::<TranslationUnit>().unwrap();
+    }
+
+    #[test]
+    fn a_switch_whose_test_cannot_be_read_is_off() {
+        let mut gated = lookdev();
+        gated.soft[0].when = Some("LOOKDEV".into());
+        let source = "fn f() -> f32 {\n    var x = 1.0;\n    @if(EDGE) {\n        x = 2.0;\n    }\n    return x;\n}\n";
+        let text = soften(source, "kjk::main", &gated, &features(&["EDGE"]))
+            .unwrap()
+            .unwrap();
+        assert!(text.contains("(false)"), "{text}");
+        let text = soften(source, "kjk::main", &gated, &features(&["EDGE", "LOOKDEV"]))
+            .unwrap()
+            .unwrap();
+        assert!(text.contains("params.bits & 1u"), "{text}");
     }
 
     #[test]
@@ -1348,6 +1766,62 @@ mod tests {
         let source = "fn f() {\n@if(EDGE) {\n    g();\n}\n}\n";
         let text = soften(source, "kjk::main", &lookdev(), &features(&["TRIM"])).unwrap();
         assert_eq!(text, None);
+    }
+
+    #[test]
+    fn an_armed_function_reads_its_numbers_from_the_table() {
+        let source = "fn edge(x: f32) -> f32 {\n    const K = 2.0;\n    let y = x * 0.25 + K;\n    return max(y, -1.5);\n}\nfn other() -> f32 { return 3.0; }\n";
+        let numbers = numbers_of(source).unwrap();
+        assert_eq!(numbers[0].key, "edge#0");
+        assert_eq!(numbers[0].values, vec![0.25, 1.5]);
+        let module = "kjk::numbers_test";
+        assert!(arm(module, "edge#0", &numbers[0].values));
+        let table = NumberTable {
+            array: "kjk::bindings::values".into(),
+            first: 64,
+            when: "LOOKDEV".into(),
+        };
+        let text = read_numbers(source, module, "kjk::bindings", &table).unwrap();
+        let at = table_place(module, "edge#0");
+        assert!(
+            text.contains(&format!("x * kjk::bindings::values[{}] + K", 64 + at)),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("max(y, -kjk::bindings::values[{}])", 65 + at)),
+            "{text}"
+        );
+        assert!(text.contains("const K = 2.0;"), "{text}");
+        assert!(text.contains("return 3.0;"), "{text}");
+        text.parse::<TranslationUnit>().unwrap();
+    }
+
+    #[test]
+    fn a_number_edit_keeps_the_masked_text() {
+        let before = numbers_of("fn edge(x: f32) -> f32 {\n    return x * 0.25;\n}\n").unwrap();
+        let after =
+            numbers_of("fn edge(x: f32) -> f32 {\n    // brighter\n    return x * 0.5;\n}\n")
+                .unwrap();
+        assert_eq!(before[0].masked, after[0].masked);
+        assert_ne!(before[0].values, after[0].values);
+        let code = numbers_of("fn edge(x: f32) -> f32 {\n    return x + 0.5;\n}\n").unwrap();
+        assert_ne!(before[0].masked, code[0].masked);
+    }
+
+    #[test]
+    fn writing_needs_the_same_count() {
+        let module = "kjk::numbers_write";
+        assert!(!write(module, "f#0", &[1.0]));
+        assert!(arm(module, "f#0", &[1.0, 2.0]));
+        assert!(write(module, "f#0", &[3.0, 4.0]));
+        assert!(!write(module, "f#0", &[3.0]));
+        let at = table_place(module, "f#0");
+        let values = take_table().unwrap();
+        assert_eq!(&values[at..at + 2], &[3.0, 4.0]);
+    }
+
+    fn table_place(module: &str, key: &str) -> usize {
+        table(|table| table.armed[&(module.to_string(), key.to_string())].0)
     }
 
     #[test]

@@ -151,6 +151,9 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      old look draws while the new one is created. When every pipeline of
      the reload is ready, they all change in the same frame. A pipeline
      whose new version fails keeps its last one, and its error is logged.
+     `CachedPipeline::queued_again` counts how many times a pipeline was
+     queued again, so that kjk's warm-up can tell that a pipeline it gave
+     up waiting for is being created anew.
    - When `catch_refused_pipelines` is on, each pipeline is created
      inside a validation error scope (`created`). A pipeline the driver
      refuses, such as one whose binding is not in its layout, is then an
@@ -190,9 +193,16 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    passes through them before WESL reads it. An `@if` on a statement that
    names a soft switch becomes an ordinary `if` that tests the switch at
    run time (`docs/MAIN-SHADER.md`, "In a look-dev build"). The text is
-   changed in place, so every line keeps its number. Its tests run with
-   `cargo test -p bevy_shader --lib`, which builds the module without the
-   feature.
+   changed in place, so every line keeps its number. The float numbers of
+   the functions the program arms (`lookdev::arm`) are read from a table,
+   and `declarations.rs` compares an armed function's text with its numbers
+   masked, so an edit of those numbers alone queues no pipeline. In a
+   look-dev build a module's declarations are read as it loads, so that a
+   function armed by its first edit counts as changed by that edit. A soft
+   switch may name a feature switch (`SoftSwitch::when`) that a variant
+   needs to read its test; in a variant without it the test is `false`. Its
+   tests run with `cargo test -p bevy_shader --lib`, which builds the
+   module without the feature.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports

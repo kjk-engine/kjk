@@ -812,7 +812,7 @@ fn panels(
     let looking = ui.looking_in_view;
     // A picture of the view alone is being taken: no panel is drawn over
     // it for these frames.
-    if pictures.panels_hidden() {
+    if crate::picture::panels_hidden(&mut state.panels, &pictures) {
         ctx.request_repaint();
         return;
     }

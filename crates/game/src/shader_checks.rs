@@ -265,6 +265,93 @@ pub fn wesl_from(
     shader(source, name)
 }
 
+/// A shader of a rendering system in a crate of its own (`systems`), made
+/// by `system_shader!` in that crate: its file name, its source as built
+/// into the program, and the file in the system's source folder.
+#[derive(Clone, Copy, Debug)]
+pub struct SystemShader {
+    pub file: &'static str,
+    pub source: &'static str,
+    pub path: &'static str,
+}
+
+/// The shader `src/<file>` of the crate that names this macro, as a
+/// `SystemShader`. The source is built into the program, also with
+/// `disk-shaders`, and the path is the file's in that crate.
+#[macro_export]
+macro_rules! system_shader {
+    ($file:literal) => {
+        $crate::shader_checks::SystemShader {
+            file: $file,
+            source: ::core::include_str!(::core::concat!(
+                ::core::env!("CARGO_MANIFEST_DIR"),
+                "/src/",
+                $file
+            )),
+            path: ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), "/src/", $file),
+        }
+    };
+}
+
+impl SystemShader {
+    /// The shader, registered as `embedded://kjk/<file>` like the game's
+    /// own, so that another kjk shader imports it the same way. Its text
+    /// comes from the first of these that holds it: `KJK_SHADER_DIR`, then
+    /// the file in the system's own folder, then the copy built into the
+    /// program. A text read from a file is compiled again when the file
+    /// changes, while kjk runs.
+    pub fn shader(&self) -> Shader {
+        seed(self.file, self.source);
+        let source = self.read().unwrap_or_else(|| self.source.to_owned());
+        shader(source, self.file)
+    }
+
+    /// Puts the shader (`shader`) in `app`'s shaders under `handle`.
+    pub fn load(&self, app: &mut App, handle: &Handle<Shader>) {
+        app.world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .insert(handle.id(), self.shader())
+            .expect("an internal asset's handle is never removed");
+    }
+
+    /// The text of the shader's file, read and tracked, or `None` when no
+    /// file is to be read: kjk reads no shaders from disk, or the files
+    /// cannot be read.
+    fn read(&self) -> Option<String> {
+        let own = Path::new(self.path);
+        let from_dir = shader_dir().map(|dir| dir.join(self.file));
+        // Without `disk-shaders`, only `KJK_SHADER_DIR` asks for shaders
+        // from disk. The system's own folder then stands in for a file
+        // that folder lacks, on the machine the program was built on.
+        let file = from_dir
+            .filter(|file| file.is_file())
+            .or_else(|| (shader_dir().is_some() && own.is_file()).then(|| own.to_owned()));
+        let Some(file) = file else {
+            #[cfg(feature = "disk-shaders")]
+            warn!(
+                "{} cannot be read, so the copy built into the program is used and is not compiled again when it changes",
+                own.display()
+            );
+            return None;
+        };
+        let read = std::fs::read_to_string(&file).and_then(|source| Ok((source, stamp(&file)?)));
+        match read {
+            Ok((source, stamped)) => {
+                lock(&ON_DISK).push((self.file.to_owned(), file, stamped));
+                lock(&IN_USE).insert(self.file.to_owned(), source.clone());
+                Some(source)
+            }
+            Err(error) => {
+                warn!(
+                    "{} not read, the copy built into the program is used: {error}",
+                    file.display()
+                );
+                None
+            }
+        }
+    }
+}
+
 /// Records that the shader registered as `name` was read from `file`, so
 /// that it is compiled again when the file changes.
 #[cfg(feature = "disk-shaders")]
@@ -302,7 +389,24 @@ fn shader(source: impl Into<std::borrow::Cow<'static, str>>, name: &str) -> Shad
     if checked() {
         shader.validate_shader = ValidateShader::Enabled;
     }
+    // The spare switches are on in every variant of the main shader, which
+    // tests them at run time (`lookdev`).
+    #[cfg(feature = "disk-shaders")]
+    if name == "odyssey.wesl" {
+        shader.shader_defs = crate::lookdev::root_defs();
+    }
     shader
+}
+
+/// Replaces the shader `name` with its last source and its switches now,
+/// so that every variant of it is compiled again.
+#[cfg(feature = "disk-shaders")]
+pub(crate) fn compile_again(shaders: &mut Assets<Shader>, name: &str) {
+    let source = lock(&IN_USE)
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| listed_source(name).to_owned());
+    replace(shaders, name, &source);
 }
 
 /// The folder that `KJK_SHADER_DIR` names, if it is set.
@@ -612,6 +716,10 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
             continue;
         }
         bevy::render::render_resource::note_shader_file(name, now.written);
+        #[cfg(feature = "disk-shaders")]
+        if let Some(old) = lock(&IN_USE).get(name.as_str()) {
+            crate::lookdev::shader_edited(name, old, &source);
+        }
         replace(&mut shaders, name, &source);
         lock(&IN_USE).insert(name.clone(), source);
         info!("KJK_SHADER_DIR: {name} changed and is compiled again");
@@ -1049,6 +1157,20 @@ pub fn unconverted_shaders() -> Vec<String> {
     found
 }
 
+include!("spare_slots.rs");
+
+/// The shaders that name a spare slot of the look-dev build
+/// (`spare_slots_in`), each with the names. A players' build refuses them
+/// too (`build.rs`).
+pub fn spare_slots_named() -> Vec<String> {
+    sources()
+        .filter_map(|(file, source)| {
+            let found = spare_slots_in(file, source);
+            (!found.is_empty()).then(|| format!("{file} names {}", found.join(", ")))
+        })
+        .collect()
+}
+
 /// The probes of the shaders' source (`kjk sim probes`, group "shader
 /// bounds").
 #[cfg(feature = "probes")]
@@ -1078,6 +1200,10 @@ pub fn probes() -> sim::probe::Checks {
         (
             "every shader is a listed WESL file",
             listed(unconverted_shaders()),
+        ),
+        (
+            "no shader names a spare slot of the look-dev build",
+            listed(spare_slots_named()),
         ),
     ]
 }

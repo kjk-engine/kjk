@@ -447,8 +447,13 @@ impl Variants {
         if let Some(cached) = self.mrt.get_mut(&id) {
             // A two-target copy that failed to compile is forgotten here, so its
             // items fall back to their original pipeline instead of staying hidden.
+            // A copy whose new version failed after a shader edit keeps
+            // drawing its last version (`CachedPipeline::kept`), so it is kept.
+            // Only a shader edit keeps a pipeline, so a player's build never
+            // has one.
             if let Some((mrt_id, _)) = *cached
                 && let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(mrt_id)
+                && cache.get_render_pipeline(mrt_id).is_none()
             {
                 error!("legacy blend pipeline failed, drawing its items unblended: {err}");
                 *cached = None;

@@ -75,7 +75,8 @@ use kjk_game::viewer::{LoadedScene, SceneGrass};
 
 const SHADER: Handle<Shader> = uuid_handle!("470ea61e-cb4d-4fad-b6d0-102c4586b024");
 /// The grass's shader, which imports the game's `kjk::lighting`.
-const SHADER_SOURCE: &str = include_str!("grass.wesl");
+pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
+    &[kjk_game::system_shader!("grass.wesl")];
 
 /// Whole within this distance (metres), and swaying (EXE-NOTES
 /// `GRASS_FADE`, `GRASS_WIND`).
@@ -194,13 +195,7 @@ struct StandInMaterials([Option<Handle<GrassMaterial>>; 2]);
 
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
-        // Built into the program. `KJK_SHADER_DIR` still replaces it while
-        // kjk runs, when that folder holds a `grass.wesl`.
-        let shader = kjk_game::shader_checks::wesl(SHADER_SOURCE, "grass.wesl");
-        app.world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .insert(SHADER.id(), shader)
-            .expect("an internal asset's handle is never removed");
+        SHADERS[0].load(app, &SHADER);
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()

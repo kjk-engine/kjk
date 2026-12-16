@@ -76,9 +76,16 @@ game only through these hooks:
   (`grass_mesh.rs`: the grass meshes' vertex attributes and the room each
   patch belongs to).
 
-A system's shaders are built into the program, also with `disk-shaders`.
-While kjk runs, `KJK_SHADER_DIR` replaces one when that folder holds a file
-of its name. Its checks run in the approved tests, with the system's own
+A system names each of its shaders with `kjk_game::system_shader!("name.wesl")`,
+which builds `src/name.wesl` of the system's crate into the program and
+keeps the file's path (`shader_checks::SystemShader`). The system loads it
+with `SystemShader::load`. A development build (`disk-shaders`, which each
+system crate forwards to the game and each program forwards to its
+systems) reads the shader from `KJK_SHADER_DIR` when that folder holds a
+file of its name, and otherwise from the system's own `src` folder. It
+compiles the shader again when that file changes, as it does for the
+game's shaders. A build without `disk-shaders` uses the built-in copy,
+unless `KJK_SHADER_DIR` is set. The system's checks run in the approved tests, with the system's own
 `probes` feature, not in `kjk sim probes`. A system that its hooks do not
 reach yet stays in the game. Rain, for example, needs a slot in the main
 material's bind group.

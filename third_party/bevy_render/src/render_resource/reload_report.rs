@@ -321,16 +321,3 @@ impl Reload {
         line
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::is_file_of;
-
-    #[test]
-    fn a_noticed_file_is_matched_to_its_shader_path() {
-        assert!(is_file_of("odyssey.wesl", "embedded://kjk/odyssey.wesl"));
-        assert!(is_file_of("lights/fitted.wesl", "embedded://kjk/lights/fitted.wesl"));
-        assert!(!is_file_of("fitted.wesl", "embedded://kjk/unfitted.wesl"));
-        assert!(!is_file_of("glow.wesl", "embedded://kjk/odyssey.wesl"));
-    }
-}

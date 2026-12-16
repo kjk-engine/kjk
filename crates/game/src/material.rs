@@ -443,7 +443,7 @@ impl Plugin for OdysseyMaterialPlugin {
                 .before(crate::scene::SceneSpawn),
         );
         #[cfg(feature = "disk-shaders")]
-        crate::lookdev::install();
+        crate::lookdev::install(app);
         load_internal_asset!(app, LIGHTING, "lighting.wesl", crate::shader_checks::wesl);
         load_internal_asset!(app, SHADER, "odyssey.wesl", crate::shader_checks::wesl);
         crate::shader_checks::load_odyssey_modules(app);
@@ -845,6 +845,26 @@ pub struct OdysseyBound {
     water_sdf: Handle<Image>,
     #[storage(29, read_only, visibility(fragment))]
     water_sdf_params: Handle<ShaderBuffer>,
+    /// In a look-dev build, the look-dev values: the spare values, then the
+    /// numbers of the armed functions (`lookdev::VALUES`).
+    #[cfg(feature = "disk-shaders")]
+    #[storage(47, read_only, visibility(fragment))]
+    lookdev_values: Handle<ShaderBuffer>,
+    /// In a look-dev build, the spare textures and their one sampler
+    /// (`lookdev::SPARE_TEXTURES`).
+    #[cfg(feature = "disk-shaders")]
+    #[texture(48, visibility(fragment))]
+    #[sampler(52, visibility(fragment))]
+    lookdev_texture_0: Handle<Image>,
+    #[cfg(feature = "disk-shaders")]
+    #[texture(49, visibility(fragment))]
+    lookdev_texture_1: Handle<Image>,
+    #[cfg(feature = "disk-shaders")]
+    #[texture(50, visibility(fragment))]
+    lookdev_texture_2: Handle<Image>,
+    #[cfg(feature = "disk-shaders")]
+    #[texture(51, visibility(fragment))]
+    lookdev_texture_3: Handle<Image>,
 }
 
 /// What a material with a glow map, a height map or a paint coat binds
@@ -1104,6 +1124,16 @@ impl OdysseyMaterial {
             water_foam: crate::water_sdf::WATER_FOAM,
             water_sdf: crate::water_sdf::WATER_SDF,
             water_sdf_params: crate::water_sdf::WATER_SDF_PARAMS,
+            #[cfg(feature = "disk-shaders")]
+            lookdev_values: crate::lookdev::VALUES,
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_0: crate::lookdev::SPARE_TEXTURES[0].clone(),
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_1: crate::lookdev::SPARE_TEXTURES[1].clone(),
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_2: crate::lookdev::SPARE_TEXTURES[2].clone(),
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_3: crate::lookdev::SPARE_TEXTURES[3].clone(),
         }
     }
 }

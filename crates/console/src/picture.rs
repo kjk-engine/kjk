@@ -18,6 +18,18 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::ScreenshotCaptured;
 
+/// When a picture is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// In the frame it is next in the queue. The console's `screenshot`
+    /// waits for its own settle before it asks, so that it captures the frame
+    /// it always captured, one rendered frame for each frame of a `clip`.
+    Now,
+    /// Once the view has settled (`kjk_game::picture`), for a picture after
+    /// a camera move or a shader edit.
+    View,
+}
+
 /// A picture asked of the view.
 pub struct PictureRequest {
     /// The file it is written to. Its extension names the format.
@@ -28,15 +40,17 @@ pub struct PictureRequest {
     /// The size the run's frame is brought to first, for a run without a
     /// window.
     pub size: Option<(u32, u32)>,
-    /// Whether a tool's panels are left out of it (kjk Studio's `shot view`).
-    pub bare: bool,
+    /// When it is taken.
+    pub settle: Settle,
 }
 
-/// What became of one picture: its file, and why it was not written.
+/// What became of one picture: its file, why it was not written, and a
+/// note when it was taken before the view had settled.
 #[derive(Clone, Debug)]
 pub struct Outcome {
     pub path: PathBuf,
     pub error: Option<String>,
+    pub note: Option<String>,
 }
 
 /// How many pictures the tickets remember, the latest ones.
@@ -73,8 +87,6 @@ pub struct Pictures {
     shared: Arc<Mutex<Shared>>,
     /// Pictures taken whose file is not yet written or refused.
     writing: Arc<AtomicUsize>,
-    /// How many more frames a tool draws without its panels.
-    hide_panels: u8,
 }
 
 impl Pictures {
@@ -107,22 +119,29 @@ impl Pictures {
                 Outcome {
                     path: request.path,
                     error: Some(why),
+                    note: None,
                 },
             );
         }
     }
 
     /// Takes the next picture: the frame the caller captures now. `clock`
-    /// is the game's time it shows. Returns what writes the captured frame.
+    /// is the game's time it shows. `note` says why the view had not
+    /// settled, when the wait for it ran out. Returns what writes the
+    /// captured frame.
     pub fn take_next(
         &mut self,
         clock: Option<f64>,
+        note: Option<String>,
     ) -> Option<impl FnMut(On<ScreenshotCaptured>) + use<>> {
         let (ticket, request) = self.queue.pop_front()?;
-        if request.bare {
-            // The frame captured is the one drawn next, so the panels stay
-            // out past it.
-            self.hide_panels = 2;
+        // An older file of that name goes now, so the file is there again
+        // only once this picture is written whole. Removed when the picture
+        // was asked, it would come back when a picture asked before this
+        // one to the same file was written.
+        let _ = std::fs::remove_file(&request.path);
+        if let Some(note) = &note {
+            warn!(target: "console", "picture: {}: {note}", request.path.display());
         }
         let mut shared = self.shared();
         shared.taken.push_back((ticket, clock));
@@ -130,7 +149,7 @@ impl Pictures {
             shared.taken.pop_front();
         }
         drop(shared);
-        Some(self.writer(request.path, Some(ticket)))
+        Some(self.writer(request.path, Some(ticket), note, request.settle))
     }
 
     /// What writes a captured frame to `path` on a worker thread, and records
@@ -140,26 +159,35 @@ impl Pictures {
         &self,
         path: PathBuf,
         ticket: Option<u64>,
+        note: Option<String>,
+        settle: Settle,
     ) -> impl FnMut(On<ScreenshotCaptured>) + use<> {
-        let mut writing = Some(Writing::new(&self.writing));
+        let mut writing = Some(Writing::new(
+            &self.writing,
+            ticket.map(|ticket| (ticket, path.clone(), self.shared.clone())),
+        ));
         let shared = self.shared.clone();
         let asked = Instant::now();
-        move |captured: On<ScreenshotCaptured>| {
+        move |mut captured: On<ScreenshotCaptured>| {
             let Some(writing) = writing.take() else {
                 return;
             };
-            let image = captured.image.clone();
+            // The image is handed to the writer, not copied: nothing reads
+            // the captured event after its observers.
+            let image = std::mem::take(&mut captured.image);
             let path = path.clone();
             let shared = shared.clone();
-            std::thread::spawn(move || {
+            let note = note.clone();
+            let write = move || {
                 let result = write_picture(image, &path);
                 match &result {
-                    Ok(()) => info!(
+                    Ok(()) if settle == Settle::View => info!(
                         target: "console",
                         "picture: {} written {:.2} s after it was taken",
                         path.display(),
                         asked.elapsed().as_secs_f64()
                     ),
+                    Ok(()) => {}
                     Err(why) => error!(target: "console", "picture: {}: {why}", path.display()),
                 }
                 if let Some(ticket) = ticket {
@@ -171,11 +199,23 @@ impl Pictures {
                             Outcome {
                                 path,
                                 error: result.err(),
+                                note,
                             },
                         );
                 }
                 drop(writing);
-            });
+            };
+            // The console's screenshot (`Settle::Now`) is written on the
+            // thread that receives it, as before the picture module, so its
+            // script goes on in the next frame and a `clip` renders one
+            // frame for each frame it captures. A picture of a settled view
+            // is written on a worker thread.
+            match settle {
+                Settle::Now => write(),
+                Settle::View => {
+                    std::thread::spawn(write);
+                }
+            }
         }
     }
 
@@ -221,40 +261,52 @@ impl Pictures {
     pub fn writing(&self) -> bool {
         self.writing.load(Ordering::Acquire) > 0
     }
-
-    /// Whether a tool leaves its panels out of the frame drawn now.
-    pub fn panels_hidden(&self) -> bool {
-        self.hide_panels > 0 || self.next().is_some_and(|(_, request)| request.bare)
-    }
-
-    /// Counts a frame, for `panels_hidden`.
-    pub fn frame_passed(&mut self) {
-        self.hide_panels = self.hide_panels.saturating_sub(1);
-    }
 }
 
 /// One picture whose file is being written, counted in `Pictures::writing`
-/// until it is dropped.
-struct Writing(Arc<AtomicUsize>);
+/// until it is dropped, with its ticket. A picture whose ticket has no
+/// outcome when it is dropped gets an error: Bevy dropped its screenshot
+/// without capturing it, or its writer thread panicked.
+struct Writing {
+    count: Arc<AtomicUsize>,
+    ticket: Option<(u64, PathBuf, Arc<Mutex<Shared>>)>,
+}
 
 impl Writing {
-    fn new(count: &Arc<AtomicUsize>) -> Self {
+    fn new(count: &Arc<AtomicUsize>, ticket: Option<(u64, PathBuf, Arc<Mutex<Shared>>)>) -> Self {
         count.fetch_add(1, Ordering::AcqRel);
-        Self(count.clone())
+        Self {
+            count: count.clone(),
+            ticket,
+        }
     }
 }
 
 impl Drop for Writing {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        if let Some((ticket, path, shared)) = self.ticket.take() {
+            let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if !shared.outcomes.iter().any(|(done, _)| *done == ticket) {
+                error!(target: "console", "picture: {}: the frame was never captured", path.display());
+                shared.add_outcome(
+                    ticket,
+                    Outcome {
+                        path,
+                        error: Some("the frame was never captured".to_string()),
+                        note: None,
+                    },
+                );
+            }
+        }
+        self.count.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
 /// Saves a screenshot to `path` on the thread that receives it
 /// (`write_picture`).
 pub fn save_picture(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
-    move |captured: On<ScreenshotCaptured>| {
-        if let Err(why) = write_picture(captured.image.clone(), &path) {
+    move |mut captured: On<ScreenshotCaptured>| {
+        if let Err(why) = write_picture(std::mem::take(&mut captured.image), &path) {
             error!(target: "console", "{}: {why}", path.display());
         }
     }

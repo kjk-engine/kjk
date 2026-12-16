@@ -1,7 +1,9 @@
 //! Takes the pictures asked of the view (`console::Pictures`): the console's
 //! `screenshot`, and kjk Studio's agent link and `--shot`.
 //!
-//! A picture is taken once the view has settled. The view is ready when
+//! A picture that asks for it (`Settle::View`) is taken once the view has
+//! settled. The console's `screenshot` waits for its own settle and asks
+//! for the frame it is next (`Settle::Now`). The view is ready when
 //! the render world can draw it whole (`lifecycle_view::PictureWait`, as
 //! for the loading screen), and the picture is taken after
 //! `PICTURE_SETTLED_FRAMES` ready frames in a row, which also lets the
@@ -9,7 +11,8 @@
 //! are still compiling, as during a shader reload whose last pipelines draw
 //! meanwhile, the view is not ready, for at most `PictureWait`'s longest
 //! compile. The file is written on a worker thread
-//! (`console::Pictures::writer`).
+//! (`console::Pictures::writer`). A picture taken because a wait ran out
+//! carries a note that says so (`console::Outcome::note`).
 
 use std::path::PathBuf;
 
@@ -17,7 +20,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::Extent3d;
 use bevy::render::view::screenshot::Screenshot;
 use bevy::window::PrimaryWindow;
-use console::{CaptureTarget, GameClock, Pictures};
+use console::{CaptureTarget, GameClock, Pictures, Settle};
 
 use crate::lifecycle_view::PictureWait;
 use crate::pipelines::{Compiled, WarmingUp};
@@ -33,7 +36,14 @@ pub(crate) struct PicturePlugin;
 
 impl Plugin for PicturePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, take.after(console::ConsoleQueue));
+        // The system holds the images for writing, so it runs only while a
+        // picture is asked, and other systems that use the images run beside
+        // it the rest of the time.
+        app.add_systems(
+            Update,
+            take.after(console::ConsoleQueue)
+                .run_if(|pictures: Res<Pictures>| pictures.next().is_some()),
+        );
     }
 }
 
@@ -82,10 +92,8 @@ fn take(
     clock: Res<GameClock>,
     mut waiting: Local<Waiting>,
 ) {
-    pictures.frame_passed();
     let compiled = compiled.as_deref();
     let Some((ticket, request)) = pictures.next() else {
-        *waiting = Waiting::default();
         return;
     };
     if waiting.ticket != Some(ticket) {
@@ -95,7 +103,12 @@ fn take(
             ..Waiting::default()
         };
     }
-    let (path, of, size) = (request.path.clone(), request.of.clone(), request.size);
+    let (path, of, size, settle) = (
+        request.path.clone(),
+        request.of.clone(),
+        request.size,
+        request.settle,
+    );
     let screenshot = match (of, target.as_deref()) {
         (Some(image), _) => Screenshot::image(image),
         (None, Some(CaptureTarget::Image(image))) => {
@@ -120,6 +133,13 @@ fn take(
             return;
         }
     };
+    // The console's screenshot waited for its own settle before it asked.
+    if settle == Settle::Now {
+        if let Some(writer) = pictures.take_next(clock.0, None) {
+            commands.spawn(screenshot).observe(writer);
+        }
+        return;
+    }
     waiting.frames += 1;
     // A shader reload compiles pipelines while their last versions draw, so
     // the view looks settled. A picture waits for them up to the longest
@@ -135,12 +155,24 @@ fn take(
     let film = film_frames();
     if waiting.settled < PICTURE_SETTLED_FRAMES || waiting.frames < film {
         if waiting.frames <= film {
-            let writer = pictures.writer(film_path(&path, waiting.frames), None);
+            let writer =
+                pictures.writer(film_path(&path, waiting.frames), None, None, Settle::View);
             commands.spawn(screenshot).observe(writer);
         }
         return;
     }
-    if let Some(writer) = pictures.take_next(clock.0) {
+    // A wait that ran out takes the picture all the same, with a note that
+    // says so.
+    let note = compiled
+        .filter(|compiled| warmup.is_some() || compiled.waiting() > 0 || !compiled.passes_ready())
+        .map(|compiled| {
+            format!(
+                "taken after {:.0} s with {} pipelines still compiling",
+                (waiting.wait.as_ref()).map_or(0.0, PictureWait::waited),
+                compiled.waiting()
+            )
+        });
+    if let Some(writer) = pictures.take_next(clock.0, note) {
         commands.spawn(screenshot).observe(writer);
     }
 }
