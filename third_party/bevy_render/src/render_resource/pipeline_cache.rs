@@ -50,6 +50,10 @@ pub struct CachedPipeline {
     /// getters return it before `state`'s. A reload drops it once all of
     /// its pipelines are ready, so they change in the same frame.
     pub kept: Option<Pipeline>,
+    /// kjk: how many times a shader edit or a removed shader has queued this
+    /// pipeline to be created again. A caller that gave up waiting for the
+    /// pipeline can tell from it that the pipeline is being created anew.
+    pub queued_again: u32,
 }
 
 /// State of a cached pipeline inserted into a [`PipelineCache`].
@@ -569,6 +573,7 @@ impl PipelineCache {
             descriptor: PipelineDescriptor::RenderPipelineDescriptor(Box::new(descriptor)),
             state: CachedPipelineState::Queued,
             kept: None,
+            queued_again: 0,
         });
         id
     }
@@ -599,6 +604,7 @@ impl PipelineCache {
             descriptor: PipelineDescriptor::ComputePipelineDescriptor(Box::new(descriptor)),
             state: CachedPipelineState::Queued,
             kept: None,
+            queued_again: 0,
         });
         id
     }
@@ -629,6 +635,7 @@ impl PipelineCache {
             descriptor: PipelineDescriptor::MeshPipelineDescriptor(Box::new(descriptor)),
             state: CachedPipelineState::Queued,
             kept: None,
+            queued_again: 0,
         });
         id
     }
@@ -1374,6 +1381,7 @@ fn create_pipeline_task(
 /// kjk: queues `cached` to be created again. The pipeline that draws for it
 /// now is kept and draws until the new one is ready (`CachedPipeline::kept`).
 fn requeue(cached: &mut CachedPipeline) {
+    cached.queued_again = cached.queued_again.wrapping_add(1);
     let was = mem::replace(&mut cached.state, CachedPipelineState::Queued);
     if cached.kept.is_none()
         && let CachedPipelineState::Ok(pipeline) = was
