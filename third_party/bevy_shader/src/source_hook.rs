@@ -36,4 +36,12 @@ pub trait SourceHook: Send + Sync + 'static {
         node: &GlobalDeclarationNode,
         earlier: usize,
     ) -> Option<String>;
+
+    /// Whether `compared` may give another text for a function of `module`.
+    /// Only those modules are read as they load, so that the first edit
+    /// compares against the texts of that time. By default every module.
+    fn compares(&self, module: &str) -> bool {
+        let _ = module;
+        true
+    }
 }

@@ -811,13 +811,12 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             // without a hook reads them at the first edit.
             if let Some(hook) = self.source_hook.as_deref()
                 && let Source::Wesl(source) = &new.source
+                && let Some(module) = wesl_module_path(&new.import_path).map(|path| path.to_string())
+                && hook.compares(&module)
+                && let Some(declarations) =
+                    ModuleDeclarations::parse_in(source, Some(&module), Some(hook))
             {
-                let module = wesl_module_path(&new.import_path).map(|path| path.to_string());
-                if let Some(declarations) =
-                    ModuleDeclarations::parse_in(source, module.as_deref(), Some(hook))
-                {
-                    self.declarations.insert(id, declarations);
-                }
+                self.declarations.insert(id, declarations);
             }
             return None;
         };
@@ -826,10 +825,15 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             self.declarations.remove(&id);
             return None;
         };
-        let hook = self.source_hook.as_deref();
-        let module = hook
+        let module = self
+            .source_hook
+            .as_deref()
             .and_then(|_| wesl_module_path(&new.import_path))
             .map(|path| path.to_string());
+        let hook = self
+            .source_hook
+            .as_deref()
+            .filter(|hook| module.as_deref().is_some_and(|module| hook.compares(module)));
         let new_declarations = ModuleDeclarations::parse_in(new_source, module.as_deref(), hook);
         let old_declarations = match self.declarations.remove(&id) {
             Some(declarations) => Some(declarations),
