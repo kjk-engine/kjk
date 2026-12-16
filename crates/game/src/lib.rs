@@ -303,6 +303,7 @@ mod scene_camera;
 mod scene_fx;
 pub mod scene_view;
 pub mod script_fx;
+mod script_glow_view;
 mod script_screens;
 pub mod seat_tokens;
 pub mod session_flow;

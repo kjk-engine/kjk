@@ -408,6 +408,16 @@ impl Glow {
     /// A glow of `texture`, drawn with its `frames` (`scene::texture_frames`).
     pub fn new(
         texture: &TextureIr,
+        frames: scene::Frames,
+        materials: &mut Assets<GlowMaterial>,
+    ) -> Glow {
+        Glow::blended(texture.facts.blending, frames, materials)
+    }
+
+    /// A glow of a texture whose TXI blends as `blending`, drawn with its
+    /// `frames` (`scene::texture_frames`).
+    pub fn blended(
+        blending: Blending,
         (frames, fps): scene::Frames,
         materials: &mut Assets<GlowMaterial>,
     ) -> Glow {
@@ -415,7 +425,7 @@ impl Glow {
         // table): additive `GL_SRC_ALPHA, GL_ONE` (every glow's), punch-
         // through `GL_ONE, GL_ZERO`, else `GL_SRC_ALPHA,
         // GL_ONE_MINUS_SRC_ALPHA`.
-        let surface = match texture.facts.blending {
+        let surface = match blending {
             Blending::Additive => Surface::Lighten,
             Blending::PunchThrough => Surface::Opaque,
             Blending::Default => Surface::Blend,

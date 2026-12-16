@@ -447,6 +447,7 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::holo_view::HoloViewPlugin,
                 crate::stealth_view::StealthViewPlugin,
                 crate::severing::SeveringPlugin,
+                crate::script_glow_view::ScriptGlowViewPlugin,
             ),
             crate::video_effect::VideoEffectPlugin,
             crate::hud::HudPlugin::<crate::material::OdysseyMaterial>::default(),

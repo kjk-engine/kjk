@@ -83,7 +83,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use asset_odyssey::hooks;
-use asset_odyssey::texture::TextureIr;
+use asset_odyssey::texture::{Blending, TextureIr};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task, block_on, poll_once};
 use sim::combat::Outcome;
@@ -93,11 +93,9 @@ use sim::{SimId, Snapshot};
 
 use crate::cast::BodyRoots;
 use crate::fx_model::{self, Drawing, Model, Spawned, Spawning};
-use crate::glow_shell::{Glow, GlowMaterial, SceneMeshes};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
-use crate::material::OdysseyMaterial;
 use crate::model_fx;
 use crate::scene::{SceneContent, SceneModel, SceneRoot};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
@@ -252,7 +250,7 @@ impl Plugin for ScriptFxPlugin {
             .init_resource::<HookVisuals>()
             .add_systems(
                 PostUpdate,
-                (spawn, draw, glow)
+                (spawn, draw, glow.in_set(GlowsPlaced))
                     .chain()
                     .run_if(resource_exists::<ScriptFx>)
                     .run_if(resource_exists::<PresentedSnapshot>)
@@ -614,14 +612,35 @@ struct LiveScreen {
     kept: Kept,
 }
 
-/// A glow on a character, from when to when (world ms).
-struct LiveGlow {
-    glow: Glow,
+/// What a glow looks like: a distortion, or a texture's frames blended as
+/// its TXI says. The glows' drawing (`script_glow_view`) draws either with
+/// `glow_shell::Glow`.
+pub enum GlowLook {
+    Distortion,
+    Texture(Blending, crate::scene::Frames),
+}
+
+/// A glow on a character, from when to when (world ms). The glows' drawing
+/// covers the meshes under `root` with it, plays it `seconds` into it, and
+/// writes back how many shells it put on, for the dump.
+pub struct LiveGlow {
+    /// Unique among the glows of one `ScriptFx`.
+    pub id: u64,
+    pub look: GlowLook,
     on: SimId,
     since: u64,
     until: u64,
     kept: Kept,
+    /// The root of its object's drawn model, when the object is drawn.
+    pub root: Option<Entity>,
+    pub seconds: f32,
+    pub shells: usize,
 }
+
+/// The system that says where each glow is drawn this frame
+/// (`LiveGlow::root`). The glows' drawing runs after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GlowsPlaced;
 
 /// A lasting effect's held sound: its name, where it stands, until when.
 struct Held {
@@ -707,11 +726,20 @@ pub struct ScriptFx {
     asked: Vec<Asked>,
     live: Vec<Live>,
     glows: Vec<LiveGlow>,
+    /// The id of the next glow.
+    next_glow: u64,
     screens: Vec<LiveScreen>,
     shake: Option<Shake>,
     held: Vec<Held>,
     /// The world time drawn last (ms).
     drawn_ms: Option<f64>,
+}
+
+impl ScriptFx {
+    /// The glows on characters and objects, for their drawing.
+    pub fn glows_mut(&mut self) -> &mut [LiveGlow] {
+        &mut self.glows
+    }
 }
 
 /// A session's script effects, their models read from `installer`.
@@ -734,6 +762,7 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
         asked: Vec::new(),
         live: Vec::new(),
         glows: Vec::new(),
+        next_glow: 0,
         screens: Vec::new(),
         shake: None,
         held: Vec::new(),
@@ -1493,11 +1522,7 @@ fn spawn(
         ResMut<Assets<HeatHazeMaterial>>,
         ResMut<Cues>,
     ),
-    (mut glow_materials, hitboxes, ambience): (
-        ResMut<Assets<GlowMaterial>>,
-        Res<crate::cast::Hitboxes>,
-        Res<crate::ambience::Ambience>,
-    ),
+    (hitboxes, ambience): (Res<crate::cast::Hitboxes>, Res<crate::ambience::Ambience>),
     (bodies, made, children, placed, globals): (
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
@@ -1524,9 +1549,7 @@ fn spawn(
         view.seen_on_objects.clear();
         view.asked.clear();
         view.live.clear();
-        for glow in view.glows.drain(..) {
-            glow.glow.remove(&mut commands);
-        }
+        view.glows.clear();
         view.textures.clear();
         view.glow_images.clear();
         view.screens.clear();
@@ -1705,12 +1728,17 @@ fn spawn(
                 } else {
                     asked.until.unwrap_or(impact_end)
                 };
+                view.next_glow += 1;
                 view.glows.push(LiveGlow {
-                    glow: Glow::distortion(&mut glow_materials),
+                    id: view.next_glow,
+                    look: GlowLook::Distortion,
                     on,
                     since: asked.since,
                     until,
                     kept: asked.kept,
+                    root: None,
+                    seconds: 0.0,
+                    shells: 0,
                 });
             }
             let screens = [
@@ -1741,12 +1769,17 @@ fn spawn(
                         .entry(name.clone())
                         .or_insert_with(|| crate::scene::texture_frames(texture, assets.split().0))
                         .clone();
+                    view.next_glow += 1;
                     view.glows.push(LiveGlow {
-                        glow: Glow::new(texture, frames, &mut glow_materials),
+                        id: view.next_glow,
+                        look: GlowLook::Texture(texture.facts.blending, frames),
                         on,
                         since: asked.since,
                         until,
                         kept,
+                        root: None,
+                        seconds: 0.0,
+                        shells: 0,
                     });
                 }
             }
@@ -2059,7 +2092,7 @@ fn draw(
                 })).collect::<Vec<_>>(),
                 "held": view.held.iter().map(|held| held.name.clone()).collect::<Vec<_>>(),
                 // Each glow: on whom, until when, its shells.
-                "glows": view.glows.iter().map(|live| (live.on.0, live.until, live.glow.shells()))
+                "glows": view.glows.iter().map(|live| (live.on.0, live.until, live.shells))
                     .collect::<Vec<_>>(),
                 "textures": view.textures.keys().collect::<Vec<_>>(),
                 "models": view.models.keys().collect::<Vec<_>>(),
@@ -2397,9 +2430,9 @@ fn draw(
     });
 }
 
-/// Covers each glowing creature, door, or placeable's meshes with its glow's
-/// shells and plays its texture; a glow ended, or whose object is gone, takes
-/// them off.
+/// Finds the drawn model of each glowing creature, door, or placeable, and
+/// how far into its glow it is; a glow ended, or whose object is gone, is
+/// dropped (`script_glow_view` draws them).
 #[allow(clippy::too_many_arguments)]
 fn glow(
     mut view: ResMut<ScriptFx>,
@@ -2409,10 +2442,8 @@ fn glow(
         Option<Res<crate::made::Made>>,
         Res<SceneContent>,
     ),
-    (children, placed, meshes): (Query<&Children>, Query<(Entity, &SceneModel)>, SceneMeshes),
-    (odyssey, mut materials): (Res<Assets<OdysseyMaterial>>, ResMut<Assets<GlowMaterial>>),
+    placed: Query<(Entity, &SceneModel)>,
     (own, mut screen): (Option<Res<OwnSeat>>, ResMut<OwnScreen>),
-    mut commands: Commands,
 ) {
     let current = presented.0.current();
     let now = current.time_ms;
@@ -2441,31 +2472,19 @@ fn glow(
     if screen.widen != widen || screen.blur != blur || screen.shake != shake {
         *screen = OwnScreen { widen, blur, shake };
     }
-    view.glows.retain_mut(|live| {
-        if now >= live.until || current.get(live.on).is_none() {
-            live.glow.remove(&mut commands);
-            return false;
-        }
-        let Some(root) = object_root(
+    view.glows
+        .retain(|live| now < live.until && current.get(live.on).is_some());
+    for live in &mut view.glows {
+        live.root = object_root(
             current,
             live.on,
             roots.as_deref(),
             made.as_deref(),
             &placed,
             &scene,
-        ) else {
-            return true;
-        };
-        live.glow.cover(
-            root,
-            (&children, &meshes),
-            (&odyssey, &mut materials),
-            &mut commands,
         );
-        let seconds = now.saturating_sub(live.since) as f32 / 1000.0;
-        live.glow.play(seconds, &mut materials);
-        true
-    });
+        live.seconds = now.saturating_sub(live.since) as f32 / 1000.0;
+    }
 }
 
 /// A bubble round a character: a model whose meshes make one round, closed
