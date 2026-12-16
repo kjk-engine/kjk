@@ -4954,6 +4954,7 @@ dependencies = [
 name = "launcher"
 version = "0.0.0"
 dependencies = [
+ "bevy",
  "embed-resource",
  "game_grass",
  "kjk",
