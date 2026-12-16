@@ -413,8 +413,11 @@ impl SystemShader {
             old_folder_named();
         }
         let Some(file) = from_dir.or_else(|| self.in_own_folder()) else {
+            // A folder that holds only the shaders a person edits is
+            // usual, so the shaders it lacks are named at the debug level,
+            // as `from_disk` names the game's own.
             if asked {
-                info!(
+                debug!(
                     "KJK_SHADER_DIR: it has no {}, so {} is used",
                     self.file,
                     if self.source.is_empty() {
