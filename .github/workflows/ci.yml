@@ -86,6 +86,14 @@ jobs:
       - name: approved tests
         run: cargo test --release -p approved_tests
 
+      # The copied bevy_shader's own tests (third_party/README.md), which
+      # cover which pipelines a shader edit queues again. The approved tests
+      # do not depend on bevy_shader, so they never run its tests. The step
+      # builds with --release, so it reuses the crates that the approved
+      # tests built, such as bevy_ecs.
+      - name: bevy_shader tests
+        run: cargo test --release -p bevy_shader --lib
+
       # Join-code signaling Worker unit tests (Node 24 strips TypeScript natively).
       - uses: actions/setup-node@v4
         with:

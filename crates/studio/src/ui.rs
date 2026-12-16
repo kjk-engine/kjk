@@ -400,7 +400,8 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::listen::hold,
             crate::assets::make_thumbnails,
             state::publish,
-            take_shot,
+            crate::picture::hand_over,
+            crate::picture::quit_when_written,
         )
             .chain()
             .run_if(resource_exists::<EditorState>),
@@ -512,57 +513,6 @@ pub(crate) fn egui_writes_gamma(mut shaders: ResMut<Assets<bevy::shader::Shader>
     };
     let path = shader.path.clone();
     *shader = bevy::shader::Shader::from_wesl(patched, path);
-}
-
-/// How many frames the panels stay out after a picture of the view alone
-/// is taken (`take_shot`).
-pub(crate) const BARE_AFTER: u8 = 2;
-
-/// The picture of the window the agent link asked for (`shot`), written to
-/// its file as a PNG once the next frame is drawn. A run without a window
-/// draws into an image (`console::CaptureTarget::Image`), and the picture
-/// is taken of that image.
-fn take_shot(
-    mut commands: Commands,
-    mut state: ResMut<EditorState>,
-    headless: Res<crate::file::Headless>,
-    target: Option<Res<console::CaptureTarget>>,
-) {
-    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-    let screenshot = || match target.as_deref() {
-        Some(console::CaptureTarget::Image(image)) if headless.0 => {
-            Some(Screenshot::image(image.clone()))
-        }
-        _ if headless.0 => None,
-        _ => Some(Screenshot::primary_window()),
-    };
-    // A picture of the view alone: the panels are left out for a few
-    // frames (`panels`), the picture is taken in the middle of them, and
-    // they come back once it is taken. The frame the picture is asked in
-    // is the one drawn next, so the panels stay out past it.
-    if let Some((path, frames)) = state.pending_bare.take() {
-        if frames == BARE_AFTER {
-            match screenshot() {
-                Some(shot) => {
-                    commands.spawn(shot).observe(save_to_disk(path.clone()));
-                }
-                None => state.say("shot: this run has no window or image to picture"),
-            }
-        }
-        if frames > 0 {
-            state.pending_bare = Some((path, frames - 1));
-        }
-        return;
-    }
-    let Some(path) = state.pending_shot.take() else {
-        return;
-    };
-    match screenshot() {
-        Some(shot) => {
-            commands.spawn(shot).observe(save_to_disk(path));
-        }
-        None => state.say("shot: this run has no window or image to picture"),
-    }
 }
 
 /// A panel matched to the level's surface nearest to it
@@ -831,19 +781,12 @@ fn panels(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+    pictures: Res<console::Pictures>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
     let state = &mut *state;
     let ui = &mut *ui_state;
-    if !ui.fonts_set {
-        ui.fonts_set = true;
-        crate::theme::apply(&ctx);
-        match ::fonts::system() {
-            Ok(fonts) => use_fonts(&ctx, fonts),
-            Err(why) => state.say(format!("the panels' text has no font: {why}")),
-        }
-    }
     for words in std::mem::take(&mut state.pending_ui) {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         if let Err(why) = ui_command(state, ui, &words) {
@@ -858,20 +801,32 @@ fn panels(
     let right_just_pressed = buttons
         .as_ref()
         .is_some_and(|buttons| buttons.just_pressed(MouseButton::Right));
-    let active_ws = crate::workspace::active(ui.workspace);
+    // Viewer mode draws the view over the whole window, whatever the
+    // workspace.
+    let has_view = state.viewer || crate::workspace::active(ui.workspace).uses_viewport();
     // Only enter fly-look when right-click starts inside the 3D viewport and
     // not over a floating egui layer; keep it active until released.
-    if right_just_pressed && active_ws.uses_viewport() && over_view_now {
+    if right_just_pressed && has_view && over_view_now {
         ui.looking_in_view = true;
-    } else if !right_down || !active_ws.uses_viewport() {
+    } else if !right_down || !has_view {
         ui.looking_in_view = false;
     }
     let looking = ui.looking_in_view;
     // A picture of the view alone is being taken: no panel is drawn over
     // it for these frames.
-    if state.pending_bare.is_some() {
+    if pictures.panels_hidden() {
         ctx.request_repaint();
         return;
+    }
+    // The fonts are loaded for the first frame that draws a panel, so a
+    // run that only takes a picture of the view never loads them.
+    if !ui.fonts_set {
+        ui.fonts_set = true;
+        crate::theme::apply(&ctx);
+        match ::fonts::system() {
+            Ok(fonts) => use_fonts(&ctx, fonts),
+            Err(why) => state.say(format!("the panels' text has no font: {why}")),
+        }
     }
 
     let mut root = egui::Ui::new(
@@ -971,10 +926,7 @@ fn panels(
     let typing = ctx.egui_wants_keyboard_input();
     // Finding 52: only allow FlyControls while right-click fly-look began inside
     // the 3D viewport (never over panels) and no dialog/text field owns input.
-    controls.paused = typing
-        || elsewhere
-        || !crate::workspace::active(ui.workspace).uses_viewport()
-        || !ui.looking_in_view;
+    controls.paused = typing || elsewhere || !has_view || !ui.looking_in_view;
     if let Some(keys) = keys
         && !typing
         && !looking

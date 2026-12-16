@@ -219,6 +219,7 @@ pub mod pazaak_view;
 mod perf;
 pub mod persona;
 pub mod photo_mode;
+mod picture;
 mod pipeline_disk_cache;
 pub mod placeable_light;
 pub mod play;

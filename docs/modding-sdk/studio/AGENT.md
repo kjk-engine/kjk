@@ -20,6 +20,8 @@ Nothing listens on the network. Only a local program with write access to the li
 
 If `live.json` is missing or stale, the link is off; ask the user to enable it in the **Agent** workspace.
 
+One picture needs no link. `kjk-studio tsl 402dxn --headless --viewer --size 1920x1080 --camera X Y Z YAW PITCH --shot /path/rock.png` opens the level at that camera, takes the picture of the view once it has settled, as `shot view` does, writes it to the file and quits. The exit code says whether the picture was written.
+
 ## Unified Command Bus (`studio_core::bus::CommandBus`)
 
 Every command in kjk Studio — whether triggered from the GUI window, passed via `--cmds`, or sent through the agent link's `inbox.txt` — runs through `studio_core::bus::CommandBus::dispatch`. This guarantees identical state transitions and undo history across all three paths:
@@ -129,7 +131,7 @@ Studio's Agent workspace also accepts viewport, inspection, template, conversati
   - `conversation <name> show` → `conversation.json` (lines, replies, scripts, journal entries, and links).
   - `properties` → `properties.json` (all item property definitions and table rows).
   - `level` → `level.json` (complete level dump including counts, lighting, nav stats, quests, items, scripts, and problems).
-  - `shot` / `shot view` → `view.png` (full window or viewport-only screenshot). In a headless run the picture is taken of the image Studio draws into.
+  - `shot [<name>.png] [<width>x<height>]` / `shot view [<name>.png] [<width>x<height>]` → a picture of the whole window, or of the view alone without the panels, written to `<name>.png` in the link folder (`view.png` when no name is given). In a headless run the picture is taken of the image Studio draws into, first brought to the size given. The picture is taken once every pipeline of the frame is compiled and 10 frames in a row have been drawn so, as the game's `screenshot` command does. Pictures asked one after another are taken in that order, each after the view has settled. The file is written under a temporary name and renamed, so it is whole as soon as it exists, and an older file of that name is removed when the picture is asked for. `live.json`'s `pictures` lists the latest pictures written, newest first, each with its file and its error if it failed.
   - `ground <x> <y>` / `floor <x> <y>` — answers surface or walkable floor heights at `(x, y)`.
 - **Camera and placement:** `camera <x> <y> <z> <yaw> <pitch>`, `frame`, `drop`, `add room <model> [home | <x> <y> <z>]`, `entry [<x> <y> <z>]`, `seam`, `nav on|off`, `add <creature|placeable|door|waypoint|trigger|sound|store|encounter> <template> <x> <y> <z>`.
 - **Behaviour, items, quests, conversations, scripts:**
@@ -145,7 +147,7 @@ Studio's Agent workspace also accepts viewport, inspection, template, conversati
 - **Remaster files:**
   - `reload` (or `remaster reload`) reads the drawn area's remaster files again from the project and the profile's mods: the flora file and its sheet of plant pictures, the look file and the picture of the area's surroundings, the light file, and the room and model replacements. The answer names the systems that changed, or says `ok: nothing changed`. A change to the flora file alone places the plants again without drawing the area again. Any other change draws the area again. These files are not saved by Studio, so an agent may write them in the project folder directly before sending `reload`.
   - `flora view layers` draws each flora layer in the colour of its height (feet pale green, hips yellow, head red, above blue), unlit and with no fade. `flora view kinds` draws each plant kind in its flora file's `map` colour. `flora view off` draws the plants again. The flora draws only with temporal anti-aliasing, so start Studio with `KJK_AA=taa` to see it.
-- **Viewer mode:** `viewer on`, `viewer off` and `viewer toggle` show only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline, so the person at the screen sees the level as the game draws it. The F11 key toggles it too. Edits and agent link commands still work while it is on.
+- **Viewer mode:** `viewer on`, `viewer off` and `viewer toggle` show only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline, so the person at the screen sees the level as the game draws it. The F11 key toggles it too, and so does Alt+V, because macOS takes F11 to show the desktop. Edits and agent link commands still work while it is on.
 - **Workspace UI:** `ui file level <module>`, `ui file new <name>`, `ui file open [<project>]`, `ui view [<script>]`, `ui conversation`, `ui link off`, `ui quit`.
 
 ## Examples

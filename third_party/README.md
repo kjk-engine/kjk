@@ -151,12 +151,14 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      old look draws while the new one is created. When every pipeline of
      the reload is ready, they all change in the same frame. A pipeline
      whose new version fails keeps its last one, and its error is logged.
-   - Each pipeline is created inside a validation error scope
-     (`created`). A pipeline the driver refuses, such as one whose binding
-     is not in its layout, is an error of that pipeline instead of one that
-     stops the program. kjk turns on wgpu's `std` feature, which makes the
-     error scopes per thread, so pipelines on several threads each have
-     their own.
+   - When `catch_refused_pipelines` is on, each pipeline is created
+     inside a validation error scope (`created`). A pipeline the driver
+     refuses, such as one whose binding is not in its layout, is then an
+     error of that pipeline instead of one that stops the program. kjk
+     turns it on only when it reads its shaders from disk, so a player's
+     game still quits on such an error, as in Bevy. `bevy_render`'s
+     manifest turns on wgpu's `std` feature, which makes the error scopes
+     per thread, so pipelines on several threads each have their own.
    - On macOS, Bevy creates every pipeline on the render thread, inside
      one frame. A pipeline that keeps its last one is now created on a
      worker thread when `compile_reloads_off_thread` is on, which kjk does
@@ -173,8 +175,9 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    none of the changed declarations keeps its module, and its pipelines
    keep drawing. Upstream dropped every variant of the shader and of every
    shader that imports it. Every variant is still dropped when the edit
-   touches the imports, the directives or a `const_assert`, or adds a
-   declaration under a name that an old declaration mentions.
+   touches the imports, the directives or a `const_assert`, removes a
+   declaration, or adds a declaration under a name that an old declaration
+   mentions.
    `ShaderCache::record_pipeline` takes the variant's shader defs, and
    `bevy_shader` depends on `wgsl-parse`, which WESL already uses. The
    tests of this patch are in `declarations.rs`

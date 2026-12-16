@@ -26,7 +26,10 @@ use bevy_shader::{
 use bevy_tasks::Task;
 use bevy_utils::default;
 use core::{future::Future, mem};
-use std::sync::{Mutex, PoisonError, RwLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, PoisonError, RwLock,
+};
 use wgpu::{PipelineCompilationOptions, VertexBufferLayout as RawVertexBufferLayout};
 
 /// A pipeline defining the data layout and shader logic for a specific GPU task.
@@ -136,12 +139,6 @@ impl LayoutCache {
     }
 }
 
-/// Without wgpu's `std` feature, its error scope stack is one for all
-/// threads, so shader loads on worker threads hold this lock around their
-/// scope. kjk turns `std` on, which makes the scopes per thread: the
-/// pipelines' own scopes (`created`) need no lock.
-static ERROR_SCOPE_LOCK: Mutex<()> = Mutex::new(());
-
 fn load_module(
     render_device: &RenderDevice,
     shader_source: ShaderCacheSource,
@@ -161,13 +158,8 @@ fn load_module(
         source: shader_source,
     };
 
-    // wgpu's error scope stack is per-device (not per-thread), so concurrent
-    // shader loads on worker threads must serialize push/pop of the validation
-    // scope while `wesl::compile` continues to run in parallel upstream.
-    let _scope_guard = ERROR_SCOPE_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-
+    // kjk: wgpu's `std` feature makes the error scopes per thread, so
+    // shader loads on several threads need no lock around their scope.
     let scope = render_device
         .wgpu_device()
         .push_error_scope(wgpu::ErrorFilter::Validation);
@@ -185,7 +177,6 @@ fn load_module(
     });
 
     let error = scope.pop();
-    drop(_scope_guard);
 
     // `now_or_never` will return Some if the future is ready and None otherwise.
     // On native platforms, wgpu will yield the error immediately while on wasm it may take longer since the browser APIs are asynchronous.
@@ -1080,7 +1071,7 @@ impl PipelineCache {
                 // its last one meanwhile, so it may be created off the
                 // render thread (`compile_reloads_off_thread`).
                 let off_thread =
-                    cached_pipeline.kept.is_some() && reload_report::reloads_off_thread();
+                    cached_pipeline.kept.is_some() && OFF_THREAD.load(Ordering::Relaxed);
                 cached_pipeline.state = match &cached_pipeline.descriptor {
                     PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
                         self.start_create_render_pipeline(off_thread, id, *descriptor.clone())
@@ -1127,6 +1118,10 @@ impl PipelineCache {
                     error!("failed to create shader module: {}", description);
                     return;
                 }
+                ShaderCacheError::CreatePipeline(description) => {
+                    error!("failed to create pipeline: {}", description);
+                    return;
+                }
             },
 
             CachedPipelineState::Ok(_) => {
@@ -1167,21 +1162,19 @@ impl PipelineCache {
     /// queue (`reload_report`), and gives back its line when it ends.
     fn follow_reload(&mut self) -> Option<(String, std::time::Instant)> {
         let pipelines = &self.pipelines;
-        let step = reload_report::Reload::follow(
-            &mut self.reload,
-            |id| {
-                matches!(
-                    pipelines[id].state,
-                    CachedPipelineState::Queued
-                        | CachedPipelineState::Creating(_)
-                        | CachedPipelineState::Err(
-                            ShaderCacheError::ShaderNotLoaded(_)
-                                | ShaderCacheError::ShaderImportNotYetAvailable
-                        )
-                )
-            },
-            |id| matches!(pipelines[id].state, CachedPipelineState::Err(_)),
-        );
+        let step = reload_report::Reload::follow(&mut self.reload, |id| {
+            match pipelines[id].state {
+                CachedPipelineState::Queued | CachedPipelineState::Creating(_) => {
+                    reload_report::Progress::Creating
+                }
+                CachedPipelineState::Err(
+                    ShaderCacheError::ShaderNotLoaded(_)
+                    | ShaderCacheError::ShaderImportNotYetAvailable,
+                ) => reload_report::Progress::WaitingForShader,
+                CachedPipelineState::Err(_) => reload_report::Progress::Failed,
+                CachedPipelineState::Ok(_) => reload_report::Progress::Ready,
+            }
+        });
         match step {
             reload_report::Step::Waiting => None,
             // Every pipeline of the reload is ready: the new ones draw from
@@ -1320,6 +1313,19 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
     }
 }
 
+/// kjk: whether a pipeline created again after a reload is created off the
+/// render thread on macOS (`compile_reloads_off_thread`).
+static OFF_THREAD: AtomicBool = AtomicBool::new(false);
+
+/// kjk: makes every pipeline that a shader reload creates again, and that
+/// keeps drawing its last one meanwhile, be created on a worker thread on
+/// macOS, as on other systems. Off by default: kjk turns it on when it
+/// reads its shaders from disk. Pipelines that are new are created as
+/// before.
+pub fn compile_reloads_off_thread(on: bool) {
+    OFF_THREAD.store(on, Ordering::Relaxed);
+}
+
 #[cfg(all(
     not(target_arch = "wasm32"),
     not(target_os = "macos"),
@@ -1376,15 +1382,31 @@ fn requeue(cached: &mut CachedPipeline) {
     }
 }
 
-/// kjk: creates the pipeline `label` with `create` inside a validation
-/// error scope, and times it for the reload report. A pipeline the driver
-/// refuses, such as one whose binding does not match its layout, is an
-/// error of this pipeline alone instead of one that stops the program.
+/// kjk: whether a pipeline that the driver refuses is an error of that
+/// pipeline alone (`catch_refused_pipelines`).
+static CATCH_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// kjk: makes a pipeline that the driver refuses, such as one whose binding
+/// does not match its layout, an error of that pipeline alone. The program
+/// goes on and draws without it. Off by default, as in Bevy: the device's
+/// error handler then gets the error, and by default it quits the program.
+/// kjk turns it on when it reloads its shaders from disk, so that a faulty
+/// edit does not end the session.
+pub fn catch_refused_pipelines(on: bool) {
+    CATCH_REFUSED.store(on, Ordering::Relaxed);
+}
+
+/// kjk: creates the pipeline `label` with `create`, and times it for the
+/// reload report. With `catch_refused_pipelines`, the pipeline is created
+/// inside a validation error scope.
 fn created<T>(
     device: &RenderDevice,
     label: Option<&str>,
     create: impl FnOnce() -> T,
 ) -> Result<T, ShaderCacheError> {
+    if !CATCH_REFUSED.load(Ordering::Relaxed) {
+        return Ok(reload_report::driver(label, create));
+    }
     let scope = device
         .wgpu_device()
         .push_error_scope(wgpu::ErrorFilter::Validation);
@@ -1392,9 +1414,9 @@ fn created<T>(
     if let Some(Some(wgpu::Error::Validation { description, .. })) =
         bevy_tasks::futures::now_or_never(scope.pop())
     {
-        return Err(ShaderCacheError::CreateShaderModule(format!(
-            "the pipeline {} was refused: {description}",
-            label.unwrap_or("without a label")
+        return Err(ShaderCacheError::CreatePipeline(format!(
+            "the driver refused {}: {description}",
+            label.unwrap_or("a pipeline without a label")
         )));
     }
     Ok(made)

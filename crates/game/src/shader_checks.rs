@@ -16,9 +16,11 @@
 //! `KJK_SHADER_DIR` makes kjk read its shaders from a folder instead of the
 //! copies built into the program, so that a change to a shader needs no
 //! build. `KJK_SHADER_DIR=src` names this crate's source folder in the
-//! checkout the program was built from. kjk then also watches those files
+//! checkout the program was built from. kjk then also checks those files
 //! while it runs, and a shader that changes is compiled again at once,
-//! with every pipeline that uses it.
+//! with every pipeline that uses it. A build with the `disk-shaders`
+//! feature watches the files. Other builds check them every 250 ms, so
+//! that a player's program holds no file watcher.
 //!
 //! With the `disk-shaders` feature, no shader is built into the program.
 //! Every shader is read when it is first needed, from `KJK_SHADER_DIR` if
@@ -29,6 +31,7 @@ use bevy::prelude::*;
 use bevy::shader::{Shader, ValidateShader};
 use bevy::time::common_conditions::on_real_timer;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "disk-shaders")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -270,9 +273,10 @@ pub fn wesl_from(
 /// that it is compiled again when the file changes.
 #[cfg(feature = "disk-shaders")]
 fn track(name: &str, file: PathBuf, source: &str) {
-    let written = std::fs::metadata(&file)
-        .and_then(|meta| meta.modified())
-        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let written = stamp(&file).unwrap_or(Stamp {
+        written: SystemTime::UNIX_EPOCH,
+        len: 0,
+    });
     lock(&ON_DISK).push((name.to_owned(), file, written));
     lock(&IN_USE).insert(name.to_owned(), source.to_owned());
 }
@@ -337,8 +341,25 @@ pub fn shader_dir() -> Option<&'static Path> {
 }
 
 /// The shaders read from `shader_dir`: the name each is registered under,
-/// its file, and the time the file was last written when it was read.
-static ON_DISK: Mutex<Vec<(String, PathBuf, SystemTime)>> = Mutex::new(Vec::new());
+/// its file, and the file's stamp when it was read.
+static ON_DISK: Mutex<Vec<(String, PathBuf, Stamp)>> = Mutex::new(Vec::new());
+
+/// When a file was last written, and its length. A file written twice
+/// within one tick of the file system's clock, such as one that an editor
+/// empties and then fills, keeps its time but changes its length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    written: SystemTime,
+    len: u64,
+}
+
+fn stamp(file: &Path) -> std::io::Result<Stamp> {
+    let meta = std::fs::metadata(file)?;
+    Ok(Stamp {
+        written: meta.modified()?,
+        len: meta.len(),
+    })
+}
 
 /// Locks a mutex of this module. A thread that panicked while holding it
 /// left only whole entries, so the lock is taken all the same.
@@ -352,13 +373,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn from_disk(file: &str, name: &str) -> Option<String> {
     let dir = shader_dir()?;
     let file = dir.join(file);
-    let read = std::fs::read_to_string(&file).and_then(|source| {
-        let written = std::fs::metadata(&file)?.modified()?;
-        Ok((source, written))
-    });
+    let read = std::fs::read_to_string(&file).and_then(|source| Ok((source, stamp(&file)?)));
     match read {
-        Ok((source, written)) => {
-            lock(&ON_DISK).push((name.to_owned(), file, written));
+        Ok((source, stamped)) => {
+            lock(&ON_DISK).push((name.to_owned(), file, stamped));
             lock(&IN_USE).insert(name.to_owned(), source.clone());
             Some(source)
         }
@@ -379,6 +397,9 @@ impl Plugin for ShaderDiskPlugin {
     fn build(&self, app: &mut App) {
         if let Some(dir) = shader_dir() {
             info!("KJK_SHADER_DIR: shaders are read from {}", dir.display());
+            // A faulty edit leaves its pipelines without a new version
+            // instead of quitting the program.
+            bevy::render::render_resource::catch_refused_pipelines(true);
             // The perf server switches shader folders itself (`use_folder`).
             // Watching the files would cost its main thread a few tenths of
             // a millisecond a frame that a player does not pay.
@@ -392,6 +413,7 @@ impl Plugin for ShaderDiskPlugin {
             let on_render_thread =
                 std::env::var("KJK_RELOAD_ON_RENDER_THREAD").is_ok_and(|value| value == "1");
             bevy::render::render_resource::compile_reloads_off_thread(!on_render_thread);
+            #[cfg(feature = "disk-shaders")]
             match Watch::start() {
                 Ok(watch) => {
                     app.insert_resource(watch);
@@ -399,25 +421,27 @@ impl Plugin for ShaderDiskPlugin {
                         Update,
                         (watch_folders, reload_changed.run_if(touched)).chain(),
                     );
+                    return;
                 }
-                Err(why) => {
-                    warn!(
-                        "KJK_SHADER_DIR: the shader files are polled, as their changes cannot be watched: {why}"
-                    );
-                    app.add_systems(
-                        Update,
-                        reload_changed.run_if(on_real_timer(Duration::from_millis(250))),
-                    );
-                }
+                Err(why) => warn!(
+                    "KJK_SHADER_DIR: the shader files are polled, as their changes cannot be watched: {why}"
+                ),
             }
+            // A build without `disk-shaders` has no file watcher.
+            app.add_systems(
+                Update,
+                reload_changed.run_if(on_real_timer(Duration::from_millis(250))),
+            );
         }
     }
 }
 
+#[cfg(feature = "disk-shaders")]
 /// Set by the file watcher when a file of a watched folder changed, and
 /// cleared when the shader files are checked again.
 static TOUCHED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "disk-shaders")]
 /// The file watcher of the folders the shaders were read from. Each change
 /// in them sets `TOUCHED`, and the next frame checks the shader files.
 #[derive(Resource)]
@@ -427,10 +451,26 @@ struct Watch {
     files: usize,
 }
 
+#[cfg(feature = "disk-shaders")]
 impl Watch {
     fn start() -> notify::Result<Watch> {
+        // An error, such as a queue of events that overflowed, may hide a
+        // change, and so may an event that names no file. Other events count
+        // only for a shader file.
         let watcher = notify::recommended_watcher(|event: notify::Result<notify::Event>| {
-            if event.is_ok_and(|event| !event.kind.is_access()) {
+            let touched = match event {
+                Err(_) => true,
+                Ok(event) => {
+                    !event.kind.is_access()
+                        && (event.paths.is_empty()
+                            || event.paths.iter().any(|path| {
+                                path.extension().is_some_and(|extension| {
+                                    extension == "wesl" || extension == "wgsl"
+                                })
+                            }))
+                }
+            };
+            if touched {
                 TOUCHED.store(true, Ordering::Release);
             }
         })?;
@@ -442,6 +482,7 @@ impl Watch {
     }
 }
 
+#[cfg(feature = "disk-shaders")]
 /// Watches the folder of every shader file read since the last frame. A
 /// shader is read when it is first needed, so new files come in while the
 /// program runs.
@@ -477,6 +518,7 @@ fn watch_folders(mut watch: ResMut<Watch>) {
     TOUCHED.store(true, Ordering::Release);
 }
 
+#[cfg(feature = "disk-shaders")]
 fn touched() -> bool {
     TOUCHED.swap(false, Ordering::AcqRel)
 }
@@ -559,21 +601,21 @@ fn replace(shaders: &mut Assets<Shader>, name: &str, source: &str) {
 fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
     let mut on_disk = lock(&ON_DISK);
     for (name, file, seen) in on_disk.iter_mut() {
-        let Ok(written) = std::fs::metadata(&*file).and_then(|meta| meta.modified()) else {
+        let Ok(now) = stamp(file) else {
             continue;
         };
-        if written == *seen {
+        if now == *seen {
             continue;
         }
         let Ok(source) = std::fs::read_to_string(&*file) else {
             continue;
         };
-        *seen = written;
+        *seen = now;
         // A file saved with the text it had is not compiled again.
         if lock(&IN_USE).get(name.as_str()) == Some(&source) {
             continue;
         }
-        bevy::render::render_resource::note_shader_file(name, written);
+        bevy::render::render_resource::note_shader_file(name, now.written);
         #[cfg(feature = "disk-shaders")]
         if let Some(old) = lock(&IN_USE).get(name.as_str()) {
             crate::lookdev::shader_edited(name, old, &source);

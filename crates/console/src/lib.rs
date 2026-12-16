@@ -5,12 +5,14 @@
 //! written. A command that cannot keep its promise ends the run with an
 //! error instead of letting the next one start.
 //!
-//! A screenshot also waits until the renderer has no pipelines left to
-//! compile: shaders compile in the background, and a frame captured before
-//! they finish shows nothing of the scene.
+//! A screenshot is taken once the view has settled (`picture`): shaders
+//! compile in the background, and a frame captured before they finish shows
+//! nothing of the scene. A film waits until the renderer has no pipelines
+//! left to compile.
 
 mod gpu_times;
 mod path;
+mod picture;
 mod rain;
 mod script;
 mod video;
@@ -19,16 +21,17 @@ mod vitals;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevy::app::{AppExit, MainScheduleOrder};
 use bevy::prelude::*;
-use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache, TextureFormat};
-use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 pub use path::{CameraPath, PathKey};
+pub use picture::{Outcome, PictureRequest, Pictures, save_picture, write_picture};
 pub use rain::RainRamp;
 pub use script::{
     CameraPose, Command, Frames, ParseError, Video, WaitFor, parse, parse_with_edits,
@@ -36,11 +39,16 @@ pub use script::{
 pub use video::AUDIO;
 pub use vitals::{FrameEnd, FrameStart, RecentFrames, Spread, frames_spanning, recent_frames};
 
-/// Frames in a row with no pipeline waiting before a screenshot is taken.
+/// Frames in a row with no pipeline waiting before a film starts.
 const SETTLED_FRAMES: u32 = 3;
-/// How long a screenshot waits for pipelines, then for the captured frame.
+/// How long a film waits for pipelines, then for a captured frame.
 const PIPELINE_LIMIT: Duration = Duration::from_secs(60);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
+/// How long a screenshot waits to be taken. The game takes it after at
+/// most 120 s even when pipelines are still compiling
+/// (`kjk_game::picture`), so this limit is only met when no game takes
+/// pictures.
+const PICTURE_LIMIT: Duration = Duration::from_secs(150);
 
 /// Where a run writes its files (screenshots, dumps).
 #[derive(Resource, Clone, Debug)]
@@ -230,6 +238,7 @@ impl Plugin for ConsolePlugin {
         .insert_resource(pipelines.clone())
         .init_resource::<DumpFacts>()
         .init_resource::<Captures>()
+        .init_resource::<Pictures>()
         .init_resource::<Appended>()
         .init_resource::<CameraRequest>()
         .init_resource::<Timeline>()
@@ -336,10 +345,10 @@ struct Active {
     command: Command,
     since: Instant,
     since_frame: u64,
-    /// For a screenshot: the file, and whether it was captured. `None` while
-    /// waiting for pipelines.
-    captured: Option<(PathBuf, Arc<AtomicBool>)>,
-    capture_requested_at: Option<Instant>,
+    /// For a screenshot: its ticket (`Pictures::ask`), and when it was
+    /// taken.
+    picture: Option<u64>,
+    taken_at: Option<Instant>,
     /// For a video: `ffmpeg` at work.
     making: Option<std::thread::JoinHandle<Result<bool, String>>>,
     /// For a film: its frames so far.
@@ -444,27 +453,6 @@ impl Recording {
     }
 }
 
-/// Saves a screenshot to `path` as `save_to_disk` does, and also an image
-/// in plain 8-bit RGBA, which Bevy cannot save. The UI catalogue's virtual
-/// screen is such an image, and its bytes are the colours as shown.
-pub fn save_unorm_too(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
-    let mut save = save_to_disk(path.clone());
-    move |captured: On<ScreenshotCaptured>| {
-        let image = &captured.image;
-        if image.texture_descriptor.format != TextureFormat::Rgba8Unorm {
-            return save(captured);
-        }
-        let size = image.size();
-        let pixels = image.data.clone().unwrap_or_else(Vec::new);
-        let written = ::image::RgbaImage::from_raw(size.x, size.y, pixels)
-            .ok_or("the image's bytes are not its size".to_string())
-            .and_then(|picture| picture.save(&path).map_err(|error| error.to_string()));
-        if let Err(why) = written {
-            error!(target: "console", "{}: {why}", path.display());
-        }
-    }
-}
-
 /// The screenshot of `target`'s next frame.
 fn screenshot(target: &CaptureTarget) -> Screenshot {
     match target {
@@ -499,7 +487,7 @@ fn run_queue(
         ResMut<HeldTick>,
         Res<WorldTick>,
     ),
-    (pipelines, states): (Res<Pipelines>, Res<States>),
+    (pipelines, states, mut pictures): (Res<Pipelines>, Res<States>, ResMut<Pictures>),
     (mut module, mut screens, mut visuals, mut lines, mut net_graph): (
         ResMut<ModuleRequest>,
         ResMut<UiRequests>,
@@ -544,7 +532,8 @@ fn run_queue(
 
     if queue.active.is_none() {
         let Some(command) = queue.pending.pop_front() else {
-            if queue.exit_when_done {
+            // The pictures asked are all written before the run ends.
+            if queue.exit_when_done && !pictures.busy() {
                 info!(target: "console", "headless script finished; exiting");
                 exit.write(AppExit::Success);
             }
@@ -555,8 +544,8 @@ fn run_queue(
             command: command.clone(),
             since: Instant::now(),
             since_frame: frame,
-            captured: None,
-            capture_requested_at: None,
+            picture: None,
+            taken_at: None,
             making: None,
             recording: None,
             stepped: None,
@@ -703,66 +692,57 @@ fn run_queue(
     let finished = match &active.command {
         Command::Wait(WaitFor::Time(duration)) => active.since.elapsed() >= *duration,
         Command::Wait(WaitFor::Frames(frames)) => frame - active.since_frame >= u64::from(*frames),
-        Command::Screenshot(name) | Command::ScreenshotOf(name, _) => match &active.captured {
-            None => {
-                if settled >= SETTLED_FRAMES {
-                    if failed > 0 {
-                        warn!(target: "console", "{failed} render pipelines failed to compile");
+        Command::Screenshot(name) | Command::ScreenshotOf(name, _) => {
+            let ticket = *active.picture.get_or_insert_with(|| {
+                let of = match &active.command {
+                    Command::ScreenshotOf(_, of) => Some(captures.0[of].clone()),
+                    _ => None,
+                };
+                pictures.ask(PictureRequest {
+                    path: folder.0.join(format!("{name}.png")),
+                    of,
+                    size: None,
+                    bare: false,
+                })
+            });
+            // Whether the file is written, or why the screenshot failed.
+            let written: Result<bool, String> = if let Some(outcome) = pictures.outcome(ticket) {
+                match outcome.error {
+                    Some(why) => Err(why),
+                    None if !outcome.path.is_file() => {
+                        Err(format!("{} was not written", outcome.path.display()))
                     }
-                    let path = folder.0.join(format!("{name}.png"));
-                    let done = Arc::new(AtomicBool::new(false));
-                    let flag = done.clone();
-                    let mut save = save_unorm_too(path.clone());
-                    let named = match &active.command {
-                        Command::ScreenshotOf(_, of) => {
-                            Some(CaptureTarget::Image(captures.0[of].clone()))
+                    None => Ok(true),
+                }
+            } else if let Some(shows) = pictures.taken(ticket) {
+                match active.taken_at {
+                    None => {
+                        active.taken_at = Some(Instant::now());
+                        clipped = shows;
+                        if failed > 0 {
+                            warn!(target: "console", "{failed} render pipelines failed to compile");
                         }
-                        _ => None,
-                    };
-                    let target = named
-                        .as_ref()
-                        .or(target.as_deref())
-                        .expect("checked at start");
-                    commands.spawn(screenshot(target)).observe(
-                        move |captured: On<ScreenshotCaptured>| {
-                            save(captured);
-                            flag.store(true, Ordering::Release);
-                        },
-                    );
-                    active.captured = Some((path, done));
-                    active.capture_requested_at = Some(Instant::now());
-                    clipped = clock.0;
-                } else if active.since.elapsed() > PIPELINE_LIMIT {
-                    let command = active.command.clone();
-                    fail(
-                        &mut exit,
-                        &command,
-                        &format!("{waiting} render pipelines still compiling after 60 s"),
-                    );
-                }
-                false
-            }
-            Some((path, done)) => {
-                let since = active.capture_requested_at.expect("set with captured");
-                if !done.load(Ordering::Acquire) {
-                    if since.elapsed() > CAPTURE_LIMIT {
-                        let command = active.command.clone();
-                        fail(&mut exit, &command, "no frame was captured within 10 s");
+                        Ok(false)
                     }
-                    false
-                } else if !path.is_file() {
-                    let command = active.command.clone();
-                    fail(
-                        &mut exit,
-                        &command,
-                        &format!("{} was not written", path.display()),
-                    );
-                    false
-                } else {
-                    true
+                    Some(taken) if taken.elapsed() > CAPTURE_LIMIT => {
+                        Err("no frame was captured within 10 s".to_string())
+                    }
+                    Some(_) => Ok(false),
                 }
-            }
-        },
+            } else if active.since.elapsed() > PICTURE_LIMIT {
+                Err(format!(
+                    "the picture was not taken within {} s",
+                    PICTURE_LIMIT.as_secs()
+                ))
+            } else {
+                Ok(false)
+            };
+            written.unwrap_or_else(|why| {
+                let command = active.command.clone();
+                fail(&mut exit, &command, &why);
+                false
+            })
+        }
         Command::Dump(_)
         | Command::Anim(_)
         | Command::Clip

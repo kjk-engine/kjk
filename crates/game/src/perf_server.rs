@@ -120,7 +120,9 @@ impl Plugin for PerfServerPlugin {
                     limit_in_flight
                         .in_set(RenderSystems::ExtractCommands)
                         .before(render_started),
-                    render_started.in_set(RenderSystems::ExtractCommands),
+                    render_started
+                        .in_set(RenderSystems::ExtractCommands)
+                        .after(crate::frames_in_flight::InFlightWait),
                     open_frame.in_set(RenderSystems::ExtractCommands),
                     (read_back, count_pipelines).in_set(RenderSystems::Cleanup),
                     render_ended.in_set(RenderSystems::PostCleanup),
@@ -1630,7 +1632,7 @@ fn advance(
                 let done = Arc::new(AtomicBool::new(false));
                 let flag = done.clone();
                 // Saved as the console's `screenshot` saves it.
-                let mut save = console::save_unorm_too(path);
+                let mut save = console::save_picture(path);
                 let shot = match target {
                     console::CaptureTarget::PrimaryWindow => Screenshot::primary_window(),
                     console::CaptureTarget::Image(handle) => Screenshot::image(handle.clone()),

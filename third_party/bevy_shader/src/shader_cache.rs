@@ -290,12 +290,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                     Source::SpirV(data) => ShaderCacheSource::SpirV(data.as_ref()),
                     Source::Wesl(_) => {
                         if let Some(module_path) = wesl_module_path(&shader.import_path) {
-                            let mut compiler_options = wesl::CompileOptions {
-                                imports: true,
-                                condcomp: true,
-                                visibility: false,
-                                ..Default::default()
-                            };
+                            let mut compiler_options = wesl_options();
 
                             let mut closure_defs = Vec::new();
                             let mut visited = HashSet::new();
@@ -385,6 +380,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                                 id,
                                 &module_path,
                                 &self.module_path_to_asset_id,
+                                compiler_options.mangler,
                             );
                             dependencies = LinkedDependencies {
                                 ids,
@@ -540,12 +536,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             Source::SpirV(data) => PreparedShaderSource::SpirV(data.as_ref().to_vec()),
             Source::Wesl(_) => {
                 if let Some(module_path) = wesl_module_path(&shader.import_path) {
-                    let mut compiler_options = wesl::CompileOptions {
-                        imports: true,
-                        condcomp: true,
-                        visibility: false,
-                        ..Default::default()
-                    };
+                    let mut compiler_options = wesl_options();
 
                     let mut closure_defs = Vec::new();
                     let mut visited = HashSet::new();
@@ -625,6 +616,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                         id,
                         &module_path,
                         &self.module_path_to_asset_id,
+                        compiler_options.mangler,
                     );
                     dependencies = LinkedDependencies {
                         ids,
@@ -733,8 +725,10 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             }
             let data = self.data.entry(handle).or_default();
             shaders_to_clear.extend(data.dependents.iter().copied());
+            // A link of this shader that started before the edit is refused
+            // when it is stored, even a link of a variant not stored yet.
+            data.generation = data.generation.wrapping_add(1);
             let Some(changed) = changed else {
-                data.generation = data.generation.wrapping_add(1);
                 data.processed_shaders.clear();
                 data.usage.clear();
                 data.variant_pipelines.clear();
@@ -751,16 +745,18 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                 })
                 .cloned()
                 .collect();
-            if handle == id || !stale.is_empty() {
-                data.generation = data.generation.wrapping_add(1);
-            }
+            // A pipeline of a dropped variant is queued even when a kept
+            // variant also holds it, as one pipeline does when its two
+            // stages use one shader with different defs.
             for defs in &stale {
                 data.processed_shaders.remove(defs);
                 data.usage.remove(defs);
-                data.variant_pipelines.remove(defs);
+                if let Some(pipelines) = data.variant_pipelines.remove(defs) {
+                    pipelines_to_queue.extend(pipelines);
+                }
             }
-            // A pipeline that no kept variant holds is queued: one of a
-            // dropped variant, or one whose last link failed.
+            // A pipeline that no kept variant holds is queued too: one whose
+            // last link failed.
             let kept: HashSet<CachedPipelineId> =
                 data.variant_pipelines.values().flatten().copied().collect();
             pipelines_to_queue.extend(
@@ -1018,6 +1014,17 @@ impl<'a> wesl::Resolver for ShaderResolver<'a> {
     }
 }
 
+/// kjk: the options every WESL link of the cache starts from. The mangler
+/// they name is also the one `VariantUsage` mangles a changed name with.
+fn wesl_options() -> wesl::CompileOptions {
+    wesl::CompileOptions {
+        imports: true,
+        condcomp: true,
+        visibility: false,
+        ..Default::default()
+    }
+}
+
 /// Type of error returned by a `PipelineCache` when the creation of a GPU pipeline object failed.
 #[expect(missing_docs, reason = "Enum variants are self-explanatory")]
 #[derive(Error, Debug)]
@@ -1032,6 +1039,10 @@ pub enum ShaderCacheError {
     ShaderImportNotYetAvailable,
     #[error("Could not create shader module: {0}")]
     CreateShaderModule(String),
+    /// kjk: the driver refused a pipeline (`PipelineCache`'s
+    /// `catch_refused_pipelines`).
+    #[error("Could not create pipeline: {0}")]
+    CreatePipeline(String),
 }
 
 #[cfg(test)]

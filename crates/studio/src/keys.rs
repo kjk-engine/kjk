@@ -210,7 +210,9 @@ pub(crate) const ACTIONS: &[About] = &[
         name: "viewer",
         does: "Toggle viewer mode: only the view, with no panels",
         place: Place::View,
-        defaults: &["F11"],
+        // macOS takes F11 for showing the desktop, so a second key works
+        // there too.
+        defaults: &["F11", "Alt+V"],
     },
     About {
         action: Action::ShowNav,
