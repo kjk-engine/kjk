@@ -45,12 +45,13 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle_view::SceneCamera;
 use crate::lights::AreaLights;
 use crate::model_fx::WeatherSpray;
+use crate::model_spawn::Batch;
 #[cfg(feature = "probes")]
 use crate::probe_kit::{Checks, check, not_installed};
 use crate::scene::{self, ControlledAt, ControlledRoom, SceneContent, SceneRoot, game_to_bevy};
 use crate::sim_host::PresentedSnapshot;
 use crate::sound::{Added, Cue, Cues};
-use crate::spawn::{ModelAssets, Spawner};
+use crate::spawn::ModelAssets;
 #[cfg(feature = "probes")]
 use crate::weather_data::{FlashClip, Lightning, SQUARE_M, THUNDER, lightning, wrapped};
 #[cfg(feature = "probes")]
@@ -575,13 +576,16 @@ fn make(
         .spawn((Transform::IDENTITY, Visibility::default()))
         .id();
     commands.entity(root).add_child(rig);
-    let (images, stores) = assets.split();
     let mut spawning = Spawning {
-        spawner: Spawner::new(&model.textures, scene.area_light(), images),
-        stores,
+        spawner: crate::render_hub::batch_spawner(
+            assets,
+            (&model.textures, None),
+            scene.area_light(),
+            Batch::default(),
+            None,
+        ),
         hazes,
         textures: &model.textures,
-        area: scene.area_light(),
         lit: scene.lit,
         root: rig,
         seed: 1,

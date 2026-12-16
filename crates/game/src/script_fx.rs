@@ -97,10 +97,10 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx;
+use crate::model_spawn::{Batch, SpawnModels};
 use crate::scene::{SceneContent, SceneModel, SceneRoot};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
-use crate::spawn::{ModelAssets, Spawner};
 use asset_odyssey::sound::Group;
 
 #[cfg(feature = "probes")]
@@ -1515,7 +1515,7 @@ fn spawn(
     swap: Res<SceneSwap>,
     scene: Res<SceneContent>,
     roots: Query<Entity, With<SceneRoot>>,
-    mut assets: ModelAssets,
+    mut model_stores: crate::render_hub::ModelSpawning,
     (mut added, mut forget, mut hazes, mut cues): (
         ResMut<Added>,
         ResMut<Forget>,
@@ -1767,7 +1767,9 @@ fn spawn(
                     let frames = view
                         .glow_images
                         .entry(name.clone())
-                        .or_insert_with(|| crate::scene::texture_frames(texture, assets.split().0))
+                        .or_insert_with(|| {
+                            crate::scene::texture_frames(texture, model_stores.images())
+                        })
                         .clone();
                     view.next_glow += 1;
                     view.glows.push(LiveGlow {
@@ -1867,13 +1869,14 @@ fn spawn(
                 .and_then(|id| on(id, Node::Impact))
                 .map(|(entity, _)| entity);
             let aims = height(target, Node::Impact);
-            let (images, stores) = assets.split();
             let mut spawning = Spawning {
-                spawner: Spawner::sharing(textures, scene.0.area_light(), images, &scene.0.images),
-                stores,
+                spawner: model_stores.spawner(
+                    (textures, Some(&scene.0.images)),
+                    scene.0.area_light(),
+                    Batch::default(),
+                ),
                 hazes: &mut hazes,
                 textures,
-                area: scene.0.area_light(),
                 lit: scene.0.lit,
                 root: hooked.map_or(root, |(entity, _)| entity),
                 seed: u32::from(asked.since as u16) | 1,

@@ -18,10 +18,9 @@ use sim::minigame::Anim;
 use vfs::resolver::Resolver;
 
 use crate::heat_haze::HeatHazeMaterial;
-use crate::lights::AreaLight;
 use crate::model_fx::{self, Chunk, FxLooks, Lit, ModelFx, Spray};
+use crate::model_spawn::SpawnModel;
 use crate::scene::SceneModel;
-use crate::spawn::{Spawner, Stores};
 use crate::transforms::Transforms;
 use crate::viewer::{self, Placed};
 
@@ -232,16 +231,14 @@ impl Spawned {
     }
 }
 
-/// What spawning needs: the spawner (its textures), the model stores, the
-/// heat hazes' materials, the textures read, the area's light, whether the
-/// scene is lit, the root to spawn under, and the emitters' seeds, drawn
-/// on.
+/// What spawning needs: the spawner of the batch (its textures and the
+/// area's light, `model_spawn::SpawnModels::spawner`), the heat hazes'
+/// materials, the textures read, whether the scene is lit, the root to spawn
+/// under, and the emitters' seeds, drawn on.
 pub(crate) struct Spawning<'a, 'w, 's> {
-    pub spawner: Spawner<'a>,
-    pub stores: Stores<'a>,
+    pub spawner: Box<dyn SpawnModel + 'a>,
     pub hazes: &'a mut Assets<HeatHazeMaterial>,
     pub textures: &'a BTreeMap<String, TextureIr>,
-    pub area: AreaLight,
     pub lit: bool,
     pub root: Entity,
     pub seed: u32,
@@ -253,7 +250,6 @@ impl Spawning<'_, '_, '_> {
     pub fn spawn(&mut self, model: Model, hidden: bool) -> Spawned {
         let (entity, nodes) = self.spawner.model(
             self.commands,
-            &mut self.stores,
             (&model.placed, usize::MAX, !self.lit),
             (self.root, Transform::IDENTITY),
         );
@@ -262,12 +258,10 @@ impl Spawning<'_, '_, '_> {
         if hidden {
             self.commands.entity(entity).insert(Visibility::Hidden);
         }
-        let sprays = crate::fx_looks::sprays(
-            (&model.fx, &model.placed.ir, &model.chunks),
-            (&self.spawner.textures, self.textures, &self.area),
-            &mut self.stores,
-            self.hazes,
+        let sprays = self.spawner.sprays(
             self.commands,
+            (&model.fx, &model.placed.ir, &model.chunks),
+            self.hazes,
             self.root,
             &mut self.seed,
         );

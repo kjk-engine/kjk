@@ -6,12 +6,14 @@
 
 use std::collections::BTreeMap;
 
+use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::{SystemParam, SystemParamItem};
 use bevy::prelude::*;
 
+use crate::heat_haze::HeatHazeMaterial;
 use crate::lights::AreaLight;
-use crate::model_fx::FxLooks;
+use crate::model_fx::{Chunk, FxLooks, ModelFx, Spray};
 use crate::scene::{LiveBlades, SharedImages};
 use crate::viewer::{BladeSpec, Placed};
 
@@ -89,6 +91,18 @@ pub trait SpawnModel {
         specs: &[BladeSpec],
         hilt: &dyn Fn(usize) -> Entity,
     ) -> usize;
+    /// The sprays of an effect model (`fx`, `ir`, its emitters' `chunks`)
+    /// under `parent`, their seeds drawn on from `seed`: a heat haze's with
+    /// a material of `hazes`, the others with the main material
+    /// (`fx_looks::sprays`).
+    fn sprays(
+        &mut self,
+        commands: &mut Commands,
+        model: (&ModelFx, &ModelIr, &BTreeMap<String, Chunk>),
+        hazes: &mut Assets<HeatHazeMaterial>,
+        parent: Entity,
+        seed: &mut u32,
+    ) -> Vec<Spray>;
     /// Its flip-books and scrolling materials animated from now on
     /// (`spawn::AnimatedMaterials::adopt`).
     fn animate(&mut self);

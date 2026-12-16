@@ -5,13 +5,15 @@
 
 use std::collections::BTreeMap;
 
+use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::{SystemParam, SystemParamItem};
 use bevy::prelude::*;
 
 use crate::fx_looks::FxMaterials;
+use crate::heat_haze::HeatHazeMaterial;
 use crate::lights::AreaLight;
-use crate::model_fx::FxLooks;
+use crate::model_fx::{Chunk, FxLooks, ModelFx, Spray};
 use crate::model_spawn::{Batch, LooksParam, ModelsParam, RenderHub, SpawnModel, SpawnModels};
 use crate::scene::{LiveBlades, SharedImages};
 use crate::spawn::{AnimatedMaterials, ModelAssets, Spawner, Stores};
@@ -52,18 +54,8 @@ impl SpawnModels for ModelSpawning<'_> {
         area: AreaLight,
         batch: Batch,
     ) -> Box<dyn SpawnModel + 'a> {
-        let (images, stores) = self.assets.split();
-        let mut spawner = match shared {
-            Some(shared) => Spawner::sharing(textures, area, images, shared),
-            None => Spawner::new(textures, area, images),
-        };
-        spawner.bakes = batch.bakes;
-        spawner.unowned = batch.unowned;
-        Box::new(BatchSpawner {
-            spawner,
-            stores,
-            animated: self.animated.as_deref_mut(),
-        })
+        let animated = self.animated.as_deref_mut();
+        batch_spawner(&mut self.assets, (textures, shared), area, batch, animated)
     }
 
     fn images(&mut self) -> &mut Assets<Image> {
@@ -71,11 +63,40 @@ impl SpawnModels for ModelSpawning<'_> {
     }
 }
 
-/// One batch's spawner, with the stores its models go to.
+/// A spawner of one batch of models (`SpawnModels::spawner`) for the hub's
+/// own views, which hold the model stores themselves. Without `animated`, its
+/// flip-books and scrolling materials are not animated.
+pub(crate) fn batch_spawner<'a>(
+    assets: &'a mut ModelAssets,
+    (textures, shared): (&'a BTreeMap<String, TextureIr>, Option<&'a SharedImages>),
+    area: AreaLight,
+    batch: Batch,
+    animated: Option<&'a mut AnimatedMaterials>,
+) -> Box<dyn SpawnModel + 'a> {
+    let (images, stores) = assets.split();
+    let mut spawner = match shared {
+        Some(shared) => Spawner::sharing(textures, area, images, shared),
+        None => Spawner::new(textures, area, images),
+    };
+    spawner.bakes = batch.bakes;
+    spawner.unowned = batch.unowned;
+    Box::new(BatchSpawner {
+        spawner,
+        stores,
+        animated,
+        textures,
+        area,
+    })
+}
+
+/// One batch's spawner, with the stores its models go to, and its textures
+/// and light for its effect models' sprays.
 struct BatchSpawner<'a> {
     spawner: Spawner<'a>,
     stores: Stores<'a>,
     animated: Option<&'a mut AnimatedMaterials>,
+    textures: &'a BTreeMap<String, TextureIr>,
+    area: AreaLight,
 }
 
 impl SpawnModel for BatchSpawner<'_> {
@@ -106,6 +127,25 @@ impl SpawnModel for BatchSpawner<'_> {
     ) -> usize {
         self.spawner
             .live_blades(commands, &mut self.stores, lives, (specs, hilt))
+    }
+
+    fn sprays(
+        &mut self,
+        commands: &mut Commands,
+        model: (&ModelFx, &ModelIr, &BTreeMap<String, Chunk>),
+        hazes: &mut Assets<HeatHazeMaterial>,
+        parent: Entity,
+        seed: &mut u32,
+    ) -> Vec<Spray> {
+        crate::fx_looks::sprays(
+            model,
+            (&self.spawner.textures, self.textures, &self.area),
+            &mut self.stores,
+            hazes,
+            commands,
+            parent,
+            seed,
+        )
     }
 
     fn animate(&mut self) {

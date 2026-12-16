@@ -31,10 +31,10 @@ use crate::fx_model::{Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
+use crate::model_spawn::{Batch, SpawnModels};
 use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
 use crate::script_fx::{Loaded, Read, ask_for, read};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
-use crate::spawn::{ModelAssets, Spawner};
 
 const UNIT: f32 = collision::UNIT;
 /// How long a grenade takes from the hand to its own way (ms).
@@ -193,18 +193,19 @@ fn glow_sprite(
 /// the `scene`'s area is; none while the model could not be read.
 fn spawn_model(
     read: &Read,
-    (assets, hazes): (&mut ModelAssets, &mut Assets<HeatHazeMaterial>),
+    (models, hazes): (&mut dyn SpawnModels, &mut Assets<HeatHazeMaterial>),
     (scene, root, seed): (&SceneContent, Entity, u32),
     commands: &mut Commands,
 ) -> Option<Spawned> {
     let (model, textures) = read.as_ref()?;
-    let (images, stores) = assets.split();
     let mut spawning = Spawning {
-        spawner: Spawner::sharing(textures, scene.0.area_light(), images, &scene.0.images),
-        stores,
+        spawner: models.spawner(
+            (textures, Some(&scene.0.images)),
+            scene.0.area_light(),
+            Batch::default(),
+        ),
         hazes,
         textures,
-        area: scene.0.area_light(),
         lit: scene.0.lit,
         root,
         seed,
@@ -252,7 +253,10 @@ fn draw(
     scene: Res<SceneContent>,
     hitboxes: Option<Res<Hitboxes>>,
     roots: Query<Entity, With<SceneRoot>>,
-    (mut assets, mut hazes): (ModelAssets, ResMut<Assets<HeatHazeMaterial>>),
+    (mut models, mut hazes): (
+        crate::render_hub::ModelSpawning,
+        ResMut<Assets<HeatHazeMaterial>>,
+    ),
     mut posing: ParamSet<(TransformHelper, Query<&mut Transform>)>,
     (cameras, looked, shot): (
         Query<&GlobalTransform, SceneCamera>,
@@ -324,7 +328,7 @@ fn draw(
             continue;
         };
         let place = (&*scene, root, id.0 | 1);
-        let Some(spawned) = spawn_model(read, (&mut assets, &mut hazes), place, &mut commands)
+        let Some(spawned) = spawn_model(read, (&mut models, &mut hazes), place, &mut commands)
         else {
             continue;
         };
@@ -368,7 +372,7 @@ fn draw(
             continue;
         };
         let place = (&*scene, root, id.0 | 1);
-        if let Some(spawned) = spawn_model(read, (&mut assets, &mut hazes), place, &mut commands) {
+        if let Some(spawned) = spawn_model(read, (&mut models, &mut hazes), place, &mut commands) {
             view.held.insert(id, (spawned, row));
         }
     }

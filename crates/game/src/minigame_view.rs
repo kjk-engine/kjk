@@ -51,10 +51,10 @@ use crate::fx_model::{self, Drawing, Model, Spawned, Spawning, animate, node_mat
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
+use crate::model_spawn::{Batch, SpawnModels};
 use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
-use crate::spawn::{ModelAssets, Spawner};
 use crate::viewer;
 
 /// The rig node the camera stands at.
@@ -318,7 +318,7 @@ fn load(
     swap: Res<SceneSwap>,
     scene: Res<SceneContent>,
     roots: Query<Entity, With<SceneRoot>>,
-    mut assets: ModelAssets,
+    mut models: crate::render_hub::ModelSpawning,
     (mut added, mut forget, mut hazes): (
         ResMut<Added>,
         ResMut<Forget>,
@@ -372,7 +372,7 @@ fn load(
                         ready,
                         &scene.0,
                         root,
-                        (&mut assets, &mut hazes),
+                        (&mut models, &mut hazes),
                         &mut commands,
                     )))
                 }
@@ -398,13 +398,14 @@ fn load(
             if drawn.ghosts.len() >= wanted {
                 return;
             }
-            let (images, stores) = assets.split();
             let mut spawning = Spawning {
-                spawner: Spawner::new(&drawn.ghost_textures, scene.0.area_light(), images),
-                stores,
+                spawner: models.spawner(
+                    (&drawn.ghost_textures, None),
+                    scene.0.area_light(),
+                    Batch::default(),
+                ),
                 hazes: &mut hazes,
                 textures: &drawn.ghost_textures,
-                area: scene.0.area_light(),
                 lit: scene.0.lit,
                 root,
                 seed: drawn.ghosts.len() as u32 + 1,
@@ -431,7 +432,7 @@ fn spawn(
     ready: Ready,
     scene: &viewer::LoadedScene,
     root: Entity,
-    (assets, hazes): (&mut ModelAssets, &mut Assets<HeatHazeMaterial>),
+    (models, hazes): (&mut dyn SpawnModels, &mut Assets<HeatHazeMaterial>),
     commands: &mut Commands,
 ) -> Drawn {
     let Ready {
@@ -442,13 +443,10 @@ fn spawn(
         textures,
         ..
     } = ready;
-    let (images, stores) = assets.split();
     let mut spawning = Spawning {
-        spawner: Spawner::new(&textures, scene.area_light(), images),
-        stores,
+        spawner: models.spawner((&textures, None), scene.area_light(), Batch::default()),
         hazes,
         textures: &textures,
-        area: scene.area_light(),
         lit: scene.lit,
         root,
         seed: 1,

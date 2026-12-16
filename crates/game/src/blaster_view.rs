@@ -39,10 +39,10 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::lights::{GpuLight, LIGHT_COMBAT, fight_kind};
+use crate::model_spawn::{Batch, SpawnModels};
 use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
 use crate::script_fx::Loaded;
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
-use crate::spawn::{ModelAssets, Spawner};
 use crate::transforms::Transforms;
 
 /// How fast a tracer is drawn flying (metres a second): a disruptor's
@@ -417,7 +417,7 @@ fn spawn(
         Option<Res<crate::weapon_sounds::WeaponSounds>>,
     ),
     roots: Query<Entity, With<SceneRoot>>,
-    mut assets: ModelAssets,
+    mut models: crate::render_hub::ModelSpawning,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut commands: Commands,
 ) {
@@ -480,18 +480,14 @@ fn spawn(
         if more == 0 {
             continue;
         }
-        let (images, stores) = assets.split();
         let mut spawning = Spawning {
-            spawner: Spawner::sharing(
-                &read.textures,
+            spawner: models.spawner(
+                (&read.textures, Some(&scene.0.images)),
                 scene.0.area_light(),
-                images,
-                &scene.0.images,
+                Batch::default(),
             ),
-            stores,
             hazes: &mut hazes,
             textures: &read.textures,
-            area: scene.0.area_light(),
             lit: scene.0.lit,
             root,
             // Each batch's emitters seeded on from the copies before it.

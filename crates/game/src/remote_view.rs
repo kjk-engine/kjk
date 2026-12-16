@@ -30,12 +30,13 @@ use sim::remote::{KIT_BOLT, KIT_DART, KIT_SONIC, Remote};
 use crate::blaster_view::{BlasterShots, Tracer};
 use crate::fx_model::{Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
+use crate::model_spawn::Batch;
 use crate::play_view::OwnRemote;
 use crate::scene::{SceneContent, SceneRoot};
 use crate::script_fx::{HookVisual, HookVisuals, Loaded, Place, Read};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
 use crate::sound::{Cue, Cues};
-use crate::spawn::{ModelAssets, Spawner};
+use crate::spawn::ModelAssets;
 use crate::weapon_sounds::WeaponSounds;
 
 const UNIT: f32 = collision::UNIT;
@@ -219,13 +220,16 @@ fn draw(
             if view.live.contains_key(seat) {
                 continue;
             }
-            let (images, stores) = assets.split();
             let mut spawning = Spawning {
-                spawner: Spawner::sharing(textures, scene.0.area_light(), images, &scene.0.images),
-                stores,
+                spawner: crate::render_hub::batch_spawner(
+                    &mut assets,
+                    (textures, Some(&scene.0.images)),
+                    scene.0.area_light(),
+                    Batch::default(),
+                    None,
+                ),
                 hazes: &mut hazes,
                 textures,
-                area: scene.0.area_light(),
                 lit: scene.0.lit,
                 root,
                 seed: u32::from(seat.0) | 1,
