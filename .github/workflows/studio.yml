@@ -89,7 +89,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
 
       - name: clippy
-        run: cargo clippy -p studio -p studio_core -p level_data -p map_build --all-targets -- -D warnings
+        run: cargo clippy -p studio -p kjk_studio -p studio_core -p level_data -p map_build --all-targets -- -D warnings
 
       - name: studio_editor tests
         run: cargo test --release -p approved_tests --test suite -- "studio_editor::"
