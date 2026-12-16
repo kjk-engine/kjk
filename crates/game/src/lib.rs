@@ -122,6 +122,7 @@ mod gait;
 pub mod gait_probes;
 pub mod going_view;
 mod gpu_load;
+pub mod gpu_particles;
 pub mod graphics_guard;
 pub mod grapple_view;
 pub mod grass_blades;

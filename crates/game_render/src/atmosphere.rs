@@ -716,6 +716,7 @@ impl Plugin for WeatherAndFogPlugin {
             crate::rain_splashes::RainSplashesPlugin,
             crate::rain_fall::RainFallPlugin,
             crate::rain_runoff::RainRunoffPlugin,
+            crate::gpu_particles::GpuParticlesPlugin,
         ))
         .init_resource::<AtmosphereAssets>()
         .add_systems(

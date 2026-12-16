@@ -28,6 +28,7 @@ pub use legacy_blend::probes as legacy_blend_probes;
 pub(crate) mod lookdev;
 mod loose_sim;
 mod made_view;
+pub mod gpu_particles;
 pub mod material;
 mod menu_offers;
 mod motion_proxy;
