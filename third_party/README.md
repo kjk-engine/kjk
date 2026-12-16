@@ -180,7 +180,7 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    tests of this patch are in `declarations.rs`
    (`cargo test -p bevy_shader --lib`).
 
-8. `bevy_shader/src/lookdev.rs` (new), with its cargo feature `lookdev`
+9. `bevy_shader/src/lookdev.rs` (new), with its cargo feature `lookdev`
    and a call in `ShaderResolver::resolve_source` (`shader_cache.rs`):
    the rewrites of the main shader's text in kjk's look-dev builds, which
    the game's `disk-shaders` feature turns on. When the program has set
