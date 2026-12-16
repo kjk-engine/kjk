@@ -80,12 +80,13 @@ fn combat(
             continue;
         };
         // A character first seen has seen its ring already.
-        let before = *seen.entry(entity.id).or_insert(fighter.next_event);
-        let fresh = fighter.next_event.wrapping_sub(before);
+        let before = seen
+            .insert(entity.id, fighter.next_event)
+            .unwrap_or(fighter.next_event);
+        let fresh = crate::cast::events_since(fighter.next_event, before);
         if fresh == 0 {
             continue;
         }
-        seen.insert(entity.id, fighter.next_event);
         let mut events: Vec<_> = fighter
             .events
             .iter()

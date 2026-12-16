@@ -107,11 +107,40 @@ pub struct Told {
 #[derive(Resource, Default)]
 pub struct SummaryHold(pub bool);
 
-/// What was last seen (where and when: a load or another module starts
-/// over), the summary gathering, the HUD's icons lit, and the summaries up.
+/// Where and when the last snapshot seen was taken: its module, its tick
+/// and the sim's clock (ms).
+struct Look {
+    module: Option<String>,
+    tick: u64,
+    time_ms: u64,
+}
+
+impl Look {
+    fn of(snapshot: &sim::Snapshot) -> Look {
+        Look {
+            module: snapshot.place.as_ref().map(|place| place.module.clone()),
+            tick: snapshot.tick,
+            time_ms: snapshot.time_ms,
+        }
+    }
+
+    /// Whether `next` goes on in the same world as this look. Within one
+    /// world the module stays, and neither the tick nor the clock goes
+    /// back. Another module is a new world. So is a save loaded from the
+    /// menu, whose ticks start from the save's. A save loaded in place
+    /// (the host's Load after the party fell, or a load during play:
+    /// `sim_host::ReloadRequest`) numbers its ticks on from the world
+    /// before, but its clock goes back to the save's.
+    fn goes_on(&self, next: &Look) -> bool {
+        next.module == self.module && next.tick >= self.tick && next.time_ms >= self.time_ms
+    }
+}
+
+/// What was last seen (where and when: a new world starts over, `Look`),
+/// the summary gathering, the HUD's icons lit, and the summaries up.
 #[derive(Resource, Default)]
 pub struct Seen {
-    at: Option<(Option<String>, u64)>,
+    at: Option<Look>,
     journal: Option<Vec<(String, i32)>>,
     status_ms: Option<u64>,
     gathering: Summary,
@@ -219,6 +248,67 @@ pub fn summary_option_probes() -> sim::probe::Checks {
             check(unset && !off, format!("unset {unset}, false {off}")),
         ),
     ]
+}
+
+impl Seen {
+    /// Takes `snapshot` as the last one seen, and says whether it goes on
+    /// in the same world as the one before (`Look::goes_on`). In a new
+    /// world, the journal is read afresh and every status in the snapshot
+    /// counts as new, as the statuses of a module's first steps are.
+    fn look(&mut self, snapshot: &sim::Snapshot) -> bool {
+        let look = Look::of(snapshot);
+        let went_on = self.at.as_ref().is_some_and(|at| at.goes_on(&look));
+        self.at = Some(look);
+        if !went_on {
+            self.journal = None;
+            self.status_ms = None;
+        }
+        went_on
+    }
+
+    /// Adds the statuses of `progress` not seen yet to the summary
+    /// gathering. A status is new when it came later on the sim's clock
+    /// than every status seen before it in this world.
+    fn gather(&mut self, progress: &sim::Progress) {
+        let after = self.status_ms;
+        for status in &progress.statuses {
+            if after.is_none_or(|after| status.at_ms > after) {
+                self.gathering.add(&status.kind);
+                self.status_ms = self.status_ms.max(Some(status.at_ms));
+            }
+        }
+    }
+}
+
+/// The status summary across a co-op party's fall and the host's Load in
+/// place (`sim::coop_talk::fall_and_reload`). The host's character takes a
+/// story reply that moves its alignment to the dark side, the party falls,
+/// and the host loads its save in place. The reloaded world's ticks go on,
+/// but its clock goes back to the save's. The same reply taken again must
+/// tell "Dark Side Points Gained" again (`kjk sim probes --only "status
+/// summary after a load"`).
+#[cfg(feature = "probes")]
+pub fn reload_probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    let gathered = sim::coop_talk::fall_and_reload().map(|snapshots| {
+        let mut seen = Seen::default();
+        snapshots.map(|snapshot| {
+            seen.look(&snapshot);
+            seen.gather(&snapshot.progress);
+            std::mem::take(&mut seen.gathering).dark
+        })
+    });
+    vec![(
+        "the dark side points of a reply taken again after a load in place are told",
+        gathered.and_then(|dark| {
+            check(
+                dark == [true, false, false, true],
+                format!(
+                    "\"Dark Side Points Gained\" gathered at the first reply, the fall, the load and the reply after the load: {dark:?}"
+                ),
+            )
+        }),
+    )]
 }
 
 /// The start of a datapad's `words` on one line: up to `EXCERPT` letters,
@@ -430,17 +520,9 @@ pub(crate) fn marks(
     let snapshot = presented.0.current();
     let progress = &snapshot.progress;
     let library = swap.as_ref().and_then(|swap| swap.level.scripts());
-    let module = snapshot.place.as_ref().map(|place| place.module.clone());
-    let went_on = seen
-        .at
-        .as_ref()
-        .is_some_and(|(was, tick)| *was == module && snapshot.tick >= *tick);
-    seen.at = Some((module, snapshot.tick));
-    // The statuses not seen yet: on a first look (a module's clock starts
-    // over), every one there, raised in its first steps.
-    if !went_on {
-        seen.journal = None;
-        seen.status_ms = None;
+    // The statuses not seen yet: on a first look at a new world, every one
+    // there, raised in its first steps.
+    if !seen.look(snapshot) {
         seen.seen_datapads = snapshot.goods.seen_templates.clone();
         // On the very first tick of a legacy save before `seed_seen_datapads`
         // runs, also record any datapad currently carried by the party.
@@ -469,13 +551,7 @@ pub(crate) fn marks(
         };
         seen.up.push(Up::new(view, now));
     }
-    let after = seen.status_ms;
-    for status in progress.statuses.iter() {
-        if after.is_none_or(|after| status.at_ms > after) {
-            seen.gathering.add(&status.kind);
-            seen.status_ms = seen.status_ms.max(Some(status.at_ms));
-        }
-    }
+    seen.gather(progress);
     if let (Some(before), Some(assets)) = (&seen.journal, ui.assets.as_ref()) {
         // The player's tokens are filled in, as the journal's are
         // ("Journal Updated: Rescue <FullName>" in KOTOR 2).

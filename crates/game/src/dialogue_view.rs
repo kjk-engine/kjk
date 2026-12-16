@@ -101,7 +101,10 @@ pub(crate) fn reads(key: KeyCode) -> bool {
 /// (`sim_host::Controls` takes it); in a session of more than one seat,
 /// the reply last pointed at, the line last answered (a line is its
 /// conversation and when it was shown), which takes no more, and the
-/// line's replies this player only points at (`host_only`).
+/// line's replies this player only points at (`host_only`). The lines are
+/// forgotten when no conversation shows. A save loaded in place numbers
+/// its conversations and sets its clock back to the save's, so a line
+/// remembered from before the load could match a new one.
 #[derive(Resource, Default)]
 pub struct ReplyInput {
     pub active: bool,
@@ -1356,6 +1359,9 @@ fn answer(
         if !active {
             input.line = None;
             input.skipped = None;
+            input.pointed = None;
+            input.answered = None;
+            input.host_only = None;
         }
         // A conversation that ends while ReShade's overlay is open leaves the
         // cursor free. `grab_cursor` takes it again once the overlay closes.
