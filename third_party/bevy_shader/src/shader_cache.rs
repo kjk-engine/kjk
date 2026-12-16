@@ -686,7 +686,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
 
     /// Inserts a shader module compiled by `PreparedShader::finish` if the
     /// shader has not been replaced or removed since `prepare_uncached` ran.
-    /// Returns `Err(ShaderImportNotYetAvailable)` on a generation mismatch so
+    /// Returns `Err(LinkOvertaken)` on a generation mismatch so
     /// the caller re-queues compilation against the fresh shader source.
     pub fn insert_compiled_checked(
         &mut self,
@@ -702,7 +702,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         }
         let current_generation = self.data.get(&id).map_or(0, |data| data.generation);
         if current_generation != expected_generation {
-            return Err(ShaderCacheError::ShaderImportNotYetAvailable);
+            return Err(ShaderCacheError::LinkOvertaken);
         }
         Ok(self.insert_compiled(pipeline, id, shader_defs, module, dependencies))
     }
@@ -1037,6 +1037,10 @@ pub enum ShaderCacheError {
     ProcessShaderError(String),
     #[error("Shader import not yet available.")]
     ShaderImportNotYetAvailable,
+    /// kjk: an edit replaced a shader while a link of it was made, so the
+    /// link was refused and is made again (`insert_compiled_checked`).
+    #[error("An edit overtook the shader's link, which is made again.")]
+    LinkOvertaken,
     #[error("Could not create shader module: {0}")]
     CreateShaderModule(String),
     /// kjk: the driver refused a pipeline (`PipelineCache`'s

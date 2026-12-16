@@ -1105,7 +1105,8 @@ impl PipelineCache {
             CachedPipelineState::Err(err) => match err {
                 // Retry
                 ShaderCacheError::ShaderNotLoaded(_)
-                | ShaderCacheError::ShaderImportNotYetAvailable => {
+                | ShaderCacheError::ShaderImportNotYetAvailable
+                | ShaderCacheError::LinkOvertaken => {
                     bevy_log::debug!("retry processing pipeline {id}: {err}");
                     cached_pipeline.state = CachedPipelineState::Queued;
                 }
@@ -1171,7 +1172,11 @@ impl PipelineCache {
         let pipelines = &self.pipelines;
         let step = reload_report::Reload::follow(&mut self.reload, |id| {
             match pipelines[id].state {
-                CachedPipelineState::Queued | CachedPipelineState::Creating(_) => {
+                // A link that an edit overtook is made again at once: the
+                // pipeline does not wait for a shader.
+                CachedPipelineState::Queued
+                | CachedPipelineState::Creating(_)
+                | CachedPipelineState::Err(ShaderCacheError::LinkOvertaken) => {
                     reload_report::Progress::Creating
                 }
                 CachedPipelineState::Err(
