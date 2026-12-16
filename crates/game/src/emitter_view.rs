@@ -157,7 +157,7 @@ pub(crate) fn step(
             for particle in &drawn.stream.particles {
                 quad(&mut batch, drawn, particle, eye);
             }
-            let aabb = crate::legacy_blend::aabb_from_positions(&batch.positions);
+            let aabb = crate::passes::aabb_from_positions(&batch.positions);
             if let Ok((mut vis, mut box_aabb)) = bounds.get_mut(drawn.entity) {
                 match aabb {
                     Some(aabb) => {

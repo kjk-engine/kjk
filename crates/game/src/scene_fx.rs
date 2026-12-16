@@ -165,7 +165,7 @@ impl ShaderMeshes {
                     Visibility::Hidden,
                     Aabb::default(),
                     NoAutoAabb,
-                    crate::legacy_blend::DynamicLegacyBounds::Empty,
+                    crate::passes::DynamicLegacyBounds::Empty,
                 ))
                 .id();
             shaders.insert(name.clone(), (entity, list, Look { blend, strip }));
@@ -195,7 +195,7 @@ impl ShaderMeshes {
         vis: &mut Query<(
             &mut Visibility,
             &mut Aabb,
-            &mut crate::legacy_blend::DynamicLegacyBounds,
+            &mut crate::passes::DynamicLegacyBounds,
         )>,
     ) {
         let (meshes, buffers, materials) = assets;
@@ -206,15 +206,15 @@ impl ShaderMeshes {
                 continue;
             }
             let bounds = if empty {
-                crate::legacy_blend::DynamicLegacyBounds::Empty
+                crate::passes::DynamicLegacyBounds::Empty
             } else {
-                crate::legacy_blend::aabb_from_positions(&batch.positions).map_or(
-                    crate::legacy_blend::DynamicLegacyBounds::Unbounded,
-                    crate::legacy_blend::DynamicLegacyBounds::Box,
+                crate::passes::aabb_from_positions(&batch.positions).map_or(
+                    crate::passes::DynamicLegacyBounds::Unbounded,
+                    crate::passes::DynamicLegacyBounds::Box,
                 )
             };
             let next_aabb = match bounds {
-                crate::legacy_blend::DynamicLegacyBounds::Box(aabb) => aabb,
+                crate::passes::DynamicLegacyBounds::Box(aabb) => aabb,
                 _ => Aabb::default(),
             };
             let next_vis = if empty {
@@ -326,7 +326,7 @@ pub fn spawn(
                 Visibility::Hidden,
                 Aabb::default(),
                 NoAutoAabb,
-                crate::legacy_blend::DynamicLegacyBounds::Empty,
+                crate::passes::DynamicLegacyBounds::Empty,
                 SceneEntity,
             ))
             .id();
@@ -617,7 +617,7 @@ fn draw_effects(
     mut shader_vis: Query<(
         &mut Visibility,
         &mut Aabb,
-        &mut crate::legacy_blend::DynamicLegacyBounds,
+        &mut crate::passes::DynamicLegacyBounds,
     )>,
 ) {
     let Some(mut drawn) = drawn else { return };

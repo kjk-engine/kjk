@@ -659,7 +659,7 @@ fn draw(
         Query<(
             &mut Visibility,
             &mut bevy::camera::primitives::Aabb,
-            &mut crate::legacy_blend::DynamicLegacyBounds,
+            &mut crate::passes::DynamicLegacyBounds,
         )>,
     ),
     mut facts: ResMut<DumpFacts>,

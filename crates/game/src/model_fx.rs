@@ -2173,7 +2173,7 @@ pub(crate) fn sprays(
                     Transform::IDENTITY,
                     Visibility::Hidden,
                     NoFrustumCulling,
-                    crate::legacy_blend::DynamicLegacyBounds::Unbounded,
+                    crate::passes::DynamicLegacyBounds::Unbounded,
                 ))
                 .id();
             if e.distorts() {

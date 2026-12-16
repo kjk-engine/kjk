@@ -717,3 +717,41 @@ pub fn probes() -> sim::probe::Checks {
         ),
     ]
 }
+
+/// The options' Effects Quality (`settings`, `display.effects`).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EffectsQuality {
+    /// Particles are drawn into a texture of half the frame's width and
+    /// height.
+    Low,
+    /// Particles are drawn at the frame's own size.
+    #[default]
+    High,
+}
+
+impl EffectsQuality {
+    /// The quality named by a value from the settings file.
+    pub fn named(value: &str) -> EffectsQuality {
+        match value {
+            "low" => EffectsQuality::Low,
+            _ => EffectsQuality::High,
+        }
+    }
+
+    /// Its value in the settings file.
+    pub fn name(self) -> &'static str {
+        match self {
+            EffectsQuality::Low => "low",
+            EffectsQuality::High => "high",
+        }
+    }
+
+    /// How many of the frame's pixels a particle's quad is drawn over: a
+    /// quarter at Low.
+    pub fn pixel_part(self) -> f64 {
+        match self {
+            EffectsQuality::Low => 0.25,
+            EffectsQuality::High => 1.0,
+        }
+    }
+}

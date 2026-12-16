@@ -2847,9 +2847,9 @@ impl Settings {
 
     /// Whether particles are drawn at the frame's size or half of it (the
     /// options' Effects Quality).
-    pub fn effects(&self) -> crate::effects_quality::EffectsQuality {
+    pub fn effects(&self) -> crate::visual_settings::EffectsQuality {
         let value = self.values.get(EFFECTS);
-        crate::effects_quality::EffectsQuality::named(value.map_or("high", String::as_str))
+        crate::visual_settings::EffectsQuality::named(value.map_or("high", String::as_str))
     }
 
     /// Live reactive visual settings built from the saved values without env overrides.
@@ -3779,7 +3779,7 @@ pub(crate) fn apply(
     (mut shadows, mut lighting, mut effects, mut duel): (
         ResMut<crate::shadows::ShadowSettings>,
         ResMut<crate::rolloff::LightingMode>,
-        ResMut<crate::effects_quality::EffectsQuality>,
+        ResMut<crate::visual_settings::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
     (mut occlusion, mut cloth, ui): (

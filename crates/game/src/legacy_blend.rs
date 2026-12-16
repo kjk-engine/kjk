@@ -41,6 +41,9 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::passes::{
+    DynamicLegacyBounds, LegacyBlendDrawn, LegacyTransparencyMasks, LinearLegacyBlend,
+};
 use crate::shader_checks::load_internal_asset;
 use bevy::asset::uuid_handle;
 use bevy::camera::primitives::Aabb;
@@ -53,7 +56,7 @@ use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::render_phase::{SortedRenderPhase, ViewSortedRenderPhases};
 use bevy::render::render_resource::binding_types::{texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
@@ -79,78 +82,6 @@ const TARGET_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// The most half runs (see the module docs) a frame draws.
 const MAX_HALF_RUNS: usize = 4;
-
-/// Marks a single-sample linear HDR scene camera that routes legacy
-/// non-depth-writing transparents through the two-texture composite pass.
-#[derive(Component, ExtractComponent, Clone, Copy)]
-#[extract_app(bevy::render::RenderApp)]
-pub(crate) struct LinearLegacyBlend;
-
-/// Optional tight local-space bounds for dynamic `NoFrustumCulling` meshes
-/// (`QuadList`, particle sprays, saber trails).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum DynamicLegacyBounds {
-    /// Bounds are not tracked; conservatively treat as full viewport.
-    #[default]
-    Unbounded,
-    /// Mesh holds no visible triangles this frame and contributes nothing.
-    Empty,
-    /// Mesh stays within this local-space AABB.
-    Box(Aabb),
-}
-
-/// Computes an `Aabb` enclosing `positions`, or `None` when empty.
-pub(crate) fn aabb_from_positions(positions: &[[f32; 3]]) -> Option<Aabb> {
-    let first = *positions.first()?;
-    let mut low = Vec3::from_array(first);
-    let mut high = low;
-    for &p in &positions[1..] {
-        let v = Vec3::from_array(p);
-        low = low.min(v);
-        high = high.max(v);
-    }
-    Some(Aabb::from_min_max(low, high))
-}
-
-/// System set grouping `legacy_blend` pass execution before `heat_haze` gives back.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct LegacyBlendDrawn;
-
-/// Exact render-resolution coverage mask (`R8Unorm`, `ViewTarget` extent) of
-/// legacy non-depth-writing transparents drawn this frame, published for
-/// temporal upscalers (FSR 3.1 `transparency_and_composition`).
-///
-/// Absent for a view on frames where no legacy transparents were drawn, so
-/// callers fall back to a zero mask at zero bandwidth cost.
-#[derive(Resource, Default)]
-pub(crate) struct LegacyTransparencyMasks(
-    std::sync::Mutex<HashMap<RetainedViewEntity, bevy::render::render_resource::Texture>>,
-);
-
-impl LegacyTransparencyMasks {
-    fn clear_view(&self, key: RetainedViewEntity) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(&key);
-    }
-
-    fn set_view(&self, key: RetainedViewEntity, tex: bevy::render::render_resource::Texture) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .insert(key, tex);
-    }
-
-    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
-    pub(crate) fn get(&self, key: RetainedViewEntity) -> Option<wgpu::Texture> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .get(&key)
-            .map(|t| wgpu::Texture::clone(t))
-    }
-}
 
 pub(crate) struct LegacyBlendPlugin;
 

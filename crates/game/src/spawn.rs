@@ -2523,7 +2523,7 @@ impl<'t> Spawner<'t> {
                             Visibility::Hidden,
                             bevy::camera::primitives::Aabb::default(),
                             bevy::camera::visibility::NoAutoAabb,
-                            crate::legacy_blend::DynamicLegacyBounds::Empty,
+                            crate::passes::DynamicLegacyBounds::Empty,
                         ))
                         .id();
                     glow_entities.push(id);
@@ -2538,7 +2538,7 @@ impl<'t> Spawner<'t> {
                                 Visibility::Hidden,
                                 UNIT_BOX,
                                 bevy::camera::visibility::NoAutoAabb,
-                                crate::legacy_blend::DynamicLegacyBounds::Empty,
+                                crate::passes::DynamicLegacyBounds::Empty,
                             ))
                             .id();
                         capsule_parts.push(CapsulePart {
@@ -2557,7 +2557,7 @@ impl<'t> Spawner<'t> {
                             Visibility::Hidden,
                             bevy::camera::primitives::Aabb::default(),
                             bevy::camera::visibility::NoAutoAabb,
-                            crate::legacy_blend::DynamicLegacyBounds::Empty,
+                            crate::passes::DynamicLegacyBounds::Empty,
                         ))
                         .id();
                     trail_entities.push(id);
@@ -4084,7 +4084,7 @@ fn draw_blades(
     mut blades: Query<&mut Blade>,
     lives: Res<LiveBlades>,
     mut drawn: ResMut<DrawnBlades>,
-    transforms: Query<&GlobalTransform, Without<crate::legacy_blend::DynamicLegacyBounds>>,
+    transforms: Query<&GlobalTransform, Without<crate::passes::DynamicLegacyBounds>>,
     cameras: Query<&GlobalTransform, With<FlyCamera>>,
     mut stores: crate::model_fx::SprayStores,
     mut part_vis: Query<
@@ -4093,7 +4093,7 @@ fn draw_blades(
             &mut Transform,
             &mut GlobalTransform,
             &mut bevy::camera::primitives::Aabb,
-            &mut crate::legacy_blend::DynamicLegacyBounds,
+            &mut crate::passes::DynamicLegacyBounds,
         ),
         Without<FlyCamera>,
     >,
@@ -4194,10 +4194,8 @@ fn draw_blades(
                 let mut trail = trail.unwrap_or(Quads::EMPTY);
                 let mut core = core.unwrap_or(Quads::EMPTY);
                 let (trail_mid, trail_bounds) = if empty {
-                    (Vec3::ZERO, crate::legacy_blend::DynamicLegacyBounds::Empty)
-                } else if let Some(aabb) =
-                    crate::legacy_blend::aabb_from_positions(&trail.positions)
-                {
+                    (Vec3::ZERO, crate::passes::DynamicLegacyBounds::Empty)
+                } else if let Some(aabb) = crate::passes::aabb_from_positions(&trail.positions) {
                     let mid = Vec3::from(aabb.center);
                     for p in &mut trail.positions {
                         *p = (Vec3::from_array(*p) - mid).to_array();
@@ -4207,18 +4205,13 @@ fn draw_blades(
                     }
                     (
                         mid,
-                        crate::legacy_blend::DynamicLegacyBounds::Box(
-                            bevy::camera::primitives::Aabb {
-                                center: Vec3::ZERO.into(),
-                                half_extents: aabb.half_extents,
-                            },
-                        ),
+                        crate::passes::DynamicLegacyBounds::Box(bevy::camera::primitives::Aabb {
+                            center: Vec3::ZERO.into(),
+                            half_extents: aabb.half_extents,
+                        }),
                     )
                 } else {
-                    (
-                        Vec3::ZERO,
-                        crate::legacy_blend::DynamicLegacyBounds::Unbounded,
-                    )
+                    (Vec3::ZERO, crate::passes::DynamicLegacyBounds::Unbounded)
                 };
                 let trail_vis = if empty {
                     Visibility::Hidden
@@ -4228,7 +4221,7 @@ fn draw_blades(
                 let trail_xf = Transform::from_translation(trail_mid);
                 let trail_gxf = GlobalTransform::from_translation(trail_mid);
                 let trail_aabb = match trail_bounds {
-                    crate::legacy_blend::DynamicLegacyBounds::Box(aabb) => aabb,
+                    crate::passes::DynamicLegacyBounds::Box(aabb) => aabb,
                     _ => Default::default(),
                 };
                 for &entity in &blade.trail_entities {
@@ -4270,7 +4263,7 @@ fn draw_blades(
                         xf.set_if_neq(Transform::IDENTITY);
                         gxf.set_if_neq(GlobalTransform::IDENTITY);
                         aabb.set_if_neq(Default::default());
-                        bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Empty);
+                        bounds.set_if_neq(crate::passes::DynamicLegacyBounds::Empty);
                     }
                 }
                 blade.glow_empty = true;
@@ -4282,14 +4275,13 @@ fn draw_blades(
         let start = origin + dir * length;
         let mid = (origin + start) * 0.5;
         let pad = Vec3::splat((blade.radius.max(6.0) * 1.5) * unit);
-        let blade_bounds = crate::legacy_blend::DynamicLegacyBounds::Box(
-            bevy::camera::primitives::Aabb::from_min_max(
+        let blade_bounds =
+            crate::passes::DynamicLegacyBounds::Box(bevy::camera::primitives::Aabb::from_min_max(
                 (origin.min(start) - pad) - mid,
                 (origin.max(start) + pad) - mid,
-            ),
-        );
+            ));
         let blade_aabb = match blade_bounds {
-            crate::legacy_blend::DynamicLegacyBounds::Box(aabb) => aabb,
+            crate::passes::DynamicLegacyBounds::Box(aabb) => aabb,
             _ => Default::default(),
         };
         let blade_xf = Transform::from_translation(mid);
@@ -4357,7 +4349,7 @@ fn draw_blades(
                     xf.set_if_neq(placed);
                     gxf.set_if_neq(GlobalTransform::from(placed));
                     aabb.set_if_neq(UNIT_BOX);
-                    bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Box(UNIT_BOX));
+                    bounds.set_if_neq(crate::passes::DynamicLegacyBounds::Box(UNIT_BOX));
                 }
                 if capsules
                     .get(&tube.material)

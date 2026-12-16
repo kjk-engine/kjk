@@ -33,3 +33,92 @@ pub struct RtDirectEnabled;
 #[derive(Component, ExtractComponent, Clone, Copy)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct RtGiEnabled;
+
+/// System set grouping `legacy_blend` pass execution before `heat_haze` gives back.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct LegacyBlendDrawn;
+
+/// Marks a single-sample linear HDR scene camera that routes legacy
+/// non-depth-writing transparents through the two-texture composite pass.
+#[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
+pub(crate) struct LinearLegacyBlend;
+
+/// Optional tight local-space bounds for dynamic `NoFrustumCulling` meshes
+/// (`QuadList`, particle sprays, saber trails).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum DynamicLegacyBounds {
+    /// Bounds are not tracked; conservatively treat as full viewport.
+    #[default]
+    Unbounded,
+    /// Mesh holds no visible triangles this frame and contributes nothing.
+    Empty,
+    /// Mesh stays within this local-space AABB.
+    Box(bevy::camera::primitives::Aabb),
+}
+
+/// Computes an `Aabb` enclosing `positions`, or `None` when empty.
+pub(crate) fn aabb_from_positions(
+    positions: &[[f32; 3]],
+) -> Option<bevy::camera::primitives::Aabb> {
+    let first = *positions.first()?;
+    let mut low = Vec3::from_array(first);
+    let mut high = low;
+    for &p in &positions[1..] {
+        let v = Vec3::from_array(p);
+        low = low.min(v);
+        high = high.max(v);
+    }
+    Some(bevy::camera::primitives::Aabb::from_min_max(low, high))
+}
+
+/// The systems that draw the particles at half size and lay them over the
+/// frame. The distortions drawn after the transparent pass (`heat_haze`)
+/// come after them, as they came after the particles before.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ParticlesDrawn;
+
+/// Exact render-resolution coverage mask (`R8Unorm`, `ViewTarget` extent) of
+/// legacy non-depth-writing transparents drawn this frame, published for
+/// temporal upscalers (FSR 3.1 `transparency_and_composition`).
+///
+/// Absent for a view on frames where no legacy transparents were drawn, so
+/// callers fall back to a zero mask at zero bandwidth cost.
+#[derive(Resource, Default)]
+pub(crate) struct LegacyTransparencyMasks(
+    std::sync::Mutex<
+        std::collections::HashMap<
+            bevy::render::view::RetainedViewEntity,
+            bevy::render::render_resource::Texture,
+        >,
+    >,
+);
+
+impl LegacyTransparencyMasks {
+    pub(crate) fn clear_view(&self, key: bevy::render::view::RetainedViewEntity) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&key);
+    }
+
+    pub(crate) fn set_view(
+        &self,
+        key: bevy::render::view::RetainedViewEntity,
+        tex: bevy::render::render_resource::Texture,
+    ) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(key, tex);
+    }
+
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub(crate) fn get(&self, key: bevy::render::view::RetainedViewEntity) -> Option<wgpu::Texture> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&key)
+            .map(|t| wgpu::Texture::clone(t))
+    }
+}

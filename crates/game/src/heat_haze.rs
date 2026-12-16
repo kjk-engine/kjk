@@ -143,8 +143,8 @@ impl Plugin for HeatHazePlugin {
                         .before(main_transmissive_pass_3d),
                     give_back
                         .after(main_transparent_pass_3d)
-                        .after(crate::effects_quality::ParticlesDrawn)
-                        .after(crate::legacy_blend::LegacyBlendDrawn),
+                        .after(crate::passes::ParticlesDrawn)
+                        .after(crate::passes::LegacyBlendDrawn),
                     draw_after_transparent.after(give_back),
                 )
                     .in_set(Core3dSystems::MainPass),

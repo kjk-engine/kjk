@@ -1812,7 +1812,7 @@ fn view_samples(
 /// texture over the view then reads each of the view's pixels once more.
 fn particle_facts(
     scenes: Res<GuiScenes>,
-    quality: Option<Res<crate::effects_quality::EffectsQuality>>,
+    quality: Option<Res<crate::visual_settings::EffectsQuality>>,
     cameras: Query<(&Camera, &GlobalTransform, &Msaa)>,
     roots: Query<&crate::emitter_view::Emitters>,
     meshes: Res<Assets<Mesh>>,

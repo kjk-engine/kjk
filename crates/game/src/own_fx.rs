@@ -612,7 +612,7 @@ fn draw(
     cameras: Query<(Entity, &Projection, Option<&Camera>, Option<&MipBias>), SceneCamera>,
     mut visibility: Query<(
         &mut Visibility,
-        Option<&mut crate::legacy_blend::DynamicLegacyBounds>,
+        Option<&mut crate::passes::DynamicLegacyBounds>,
         Option<&mut Aabb>,
         Has<NoFrustumCulling>,
         Has<NoAutoAabb>,
@@ -824,11 +824,11 @@ fn draw(
             .bounds
             .map(|(low, high)| Aabb::from_min_max(low - CULL_MARGIN, high + CULL_MARGIN));
         let next_bounds = if drawn == Visibility::Hidden {
-            crate::legacy_blend::DynamicLegacyBounds::Empty
+            crate::passes::DynamicLegacyBounds::Empty
         } else if let Some(aabb) = spray_aabb {
-            crate::legacy_blend::DynamicLegacyBounds::Box(aabb)
+            crate::passes::DynamicLegacyBounds::Box(aabb)
         } else {
-            crate::legacy_blend::DynamicLegacyBounds::Unbounded
+            crate::passes::DynamicLegacyBounds::Unbounded
         };
         if let Ok((mut vis, dyn_bounds, mut existing_aabb, has_no_cull, has_no_auto)) =
             visibility.get_mut(one.spray.entity)

@@ -46,9 +46,9 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 use bevy_post_process::bloom::{Bloom, BloomCompositeMode, BloomPlugin, BloomPrefilter};
 
-use crate::legacy_blend::LinearLegacyBlend;
 use crate::lifecycle_view::SceneCamera;
 use crate::lights::AreaLights;
+use crate::passes::LinearLegacyBlend;
 use crate::pipelines::Compiled;
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use crate::render_options::{
