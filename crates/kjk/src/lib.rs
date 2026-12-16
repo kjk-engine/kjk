@@ -45,6 +45,7 @@ pub mod probes;
 mod report_verbs;
 mod resources;
 pub mod rig_measure;
+mod rock_seams_cli;
 mod room_export;
 mod rules_page;
 mod run_folder;
@@ -601,6 +602,25 @@ enum Command {
         /// The mod folder to write `surface/shapes/` into
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+    },
+    /// List the seams of a module's rock walls, where one rock wall mesh
+    /// ends against another, longest first, each with a camera that looks
+    /// at it. Give the mods with `--profile`. Opens no window.
+    RockSeams {
+        /// Module, e.g. 402dxn
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// Write the cameras to this file, one line "name x y z yaw pitch"
+        #[arg(long)]
+        cams: Option<std::path::PathBuf>,
+        /// The most seams listed
+        #[arg(long, default_value_t = 12)]
+        most: usize,
+        /// Only the seams within R metres of X Y Z: four numbers
+        #[arg(long, num_args = 4, value_names = ["X", "Y", "Z", "R"], allow_negative_numbers = true)]
+        near: Option<Vec<f32>>,
     },
     /// Write placeable and door models as `.glb` files, to make a mod's
     /// `models/<model>.glb` replacements from. Opens no window.
@@ -1964,6 +1984,26 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 (&game, &module),
                 profile.as_deref(),
                 out.as_deref(),
+            )
+        }
+        Some(Command::RockSeams {
+            module,
+            game,
+            cams,
+            most,
+            near,
+        }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            rock_seams_cli::run(
+                &discover(),
+                (&game, &module),
+                profile.as_deref(),
+                cams.as_deref(),
+                most,
+                near.map(|n| (bevy::math::Vec3::new(n[0], n[1], n[2]), n[3])),
             )
         }
         Some(Command::ExportModel {
