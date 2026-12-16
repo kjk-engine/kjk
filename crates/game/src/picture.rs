@@ -10,7 +10,11 @@
 //! temporal anti-aliasing gather its history at the camera. While pipelines
 //! are still compiling, as during a shader reload whose last pipelines draw
 //! meanwhile, the view is not ready, for at most `PictureWait`'s longest
-//! compile. A picture also waits while a redo runs (`redo`). The file is
+//! compile. A picture also waits while a redo runs (`redo`). A picture
+//! asked while a warm-up runs holds the scene's clock (`Time<Virtual>`)
+//! until the warm-up is done, so that it shows the same moment of the
+//! scene's animation in every run, however many frames the warm-up took.
+//! The file is
 //! written on a worker thread
 //! (`console::Pictures::writer`). A picture taken because a wait ran out
 //! carries a note that says so (`console::Outcome::note`).
@@ -40,11 +44,28 @@ impl Plugin for PicturePlugin {
         // The system holds the images for writing, so it runs only while a
         // picture is asked, and other systems that use the images run beside
         // it the rest of the time.
-        app.add_systems(
+        app.init_resource::<HeldClock>().add_systems(
             Update,
-            take.after(console::ConsoleQueue)
-                .run_if(|pictures: Res<Pictures>| pictures.next().is_some()),
+            (
+                take.after(console::ConsoleQueue)
+                    .run_if(|pictures: Res<Pictures>| pictures.next().is_some()),
+                release_clock.run_if(|pictures: Res<Pictures>| pictures.next().is_none()),
+            ),
         );
+    }
+}
+
+/// Whether a picture holds the scene's clock while a warm-up runs
+/// (`take`).
+#[derive(Resource, Default)]
+struct HeldClock(bool);
+
+/// Lets the scene's clock go on when no picture is asked any more while it
+/// is held.
+fn release_clock(mut held: ResMut<HeldClock>, mut time: ResMut<Time<Virtual>>) {
+    if held.0 {
+        time.unpause();
+        held.0 = false;
     }
 }
 
@@ -99,6 +120,7 @@ fn take(
     (warmup, compiled, redos): Waits<'_>,
     mut images: ResMut<Assets<Image>>,
     clock: Res<GameClock>,
+    (mut time, mut held): (ResMut<Time<Virtual>>, ResMut<HeldClock>),
     mut waiting: Local<Waiting>,
 ) {
     let compiled = compiled.as_deref();
@@ -150,6 +172,15 @@ fn take(
         return;
     }
     waiting.frames += 1;
+    // The scene's clock stands still while a warm-up runs, and goes on once
+    // it is done. A clock that was already held is left as it is.
+    if warmup.is_some() && !time.is_paused() {
+        time.pause();
+        held.0 = true;
+    } else if warmup.is_none() && held.0 {
+        time.unpause();
+        held.0 = false;
+    }
     // A shader reload compiles pipelines while their last versions draw, so
     // the view looks settled. A picture waits for them up to the longest
     // compile, not only the loading screen's shorter wait.
@@ -184,6 +215,10 @@ fn take(
                 compiled.waiting()
             )
         });
+    if held.0 {
+        time.unpause();
+        held.0 = false;
+    }
     if let Some(writer) = pictures.take_next(clock.0, note) {
         commands.spawn(screenshot).observe(writer);
     }
