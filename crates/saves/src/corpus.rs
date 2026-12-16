@@ -115,10 +115,11 @@ pub fn slots(corpus: &Path) -> Result<Vec<(String, String, PathBuf)>, String> {
 pub struct Breaking(Vec<(String, u32)>);
 
 /// The names the decoders give a format in a refusal, and its tag.
-const TAGS: [(&str, &str); 3] = [
+const TAGS: [(&str, &str); 4] = [
     ("save", "KJKV"),
     ("snapshot", "KJKS"),
     ("templates", "KJKT"),
+    ("a save's templates", "KJKT"),
 ];
 
 impl Breaking {

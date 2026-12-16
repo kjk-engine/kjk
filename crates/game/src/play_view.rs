@@ -49,7 +49,7 @@ use crate::blade_fx::ClashShake;
 use crate::cast::{
     self, BodyHeads, BodyHeights, BodyRig, BodyRoots, Cast, Guns, Hitboxes, Own, Rig,
 };
-use crate::combat_fx::{Contact, Contacts};
+use crate::fight_effects::{Contact, Contacts};
 use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
 use crate::lifecycle_view::SceneCamera;
@@ -165,7 +165,13 @@ pub struct PlayViewSetup {
 }
 
 /// Its systems; a session comes in with `install`.
-pub struct PlayViewPlugin;
+pub struct PlayViewPlugin<H>(std::marker::PhantomData<fn() -> H>);
+
+impl<H> Default for PlayViewPlugin<H> {
+    fn default() -> Self {
+        PlayViewPlugin(std::marker::PhantomData)
+    }
+}
 
 /// JA's third-person camera (units, degrees). It keeps the aim point it
 /// chases and the place it chases (`location`). The camera is shown at that
@@ -463,13 +469,13 @@ fn own_body(
 /// (`ViewModel::stances`). Then the picks this player's game owes the host
 /// (`stance_sets::wishes`), sent as `Action::PickStance`.
 fn stance_picks(
-    view: Res<View>,
+    mut view: ResMut<View>,
     settings: Option<Res<crate::settings::Settings>>,
     ui: Option<ResMut<crate::ui_view::Ui>>,
     own: Option<Res<crate::sim_host::OwnSeat>>,
     outgoing: Option<ResMut<crate::loot::Outgoing>>,
-    mut sent: Local<std::collections::BTreeMap<sim::SimId, (u8, u64)>>,
 ) {
+    let view = &mut *view;
     let Some(snapshot) = view.history.last() else {
         return;
     };
@@ -497,7 +503,7 @@ fn stance_picks(
         &view.level,
         seat,
         &picks,
-        &mut sent,
+        &mut view.stance_sent,
     ));
 }
 
@@ -676,7 +682,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 
 #[derive(Resource)]
 pub struct View {
-    pub(crate) cast: Cast,
+    pub cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
     /// Recent snapshots, oldest first, and the last one followed.
@@ -819,6 +825,8 @@ pub struct View {
     staged: Option<(String, u32, u64)>,
     /// The module's creatures gone from the world, their bodies hidden.
     departed: BTreeSet<u32>,
+    /// Stance picks already sent per body (`stance_picks`).
+    stance_sent: std::collections::BTreeMap<SimId, (u8, u64)>,
 }
 
 impl View {
@@ -902,6 +910,12 @@ fn own_contacts(
     }
     let sheet = cast::sheet(is, &Instances::in_snapshot(level, now));
     let cuts = sim::seen_cuts(level, doors, (ps, &sheet), old, f, now.time_ms, &bodies);
+    // Multi-swing moves (katas, spins, butterflies, two-bladed jumps) pass
+    // through a body several times in one swing: once a body is no longer
+    // cut this step, drop it from `cut` so the next pass sparks again.
+    if f.swing.saber_move.several_swings() {
+        cut.retain(|victim| cuts.iter().any(|(v, _, _)| v == victim));
+    }
     let mut contacts = Vec::new();
     for (victim, point, _) in cuts {
         if cut.contains(&victim) {
@@ -961,8 +975,14 @@ const TRACED: [&str; 11] = [
     "rforearm_g",
 ];
 
-impl Plugin for PlayViewPlugin {
+/// In an app that has the play view (`PlayViewPlugin`), whatever its
+/// rendering hub. A rendering system reads it to add its effects of play.
+#[derive(Resource)]
+pub struct PlayViewAdded;
+
+impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
     fn build(&self, app: &mut App) {
+        app.insert_resource(PlayViewAdded);
         app.add_plugins(crate::loose_parts::LoosePartsPlugin);
         // Empty until a session is installed; the sounds read them meanwhile.
         app.init_resource::<Guns>()
@@ -972,15 +992,10 @@ impl Plugin for PlayViewPlugin {
             .init_resource::<BodyHeights>()
             .init_resource::<BodyHeads>()
             .init_resource::<crate::made::MineDomes>()
-            .init_resource::<crate::stealth_view::Cloaks>()
-            .init_resource::<crate::holo_view::Holograms>()
             .init_resource::<crate::going_view::Fading>()
             .init_resource::<Cues>()
-            .init_resource::<crate::severing::Cuts>()
-            .init_resource::<crate::severing::Smoulders>()
-            .init_resource::<crate::severing::ReboundWeapons>()
-            .init_resource::<crate::sever_fx::SeverFx>()
-            .init_resource::<crate::sever_fx::DismemberPunch>()
+            .init_resource::<crate::dismemberment::Cuts>()
+            .init_resource::<crate::dismemberment::DismemberPunch>()
             .init_resource::<OwnBody>()
             .init_resource::<ShotTaken>()
             .init_resource::<OwnRemote>()
@@ -992,15 +1007,9 @@ impl Plugin for PlayViewPlugin {
             .add_systems(Update, stance_picks.run_if(resource_exists::<View>))
             .add_systems(
                 PostUpdate,
-                (
-                    first_person::unseen_layers
-                        .after(Drawn)
-                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-                    first_person::near_cut_tags
-                        .after(Drawn)
-                        .before(crate::motion_proxy::ProxiesSynced)
-                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-                ),
+                first_person::unseen_layers
+                    .after(Drawn)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             )
             .add_systems(
                 PostUpdate,
@@ -1017,44 +1026,23 @@ impl Plugin for PlayViewPlugin {
             )
             .add_systems(
                 PostUpdate,
-                // Made creatures spawned before the view looks for them.
+                // Made creatures spawned before the view looks for them. The
+                // cuts are undone before and applied after
+                // (`severing::SeveringPlugin`).
                 (
-                    crate::severing::uncut,
-                    crate::armory::arm,
+                    crate::armory::arm::<H>,
                     crate::headgear::note_talks,
-                    crate::made::track,
-                    crate::wardrobe::dress,
+                    crate::made::track::<H>,
+                    crate::wardrobe::dress::<H>,
                     follow_keys,
                     view_keys,
                     draw.in_set(Drawn),
-                    crate::severing::apply.in_set(crate::severing::Severed),
                 )
                     .chain()
                     .run_if(resource_exists::<View>)
+                    .after(crate::dismemberment::CutsUndone)
                     .before(bevy::transform::TransformSystems::Propagate)
-                    // A cut's pieces drawn the frame its limb first flies:
-                    // their meshes known to the renderer this frame (the
-                    // whole mesh, stretched, shown meanwhile).
                     .before(bevy::asset::AssetEventSystems),
-            )
-            .add_systems(
-                PostUpdate,
-                // A mine's dome tinted, a stealthed character's look, a
-                // hologram's look and a body going faded once their meshes
-                // stand.
-                (
-                    crate::made::light_mines,
-                    crate::stealth_view::cloaks,
-                    crate::holo_view::draw,
-                    crate::going_view::fade,
-                )
-                    .run_if(resource_exists::<View>)
-                    .after(Drawn)
-                    .after(crate::severing::Severed),
-            )
-            .add_systems(
-                Update,
-                (crate::severing::cool, crate::sever_fx::ensure_audio_clips),
             )
             // A mine's blast, seen and heard as the sim tells of it.
             .add_systems(
@@ -1064,18 +1052,6 @@ impl Plugin for PlayViewPlugin {
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .run_if(resource_exists::<crate::made::Exploded>)
                     .run_if(resource_exists::<crate::ambience::HeardAt>),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    crate::severing::smoulder
-                        .run_if(resource_exists::<crate::sim_host::PresentedSnapshot>)
-                        .after(bevy::transform::TransformSystems::Propagate)
-                        .before(crate::combat_fx::FightDrawn),
-                    crate::sever_fx::step_and_draw
-                        .after(bevy::transform::TransformSystems::Propagate)
-                        .before(bevy::asset::AssetEventSystems),
-                ),
             )
             .add_systems(
                 PostUpdate,
@@ -1199,6 +1175,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             stunts_heard: StuntsHeard::default(),
             staged: None,
             departed: BTreeSet::new(),
+            stance_sent: std::collections::BTreeMap::new(),
             dialog_shot: std::sync::Mutex::default(),
             sides: std::sync::Mutex::default(),
             head_drops: std::sync::Mutex::default(),
@@ -1223,6 +1200,80 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
                 Err(error) => eprintln!("--audit-log {}: {error}", path.display()),
             }
         }
+    }
+}
+
+/// Tears down play view and all play-side visual/FX/cloth sub-systems when
+/// returning to the main menu in-process.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<View>();
+    world.remove_resource::<Hitboxes>();
+    world.remove_resource::<crate::armory::Armory>();
+    world.remove_resource::<crate::made::Made>();
+    world.remove_resource::<crate::wardrobe::Wardrobe>();
+    world.remove_resource::<SimBlades>();
+    world.remove_resource::<AuditLog>();
+    crate::minigame_view::uninstall(world);
+    crate::script_fx::uninstall(world);
+    crate::blaster_view::uninstall(world);
+    crate::video_effect::uninstall(world);
+    crate::grenade_view::uninstall(world);
+    crate::teardown::run(world, crate::teardown::Step::Cuts);
+    crate::landing_fx::uninstall(world);
+    crate::shot_fx::uninstall(world);
+    crate::power_fx::uninstall(world);
+    crate::blasts::Blasts::uninstall(world);
+    crate::teardown::run(world, crate::teardown::Step::Remote);
+    crate::loose_parts::uninstall(world);
+    crate::teardown::run(world, crate::teardown::Step::PlayEffects);
+
+    if let Some(mut r) = world.get_resource_mut::<Guns>() {
+        *r = Guns::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::headgear::TalkHides>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BodyRoots>() {
+        *r = BodyRoots::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BodyHeights>() {
+        *r = BodyHeights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BodyHeads>() {
+        *r = BodyHeads::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::made::MineDomes>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::going_view::Fading>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<OwnBody>() {
+        *r = OwnBody::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ShotTaken>() {
+        *r = ShotTaken::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<OwnRemote>() {
+        *r = OwnRemote::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Aim>() {
+        *r = Aim::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<CameraTaken>() {
+        *r = CameraTaken::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::camera_tune::OwnNear>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::camera_tune::Orbit>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<first_person::Eyes>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Rearms>() {
+        *r = Default::default();
     }
 }
 
@@ -2347,6 +2398,7 @@ fn view_keys(
     mut view: ResMut<View>,
     lock: Option<Res<crate::hud_api::ActionLockState>>,
     modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+    mut host_rig: Option<ResMut<crate::combat_modes::HostCameraRig>>,
 ) {
     if let Some(tune) = tune.as_deref().filter(|_| view.tuned) {
         view.tune = *tune;
@@ -2455,6 +2507,9 @@ fn view_keys(
             settings.keep_first_person(first);
         }
     }
+    if let Some(rig) = host_rig.as_deref_mut() {
+        rig.set_first_person(view.camera_mode == CameraMode::First);
+    }
 }
 
 /// What the view takes over each frame: seats armed again, blades retired,
@@ -2516,7 +2571,7 @@ fn draw(
     (
         mut lives,
         (mut sim_blades, mut audit),
-        (mut aim, mut camera_aim, mut near, mut taken),
+        (mut aim, mut camera_aim, mut near, mut taken, mut low_ready),
         watching,
         (
             mut taken_shot,
@@ -2536,6 +2591,7 @@ fn draw(
             ResMut<crate::sim_host::CameraAim>,
             ResMut<crate::camera_tune::OwnNear>,
             ResMut<CameraTaken>,
+            Option<ResMut<crate::holster_view::LowReady>>,
         ),
         Option<ResMut<crate::dialogue_view::Watching>>,
         (
@@ -2565,14 +2621,14 @@ fn draw(
         Res<DumpDue>,
         ResMut<Cues>,
         (
-            ResMut<crate::severing::Cuts>,
-            ResMut<crate::sever_fx::DismemberPunch>,
+            ResMut<crate::dismemberment::Cuts>,
+            ResMut<crate::dismemberment::DismemberPunch>,
             Option<Res<crate::settings::DuelOptions>>,
         ),
         Option<ResMut<crate::script_fx::HookVisuals>>,
         (
-            Option<ResMut<crate::own_fx::BodyClips>>,
-            Option<ResMut<crate::own_fx::StagedModels>>,
+            Option<ResMut<crate::scene::BodyClips>>,
+            Option<ResMut<crate::scene::StagedModels>>,
             Option<ResMut<crate::ambience::PosedFeet>>,
             Option<ResMut<crate::ambience::ClipStepWalkers>>,
         ),
@@ -2672,6 +2728,16 @@ fn draw(
             .0
             .extend(view.cast.rearm(at, &rearm.sheet, rearm.arms, &mut commands));
         if let Some(id) = id.filter(|_| rearm.draws) {
+            view.cast.draws(id);
+        }
+    }
+    if let Some(low) = low_ready.as_deref_mut() {
+        if let Some(id) = low.cancel_flourish.take() {
+            view.cast.cancel_draw(id);
+        }
+        if let Some(id) = low.flourish.take()
+            && view.cast.anim_rig_mode() == crate::odyssey_anim::AnimationRigMode::OdysseyNative
+        {
             view.cast.draws(id);
         }
     }
@@ -3148,14 +3214,18 @@ fn draw(
     // Free look turns the head alone, away from where the body faces and
     // aims (`camera_tune::Orbit::first`).
     let free_look = view.orbit != [0.0; 2];
+    let first_view = host_rig
+        .as_deref()
+        .and_then(|rig| rig.paused_first_person_view())
+        .unwrap_or(at.view);
     let first = body.and_then(|body| {
         let planning = planning.as_ref()?;
         let mut eye_height = at.origin;
         eye_height[2] += at.state.eye_height;
         let angles = if free_look {
-            looked_around(at.view, view.orbit)
+            looked_around(first_view, view.orbit)
         } else {
-            at.view
+            first_view
         };
         let drawn = first_person::Drawn {
             place: &|entity| first_person::place(entity, &transforms, &parents),
@@ -3257,10 +3327,12 @@ fn draw(
     // fade (`camera_tune::fade_near`), while that camera has the view.
     // While the player's options stand (a headless run keeps JA's camera,
     // its body whole).
+    let minigame = crate::minigame_view::takes_view(presented.0.current(), seat.0);
     let following = talk.is_none()
         && first.is_none()
         && !view.fixed
         && !watching
+        && !minigame
         && photo.is_none()
         && view.camera_mode == CameraMode::Third;
     view.following = following;
@@ -3277,7 +3349,7 @@ fn draw(
         let apart: [f32; 3] = std::array::from_fn(|i| shown[i] - eye[i]);
         (me, sim::math::dot(apart, apart).sqrt())
     });
-    taken.0 = talk.is_some() || view.fixed || watching || photo.is_some();
+    taken.0 = talk.is_some() || view.fixed || watching || minigame || photo.is_some();
     let mod_pose = mod_cam_cmd.as_deref().and_then(|c| c.0);
     let wall_trace = |from_m: [f32; 3], to_m: [f32; 3]| {
         stop_short(
@@ -3296,9 +3368,16 @@ fn draw(
         (at.origin[2] + at.state.eye_height) * UNIT,
     ];
     let head_height_m = (eye_m[2] - soles.z).clamp(0.8, 2.2);
-    let host_shot = host_rig
-        .as_deref_mut()
-        .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace));
+    if let Some(rig) = host_rig.as_deref_mut() {
+        rig.sync_first_person(first.is_some(), first_view[1]);
+    }
+    let host_shot = if first.is_some() {
+        None
+    } else {
+        host_rig
+            .as_deref_mut()
+            .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace))
+    };
     let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
     let (shot, aimed, mod_active) = place_camera(
         view,
@@ -3313,7 +3392,7 @@ fn draw(
         active.0 = mod_active;
     }
     taken_shot.shot = shot;
-    taken_shot.held_view = first.map(|_| at.view);
+    taken_shot.held_view = first.map(|_| first_view);
     taken_shot.grenade_shown = first.and(view.cast.grenade_shown);
     aim.0 = aimed.filter(|_| !watching);
     aim.1 = view.hands;
@@ -5485,7 +5564,7 @@ fn stage_stunts(
     ms: f64,
     scene: &crate::viewer::LoadedScene,
     transforms: &mut Query<&mut Transform>,
-    mut staged_models: Option<&mut crate::own_fx::StagedModels>,
+    mut staged_models: Option<&mut crate::scene::StagedModels>,
 ) -> Vec<(SimId, crate::clip_events::Heard)> {
     let mut heard = Vec::new();
     let Some(latest) = view.history.last() else {

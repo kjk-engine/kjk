@@ -32,7 +32,7 @@ use sim::{EntityState, Instances, Level, SimId, Snapshot};
 
 use crate::blaster_view::{BlasterShots, Tracer};
 use crate::cast;
-use crate::combat_fx::FightDrawn;
+use crate::fight_effects::FightDrawn;
 use crate::script_fx::{HookVisual, HookVisuals, Place};
 use crate::shots;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
@@ -48,6 +48,12 @@ const SPARKS: u16 = 4033;
 const FLOOR_Z: f32 = 0.7;
 
 pub struct ShotFxPlugin;
+
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut shots) = world.get_resource_mut::<Shots>() {
+        *shots = Shots::default();
+    }
+}
 
 /// What the last snapshot showed: each bolt and when, each fighter's
 /// weapon timer; and the beams and ends seen.
@@ -155,7 +161,7 @@ fn shoot(
             let hand = entity
                 .fighter
                 .map_or(0, |fighter| u8::from(fighter.shooting.hands == 2));
-            let gun = crate::combat_fx::gun_muzzle(&guns, &places, (entity.id, hand));
+            let gun = crate::fight_effects::gun_muzzle(&guns, &places, (entity.id, hand));
             let mine = Some(entity.id) == me;
             disruptor(shots, (entity, gun, mine), snapshot, &swap.level, out);
         }

@@ -122,7 +122,7 @@ const VERTEX_BYTES: u64 = MAX_QUERIES as u64 * BOX_TRIANGLES.len() as u64 * 16;
 
 const SHADER: &str = "@vertex fn main(@location(0) clip: vec4<f32>) -> @builtin(position) vec4<f32> { return clip; }";
 
-pub(crate) struct RoomQueriesPlugin;
+pub struct RoomQueriesPlugin;
 
 impl Plugin for RoomQueriesPlugin {
     fn build(&self, app: &mut App) {
@@ -229,9 +229,25 @@ impl Answers {
     }
 }
 
+/// Resets room-occlusion queries and clears queued boxes/answers on return to
+/// the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut queries) = world.get_resource_mut::<RoomQueries>() {
+        queries.reset(&[]);
+    }
+    if let Some(mut boxes) = world.get_resource_mut::<QueryBoxes>() {
+        boxes.boxes.clear();
+    }
+    if let Some(answers) = world.get_resource::<Answers>()
+        && let Ok(mut waiting) = answers.0.lock()
+    {
+        waiting.clear();
+    }
+}
+
 /// What the culling knows from the answers, room by room.
 #[derive(Resource)]
-pub(crate) struct RoomQueries {
+pub struct RoomQueries {
     on: bool,
     scene: u32,
     frame: u32,
@@ -297,7 +313,7 @@ impl RoomQueries {
 
     /// Starts a new scene whose rooms have the `bounds` (game space). Every
     /// earlier answer is dropped.
-    pub(crate) fn reset(&mut self, bounds: &[Option<(Vec3, Vec3)>]) {
+    pub fn reset(&mut self, bounds: &[Option<(Vec3, Vec3)>]) {
         let rooms = bounds.len();
         let margin = Vec3::splat(MARGIN);
         let rotate = crate::scene::game_to_bevy();
@@ -534,7 +550,7 @@ impl RoomQueries {
 
 /// The culling's use of the occlusion queries (`scene::cull_rooms`).
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct Occlusion<'w> {
+pub struct Occlusion<'w> {
     queries: ResMut<'w, RoomQueries>,
     answers: Res<'w, Answers>,
     boxes: ResMut<'w, QueryBoxes>,

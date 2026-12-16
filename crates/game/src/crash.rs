@@ -114,6 +114,20 @@ pub fn note(change: impl FnOnce(&mut Breadcrumbs)) {
     }
 }
 
+/// Clears session-specific breadcrumbs when returning to the main menu.
+pub(crate) fn clear_session() {
+    note(|crumbs| {
+        crumbs.tick = 0;
+        crumbs.module.clear();
+        crumbs.area.clear();
+        crumbs.conversation = None;
+        crumbs.script = None;
+        crumbs.party.clear();
+        crumbs.target = None;
+        crumbs.screen = None;
+    });
+}
+
 /// The breadcrumbs, or none while they are being changed (a panic inside
 /// `note` must not wait on itself).
 pub fn crumbs() -> Option<Breadcrumbs> {
@@ -666,8 +680,8 @@ pub struct BackupFailed(pub String);
 /// (`session_flow::back_to_menu_saying`, any run given `kjk --notice`);
 /// and on a player's, of the last run that ended unexpectedly, once
 /// (`unexpected_end`, then `SEEN`), of saves not backed up, and of a
-/// display put back to a window (`display::recover`).
-pub(crate) fn notice(
+/// display put back to a window (`crate::display::recover`).
+pub fn notice(
     mut commands: bevy::prelude::Commands,
     player: bevy::prelude::Res<PlayerRun>,
     folder: bevy::prelude::Res<console::RunFolder>,
@@ -681,7 +695,7 @@ pub(crate) fn notice(
     };
     let mut told: Vec<String> = crate::session_flow::take_notice().into_iter().collect();
     if player.0 {
-        if let Some(previous) = unexpected_end(&crate::runtime::runs(), &folder.0) {
+        if let Some(previous) = unexpected_end(&crate::run_files::runs(), &folder.0) {
             mark(&previous, SEEN);
             let key = map.shown(crate::settings::Action::Report);
             let notice = if lost_device_in(&previous) {

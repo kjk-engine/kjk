@@ -73,10 +73,23 @@ The copy is sp-fidelity-wgpu 0.3.4 from crates.io, under the MIT licence in
    - Raises `KEPT_GROUPS` from `2` to `16` so multi-mip optical-flow pyramid
      passes and triple-buffered frame-generation slots hit cached bind groups
      instead of recreating views and descriptor sets every frame.
+   - Tracks `TextureBufferSync` (`Clean` / `BufferDirty` / `TextureDirty`) and a
+     short epoch TTL on texture-buffer mirrors so external optical-flow
+     resources (`of_vector`, `of_scd`) stay cached across frames instead of
+     being pruned and rebuilt every frame. `restore_buffer_bindings` only
+     flushes when an observer is attached, zero clears on buffer-backed textures
+     fast-path to `encoder.clear_buffer`, and `destroy_backend_context` releases
+     dead backings immediately.
+   - Adds `set_queue` and a reusable bump-allocated `constant_staging` buffer in
+     `stage_constants` so FSR upscaling and frame generation reuse a single
+     upload buffer instead of allocating 3–4 transient CBV buffers per frame.
+3. `src/presentation/pacing.rs`: ramps `FramePacing::sample` smoothly from the
+   first valid interval after a reset instead of returning `0` for 10 frames and
+   clumping early frame-generated presents.
 
 The copy can be removed once upstream `sp-fidelity-wgpu` leaves backend
-selection to the caller, exposes pipeline cache wiring, and batches CB uploads /
-clear bind groups.
+selection to the caller, exposes pipeline cache and queue wiring, tracks
+texture-buffer dirty state across frames, and warm-starts frame pacing.
 
 ## bevy_render 0.20.1 & bevy_shader 0.20.1
 
@@ -120,21 +133,34 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    - Keeps Wayland's `needs_initial_present` commit and `Screenshot` captures
      working, and leaves Bevy's normal direct swapchain path untouched when no
      presenter is active.
-4. `bevy_render/src/settings.rs`: keeps wgpu's `VALIDATION_INDIRECT_CALL`
+   - Adds the `RenderLatencyHooks` trait and the `PrimaryWindowLatencyHooks`
+     resource for kjk's low latency mode (`crates/game/src/latency/`). The
+     render thread calls the hooks when it starts and ends a frame's
+     commands, before and after it presents the primary window, and before
+     and after it configures the primary window's surface. kjk uses these
+     calls to time each frame and to send NVIDIA's latency markers.
+4. `bevy_render/src/renderer/mod.rs`: the raw Vulkan instance is made only
+   when the allowed backends include Vulkan, so `WGPU_BACKEND=dx12` still
+   picks DX12. When a Vulkan driver loads but offers no usable adapter, the
+   renderer is made again through wgpu's own choice among every allowed
+   backend, which is DX12 on Windows. Upstream Bevy stops with "GPU not
+   found" in that case. The adapter choice moved into `select_adapter` so
+   that both tries use it.
+5. `bevy_render/src/settings.rs`: keeps wgpu's `VALIDATION_INDIRECT_CALL`
    flag only on Windows. Bevy keeps the flag whenever the backends include
    DX12, and `Backends::all()` names DX12 on every system. So the flag stayed
    on for Metal and for Vulkan on Linux, where it adds a pre-pass to every
    render pass. On Metal that pre-pass also gives each render pass a Metal
    command buffer of its own (see the wgpu-core entry below).
-5. `bevy_render/src/texture/gpu_image.rs`: an image that is replaced by one
+6. `bevy_render/src/texture/gpu_image.rs`: an image that is replaced by one
    with the same texture descriptor keeps its texture, and its new data is
    written into every mip level and layer, in the image's data order, as
    wgpu's `create_texture_with_data` writes a new texture. Upstream wrote
    all the data into mip level 0 as if the image had no mipmaps and no
    layers. An array with mipmaps then had its second layer filled with the
-   first layer's mipmaps. In kjk, every spawn of an area after the first
-   lost the rock walls' macro picture this way (`surface_walls`).
-6. `bevy_render/src/render_resource/reload_report.rs` (new), with calls in
+   first layer's mipmaps. The in-place texture changes of look work
+   replace images this way.
+7. `bevy_render/src/render_resource/reload_report.rs` (new), with calls in
    `pipeline_cache.rs`: one log line, under the target `shader_reload`,
    for every shader that is replaced while pipelines use it. The line
    gives how many pipelines were queued again and when they were all
@@ -144,7 +170,7 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    creation, and the frame that first drew them. On macOS the driver's
    time holds naga's Metal output, Metal's library compile and Metal's
    pipeline state together, because wgpu-hal times none of them apart.
-7. `bevy_render/src/render_resource/pipeline_cache.rs`: a shader reload
+8. `bevy_render/src/render_resource/pipeline_cache.rs`: a shader reload
    that never stops the frames or the program.
    - A pipeline that a reload queues again keeps its last pipeline
      (`CachedPipeline::kept`), and the getters return that one, so the
@@ -167,7 +193,7 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      worker thread when `compile_reloads_off_thread` is on, which kjk does
      when it reads its shaders from disk. New pipelines are created as
      before, so the start and kjk's warm-up do not change.
-8. `bevy_shader/src/shader_cache.rs` and `bevy_shader/src/declarations.rs`
+9. `bevy_shader/src/shader_cache.rs` and `bevy_shader/src/declarations.rs`
    (new): a shader edit queues again only the pipelines whose variant used
    a declaration that changed. Each linked WESL variant keeps the names of
    the declarations it used from each module (WESL's
@@ -186,28 +212,28 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    tests of this patch are in `declarations.rs`
    (`cargo test -p bevy_shader --lib`).
 
-9. `bevy_shader/src/source_hook.rs` (new), with its calls in
-   `shader_cache.rs` and `declarations.rs`, and
-   `PipelineCache::set_shader_source_hook` in `bevy_render`: a hook that a
-   program sets on one shader cache (`ShaderCache::set_source_hook`). It
-   has two parts.
-   - `SourceHook::rewrite` gives the text of a WESL module for one link,
-     with the link's root module and features. `ShaderResolver` calls it
-     where it hands a module's source to WESL, and an error fails the link
-     with the shader's path.
-   - `SourceHook::compared` gives the text that an edit compares a function
-     by, in place of its own text. With a hook, a module's declarations are
-     read as it loads, so that the first edit compares against the texts
-     of that time.
+10. `bevy_shader/src/source_hook.rs` (new), with its calls in
+    `shader_cache.rs` and `declarations.rs`, and
+    `PipelineCache::set_shader_source_hook` in `bevy_render`: a hook that a
+    program sets on one shader cache (`ShaderCache::set_source_hook`). It
+    has two parts.
+    - `SourceHook::rewrite` gives the text of a WESL module for one link,
+      with the link's root module and features. `ShaderResolver` calls it
+      where it hands a module's source to WESL, and an error fails the link
+      with the shader's path.
+    - `SourceHook::compared` gives the text that an edit compares a function
+      by, in place of its own text. With a hook, a module's declarations are
+      read as it loads, so that the first edit compares against the texts
+      of that time.
 
-   The hook belongs to one cache, like `set_render_pipeline_hook`, so
-   another app in the same process is not affected. A cache without a hook
-   links and compares every module as upstream does. These two calls are
-   the copy's whole part of kjk's look-dev rewrite of the main shader
-   (`docs/MAIN-SHADER.md`, "In a look-dev build"). The rewrite itself, its
-   table of numbers and its tests are kjk's own code, in
-   `crates/shader_lookdev` and `crates/approved_tests`. The copy's test of
-   the hook is in `declarations.rs` (`cargo test -p bevy_shader --lib`).
+    The hook belongs to one cache, like `set_render_pipeline_hook`, so
+    another app in the same process is not affected. A cache without a hook
+    links and compares every module as upstream does. These two calls are
+    the copy's whole part of kjk's look-dev rewrite of the main shader
+    (`docs/MAIN-SHADER.md`, "In a look-dev build"). The rewrite itself, its
+    table of numbers and its tests are kjk's own code, in
+    `crates/shader_lookdev` and `crates/approved_tests`. The copy's test of
+    the hook is in `declarations.rs` (`cargo test -p bevy_shader --lib`).
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -218,10 +244,13 @@ every Bevy upgrade for as long as `detail_normals` and the traces use them.
 The `view/window/frame_gen.rs` seam is maintained as a small isolated
 submodule across Bevy upgrades.
 The `settings.rs` patch can be removed once upstream Bevy keeps the flag
-only where DX12 can run. The `gpu_image.rs` patch can be removed once
-upstream Bevy writes every mip level and layer of a replaced image. The
-reload report, the declaration-level invalidation and the source hook have
-no upstream counterpart and are carried as they are.
+only where DX12 can run.
+The `renderer/mod.rs` patch can be removed once upstream Bevy's raw Vulkan
+init falls back to the other backends by itself.
+The `gpu_image.rs` patch can be removed once upstream Bevy writes every mip
+level and layer of a replaced image. The reload report, the
+declaration-level invalidation and the source hook have no upstream
+counterpart and are carried as they are.
 
 ## wgpu-core 30.0.1
 
@@ -291,7 +320,25 @@ perf server.
 The fourth can be removed once upstream `wgpu-core` stops allocating and
 walking a full tracker for every command buffer.
 
-kjk also works around a fault of `wgpu-hal` 30, which is not vendored.
+## wgpu-hal 30.0.1
+
+The copy is `wgpu-hal` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
+`LICENSE.APACHE` and `LICENSE.MIT` from upstream). Its `[[example]]`
+sections are removed from `Cargo.toml`, because the examples are not copied.
+
+1. `src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`: a Vulkan surface
+   can ask for NVIDIA's low latency mode. `Surface::set_latency_mode(true)`
+   makes every later swapchain of that surface carry a
+   `VkSwapchainLatencyCreateInfoNV` with `latencyModeEnable` set. The
+   `VK_NV_low_latency2` extension needs this at swapchain creation, and
+   upstream wgpu-hal offers no way to add it. kjk calls the function only
+   when the device has the extension. A surface made through DXGI returns
+   `false` and is not changed.
+
+The change can be removed once upstream `wgpu-hal` lets an application
+extend the swapchain's create info.
+
+kjk also works around a fault of `wgpu-hal` 30, which kjk does not change.
 Its Metal backend hands a merged acceleration structure's transform buffer
 to Metal as it is. Metal reads four columns of three numbers, while wgpu
 writes three rows of four. So `matrix_bytes` in

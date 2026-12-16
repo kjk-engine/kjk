@@ -5,7 +5,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::platform::collections::hash_map::Entry;
 use bevy::prelude::*;
 
-pub(crate) trait Transforms {
+pub trait Transforms {
     fn read(&self, entity: Entity) -> Option<&Transform>;
     fn write(&mut self, entity: Entity) -> Option<&mut Transform>;
     /// A transform left bit for bit as it was is not written, so it is not

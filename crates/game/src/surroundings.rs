@@ -85,7 +85,7 @@ impl Plugin for SurroundingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AreaSurroundings>()
             .add_plugins(ExtractResourcePlugin::<AreaSurroundings>::default())
-            .add_systems(Update, show_on_scene.before(crate::warmup::start));
+            .add_systems(Update, show_on_scene.before(crate::pipelines::WarmupStart));
     }
 }
 

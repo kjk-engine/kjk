@@ -24,7 +24,7 @@
 //!   `stored.txt` (`STORED_FILE`), and the game makes their picture from
 //!   the player's own stored lightmap (`backdrop`).
 //!
-//! The numbers are the bake's (`crates/launcher/src/detail_bake.rs` and
+//! The numbers are the bake's (`crates/kjk/src/detail_bake.rs` and
 //! `detail_bake/gpu.rs`). A baked level is stored at 1 / `GAIN`. A level is
 //! linear light to the power 1 / `GAMMA`, and a level above `KNEE` is eased
 //! so that it never passes `KNEE + OVER` (`eased_level`).
@@ -152,7 +152,7 @@ impl StoredMap {
 }
 
 /// A stored lightmap's texels, read between texels as the bake reads them
-/// (`Stored::sample` in `crates/launcher/src/detail_bake.rs`).
+/// (`Stored::sample` in `crates/kjk/src/detail_bake.rs`).
 pub struct StoredTexels {
     rgba: Vec<u8>,
     width: usize,

@@ -347,7 +347,7 @@ fn no_engine_source_names_the_classic_mod() {
     assert!(
         files
             .iter()
-            .any(|file| file.ends_with("launcher/src/cli_play.rs")),
+            .any(|file| file.ends_with("kjk/src/cli_play.rs")),
         "the scan covers the launcher"
     );
     let named: Vec<String> = files

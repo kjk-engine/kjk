@@ -912,6 +912,37 @@ pub mod look {
             .filter(|state| *state <= OFF)
             .unwrap_or(DEFAULT)
     }
+
+    /// The clip a placeable plays from look `from` on its way to `to`, as the
+    /// executable picks it: to open always `close2open`, to closed only from
+    /// open, back to its default the way it came, none to a loop.
+    pub fn way(from: u8, to: u8) -> Option<&'static str> {
+        match (from, to) {
+            (_, ON) => Some("off2on"),
+            (_, OFF) => Some("on2off"),
+            (_, OPEN) => Some("close2open"),
+            (OPEN, CLOSED) => Some("open2close"),
+            (_, DEAD) => Some("die"),
+            (OPEN, DEFAULT) => Some("open2close"),
+            (ON, DEFAULT) => Some("on2off"),
+            (OFF, DEFAULT) => Some("off2on"),
+            _ => None,
+        }
+    }
+
+    /// Every clip a placeable's looks play: each look's loop, the ways between
+    /// them, and a blow's `damage`.
+    pub fn clips() -> impl Iterator<Item = String> {
+        let looks: Vec<u8> = [DEFAULT, OPEN, CLOSED, DEAD, ON, OFF]
+            .into_iter()
+            .chain((0..10).map(|n| ANIMLOOP + n))
+            .collect();
+        let ways: std::collections::BTreeSet<&str> = (looks.iter())
+            .flat_map(|&from| looks.iter().filter_map(move |&to| way(from, to)))
+            .chain(["damage"])
+            .collect();
+        (looks.into_iter().map(clip_name)).chain(ways.into_iter().map(String::from))
+    }
 }
 
 /// Sound object state values (`ObjectState::state`).

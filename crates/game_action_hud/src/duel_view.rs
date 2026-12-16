@@ -22,12 +22,14 @@ use sim::combat::{Delivery, Fighter};
 use sim::{Instances, SimId, Snapshot};
 use ui::vm::{Bar, DuelBars, OverheadView};
 
+use game_render::shell::{
+    Bodies, PUSH_M, ShellMaterial, ShellMeshes, ShellParams, follow as follow_shells,
+};
 use kjk_game::hud_api::{
     ActionDuelBar, ActiveModeCapabilities, Body, BodyHeads, BodyHeights, BodyRoots, DuelOptions,
-    HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, SHELL_PUSH_M as PUSH_M, SWAY,
-    SceneCamera, SceneSwap, ShellBodies as Bodies, ShellMaterial, ShellMeshes, ShellParams,
-    Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, follow_shells, game_to_bevy, gauges,
-    hostility, hud_installed, me as own_me, sheet as cast_sheet, weapon as cast_weapon,
+    HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, SWAY, SceneCamera, SceneSwap,
+    Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, game_to_bevy, gauges, hostility,
+    hud_installed, me as own_me, sheet as cast_sheet, weapon as cast_weapon,
 };
 
 /// The Stamina bar's colours, from few points to many (`hud::GAUGE_BANDS`
@@ -410,12 +412,18 @@ fn overhead(
     (swap, seat): (Option<Res<SceneSwap>>, Option<Res<OwnSeat>>),
     targeted: Option<Res<Targeted>>,
     (roots, heights, heads): (Res<BodyRoots>, Res<BodyHeights>, Res<BodyHeads>),
-    mut followed: Local<BTreeMap<SimId, f32>>,
+    session_gen: Option<Res<kjk_game::hud_api::SessionGen>>,
+    (mut followed, mut seen_session): (Local<BTreeMap<SimId, f32>>, Local<u64>),
     places: Query<&GlobalTransform>,
     cameras: Query<(&GlobalTransform, &Camera), SceneCamera>,
     (real, time): (Res<Time<Real>>, Res<Time>),
     mut ui: ResMut<Ui>,
 ) {
+    let current_session = session_gen.as_deref().map_or(0, |g| g.0);
+    if *seen_session != current_session {
+        *seen_session = current_session;
+        followed.clear();
+    }
     let snapshot = presented.0.current();
     let rules = snapshot.saber_rules;
     let classic_mode = combat_modes.as_deref().is_some_and(|modes| {
@@ -488,6 +496,26 @@ fn overhead(
 pub struct Warned {
     by: BTreeMap<SimId, Vec<Entity>>,
     material: Option<Handle<ShellMaterial>>,
+}
+
+/// Despawns any active unblockable-attack warning shells and clears `Warned`
+/// when returning to the main menu in-process.
+pub(crate) fn uninstall(world: &mut World) {
+    let entities: Vec<Entity> = world
+        .get_resource_mut::<Warned>()
+        .map(|mut warned| {
+            warned.material = None;
+            std::mem::take(&mut warned.by)
+                .into_values()
+                .flatten()
+                .collect()
+        })
+        .unwrap_or_else(Vec::new);
+    for entity in entities {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
 }
 
 /// Each frame: the warning's shells over those newly swinging an

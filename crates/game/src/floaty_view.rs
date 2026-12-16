@@ -165,7 +165,14 @@ fn show(
         Option<ResMut<IncomingModFloatingFeedback>>,
     ),
     mut facts: ResMut<console::DumpFacts>,
+    session_gen: Option<Res<crate::session_flow::SessionGen>>,
+    mut seen_gen: Local<u64>,
 ) {
+    let generation = session_gen.map_or(0, |session| session.0);
+    if *seen_gen != generation {
+        *seen_gen = generation;
+        *damages = Damages::default();
+    }
     let snapshot = presented.0.current();
     // What the sim floats (over whom, the strref) and what was drawn.
     if facts.wanted() {

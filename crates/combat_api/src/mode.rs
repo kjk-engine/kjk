@@ -52,13 +52,14 @@ impl ModeHudSlot {
         ModeHudSlot::Mines,
     ];
 
-    /// KOTOR 2's 6-slot action bar layout.
+    /// KOTOR 2's 6-slot action bar layout (mines only; grenades belong in the
+    /// enemy target menu).
     pub const TSL_DEFAULT: &'static [ModeHudSlot] = &[
         ModeHudSlot::ForcePowers,
         ModeHudSlot::Medpacs,
         ModeHudSlot::Stims,
         ModeHudSlot::Shields,
-        ModeHudSlot::GrenadesAndMines,
+        ModeHudSlot::Mines,
         ModeHudSlot::Forms,
     ];
 }

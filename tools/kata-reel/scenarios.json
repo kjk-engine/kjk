@@ -1,0 +1,84 @@
+{
+  "defaults": {
+    "stage": "sandbox",
+    "body": "pmbim",
+    "head": "pmhc04",
+    "enemy": "g_darkjedi03",
+    "size": "1280x720",
+    "fps": 60,
+    "strength": 26,
+    "saber_rules": "advanced"
+  },
+  "scenarios": [
+    {
+      "id": "medium_kata",
+      "title": "Medium Kata (A2_SPECIAL) - Held Attack",
+      "class": "duelist",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 700ms w; 100ms; 1800ms attack alt; 1400ms",
+      "camera": [204.6, 245.5, 1.85, 202.0, -18.0, 48.0],
+      "from_s": 1.35,
+      "to_s": 4.45
+    },
+    {
+      "id": "fast_kata_flail",
+      "title": "Fast Kata (A1_SPECIAL) + Camera Flail",
+      "class": "duelist",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 100ms style; 150ms; 100ms style; 150ms; 700ms w; 80ms; 400ms attack alt; 350ms turn 50; 400ms turn -100; 400ms turn 100; 400ms turn -100; 400ms turn 50; 800ms",
+      "camera": [204.7, 245.5, 1.85, 202.0, -18.0, 48.0],
+      "from_s": 1.85,
+      "to_s": 5.05
+    },
+    {
+      "id": "dual_kata_flail",
+      "title": "Dual Kata (DUAL_SPIN_PROTECT) + Camera Flail",
+      "class": "duelist@dual",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 850ms w; 80ms; 350ms attack alt; 400ms turn 55; 450ms turn -110; 450ms turn 110; 450ms turn -110; 450ms turn 110; 450ms turn -55; 1000ms",
+      "camera": [204.8, 245.5, 1.95, 204.0, -20.0, 50.0],
+      "from_s": 1.45,
+      "to_s": 5.55
+    },
+    {
+      "id": "staff_kata",
+      "title": "Staff Kata (STAFF_SOULCAL) + Camera Flail",
+      "class": "duelist@staff",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 620ms w; 60ms; 400ms attack alt; 350ms; 400ms turn -70; 450ms turn 140; 450ms turn -140; 450ms turn 120; 1000ms",
+      "camera": [206.0, 244.8, 2.25, 198.0, -22.0, 56.0],
+      "from_s": 1.35,
+      "to_s": 4.95
+    },
+    {
+      "id": "staff_butterfly",
+      "title": "Staff Butterfly Right (BUTTERFLY_RIGHT)",
+      "class": "duelist@staff",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 550ms w; 60ms yaw 0; 300ms jump d attack; 2600ms",
+      "camera": [205.2, 245.4, 2.15, 205.0, -22.0, 52.0],
+      "from_s": 1.15,
+      "to_s": 4.15
+    },
+    {
+      "id": "staff_spin",
+      "title": "Staff Spin (SPINATTACK - Crouch+W+Attack)",
+      "class": "duelist@staff",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 620ms w; 250ms crouch; 300ms crouch w attack; 2500ms",
+      "camera": [205.2, 245.5, 1.95, 204.0, -20.0, 50.0],
+      "from_s": 1.45,
+      "to_s": 4.25
+    },
+    {
+      "id": "dual_spin_flail",
+      "title": "Dual Spin (SPINATTACK_DUAL) + Flailing",
+      "class": "duelist@dual",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 620ms w; 250ms crouch; 300ms crouch w attack; 350ms turn 60; 400ms turn -120; 400ms turn 120; 400ms turn -60; 700ms",
+      "camera": [204.8, 245.5, 1.85, 204.0, -20.0, 48.0],
+      "from_s": 1.45,
+      "to_s": 4.05
+    }
+  ]
+}

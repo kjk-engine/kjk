@@ -3664,7 +3664,7 @@ a glowing tube, a panel, a screen or a sign.
   `data/lights/tsl.toml` hold one entry for each kind.
   `data/lights/fittings.toml` holds the rules' numbers, the kinds that
   differ and the lights placed by hand.
-- `crates/game/src/fitted_lights.rs` finds the lamps of each glowing mesh
+- `crates/game_render/src/fitted_lights.rs` finds the lamps of each glowing mesh
   when an area loads and puts a light on each. The rooms' hidden lamps
   shine too.
 - The lights light the rooms, the placeables and the characters, and the

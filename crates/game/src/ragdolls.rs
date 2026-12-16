@@ -28,8 +28,8 @@ use sim::{SimId, Snapshot};
 
 use crate::bolt_hits::BoltHit;
 use crate::cast::{self, Blended, BodyRig, Rest};
+use crate::dismemberment;
 use crate::settings::DismemberMode;
-use crate::severing;
 
 /// The level's faces are taken in around each falling island's root, in a
 /// box (metres). The box reaches 6 m below and 3 m above. To each side, it
@@ -792,7 +792,7 @@ struct PendingSlice {
     plane: SlicePlane,
     blade_axis: Vec3,
     swing_vel: Vec3,
-    edge: severing::Edge,
+    edge: dismemberment::Edge,
     part_mask: Option<Vec<bool>>,
     /// For deferred vibroblade cuts: `(target_part, local_point, local_normal)`
     /// in `places[target_part]`'s frame so the cut plane tracks the moving limb
@@ -825,6 +825,9 @@ struct Fall {
     /// Sibling `+`-side bone entities (one `Option<Entity>` per skeleton node),
     /// registered by `severing::apply` and posed every frame by `ragdolls::draw`.
     pos_nodes: Option<Vec<Option<Entity>>>,
+    /// Every node's frame relative to its parent at the moment of the cut.
+    /// `ragdolls::draw` poses a `+` sibling that no body moves with it.
+    cut_locals: Option<Vec<Frame>>,
 }
 
 /// A body model's ragdoll: its template, and its skeleton's rest pose (each
@@ -871,7 +874,7 @@ pub struct Ragdolls {
     /// The last step's cost (ms).
     pub step_ms: f64,
     /// Cuts ready for `severing::apply` this frame.
-    pub severed: Vec<(SimId, severing::Sever)>,
+    pub severed: Vec<(SimId, dismemberment::Sever)>,
     /// Active dismemberment mode from settings (defaults to `Full`).
     pub dismember_mode: DismemberMode,
     /// The local player's `SimId` (for selective hit-stop and camera punch).
@@ -1034,9 +1037,15 @@ impl Ragdolls {
 
     /// Registers the `+`-side sibling node entities spawned by `severing::apply`
     /// so `ragdolls::draw` updates both halves every frame until sleep.
-    pub fn register_pos_nodes(&mut self, id: SimId, pos_nodes: Vec<Option<Entity>>) {
+    pub fn register_pos_nodes(
+        &mut self,
+        id: SimId,
+        pos_nodes: Vec<Option<Entity>>,
+        cut_locals: Vec<Frame>,
+    ) {
         if let Some(fall) = self.falls.get_mut(&id) {
             fall.pos_nodes = Some(pos_nodes);
+            fall.cut_locals = Some(cut_locals);
             fall.still = false;
         }
     }
@@ -1250,6 +1259,7 @@ impl Ragdolls {
                         pending_slice: pending,
                         waist_cut_ms: None,
                         pos_nodes: None,
+                        cut_locals: None,
                     },
                 );
                 if let Some((slice, ahead)) = immediate {
@@ -1356,7 +1366,7 @@ impl Ragdolls {
 
         // Execute all ready planar slices BEFORE stepping physics so pre-step poses
         // are snapshotted cleanly, then step physics once, then fill post-step frames!
-        let mut fired: Vec<(SimId, severing::Sever)> = Vec::new();
+        let mut fired: Vec<(SimId, dismemberment::Sever)> = Vec::new();
         for (victim, slice, cut_pose, ahead) in ready_slices {
             let Some(fall) = self.falls.get_mut(&victim) else {
                 continue;
@@ -1384,7 +1394,7 @@ impl Ragdolls {
             let hitstop_s = if slice.last_enemy { 0.095 } else { 0.055 };
             fired.push((
                 victim,
-                severing::Sever {
+                dismemberment::Sever {
                     victim,
                     doll: fall.doll.clone(),
                     plane: slice.plane,
@@ -1515,7 +1525,7 @@ impl Ragdolls {
         let sheet = striker.zip(newest).map(|(striker, newest)| {
             cast::sheet(striker, &sim::Instances::in_snapshot(level, newest))
         });
-        let Some(edge) = severing::edge(hit, sheet.as_ref()) else {
+        let Some(edge) = dismemberment::edge(hit, sheet.as_ref()) else {
             debug!(victim = d.id.0, weapon = ?hit.weapon, "cut skipped: no cutting edge");
             return StrikeCut::None;
         };
@@ -1537,17 +1547,18 @@ impl Ragdolls {
         let should_cut = match self.dismember_mode {
             DismemberMode::Off => false,
             DismemberMode::Full => match edge {
-                severing::Edge::Saber => true,
-                severing::Edge::Blade => {
-                    severing::roll_percent(d.id, hit.tick, 1) < BLADE_CHANCE_FULL + blade_bonus
+                dismemberment::Edge::Saber => true,
+                dismemberment::Edge::Blade => {
+                    dismemberment::roll_percent(d.id, hit.tick, 1) < BLADE_CHANCE_FULL + blade_bonus
                 }
             },
             DismemberMode::Classic => match edge {
-                severing::Edge::Saber => {
-                    dramatic || multi_kill || severing::roll_percent(d.id, hit.tick, 1) < 33
+                dismemberment::Edge::Saber => {
+                    dramatic || multi_kill || dismemberment::roll_percent(d.id, hit.tick, 1) < 33
                 }
-                severing::Edge::Blade => {
-                    severing::roll_percent(d.id, hit.tick, 1) < BLADE_CHANCE_CLASSIC + blade_bonus
+                dismemberment::Edge::Blade => {
+                    dismemberment::roll_percent(d.id, hit.tick, 1)
+                        < BLADE_CHANCE_CLASSIC + blade_bonus
                 }
             },
         };
@@ -1557,7 +1568,7 @@ impl Ragdolls {
         }
 
         let (pass, plane, blade_axis, swing_vel, part_mask, blade_local) = match edge {
-            severing::Edge::Saber => {
+            dismemberment::Edge::Saber => {
                 let pass = hit.by.and_then(|by| {
                     find_swing_pass(
                         history,
@@ -1579,7 +1590,7 @@ impl Ragdolls {
                 };
                 (pass, plane, blade_axis, swing_vel, None, None)
             }
-            severing::Edge::Blade => {
+            dismemberment::Edge::Blade => {
                 let severable = blade_severable_parts(template);
                 if !severable.iter().any(|&b| b) {
                     debug!(
@@ -1761,10 +1772,11 @@ impl Ragdolls {
             // Write `+` sibling nodes (all direct children of `body.root`, so
             // their local Transform IS their model-space `Frame`!).
             if let Some(pos_nodes) = &fall.pos_nodes {
+                let cut_locals = fall.cut_locals.as_deref().unwrap_or(&[]);
                 let pos_model =
                     model_space(rest, |index, above, rest_local| match pos_parts[index] {
                         Some((_, model)) => above.inverse().then(model),
-                        None => rest_local,
+                        None => cut_locals.get(index).copied().unwrap_or(rest_local),
                     });
                 for (index, &opt_entity) in pos_nodes.iter().enumerate() {
                     if let Some(e) = opt_entity

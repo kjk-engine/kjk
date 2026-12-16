@@ -34,11 +34,11 @@ use sim::combat::force;
 use sim::combat::items::{self, KINDS, Use};
 use vfs::{Discovery, Game};
 
-use crate::lifecycle_view::{gui_quad, unlit};
-use crate::material::OdysseyMaterial;
+use crate::lifecycle_view::gui_quad;
 use crate::pad::Prompts;
 use crate::settings::Action;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SelectedPower};
+use crate::view_material::ViewMaterial;
 
 /// The overlay camera's layer, shared with the conversation screen
 /// (`dialogue_view`).
@@ -117,7 +117,14 @@ pub fn hud_installed(hud: Option<Res<Hud>>) -> bool {
 }
 
 /// Its systems; a session comes in with `install`.
-pub struct HudPlugin;
+/// The HUD's plugin, which draws the HUD's parts with the material `M`.
+pub struct HudPlugin<M>(std::marker::PhantomData<fn() -> M>);
+
+impl<M> Default for HudPlugin<M> {
+    fn default() -> Self {
+        HudPlugin(std::marker::PhantomData)
+    }
+}
 
 /// A session's HUD, put into `app`: it is built on the next frame.
 pub fn install(app: &mut World, setup: HudSetup) {
@@ -126,7 +133,35 @@ pub fn install(app: &mut World, setup: HudSetup) {
     crate::dialogue_view::install(app, dialogue);
 }
 
-impl Plugin for HudPlugin {
+/// Removes the session HUD, its spawned quads, and its sub-view state.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Pending>();
+    if let Some(hud) = world.remove_resource::<Hud>() {
+        if hud.own {
+            if let Ok(entity) = world.get_entity_mut(hud.camera) {
+                entity.despawn();
+            }
+        } else if let Ok(mut entity) = world.get_entity_mut(hud.camera)
+            && let Some(mut layers) = entity.get_mut::<RenderLayers>()
+        {
+            *layers = RenderLayers::none();
+        }
+    }
+    let parts: Vec<Entity> = world
+        .query_filtered::<Entity, With<HudPart>>()
+        .iter(world)
+        .collect();
+    for entity in parts {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    crate::dialogue_view::uninstall(world);
+    crate::progress::uninstall(world);
+    crate::net_graph::uninstall(world);
+}
+
+impl<M: ViewMaterial> Plugin for HudPlugin<M> {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             crate::dialogue_view::DialogueViewPlugin,
@@ -134,21 +169,26 @@ impl Plugin for HudPlugin {
             crate::scripted_input::ScriptedInputPlugin,
         ));
         app.init_resource::<crate::progress::Told>()
-            .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
+            .init_resource::<crate::progress::Seen>()
+            .add_systems(PreUpdate, spawn::<M>.run_if(resource_exists::<Pending>))
             .add_systems(
                 Update,
                 (
                     follow,
-                    show.in_set(HudShown)
+                    show::<M>
+                        .in_set(HudShown)
                         .after(crate::combat_modes::ModesPublished)
                         .before(console::ConsoleQueue),
-                    crate::progress::marks.after(show),
+                    crate::progress::marks.after(show::<M>),
                 )
                     .run_if(resource_exists::<Hud>)
                     .before(crate::ui_view::Stepped),
             );
     }
 }
+
+#[derive(Component)]
+struct HudPart;
 
 #[derive(Resource)]
 struct Pending(Option<BTreeMap<u16, TextureIr>>);
@@ -167,16 +207,19 @@ pub struct Hud {
     duel: (Part, Part),
     power: Entity,
     /// Each power row's material (its icon).
-    icons: BTreeMap<u16, Handle<OdysseyMaterial>>,
+    /// The icons' materials, of the material the plugin was given.
+    icons: BTreeMap<u16, UntypedHandle>,
     slots: [Part; KINDS],
     pips: [[Part; PIPS]; KINDS],
+    droid_kit: Kit,
 }
 
 /// A quad, and its own material (its tint changes).
 #[derive(Clone, Copy)]
 struct Part {
     entity: Entity,
-    material: AssetId<OdysseyMaterial>,
+    /// Its material, of the material the plugin was given.
+    material: bevy::asset::UntypedAssetId,
 }
 
 /// The view an overlay camera that draws the HUD looks through: KOTOR's
@@ -207,12 +250,12 @@ fn own_camera(commands: &mut Commands) -> Entity {
         .id()
 }
 
-fn spawn(
+fn spawn<M: ViewMaterial>(
     mut commands: Commands,
     mut pending: ResMut<Pending>,
     screens: Query<Entity, With<crate::ui_view::UiCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut materials: ResMut<Assets<M>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let Some(icons) = pending.0.take() else {
@@ -224,9 +267,10 @@ fn spawn(
     };
     let quad = meshes.add(Rectangle::new(1.0, 1.0));
     let mut part = |rect: [f32; 4], depth: f32, tint: Vec4| {
-        let material = materials.add(unlit(tint, None));
+        let material = materials.add(M::overlay(tint, None));
         let entity = commands
             .spawn((
+                HudPart,
                 Mesh3d(quad.clone()),
                 MeshMaterial3d(material.clone()),
                 gui_quad(rect, depth),
@@ -242,7 +286,7 @@ fn spawn(
             .id();
         Part {
             entity,
-            material: material.id(),
+            material: material.id().untyped(),
         }
     };
     let shade = Vec4::new(0.0, 0.0, 0.0, 0.55);
@@ -278,20 +322,21 @@ fn spawn(
     // Icons are stored bottom row first (TPC): turned over.
     let mut place = gui_quad(POWER, 1.0);
     place.scale.y = -place.scale.y;
-    let icons: BTreeMap<u16, Handle<OdysseyMaterial>> = icons
+    let icons: BTreeMap<u16, Handle<M>> = icons
         .iter()
         .map(|(row, icon)| {
             let image = images.add(crate::scene::image(icon));
-            (*row, materials.add(unlit(Vec4::ONE, Some(image))))
+            (*row, materials.add(M::overlay(Vec4::ONE, Some(image))))
         })
         .collect();
     let first = icons
         .values()
         .next()
         .cloned()
-        .unwrap_or_else(|| materials.add(unlit(Vec4::ZERO, None)));
+        .unwrap_or_else(|| materials.add(M::overlay(Vec4::ZERO, None)));
     let power = commands
         .spawn((
+            HudPart,
             Mesh3d(quad.clone()),
             MeshMaterial3d(first),
             place,
@@ -307,9 +352,13 @@ fn spawn(
         shield,
         duel,
         power,
-        icons,
+        icons: icons
+            .into_iter()
+            .map(|(row, icon)| (row, icon.untyped()))
+            .collect(),
         slots,
         pips,
+        droid_kit: Kit::default(),
     });
     commands.remove_resource::<Pending>();
 }
@@ -630,22 +679,92 @@ type KotorSide<'w, 's> = (
 const KIT_SHOWN: f32 = 2.0;
 const KIT_FADE: f32 = 0.5;
 
+/// What `show_parts` changes of the HUD's materials, which are of the
+/// material the plugin was given. Only this is generic, so that the HUD's
+/// long system is compiled once, whatever the material.
+trait HudLook {
+    /// Gives the part `entity` the icon `icon`, if it has another.
+    fn set_icon(&mut self, entity: Entity, icon: &UntypedHandle);
+    /// Tints `material`, if its tint is another.
+    fn set_tint(&mut self, material: bevy::asset::UntypedAssetId, tint: Vec4);
+}
+
+struct Look<'a, 'r, 'w, 's, M: ViewMaterial> {
+    materials: &'a mut ResMut<'r, Assets<M>>,
+    icon: &'a mut Query<'w, 's, &'static mut MeshMaterial3d<M>>,
+}
+
+impl<M: ViewMaterial> HudLook for Look<'_, '_, '_, '_, M> {
+    fn set_icon(&mut self, entity: Entity, icon: &UntypedHandle) {
+        let icon = icon.clone().typed::<M>();
+        if let Ok(mut handle) = self.icon.get_mut(entity)
+            && handle.0 != icon
+        {
+            handle.0 = icon;
+        }
+    }
+
+    // Set only when changed, so an unchanged material is not marked
+    // changed.
+    fn set_tint(&mut self, material: bevy::asset::UntypedAssetId, tint: Vec4) {
+        let material = material.typed::<M>();
+        if self
+            .materials
+            .get(material)
+            .is_some_and(|material| material.tint() != tint)
+            && let Some(mut material) = self.materials.get_mut(material)
+        {
+            material.set_tint(tint);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn show(
-    mut droid_kit: Local<Kit>,
-    hud: Option<Res<Hud>>,
+fn show<M: ViewMaterial>(
+    hud: Option<ResMut<Hud>>,
     presented: Res<PresentedSnapshot>,
     own: Option<Res<OwnSeat>>,
     selected: Option<Res<SelectedPower>>,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     prompts: Prompts,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
-    mut parts: Query<(&mut Transform, &mut Visibility)>,
-    mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
+    mut materials: ResMut<Assets<M>>,
+    parts: Query<(&mut Transform, &mut Visibility)>,
+    mut icon: Query<&'static mut MeshMaterial3d<M>>,
     mut facts: ResMut<console::DumpFacts>,
+    side: KotorSide,
+) {
+    let mut look = Look {
+        materials: &mut materials,
+        icon: &mut icon,
+    };
+    show_parts(
+        (hud, presented, own, selected, swap),
+        prompts,
+        &mut look,
+        parts,
+        &mut facts,
+        side,
+    );
+}
+
+/// The HUD's parts for the frame (`show`), with its materials through
+/// `look`.
+#[allow(clippy::type_complexity)]
+fn show_parts(
+    (hud, presented, own, selected, swap): (
+        Option<ResMut<Hud>>,
+        Res<PresentedSnapshot>,
+        Option<Res<OwnSeat>>,
+        Option<Res<SelectedPower>>,
+        Option<Res<crate::sim_host::SceneSwap>>,
+    ),
+    prompts: Prompts,
+    look: &mut dyn HudLook,
+    mut parts: Query<(&mut Transform, &mut Visibility)>,
+    facts: &mut console::DumpFacts,
     (mut ui, made, kotor, (real, action_duel), mut cameras, scene): KotorSide,
 ) {
-    let (Some(hud), Some(own)) = (hud, own) else {
+    let (Some(mut hud), Some(own)) = (hud, own) else {
         return;
     };
     let snapshot = presented.0.current();
@@ -661,7 +780,7 @@ fn show(
                 .remote(own.0)
                 .filter(|remote| !remote.hidden)
                 .map(|remote| {
-                    let label = droid_kit.note(remote, (now, snapshot.time_ms), asked);
+                    let label = hud.droid_kit.note(remote, (now, snapshot.time_ms), asked);
                     remote_view(ui, remote, snapshot.time_ms, &prompts, label)
                 });
             if !facts.wanted() {
@@ -699,10 +818,8 @@ fn show(
             Visibility::Hidden
         });
     }
-    if let (Some(material), Ok(mut handle)) = (material, icon.get_mut(hud.power))
-        && handle.0 != *material
-    {
-        handle.0 = material.clone();
+    if let Some(material) = material {
+        look.set_icon(hud.power, material);
     }
     let mut set = |part: Part, place: Option<Transform>, tint: Option<Vec4>, shown: bool| {
         if let Ok((mut transform, mut visibility)) = parts.get_mut(part.entity) {
@@ -715,13 +832,8 @@ fn show(
                 Visibility::Hidden
             });
         }
-        if let Some(tint) = tint
-            && materials
-                .get(part.material)
-                .is_some_and(|material| material.params.tint != tint)
-            && let Some(mut material) = materials.get_mut(part.material)
-        {
-            material.params.tint = tint;
+        if let Some(tint) = tint {
+            look.set_tint(part.material, tint);
         }
     };
     // The bars count the most as effects and worn items leave it, as the

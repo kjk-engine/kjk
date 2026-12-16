@@ -15,33 +15,6 @@ fn main() {
     // reads its shaders from disk and checks nothing here, so that a shader
     // edit builds nothing.
     if std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_none() {
-        // The folder too, so that a new shader file runs the check again.
-        println!("cargo:rerun-if-changed=src");
-        let mut found = Vec::new();
-        let mut files: Vec<_> = std::fs::read_dir("src")
-            .expect("the game crate's src folder")
-            .map(|entry| entry.expect("an entry of src").path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "wesl"))
-            .collect();
-        files.sort();
-        for path in files {
-            println!("cargo:rerun-if-changed={}", path.display());
-            let file = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or(String::new());
-            let text = std::fs::read_to_string(&path).expect("a shader of src");
-            let names = main_shader::spare_slots_in(&file, &text);
-            if !names.is_empty() {
-                found.push(format!("{file} names {}", names.join(", ")));
-            }
-        }
-        assert!(
-            found.is_empty(),
-            "a shipped shader names a spare slot of the look-dev build. Move what it keeps \
-             into a real Rust field and binding before it ships (docs/MAIN-SHADER.md, \
-             \"Spare slots\"): {}",
-            found.join("; ")
-        );
+        main_shader::refuse_spare_slots_in_folder("src");
     }
 }

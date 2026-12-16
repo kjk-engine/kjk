@@ -16,9 +16,7 @@
 //! whose textures carry alpha) was missing, and a Force Wave showed the
 //! area's fog colour, the clear colour, in their place.
 
-use std::collections::{HashMap, HashSet};
-
-use crate::material::OdysseyMaterial;
+use std::collections::HashMap;
 
 use crate::shader_checks::load_internal_asset;
 use bevy::asset::uuid_handle;
@@ -75,45 +73,27 @@ struct TransmissionNeed {
     transparent_reads: bool,
 }
 
-/// Every water material that exists (`OdysseyMaterial::is_water`), whoever
+/// Whether any water material exists (`OdysseyMaterial::is_water`), whoever
 /// made it: the area, a minigame's course, the weather or a menu's scene.
-#[derive(Resource, Default)]
-struct WaterMaterials(HashSet<AssetId<OdysseyMaterial>>);
+/// The main material's plugin keeps it up to date in `Last`, before
+/// `TransmissionDecided`.
+#[derive(Resource, Default, PartialEq)]
+pub struct AnyWater(pub bool);
 
-/// Keeps `WaterMaterials` up to date as materials are added, changed (a
-/// switch of the Lighting swaps a water material's contents) and removed.
-fn track_water_materials(
-    mut events: MessageReader<AssetEvent<OdysseyMaterial>>,
-    materials: Res<Assets<OdysseyMaterial>>,
-    mut water: ResMut<WaterMaterials>,
-) {
-    for event in events.read() {
-        match *event {
-            AssetEvent::Added { id } | AssetEvent::Modified { id } => {
-                if materials.get(id).is_some_and(OdysseyMaterial::is_water) {
-                    water.0.insert(id);
-                } else {
-                    water.0.remove(&id);
-                }
-            }
-            AssetEvent::Removed { id } => {
-                water.0.remove(&id);
-            }
-            _ => {}
-        }
-    }
-}
+/// Where `Last` decides whether the frame behind the transparent surfaces
+/// is copied for them (`TransmissionNeed`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TransmissionDecided;
 
 fn update_transmission_need(
     lighting: Option<Res<crate::rolloff::LightingMode>>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
-    water: Res<WaterMaterials>,
+    water: Res<AnyWater>,
     speed_blur: Option<Res<crate::speed_blur::SpeedBlurActive>>,
     mut need: ResMut<TransmissionNeed>,
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
-    let modern_water =
-        lighting.is_some_and(|l| l.enhanced()) && visual.modern_water && !water.0.is_empty();
+    let modern_water = lighting.is_some_and(|l| l.enhanced()) && visual.modern_water && water.0;
     let blur = speed_blur.is_some_and(|b| b.0);
     need.set_if_neq(TransmissionNeed {
         transparent_reads: modern_water || blur,
@@ -138,16 +118,13 @@ impl Plugin for HeatHazePlugin {
         );
         load_internal_asset!(app, SHADER, "heat_haze.wesl", crate::shader_checks::wesl);
         app.init_resource::<TransmissionNeed>()
-            .init_resource::<WaterMaterials>()
+            .init_resource::<AnyWater>()
             .add_plugins((
                 ExtractComponentPlugin::<KeepTransmission>::default(),
                 ExtractResourcePlugin::<TransmissionNeed>::default(),
                 MaterialPlugin::<HeatHazeMaterial>::default(),
             ))
-            .add_systems(
-                Last,
-                (track_water_materials, update_transmission_need).chain(),
-            );
+            .add_systems(Last, update_transmission_need.in_set(TransmissionDecided));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -162,12 +139,12 @@ impl Plugin for HeatHazePlugin {
                 (
                     hold_back
                         .after(main_opaque_pass_3d)
-                        .after(crate::ssr::SsrPass)
+                        .after(crate::passes::SsrPass)
                         .before(main_transmissive_pass_3d),
                     give_back
                         .after(main_transparent_pass_3d)
-                        .after(crate::effects_quality::ParticlesDrawn)
-                        .after(crate::legacy_blend::LegacyBlendDrawn),
+                        .after(crate::passes::ParticlesDrawn)
+                        .after(crate::passes::LegacyBlendDrawn),
                     draw_after_transparent.after(give_back),
                 )
                     .in_set(Core3dSystems::MainPass),
@@ -305,7 +282,7 @@ fn hold_back(
     } else {
         held.0.remove(&extracted.retained_view_entity);
     }
-    let needs_copy = !crate::material::skip_idle_transmission_enabled()
+    let needs_copy = !crate::render_options::skip_idle_transmission_enabled()
         || need.is_none_or(|n| n.transparent_reads);
     if transmission.is_some() && needs_copy {
         copy_frame(&mut ctx, camera, target, transmission);

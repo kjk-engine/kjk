@@ -46,7 +46,7 @@
 //!
 //! None of this needs the `probes` feature: the player's build has it.
 //! `kjk lighting pack`, which makes the zip and the manifest, is a
-//! developer's command (`crates/launcher/src/lighting_pack.rs`).
+//! developer's command (`crates/kjk/src/lighting_pack.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -1627,6 +1627,15 @@ pub fn note_played(game: Game) {
     *PLAYED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(game);
+}
+
+/// Resets per-session lightmap state on return to the main menu so `offered`
+/// inspects all installed games again and `drawn` catches up to `wanted`.
+pub(crate) fn return_to_menu() {
+    *PLAYED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    with_choice(|choice| choice.drawn = choice.wanted);
 }
 
 /// Whether the options offer Enhanced Lightmaps: a download is installed

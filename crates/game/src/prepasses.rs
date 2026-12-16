@@ -21,7 +21,7 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use console::DumpFacts;
 
 use crate::gpu_load::{GpuLoad, Lost, Measured};
-use crate::warmup::Compiled;
+use crate::pipelines::Compiled;
 
 const NEED_SHARE: f64 = 0.8;
 const DROP_SHARE: f64 = 0.7;
@@ -140,7 +140,7 @@ pub(crate) struct Forced(pub(crate) Option<DepthCoverage>);
 
 /// The view of a camera's depth texture that a shader reads. The main pass's
 /// depth format has no stencil, so this is the whole texture.
-pub(crate) fn depth_view(
+pub fn depth_view(
     depth: &bevy::render::view::ViewDepthStencilTexture,
 ) -> &bevy::render::render_resource::TextureView {
     let views = depth.attachment.depth_stencil_views();

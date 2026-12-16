@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 
 pub use crate::ambient_occlusion::AmbientOcclusion;
-pub use crate::material::RtDirectMode;
+pub use crate::render_options::RtDirectMode;
 
 /// Baseline Bevy bloom intensity (`1.00` in `display.bloom`).
 pub const BLOOM_BASE: f32 = 0.16;
@@ -439,7 +439,7 @@ impl Default for VisualSettings {
 }
 
 /// Returns `*visual` when present, else `VisualSettings::default()` (avoids `Option::unwrap_or_default`).
-pub(crate) fn active(visual: Option<&VisualSettings>) -> VisualSettings {
+pub fn active(visual: Option<&VisualSettings>) -> VisualSettings {
     visual.copied().unwrap_or_else(VisualSettings::default)
 }
 
@@ -550,7 +550,7 @@ impl EnvOverrides {
             phase6,
             rt_direct: get("KJK_RT_DIRECT")
                 .as_deref()
-                .map(|v| crate::material::rt_direct_mode_from(true, Some(v))),
+                .map(|v| crate::render_options::rt_direct_mode_from(true, Some(v))),
             rt_gi: bool_var("KJK_RTGI"),
             rt_gi_strength: float_var("KJK_RTGI_STRENGTH", RT_GI_RANGE.0, RT_GI_RANGE.1),
             rt_reflections: bool_var("KJK_RT_REFLECTIONS"),
@@ -716,4 +716,42 @@ pub fn probes() -> sim::probe::Checks {
             check(roundtrip_ok, format!("roundtrip_ok={roundtrip_ok}")),
         ),
     ]
+}
+
+/// The options' Effects Quality (`settings`, `display.effects`).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EffectsQuality {
+    /// Particles are drawn into a texture of half the frame's width and
+    /// height.
+    Low,
+    /// Particles are drawn at the frame's own size.
+    #[default]
+    High,
+}
+
+impl EffectsQuality {
+    /// The quality named by a value from the settings file.
+    pub fn named(value: &str) -> EffectsQuality {
+        match value {
+            "low" => EffectsQuality::Low,
+            _ => EffectsQuality::High,
+        }
+    }
+
+    /// Its value in the settings file.
+    pub fn name(self) -> &'static str {
+        match self {
+            EffectsQuality::Low => "low",
+            EffectsQuality::High => "high",
+        }
+    }
+
+    /// How many of the frame's pixels a particle's quad is drawn over: a
+    /// quarter at Low.
+    pub fn pixel_part(self) -> f64 {
+        match self {
+            EffectsQuality::Low => 0.25,
+            EffectsQuality::High => 1.0,
+        }
+    }
 }

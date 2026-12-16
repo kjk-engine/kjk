@@ -51,8 +51,8 @@ impl InFlight {
 /// Counts the frames of a headless run and of a run with the perf server,
 /// which has a cap of its own, and adds the cap to a headless run. A run
 /// with a window and without the perf server counts nothing.
-pub(crate) struct FramesInFlightPlugin {
-    pub(crate) headless: bool,
+pub struct FramesInFlightPlugin {
+    pub headless: bool,
 }
 
 impl Plugin for FramesInFlightPlugin {

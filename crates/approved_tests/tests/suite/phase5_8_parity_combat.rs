@@ -55,7 +55,7 @@ fn classic_blaster_rounds_sound_each_shot() {
     #[cfg(not(feature = "rig"))]
     println!("classic_blaster_rounds_sound_each_shot skipped: run with --features rig");
     #[cfg(feature = "rig")]
-    probed("blaster exchange", &kjk_game::exchange_shot_probes(), 4);
+    probed("blaster exchange", &game_effects::exchange_shot_probes(), 4);
 }
 
 /// R10. A Classic run with the plain soldier on a module stage plays K1's

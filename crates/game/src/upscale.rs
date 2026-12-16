@@ -379,7 +379,7 @@ fn resolve(
         &Upscale,
     )>,
     pipeline: Option<Res<Pipeline>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,

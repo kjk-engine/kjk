@@ -287,7 +287,7 @@ pub(crate) enum Merge {
 /// needs a HUD-less scene frame, or when another pass runs between the two
 /// (Video Grade or ReShade's depth view).
 pub(crate) fn merge_allowed(has_video_grade: bool, fg_hudless: bool) -> bool {
-    crate::material::fuse_post_enabled()
+    crate::render_options::fuse_post_enabled()
         && !fg_hudless
         && !has_video_grade
         && !crate::reshade::depth_debug_enabled()
@@ -424,7 +424,7 @@ fn composite(
     #[cfg(feature = "fsr")] active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
     #[cfg(feature = "fsr")] fg_ui: Option<Res<crate::frame_gen::FgComposeSnapshot>>,
     cache: Res<PipelineCache>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,

@@ -161,7 +161,7 @@ enum Stage {
     /// (`scene::spawns`) was this.
     Spawn { spawns: u64 },
     /// Spawned, waiting for the rooms' structures, which had been built
-    /// this many times (`ray_structures::room_builds`), this many frames ago.
+    /// this many times (`render_options::room_builds`), this many frames ago.
     Rays { builds: u64, frames: u32 },
 }
 
@@ -178,7 +178,7 @@ struct Running {
     since: Instant,
     /// The rooms' ray tracing structures' build it waited for, by its
     /// number since the run started, and how many frames it waited after
-    /// the spawn (`ray_structures::room_builds`). None when the rays are
+    /// the spawn (`render_options::room_builds`). None when the rays are
     /// not traced.
     waited: Option<(u64, u32)>,
 }
@@ -498,8 +498,8 @@ fn follow(
     if redos.running.is_empty() {
         return;
     }
-    let traced = crate::ray_structures::traced_in_shaders();
-    let builds = crate::ray_structures::room_builds();
+    let traced = crate::render_options::traced_in_shaders();
+    let builds = crate::render_options::room_builds();
     let mut done = Vec::new();
     let mut spawn = Vec::new();
     for (at, running) in redos.running.iter_mut().enumerate() {
@@ -657,13 +657,16 @@ fn swap_walls(
     Ok(())
 }
 
-/// The redo paths' resource, message and systems.
-pub(crate) struct RedoPlugin;
+/// The redo paths' resource, message and systems, and the flora's two
+/// resources that a redraw of the plants changes (`grass_load`).
+pub struct RedoPlugin;
 
 impl Plugin for RedoPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Redos>()
             .init_resource::<AreaUploads>()
+            .init_resource::<crate::grass_load::FloraRedraw>()
+            .init_resource::<crate::grass_load::FloraView>()
             .add_message::<Redo>()
             .add_systems(PreUpdate, start)
             .add_systems(Last, follow);

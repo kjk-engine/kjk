@@ -892,6 +892,16 @@ fn change_save(
 /// again once one is chosen.
 const CHANGE_SAVE_SCREENS: [&str; 3] = ["host", "campaign", "chargen"];
 
+/// Closes any open host lobby when tearing down a session back to the menu.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut host) = world.remove_resource::<LobbyHost>()
+        && let Some(net) = host.net.take()
+    {
+        net.with_server(|server| server.close_lobby(crate::solo::now(), CLOSED));
+        net.flush();
+    }
+}
+
 /// The host left: every guest is told the lobby closed, and the main menu
 /// opens.
 fn leave(world: &mut World, mut host: LobbyHost) {

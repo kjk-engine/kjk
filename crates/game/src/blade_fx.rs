@@ -48,9 +48,9 @@ use sim::combat::saber::{Kit, Move, blades};
 use sim::{EntityState, Instances, Level, Seat, SimId, Snapshot};
 
 use crate::cast;
-use crate::combat_fx::{Added, Burst, Bursts, FightDrawn};
+use crate::fight_effects::wall_marks::{Cut, Cuts};
+use crate::fight_effects::{Added, Burst, Bursts, FightDrawn};
 use crate::lifecycle_view::SceneCamera;
-use crate::saber_marks::{Cut, Cuts};
 use crate::scene::DrawnBlades;
 use crate::script_fx::Shake;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
@@ -204,6 +204,19 @@ pub struct BladeFxPlugin;
 /// A session's blade effects, put into `app`.
 pub fn install(app: &mut World, setup: Setup) {
     app.insert_resource(Blades::new(setup));
+}
+
+/// Tears down blade effects and weapon sound resources when returning to the
+/// main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Blades>();
+    world.remove_resource::<crate::weapon_sounds::WeaponSounds>();
+    if let Some(mut wielders) = world.get_resource_mut::<Wielders>() {
+        wielders.0.clear();
+    }
+    if let Some(mut shake) = world.get_resource_mut::<ClashShake>() {
+        *shake = ClashShake::default();
+    }
 }
 
 /// What each character's blades were at the last snapshot seen.
@@ -367,7 +380,7 @@ fn sound(
     let eye = cameras
         .iter()
         .next()
-        .map(|(camera, _)| crate::scene_fx::eye_of(camera).eye);
+        .map(|(camera, _)| crate::scene_camera::eye_of(camera).eye);
     if let (Some((at, from, look)), Some((camera, projection))) =
         (blades.flash, cameras.iter().next())
     {
@@ -383,9 +396,23 @@ fn sound(
             continue;
         };
         let f = entity.fighter.expect("held_saber checks");
-        // Put away while its user works a lock or a mine, or throws a
-        // grenade (`weapons::armed`).
-        let hidden = crate::acting::hides_weapons(&f, current.time_ms as f64);
+        // Put away while its user works a lock or a mine, injects an item, or
+        // throws a grenade in real-time mode (`weapons::armed`). Classic
+        // `throwgren` / `throwgren1` do not hide equipped items.
+        let hidden = if crate::acting::exchange_is_grenade_throw(
+            &current.combat_exchanges,
+            entity.id,
+            current.time_ms,
+        ) {
+            false
+        } else {
+            crate::acting::hides_weapons(&f, current.time_ms as f64)
+                || crate::acting::exchange_hides_weapons(
+                    &current.combat_exchanges,
+                    entity.id,
+                    current.time_ms,
+                )
+        };
         // A thrown saber sounds where it flies (`at` is in units already):
         // out, its spin (JA's `saberSpinSound` as the thrown saber's
         // `loopSound`); coming back, its own hum (`soundLoop`).
@@ -439,7 +466,7 @@ fn flare(
         return None;
     }
     let to_game = crate::scene::game_to_bevy().inverse();
-    let eye = crate::scene_fx::eye_of(camera).eye;
+    let eye = crate::scene_camera::eye_of(camera).eye;
     let forward = to_game * camera.forward().as_vec3();
     let away = at - eye;
     if away.dot(forward) < 0.2 {
@@ -535,8 +562,10 @@ fn follow(blades: &mut Blades, met: Met, level: &Level, seat: Seat, out: &mut Ou
 }
 
 /// The fighters of `snapshot` whose last perfect block (`Duel::perfect_at`)
-/// is new since `seen`, and when they made it. None under Jedi Academy's
-/// rules, where no block is perfect.
+/// is new since `seen`, and when they made it. A block is new when it came
+/// later than the one seen, because a save loaded in place sets the clock
+/// and the blocks back to the save's. None under Jedi Academy's rules,
+/// where no block is perfect.
 fn perfect_blocks(seen: &BTreeMap<SimId, Seen>, snapshot: &Snapshot) -> Vec<(SimId, u64)> {
     if !snapshot.saber_rules.perfect_blocks() {
         return Vec::new();
@@ -545,7 +574,7 @@ fn perfect_blocks(seen: &BTreeMap<SimId, Seen>, snapshot: &Snapshot) -> Vec<(Sim
         .filter_map(|entity| {
             let at = entity.fighter?.saber.duel.perfect_at;
             let before = seen.get(&entity.id)?.perfect_at;
-            (at != 0 && at != before).then_some((entity.id, at))
+            (at != 0 && at > before).then_some((entity.id, at))
         })
         .collect()
 }
@@ -626,7 +655,7 @@ fn changes(
             ..Cue::at(name, at, ms)
         }));
     }
-    let fresh = now.next_event.wrapping_sub(before.next_event);
+    let fresh = cast::events_since(now.next_event, before.next_event);
     for event in f.events.iter().flatten() {
         if event.sequence.wrapping_sub(before.next_event) >= fresh
             || event.result != Outcome::Parried
@@ -655,7 +684,7 @@ fn changes(
 
 /// Each lit blade of `entity` (one of `objects`' snapshot) at `ms` (units):
 /// hilt and tip.
-pub(crate) fn blade_segments(
+pub fn blade_segments(
     entity: &EntityState,
     (objects, ms): (&Instances, u64),
     level: &Level,

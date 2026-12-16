@@ -75,42 +75,9 @@ save
 
 When switching levels (`ui file level <module>`) or adding a new map (`ui file new <name>`), Studio switches in-process without restarting. Wait until `live.json`'s `module` matches the target level before sending edits for it.
 
-### Reload an Area's Remaster Files
+### Look at the Level as the Game Draws It
 
-The remaster systems read their files for the drawn area from the project and the profile's mods: the flora file (`flora/<area>.toml` and its sheet of plant pictures), the look file (`looks/<area>.toml` and `env/<area>.png`), the light file (`lights/<area>.toml`) and the room and model replacements (`rooms/<room>.glb`, `models/<model>.glb`). After you change one of these files, send:
-
-```text
-reload
-```
-
-Studio reads the files again and answers which systems changed, for example `ok: changed flora; its plants are placed again, and the area is not drawn again`. A change of the flora file places the plants again. A change of the look, light, rock or ground file is applied without drawing the area again. A change of a room or model replacement draws the area again. `remaster reload` does the same. Unlike edits, these files may be written directly in the project folder, because Studio does not save them.
-
-To see where each plant grows, draw the flora as a map in flat colours. `flora view layers` draws each layer in the colour of its height (feet pale green, hips yellow, head red, above blue). `flora view kinds` draws each plant kind in its flora file's `map` colour. `flora view off` draws the plants again. The flora draws only with temporal anti-aliasing, so start Studio with `KJK_AA=taa` to see it. Take pictures with `camera` and `shot view`, which also work in a headless run. `viewer on` (or F11, or Alt+V, because macOS takes F11 to show the desktop) shows only the view, with no panel or editor overlay, for looking at the plants with the person at the screen; `viewer off` brings the panels back.
-
-### Change a Remaster File Without a Restart
-
-kjk Studio watches the drawn area's remaster files: the files that `reload` reads, the rock's material file and the ground's file. Twice a second it reads them again, and it applies a change as `reload` does, with no command. A change of the flora, look, light, rock or ground file is applied without loading the area again. A change of a room or model replacement, or of the picture of the area's surroundings, draws the area again.
-
-- A changed file that does not parse is refused. The area keeps the last version of that system that parsed. A message says so once for each broken version of the file, and `live.json`'s `watch` block lists the refused systems under `refused` until their files parse again.
-- `watch off` stops the watcher, and `watch on` starts it again. `reload` reads the files once, on command.
-- `redo walls` shapes the rock walls again from the files as they are now. `redo materials` writes the rock's numbers again, and its pictures when their files changed, with the ground's numbers and pictures. `redo ground` makes the ground again. `redo scene` spawns every object again from the area already loaded.
-- A redo is finished when `live.json`'s `redos` block counts it under `finished`. Wait for that, not on a sleep. A picture asked while a redo runs waits for it.
-
-### See a Change Without a Restart
-
-Keep one kjk Studio running while you work on the look of a level. Start it from a look-dev build (`cargo studio-dev`, which gives `target/dev/release/kjk-studio`). That build reads its shaders from disk, and only that build can change the main shader's numbers and spare slots without a compile.
-
-- **A shader.** Save the `.wesl` file. Studio compiles it again while it runs, and it keeps drawing with the last version until the new one is ready. Do not restart Studio for a shader.
-- **A number in the main shader.** Save the file. The first edit that changes only float numbers in a function compiles once. Every later edit of that function's numbers compiles nothing (`docs/MAIN-SHADER.md`).
-- **A value, a texture or a switch to try.** Name it in `lookdev.toml` in the shader folder and read it in the shader. A change of a value or a switch compiles nothing. Give the value a real field before the shader ships, because a players' build refuses a shader that names a spare slot.
-- **Rust.** Build again with `cargo studio-dev` and start Studio again.
-
-### Take a Picture
-
-- **From the running Studio.** Send `shot view <name>.png` through the agent link. It writes a picture of the view alone, without the panels, into the link folder. The picture is taken once every pipeline of the frame is compiled and the view has been drawn so for 10 frames in a row. `shot <name>.png` takes the whole window. `live.json`'s `pictures` lists the pictures written, so wait for the name there and not on a sleep.
-- **In one command, with no link.** `kjk-studio tsl <module> --headless --viewer --size 1920x1080 --camera X Y Z YAW PITCH --shot /path/<name>.png` opens the level at that camera, takes the picture of the view once it has settled, writes it and quits. The exit code says whether the picture was written. The scene's clock stands still until the start's pipelines are ready, so two such pictures of an unchanged scene are the same.
-
-Use the same camera and the same size to compare a change.
+`viewer on` (or F11, or Alt+V, because macOS takes F11 to show the desktop) shows only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline. `viewer off` brings the panels back, and `viewer toggle` switches between the two. Edits and agent link commands keep working while it is on.
 
 ### 3. Test Headlessly with `--profile`
 

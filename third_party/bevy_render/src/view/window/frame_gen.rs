@@ -60,6 +60,31 @@ pub trait WindowPresenter: Send + Sync + 'static {
 #[derive(Resource, Default)]
 pub struct PrimaryWindowPresenter(pub Option<Box<dyn WindowPresenter>>);
 
+/// Calls that kjk's low latency mode makes around the render graph and the
+/// primary window's present, to time each frame and to mark it for the
+/// graphics driver.
+pub trait RenderLatencyHooks: Send + Sync + 'static {
+    /// Before the render graph runs.
+    fn render_start(&self);
+    /// After the frame's last submit on the render thread.
+    fn render_end(&self, queue: &wgpu::Queue);
+    /// Before the primary window's present. `handed_off` is true when a
+    /// [`WindowPresenter`] takes the frame instead of a direct present.
+    fn present_start(&self, handed_off: bool);
+    /// After the primary window's present or hand-off.
+    fn present_end(&self, handed_off: bool);
+    /// Before the primary window's surface is configured, so the hooks can
+    /// set what the next swapchain is created with.
+    fn surface_configuring(&self, surface: &Arc<wgpu::Surface<'static>>);
+    /// After the primary window's surface is configured: its swapchain may
+    /// be a new one.
+    fn surface_configured(&self, surface: &Arc<wgpu::Surface<'static>>);
+}
+
+/// Optional render-world resource with the [`RenderLatencyHooks`].
+#[derive(Resource, Default, Clone)]
+pub struct PrimaryWindowLatencyHooks(pub Option<Arc<dyn RenderLatencyHooks>>);
+
 /// Adjusts a `SurfaceConfiguration` when frame generation is active:
 /// - adds `COPY_DST` if supported by the surface,
 /// - exposes the linear non-sRGB view alias so raw encoded values can be

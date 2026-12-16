@@ -172,7 +172,7 @@ impl WeaponSounds {
     /// `base_item` fires ammunition whose shot sound is `shot` and whose
     /// impact sound is `impact`.
     #[cfg(feature = "probes")]
-    pub(crate) fn one_blaster(base_item: u16, shot: &str, impact: &str) -> WeaponSounds {
+    pub fn one_blaster(base_item: u16, shot: &str, impact: &str) -> WeaponSounds {
         let mut sounds = WeaponSounds::read(None);
         sounds.ammo_types = vec![None; usize::from(base_item) + 1];
         sounds.ammo_types[usize::from(base_item)] = Some(0);

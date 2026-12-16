@@ -908,7 +908,7 @@ Running and checking:
   Effects Quality. It steps between Low and High (`display.effects`,
   High). At High, smoke, mist and the other particles of KOTOR's emitters
   are drawn as before. At Low they are drawn at half the frame's width and
-  half its height, and then laid over the frame (`game::effects_quality`).
+  half its height, and then laid over the frame (`game_render::effects_quality`).
   KOTOR 2 has no such option, so this is also a deliberate change.
   KOTOR 2's Anisotropy row on the advanced page, just above Lighting, is
   Ambient Occlusion.
@@ -1531,6 +1531,13 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   recolouring would make yellow; K1's "Item(s) Received" has no place for
   the names, so they follow it as KOTOR 2's line has them
   (`game::progress`, `ui::screens::status_summary`).
+  A status counts as new when it came later on the sim's clock than the
+  last status the view gathered. A new world starts that count over, and
+  every status in its first snapshot counts as new. Another module is a
+  new world, and so is a save loaded from the menu. A save loaded in place
+  is one too: the host's Load after the party fell, or a load during play.
+  Its ticks go on from the world before, but its clock goes back to the
+  save's, and the view tells the new world by that clock.
 
 ## The console
 

@@ -1,4 +1,4 @@
-//! The co-op lobby screen (`screens::lobby`) over a sample lobby, in the
+//! The co-op lobby screen (`kjk_game::screens::lobby`) over a sample lobby, in the
 //! host's view and in a guest's: the words it shows, what each press asks
 //! for, the description strip, and the screen built on a layout holding
 //! the party selection's tags.

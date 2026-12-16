@@ -1,4 +1,4 @@
-//! A blaster's crosshair (`screens::hud::reticle`): each shape's strokes
+//! A blaster's crosshair (`kjk_game::screens::hud::reticle`): each shape's strokes
 //! start no nearer the middle than its gap, and the gap is where a shot
 //! straying the whole spread lands on the screen, whatever the field of
 //! view.

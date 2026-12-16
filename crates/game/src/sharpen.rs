@@ -245,7 +245,7 @@ fn sharpen(
     mut fused: Option<ResMut<crate::rolloff::FusedPostViews>>,
     active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
     images: Res<RenderAssets<GpuImage>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -253,7 +253,7 @@ fn sharpen(
     mut ctx: RenderContext,
 ) {
     let (extracted, target, sharpen, id, ui, has_video_grade) = view.into_inner();
-    if sharpen.strength <= 0.0 || crate::material::overdraw_debug() != 0 {
+    if sharpen.strength <= 0.0 || crate::render_options::overdraw_debug() != 0 {
         return;
     }
     let Some(pipeline) = pipeline else {

@@ -20,7 +20,7 @@ use asset_ja::fx::{self, Rng, Spawned};
 use bevy::prelude::*;
 use level_data::area::Effect as AreaEffect;
 
-use crate::combat_fx::{Burst, Bursts, FightDrawn};
+use crate::fight_effects::{Burst, Bursts, FightDrawn};
 use crate::level_data::LevelData;
 use crate::scene::SceneContent;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};

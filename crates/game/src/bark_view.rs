@@ -148,7 +148,15 @@ fn show(
     mut followed: Local<Option<(Bark, [f32; 2])>>,
     mut facts: ResMut<console::DumpFacts>,
     own: Option<Res<crate::sim_host::OwnSeat>>,
+    session_gen: Option<Res<crate::session_flow::SessionGen>>,
+    mut seen_gen: Local<u64>,
 ) {
+    let generation = session_gen.map_or(0, |session| session.0);
+    if *seen_gen != generation {
+        *seen_gen = generation;
+        heard.clear();
+        *followed = None;
+    }
     let snapshot = presented.0.current();
     let seat = own.map_or(sim::Seat(0), |own| own.0);
     let (Some(swap), Some(mut screen)) = (swap, screen) else {

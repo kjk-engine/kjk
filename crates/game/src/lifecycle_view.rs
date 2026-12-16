@@ -22,19 +22,21 @@
 //! (ordered after it, not clearing, on a render layer nothing else is on),
 //! so it needs no UI plugin and shows in headless captures too.
 
+pub use crate::scene_view::{AssetsCounted, OverlayCamera, SceneCamera};
 use std::time::Instant;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use sim::Kind;
 use sim::module::ObjectKind;
 
-use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
+use crate::pipelines::{Compiled, WarmingUp};
 use crate::scene::{self, Animator, SceneContent, SceneModel};
 use crate::sim_host::{Loading, PresentedSnapshot};
 use crate::ui_view::Ui;
-use crate::warmup::{Compiled, Warmup};
+use crate::view_material::{OverlayLooks, Overlays, ViewMaterial};
 
 /// The loading screen's layer, how long an in-game transition waits before
 /// showing the full loading screen, and how long the fallback overlay fades.
@@ -191,7 +193,7 @@ impl Picture {
 
 /// What the picture waits for: the warm-up under way, and what the render
 /// world has compiled.
-type Drawing<'w> = (Option<Res<'w, Warmup>>, Option<Res<'w, Compiled>>);
+type Drawing<'w> = (Option<Res<'w, WarmingUp>>, Option<Res<'w, Compiled>>);
 
 /// Whether the render world is still compiling what a new scene draws
 /// with: a warm-up is under way (`warmup`), or a full-screen pass that the
@@ -207,11 +209,11 @@ fn watch_picture(loading: Res<Loading>, mut picture: ResMut<Picture>, drawing: D
     picture.observe(loading.committed, drawing.1.as_deref(), warming);
 }
 
-/// Whether the scene's cameras are currently held on `warmup::LAYER` while
+/// Whether the scene's cameras are currently held on `crate::pipelines::LAYER` while
 /// pipelines compile (`hold_scene`). Other systems (such as `ray_structures`)
 /// skip building per-frame acceleration structures while held.
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SceneHold(pub bool);
+pub struct SceneHold(pub bool);
 
 /// A scene camera that sees only the warm-up's stand-ins, and the layers it
 /// saw before (none: the scene's own).
@@ -225,7 +227,7 @@ fn holding_scene(warming: bool, committed: Option<Instant>, picture: &Picture) -
 /// While the loading screen waits for a new area and the area's pipeline
 /// warm-up is under way (`warmup`), or a full-screen pass's pipeline still
 /// compiles (`compiling`), the scene's cameras see only the warm-up's layer
-/// (`warmup::LAYER`). They draw only the stand-ins, so the warm-up still
+/// (`crate::pipelines::LAYER`). They draw only the stand-ins, so the warm-up still
 /// compiles every pipeline the area needs, and they draw nothing of the
 /// area itself. The passes still run on them and ask for their pipelines.
 /// On an RTX 4070 Ti SUPER under Vulkan, with an empty shader cache, the
@@ -257,7 +259,7 @@ fn hold_scene(
             }
             commands.entity(entity).insert((
                 Held(layers.cloned()),
-                RenderLayers::layer(crate::warmup::LAYER),
+                RenderLayers::layer(crate::pipelines::LAYER),
             ));
         }
         return;
@@ -366,34 +368,43 @@ fn aged(picture: &mut Picture, seconds: f32) {
     });
 }
 
-pub struct LifecycleViewPlugin;
+pub struct LifecycleViewPlugin<H>(std::marker::PhantomData<fn() -> H>);
 
-impl Plugin for LifecycleViewPlugin {
+impl<H> Default for LifecycleViewPlugin<H> {
+    fn default() -> Self {
+        LifecycleViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<H: crate::model_spawn::RenderHub> Plugin for LifecycleViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.init_resource::<Overlay>()
             .init_resource::<GameScreen>()
             .init_resource::<Picture>()
             .init_resource::<SceneHold>()
+            .init_resource::<Doors>()
             .add_systems(
                 Update,
                 (
                     (
                         watch_picture,
-                        loading_screen.before(console::ConsoleQueue),
+                        loading_screen::<H::Material>.before(console::ConsoleQueue),
                         game_screen,
                     )
                         .chain()
                         .run_if(resource_exists::<Loading>),
-                    count_assets,
+                    count_assets
+                        .in_set(AssetsCounted)
+                        .before(console::ConsoleQueue),
                     hold_scene
                         .after(watch_picture)
-                        .after(crate::warmup::start)
+                        .after(crate::pipelines::WarmupStart)
                         .run_if(resource_exists::<Loading>),
                 ),
             )
             .add_systems(
                 PostUpdate,
-                doors
+                doors::<H>
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .before(bevy::transform::TransformSystems::Propagate),
             );
@@ -409,7 +420,6 @@ struct Overlay {
     fill: Option<Entity>,
     /// The `Loading::images` the parts were built for.
     images: u32,
-    materials: Vec<Handle<OdysseyMaterial>>,
     /// The commit the fade is for, and when it began.
     fading: Option<(Instant, Instant)>,
 }
@@ -418,42 +428,40 @@ struct Overlay {
 #[derive(Component)]
 struct OverlayPart;
 
-/// The loading screen's camera: the views that place cameras leave it be.
-#[derive(Component)]
-pub struct OverlayCamera;
-
-/// The scene's 3D cameras, not the loading screen's and not a pipeline
-/// pre-warm's.
-pub type SceneCamera = (
-    With<Camera3d>,
-    Without<OverlayCamera>,
-    Without<crate::warmup::PrewarmCamera>,
-);
-
-/// Drawn as it is (the texture, or white, times `tint`), blended by the
-/// tint's alpha, over whatever its camera's target already shows
-/// (`OdysseyMaterial::on_top`).
-pub(crate) fn unlit(tint: Vec4, texture: Option<Handle<Image>>) -> OdysseyMaterial {
-    let mut material = OdysseyMaterial::new(
-        tint,
-        texture,
-        None,
-        None,
-        Surface::Blend,
-        &Lighting {
-            self_illum: [0.0; 3],
-            ambient: [1.0; 3],
-            diffuse: [1.0; 3],
-            alpha: 1.0,
-            is_static: false,
-            is_room: true,
-            room_flat: false,
-            fogged: false,
-        },
-        &AreaLight::ambient([1.0; 3]),
-    );
-    material.set_on_top();
-    material
+/// Despawns any loading overlay entities and resets lifecycle view state when
+/// returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    let mut to_despawn: Vec<Entity> = world
+        .query_filtered::<Entity, With<OverlayPart>>()
+        .iter(world)
+        .collect();
+    if let Some(mut overlay) = world.get_resource_mut::<Overlay>() {
+        if let Some(camera) = overlay.camera.take() {
+            to_despawn.push(camera);
+        }
+        to_despawn.append(&mut overlay.parts);
+        if let Some(fill) = overlay.fill.take() {
+            to_despawn.push(fill);
+        }
+        *overlay = Overlay::default();
+    }
+    for entity in to_despawn {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    if let Some(mut screen) = world.get_resource_mut::<GameScreen>() {
+        screen.0 = false;
+    }
+    if let Some(mut picture) = world.get_resource_mut::<Picture>() {
+        *picture = Picture::default();
+    }
+    if let Some(mut hold) = world.get_resource_mut::<SceneHold>() {
+        hold.0 = false;
+    }
+    if let Some(mut doors) = world.get_resource_mut::<Doors>() {
+        doors.0.clear();
+    }
 }
 
 /// A quad in the screen's 640 × 480 layout (GUI pixels, top left origin),
@@ -482,7 +490,7 @@ fn bar_fill(done: f32) -> Transform {
 /// never flash the full screen), or immediately when handed over from the
 /// menu/session loading screen.
 /// Whether the loading screen of the install under way covers the area left.
-pub(crate) fn screen_up(loading: &Loading) -> bool {
+pub fn screen_up(loading: &Loading) -> bool {
     up(loading, false)
 }
 
@@ -611,18 +619,49 @@ fn settle(loading: &mut Loading, overlay: &mut Overlay, picture: &Picture, game:
     (1.0 - since / fade).clamp(0.0, 1.0)
 }
 
+/// The loading screen, its parts drawn over whatever their camera's target
+/// already shows, with the view material `M` (`ViewMaterial::overlay`).
 #[allow(clippy::too_many_arguments)]
-fn loading_screen(
-    mut commands: Commands,
-    mut loading: ResMut<Loading>,
+fn loading_screen<M: ViewMaterial>(
+    commands: Commands,
+    loading: ResMut<Loading>,
     ui: Option<Res<Ui>>,
     ours: Res<GameScreen>,
-    mut overlay: ResMut<Overlay>,
+    overlay: ResMut<Overlay>,
     cameras: Query<(Entity, Option<&bevy::camera::RenderTarget>), SceneCamera>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut transforms: Query<&mut Transform, With<OverlayPart>>,
+    (meshes, images): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>),
+    (mut materials, drawn): (ResMut<Assets<M>>, Query<&'static MeshMaterial3d<M>>),
+    transforms: Query<&mut Transform, With<OverlayPart>>,
+    facts: (ResMut<console::DumpFacts>, ResMut<console::States>),
+    picture: Res<Picture>,
+) {
+    let mut looks = Overlays::new(&mut materials, &drawn);
+    let at = (cameras, meshes, images, transforms);
+    loading_screen_with(
+        commands,
+        loading,
+        (ui, ours),
+        overlay,
+        at,
+        &mut looks,
+        facts,
+        picture,
+    );
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn loading_screen_with(
+    mut commands: Commands,
+    mut loading: ResMut<Loading>,
+    (ui, ours): (Option<Res<Ui>>, Res<GameScreen>),
+    mut overlay: ResMut<Overlay>,
+    (cameras, mut meshes, mut images, mut transforms): (
+        Query<(Entity, Option<&bevy::camera::RenderTarget>), SceneCamera>,
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<Image>>,
+        Query<&mut Transform, With<OverlayPart>>,
+    ),
+    looks: &mut dyn OverlayLooks,
     (mut facts, mut states): (ResMut<console::DumpFacts>, ResMut<console::States>),
     picture: Res<Picture>,
 ) {
@@ -645,7 +684,6 @@ fn loading_screen(
                 commands.entity(entity).despawn();
             }
             overlay.fill = None;
-            overlay.materials.clear();
         }
         return;
     }
@@ -681,23 +719,21 @@ fn loading_screen(
         for entity in overlay.parts.drain(..) {
             commands.entity(entity).despawn();
         }
-        overlay.materials.clear();
         let quad = meshes.add(Rectangle::new(1.0, 1.0));
+        // Drawn as it is (the texture, or white, times the tint), blended by
+        // the tint's alpha, over whatever its camera's target already shows.
         let mut part = |commands: &mut Commands,
-                        material: OdysseyMaterial,
+                        (tint, texture): (Vec4, Option<Handle<Image>>),
                         transform: Transform,
                         overlay: &mut Overlay| {
-            let handle = materials.add(material);
-            overlay.materials.push(handle.clone());
-            let entity = commands
-                .spawn((
-                    Mesh3d(quad.clone()),
-                    MeshMaterial3d(handle),
-                    transform,
-                    RenderLayers::layer(LAYER),
-                    OverlayPart,
-                ))
-                .id();
+            let mut entity = commands.spawn((
+                Mesh3d(quad.clone()),
+                transform,
+                RenderLayers::layer(LAYER),
+                OverlayPart,
+            ));
+            looks.overlay(&mut entity, tint, texture);
+            let entity = entity.id();
             overlay.parts.push(entity);
             entity
         };
@@ -705,7 +741,7 @@ fn loading_screen(
         let backdrop = Transform::from_xyz(0.0, 0.0, 0.0).with_scale(Vec3::new(8000.0, 960.0, 1.0));
         part(
             &mut commands,
-            unlit(Vec4::new(0.0, 0.0, 0.0, 1.0), None),
+            (Vec4::new(0.0, 0.0, 0.0, 1.0), None),
             backdrop,
             overlay,
         );
@@ -714,7 +750,7 @@ fn loading_screen(
             // Its rows are stored bottom to top (TPC): turned over.
             let mut place = gui_quad([0.0, 0.0, 640.0, 480.0], 1.0);
             place.scale.y = -place.scale.y;
-            part(&mut commands, unlit(Vec4::ONE, Some(image)), place, overlay);
+            part(&mut commands, (Vec4::ONE, Some(image)), place, overlay);
         }
         let bar = loading
             .bar
@@ -732,7 +768,7 @@ fn loading_screen(
         };
         let fill = part(
             &mut commands,
-            unlit(fill_color, bar),
+            (fill_color, bar),
             bar_fill(loading.progress),
             overlay,
         );
@@ -756,11 +792,7 @@ fn loading_screen(
     }
     if loading.committed.is_some() {
         let alpha = settle(&mut loading, overlay, &picture, false);
-        for handle in &overlay.materials {
-            if let Some(mut material) = materials.get_mut(handle) {
-                material.params.tint.w = alpha;
-            }
-        }
+        looks.fade(&overlay.parts, alpha);
     }
 }
 
@@ -768,30 +800,25 @@ fn loading_screen(
 /// take its own with it (`dump` shows them).
 /// The other materials and the shaders are counted too: one that grows with
 /// every load or area change is kept by something the session holds on to
-/// (issue 445).
+/// (issue 445). The rendering hub adds the count of its own materials after
+/// it (`AssetsCounted`).
 fn count_assets(
     meshes: Res<Assets<Mesh>>,
     images: Res<Assets<Image>>,
-    materials: Res<Assets<OdysseyMaterial>>,
     others: OtherAssets,
     mut facts: ResMut<console::DumpFacts>,
 ) {
     if !facts.wanted() {
         return;
     }
-    let (glow, grass, haze, refraction, shell, blur, ui, standard, shaders) = others;
+    let (haze, blur, ui, standard, shaders) = others;
     let len = |assets: Option<usize>| assets.unwrap_or(0);
     facts.0.insert(
         "assets".into(),
         serde_json::json!({
             "meshes": meshes.len(),
             "images": images.len(),
-            "materials": materials.len(),
-            "glow_materials": len(glow.map(|assets| assets.len())),
-            "grass_materials": len(grass.map(|assets| assets.len())),
             "heat_haze_materials": len(haze.map(|assets| assets.len())),
-            "refraction_materials": len(refraction.map(|assets| assets.len())),
-            "shell_materials": len(shell.map(|assets| assets.len())),
             "speed_blur_materials": len(blur.map(|assets| assets.len())),
             "ui_materials": len(ui.map(|assets| assets.len())),
             "standard_materials": len(standard.map(|assets| assets.len())),
@@ -800,14 +827,10 @@ fn count_assets(
     );
 }
 
-/// The assets `count_assets` counts besides meshes, images and the
-/// Odyssey materials, where their plugins run.
+/// The assets `count_assets` counts besides meshes and images, where their
+/// plugins run.
 type OtherAssets<'w> = (
-    Option<Res<'w, Assets<crate::glow_shell::GlowMaterial>>>,
-    Option<Res<'w, Assets<crate::grass::GrassMaterial>>>,
     Option<Res<'w, Assets<crate::heat_haze::HeatHazeMaterial>>>,
-    Option<Res<'w, Assets<crate::scene_fx::RefractionMaterial>>>,
-    Option<Res<'w, Assets<crate::shell::ShellMaterial>>>,
     Option<Res<'w, Assets<crate::speed_blur::SpeedBlurMaterial>>>,
     Option<Res<'w, Assets<crate::ui_material::UiMaterial>>>,
     Option<Res<'w, Assets<StandardMaterial>>>,
@@ -836,7 +859,7 @@ struct DoorAnim {
     lit: Option<Vec<crate::model_fx::Lit>>,
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 struct Doors(Vec<DoorAnim>);
 
 /// Open state `state`'s clip of a door's two (opening or closing): the
@@ -868,22 +891,29 @@ fn door_state(
 
 /// What a door's keyed alpha is shown through: its meshes' materials, and
 /// the animated materials' slots where the material plugin runs.
-type DoorMaterials<'w, 's> = (
-    Query<'w, 's, &'static Children>,
-    Query<'w, 's, &'static mut MeshMaterial3d<crate::material::OdysseyMaterial>>,
-    ResMut<'w, Assets<crate::material::OdysseyMaterial>>,
-    Option<ResMut<'w, crate::material::Animated>>,
-    Option<ResMut<'w, crate::scene::AnimatedMaterials>>,
-);
+#[allow(clippy::too_many_arguments)]
+fn doors<H: crate::model_spawn::RenderHub>(
+    scene: Option<Res<SceneContent>>,
+    swap: Option<Res<crate::sim_host::SceneSwap>>,
+    presented: Res<PresentedSnapshot>,
+    models: Query<&SceneModel>,
+    transforms: Query<&mut Transform>,
+    mut looks: StaticSystemParam<H::Looks>,
+    doors: ResMut<Doors>,
+) {
+    let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
+    doors_with(scene, swap, presented, models, transforms, looks, doors)
+}
 
-fn doors(
+#[allow(clippy::too_many_arguments)]
+fn doors_with(
     scene: Option<Res<SceneContent>>,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     presented: Res<PresentedSnapshot>,
     models: Query<&SceneModel>,
     mut transforms: Query<&mut Transform>,
-    (children, mut mesh_materials, mut materials, mut animated, mut moving): DoorMaterials,
-    mut doors: Local<Doors>,
+    looks: &mut dyn crate::model_fx::FxLooks,
+    mut doors: ResMut<Doors>,
 ) {
     let (Some(scene), Some(swap)) = (scene, swap) else {
         return;
@@ -969,11 +999,9 @@ fn doors(
         if door.lit.is_none() && shown.is_some() {
             let nodes = models.iter().find(|model| model.index == door.model);
             door.lit = nodes.and_then(|model| {
-                crate::model_fx::own_materials(
+                looks.own_materials(
                     (&fx, &placed.ir, &model.nodes),
                     &crate::model_fx::glows(&placed.ir, &scene.0.textures),
-                    &children,
-                    (&mut mesh_materials, &mut materials, moving.as_deref_mut()),
                 )
             });
         }
@@ -982,7 +1010,7 @@ fn doors(
                 Some((name, at)) => lit.key(&fx, name, *at),
                 None => lit.reset(&placed.ir),
             }
-            lit.show(&mut materials, animated.as_deref_mut());
+            looks.show(lit);
         }
     }
 }

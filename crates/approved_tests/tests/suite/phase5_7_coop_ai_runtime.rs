@@ -643,6 +643,20 @@ fn old_unpause_snapshot_loads() {
                 .position(|(a, b)| a != b)
                 .expect("last_command.holds high byte offset");
             strip_ranges.push((pos3, pos3 + 1));
+
+            // Strip `started_ms` + `delivered_ms` (16 B per fixed contact slot,
+            // added in `FIX_KATA_HITS`).
+            let mut p4 = paused.clone();
+            p4.entities[idx].fighter.as_mut().unwrap().swing.struck_ms ^= 1;
+            let pos4 = current
+                .iter()
+                .zip(&p4.encode())
+                .position(|(a, b)| a != b)
+                .expect("swing.struck_ms offset");
+            for slot in 0..4usize {
+                let slot_start = pos4 + 8 + slot * 61;
+                strip_ranges.push((slot_start + 19, slot_start + 35));
+            }
         }
         if paused.entities[idx].sheet.is_some() {
             let mut p = paused.clone();
@@ -1062,8 +1076,8 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
         assert_eq!(pad_of("pad_slot_down"), None);
         assert_eq!(pad_of("pad_queue"), None);
         assert_eq!(pad_of("pad_cancel"), Some("B"));
-        assert_eq!(pad_of("queue_clear"), Some("X"));
-        assert_eq!(pad_of("swap_weapons"), is_tsl.then_some("Y"));
+        assert_eq!(pad_of("queue_clear"), Some("LB+B"));
+        assert_eq!(pad_of("swap_weapons"), is_tsl.then_some("LB+X"));
         assert_eq!(
             desc.hud_slots(is_tsl),
             if is_tsl {

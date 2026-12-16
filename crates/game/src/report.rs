@@ -527,6 +527,15 @@ impl Plugin for ReportPlugin {
     }
 }
 
+/// Clears any in-flight F12 bug-report capture state when returning to menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<ShotCamera>();
+    world.remove_resource::<ShotPerformance>();
+    if let Some(mut r) = world.get_resource_mut::<ScriptedReport>() {
+        r.0 = false;
+    }
+}
+
 /// Where the camera was when F12 was pressed, as the console's `camera`
 /// command that puts it back there (`camera_line`).
 #[derive(Resource)]
@@ -605,7 +614,7 @@ fn ask(
 /// `screenshots`.
 fn screenshots() -> PathBuf {
     crate::settings::folder().map_or_else(
-        || crate::runtime::artifacts().join("screenshots"),
+        || crate::run_files::artifacts().join("screenshots"),
         |folder| folder.join("screenshots"),
     )
 }
@@ -832,7 +841,7 @@ fn make(world: &mut World) {
         warn!(target: "report", ?dropped, "left out of the report to fit");
     }
     let reports = crate::settings::folder().map_or_else(
-        || crate::runtime::artifacts().join("reports"),
+        || crate::run_files::artifacts().join("reports"),
         |folder| folder.join("reports"),
     );
     // Only a player's game opens anything on the desktop.

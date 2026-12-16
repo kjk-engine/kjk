@@ -1498,7 +1498,7 @@ How a scripted shot reaches kjk's combat:
 5. The attacker's AI presses ATTACK in `minds::scene_attack` (`minds.rs` 3135-3201, the button at lines 3194-3199). It presses on only one step for each shot (line 3151). That step is the one whose time falls between the shot time and one step later. A shot that the script marks as a hit is aimed at the target's chest. The other shots are aimed past the shoulder (lines 3170-3191). `minds` stores the command at line 2279.
 6. `move_actors` reads that command back (`crates/sim/src/world/movement.rs` 784-796, and `crates/sim/src/world.rs` 1821-1837). When the ground movement is on, it calls `sanitize_ground_nav_command` on the command (`movement.rs` 828-830). That function clears ATTACK, ALT_ATTACK and SABER_STYLE, and the BLOCK, KICK, GRAB and FEAT flags (`crates/sim/src/world/ground_nav.rs` 655-659). `move_actors` is its only caller. The cleared command is stored at `movement.rs` 910.
 7. The firing step (`crates/sim/src/world/firing.rs`) fires only when ATTACK is pressed in that stored command (lines 443 and 458). It has no check of its own on the combat mode. So it never sees the press, and it spawns no `Missile`. A scene attacker would otherwise fire whether or not its gun's own refire time has passed (lines 432-442).
-8. If a missile were spawned, the view would draw it, as it draws every missile in the snapshot that comes from a blaster (`crates/game/src/combat_fx.rs` 939-986).
+8. If a missile were spawned, the view would draw it, as it draws every missile in the snapshot that comes from a blaster (`crates/game_effects/src/combat_fx.rs` 939-986).
 
 The check for a put-away gun (`firing.rs` 386-390) is not the cause. `weapon_away` is true only when the fighter has no target and its combat timer has run out (`crates/sim/src/combat/fighter.rs` 862-873). In a scene, `minds` already sets each shooter's target and combat timer from its queued attack (step 4), so `weapon_away` is false.
 
@@ -1758,7 +1758,7 @@ So this was an ordinary fight in the Classic mode, not a scripted scene.
 In the Classic mode, a blaster shot is drawn from the Classic mode's record of the exchange of blows, and that code never asks for the shot sound. I am sure of this, because the code shows it plainly.
 
 **How kjk plays blaster sounds.**
-- The shot sound is asked for in one place only, the function `flash` (`crates/game/src/combat_fx.rs` 1409-1436).
+- The shot sound is asked for in one place only, the function `flash` (`crates/game_effects/src/combat_fx.rs` 1409-1436).
   - It plays the weapon's `shotsound0` on the weapon sound channel. A Power Blast uses `shotsound1`.
   - It also queues the muzzle flash.
 - `flash` is called in two places.
@@ -1979,8 +1979,8 @@ The kjk code explains why both things happened at once.
 
 - `cull_rooms` picks the visible rooms in the Update schedule, from the camera's transform (`crates/game/src/scene.rs` lines 452, 4243 and 4267 to 4273). The dialogue camera is moved later, in PostUpdate, by `place_camera` (`crates/game/src/play_view.rs` lines 663 to 729 and 4677 to 4741). So on the frame of a cut, the rooms are still the ones for the previous frame's camera. The bridge room is hidden on that frame, and Carth, who is not culled by rooms, is drawn against black.
 - A placed camera line cuts to its camera at once (`play_view.rs` lines 3405 to 3442 and 4659 to 4671). The video effect turns on with the line (`crates/game/src/video_effect.rs` lines 112 to 161). So the first frame of the cut is also the first frame that needs the video effect pipeline.
-- Carth is now the character nearest the camera, so his dangly mesh enters the shadow tiles (`crates/game/src/shadow_tiles.rs` lines 1 to 40 and line 1640). That needs the DANGLY pipeline.
-- On macOS, Bevy compiles a missing pipeline on the render thread, and the picture stops while it does (`crates/game/src/warmup.rs` lines 1 to 7). The warm-up did not include these two pipelines, so the log names them with the `LATE_PIPELINE` message (`warmup.rs` line 111 and lines 991 to 1060).
+- Carth is now the character nearest the camera, so his dangly mesh enters the shadow tiles (`crates/game_render/src/shadow_tiles.rs` lines 1 to 40 and line 1640). That needs the DANGLY pipeline.
+- On macOS, Bevy compiles a missing pipeline on the render thread, and the picture stops while it does (`crates/game_render/src/warmup.rs` lines 1 to 7). The warm-up did not include these two pipelines, so the log names them with the `LATE_PIPELINE` message (`warmup.rs` line 111 and lines 991 to 1060).
 - The next frame drew the bridge with the right rooms and the effect.
 
 Two other causes are ruled out. The room occlusion queries already reset on a camera cut (`crates/game/src/room_queries.rs` lines 1 to 37 and 75 to 80). Before the cut, Carth was about 141 m from the camera. That is inside the 150 m range in which kjk poses characters (`crates/game/src/cast.rs` lines 106 to 133), so his pose is updated.
@@ -2759,3 +2759,302 @@ the commit the branch starts from. Every run was headless.
   `nar_shaddaa_goto`. The trigger by Goto's hub starts its conversation only
   when T3-M4 or Mira stands near the Exile, and both were 13 m to 23 m behind.
   With the walker change, that route met all 144 of its goals.
+
+## Star Forge report (15 December 2026)
+
+The owner sent one in-game bug report, kjk-report-20261215-195410, from kjk
+v0.26.0-rc.1 (commit 9686306e8) on macOS. It comes from K1's module
+`sta_m45ad`, the Star Forge room where Malak drains the captive Jedi. The owner
+played the Classic mode and used kjk's sandbox, which starts the module
+without its creatures, so Malak was not there. With the report the owner
+described three more problems from the same session. The fixes are made on
+branch `fix/classic-report-2026-12-15`. Report replays on Colab diverge at
+tick 0 unless the module's creatures are stripped as the sandbox does,
+because Colab's K1 install has another data hash than the owner's.
+
+### S1. The attack hits one captive Jedi and another one dies
+
+#### 1. Reported problem
+
+The note in the report: "when i in rtwp mode clicked attack it ran to another
+captive jedi but then it didnt kill that one it killed my target on the other
+side of the level?"
+
+The owner's words later: "I went up to one captive Jedi, but it showed the
+reticle on another, far, far away. I just pressed the attack button, and it
+attacked the one I was close to, not the one I was targeting. The one I was
+targeting, far away, was the one that died. It looked very weird."
+
+The captive Jedi are placeables named "Captive Jedi", one in each stasis
+pod. In the report's flight recording, these things happened:
+- At the first tick, the Classic selection chose the pod `sta_plc_captive1`
+  by itself. It was 19.6 m away and outside the player's view cone, and its
+  reticle was blue, the colour of a friendly object.
+- The player stood beside that pod and clicked it eight times. Nothing
+  happened.
+- The player walked to the pods `sta_plc_captive4` and `sta_plc_captive2` on
+  the other side of the room and pressed the attack button. `sta_plc_captive1`
+  was still selected. The character turned, ran 12 m back to it and struck
+  it from 3.9 m away.
+- On screen, the struck pod stayed as it was, and the pod
+  `sta_plc_captive2` on the far side of the room slumped dead.
+
+#### 2. What we think the problem is
+
+- **The pods were shown one place off.** The sandbox stage
+  (`Stage::without_creatures` in `crates/game/src/stage.rs`) deleted the
+  module's creatures from `ModuleData::placements`. A placement's number is
+  also its number in the collision level, the scene's models and the
+  placeable effects. Malak is placement 0 of `sta_m45ad`, so every other
+  object in the sim moved down by one. `sta_plc_captive1` (placement 30)
+  became sim object 29, and the client drew sim object 29 with the model of
+  placement 29, which is `sta_plc_captive2`. So the reticle of
+  `sta_plc_captive1` was drawn on `sta_plc_captive2`, and the open animation
+  that the attack script started on `sta_plc_captive1` played on
+  `sta_plc_captive2`. The sim itself always used one target.
+- **The selection chose a hostile placeable by itself.** `classic_select` in
+  `crates/session/src/view_rig.rs` selected any hostile object that came
+  into sight, including placeables.
+- **A hostile placeable was not marked as hostile.** `build_frame_world` in
+  `crates/game/src/view_mods.rs` set the hostile and targetable flags only
+  for creatures. So the reticle was blue, and a click on the selected pod
+  did not attack it (`handle_pointer` in
+  `crates/game_rtwp_hud/src/controls.rs` checked for a creature).
+- **The attack range for objects was wrong.** A melee attack on a door or a
+  placeable used the weapon's reach, measured from the object's action point,
+  so the character swung from 3.9 m. The approach to a door was capped at
+  0.8 m to make up for it.
+- **Old walk goals survived.** A cancelled, cleared or replaced Classic action
+  could leave the walk flag (`flags::NAV`) set, so a new attack did not walk
+  to its new target until the old walk ended.
+
+#### 3. How the original game does it
+
+- The attack script `k_psta_atkplace` runs on the pod that is hit. It runs
+  once per pod. It makes the pod neutral, destroys the nearest
+  `sta_malak_drain`, and plays the open animation on that same pod. On the
+  model `PLC_EndCorps`, `close2open` switches off the stasis beam and drops
+  the Jedi onto the base of the pod, and `open` shows the Jedi lying dead.
+- `CClientExoAppInternal::DoPassiveSelection`
+  (`src/units/1414/8c28d7f93b-selection.cpp`) selects a hostile creature that
+  comes into sight, and a detected hostile mine that comes into sight. Each
+  has its own 10-second timer. It never selects a placeable by itself.
+- `CSWCPlaceable::GetIsHostile`
+  (`matching/src/k/sw_c_placeable_door_lifecycle.cpp`) tells the client that
+  a placeable is hostile. A click on the selected hostile object attacks it
+  (`CClientExoAppInternal::HandleMouseClickInWorld`,
+  `matching/src/n/client_input_mouse_click.cpp`).
+- For a door or a placeable, `CSWSCreature::GetUseRange`
+  (`src/units/1429/6476b707d3-w5_open_door.cpp`) is the attacker's personal
+  space plus 0.75 m, measured to the object's nearest action point.
+  `CSWSCreature::AIActionPhysicalAttacks`
+  (`src/units/1669/bb1644ce9e-claude_combat_attack.cpp`) walks to that
+  distance, and a standing attacker may swing from up to 0.5 m farther
+  (`MaxAttackRange`). There is no other cap. The same target id drives the
+  walk, the facing, the range check and the attack.
+- The `preciseuse` range of 0.1 m applies to no placeable in K1 or TSL, and
+  to doors only when they are locked and used, not when they are attacked.
+
+#### 4. How kjk does it now
+
+- `Level::without_creatures` skips the creatures when the module is
+  installed (`install::anew`), and `ModuleData::placements` keeps every
+  placement. Every door, placeable and trigger keeps its own number in the
+  sim, the collision level, the scene and its effects. GPU pictures of the
+  sandbox show that hitting `sta_plc_captive1` now drops that pod's Jedi
+  dead, and that the other seven pods stay as they were.
+- The Classic selection selects a hostile creature or a detected hostile mine
+  that comes into sight, each with its own 10-second timer, and never a
+  placeable.
+- A hostile placeable has the hostile and targetable view flags. Its reticle
+  is red, and a click on it while it is selected attacks it.
+- A melee attack on a door or a placeable walks to the attacker's personal
+  space plus 0.75 m from the nearest action point, measured from the
+  attacker's soles, and a standing attacker swings from up to 0.5 m farther
+  (`rtwp.rounds.object_melee_standing_extra_m`). The 0.8 m cap is gone.
+- A cancelled, cleared, replaced or invalid Classic action stops the old walk
+  and clears its walk and Force Jump flags.
+- A walk to use an object no longer changes the Classic selection.
+- Only stages without creatures (the sandbox) change. A normal module
+  installs as before.
+
+### S2. The character stays in the fighting stance after a switch to the Classic mode
+
+#### 1. Reported problem
+
+The owner's words: "If I go into the Jedi Academy mode, punch out of
+combat, and then switch to the turn-based mode, I get stuck in combat. What
+I mean is, in a combat stance, to be specific. My character is just
+standing in a fighting stance, and nothing is disabling it, basically."
+
+The report shows the same state. When F12 was pressed, the Classic round and
+the sim both said that the party was out of combat. The player character
+still looped `g2r1`, the lightsaber ready stance, and its lightsaber was
+drawn and lit.
+
+#### 2. What we think the problem is
+
+The view adds the hold `sim::holds::KEEP_OUT` to every seat command, in both
+modes (`crates/game/src/play_view.rs`). That hold keeps a weapon out after a
+fight in the real-time mode. `strip_command` in `crates/sim/src/world/modes.rs`
+strips the real-time holds while a mode replaces combat actions, but it did
+not strip `KEEP_OUT` or `LOWERED`. So on every Classic step in which a
+character's combat timer ran, `move_actors` changed its sheath from
+`Sheath::Fight` to `Sheath::Drawn`. From then on, `Fighter::weapon_away` was
+false for good. The blade stayed lit, the animation code kept the ready
+stance, and the Classic mode ignores the holster key, so the player could
+not end it. An ordinary Classic fight did this too, and the report's save
+was in that state.
+
+A switch into the Classic mode also left the real-time weapon timer
+(`saber.out_until`), the out-of-combat attack timer from a real-time punch
+or shot (`combat_until`) and the client's low-ready stance in place.
+
+#### 3. How the original game does it
+
+- `CSWSCreature::SetCombatState` (`matching/src/a/sws_creature_combat_state.cpp`)
+  turns a creature's combat state on with an 8000 ms timer. Turning it off
+  clears the attack target, the round's attacks and actions, and the
+  current combat round, and tells the client.
+- `CSWSCreature::AIUpdate` (`src/units/0104/70cb3c1c31-creature_ai.cpp`)
+  counts the timer down and turns the combat state off at 0.
+  `CSWSCreature::CancelCombat` (`matching/src/a/sws_creature_combat_utilities.cpp`)
+  turns it off at once.
+- `CSWCCreature::SetCombatState` (`matching/src/c/sw_c_creature_combat_state_s11.cpp`)
+  powers the hand items on and off with the combat state. That is when a
+  lightsaber blade lights and goes out.
+- `CSWCCreature::AnimationUpdate` (`matching/src/c/sw_c_creature_s7.cpp`) and
+  `CSWSCreature::GetPauseReadyAnimation` (`matching/src/a/sws_creature.cpp`)
+  play the ready stance in combat and the normal pause animation out of it.
+- K1 has no way to keep a weapon drawn by hand.
+
+#### 4. How kjk does it now
+
+- `strip_command` strips `KEEP_OUT` and `LOWERED` while a mode replaces
+  combat actions, also while a cutscene fight holds the world.
+- In the Classic mode, `move_actors` ignores the holster key and does not let
+  Stealth Mode draw the weapon by hand. On a running Classic step outside
+  the party's restrict mode, a sheath of `Drawn`, `Holstered` or `Holstering`
+  goes back to `Fight`. That also mends older saves.
+- A switch into the Classic mode clears `saber.out_until`, ends an
+  out-of-combat attack timer, turns off the client's low-ready stance, and
+  sets each living character's blade to match its combat state at once.
+- The Classic mode keeps a carried-over target only if it is a valid attack
+  target, and a player's cancelled target is cleared when its combat timer
+  ends. The real-time mode drops a target carried over from the Classic mode
+  once that creature dies.
+- Headless runs on Colab checked a switch after a punch, after a lightsaber
+  swing, in the middle of a fight, from the low-ready stance, a plain Classic
+  fight, and the report's save. In each case the character went back to its
+  pause animation with its blade off, either at the switch or when the
+  8-second timer ended.
+
+### S3. Medpacs and stims take effect at once
+
+#### 1. Reported problem
+
+The owner's words: "I think there might be some timing issues with using
+medkits and stims. It seems to instantly apply, even though I think it should
+maybe be applied at the end of the animation, maybe even at the end of the
+turn. You should probably check the decomp and the original logic for how
+it's timed so it's correct, but we want it to be when the medkit hits, when
+the animation finishes, that moment, or when the hand hits the thigh or
+whatever."
+
+#### 2. What we think the problem is
+
+`trigger_consumable` in `crates/combat_rtwp/src/rounds.rs` sent one
+`UseConsumable` command when the round started. `exec_use_consumable` in
+`crates/sim/src/world/sim_v7.rs` then used up the item, ran its impact script
+and started the animation in the same tick. A use from the inventory screen
+went through the same path and played the animation, which the original
+does not do. The animation code also played `inject` for every item, kept the
+weapons in the hands, and never started the stim effect in the Classic mode.
+
+#### 3. How the original game does it
+
+- `CSWSCreature::UseItem` (`matching/src/a/sws_creature_use_item_s11.cpp`)
+  queues the item's spell, and `CSWSCreature::AIActionItemCastSpell`
+  (`src/units/1677/1903a94415-claude_combat_spell.cpp`) runs it.
+- That action does not wait for an event in the model. It chooses a fixed
+  duration and a fixed moment by the item's base item type. For medpacs,
+  stims and the like, the duration is 1500 ms and the moment is 750 ms. For
+  energy shields, the duration is 1000 ms and the moment is 600 ms.
+- At that moment it runs the spell's impact and uses up one charge of the
+  item. Before it, the action fails without using the item if the user dies,
+  is incapacitated or loses the item.
+- `animations.2da` marks `inject` with `hideequippeditems = 1`, so the
+  weapons are hidden while it plays. `activate`, `throwgren` and `throwgren1`
+  keep them.
+- A use from the inventory screen goes to `CSWSCreature::InstantUseItem`
+  (`matching/src/a/sws_creature.cpp`). It works once per round, uses up the
+  item at once and plays no animation.
+- When a medpac is used on another creature, the original plays the
+  animation on that target creature, not on the user.
+
+#### 4. How kjk does it now
+
+- The Classic mode stages an action bar item in `ActorState::pending_item`.
+  It plays `inject` for 1500 ms with the weapons hidden, and it uses up the
+  item and runs the script at 750 ms. An energy shield plays `activate` for
+  1000 ms and takes effect at 600 ms. The times are rules in
+  `data/rules/rtwp.toml`.
+- A move, death, incapacitation or conversation before that moment cancels
+  the use, and the item is not used up.
+- A use from the inventory screen takes effect at once, once per round, with
+  no animation.
+- The stim effect starts at the moment of use.
+- Open: kjk still plays the animation on the user when a medpac is used on
+  another party member.
+- Open: the real-time mode heals at 640 ms (`items.using.impact_ms`), when the
+  hand touches the thigh. The Classic mode keeps the original's 750 ms.
+
+### S4. The grenade throw animation does not play through
+
+#### 1. Reported problem
+
+The owner's words: "I think grenades might still be a bit bugged. I was
+trying to throw a grenade, and I don't think the animation played through
+properly."
+
+#### 2. What we think the problem is
+
+- In a build with both combat modes, `Stage::CombatBolts` ran only while the
+  real-time mode's combat actions ran (`build_schedule` in
+  `crates/sim/src/world/state.rs`). So in the Classic mode, a thrown grenade
+  was never moved. It fell through the floor and never exploded. A build
+  without the real-time mode already ran the stage in the Classic mode.
+- The `throwgren` clip has a transition time of 1.0 s in its model, and the
+  clip is 1.5 s long. The paired animation used that time to fade in, so the
+  clip never reached full weight.
+- At the release, the real-time `acting::Throw` overlay started a second
+  `throwgren` on top of the first one and hid the weapons for 700 ms.
+- kjk always played `throwgren`, released at 900 ms, used up the grenade when
+  the throw began, and let a hit on the thrower cut the throw.
+
+#### 3. How the original game does it
+
+`CSWSCreature::AIActionItemCastSpell` (the same function as in S3) times a
+grenade by the distance to the target.
+- Closer than 10 m, it plays `throwgren1` and releases the grenade at 700 ms.
+- From 10 m on, it plays `throwgren` and releases it at 800 ms.
+- Both throws last 1500 ms. The grenade is used up at the release.
+- `spells.2da` gives the frag grenade range `L`, which `ranges.2da` makes
+  28 m.
+- `CSWSObject::CalculateLastSpellProjectileTime`
+  (`matching/src/i/sws_object_spell.cpp`) gives the flight time, and the
+  impact script `k_sup_grenade` runs when the grenade lands.
+
+#### 4. How kjk does it now
+
+- `Stage::CombatBolts` runs in every combat mode, so a Classic grenade flies,
+  explodes and runs its script.
+- The Classic mode plays `throwgren1` with a release at 700 ms under 10 m, and
+  `throwgren` with a release at 800 ms from 10 m on. The grenade is used up
+  at the release and flies at the original's speed for its distance.
+  Grenades have the original's 28 m range.
+- A paired exchange fades in over at most 0.25 s. The real-time throw overlay
+  does not run in the Odyssey animation, and the thrower's own throw or item
+  use comes before a hit reaction.
+- The approved test `built_schedule_matches_stages` now expects
+  `combat.bolts` outside the real-time combat set.

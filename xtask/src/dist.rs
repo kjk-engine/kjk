@@ -28,7 +28,7 @@
 //! (`docs/modding-sdk/`), the AI agent instruction files (`docs/skills/` and
 //! `skills/`), a README, and the licence notices (including the MIT copyright
 //! and permission notice for the embedded `line-md` marker icons from
-//! `crates/studio/icons/LICENSE.md`). That `kjk` is built as the player's is,
+//! `crates/kjk_studio/icons/LICENSE.md`). That `kjk` is built as the player's is,
 //! with the four verbs Studio runs added (`editor_tools`: `detail-bake`,
 //! `collision audit`, `try-script` and `try-conversation`), so a release's
 //! Studio plays, bakes, audits and tries as a build from source does. Both
@@ -629,7 +629,7 @@ const DOCS_SKILLS: &str = "docs/skills";
 /// The AI agent instruction files staged inside the kjk Studio package.
 const AGENT_SKILLS: &str = "skills";
 /// Licence file for the `line-md` marker icons embedded in `kjk-studio`.
-const STUDIO_ICON_LICENSE: &str = "crates/studio/icons/LICENSE.md";
+const STUDIO_ICON_LICENSE: &str = "crates/kjk_studio/icons/LICENSE.md";
 
 /// Returns the archive stem for either the player package or the Studio package.
 ///
@@ -652,7 +652,7 @@ pub fn studio_readme() -> String {
 
 /// Builds `NOTICE.txt` for a kjk Studio package by combining the repository's
 /// `NOTICE` with the verbatim MIT copyright and permission notice for the
-/// embedded `line-md` marker icons from `crates/studio/icons/LICENSE.md`.
+/// embedded `line-md` marker icons from `crates/kjk_studio/icons/LICENSE.md`.
 pub fn studio_notice(root: &Path) -> Result<String, String> {
     let notice_path = root.join("NOTICE");
     let mut notice = std::fs::read_to_string(&notice_path)
@@ -683,7 +683,7 @@ pub fn studio_notice(root: &Path) -> Result<String, String> {
         notice.push_str(
             "\nkjk Studio icons\n\
              ----------------\n\
-             The marker icons embedded in kjk-studio (crates/studio/icons) are from\n\
+             The marker icons embedded in kjk-studio (crates/kjk_studio/icons) are from\n\
              line-md by Vjacheslav Trushkin (https://github.com/cyberalien/line-md),\n\
              under the MIT License (except flame.svg, which was drawn for kjk under\n\
              kjk's MIT License).\n\n",

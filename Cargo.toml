@@ -55,6 +55,8 @@ saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 save_import = { path = "crates/save_import" }
 game = { path = "crates/game" }
+game_render = { path = "crates/game_render" }
+game_effects = { path = "crates/game_effects" }
 main_shader = { path = "crates/main_shader" }
 shader_lookdev = { path = "crates/shader_lookdev" }
 game_action_hud = { path = "crates/game_action_hud" }
@@ -97,6 +99,9 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "json"] }
+# The join-code host's open connection to the signaling server (`io::relay`),
+# over the same rustls as `ureq`: no TLS backend of its own.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = "1.8"
 # `kjk original`'s copy of an original game: each file cloned where the
@@ -238,6 +243,9 @@ sp-fidelity-wgpu = { path = "third_party/sp-fidelity-wgpu" }
 bevy_render = { path = "third_party/bevy_render" }
 bevy_shader = { path = "third_party/bevy_shader" }
 wgpu-core = { path = "third_party/wgpu-core" }
+# Low latency mode on NVIDIA cards: the swapchain's `VkSwapchainLatencyCreateInfoNV`
+# (`Surface::set_latency_mode`, third_party/README.md).
+wgpu-hal = { path = "third_party/wgpu-hal" }
 gilrs = { path = "third_party/gilrs" }
 gilrs-core = { path = "third_party/gilrs-core" }
 # kjk Studio's move, rotate and scale handles (transform-gizmo-egui), carried

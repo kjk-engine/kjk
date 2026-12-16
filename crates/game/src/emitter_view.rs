@@ -13,11 +13,11 @@ use asset_odyssey::emitter::{Blend, EmitterIr, Look, Params, Particle, Render, S
 use asset_odyssey::model::Matrix;
 use asset_odyssey::texture::TextureIr;
 use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::NoAutoAabb;
 use bevy::prelude::*;
 
-use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
-use crate::scene_fx::Batch;
+use crate::model_spawn::SpawnModels;
+use crate::quad_batch::Batch;
+use crate::surface::Surface;
 
 /// One emitter being drawn: its kind, its numbers now, its particles and
 /// the mesh they go into.
@@ -49,11 +49,7 @@ pub(crate) fn spawn(
     parent: Entity,
     emitters: impl IntoIterator<Item = (EmitterIr, Params, Matrix)>,
     textures: &BTreeMap<String, TextureIr>,
-    (images, meshes, materials): (
-        &mut Assets<Image>,
-        &mut Assets<Mesh>,
-        &mut Assets<OdysseyMaterial>,
-    ),
+    spawning: &mut dyn SpawnModels,
     eye: (Vec3, Vec3),
     seconds: f32,
 ) -> Emitters {
@@ -78,7 +74,7 @@ pub(crate) fn spawn(
             Some(
                 images_by_name
                     .entry(name.to_string())
-                    .or_insert_with(|| images.add(crate::scene::image(texture)))
+                    .or_insert_with(|| spawning.images().add(crate::scene::image(texture)))
                     .clone(),
             )
         });
@@ -86,39 +82,7 @@ pub(crate) fn spawn(
             Blend::Lighten => Surface::Lighten,
             Blend::Normal | Blend::PunchThrough => Surface::BlendVertex,
         };
-        let material = materials.add(
-            OdysseyMaterial::new(
-                Vec4::ONE,
-                texture,
-                None,
-                None,
-                surface,
-                &Lighting {
-                    self_illum: [0.0; 3],
-                    ambient: [1.0; 3],
-                    diffuse: [1.0; 3],
-                    alpha: 1.0,
-                    is_static: false,
-                    is_room: true,
-                    room_flat: false,
-                    fogged: false,
-                },
-                &AreaLight::ambient([1.0; 3]),
-            )
-            .emitted(rank),
-        );
-        let mesh = meshes.add(Batch::default().into_mesh());
-        let child = commands
-            .spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-                Aabb::default(),
-                NoAutoAabb,
-            ))
-            .id();
-        commands.entity(parent).add_child(child);
+        let (child, mesh) = spawning.emitter_mesh(commands, parent, (texture, surface, rank));
         let mut stream = Stream::new(0x9e37_79b9 ^ (index as u32 + 1).wrapping_mul(0x85eb_ca6b));
         // Run on in steps a frame long, as the screen would have.
         let step = 1.0 / 30.0;
@@ -155,7 +119,7 @@ pub(crate) fn step(
             for particle in &drawn.stream.particles {
                 quad(&mut batch, drawn, particle, eye);
             }
-            let aabb = crate::legacy_blend::aabb_from_positions(&batch.positions);
+            let aabb = crate::passes::aabb_from_positions(&batch.positions);
             if let Ok((mut vis, mut box_aabb)) = bounds.get_mut(drawn.entity) {
                 match aabb {
                     Some(aabb) => {
@@ -216,7 +180,7 @@ impl Emitters {
 
 /// The pixels of a `size` image a quad covers, cut to the image and to what
 /// lies in front of the eye. Uses fixed stack buffers (no heap allocations).
-pub(crate) fn covered(corners: &[[f32; 3]; 4], clip_from_world: Mat4, size: Vec2) -> f64 {
+pub fn covered(corners: &[[f32; 3]; 4], clip_from_world: Mat4, size: Vec2) -> f64 {
     const NEAR_W: f32 = 1e-4;
     let clip = corners.map(|corner| clip_from_world * Vec3::from_array(corner).extend(1.0));
     let mut all_out = u8::MAX;

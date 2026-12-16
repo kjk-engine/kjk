@@ -11,7 +11,7 @@ use super::{
     BURN_GAP_MS, BoltHit, BurnSize, FLINCH_DEG, FLINCH_MOST_DEG, FLINCH_RISE_MS, Trail, blow_way,
     burn_size, burns, flinch_deg, flinch_turn, line_of, nearest_on_line, pick_trail,
 };
-use crate::combat_fx::CONVERGE;
+use crate::fight_effects::CONVERGE;
 use crate::probe_kit::{Checks, check};
 
 /// The checks, for `bolt_hits` in the approved tests.

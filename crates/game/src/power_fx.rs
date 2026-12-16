@@ -53,7 +53,7 @@ use sim::combat::force::{ForceState, Gesture, Power, Shapes};
 use sim::combat::{Missile, Outcome, grenades};
 use sim::{EntityState, SimId, Snapshot};
 
-use crate::combat_fx::FightDrawn;
+use crate::fight_effects::FightDrawn;
 use crate::grenade_view;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::sound::{Cue, Cues, Hold, Loops};
@@ -168,6 +168,12 @@ fn item_sound(row: u16) -> ItemSound {
 }
 
 pub struct PowerFxPlugin;
+
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut powers) = world.get_resource_mut::<Powers>() {
+        *powers = Powers::default();
+    }
+}
 
 /// What a character's Force and pack were at its last snapshot.
 #[derive(Clone, Copy)]
@@ -573,10 +579,11 @@ fn changes(
             ItemSound::Shield([on_sound, ..]) => {
                 cues.push(on(entity, kotor(on_sound), Channel::Item, ms));
             }
-            // Classic RTwP consumable uses land immediately without staging
-            // `pack.using`, so play their cast sound (`gui_inject` for medpacs
-            // and stims, `gui_upgrade` for repair kits) right when `pack.last`
-            // advances.
+            // Classic consumable uses stamp `pack.last` at their impact
+            // threshold (or immediately for inventory instant uses) without
+            // staging `pack.using`, so play their cast sound (`gui_inject` for
+            // medpacs and stims, `gui_upgrade` for repair kits) when
+            // `pack.last` advances.
             ItemSound::Cast(resref) if seen.using.is_none() => {
                 cues.push(on(entity, kotor(resref), Channel::Item, ms));
             }

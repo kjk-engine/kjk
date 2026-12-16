@@ -180,7 +180,7 @@ deterministic and costs the sim nothing. Rapier, 120 steps a second.
   not hang below its ragdoll parent: KOTOR's thighs); other nodes keep the
   animation's turn. Dumps: `characters.ragdolls`, `ragdoll_ms`, `falls`.
 
-## Dismemberment (`ragdoll::cut`, `game::severing`)
+## Dismemberment (`ragdoll::cut`, `game_effects::severing`)
 - A blade's killing blow cuts a part off about one time in three, as JA's
   saber cuts (our numbers): a lightsaber's, or (the owner's addition) an
   edged melee weapon's, one that slashes or pierces (a sword, a vibroblade;

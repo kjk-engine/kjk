@@ -44,7 +44,7 @@ mod tell;
 mod worker;
 
 #[cfg(feature = "fsr")]
-pub(crate) use render::FsrPlugin;
+pub use render::FsrPlugin;
 
 /// On a scene camera FSR draws for: the size it draws at, and whether FSR
 /// drops its history this frame.

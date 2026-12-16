@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use console::{DumpFacts, RunFolder, States};
-use net::io::{Socket, Udp};
+use net::io::{PublicAddresses, Socket, Udp};
 use net::netem::{Conditions, Netem};
 use net::session::{Cause, Client, ClientConfig, ClientEvent, InstallRequest, LevelRequest};
 use net::{NetTime, Peer, Transport};
@@ -44,6 +44,12 @@ use crate::sim_host::{
 pub const PORT: u16 = ui::intent::DEFAULT_PORT;
 /// How long joining waits for the host to accept and name its level.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a join by code waits for the host's first answer. The host
+/// first hears about the guest from the signaling server, and then both
+/// sides open a direct path through their routers.
+const CODE_GIVE_UP: Duration = Duration::from_secs(20);
+/// How long a join by code waits for the host to accept and name its level.
+const CODE_JOIN_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long a connection that timed out tries to join again: well inside
 /// the host's `RECONNECT_US`, which starts at about the same moment.
 const REJOIN: Duration = Duration::from_secs(45);
@@ -404,9 +410,12 @@ fn attempt_through_lobby(
     rules: Arc<rules::RuleBook>,
     client_mods: &[String],
 ) -> Result<Joining, Attempt> {
-    let started = Instant::now();
     let clock = crate::solo::clock();
     let socket = socket_for(host, clock.clone())?;
+    // The wait starts once the socket is open: a join by code first talks
+    // to the signaling server, and that time is not the host's to answer.
+    let started = Instant::now();
+    let (give_up, join_timeout) = patience(host);
     let nonce = u64::from_le_bytes(crate::solo::random_key()[..8].try_into().unwrap_or([7; 8]));
     let mut client = Client::connect(
         credentials,
@@ -427,6 +436,7 @@ fn attempt_through_lobby(
             rebuild_beside: true,
             rules: Arc::clone(&rules),
             client_mod_names: client_mods.to_vec(),
+            give_up_us: give_up.as_micros() as u64,
             ..ClientConfig::default()
         },
     )
@@ -439,7 +449,7 @@ fn attempt_through_lobby(
     // handshake only.
     let mut in_lobby = false;
     let result = loop {
-        if !in_lobby && started.elapsed() >= JOIN_TIMEOUT {
+        if !in_lobby && started.elapsed() >= join_timeout {
             break None;
         }
         if in_lobby && let Some(left) = send_chosen(&mut client) {
@@ -500,7 +510,8 @@ fn attempt_through_lobby(
                         .inner()
                         .udp_end()
                         .is_some_and(|udp| udp.stats().errors > 0);
-                    return Err(no_answer(host, client.heard_host(), unreachable).into());
+                    let addresses = socket.inner().relay_public_addresses();
+                    return Err(no_answer(host, client.heard_host(), unreachable, addresses).into());
                 }
                 ClientEvent::Ended(why) => return Err(Attempt::Refused(why)),
                 _ => {}
@@ -515,13 +526,26 @@ fn attempt_through_lobby(
         Err(if client.heard_host() {
             format!(
                 "{host}: The host answered, but did not send its level within {} seconds. Try joining again.",
-                JOIN_TIMEOUT.as_secs()
+                join_timeout.as_secs()
             )
         } else {
-            no_answer(host, false, false)
+            no_answer(host, false, false, socket.inner().relay_public_addresses())
         }
         .into())
     })
+}
+
+/// How long a join to `host` waits for the host's first answer, and for the
+/// host to accept and name its level. A join by code waits longer than one
+/// by address or through Steam.
+fn patience(host: Peer) -> (Duration, Duration) {
+    match host {
+        Peer::Relay(_) => (CODE_GIVE_UP, CODE_JOIN_TIMEOUT),
+        Peer::Addr(_) | Peer::Local(_) | Peer::Steam(_) => (
+            Duration::from_micros(net::handshake::GIVE_UP_US),
+            JOIN_TIMEOUT,
+        ),
+    }
 }
 
 /// Sends what the player chose in the host's co-op lobby
@@ -545,9 +569,15 @@ fn send_chosen(client: &mut Client) -> Option<Attempt> {
 /// What a player is told when the host did not answer its join in time
 /// (issue 340): by what came back. `heard`: the host answered at least
 /// once. `unreachable`: the host's machine said that nothing takes that
-/// port (Windows reports it on the next receive).
-fn no_answer(host: Peer, heard: bool, unreachable: bool) -> String {
-    let seconds = net::handshake::GIVE_UP_US / 1_000_000;
+/// port (Windows reports it on the next receive). `addresses`: for a join
+/// code, which ends got a public address from STUN.
+fn no_answer(
+    host: Peer,
+    heard: bool,
+    unreachable: bool,
+    addresses: Option<PublicAddresses>,
+) -> String {
+    let seconds = patience(host).0.as_secs();
     let port = match host {
         Peer::Addr(address) => address.port(),
         Peer::Local(_) | Peer::Steam(_) | Peer::Relay(_) => PORT,
@@ -562,8 +592,14 @@ fn no_answer(host: Peer, heard: bool, unreachable: bool) -> String {
         Peer::Steam(_) => format!(
             "The host did not answer through Steam within {seconds} seconds. Check that the host has finished loading and is still hosting."
         ),
+        Peer::Relay(_) if addresses.is_some_and(|a| !a.here) => format!(
+            "Could not reach the host within {seconds} seconds. This computer did not get its public address from the STUN servers, so the host had no address to reach it on. A firewall that blocks UDP, or a network without internet access, can cause this. Try another network, or join by the host's IP address."
+        ),
+        Peer::Relay(_) if addresses.is_some_and(|a| !a.host) => format!(
+            "Could not reach the host within {seconds} seconds. The host's computer did not get its public address from the STUN servers when it opened the room, so only players on the host's own network can join with this code. The host can leave the lobby and host again, or give out an IP address instead."
+        ),
         Peer::Relay(_) => format!(
-            "Could not reach the host via direct UDP hole-punching within {seconds} seconds. Check that the join code is right and the host is still running (strict/symmetric NATs or restrictive firewalls can block direct UDP hole-punching)."
+            "Could not reach the host within {seconds} seconds. Check that the join code is right and that the host is still in the lobby. Some routers and firewalls block the direct connection that join codes use (a strict or symmetric NAT). If that happens, join by the host's IP address instead."
         ),
         Peer::Addr(_) | Peer::Local(_) => format!(
             "The host did not answer within {seconds} seconds. Check that this is the host's address and that the host has finished loading. The host's firewall must let kjk receive UDP on port {port}. Windows usually treats a VPN network, such as Radmin VPN or Hamachi, as a public network, so the host must allow kjk on public networks too."
@@ -588,6 +624,7 @@ pub(crate) struct Joined {
     provide: bool,
     rebuilt: Option<std::io::BufWriter<std::fs::File>>,
     ended: Option<String>,
+    left: bool,
     frames: u64,
     /// The last frame's report, written to `net.json` at the end with the
     /// net feel's samples.
@@ -680,6 +717,7 @@ pub fn install(
         provide: true,
         rebuilt,
         ended: None,
+        left: false,
         frames: 0,
         facts: serde_json::Value::Null,
         feel: crate::net_feel::Feel::default(),
@@ -799,7 +837,7 @@ pub(crate) fn advance(
             ui_open,
             camera_taken,
             watching,
-            host_rig,
+            mut host_rig,
         ),
         mut copies,
     ): (
@@ -814,7 +852,7 @@ pub(crate) fn advance(
             Option<Res<crate::ui_view::UiOpen>>,
             Option<Res<crate::play_view::CameraTaken>>,
             Option<Res<crate::dialogue_view::Watching>>,
-            Option<Res<crate::combat_modes::HostCameraRig>>,
+            Option<ResMut<crate::combat_modes::HostCameraRig>>,
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
@@ -1162,6 +1200,18 @@ pub(crate) fn advance(
             is_steer_protected,
         );
     }
+    if let Some(rig) = host_rig.as_deref_mut() {
+        let paused_fp = rig.is_first_person()
+            && own.presented.current().paused_by.is_some()
+            && !is_steer_protected
+            && matches!(joined.driver, Driver::Player(None));
+        rig.set_paused_first_person_view(paused_fp.then(|| {
+            crate::sim_host::look_view_angles(
+                joined.look,
+                crate::sim_host::view_offset_deg(own.presented.current(), joined.joining.seat),
+            )
+        }));
+    }
     // A scripted run's screens answer into the script's command, as the
     // host's do (`Controls::scripted`).
     let talk = authority.0.talk_for(joined.joining.seat);
@@ -1415,36 +1465,34 @@ pub(crate) fn advance(
 /// world (issue 261). Scripted and headless runs go on to their script's
 /// end, the session's end in their log and `net.json`.
 pub(crate) fn leave_ended(
-    joined: Res<Joined>,
+    mut joined: ResMut<Joined>,
     player: Option<Res<crate::crash::PlayerRun>>,
+    headless: Option<Res<crate::scene::Headless>>,
+    mut flow: Option<ResMut<crate::session_flow::Flow>>,
     mut exit: MessageWriter<AppExit>,
-    mut left: Local<bool>,
 ) {
-    let Some(why) = joined.ended.as_deref() else {
+    let Some(why) = joined.ended.clone() else {
         return;
     };
-    if *left || !player.is_some_and(|player| player.0) {
+    if joined.left || !player.is_some_and(|player| player.0) {
         return;
     }
-    *left = true;
+    joined.left = true;
     info!(target: "session", "back to the main menu: the session ended");
-    crate::session_flow::back_to_menu_saying(format!("The session ended: {why}."));
-    exit.write(AppExit::Success);
+    let notice = format!("The session ended: {why}.");
+    let headless = headless.is_some_and(|headless| headless.0);
+    if !headless
+        && let Some(flow) = flow.as_deref_mut()
+        && flow.can_return_to_menu()
+    {
+        flow.request_return_to_menu(Some(notice));
+    } else {
+        crate::session_flow::back_to_menu_saying(notice);
+        exit.write(AppExit::Success);
+    }
 }
 
-/// The run ends: the host is told this player left (straight through the
-/// socket: the network's conditions would hold the packets past the
-/// process's end), the rebuilt hashes are flushed, and the last report
-/// goes to `net.json`.
-pub(crate) fn flush(
-    mut exits: MessageReader<AppExit>,
-    mut joined: ResMut<Joined>,
-    folder: Res<RunFolder>,
-) {
-    if exits.read().next().is_none() {
-        return;
-    }
-    let joined = &mut *joined;
+fn flush_joined(joined: &mut Joined, folder: &std::path::Path) {
     let mut socket = joined.joining.net.take().and_then(NetThread::stop);
     let now = joined.joining.now();
     let mut client = joined.joining.client();
@@ -1460,5 +1508,35 @@ pub(crate) fn flush(
     }
     let mut report = joined.facts.clone();
     report["feel"] = joined.feel.report();
-    crate::solo::write_json(&folder.0.join("net.json"), &report);
+    crate::solo::write_json(&folder.join("net.json"), &report);
+}
+
+/// Flushes and removes the joined client state when returning to the main
+/// menu in-process.
+pub(crate) fn uninstall(world: &mut World) {
+    let folder = world
+        .get_resource::<RunFolder>()
+        .map(|folder| folder.0.clone());
+    if let (Some(folder), Some(mut joined)) =
+        (folder.as_deref(), world.get_resource_mut::<Joined>())
+    {
+        flush_joined(&mut joined, folder);
+    }
+    world.remove_resource::<Joined>();
+    world.remove_resource::<OwnView>();
+}
+
+/// The run ends: the host is told this player left (straight through the
+/// socket: the network's conditions would hold the packets past the
+/// process's end), the rebuilt hashes are flushed, and the last report
+/// goes to `net.json`.
+pub(crate) fn flush(
+    mut exits: MessageReader<AppExit>,
+    mut joined: ResMut<Joined>,
+    folder: Res<RunFolder>,
+) {
+    if exits.read().next().is_none() {
+        return;
+    }
+    flush_joined(&mut joined, &folder.0);
 }

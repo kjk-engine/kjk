@@ -201,11 +201,34 @@ pub fn mod_pad_setting_key(entry: &session::mod_hooks::ResolvedModInput) -> Stri
     }
 }
 
+fn pad_button_shorthand(raw: &str) -> Option<GamepadButton> {
+    if let Some(chord) = crate::pad::Chord::named(raw)
+        && chord.modifier.is_none()
+    {
+        return Some(chord.button);
+    }
+    match raw {
+        "A" | "Cross" => Some(GamepadButton::South),
+        "B" | "Circle" => Some(GamepadButton::East),
+        "X" | "Square" => Some(GamepadButton::West),
+        "Y" | "Triangle" => Some(GamepadButton::North),
+        "LB" | "L1" => Some(GamepadButton::LeftTrigger),
+        "RB" | "R1" => Some(GamepadButton::RightTrigger),
+        "LT" | "L2" => Some(GamepadButton::LeftTrigger2),
+        "RT" | "R2" => Some(GamepadButton::RightTrigger2),
+        "LS" | "L3" | "LeftStickPress" => Some(GamepadButton::LeftThumb),
+        "RS" | "R3" | "RightStickPress" => Some(GamepadButton::RightThumb),
+        "Back" | "View" | "Share" => Some(GamepadButton::Select),
+        "Menu" | "Options" => Some(GamepadButton::Start),
+        _ => None,
+    }
+}
+
 /// Parses a mod input's `default_gamepad` (or saved `modpad.*` value) into a
 /// [`crate::pad::Chord`]. Accepts full `Chord::named` strings (`RightThumb`,
 /// `LB+South`, `DPadUp`) as well as common controller shorthands (`R3`, `L3`,
 /// `LB`, `RB`, `LT`, `RT`, `L2`, `R2`, `Back`, `View`, `Menu`, `A`, `B`, `X`,
-/// `Y`, `Cross`, `Circle`, `Square`, `Triangle`).
+/// `Y`, `Cross`, `Circle`, `Square`, `Triangle`, and `LB+B`, `LB+X` combos).
 pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == UNBOUND {
@@ -214,21 +237,15 @@ pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
     if let Some(chord) = crate::pad::Chord::named(trimmed) {
         return Some(chord);
     }
-    let button = match trimmed {
-        "A" | "Cross" => GamepadButton::South,
-        "B" | "Circle" => GamepadButton::East,
-        "X" | "Square" => GamepadButton::West,
-        "Y" | "Triangle" => GamepadButton::North,
-        "LB" | "L1" => GamepadButton::LeftTrigger,
-        "RB" | "R1" => GamepadButton::RightTrigger,
-        "LT" | "L2" => GamepadButton::LeftTrigger2,
-        "RT" | "R2" => GamepadButton::RightTrigger2,
-        "LS" | "L3" | "LeftStickPress" => GamepadButton::LeftThumb,
-        "RS" | "R3" | "RightStickPress" => GamepadButton::RightThumb,
-        "Back" | "View" | "Share" => GamepadButton::Select,
-        "Menu" | "Options" => GamepadButton::Start,
-        _ => return None,
-    };
+    if let Some((mod_raw, btn_raw)) = trimmed.split_once('+') {
+        let modifier = pad_button_shorthand(mod_raw.trim())?;
+        let button = pad_button_shorthand(btn_raw.trim())?;
+        return (modifier != button).then_some(crate::pad::Chord {
+            modifier: Some(modifier),
+            button,
+        });
+    }
+    let button = pad_button_shorthand(trimmed)?;
     Some(crate::pad::Chord {
         modifier: None,
         button,
@@ -1147,16 +1164,42 @@ pub struct ModPadMap {
 }
 
 impl ModPadMap {
+    /// Returns true if `chord` is currently held on `gamepad` without being
+    /// shadowed by the pad's modifier layer (`pad_modifier`).
+    pub fn chord_held_with_modifier(
+        chord: crate::pad::Chord,
+        gamepad: &Gamepad,
+        pad_modifier: GamepadButton,
+    ) -> bool {
+        let mod_ok = match chord.modifier {
+            Some(m) => gamepad.pressed(m),
+            None => chord.button == pad_modifier || !gamepad.pressed(pad_modifier),
+        };
+        mod_ok && gamepad.pressed(chord.button)
+    }
+
+    /// Returns true if `chord` was just pressed this frame on `gamepad`
+    /// without being shadowed by the pad's modifier layer (`pad_modifier`).
+    pub fn chord_just_pressed_with_modifier(
+        chord: crate::pad::Chord,
+        gamepad: &Gamepad,
+        pad_modifier: GamepadButton,
+    ) -> bool {
+        let mod_ok = match chord.modifier {
+            Some(m) => gamepad.pressed(m),
+            None => chord.button == pad_modifier || !gamepad.pressed(pad_modifier),
+        };
+        mod_ok && gamepad.just_pressed(chord.button)
+    }
+
     /// Returns true if `chord` is currently held on `gamepad`.
     pub fn chord_held(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
-        let mod_ok = chord.modifier.is_none_or(|m| gamepad.pressed(m));
-        mod_ok && gamepad.pressed(chord.button)
+        Self::chord_held_with_modifier(chord, gamepad, crate::pad::DEFAULT_MODIFIER)
     }
 
     /// Returns true if `chord` was just pressed this frame on `gamepad`.
     pub fn chord_just_pressed(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
-        let mod_ok = chord.modifier.is_none_or(|m| gamepad.pressed(m));
-        mod_ok && gamepad.just_pressed(chord.button)
+        Self::chord_just_pressed_with_modifier(chord, gamepad, crate::pad::DEFAULT_MODIFIER)
     }
 }
 
@@ -1374,6 +1417,7 @@ const DEFAULTS: [(&str, &str); 93] = [
     ("display.msaa", "4"),
     (ui::screens::options::SHARPENING, "0.35"),
     ("display.frame_gen", "off"),
+    ("display.low_latency", "on"),
     ("display.preset", "custom"),
     (GRAPHICS_REVISION, "1"),
     ("display.shadows", "high"),
@@ -1840,6 +1884,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.msaa",
             ui::screens::options::SHARPENING,
             "display.frame_gen",
+            "display.low_latency",
             "display.shadows",
             AMBIENT_OCCLUSION,
             "display.ao_strength",
@@ -1897,7 +1942,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::RETICLE_FIRST_PERSON,
         ],
         // The window's mode and size alone: a start that did not get going
-        // with them (`display::recover`), `kjk --reset-display`.
+        // with them (`crate::display::recover`), `kjk --reset-display`.
         "display" => &["display.mode", "display.size"],
         _ => &[],
     }
@@ -2197,7 +2242,7 @@ impl Settings {
     /// already chosen a temporal mode. Classic and Low turn on nothing that
     /// needs one, so they keep the player's anti-aliasing.
     fn apply_graphics_preset(&mut self, preset: &str) -> bool {
-        let rays = crate::ray_structures::available();
+        let rays = crate::render_options::available();
         let (ultra_shadows, ultra_rt_direct, ultra_rt) = if rays {
             ("ultra", "auto", "true")
         } else {
@@ -2801,6 +2846,7 @@ impl Settings {
             },
             frame_gen: crate::frame_gen::env_override()
                 .unwrap_or_else(|| crate::frame_gen::FrameGenMode::named(get("display.frame_gen"))),
+            low_latency: crate::latency::LatencyMode::named(get("display.low_latency")),
         }
     }
 
@@ -2865,9 +2911,9 @@ impl Settings {
 
     /// Whether particles are drawn at the frame's size or half of it (the
     /// options' Effects Quality).
-    pub fn effects(&self) -> crate::effects_quality::EffectsQuality {
+    pub fn effects(&self) -> crate::visual_settings::EffectsQuality {
         let value = self.values.get(EFFECTS);
-        crate::effects_quality::EffectsQuality::named(value.map_or("high", String::as_str))
+        crate::visual_settings::EffectsQuality::named(value.map_or("high", String::as_str))
     }
 
     /// Live reactive visual settings built from the saved values without env overrides.
@@ -2942,7 +2988,7 @@ impl Settings {
                 VOLUMETRICS_RANGE.1,
             ),
             soft_particles: bool_or("display.soft_particles", true),
-            rt_direct: crate::material::rt_direct_mode_from(true, get("display.rt_direct")),
+            rt_direct: crate::render_options::rt_direct_mode_from(true, get("display.rt_direct")),
             rt_gi: bool_or("display.rt_gi", true),
             rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, RT_GI_RANGE.0, RT_GI_RANGE.1),
             rt_reflections: bool_or("display.rt_reflections", true),
@@ -3708,7 +3754,9 @@ impl Plugin for SettingsPlugin {
                 (
                     apply.after(crate::ui_view::Stepped).in_set(Applied),
                     sync_mod_inputs,
-                    follow_area.before(crate::scene::spawn_scene),
+                    follow_area
+                        .in_set(AreaFollowed)
+                        .before(crate::scene::SceneSpawn),
                 ),
             );
     }
@@ -3795,7 +3843,7 @@ pub(crate) fn apply(
     (mut shadows, mut lighting, mut effects, mut duel): (
         ResMut<crate::shadows::ShadowSettings>,
         ResMut<crate::rolloff::LightingMode>,
-        ResMut<crate::effects_quality::EffectsQuality>,
+        ResMut<crate::visual_settings::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
     (mut occlusion, mut cloth, ui): (
@@ -3844,11 +3892,14 @@ pub(crate) fn apply(
     }
 }
 
+/// The settings' system that follows a new area's lighting (`follow_area`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AreaFollowed;
+
 /// When a new area is drawn, makes the game's lighting the lighting that
-/// the area loaded with (`LoadedScene::lightmaps`). If that changes whether
-/// the shaders hold the fitted lights (`fitted_lights::in_shaders`), every
-/// material is prepared again, so that each one takes the shaders that
-/// match.
+/// the area loaded with (`LoadedScene::lightmaps`). That may change whether
+/// the shaders hold the fitted lights (`crate::light_mode::in_shaders`). The
+/// renderer then prepares its materials again (`material::follow_lights`).
 fn follow_area(
     scene: Option<Res<crate::scene::SceneContent>>,
     settings: Res<Settings>,
@@ -3857,20 +3908,12 @@ fn follow_area(
         ResMut<crate::visual_settings::VisualSettings>,
         ResMut<crate::visual_settings::AreaVisual>,
     ),
-    materials: Option<ResMut<Assets<crate::material::OdysseyMaterial>>>,
 ) {
     let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
         return;
     };
-    let fitted = crate::fitted_lights::in_shaders();
     crate::lighting_bakes::note_shown(scene.0.lightmaps);
-    crate::fitted_lights::note_scene_mode(scene.0.lighting_mode);
-    if crate::fitted_lights::in_shaders() != fitted
-        && let Some(mut materials) = materials
-    {
-        // Each material borrowed for change is prepared again.
-        for _ in materials.iter_mut() {}
-    }
+    crate::light_mode::note_scene_mode(scene.0.lighting_mode);
     lighting.set_if_neq(settings.lighting());
     // The area's look file tunes the visual settings while it is drawn.
     let area = scene
@@ -4091,7 +4134,7 @@ fn graphics_preset_probe() -> Result<String, String> {
     // Ultra traces rays only where the card can, and turns on TAA in place
     // of 4x anti-aliasing.
     s.apply("display.preset", "ultra");
-    let (shadows, rt_direct, rt) = if crate::ray_structures::available() {
+    let (shadows, rt_direct, rt) = if crate::render_options::available() {
         ("ultra", "auto", "true")
     } else {
         ("high", "off", "false")

@@ -591,6 +591,7 @@ pub(crate) struct CameraInput<'w, 's> {
     autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
     lock: Option<Res<'w, crate::hud_api::ActionLockState>>,
     modes: Option<Res<'w, crate::combat_modes::ActiveModeCapabilities>>,
+    presented: Option<Res<'w, crate::sim_host::PresentedSnapshot>>,
 }
 
 /// Whether the player moves the character this frame: a movement key held,
@@ -639,15 +640,20 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.pitch += (to[1].clamp(-ORBIT_PITCH, ORBIT_PITCH) - orbit.pitch).clamp(-most, most);
         return;
     }
-    // While a Classic KOTOR camera rig owns the view (`ModeCaps::KOTOR_RIG`),
-    // disable JA free-orbit and Always-Face-Forward-off `orbit.running` so
-    // `S` (`Action::Backward`) reaches `ground_nav` untouched instead of being
-    // rewritten to `forward_only` + a 180° orbit handoff.
-    if input
+    // While a Classic KOTOR camera rig (`ModeCaps::KOTOR_RIG`) or a minigame
+    // owns the view, disable JA free-orbit and Always-Face-Forward-off
+    // `orbit.running` so movement keys (`A`/`D`/`S`) and mouse look reach the
+    // simulation untouched instead of being rewritten to `forward_only` or
+    // eaten by standing camera orbit.
+    let kotor_rig = input
         .modes
         .as_deref()
-        .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG))
-    {
+        .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG));
+    let in_minigame = input
+        .presented
+        .as_deref()
+        .is_some_and(|p| p.0.current().minigame.is_some());
+    if kotor_rig || in_minigame {
         orbit.held = false;
         orbit.standing = false;
         orbit.running = false;
@@ -819,22 +825,25 @@ const FAINTEST: f32 = 0.15;
 
 /// The own body faded: each of its meshes, its own material and the
 /// faded copy it wears meanwhile, with the copy's alpha unfaded.
-#[derive(Default)]
-pub(crate) struct Faded {
+pub(crate) struct Faded<M: Asset> {
     root: Option<Entity>,
-    meshes: Vec<(
-        Entity,
-        Handle<crate::material::OdysseyMaterial>,
-        Handle<crate::material::OdysseyMaterial>,
-        f32,
-    )>,
+    meshes: Vec<(Entity, Handle<M>, Handle<M>, f32)>,
+}
+
+impl<M: Asset> Default for Faded<M> {
+    fn default() -> Self {
+        Faded {
+            root: None,
+            meshes: Vec::new(),
+        }
+    }
 }
 
 /// The own body faded while the camera is near its eye, as the options
 /// ask (`CameraTune::body_fade`); whole again, its own materials back,
 /// once the camera is out.
 #[allow(clippy::type_complexity)]
-pub(crate) fn fade_near(
+pub(crate) fn fade_near<M: crate::view_material::ViewMaterial>(
     (near, tune, roots, combat_modes): (
         Res<OwnNear>,
         Option<Res<CameraTune>>,
@@ -842,9 +851,9 @@ pub(crate) fn fade_near(
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     children: Query<&Children>,
-    mut meshes: Query<&mut MeshMaterial3d<crate::material::OdysseyMaterial>>,
-    mut materials: ResMut<Assets<crate::material::OdysseyMaterial>>,
-    mut faded: Local<Faded>,
+    mut meshes: Query<&mut MeshMaterial3d<M>>,
+    mut materials: ResMut<Assets<M>>,
+    mut faded: Local<Faded<M>>,
 ) {
     // Original KOTOR never fades out the player character in third-person
     // combat when the camera is pushed near a corridor wall.
@@ -874,10 +883,10 @@ pub(crate) fn fade_near(
             let Ok(mut worn) = meshes.get_mut(entity) else {
                 continue;
             };
-            let Some(copy) = materials.get(&worn.0).map(crate::going_view::blended) else {
+            let Some(copy) = materials.get(&worn.0).map(M::fadeable) else {
                 continue;
             };
-            let was = copy.params.tint.w;
+            let was = copy.tint().w;
             let own = std::mem::replace(&mut worn.0, materials.add(copy));
             faded.meshes.push((entity, own, worn.0.clone(), was));
         }
@@ -885,7 +894,8 @@ pub(crate) fn fade_near(
     }
     for (_, _, copy, was) in &faded.meshes {
         if let Some(mut material) = materials.get_mut(copy) {
-            material.params.tint.w = was * alpha;
+            let tint = material.tint();
+            material.set_tint(tint.with_w(was * alpha));
         }
     }
 }
@@ -935,12 +945,27 @@ impl Plugin for CameraTunePlugin {
                     .after(crate::pad::Sampled)
                     .after(crate::hud_api::Picked),
             )
-            .add_systems(Update, orbit_fact)
-            .add_systems(
-                PostUpdate,
-                fade_near
-                    .run_if(resource_exists::<crate::cast::BodyRoots>)
-                    .after(crate::play_view::Drawn),
-            );
+            .add_systems(Update, orbit_fact);
+    }
+}
+
+/// The own body faded while the camera is near its eye, drawn with the
+/// material `M` (`fade_near`).
+pub struct BodyFadePlugin<M>(std::marker::PhantomData<fn() -> M>);
+
+impl<M> Default for BodyFadePlugin<M> {
+    fn default() -> Self {
+        BodyFadePlugin(std::marker::PhantomData)
+    }
+}
+
+impl<M: crate::view_material::ViewMaterial> Plugin for BodyFadePlugin<M> {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            PostUpdate,
+            fade_near::<M>
+                .run_if(resource_exists::<crate::cast::BodyRoots>)
+                .after(crate::play_view::Drawn),
+        );
     }
 }

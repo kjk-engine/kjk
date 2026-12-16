@@ -1352,7 +1352,7 @@ actions and its damage.
   `CloseInventory`).
 - **Broken by blows** (`world::objects`): a container opens, any other
   placeable dies.
-- **What it shows** is the views' (`game::own_fx`, MODEL-FX.md): each
+- **What it shows** is the views' (`game_render::own_fx`, MODEL-FX.md): each
   look's clip looping, a change's way there once.
 - **Visuals on doors and placeables** (`EffectVisualEffect`, `EffectBeam`
   applied to one): kept by the module (`Module::visuals`, the snapshot's

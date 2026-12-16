@@ -29,12 +29,12 @@ use combat_api::{
     ModeDescription, ModeHudSlot, ModeInputSpec, ModeSettingSpec,
 };
 use combat_rtwp_types::{
-    ACTOR_BYTES_V3, COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD, COMP_HUD_ID, COMP_PARTY, COMP_PARTY_ID,
+    ACTOR_BYTES_V4, COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD, COMP_HUD_ID, COMP_PARTY, COMP_PARTY_ID,
     ClassicAction, HUD_BYTES, PARTY_BYTES, tag,
 };
 pub use combat_rtwp_types::{MOD_ID, MOD_INDEX};
 pub use ecs::ClassicCombatPlugin;
-use mod_abi::sim_v7::{CombatStepCtx, ModeChangeCtx, combat_ctx_flags, combatant_flags, relation};
+use mod_abi::sim_v7::{CombatStepCtx, ModeChangeCtx, combat_ctx_flags, combatant_flags};
 use mod_abi::{ActionCtx, NO_ID};
 #[cfg(feature = "mock-host")]
 use sim_core::hooks::SimV7Host;
@@ -43,6 +43,10 @@ use crate::autopause::{Pending, Triggers};
 use crate::host::Host;
 use crate::rounds::Cx;
 use crate::state::{ActorState, flags};
+
+/// Extra reach added to an attacker's personal space for doors and placeables
+/// (`CSWSCreature::GetUseRange`, 0.75 m from `data/rules/interaction.toml`).
+pub const OBJECT_USE_RANGE_M: f32 = rules::interaction::using::DOOR_POINT_REACH_M;
 
 /// The Classic combat rule numbers, populated from `data/rules/rtwp.toml`.
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +62,12 @@ pub struct Rules {
     pub apr_cap: [u8; 2],
     /// Arrival distance when chasing a target without line of sight (m).
     pub out_of_sight_chase_m: f32,
+    /// Extra reach added to an attacker's personal space when using or
+    /// melee-attacking a door or placeable (m, `GetUseRange`).
+    pub object_use_range_m: f32,
+    /// Extra reach allowed when standing still to make a melee attack on a
+    /// door or placeable (m, `MaxAttackRange = DesiredAttackRange + 0.5`).
+    pub object_melee_standing_extra_m: f32,
     /// Number of stationary ticks waited before clearing an ordered walk.
     pub nav_patience: u8,
     pub max_blow: i32,
@@ -138,6 +148,23 @@ pub struct Rules {
     /// Free instant item cooldown in combat (ms).
     #[allow(dead_code)]
     pub free_item_cooldown_ms: u64,
+    /// Action-bar impact delay for medpacs, antidotes, stims, repair kits, and squad recovery stims (ms).
+    pub item_inject_impact_ms: u64,
+    /// Action-bar animation duration for medpacs, stims, repair kits, squad recovery stims, and grenades (ms).
+    pub item_inject_duration_ms: u64,
+    /// Action-bar activation delay for energy shields (ms).
+    pub item_shield_impact_ms: u64,
+    /// Action-bar animation duration for energy shields (ms).
+    pub item_shield_duration_ms: u64,
+    /// Release delay for long grenade throws (`throwgren`, ms).
+    pub grenade_far_release_ms: u64,
+    /// Release delay for short grenade throws (`throwgren1`, ms).
+    pub grenade_near_release_ms: u64,
+    /// Distance cutoff below which grenade throws play the close throw clip (cm).
+    pub grenade_near_range_cm: i32,
+    /// Maximum grenade throw range (m and cm).
+    pub grenade_range_m: f32,
+    pub grenade_range_cm: i32,
 }
 
 impl Default for Rules {
@@ -163,6 +190,8 @@ impl Rules {
             sighted_cm: (pauses.enemy_sighted_m * 100.0) as i32,
             apr_cap: [rounds.apr_cap_k1, rounds.apr_cap_tsl],
             out_of_sight_chase_m: rounds.out_of_sight_chase_m,
+            object_use_range_m: book.interaction.using.door_point_reach_m,
+            object_melee_standing_extra_m: rounds.object_melee_standing_extra_m,
             nav_patience: rounds.nav_patience,
             max_blow: rolls.max_blow_damage,
             pause_sight_cm: (pauses.enemy_sighted_pause_m * 100.0) as i32,
@@ -242,6 +271,15 @@ impl Rules {
             easy_max_npc_damage_pct: rolls.easy_max_npc_damage_pct,
             pc_cha_attack_bonus_tsl: party.pc_cha_attack_bonus_tsl,
             free_item_cooldown_ms: party.free_item_cooldown_ms,
+            item_inject_impact_ms: party.item_inject_impact_ms,
+            item_inject_duration_ms: party.item_inject_duration_ms,
+            item_shield_impact_ms: party.item_shield_impact_ms,
+            item_shield_duration_ms: party.item_shield_duration_ms,
+            grenade_far_release_ms: party.grenade_far_release_ms,
+            grenade_near_release_ms: party.grenade_near_release_ms,
+            grenade_near_range_cm: (party.grenade_near_range_m * 100.0) as i32,
+            grenade_range_m: party.grenade_range_m,
+            grenade_range_cm: (party.grenade_range_m * 100.0) as i32,
         }
     }
 }
@@ -270,7 +308,7 @@ pub fn description() -> ModeDescription {
         .with_component(ModeComponentSpec {
             component_id: COMP_ACTOR_ID.to_string(),
             local_index: COMP_ACTOR,
-            size: ComponentSize::Variable(ACTOR_BYTES_V3 as u16),
+            size: ComponentSize::Variable(ACTOR_BYTES_V4 as u16),
             sync: ComponentSync::AuthorityOnly,
             lifetime: ComponentLifetime::Entity,
         })
@@ -376,12 +414,12 @@ fn classic_inputs() -> Vec<ModeInputSpec> {
             .with_default_key("Backspace"),
         ModeInputSpec::action("queue_clear", "Clear Action Queue", tag::QUEUE_CLEAR)
             .with_default_key("Delete")
-            .with_default_gamepad("X"),
+            .with_default_gamepad("LB+B"),
         ModeInputSpec::action("click_move", "Move to Point", tag::CLICK_MOVE),
         ModeInputSpec::action("set_target", "Select Target", tag::SET_TARGET),
         ModeInputSpec::action("swap_weapons", "Swap Weapon Set", tag::SWAP_WEAPONS)
             .with_default_key("KeyB")
-            .with_default_gamepad("Y")
+            .with_default_gamepad("LB+X")
             .tsl_only_defaults(),
         ModeInputSpec::action("use_consumable", "Use Item", tag::USE_CONSUMABLE),
         ModeInputSpec::action("use_power", "Use Force Power", tag::USE_POWER),
@@ -531,7 +569,7 @@ fn fight_over(host: &Host<'_>, id: u32, side: u16, st: &ActorState) -> bool {
     side & (combatant_flags::PARTY | combatant_flags::HOSTILE) == 0
         && side & combatant_flags::IN_COMBAT == 0
         && st.queue_len == 0
-        && st.pending_grenade.is_none()
+        && st.pending_item.is_none()
         && !st.has(flags::IN_ROUND | flags::NAV)
         && !ai_bridge::script_fights(host, id)
 }
@@ -615,7 +653,7 @@ fn switch_on(host: &mut Host<'_>, ctx: &ModeChangeCtx, id: u32, side: u16) {
         && let Some(summary) = host.summary(id)
     {
         st.set(flags::INJURED_SEEN, rounds::injured(&summary));
-        if summary.target_id != NO_ID && host.relation(id, summary.target_id) == relation::HOSTILE {
+        if summary.target_id != NO_ID && rounds::valid_attack_target(host, id, summary.target_id) {
             st.target = summary.target_id;
             st.set(flags::AUTO_ATTACK, true);
         }

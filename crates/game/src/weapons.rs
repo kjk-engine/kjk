@@ -166,7 +166,7 @@ impl Held {
 
     /// The weapon spawned later as `root` with its node entities, its
     /// blades `first_blade` on in `LiveBlades`
-    /// (`scene::Spawner::live_blades`).
+    /// (`game_render::spawn::Spawner::live_blades`).
     pub fn spawned(&self, (root, nodes): (Entity, &[Entity]), first_blade: usize) -> Armed {
         Armed {
             root,
@@ -2189,6 +2189,10 @@ pub struct Moment<'a> {
     /// sighted`). A large pistol is shrunk less the further it is raised
     /// (`eye_scale`).
     pub sighted: f32,
+    /// Whether the character's active clip hides equipped items (for example
+    /// `inject`, Security, or a mine clip; `OdysseyNative` grenade throws do
+    /// not hide equipped items).
+    pub hiding: bool,
 }
 
 /// Which of a character's weapon models a conversation hides (S8): its
@@ -2292,10 +2296,22 @@ pub fn in_hand(armed: bool, lowering: bool, (carries, hiding): (bool, bool)) -> 
 /// script holds a lightsaber lit that he does not carry (issue 550).
 /// The dead keep what they fell with.
 pub fn armed(fighter: &Fighter, ms: f64, targeted: bool, equipped: bool) -> bool {
+    armed_for(
+        fighter,
+        ms,
+        targeted,
+        equipped,
+        crate::acting::hides_weapons(fighter, ms),
+    )
+}
+
+/// Like [`armed`], with an explicit `hiding` override for `OdysseyNative`
+/// weapon visibility rules (`acting::hides_weapons_odyssey`).
+pub fn armed_for(fighter: &Fighter, ms: f64, targeted: bool, equipped: bool, hiding: bool) -> bool {
     if !fighter.alive() {
         return true;
     }
-    if crate::acting::hides_weapons(fighter, ms) {
+    if hiding {
         return false;
     }
     // A put-away flourish holds the hilt until it is done.
@@ -2693,7 +2709,7 @@ impl Wielded {
         for (slot, wield) in self.slots.iter_mut().enumerate() {
             let Some(wield) = wield else { continue };
             let lowering = at.torso == "TORSO_DROPWEAP1";
-            let hiding = crate::acting::hides_weapons(fighter, at.ms);
+            let hiding = at.hiding;
             let held = match (at.guns_in_hand, wield.holster) {
                 (Some(drawn), Some(_)) => drawn && !hiding,
                 _ => in_hand(at.armed, lowering, (self.carries, hiding)),
@@ -3060,10 +3076,6 @@ pub fn blade_probes() -> sim::probe::Checks {
             "vibroweapon slash mesh is trail-only",
             vibroweapon_slash_is_trail_only(),
         ),
-        (
-            "shipped 3D blade core is unlit and unshadowed",
-            shipped_blade_unlit_unshadowed(),
-        ),
     ]
 }
 
@@ -3242,7 +3254,7 @@ fn shipped_decal_core() -> Result<String, String> {
             alpha: true,
             ..Default::default()
         };
-        crate::scene::shipped_lighting(part, &facts).self_illum
+        crate::lights::Lighting::shipped_blade(part, &facts).self_illum
     };
     let (decal, plain) = (glow(true), glow(false));
     sim::probe::check(
@@ -3327,58 +3339,6 @@ fn vibroweapon_slash_is_trail_only() -> Result<String, String> {
         seen.iter()
             .all(|(lightsaber, trail)| *trail == Ok(*lightsaber == Some(false))),
         format!("trail only, armed as not a lightsaber, not known and a lightsaber: {seen:?}"),
-    )
-}
-
-#[cfg(feature = "probes")]
-fn shipped_blade_unlit_unshadowed() -> Result<String, String> {
-    let mut root = probe_node("w_lghtsbr_slm", [0.0; 3], None);
-    let core = fmt_odyssey::mdl::Mesh {
-        positions: vec![[0.0; 3], [0.01, 0.0, 0.0], [0.0, 0.0, 0.8]],
-        normals: vec![[0.0, -1.0, 0.0]; 3],
-        uv1: vec![[0.0; 2]; 3],
-        faces: vec![fmt_odyssey::mdl::Face {
-            normal: [0.0, -1.0, 0.0],
-            distance: 0.0,
-            material: 0,
-            adjacent: [u16::MAX; 3],
-            vertices: [0, 1, 2],
-        }],
-        indices: vec![0, 1, 2],
-        ..probe_mesh("w_lsabcrprobe01", false)
-    };
-    root.children
-        .push(probe_node("blade", [0.0, 0.0, 0.1], Some(core)));
-    let ir = ModelIr::from_model(&probe_model(root));
-    let part = ir.meshes.first().ok_or("no core mesh")?;
-    let area = crate::material::AreaLight {
-        shadowed: true,
-        probed: true,
-        ..crate::material::AreaLight::ambient([0.2; 3])
-    };
-    let opaque = crate::scene::shipped_odyssey_material(
-        None,
-        part,
-        &asset_odyssey::texture::TextureFacts::default(),
-        &area,
-    );
-    let blended = crate::scene::shipped_odyssey_material(
-        None,
-        part,
-        &asset_odyssey::texture::TextureFacts {
-            decal: true,
-            alpha: true,
-            ..Default::default()
-        },
-        &area,
-    );
-    sim::probe::check(
-        opaque.is_unlit_unshadowed() && blended.is_unlit_unshadowed(),
-        format!(
-            "opaque {}, blended {}",
-            opaque.is_unlit_unshadowed(),
-            blended.is_unlit_unshadowed()
-        ),
     )
 }
 
@@ -4107,6 +4067,7 @@ fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
             guns_in_hand: None,
             eye: false,
             sighted: 0.0,
+            hiding: false,
         };
         let (mut transforms, mut visibility, parents, mut commands) =
             state.get_mut(world).map_err(|e| format!("state: {e}"))?;

@@ -103,6 +103,8 @@ pub struct Display {
     pub grass_density: f32,
     /// Frame generation mode (`frame_gen`).
     pub frame_gen: crate::frame_gen::FrameGenMode,
+    /// Low latency mode (`latency`).
+    pub low_latency: crate::latency::LatencyMode,
 }
 
 impl Default for Display {
@@ -118,6 +120,7 @@ impl Default for Display {
             grass: true,
             grass_density: 1.0,
             frame_gen: crate::frame_gen::FrameGenMode::Off,
+            low_latency: crate::latency::LatencyMode::default(),
         }
     }
 }
@@ -311,7 +314,7 @@ impl Plugin for DisplayPlugin {
         app.init_resource::<Display>()
             .init_resource::<Trial>()
             .init_resource::<ScreenModes>()
-            .add_systems(Update, (alt_enter, offer, area_has))
+            .add_systems(Update, (alt_enter, offer))
             .add_systems(
                 PostUpdate,
                 cameras_in_step.before(bevy::camera::CameraUpdateSystems),
@@ -352,7 +355,7 @@ const RESTING_CEILING: u32 = 60;
 
 /// Whether the safety ceilings are switched off (`KJK_UNCAPPED=1`). The
 /// benchmark sets it, because it measures how fast the game can draw.
-pub(crate) fn uncapped() -> bool {
+pub fn uncapped() -> bool {
     std::env::var("KJK_UNCAPPED").is_ok_and(|value| value == "1")
 }
 
@@ -405,6 +408,10 @@ pub(crate) fn paced_rates(display: &Display, window: bool) -> (Option<u32>, Opti
 /// Holds each frame until its time while a frame rate is due (`paced_rate`),
 /// so the GPU and CPU rest between frames. It runs in every frame the app
 /// runs, a menu's too. The ceilings apply only to a game with a window.
+/// The wait itself happens after the frame has gone to the render thread
+/// and before the next frame reads input (`latency::wait_before_input`), so
+/// a frame's input is not made older by it. Only a run without a render
+/// thread waits here.
 /// A headless run keeps its own pace of 60 frames a second, or no limit at
 /// all with `KJK_UNCAPPED=1` (`runtime`). The sim keeps its own clock
 /// (`sim_host`), so a limit changes how many ticks a frame steps, never what
@@ -424,13 +431,18 @@ fn pace(
     let fg_generating = fg_status
         .as_deref()
         .is_some_and(crate::frame_gen::FrameGenStatus::is_actively_generating);
-    let Some(fps) = paced_rate_for_fg(&display, resting, ceilings, fg_generating) else {
+    let rate = paced_rate_for_fg(&display, resting, ceilings, fg_generating);
+    crate::latency::simulation_end(fg_generating, rate);
+    let Some(fps) = rate else {
         *next = None;
         return;
     };
     let period = Duration::from_secs_f64(1.0 / f64::from(fps));
     let (wait, due) = paced(*next, Instant::now(), period);
     *next = Some(due);
+    if crate::latency::wait_before_input(due) {
+        return;
+    }
     if !wait.is_zero() {
         std::thread::sleep(wait);
     }
@@ -1032,7 +1044,7 @@ fn cameras_share_a_resize() -> Result<String, String> {
 /// upscaler at Performance draws half the window's side.
 #[cfg(feature = "probes")]
 fn smallest_window_draws() -> Result<String, String> {
-    let limits = crate::runtime::game_window().resize_constraints;
+    let limits = crate::display::game_window().resize_constraints;
     let smallest = Vec2::new(limits.min_width, limits.min_height);
     let bloom_width = |screen_width: f32| (screen_width * 512.0 / smallest.y).round();
     let widest = [1280.0, 1920.0, 2560.0, 3840.0, 7680.0].map(bloom_width);
@@ -1230,30 +1242,6 @@ fn headless_choice(frame: (f32, f32)) -> DisplayChoice {
     }
 }
 
-/// Whether the area being played has water that Modern Water draws and
-/// grass, for the graphics menu's descriptions. Nothing outside an area.
-/// It is looked at only while a screen is open, as nothing else reads it.
-fn area_has(
-    ui: Option<ResMut<Ui>>,
-    scene: Option<Res<crate::scene::SceneContent>>,
-    materials: Option<Res<crate::scene::AnimatedMaterials>>,
-) {
-    let Some(mut ui) = ui.filter(|ui| ui.stack.is_open()) else {
-        return;
-    };
-    let has = scene.map(|scene| ui::vm::AreaHas {
-        water: materials.is_some_and(|materials| materials.has_modern_water()),
-        grass: scene
-            .0
-            .grass
-            .as_ref()
-            .is_some_and(|grass| !grass.patches.is_empty()),
-    });
-    if ui.vm.area_has != has {
-        ui.vm.area_has = has;
-    }
-}
-
 /// The resolution page's choices, for the screen the window is on now. Also
 /// the anti-aliasing choices, Shadows at Ultra and Volumetrics at Ultra this
 /// machine offers in this area, and
@@ -1264,8 +1252,7 @@ fn offer(
     ui: Option<ResMut<Ui>>,
     temporal: Option<Res<crate::temporal::Temporal>>,
     screen_modes: Res<ScreenModes>,
-    rays: Option<Res<crate::ray_structures::RayQueries>>,
-    fog_grid: Option<Res<crate::fog_grid::FogGridArea>>,
+    rays: Option<Res<crate::render_options::RayQueries>>,
 ) {
     let Some(mut ui) = ui else {
         return;
@@ -1274,12 +1261,6 @@ fn offer(
     let ultra = rays.is_some_and(|rays| rays.available);
     if ui.vm.ultra_shadows != ultra {
         ui.vm.ultra_shadows = ultra;
-    }
-    // Volumetrics at Ultra, where it also draws something High does not:
-    // in an area with a fog grid.
-    let ultra_air = ultra && fog_grid.is_some_and(|grid| grid.tuning().is_some());
-    if ui.vm.ultra_volumetrics != ultra_air {
-        ui.vm.ultra_volumetrics = ultra_air;
     }
     // Lighting at Enhanced Lightmaps, where the lighting download is
     // installed for the game being played.
@@ -1801,4 +1782,14 @@ fn vignette_fades() -> Result<String, String> {
          turning back moved {turn:.4}, back in {back:.3}, out after 1.5 s {out:.3}"
     );
     if ok { Ok(seen) } else { Err(seen) }
+}
+
+/// The game's window as it is first made. The player cannot drag it smaller
+/// than `crate::display::SMALLEST_WINDOW`.
+pub fn game_window() -> Window {
+    Window {
+        title: "kjk".into(),
+        resize_constraints: crate::display::window_limits(),
+        ..default()
+    }
 }

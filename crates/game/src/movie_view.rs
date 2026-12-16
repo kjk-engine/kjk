@@ -36,7 +36,7 @@ use audio::{Bed, Stream};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
-use bevy::ecs::system::SystemParam;
+use bevy::ecs::system::{EntityCommands, SystemParam};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use movie::Movie;
@@ -45,10 +45,10 @@ use vfs::Game;
 
 use crate::movie_verbs::Film;
 
-use crate::lifecycle_view::{OverlayCamera, unlit};
-use crate::material::OdysseyMaterial;
+use crate::lifecycle_view::OverlayCamera;
 use crate::sim_host::{PresentedSnapshot, SceneSwap, Waited, shown_ms};
 use crate::sound::Beds;
+use crate::view_material::ViewMaterial;
 
 /// Its own layer, over the screens'.
 const LAYER: usize = 11;
@@ -115,14 +115,26 @@ pub fn played(headless: bool) -> bool {
     }
 }
 
-/// The movies' systems; `opening` plays the game's logos first (the
-/// menu's start); `play` false skips every one (`played`).
-pub struct MovieViewPlugin {
+/// The movies' systems, which draw the pictures with the material `M`.
+/// `opening` plays the game's logos first (the menu's start). `play` false
+/// skips every one (`played`).
+pub struct MovieViewPlugin<M> {
     pub opening: bool,
     pub play: bool,
+    material: std::marker::PhantomData<fn() -> M>,
 }
 
-impl Plugin for MovieViewPlugin {
+impl<M> MovieViewPlugin<M> {
+    pub fn new(opening: bool, play: bool) -> Self {
+        MovieViewPlugin {
+            opening,
+            play,
+            material: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<M: ViewMaterial> Plugin for MovieViewPlugin<M> {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movies>()
             .init_resource::<Showing>()
@@ -132,7 +144,7 @@ impl Plugin for MovieViewPlugin {
             })
             // After the screens, which a movie keeps from the keys that
             // skip it.
-            .add_systems(Update, show.after(crate::ui_view::Stepped));
+            .add_systems(Update, show::<M>.after(crate::ui_view::Stepped));
         if self.opening {
             app.world_mut()
                 .resource_mut::<Movies>()
@@ -208,7 +220,8 @@ type Loaded = Result<(Pictures, Option<Stream>), String>;
 struct Quads {
     entities: Vec<Entity>,
     meshes: Vec<Handle<Mesh>>,
-    materials: Vec<Handle<OdysseyMaterial>>,
+    /// Of the material the plugin was given.
+    materials: Vec<UntypedHandle>,
 }
 
 /// The stage the movies play on: its camera and the black to the window's
@@ -247,6 +260,58 @@ struct Theatre {
     /// Real time (ms) since the first movie, for a window's clock.
     real_ms: f64,
     played: Vec<String>,
+}
+
+/// Stops any active movie, despawns its stage/quads, and clears the movie
+/// queue when returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut movies) = world.get_resource_mut::<Movies>() {
+        movies.0.clear();
+    }
+    if let Some(mut showing) = world.get_resource_mut::<Showing>() {
+        showing.0 = false;
+    }
+    if let Some(mut facts) = world.get_resource_mut::<console::DumpFacts>() {
+        facts.0.remove("movie");
+    }
+    let (screening, stage) = match world.get_resource_mut::<Theatre>() {
+        Some(mut theatre) => {
+            theatre.real_ms = 0.0;
+            theatre.played.clear();
+            (theatre.screening.take(), theatre.stage.take())
+        }
+        None => (None, None),
+    };
+    fn despawn_quads(world: &mut World, mut quads: Quads) {
+        for entity in quads.entities.drain(..) {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
+        if let Some(mut meshes) = world.get_resource_mut::<Assets<Mesh>>() {
+            for mesh in quads.meshes.drain(..) {
+                meshes.remove(&mesh);
+            }
+        }
+        // The materials are of the plugin's own type, which this function
+        // does not name. Their last handles go here, which frees them.
+        quads.materials.clear();
+    }
+    if let Some(mut screening) = screening {
+        despawn_quads(world, screening.quads);
+        if let Some(image) = screening.picture.take()
+            && let Some(mut images) = world.get_resource_mut::<Assets<Image>>()
+        {
+            images.remove(&image);
+        }
+        // Dropping `screening` stops the Bink decode thread and sound stream.
+    }
+    if let Some(stage) = stage {
+        despawn_quads(world, stage.backdrop);
+        if let Ok(entity) = world.get_entity_mut(stage.camera) {
+            entity.despawn();
+        }
+    }
 }
 
 fn sound_name(movie: &str) -> String {
@@ -296,9 +361,9 @@ struct Clocks<'w> {
 
 /// What the picture is drawn with, and where.
 #[derive(SystemParam)]
-struct Drawing<'w, 's> {
+struct Drawing<'w, 's, M: ViewMaterial> {
     meshes: ResMut<'w, Assets<Mesh>>,
-    materials: ResMut<'w, Assets<OdysseyMaterial>>,
+    materials: ResMut<'w, Assets<M>>,
     images: ResMut<'w, Assets<Image>>,
     /// The stage's camera, whose view has the window's shape.
     cameras: Query<'w, 's, &'static Camera>,
@@ -314,12 +379,87 @@ fn fitted((width, height): (u32, u32), aspect: f32) -> Transform {
     Transform::from_xyz(0.0, 0.0, 1.0).with_scale(Vec3::new(width * scale, height * scale, 1.0))
 }
 
+/// What the movies' quads are drawn with, which is of the material the
+/// plugin was given. Only this is generic, so that the movies' long system
+/// is compiled once, whatever the material.
+trait MovieLook {
+    /// Puts a new material on `entity`, `image` (or white) times `tint`,
+    /// drawn over the view, and gives its handle.
+    fn put(
+        &mut self,
+        entity: &mut EntityCommands,
+        tint: Vec4,
+        image: Option<Handle<Image>>,
+    ) -> UntypedHandle;
+    /// Drops the material `material`.
+    fn drop_material(&mut self, material: bevy::asset::UntypedAssetId);
+}
+
+struct Look<'a, 'w, M: ViewMaterial>(&'a mut ResMut<'w, Assets<M>>);
+
+impl<M: ViewMaterial> MovieLook for Look<'_, '_, M> {
+    fn put(
+        &mut self,
+        entity: &mut EntityCommands,
+        tint: Vec4,
+        image: Option<Handle<Image>>,
+    ) -> UntypedHandle {
+        let material = self.0.add(M::overlay(tint, image));
+        entity.insert(MeshMaterial3d(material.clone()));
+        material.untyped()
+    }
+
+    fn drop_material(&mut self, material: bevy::asset::UntypedAssetId) {
+        self.0.remove(material.typed::<M>());
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn show(
+fn show<M: ViewMaterial>(
+    commands: Commands,
+    movies: ResMut<Movies>,
+    showing: ResMut<Showing>,
+    theatre: ResMut<Theatre>,
+    clocks: Clocks,
+    input: (
+        ResMut<ButtonInput<KeyCode>>,
+        Option<ResMut<ButtonInput<MouseButton>>>,
+    ),
+    swallowed: ResMut<crate::swallow::Swallowed>,
+    gamepads: Query<&mut bevy::input::gamepad::Gamepad>,
+    drawing: Drawing<M>,
+    beds: ResMut<Beds>,
+    target: Option<Res<console::CaptureTarget>>,
+    facts: ResMut<console::DumpFacts>,
+) {
+    let Drawing {
+        meshes,
+        mut materials,
+        images,
+        cameras,
+        places,
+    } = drawing;
+    show_screen(
+        commands,
+        (movies, showing, theatre),
+        clocks,
+        input,
+        swallowed,
+        gamepads,
+        (meshes, images, cameras, places),
+        &mut Look(&mut materials),
+        beds,
+        target,
+        facts,
+    );
+}
+
+/// The movie on screen for the frame (`show`), drawn with materials made
+/// through `look`.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn show_screen(
     mut commands: Commands,
-    mut movies: ResMut<Movies>,
-    mut showing: ResMut<Showing>,
-    mut theatre: ResMut<Theatre>,
+    (mut movies, mut showing, mut theatre): (ResMut<Movies>, ResMut<Showing>, ResMut<Theatre>),
     clocks: Clocks,
     (mut keys, mut buttons): (
         ResMut<ButtonInput<KeyCode>>,
@@ -327,18 +467,17 @@ fn show(
     ),
     mut swallowed: ResMut<crate::swallow::Swallowed>,
     mut gamepads: Query<&mut bevy::input::gamepad::Gamepad>,
-    drawing: Drawing,
+    (mut meshes, mut images, cameras, mut places): (
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<Image>>,
+        Query<&Camera>,
+        Query<&mut Transform>,
+    ),
+    look: &mut dyn MovieLook,
     mut beds: ResMut<Beds>,
     target: Option<Res<console::CaptureTarget>>,
     mut facts: ResMut<console::DumpFacts>,
 ) {
-    let Drawing {
-        mut meshes,
-        mut materials,
-        mut images,
-        cameras,
-        mut places,
-    } = drawing;
     let theatre = &mut *theatre;
     // The view's width over its height: the window's, or a recording's
     // frame's. 4:3 until the stage's camera has a view.
@@ -385,8 +524,8 @@ fn show(
             // Black to the window's edges, whatever its shape.
             backdrop.add(
                 &mut commands,
-                (&mut meshes, &mut materials),
-                unlit(Vec4::new(0.0, 0.0, 0.0, 1.0), None),
+                (&mut meshes, &mut *look),
+                (Vec4::new(0.0, 0.0, 0.0, 1.0), None),
                 Transform::from_xyz(0.0, 0.0, 0.0).with_scale(Vec3::new(8000.0, 960.0, 1.0)),
             );
             theatre.stage = Some(Stage {
@@ -438,8 +577,8 @@ fn show(
                 ));
                 screening.quads.add(
                     &mut commands,
-                    (&mut meshes, &mut materials),
-                    unlit(Vec4::ONE, Some(image.clone())),
+                    (&mut meshes, &mut *look),
+                    (Vec4::ONE, Some(image.clone())),
                     fitted((width, height), aspect),
                 );
                 screening.picture = Some(image);
@@ -543,7 +682,7 @@ fn show(
         info!(target: "movie", name = %screening.name, skipped, "ends");
         screening
             .quads
-            .remove(&mut commands, (&mut meshes, &mut materials));
+            .remove(&mut commands, (&mut meshes, &mut *look));
         if let Some(image) = screening.picture.take() {
             images.remove(&image);
         }
@@ -556,7 +695,7 @@ fn show(
         {
             stage
                 .backdrop
-                .remove(&mut commands, (&mut meshes, &mut materials));
+                .remove(&mut commands, (&mut meshes, &mut *look));
             commands.entity(stage.camera).despawn();
         }
         facts.0.remove("movie");
@@ -565,34 +704,27 @@ fn show(
 
 impl Quads {
     /// A quad on the movies' layer.
+    /// Its material is `image` (or white) times `tint`, made by `look`.
     fn add(
         &mut self,
         commands: &mut Commands,
-        (meshes, materials): (&mut Assets<Mesh>, &mut Assets<OdysseyMaterial>),
-        material: OdysseyMaterial,
+        (meshes, look): (&mut Assets<Mesh>, &mut dyn MovieLook),
+        (tint, image): (Vec4, Option<Handle<Image>>),
         place: Transform,
     ) {
         let mesh = meshes.add(Rectangle::new(1.0, 1.0));
-        let material = materials.add(material);
-        self.meshes.push(mesh.clone());
-        self.materials.push(material.clone());
-        self.entities.push(
-            commands
-                .spawn((
-                    Mesh3d(mesh),
-                    MeshMaterial3d(material),
-                    place,
-                    RenderLayers::layer(LAYER),
-                ))
-                .id(),
-        );
+        let mut quad = commands.spawn((Mesh3d(mesh.clone()), place, RenderLayers::layer(LAYER)));
+        let material = look.put(&mut quad, tint, image);
+        self.entities.push(quad.id());
+        self.meshes.push(mesh);
+        self.materials.push(material);
     }
 
     /// Every quad despawned, and what it was drawn with dropped.
     fn remove(
         &mut self,
         commands: &mut Commands,
-        (meshes, materials): (&mut Assets<Mesh>, &mut Assets<OdysseyMaterial>),
+        (meshes, look): (&mut Assets<Mesh>, &mut dyn MovieLook),
     ) {
         for entity in self.entities.drain(..) {
             commands.entity(entity).despawn();
@@ -601,7 +733,7 @@ impl Quads {
             meshes.remove(&mesh);
         }
         for material in self.materials.drain(..) {
-            materials.remove(&material);
+            look.drop_material(material.id());
         }
     }
 }

@@ -35,7 +35,7 @@
 //! - A humanoid with a gun out holds it up and aims it (`gun_aim`,
 //!   `asset_ja::rig::Aim`) while its torso plays the gun's ready or shot
 //!   animation: the barrel down its shots' way to where the bolt drawn from
-//!   the muzzle meets it (`combat_fx::CONVERGE`), upright, the other hand
+//!   the muzzle meets it (`fight_effects::CONVERGE`), upright, the other hand
 //!   under it, kicked by each shot. With its gun not readied (out of a
 //!   fight, `weapons::armed`) the torso plays the legs'
 //!   part instead of JA's ready pose, blending out quickly as it is drawn,
@@ -1022,6 +1022,16 @@ pub fn entity(snapshot: &Snapshot, id: SimId) -> Option<&EntityState> {
         .binary_search_by_key(&id, |e| e.id)
         .ok()
         .map(|i| &snapshot.entities[i])
+}
+
+/// How many events a fighter's ring gained since the view last saw its
+/// count at `seen`, now that the count is `next_event`
+/// (`Fighter::next_event`, which wraps). A count that went back gained
+/// none. That happens when a save is loaded in place: its fighters count
+/// on from the save's numbers, below what the view saw before the load.
+pub fn events_since(next_event: u16, seen: u16) -> u16 {
+    let fresh = next_event.wrapping_sub(seen);
+    if fresh > u16::MAX / 2 { 0 } else { fresh }
 }
 
 /// The weapon a character has out: its sheet's in the hand its fighter
@@ -3770,7 +3780,7 @@ pub struct Cast {
     pub ragdolls: Ragdolls,
     /// Limbs cut off this frame, for the scene to part their bodies'
     /// meshes (`severing`): each body's nodes, its doll, the part.
-    pub cuts: Vec<crate::severing::Owed>,
+    pub cuts: Vec<crate::dismemberment::Owed>,
     /// The camera's player's eyes (game space, metres from its eye height
     /// over the origin) while it looks through them (`first_person`): its
     /// gun is held up before them.
@@ -3815,7 +3825,7 @@ pub struct Cast {
     talking_pinned: bool,
     /// The KOTOR clips each body posed plays this frame and how far into
     /// each (seconds), by its model: what keys its emitters and lights
-    /// (`own_fx::BodyClips`).
+    /// (`scene::BodyClips`).
     pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>,
     /// Posed `[left, right]` foot lifts (normalized by leg length) per living
     /// humanoid, used as fallback footsteps (`ambience::PosedFeet`) when a clip
@@ -4475,8 +4485,9 @@ impl Cast {
         self.holdings.arrive(owner, arms, commands)
     }
 
-    /// Character `id`'s body plays its wield's draw from now
-    /// (`acting::Once`): its weapons changed in its hands.
+    /// Character `id`'s body plays its wield's draw/flourish from now
+    /// (`acting::Once`): its weapons changed in its hands or the player
+    /// flourished in Classic mode.
     pub fn draws(&mut self, id: SimId) {
         if let Some(Some(Member {
             body:
@@ -4488,6 +4499,22 @@ impl Cast {
         })) = self.members.get_mut(&id)
         {
             draw.begin();
+        }
+    }
+
+    /// Smoothly fades out any active draw/flourish clip on `id` (e.g. when
+    /// the player shuts off a lightsaber or holsters their weapon).
+    pub fn cancel_draw(&mut self, id: SimId) {
+        if let Some(Some(Member {
+            body:
+                Body {
+                    look: Look::Retargeted { draw, .. },
+                    ..
+                },
+            ..
+        })) = self.members.get_mut(&id)
+        {
+            draw.cancel();
         }
     }
 
@@ -5660,8 +5687,23 @@ impl Cast {
                 Some(own) if own.id == id => own.ms,
                 _ => ms,
             };
+            let exchanges = newest.map_or(&[][..], |snap| snap.combat_exchanges.as_slice());
+            let snap_ms = newest.map_or(ms as u64, |snap| snap.time_ms);
+            let hiding_weapons = at.fighter.as_ref().is_some_and(|f| {
+                if odyssey_native {
+                    acting::hides_weapons_odyssey(f, ms, exchanges, id, snap_ms)
+                } else {
+                    acting::hides_weapons(f, ms)
+                }
+            });
             let armed = at.fighter.as_ref().is_none_or(|f| {
-                weapons::armed(f, ms, fought.contains(&id), member.figure.equipped)
+                weapons::armed_for(
+                    f,
+                    ms,
+                    fought.contains(&id),
+                    member.figure.equipped,
+                    hiding_weapons,
+                )
             });
             let reach = reach
                 .get(&id)
@@ -6052,6 +6094,13 @@ impl Cast {
             };
             let looked_through = Some(id) == me && self.eye.is_some();
             if let (Some(fighter), Some(wielded)) = (&at.fighter, self.holdings.wielded_mut(id)) {
+                let exchanges = newest.map_or(&[][..], |snap| snap.combat_exchanges.as_slice());
+                let snap_ms = newest.map_or(ms as u64, |snap| snap.time_ms);
+                let hiding_weapons = if odyssey_native {
+                    acting::hides_weapons_odyssey(fighter, ms, exchanges, id, snap_ms)
+                } else {
+                    acting::hides_weapons(fighter, ms)
+                };
                 let moment = weapons::Moment {
                     fighter,
                     alive: at.alive,
@@ -6060,7 +6109,9 @@ impl Cast {
                     thrown_at: at.thrown_at,
                     torso: at.state.torso.anim.name(),
                     armed,
-                    hidden: if grenade_hides_weapons(&member.figure) {
+                    hidden: if grenade_hides_weapons(&member.figure)
+                        || (odyssey_native && hiding_weapons)
+                    {
                         weapons::Hide::All
                     } else {
                         hidden(&self.unequipped, id)
@@ -6072,6 +6123,7 @@ impl Cast {
                     } else {
                         0.0
                     },
+                    hiding: hiding_weapons,
                 };
                 let drawing = std::time::Instant::now();
                 wielded.draw(&moment, transforms, props);
@@ -6201,11 +6253,32 @@ fn odyssey_clips(
         .sheet
         .or_else(|| objects.of_entity(entity).and_then(|data| data.sheet))
         .unwrap_or_else(sim::combat::sheet::Sheet::commoner);
-    let state = OdysseyActorState {
+    let mut state = OdysseyActorState {
         injured_anim_off: member.body.injured_anim_off,
         free_look,
         ..OdysseyActorState::from_snapshot_entity(entity, &sheet, false, is_k1, newest.time_ms)
     };
+    if let Some(player) = entity.player {
+        match player.legs.anim {
+            sim::motion::Anim::BOTH_STAND1
+            | sim::motion::Anim::BOTH_STAND1IDLE1
+            | sim::motion::Anim::BOTH_STAND2
+                if state.speed_mps < crate::odyssey_anim::RUN_SPEED_THRESHOLD_MPS =>
+            {
+                // The sim has already entered standing while ground friction
+                // coasts velocity down to zero; blend straight into the idle
+                // or combat ready stance without flickering through a brief
+                // walk clip on the way down from a run.
+                state.speed_mps = 0.0;
+                state.running = false;
+            }
+            sim::motion::Anim::BOTH_RUN1 if state.moving() => {
+                // Skip a 1-frame walk clip while accelerating into a run.
+                state.running = true;
+            }
+            _ => {}
+        }
+    }
     let catalog =
         OdysseyClipCatalog::from_names(acted.iter().map(|(_, clip)| clip.clip().name.as_str()));
     let role = match state.gait_role() {
@@ -6304,6 +6377,12 @@ fn paired_clip(
 /// end, it holds its last frame and fades out over half its transition time
 /// (`FADE_OUT_SHARE`). When its exchange ends first (`ends`), it fades out
 /// over the same time just before the exchange ends instead.
+/// Maximum fade-in / fade-out transition time (seconds) used for a paired
+/// one-shot combat exchange clip (`one_shot_weight`). KOTOR's `Gob::Animate`
+/// blends recursively per frame, so clips with a 0.5 s (`inject`, `activate`)
+/// or 1.0 s (`throwgren`) transition reach full weight in roughly 0.25 s.
+const MAX_EXCHANGE_TRANSITION_S: f32 = 0.25;
+
 pub(crate) fn one_shot_weight(
     length: f32,
     transition: f32,
@@ -7476,7 +7555,7 @@ fn gun_aim(
         });
         let target = sighted
             .filter(|_| eye.is_none() && blaster.is_some())
-            .unwrap_or(muzzle + forward * crate::combat_fx::CONVERGE);
+            .unwrap_or(muzzle + forward * crate::fight_effects::CONVERGE);
         // The way from the middle between a pair's two muzzles to the point
         // under a player's crosshair, seen from behind (`ease` below).
         let pair_way = sighted
@@ -7515,7 +7594,7 @@ fn gun_aim(
                 let [carry_ahead, carry_right, carry_up] = axes;
                 let hold =
                     eyes + fist + carry_ahead * ahead + carry_right * across - carry_up * down;
-                let target = hold + way * (crate::combat_fx::CONVERGE * UNIT);
+                let target = hold + way * (crate::fight_effects::CONVERGE * UNIT);
                 (target, Some(hold), to_model * stick, None)
             }
             (Some(eye), Some(kind)) => {
@@ -7574,7 +7653,7 @@ fn gun_aim(
                     ready,
                 );
                 let low = eyes + muzzle;
-                let far = crate::combat_fx::CONVERGE * UNIT;
+                let far = crate::fight_effects::CONVERGE * UNIT;
                 let low_at = low + (aim - muzzle).normalize_or(forward) * far;
                 let (sights, looked_at) = sights_held(
                     eyes,
@@ -8341,19 +8420,19 @@ fn before_eyes(
 /// - Each gun of a pair stands at `PAIR_SIGHTS`, to its own hand's side,
 ///   its rear end as far ahead of the eye as the table says.
 ///
-/// Every barrel aims at the point `combat_fx::CONVERGE` out along the view,
+/// Every barrel aims at the point `fight_effects::CONVERGE` out along the view,
 /// so a pair's two guns point in together at what the crosshair is on.
 /// Through the own eyes the sim fires a raised gun's bolt from the crosshair
 /// line (`sim::shot_muzzle`), which runs through the eye. The bolt drawn
 /// from the muzzle meets that line at the same point
-/// (`combat_fx::drawn_line`), so it flies along the barrel.
+/// (`fight_effects::drawn_line`), so it flies along the barrel.
 fn sights_held(
     eyes: Vec3,
     [forward, right, up]: [Vec3; 3],
     (side, pair, stocked): (Side, bool, bool),
     shape: &crate::weapons::GunShape,
 ) -> (Vec3, Vec3) {
-    let looked_at = eyes + forward * (crate::combat_fx::CONVERGE * UNIT);
+    let looked_at = eyes + forward * (crate::fight_effects::CONVERGE * UNIT);
     // How far the muzzle stands ahead of the gun's rear end.
     let rear = (shape.muzzle - shape.butt).dot(shape.barrel).max(0.0);
     if pair {
@@ -8429,11 +8508,11 @@ pub(crate) fn pistol_sights_out() -> Result<String, String> {
 /// - Its bolt leaves from where the sim fires a raised gun's shot through
 ///   the own eyes (`sim::shot_muzzle`), toward a point 30 m out on the
 ///   crosshair line. It is drawn leaving the gun's muzzle
-///   (`combat_fx::drawn_line`).
+///   (`fight_effects::drawn_line`).
 /// - As drawn, the bolt strays no more than 1 unit (2.5 cm) to either side
 ///   of the line the eye looks along. It never drops further below that
 ///   line than the muzzle stands, plus 1 unit. Out at twice
-///   `combat_fx::CONVERGE` it flies within 1 unit of the line.
+///   `fight_effects::CONVERGE` it flies within 1 unit of the line.
 /// - The same bolt fired from the hip's muzzle strays more than 2 units to
 ///   the right and drops 2 units further than the muzzle. So the probe can
 ///   tell the two apart.
@@ -8464,11 +8543,11 @@ pub(crate) fn bolt_along_sights() -> Result<String, String> {
         let base = Vec3::from_array(base);
         let velocity = (far - base).normalize_or(forward) * speed;
         let launch = muzzle - base;
-        let end_ms = 2.0 * crate::combat_fx::CONVERGE / speed * 1000.0;
+        let end_ms = 2.0 * crate::fight_effects::CONVERGE / speed * 1000.0;
         let (mut side, mut below, mut last) = (0.0f32, 0.0f32, 0.0f32);
         for step in 0..=400 {
             let t = end_ms * step as f32 / 400.0;
-            let (at, _) = crate::combat_fx::drawn_line((base, velocity, launch), t);
+            let (at, _) = crate::fight_effects::drawn_line((base, velocity, launch), t);
             let off = at - camera;
             let across = off - forward * off.dot(forward);
             side = side.max(across.dot(right).abs());
@@ -8650,7 +8729,7 @@ fn grenade_aim(
     // The hand points along the view, tilted up as the grenade is.
     let (tilt, roll) = (held.tilt.to_radians(), held.roll.to_radians());
     let (way, upright) = grenade_ways((forward, up), tilt);
-    let target = hold + way * (crate::combat_fx::CONVERGE * UNIT);
+    let target = hold + way * (crate::fight_effects::CONVERGE * UNIT);
     Some(Aim {
         side: Side::Right,
         target: to_model * (target - soles),
@@ -9391,8 +9470,14 @@ fn place<T: Transforms>(
             hear(heard, shows, (acted, figure.breath.wield), ms);
             // A grapple finisher's pair plays the finisher's clips alone: no
             // throw, swing or flinch is laid over them (`drawn_acting`).
+            // In OdysseyNative mode, grenade throws play through `paired`
+            // (`CombatExchangeKind::GrenadeThrow`), not JA's upper-body overlay.
             let free = at.fighter.as_ref().filter(|f| f.grapple.is_none());
-            throw.follow(free, figure.launcher);
+            if odyssey_native {
+                *throw = acting::Throw::default();
+            } else {
+                throw.follow(free, figure.launcher);
+            }
             // A stun baton (wield 1) swings KOTOR's own swings. Bare hands
             // (wield 8) throw KOTOR 2's finishers, or KOTOR's own strikes.
             baton.follow(free, figure.breath.wield == 1, ms);
@@ -9419,6 +9504,9 @@ fn place<T: Transforms>(
                 && (shows_shown.iter())
                     .all(|(clip, _, _)| foot_plant::standing_clip(&clip.clip().name));
             let wield = figure.breath.wield;
+            if odyssey_native && (moving || !armed || paired.is_some()) {
+                draw.cancel();
+            }
             shows_shown.extend(
                 draw.shown(acted, ms, acting::draw_of(wield))
                     .into_iter()
@@ -9488,12 +9576,14 @@ fn place<T: Transforms>(
                         clip.clip().name.eq_ignore_ascii_case(&paired.name)
                     };
                     let clip = &acted.iter().find(named)?.1;
-                    let weight = one_shot_weight(
-                        clip.length(),
-                        clip.transition(),
-                        paired.seconds,
-                        paired.ends,
-                    );
+                    // KOTOR's `Gob::Animate` blends recursively per frame, so
+                    // even clips with a 0.5 s (`inject`, `activate`) or 1.0 s
+                    // (`throwgren`) transition reach full weight in ~0.25 s.
+                    // Capping the transition here prevents long-transition
+                    // exchanges from fading out before reaching full amplitude.
+                    let transition = clip.transition().min(MAX_EXCHANGE_TRANSITION_S);
+                    let weight =
+                        one_shot_weight(clip.length(), transition, paired.seconds, paired.ends);
                     Some((clip, paired.seconds, weight))
                 });
             body.drawn.extend(
@@ -9910,7 +10000,11 @@ fn place<T: Transforms>(
                     .follow(acted, false, (ms, stance::phase(body.root)));
                 lay(
                     &mut (shown.into_iter())
-                        .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
+                        .chain(
+                            throw
+                                .shown(acted, ms)
+                                .filter(|_| !odyssey_native && eye.is_none()),
+                        )
                         .chain(swung)
                         .chain(punched.into_iter().flatten()),
                     transforms,
@@ -10056,8 +10150,13 @@ fn place<T: Transforms>(
             lay(
                 &mut (shown.into_iter())
                     // Not on a body looked through, whose hand throws
-                    // by itself (`grenade_aim`).
-                    .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
+                    // by itself (`grenade_aim`), and not in OdysseyNative
+                    // mode where `paired` plays the full-body throw clip.
+                    .chain(
+                        throw
+                            .shown(acted, ms)
+                            .filter(|_| !odyssey_native && eye.is_none()),
+                    )
                     .chain(swung)
                     .chain(punched.into_iter().flatten()),
                 transforms,

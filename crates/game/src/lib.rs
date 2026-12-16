@@ -1,6 +1,7 @@
-//! `kjk_game`, the runtime `kjk` plays in: the Bevy app (window, rendering,
-//! the play view, the screens, sound and movies), the sim's host, and the
-//! sessions it hosts or joins. The command line, the verbs that check and
+//! `kjk_game`, the runtime `kjk` plays in: the play view, the screens, sound
+//! and movies, the sim's host, and the sessions it hosts or joins. The
+//! rendering hub (`game_render`) sits above this crate. It holds the
+//! rendering, and it builds the Bevy app and runs it. The command line, the verbs that check and
 //! measure and the playthroughs are the binary's (`launcher`, library `kjk`),
 //! built on this one so that a change to them rebuilds only them.
 
@@ -51,72 +52,61 @@ mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]
 pub mod aim_pose_probes;
-pub mod air_light;
 pub mod alignment_look;
 pub mod ambience;
 pub mod ambient_fx;
 pub mod ambient_occlusion;
 pub mod anim_audit_log;
+pub mod app_plugins;
+pub mod area_builds;
 pub mod area_data;
 pub mod arena;
 mod armory;
-pub mod atmosphere;
 pub mod bake_fingerprint;
 pub mod bark_view;
 pub mod battle_music;
 pub mod blade_fx;
-mod blaster_view;
+pub mod blaster_view;
 mod blasts;
-pub mod body_marks;
 pub mod bolt_hits;
 pub mod by_hand;
 pub mod camera_tune;
 pub mod cast;
 pub mod character;
 pub mod clip_events;
-mod combat_fx;
-/// The Classic mode's blaster exchange probes (`PARITY-FIXES.md`, R20).
-#[cfg(feature = "probes")]
-pub use combat_fx::exchange_shot_probes;
 pub mod combat_modes;
 pub mod console_view;
 pub mod course;
 pub mod crash;
 pub mod dangly;
 pub mod debug_terminal;
-mod detail_normals;
+pub mod detail_normals;
 pub mod dialogue_view;
+pub mod dismemberment;
 pub mod display;
 #[cfg(dlss)]
 mod dlss_pass;
 mod dotenv;
 pub mod draw_anim;
 pub mod drawn_floor;
-pub mod effects_quality;
-mod emitter_view;
-mod entity_cull;
+pub mod emitter_view;
 mod executors;
 pub mod exposure;
-mod extract_gates;
 mod face;
 mod fade_view;
+pub mod fight_effects;
 pub mod fight_rooms;
-mod first_person;
-pub mod fitted_lights;
-mod fixed_bounds;
+pub mod first_person;
+pub mod fixed_bounds;
 pub mod flight_writer;
 pub mod floaty_view;
 mod floor_arena;
 pub mod flora;
 pub mod flora_rules;
-pub mod flora_shadow;
-pub mod fog_beams;
-pub mod fog_grid;
 pub mod foot_plant;
 #[cfg(feature = "probes")]
 pub mod foot_plant_probes;
-mod force_fx;
-mod force_view;
+pub mod force_fx;
 mod form_view;
 mod fp_block;
 pub mod fp_hands;
@@ -126,30 +116,28 @@ pub mod fp_tune;
 pub mod frame_gen;
 mod frames_in_flight;
 mod fsr_pass;
-mod fx_model;
+pub mod fx_model;
 mod gait;
 #[cfg(feature = "probes")]
 pub mod gait_probes;
-pub mod glow_shell;
 pub mod going_view;
 mod gpu_load;
 pub mod graphics_guard;
 pub mod grapple_view;
-pub mod grass;
 pub mod grass_blades;
+pub mod grass_load;
 mod grenade_view;
 pub mod ground;
 mod ground_lean;
 pub mod grunts;
-mod gui_scene;
+pub mod gui_scene;
 mod head_look;
 #[cfg(feature = "probes")]
 pub mod head_look_probes;
 pub mod headgear;
-mod heat_haze;
+pub mod heat_haze;
 pub mod hilt_stow;
 pub mod holdings;
-pub mod holo_view;
 pub mod holster_view;
 mod hud;
 pub mod hud_api;
@@ -158,38 +146,32 @@ pub mod installs;
 mod ja_footsteps;
 pub mod lamps;
 mod landing_fx;
+pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
 pub mod level_data;
 pub mod lifecycle;
-mod lifecycle_view;
+pub mod lifecycle_view;
 pub mod surface_walls;
 pub mod wall_bake;
 pub mod wall_shape;
 #[cfg(feature = "probes")]
 pub use lifecycle_view::scene_hold_probes;
-mod legacy_blend;
-#[cfg(feature = "probes")]
-pub use entity_cull::probes as entity_cull_probes;
-#[cfg(feature = "probes")]
-pub use legacy_blend::probes as legacy_blend_probes;
+pub mod light_mode;
 pub mod light_probes;
 pub mod lighting_bakes;
+pub mod lights;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
 pub mod look_file;
-mod loose_parts;
-mod loose_sim;
+pub mod loose_parts;
 pub mod loose_view;
 mod loot;
 #[cfg(feature = "probes")]
 pub use loot::pointer_probes as loot_pointer_probes;
-#[cfg(feature = "disk-shaders")]
-pub(crate) mod lookdev;
-mod made;
+pub mod made;
 mod map_view;
-pub mod material;
 pub mod material_maps;
 mod menu_figure;
 pub mod model_glb;
@@ -203,8 +185,8 @@ mod minigame_view;
 pub mod mod_hooks;
 pub mod mod_sync;
 pub mod model_fx;
+pub mod model_spawn;
 pub mod modules;
-mod motion_proxy;
 pub mod movie_verbs;
 mod movie_view;
 pub mod net_feel;
@@ -212,48 +194,44 @@ mod net_graph;
 pub mod net_join;
 mod net_thread;
 pub mod odyssey_anim;
-pub mod own_fx;
 pub mod pad;
 mod party_calls;
+pub mod passes;
 pub mod pazaak_view;
-mod perf;
+pub mod perf;
 pub mod persona;
 pub mod photo_mode;
 mod picture;
-mod pipeline_disk_cache;
+pub mod pipeline_disk_cache;
+pub mod pipelines;
 pub mod placeable_light;
 pub mod play;
 pub mod play_view;
 mod power_fx;
-mod prepasses;
+pub mod prepasses;
 #[cfg(feature = "probes")]
-mod probe_kit;
+pub mod probe_kit;
 pub mod profile;
 pub mod progress;
 pub mod project_props;
-mod quad_list;
-mod ragdolls;
-pub mod rain;
-pub mod rain_fall;
-pub mod rain_runoff;
-pub mod rain_splashes;
+pub mod quad_batch;
+pub mod ragdolls;
 pub mod recoil;
 pub mod redo;
 pub mod replacement;
 pub mod report;
 pub mod report_perf;
-mod room_flat_light;
-pub mod rt_direct;
-pub mod rt_gi;
 mod rulebook_text;
+pub mod screens;
 pub mod scripted_input;
-pub mod sky_haze;
 pub mod splash;
-pub mod ssr;
 pub mod sun;
+pub mod surface;
 pub mod surroundings;
+pub mod systems;
+pub mod teardown;
+pub mod tone;
 pub mod view_mods;
-pub mod volumetrics;
 pub mod water_sdf;
 pub mod water_spectrum;
 pub use minigame_view::takes_view;
@@ -264,7 +242,6 @@ pub use ragdolls::{
     blade_severable_parts, build_blade_slice_plane, doll_fits, part_subtree_mask,
     resolve_blade_local_plane,
 };
-pub use severing::{bevy_mesh_odyssey, classify_bevy_mesh_side, classify_scoped_nodes};
 #[cfg(feature = "probes")]
 pub use ui_view::{hide_probes, world_rest_probes};
 pub mod catalogue_view;
@@ -277,44 +254,38 @@ pub use loose_parts::probes as loose_turn_probes;
 pub mod live_env;
 pub mod particle_light;
 mod particle_surfaces;
-mod pass_times;
+pub mod pass_times;
 mod perf_server;
-pub mod ray_structures;
-mod remote_view;
 pub mod render_facts;
+pub mod render_options;
 pub mod reshade;
 mod rig_ground;
 pub mod rig_timeline;
 #[cfg(feature = "probes")]
 pub mod rise_probes;
 pub mod rolloff;
-mod room_queries;
+pub mod room_queries;
 #[cfg(feature = "probes")]
 pub use room_queries::probes as room_query_probes;
-pub mod runtime;
-pub mod saber_capsule;
+pub mod run_files;
 mod saber_flight;
-mod saber_marks;
 pub mod save_shot;
 pub mod save_view;
 pub mod scene;
-mod scene_fx;
+pub mod scene_camera;
+pub mod scene_view;
 pub mod script_fx;
 mod script_screens;
 pub mod seat_tokens;
 pub mod session_flow;
 pub mod settings;
 pub mod setup;
+pub use crate::pipelines::LATE_PIPELINE;
 pub use settings::{key_bindings, key_rows};
-pub use warmup::LATE_PIPELINE;
-mod sever_fx;
-mod severing;
 pub mod shader_checks;
-pub(crate) mod shader_data;
-pub mod shadow_tiles;
+pub mod shader_data;
 pub mod shadows;
 pub mod sharpen;
-mod shell;
 pub mod shot_fx;
 pub mod shots;
 mod sim_blades;
@@ -322,25 +293,21 @@ pub mod sim_host;
 mod sim_view;
 pub mod sim_worker;
 pub mod skeleton;
-mod skin_once;
-mod sky_box;
 pub mod solo;
 pub mod stim_fx;
 #[cfg(feature = "probes")]
 pub use solo::reload_probes as solo_reload_probes;
 pub mod sound;
-mod speed_blur;
+pub mod speed_blur;
 pub mod stage;
 mod stance;
 pub mod stance_sets;
-mod stealth_view;
 #[cfg(feature = "steam")]
 mod steam_join;
 pub mod store_verbs;
 pub mod stored_fill;
 pub mod story_stage;
 mod swallow;
-pub mod target_glow;
 pub mod target_view;
 pub mod temporal;
 pub mod terminal;
@@ -348,29 +315,28 @@ pub mod transcript;
 mod transforms;
 #[cfg(feature = "probes")]
 pub mod transition_probes;
-mod ui_composite;
+pub mod ui_composite;
 mod ui_input;
 pub mod ui_material;
 pub mod ui_sounds;
-mod ui_view;
+pub mod ui_view;
 pub mod upscale;
 mod use_view;
 pub mod video_effect;
 pub mod view_clock;
-mod view_rng;
+pub mod view_material;
+pub mod view_rng;
 pub mod viewer;
 pub mod viewer_ja;
 pub mod viewer_rig;
 pub mod visual_settings;
 pub mod walk;
 mod wardrobe;
-mod warmup;
 mod weapon_set_view;
-mod weapon_sounds;
+pub mod weapon_sounds;
 pub mod weapons;
-pub mod weather;
-pub mod weather_air;
-mod wind;
+pub mod weather_data;
+pub mod wind;
 mod window_icon;
 pub mod workbench_view;
 
@@ -982,7 +948,7 @@ pub fn fingerprint_cache(game: Game) -> std::path::PathBuf {
     let name = format!("{}.tsv", game.key());
     match store_verbs::opened() {
         Ok(store) => store.named("cache/fingerprint", &name),
-        Err(_) => crate::runtime::artifacts()
+        Err(_) => crate::run_files::artifacts()
             .join("cache/fingerprint")
             .join(name),
     }

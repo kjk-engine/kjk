@@ -32,7 +32,7 @@ const TIMED_PASSES: u32 = 24;
 /// How many dispatches the mean wait for the FSR thread is taken over.
 const WAIT_WINDOW: u32 = 600;
 
-pub(crate) struct FsrPlugin;
+pub struct FsrPlugin;
 
 impl Plugin for FsrPlugin {
     fn build(&self, app: &mut App) {
@@ -64,6 +64,10 @@ impl Plugin for FsrPlugin {
             .resource::<RenderDevice>()
             .wgpu_device()
             .clone();
+        let queue = (**render_app
+            .world()
+            .resource::<bevy::render::renderer::RenderQueue>())
+        .clone();
         let pipeline_cache = render_app
             .world()
             .get_resource::<crate::pipeline_disk_cache::SharedPipelineCache>()
@@ -74,6 +78,7 @@ impl Plugin for FsrPlugin {
         let (worker_dispatches, dispatches) = channel();
         worker::spawn(
             device,
+            queue,
             pipeline_cache,
             worker_requests,
             worker_contexts,
@@ -446,7 +451,7 @@ fn upscale(
     status: Res<FsrStatus>,
     exposure: Option<Res<crate::exposure::ExposureFrame>>,
     exposure_caches: Option<Res<crate::exposure::ExposureCaches>>,
-    legacy_masks: Option<Res<crate::legacy_blend::LegacyTransparencyMasks>>,
+    legacy_masks: Option<Res<crate::passes::LegacyTransparencyMasks>>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut ctx: RenderContext,
 ) {

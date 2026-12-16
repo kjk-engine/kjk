@@ -308,7 +308,7 @@ pub fn replay_vars(inherited: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 /// The process id a run folder's name ends with
-/// (`YYYYMMDD-HHMMSS-PID`, `runtime::create_run_folder`).
+/// (`YYYYMMDD-HHMMSS-PID`, `run_files::create_run_folder`).
 pub fn run_pid(folder: &str) -> Option<u32> {
     let (_, pid) = folder.rsplit_once('-')?;
     pid.parse().ok()

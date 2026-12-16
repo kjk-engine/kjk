@@ -288,7 +288,7 @@ fn free_slots(mut events: MessageReader<AssetEvent<Mesh>>, mut slots: ResMut<Swa
 }
 
 #[derive(Resource)]
-pub(crate) struct SwayWrites {
+pub struct SwayWrites {
     copy: Vec<u8>,
     changed: Option<(usize, usize)>,
     held: HashMap<AssetId<Mesh>, (u32, u32)>,
@@ -307,11 +307,11 @@ impl Default for SwayWrites {
 }
 
 impl SwayWrites {
-    pub(crate) fn run_of(&self, mesh: AssetId<Mesh>) -> Option<(u32, u32)> {
+    pub fn run_of(&self, mesh: AssetId<Mesh>) -> Option<(u32, u32)> {
         self.held.get(&mesh).copied()
     }
 
-    pub(crate) fn sent(&self) -> bool {
+    pub fn sent(&self) -> bool {
         self.sent
     }
 }
@@ -340,7 +340,7 @@ fn extract_writes(mut main: ResMut<MainWorld>, mut writes: ResMut<SwayWrites>) {
     slots.bytes.clear();
 }
 
-pub(crate) fn forget_writes(mut slots: ResMut<SwaySlots>) {
+pub fn forget_writes(mut slots: ResMut<SwaySlots>) {
     slots.runs.clear();
     slots.bytes.clear();
 }
@@ -389,7 +389,7 @@ pub struct Dangly {
 
 impl Dangly {
     /// Latest local-space animated vertex positions (for baking into a sliced mesh).
-    pub(crate) fn shown(&self) -> &[Vec3] {
+    pub fn shown(&self) -> &[Vec3] {
         &self.shown
     }
 

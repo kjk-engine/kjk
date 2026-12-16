@@ -21,7 +21,8 @@ pub const HOME_FILE: &str = "odyssey_bindings.wesl";
 /// The module of [`HOME_FILE`], as WESL names it.
 pub const HOME: &str = "kjk::odyssey_bindings";
 
-/// The modules of the main shader that the game holds, in `crates/game/src`.
+/// The modules of the main shader that the rendering hub holds, in
+/// `crates/game_render/src`.
 /// The root imports each one as `kjk::<file name without .wesl>`.
 pub const MODULES: &[&str] = &[
     "odyssey_ambient.wesl",
@@ -172,6 +173,47 @@ pub fn spare_slots_in(file: &str, source: &str) -> Vec<&'static str> {
         .map(|(_, name)| *name)
         .filter(|name| source.contains(name))
         .collect()
+}
+
+/// For a build script of a crate with shaders: refuses, in a players'
+/// build, every `.wesl` file in the folder `folder` that names a spare slot
+/// of the look-dev build ([`spare_slots_in`]), with the list of them. It
+/// asks cargo to run the script again when the folder or one of its shaders
+/// changes. The game's and the rendering hub's build scripts call it.
+///
+/// # Panics
+///
+/// When a shader names a spare slot, or when the folder or a shader in it
+/// cannot be read.
+pub fn refuse_spare_slots_in_folder(folder: &str) {
+    // The folder too, so that a new shader file runs the check again.
+    println!("cargo:rerun-if-changed={folder}");
+    let mut found = Vec::new();
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap_or_else(|error| panic!("the folder {folder} cannot be read: {error}"))
+        .map(|entry| entry.expect("an entry of the shader folder").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "wesl"))
+        .collect();
+    files.sort();
+    for path in files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let file = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or(String::new());
+        let text = std::fs::read_to_string(&path).expect("a shader of the folder");
+        let names = spare_slots_in(&file, &text);
+        if !names.is_empty() {
+            found.push(format!("{file} names {}", names.join(", ")));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a shipped shader names a spare slot of the look-dev build. Move what it keeps \
+         into a real Rust field and binding before it ships (docs/MAIN-SHADER.md, \
+         \"Spare slots\"): {}",
+        found.join("; ")
+    );
 }
 
 /// Whether `source`, the text of a shader that is not [`HOME_FILE`], names

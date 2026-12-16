@@ -269,9 +269,13 @@ Mode: Games → Add a Non-Steam Game) and start it from **Game Mode**: there
 Steam hands it the Deck's controls as a gamepad. Started from Desktop Mode,
 Steam turns them into a keyboard and mouse.
 
-![The controller layout](docs/controls/controller.svg)
+![The controller layout (Real-Time Jedi Academy)](docs/controls/controller.svg)
 
-![The Steam Deck layout](docs/controls/steam-deck.svg)
+![The Steam Deck layout (Real-Time Jedi Academy)](docs/controls/steam-deck.svg)
+
+![The controller layout (Classic KOTOR)](docs/controls/controller-classic.svg)
+
+![The Steam Deck layout (Classic KOTOR)](docs/controls/steam-deck-classic.svg)
 
 ## Status
 

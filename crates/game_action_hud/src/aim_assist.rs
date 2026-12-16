@@ -277,7 +277,17 @@ pub(crate) struct Kept {
 /// blaster. Each hostile creature within range and inside the outer cone
 /// that the player can see is scored: how close to the reticle first, how
 /// close to the player second. The lowest score wins.
-pub(crate) fn scan(scene: Scene, mut aim: ResMut<AimLock>, mut kept: Local<Kept>) {
+pub(crate) fn scan(
+    scene: Scene,
+    mut aim: ResMut<AimLock>,
+    session_gen: Option<Res<kjk_game::hud_api::SessionGen>>,
+    (mut kept, mut seen_session): (Local<Kept>, Local<u64>),
+) {
+    let current_session = session_gen.as_deref().map_or(0, |g| g.0);
+    if *seen_session != current_session {
+        *seen_session = current_session;
+        *kept = Kept::default();
+    }
     let dt = scene.time.delta_secs();
     let tune = scene
         .tune

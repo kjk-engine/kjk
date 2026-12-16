@@ -50,10 +50,10 @@ pub use gate::{FgFrameAction, GateInputs, evaluate_gate};
 #[cfg(feature = "fsr")]
 pub(crate) use compose::{ComposeUiInputs, FgComposeSnapshot, FgDeferredNoise};
 #[cfg(feature = "fsr")]
-pub(crate) use render::FrameGenPlugin;
+pub use render::FrameGenPlugin;
 
 #[cfg(not(feature = "fsr"))]
-pub(crate) struct FrameGenPlugin;
+pub struct FrameGenPlugin;
 
 #[cfg(not(feature = "fsr"))]
 impl Plugin for FrameGenPlugin {
