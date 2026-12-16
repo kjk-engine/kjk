@@ -10601,7 +10601,7 @@ whose TXI file names an environment map, a bump map, a blending mode or a
 decal keeps its own look, and so does a mesh that asks to be transparent
 or a texture whose alpha is zero everywhere.
 
-<sub>Source: a player's bug report, 2026-11-13 (Bastila's shoulders in the Taris Sith base, with TAA). Code: `game_render::material::worn_surface`.</sub>
+<sub>Source: a player's bug report, 2026-11-13 (Bastila's shoulders in the Taris Sith base, with TAA). Code: `game::material::worn_surface`.</sub>
 
 ### <a id="creatures-ground"></a>Leaning with the Floor
 
@@ -11947,7 +11947,7 @@ world then showed through the guns of these mods. A texture whose TXI file
 names an environment map, a bump map, a blending mode or a decal keeps its
 own look. kjk changes only weapon models.
 
-<sub>Source: the owner's call, 2026-11-07 (issue 171). Code: `game_render::material::weapon_surface`.</sub>
+<sub>Source: the owner's call, 2026-11-07 (issue 171). Code: `game::material::weapon_surface`.</sub>
 
 ### <a id="weapons-in-hand-knockdown"></a>Getting Up
 
