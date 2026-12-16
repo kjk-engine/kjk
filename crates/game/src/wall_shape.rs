@@ -381,6 +381,19 @@ impl AreaShape {
     /// the faces around disagree too much, as on a thin fin of rock, the
     /// corner keeps `own`.
     fn direction(&self, p: Vec3, own: Vec3) -> Vec3 {
+        let sum = self.field_at(p);
+        let dir = sum.truncate();
+        if sum.w <= 0.0 || dir.length() < FIELD_AGREE * sum.w {
+            return own;
+        }
+        let dir = dir.normalize();
+        // Never turn a corner's push more than a right angle from its face.
+        if dir.dot(own) <= 0.0 { own } else { dir }
+    }
+
+    /// The direction field at `p` (`direction_field`), blended between its
+    /// eight nearest cells.
+    fn field_at(&self, p: Vec3) -> Vec4 {
         let g = p / FIELD_CELL_M - Vec3::splat(0.5);
         let base = g.floor();
         let f = g - base;
@@ -399,13 +412,20 @@ impl AreaShape {
                 sum += *v * w;
             }
         }
-        let dir = sum.truncate();
-        if sum.w <= 0.0 || dir.length() < FIELD_AGREE * sum.w {
-            return own;
+        sum
+    }
+
+    /// How much of the push the rock at `p` can take, from 0 to 1. Where
+    /// the rock faces around point the same way, all of it. Where they
+    /// point apart, as on a slab or a fin thinner than the push, less, so
+    /// its two sides cannot pass through each other and stick out as
+    /// spikes.
+    fn thick_share(&self, p: Vec3) -> f32 {
+        let sum = self.field_at(p);
+        if sum.w <= 0.0 {
+            return 1.0;
         }
-        let dir = dir.normalize();
-        // Never turn a corner's push more than a right angle from its face.
-        if dir.dot(own) <= 0.0 { own } else { dir }
+        smooth(0.3, 0.8, sum.truncate().length() / sum.w)
     }
 
     /// How high the soil piles against the rock at `p`.
@@ -470,7 +490,7 @@ impl AreaShape {
         // The push fades in over `FOOT_M` from the face the wall meets.
         let fade = (pinned / FOOT_M).clamp(0.0, 1.0);
         let fade = fade * fade * (3.0 - 2.0 * fade);
-        s.depth * (0.35 * bulge + 0.65 * beds) * fade
+        s.depth * (0.35 * bulge + 0.65 * beds) * fade * self.thick_share(p)
     }
 
     /// One corner `c` moved into the rock: its place and normal in its
