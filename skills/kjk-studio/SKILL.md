@@ -83,9 +83,18 @@ The remaster systems read their files for the drawn area from the project and th
 reload
 ```
 
-Studio reads the files again and answers which systems changed, for example `ok: changed flora; its plants are placed again, and the area is not drawn again`. A change to the flora file alone places the plants again without drawing the area again. A change to any other system draws the area again. `remaster reload` does the same. Unlike edits, these files may be written directly in the project folder, because Studio does not save them.
+Studio reads the files again and answers which systems changed, for example `ok: changed flora; its plants are placed again, and the area is not drawn again`. A change of the flora file places the plants again. A change of the look, light, rock or ground file is applied without drawing the area again. A change of a room or model replacement draws the area again. `remaster reload` does the same. Unlike edits, these files may be written directly in the project folder, because Studio does not save them.
 
 To see where each plant grows, draw the flora as a map in flat colours. `flora view layers` draws each layer in the colour of its height (feet pale green, hips yellow, head red, above blue). `flora view kinds` draws each plant kind in its flora file's `map` colour. `flora view off` draws the plants again. The flora draws only with temporal anti-aliasing, so start Studio with `KJK_AA=taa` to see it. Take pictures with `camera` and `shot view`, which also work in a headless run. `viewer on` (or F11, or Alt+V, because macOS takes F11 to show the desktop) shows only the view, with no panel or editor overlay, for looking at the plants with the person at the screen; `viewer off` brings the panels back.
+
+### Change a Remaster File Without a Restart
+
+kjk Studio watches the drawn area's remaster files: the files that `reload` reads, the rock's material file and the ground's file. Twice a second it reads them again, and it applies a change as `reload` does, with no command. A change of the flora, look, light, rock or ground file is applied without loading the area again. A change of a room or model replacement, or of the picture of the area's surroundings, draws the area again.
+
+- A changed file that does not parse is refused. The area keeps the last version of that system that parsed. A message says so once for each broken version of the file, and `live.json`'s `watch` block lists the refused systems under `refused` until their files parse again.
+- `watch off` stops the watcher, and `watch on` starts it again. `reload` reads the files once, on command.
+- `redo walls` shapes the rock walls again from the files as they are now. `redo materials` writes the rock's numbers again, and its pictures when their files changed, with the ground's numbers and pictures. `redo ground` makes the ground again. `redo scene` spawns every object again from the area already loaded.
+- A redo is finished when `live.json`'s `redos` block counts it under `finished`. Wait for that, not on a sleep. A picture asked while a redo runs waits for it.
 
 ### See a Change Without a Restart
 
