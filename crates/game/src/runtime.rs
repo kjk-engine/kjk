@@ -29,17 +29,26 @@ use console::{CaptureTarget, Command, ConsolePlugin, DumpFacts, RunFolder};
 /// calls it once, before it loads its first area. A test or a tool that
 /// has no systems passes none.
 ///
-/// Panics, naming the system and the builder, when the area builders
-/// cannot be ordered (`area_builds::ordered`).
+/// Panics, naming the system, when the systems clash with the game or with
+/// each other, or when a second call gives other systems
+/// (`systems::install`).
 pub fn install(systems: &'static [crate::systems::SystemCrate]) {
+    let shaders: Vec<&str> = crate::shader_checks::SHADERS
+        .iter()
+        .map(|(file, _)| *file)
+        .collect();
     crate::systems::install(
         systems,
-        &[
-            crate::rain::AREA_BUILDER,
-            crate::rain_runoff::AREA_BUILDER,
-            crate::fitted_lights::AREA_BUILDER,
-            crate::fog_beams::AREA_BUILDER,
-        ],
+        &crate::systems::GameNames {
+            builders: &[
+                crate::rain::AREA_BUILDER,
+                crate::rain_runoff::AREA_BUILDER,
+                crate::fitted_lights::AREA_BUILDER,
+                crate::fog_beams::AREA_BUILDER,
+            ],
+            attributes: &crate::warmup::ATTRIBUTES,
+            shaders: &shaders,
+        },
     );
 }
 
@@ -588,6 +597,9 @@ pub fn run(options: RunOptions) -> AppExit {
         )
             .chain(),
     );
+    // The rendering systems in crates of their own, which the program
+    // installed (`systems`), after every plugin and resource of the game.
+    crate::systems::add(&mut app);
     if let Some(plugins) = options.plugins {
         plugins(&mut app);
     }

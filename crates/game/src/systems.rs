@@ -49,19 +49,45 @@ pub type Checks = Vec<(&'static str, Result<String, String>)>;
 
 static INSTALLED: OnceLock<&'static [SystemCrate]> = OnceLock::new();
 
+/// Held while `install` runs, so that the systems and the area builders are
+/// installed together or not at all.
+static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// What the game itself has that a system may not take the name of: its
+/// area builders, its vertex attributes and its shaders' file names.
+pub(crate) struct GameNames<'a> {
+    pub(crate) builders: &'a [AreaBuilder],
+    pub(crate) attributes: &'a [(&'static str, MeshVertexAttribute)],
+    pub(crate) shaders: &'a [&'static str],
+}
+
 /// Installs the program's rendering systems (`runtime::install`, which
-/// passes the game's own area builders). A second call changes nothing:
-/// the systems a program has do not change while it runs.
+/// passes what the game has). The systems and the area builders are
+/// installed in one step. A second call with the same systems, by name,
+/// changes nothing, as a test that builds many apps in one process does.
 ///
-/// Panics when the area builders cannot be ordered: a builder names one
-/// in `after` that no system and not the game has, or the builders wait on
-/// each other in a cycle.
-pub(crate) fn install(systems: &'static [SystemCrate], game_builders: &[AreaBuilder]) {
-    if INSTALLED.set(systems).is_err() {
-        warn!(target: "systems", "the rendering systems were installed twice; the first list is kept");
+/// Panics, naming the system: when a second call gives other systems; when
+/// a system's shader, vertex attribute or area builder has the name of the
+/// game's or another system's; or when the area builders cannot be ordered
+/// (`area_builds::ordered`).
+pub(crate) fn install(systems: &'static [SystemCrate], game: &GameNames) {
+    let _installing = INSTALLING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let names = |list: &[SystemCrate]| list.iter().map(|system| system.name).collect::<Vec<_>>();
+    if let Some(known) = INSTALLED.get() {
+        assert!(
+            names(known) == names(systems),
+            "the rendering systems were installed twice with different lists: first {:?}, then {:?}",
+            names(known),
+            names(systems)
+        );
         return;
     }
-    let owners = std::iter::once(("the game", game_builders)).chain(
+    if let Err(why) = clashes(systems, game) {
+        panic!("{why}");
+    }
+    let owners = std::iter::once(("the game", game.builders)).chain(
         systems
             .iter()
             .map(|system| (system.name, system.area_builders)),
@@ -70,6 +96,48 @@ pub(crate) fn install(systems: &'static [SystemCrate], game_builders: &[AreaBuil
         Ok(order) => crate::area_builds::install(order),
         Err(why) => panic!("the area builders cannot be ordered: {why}"),
     }
+    let _ = INSTALLED.set(systems);
+}
+
+/// A system's shader or vertex attribute that takes the name of the game's
+/// or of another system's. Two shaders of one file name would share one
+/// handle and one path, and two attributes of one name or id would be read
+/// as one.
+fn clashes(systems: &[SystemCrate], game: &GameNames) -> Result<(), String> {
+    let mut shaders: Vec<(&str, &str)> = game
+        .shaders
+        .iter()
+        .map(|file| ("the game", *file))
+        .collect();
+    let mut attributes: Vec<(&str, &str, MeshVertexAttributeId)> = game
+        .attributes
+        .iter()
+        .map(|(name, attribute)| ("the game", *name, attribute.id))
+        .collect();
+    for system in systems {
+        for shader in system.shaders {
+            if let Some((owner, _)) = shaders.iter().find(|(_, file)| *file == shader.file) {
+                return Err(format!(
+                    "{}'s shader {} has the file name of a shader of {owner}",
+                    system.name, shader.file
+                ));
+            }
+            shaders.push((system.name, shader.file));
+        }
+        for (name, attribute) in system.vertex_attributes {
+            if let Some((owner, known, _)) = attributes
+                .iter()
+                .find(|(_, known, id)| known == name || *id == attribute.id)
+            {
+                return Err(format!(
+                    "{}'s vertex attribute {name} takes the name or the id of {owner}'s {known}",
+                    system.name
+                ));
+            }
+            attributes.push((system.name, name, attribute.id));
+        }
+    }
+    Ok(())
 }
 
 /// The rendering systems the program installed: none in a program or a

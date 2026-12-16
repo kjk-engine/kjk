@@ -30,10 +30,10 @@ no system crate.
   `crates/launcher/Cargo.toml` lists `game_<system>/probes` under its
   `probes` feature, and both programs list `game_<system>/disk-shaders`
   under their `disk-shaders` feature.
-- **The programs.** Each program's one line hands the system to its
-  library, after the systems already there:
-  `kjk::run(&[game_grass::SYSTEM])` in `crates/launcher/src/kjk.rs`, and
-  `kjk_studio::run(&[game_grass::SYSTEM])` in
+- **The programs.** Each program hands its commit stamp and its systems to
+  its library. Add the new system after the systems already there:
+  `kjk::run(stamp, &[game_grass::SYSTEM])` in `crates/launcher/src/kjk.rs`,
+  and `kjk_studio::run(stamp, &[game_grass::SYSTEM])` in
   `crates/studio/src/kjk_studio.rs`.
 
 ## The one registration: `SystemCrate`
@@ -41,8 +41,15 @@ no system crate.
 A system crate exports one constant of the type
 `kjk_game::systems::SystemCrate`, and that constant is the only way the
 system reaches the game. The program hands it to its library, and the
-library installs it once, before any area loads (`runtime::install`). Here
-is the grass's, from `crates/game_grass/src/lib.rs`:
+library installs it before any area loads (`runtime::install`). The
+systems and their area builders are installed in one step. A second
+install with the same systems, by name, changes nothing, as in a test that
+builds many apps in one process. A second install with other systems stops
+the program, because a program's systems do not change while it runs. The
+install also stops the program, naming the system, when a system's shader
+file, vertex attribute or area builder takes the name of the game's or of
+another system's. Here is the grass's constant, from
+`crates/game_grass/src/lib.rs`:
 
 ```rust
 pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
@@ -62,8 +69,9 @@ Its fields:
 - **`name`.** The system's name. The log names the system with it, and so
   does the message of any error at start-up.
 - **`plugin`.** A function that adds the system to an app. The game calls
-  it for every app that draws a scene, after it has loaded the system's
-  shaders. The plugin adds the system's systems and materials. It is also
+  it for every app it builds, after every plugin and resource of its own,
+  and after it has loaded the system's shaders. So the plugin may rely on
+  anything the game adds. The plugin adds the system's systems and materials. It is also
   where the system registers its warm-up stand-ins and its extract gates,
   which are resources of the app:
   - `warmup::register_stand_ins` gives the warm-up a maker of the
@@ -76,8 +84,12 @@ Its fields:
     the extract schedule like the game's own, so that an area without the
     system's meshes pays nothing for it.
 - **`shaders`.** The system's shaders. Each one is made by
-  `kjk_game::system_shader!("<file>.wesl")`, which reads `src/<file>.wesl`
-  of the system's crate. The grass has one:
+  `kjk_game::system_shader!("<file>.wesl")`, which names `src/<file>.wesl`
+  of the system's crate. A shader whose buffer reads must clamp their index
+  with `min(` names those buffers too, as the game's table `CLAMPED` does
+  for the game's shaders:
+  `kjk_game::system_shader!("rain_fall.wesl", clamped = ["drops["])`. The
+  grass has one shader, with no such buffer:
 
   ```rust
   pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
@@ -88,15 +100,28 @@ Its fields:
   fixed by the file's name. A material names its shader with that handle:
   `ShaderRef::Handle(SHADERS[0].handle())`. The shader is registered as
   `embedded://kjk/<file>`, as the game's own are, so it imports the game's
-  modules (`kjk::lighting`) the same way. Its text is built into the
-  program. A development build (`disk-shaders`) reads it instead from
-  `KJK_SHADER_DIR` when that folder holds a file of its name, and otherwise
-  from the system's own `src` folder. It compiles the shader again when
-  that file changes, as it does for the game's shaders. `kjk sim probes`
-  checks the shaders in its group "system shaders": no loop's count is read
-  from a buffer without a clamp, no shader names a spare slot of the
-  look-dev build, and every shader file in the system's folder is a WESL
-  file that the system lists.
+  modules (`kjk::lighting`) the same way. Where its text comes from
+  depends on the build:
+  - **A players' build** (without the system's `disk-shaders`) builds the
+    file into the program. It reads a file only from the folder that
+    `KJK_SHADER_DIR` names, when that folder holds a file of the shader's
+    name, and it keeps no path of the machine that built it. The crate
+    fails to compile when the built-in text names a spare slot of the
+    look-dev build (`kjk::lookdev`, `LOOKDEV_` or a look-dev binding), which
+    a shipped shader may not name (`docs/MAIN-SHADER.md`).
+  - **A development build** (`disk-shaders`, as `cargo kjk-dev` and `cargo
+    studio-dev` make it) does not build the file in, so an edit to it
+    compiles nothing and does not mark the commit stamp `-dirty`. It reads
+    the file from the folder that `KJK_SHADER_DIR` names when that variable
+    is set and the folder holds the file, and otherwise from the system's
+    own `src` folder. It compiles the shader again when that file changes,
+    as it does for the game's shaders.
+
+  `kjk sim probes` checks the shaders in its group "system shaders": every
+  read of a buffer the shader names in `clamped` clamps its index, no
+  loop's count is read from a buffer without a clamp, no shader names a
+  spare slot of the look-dev build, and every shader file in the system's
+  folder is a WESL file that the system lists.
 - **`area_builders`.** What the system makes from an area while the area
   loads, off the main thread. Each `area_builds::AreaBuilder` has a name, a
   function, and `after`, the names of the builders whose results it reads.

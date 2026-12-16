@@ -65,9 +65,6 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        // The rendering systems in crates of their own, which the program
-        // installed (`systems`).
-        crate::systems::add(app);
         app.add_plugins((
             crate::warmup::WarmupPlugin,
             crate::room_queries::RoomQueriesPlugin,
