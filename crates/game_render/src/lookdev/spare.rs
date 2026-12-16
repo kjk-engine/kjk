@@ -27,15 +27,16 @@ pub(super) struct Spare {
     pub(super) switches: Vec<(String, bool)>,
 }
 
-/// The file that names the spare slots: `lookdev.toml` in the shader folder.
-fn spare_file() -> Option<PathBuf> {
-    kjk_game::shader_checks::shader_dir().map(|dir| dir.join("lookdev.toml"))
+/// The file that names the spare slots: `lookdev.toml` in the main
+/// shader's folder.
+fn spare_file() -> PathBuf {
+    super::folder().join("lookdev.toml")
 }
 
 /// When the file was written, or `None` without a file.
 pub(super) fn spare_written() -> Option<SystemTime> {
-    spare_file()
-        .and_then(|path| std::fs::metadata(path).ok())
+    std::fs::metadata(spare_file())
+        .ok()
         .and_then(|meta| meta.modified().ok())
 }
 
@@ -43,9 +44,7 @@ pub(super) fn spare_written() -> Option<SystemTime> {
 /// is not TOML, such as one saved half written, gives `None`, and the spare
 /// slots stay as they were.
 pub(super) fn read_spare_file() -> Option<Spare> {
-    let Some(path) = spare_file() else {
-        return Some(Spare::default());
-    };
+    let path = spare_file();
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Some(Spare::default());
     };

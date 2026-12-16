@@ -75,11 +75,14 @@ pub(crate) fn shader_edited(rewriter: &Rewriter, file: &str, old: &str, new: &st
 }
 
 /// The file that keeps the armed functions between runs: one for each
-/// shader folder, in the build folder.
+/// shader folder, in the build folder. A folder named by a relative path
+/// keys the same file as its full path.
 fn armed_file() -> PathBuf {
-    let dir = kjk_game::shader_checks::shader_dir()
-        .map(|dir| dir.to_string_lossy().into_owned())
-        .unwrap_or(String::new());
+    let folder = super::folder();
+    let dir = std::fs::canonicalize(folder)
+        .unwrap_or_else(|_| folder.to_owned())
+        .to_string_lossy()
+        .into_owned();
     let hash = dir.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });

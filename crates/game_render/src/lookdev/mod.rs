@@ -31,6 +31,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderDefVal};
 use bevy::time::common_conditions::on_real_timer;
 use shader_lookdev::Rewriter;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -44,6 +45,17 @@ use spare::Spare;
 pub const VALUES: Handle<ShaderBuffer> = uuid_handle!("2c7f0a91-5b3e-4d68-a1c4-7e9d3f0b6a25");
 
 use main_shader::{NUMBERS_AT, VALUES_LEN};
+
+/// The folder of the main shader, which holds `lookdev.toml` and names the
+/// file of armed functions: the folder `KJK_SHADER_DIR` names when it is
+/// set, as the main shader is then read from it, or else the hub's own
+/// `src`. The game's `shader_dir` would give the game's own folder there.
+fn folder() -> &'static Path {
+    match std::env::var_os("KJK_SHADER_DIR").and(kjk_game::shader_checks::shader_dir()) {
+        Some(dir) => dir,
+        None => Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+    }
+}
 
 /// The spare textures, at bindings 48 to 51. They are sampled with the
 /// material's linear, repeating `water_spectrum_sampler` (binding 25): a
