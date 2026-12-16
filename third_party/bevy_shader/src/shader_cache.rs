@@ -779,16 +779,34 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         id: AssetId<Shader>,
         new: &Shader,
     ) -> Option<HashSet<String>> {
-        let old = self.shaders.get(&id)?;
+        let Some(old) = self.shaders.get(&id) else {
+            // kjk: in a look-dev build a module's declarations are read as
+            // it loads, while its armed functions are those of that time.
+            // Read later, at its first edit, a function armed by that edit
+            // would look unchanged (`lookdev::arm`).
+            #[cfg(any(feature = "lookdev", test))]
+            if let Source::Wesl(source) = &new.source {
+                let module = wesl_module_path(&new.import_path).map(|path| path.to_string());
+                if let Some(declarations) = ModuleDeclarations::parse_in(source, module.as_deref())
+                {
+                    self.declarations.insert(id, declarations);
+                }
+            }
+            return None;
+        };
         let (Source::Wesl(old_source), Source::Wesl(new_source)) = (&old.source, &new.source)
         else {
             self.declarations.remove(&id);
             return None;
         };
-        let new_declarations = ModuleDeclarations::parse(new_source);
+        #[cfg(any(feature = "lookdev", test))]
+        let module = wesl_module_path(&new.import_path).map(|path| path.to_string());
+        #[cfg(not(any(feature = "lookdev", test)))]
+        let module: Option<String> = None;
+        let new_declarations = ModuleDeclarations::parse_in(new_source, module.as_deref());
         let old_declarations = match self.declarations.remove(&id) {
             Some(declarations) => Some(declarations),
-            None => ModuleDeclarations::parse(old_source),
+            None => ModuleDeclarations::parse_in(old_source, module.as_deref()),
         };
         let same_shader = old.path == new.path
             && old.import_path == new.import_path
