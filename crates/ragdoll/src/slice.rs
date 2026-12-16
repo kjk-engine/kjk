@@ -166,6 +166,520 @@ pub struct SliceArgs<'a> {
     pub collar_width: f32,
 }
 
+/// How one skeleton node is posed after a cut: the island that moves it on
+/// each side of the plane. An island of 0 means that no body poses the node
+/// on that side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeDriver {
+    pub neg: u8,
+    pub pos: u8,
+}
+
+impl NodeDriver {
+    /// A node that no body poses on either side.
+    pub const UNPOSED: NodeDriver = NodeDriver { neg: 0, pos: 0 };
+
+    /// The island that poses the node on `side`, or 0.
+    #[inline]
+    pub fn island(self, side: Side) -> u8 {
+        match side {
+            Side::Neg => self.neg,
+            Side::Pos => self.pos,
+        }
+    }
+
+    /// Whether a body poses the node on `side`.
+    #[inline]
+    pub fn on(self, side: Side) -> bool {
+        self.island(side) > 0
+    }
+
+    /// The one side the node is posed on, or `None` when it is posed on
+    /// both. A node posed on neither side counts as `Side::Neg`.
+    pub fn side(self) -> Option<Side> {
+        match (self.on(Side::Neg), self.on(Side::Pos)) {
+            (true, true) => None,
+            (false, true) => Some(Side::Pos),
+            _ => Some(Side::Neg),
+        }
+    }
+}
+
+/// How every node of a skeleton (`parents[i]` is node `i`'s parent) is
+/// posed after `result` cut the ragdoll of `template`.
+///
+/// A node's owner is the node itself when it is a part or a rider, else its
+/// nearest ancestor that is one. The node takes the islands of its owner's
+/// bodies on each side. A node with no owner, such as `rootdummy` above
+/// every part, is posed on neither side: `Ragdolls::draw` leaves it at the
+/// body's root.
+pub fn node_drivers(
+    template: &crate::Template,
+    parents: &[Option<usize>],
+    result: &crate::SliceResult,
+) -> Vec<NodeDriver> {
+    let n = parents.len();
+    let island = |body: Option<usize>, map: fn(u8) -> u8| -> u8 {
+        body.and_then(|b| result.body_islands.get(b).copied())
+            .map_or(0, map)
+    };
+    let mut own: Vec<Option<NodeDriver>> = vec![None; n];
+    for (pi, part) in template.parts.iter().enumerate() {
+        if part.node < n
+            && let Some(&(nb, pb)) = result.part_bodies.get(pi)
+        {
+            own[part.node] = Some(NodeDriver {
+                neg: island(nb, neg_island),
+                pos: island(pb, pos_island),
+            });
+        }
+    }
+    for (ri, rider) in template.riders.iter().enumerate() {
+        if rider.node < n
+            && let Some(&(body, side)) = result.rider_bodies.get(ri)
+        {
+            own[rider.node] = Some(match side {
+                Side::Neg => NodeDriver {
+                    neg: island(Some(body), neg_island),
+                    pos: 0,
+                },
+                Side::Pos => NodeDriver {
+                    neg: 0,
+                    pos: island(Some(body), pos_island),
+                },
+            });
+        }
+    }
+    (0..n)
+        .map(|node| {
+            let mut at = Some(node);
+            let mut steps = 0usize;
+            while let Some(i) = at {
+                if let Some(driver) = own[i] {
+                    return driver;
+                }
+                steps += 1;
+                if steps > n {
+                    break;
+                }
+                at = parents[i];
+            }
+            NodeDriver::UNPOSED
+        })
+        .collect()
+}
+
+/// The island number of a `-` body from `SliceResult::body_islands`: 1 for
+/// the main piece and 2 or more for each piece cut loose on `-`.
+#[inline]
+fn neg_island(raw: u8) -> u8 {
+    if raw == 0 {
+        1
+    } else if raw >= 128 {
+        raw.saturating_sub(126).max(2)
+    } else {
+        0
+    }
+}
+
+/// The island number of a `+` body from `SliceResult::body_islands`.
+#[inline]
+fn pos_island(raw: u8) -> u8 {
+    if (1..=127).contains(&raw) { raw } else { 0 }
+}
+
+/// What moves one bone slot of a skin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotNode {
+    /// A node of the body's skeleton.
+    Body(usize),
+    /// A joint of a child skeleton hung on a body node, such as a head model
+    /// hung on `headhook`.
+    Child,
+}
+
+/// The side and island tables of one skin's bone slots after a cut, in the
+/// form `SliceArgs` takes them.
+#[derive(Clone, Debug, Default)]
+pub struct SkinSlots {
+    pub sides: Vec<Option<Side>>,
+    pub neg_island: Vec<u8>,
+    pub pos_island: Vec<u8>,
+    /// The `(neg, pos)` slot a vertex binds to when nothing better is found.
+    pub fallback: (u16, u16),
+}
+
+/// The slot tables of a skin whose slots are moved by `slots`. `hook` is the
+/// body node the skin's model hangs on. A child skeleton's joints take the
+/// hook's driver, so a head cut in two keeps every joint on both sides and a
+/// head on one side keeps them all there.
+pub fn skin_slots(drivers: &[NodeDriver], slots: &[SlotNode], hook: Option<usize>) -> SkinSlots {
+    let driver = |node: Option<usize>| -> NodeDriver {
+        node.and_then(|n| drivers.get(n).copied())
+            .unwrap_or(NodeDriver::UNPOSED)
+    };
+    let hook_driver = driver(hook);
+    let mut out = SkinSlots {
+        sides: Vec::with_capacity(slots.len()),
+        neg_island: Vec::with_capacity(slots.len()),
+        pos_island: Vec::with_capacity(slots.len()),
+        fallback: (0, 0),
+    };
+    let (mut neg_fallback, mut pos_fallback) = (None, None);
+    for (j, slot) in slots.iter().enumerate() {
+        let d = match *slot {
+            SlotNode::Body(bi) => driver(Some(bi)),
+            SlotNode::Child => hook_driver,
+        };
+        if d.on(Side::Neg) && neg_fallback.is_none() {
+            neg_fallback = Some(j as u16);
+        }
+        if d.on(Side::Pos) && pos_fallback.is_none() {
+            pos_fallback = Some(j as u16);
+        }
+        out.sides.push(d.side());
+        out.neg_island.push(d.neg);
+        out.pos_island.push(d.pos);
+    }
+    out.fallback = (neg_fallback.unwrap_or(0), pos_fallback.unwrap_or(0));
+    out
+}
+
+/// What a cut does to a rigid mesh hung on one body node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RigidCut {
+    /// The mesh stays as it is, on `-`.
+    Keep,
+    /// The mesh goes whole to one side.
+    Whole(Side),
+    /// The plane decides: the mesh is cut, or goes whole to the side it lies on.
+    ByPlane,
+}
+
+/// What a cut does to a rigid mesh hung on body node `hook`. A mesh whose
+/// hook is posed on one side goes whole to that side. A mesh whose hook is
+/// posed on both sides is cut by the plane. A mesh whose hook is posed on
+/// neither side stays as it is.
+pub fn rigid_cut(drivers: &[NodeDriver], hook: Option<usize>) -> RigidCut {
+    let d = hook
+        .and_then(|h| drivers.get(h).copied())
+        .unwrap_or(NodeDriver::UNPOSED);
+    match (d.on(Side::Neg), d.on(Side::Pos)) {
+        (true, true) => RigidCut::ByPlane,
+        (true, false) => RigidCut::Whole(Side::Neg),
+        (false, true) => RigidCut::Whole(Side::Pos),
+        (false, false) => RigidCut::Keep,
+    }
+}
+
+/// Settles the skin of a mesh that lies wholly on `side` of a cut.
+///
+/// Only the vertices that triangles use count. When no slot those vertices
+/// weight is posed on `side` but one is posed on the other side, the mesh goes
+/// to the other side. When none is posed on either side, the mesh stays on `-`
+/// untouched. Every weight on a slot that may not skin the vertex is dropped,
+/// and a vertex left with no weight binds to the nearest slot that may. When the
+/// side has two or more islands, each connected piece of the mesh keeps the
+/// bones of one island. Returns the side the mesh goes to and whether `data`
+/// was rewritten.
+pub fn settle_whole_side(data: &mut MeshData, side: Side, args: &SliceArgs<'_>) -> (Side, bool) {
+    let n_verts = data.positions.len();
+    if n_verts == 0 || !data.is_skinned() {
+        return (side, false);
+    }
+    let rules = SlotRules { args };
+    let used = used_vertices(&data.indices, n_verts);
+    let side = match weighted_sides(data, &used, rules) {
+        (true, true) => side,
+        (true, false) => Side::Neg,
+        (false, true) => Side::Pos,
+        (false, false) => return (Side::Neg, false),
+    };
+    let fallbacks = SideFallbacks::new(rules, side);
+    let skin_mats = args.skin_matrices;
+    let posed = |data: &MeshData, vi: usize| -> Vec3 {
+        blend_skin_pos(
+            skin_mats,
+            data.joints[vi],
+            data.weights[vi],
+            Vec3::from_array(data.positions[vi]),
+        )
+    };
+
+    let mut vert_target_isl = vec![0u8; n_verts];
+    if let Some(first_isl) = rules.multi_island(side)
+        && data.indices.len() >= 3
+    {
+        let islands = rules.islands(side);
+        let mut spatial_id: HashMap<(i32, i32, i32), usize> = HashMap::new();
+        let mut parent: Vec<usize> = Vec::new();
+        let find = |parent: &mut Vec<usize>, mut x: usize| -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        };
+        let mut posed_pos = vec![Vec3::ZERO; n_verts];
+        let mut v_node = vec![0usize; n_verts];
+        for vi in (0..n_verts).filter(|&vi| used[vi]) {
+            let p = posed(data, vi);
+            posed_pos[vi] = p;
+            let key = (
+                (p.x * 500.0).round() as i32,
+                (p.y * 500.0).round() as i32,
+                (p.z * 500.0).round() as i32,
+            );
+            v_node[vi] = *spatial_id.entry(key).or_insert_with(|| {
+                let id = parent.len();
+                parent.push(id);
+                id
+            });
+        }
+        for tri in data.indices.as_chunks::<3>().0 {
+            if tri.iter().any(|&i| i as usize >= n_verts) {
+                continue;
+            }
+            let r0 = find(&mut parent, v_node[tri[0] as usize]);
+            let r1 = find(&mut parent, v_node[tri[1] as usize]);
+            let r2 = find(&mut parent, v_node[tri[2] as usize]);
+            if r1 != r0 {
+                parent[r1] = r0;
+            }
+            if r2 != r0 {
+                parent[r2] = r0;
+            }
+        }
+        let mut comp_scores: HashMap<usize, HashMap<u8, f32>> = HashMap::new();
+        let mut comp_cent: HashMap<usize, (Vec3, usize)> = HashMap::new();
+        for vi in (0..n_verts).filter(|&vi| used[vi]) {
+            let r = find(&mut parent, v_node[vi]);
+            let scores = comp_scores.entry(r).or_default();
+            let c = comp_cent.entry(r).or_insert((Vec3::ZERO, 0));
+            c.0 += posed_pos[vi];
+            c.1 += 1;
+            for k in 0..4 {
+                let w = data.weights[vi][k];
+                let slot = data.joints[vi][k];
+                if w > 0.0 && rules.on(slot, side) {
+                    let isl = islands.get(usize::from(slot)).copied().unwrap_or(0);
+                    *scores.entry(isl).or_insert(0.0) += w;
+                }
+            }
+        }
+        let mut comp_isl: HashMap<usize, u8> = HashMap::new();
+        for (&r, scores) in &comp_scores {
+            let chosen = scores
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+                .map(|(&isl, _)| isl)
+                .unwrap_or_else(|| {
+                    let (sum_p, cnt) = comp_cent[&r];
+                    rules.nearest_island(side, sum_p / cnt.max(1) as f32, first_isl)
+                });
+            comp_isl.insert(r, chosen);
+        }
+        for vi in (0..n_verts).filter(|&vi| used[vi]) {
+            let r = find(&mut parent, v_node[vi]);
+            vert_target_isl[vi] = comp_isl.get(&r).copied().unwrap_or(first_isl);
+        }
+    }
+
+    let mut rewrote = false;
+    for vi in (0..n_verts).filter(|&vi| used[vi]) {
+        let target_isl = vert_target_isl[vi];
+        let wp = posed(data, vi);
+        let (fj, fw, changed) = filter_skin_for_side(
+            data.joints[vi],
+            data.weights[vi],
+            wp,
+            &|slot| rules.valid(slot, side, target_isl),
+            args.slot_positions,
+            fallbacks.of(target_isl),
+        );
+        if !changed {
+            continue;
+        }
+        let n0 = data
+            .normals
+            .get(vi)
+            .copied()
+            .map_or(Vec3::Z, Vec3::from_array);
+        let wn = blend_skin_norm(skin_mats, data.joints[vi], data.weights[vi], n0);
+        let (rp, rn) = unskin_point_normal(skin_matrix_of(skin_mats, fj, fw), wp, wn);
+        data.positions[vi] = rp;
+        if vi < data.normals.len() {
+            data.normals[vi] = rn;
+        }
+        data.joints[vi] = fj;
+        data.weights[vi] = fw;
+        rewrote = true;
+    }
+    (side, rewrote)
+}
+
+/// Which bone slots may skin a vertex on each side of a cut.
+#[derive(Clone, Copy)]
+struct SlotRules<'a, 'b> {
+    args: &'a SliceArgs<'b>,
+}
+
+impl SlotRules<'_, '_> {
+    /// The island of every slot on `side`, or an empty table.
+    fn islands(&self, side: Side) -> &[u8] {
+        match side {
+            Side::Neg => self.args.slot_neg_island,
+            Side::Pos => self.args.slot_pos_island,
+        }
+    }
+
+    /// Whether `slot` is posed on `side`. The side's island table decides when
+    /// it is given, and `slot_side` decides when it is empty. On `+`, a slot
+    /// outside `allow_pos_slots` is never posed.
+    fn on(&self, slot: u16, side: Side) -> bool {
+        let s = usize::from(slot);
+        let table = self.islands(side);
+        let posed = if table.is_empty() {
+            slot_allowed(slot, side, self.args.slot_side)
+        } else {
+            table.get(s).is_some_and(|&isl| isl > 0)
+        };
+        posed
+            && (side == Side::Neg
+                || self
+                    .args
+                    .allow_pos_slots
+                    .is_none_or(|mask| mask.get(s).copied().unwrap_or(false)))
+    }
+
+    /// Whether `slot` may skin a vertex of a piece on `side` that belongs to
+    /// island `isl`. An island of 0 means the side has one island.
+    fn valid(&self, slot: u16, side: Side, isl: u8) -> bool {
+        self.on(slot, side) && (isl == 0 || self.islands(side).get(usize::from(slot)) == Some(&isl))
+    }
+
+    fn slot_count(&self) -> usize {
+        self.args
+            .skin_matrices
+            .len()
+            .max(self.args.slot_neg_island.len())
+            .max(self.args.slot_pos_island.len())
+    }
+
+    /// The first island of `side` when the posed slots of that side belong to
+    /// two or more islands, else `None`.
+    fn multi_island(&self, side: Side) -> Option<u8> {
+        let mut first = 0u8;
+        for (slot, &isl) in self.islands(side).iter().enumerate() {
+            if isl == 0 || !self.on(slot as u16, side) {
+                continue;
+            }
+            if first == 0 {
+                first = isl;
+            } else if isl != first {
+                return Some(first);
+            }
+        }
+        None
+    }
+
+    /// The island of the posed slot on `side` nearest to `at`, or `default`.
+    fn nearest_island(&self, side: Side, at: Vec3, default: u8) -> u8 {
+        let islands = self.islands(side);
+        let mut best = default;
+        let mut best_d2 = f32::MAX;
+        for (slot, &pos) in self.args.slot_positions.iter().enumerate() {
+            let isl = islands.get(slot).copied().unwrap_or(0);
+            if isl > 0 && self.on(slot as u16, side) {
+                let d2 = pos.distance_squared(at);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best = isl;
+                }
+            }
+        }
+        best
+    }
+}
+
+/// The slots a vertex on one side of a cut binds to when none of its own
+/// bones may skin it, computed once per mesh.
+struct SideFallbacks {
+    side: Option<u16>,
+    island: [Option<u16>; 256],
+}
+
+impl SideFallbacks {
+    fn new(rules: SlotRules<'_, '_>, side: Side) -> Self {
+        let given = match side {
+            Side::Neg => rules.args.fallback_slot.0,
+            Side::Pos => rules.args.fallback_slot.1,
+        };
+        let side_fallback = if rules.on(given, side) {
+            Some(given)
+        } else {
+            (0..rules.slot_count())
+                .map(|s| s as u16)
+                .find(|&s| rules.on(s, side))
+        };
+        let mut island = [None; 256];
+        for (slot, &isl) in rules.islands(side).iter().enumerate() {
+            let entry = &mut island[usize::from(isl)];
+            if isl > 0 && entry.is_none() && rules.on(slot as u16, side) {
+                *entry = Some(slot as u16);
+            }
+        }
+        Self {
+            side: side_fallback,
+            island,
+        }
+    }
+
+    /// The fallback slot of a piece in island `isl`, where 0 means the side
+    /// has one island.
+    fn of(&self, isl: u8) -> Option<u16> {
+        if isl > 0 {
+            self.island[usize::from(isl)].or(self.side)
+        } else {
+            self.side
+        }
+    }
+}
+
+/// Marks the vertices that some whole triangle of `indices` uses.
+fn used_vertices(indices: &[u32], n_verts: usize) -> Vec<bool> {
+    let mut used = vec![false; n_verts];
+    for tri in indices.as_chunks::<3>().0 {
+        if tri.iter().all(|&i| (i as usize) < n_verts) {
+            for &i in tri {
+                used[i as usize] = true;
+            }
+        }
+    }
+    used
+}
+
+/// Whether any slot that a used vertex weights is posed on `-` and on `+`.
+fn weighted_sides(mesh: &MeshData, used: &[bool], rules: SlotRules<'_, '_>) -> (bool, bool) {
+    let mut weighted = vec![false; rules.slot_count()];
+    for (vi, _) in used.iter().enumerate().filter(|&(_, &u)| u) {
+        for k in 0..4 {
+            if mesh.weights[vi][k] > 0.0
+                && let Some(w) = weighted.get_mut(usize::from(mesh.joints[vi][k]))
+            {
+                *w = true;
+            }
+        }
+    }
+    let any_on = |side: Side| {
+        weighted
+            .iter()
+            .enumerate()
+            .any(|(slot, &w)| w && rules.on(slot as u16, side))
+    };
+    (any_on(Side::Neg), any_on(Side::Pos))
+}
+
 const PLANE_EPS: f32 = 1.0e-5;
 const WELD_SCALE: f32 = 2000.0; // 0.5 mm spatial weld grid
 const MAX_BRIDGE_GAP: f32 = 0.022; // 2.2 cm KOTOR seam bridge tolerance
@@ -311,47 +825,46 @@ fn slot_allowed(slot: u16, side: Side, slot_side: &dyn Fn(u16) -> Option<Side>) 
     }
 }
 
+/// The slot nearest to `world_pos` that `valid` accepts, or `fallback` when
+/// no slot position is known or no slot is accepted.
 fn nearest_valid_slot(
     world_pos: Vec3,
-    side: Side,
-    slot_side: &dyn Fn(u16) -> Option<Side>,
+    valid: &dyn Fn(u16) -> bool,
     slot_positions: &[Vec3],
-    fallback: u16,
-) -> u16 {
-    if slot_positions.is_empty() {
-        return fallback;
-    }
-    let mut best = fallback;
+    fallback: Option<u16>,
+) -> Option<u16> {
+    let mut best = None;
     let mut best_d2 = f32::MAX;
     for (j, &pos) in slot_positions.iter().enumerate() {
         let slot = j as u16;
-        if slot_allowed(slot, side, slot_side) {
+        if valid(slot) {
             let d2 = pos.distance_squared(world_pos);
             if d2 < best_d2 {
                 best_d2 = d2;
-                best = slot;
+                best = Some(slot);
             }
         }
     }
-    best
+    best.or(fallback)
 }
 
+/// Drops every weight on a slot that `valid` rejects and renormalizes the
+/// rest. A vertex left with no weight, or with none to begin with, binds
+/// wholly to the nearest accepted slot. Returns the skin and whether it changed.
 fn filter_skin_for_side(
     joints: [u16; 4],
     weights: [f32; 4],
     world_pos: Vec3,
-    side: Side,
-    slot_side: &dyn Fn(u16) -> Option<Side>,
+    valid: &dyn Fn(u16) -> bool,
     slot_positions: &[Vec3],
-    fallback: u16,
+    fallback: Option<u16>,
 ) -> ([u16; 4], [f32; 4], bool) {
-    let out_j = joints;
     let mut out_w = weights;
     let mut changed = false;
     let mut kept = 0.0f32;
     for i in 0..4 {
         if out_w[i] > 0.0 {
-            if slot_allowed(out_j[i], side, slot_side) {
+            if valid(joints[i]) {
                 kept += out_w[i];
             } else {
                 out_w[i] = 0.0;
@@ -359,25 +872,26 @@ fn filter_skin_for_side(
             }
         }
     }
-    if !changed {
-        return (joints, weights, false);
-    }
     if kept > 1.0e-4 {
+        if !changed {
+            return (joints, weights, false);
+        }
         let inv = 1.0 / kept;
         let mut comp_j = [0u16; 4];
         let mut comp_w = [0.0f32; 4];
         let mut dst = 0usize;
         for i in 0..4 {
             if out_w[i] > 0.0 {
-                comp_j[dst] = out_j[i];
+                comp_j[dst] = joints[i];
                 comp_w[dst] = out_w[i] * inv;
                 dst += 1;
             }
         }
-        (comp_j, comp_w, true)
-    } else {
-        let pick = nearest_valid_slot(world_pos, side, slot_side, slot_positions, fallback);
-        ([pick, 0, 0, 0], [1.0, 0.0, 0.0, 0.0], true)
+        return (comp_j, comp_w, true);
+    }
+    match nearest_valid_slot(world_pos, valid, slot_positions, fallback) {
+        Some(pick) => ([pick, 0, 0, 0], [1.0, 0.0, 0.0, 0.0], true),
+        None => (joints, weights, false),
     }
 }
 
@@ -481,6 +995,24 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     let has_uvs1 = mesh.uvs1.len() == n_verts;
     let has_colors = mesh.colors.len() == n_verts;
 
+    let rules = SlotRules { args };
+    let whole = |side: Side| SliceOutput {
+        straddled: false,
+        whole_side: Some(side),
+        ..SliceOutput::default()
+    };
+    // Only vertices that some triangle uses decide where the mesh goes. A mesh
+    // puts geometry only on a side where a bone its used vertices weight is
+    // posed, and stays whole on `-` when no such bone is posed on either side.
+    let used = used_vertices(&mesh.indices, n_verts);
+    if skinned {
+        match weighted_sides(mesh, &used, rules) {
+            (true, true) => {}
+            (false, true) => return whole(Side::Pos),
+            _ => return whole(Side::Neg),
+        }
+    }
+
     let rigid_mat = args
         .skin_matrices
         .first()
@@ -495,7 +1027,12 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
 
     // Position-only pass: skip normal transforms & normalizations for the ~95%
     // of vertices that never touch the cut plane or get re-skinned.
-    for v in 0..n_verts {
+    for (v, &is_used) in used.iter().enumerate() {
+        if !is_used {
+            posed_pos.push(Vec3::ZERO);
+            dist.push(0.0);
+            continue;
+        }
         let p0 = Vec3::from_array(mesh.positions[v]);
         let pw = if skinned {
             blend_skin_pos(args.skin_matrices, mesh.joints[v], mesh.weights[v], p0)
@@ -512,11 +1049,10 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                 if w > 0.0 {
                     let slot = mesh.joints[v][k];
                     w_total += w;
-                    let in_mask = mask.get(usize::from(slot)).copied().unwrap_or(false);
-                    if in_mask {
+                    if mask.get(usize::from(slot)).copied().unwrap_or(false) {
                         w_allow += w;
                     }
-                    if !in_mask || (args.slot_side)(slot) != Some(Side::Pos) {
+                    if !rules.on(slot, Side::Pos) || rules.on(slot, Side::Neg) {
                         all_pure_pos = false;
                     }
                 }
@@ -546,16 +1082,11 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     }
 
     if !any_neg || !any_pos {
-        let side = if any_pos && !any_neg {
+        return whole(if any_pos && !any_neg {
             Side::Pos
         } else {
             Side::Neg
-        };
-        return SliceOutput {
-            straddled: false,
-            whole_side: Some(side),
-            ..SliceOutput::default()
-        };
+        });
     }
 
     // Precompute inverse skin matrices ONCE per cut instead of inverting per vertex.
@@ -597,6 +1128,9 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     let mut neg_tris: Vec<[VRef; 3]> = Vec::with_capacity(mesh.indices.len() / 3);
     let mut pos_tris: Vec<[VRef; 3]> = Vec::with_capacity(mesh.indices.len() / 3);
     let mut cut_segs: Vec<CutSeg> = Vec::new();
+    // The source triangle of every entry of `neg_tris` and `pos_tris`.
+    let mut neg_src: Vec<u32> = Vec::with_capacity(mesh.indices.len() / 3);
+    let mut pos_src: Vec<u32> = Vec::with_capacity(mesh.indices.len() / 3);
 
     let mut get_cut_vert = |a: u32, b: u32| -> usize {
         let key = if a < b { (a, b) } else { (b, a) };
@@ -656,7 +1190,8 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         idx
     };
 
-    for tri in mesh.indices.as_chunks::<3>().0 {
+    for (ti, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        let src = ti as u32;
         let [i0, i1, i2] = *tri;
         if (i0 as usize) >= n_verts || (i1 as usize) >= n_verts || (i2 as usize) >= n_verts {
             continue;
@@ -665,10 +1200,12 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         let s1 = dist[i1 as usize] >= 0.0;
         let s2 = dist[i2 as usize] >= 0.0;
         if !s0 && !s1 && !s2 {
+            neg_src.push(src);
             neg_tris.push([VRef::Orig(i0), VRef::Orig(i1), VRef::Orig(i2)]);
             continue;
         }
         if s0 && s1 && s2 {
+            pos_src.push(src);
             pos_tris.push([VRef::Orig(i0), VRef::Orig(i1), VRef::Orig(i2)]);
             continue;
         }
@@ -689,8 +1226,11 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         });
         if lone_pos {
             // a is Pos; b, c are Neg.
+            pos_src.push(src);
             pos_tris.push([VRef::Orig(a), VRef::Cut(ab), VRef::Cut(ac)]);
+            neg_src.push(src);
             neg_tris.push([VRef::Cut(ab), VRef::Orig(b), VRef::Orig(c)]);
+            neg_src.push(src);
             neg_tris.push([VRef::Cut(ab), VRef::Orig(c), VRef::Cut(ac)]);
             // Neg triangle runs `ac -> ab` along the cut edge; capping Neg (normal +N)
             // runs `ab -> ac` so the cap faces outward (+N).
@@ -699,8 +1239,11 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
             }
         } else {
             // a is Neg; b, c are Pos.
+            neg_src.push(src);
             neg_tris.push([VRef::Orig(a), VRef::Cut(ab), VRef::Cut(ac)]);
+            pos_src.push(src);
             pos_tris.push([VRef::Cut(ab), VRef::Orig(b), VRef::Orig(c)]);
+            pos_src.push(src);
             pos_tris.push([VRef::Cut(ab), VRef::Orig(c), VRef::Cut(ac)]);
             // Neg triangle runs `ab -> ac` along the cut edge; outward +N cap runs `ac -> ab`.
             if !is_open_tri {
@@ -712,26 +1255,12 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     // Precompute per-triangle dominant physics island on BOTH sides whenever a side
     // has multiple disconnected physics islands, so no body triangle, cut rim, cap,
     // or collar ever stretches like rubber across independently-moving islands!
-    let compute_tri_islands = |tris: &[[VRef; 3]], side_islands: &[u8]| -> Option<Vec<u8>> {
-        if !skinned || side_islands.is_empty() || tris.is_empty() {
+    let compute_tri_islands = |tris: &[[VRef; 3]], side: Side| -> Option<Vec<u8>> {
+        if !skinned || tris.is_empty() {
             return None;
         }
-        let mut distinct: u8 = 0;
-        let mut first_isl: u8 = 0;
-        for &isl in side_islands {
-            if isl > 0 {
-                if first_isl == 0 {
-                    first_isl = isl;
-                    distinct = 1;
-                } else if isl != first_isl {
-                    distinct = 2;
-                    break;
-                }
-            }
-        }
-        if distinct < 2 {
-            return None;
-        }
+        let first_isl = rules.multi_island(side)?;
+        let side_islands = rules.islands(side);
         let vref_pos = |r: VRef| -> Vec3 {
             match r {
                 VRef::Orig(i) => posed_pos[i as usize],
@@ -794,8 +1323,8 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                 let (js, ws) = vref_skin(vr);
                 for k in 0..4 {
                     if ws[k] > 0.0
+                        && rules.on(js[k], side)
                         && let Some(&isl) = side_islands.get(usize::from(js[k]))
-                        && isl > 0
                     {
                         *scores.entry(isl).or_insert(0.0) += ws[k];
                     }
@@ -810,21 +1339,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                 .map(|(&isl, _)| isl)
                 .unwrap_or_else(|| {
                     let (sum_p, cnt) = comp_centroids[&root];
-                    let c = sum_p / cnt.max(1) as f32;
-                    let mut best_isl = first_isl;
-                    let mut best_d2 = f32::MAX;
-                    for (j, &pos) in args.slot_positions.iter().enumerate() {
-                        if let Some(&isl) = side_islands.get(j)
-                            && isl > 0
-                        {
-                            let d2 = pos.distance_squared(c);
-                            if d2 < best_d2 {
-                                best_d2 = d2;
-                                best_isl = isl;
-                            }
-                        }
-                    }
-                    best_isl
+                    rules.nearest_island(side, sum_p / cnt.max(1) as f32, first_isl)
                 });
             comp_island.insert(root, chosen);
         }
@@ -839,8 +1354,10 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         )
     };
 
-    let neg_tri_islands = compute_tri_islands(&neg_tris, args.slot_neg_island);
-    let pos_tri_islands = compute_tri_islands(&pos_tris, args.slot_pos_island);
+    let neg_tri_islands = compute_tri_islands(&neg_tris, Side::Neg);
+    let pos_tri_islands = compute_tri_islands(&pos_tris, Side::Pos);
+    let neg_fallbacks = SideFallbacks::new(rules, Side::Neg);
+    let pos_fallbacks = SideFallbacks::new(rules, Side::Pos);
 
     let mut cut_vert_island_neg = vec![0u8; cut_verts.len()];
     if let Some(ref islands) = neg_tri_islands {
@@ -881,7 +1398,8 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
 
     if !args.open_sheet && !cut_segs.is_empty() {
         build_caps(
-            args,
+            rules,
+            (&neg_fallbacks, &pos_fallbacks),
             &inv_skin_matrices,
             skinned,
             (u_axis, v_axis),
@@ -895,8 +1413,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
 
     let build_side = |tris: &[[VRef; 3]],
                       side: Side,
-                      fallback: u16,
-                      side_islands: &[u8],
+                      fallbacks: &SideFallbacks,
                       tri_islands: Option<&[u8]>|
      -> MeshData {
         let est_v = (tris.len() / 2 + cut_verts.len()).min(n_verts + cut_verts.len());
@@ -955,37 +1472,10 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         } else {
             HashMap::new()
         };
-        // Precompute fallback slot per island ONCE instead of scanning per triangle.
-        let mut island_fallback = [fallback; 256];
-        for (slot, &isl) in side_islands.iter().enumerate() {
-            let idx = usize::from(isl);
-            if isl > 0 && island_fallback[idx] == fallback {
-                island_fallback[idx] = slot as u16;
-            }
-        }
-        let other_side = match side {
-            Side::Neg => Side::Pos,
-            Side::Pos => Side::Neg,
-        };
         for (ti, tri) in tris.iter().enumerate() {
             let isl = tri_islands.map_or(0, |v| v[ti]);
-            let island_side_fn = |slot: u16| -> Option<Side> {
-                if isl > 0 {
-                    let s_isl = side_islands.get(usize::from(slot)).copied().unwrap_or(0);
-                    if s_isl == isl {
-                        Some(side)
-                    } else {
-                        Some(other_side)
-                    }
-                } else {
-                    (args.slot_side)(slot)
-                }
-            };
-            let eff_fallback = if isl > 0 {
-                island_fallback[usize::from(isl)]
-            } else {
-                fallback
-            };
+            let valid = |slot: u16| rules.valid(slot, side, isl);
+            let eff_fallback = fallbacks.of(isl);
             for &vref in tri {
                 let out_idx = match vref {
                     VRef::Orig(orig) => {
@@ -1003,8 +1493,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                                     mesh.joints[i],
                                     mesh.weights[i],
                                     posed_pos[i],
-                                    side,
-                                    &island_side_fn,
+                                    &valid,
                                     args.slot_positions,
                                     eff_fallback,
                                 );
@@ -1078,8 +1567,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                                     cv.joints,
                                     cv.weights,
                                     cv.world_pos,
-                                    side,
-                                    &island_side_fn,
+                                    &valid,
                                     args.slot_positions,
                                     eff_fallback,
                                 );
@@ -1134,45 +1622,49 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     let neg = build_side(
         &neg_tris,
         Side::Neg,
-        args.fallback_slot.0,
-        args.slot_neg_island,
+        &neg_fallbacks,
         neg_tri_islands.as_deref(),
     );
     let pos = build_side(
         &pos_tris,
         Side::Pos,
-        args.fallback_slot.1,
-        args.slot_pos_island,
+        &pos_fallbacks,
         pos_tri_islands.as_deref(),
     );
 
     let (neg_collar, pos_collar) = if args.collar_width > 1.0e-4 && !args.open_sheet {
+        // The island each source triangle's halves took on a side, or `None`
+        // when the source triangle put nothing on that side.
+        let source_islands = |src: &[u32], tri_islands: Option<&[u8]>| -> Vec<Option<u8>> {
+            let mut out = vec![None; mesh.indices.len() / 3];
+            for (ti, &si) in src.iter().enumerate() {
+                out[si as usize] = Some(tri_islands.map_or(0, |v| v[ti]));
+            }
+            out
+        };
+        let collar = |side: Side, fallbacks: &SideFallbacks, src_islands: &[Option<u8>]| {
+            build_collar(
+                mesh,
+                &posed_pos,
+                &pose_norm_of,
+                &dist,
+                rules,
+                &inv_skin_matrices,
+                skinned,
+                (side, fallbacks, src_islands),
+                (u_axis, v_axis),
+            )
+        };
         (
-            build_collar(
-                mesh,
-                &posed_pos,
-                &pose_norm_of,
-                &dist,
-                args,
-                &inv_skin_matrices,
-                skinned,
+            collar(
                 Side::Neg,
-                args.fallback_slot.0,
-                args.slot_neg_island,
-                (u_axis, v_axis),
+                &neg_fallbacks,
+                &source_islands(&neg_src, neg_tri_islands.as_deref()),
             ),
-            build_collar(
-                mesh,
-                &posed_pos,
-                &pose_norm_of,
-                &dist,
-                args,
-                &inv_skin_matrices,
-                skinned,
+            collar(
                 Side::Pos,
-                args.fallback_slot.1,
-                args.slot_pos_island,
-                (u_axis, v_axis),
+                &pos_fallbacks,
+                &source_islands(&pos_src, pos_tri_islands.as_deref()),
             ),
         )
     } else {
@@ -1195,7 +1687,8 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
 /// ear-clipped interior fills for both `-` and `+` caps.
 #[allow(clippy::too_many_arguments)]
 fn build_caps(
-    args: &SliceArgs<'_>,
+    rules: SlotRules<'_, '_>,
+    (neg_fallbacks, pos_fallbacks): (&SideFallbacks, &SideFallbacks),
     inv_skin_matrices: &[Mat4],
     skinned: bool,
     (u_axis, v_axis): (Vec3, Vec3),
@@ -1205,6 +1698,7 @@ fn build_caps(
     (cut_vert_island_neg, cut_vert_island_pos): (&[u8], &[u8]),
     (neg_cap, pos_cap): (&mut CapMesh, &mut CapMesh),
 ) {
+    let args = rules.args;
     // 1. Spatial weld on 0.5 mm 2D grid.
     let mut grid: HashMap<(i32, i32), usize> = HashMap::new();
     let mut welded_2d: Vec<Vec2> = Vec::new();
@@ -1478,49 +1972,78 @@ fn build_caps(
         }
     }
 
-    // Dominant bone finder for a set of welded loop vertices on a given side.
-    let dominant_bone = |loops: &[&[usize]], side: Side, fallback: u16| -> u16 {
+    // The island most cut rim vertices of a loop belong to on one side, or 0
+    // when the side has one island.
+    let loop_island = |loops: &[&[usize]], cut_vert_islands: &[u8]| -> u8 {
         if !skinned {
             return 0;
         }
-        let mut scores: HashMap<u16, f32> = HashMap::new();
+        let mut counts: HashMap<u8, usize> = HashMap::new();
         for &lp in loops {
             for &wi in lp {
                 for &ci in &welded_sources[wi] {
-                    let cv = cut_verts[ci];
-                    for k in 0..4 {
-                        let w = cv.weights[k];
-                        let s = cv.joints[k];
-                        if w > 0.0 && slot_allowed(s, side, args.slot_side) {
-                            *scores.entry(s).or_insert(0.0) += w;
-                        }
+                    let isl = cut_vert_islands.get(ci).copied().unwrap_or(0);
+                    if isl > 0 {
+                        *counts.entry(isl).or_insert(0) += 1;
                     }
                 }
             }
         }
-        if let Some((s, _)) = scores
+        counts
             .into_iter()
-            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
-        {
-            return s;
-        }
-        let mut c = Vec3::ZERO;
-        let mut count = 0usize;
-        for &lp in loops {
-            for &wi in lp {
-                for &ci in &welded_sources[wi] {
-                    c += cut_verts[ci].world_pos;
-                    count += 1;
+            .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+            .map_or(0, |(isl, _)| isl)
+    };
+
+    // Dominant bone finder for a set of welded loop vertices on a given side.
+    let dominant_bone =
+        |loops: &[&[usize]], side: Side, loop_isl: u8, fallbacks: &SideFallbacks| -> Option<u16> {
+            if !skinned {
+                return Some(0);
+            }
+            let mut scores: HashMap<u16, f32> = HashMap::new();
+            for &lp in loops {
+                for &wi in lp {
+                    for &ci in &welded_sources[wi] {
+                        let cv = cut_verts[ci];
+                        for k in 0..4 {
+                            let w = cv.weights[k];
+                            let s = cv.joints[k];
+                            if w > 0.0 && rules.valid(s, side, loop_isl) {
+                                *scores.entry(s).or_insert(0.0) += w;
+                            }
+                        }
+                    }
                 }
             }
-        }
-        let world_c = if count > 0 {
-            c / count as f32
-        } else {
-            args.plane.point
+            if let Some((s, _)) = scores
+                .into_iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+            {
+                return Some(s);
+            }
+            let mut c = Vec3::ZERO;
+            let mut count = 0usize;
+            for &lp in loops {
+                for &wi in lp {
+                    for &ci in &welded_sources[wi] {
+                        c += cut_verts[ci].world_pos;
+                        count += 1;
+                    }
+                }
+            }
+            let world_c = if count > 0 {
+                c / count as f32
+            } else {
+                args.plane.point
+            };
+            nearest_valid_slot(
+                world_c,
+                &|s| rules.valid(s, side, loop_isl),
+                args.slot_positions,
+                fallbacks.of(loop_isl),
+            )
         };
-        nearest_valid_slot(world_c, side, args.slot_side, args.slot_positions, fallback)
-    };
 
     let rigid_mat = args
         .skin_matrices
@@ -1542,8 +2065,10 @@ fn build_caps(
             all_slices.push(h.as_slice());
         }
 
-        let anchor_neg = dominant_bone(&all_slices, Side::Neg, args.fallback_slot.0);
-        let anchor_pos = dominant_bone(&all_slices, Side::Pos, args.fallback_slot.1);
+        let neg_isl = loop_island(&all_slices, cut_vert_island_neg);
+        let pos_isl = loop_island(&all_slices, cut_vert_island_pos);
+        let anchor_neg = dominant_bone(&all_slices, Side::Neg, neg_isl, neg_fallbacks);
+        let anchor_pos = dominant_bone(&all_slices, Side::Pos, pos_isl, pos_fallbacks);
 
         // Accumulate centroid & chord across outer vertices; compute net area minus holes!
         let poly_pts: Vec<Vec2> = outer.iter().map(|&wi| welded_2d[wi]).collect();
@@ -1560,8 +2085,8 @@ fn build_caps(
         total_area += net_area;
         if net_area > largest_area {
             largest_area = net_area;
-            neg_cap.dominant_slot = Some(anchor_neg);
-            pos_cap.dominant_slot = Some(anchor_pos);
+            neg_cap.dominant_slot = anchor_neg;
+            pos_cap.dominant_slot = anchor_pos;
         }
         // Approximate longest chord in 2D for spark/flash placement.
         for i in 0..poly_pts.len() {
@@ -1614,54 +2139,11 @@ fn build_caps(
         let emit_cap = |cap: &mut CapMesh,
                         side: Side,
                         normal: Vec3,
-                        fallback: u16,
-                        side_islands: &[u8],
-                        cut_vert_islands: &[u8],
+                        loop_isl: u8,
+                        fallbacks: &SideFallbacks,
                         flip: bool| {
-            let other_side = match side {
-                Side::Neg => Side::Pos,
-                Side::Pos => Side::Neg,
-            };
-            // Determine this loop's single physics island when the side has >1 island.
-            let loop_isl = if skinned && !side_islands.is_empty() {
-                let mut counts: HashMap<u8, usize> = HashMap::new();
-                for &lp in &all_slices {
-                    for &wi in lp {
-                        for &ci in &welded_sources[wi] {
-                            let isl = cut_vert_islands.get(ci).copied().unwrap_or(0);
-                            if isl > 0 {
-                                *counts.entry(isl).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                }
-                counts
-                    .into_iter()
-                    .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
-                    .map_or(0, |(isl, _)| isl)
-            } else {
-                0
-            };
-            let island_side_fn = |slot: u16| -> Option<Side> {
-                if loop_isl > 0 {
-                    let s_isl = side_islands.get(usize::from(slot)).copied().unwrap_or(0);
-                    if s_isl == loop_isl {
-                        Some(side)
-                    } else {
-                        Some(other_side)
-                    }
-                } else {
-                    (args.slot_side)(slot)
-                }
-            };
-            let eff_fallback = if loop_isl > 0 {
-                side_islands
-                    .iter()
-                    .position(|&s| s == loop_isl)
-                    .map_or(fallback, |i| i as u16)
-            } else {
-                fallback
-            };
+            let valid = |slot: u16| rules.valid(slot, side, loop_isl);
+            let eff_fallback = fallbacks.of(loop_isl);
 
             // Collect per-boundary-vertex filtered local skin weights & edges.
             let mut b_pts: Vec<Vec2> = Vec::new();
@@ -1699,8 +2181,7 @@ fn build_caps(
                             raw_j,
                             raw_w,
                             to_world(p2),
-                            side,
-                            &island_side_fn,
+                            &valid,
                             args.slot_positions,
                             eff_fallback,
                         );
@@ -1803,18 +2284,16 @@ fn build_caps(
             neg_cap,
             Side::Neg,
             args.plane.normal,
-            args.fallback_slot.0,
-            args.slot_neg_island,
-            cut_vert_island_neg,
+            neg_isl,
+            neg_fallbacks,
             false,
         );
         emit_cap(
             pos_cap,
             Side::Pos,
             -args.plane.normal,
-            args.fallback_slot.1,
-            args.slot_pos_island,
-            cut_vert_island_pos,
+            pos_isl,
+            pos_fallbacks,
             true,
         );
     }
@@ -1831,7 +2310,9 @@ fn build_caps(
 }
 
 /// Normalizes a list of `(joint, weight)` pairs down to the top-4 weights.
-fn top4_normalized(acc: &mut [(u16, f32)], fallback: u16) -> ([u16; 4], [f32; 4]) {
+/// With no weight left, it binds wholly to `fallback`, or keeps no weight when
+/// there is none.
+fn top4_normalized(acc: &mut [(u16, f32)], fallback: Option<u16>) -> ([u16; 4], [f32; 4]) {
     acc.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut j = [0u16; 4];
     let mut w = [0.0f32; 4];
@@ -1848,7 +2329,15 @@ fn top4_normalized(acc: &mut [(u16, f32)], fallback: u16) -> ([u16; 4], [f32; 4]
         }
         (j, w)
     } else {
-        ([fallback, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
+        bound_to(fallback)
+    }
+}
+
+/// A skin bound wholly to `slot`, or one with no weight when there is no slot.
+fn bound_to(slot: Option<u16>) -> ([u16; 4], [f32; 4]) {
+    match slot {
+        Some(s) => ([s, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        None => ([0; 4], [0.0; 4]),
     }
 }
 
@@ -1863,10 +2352,10 @@ fn sample_cap_local_skin(
     b_pts: &[Vec2],
     b_skins: &[([u16; 4], [f32; 4])],
     b_edges: &[(usize, usize)],
-    fallback: u16,
+    fallback: Option<u16>,
 ) -> ([u16; 4], [f32; 4]) {
     if b_pts.is_empty() {
-        return ([fallback, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+        return bound_to(fallback);
     }
     let mut nearest = [(f32::MAX, 0usize); 3];
     for (i, &bp) in b_pts.iter().enumerate() {
@@ -2534,20 +3023,23 @@ fn point_in_tri_2d(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
 /// Clips the `0..collar_width` exterior band on `side` of `args.plane`,
 /// pushing vertices `COLLAR_PUSH_M` outward along their surface normals and
 /// assigning UVs aligned to `body_marks`'s saber burn/glow textures.
+///
+/// `src_islands` holds, for each source triangle, the island its halves took
+/// on `side`, or `None` when it put no triangle there. A source triangle with
+/// `None` adds nothing to the collar, and the others take their halves' island.
 #[allow(clippy::too_many_arguments)]
 fn build_collar(
     mesh: &MeshData,
     posed_pos: &[Vec3],
     pose_norm_of: &dyn Fn(usize) -> Vec3,
     dist: &[f32],
-    args: &SliceArgs<'_>,
+    rules: SlotRules<'_, '_>,
     inv_skin_matrices: &[Mat4],
     skinned: bool,
-    side: Side,
-    fallback: u16,
-    side_islands: &[u8],
+    (side, fallbacks, src_islands): (Side, &SideFallbacks, &[Option<u8>]),
     (u_axis, v_axis): (Vec3, Vec3),
 ) -> CollarMesh {
+    let args = rules.args;
     let mut collar = CollarMesh::default();
     let band = args.collar_width;
     let sign = match side {
@@ -2561,13 +3053,6 @@ fn build_collar(
         .unwrap_or(Mat4::IDENTITY);
     let inv_rigid_mat = inv_skin_matrices.first().copied().unwrap_or(Mat4::IDENTITY);
     let rigid_rot_t = Mat3::from_mat4(rigid_mat).transpose();
-    let mut island_fallback = [fallback; 256];
-    for (slot, &isl) in side_islands.iter().enumerate() {
-        let idx = usize::from(isl);
-        if isl > 0 && island_fallback[idx] == fallback {
-            island_fallback[idx] = slot as u16;
-        }
-    }
 
     #[derive(Clone, Copy, Default)]
     struct PolyVert {
@@ -2626,11 +3111,14 @@ fn build_collar(
     };
 
     let n_verts = posed_pos.len();
-    for tri in mesh.indices.as_chunks::<3>().0 {
+    for (ti, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
         let [i0, i1, i2] = *tri;
         if (i0 as usize) >= n_verts || (i1 as usize) >= n_verts || (i2 as usize) >= n_verts {
             continue;
         }
+        let Some(tri_island) = src_islands.get(ti).copied().flatten() else {
+            continue;
+        };
         let d0 = dist[i0 as usize] * sign;
         let d1 = dist[i1 as usize] * sign;
         let d2 = dist[i2 as usize] * sign;
@@ -2664,65 +3152,8 @@ fn build_collar(
             continue;
         }
         let poly = &buf2[..len2];
-        let other_side = match side {
-            Side::Neg => Side::Pos,
-            Side::Pos => Side::Neg,
-        };
-        let tri_island = if skinned && !side_islands.is_empty() {
-            let mut best_isl = 0u8;
-            let mut best_w = 0.0f32;
-            let mut isl_w: [(u8, f32); 8] = [(0, 0.0); 8];
-            let mut isl_len = 0usize;
-            for pv in poly {
-                for k in 0..4 {
-                    if pv.weights[k] > 0.0
-                        && let Some(&isl) = side_islands.get(usize::from(pv.joints[k]))
-                        && isl > 0
-                    {
-                        let mut found = false;
-                        for entry in &mut isl_w[..isl_len] {
-                            if entry.0 == isl {
-                                entry.1 += pv.weights[k];
-                                if entry.1 > best_w {
-                                    best_w = entry.1;
-                                    best_isl = isl;
-                                }
-                                found = true;
-                                break;
-                            }
-                        }
-                        if !found && isl_len < 8 {
-                            isl_w[isl_len] = (isl, pv.weights[k]);
-                            isl_len += 1;
-                            if pv.weights[k] > best_w {
-                                best_w = pv.weights[k];
-                                best_isl = isl;
-                            }
-                        }
-                    }
-                }
-            }
-            best_isl
-        } else {
-            0
-        };
-        let collar_side_fn = |slot: u16| -> Option<Side> {
-            if tri_island > 0 {
-                let s_isl = side_islands.get(usize::from(slot)).copied().unwrap_or(0);
-                if s_isl == tri_island {
-                    Some(side)
-                } else {
-                    Some(other_side)
-                }
-            } else {
-                (args.slot_side)(slot)
-            }
-        };
-        let collar_fb = if tri_island > 0 {
-            island_fallback[usize::from(tri_island)]
-        } else {
-            fallback
-        };
+        let valid = |slot: u16| rules.valid(slot, side, tri_island);
+        let collar_fb = fallbacks.of(tri_island);
         let base = collar.positions.len() as u32;
         for pv in poly {
             let pushed = pv.pos + pv.norm * COLLAR_PUSH_M;
@@ -2735,8 +3166,7 @@ fn build_collar(
                     pv.joints,
                     pv.weights,
                     pv.pos,
-                    side,
-                    &collar_side_fn,
+                    &valid,
                     args.slot_positions,
                     collar_fb,
                 );

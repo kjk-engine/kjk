@@ -825,6 +825,9 @@ struct Fall {
     /// Sibling `+`-side bone entities (one `Option<Entity>` per skeleton node),
     /// registered by `severing::apply` and posed every frame by `ragdolls::draw`.
     pos_nodes: Option<Vec<Option<Entity>>>,
+    /// Every node's frame relative to its parent at the moment of the cut.
+    /// `ragdolls::draw` poses a `+` sibling that no body moves with it.
+    cut_locals: Option<Vec<Frame>>,
 }
 
 /// A body model's ragdoll: its template, and its skeleton's rest pose (each
@@ -1034,9 +1037,15 @@ impl Ragdolls {
 
     /// Registers the `+`-side sibling node entities spawned by `severing::apply`
     /// so `ragdolls::draw` updates both halves every frame until sleep.
-    pub fn register_pos_nodes(&mut self, id: SimId, pos_nodes: Vec<Option<Entity>>) {
+    pub fn register_pos_nodes(
+        &mut self,
+        id: SimId,
+        pos_nodes: Vec<Option<Entity>>,
+        cut_locals: Vec<Frame>,
+    ) {
         if let Some(fall) = self.falls.get_mut(&id) {
             fall.pos_nodes = Some(pos_nodes);
+            fall.cut_locals = Some(cut_locals);
             fall.still = false;
         }
     }
@@ -1250,6 +1259,7 @@ impl Ragdolls {
                         pending_slice: pending,
                         waist_cut_ms: None,
                         pos_nodes: None,
+                        cut_locals: None,
                     },
                 );
                 if let Some((slice, ahead)) = immediate {
@@ -1762,10 +1772,11 @@ impl Ragdolls {
             // Write `+` sibling nodes (all direct children of `body.root`, so
             // their local Transform IS their model-space `Frame`!).
             if let Some(pos_nodes) = &fall.pos_nodes {
+                let cut_locals = fall.cut_locals.as_deref().unwrap_or(&[]);
                 let pos_model =
                     model_space(rest, |index, above, rest_local| match pos_parts[index] {
                         Some((_, model)) => above.inverse().then(model),
-                        None => rest_local,
+                        None => cut_locals.get(index).copied().unwrap_or(rest_local),
                     });
                 for (index, &opt_entity) in pos_nodes.iter().enumerate() {
                     if let Some(e) = opt_entity
