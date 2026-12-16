@@ -3346,16 +3346,22 @@ pub fn module_rooms(
         install.level_data(),
         &ir.name,
     ));
+    let walkable = walkable_surfaces(&resolver);
     let built = par_map(&area.rooms, |room| {
-        parsed_or_left_out_arc(&resolver, &room.model).map(|parsed| {
+        let ir = parsed_or_left_out_arc(&resolver, &room.model).map(|parsed| {
             let ir = ModelIr::from_model(&parsed);
             let _ = crate::replacement::draw_meshes(&area_data, &ir, true);
             ir
-        })
+        });
+        // The wall shaping cuts the rock by its distance to the walkable
+        // ground (`wall_shape::AreaShape::walkable`), as the game's loader
+        // gives it.
+        let floor = floor(&resolver, &room.model, &walkable);
+        (ir, floor)
     });
     let mut rooms = Vec::new();
     let mut models = Vec::new();
-    for (room, ir) in area.rooms.iter().zip(built) {
+    for (room, (ir, floor)) in area.rooms.iter().zip(built) {
         let model = ir.map(|ir| {
             models.push(Placed {
                 ir,
@@ -3376,8 +3382,8 @@ pub fn module_rooms(
             model,
             visible: room.visible.clone(),
             sees_all: false,
-            floor: Vec::new(),
-            floor_error: None,
+            floor: floor.as_ref().cloned().unwrap_or_default(),
+            floor_error: floor.err(),
         });
     }
     Ok(AreaRooms {
