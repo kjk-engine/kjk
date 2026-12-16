@@ -127,26 +127,41 @@ pub(super) fn fire(
         }
         let firing_launcher =
             launcher && fighter.alive() && fighter.last_command.holds & holds::LAUNCHER != 0;
-        let shot = grenades::pull_with_rules(
-            &mut fighter.pack,
-            (&usable, sheet.picks.item(items::Shelf::Grenade)),
-            fighter.weapon_wait_ms,
-            throwing,
-            clock.time_ms,
-            rulebook,
-        )
-        .map(|(carried, strength)| (carried, strength, scene_throw))
-        .or_else(|| {
-            if !firing_launcher || fighter.weapon_wait_ms > 0 {
-                return None;
-            }
-            let (at, carried) =
-                fighter
-                    .pack
-                    .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
-            fighter.pack.spend(at, carried.row, clock.time_ms);
-            Some((carried, 1.0, false))
-        });
+        // A thrower in a held scene that carries none of the grenade its
+        // talent chose throws that grenade all the same. Such a throw spends
+        // nothing (`grenades::pull_unheld`).
+        let unheld = grenades::unheld_with_rules(&fighter.pack, &usable, scene_throw, rulebook);
+        let pulled = match unheld {
+            Some(row) => grenades::pull_unheld(
+                &mut fighter.pack,
+                row,
+                fighter.weapon_wait_ms,
+                throwing,
+                clock.time_ms,
+                rulebook,
+            ),
+            None => grenades::pull_with_rules(
+                &mut fighter.pack,
+                (&usable, sheet.picks.item(items::Shelf::Grenade)),
+                fighter.weapon_wait_ms,
+                throwing,
+                clock.time_ms,
+                rulebook,
+            ),
+        };
+        let shot = pulled
+            .map(|(carried, strength)| (carried, strength, scene_throw))
+            .or_else(|| {
+                if !firing_launcher || fighter.weapon_wait_ms > 0 {
+                    return None;
+                }
+                let (at, carried) =
+                    fighter
+                        .pack
+                        .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
+                fighter.pack.spend(at, carried.row, clock.time_ms);
+                Some((carried, 1.0, false))
+            });
         if let Some((carried, strength, scene_throw)) = shot {
             let missile = throw_grenade(
                 &level,
@@ -164,7 +179,8 @@ pub(super) fn fire(
                     scene_throw,
                     readied,
                     now: clock.time_ms,
-                    authority,
+                    // A grenade that the thrower did not carry is not spent.
+                    authority: authority && unheld.is_none(),
                 },
                 &mut spent.0,
                 rulebook,
