@@ -1820,8 +1820,10 @@ impl PlayerInput<'_, '_> {
             .map(|actions| if held { Actions::default() } else { *actions });
         // Running with Always Face Forward off, the character faces the way
         // the keys point (`camera_tune::Orbit::running`), so it runs that
-        // way forward: never backward or aside.
-        let running = !held && self.orbit.as_ref().is_some_and(|orbit| orbit.running);
+        // way forward: never backward or aside. Minigames own their own
+        // camera and steering, so they always receive raw directional input.
+        let minigame = snapshot.minigame.is_some();
+        let running = !held && !minigame && self.orbit.as_ref().is_some_and(|orbit| orbit.running);
         let actions = actions.map(|actions| {
             if running {
                 forward_only(actions)
@@ -1850,9 +1852,13 @@ impl PlayerInput<'_, '_> {
         // off, turns the camera, not the player (`camera_tune`). As the
         // player moves, it turns to face where the camera looks (`hand`).
         let orbit = self.orbit.as_deref();
-        let standing = orbit.is_some_and(|orbit| orbit.standing);
-        let orbiting = orbit.is_some_and(|orbit| orbit.held) || standing;
-        let hand = orbit.map_or(Vec2::ZERO, |orbit| orbit.hand);
+        let standing = !minigame && orbit.is_some_and(|orbit| orbit.standing);
+        let orbiting = !minigame && (orbit.is_some_and(|orbit| orbit.held) || standing);
+        let hand = if minigame {
+            Vec2::ZERO
+        } else {
+            orbit.map_or(Vec2::ZERO, |orbit| orbit.hand)
+        };
         // The power wheel open takes the mouse and the right stick for its
         // pointer (`wheel_view`).
         let wheeling = self.wheel.as_ref().is_some_and(|wheel| wheel.open);

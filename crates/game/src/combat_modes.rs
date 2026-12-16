@@ -1219,7 +1219,10 @@ fn classic_controls(
 ) {
     rig.pan = 0.0;
     classic_target.pending_cycle = 0;
-    if !caps.has(ModeCaps::KOTOR_CONTROLS) {
+    let in_minigame = presented
+        .as_deref()
+        .is_some_and(|p| p.0.current().minigame.is_some());
+    if !caps.has(ModeCaps::KOTOR_CONTROLS) || in_minigame {
         classic_target.entity_id = None;
         return;
     }

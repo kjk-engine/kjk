@@ -3364,10 +3364,12 @@ fn draw(
     // fade (`camera_tune::fade_near`), while that camera has the view.
     // While the player's options stand (a headless run keeps JA's camera,
     // its body whole).
+    let minigame = crate::minigame_view::takes_view(presented.0.current(), seat.0);
     let following = talk.is_none()
         && first.is_none()
         && !view.fixed
         && !watching
+        && !minigame
         && photo.is_none()
         && view.camera_mode == CameraMode::Third;
     view.following = following;
@@ -3384,7 +3386,7 @@ fn draw(
         let apart: [f32; 3] = std::array::from_fn(|i| shown[i] - eye[i]);
         (me, sim::math::dot(apart, apart).sqrt())
     });
-    taken.0 = talk.is_some() || view.fixed || watching || photo.is_some();
+    taken.0 = talk.is_some() || view.fixed || watching || minigame || photo.is_some();
     let mod_pose = mod_cam_cmd.as_deref().and_then(|c| c.0);
     let wall_trace = |from_m: [f32; 3], to_m: [f32; 3]| {
         stop_short(

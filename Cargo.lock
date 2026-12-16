@@ -3232,6 +3232,7 @@ name = "edit"
 version = "0.0.0"
 dependencies = [
  "asset_odyssey",
+ "combat_builtin",
  "fmt_odyssey",
  "saves",
  "script_ncs",

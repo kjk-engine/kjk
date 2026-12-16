@@ -8,9 +8,17 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// Made by a newer kjk than this one.
-    Newer { found: u32, reads_up_to: u32 },
+    Newer {
+        format: &'static str,
+        found: u32,
+        reads_up_to: u32,
+    },
     /// Older than the oldest kjk still reads.
-    Older { found: u32, reads_from: u32 },
+    Older {
+        format: &'static str,
+        found: u32,
+        reads_from: u32,
+    },
     /// Its world does not read: cut short, changed, or not what its meta's
     /// hash says.
     Damaged(String),
@@ -21,17 +29,42 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Refusal::Newer { found, reads_up_to } => write!(
+            Refusal::Newer {
+                format,
+                found,
+                reads_up_to,
+            } => write!(
                 f,
-                "made by a newer kjk (save format {found}); this one reads up to {reads_up_to}: use the editor that came with that kjk"
+                "made by a newer kjk ({format} {found}); this one reads up to {reads_up_to}: use the editor that came with that kjk"
             ),
-            Refusal::Older { found, reads_from } => write!(
+            Refusal::Older {
+                format,
+                found,
+                reads_from,
+            } => write!(
                 f,
-                "older than any kjk still reads (save format {found}; the oldest read is {reads_from})"
+                "older than any kjk still reads ({format} {found}; the oldest read is {reads_from})"
             ),
             Refusal::Damaged(why) => write!(f, "damaged: {why}"),
             Refusal::NotASave(why) => write!(f, "not a save: {why}"),
         }
+    }
+}
+
+/// The display name and supported version range (`oldest..=newest`) of each
+/// stored format inside a save file.
+fn format_range(format: &str) -> Option<(&'static str, u32, u32)> {
+    match format {
+        "save" => Some(("save format", sim::SAVE_OLDEST, sim::SAVE_FORMAT)),
+        "snapshot" => Some((
+            "snapshot format",
+            sim::SNAPSHOT_OLDEST,
+            sim::SNAPSHOT_FORMAT,
+        )),
+        "a save's templates" | "templates" => {
+            Some(("template format", sim::PACK_OLDEST, sim::PACK_FORMAT))
+        }
+        _ => None,
     }
 }
 
@@ -65,13 +98,18 @@ pub fn open(root: &Path, id: &str) -> Result<Opened, Refusal> {
 /// A save's world from its bytes, or why not.
 pub fn open_bytes(bytes: &[u8]) -> Result<sim::Save, Refusal> {
     sim::Save::decode(bytes).map_err(|error| match error {
-        sim::DecodeError::Version { found, .. } if found > sim::SAVE_FORMAT => Refusal::Newer {
-            found,
-            reads_up_to: sim::SAVE_FORMAT,
-        },
-        sim::DecodeError::Version { found, .. } if found < sim::SAVE_OLDEST => Refusal::Older {
-            found,
-            reads_from: sim::SAVE_OLDEST,
+        sim::DecodeError::Version { format, found } => match format_range(format) {
+            Some((label, _, newest)) if found > newest => Refusal::Newer {
+                format: label,
+                found,
+                reads_up_to: newest,
+            },
+            Some((label, oldest, _)) if found < oldest => Refusal::Older {
+                format: label,
+                found,
+                reads_from: oldest,
+            },
+            _ => Refusal::Damaged(error.to_string()),
         },
         other => Refusal::Damaged(other.to_string()),
     })
