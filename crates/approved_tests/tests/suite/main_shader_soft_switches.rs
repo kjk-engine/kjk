@@ -247,6 +247,11 @@ impl Shaders {
                 files.push((format!("embedded://kjk/{file}"), text));
             }
         }
+        // The game's `kjk::tone`, which the main shader imports.
+        files.push((
+            "embedded://kjk/tone.wesl".to_owned(),
+            std::fs::read_to_string(here.join("../game/src/tone.wesl")).expect("tone.wesl"),
+        ));
         files.push((
             "embedded://kjk/spare_probe.wesl".to_owned(),
             SPARE_PROBE.to_owned(),
