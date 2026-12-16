@@ -349,6 +349,47 @@ pub struct PipelineCache {
     reload: Option<reload_report::Reload>,
 }
 
+/// kjk: the longest a pipeline cache waits, when it is dropped, for the
+/// pipelines still being created on worker threads.
+const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// kjk: a pipeline that is still being created on a worker thread when the
+/// cache is dropped is cancelled. One that has not started never starts, and
+/// one that is running is waited for, for at most `EXIT_WAIT` in all. A
+/// headless run that quits soon after it starts would otherwise end the
+/// process while the graphics driver still compiles on those threads, and a
+/// driver such as llvmpipe can then crash in its own clean-up at exit.
+impl Drop for PipelineCache {
+    fn drop(&mut self) {
+        let started = std::time::Instant::now();
+        let mut running = 0;
+        for pipeline in &mut self.pipelines {
+            let state = mem::replace(&mut pipeline.state, CachedPipelineState::Queued);
+            let CachedPipelineState::Creating(task) = state else {
+                continue;
+            };
+            if task.is_finished() {
+                continue;
+            }
+            running += 1;
+            let mut cancelled = Box::pin(task.cancel());
+            while bevy_tasks::futures::check_ready(&mut cancelled).is_none() {
+                if started.elapsed() >= EXIT_WAIT {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        if running > 0 {
+            bevy_log::info!(
+                target: "pipelines",
+                "{running} pipelines were not finished at exit, and the cache waited {:.2} s for the ones being created",
+                started.elapsed().as_secs_f64()
+            );
+        }
+    }
+}
+
 impl PipelineCache {
     /// kjk: sets a function that every render pipeline this cache queues
     /// passes through, before it is cached and created. A later call
