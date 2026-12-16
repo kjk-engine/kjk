@@ -1097,7 +1097,8 @@ impl<T> Uploaded<T> {
     }
 }
 
-/// Uploads the loaded area's mask and its params, again when the view
+/// Uploads the loaded area's mask and its params, when the scene changes
+/// or a redo asks (`redo::AreaUploads`), and the params again when the view
 /// changes.
 fn update_ground(
     scene: Res<crate::scene::SceneContent>,
@@ -1105,12 +1106,14 @@ fn update_ground(
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut uploaded: Local<Uploaded<AreaGround>>,
+    uploads: Option<Res<crate::redo::AreaUploads>>,
 ) {
-    if !(scene.is_changed() || view.is_changed()) {
+    let again = scene.is_changed() || uploads.is_some_and(|uploads| uploads.is_changed());
+    if !(again || view.is_changed()) {
         return;
     }
     let ground: Option<&Arc<AreaGround>> = scene.0.ground.as_ref();
-    if scene.is_changed() && uploaded.renew(ground) {
+    if again && uploaded.renew(ground) {
         let image = ground.map_or_else(empty_image, |g| g.mask.image());
         let _ = images.insert(&GROUND_MASK, image);
         let cover = ground.and_then(|g| g.cover.as_ref());

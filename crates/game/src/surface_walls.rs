@@ -368,12 +368,51 @@ pub struct AreaWalls {
     pub soil_layer: Option<u32>,
     /// Shared, so new shapes or numbers (`redo`) keep the pictures.
     pub surfaces: Arc<Surfaces>,
+    /// The pictures' files as they were read (`picture_stamps`).
+    pub pictures: Vec<PictureStamp>,
     /// The walls' shapes from the area's bake (`wall_bake`), when the rock
     /// asks for shaping. The scene loader fills it in.
     pub shapes: Option<std::sync::Arc<crate::wall_bake::WallShapes>>,
 }
 
+/// A picture file of a rock, with its size and time when it reads.
+pub type PictureStamp = (PathBuf, Option<(u64, std::time::SystemTime)>);
+
+/// The picture files `rock` names, each with its size and time.
+pub fn picture_stamps(rock: &Rock) -> Vec<PictureStamp> {
+    let optional = [
+        &rock.macro_picture,
+        &rock.macro_pbr,
+        &rock.moss_picture,
+        &rock.moss_pbr,
+        &rock.soil_picture,
+        &rock.soil_pbr,
+    ];
+    [&rock.picture, &rock.pbr]
+        .into_iter()
+        .chain(optional.into_iter().flatten())
+        .map(|path| {
+            let meta = std::fs::metadata(path).ok();
+            let stamp = meta.and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+            (path.clone(), stamp)
+        })
+        .collect()
+}
+
 impl AreaWalls {
+    /// These walls with `rock`'s numbers, when `rock` names the same
+    /// picture files as these walls were read from, unchanged on disk. None
+    /// when its pictures must be read again (`load`).
+    pub fn with_rock(&self, rock: Rock) -> Option<AreaWalls> {
+        if picture_stamps(&rock) != self.pictures {
+            return None;
+        }
+        Some(AreaWalls {
+            rock,
+            ..self.clone()
+        })
+    }
+
     /// The first rock of `materials` with its pictures, when it has one
     /// and its pictures read.
     pub fn load(materials: &Materials) -> Result<Option<AreaWalls>, String> {
@@ -388,6 +427,7 @@ impl AreaWalls {
                 rock.name
             );
         }
+        let pictures = picture_stamps(rock);
         let read = |path: &PathBuf| {
             image::open(path)
                 .map(|p| p.to_rgba8())
@@ -461,6 +501,7 @@ impl AreaWalls {
                 colour,
                 pbr,
             }),
+            pictures,
             shapes: None,
         }))
     }
@@ -514,19 +555,23 @@ impl AreaWalls {
     }
 }
 
-/// Uploads the loaded area's rock pictures and params.
+/// Uploads the loaded area's rock pictures and params, when the scene
+/// changes, when a redo asks (`redo::AreaUploads`), and the params again
+/// when the view changes.
 fn update_walls(
     scene: Res<crate::scene::SceneContent>,
     view: Res<GroundView>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut uploaded: Local<crate::ground::Uploaded<Surfaces>>,
+    uploads: Option<Res<crate::redo::AreaUploads>>,
 ) {
-    if !(scene.is_changed() || view.is_changed()) {
+    let again = scene.is_changed() || uploads.is_some_and(|uploads| uploads.is_changed());
+    if !(again || view.is_changed()) {
         return;
     }
     let walls: Option<&Arc<AreaWalls>> = scene.0.walls.as_ref();
-    if scene.is_changed() && uploaded.renew(walls.map(|w| &w.surfaces)) {
+    if again && uploaded.renew(walls.map(|w| &w.surfaces)) {
         let colour = walls.map_or_else(crate::ground::empty_surfaces, |w| {
             w.surfaces.image(&w.surfaces.colour)
         });
