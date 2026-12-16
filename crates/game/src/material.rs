@@ -65,7 +65,7 @@ use crate::render_options::{
     a2c_enabled, blend_discard_enabled, modern_water_enabled, overdraw_debug, overdraw_scale,
     split_shaders_enabled, tiled_lights_enabled,
 };
-use crate::surface::{PUNCH_THROUGH_CUT, Surface};
+use crate::surface::{Look, Looks, PUNCH_THROUGH_CUT, Surface};
 #[cfg(feature = "probes")]
 use crate::surface::{
     is_legacy_wave_emitter, is_opaque_water, is_shore_water, surface, surface_for_lighting,
@@ -830,34 +830,14 @@ pub struct OdysseyMaterial {
     pub on_top: bool,
 }
 
-/// What a surface changes in a material: the surface, the shader flags and
-/// the fog, which only the opaque pass takes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Look {
-    pub surface: Surface,
-    flags: u32,
-    fog_color: Vec4,
-    fog_range: Vec4,
-}
-
-impl Look {
-    fn of(material: &OdysseyMaterial) -> Look {
-        Look {
-            surface: material.surface,
-            flags: material.params.flags,
-            fog_color: material.params.fog_color,
-            fog_range: material.params.fog_range,
-        }
+/// A material's look (`Look`): its surface, its shader flags and its fog.
+fn look_of(material: &OdysseyMaterial) -> Look {
+    Look {
+        surface: material.surface,
+        flags: material.params.flags,
+        fog_color: material.params.fog_color,
+        fog_range: material.params.fog_range,
     }
-}
-
-/// A mesh's two looks: blended while its alpha is below 1 (`faded`) and
-/// drawn with its opaque surface while it is 1 (`whole`). KOTOR's
-/// executable blends a mesh only while its alpha is below 1.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Looks {
-    pub faded: Look,
-    pub whole: Look,
 }
 
 /// What `OdysseyMaterial` binds, as Bevy's derive makes it. Bevy's derive
@@ -1765,8 +1745,8 @@ impl OdysseyMaterial {
     /// (`plc_endcorps`'s `torso2` and `torso01`, issue 408).
     pub fn whole_as(mut self, whole: &OdysseyMaterial) -> OdysseyMaterial {
         self.looks = Some(Looks {
-            faded: Look::of(&self),
-            whole: Look::of(whole),
+            faded: look_of(&self),
+            whole: look_of(whole),
         });
         self
     }
@@ -1778,7 +1758,7 @@ impl OdysseyMaterial {
     pub fn keyed_looks(&self) -> Option<Looks> {
         self.looks.or_else(|| {
             self.surface.is_opaque().then(|| {
-                let whole = Look::of(self);
+                let whole = look_of(self);
                 Looks {
                     faded: Look {
                         surface: Surface::Blend,

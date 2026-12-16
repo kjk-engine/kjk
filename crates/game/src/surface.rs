@@ -3,6 +3,7 @@
 //! kind its own way. The views and the passes decide by it as well.
 
 use asset_odyssey::texture::{Blending, TextureFacts};
+use bevy::math::Vec4;
 
 /// How a surface is drawn. A new one goes in `Surface::ALL` too, so the
 /// pipeline warm-up (`warmup`) compiles it before play.
@@ -378,3 +379,22 @@ pub fn is_weapon_model(model: &str) -> bool {
 /// average to a faint alpha. Cut at 0, they showed the colours stored in the
 /// holes as dark and blue blotches.
 pub const PUNCH_THROUGH_CUT: f32 = 0.35;
+
+/// What a surface changes in a material: the surface, the shader flags and
+/// the fog, which only the opaque pass takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub surface: Surface,
+    pub flags: u32,
+    pub fog_color: Vec4,
+    pub fog_range: Vec4,
+}
+
+/// A mesh's two looks: blended while its alpha is below 1 (`faded`) and
+/// drawn with its opaque surface while it is 1 (`whole`). KOTOR's
+/// executable blends a mesh only while its alpha is below 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Looks {
+    pub faded: Look,
+    pub whole: Look,
+}

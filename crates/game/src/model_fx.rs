@@ -58,7 +58,7 @@ use vfs::resolver::Resolver;
 
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lights::{AreaLight, Lighting, PARTICLE_BYTES};
-use crate::material::{self, OdysseyMaterial};
+use crate::material::OdysseyMaterial;
 #[cfg(feature = "probes")]
 use crate::probe_kit::{Checks, check};
 use crate::spawn::Stores;
@@ -1826,7 +1826,7 @@ pub fn detonates_over(clip: &AnimationIr, (at, elapsed): (f32, f32), dt: f32) ->
 /// A mesh whose alpha or self-illumination a clip keys, with a material of
 /// its own: its node, and its alpha and self-illumination now (the rest
 /// pose's until a clip keys them; then where the last clip left them).
-/// `looks` are a mesh's whose alpha is keyed (`material::Looks`): it is
+/// `looks` are a mesh's whose alpha is keyed (`surface::Looks`): it is
 /// drawn with its opaque surface while its alpha is 1 and blended while it
 /// is below 1.
 pub struct Lit {
@@ -1834,7 +1834,7 @@ pub struct Lit {
     material: Handle<OdysseyMaterial>,
     alpha: f32,
     illum: [f32; 3],
-    looks: Option<material::Looks>,
+    looks: Option<crate::surface::Looks>,
 }
 
 impl Lit {
