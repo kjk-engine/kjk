@@ -460,7 +460,9 @@ fn shape_walls(scene: &SceneContent) -> Result<Stage, String> {
             }),
             visible: Vec::new(),
             sees_all: room.sees_all,
-            floor: Vec::new(),
+            // The shaping cuts the rock by its distance to the walkable
+            // ground (`wall_shape::AreaShape::walkable`).
+            floor: room.floor.clone(),
             floor_error: None,
         })
         .collect();

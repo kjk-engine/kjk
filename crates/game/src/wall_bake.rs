@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use asset_odyssey::model::MeshIr;
-use bevy::math::Mat4;
+use bevy::math::{Mat4, Vec3};
 
 use crate::surface_walls::Rock;
 use crate::viewer::{AreaRooms, Placed, RoomView};
@@ -373,6 +373,11 @@ pub fn bake_rooms(
     area_data: &crate::area_data::AreaData,
 ) -> Result<(Bake, Report), String> {
     let started = Instant::now();
+    let walk: Vec<[Vec3; 3]> = rooms
+        .iter()
+        .flat_map(|room| room.floor.iter())
+        .map(|t| t.map(Vec3::from_array))
+        .collect();
     let inputs = Inputs::of(rooms, models, area_data)?;
     let key = inputs.key();
     let unique = inputs.unique(&key);
@@ -391,6 +396,7 @@ pub fn bake_rooms(
         rooms,
         &targets,
     );
+    let area = area.walkable(&walk);
     let build_ms = started.elapsed().as_secs_f64() * 1000.0;
     let shaping = Instant::now();
     let shaped = area.shape_all(&targets);

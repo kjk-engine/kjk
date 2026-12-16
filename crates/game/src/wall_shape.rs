@@ -72,6 +72,11 @@ pub struct AreaShape {
     /// The direction the rock faces, smoothed over `FIELD_REACH_M`, on a
     /// grid of `FIELD_CELL_M` (`direction_field`).
     field: HashMap<[i32; 3], Vec4>,
+    /// The box around the rock walls, in the game's space.
+    rock_box: (Vec3, Vec3),
+    /// How far each place is from the walkable ground (`walkable`), which
+    /// sets how finely the rock is cut there. None cuts it all at `step`.
+    reach: Option<ReachGrid>,
     /// Every room face that is not a rock wall: the wall stays put where it
     /// meets one. Those of the floor (the ground system's textures) are
     /// marked: the foot of a wall blends into them.
@@ -342,17 +347,51 @@ impl AreaShape {
             });
         }
         let field = direction_field(&rock);
+        let rock_box = rock.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), t| {
+            (
+                lo.min(t[0]).min(t[1]).min(t[2]),
+                hi.max(t[0]).max(t[1]).max(t[2]),
+            )
+        });
         AreaShape {
             shape,
             textures,
             normals,
             field,
+            rock_box,
+            reach: None,
             faces: Faces {
                 faces,
                 cells,
                 outside: AtomicUsize::new(0),
             },
         }
+    }
+
+    /// Cuts the rock by its distance to `walk`, the area's walkable faces
+    /// in the game's space: at `step` within `NEAR_WALK_M` of them, more
+    /// coarsely farther away, and not at all past `FAR_WALK_M`. The camera
+    /// never leaves the walkable ground by more than a few metres, so rock
+    /// far from it is only ever seen from far.
+    pub fn walkable(mut self, walk: &[[Vec3; 3]]) -> AreaShape {
+        if !walk.is_empty() && self.rock_box.0.x <= self.rock_box.1.x {
+            self.reach = Some(ReachGrid::new(self.rock_box, walk));
+        }
+        self
+    }
+
+    /// The longest an edge whose middle is at `p` may stay uncut.
+    fn step_at(&self, p: Vec3) -> f32 {
+        let step = self.shape.step;
+        let Some(reach) = &self.reach else {
+            return step;
+        };
+        let d = reach.distance(p);
+        if d > FAR_WALK_M {
+            return f32::INFINITY;
+        }
+        let grow = 1.0 + ((d - NEAR_WALK_M) / NEAR_WALK_M).max(0.0);
+        (step * grow).min(STEP_MOST_M.max(step))
     }
 
     /// Whether `part` is a rock wall this shapes.
@@ -648,8 +687,10 @@ impl AreaShape {
         depth: u32,
     ) {
         let long = |a: u32, b: u32, verts: &Vec<Corner>| {
-            depth < MOST_SPLITS
-                && verts[a as usize].game.distance(verts[b as usize].game) > self.shape.step
+            depth < MOST_SPLITS && {
+                let (pa, pb) = (verts[a as usize].game, verts[b as usize].game);
+                pa.distance(pb) > self.step_at((pa + pb) * 0.5)
+            }
         };
         let split = [
             long(t[0], t[1], verts),
@@ -856,6 +897,108 @@ fn corner_normals(
             (*d + turn).normalize_or(*d)
         })
         .collect()
+}
+
+/// Within this many metres of the walkable ground, rock is cut at the
+/// rock's `step`.
+const NEAR_WALK_M: f32 = 10.0;
+/// Past this many metres from the walkable ground, rock is not cut at all.
+const FAR_WALK_M: f32 = 200.0;
+/// The longest piece any rock is cut into, in metres.
+const STEP_MOST_M: f32 = 3.0;
+/// The most cells the distance grid may have. A bigger area gets bigger
+/// cells.
+const REACH_CELLS: f32 = 4.0e6;
+
+/// How far each place around the rock is from the walkable ground, on a
+/// grid: the walkable faces' cells are 0, and a chamfer sweep in both
+/// directions spreads the distance to the others.
+struct ReachGrid {
+    lo: Vec3,
+    cell: f32,
+    n: [usize; 3],
+    metres: Vec<f32>,
+}
+
+impl ReachGrid {
+    fn new((lo, hi): (Vec3, Vec3), walk: &[[Vec3; 3]]) -> ReachGrid {
+        let lo = lo - Vec3::splat(4.0);
+        let size = (hi + Vec3::splat(4.0) - lo).max(Vec3::splat(1.0));
+        let cell = (size.x * size.y * size.z / REACH_CELLS).cbrt().max(2.0);
+        let n = [0, 1, 2].map(|a| (size[a] / cell).ceil() as usize + 1);
+        let mut metres = vec![f32::INFINITY; n[0] * n[1] * n[2]];
+        let index = |c: [usize; 3]| (c[2] * n[1] + c[1]) * n[0] + c[0];
+        // Every walkable face marks the cells it passes through, sampled
+        // at half a cell.
+        for t in walk {
+            let longest = t[0]
+                .distance(t[1])
+                .max(t[1].distance(t[2]))
+                .max(t[2].distance(t[0]));
+            let steps = ((longest / (0.5 * cell)).ceil() as usize).clamp(1, 4096);
+            for i in 0..=steps {
+                for j in 0..=steps - i {
+                    let (u, v) = (i as f32 / steps as f32, j as f32 / steps as f32);
+                    let p = t[0] + (t[1] - t[0]) * u + (t[2] - t[0]) * v;
+                    let g = ((p - lo) / cell).floor();
+                    if g.min_element() < 0.0 {
+                        continue;
+                    }
+                    let c = [g.x as usize, g.y as usize, g.z as usize];
+                    if c[0] < n[0] && c[1] < n[1] && c[2] < n[2] {
+                        metres[index(c)] = 0.0;
+                    }
+                }
+            }
+        }
+        // Two chamfer sweeps over the 26 neighbours.
+        let reaches: Vec<([isize; 3], f32)> = (-1..=1)
+            .flat_map(|z| (-1..=1).flat_map(move |y| (-1..=1).map(move |x| [x, y, z])))
+            .filter(|d| *d != [0, 0, 0])
+            .map(|d: [isize; 3]| {
+                let len = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as f32).sqrt();
+                (d, len * cell)
+            })
+            .collect();
+        let before = |d: &[isize; 3]| (d[2], d[1], d[0]) < (0, 0, 0);
+        for forward in [true, false] {
+            let pass: Vec<&([isize; 3], f32)> = reaches
+                .iter()
+                .filter(|(d, _)| before(d) == forward)
+                .collect();
+            let order: Box<dyn Iterator<Item = usize>> = if forward {
+                Box::new(0..metres.len())
+            } else {
+                Box::new((0..metres.len()).rev())
+            };
+            for k in order {
+                let c = [k % n[0], (k / n[0]) % n[1], k / (n[0] * n[1])];
+                let mut best = metres[k];
+                for (d, len) in &pass {
+                    let o = [0, 1, 2].map(|a| c[a] as isize + d[a]);
+                    if o.iter().zip(&n).any(|(&v, &m)| v < 0 || v as usize >= m) {
+                        continue;
+                    }
+                    let other = metres[index(o.map(|v| v as usize))];
+                    best = best.min(other + len);
+                }
+                metres[k] = best;
+            }
+        }
+        ReachGrid {
+            lo,
+            cell,
+            n,
+            metres,
+        }
+    }
+
+    /// The distance from `p` to the walkable ground, in metres.
+    fn distance(&self, p: Vec3) -> f32 {
+        let g = ((p - self.lo) / self.cell).floor();
+        let c = [0, 1, 2].map(|a| (g[a].max(0.0) as usize).min(self.n[a] - 1));
+        self.metres[(c[2] * self.n[1] + c[1]) * self.n[0] + c[0]]
+    }
 }
 
 /// The size of the cells of the direction field, in metres.
