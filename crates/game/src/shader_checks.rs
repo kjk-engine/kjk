@@ -664,7 +664,19 @@ pub struct ShaderDiskPlugin;
 impl Plugin for ShaderDiskPlugin {
     fn build(&self, app: &mut App) {
         if let Some(dir) = shader_dir() {
-            info!("KJK_SHADER_DIR: shaders are read from {}", dir.display());
+            if std::env::var_os("KJK_SHADER_DIR").is_some() {
+                info!(
+                    "KJK_SHADER_DIR: the shaders it holds are read from {}",
+                    dir.display()
+                );
+            } else {
+                info!(
+                    "disk-shaders: each crate's shaders are read from its own folder: the \
+                     game's from {}, the main shader and the rendering hub's from \
+                     crates/game_render/src, a system's from its crate's src",
+                    dir.display()
+                );
+            }
             // A faulty edit leaves its pipelines without a new version
             // instead of quitting the program.
             bevy::render::render_resource::catch_refused_pipelines(true);
