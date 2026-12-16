@@ -438,6 +438,12 @@ impl Plugin for OdysseyMaterialPlugin {
         app.init_resource::<WaterMaterials>()
             .init_resource::<crate::heat_haze::AnyWater>()
             .add_systems(
+                Update,
+                count_materials
+                    .after(crate::lifecycle_view::AssetsCounted)
+                    .before(console::ConsoleQueue),
+            )
+            .add_systems(
                 Last,
                 track_water_materials.before(crate::heat_haze::TransmissionDecided),
             );
@@ -589,6 +595,32 @@ impl Plugin for OdysseyMaterialPlugin {
                     ),
             );
         }
+    }
+}
+
+/// The rendering hub's materials, counted in the dump's `assets` after the
+/// rest (`lifecycle_view::count_assets`).
+fn count_materials(
+    materials: Res<Assets<OdysseyMaterial>>,
+    glow: Option<Res<Assets<crate::glow_shell::GlowMaterial>>>,
+    refraction: Option<Res<Assets<crate::scene_fx::RefractionMaterial>>>,
+    shell: Option<Res<Assets<crate::shell::ShellMaterial>>>,
+    facts: Option<ResMut<console::DumpFacts>>,
+) {
+    let Some(mut facts) = facts.filter(|facts| facts.wanted()) else {
+        return;
+    };
+    let len = |assets: Option<usize>| assets.unwrap_or(0);
+    for (key, count) in [
+        ("materials", materials.len()),
+        ("glow_materials", len(glow.map(|assets| assets.len()))),
+        (
+            "refraction_materials",
+            len(refraction.map(|assets| assets.len())),
+        ),
+        ("shell_materials", len(shell.map(|assets| assets.len()))),
+    ] {
+        crate::lifecycle_view::add_asset_count(&mut facts, key, count);
     }
 }
 

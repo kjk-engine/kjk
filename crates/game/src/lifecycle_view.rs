@@ -751,33 +751,41 @@ fn loading_screen(
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssetsCounted;
 
+/// Adds `count` under `key` to the dump's `assets`, for a rendering system
+/// that counts its own materials after `AssetsCounted`.
+pub fn add_asset_count(facts: &mut console::DumpFacts, key: &str, count: usize) {
+    if let Some(assets) = facts
+        .0
+        .get_mut("assets")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        assets.insert(key.into(), count.into());
+    }
+}
+
 /// How many meshes, images and materials are loaded: a module left must
 /// take its own with it (`dump` shows them).
 /// The other materials and the shaders are counted too: one that grows with
 /// every load or area change is kept by something the session holds on to
-/// (issue 445).
+/// (issue 445). The rendering hub adds the count of its own materials after
+/// it (`AssetsCounted`).
 fn count_assets(
     meshes: Res<Assets<Mesh>>,
     images: Res<Assets<Image>>,
-    materials: Res<Assets<OdysseyMaterial>>,
     others: OtherAssets,
     mut facts: ResMut<console::DumpFacts>,
 ) {
     if !facts.wanted() {
         return;
     }
-    let (glow, haze, refraction, shell, blur, ui, standard, shaders) = others;
+    let (haze, blur, ui, standard, shaders) = others;
     let len = |assets: Option<usize>| assets.unwrap_or(0);
     facts.0.insert(
         "assets".into(),
         serde_json::json!({
             "meshes": meshes.len(),
             "images": images.len(),
-            "materials": materials.len(),
-            "glow_materials": len(glow.map(|assets| assets.len())),
             "heat_haze_materials": len(haze.map(|assets| assets.len())),
-            "refraction_materials": len(refraction.map(|assets| assets.len())),
-            "shell_materials": len(shell.map(|assets| assets.len())),
             "speed_blur_materials": len(blur.map(|assets| assets.len())),
             "ui_materials": len(ui.map(|assets| assets.len())),
             "standard_materials": len(standard.map(|assets| assets.len())),
@@ -786,13 +794,10 @@ fn count_assets(
     );
 }
 
-/// The assets `count_assets` counts besides meshes, images and the
-/// Odyssey materials, where their plugins run.
+/// The assets `count_assets` counts besides meshes and images, where their
+/// plugins run.
 type OtherAssets<'w> = (
-    Option<Res<'w, Assets<crate::glow_shell::GlowMaterial>>>,
     Option<Res<'w, Assets<crate::heat_haze::HeatHazeMaterial>>>,
-    Option<Res<'w, Assets<crate::scene_fx::RefractionMaterial>>>,
-    Option<Res<'w, Assets<crate::shell::ShellMaterial>>>,
     Option<Res<'w, Assets<crate::speed_blur::SpeedBlurMaterial>>>,
     Option<Res<'w, Assets<crate::ui_material::UiMaterial>>>,
     Option<Res<'w, Assets<StandardMaterial>>>,
