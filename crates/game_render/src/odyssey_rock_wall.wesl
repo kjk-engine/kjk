@@ -58,15 +58,12 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
         soil = wall_layer(world, dx, dy, s, slope, i32(ground.look.w) - 1, ground.tiles.w, 1.0, 1.0, 5.0);
     }
     let shaded = normalize(face + mix(bent, soil.bent, foot));
-    // Water: the whole rock is a little wet, and much wetter in streaks
-    // where rain runs down the steep faces. Wet rock is darker and
-    // glossier, and its hollows are the wettest.
+    // Stains: where rain has run down the steep faces for years, the rock
+    // is darker in long thin streaks, wet or dry, most in its hollows. The
+    // water itself comes from the area's weather (`wet_surface`).
     let streak = wall_streaks(world, face) * (1.0 - smoothstep(0.5, 0.85, abs(face.y)));
-    let wet = clamp(ground.wall_wet.x + ground.wall_wet.y * streak, 0.0, 1.0) * mix(1.0, 0.7, height);
-    out.colour *= 1.0 - 0.4 * wet;
-    out.colour = mix(vec3<f32>(dot(out.colour, LUMA)), out.colour, 1.0 + 0.2 * wet);
-    // Not a mirror: a film of water on rough stone still scatters the sky.
-    out.roughness = mix(out.roughness, mix(0.3, 0.16, streak), wet);
+    let stain = ground.wall_wet.y * streak * mix(1.0, 0.6, height);
+    out.colour *= mix(vec3<f32>(1.0), vec3<f32>(0.5, 0.47, 0.43), stain);
     // The foot of the wall: soil, mud and moss creep up the rock from the
     // floor, highest in its hollows, along a ragged line, so the floor runs
     // into the rock instead of stopping at a straight seam.
@@ -81,6 +78,22 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
     let dirt = clamp(ledge * patches + 0.25 * streak * patches, 0.0, 1.0);
     out.colour = mix(out.colour, soil.colour, 0.85 * dirt);
     out.roughness = mix(out.roughness, soil.roughness, dirt);
+    // Lichen: pale grey-green crusts in round patches a hand to half a
+    // metre across, on the rock that stays dry. It takes the bumps that
+    // stand out, and keeps off the stains, the soil, the ledges and the
+    // hollows, where water and moss win.
+    if ground.wall_wet.x > 0.0 {
+        let blots = ground_wander(world.xz * 5.3 + vec2<f32>(world.y * 4.1, 6.2));
+        let fine = ground_wander(world.xz * 11.3 + vec2<f32>(world.y * 7.9, 2.4));
+        let dry = (1.0 - streak) * (1.0 - foot) * (1.0 - dirt)
+            * smoothstep(0.4, 0.7, height) * (1.0 - smoothstep(0.55, 0.85, shaded.y));
+        let want = ground.wall_wet.x * dry;
+        let crust = smoothstep(0.66, 0.72, blots + 0.25 * (fine - 0.5) + 0.3 * (want - 0.5));
+        let share = crust * min(2.0 * want, 1.0);
+        let pale = vec3<f32>(dot(out.colour, LUMA)) * vec3<f32>(1.6, 1.75, 1.45) + vec3<f32>(0.004);
+        out.colour = mix(out.colour, pale, 0.75 * share);
+        out.roughness = mix(out.roughness, 0.92, share);
+    }
     // Moss on ledges and on faces that look up, in clumps a few metres
     // across, filling the rock's hollows before it covers its bumps.
     var normal = shaded;
