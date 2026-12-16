@@ -107,7 +107,7 @@ pub(super) const DISPLAY: [Row; 6] = [
     )),
 ];
 
-pub(super) const QUALITY: [Row; 14] = [
+pub(super) const QUALITY: [Row; 15] = [
     row(
         "display.preset",
         strings::GRAPHICS_PRESET,
