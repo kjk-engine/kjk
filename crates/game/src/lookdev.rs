@@ -5,7 +5,7 @@
 //! (`material::SOFT_SWITCHES`) only guard statements. In a look-dev build
 //! each `@if` on a statement that names one becomes an ordinary `if` that
 //! reads the switch from the material's uniform (`OdysseyParams::switches`),
-//! through the rewrite in `bevy_shader::lookdev`. The materials' keys leave
+//! through the rewrite in `shader_lookdev`. The materials' keys leave
 //! those switches out (`OdysseyKey::widened`), so the scene draws with a few
 //! wide variants, and an edit of a function compiles a few of them in place
 //! of one per combination of switches. Players' builds keep one variant per
@@ -34,7 +34,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderDefVal};
 use bevy::time::common_conditions::on_real_timer;
-use bevy_shader::lookdev::{FunctionNumbers, Lookdev, NumberTable, SoftSwitch};
+use shader_lookdev::{FunctionNumbers, Lookdev, NumberTable, SoftSwitch};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -77,7 +77,7 @@ const SPARE_MODULE: Handle<Shader> = uuid_handle!("8e3c5a17-2d94-4b6f-a0c8-1f7e9
 pub(crate) const NUMBERS_AT: usize = 64;
 
 /// How many numbers `VALUES` holds.
-const VALUES_LEN: usize = NUMBERS_AT + bevy_shader::lookdev::TABLE_LEN;
+const VALUES_LEN: usize = NUMBERS_AT + shader_lookdev::TABLE_LEN;
 
 /// Whether the main shader draws with wide variants: on unless
 /// `KJK_WIDE_SHADERS` is `off` or `0`.
@@ -149,7 +149,7 @@ pub(crate) fn install(app: &mut App) {
         );
     }
     let spare = spare();
-    bevy_shader::lookdev::set(Some(rewrites(wide())));
+    shader_lookdev::set(Some(rewrites(wide())));
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         render_app.add_systems(bevy::render::RenderStartup, set_hook);
     }
@@ -192,7 +192,33 @@ pub(crate) fn install(app: &mut App) {
 /// shaders are extracted. The hook is the cache's own, so another app in
 /// the same process keeps its shaders as they are.
 fn set_hook(cache: Res<bevy::render::render_resource::PipelineCache>) {
-    cache.set_shader_source_hook(std::sync::Arc::new(bevy_shader::lookdev::Hook));
+    cache.set_shader_source_hook(std::sync::Arc::new(Hook));
+}
+
+/// The copied shader cache's hook (`bevy_shader::SourceHook`), which hands
+/// each module of a link to `shader_lookdev`.
+struct Hook;
+
+impl bevy::shader::SourceHook for Hook {
+    fn rewrite(
+        &self,
+        root: &shader_lookdev::ModulePath,
+        module: &shader_lookdev::ModulePath,
+        source: &str,
+        features: &shader_lookdev::Features,
+    ) -> Result<Option<std::sync::Arc<str>>, String> {
+        shader_lookdev::rewrite(root, module, source, features)
+    }
+
+    fn compared(
+        &self,
+        module: &str,
+        source: &str,
+        node: &shader_lookdev::GlobalDeclarationNode,
+        earlier: usize,
+    ) -> Option<String> {
+        shader_lookdev::compared(source, module, node, earlier)
+    }
 }
 
 /// The module of the main shader that the file `file` holds, such as
@@ -207,14 +233,14 @@ fn module_of(file: &str) -> Option<String> {
 /// numbers alone changed is armed, or has its numbers written when it is
 /// armed already. An armed function whose code changed is armed again with
 /// its new numbers. The replaced shader then compiles only what changed
-/// beyond the numbers of armed functions (`bevy_shader::lookdev`).
+/// beyond the numbers of armed functions (`shader_lookdev`).
 pub(crate) fn shader_edited(file: &str, old: &str, new: &str) {
     let Some(module) = module_of(file) else {
         return;
     };
     let (Some(old), Some(new)) = (
-        bevy_shader::lookdev::numbers_of(old),
-        bevy_shader::lookdev::numbers_of(new),
+        shader_lookdev::numbers_of(old),
+        shader_lookdev::numbers_of(new),
     ) else {
         return;
     };
@@ -222,17 +248,17 @@ pub(crate) fn shader_edited(file: &str, old: &str, new: &str) {
     let mut newly_armed = false;
     for function in &new {
         let name = function.key.split('#').next().unwrap_or(&function.key);
-        let armed = bevy_shader::lookdev::is_armed(&module, &function.key);
+        let armed = shader_lookdev::is_armed(&module, &function.key);
         match old.get(function.key.as_str()) {
             Some(before) if before.masked == function.masked => {
                 if before.values == function.values {
                     continue;
                 }
-                if armed && bevy_shader::lookdev::write(&module, &function.key, &function.values) {
+                if armed && shader_lookdev::write(&module, &function.key, &function.values) {
                     info!(
                         "look-dev: {file}: the numbers of {name} are written to its table, and nothing is compiled for them"
                     );
-                } else if bevy_shader::lookdev::arm(&module, &function.key, &function.values) {
+                } else if shader_lookdev::arm(&module, &function.key, &function.values) {
                     newly_armed = true;
                     info!(
                         "look-dev: {file}: {name} now reads its {} numbers from a table. This edit compiles it once, and a later edit of its numbers alone compiles nothing.",
@@ -248,7 +274,7 @@ pub(crate) fn shader_edited(file: &str, old: &str, new: &str) {
                 // Its code changed: it compiles, and reads its new numbers
                 // from the table once it is ready.
                 let armed_again =
-                    bevy_shader::lookdev::arm(&module, &function.key, &function.values);
+                    shader_lookdev::arm(&module, &function.key, &function.values);
                 if !armed_again {
                     warn!(
                         "look-dev: {file}: {name} changed and the table of numbers is full, so it keeps its numbers in the text. KJK_LOOKDEV_DISARM=1 at the next start disarms every function and empties it."
@@ -283,7 +309,7 @@ fn armed_file() -> PathBuf {
 }
 
 fn save_armed() {
-    let mut lines: Vec<String> = bevy_shader::lookdev::armed()
+    let mut lines: Vec<String> = shader_lookdev::armed()
         .into_iter()
         .map(|(module, key)| format!("{module} {key}\n"))
         .collect();
@@ -340,12 +366,12 @@ fn rearm() {
             continue;
         }
         let source = crate::shader_checks::listed_source(&file);
-        let Some(numbers) = bevy_shader::lookdev::numbers_of(source) else {
+        let Some(numbers) = shader_lookdev::numbers_of(source) else {
             continue;
         };
         for key in keys {
             if let Some(function) = numbers.iter().find(|f| f.key == key)
-                && bevy_shader::lookdev::arm(module, key, &function.values)
+                && shader_lookdev::arm(module, key, &function.values)
             {
                 armed += 1;
             }
@@ -366,7 +392,7 @@ static SLOTS: Mutex<(Vec<f32>, bool)> = Mutex::new((Vec::new(), false));
 /// Writes the look-dev values to the graphics card when they changed: the
 /// spare slots, and the table of the armed functions' numbers.
 fn upload_values(mut buffers: ResMut<Assets<ShaderBuffer>>, mut table: Local<Vec<f32>>) {
-    let numbers = bevy_shader::lookdev::take_table();
+    let numbers = shader_lookdev::take_table();
     let slots = {
         let mut slots = lock(&SLOTS);
         std::mem::take(&mut slots.1).then(|| slots.0.clone())
@@ -785,7 +811,7 @@ fn reload_spare(
             "look-dev: lookdev.toml names {} spare switches, so the main shader is compiled again",
             new.switches.len()
         );
-        bevy_shader::lookdev::set(Some(rewrites(wide())));
+        shader_lookdev::set(Some(rewrites(wide())));
         crate::shader_checks::compile_again(&mut shaders, "odyssey.wesl");
     }
 }

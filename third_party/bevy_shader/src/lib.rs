@@ -3,8 +3,6 @@
 extern crate alloc;
 
 mod declarations;
-#[cfg(any(feature = "lookdev", test))]
-pub mod lookdev;
 mod shader;
 mod shader_cache;
 mod source_hook;

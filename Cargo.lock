@@ -293,7 +293,6 @@ dependencies = [
  "asset_odyssey",
  "audio",
  "bevy_ecs",
- "bevy_shader",
  "bink",
  "blake3",
  "bumps",
@@ -337,6 +336,7 @@ dependencies = [
  "script_ncs",
  "serde_json",
  "session",
+ "shader_lookdev",
  "sim",
  "sim_core",
  "store",
@@ -3910,7 +3910,6 @@ dependencies = [
  "bevy_internal",
  "bevy_post_process",
  "bevy_render",
- "bevy_shader",
  "blake3",
  "collision",
  "collision_odyssey",
@@ -3943,6 +3942,7 @@ dependencies = [
  "serde",
  "serde_json",
  "session",
+ "shader_lookdev",
  "sim",
  "sp-fidelity",
  "sp-fidelity-wgpu",
@@ -7283,6 +7283,14 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest",
+]
+
+[[package]]
+name = "shader_lookdev"
+version = "0.0.0"
+dependencies = [
+ "wesl",
+ "wgsl-parse",
 ]
 
 [[package]]

@@ -47,7 +47,7 @@ A look-dev build is one made with the `disk-shaders` feature, such as the ones `
 The main shader has one variant for each combination of feature switches that the scene uses. In a look-dev build, twelve of those switches are tested at run time instead. They are listed in `SOFT_SWITCHES` in `crates/game/src/material.rs`, and they are called soft switches. `HAS_HEIGHT_MAP` is not one of them: its branch declares the texture coordinate `uv` with a call of `parallax_uv`, which a run-time test cannot hold, so a material with a height map still has variants of its own. The scene then draws with a few wide variants, and an edit of a function compiles those few in place of one variant per combination.
 
 - A soft switch is a switch of the material's key that only changes the fragment shader's statements. In a look-dev build the material's key leaves it out, and the material's own value of it is a bit of `OdysseyParams::switches` in its uniform.
-- When a variant is linked, each `@if` on a statement that names a soft switch becomes an ordinary `if` that tests that bit. The rewrite is in `third_party/bevy_shader/src/lookdev.rs`. It changes the text in place, so an error still points at the line of the file.
+- When a variant is linked, each `@if` on a statement that names a soft switch becomes an ordinary `if` that tests that bit. The rewrite is kjk's crate `shader_lookdev`, which the game hands to the copied shader cache through its hook (`bevy_shader::SourceHook`, third_party/README.md). It changes the text in place, so an error still points at the line of the file.
 - A wide variant has every soft switch on outside its functions, so that what one guards there (an import, a declaration, a struct member) is declared. So a soft switch may not be negated outside a function, and no `@else` may follow it there.
 - A block under a soft switch that declares a name the code after it uses would hide that name inside a run-time `if`. The rewrite moves such a declaration above the block, and picks its value with `select` when the branches give different values. It refuses a declaration whose value reads something the block did before it, or calls a function of the shader, because that value could change once it moves.
 - The rewrite fails with the file, the line and the reason when it cannot turn a soft switch into a run-time test. The variant then keeps its last version, and the error is in the log. The approved test `every_soft_switch_becomes_a_run_time_test` (`crates/approved_tests/tests/suite/main_shader_soft_switches.rs`) checks every module of the shader.
@@ -69,7 +69,7 @@ In a look-dev build, a float number written in a function of the main shader can
 
 An armed function reads each number from a buffer, so its compiled code is slower, and Metal takes longer to make its pipeline. That is why only the functions that are edited are armed, and not every function.
 
-The code is in `crates/game/src/lookdev.rs` (`shader_edited`) and in `third_party/bevy_shader/src/lookdev.rs` (`arm`, `numbers_of`). The shader cache compares an armed function's text with its numbers masked (`third_party/bevy_shader/src/declarations.rs`), so an edit of its numbers alone changes no declaration.
+The code is in `crates/game/src/lookdev.rs` (`shader_edited`) and in `crates/shader_lookdev` (`arm`, `numbers_of`). The shader cache compares an armed function's text with its numbers masked, which the hook gives it (`shader_lookdev::compared`), so an edit of its numbers alone changes no declaration.
 
 ### Spare slots
 

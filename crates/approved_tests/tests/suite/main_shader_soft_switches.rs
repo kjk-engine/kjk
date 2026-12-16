@@ -1,7 +1,7 @@
 //! The main shader's soft switches in a look-dev build
 //! (docs/MAIN-SHADER.md, "Wide variants").
 
-use bevy_shader::lookdev::{Feature, Features, Lookdev, SoftSwitch, soften};
+use shader_lookdev::{Feature, Features, Lookdev, SoftSwitch, soften};
 use std::path::Path;
 
 /// Every module of the main shader can turn its soft switches
