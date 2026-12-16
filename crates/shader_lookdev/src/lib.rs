@@ -1721,6 +1721,105 @@ pub fn numbers_of(source: &str) -> Option<Vec<FunctionNumbers>> {
     Some(out)
 }
 
+/// What an edit of a module did to the table of numbers ([`Edits::edited`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edited {
+    /// The numbers of an armed function were written to the table, and
+    /// nothing compiles for them.
+    Written { function: String },
+    /// A function whose numbers alone changed now reads its `count` numbers
+    /// from the table. This edit compiles it once.
+    Armed { function: String, count: usize },
+    /// An armed function whose code changed is armed again with its new
+    /// numbers. It compiles, and then reads them from the table.
+    ArmedAgain { function: String },
+    /// The table had no room for the function, so it keeps its numbers in
+    /// its text. `was_armed`: it was armed and its code changed.
+    Full { function: String, was_armed: bool },
+}
+
+/// The last text of each module's file that parsed, which the next edit of
+/// the file is compared with.
+///
+/// A save that does not parse, such as a typo in progress or a file caught
+/// half written, changes nothing in the table. The next save that parses
+/// is compared with the last text that parsed, so it takes every change
+/// since then: an armed function's new numbers are written, and an armed
+/// function whose code or count of numbers changed is armed again.
+#[derive(Default)]
+pub struct Edits {
+    parsed: HashMap<String, String>,
+}
+
+impl Edits {
+    /// Called with the old and the new text of the file `file` of `module`,
+    /// before the shader is replaced. `old` is the text compiled last, which
+    /// counts only when no text of the file parsed before. A function whose
+    /// numbers alone changed is armed, or has its numbers written when it
+    /// is armed already. An armed function whose code changed is armed
+    /// again with its new numbers.
+    pub fn edited(
+        &mut self,
+        rewriter: &Rewriter,
+        module: &str,
+        file: &str,
+        old: &str,
+        new: &str,
+    ) -> Vec<Edited> {
+        if !self.parsed.contains_key(file) && numbers_of(old).is_some() {
+            self.parsed.insert(file.to_owned(), old.to_owned());
+        }
+        let Some(new) = numbers_of(new).map(|numbers| (new, numbers)) else {
+            return Vec::new();
+        };
+        let Some(old) = self.parsed.insert(file.to_owned(), new.0.to_owned()) else {
+            return Vec::new();
+        };
+        let Some(old) = numbers_of(&old) else {
+            return Vec::new();
+        };
+        let old: HashMap<&str, &FunctionNumbers> =
+            old.iter().map(|f| (f.key.as_str(), f)).collect();
+        let mut done = Vec::new();
+        for function in &new.1 {
+            let armed = rewriter.is_armed(module, &function.key);
+            let key = function.key.clone();
+            match old.get(function.key.as_str()) {
+                Some(before) if before.masked == function.masked => {
+                    if before.values == function.values {
+                        continue;
+                    }
+                    if armed && rewriter.write(module, &function.key, &function.values) {
+                        done.push(Edited::Written { function: key });
+                    } else if rewriter.arm(module, &function.key, &function.values) {
+                        done.push(Edited::Armed {
+                            function: key,
+                            count: function.values.len(),
+                        });
+                    } else {
+                        done.push(Edited::Full {
+                            function: key,
+                            was_armed: false,
+                        });
+                    }
+                }
+                _ if armed => {
+                    if rewriter.arm(module, &function.key, &function.values) {
+                        done.push(Edited::ArmedAgain { function: key });
+                    } else {
+                        done.push(Edited::Full {
+                            function: key,
+                            was_armed: true,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        done
+    }
+}
+
 /// Calls `visit` with each function of `declarations`, inside `@if` blocks
 /// too, with its key.
 fn for_functions(

@@ -30,8 +30,8 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderDefVal};
 use bevy::time::common_conditions::on_real_timer;
-use shader_lookdev::Rewriter;
-use std::sync::Arc;
+use shader_lookdev::{Edits, Rewriter};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::material::SOFT_SWITCHES;
@@ -86,6 +86,9 @@ pub(crate) struct Lookdev {
     /// `upload_values`.
     slots: Vec<f32>,
     slots_changed: bool,
+    /// The last text of each shader file that parsed, which the next edit
+    /// of the file is compared with (`numbers::shader_edited`).
+    edits: Mutex<Edits>,
 }
 
 /// The render world's share of the app's look-dev state: the rewrite that
@@ -97,7 +100,8 @@ impl Lookdev {
     /// Called with the old and the new text of a shader file that changed,
     /// before the shader is replaced (`numbers::shader_edited`).
     pub(crate) fn shader_edited(&self, file: &str, old: &str, new: &str) {
-        numbers::shader_edited(&self.rewriter, file, old, new);
+        let mut edits = self.edits.lock().unwrap_or_else(PoisonError::into_inner);
+        numbers::shader_edited(&self.rewriter, &mut edits, file, old, new);
     }
 
     /// The switches every variant of the main shader has on: the spare
@@ -177,6 +181,7 @@ pub(crate) fn install(app: &mut App) {
         read_at,
         slots: Vec::new(),
         slots_changed: false,
+        edits: Mutex::default(),
     };
     lookdev.set_spare(spare);
     app.insert_resource(lookdev);
