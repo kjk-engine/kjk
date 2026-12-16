@@ -306,7 +306,24 @@ fn shader(source: impl Into<std::borrow::Cow<'static, str>>, name: &str) -> Shad
     if checked() {
         shader.validate_shader = ValidateShader::Enabled;
     }
+    // The spare switches are on in every variant of the main shader, which
+    // tests them at run time (`lookdev`).
+    #[cfg(feature = "disk-shaders")]
+    if name == "odyssey.wesl" {
+        shader.shader_defs = crate::lookdev::root_defs();
+    }
     shader
+}
+
+/// Replaces the shader `name` with its last source and its switches now,
+/// so that every variant of it is compiled again.
+#[cfg(feature = "disk-shaders")]
+pub(crate) fn compile_again(shaders: &mut Assets<Shader>, name: &str) {
+    let source = lock(&IN_USE)
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| listed_source(name).to_owned());
+    replace(shaders, name, &source);
 }
 
 /// The folder that `KJK_SHADER_DIR` names, if it is set.
@@ -1065,6 +1082,20 @@ pub fn unconverted_shaders() -> Vec<String> {
     found
 }
 
+include!("spare_slots.rs");
+
+/// The shaders that name a spare slot of the look-dev build
+/// (`spare_slots_in`), each with the names. A players' build refuses them
+/// too (`build.rs`).
+pub fn spare_slots_named() -> Vec<String> {
+    sources()
+        .filter_map(|(file, source)| {
+            let found = spare_slots_in(file, source);
+            (!found.is_empty()).then(|| format!("{file} names {}", found.join(", ")))
+        })
+        .collect()
+}
+
 /// The probes of the shaders' source (`kjk sim probes`, group "shader
 /// bounds").
 #[cfg(feature = "probes")]
@@ -1094,6 +1125,10 @@ pub fn probes() -> sim::probe::Checks {
         (
             "every shader is a listed WESL file",
             listed(unconverted_shaders()),
+        ),
+        (
+            "no shader names a spare slot of the look-dev build",
+            listed(spare_slots_named()),
         ),
     ]
 }

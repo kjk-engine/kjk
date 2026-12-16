@@ -196,7 +196,9 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    and `declarations.rs` compares an armed function's text with its numbers
    masked, so an edit of those numbers alone queues no pipeline. In a
    look-dev build a module's declarations are read as it loads, so that a
-   function armed by its first edit counts as changed by that edit. Its
+   function armed by its first edit counts as changed by that edit. A soft
+   switch may name a feature switch (`SoftSwitch::when`) that a variant
+   needs to read its test; in a variant without it the test is `false`. Its
    tests run with `cargo test -p bevy_shader --lib`, which builds the
    module without the feature.
 

@@ -36,6 +36,7 @@ fn every_soft_switch_becomes_a_run_time_test() {
                     "(kjk::odyssey_bindings::params.switches & {}u) != 0u",
                     1u32 << bit
                 ),
+                when: None,
             })
             .collect(),
         ..Default::default()

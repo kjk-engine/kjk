@@ -70,3 +70,34 @@ In a look-dev build, a float number written in a function of the main shader can
 An armed function reads each number from a buffer, so its compiled code is slower, and Metal takes longer to make its pipeline. That is why only the functions that are edited are armed, and not every function.
 
 The code is in `crates/game/src/lookdev.rs` (`shader_edited`) and in `third_party/bevy_shader/src/lookdev.rs` (`arm`, `numbers_of`). The shader cache compares an armed function's text with its numbers masked (`third_party/bevy_shader/src/declarations.rs`), so an edit of its numbers alone changes no declaration.
+
+### Spare slots
+
+A new value, texture or switch of the main shader needs a Rust build and a restart, because `crates/game/src/material.rs` holds the material's uniform values, its bindings and its switches by hand. A look-dev build has spare ones, named in the file `lookdev.toml` in the shader folder (by default `crates/game/src/lookdev.toml`, which git ignores). The program reads the file again within a quarter of a second of a save.
+
+```toml
+# Up to 32 spare values. Each becomes a function kjk::lookdev::NAME() that
+# returns it. Changing a value compiles nothing.
+[values]
+wall_wetness = 0.3
+
+# Up to 4 spare textures, read as they are stored (no sRGB conversion), with
+# one linear sampler that repeats. Each becomes two functions,
+# kjk::lookdev::NAME(uv) and kjk::lookdev::NAME_level(uv, level). A path is
+# from this file's folder.
+[textures]
+grime = "pictures/grime.png"
+
+# Up to 16 spare switches, each named LOOKDEV_ and more. A shader tests one
+# with @if(LOOKDEV_NAME), as a soft switch: flipping it compiles nothing.
+[switches]
+LOOKDEV_WET_ROCK = true
+```
+
+- A shader reads a spare value or texture through the module `kjk::lookdev`, which the program makes from the file. For example `import kjk::lookdev::{wall_wetness};`, or `kjk::lookdev::wall_wetness()` in place.
+- Adding, removing or renaming a value or a texture changes that module, so it compiles the variants that use it. Changing a value or a switch's on or off writes the look-dev values and compiles nothing. Naming another picture reads it, and makes every material's bind group again.
+- Adding, removing or renaming a spare switch compiles the whole main shader again, since every variant tests the switches.
+- A spare switch works as a soft switch everywhere, also in a build with `KJK_WIDE_SHADERS=off`. So it may only be negated inside a function.
+- A depth prepass links the main shader without the look-dev bindings. There, a spare switch is off, a spare value reads 0 and a spare texture reads white.
+
+**Before it ships.** A shipped shader may not name a spare slot: the module `kjk::lookdev`, a name that starts with `LOOKDEV_`, or the look-dev bindings `lookdev_values`, `lookdev_texture_0` to `lookdev_texture_3` and `lookdev_sampler`, which only `odyssey_bindings.wesl` declares (`crates/game/src/spare_slots.rs`). A players' build then fails in the game crate's `build.rs`, and the probe "no shader names a spare slot of the look-dev build" of `kjk sim probes` (group "shader bounds") fails. So a value or a texture that is kept moves into a real Rust field and binding first: a field of `OdysseyParams` or of a remaster system's own params, or a binding of `OdysseyBound`, written in `material.rs` like the others. A switch that is kept becomes a switch of the material's key, or a soft switch (`SOFT_SWITCHES`).

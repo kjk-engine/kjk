@@ -524,6 +524,14 @@ const MAX_LIGHTS: u32 = 32u;
 const TILE_MASK_WORDS: u32 = 144u;
 const ANIMATED_SLOTS: u32 = 1024u;
 
-// In a look-dev build, the look-dev values (`lookdev.rs`): the numbers of the
-// functions whose numbers are read from a table, after the spare values.
+// In a look-dev build, the look-dev values (`lookdev.rs`): the spare values,
+// the spare switches' bits, then the numbers of the functions whose numbers
+// are read from a table. Then the spare textures and their one sampler. A
+// shader reads the spare values and textures through the module that
+// `lookdev.rs` makes, and never names these bindings.
 @if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(47) var<storage, read> lookdev_values: array<f32>;
+@if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(48) var lookdev_texture_0: texture_2d<f32>;
+@if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(49) var lookdev_texture_1: texture_2d<f32>;
+@if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(50) var lookdev_texture_2: texture_2d<f32>;
+@if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(51) var lookdev_texture_3: texture_2d<f32>;
+@if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(52) var lookdev_sampler: sampler;
