@@ -581,7 +581,7 @@ In the current version, each frond turns by small angles about its own root. The
 
 The gusts come from two slow waves that never line up, so they come and go unevenly, and plants a few metres apart take them at different moments. A frond's tip follows its root 0.35 seconds later, so a bend runs along the frond. A blade follows its stalk's point, which moves with its stem, and rocks about it as one stiff piece, a little behind the stem. Leaflets flutter only slightly, and only while a gust blows. A frond keeps 35% of its motion in a still area, takes all of it in a wind of strength 1, and at most 1.3 times it in a stronger wind. Like the old sway, the motion eases out between 12 and 15 metres from the camera. The depth prepass, the motion prepass and the main pass all compute it with one function, from the same inputs.
 
-Seven settings tune it. They sit in a table named `sway` on the kind, for example `sway = { bend = 0.2 }`, or at the top of the file for every kind, as the shading's do. Only kinds drawn as a real mesh that does not lie on the ground read them. Cards, blades and pieces that lie on the ground keep their old motion.
+Eight settings tune it. They sit in a table named `sway` on the kind, for example `sway = { bend = 0.2 }`, or at the top of the file for every kind, as the shading's do. Only kinds drawn as a real mesh that does not lie on the ground read them. Cards, blades and pieces that lie on the ground move as the next section describes.
 
 - `lean` (default 0.04, from 0 to 0.5) sets how far the whole plant tilts downwind in a full gust, in radians.
 - `bend` (default 0.12, from 0 to 0.5) sets how far a frond turns from side to side at its tip, in radians.
@@ -590,6 +590,11 @@ Seven settings tune it. They sit in a table named `sway` on the kind, for exampl
 - `spread` (default 1, from 0 to 1) sets how much one frond differs from the next. At 1, a frond's amount differs by up to 50% either way, and its speed by up to 30%. At 0, every frond sways by the same amount at the same speed, with its own phase still.
 - `flutter` (default 0.004, from 0 to 0.05) sets how far a leaflet's edge flutters in a full gust, as a share of the plant's height.
 - `flutter_speed` (default 1.6, from 0 to 12) sets how many times a second a leaflet flutters.
+- `swing` (default 0, from 0 to 0.5) sets how far a frond tilts from side to side at its tip, in radians. The tilt is about a level axis, mostly along the wind and a little off it by the frond's own dice, with the frond's own timing. `bend` turns a frond about the upright, which moves a fern's fronds because they arch out, but an upright grass blade only spins in place under it. `swing` is what moves upright blades. It was added on 2026-12-16 for the chest-high grass clumps, which barely moved, and it is 0.18 on them.
+
+### Cards and blades that sway on their own, 2026-12-16
+
+KOTOR's own grass sways as one wave that rolls across the ground, at one speed and along the wind only. The flora's cards and blades shared that wave, so a field of them moved in step, which David found too uniform. On the flora's path each tuft now sways on its own. Each tuft takes its own speed, from 0.7 to 1.3 times the wave's, and its own amount, from 0.75 to 1.25 times. It sways in the same gusts as the fronds, which come and go unevenly over the ground, and a little across the wind. KOTOR's own grass keeps the old wave. Built on the branch `remaster/flora-sway-2`.
 
 The films of the fix are in `kjk-support/dxun-grass/sway-films`: `side-close-bright.mp4` and `side-bank-bright.mp4` put the old motion and the new one side by side. A second reviewer measured them frame by frame and found none of the old faults and no new one. At the bank spot, a calathea blade keeps its shape within 2.4 pixels on average while it rocks by 9 degrees. On the close fern, the frond's tip travels 1.6 times as far as its inner part.
 
