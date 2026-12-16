@@ -28,8 +28,6 @@ pub struct PictureRequest {
     /// The size the run's frame is brought to first, for a run without a
     /// window.
     pub size: Option<(u32, u32)>,
-    /// Whether a tool's panels are left out of it (kjk Studio's `shot view`).
-    pub bare: bool,
 }
 
 /// What became of one picture: its file, why it was not written, and a
@@ -75,8 +73,6 @@ pub struct Pictures {
     shared: Arc<Mutex<Shared>>,
     /// Pictures taken whose file is not yet written or refused.
     writing: Arc<AtomicUsize>,
-    /// How many more frames a tool draws without its panels.
-    hide_panels: u8,
 }
 
 impl Pictures {
@@ -127,11 +123,6 @@ impl Pictures {
         let (ticket, request) = self.queue.pop_front()?;
         if let Some(note) = &note {
             warn!(target: "console", "picture: {}: {note}", request.path.display());
-        }
-        if request.bare {
-            // The frame captured is the one drawn next, so the panels stay
-            // out past it.
-            self.hide_panels = 2;
         }
         let mut shared = self.shared();
         shared.taken.push_back((ticket, clock));
@@ -235,16 +226,6 @@ impl Pictures {
     /// Whether a file is being written.
     pub fn writing(&self) -> bool {
         self.writing.load(Ordering::Acquire) > 0
-    }
-
-    /// Whether a tool leaves its panels out of the frame drawn now.
-    pub fn panels_hidden(&self) -> bool {
-        self.hide_panels > 0 || self.next().is_some_and(|(_, request)| request.bare)
-    }
-
-    /// Counts a frame, for `panels_hidden`.
-    pub fn frame_passed(&mut self) {
-        self.hide_panels = self.hide_panels.saturating_sub(1);
     }
 }
 

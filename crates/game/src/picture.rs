@@ -83,7 +83,6 @@ fn take(
     clock: Res<GameClock>,
     mut waiting: Local<Waiting>,
 ) {
-    pictures.frame_passed();
     let compiled = compiled.as_deref();
     let Some((ticket, request)) = pictures.next() else {
         *waiting = Waiting::default();

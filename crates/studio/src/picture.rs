@@ -7,13 +7,64 @@ use console::Pictures;
 
 use crate::state::EditorState;
 
+/// A picture Studio asks for: whether its panels are left out of it, and
+/// whether Studio quits once it is written (`--shot`).
+pub(crate) struct Asked {
+    pub(crate) request: console::PictureRequest,
+    pub(crate) bare: bool,
+    pub(crate) quit: bool,
+}
+
+/// Where the panels stand with Studio's pictures of the view alone.
+#[derive(Default)]
+pub(crate) struct Panels {
+    /// The tickets of the pictures of the view alone not yet taken.
+    bare: Vec<u64>,
+    /// The picture next in the queue, and for how many frames it has been.
+    next: Option<u64>,
+    next_frames: u8,
+    /// How many more frames are drawn without the panels after a picture
+    /// of the view alone was taken.
+    after: u8,
+}
+
+/// Whether the panels are left out of the frame drawn now. They are left
+/// out while one of Studio's pictures of the view alone is next in the
+/// queue, from the second frame it is there, so that the picture taken
+/// just before it, which may be a picture with the panels, keeps them. They
+/// stay out for the frame a picture of the view alone is captured in and
+/// the next one.
+pub(crate) fn panels_hidden(panels: &mut Panels, pictures: &Pictures) -> bool {
+    panels.after = panels.after.saturating_sub(1);
+    let after = &mut panels.after;
+    panels.bare.retain(|&ticket| {
+        let taken = pictures.taken(ticket).is_some() || pictures.outcome(ticket).is_some();
+        if taken {
+            *after = 2;
+        }
+        !taken
+    });
+    let next = pictures.next().map(|(ticket, _)| ticket);
+    if next == panels.next {
+        panels.next_frames = panels.next_frames.saturating_add(1);
+    } else {
+        panels.next = next;
+        panels.next_frames = 0;
+    }
+    let bare_next = next.is_some_and(|ticket| panels.bare.contains(&ticket));
+    panels.after > 0 || (bare_next && panels.next_frames >= 2)
+}
+
 /// Hands the pictures asked since the last frame to the game, and keeps a
 /// copy of what became of the latest ones, for `live.json`.
 pub(crate) fn hand_over(mut state: ResMut<EditorState>, mut pictures: ResMut<Pictures>) {
     let state = &mut *state;
-    for (request, quit) in state.pictures_asked.drain(..) {
-        let ticket = pictures.ask(request);
-        if quit {
+    for asked in state.pictures_asked.drain(..) {
+        let ticket = pictures.ask(asked.request);
+        if asked.bare {
+            state.panels.bare.push(ticket);
+        }
+        if asked.quit {
             state.quit_after_picture = Some(ticket);
         }
     }
