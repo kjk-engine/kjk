@@ -64,6 +64,13 @@ pub const SHOULDER_M: f32 = 0.6;
 /// How quickly the rig turns back behind a moving character, per second,
 /// while the player does not orbit it.
 pub const BEHIND_RATE: f32 = 2.0;
+/// Seconds of movement without vertical camera orbit before a manual pitch
+/// gently drifts back toward the area's default pitch. While standing still,
+/// manual pitch stays put so the player can inspect their character freely.
+pub const PITCH_RELAX_DELAY_SECS: f32 = 2.0;
+/// Rate per second at which manual pitch drifts back to the default pitch
+/// while moving after `PITCH_RELAX_DELAY_SECS`.
+pub const PITCH_RELAX_RATE: f32 = 2.5;
 
 /// One row of `camerastyle.2da` (`DEFAULT`, `EbonHawk`, `OutDoor`, `Combat`, ...).
 ///
@@ -221,6 +228,9 @@ pub struct RigInput {
     /// How far the mouse moved this frame, in pixels, while the right
     /// button was held. Zero otherwise.
     pub orbit: [f32; 2],
+    /// Direct angular orbit delta this frame, in degrees (`[yaw_right, pitch_down]`),
+    /// supplied by a gamepad right stick.
+    pub orbit_deg: [f32; 2],
     /// The controlled character's facing, in degrees.
     pub leader_yaw: f32,
     /// The controlled character moves this frame.
@@ -257,8 +267,10 @@ pub struct CameraRig {
     pub focus_m: Option<[f32; 3]>,
     /// Player manually zoomed with mouse wheel since the last area load.
     manual_zoom: bool,
-    /// Player manually pitched with RMB orbit since the last area load.
+    /// Player manually pitched with RMB or right-stick orbit since the last area load.
     manual_pitch: bool,
+    /// Moving time elapsed since the last manual vertical pitch input.
+    pitch_idle_secs: f32,
 }
 
 impl Default for CameraRig {
@@ -307,6 +319,7 @@ impl CameraRig {
             focus_m: None,
             manual_zoom: false,
             manual_pitch: false,
+            pitch_idle_secs: 0.0,
         }
     }
 
@@ -325,11 +338,20 @@ impl CameraRig {
             self.fov_deg = style.fov_deg;
             self.manual_zoom = false;
             self.manual_pitch = false;
+            self.pitch_idle_secs = 0.0;
         } else if changed || !self.manual_zoom {
             self.target_distance_m = style.distance_m;
             if changed {
                 self.manual_zoom = false;
             }
+        }
+    }
+
+    /// Updates the rig's horizontal yaw to match an external camera view (for
+    /// instance, when returning to third person from first person).
+    pub fn sync_yaw(&mut self, yaw_deg: f32) {
+        if yaw_deg.is_finite() {
+            self.yaw_deg = yaw_deg.rem_euclid(360.0);
         }
     }
 
@@ -347,20 +369,49 @@ impl CameraRig {
                 .clamp(MIN_DISTANCE_M, MAX_DISTANCE_M);
             self.manual_zoom = true;
         }
-        let orbiting = input.orbit != [0.0; 2];
+        let mouse_orbit = input.orbit != [0.0; 2] && input.orbit.iter().all(|n| n.is_finite());
+        let pad_orbit =
+            input.orbit_deg != [0.0; 2] && input.orbit_deg.iter().all(|n| n.is_finite());
+        let orbiting = mouse_orbit || pad_orbit;
         if input.pan.is_finite() {
             let pan_rate = self.style.rotation_deg_per_sec;
             self.yaw_deg -= input.pan.clamp(-1.0, 1.0) * pan_rate * dt;
         }
-        if orbiting && input.orbit.iter().all(|n| n.is_finite()) {
-            self.yaw_deg -= input.orbit[0] * ORBIT_DEG_PER_PIXEL;
-            self.pitch_deg = (self.pitch_deg + input.orbit[1] * ORBIT_DEG_PER_PIXEL)
-                .clamp(MIN_PITCH_DEG, MAX_PITCH_DEG);
-            if input.orbit[1].abs() > 0.0 {
+        if orbiting {
+            if mouse_orbit {
+                self.yaw_deg -= input.orbit[0] * ORBIT_DEG_PER_PIXEL;
+                self.pitch_deg = (self.pitch_deg + input.orbit[1] * ORBIT_DEG_PER_PIXEL)
+                    .clamp(MIN_PITCH_DEG, MAX_PITCH_DEG);
+            }
+            if pad_orbit {
+                self.yaw_deg -= input.orbit_deg[0];
+                self.pitch_deg =
+                    (self.pitch_deg + input.orbit_deg[1]).clamp(MIN_PITCH_DEG, MAX_PITCH_DEG);
+            }
+            if (mouse_orbit && input.orbit[1].abs() > 0.0)
+                || (pad_orbit && input.orbit_deg[1].abs() > 0.0)
+            {
                 self.manual_pitch = true;
+                self.pitch_idle_secs = 0.0;
             }
         } else {
-            if !self.manual_pitch {
+            if self.manual_pitch {
+                if input.leader_moving {
+                    self.pitch_idle_secs += dt;
+                    if self.pitch_idle_secs >= PITCH_RELAX_DELAY_SECS {
+                        self.pitch_deg =
+                            approach(self.pitch_deg, self.style.pitch_deg, PITCH_RELAX_RATE, dt);
+                        if (self.pitch_deg - self.style.pitch_deg).abs() < 0.1 {
+                            self.pitch_deg = self.style.pitch_deg;
+                            self.manual_pitch = false;
+                            self.pitch_idle_secs = 0.0;
+                        }
+                    }
+                } else {
+                    // Standing still: keep the player's chosen pitch for character inspection.
+                    self.pitch_idle_secs = 0.0;
+                }
+            } else {
                 self.pitch_deg = approach(self.pitch_deg, self.style.pitch_deg, FOLLOW_RATE, dt);
             }
             if self.view == RigView::BehindLeader
