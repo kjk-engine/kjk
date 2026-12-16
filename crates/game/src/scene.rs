@@ -813,6 +813,16 @@ pub fn material_image(texture: &TextureIr) -> Image {
     upload(texture)
 }
 
+/// A texture's frames, one image each, and how many it plays a second
+/// (none for a still texture).
+pub type Frames = (Vec<Handle<Image>>, f32);
+
+/// The images of `texture` for a glow or a shell: one a frame, and the rate.
+pub fn texture_frames(texture: &TextureIr, images: &mut Assets<Image>) -> Frames {
+    flipbook_images(texture, images)
+        .unwrap_or_else(|| (vec![images.add(material_image(texture))], 0.0))
+}
+
 /// A flip-book texture's frames (`proceduretype cycle`), one image each,
 /// and its rate; none for a texture of one frame.
 pub(crate) fn flipbook_images(

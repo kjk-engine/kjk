@@ -369,10 +369,6 @@ pub type SceneMeshes<'w, 's> = Query<
     ),
 >;
 
-/// A glow texture's frames, one image each, and how many it plays a second
-/// (none for a still texture).
-pub type Frames = (Vec<Handle<Image>>, f32);
-
 /// A mesh distortions hid: how it was shown before the first, and how many
 /// hide it now (one ending while another lasts leaves it hidden).
 #[derive(Component)]
@@ -397,7 +393,7 @@ pub struct Glow {
 }
 
 impl Glow {
-    fn of(material: Handle<GlowMaterial>, (frames, fps): Frames) -> Glow {
+    fn of(material: Handle<GlowMaterial>, (frames, fps): scene::Frames) -> Glow {
         Glow {
             distorts: false,
             hologram: None,
@@ -409,16 +405,10 @@ impl Glow {
         }
     }
 
-    /// A glow's images for `texture`: one a frame, and the rate.
-    pub fn images(texture: &TextureIr, images: &mut Assets<Image>) -> Frames {
-        scene::flipbook_images(texture, images)
-            .unwrap_or_else(|| (vec![images.add(scene::material_image(texture))], 0.0))
-    }
-
-    /// A glow of `texture`, drawn with its `frames` (`Glow::images`).
+    /// A glow of `texture`, drawn with its `frames` (`scene::texture_frames`).
     pub fn new(
         texture: &TextureIr,
-        (frames, fps): Frames,
+        (frames, fps): scene::Frames,
         materials: &mut Assets<GlowMaterial>,
     ) -> Glow {
         // The game blends the shell pass by its texture's TXI (its blend

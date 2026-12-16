@@ -1739,7 +1739,7 @@ fn spawn(
                     let frames = view
                         .glow_images
                         .entry(name.clone())
-                        .or_insert_with(|| Glow::images(texture, assets.split().0))
+                        .or_insert_with(|| crate::scene::texture_frames(texture, assets.split().0))
                         .clone();
                     view.glows.push(LiveGlow {
                         glow: Glow::new(texture, frames, &mut glow_materials),

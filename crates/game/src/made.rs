@@ -282,7 +282,7 @@ pub struct Made {
     guises: BTreeMap<(SimId, Guise), Option<Guised>>,
     /// The stealth field's texture and its flip-book's frames and rate,
     /// once read (`stealth_view`'s fallback look).
-    pub stealth_field: Option<(TextureIr, crate::glow_shell::Frames)>,
+    pub stealth_field: Option<(TextureIr, crate::scene::Frames)>,
     stealth_loading: Option<Task<Option<TextureIr>>>,
     /// KOTOR 2's hologram filter texture (`HOLOGRAM_FILTER`), once read;
     /// none in a game without it.
@@ -998,7 +998,7 @@ pub fn track(
         match read {
             Some(texture) => {
                 let (images, _) = assets.split();
-                let frames = crate::glow_shell::Glow::images(&texture, images);
+                let frames = crate::scene::texture_frames(&texture, images);
                 made.stealth_field = Some((texture, frames));
             }
             None => made.notes.push("no stealth field glow".into()),
