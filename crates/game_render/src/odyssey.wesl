@@ -794,7 +794,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 }
+@if(GROUND_LAYERS && ROCK_WALL) {
+    // The soil bank at a rock wall's foot is lit as the floor it rises
+    // from. Where KOTOR left that floor without baked light, the bank
+    // drops the wall's, in step with how much of it is soil
+    // (`AreaWalls::floor_unbaked`), and takes the light the floor takes.
+    let lightmap = lightmap_texel.rgb * (1.0 - wall_foot_share * wall.look.x);
+} @else {
     let lightmap = lightmap_texel.rgb;
+}
     let raw_has_normal = dot(in.world_normal, in.world_normal) > 1e-8;
     let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_normal);
     var shade_normal = geom_normal;

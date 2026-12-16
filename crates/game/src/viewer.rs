@@ -4662,10 +4662,12 @@ pub fn module_scene_with(
     laps.lap("ground");
     let walls = walls.map(|mut walls| {
         if let Some(own) = Arc::get_mut(&mut walls) {
+            let floor = crate::wall_bake::floor_textures(ground.as_deref());
+            own.floor_unbaked = crate::wall_bake::floors_unbaked(&floor, &rooms, &models);
             own.shapes = crate::wall_bake::WallShapes::load(
                 area_data.area(),
                 &own.rock,
-                &crate::wall_bake::floor_textures(ground.as_deref()),
+                &floor,
                 &rooms,
                 &models,
                 &area_data,

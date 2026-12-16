@@ -369,6 +369,31 @@ pub fn floor_textures(ground: Option<&crate::ground::AreaGround>) -> Vec<String>
     ground.map_or_else(Vec::new, |g| g.ground.textures.clone())
 }
 
+/// Whether most of the floors drawn with `floor` (the ground's textures),
+/// counted by their triangles, have no lightmap of their own. KOTOR left
+/// some floors unbaked, such as `402dxn`'s corridor, while the rock walls
+/// around them have one.
+pub fn floors_unbaked(floor: &[String], rooms: &[RoomView], models: &[Placed]) -> bool {
+    let (mut baked, mut unbaked) = (0usize, 0usize);
+    for mesh in room_meshes(rooms, models) {
+        let part = mesh.part;
+        let is_floor = part
+            .texture
+            .as_deref()
+            .is_some_and(|t| floor.iter().any(|f| f.eq_ignore_ascii_case(t)));
+        if !is_floor {
+            continue;
+        }
+        let triangles = part.indices.len() / 3;
+        if part.lightmap.is_some() && part.uv2.len() == part.positions.len() {
+            baked += triangles;
+        } else {
+            unbaked += triangles;
+        }
+    }
+    unbaked > baked
+}
+
 /// Shapes the rock walls of `area` (`wall_shape`) into a bake.
 pub fn bake(area: &AreaRooms) -> Result<(Bake, Report), String> {
     bake_rooms(&area.rooms, &area.models, &area.area_data)

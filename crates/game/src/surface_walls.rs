@@ -402,6 +402,11 @@ pub struct AreaWalls {
     /// The walls' shapes from the area's bake (`wall_bake`), when the rock
     /// asks for shaping. The scene loader fills it in.
     pub shapes: Option<std::sync::Arc<crate::wall_bake::WallShapes>>,
+    /// Whether the floors the ground covers have no baked light of their
+    /// own, as in `402dxn`'s corridor (`wall_bake::floors_unbaked`). The
+    /// soil bank at the walls' foot is then lit as those floors are, not by
+    /// the walls' baked light. The scene loader fills it in.
+    pub floor_unbaked: bool,
 }
 
 /// A picture file of a rock, with its size and time when it reads.
@@ -532,6 +537,7 @@ impl AreaWalls {
             }),
             pictures,
             shapes: None,
+            floor_unbaked: false,
         }))
     }
 
@@ -564,6 +570,9 @@ impl AreaWalls {
         // repeat, and its surface plus one (0 when the rock has none).
         params.tiles[3] = 1.0 / self.rock.soil_tile_m;
         params.look.w = self.soil_layer.map_or(0.0, |layer| layer as f32 + 1.0);
+        // A third carries whether the floors have no baked light
+        // (`floor_unbaked`).
+        params.look.x = if self.floor_unbaked { 1.0 } else { 0.0 };
         params.wall_wet = Vec4::new(
             self.rock.lichen,
             self.rock.streaks,
