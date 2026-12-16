@@ -379,7 +379,7 @@ impl Plugin for LifecycleViewPlugin {
                     )
                         .chain()
                         .run_if(resource_exists::<Loading>),
-                    count_assets,
+                    count_assets.in_set(AssetsCounted),
                     hold_scene
                         .after(watch_picture)
                         .after(crate::pipelines::WarmupStart)
@@ -740,6 +740,12 @@ fn loading_screen(
     }
 }
 
+/// The count of the loaded assets in the dump (`count_assets`). A rendering
+/// system outside this crate adds the count of its own materials to the
+/// dump's `assets` after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AssetsCounted;
+
 /// How many meshes, images and materials are loaded: a module left must
 /// take its own with it (`dump` shows them).
 /// The other materials and the shaders are counted too: one that grows with
@@ -755,7 +761,7 @@ fn count_assets(
     if !facts.wanted() {
         return;
     }
-    let (glow, grass, haze, refraction, shell, blur, ui, standard, shaders) = others;
+    let (glow, haze, refraction, shell, blur, ui, standard, shaders) = others;
     let len = |assets: Option<usize>| assets.unwrap_or(0);
     facts.0.insert(
         "assets".into(),
@@ -764,7 +770,6 @@ fn count_assets(
             "images": images.len(),
             "materials": materials.len(),
             "glow_materials": len(glow.map(|assets| assets.len())),
-            "grass_materials": len(grass.map(|assets| assets.len())),
             "heat_haze_materials": len(haze.map(|assets| assets.len())),
             "refraction_materials": len(refraction.map(|assets| assets.len())),
             "shell_materials": len(shell.map(|assets| assets.len())),
@@ -780,7 +785,6 @@ fn count_assets(
 /// Odyssey materials, where their plugins run.
 type OtherAssets<'w> = (
     Option<Res<'w, Assets<crate::glow_shell::GlowMaterial>>>,
-    Option<Res<'w, Assets<crate::grass::GrassMaterial>>>,
     Option<Res<'w, Assets<crate::heat_haze::HeatHazeMaterial>>>,
     Option<Res<'w, Assets<crate::scene_fx::RefractionMaterial>>>,
     Option<Res<'w, Assets<crate::shell::ShellMaterial>>>,

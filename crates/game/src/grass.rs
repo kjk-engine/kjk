@@ -50,15 +50,12 @@
 //! and where blades overlap the last one drawn gives the pixel its motion.
 //! Without a motion prepass there are no twins and nothing costs more.
 
-use crate::shader_checks::load_internal_asset;
 use asset_odyssey::grass::Tuft;
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, VisibilityRange};
 use bevy::core_pipeline::prepass::MotionVectorPrepass;
-use bevy::mesh::{
-    Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat,
-};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -70,20 +67,15 @@ use bevy::shader::ShaderRef;
 use console::{AnimationTime, DumpDue, DumpFacts};
 
 use crate::display::Display;
+use crate::grass_mesh::{BASE, GrassOf, SWAY};
 #[cfg(feature = "probes")]
 use crate::probe_kit::{Checks, check, not_installed};
 use crate::scene::{self, Culling, SceneContent, SceneRoot};
 use crate::viewer::{LoadedScene, SceneGrass};
 
 const SHADER: Handle<Shader> = uuid_handle!("470ea61e-cb4d-4fad-b6d0-102c4586b024");
-
-/// Each vertex's share of the sway: 0 at the bottom edge, 1 at the top.
-pub const SWAY: MeshVertexAttribute =
-    MeshVertexAttribute::new("GrassSway", 988_540_917, VertexFormat::Float32);
-/// The cluster's point, the same on its four vertices: what its fade, sway
-/// and drawing at all go by.
-pub const BASE: MeshVertexAttribute =
-    MeshVertexAttribute::new("GrassBase", 988_540_918, VertexFormat::Float32x3);
+/// The grass's shader, which imports the game's `kjk::lighting`.
+const SHADER_SOURCE: &str = include_str!("grass.wesl");
 
 /// Whole within this distance (metres), and swaying (EXE-NOTES
 /// `GRASS_FADE`, `GRASS_WIND`).
@@ -118,13 +110,94 @@ const ALPHA_TEST: f32 = 0.4;
 
 pub struct GrassPlugin;
 
+/// The kind of the warm-up's pairs for the grass's pipelines
+/// (`warmup::WarmupMesh`): `grass 0` or `grass 1`, without or with the
+/// motion vectors, then the mesh's shape.
+const WARMUP_KIND: &str = "grass";
+
+/// Both of the grass's pipelines warmed for a patch's mesh.
+const WARMUP_PAIRS: &[&str] = &["grass 0", "grass 1"];
+
+/// The lightning's flash (`weather::Flash`) into the grass's few
+/// materials, when it changes, as the weather puts it into the area's
+/// light list.
+fn flash(flash: Res<crate::weather::Flash>, mut grass: ResMut<Assets<GrassMaterial>>) {
+    let (at, colour) = (flash.at.extend(flash.radius), flash.colour.extend(0.0));
+    for (_, material) in grass.iter_mut() {
+        material.params.flash_at = at;
+        material.params.flash_colour = colour;
+    }
+}
+
+/// How many grass materials are loaded, beside the other materials in the
+/// dump's `assets` (`lifecycle_view::AssetsCounted`).
+fn count(grass: Res<Assets<GrassMaterial>>, facts: Option<ResMut<DumpFacts>>) {
+    let Some(mut facts) = facts.filter(|facts| facts.wanted()) else {
+        return;
+    };
+    if let Some(assets) = facts
+        .0
+        .get_mut("assets")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        assets.insert("grass_materials".into(), grass.len().into());
+    }
+}
+
+/// The material of a warm-up's stand-in for the pair `grass <motion>`: one
+/// for each value of `motion`, made once.
+fn stand_in(words: &[&str], entity: Entity, world: &mut World) {
+    let motion = match words {
+        ["0"] => false,
+        ["1"] => true,
+        _ => return,
+    };
+    let material = {
+        let made = world.get_resource_or_init::<StandInMaterials>();
+        made.0[usize::from(motion)].clone()
+    };
+    let material = match material {
+        Some(material) => material,
+        None => {
+            let material = world
+                .resource_mut::<Assets<GrassMaterial>>()
+                .add(GrassMaterial {
+                    params: GrassParams::default(),
+                    art: None,
+                    lightmap: None,
+                    clock: CLOCK,
+                    motion,
+                });
+            world.resource_mut::<StandInMaterials>().0[usize::from(motion)] =
+                Some(material.clone());
+            material
+        }
+    };
+    if let Ok(mut stand_in) = world.get_entity_mut(entity) {
+        stand_in.insert(MeshMaterial3d(material));
+    }
+}
+
+/// The warm-up's stand-ins' materials, without and with the motion
+/// vectors.
+#[derive(Resource, Default)]
+struct StandInMaterials([Option<Handle<GrassMaterial>>; 2]);
+
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "grass.wesl", crate::shader_checks::wesl);
+        // Built into the program. `KJK_SHADER_DIR` still replaces it while
+        // kjk runs, when that folder holds a `grass.wesl`.
+        let shader = crate::shader_checks::wesl(SHADER_SOURCE, "grass.wesl");
+        app.world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .insert(SHADER.id(), shader)
+            .expect("an internal asset's handle is never removed");
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(&CLOCK, crate::shader_data::buffer_of(&Vec4::ZERO));
+        crate::warmup::register_stand_ins(app, WARMUP_KIND, 1, stand_in);
+        crate::extract_gates::gate_material::<GrassMaterial>(app);
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
             .add_systems(
                 Update,
@@ -132,8 +205,8 @@ impl Plugin for GrassPlugin {
                 // It also runs when the lighting changes between Classic
                 // and Enhanced, and does nothing in other frames.
                 spawn
-                    .after(crate::spawn::spawn_scene)
-                    .before(crate::warmup::start),
+                    .after(scene::SceneSpawn)
+                    .before(crate::pipelines::WarmupStart),
             )
             .add_systems(
                 Update,
@@ -142,14 +215,17 @@ impl Plugin for GrassPlugin {
                     show.after(scene::RoomsCulled),
                     twins,
                     blow,
+                    count.after(crate::lifecycle_view::AssetsCounted),
                 ),
+            )
+            .add_systems(
+                PostUpdate,
+                flash
+                    .run_if(resource_exists_and_changed::<crate::weather::Flash>)
+                    .after(crate::weather::FlashLit),
             );
     }
 }
-
-/// A room's grass mesh: the room's index in `LoadedScene::rooms`.
-#[derive(Component)]
-pub struct GrassOf(pub usize);
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 pub struct GrassParams {
@@ -748,6 +824,7 @@ fn patch_bundle(
     NoAutoAabb,
     Transform,
     Visibility,
+    crate::warmup::WarmupMesh,
 ) {
     (
         GrassOf(room),
@@ -757,6 +834,7 @@ fn patch_bundle(
         NoAutoAabb,
         Transform::IDENTITY,
         visibility,
+        crate::warmup::WarmupMesh(WARMUP_PAIRS),
     )
 }
 

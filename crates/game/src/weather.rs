@@ -41,7 +41,6 @@ use bevy::render::storage::ShaderBuffer;
 use console::{AnimationTime, DumpDue, DumpFacts};
 
 use crate::fx_model::{self, Drawing, Spawned, Spawning};
-use crate::grass::GrassMaterial;
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle_view::SceneCamera;
 use crate::lights::AreaLights;
@@ -87,7 +86,7 @@ impl Plugin for WeatherPlugin {
                 (
                     now.in_set(WeatherNowSet),
                     storm,
-                    light.run_if(resource_changed::<Flash>),
+                    light.run_if(resource_changed::<Flash>).in_set(FlashLit),
                     keep,
                     hold,
                 )
@@ -119,11 +118,17 @@ pub(crate) struct WeatherNow {
 /// radius (m) and its colour (its keyed colour × multiplier, added to the
 /// stored, gamma-encoded values the shaders work on); radius 0 when none.
 #[derive(Resource, Default, PartialEq, Debug, Clone, Copy)]
-pub(crate) struct Flash {
+pub struct Flash {
     pub at: Vec3,
     pub radius: f32,
     pub colour: Vec3,
 }
+
+/// The weather's system that puts the flash's light into the area's light
+/// list (`light`). A rendering system that adds the flash to materials of
+/// its own does so after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FlashLit;
 
 /// The storm's clock: the next check, and the flash playing.
 pub(crate) struct Storm {
@@ -373,25 +378,18 @@ fn storm(
 
 /// The flash's light, when it changes: into the area's shared light list
 /// (`AREA_LIGHTS`, which every scene material reads; a 3D view's stage keeps
-/// its own and is not flashed), and into the grass's few materials.
+/// its own and is not flashed). The grass adds it to its own few materials
+/// (`kjk_game_grass`, after `FlashLit`).
 fn light(
     flash: Res<Flash>,
     area: Option<ResMut<AreaLights>>,
     buffers: Option<ResMut<Assets<ShaderBuffer>>>,
-    grass: Option<ResMut<Assets<GrassMaterial>>>,
 ) {
     let (at, colour) = (flash.at.extend(flash.radius), flash.colour.extend(0.0));
     if let (Some(mut area), Some(mut buffers)) = (area, buffers) {
         area.0.flash_at = at;
         area.0.flash_colour = colour;
         area.upload(&mut buffers);
-    }
-    for (_, material) in grass
-        .into_iter()
-        .flat_map(|assets| assets.into_inner().iter_mut())
-    {
-        material.params.flash_at = at;
-        material.params.flash_colour = colour;
     }
 }
 
@@ -769,7 +767,6 @@ fn stepped(indoors: bool) -> Stepped {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .init_resource::<Assets<ShaderBuffer>>()
-        .init_resource::<Assets<GrassMaterial>>()
         .init_resource::<AreaLights>()
         .init_resource::<Held>()
         .init_resource::<Flash>()

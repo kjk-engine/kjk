@@ -601,7 +601,6 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("exposure.wesl", include_str!("exposure.wesl")),
     ("fog_grid.wesl", include_str!("fog_grid.wesl")),
     ("glow_shell.wesl", include_str!("glow_shell.wesl")),
-    ("grass.wesl", include_str!("grass.wesl")),
     ("heat_haze.wesl", include_str!("heat_haze.wesl")),
     ("legacy_blend.wesl", include_str!("legacy_blend.wesl")),
     ("lighting.wesl", include_str!("lighting.wesl")),
@@ -831,8 +830,14 @@ fn unclamped_in(file: &str, source: &str, lists: &[&str], found: &mut Vec<String
 /// `min(`, as "file:line: text". A bound that is a constant, a local or a
 /// call to a function that clamps (`light_count()`) passes.
 pub fn unclamped_loops() -> Vec<String> {
+    unclamped_loops_in(sources())
+}
+
+/// `unclamped_loops` in the shaders `sources`, by file name: a rendering
+/// system outside this crate checks its own shaders with it.
+pub fn unclamped_loops_in<'a>(sources: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
     let mut found = Vec::new();
-    for (file, source) in sources() {
+    for (file, source) in sources {
         for (number, line) in source.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("").trim();
             let Some(head) = code.strip_prefix("for (") else {

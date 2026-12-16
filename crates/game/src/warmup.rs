@@ -45,7 +45,6 @@ use bevy::prelude::*;
 use bevy::render::RenderApp;
 
 use crate::glow_shell::GlowMaterial;
-use crate::grass::{GrassMaterial, GrassParams};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::material::{OdysseyMaterial, WarmupSpec};
 use crate::pipelines::{Compiled, LAYER, PrewarmCamera, WarmingUp, WarmupModule};
@@ -155,6 +154,15 @@ type MeshData = (
     Option<&'static RenderLayers>,
 );
 
+/// A mesh a rendering system marked for the warm-up (`WarmupMesh`), with
+/// what `MeshData` holds.
+type MarkedData = (
+    &'static Mesh3d,
+    &'static WarmupMesh,
+    Option<&'static SkinnedMesh>,
+    Option<&'static RenderLayers>,
+);
+
 /// A mesh and its skin, standing for every mesh of its vertex layout.
 type Sample = (Handle<Mesh>, Option<SkinnedMesh>);
 
@@ -163,7 +171,9 @@ type Sample = (Handle<Mesh>, Option<SkinnedMesh>);
 pub(crate) struct WarmMaterials<'w> {
     odyssey: ResMut<'w, Assets<OdysseyMaterial>>,
     refraction: ResMut<'w, Assets<RefractionMaterial>>,
-    grass: ResMut<'w, Assets<GrassMaterial>>,
+    /// The stand-ins' makers that rendering systems registered
+    /// (`register_stand_ins`).
+    stand_ins: Option<Res<'w, StandIns>>,
     glow: ResMut<'w, Assets<GlowMaterial>>,
     capsule: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
     heat_haze: Option<ResMut<'w, Assets<HeatHazeMaterial>>>,
@@ -287,6 +297,54 @@ fn parse_bool_flag(word: &str) -> Option<bool> {
 #[derive(Component)]
 pub(crate) struct StandIn;
 
+/// On a mesh that a rendering system outside the scene's own materials
+/// draws: the first words of the warm-up's pairs for it, each followed by
+/// the mesh's shape (`shape_line`). A system that marks its meshes so
+/// registers a stand-in maker for each kind it names (`register_stand_ins`).
+#[derive(Component, Clone, Copy)]
+pub struct WarmupMesh(pub &'static [&'static str]);
+
+/// Gives the stand-in `entity` its material for a pair whose kind a
+/// rendering system registered: `words` are the pair's words between the
+/// kind and the mesh's shape. A stand-in whose words do not read is left
+/// without a material, and nothing draws it.
+pub type StandInMaker = fn(words: &[&str], entity: Entity, world: &mut World);
+
+/// The stand-in makers that rendering systems registered, by the kind that
+/// starts their pairs, with how many words follow the kind before the
+/// mesh's shape.
+#[derive(Resource, Default)]
+pub struct StandIns(Vec<(&'static str, usize, StandInMaker)>);
+
+/// Registers `maker` for the warm-up's pairs of `kind`, each of which has
+/// `words` words between the kind and the mesh's shape.
+pub fn register_stand_ins(app: &mut App, kind: &'static str, words: usize, maker: StandInMaker) {
+    app.world_mut()
+        .get_resource_or_init::<StandIns>()
+        .0
+        .push((kind, words, maker));
+}
+
+/// A stand-in of `sample` that has no material yet, for a registered
+/// maker to give one.
+fn spawn_bare_stand_in(commands: &mut Commands, (mesh, skin): &Sample) -> Entity {
+    let mut stand_in = commands.spawn((
+        StandIn,
+        Mesh3d(mesh.clone()),
+        Transform::from_scale(Vec3::ZERO),
+        NoFrustumCulling,
+        RenderLayers::from_layers(&[0, LAYER]),
+    ));
+    if let Some(skin) = skin {
+        let entity = stand_in.id();
+        stand_in.insert(SkinnedMesh {
+            inverse_bindposes: skin.inverse_bindposes.clone(),
+            joints: vec![entity; skin.joints.len()],
+        });
+    }
+    stand_in.id()
+}
+
 fn spawn_one_stand_in<M: Material>(
     commands: &mut Commands,
     (mesh, skin): &Sample,
@@ -338,7 +396,6 @@ fn spawn_pair_stand_ins(
     let mut glow_cache: HashMap<usize, Handle<GlowMaterial>> = HashMap::new();
     let mut refraction_handle: Option<Handle<RefractionMaterial>> = None;
     let mut heat_haze_handle: Option<Handle<HeatHazeMaterial>> = None;
-    let mut grass_cache: HashMap<bool, Handle<GrassMaterial>> = HashMap::new();
     let mut rain_handle: Option<Handle<RainMaterial>> = None;
     let mut runoff_handles: HashMap<bool, Handle<RunoffMaterial>> = HashMap::new();
 
@@ -391,26 +448,6 @@ fn spawn_pair_stand_ins(
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
             }
-            ["grass", motion, topo, skinned, attrs] => {
-                let (Some(motion), Some(sample)) =
-                    (parse_bool_flag(motion), get_shape(topo, skinned, attrs))
-                else {
-                    continue;
-                };
-                let handle = grass_cache
-                    .entry(motion)
-                    .or_insert_with(|| {
-                        materials.grass.add(GrassMaterial {
-                            params: GrassParams::default(),
-                            art: None,
-                            lightmap: None,
-                            clock: crate::grass::CLOCK,
-                            motion,
-                        })
-                    })
-                    .clone();
-                spawned.push(spawn_one_stand_in(commands, &sample, handle));
-            }
             ["rain", topo, skinned, attrs] => {
                 let (Some(rain), Some(sample)) =
                     (materials.rain.as_mut(), get_shape(topo, skinned, attrs))
@@ -459,7 +496,32 @@ fn spawn_pair_stand_ins(
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
             }
-            _ => {}
+            [kind, rest @ ..] => {
+                let registered = materials.stand_ins.as_deref().and_then(|stand_ins| {
+                    stand_ins
+                        .0
+                        .iter()
+                        .find(|(name, words, _)| name == kind && rest.len() == words + 3)
+                });
+                let Some(&(_, count, maker)) = registered else {
+                    continue;
+                };
+                let (own, shape) = rest.split_at(count);
+                let [topo, skinned, attrs] = shape else {
+                    continue;
+                };
+                let Some(sample) = get_shape(topo, skinned, attrs) else {
+                    continue;
+                };
+                let entity = spawn_bare_stand_in(commands, &sample);
+                let own: Vec<String> = own.iter().map(|word| (*word).to_owned()).collect();
+                commands.queue(move |world: &mut World| {
+                    let words: Vec<&str> = own.iter().map(String::as_str).collect();
+                    maker(&words, entity, world);
+                });
+                spawned.push(entity);
+            }
+            [] => {}
         }
     }
 
@@ -580,9 +642,10 @@ fn collect_pairs<'a>(
             Option<&'a RenderLayers>,
         ),
     >,
-    grassy: impl Iterator<
+    marked: impl Iterator<
         Item = (
             &'a Mesh3d,
+            &'a WarmupMesh,
             Option<&'a SkinnedMesh>,
             Option<&'a RenderLayers>,
         ),
@@ -704,13 +767,14 @@ fn collect_pairs<'a>(
             push(format!("refraction {shape}"));
         }
     }
-    for (mesh, skin, layers) in grassy {
+    for (mesh, kinds, skin, layers) in marked {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
         }
         if let Some(shape) = shape_line(read, &mesh.0, skin) {
-            push(format!("grass 0 {shape}"));
-            push(format!("grass 1 {shape}"));
+            for kind in kinds.0 {
+                push(format!("{kind} {shape}"));
+            }
         }
     }
     // A blade drawn as a capsule (`saber_capsule`) may light in any scene.
@@ -737,7 +801,7 @@ pub(crate) fn start(
     odyssey: OdysseyEntity<Without<StandIn>>,
     glow: GlowEntity<Without<StandIn>>,
     refracting: Query<MeshData, (With<MeshMaterial3d<RefractionMaterial>>, Without<StandIn>)>,
-    grassy: Query<MeshData, (With<MeshMaterial3d<GrassMaterial>>, Without<StandIn>)>,
+    marked: Query<MarkedData, Without<StandIn>>,
     rainy: RainEntity,
     previous: Option<ResMut<Warmup>>,
     mut queue: Option<ResMut<PrewarmQueue>>,
@@ -759,7 +823,7 @@ pub(crate) fn start(
         odyssey.iter(),
         glow.iter(),
         refracting.iter(),
-        grassy.iter(),
+        marked.iter(),
     );
     pairs.extend(rain_pairs(read, materials.runoff.as_deref(), &rainy));
     let scene_module = module.as_deref().and_then(|m| m.0.as_deref());
@@ -971,8 +1035,8 @@ const ATTRIBUTES: [(&str, MeshVertexAttribute); 10] = [
     ("colour", Mesh::ATTRIBUTE_COLOR),
     ("joints", Mesh::ATTRIBUTE_JOINT_INDEX),
     ("weights", Mesh::ATTRIBUTE_JOINT_WEIGHT),
-    ("sway", crate::grass::SWAY),
-    ("base", crate::grass::BASE),
+    ("sway", crate::grass_mesh::SWAY),
+    ("base", crate::grass_mesh::BASE),
     ("dangly", crate::dangly::SLOT),
 ];
 
@@ -1182,17 +1246,10 @@ fn extend(
             Or<(Added<Mesh3d>, Changed<MeshMaterial3d<RefractionMaterial>>)>,
         ),
     >,
-    grassy: Query<
-        MeshData,
-        (
-            With<MeshMaterial3d<GrassMaterial>>,
-            Without<StandIn>,
-            Or<(Added<Mesh3d>, Changed<MeshMaterial3d<GrassMaterial>>)>,
-        ),
-    >,
+    marked: Query<MarkedData, (Without<StandIn>, Or<(Added<Mesh3d>, Changed<WarmupMesh>)>)>,
 ) {
     if !warmup.scene
-        || (odyssey.is_empty() && glow.is_empty() && refracting.is_empty() && grassy.is_empty())
+        || (odyssey.is_empty() && glow.is_empty() && refracting.is_empty() && marked.is_empty())
     {
         return;
     }
@@ -1206,7 +1263,7 @@ fn extend(
         odyssey.iter(),
         glow.iter(),
         refracting.iter(),
-        grassy.iter(),
+        marked.iter(),
     );
     let same_camera = warmed.camera_key == Some(warmup.camera_key);
     let added: Vec<String> = pairs
@@ -1258,17 +1315,10 @@ fn learn(
             Or<(Added<Mesh3d>, Changed<MeshMaterial3d<RefractionMaterial>>)>,
         ),
     >,
-    grassy: Query<
-        MeshData,
-        (
-            With<MeshMaterial3d<GrassMaterial>>,
-            Without<StandIn>,
-            Or<(Added<Mesh3d>, Changed<MeshMaterial3d<GrassMaterial>>)>,
-        ),
-    >,
+    marked: Query<MarkedData, (Without<StandIn>, Or<(Added<Mesh3d>, Changed<WarmupMesh>)>)>,
     mut known: Local<HashSet<String>>,
 ) {
-    if odyssey.is_empty() && glow.is_empty() && refracting.is_empty() && grassy.is_empty() {
+    if odyssey.is_empty() && glow.is_empty() && refracting.is_empty() && marked.is_empty() {
         return;
     }
     let read = (&*meshes, &*shapes);
@@ -1279,7 +1329,7 @@ fn learn(
         odyssey.iter(),
         glow.iter(),
         refracting.iter(),
-        grassy.iter(),
+        marked.iter(),
     );
     let new: Vec<String> = pairs
         .into_iter()
@@ -1585,7 +1635,6 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
     world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
     world.init_resource::<Assets<OdysseyMaterial>>();
     world.init_resource::<Assets<RefractionMaterial>>();
-    world.init_resource::<Assets<GrassMaterial>>();
     world.init_resource::<Assets<GlowMaterial>>();
     world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
 

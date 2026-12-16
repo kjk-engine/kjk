@@ -49,7 +49,7 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use console::DumpFacts;
 
-use crate::grass::GrassOf;
+use crate::grass_mesh::GrassOf;
 use crate::motion_proxy::MotionProxy;
 use crate::play_view::OwnBody;
 use crate::scene::{Culling, FlyCamera, RoomOf, SceneContent, SceneModel, SceneRoot, game_to_bevy};

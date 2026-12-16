@@ -146,6 +146,21 @@ fn open(gate: usize) -> impl Fn(Res<ExtractGates>) -> bool + Clone {
     move |gates: Res<ExtractGates>| gates.0.get(gate).copied().unwrap_or(true)
 }
 
+/// The materials of rendering systems outside this crate, gated as the
+/// game's own are (`gate_material`).
+#[derive(Resource, Default)]
+struct SystemMaterials(Vec<fn(&mut Gates)>);
+
+/// Gates the extract systems of the material `M`, which a rendering system
+/// outside this crate adds, as the game's own materials are gated. Called
+/// from the system's plugin, before the app's plugins finish.
+pub fn gate_material<M: Material>(app: &mut App) {
+    app.world_mut()
+        .get_resource_or_init::<SystemMaterials>()
+        .0
+        .push(material_3d::<M>);
+}
+
 fn material_3d<M: Material>(gates: &mut Gates) {
     let ty = type_name::<M>();
     let expected: Expected = |world| world.contains_resource::<Assets<M>>();
@@ -413,7 +428,6 @@ fn gates() -> Gates {
     material_3d::<crate::temporal::MotionDebugMaterial>(&mut gates);
     material_3d::<crate::speed_blur::SpeedBlurMaterial>(&mut gates);
     material_3d::<crate::ui_material::UiMaterial>(&mut gates);
-    material_3d::<crate::grass::GrassMaterial>(&mut gates);
     material_3d::<crate::shell::ShellMaterial>(&mut gates);
     material_3d::<crate::scene_fx::RefractionMaterial>(&mut gates);
     material_3d::<crate::glow_shell::GlowMaterial>(&mut gates);
@@ -489,10 +503,17 @@ impl Plugin for ExtractGatesPlugin {
         if std::env::var("KJK_EXTRACT_GATES").is_ok_and(|value| value == "off") {
             return;
         }
+        let added = app
+            .world_mut()
+            .remove_resource::<SystemMaterials>()
+            .unwrap_or_default();
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         let mut gates = gates();
+        for gate in added.0 {
+            gate(&mut gates);
+        }
         render.init_resource::<ExtractGates>();
         render.configure_sets(
             ExtractSchedule,
