@@ -21,13 +21,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use asset_odyssey::model::ModelIr;
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use console::{DumpDue, DumpFacts};
 
 use crate::lifecycle::ModuleResolver;
+use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::play::{Dressed, Redressed, Wear};
-use crate::scene::{ModelAssets, SceneContent, SceneRoot, Spawner};
+use crate::scene::{SceneContent, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 
 /// What the wardrobe dresses with.
@@ -161,12 +163,32 @@ impl Wardrobe {
 /// the snapshot gives them start loading it; those loaded are spawned (see
 /// the module documentation).
 #[allow(clippy::too_many_arguments)]
-pub fn dress(
+pub fn dress<H: RenderHub>(
+    wardrobe: ResMut<Wardrobe>,
+    presented: Res<PresentedSnapshot>,
+    scene: (Res<SceneSwap>, ResMut<SceneContent>),
+    roots: Query<Entity, With<SceneRoot>>,
+    mut models: StaticSystemParam<H::Models>,
+    commands: Commands,
+    dump: (ResMut<DumpFacts>, Res<DumpDue>),
+    hides: (
+        Option<Res<crate::settings::Settings>>,
+        Res<crate::headgear::TalkHides>,
+    ),
+) {
+    let models = H::Models::models(&mut models);
+    dress_with(
+        wardrobe, presented, scene, roots, models, commands, dump, hides,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dress_with(
     mut wardrobe: ResMut<Wardrobe>,
     presented: Res<PresentedSnapshot>,
     (swap, mut content): (Res<SceneSwap>, ResMut<SceneContent>),
     roots: Query<Entity, With<SceneRoot>>,
-    mut assets: ModelAssets,
+    models: &mut dyn SpawnModels,
     mut commands: Commands,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (settings, talk): (
@@ -228,7 +250,7 @@ pub fn dress(
                     let body = spawn(
                         (seat, &wear, read),
                         (&wardrobe.setup, scene, root),
-                        (&mut assets, &mut commands),
+                        (models, &mut commands),
                     );
                     wardrobe.dressings += 1;
                     wardrobe.done.push(Redress {
@@ -259,7 +281,7 @@ pub fn dress(
 fn spawn(
     (seat, wear, read): (u8, &Wear, Dressed),
     (setup, scene, root): (&Setup, &mut crate::viewer::LoadedScene, Entity),
-    (assets, commands): (&mut ModelAssets, &mut Commands),
+    (spawning, commands): (&mut dyn SpawnModels, &mut Commands),
 ) -> Redress {
     let Dressed {
         mut models,
@@ -281,14 +303,15 @@ fn spawn(
             }
             placed
         }));
-    let (images, mut stores) = assets.split();
-    let mut spawner = Spawner::sharing(&textures, scene.area_light(), images, &scene.images);
-    spawner.bakes = true;
+    let batch = Batch {
+        bakes: true,
+        ..Batch::default()
+    };
+    let mut spawner = spawning.spawner((&textures, Some(&scene.images)), scene.area_light(), batch);
     let mut nodes = Vec::new();
     for n in first..scene.models.len() {
         let (_, its) = spawner.placed(
             commands,
-            &mut stores,
             (&scene.models[n], n, !scene.lit),
             (root, &nodes, first),
         );

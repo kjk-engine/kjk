@@ -1264,7 +1264,7 @@ const PULSE_FADE: f32 = 0.35;
 ///
 /// - Vanilla is the games' combat reticle alone (`interaction_reticle`).
 /// - Glow has no reticle: the game paints a red glow round the enemy's
-///   outline in its place (`game::target_glow`) and gives no reticle.
+///   outline in its place (`game_effects::target_glow`) and gives no reticle.
 ///   One given anyway is drawn as Vanilla.
 /// - Dot, from `smooth` (the disc and ring textures, `icons::DISC` and
 ///   `icons::RING`), is a smooth dot of `DOT_RADIUS` in the interface colour
@@ -1322,7 +1322,7 @@ fn styled_quads(
     let scale = height / 1080.0;
     match reticle.style {
         // The game draws the Glow style as a glow round the enemy instead
-        // (`game::target_glow`), so this only meets it by mistake.
+        // (`game_effects::target_glow`), so this only meets it by mistake.
         ReticleStyle::Vanilla | ReticleStyle::Glow => {
             vec![interaction_reticle(frame, reticle, texture, additive)]
         }

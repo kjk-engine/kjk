@@ -83,7 +83,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use asset_odyssey::hooks;
-use asset_odyssey::texture::TextureIr;
+use asset_odyssey::texture::{Blending, TextureIr};
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task, block_on, poll_once};
 use sim::combat::Outcome;
@@ -93,13 +94,12 @@ use sim::{SimId, Snapshot};
 
 use crate::cast::BodyRoots;
 use crate::fx_model::{self, Drawing, Model, Spawned, Spawning};
-use crate::glow_shell::{Glow, GlowMaterial, SceneMeshes};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
-use crate::material::OdysseyMaterial;
 use crate::model_fx;
-use crate::scene::{ModelAssets, SceneContent, SceneModel, SceneRoot, Spawner};
+use crate::model_spawn::Batch;
+use crate::scene::{SceneContent, SceneModel, SceneRoot};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
 use asset_odyssey::sound::Group;
@@ -243,15 +243,21 @@ const SHELL_INNER_SHARE: f32 = 0.75;
 const SHELL_ROUND: f32 = 0.8;
 const SHELL_MIN_M: f32 = 1.0;
 
-pub struct ScriptFxPlugin;
+pub struct ScriptFxPlugin<H>(std::marker::PhantomData<fn() -> H>);
 
-impl Plugin for ScriptFxPlugin {
+impl<H> Default for ScriptFxPlugin<H> {
+    fn default() -> Self {
+        ScriptFxPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<H: crate::model_spawn::RenderHub> Plugin for ScriptFxPlugin<H> {
     fn build(&self, app: &mut App) {
         app.init_resource::<OwnScreen>()
             .init_resource::<HookVisuals>()
             .add_systems(
                 PostUpdate,
-                (spawn, draw, glow)
+                (spawn::<H>, draw::<H>, glow.in_set(GlowsPlaced))
                     .chain()
                     .run_if(resource_exists::<ScriptFx>)
                     .run_if(resource_exists::<PresentedSnapshot>)
@@ -445,16 +451,16 @@ impl Row {
 
 /// What a model's read gave: it and its textures, or nothing where the
 /// install lacks it.
-pub(crate) type Read = Option<(Arc<Model>, Arc<BTreeMap<String, TextureIr>>)>;
+pub type Read = Option<(Arc<Model>, Arc<BTreeMap<String, TextureIr>>)>;
 
-pub(crate) enum Loaded<T> {
+pub enum Loaded<T> {
     Loading(Task<T>),
     Ready(T),
 }
 
 impl<T> Loaded<T> {
     /// Ready once its task is done.
-    pub(crate) fn poll(&mut self) -> Option<&T> {
+    pub fn poll(&mut self) -> Option<&T> {
         if let Loaded::Loading(task) = self
             && let Some(done) = block_on(poll_once(task))
         {
@@ -613,14 +619,35 @@ struct LiveScreen {
     kept: Kept,
 }
 
-/// A glow on a character, from when to when (world ms).
-struct LiveGlow {
-    glow: Glow,
+/// What a glow looks like: a distortion, or a texture's frames blended as
+/// its TXI says. The glows' drawing (`script_glow_view`) draws either with
+/// `glow_shell::Glow`.
+pub enum GlowLook {
+    Distortion,
+    Texture(Blending, crate::scene::Frames),
+}
+
+/// A glow on a character, from when to when (world ms). The glows' drawing
+/// covers the meshes under `root` with it, plays it `seconds` into it, and
+/// writes back how many shells it put on, for the dump.
+pub struct LiveGlow {
+    /// Unique among the glows of one `ScriptFx`.
+    pub id: u64,
+    pub look: GlowLook,
     on: SimId,
     since: u64,
     until: u64,
     kept: Kept,
+    /// The root of its object's drawn model, when the object is drawn.
+    pub root: Option<Entity>,
+    pub seconds: f32,
+    pub shells: usize,
 }
+
+/// The system that says where each glow is drawn this frame
+/// (`LiveGlow::root`). The glows' drawing runs after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GlowsPlaced;
 
 /// A lasting effect's held sound: its name, where it stands, until when.
 struct Held {
@@ -706,11 +733,20 @@ pub struct ScriptFx {
     asked: Vec<Asked>,
     live: Vec<Live>,
     glows: Vec<LiveGlow>,
+    /// The id of the next glow.
+    next_glow: u64,
     screens: Vec<LiveScreen>,
     shake: Option<Shake>,
     held: Vec<Held>,
     /// The world time drawn last (ms).
     drawn_ms: Option<f64>,
+}
+
+impl ScriptFx {
+    /// The glows on characters and objects, for their drawing.
+    pub fn glows_mut(&mut self) -> &mut [LiveGlow] {
+        &mut self.glows
+    }
 }
 
 pub(crate) fn uninstall(world: &mut World) {
@@ -743,6 +779,7 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
         asked: Vec::new(),
         live: Vec::new(),
         glows: Vec::new(),
+        next_glow: 0,
         screens: Vec::new(),
         shake: None,
         held: Vec::new(),
@@ -1489,24 +1526,61 @@ fn asked_by_hand(
 /// sounds, and spawns each effect once its time has come and all of its
 /// are read.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn spawn(
+fn spawn<H: crate::model_spawn::RenderHub>(
+    view: ResMut<ScriptFx>,
+    presented: Res<PresentedSnapshot>,
+    swap: Res<SceneSwap>,
+    scene: Res<SceneContent>,
+    roots: Query<Entity, With<SceneRoot>>,
+    mut model_stores: StaticSystemParam<H::Models>,
+    added_forget_hazes_cues: (
+        ResMut<Added>,
+        ResMut<Forget>,
+        ResMut<Assets<HeatHazeMaterial>>,
+        ResMut<Cues>,
+    ),
+    hitboxes_ambience: (Res<crate::cast::Hitboxes>, Res<crate::ambience::Ambience>),
+    bodies_made_children_placed_globals: (
+        Option<Res<BodyRoots>>,
+        Option<Res<crate::made::Made>>,
+        Query<&Children>,
+        Query<(Entity, &SceneModel)>,
+        Query<&GlobalTransform>,
+    ),
+    requested_hooked: (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
+    commands: Commands,
+) {
+    let model_stores = <H::Models as crate::model_spawn::ModelsParam>::models(&mut model_stores);
+    spawn_with(
+        view,
+        presented,
+        swap,
+        scene,
+        roots,
+        model_stores,
+        added_forget_hazes_cues,
+        hitboxes_ambience,
+        bodies_made_children_placed_globals,
+        requested_hooked,
+        commands,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn spawn_with(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     scene: Res<SceneContent>,
     roots: Query<Entity, With<SceneRoot>>,
-    mut assets: ModelAssets,
+    model_stores: &mut dyn crate::model_spawn::SpawnModels,
     (mut added, mut forget, mut hazes, mut cues): (
         ResMut<Added>,
         ResMut<Forget>,
         ResMut<Assets<HeatHazeMaterial>>,
         ResMut<Cues>,
     ),
-    (mut glow_materials, hitboxes, ambience): (
-        ResMut<Assets<GlowMaterial>>,
-        Res<crate::cast::Hitboxes>,
-        Res<crate::ambience::Ambience>,
-    ),
+    (hitboxes, ambience): (Res<crate::cast::Hitboxes>, Res<crate::ambience::Ambience>),
     (bodies, made, children, placed, globals): (
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
@@ -1533,9 +1607,7 @@ fn spawn(
         view.seen_on_objects.clear();
         view.asked.clear();
         view.live.clear();
-        for glow in view.glows.drain(..) {
-            glow.glow.remove(&mut commands);
-        }
+        view.glows.clear();
         view.textures.clear();
         view.glow_images.clear();
         view.screens.clear();
@@ -1714,12 +1786,17 @@ fn spawn(
                 } else {
                     asked.until.unwrap_or(impact_end)
                 };
+                view.next_glow += 1;
                 view.glows.push(LiveGlow {
-                    glow: Glow::distortion(&mut glow_materials),
+                    id: view.next_glow,
+                    look: GlowLook::Distortion,
                     on,
                     since: asked.since,
                     until,
                     kept: asked.kept,
+                    root: None,
+                    seconds: 0.0,
+                    shells: 0,
                 });
             }
             let screens = [
@@ -1748,14 +1825,21 @@ fn spawn(
                     let frames = view
                         .glow_images
                         .entry(name.clone())
-                        .or_insert_with(|| Glow::images(texture, assets.split().0))
+                        .or_insert_with(|| {
+                            crate::scene::texture_frames(texture, model_stores.images())
+                        })
                         .clone();
+                    view.next_glow += 1;
                     view.glows.push(LiveGlow {
-                        glow: Glow::new(texture, frames, &mut glow_materials),
+                        id: view.next_glow,
+                        look: GlowLook::Texture(texture.facts.blending, frames),
                         on,
                         since: asked.since,
                         until,
                         kept,
+                        root: None,
+                        seconds: 0.0,
+                        shells: 0,
                     });
                 }
             }
@@ -1843,13 +1927,14 @@ fn spawn(
                 .and_then(|id| on(id, Node::Impact))
                 .map(|(entity, _)| entity);
             let aims = height(target, Node::Impact);
-            let (images, stores) = assets.split();
             let mut spawning = Spawning {
-                spawner: Spawner::sharing(textures, scene.0.area_light(), images, &scene.0.images),
-                stores,
+                spawner: model_stores.spawner(
+                    (textures, Some(&scene.0.images)),
+                    scene.0.area_light(),
+                    Batch::default(),
+                ),
                 hazes: &mut hazes,
                 textures,
-                area: scene.0.area_light(),
                 lit: scene.0.lit,
                 root: hooked.map_or(root, |(entity, _)| entity),
                 seed: u32::from(asked.since as u16) | 1,
@@ -1997,10 +2082,51 @@ type SceneCameraView<'w, 's> = Query<
 /// their emitters; one done (ended, its clips over, its particles gone, or
 /// `LIFE_MS` past its end) goes.
 #[allow(clippy::too_many_arguments)]
-fn draw(
+fn draw<H: crate::model_spawn::RenderHub>(
+    view: ResMut<ScriptFx>,
+    presented: Res<PresentedSnapshot>,
+    posing: ParamSet<(Query<&mut Transform>, Drawing)>,
+    mut looks: StaticSystemParam<H::Looks>,
+    cameras_globals: (SceneCameraView, Query<&GlobalTransform>),
+    facts_dump_due: (ResMut<console::DumpFacts>, Res<console::DumpDue>),
+    loops_carried_ambience: (
+        ResMut<Loops>,
+        ResMut<crate::scene::CarriedLights>,
+        Res<crate::ambience::Ambience>,
+    ),
+    swap_hitboxes_doors_own: (
+        Res<SceneSwap>,
+        Res<crate::cast::Hitboxes>,
+        Res<crate::sim_host::PresentedDoors>,
+        Option<Res<OwnSeat>>,
+    ),
+    lighting_room_light: (
+        Option<Res<crate::rolloff::LightingMode>>,
+        crate::particle_light::ParticleLight,
+    ),
+    commands: Commands,
+) {
+    let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
+    draw_with(
+        view,
+        presented,
+        posing,
+        looks,
+        cameras_globals,
+        facts_dump_due,
+        loops_carried_ambience,
+        swap_hitboxes_doors_own,
+        lighting_room_light,
+        commands,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_with(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
+    looks: &mut dyn crate::model_fx::FxLooks,
     (cameras, globals): (SceneCameraView, Query<&GlobalTransform>),
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
     (mut loops, mut carried, ambience): (
@@ -2068,7 +2194,7 @@ fn draw(
                 })).collect::<Vec<_>>(),
                 "held": view.held.iter().map(|held| held.name.clone()).collect::<Vec<_>>(),
                 // Each glow: on whom, until when, its shells.
-                "glows": view.glows.iter().map(|live| (live.on.0, live.until, live.glow.shells()))
+                "glows": view.glows.iter().map(|live| (live.on.0, live.until, live.shells))
                     .collect::<Vec<_>>(),
                 "textures": view.textures.keys().collect::<Vec<_>>(),
                 "models": view.models.keys().collect::<Vec<_>>(),
@@ -2209,9 +2335,9 @@ fn draw(
     // light the rooms' baked surfaces take.
     let kind = |ambient_only: bool, dynamic_type: u32| {
         if enhanced {
-            crate::material::fight_kind(ambient_only)
+            crate::lights::fight_kind(ambient_only)
         } else {
-            crate::material::lamp_kind(ambient_only, dynamic_type)
+            crate::lights::lamp_kind(ambient_only, dynamic_type)
         }
     };
     let lamps: Vec<Lamp> = view
@@ -2235,7 +2361,7 @@ fn draw(
         .into_iter()
         .map(|index| &view.live[index])
         .collect();
-    let lit: Vec<crate::material::GpuLight> = {
+    let lit: Vec<crate::lights::GpuLight> = {
         let transforms = posing.p0();
         lights
             .iter()
@@ -2247,7 +2373,7 @@ fn draw(
                     let local = crate::scene::to_mat4(&ir.nodes[light.node].world)
                         .transform_point3(Vec3::ZERO);
                     let position = crate::scene::game_to_bevy() * root.transform_point(local);
-                    crate::material::GpuLight {
+                    crate::lights::GpuLight {
                         position_radius: position.extend(light.radius),
                         color_multiplier: Vec3::from_array(light.color).extend(light.multiplier),
                         kind: kind(light.ambient_only, light.dynamic_type),
@@ -2330,7 +2456,7 @@ fn draw(
             if let Ok(mut visibility) = drawing.visibility.get_mut(live.spawned.root) {
                 visibility.set_if_neq(shown);
             }
-            let mut begun = drawing.begin_effects(&mut live.spawned, (now_ms, dt));
+            let mut begun = drawing.begin_effects(&mut *looks, &mut live.spawned, (now_ms, dt));
             // Another character's bubble, or one the camera no longer
             // follows, is drawn as KOTOR draws it. A bubble the camera stays
             // far outside of keeps its own material, drawn from the front.
@@ -2342,7 +2468,7 @@ fn draw(
                 ),
             };
             if let Some(sides) = sides {
-                live.sides = match drawing.sides(begun.spawned(), first, sides) {
+                live.sides = match drawing.sides(&mut *looks, begun.spawned(), first, sides) {
                     fx_model::SidesSet::Waiting => live.sides,
                     fx_model::SidesSet::Partly => Sides::Own { set: None },
                     fx_model::SidesSet::All => Sides::Own { set: Some(sides) },
@@ -2387,7 +2513,7 @@ fn draw(
         step_queued(&queue);
     });
     for begun in begun {
-        drawing.finish_effects(begun);
+        drawing.finish_effects(&mut *looks, begun);
     }
     view.live.retain(|live| {
         let end = live.until.map_or(live.since, |until| until.max(live.since)) as f64;
@@ -2406,9 +2532,9 @@ fn draw(
     });
 }
 
-/// Covers each glowing creature, door, or placeable's meshes with its glow's
-/// shells and plays its texture; a glow ended, or whose object is gone, takes
-/// them off.
+/// Finds the drawn model of each glowing creature, door, or placeable, and
+/// how far into its glow it is; a glow ended, or whose object is gone, is
+/// dropped (`script_glow_view` draws them).
 #[allow(clippy::too_many_arguments)]
 fn glow(
     mut view: ResMut<ScriptFx>,
@@ -2418,10 +2544,8 @@ fn glow(
         Option<Res<crate::made::Made>>,
         Res<SceneContent>,
     ),
-    (children, placed, meshes): (Query<&Children>, Query<(Entity, &SceneModel)>, SceneMeshes),
-    (odyssey, mut materials): (Res<Assets<OdysseyMaterial>>, ResMut<Assets<GlowMaterial>>),
+    placed: Query<(Entity, &SceneModel)>,
     (own, mut screen): (Option<Res<OwnSeat>>, ResMut<OwnScreen>),
-    mut commands: Commands,
 ) {
     let current = presented.0.current();
     let now = current.time_ms;
@@ -2450,31 +2574,19 @@ fn glow(
     if screen.widen != widen || screen.blur != blur || screen.shake != shake {
         *screen = OwnScreen { widen, blur, shake };
     }
-    view.glows.retain_mut(|live| {
-        if now >= live.until || current.get(live.on).is_none() {
-            live.glow.remove(&mut commands);
-            return false;
-        }
-        let Some(root) = object_root(
+    view.glows
+        .retain(|live| now < live.until && current.get(live.on).is_some());
+    for live in &mut view.glows {
+        live.root = object_root(
             current,
             live.on,
             roots.as_deref(),
             made.as_deref(),
             &placed,
             &scene,
-        ) else {
-            return true;
-        };
-        live.glow.cover(
-            root,
-            (&children, &meshes),
-            (&odyssey, &mut materials),
-            &mut commands,
         );
-        let seconds = now.saturating_sub(live.since) as f32 / 1000.0;
-        live.glow.play(seconds, &mut materials);
-        true
-    });
+        live.seconds = now.saturating_sub(live.since) as f32 / 1000.0;
+    }
 }
 
 /// A bubble round a character: a model whose meshes make one round, closed
@@ -2509,7 +2621,7 @@ impl Shell {
 
     /// What its front faces' and its back faces' alpha are multiplied by
     /// with the camera `distance` metres from its centre
-    /// (`material::GpuAnimated::sides`).
+    /// (`game_render::material::GpuAnimated::sides`).
     fn sides(self, distance: f32) -> (f32, f32) {
         let t = ((self.radius + SHELL_FADE_M - distance) / SHELL_FADE_M).clamp(0.0, 1.0);
         let inside = t * t * (3.0 - 2.0 * t);
@@ -2634,8 +2746,8 @@ fn lit_copies(lamps: &[Lamp]) -> Vec<usize> {
 
 /// A visual's glow (`fx_model::Spawned::glow`: its colour and how much of
 /// it there is) at `at` (Bevy's space) as a fight's light (`GLOW_*`).
-fn glow_light(at: Vec3, colour: Vec3, weight: f32) -> crate::material::GpuLight {
-    use crate::material::{GpuLight, fight_kind};
+fn glow_light(at: Vec3, colour: Vec3, weight: f32) -> crate::lights::GpuLight {
+    use crate::lights::{GpuLight, fight_kind};
     let share = (weight / GLOW_FULL).min(1.0);
     GpuLight {
         position_radius: at.extend(GLOW_RADIUS),

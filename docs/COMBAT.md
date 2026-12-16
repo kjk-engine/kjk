@@ -1901,7 +1901,7 @@ weapons and lit blades (`characters.roster`), `blade_ends` the blades
 drawn.
 
 A blade is drawn as two tubes of glowing haze around the blade's line
-(`game::saber_capsule`): a thin core and a wide glow. For each pixel, the
+(`game_render::saber_capsule`): a thin core and a wide glow. For each pixel, the
 shader steps the eye's ray through each tube and adds up its density. The
 core's density is JA's core texture by the distance from the blade's line,
 and the glow's is JA's glow texture. Seen from the side, this adds up to

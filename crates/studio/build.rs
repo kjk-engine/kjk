@@ -1,10 +1,11 @@
 #[path = "../launcher/stamp.rs"]
 mod stamp;
 
-/// Stamps the release Studio is from (`KJK_VERSION`) and its commit
-/// (`KJK_GIT_SHA`). Studio runs the game through `kjk_game` without the
-/// launcher, so `main.rs` hands this stamp to the game at startup. Crash
-/// reports and run manifests written by Studio then name the real release.
+/// Stamps the commit into the program `kjk-studio` as `KJK_GIT_SHA`, and the
+/// release as `KJK_VERSION` (`stamp.rs`). The program hands the stamp to
+/// its library (`kjk_studio::run`). The stamp is taken here, because only
+/// the program's package reaches every crate that the program is built
+/// from, the rendering systems in crates of their own among them.
 fn main() {
     stamp::git_sha("studio", &[]);
 }

@@ -583,7 +583,7 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
 pub(crate) const QUARTER_CHECKER_MIN_PIXELS: u64 = 3840 * 1600;
 
 /// Whether a view traces one pixel of each 2 by 2 quad.
-pub(crate) fn use_quarter_checker(drawn_size: UVec2, jitter: bool, ss_opt: bool) -> bool {
+pub fn use_quarter_checker(drawn_size: UVec2, jitter: bool, ss_opt: bool) -> bool {
     ss_opt
         && jitter
         && u64::from(drawn_size.x) * u64::from(drawn_size.y) >= QUARTER_CHECKER_MIN_PIXELS
@@ -677,7 +677,7 @@ fn occlude(
         Option<&MainPassResolutionOverride>,
     )>,
     pipelines: Option<Res<Pipelines>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     ran: Res<Ran>,
     mut ctx: RenderContext,

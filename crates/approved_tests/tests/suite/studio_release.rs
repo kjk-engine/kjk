@@ -128,7 +128,7 @@ fn studio_notice_appends_line_md_with_existing_mit_and_crlf() {
         "Unrelated MIT Asset\n\nPermission is hereby granted, free of charge, to any person...\n",
     )
     .expect("write synthetic NOTICE");
-    let icons_dir = root.join("crates/studio/icons");
+    let icons_dir = root.join("crates/kjk_studio/icons");
     std::fs::create_dir_all(&icons_dir).expect("create icons dir");
     std::fs::write(
         icons_dir.join("LICENSE.md"),

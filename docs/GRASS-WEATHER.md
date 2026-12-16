@@ -1,4 +1,4 @@
-# Grass and weather (`game::grass`, `game::weather`)
+# Grass and weather (`game::grass`, `game_render::weather`)
 
 Both are view layers: the sim knows nothing of them, so the sim hash does
 not move and each co-op peer draws its own. Their values come from the games'

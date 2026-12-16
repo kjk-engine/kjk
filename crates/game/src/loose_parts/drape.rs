@@ -63,13 +63,13 @@ impl Draped {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct Draping {
+pub struct Draping {
     draped: HashMap<Entity, Draped>,
 }
 
 impl Draping {
     /// The first sway slot and latest Bevy-world positions of a draped mesh entity.
-    pub(crate) fn world_places_of(&self, entity: Entity) -> Option<(u32, &[Vec3])> {
+    pub fn world_places_of(&self, entity: Entity) -> Option<(u32, &[Vec3])> {
         for draped in self.draped.values() {
             for (sheet, swapped) in draped.swapped.iter().enumerate() {
                 if let Some(swapped) = swapped
@@ -86,7 +86,7 @@ impl Draping {
     /// calling `undrape` (which would overwrite the freshly sliced meshes on
     /// the same frame). Returns `(mesh_entity, original_whole_handle,
     /// first_sway_slot, latest_bevy_world_positions)` for each draped mesh.
-    pub(crate) fn detach_for_sever(
+    pub fn detach_for_sever(
         &mut self,
         root: Entity,
     ) -> Vec<(Entity, Handle<Mesh>, u32, Vec<Vec3>)> {
@@ -107,7 +107,7 @@ impl Draping {
     }
 
     /// Whether `entity` is currently draped with swapped mesh asset `mesh_id`.
-    pub(crate) fn is_draped_mesh(&self, entity: Entity, mesh_id: AssetId<Mesh>) -> bool {
+    pub fn is_draped_mesh(&self, entity: Entity, mesh_id: AssetId<Mesh>) -> bool {
         self.draped.values().any(|draped| {
             draped.swapped.iter().flatten().any(|swapped| {
                 swapped

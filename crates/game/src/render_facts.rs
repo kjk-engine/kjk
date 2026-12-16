@@ -27,7 +27,7 @@ pub const FRAMES: usize = 8;
 /// One number the ring keeps for each frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fact {
-    /// The lights in the light list (`material::LightList`).
+    /// The lights in the light list (`crate::lights::LightList`).
     Lights,
     /// The characters that cast shadows (`shadows::ShadowList::count`).
     Casters,

@@ -614,7 +614,7 @@ fn ask(
 /// `screenshots`.
 fn screenshots() -> PathBuf {
     crate::settings::folder().map_or_else(
-        || crate::runtime::artifacts().join("screenshots"),
+        || crate::run_files::artifacts().join("screenshots"),
         |folder| folder.join("screenshots"),
     )
 }
@@ -841,7 +841,7 @@ fn make(world: &mut World) {
         warn!(target: "report", ?dropped, "left out of the report to fit");
     }
     let reports = crate::settings::folder().map_or_else(
-        || crate::runtime::artifacts().join("reports"),
+        || crate::run_files::artifacts().join("reports"),
         |folder| folder.join("reports"),
     );
     // Only a player's game opens anything on the desktop.

@@ -348,7 +348,7 @@ fn driver_times() -> Option<(f32, f32)> {
 
 /// Registers the low latency device extensions with Bevy's raw Vulkan
 /// start, before the render device is made (`runtime`).
-pub(crate) fn configure_device(app: &mut App) {
+pub fn configure_device(app: &mut App) {
     #[cfg(any(windows, target_os = "linux"))]
     vulkan::configure_device(app);
     #[cfg(not(any(windows, target_os = "linux")))]

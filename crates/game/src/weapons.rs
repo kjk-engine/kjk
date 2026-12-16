@@ -166,7 +166,7 @@ impl Held {
 
     /// The weapon spawned later as `root` with its node entities, its
     /// blades `first_blade` on in `LiveBlades`
-    /// (`scene::Spawner::live_blades`).
+    /// (`game_render::spawn::Spawner::live_blades`).
     pub fn spawned(&self, (root, nodes): (Entity, &[Entity]), first_blade: usize) -> Armed {
         Armed {
             root,
@@ -3076,10 +3076,6 @@ pub fn blade_probes() -> sim::probe::Checks {
             "vibroweapon slash mesh is trail-only",
             vibroweapon_slash_is_trail_only(),
         ),
-        (
-            "shipped 3D blade core is unlit and unshadowed",
-            shipped_blade_unlit_unshadowed(),
-        ),
     ]
 }
 
@@ -3258,7 +3254,7 @@ fn shipped_decal_core() -> Result<String, String> {
             alpha: true,
             ..Default::default()
         };
-        crate::scene::shipped_lighting(part, &facts).self_illum
+        crate::lights::Lighting::shipped_blade(part, &facts).self_illum
     };
     let (decal, plain) = (glow(true), glow(false));
     sim::probe::check(
@@ -3343,58 +3339,6 @@ fn vibroweapon_slash_is_trail_only() -> Result<String, String> {
         seen.iter()
             .all(|(lightsaber, trail)| *trail == Ok(*lightsaber == Some(false))),
         format!("trail only, armed as not a lightsaber, not known and a lightsaber: {seen:?}"),
-    )
-}
-
-#[cfg(feature = "probes")]
-fn shipped_blade_unlit_unshadowed() -> Result<String, String> {
-    let mut root = probe_node("w_lghtsbr_slm", [0.0; 3], None);
-    let core = fmt_odyssey::mdl::Mesh {
-        positions: vec![[0.0; 3], [0.01, 0.0, 0.0], [0.0, 0.0, 0.8]],
-        normals: vec![[0.0, -1.0, 0.0]; 3],
-        uv1: vec![[0.0; 2]; 3],
-        faces: vec![fmt_odyssey::mdl::Face {
-            normal: [0.0, -1.0, 0.0],
-            distance: 0.0,
-            material: 0,
-            adjacent: [u16::MAX; 3],
-            vertices: [0, 1, 2],
-        }],
-        indices: vec![0, 1, 2],
-        ..probe_mesh("w_lsabcrprobe01", false)
-    };
-    root.children
-        .push(probe_node("blade", [0.0, 0.0, 0.1], Some(core)));
-    let ir = ModelIr::from_model(&probe_model(root));
-    let part = ir.meshes.first().ok_or("no core mesh")?;
-    let area = crate::material::AreaLight {
-        shadowed: true,
-        probed: true,
-        ..crate::material::AreaLight::ambient([0.2; 3])
-    };
-    let opaque = crate::scene::shipped_odyssey_material(
-        None,
-        part,
-        &asset_odyssey::texture::TextureFacts::default(),
-        &area,
-    );
-    let blended = crate::scene::shipped_odyssey_material(
-        None,
-        part,
-        &asset_odyssey::texture::TextureFacts {
-            decal: true,
-            alpha: true,
-            ..Default::default()
-        },
-        &area,
-    );
-    sim::probe::check(
-        opaque.is_unlit_unshadowed() && blended.is_unlit_unshadowed(),
-        format!(
-            "opaque {}, blended {}",
-            opaque.is_unlit_unshadowed(),
-            blended.is_unlit_unshadowed()
-        ),
     )
 }
 

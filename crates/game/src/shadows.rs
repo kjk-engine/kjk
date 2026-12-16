@@ -29,11 +29,111 @@ use std::collections::HashMap;
 
 use bevy::asset::uuid_handle;
 use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::mesh::MeshVertexAttribute;
 use bevy::prelude::*;
-use bevy::render::render_resource::ShaderType;
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::render_resource::{ShaderType, VertexFormat};
 use bevy::render::storage::ShaderBuffer;
 
-use crate::material::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_SOURCE_ROOM_ANIMATED};
+use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_SOURCE_ROOM_ANIMATED};
+
+// The tiles' atlas, as the plan below and the tile pass (`shadow_tiles`)
+// both lay it out.
+
+/// How many texels a side each layer of the default atlas has.
+pub const ATLAS_SIZE: u32 = 2048;
+
+/// How many texels a side a character's tile has in the default atlas.
+pub const TILE_SIZE: u32 = 256;
+
+/// VRAM-tiered configuration for the shadow tile atlas (`shadow_tiles::ATLAS`).
+#[derive(Resource, ExtractResource, Clone, Copy, Debug, PartialEq, Eq)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct ShadowAtlasConfig {
+    pub atlas_size: u32,
+    pub tile_size: u32,
+    pub least_kept: u32,
+    pub most_kept: u32,
+}
+
+impl Default for ShadowAtlasConfig {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl ShadowAtlasConfig {
+    pub fn high_tier() -> Self {
+        Self {
+            atlas_size: 2048,
+            tile_size: 256,
+            least_kept: 64,
+            most_kept: 256,
+        }
+    }
+
+    pub fn low_vram_tier() -> Self {
+        Self {
+            atlas_size: 1024,
+            tile_size: 128,
+            least_kept: 32,
+            most_kept: 128,
+        }
+    }
+
+    pub fn from_env() -> Self {
+        let low_vram = std::env::var("KJK_LOW_VRAM").as_deref() == Ok("1")
+            || std::env::var("KJK_SHADOW_ATLAS_SIZE").as_deref() == Ok("1024");
+        if low_vram {
+            Self::low_vram_tier()
+        } else {
+            Self::high_tier()
+        }
+    }
+
+    pub fn atlas_bytes(self) -> u64 {
+        // Depth16Unorm (2 bytes/texel) * 2 array layers.
+        u64::from(self.atlas_size) * u64::from(self.atlas_size) * 4
+    }
+}
+
+/// The atlas's layer of the characters' tiles, drawn every frame.
+pub const CHARACTERS_LAYER: u32 = 0;
+/// The atlas's layer of the placeables' kept tiles.
+pub const KEPT_LAYER: u32 = 1;
+
+/// Where character tile `slot` lies in the atlas for `cfg`: x and y its
+/// corner, z and w its size, in texels. The slots fill the layer row by row.
+pub fn slot_rect_for(slot: usize, cfg: ShadowAtlasConfig) -> UVec4 {
+    let across = (cfg.atlas_size / cfg.tile_size).max(1) as usize;
+    let (column, row) = ((slot % across) as u32, (slot / across) as u32);
+    UVec4::new(
+        column * cfg.tile_size,
+        row * cfg.tile_size,
+        cfg.tile_size,
+        cfg.tile_size,
+    )
+}
+
+/// Each character's meshes with no skin, by its model, as one sphere in
+/// Bevy world space (xyz its centre, w its radius). Those are what it holds
+/// and wears on its bones: a rifle, a hilt, a helmet. Its capsules hold its
+/// body, but not these, so its tiles are fitted to both
+/// (`upload`). A robe is skinned, and `HEM` holds its hem.
+#[derive(Resource, Default)]
+pub struct HeldReach(pub bevy::platform::collections::HashMap<usize, Vec4>);
+
+/// How far a skinned robe's hem reaches past the capsules (metres).
+pub const HEM: f32 = 0.15;
+
+/// A shadow mesh's vertex as its second, third and fourth joints place it.
+/// `Mesh::ATTRIBUTE_POSITION` holds it as its first joint places it.
+pub const PLACE_1: MeshVertexAttribute =
+    MeshVertexAttribute::new("ShadowPlace1", 988_540_931, VertexFormat::Float32x3);
+pub const PLACE_2: MeshVertexAttribute =
+    MeshVertexAttribute::new("ShadowPlace2", 988_540_932, VertexFormat::Float32x3);
+pub const PLACE_3: MeshVertexAttribute =
+    MeshVertexAttribute::new("ShadowPlace3", 988_540_933, VertexFormat::Float32x3);
 
 /// The shadows' list, which every Odyssey material reads.
 pub const AREA_SHADOWS: Handle<ShaderBuffer> = uuid_handle!("3c8f1d27-94b6-4e0a-b5d3-6a2e7f90c41b");
@@ -48,7 +148,7 @@ pub const CAPSULES: usize = 512;
 
 /// A light this wide (metres) is the area's sun. It is far off and over all
 /// of the area (Taris's is 800 wide, some 290 m above the streets).
-pub(crate) const SUN_RADIUS: f32 = 100.0;
+pub const SUN_RADIUS: f32 = 100.0;
 
 /// How far a character or a light moves (metres) before the test of
 /// whether the light sees the character is made again.
@@ -108,10 +208,10 @@ const BOXY_FILL: f32 = 0.7;
 const FILL_GRID: usize = 16;
 
 /// A mesh's `MeshTag` with this bit set carries the model it is part of
-/// in the other bits (`scene::owner_tag`). A character's capsules and a
+/// in the other bits (`game_render::spawn::owner_tag`). A character's capsules and a
 /// placeable's box cast no shadow on the meshes of their own model. A room
 /// mesh's tag is its room's index plus 1, without this bit.
-pub(crate) const OWNER_TAG: u32 = 1 << 31;
+pub const OWNER_TAG: u32 = 1 << 31;
 
 /// How far past a character's sphere its shadow is traced (metres,
 /// `odyssey_casters.wesl`'s `SHADOW_REACH`), and past a box's (`BOX_REACH`).
@@ -181,7 +281,7 @@ pub struct GpuTile {
     pub rect: Vec4,
     /// x is how wide the tile is at the caster's centre (metres). y is how
     /// wide one of its texels is, as a share of the atlas. z is the atlas's
-    /// layer (`shadow_tiles::CHARACTERS_LAYER` or `KEPT_LAYER`).
+    /// layer (`CHARACTERS_LAYER` or `KEPT_LAYER`).
     pub span: Vec4,
     /// The depth range's near and far ends, as distances from the light
     /// (metres), 1 for the sun's flat projection or 0 for a lamp's, and the
@@ -253,7 +353,7 @@ const KEPT_LAMPS: usize = 2;
 
 /// The most kept tiles of one placeable (`ShadowList::near_boxes`'s w
 /// holds the lights of 3).
-pub(crate) const KEPT_LIGHTS: usize = 3;
+pub const KEPT_LIGHTS: usize = 3;
 
 /// A kept tile's texels a side for each metre of its placeable's radius,
 /// before it is rounded up to a power of two between `ShadowAtlasConfig::least_kept`
@@ -559,7 +659,7 @@ impl ShadowSettings {
     }
 
     /// What the frame draws. While the acceleration structures are traced
-    /// (`traced`, `ray_structures::RayQueries`), that is Ultra, also when
+    /// (`traced`, `crate::render_options::RayQueries`), that is Ultra, also when
     /// `KJK_RAYS=on` asks for Ultra over another setting. Otherwise Ultra
     /// draws as High does, on a card without ray queries or under MSAA.
     pub fn drawn(self, traced: bool) -> ShadowSettings {
@@ -778,9 +878,9 @@ fn tiles_wanted() -> (bool, bool) {
 /// the light kinds' trial instead: the rooms keep half of their baked
 /// light, so a light added by `KJK_FOUND_LIGHTS` shows how it shines. `8`
 /// is the fitted lights' trial with a bake of their light in the rooms'
-/// lightmaps (`fitted_lights::baked_area`). `None` when the variable is not
+/// lightmaps (`crate::light_mode::baked_area`). `None` when the variable is not
 /// set: the fitted lights' mode and the area being drawn decide
-/// (`fitted_lights::trial_of_area`).
+/// (`crate::light_mode::trial_of_area`).
 struct ShadowDebug(Option<u32>);
 
 impl Default for ShadowDebug {
@@ -824,7 +924,7 @@ struct Traced {
 /// Tracks placeable look/animation mutations so Layer 1 kept shadow tiles and
 /// room occlusion queries invalidate cleanly when dynamic placeables change.
 #[derive(Resource, Default)]
-pub(crate) struct PlaceablePoseEpoch {
+pub struct PlaceablePoseEpoch {
     pub global: u64,
     /// Incremented only on discrete placeable state/look changes (`own_fx::look`),
     /// never on continuous looping ambient animations (`own_fx::pose`), so kept
@@ -835,7 +935,7 @@ pub(crate) struct PlaceablePoseEpoch {
 }
 
 impl PlaceablePoseEpoch {
-    pub(crate) fn note_changed(&mut self, model: usize, continuous: bool) {
+    pub fn note_changed(&mut self, model: usize, continuous: bool) {
         if continuous {
             let count = self.consecutive_moving.entry(model).or_insert(0);
             *count = count.saturating_add(1);
@@ -851,7 +951,7 @@ impl PlaceablePoseEpoch {
         *entry = entry.wrapping_add(1);
     }
 
-    pub(crate) fn note_idle(&mut self, model: usize) {
+    pub fn note_idle(&mut self, model: usize) {
         if let Some(count) = self.consecutive_moving.get_mut(&model) {
             if *count > 0 {
                 *count = 0;
@@ -1059,7 +1159,7 @@ fn bounds(capsules: &[(Vec3, Vec3, f32)]) -> (Vec3, f32) {
 
 /// The smallest sphere holding spheres `one` and `other` (xyz the centre,
 /// w the radius).
-pub(crate) fn spheres_joined(one: Vec4, other: Vec4) -> Vec4 {
+pub fn spheres_joined(one: Vec4, other: Vec4) -> Vec4 {
     let apart = one.truncate().distance(other.truncate());
     if apart + other.w <= one.w {
         return one;
@@ -1246,13 +1346,7 @@ fn gpu_tile_for(
 
 #[cfg(feature = "probes")]
 fn gpu_tile(view_proj: Mat4, rect: UVec4, shape: TileShape, layer: u32) -> GpuTile {
-    gpu_tile_for(
-        view_proj,
-        rect,
-        shape,
-        layer,
-        crate::shadow_tiles::ATLAS_SIZE,
-    )
+    gpu_tile_for(view_proj, rect, shape, layer, ATLAS_SIZE)
 }
 
 /// The light's view and projection for a tile of a caster in the sphere at
@@ -1447,9 +1541,9 @@ fn place_boxes(
         Res<ShadowSettings>,
         Res<Casters>,
         Res<PlaceablePoseEpoch>,
-        Res<crate::shadow_tiles::ShadowAtlasConfig>,
+        Res<ShadowAtlasConfig>,
     ),
-    rays: Option<Res<crate::ray_structures::RayQueries>>,
+    rays: Option<Res<crate::render_options::RayQueries>>,
     (mut boxes, mut kept): (ResMut<Boxes>, ResMut<KeptPlan>),
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut planned_for: Local<Option<(usize, bool, ShadowSettings, u64, u64, u32)>>,
@@ -1546,7 +1640,7 @@ fn place_boxes(
 }
 
 /// A kept tile's texels a side for a placeable of `radius` (metres).
-fn kept_size_for(radius: f32, cfg: crate::shadow_tiles::ShadowAtlasConfig) -> u32 {
+fn kept_size_for(radius: f32, cfg: ShadowAtlasConfig) -> u32 {
     ((radius * KEPT_TEXELS).ceil().max(1.0) as u32)
         .next_power_of_two()
         .clamp(cfg.least_kept, cfg.most_kept)
@@ -1590,7 +1684,7 @@ impl Packer {
 fn plan_kept(
     all: &[GpuLight],
     sight: Option<&Sight>,
-    cfg: crate::shadow_tiles::ShadowAtlasConfig,
+    cfg: ShadowAtlasConfig,
     boxes: &mut [(Entity, usize, GpuBox, [Option<usize>; 3])],
     list: &mut BoxList,
     plan: &mut Vec<PlannedTile>,
@@ -1616,13 +1710,8 @@ fn plan_kept(
                 break;
             };
             let rect = UVec4::new(corner.x, corner.y, size, size);
-            list.tiles[list.tile_count as usize] = gpu_tile_for(
-                view_proj,
-                rect,
-                shape,
-                crate::shadow_tiles::KEPT_LAYER,
-                cfg.atlas_size,
-            );
+            list.tiles[list.tile_count as usize] =
+                gpu_tile_for(view_proj, rect, shape, KEPT_LAYER, cfg.atlas_size);
             plan.push(PlannedTile {
                 model: boxes[index].1,
                 view_proj,
@@ -1710,15 +1799,12 @@ fn kept_lights(
 fn upload(
     (casters, boxes, mut plan): (Res<Casters>, Res<Boxes>, ResMut<TilePlan>),
     mut slots: ResMut<CasterSlots>,
-    (held, atlas_cfg): (
-        Res<crate::shadow_tiles::HeldReach>,
-        Res<crate::shadow_tiles::ShadowAtlasConfig>,
-    ),
+    (held, atlas_cfg): (Res<HeldReach>, Res<ShadowAtlasConfig>),
     scene_lights: Option<Res<crate::scene::SceneLights>>,
     area: Res<AreaLights>,
     (settings, rays): (
         Res<ShadowSettings>,
-        Option<Res<crate::ray_structures::RayQueries>>,
+        Option<Res<crate::render_options::RayQueries>>,
     ),
     cameras: Query<(&GlobalTransform, Option<&Frustum>), With<crate::scene::FlyCamera>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -1758,13 +1844,11 @@ fn upload(
         // Without `KJK_SHADOW_DEBUG`, the fitted lights' trial keeps half of
         // the baked light, and the fittings' own lights make up the rest.
         // `baked` is the same trial with the rooms' light baked, and `lamps`
-        // keeps none of it (`fitted_lights::trial_of_area`).
+        // keeps none of it (`crate::light_mode::trial_of_area`).
         debug: debug.0.unwrap_or_else(|| {
             scene
                 .as_ref()
-                .map_or(crate::fitted_lights::Mode::Off, |scene| {
-                    scene.0.lighting_mode
-                })
+                .map_or(crate::light_mode::Mode::Off, |scene| scene.0.lighting_mode)
                 .trial()
         }),
         low: u32::from(settings.low()),
@@ -1932,8 +2016,8 @@ fn upload(
                 .0
                 .get(&caster.model)
                 .filter(|_| !caster.limb)
-                .map_or(centre.extend(radius + crate::shadow_tiles::HEM), |&held| {
-                    spheres_joined(centre.extend(radius + crate::shadow_tiles::HEM), held)
+                .map_or(centre.extend(radius + HEM), |&held| {
+                    spheres_joined(centre.extend(radius + HEM), held)
                 });
         }
         if tiled {
@@ -1941,8 +2025,8 @@ fn upload(
                 .0
                 .get(&caster.model)
                 .filter(|_| !caster.limb)
-                .map_or(centre.extend(radius + crate::shadow_tiles::HEM), |&held| {
-                    spheres_joined(centre.extend(radius + crate::shadow_tiles::HEM), held)
+                .map_or(centre.extend(radius + HEM), |&held| {
+                    spheres_joined(centre.extend(radius + HEM), held)
                 });
             let (centre, radius) = (fitted.truncate(), fitted.w);
             let chosen = tile_lights(lights, bits, (centre, radius), (most_tiles, settings.low()));
@@ -1953,12 +2037,12 @@ fn upload(
                 }
                 let light_key = sticky_light_key(&lights[index], index);
                 let atlas_slot = sticky.take(caster.root, light_key).unwrap_or(slot);
-                let rect = crate::shadow_tiles::slot_rect_for(atlas_slot, *atlas_cfg);
+                let rect = slot_rect_for(atlas_slot, *atlas_cfg);
                 list.tiles[slot] = gpu_tile_for(
                     view_proj,
                     rect,
                     shape,
-                    crate::shadow_tiles::CHARACTERS_LAYER,
+                    CHARACTERS_LAYER,
                     atlas_cfg.atlas_size,
                 );
                 plan.0.push(PlannedTile {
@@ -2277,7 +2361,7 @@ pub fn surfaces(placed: &crate::viewer::Placed, to_bevy: Quat, frame: Mat4) -> V
 
 /// Where along `direction` from `origin` the ray meets `triangle`
 /// (Möller–Trumbore), on either face.
-pub(crate) fn ray_hit(origin: Vec3, direction: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
+pub fn ray_hit(origin: Vec3, direction: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
     let (ab, ac) = (*b - *a, *c - *a);
     let p = direction.cross(ac);
     let det = ab.dot(p);

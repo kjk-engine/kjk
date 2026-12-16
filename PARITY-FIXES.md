@@ -1498,7 +1498,7 @@ How a scripted shot reaches kjk's combat:
 5. The attacker's AI presses ATTACK in `minds::scene_attack` (`minds.rs` 3135-3201, the button at lines 3194-3199). It presses on only one step for each shot (line 3151). That step is the one whose time falls between the shot time and one step later. A shot that the script marks as a hit is aimed at the target's chest. The other shots are aimed past the shoulder (lines 3170-3191). `minds` stores the command at line 2279.
 6. `move_actors` reads that command back (`crates/sim/src/world/movement.rs` 784-796, and `crates/sim/src/world.rs` 1821-1837). When the ground movement is on, it calls `sanitize_ground_nav_command` on the command (`movement.rs` 828-830). That function clears ATTACK, ALT_ATTACK and SABER_STYLE, and the BLOCK, KICK, GRAB and FEAT flags (`crates/sim/src/world/ground_nav.rs` 655-659). `move_actors` is its only caller. The cleared command is stored at `movement.rs` 910.
 7. The firing step (`crates/sim/src/world/firing.rs`) fires only when ATTACK is pressed in that stored command (lines 443 and 458). It has no check of its own on the combat mode. So it never sees the press, and it spawns no `Missile`. A scene attacker would otherwise fire whether or not its gun's own refire time has passed (lines 432-442).
-8. If a missile were spawned, the view would draw it, as it draws every missile in the snapshot that comes from a blaster (`crates/game/src/combat_fx.rs` 939-986).
+8. If a missile were spawned, the view would draw it, as it draws every missile in the snapshot that comes from a blaster (`crates/game_effects/src/combat_fx.rs` 939-986).
 
 The check for a put-away gun (`firing.rs` 386-390) is not the cause. `weapon_away` is true only when the fighter has no target and its combat timer has run out (`crates/sim/src/combat/fighter.rs` 862-873). In a scene, `minds` already sets each shooter's target and combat timer from its queued attack (step 4), so `weapon_away` is false.
 
@@ -1758,7 +1758,7 @@ So this was an ordinary fight in the Classic mode, not a scripted scene.
 In the Classic mode, a blaster shot is drawn from the Classic mode's record of the exchange of blows, and that code never asks for the shot sound. I am sure of this, because the code shows it plainly.
 
 **How kjk plays blaster sounds.**
-- The shot sound is asked for in one place only, the function `flash` (`crates/game/src/combat_fx.rs` 1409-1436).
+- The shot sound is asked for in one place only, the function `flash` (`crates/game_effects/src/combat_fx.rs` 1409-1436).
   - It plays the weapon's `shotsound0` on the weapon sound channel. A Power Blast uses `shotsound1`.
   - It also queues the muzzle flash.
 - `flash` is called in two places.
@@ -1979,8 +1979,8 @@ The kjk code explains why both things happened at once.
 
 - `cull_rooms` picks the visible rooms in the Update schedule, from the camera's transform (`crates/game/src/scene.rs` lines 452, 4243 and 4267 to 4273). The dialogue camera is moved later, in PostUpdate, by `place_camera` (`crates/game/src/play_view.rs` lines 663 to 729 and 4677 to 4741). So on the frame of a cut, the rooms are still the ones for the previous frame's camera. The bridge room is hidden on that frame, and Carth, who is not culled by rooms, is drawn against black.
 - A placed camera line cuts to its camera at once (`play_view.rs` lines 3405 to 3442 and 4659 to 4671). The video effect turns on with the line (`crates/game/src/video_effect.rs` lines 112 to 161). So the first frame of the cut is also the first frame that needs the video effect pipeline.
-- Carth is now the character nearest the camera, so his dangly mesh enters the shadow tiles (`crates/game/src/shadow_tiles.rs` lines 1 to 40 and line 1640). That needs the DANGLY pipeline.
-- On macOS, Bevy compiles a missing pipeline on the render thread, and the picture stops while it does (`crates/game/src/warmup.rs` lines 1 to 7). The warm-up did not include these two pipelines, so the log names them with the `LATE_PIPELINE` message (`warmup.rs` line 111 and lines 991 to 1060).
+- Carth is now the character nearest the camera, so his dangly mesh enters the shadow tiles (`crates/game_render/src/shadow_tiles.rs` lines 1 to 40 and line 1640). That needs the DANGLY pipeline.
+- On macOS, Bevy compiles a missing pipeline on the render thread, and the picture stops while it does (`crates/game_render/src/warmup.rs` lines 1 to 7). The warm-up did not include these two pipelines, so the log names them with the `LATE_PIPELINE` message (`warmup.rs` line 111 and lines 991 to 1060).
 - The next frame drew the bridge with the right rooms and the effect.
 
 Two other causes are ruled out. The room occlusion queries already reset on a camera cut (`crates/game/src/room_queries.rs` lines 1 to 37 and 75 to 80). Before the cut, Carth was about 141 m from the camera. That is inside the 150 m range in which kjk poses characters (`crates/game/src/cast.rs` lines 106 to 133), so his pose is updated.

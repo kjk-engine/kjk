@@ -24,7 +24,7 @@ use vfs::{Discovery, Game};
 use crate::installs::Install;
 use crate::lifecycle::Installer;
 use crate::modules::ResolverSource;
-use crate::runtime::Report;
+use crate::run_files::Report;
 
 /// The voice folders (K1's `streamwaves`, TSL's `streamvoice`).
 const VOICE_FOLDERS: [&str; 2] = ["streamwaves", "streamvoice"];

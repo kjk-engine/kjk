@@ -1940,7 +1940,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::RETICLE_FIRST_PERSON,
         ],
         // The window's mode and size alone: a start that did not get going
-        // with them (`display::recover`), `kjk --reset-display`.
+        // with them (`crate::display::recover`), `kjk --reset-display`.
         "display" => &["display.mode", "display.size"],
         _ => &[],
     }
@@ -2235,7 +2235,7 @@ impl Settings {
     /// already chosen a temporal mode. Classic and Low turn on nothing that
     /// needs one, so they keep the player's anti-aliasing.
     fn apply_graphics_preset(&mut self, preset: &str) -> bool {
-        let rays = crate::ray_structures::available();
+        let rays = crate::render_options::available();
         let (ultra_shadows, ultra_rt_direct, ultra_rt) = if rays {
             ("ultra", "auto", "true")
         } else {
@@ -2893,9 +2893,9 @@ impl Settings {
 
     /// Whether particles are drawn at the frame's size or half of it (the
     /// options' Effects Quality).
-    pub fn effects(&self) -> crate::effects_quality::EffectsQuality {
+    pub fn effects(&self) -> crate::visual_settings::EffectsQuality {
         let value = self.values.get(EFFECTS);
-        crate::effects_quality::EffectsQuality::named(value.map_or("high", String::as_str))
+        crate::visual_settings::EffectsQuality::named(value.map_or("high", String::as_str))
     }
 
     /// Live reactive visual settings built from the saved values without env overrides.
@@ -2970,7 +2970,7 @@ impl Settings {
                 VOLUMETRICS_RANGE.1,
             ),
             soft_particles: bool_or("display.soft_particles", true),
-            rt_direct: crate::material::rt_direct_mode_from(true, get("display.rt_direct")),
+            rt_direct: crate::render_options::rt_direct_mode_from(true, get("display.rt_direct")),
             rt_gi: bool_or("display.rt_gi", true),
             rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, RT_GI_RANGE.0, RT_GI_RANGE.1),
             rt_reflections: bool_or("display.rt_reflections", true),
@@ -3736,7 +3736,9 @@ impl Plugin for SettingsPlugin {
                 (
                     apply.after(crate::ui_view::Stepped).in_set(Applied),
                     sync_mod_inputs,
-                    follow_area.before(crate::scene::spawn_scene),
+                    follow_area
+                        .in_set(AreaFollowed)
+                        .before(crate::scene::SceneSpawn),
                 ),
             );
     }
@@ -3823,7 +3825,7 @@ pub(crate) fn apply(
     (mut shadows, mut lighting, mut effects, mut duel): (
         ResMut<crate::shadows::ShadowSettings>,
         ResMut<crate::rolloff::LightingMode>,
-        ResMut<crate::effects_quality::EffectsQuality>,
+        ResMut<crate::visual_settings::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
     (mut occlusion, mut cloth, ui): (
@@ -3872,11 +3874,14 @@ pub(crate) fn apply(
     }
 }
 
+/// The settings' system that follows a new area's lighting (`follow_area`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AreaFollowed;
+
 /// When a new area is drawn, makes the game's lighting the lighting that
-/// the area loaded with (`LoadedScene::lightmaps`). If that changes whether
-/// the shaders hold the fitted lights (`fitted_lights::in_shaders`), every
-/// material is prepared again, so that each one takes the shaders that
-/// match.
+/// the area loaded with (`LoadedScene::lightmaps`). That may change whether
+/// the shaders hold the fitted lights (`crate::light_mode::in_shaders`). The
+/// renderer then prepares its materials again (`material::follow_lights`).
 fn follow_area(
     scene: Option<Res<crate::scene::SceneContent>>,
     settings: Res<Settings>,
@@ -3885,20 +3890,12 @@ fn follow_area(
         ResMut<crate::visual_settings::VisualSettings>,
         ResMut<crate::visual_settings::AreaVisual>,
     ),
-    materials: Option<ResMut<Assets<crate::material::OdysseyMaterial>>>,
 ) {
     let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
         return;
     };
-    let fitted = crate::fitted_lights::in_shaders();
     crate::lighting_bakes::note_shown(scene.0.lightmaps);
-    crate::fitted_lights::note_scene_mode(scene.0.lighting_mode);
-    if crate::fitted_lights::in_shaders() != fitted
-        && let Some(mut materials) = materials
-    {
-        // Each material borrowed for change is prepared again.
-        for _ in materials.iter_mut() {}
-    }
+    crate::light_mode::note_scene_mode(scene.0.lighting_mode);
     lighting.set_if_neq(settings.lighting());
     // The area's look file tunes the visual settings while it is drawn.
     let area = scene
@@ -4119,7 +4116,7 @@ fn graphics_preset_probe() -> Result<String, String> {
     // Ultra traces rays only where the card can, and turns on TAA in place
     // of 4x anti-aliasing.
     s.apply("display.preset", "ultra");
-    let (shadows, rt_direct, rt) = if crate::ray_structures::available() {
+    let (shadows, rt_direct, rt) = if crate::render_options::available() {
         ("ultra", "auto", "true")
     } else {
         ("high", "off", "false")

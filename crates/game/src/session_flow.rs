@@ -37,7 +37,7 @@ static CAME_BACK: AtomicBool = AtomicBool::new(false);
 /// (`back_to_menu_saying`), carried across the restart (`--notice`).
 static NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
-/// Active `--profile` and `--bake` options carried from [`crate::runtime::RunOptions`]
+/// Active `--profile` and `--bake` options carried from `game_render::runtime::RunOptions`
 /// into the app for sessions launched from the main menu, `--load`, or a co-op lobby.
 #[derive(Resource, Clone, Default)]
 pub struct RunContext {
@@ -335,7 +335,7 @@ impl Plugin for SessionFlowPlugin {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(Launch { receiver, module }) = launch {
-            app.insert_resource(crate::warmup::WarmupModule(module.clone()))
+            app.insert_resource(crate::pipelines::WarmupModule(module.clone()))
                 .insert_resource(Flow {
                     job: Some(Mutex::new(receiver)),
                     launch: true,
@@ -346,29 +346,26 @@ impl Plugin for SessionFlowPlugin {
             .add_systems(Startup, move |mut ui: ResMut<Ui>| {
                 show_loading(&mut ui, module.as_ref().map(|module| format!("load_{module}")));
             })
-            // After the screen's camera is made, which it draws into.
-            .add_systems(PostStartup, crate::warmup::prewarm);
+            // The pre-warm runs after the screen's camera is made, which it
+            // draws into.
+            .insert_resource(crate::pipelines::PrewarmAtLaunch);
         } else {
             // Desktop launch into splash / main menu: wait until the main menu
             // has shown (so we never delay `hold_menu`), then silently prewarm
             // the last-played (or new-game) module's pipelines in the
             // background while the player is in the menu.
-            app.insert_resource(crate::warmup::WarmupModule(menu_prewarm_module()))
-                .insert_resource(MenuPrewarmPending)
-                .add_systems(
+            app.insert_resource(crate::pipelines::WarmupModule(menu_prewarm_module()))
+                .insert_resource(crate::pipelines::PrewarmInMenu)
+                .configure_sets(
                     Update,
-                    (crate::warmup::prewarm, |mut commands: Commands| {
-                        commands.remove_resource::<MenuPrewarmPending>();
-                    })
-                        .chain()
-                        .run_if(resource_exists::<MenuPrewarmPending>)
+                    crate::pipelines::Prewarm
                         .run_if(|headless: Res<crate::scene::Headless>| !headless.0)
                         .run_if(|scenes: Option<Res<crate::gui_scene::GuiScenes>>| {
                             scenes.is_some_and(|scenes| scenes.menu_shown())
                         })
                         .run_if(
                             |flow: Res<Flow>,
-                             warmup: Option<Res<crate::warmup::Warmup>>,
+                             warmup: Option<Res<crate::pipelines::WarmingUp>>,
                              switch: Option<Res<crate::ui_view::CampaignSwitch>>| {
                                 flow.job.is_none()
                                     && warmup.is_none()
@@ -379,10 +376,6 @@ impl Plugin for SessionFlowPlugin {
         }
     }
 }
-
-/// Marker cleared once desktop main-menu background pipeline prewarming has started.
-#[derive(Resource)]
-struct MenuPrewarmPending;
 
 /// Module whose remembered pipeline pairs should be prewarmed during the
 /// desktop splash / main menu: the last played module if recorded, else the
@@ -1140,18 +1133,18 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
         {
             ui.vm.session.campaign = Some(campaign);
         } else {
-            crate::runtime::set_campaign(&mut ui, campaign);
+            crate::screens::set_campaign(&mut ui, campaign);
         }
     }
-    crate::scene::replace_camera(world, &scene);
+    crate::scene_camera::replace_camera(world, &scene);
     world.insert_resource(SceneContent(Box::new(scene)));
     crate::sim_host::install(world, sim)?;
     crate::play_view::install(world, view);
-    crate::combat_fx::install(world, effects);
+    crate::fight_effects::install(world, effects);
     crate::sound::install(world, sounds);
     crate::blade_fx::install(world, blades);
     world.insert_resource(weapons);
-    crate::force_view::install(world, powers);
+    crate::force_fx::install(world, powers);
     crate::hud::install(world, hud);
     world.resource_mut::<Ui>().stack.clear();
     crate::lifecycle_view::hand_over(world);
@@ -1273,7 +1266,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
 
     // 4. Abort active pipeline warm-up/pre-warm (keeping `WarmedSet`), movies,
     //    screen fades, and loading overlays.
-    crate::warmup::abort(world);
+    crate::teardown::run(world, crate::teardown::Step::Warmup);
     crate::movie_view::uninstall(world);
     crate::fade_view::uninstall(world);
     crate::lifecycle_view::uninstall(world);
@@ -1284,14 +1277,14 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
 
     // 6. Tear down HUD, dialogue, FX, play views, view mods, and gameplay UI plugins.
     crate::hud::uninstall(world);
-    crate::combat_fx::uninstall(world);
-    crate::force_view::uninstall(world);
+    crate::teardown::run(world, crate::teardown::Step::Fights);
     crate::blade_fx::uninstall(world);
     crate::play_view::uninstall(world);
     uninstall_ui_plugins(world);
 
     // 7. Tear down the 3D scene and restore the menu `Camera2d`.
     crate::scene::uninstall(world);
+    crate::teardown::run(world, crate::teardown::Step::Scene);
 
     // 8. Reset per-process session statics, menu hold, DLSS retry, and UI back to MainMenu.
     crate::lighting_bakes::return_to_menu();
@@ -1452,7 +1445,7 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
                 pitch: 0.0,
             },
         ));
-        world.spawn((Camera3d::default(), crate::warmup::MenuPrewarmCamera));
+        world.spawn((Camera3d::default(), crate::pipelines::MenuPrewarmCamera));
 
         uninstall(&mut world, Some("disconnected".into()));
 
@@ -1468,7 +1461,7 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
             .iter(&world)
             .count();
         let prewarm_cams = world
-            .query_filtered::<Entity, With<crate::warmup::MenuPrewarmCamera>>()
+            .query_filtered::<Entity, With<crate::pipelines::MenuPrewarmCamera>>()
             .iter(&world)
             .count();
         let menu_cams = world

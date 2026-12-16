@@ -99,7 +99,7 @@ fn far_plane_is_the_look_files() {
 #[test]
 fn curve_is_exact_at_the_profile_rain() {
     approved_tests::init_stage_plugins();
-    let curve = kjk_game::weather_air::Curve {
+    let curve = game_render::weather_air::Curve {
         clear: 0.004_f32,
         at_rain: 0.012,
         downpour: 0.02,

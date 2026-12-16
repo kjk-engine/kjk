@@ -335,7 +335,7 @@ fn build(
     roots: Query<Entity, With<Root>>,
     cameras: Query<(Entity, Has<CompositingSpace>), With<Camera2d>>,
 ) {
-    // The scene's camera (`scene::spawn_camera`), named: headless it draws
+    // The scene's camera (`crate::scene_camera::spawn_camera`), named: headless it draws
     // into an image, which no camera is the UI's by default. It blends in
     // gamma space for KOTOR's screens; Bevy's UI wants its colours linear.
     let Some((camera, gamma)) = cameras.iter().next() else {

@@ -32,7 +32,7 @@ use sim::{EntityState, Instances, Level, SimId, Snapshot};
 
 use crate::blaster_view::{BlasterShots, Tracer};
 use crate::cast;
-use crate::combat_fx::FightDrawn;
+use crate::fight_effects::FightDrawn;
 use crate::script_fx::{HookVisual, HookVisuals, Place};
 use crate::shots;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
@@ -161,7 +161,7 @@ fn shoot(
             let hand = entity
                 .fighter
                 .map_or(0, |fighter| u8::from(fighter.shooting.hands == 2));
-            let gun = crate::combat_fx::gun_muzzle(&guns, &places, (entity.id, hand));
+            let gun = crate::fight_effects::gun_muzzle(&guns, &places, (entity.id, hand));
             let mine = Some(entity.id) == me;
             disruptor(shots, (entity, gun, mine), snapshot, &swap.level, out);
         }

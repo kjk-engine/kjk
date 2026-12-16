@@ -272,7 +272,7 @@ impl Default for Temporal {
 
 /// The cameras taking the choice's samples and texture (`apply`).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Applied;
+pub struct Applied;
 
 pub struct TemporalPlugin;
 
@@ -639,9 +639,9 @@ fn apply(
         let mut camera = commands.entity(entity);
         // A safeguard in case a camera is gone by the time this is applied.
         // The menu's camera was, in the frame a session's scene camera took
-        // its place (`scene::replace_camera`), while sessions were installed
-        // in `Last`. They are installed in `session_flow::SessionTransition`
-        // now, before this system runs.
+        // its place (`scene_camera::replace_camera`), while sessions were
+        // installed in `Last`. They are installed in
+        // `session_flow::SessionTransition` now, before this system runs.
         if hdr != has_hdr {
             if hdr {
                 camera.try_insert(Hdr);

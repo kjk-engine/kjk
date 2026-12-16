@@ -26,7 +26,7 @@ fn enabled() -> bool {
 /// Shared handle to the persistent `wgpu::PipelineCache` and its store key,
 /// installed in both the main world and the render world when supported.
 #[derive(Resource, Clone)]
-pub(crate) struct SharedPipelineCache {
+pub struct SharedPipelineCache {
     inner: Arc<Inner>,
 }
 
@@ -44,7 +44,7 @@ impl SharedPipelineCache {
     }
 
     /// Saves updated pipeline cache bytes to the store on a background thread.
-    pub(crate) fn save_async(&self) {
+    pub fn save_async(&self) {
         if self.inner.saving.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -112,7 +112,7 @@ impl Drop for SaveOnDrop {
     }
 }
 
-pub(crate) struct PipelineDiskCachePlugin;
+pub struct PipelineDiskCachePlugin;
 
 impl Plugin for PipelineDiskCachePlugin {
     fn build(&self, _app: &mut App) {}

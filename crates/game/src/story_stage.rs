@@ -10,7 +10,7 @@ use ui::over_play::Shown;
 use ui::render::Render;
 use vfs::{Discovery, Game};
 
-/// What a story stages on one game: the screen as `screens::open` names it
+/// What a story stages on one game: the screen as `crate::screens::open` names it
 /// (or `ui::catalogue::PLAY`), the steps taken on it, the session's error
 /// the message screen shows, and the capture of play it starts from
 /// (`data/ui/captures`) instead of stand-ins.
@@ -219,7 +219,7 @@ impl Staged {
             None => {
                 let install = crate::installs::open(discovery, game)?;
                 let assets = GuiAssets::with(game, install.index.clone(), install.base()?.clone());
-                crate::runtime::skinned(assets, discovery)?
+                crate::screens::skinned(assets, discovery)?
             }
         };
         // A story that fails to open gives the assets back to the keep.

@@ -540,7 +540,7 @@ engine_api = "0.1"
             Resolver::base_with_profile(Game::Kotor1, &k1_index, TextureQuality::High, &mount)
                 .unwrap(),
         );
-        let skinned = kjk_game::runtime::skinned_with_profile(k1_assets, &discovery, Some(&loaded))
+        let skinned = kjk_game::screens::skinned_with_profile(k1_assets, &discovery, Some(&loaded))
             .expect("skinned_with_profile");
         assert_eq!(
             skinned.text(Source::Campaign, sample_strref).as_deref(),
@@ -549,7 +549,7 @@ engine_api = "0.1"
         assert_eq!(
             skinned.text(Source::Skin, sample_strref).as_deref(),
             Some(k2_stock_text.as_slice()),
-            "game::runtime::skinned_with_profile must preserve KOTOR 2 skin text"
+            "game::screens::skinned_with_profile must preserve KOTOR 2 skin text"
         );
     }
     println!(
