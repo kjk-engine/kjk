@@ -97,6 +97,9 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "json"] }
+# The join-code host's open connection to the signaling server (`io::relay`),
+# over the same rustls as `ureq`: no TLS backend of its own.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = "1.8"
 # `kjk original`'s copy of an original game: each file cloned where the

@@ -14,8 +14,11 @@
 //! - Uses directional `KJKP` hole-punch probes with random 8-byte challenge
 //!   nonces verified before promoting `direct_active` (prevents replay /
 //!   reflection / route hijacking).
-//! - Validates STUN source address (`from == stun_server`) and derives STUN
-//!   `tx_id`s with a keyed BLAKE3 PRF.
+//! - Accepts a STUN answer only from a configured STUN server, with the
+//!   `tx_id` sent to that server. The `tx_id`s come from a keyed BLAKE3 PRF.
+//! - The host asks STUN again every 20 seconds, so its NAT keeps the public
+//!   mapping open while it waits for guests. A changed public address is
+//!   reported through `take_srflx_change`.
 //! - Rejects privileged/multicast/broadcast/link-local candidates and only
 //!   punches LAN `Host` candidates when both peers share the same `srflx` IP
 //!   (or when `srflx` is absent in local/LAN-only dev).
@@ -50,8 +53,16 @@ const PUNCH_PING: u8 = 0;
 const PUNCH_PONG: u8 = 1;
 
 const STUN_RETRY_US: u64 = 250_000;
-const STUN_MAX_ATTEMPTS: u8 = 3;
-const GATHER_TIMEOUT_US: u64 = 800_000;
+/// Tries per STUN server while gathering. Five tries 250 ms apart fill the
+/// 1.5 second gather limit.
+const STUN_GATHER_ATTEMPTS: u8 = 5;
+/// Tries per STUN server when the host refreshes its public address.
+const STUN_REFRESH_ATTEMPTS: u8 = 3;
+const GATHER_TIMEOUT_US: u64 = 1_500_000;
+/// How often the host asks STUN for its public address again. Most NATs close
+/// an idle UDP mapping after 30 seconds or more, so a 20 second refresh keeps
+/// the address that the guests were given open.
+pub const STUN_REFRESH_US: u64 = 20_000_000;
 const PUNCH_INTERVAL_US: u64 = 50_000;
 const PUNCH_BURST_ATTEMPTS: u8 = 30;
 const PUNCH_SLOW_INTERVAL_US: u64 = 1_000_000;
@@ -64,7 +75,9 @@ const PEER_ACTIVE_WINDOW_US: u64 = 15_000_000;
 const REPLAY_WINDOW: u64 = 64;
 const MAX_INBOX: usize = 256;
 const MAX_OUTBOX: usize = 512;
-const MAX_PENDING_NONCES: usize = 8;
+/// Enough for a 1.6-second round trip during the 50 ms punch burst, so a
+/// slow path's replies still match a nonce we sent.
+const MAX_PENDING_NONCES: usize = 32;
 
 /// Which side of the join-code room this engine runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,13 +383,22 @@ pub fn is_valid_candidate_addr(addr: SocketAddr, kind: CandidateKind) -> bool {
     }
 }
 
+/// One STUN Binding request to one server. Each server gets its own `tx_id`.
 #[derive(Debug, Clone)]
-struct PendingStun {
+struct StunProbe {
+    to: SocketAddr,
     tx_id: [u8; 12],
     packet: [u8; stun::HEADER_LEN],
-    to: SocketAddr,
+}
+
+/// A round of STUN requests. The round ends at the first valid answer, or
+/// after `max_attempts` sends to every server in it.
+#[derive(Debug, Clone)]
+struct PendingStun {
+    probes: Vec<StunProbe>,
     next_retry_at: NetTime,
     attempts: u8,
+    max_attempts: u8,
 }
 
 struct RelayPeerState {
@@ -438,10 +460,19 @@ pub struct RelayEngine {
     local_pubkey: [u8; 32],
     prf_key: Zeroizing<[u8; 32]>,
     prf_counter: u64,
-    stun_server: Option<SocketAddr>,
+    stun_servers: Vec<SocketAddr>,
     gather_started: Option<NetTime>,
+    /// Set when the first STUN round ends, with or without an answer.
+    gather_done: bool,
     stun_tx: Option<PendingStun>,
+    /// The server that sent the last valid answer. A refresh asks only this
+    /// server. After a failed refresh it is cleared, and the next refresh asks
+    /// every server again.
+    stun_answered_by: Option<SocketAddr>,
+    /// When the host asks STUN again (`None` on a guest).
+    stun_refresh_at: Option<NetTime>,
     srflx_addr: Option<SocketAddr>,
+    srflx_changed: bool,
     peers: BTreeMap<u64, RelayPeerState>,
     outbox: VecDeque<(SocketAddr, Vec<u8>)>,
     inbox: VecDeque<Datagram>,
@@ -457,7 +488,7 @@ impl RelayEngine {
         local_guest_id: u64,
         secret_bytes: [u8; 32],
         prf_key: [u8; 32],
-        stun_server: Option<SocketAddr>,
+        stun_servers: Vec<SocketAddr>,
     ) -> Self {
         let local_secret = StaticSecret::from(secret_bytes);
         let local_pubkey = PublicKey::from(&local_secret).to_bytes();
@@ -469,10 +500,14 @@ impl RelayEngine {
             local_pubkey,
             prf_key: Zeroizing::new(prf_key),
             prf_counter: 1,
-            stun_server,
+            stun_servers,
             gather_started: None,
+            gather_done: false,
             stun_tx: None,
+            stun_answered_by: None,
+            stun_refresh_at: None,
             srflx_addr: None,
+            srflx_changed: false,
             peers: BTreeMap::new(),
             outbox: VecDeque::new(),
             inbox: VecDeque::new(),
@@ -485,23 +520,19 @@ impl RelayEngine {
         self.local_pubkey
     }
 
-    /// Starts STUN Binding discovery against `stun_server`.
+    /// Starts STUN Binding discovery against every configured STUN server.
+    /// On the host it also starts the 20 second refresh.
     pub fn start_gather(&mut self, now: NetTime) {
         self.gather_started = Some(now);
-        if let Some(stun_addr) = self.stun_server {
-            let tx_id = self.next_tx_id();
-            let packet = stun::encode_binding_request(tx_id);
-            self.push_outbox(stun_addr, packet.to_vec());
-            let retry_at = now.plus(STUN_RETRY_US);
-            self.stun_tx = Some(PendingStun {
-                tx_id,
-                packet,
-                to: stun_addr,
-                next_retry_at: retry_at,
-                attempts: 1,
-            });
-            self.recompute_deadline();
+        if self.stun_servers.is_empty() {
+            self.gather_done = true;
+            return;
         }
+        self.start_stun_round(now, STUN_GATHER_ATTEMPTS);
+        if self.role == Role::Host {
+            self.stun_refresh_at = Some(now.plus(STUN_REFRESH_US));
+        }
+        self.recompute_deadline();
     }
 
     /// Whether STUN gathering finished or timed out.
@@ -509,10 +540,14 @@ impl RelayEngine {
         let Some(started) = self.gather_started else {
             return false;
         };
-        if now.since(started) >= GATHER_TIMEOUT_US {
-            return true;
-        }
-        self.stun_tx.is_none()
+        self.gather_done || now.since(started) >= GATHER_TIMEOUT_US
+    }
+
+    /// Whether the public (`srflx`) address changed since the last call. The
+    /// first answer counts as a change too, so an answer that comes after the
+    /// gather limit still reaches the signaling server.
+    pub fn take_srflx_change(&mut self) -> bool {
+        std::mem::take(&mut self.srflx_changed)
     }
 
     /// Gathered STUN `srflx` candidate (if discovered).
@@ -644,21 +679,28 @@ impl RelayEngine {
 
     /// Feeds one raw UDP datagram read from the socket.
     pub fn on_udp(&mut self, now: NetTime, from: SocketAddr, bytes: &[u8]) {
-        // 1. STUN Binding response (strictly from configured stun_server).
-        if self.stun_server == Some(from) && stun::is_stun(bytes) {
+        // 1. STUN Binding response, only from a configured STUN server and
+        //    only with the `tx_id` that was sent to that server.
+        if self.stun_servers.contains(&from) && stun::is_stun(bytes) {
             if let Ok(msg) = stun::decode_message(bytes)
                 && msg.msg_type == BINDING_SUCCESS
-                && self
-                    .stun_tx
-                    .as_ref()
-                    .is_some_and(|tx| tx.tx_id == msg.tx_id)
+                && self.stun_tx.as_ref().is_some_and(|tx| {
+                    tx.probes
+                        .iter()
+                        .any(|p| p.to == from && p.tx_id == msg.tx_id)
+                })
             {
                 if let Some(mapped) = msg.mapped_addr
                     && is_valid_candidate_addr(mapped, CandidateKind::Srflx)
                 {
-                    self.srflx_addr = Some(mapped);
+                    if self.srflx_addr != Some(mapped) {
+                        self.srflx_addr = Some(mapped);
+                        self.srflx_changed = true;
+                    }
+                    self.stun_answered_by = Some(from);
                 }
                 self.stun_tx = None;
+                self.gather_done = true;
                 self.recompute_deadline();
             }
             return;
@@ -679,7 +721,8 @@ impl RelayEngine {
         }
     }
 
-    /// Drives STUN retry and hole-punch interval timers with zero heap allocations.
+    /// Drives the STUN retry and refresh timers and the hole-punch timers.
+    /// Only a STUN resend allocates, a few times a minute at most.
     pub fn poll_timers(&mut self, now: NetTime) {
         if let Some(deadline) = self.cached_deadline
             && now < deadline
@@ -692,14 +735,32 @@ impl RelayEngine {
             && now >= tx.next_retry_at
         {
             changed = true;
-            if tx.attempts >= STUN_MAX_ATTEMPTS {
+            if tx.attempts >= tx.max_attempts {
+                // No server answered. The old public address stays, because a
+                // lost answer does not mean the NAT mapping changed.
                 self.stun_tx = None;
+                self.stun_answered_by = None;
+                self.gather_done = true;
             } else {
                 tx.attempts += 1;
                 tx.next_retry_at = now.plus(STUN_RETRY_US);
-                let to = tx.to;
-                let pkt = tx.packet.to_vec();
-                self.push_outbox(to, pkt);
+                let resend: Vec<(SocketAddr, Vec<u8>)> = tx
+                    .probes
+                    .iter()
+                    .map(|p| (p.to, p.packet.to_vec()))
+                    .collect();
+                for (to, pkt) in resend {
+                    self.push_outbox(to, pkt);
+                }
+            }
+        }
+        if let Some(at) = self.stun_refresh_at
+            && now >= at
+        {
+            changed = true;
+            self.stun_refresh_at = Some(now.plus(STUN_REFRESH_US));
+            if self.stun_tx.is_none() {
+                self.start_stun_round(now, STUN_REFRESH_ATTEMPTS);
             }
         }
 
@@ -788,6 +849,28 @@ impl RelayEngine {
         if self.outbox.len() < MAX_OUTBOX {
             self.outbox.push_back((to, bytes));
         }
+    }
+
+    /// Sends one Binding request to the server that answered last, or to every
+    /// server when none has answered yet.
+    fn start_stun_round(&mut self, now: NetTime, max_attempts: u8) {
+        let targets = match self.stun_answered_by {
+            Some(server) => vec![server],
+            None => self.stun_servers.clone(),
+        };
+        let mut probes = Vec::with_capacity(targets.len());
+        for to in targets {
+            let tx_id = self.next_tx_id();
+            let packet = stun::encode_binding_request(tx_id);
+            self.push_outbox(to, packet.to_vec());
+            probes.push(StunProbe { to, tx_id, packet });
+        }
+        self.stun_tx = Some(PendingStun {
+            probes,
+            next_retry_at: now.plus(STUN_RETRY_US),
+            attempts: 1,
+            max_attempts,
+        });
     }
 
     fn next_tx_id(&mut self) -> [u8; 12] {
@@ -956,6 +1039,9 @@ impl RelayEngine {
         };
         if let Some(tx) = &self.stun_tx {
             consider(tx.next_retry_at);
+        }
+        if let Some(at) = self.stun_refresh_at {
+            consider(at);
         }
         for peer in self.peers.values() {
             if let Some(at) = peer.next_punch_at {

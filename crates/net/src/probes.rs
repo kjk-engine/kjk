@@ -1084,25 +1084,93 @@ pub fn handshake() -> Probes {
         format!("{outcome:?}"),
     );
 
-    // Timeout: nobody answers.
-    let mut lonely = Client::new(NetTime(0), Peer::Local(0), 1, client.clone(), None).ok();
-    let mut sends = 0;
-    let mut now = NetTime(0);
-    while let Some(client) = lonely.as_mut() {
-        sends += u32::from(client.poll_transmit(now).is_some());
-        match client.next_deadline() {
-            Some(at) => now = at.max(now.plus(1)),
-            None => break,
+    // Timeout: nobody answers, with the usual wait and with the longer
+    // wait of a join by code (`give_up_after`).
+    for (name, expect, give_up_us) in [
+        (
+            "handshake: refusal timeout",
+            "with no answer the client sends every 250 ms (20 times) and gives up after 5 s with Timeout",
+            handshake::GIVE_UP_US,
+        ),
+        (
+            "handshake: refusal timeout after a longer wait",
+            "a client told to wait 20 s sends every 250 ms (80 times) and gives up after 20 s with Timeout",
+            20_000_000,
+        ),
+    ] {
+        let mut lonely = Client::new(NetTime(0), Peer::Local(0), 1, client.clone(), None).ok();
+        if let Some(lonely) = lonely.as_mut() {
+            lonely.give_up_after(give_up_us);
+        }
+        let mut sends = 0;
+        let mut now = NetTime(0);
+        while let Some(client) = lonely.as_mut() {
+            sends += u32::from(client.poll_transmit(now).is_some());
+            match client.next_deadline() {
+                Some(at) => now = at.max(now.plus(1)),
+                None => break,
+            }
+        }
+        let outcome = lonely.as_ref().and_then(|client| client.outcome().cloned());
+        probes.check(
+            name,
+            expect,
+            outcome == Some(Err(Refusal::Timeout))
+                && u64::from(sends) == give_up_us / handshake::RETRY_US
+                && now.0 == give_up_us,
+            format!("{outcome:?} after {sends} sends at {} ms", ms(now.0)),
+        );
+        if give_up_us == handshake::GIVE_UP_US {
+            produced.push(outcome_text(&outcome));
         }
     }
-    let outcome = lonely.as_ref().and_then(|client| client.outcome().cloned());
+    // A cookie whose Connects were all lost: the client asks for a new
+    // cookie once the old one's lifetime has passed since the Challenge, and
+    // the server accepts the new one.
+    let (renewed, hellos, renewed_at) = {
+        let mut server = handshake::Server::new([7; 32], None);
+        let mut joining = Client::new(NetTime(0), Peer::Local(0), 9, client.clone(), None).ok();
+        if let Some(joining) = joining.as_mut() {
+            joining.give_up_after(20_000_000);
+        }
+        let mut hellos = 0u32;
+        let mut now = NetTime(0);
+        while let Some(attempt) = joining.as_mut()
+            && attempt.outcome().is_none()
+        {
+            if let Some(bytes) = attempt.poll_transmit(now) {
+                let hello = matches!(Handshake::decode(&bytes), Ok(Handshake::Hello { .. }));
+                hellos += u32::from(hello);
+                // Every Connect made with the first cookie is lost.
+                if hello || hellos > 1 {
+                    let outcome = server.receive(now, Peer::Local(1), &bytes, |_, _, _| Ok(()));
+                    if let Some(reply) = outcome.reply {
+                        attempt.receive(now, Peer::Local(0), &reply);
+                    }
+                }
+            }
+            match attempt.next_deadline() {
+                Some(at) => now = at.max(now.plus(1)),
+                None => break,
+            }
+        }
+        let outcome = joining
+            .as_ref()
+            .and_then(|attempt| attempt.outcome().cloned());
+        (outcome, hellos, now)
+    };
     probes.check(
-        "handshake: refusal timeout",
-        "with no answer the client sends every 250 ms (20 times) and gives up after 5 s with Timeout",
-        outcome == Some(Err(Refusal::Timeout)) && sends == 20 && now.0 == handshake::GIVE_UP_US,
-        format!("{outcome:?} after {sends} sends at {} ms", ms(now.0)),
+        "handshake: an expired cookie is asked for again",
+        "with every Connect lost, the client sends a second Hello once 5 s have passed since the Challenge, and is accepted with the new cookie",
+        matches!(renewed, Some(Ok(_)))
+            && hellos == 2
+            && renewed_at.0 > handshake::COOKIE_LIFETIME_US
+            && renewed_at.0 <= handshake::COOKIE_LIFETIME_US + 2 * handshake::RETRY_US,
+        format!(
+            "{renewed:?} after {hellos} Hellos at {} ms",
+            ms(renewed_at.0)
+        ),
     );
-    produced.push(outcome_text(&outcome));
     // Whether the host was heard before the join timed out (issue 340): a
     // host nobody reaches, and one that challenges but never accepts.
     let heard = [false, true].map(|challenges| {

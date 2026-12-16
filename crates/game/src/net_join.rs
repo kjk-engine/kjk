@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use console::{DumpFacts, RunFolder, States};
-use net::io::{Socket, Udp};
+use net::io::{PublicAddresses, Socket, Udp};
 use net::netem::{Conditions, Netem};
 use net::session::{Cause, Client, ClientConfig, ClientEvent, InstallRequest, LevelRequest};
 use net::{NetTime, Peer, Transport};
@@ -44,6 +44,12 @@ use crate::sim_host::{
 pub const PORT: u16 = ui::intent::DEFAULT_PORT;
 /// How long joining waits for the host to accept and name its level.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a join by code waits for the host's first answer. The host
+/// first hears about the guest from the signaling server, and then both
+/// sides open a direct path through their routers.
+const CODE_GIVE_UP: Duration = Duration::from_secs(20);
+/// How long a join by code waits for the host to accept and name its level.
+const CODE_JOIN_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long a connection that timed out tries to join again: well inside
 /// the host's `RECONNECT_US`, which starts at about the same moment.
 const REJOIN: Duration = Duration::from_secs(45);
@@ -404,9 +410,12 @@ fn attempt_through_lobby(
     rules: Arc<rules::RuleBook>,
     client_mods: &[String],
 ) -> Result<Joining, Attempt> {
-    let started = Instant::now();
     let clock = crate::solo::clock();
     let socket = socket_for(host, clock.clone())?;
+    // The wait starts once the socket is open: a join by code first talks
+    // to the signaling server, and that time is not the host's to answer.
+    let started = Instant::now();
+    let (give_up, join_timeout) = patience(host);
     let nonce = u64::from_le_bytes(crate::solo::random_key()[..8].try_into().unwrap_or([7; 8]));
     let mut client = Client::connect(
         credentials,
@@ -427,6 +436,7 @@ fn attempt_through_lobby(
             rebuild_beside: true,
             rules: Arc::clone(&rules),
             client_mod_names: client_mods.to_vec(),
+            give_up_us: give_up.as_micros() as u64,
             ..ClientConfig::default()
         },
     )
@@ -439,7 +449,7 @@ fn attempt_through_lobby(
     // handshake only.
     let mut in_lobby = false;
     let result = loop {
-        if !in_lobby && started.elapsed() >= JOIN_TIMEOUT {
+        if !in_lobby && started.elapsed() >= join_timeout {
             break None;
         }
         if in_lobby && let Some(left) = send_chosen(&mut client) {
@@ -500,7 +510,8 @@ fn attempt_through_lobby(
                         .inner()
                         .udp_end()
                         .is_some_and(|udp| udp.stats().errors > 0);
-                    return Err(no_answer(host, client.heard_host(), unreachable).into());
+                    let addresses = socket.inner().relay_public_addresses();
+                    return Err(no_answer(host, client.heard_host(), unreachable, addresses).into());
                 }
                 ClientEvent::Ended(why) => return Err(Attempt::Refused(why)),
                 _ => {}
@@ -515,13 +526,26 @@ fn attempt_through_lobby(
         Err(if client.heard_host() {
             format!(
                 "{host}: The host answered, but did not send its level within {} seconds. Try joining again.",
-                JOIN_TIMEOUT.as_secs()
+                join_timeout.as_secs()
             )
         } else {
-            no_answer(host, false, false)
+            no_answer(host, false, false, socket.inner().relay_public_addresses())
         }
         .into())
     })
+}
+
+/// How long a join to `host` waits for the host's first answer, and for the
+/// host to accept and name its level. A join by code waits longer than one
+/// by address or through Steam.
+fn patience(host: Peer) -> (Duration, Duration) {
+    match host {
+        Peer::Relay(_) => (CODE_GIVE_UP, CODE_JOIN_TIMEOUT),
+        Peer::Addr(_) | Peer::Local(_) | Peer::Steam(_) => (
+            Duration::from_micros(net::handshake::GIVE_UP_US),
+            JOIN_TIMEOUT,
+        ),
+    }
 }
 
 /// Sends what the player chose in the host's co-op lobby
@@ -545,9 +569,15 @@ fn send_chosen(client: &mut Client) -> Option<Attempt> {
 /// What a player is told when the host did not answer its join in time
 /// (issue 340): by what came back. `heard`: the host answered at least
 /// once. `unreachable`: the host's machine said that nothing takes that
-/// port (Windows reports it on the next receive).
-fn no_answer(host: Peer, heard: bool, unreachable: bool) -> String {
-    let seconds = net::handshake::GIVE_UP_US / 1_000_000;
+/// port (Windows reports it on the next receive). `addresses`: for a join
+/// code, which ends got a public address from STUN.
+fn no_answer(
+    host: Peer,
+    heard: bool,
+    unreachable: bool,
+    addresses: Option<PublicAddresses>,
+) -> String {
+    let seconds = patience(host).0.as_secs();
     let port = match host {
         Peer::Addr(address) => address.port(),
         Peer::Local(_) | Peer::Steam(_) | Peer::Relay(_) => PORT,
@@ -562,8 +592,14 @@ fn no_answer(host: Peer, heard: bool, unreachable: bool) -> String {
         Peer::Steam(_) => format!(
             "The host did not answer through Steam within {seconds} seconds. Check that the host has finished loading and is still hosting."
         ),
+        Peer::Relay(_) if addresses.is_some_and(|a| !a.here) => format!(
+            "Could not reach the host within {seconds} seconds. This computer did not get its public address from the STUN servers, so the host had no address to reach it on. A firewall that blocks UDP, or a network without internet access, can cause this. Try another network, or join by the host's IP address."
+        ),
+        Peer::Relay(_) if addresses.is_some_and(|a| !a.host) => format!(
+            "Could not reach the host within {seconds} seconds. The host's computer did not get its public address from the STUN servers when it opened the room, so only players on the host's own network can join with this code. The host can leave the lobby and host again, or give out an IP address instead."
+        ),
         Peer::Relay(_) => format!(
-            "Could not reach the host via direct UDP hole-punching within {seconds} seconds. Check that the join code is right and the host is still running (strict/symmetric NATs or restrictive firewalls can block direct UDP hole-punching)."
+            "Could not reach the host within {seconds} seconds. Check that the join code is right and that the host is still in the lobby. Some routers and firewalls block the direct connection that join codes use (a strict or symmetric NAT). If that happens, join by the host's IP address instead."
         ),
         Peer::Addr(_) | Peer::Local(_) => format!(
             "The host did not answer within {seconds} seconds. Check that this is the host's address and that the host has finished loading. The host's firewall must let kjk receive UDP on port {port}. Windows usually treats a VPN network, such as Radmin VPN or Hamachi, as a public network, so the host must allow kjk on public networks too."
