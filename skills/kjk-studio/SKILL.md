@@ -87,6 +87,22 @@ Studio reads the files again and answers which systems changed, for example `ok:
 
 To see where each plant grows, draw the flora as a map in flat colours. `flora view layers` draws each layer in the colour of its height (feet pale green, hips yellow, head red, above blue). `flora view kinds` draws each plant kind in its flora file's `map` colour. `flora view off` draws the plants again. The flora draws only with temporal anti-aliasing, so start Studio with `KJK_AA=taa` to see it. Take pictures with `camera` and `shot view`, which also work in a headless run. `viewer on` (or F11, or Alt+V, because macOS takes F11 to show the desktop) shows only the view, with no panel or editor overlay, for looking at the plants with the person at the screen; `viewer off` brings the panels back.
 
+### See a Change Without a Restart
+
+Keep one kjk Studio running while you work on the look of a level. Start it from a look-dev build (`cargo studio-dev`, which gives `target/dev/release/kjk-studio`). That build reads its shaders from disk, and only that build can change the main shader's numbers and spare slots without a compile.
+
+- **A shader.** Save the `.wesl` file. Studio compiles it again while it runs, and it keeps drawing with the last version until the new one is ready. Do not restart Studio for a shader.
+- **A number in the main shader.** Save the file. The first edit that changes only float numbers in a function compiles once. Every later edit of that function's numbers compiles nothing (`docs/MAIN-SHADER.md`).
+- **A value, a texture or a switch to try.** Name it in `lookdev.toml` in the shader folder and read it in the shader. A change of a value or a switch compiles nothing. Give the value a real field before the shader ships, because a players' build refuses a shader that names a spare slot.
+- **Rust.** Build again with `cargo studio-dev` and start Studio again.
+
+### Take a Picture
+
+- **From the running Studio.** Send `shot view <name>.png` through the agent link. It writes a picture of the view alone, without the panels, into the link folder. The picture is taken once every pipeline of the frame is compiled and the view has been drawn so for 10 frames in a row. `shot <name>.png` takes the whole window. `live.json`'s `pictures` lists the pictures written, so wait for the name there and not on a sleep.
+- **In one command, with no link.** `kjk-studio tsl <module> --headless --viewer --size 1920x1080 --camera X Y Z YAW PITCH --shot /path/<name>.png` opens the level at that camera, takes the picture of the view once it has settled, writes it and quits. The exit code says whether the picture was written. The scene's clock stands still until the start's pipelines are ready, so two such pictures of an unchanged scene are the same.
+
+Use the same camera and the same size to compare a change.
+
 ### 3. Test Headlessly with `--profile`
 
 Write a clean-install profile (`override` and `workshop` disabled) pointing at your mod folder or packed `.kjkmod` archive:
