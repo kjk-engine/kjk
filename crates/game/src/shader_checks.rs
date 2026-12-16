@@ -312,18 +312,48 @@ impl SystemShader {
     /// that is registered a second time under another name. A change to
     /// the file replaces both.
     pub fn shader_as(&self, name: &str) -> Shader {
-        let source = self.read(name).unwrap_or_else(|| {
-            assert!(
-                !self.source.is_empty(),
-                "{} was built with the disk-shaders feature and reads its shaders from \
-                 disk, but {} cannot be read",
-                self.file,
-                self.path
-            );
-            self.source.to_owned()
-        });
-        seed(self.file, &source);
+        let seeds = crate::perf_server::folder().is_some();
+        let (source, read) = self.source_in(named_folder(), seeds);
+        if let Some((file, stamped)) = read {
+            lock(&ON_DISK).push((name.to_owned(), file, stamped));
+            lock(&IN_USE).insert(name.to_owned(), source.clone());
+        }
         shader(source, name)
+    }
+
+    /// The shader's text, with the file it was read from and that file's
+    /// stamp when it was read from one. `dir` is the folder that a person
+    /// named with `KJK_SHADER_DIR`. With `seeds`, as under the perf server,
+    /// the shader is written into `dir` before it is read, as `wesl` does,
+    /// so that it is read back from there. A variant's folder can then
+    /// stand in for it (`use_folder`).
+    fn source_in(&self, dir: Option<&Path>, seeds: bool) -> (String, Option<(PathBuf, Stamp)>) {
+        let seed_dir = dir.filter(|_| seeds);
+        if let Some(dir) = seed_dir
+            && !self.source.is_empty()
+        {
+            seed_in(dir, self.file, self.source);
+        }
+        let read = self.read(dir);
+        let source = read.as_ref().map_or_else(
+            || {
+                assert!(
+                    !self.source.is_empty(),
+                    "{} was built with the disk-shaders feature and reads its shaders from \
+                     disk, but {} cannot be read",
+                    self.file,
+                    self.path
+                );
+                self.source.to_owned()
+            },
+            |(source, ..)| source.clone(),
+        );
+        // A development build holds no copy, so the folder gets the file
+        // read from the system's own folder.
+        if let Some(dir) = seed_dir {
+            seed_in(dir, self.file, &source);
+        }
+        (source, read.map(|(_, file, stamped)| (file, stamped)))
     }
 
     /// The shader's text, for the checks and for look-dev's re-arming. It
@@ -331,7 +361,7 @@ impl SystemShader {
     /// the text that is compiled: the copy built into the program when no
     /// file is read, and an empty text when nothing can be read.
     pub fn text(&self) -> std::borrow::Cow<'static, str> {
-        self.in_named_folder()
+        self.in_folder(named_folder())
             .or_else(|| self.in_own_folder())
             .and_then(|file| std::fs::read_to_string(file).ok())
             .map_or(
@@ -355,13 +385,10 @@ impl SystemShader {
             .expect("an internal asset's handle is never removed");
     }
 
-    /// The shader's file in the folder that `KJK_SHADER_DIR` names, when a
-    /// person set it and the folder holds the file. A development build's
-    /// own default folder is the game's, which holds no system's shader.
-    fn in_named_folder(&self) -> Option<PathBuf> {
-        std::env::var_os("KJK_SHADER_DIR")
-            .and(shader_dir())
-            .map(|dir| dir.join(self.file))
+    /// The shader's file in `dir`, the folder that a person named with
+    /// `KJK_SHADER_DIR`, when that folder holds the file.
+    fn in_folder(&self, dir: Option<&Path>) -> Option<PathBuf> {
+        dir.map(|dir| dir.join(self.file))
             .filter(|file| file.is_file())
     }
 
@@ -375,12 +402,13 @@ impl SystemShader {
             .filter(|file| file.is_file())
     }
 
-    /// The text of the shader's file, read and tracked for the shader
-    /// registered as `name`, or `None` when no file is to be read: kjk
-    /// reads no shaders from disk, or the files cannot be read.
-    fn read(&self, name: &str) -> Option<String> {
-        let asked = std::env::var_os("KJK_SHADER_DIR").is_some();
-        let from_dir = self.in_named_folder();
+    /// The text of the shader's file, the file and its stamp, or `None`
+    /// when no file is to be read: kjk reads no shaders from disk, or the
+    /// files cannot be read. `dir` is the folder that a person named with
+    /// `KJK_SHADER_DIR`.
+    fn read(&self, dir: Option<&Path>) -> Option<(String, PathBuf, Stamp)> {
+        let asked = dir.is_some();
+        let from_dir = self.in_folder(dir);
         if asked && from_dir.is_none() {
             old_folder_named();
         }
@@ -400,11 +428,7 @@ impl SystemShader {
         };
         let read = std::fs::read_to_string(&file).and_then(|source| Ok((source, stamp(&file)?)));
         match read {
-            Ok((source, stamped)) => {
-                lock(&ON_DISK).push((name.to_owned(), file, stamped));
-                lock(&IN_USE).insert(name.to_owned(), source.clone());
-                Some(source)
-            }
+            Ok((source, stamped)) => Some((source, file, stamped)),
             Err(error) => {
                 warn!(
                     "{} not read, the copy built into the program is used: {error}",
@@ -414,6 +438,13 @@ impl SystemShader {
             }
         }
     }
+}
+
+/// The folder that a person named with `KJK_SHADER_DIR`, when they set it.
+/// A development build's own default folder (`shader_dir`) is the game's,
+/// which holds no system's shader.
+fn named_folder() -> Option<&'static Path> {
+    std::env::var_os("KJK_SHADER_DIR").and(shader_dir())
 }
 
 /// Warns once when `KJK_SHADER_DIR` names the game crate's source folder,
@@ -464,9 +495,13 @@ fn seed(file: &str, source: &str) {
     if crate::perf_server::folder().is_none() {
         return;
     }
-    let Some(dir) = shader_dir() else {
-        return;
-    };
+    if let Some(dir) = shader_dir() {
+        seed_in(dir, file, source);
+    }
+}
+
+/// Writes `source` into `dir` as `file`, unless `dir` holds that file.
+fn seed_in(dir: &Path, file: &str, source: &str) {
     let file = dir.join(file);
     if file.is_file() {
         return;
@@ -1092,6 +1127,61 @@ fn system_shaders() -> impl Iterator<Item = (&'static str, &'static [SystemShade
         .map(|system| (system.name, system.shaders))
 }
 
+/// Whether a system's shader, loaded as under the perf server with an empty
+/// shader folder, is read back from that folder when the program holds a
+/// copy of it, and is written into that folder from the system's own folder
+/// when it holds none, as in a build with `disk-shaders`. Only a shader read
+/// from a file is in `ON_DISK`, and only those can be switched by a
+/// variant's folder (`use_folder`).
+#[cfg(feature = "probes")]
+fn perf_server_reads_back() -> Result<String, String> {
+    let root = std::env::temp_dir().join(format!("kjk-seed-probe-{}", std::process::id()));
+    let (dir, own) = (root.join("perf"), root.join("own"));
+    let text = "fn seed_probe() -> f32 { return 1.0; }\n";
+    let _ = std::fs::remove_dir_all(&root);
+    let made = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::create_dir_all(&own))
+        .and_then(|()| std::fs::write(own.join("seed_probe.wesl"), text));
+    if let Err(error) = made {
+        return sim::probe::check(false, format!("{} not made: {error}", root.display()));
+    }
+    let own_file = own.join("seed_probe.wesl");
+    let own_path: &'static str = own_file.to_string_lossy().into_owned().leak();
+    let built_in = SystemShader {
+        file: "seed_probe.wesl",
+        source: text,
+        path: "",
+        clamped: &[],
+    };
+    let (source, read) = built_in.source_in(Some(&dir), true);
+    let built_in_read = read.map(|(file, _)| file);
+    let built_in_ok = built_in_read.as_deref() == Some(&*dir.join(built_in.file)) && source == text;
+    let _ = std::fs::remove_file(dir.join(built_in.file));
+    let from_own = SystemShader {
+        file: "seed_probe.wesl",
+        source: "",
+        path: own_path,
+        clamped: &[],
+    };
+    let (source, read) = from_own.source_in(Some(&dir), true);
+    let own_read = read.map(|(file, _)| file);
+    let seeded = std::fs::read_to_string(dir.join(from_own.file)).ok();
+    let own_ok = own_read.as_deref() == Some(&*own_file)
+        && source == text
+        && seeded.as_deref() == Some(text);
+    let _ = std::fs::remove_dir_all(&root);
+    sim::probe::check(
+        built_in_ok && own_ok,
+        format!(
+            "with a copy: read from the folder {}; without one: read from its own folder {}, \
+             written into the folder {}",
+            built_in_ok,
+            own_read.as_deref() == Some(&*own_file),
+            seeded.as_deref() == Some(text)
+        ),
+    )
+}
+
 /// The probes of the shaders outside this crate, the rendering hub's and
 /// those of the installed rendering systems in crates of their own
 /// (`kjk sim probes`, group "system shaders"): the checks of "shader
@@ -1142,6 +1232,10 @@ pub fn system_probes() -> sim::probe::Checks {
         (
             "no shader names a spare slot of the look-dev build",
             listed(spare),
+        ),
+        (
+            "the perf server reads a built-in shader back from its folder",
+            perf_server_reads_back(),
         ),
         (
             "the check at compile time finds a spare slot, and only there",
