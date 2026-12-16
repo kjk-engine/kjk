@@ -506,12 +506,12 @@ impl Plugin for ExtractGatesPlugin {
         let added = app
             .world_mut()
             .remove_resource::<SystemMaterials>()
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |added| added.0);
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         let mut gates = gates();
-        for gate in added.0 {
+        for gate in added {
             gate(&mut gates);
         }
         render.init_resource::<ExtractGates>();
