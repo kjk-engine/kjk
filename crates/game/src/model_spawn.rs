@@ -24,6 +24,8 @@ pub trait RenderHub: Send + Sync + 'static {
     type Models: ModelsParam;
     /// What draws the effect models' materials (`FxLooks`).
     type Looks: LooksParam;
+    /// The material the views make and change (`ViewMaterial`).
+    type Material: crate::view_material::ViewMaterial;
 }
 
 /// A system parameter that spawns models.

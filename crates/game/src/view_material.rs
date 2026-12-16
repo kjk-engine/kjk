@@ -23,3 +23,61 @@ pub trait ViewMaterial: Material {
     /// blended if the material is opaque.
     fn fadeable(&self) -> Self;
 }
+
+/// What a view's plain function asks of the materials of its overlays
+/// (`ViewMaterial::overlay`), through `&mut dyn`. `Overlays` answers it for
+/// a view material.
+pub trait OverlayLooks {
+    /// Gives `entity` a flat material drawn over the world: `texture` (or
+    /// white) multiplied by `tint` (`ViewMaterial::overlay`).
+    fn overlay(&mut self, entity: &mut EntityCommands, tint: Vec4, texture: Option<Handle<Image>>);
+    /// Sets the alpha of the tint of the materials of `entities`.
+    fn fade(&mut self, entities: &[Entity], alpha: f32);
+}
+
+/// A view material's overlays: its assets, the materials the view's
+/// entities are drawn with, and the materials added since it was made,
+/// whose entities are not spawned yet.
+pub struct Overlays<'a, 'w, 's, M: ViewMaterial> {
+    materials: &'a mut Assets<M>,
+    drawn: &'a Query<'w, 's, &'static MeshMaterial3d<M>>,
+    added: Vec<(Entity, Handle<M>)>,
+}
+
+impl<'a, 'w, 's, M: ViewMaterial> Overlays<'a, 'w, 's, M> {
+    pub fn new(
+        materials: &'a mut Assets<M>,
+        drawn: &'a Query<'w, 's, &'static MeshMaterial3d<M>>,
+    ) -> Self {
+        Overlays {
+            materials,
+            drawn,
+            added: Vec::new(),
+        }
+    }
+}
+
+impl<M: ViewMaterial> OverlayLooks for Overlays<'_, '_, '_, M> {
+    fn overlay(&mut self, entity: &mut EntityCommands, tint: Vec4, texture: Option<Handle<Image>>) {
+        let material = self.materials.add(M::overlay(tint, texture));
+        self.added.push((entity.id(), material.clone()));
+        entity.insert(MeshMaterial3d(material));
+    }
+
+    fn fade(&mut self, entities: &[Entity], alpha: f32) {
+        for entity in entities {
+            let added = self.added.iter().find(|(added, _)| added == entity);
+            let Some(handle) = added
+                .map(|(_, handle)| handle.id())
+                .or_else(|| self.drawn.get(*entity).ok().map(|drawn| drawn.0.id()))
+            else {
+                continue;
+            };
+            if let Some(mut material) = self.materials.get_mut(handle) {
+                let mut tint = material.tint();
+                tint.w = alpha;
+                material.set_tint(tint);
+            }
+        }
+    }
+}

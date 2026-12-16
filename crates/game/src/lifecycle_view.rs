@@ -32,11 +32,11 @@ use bevy::prelude::*;
 use sim::Kind;
 use sim::module::ObjectKind;
 
-use crate::material::OdysseyMaterial;
 use crate::pipelines::{Compiled, WarmingUp};
 use crate::scene::{self, Animator, SceneContent, SceneModel};
 use crate::sim_host::{Loading, PresentedSnapshot};
 use crate::ui_view::Ui;
+use crate::view_material::{OverlayLooks, Overlays, ViewMaterial};
 
 /// The loading screen's layer, how long an in-game transition waits before
 /// showing the full loading screen, and how long the fallback overlay fades.
@@ -387,7 +387,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for LifecycleViewPlugin<H> {
                 (
                     (
                         watch_picture,
-                        loading_screen.before(console::ConsoleQueue),
+                        loading_screen::<H::Material>.before(console::ConsoleQueue),
                         game_screen,
                     )
                         .chain()
@@ -419,7 +419,6 @@ struct Overlay {
     fill: Option<Entity>,
     /// The `Loading::images` the parts were built for.
     images: u32,
-    materials: Vec<Handle<OdysseyMaterial>>,
     /// The commit the fade is for, and when it began.
     fading: Option<(Instant, Instant)>,
 }
@@ -427,13 +426,6 @@ struct Overlay {
 /// A part of the loading screen.
 #[derive(Component)]
 struct OverlayPart;
-
-/// Drawn as it is (the texture, or white, times `tint`), blended by the
-/// tint's alpha, over whatever its camera's target already shows
-/// (`OdysseyMaterial::on_top`).
-pub(crate) fn unlit(tint: Vec4, texture: Option<Handle<Image>>) -> OdysseyMaterial {
-    <OdysseyMaterial as crate::view_material::ViewMaterial>::overlay(tint, texture)
-}
 
 /// A quad in the screen's 640 × 480 layout (GUI pixels, top left origin),
 /// `depth` over the ones below.
@@ -590,18 +582,49 @@ fn settle(loading: &mut Loading, overlay: &mut Overlay, picture: &Picture, game:
     (1.0 - since / fade).clamp(0.0, 1.0)
 }
 
+/// The loading screen, its parts drawn over whatever their camera's target
+/// already shows, with the view material `M` (`ViewMaterial::overlay`).
 #[allow(clippy::too_many_arguments)]
-fn loading_screen(
-    mut commands: Commands,
-    mut loading: ResMut<Loading>,
+fn loading_screen<M: ViewMaterial>(
+    commands: Commands,
+    loading: ResMut<Loading>,
     ui: Option<Res<Ui>>,
     ours: Res<GameScreen>,
-    mut overlay: ResMut<Overlay>,
+    overlay: ResMut<Overlay>,
     cameras: Query<(Entity, Option<&bevy::camera::RenderTarget>), SceneCamera>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut transforms: Query<&mut Transform, With<OverlayPart>>,
+    (meshes, images): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>),
+    (mut materials, drawn): (ResMut<Assets<M>>, Query<&'static MeshMaterial3d<M>>),
+    transforms: Query<&mut Transform, With<OverlayPart>>,
+    facts: (ResMut<console::DumpFacts>, ResMut<console::States>),
+    picture: Res<Picture>,
+) {
+    let mut looks = Overlays::new(&mut materials, &drawn);
+    let at = (cameras, meshes, images, transforms);
+    loading_screen_with(
+        commands,
+        loading,
+        (ui, ours),
+        overlay,
+        at,
+        &mut looks,
+        facts,
+        picture,
+    );
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn loading_screen_with(
+    mut commands: Commands,
+    mut loading: ResMut<Loading>,
+    (ui, ours): (Option<Res<Ui>>, Res<GameScreen>),
+    mut overlay: ResMut<Overlay>,
+    (cameras, mut meshes, mut images, mut transforms): (
+        Query<(Entity, Option<&bevy::camera::RenderTarget>), SceneCamera>,
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<Image>>,
+        Query<&mut Transform, With<OverlayPart>>,
+    ),
+    looks: &mut dyn OverlayLooks,
     (mut facts, mut states): (ResMut<console::DumpFacts>, ResMut<console::States>),
     picture: Res<Picture>,
 ) {
@@ -624,7 +647,6 @@ fn loading_screen(
                 commands.entity(entity).despawn();
             }
             overlay.fill = None;
-            overlay.materials.clear();
         }
         return;
     }
@@ -660,23 +682,21 @@ fn loading_screen(
         for entity in overlay.parts.drain(..) {
             commands.entity(entity).despawn();
         }
-        overlay.materials.clear();
         let quad = meshes.add(Rectangle::new(1.0, 1.0));
+        // Drawn as it is (the texture, or white, times the tint), blended by
+        // the tint's alpha, over whatever its camera's target already shows.
         let mut part = |commands: &mut Commands,
-                        material: OdysseyMaterial,
+                        (tint, texture): (Vec4, Option<Handle<Image>>),
                         transform: Transform,
                         overlay: &mut Overlay| {
-            let handle = materials.add(material);
-            overlay.materials.push(handle.clone());
-            let entity = commands
-                .spawn((
-                    Mesh3d(quad.clone()),
-                    MeshMaterial3d(handle),
-                    transform,
-                    RenderLayers::layer(LAYER),
-                    OverlayPart,
-                ))
-                .id();
+            let mut entity = commands.spawn((
+                Mesh3d(quad.clone()),
+                transform,
+                RenderLayers::layer(LAYER),
+                OverlayPart,
+            ));
+            looks.overlay(&mut entity, tint, texture);
+            let entity = entity.id();
             overlay.parts.push(entity);
             entity
         };
@@ -684,7 +704,7 @@ fn loading_screen(
         let backdrop = Transform::from_xyz(0.0, 0.0, 0.0).with_scale(Vec3::new(8000.0, 960.0, 1.0));
         part(
             &mut commands,
-            unlit(Vec4::new(0.0, 0.0, 0.0, 1.0), None),
+            (Vec4::new(0.0, 0.0, 0.0, 1.0), None),
             backdrop,
             overlay,
         );
@@ -693,7 +713,7 @@ fn loading_screen(
             // Its rows are stored bottom to top (TPC): turned over.
             let mut place = gui_quad([0.0, 0.0, 640.0, 480.0], 1.0);
             place.scale.y = -place.scale.y;
-            part(&mut commands, unlit(Vec4::ONE, Some(image)), place, overlay);
+            part(&mut commands, (Vec4::ONE, Some(image)), place, overlay);
         }
         let bar = loading
             .bar
@@ -711,7 +731,7 @@ fn loading_screen(
         };
         let fill = part(
             &mut commands,
-            unlit(fill_color, bar),
+            (fill_color, bar),
             bar_fill(loading.progress),
             overlay,
         );
@@ -735,11 +755,7 @@ fn loading_screen(
     }
     if loading.committed.is_some() {
         let alpha = settle(&mut loading, overlay, &picture, false);
-        for handle in &overlay.materials {
-            if let Some(mut material) = materials.get_mut(handle) {
-                material.params.tint.w = alpha;
-            }
-        }
+        looks.fade(&overlay.parts, alpha);
     }
 }
 

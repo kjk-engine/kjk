@@ -25,6 +25,7 @@ pub struct Hub;
 impl RenderHub for Hub {
     type Models = ModelSpawning<'static>;
     type Looks = FxMaterials<'static, 'static>;
+    type Material = crate::material::OdysseyMaterial;
 }
 
 /// The stores spawning a model writes to, and the materials that go on

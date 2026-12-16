@@ -2019,10 +2019,11 @@ impl OdysseyMaterial {
 
     /// Stand-in material matching a `WarmupSpec` for pipeline warm-up.
     pub(crate) fn warmup_stand_in(spec: WarmupSpec) -> OdysseyMaterial {
-        let mut mat = crate::lifecycle_view::unlit(Vec4::ZERO, None)
-            .as_surface(spec.surface)
-            .cutting(spec.cut)
-            .opaque_water(spec.ocean_shore);
+        let mut mat =
+            <OdysseyMaterial as crate::view_material::ViewMaterial>::overlay(Vec4::ZERO, None)
+                .as_surface(spec.surface)
+                .cutting(spec.cut)
+                .opaque_water(spec.ocean_shore);
         mat.culled = spec.culled;
         mat.particles = if spec.particles {
             STAND_IN_PARTICLES
