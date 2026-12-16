@@ -1155,6 +1155,9 @@ fn spawn(
     let (Some(grass), Ok(root)) = (&loaded.grass, roots.single()) else {
         return;
     };
+    if game_render::spawn::hidden_for_test(&grass.texture) {
+        return;
+    }
     // A texture that did not decode draws nothing rather than white quads.
     let Some(art) = loaded.textures.get(&grass.texture) else {
         return;

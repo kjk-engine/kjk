@@ -18,7 +18,7 @@ The main surface shader draws every Odyssey mesh: rooms, characters, placeables,
 | `odyssey_water.wesl`, `odyssey_weather.wesl`, `odyssey_wound.wesl` | water and the shore, rain on surfaces and puddles, and the wound cap |
 | `odyssey_helpers.wesl`, `odyssey_overdraw.wesl` | small math helpers, and the overdraw debug view |
 | `odyssey_ground.wesl` | the remaster's ground layers: the ground's bindings (52 to 59) and `GroundParams`, its layers of surfaces, their cover, relief and shadow, and the ground's debug map's colours |
-| `odyssey_rock_wall.wesl` | the remaster's rock wall surface |
+| `odyssey_rock_wall.wesl` | the remaster's rock wall surface and its own bindings (60 to 62), bound alongside the ground so the soil bank runs the area's ground shader |
 | `odyssey_micro_shadow.wesl` | the micro-shadow of a pixel's cracks (`micro_shadow`) and the open sky it sees (`surface_open`), which only a rock wall changes |
 | `odyssey_remaster_helpers.wesl` | two helpers of the remaster: the ground's debug map (`with_ground_map`) and the share of a plant's shadow a glowing texel takes (`tex_glow_share`) |
 

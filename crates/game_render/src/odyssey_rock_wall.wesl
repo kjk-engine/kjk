@@ -2,77 +2,75 @@
 // is split out of the main surface shader, `odyssey.wesl`, which imports it.
 
 import kjk::odyssey_bindings::{LUMA};
-@if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground, ground_surface_sampler, ground_surfaces, ground_surfaces_pbr,
-    ground_value_noise, ground_wander
+@if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_ground::{
+    GroundParams, GroundPixel, ground, ground_shading_normal, ground_surface_at,
+    ground_surface_sampler, ground_value_noise, ground_wander
 };
 import kjk::odyssey_micro_shadow::{surface_open};
 
-@if(GROUND_LAYERS) {
-// A rock wall's shading normal in Bevy space (`wall_surface`).
+@if(GROUND_LAYERS && ROCK_WALL) {
+// The rock wall's own params and texture arrays (`material::WallBound`),
+// bound alongside the area's ground (`GroundBound` at 52..59) so the soil
+// bank at the foot of the wall runs the exact same ground shader as the path.
+@group(constants::MATERIAL_BIND_GROUP) @binding(60) var<storage, read> wall: GroundParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(61) var wall_surfaces: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(62) var wall_surfaces_pbr: texture_2d_array<f32>;
+
+// A rock wall's shading normal in Bevy space (`wall_surface`), and how much
+// of the area's ground shader (`ground_surface_at`) covers the pixel so
+// `odyssey.wesl` applies `ground_shadow` to the soil bank too.
 var<private> wall_hit_normal: vec3<f32>;
-// A rock wall's surface at `world` (`surface_walls.rs`): the rock's
-// picture (the first surface) projected along the world's three axes, each
-// seen straight on, so the face's own UVs never stretch it. The projections
-// part by the face's slope, sharpened by `wall.y`, and where two meet the
-// one whose rock stands higher wins (`wall.z`). A second, large picture
-// (`wall_macro`), many metres to a repeat, lays the cliff's big joints,
-// ledges and stains over the rock: its light and dark scale the colour and
-// its tilt adds to the normal.
-// The floor's soil, linear: the mean of the 402dxn ground's soil picture.
-// The foot of a rock wall blends into it (`wall_surface`).
+var<private> wall_foot_share: f32;
+// The floor's soil fallback when an area has no ground file.
 const WALL_FOOT_SOIL: vec3<f32> = vec3<f32>(0.0185, 0.0131, 0.0055);
 
 // `contact` is how far the pixel stands from the floor, from 0 on it to 1 at
-// twice the height of the pile of soil at the wall's foot, which ends at 0.5
-// (`wall_shape::tangents`), 1 on a wall that does not
-// carry it.
-fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, contact: f32) -> GroundPixel {
+// twice the height of the soil bank at the wall's foot, which ends at 0.5
+// (`wall_shape::tangents`), 1 on a wall that does not carry it.
+fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec3<f32>, contact: f32) -> GroundPixel {
     let sharp = exp2(bias);
     let dx = dpdx(world) * sharp;
     let dy = dpdy(world) * sharp;
+    let flat_game = vec2<f32>(world.x, -world.z);
+    let across = dpdx(flat_game) * sharp;
+    let along = dpdy(flat_game) * sharp;
     let s = select(vec3<f32>(-1.0), vec3<f32>(1.0), face >= vec3<f32>(0.0));
-    let slope = pow(abs(face), vec3<f32>(ground.wall.y));
-    let rock = wall_layer(world, dx, dy, s, slope, 0, ground.tiles.x, ground.wall_macro.w, ground.wall.w, 7.0);
+    let slope = pow(abs(face), vec3<f32>(wall.wall.y));
+    let rock = wall_layer(world, dx, dy, s, slope, 0, wall.tiles.x, wall.wall_macro.w, wall.wall.w, 7.0);
     var out = GroundPixel(rock.colour, vec2<f32>(0.0), rock.roughness, rock.occlusion);
     var bent = rock.bent;
     // The rock's hollows see less of the sky.
     out.occlusion *= mix(0.5, 1.0, rock.height);
     var height = rock.height;
-    if ground.wall_macro.x > 0.5 {
-        let big = wall_layer(world, dx, dy, s, slope, 1, ground.tiles.y, 1.0, 0.1 * ground.wall.w, 2.0);
-        out.colour *= mix(vec3<f32>(1.0), 2.0 * big.colour, ground.wall_macro.y);
-        out.occlusion *= mix(1.0, big.occlusion, ground.wall_macro.y);
-        bent += big.bent * ground.wall_macro.z;
+    if wall.wall_macro.x > 0.5 {
+        let big = wall_layer(world, dx, dy, s, slope, 1, wall.tiles.y, 1.0, 0.1 * wall.wall.w, 2.0);
+        out.colour *= mix(vec3<f32>(1.0), 2.0 * big.colour, wall.wall_macro.y);
+        out.occlusion *= mix(1.0, big.occlusion, wall.wall_macro.y);
+        bent += big.bent * wall.wall_macro.z;
         height = mix(height, big.height, 0.4);
     }
-    // The pile of soil at the foot of the wall is soil all over; above it
-    // the soil thins out on the rock along a ragged line, highest in the
-    // rock's hollows. The soil does not show the rock's cracks and layers.
+    // The soil bank at the foot of the wall is soil all over; above it the
+    // soil thins out on the rock along a ragged line, highest in the rock's
+    // hollows.
     let ragged = ground_wander(world.xz * 2.3 + vec2<f32>(world.y * 1.7, 5.3)) - 0.5;
-    let foot = 1.0 - smoothstep(0.45, 0.75, contact - 0.2 * ragged - 0.15 * (0.5 - height));
-    // The floor's own soil picture when the rock has it (its surface plus
-    // one in `look.w`, its repeat in `tiles.w`), else its mean colour.
+    let foot = 1.0 - smoothstep(0.45, 0.78, contact - 0.2 * ragged - 0.15 * (0.5 - height));
+    let has_floor = ground.blend.z > 0.5;
+    // Fallback soil texture for rock ledges (and for the foot when an area has
+    // no ground file).
     var soil = WallLayer(WALL_FOOT_SOIL, 0.85, 1.0, 0.5, vec3<f32>(0.0));
-    if ground.look.w > 0.5 {
-        soil = wall_layer(world, dx, dy, s, slope, i32(ground.look.w) - 1, ground.tiles.w, 1.0, 1.0, 5.0);
+    if wall.look.w > 0.5 {
+        soil = wall_layer(world, dx, dy, s, slope, i32(wall.look.w) - 1, wall.tiles.w, 1.0, 1.0, 5.0);
     }
-    let shaded = normalize(face + mix(bent, soil.bent, foot));
+    let shaded = normalize(face + select(mix(bent, soil.bent, foot), bent, has_floor));
     // Stains: where rain has run down the steep faces for years, the rock
     // is darker in long thin streaks, wet or dry, most in its hollows. The
     // water itself comes from the area's weather (`wet_surface`).
     let streak = wall_streaks(world, face) * (1.0 - smoothstep(0.5, 0.85, abs(face.y)));
-    let stain = ground.wall_wet.y * streak * mix(1.0, 0.6, height);
+    let stain = wall.wall_wet.y * streak * mix(1.0, 0.6, height);
     out.colour *= mix(vec3<f32>(1.0), vec3<f32>(0.5, 0.47, 0.43), stain);
-    // The foot of the wall: soil, mud and moss creep up the rock from the
-    // floor, highest in its hollows, along a ragged line, so the floor runs
-    // into the rock instead of stopping at a straight seam.
-    out.colour = mix(out.colour, soil.colour, foot);
-    out.roughness = mix(out.roughness, soil.roughness, foot);
-    out.occlusion *= mix(1.0, 0.8, foot);
     // Soil up the wall: it gathers on the faces that look up, in clumps,
     // more in the hollows than on the bumps, and rain leaves faint stains
-    // of it in its streaks. Moss grows on it.
+    // of it in its streaks.
     let ledge = smoothstep(0.3, 0.7, shaded.y) * mix(0.5, 1.0, 1.0 - height);
     let patches = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.1 + vec2<f32>(world.y * 0.6, 8.7)));
     let dirt = clamp(ledge * patches + 0.25 * streak * patches, 0.0, 1.0);
@@ -82,12 +80,12 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
     // metre across, on the rock that stays dry. It takes the bumps that
     // stand out, and keeps off the stains, the soil, the ledges and the
     // hollows, where water and moss win.
-    if ground.wall_wet.x > 0.0 {
+    if wall.wall_wet.x > 0.0 {
         let blots = ground_wander(world.xz * 5.3 + vec2<f32>(world.y * 4.1, 6.2));
         let fine = ground_wander(world.xz * 11.3 + vec2<f32>(world.y * 7.9, 2.4));
         let dry = (1.0 - streak) * (1.0 - foot) * (1.0 - dirt)
             * smoothstep(0.4, 0.7, height) * (1.0 - smoothstep(0.55, 0.85, shaded.y));
-        let want = ground.wall_wet.x * dry;
+        let want = wall.wall_wet.x * dry;
         let crust = smoothstep(0.66, 0.72, blots + 0.25 * (fine - 0.5) + 0.3 * (want - 0.5));
         let share = crust * min(2.0 * want, 1.0);
         let pale = vec3<f32>(dot(out.colour, LUMA)) * vec3<f32>(1.6, 1.75, 1.45) + vec3<f32>(0.004);
@@ -97,13 +95,11 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
     // Moss on ledges and on faces that look up, in clumps a few metres
     // across, filling the rock's hollows before it covers its bumps.
     var normal = shaded;
-    if ground.wall_wet.z > 0.0 {
-        // Moss holds where the rock looks up, down to its small ledges on
-        // steep faces, never under an overhang, and best in its hollows.
+    if wall.wall_wet.z > 0.0 {
         let up = smoothstep(0.25, 0.6, shaded.y) * smoothstep(-0.25, 0.2, face.y) * mix(1.0, 0.4, height);
         let clumps = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.8 + vec2<f32>(world.y * 0.7, 3.1)));
-        let moss = wall_layer(world, dx, dy, s, slope, i32(ground.wall_wet.w), ground.tiles.z, 1.0, 1.0, 5.0);
-        let want = ground.wall_wet.z * (up * clumps + 0.3 * foot * clumps + 0.2 * dirt);
+        let moss = wall_layer(world, dx, dy, s, slope, i32(wall.wall_wet.w), wall.tiles.z, 1.0, 1.0, 5.0);
+        let want = wall.wall_wet.z * (up * clumps + 0.2 * dirt) * (1.0 - foot);
         let share = smoothstep(0.35, 0.6, want + 0.35 * (moss.height - height));
         out.colour = mix(out.colour, moss.colour, share);
         out.roughness = mix(out.roughness, moss.roughness, share);
@@ -111,35 +107,63 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
         let moss_normal = normalize(face + moss.bent);
         normal = normalize(mix(shaded, moss_normal, share));
     }
+    // Over tens of metres the rock's colour and roughness wander, so its
+    // repeats do not line up far away. (The ground shader already wanders its
+    // own soil, so this runs on the rock before blending the floor in.)
+    let flat = vec2<f32>(world.x + 0.6 * world.y, -world.z + 0.8 * world.y);
+    let wander = ground_wander(flat) * 2.0 - 1.0;
+    let drift = ground_wander(flat * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
+    out.colour *= 1.0 + wall.look.z * wander;
+    out.colour *= vec3<f32>(1.0 + 0.5 * wall.look.z * drift, 1.0, 1.0 - 0.5 * wall.look.z * drift);
+    out.roughness = clamp(out.roughness + 0.4 * wall.look.z * wander, 0.05, 1.0);
     // Seen edge on, the rock's bumps hide its cracks, so the cracks'
-    // occlusion fades as the view grazes the wall (Naughty Dog, SIGGRAPH
-    // 2016). A third of it stays, because KOTOR's camera sees corridor walls
-    // at grazing angles most of the time.
+    // occlusion fades as the view grazes the wall.
     let graze = smoothstep(0.0, 0.45, abs(dot(eye, face)));
     out.occlusion = mix(1.0, out.occlusion, mix(0.35, 1.0, graze));
-    let cracks = out.occlusion;
     // In a canyon the sky is overhead: a bump tilted up sees more of it
-    // than one tilted down, so the relief reads under soft light from every
-    // side, where the normal map alone shows little.
+    // than one tilted down.
     out.occlusion *= mix(0.4, 1.0, smoothstep(-0.7, 0.7, normal.y));
+    // Foot of the wall: run the exact ground shader (`ground_surface_at`) so
+    // the soil bank matches the path's own track mud, soil, moss and leaves
+    // seamlessly, with a subtle dark crease where the rock rises out of it.
+    let crease = smoothstep(0.30, 0.48, contact) * (1.0 - smoothstep(0.48, 0.68, contact));
+    wall_foot_share = 0.0;
+    if has_floor && foot > 0.001 {
+        wall_foot_share = foot;
+        let floor_px = ground_surface_at(
+            world,
+            lit,
+            flat_game,
+            across,
+            along,
+            face,
+            eye,
+            smoothstep(0.35, 0.75, face.y),
+        );
+        let floor_normal = ground_shading_normal(face, floor_px.normal);
+        out.colour = mix(out.colour, floor_px.colour, foot);
+        out.roughness = mix(out.roughness, floor_px.roughness, foot);
+        out.occlusion = mix(out.occlusion, floor_px.occlusion, foot);
+        normal = normalize(mix(normal, floor_normal, foot));
+    } else if !has_floor {
+        out.colour = mix(out.colour, soil.colour, foot);
+        out.roughness = mix(out.roughness, soil.roughness, foot);
+        out.occlusion *= mix(1.0, 0.85, foot);
+    }
+    out.occlusion *= 1.0 - 0.25 * crease;
+    let cracks = out.occlusion;
     wall_hit_normal = normal;
     // What the rock mirrors: a crack sees little of the sky (Lagarde and
     // de Rousiers 2014), and a reflection that points into the wall sees
-    // none (the horizon fade of Filament).
+    // none (the horizon fade of Filament). Where the bank uses the exact
+    // ground shader, keep `surface_open` at 1 so IBL and lighting match the
+    // floor identically.
     let ndotv = max(dot(normal, eye), 0.0);
     let ao = clamp(out.occlusion, 0.1, 1.0);
     var spec_open = clamp(pow(ndotv + ao, exp2(-16.0 * out.roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
     let horizon = min(1.0 + dot(reflect(-eye, normal), face), 1.0);
     spec_open *= horizon * horizon;
-    surface_open = vec3<f32>(cracks, ao, spec_open);
-    // Over tens of metres the colour and the roughness wander, so the
-    // repeats do not line up far away.
-    let flat = vec2<f32>(world.x + 0.6 * world.y, -world.z + 0.8 * world.y);
-    let wander = ground_wander(flat) * 2.0 - 1.0;
-    let drift = ground_wander(flat * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
-    out.colour *= 1.0 + ground.look.z * wander;
-    out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
-    out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
+    surface_open = mix(vec3<f32>(cracks, ao, spec_open), vec3<f32>(1.0), wall_foot_share);
     return out;
 }
 // How much rain runs down a steep face at `world`, from 0 to 1: thin
@@ -174,7 +198,7 @@ fn wall_layer(world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, s: vec3<f32>, sl
     let tx = wall_hex(vec2<f32>(-s.x * p.z, -p.y), vec2<f32>(-s.x * dx.z, -dx.y), vec2<f32>(-s.x * dy.z, -dy.y), layer, hex, turn, contrast);
     let ty = wall_hex(vec2<f32>(p.x, s.y * p.z) + vec2<f32>(0.37, 0.71), vec2<f32>(dx.x, s.y * dx.z), vec2<f32>(dy.x, s.y * dy.z), layer, hex, turn, contrast);
     let tz = wall_hex(vec2<f32>(s.z * p.x, -p.y) + vec2<f32>(0.53, 0.19), vec2<f32>(s.z * dx.x, -dx.y), vec2<f32>(s.z * dy.x, -dy.y), layer, hex, turn, contrast);
-    var w = slope * exp2(ground.wall.z * vec3<f32>(tx.colour.a, ty.colour.a, tz.colour.a));
+    var w = slope * exp2(wall.wall.z * vec3<f32>(tx.colour.a, ty.colour.a, tz.colour.a));
     w /= max(w.x + w.y + w.z, 1.0e-5);
     var out: WallLayer;
     out.colour = tx.colour.rgb * w.x + ty.colour.rgb * w.y + tz.colour.rgb * w.z;
@@ -206,8 +230,8 @@ struct WallTexel {
 fn wall_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: i32, hex: f32, turn: f32, contrast: f32) -> WallTexel {
     if turn < 0.0 {
         return WallTexel(
-            textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, ddx, ddy),
-            textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, layer, ddx, ddy));
+            textureSampleGrad(wall_surfaces, ground_surface_sampler, uv, layer, ddx, ddy),
+            textureSampleGrad(wall_surfaces_pbr, ground_surface_sampler, uv, layer, ddx, ddy));
     }
     let k = 1.0 / max(hex, 0.05);
     let g = uv * k;
@@ -238,8 +262,8 @@ fn wall_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: i32, hex: f32,
         let st = vec2<f32>(q.x * cs + q.y * sn, -q.x * sn + q.y * cs) + centre + shift;
         let dx1 = vec2<f32>(ddx.x * cs + ddx.y * sn, -ddx.x * sn + ddx.y * cs);
         let dy1 = vec2<f32>(ddy.x * cs + ddy.y * sn, -ddy.x * sn + ddy.y * cs);
-        colours[i] = textureSampleGrad(ground_surfaces, ground_surface_sampler, st, layer, dx1, dy1);
-        var p = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, st, layer, dx1, dy1);
+        colours[i] = textureSampleGrad(wall_surfaces, ground_surface_sampler, st, layer, dx1, dy1);
+        var p = textureSampleGrad(wall_surfaces_pbr, ground_surface_sampler, st, layer, dx1, dy1);
         let n = p.rg * 2.0 - 1.0;
         p = vec4<f32>(vec2<f32>(cs * n.x - sn * n.y, sn * n.x + cs * n.y) * 0.5 + 0.5, p.ba);
         pbrs[i] = p;

@@ -22,6 +22,8 @@ tile_m = 2.5
     assert_eq!(m.rocks[0].textures, ["dxn_clif3"]);
     assert_eq!(m.rocks[0].picture, Path::new("/mod/surface/rock/wet.png"));
     assert_eq!(m.rocks[0].sharpness, 4.0);
+    assert_eq!(m.rocks[0].bank_width_m, kjk_game::wall_shape::SOIL_OUT_M);
+    assert_eq!(m.rocks[0].bank_height_m, kjk_game::wall_shape::SOIL_HEIGHT_M);
 }
 
 #[test]

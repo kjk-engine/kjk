@@ -30,7 +30,7 @@ use crate::wall_shape::{AreaShape, RoomMesh, Shape};
 
 /// The version of the shaping's output. Raise it with any change to
 /// `wall_shape` that moves a corner, so every older bake turns stale.
-pub const FORMAT: &str = "kjk wall shape 1";
+pub const FORMAT: &str = "kjk wall shape 2";
 
 /// A stamp of the shaping code, `wall_shape.rs`: a hash of its text without
 /// its comments and blank space. A bake carries the stamp of the code that
@@ -73,6 +73,8 @@ pub fn shape_of(rock: &Rock) -> Option<Shape> {
         size: rock.shape_size_m,
         layer: rock.shape_layer_m,
         step: rock.shape_step_m,
+        bank_width: rock.bank_width_m,
+        bank_height: rock.bank_height_m,
     })
 }
 
@@ -96,7 +98,14 @@ impl AreaKey {
     ) -> AreaKey {
         let mut numbers = blake3::Hasher::new();
         numbers.update(FORMAT.as_bytes());
-        for n in [shape.depth, shape.size, shape.layer, shape.step] {
+        for n in [
+            shape.depth,
+            shape.size,
+            shape.layer,
+            shape.step,
+            shape.bank_width,
+            shape.bank_height,
+        ] {
             numbers.update(&n.to_bits().to_le_bytes());
         }
         let mut names = blake3::Hasher::new();

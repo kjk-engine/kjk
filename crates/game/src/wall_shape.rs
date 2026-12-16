@@ -31,7 +31,7 @@ use bevy::math::{Mat4, Vec3, Vec4};
 
 /// The size of the cells that sort the faces a wall stays on, in metres:
 /// no fade reaches farther.
-const FADE_M: f32 = 1.0;
+const FADE_M: f32 = 1.25;
 /// Over how many metres from another face the push fades in. A longer fade
 /// left a smooth band at the foot of every wall, which read as a plinth the
 /// rock stood on, not as rock running into the floor.
@@ -40,13 +40,21 @@ const FOOT_M: f32 = 0.3;
 const WELD_M: f32 = 0.005;
 /// How much the beds rise per metre along the game's X and Y.
 const DIP: [f32; 2] = [0.07, 0.035];
-/// The pile of soil at the foot of a wall: how far it stands out over the
-/// floor, and how high it rises against the rock on average (from about
-/// 0.45 to 1.55 times that along the wall).
-pub const SOIL_OUT_M: f32 = 0.3;
-pub const SOIL_HEIGHT_M: f32 = 0.35;
-/// How far the pile sinks for each metre it stands out.
-pub const SOIL_SINK: f32 = 0.4;
+/// The bank of soil pushed from the path against the foot of a wall: how
+/// far it stands out over the floor, and how high it rises against the rock
+/// on average (varying organically along the wall with 3D noise).
+pub const SOIL_OUT_M: f32 = 0.28;
+pub const SOIL_HEIGHT_M: f32 = 0.26;
+/// How far the bottom edge of the soil bank tucks beneath the floor plane,
+/// in metres, so it never floats or shows gaps along the path edge.
+pub const SOIL_SINK: f32 = 0.025;
+/// A rock wall face whose normal points up more than this smoothly sheds
+/// vertical cliff strata and reads as soil-covered ground.
+const GENTLE_LO: f32 = 0.68;
+const GENTLE_HI: f32 = 0.85;
+/// Edges within this distance (metres) of the floor are subdivided to half
+/// the normal step so the soil bank's curve stays smooth and organic.
+const BANK_REFINE_M: f32 = 0.65;
 /// The most times a triangle is halved, so a huge one cannot make
 /// millions of pieces.
 const MOST_SPLITS: u32 = 10;
@@ -59,6 +67,8 @@ pub struct Shape {
     pub size: f32,
     pub layer: f32,
     pub step: f32,
+    pub bank_width: f32,
+    pub bank_height: f32,
 }
 
 /// What the whole area tells each wall mesh: the mean normal of the rock
@@ -106,12 +116,14 @@ struct Faces {
 
 /// What lies within `FADE_M` of a place: the distance to the nearest face,
 /// the distance to the nearest face of the floor (both `FADE_M` when none
-/// is that close), and whether the place is above that floor face (on the
-/// side its upward normal points to).
+/// is that close), the signed height above that floor face (`floor_z`), and
+/// the continuous effective distance along the bank (`floor_eff`, equal to
+/// `floor` above the floor plane and to horizontal distance below it).
 struct Near {
     pinned: f32,
     floor: f32,
-    above: bool,
+    floor_z: f32,
+    floor_eff: f32,
 }
 
 impl Faces {
@@ -120,7 +132,7 @@ impl Faces {
     /// The cells of the first version of this code searched the 27 cells
     /// around `p` and took the first face they met at the smallest
     /// distance. A wall corner on a corner of the floor is at distance 0
-    /// from several floor faces, and `above` depends on which one counts,
+    /// from several floor faces, and `floor_z` depends on which one counts,
     /// so the same face is chosen here: the one whose box reaches the
     /// first of those cells (in X, then Y, then Z order), then the one
     /// added first.
@@ -139,12 +151,15 @@ impl Faces {
         let mut near = Near {
             pinned: FADE_M,
             floor: FADE_M,
-            above: false,
+            floor_z: FADE_M,
+            floor_eff: FADE_M,
         };
         let mut best: Option<(f32, [i32; 3], usize)> = None;
         for i in ids {
             let face = &self.faces[i];
-            let d = triangle_distance(p, &face.corners);
+            let closest = triangle_closest(p, &face.corners);
+            let v = p - closest;
+            let d = v.length();
             near.pinned = near.pinned.min(d);
             if !face.floor {
                 continue;
@@ -156,7 +171,13 @@ impl Faces {
                     best.is_none_or(|(bd, bf, bi)| d < bd || (d == bd && (first, i) < (bf, bi)));
                 if better {
                     best = Some((d, first, i));
-                    near.above = (p - face.corners[0]).dot(face.up) >= 0.0;
+                    let z_rel = v.dot(face.up);
+                    near.floor_z = z_rel;
+                    near.floor_eff = if z_rel >= 0.0 {
+                        d
+                    } else {
+                        (v - face.up * z_rel).length()
+                    };
                 }
             }
         }
@@ -302,9 +323,10 @@ impl AreaShape {
                     rock.push(p);
                 } else {
                     let n = (p[1] - p[0]).cross(p[2] - p[0]);
+                    let up = if n.z < 0.0 { -n } else { n }.normalize_or(Vec3::Z);
                     faces.push(Face {
                         corners: p,
-                        up: if n.z < 0.0 { -n } else { n },
+                        up,
                         lo: cell_key(p[0].min(p[1]).min(p[2])),
                         floor: is_floor,
                     });
@@ -312,9 +334,8 @@ impl AreaShape {
             }
         }
         // Every place a shaped corner searches from lies within `reach` of
-        // its mesh: moved in by at most the depth, out by the soil, and
-        // sampled a little to each side for its normal.
-        let reach = shape.depth.max(0.0) + 0.5;
+        // its mesh: moved in by at most the depth, or out by the soil bank.
+        let reach = shape.depth.max(0.0).max(shape.bank_width.max(0.0) * 2.1) + 0.5;
         let mut cells: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
         for target in targets {
             for t in target.triangles() {
@@ -467,32 +488,93 @@ impl AreaShape {
         smooth(0.3, 0.8, sum.truncate().length() / sum.w)
     }
 
-    /// How high the soil piles against the rock at `p`.
+    /// How high the soil bank rises against the rock at `p`.
     fn soil_height(&self, p: Vec3) -> f32 {
-        SOIL_HEIGHT_M * (0.45 + 1.1 * fbm(p / 1.5 + Vec3::splat(41.0), 3))
-    }
-
-    /// How far the pile of soil stands out from the rock at `p`, a curve
-    /// that is `SOIL_OUT_M` (times its height's share) on the floor and
-    /// meets the rock at the top of the pile. The distance is the shortest
-    /// one to the floor in 3D, so the pile follows a path that climbs.
-    fn soil_out(&self, p: Vec3, near: &Near) -> f32 {
-        let h = self.soil_height(p);
-        let d = near.floor;
-        // The wall under the floor stays where it is: pushed out, it would
-        // come up through a floor that slopes away from the wall.
-        if d >= h || !near.above {
+        if self.shape.bank_height <= 0.0 || self.shape.bank_width <= 0.0 {
             return 0.0;
         }
-        let t = 1.0 - d / h;
-        SOIL_OUT_M * (h / SOIL_HEIGHT_M).min(1.0) * t * t
+        let slow = fbm(p / 2.4 + Vec3::splat(41.0), 3);
+        let detail = fbm(p / 0.9 + Vec3::splat(19.3), 2);
+        self.shape.bank_height * (0.35 + 0.95 * slow + 0.30 * detail)
     }
 
-    /// How far `p` stands from the floor against twice its pile's height,
-    /// from 0 on the floor to 1: the pile ends at 0.5. The shader paints
-    /// the pile with the soil and fades it out above (`wall_surface`).
+    /// How far the soil bank reaches out over the path at `p`.
+    fn soil_width(&self, p: Vec3, h: f32) -> f32 {
+        if self.shape.bank_width <= 0.0 || self.shape.bank_height <= 0.0 {
+            return 0.0;
+        }
+        // Strong pinch-and-swell along the wall so it reads as irregular
+        // kicked-up dirt drifts rather than a continuous curb.
+        let drift = smooth(0.18, 0.82, fbm(p / 2.1 + Vec3::splat(13.7), 3));
+        let clump = fbm(p / 0.8 + Vec3::splat(57.2), 2);
+        let swell = 0.20 + 1.15 * drift + 0.30 * clump;
+        self.shape.bank_width * (0.60 + 0.40 * (h / self.shape.bank_height)) * swell
+    }
+
+    /// Distance from the floor within which wall triangles refine to half
+    /// the normal step so the soil bank's curve stays smooth.
+    fn bank_refine_m(&self) -> f32 {
+        if self.shape.bank_width > 0.0 && self.shape.bank_height > 0.0 {
+            (self.shape.bank_height * (BANK_REFINE_M / SOIL_HEIGHT_M)).min(FADE_M)
+        } else {
+            0.0
+        }
+    }
+
+    /// The 3D displacement of the soil bank at `p` (game space) along the
+    /// horizontal outward direction `level`, and the bottom floor tuck.
+    /// Feathers gently up from the path and curves steeper into the rock
+    /// wall (no curb lip or trough behind it), and stays continuous across
+    /// `floor_z = 0` so no saw-teeth or gaps form.
+    fn soil_bank(&self, p: Vec3, level: Vec3, near: &Near) -> Vec3 {
+        let h = self.soil_height(p);
+        let d = near.floor_eff;
+        if h <= 0.0 || d >= h {
+            return Vec3::ZERO;
+        }
+        // Taper smoothly deep below the floor so a wall extending far
+        // beneath a sloping floor never pokes back through it, while staying
+        // 100% continuous across `floor_z = 0`.
+        let under = smooth(-0.38, -0.05, near.floor_z);
+        if under <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let u = (d / h).clamp(0.0, 1.0);
+        let t = 1.0 - u;
+        let w = self.soil_width(p, h);
+        // Feathered-toe dirt bank: gentle ~30 deg rise off the path
+        // (`f'(1) = 1.45`), curving steeper up against the rock (`f'(0) = 0.55`).
+        let profile = t * (0.55 + 0.45 * t);
+        let arch = 4.0 * u * (1.0 - u);
+        let tuck = -SOIL_SINK * smooth(0.75, 1.0, t);
+        // Small irregular dirt clods along the bank's face.
+        let lumps = (fbm(p / 0.42 + Vec3::splat(73.1), 3) - 0.5) * 0.07 * arch;
+        let out = (w * profile + lumps).max(0.0);
+        let up = tuck + 0.35 * lumps;
+        (level * out + Vec3::Z * up) * under
+    }
+
+    /// How far `p` stands from the floor against twice its bank's height,
+    /// from 0 on the floor to 1: the bank ends at 0.5. Gentle rock slopes
+    /// smoothly blend into loose soil so they do not read as steep cliff.
+    fn contact_at(&self, p: Vec3, n: Vec3, near: &Near) -> f32 {
+        let h = self.soil_height(p);
+        let base = if h > 0.0 {
+            (near.floor_eff / (2.0 * h)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let gentle = smooth(GENTLE_LO, GENTLE_HI, n.z);
+        // Gentle ground slopes stay loose soil (`0.36`), while the pushed-up
+        // bank along the path stays dark packed soil (`< 0.35`).
+        base.min(1.0 - 0.64 * gentle)
+    }
+
+    /// How far `p` stands from the floor (for unshaped walls).
     fn contact(&self, p: Vec3) -> f32 {
-        (self.faces.near(p).floor / (2.0 * self.soil_height(p))).clamp(0.0, 1.0)
+        let near = self.faces.near(p);
+        let n = self.normal_at(p, Vec3::X);
+        self.contact_at(p, n, &near)
     }
 
     /// How many metres the rock at `p` is pushed in, `pinned` metres from
@@ -532,24 +614,28 @@ impl AreaShape {
         s.depth * (0.35 * bulge + 0.65 * beds) * fade * self.thick_share(p)
     }
 
-    /// One corner `c` moved into the rock: its place and normal in its
-    /// node's space, and its `contact`.
-    /// Its place in its node's space and in the game's, the direction it
-    /// moved in (game space), and its `contact`.
-    fn corner(&self, c: &Corner, to_game: Mat4, to_local: Mat4) -> ([f32; 3], Vec3, Vec3, f32) {
-        let n = self.direction(c.game, c.out);
+    /// One corner `c` displaced in game space, the direction it was pushed
+    /// in (`direction`, which touching meshes share), and its `contact`.
+    fn displace(&self, c: &Corner) -> (Vec3, Vec3, f32) {
+        let own = c.out;
+        let n = self.direction(c.game, own);
         let here = self.faces.near(c.game);
-        let d = self.depth(c.game, here.pinned);
-        // The soil pushes out level, and sinks a little as it goes out,
-        // so the floor cuts the pile along a smooth line and hides its
-        // lowest corners. Lying on the floor, they showed as a row of
-        // teeth along the path's edge.
+        let h = self.soil_height(c.game);
+        // Keep vertical cliff strata off gentle ground slopes and off the
+        // lower belly of the soil bank; let the rock carve back cleanly as
+        // it rises out of the bank's upper shoulder.
+        let steep = 1.0 - smooth(GENTLE_LO, GENTLE_HI, own.z);
+        let above_bank = if h > 0.0 {
+            smooth(0.75 * h, 1.85 * h, here.floor_eff)
+        } else {
+            1.0
+        };
+        let d = self.depth(c.game, here.pinned) * steep * above_bank;
         let level = Vec3::new(n.x, n.y, 0.0).normalize_or(n);
-        let out_soil = self.soil_out(c.game, &here);
-        let moved = c.game - n * d + level * out_soil - Vec3::Z * (SOIL_SINK * out_soil);
-        let position = to_local.transform_point3(moved);
-        let contact = self.contact(to_game.transform_point3(position));
-        (position.to_array(), moved, n, contact)
+        let bank = self.soil_bank(c.game, level, &here);
+        let moved = c.game - n * d + bank;
+        let contact = self.contact_at(c.game, own, &here);
+        (moved, n, contact)
     }
 
     /// `contact` for each corner of `part`, unshaped (`to_game` taking it
@@ -588,41 +674,73 @@ impl AreaShape {
             .map(|t| (t.to_game, t.to_game.inverse()))
             .collect();
         let owner = |k: usize| starts.partition_point(|&s| s <= k) - 1;
-        let moved = on_all_cores(total, 1024, |k| {
+        let moved: Vec<(Vec3, Vec3, f32)> = on_all_cores(total, 1024, |k| {
             let m = owner(k);
-            let (to_game, to_local) = frames[m];
-            self.corner(&cut[m].0[k - starts[m]], to_game, to_local)
+            self.displace(&cut[m].0[k - starts[m]])
         });
-        let mut moved = moved.into_iter();
+        // Each corner's normal is the direction it was pushed in, turned by
+        // as much as the push turned the surface around it: the change of
+        // the area-weighted normal of the triangles around it, from before
+        // the push to after. Both sums are welded across meshes by the
+        // unmoved place, and the direction comes from the field that
+        // touching meshes share, so two meshes stay lit alike along their
+        // seam, and the soil bank's curve shades as it bends.
+        let mut before: HashMap<[i32; 3], Vec3> = HashMap::with_capacity(total / 2);
+        let mut after: HashMap<[i32; 3], Vec3> = HashMap::with_capacity(total / 2);
+        for (m, (verts, tris)) in cut.iter().enumerate() {
+            let base = starts[m];
+            for &[i0, i1, i2] in tris {
+                let (a, b, c) = (i0 as usize, i1 as usize, i2 as usize);
+                let orig_n = (verts[b].game - verts[a].game).cross(verts[c].game - verts[a].game);
+                let ref_out = verts[a].out + verts[b].out + verts[c].out;
+                let sign = if orig_n.dot(ref_out) < 0.0 { -1.0 } else { 1.0 };
+                let (p0, p1, p2) = (moved[base + a].0, moved[base + b].0, moved[base + c].0);
+                let moved_n = (p1 - p0).cross(p2 - p0) * sign;
+                for idx in [a, b, c] {
+                    let key = weld_key(verts[idx].game);
+                    *before.entry(key).or_default() += orig_n * sign;
+                    *after.entry(key).or_default() += moved_n;
+                }
+            }
+        }
         let shaped: Vec<Shaped> = targets
             .iter()
+            .enumerate()
             .zip(cut)
-            .map(|(target, (verts, triangles))| {
+            .map(|((m, target), (verts, triangles))| {
                 let part = target.part;
+                let (_, to_local) = frames[m];
+                let base = starts[m];
                 let mut out = part.clone();
                 out.positions.clear();
                 out.normals.clear();
                 out.uv1.clear();
                 out.uv2.clear();
                 let mut contact = Vec::with_capacity(verts.len());
-                let mut game = Vec::with_capacity(verts.len());
-                let mut dirs = Vec::with_capacity(verts.len());
-                for c in &verts {
-                    let (position, at_game, dir, at) =
-                        moved.next().expect("a moved corner for each corner");
-                    out.positions.push(position);
+                for (i, c) in verts.iter().enumerate() {
+                    let (moved_game, dir, at) = moved[base + i];
+                    let key = weld_key(c.game);
+                    let was = before
+                        .get(&key)
+                        .and_then(|n| n.try_normalize())
+                        .unwrap_or(dir);
+                    let now = after
+                        .get(&key)
+                        .and_then(|n| n.try_normalize())
+                        .unwrap_or(dir);
+                    let normal = (dir + now - was).normalize_or(dir);
+                    out.positions
+                        .push(to_local.transform_point3(moved_game).to_array());
+                    out.normals.push(
+                        to_local
+                            .transform_vector3(normal)
+                            .normalize_or_zero()
+                            .to_array(),
+                    );
                     out.uv1.push(c.uv1);
                     out.uv2.push(c.uv2);
                     contact.push(at);
-                    game.push(at_game);
-                    dirs.push(dir);
                 }
-                let to_local = target.to_game.inverse();
-                let before: Vec<Vec3> = verts.iter().map(|c| c.game).collect();
-                out.normals = corner_normals(&before, &game, &dirs, &triangles)
-                    .into_iter()
-                    .map(|n| to_local.transform_vector3(n).normalize_or_zero().to_array())
-                    .collect();
                 if part.uv1.len() != part.positions.len() {
                     out.uv1.clear();
                 }
@@ -638,13 +756,15 @@ impl AreaShape {
         })
     }
 
-    /// The corners and triangles of `target` cut to the step.
+    /// The corners and triangles of `target` cut to the step (and half step
+    /// near the floor for a smooth soil bank curve).
     fn cut_mesh(&self, target: &RoomMesh) -> Cut {
         let (part, to_game) = (target.part, target.to_game);
         let count = part.positions.len();
         let has_normals = part.normals.len() == count;
         let has_uv1 = part.uv1.len() == count;
         let has_uv2 = part.uv2.len() == count;
+        let refine = self.bank_refine_m();
         let mut verts: Vec<Corner> = (0..count)
             .map(|i| {
                 let local = Vec3::from_array(part.positions[i]);
@@ -661,6 +781,7 @@ impl AreaShape {
                     out: self.normal_at(game, own),
                     uv1: if has_uv1 { part.uv1[i] } else { [0.0; 2] },
                     uv2: if has_uv2 { part.uv2[i] } else { [0.0; 2] },
+                    near_floor: refine > 0.0 && self.faces.near(game).floor < refine,
                 }
             })
             .collect();
@@ -690,10 +811,12 @@ impl AreaShape {
         depth: u32,
     ) {
         let long = |a: u32, b: u32, verts: &Vec<Corner>| {
-            depth < MOST_SPLITS && {
-                let (pa, pb) = (verts[a as usize].game, verts[b as usize].game);
-                pa.distance(pb) > self.step_at((pa + pb) * 0.5)
+            let (ua, ub) = (verts[a as usize], verts[b as usize]);
+            let mut step = self.step_at((ua.game + ub.game) * 0.5);
+            if ua.near_floor || ub.near_floor {
+                step = step.min(self.shape.step * 0.5);
             }
+            depth < MOST_SPLITS && ua.game.distance(ub.game) > step
         };
         let split = [
             long(t[0], t[1], verts),
@@ -718,7 +841,10 @@ impl AreaShape {
             let key = (p.min(q), p.max(q));
             *middles.entry(key).or_insert_with(|| {
                 let (u, v) = (verts[key.0 as usize], verts[key.1 as usize]);
-                verts.push(Corner::middle(&u, &v));
+                let mut m = Corner::middle(&u, &v);
+                let refine = self.bank_refine_m();
+                m.near_floor = refine > 0.0 && self.faces.near(m.game).floor < refine;
+                verts.push(m);
                 verts.len() as u32 - 1
             })
         };
@@ -754,6 +880,7 @@ struct Corner {
     out: Vec3,
     uv1: [f32; 2],
     uv2: [f32; 2],
+    near_floor: bool,
 }
 
 impl Corner {
@@ -766,6 +893,7 @@ impl Corner {
             out: (u.out + v.out).normalize_or(u.out),
             uv1: half(u.uv1, v.uv1),
             uv2: half(u.uv2, v.uv2),
+            near_floor: u.near_floor || v.near_floor,
         }
     }
 }
@@ -859,47 +987,6 @@ fn face_normal(
         }
     }
     n
-}
-
-/// The distance from `p` to triangle `t` (Ericson, Real-Time Collision
-/// Detection, 5.1.5).
-/// Each corner's normal: the direction it moved in (`dirs`, the field
-/// that touching meshes share), turned by as much as the push turned the
-/// mesh around it. That turn is the change of the corner's area-weighted
-/// normal from the mesh before the push (`before`) to after it (`after`).
-/// Taking the turn from the mesh replaces a normal worked out from six more
-/// samples of the push around each corner, which made the shaping seven
-/// times the work. Taking the base from the shared field keeps two meshes
-/// that touch lit alike along their seam.
-fn corner_normals(
-    before: &[Vec3],
-    after: &[Vec3],
-    dirs: &[Vec3],
-    triangles: &[[u32; 3]],
-) -> Vec<Vec3> {
-    let sums = |game: &[Vec3]| {
-        let mut sums = vec![Vec3::ZERO; game.len()];
-        for t in triangles {
-            let [a, b, c] = t.map(|i| game[i as usize]);
-            let mut n = (b - a).cross(c - a);
-            let out = dirs[t[0] as usize] + dirs[t[1] as usize] + dirs[t[2] as usize];
-            if n.dot(out) < 0.0 {
-                n = -n;
-            }
-            for &i in t {
-                sums[i as usize] += n;
-            }
-        }
-        sums
-    };
-    let (was, now) = (sums(before), sums(after));
-    dirs.iter()
-        .zip(was.iter().zip(&now))
-        .map(|(d, (w, n))| {
-            let turn = n.normalize_or(*d) - w.normalize_or(*d);
-            (*d + turn).normalize_or(*d)
-        })
-        .collect()
 }
 
 /// How far the simplified rock may stray from the shaped rock, in metres.
@@ -1132,7 +1219,7 @@ fn direction_field(rock: &[[Vec3; 3]]) -> HashMap<[i32; 3], Vec4> {
                     if (c - t[0]).dot(n).abs() >= FIELD_REACH_M {
                         continue;
                     }
-                    let d = triangle_distance(c, t);
+                    let d = c.distance(triangle_closest(c, t));
                     if d >= FIELD_REACH_M {
                         continue;
                     }
@@ -1153,37 +1240,39 @@ fn direction_field(rock: &[[Vec3; 3]]) -> HashMap<[i32; 3], Vec4> {
     field
 }
 
-fn triangle_distance(p: Vec3, t: &[Vec3; 3]) -> f32 {
+/// The closest point on triangle `t` to `p` (Ericson, Real-Time Collision
+/// Detection, 5.1.5).
+fn triangle_closest(p: Vec3, t: &[Vec3; 3]) -> Vec3 {
     let [a, b, c] = *t;
     let (ab, ac, ap) = (b - a, c - a, p - a);
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
     if d1 <= 0.0 && d2 <= 0.0 {
-        return p.distance(a);
+        return a;
     }
     let bp = p - b;
     let (d3, d4) = (ab.dot(bp), ac.dot(bp));
     if d3 >= 0.0 && d4 <= d3 {
-        return p.distance(b);
+        return b;
     }
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        return p.distance(a + ab * (d1 / (d1 - d3)));
+        return a + ab * (d1 / (d1 - d3));
     }
     let cp = p - c;
     let (d5, d6) = (ab.dot(cp), ac.dot(cp));
     if d6 >= 0.0 && d5 <= d6 {
-        return p.distance(c);
+        return c;
     }
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        return p.distance(a + ac * (d2 / (d2 - d6)));
+        return a + ac * (d2 / (d2 - d6));
     }
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        return p.distance(b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))));
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
     }
     let denom = 1.0 / (va + vb + vc);
-    p.distance(a + ab * (vb * denom) + ac * (vc * denom))
+    a + ab * (vb * denom) + ac * (vc * denom)
 }
 
 fn smooth(a: f32, b: f32, x: f32) -> f32 {

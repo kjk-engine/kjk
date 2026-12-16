@@ -948,6 +948,19 @@ pub struct GroundBound {
     cover_data: Handle<Image>,
 }
 
+/// What a rock wall face binds alongside `GroundBound` (`OdysseyMaterial::wall`),
+/// so the wall draws its rock from its own params and textures while its foot
+/// runs the exact same ground shader and layers as the floor it meets.
+#[derive(AsBindGroup)]
+pub struct WallBound {
+    #[storage(60, read_only)]
+    params: Handle<ShaderBuffer>,
+    #[texture(61, dimension = "2d_array")]
+    surfaces: Handle<Image>,
+    #[texture(62, dimension = "2d_array")]
+    surfaces_pbr: Handle<Image>,
+}
+
 /// How an area's weather draws on a material (`odyssey_bindings.wesl`'s
 /// `WeatherParams`), from its look file (`look_file::AreaLook`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -983,12 +996,14 @@ impl WeatherParams {
 
 /// The layout of a material with maps, with weather, or with both:
 /// `material`'s, the material layout every other material has, with
-/// `MapsBound`'s, `WeatherBound`'s and `GroundBound`'s bindings added.
+/// `MapsBound`'s, `WeatherBound`'s, `GroundBound`'s and `WallBound`'s
+/// bindings added.
 fn extended(
     material: &BindGroupLayoutDescriptor,
     maps: bool,
     weather: bool,
     ground: bool,
+    wall: bool,
 ) -> BindGroupLayoutDescriptor {
     let mut entries = material.entries.clone();
     if maps {
@@ -1000,19 +1015,54 @@ fn extended(
     if ground {
         entries.extend(ground_entries());
     }
+    if wall {
+        entries.extend(wall_entries());
+    }
     BindGroupLayoutDescriptor {
-        label: match (maps, weather, ground) {
-            (true, true, false) => "OdysseyMaterial maps weather",
-            (true, false, false) => "OdysseyMaterial maps",
-            (false, true, false) => "OdysseyMaterial weather",
-            (false, false, true) => "OdysseyMaterial ground",
-            (true, false, true) => "OdysseyMaterial maps ground",
-            (false, true, true) => "OdysseyMaterial weather ground",
+        label: match (maps, weather, ground, wall) {
+            (true, true, false, false) => "OdysseyMaterial maps weather",
+            (true, false, false, false) => "OdysseyMaterial maps",
+            (false, true, false, false) => "OdysseyMaterial weather",
+            (false, false, true, false) => "OdysseyMaterial ground",
+            (false, false, true, true) => "OdysseyMaterial ground wall",
+            (true, false, true, false) => "OdysseyMaterial maps ground",
+            (true, false, true, true) => "OdysseyMaterial maps ground wall",
+            (false, true, true, false) => "OdysseyMaterial weather ground",
+            (false, true, true, true) => "OdysseyMaterial weather ground wall",
+            (true, true, true, true) => "OdysseyMaterial maps weather ground wall",
             _ => "OdysseyMaterial maps weather ground",
         }
         .into(),
         entries,
     }
+}
+
+/// `WallBound`'s bindings, read by the fragment stage alone.
+fn wall_entries() -> [BindGroupLayoutEntry; 3] {
+    let array = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    };
+    [
+        BindGroupLayoutEntry {
+            binding: 60,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        array(61),
+        array(62),
+    ]
 }
 
 /// `GroundBound`'s bindings, read by the fragment stage alone.
@@ -1270,26 +1320,21 @@ impl OdysseyMaterial {
     }
 
     fn ground_bound(&self) -> Option<GroundBound> {
-        let (params, surfaces, surfaces_pbr) = if self.wall {
-            (
-                kjk_game::surface_walls::WALL_PARAMS,
-                kjk_game::surface_walls::WALL_SURFACES,
-                kjk_game::surface_walls::WALL_SURFACES_PBR,
-            )
-        } else {
-            (
-                kjk_game::ground::GROUND_PARAMS,
-                kjk_game::ground::GROUND_SURFACES,
-                kjk_game::ground::GROUND_SURFACES_PBR,
-            )
-        };
         self.ground.then_some(GroundBound {
             mask: kjk_game::ground::GROUND_MASK,
-            params,
-            surfaces,
-            surfaces_pbr,
+            params: kjk_game::ground::GROUND_PARAMS,
+            surfaces: kjk_game::ground::GROUND_SURFACES,
+            surfaces_pbr: kjk_game::ground::GROUND_SURFACES_PBR,
             cover: kjk_game::ground::GROUND_COVER,
             cover_data: kjk_game::ground::GROUND_COVER_DATA,
+        })
+    }
+
+    fn wall_bound(&self) -> Option<WallBound> {
+        self.wall.then_some(WallBound {
+            params: kjk_game::surface_walls::WALL_PARAMS,
+            surfaces: kjk_game::surface_walls::WALL_SURFACES,
+            surfaces_pbr: kjk_game::surface_walls::WALL_SURFACES_PBR,
         })
     }
 
@@ -1406,12 +1451,14 @@ impl AsBindGroup for OdysseyMaterial {
         let maps = self.maps_bound();
         let weather = self.weather_bound();
         let ground = self.ground_bound();
-        let layout = if maps.is_some() || weather.is_some() || ground.is_some() {
+        let wall = self.wall_bound();
+        let layout = if maps.is_some() || weather.is_some() || ground.is_some() || wall.is_some() {
             cache.get_bind_group_layout(&extended(
                 layout_descriptor,
                 maps.is_some(),
                 weather.is_some(),
                 ground.is_some(),
+                wall.is_some(),
             ))
         } else {
             cache.get_bind_group_layout(layout_descriptor)
@@ -1437,6 +1484,9 @@ impl AsBindGroup for OdysseyMaterial {
         }
         if let Some(ground) = ground {
             ground.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+        }
+        if let Some(wall) = wall {
+            wall.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
         }
         // Bevy 0.20 binds a stand-in for a shader buffer that is not on the
         // card yet, and makes the bind group anew once it is. This bind
@@ -3982,11 +4032,11 @@ impl Material for OdysseyMaterial {
         // A material with maps binds the layout with maps, so its pipelines
         // must take it where they take the material's layout. A depth-only
         // prepass that reads no material takes an empty layout instead.
-        if (key.maps || key.weather || key.ground)
+        if (key.maps || key.weather || key.ground || key.rock_wall)
             && let Some(material) = descriptor.layout.get_mut(3)
             && material.label == <OdysseyMaterial as AsBindGroup>::label()
         {
-            *material = extended(material, key.maps, key.weather, key.ground);
+            *material = extended(material, key.maps, key.weather, key.ground, key.rock_wall);
         }
         let defs = &descriptor.vertex.shader_defs;
         let prepass = defs.contains(&"PREPASS_PIPELINE".into());

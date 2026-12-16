@@ -44,7 +44,9 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
     GroundPixel, ground, ground_shading_normal, ground_shadow, ground_surface
 };
-@if(GROUND_LAYERS) import kjk::odyssey_rock_wall::{wall_hit_normal, wall_surface};
+@if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
+    wall, wall_foot_share, wall_hit_normal, wall_surface
+};
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
 import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr};
@@ -505,7 +507,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(GROUND_LAYERS) {
     // The ground's surfaces in place of KOTOR's texture, unless a view
     // asks for KOTOR's (`ground::GroundView::Kotor`).
+@if(ROCK_WALL) {
+    let ground_on = wall.blend.z > 0.5 && u32(wall.info.z) != 3u;
+} @else {
     let ground_on = ground.blend.z > 0.5 && u32(ground.info.z) != 3u;
+}
     var ground_px = GroundPixel(vec3<f32>(0.0), vec2<f32>(0.0), 0.88, 1.0);
     if ground_on {
         var lit = 1.0;
@@ -516,14 +522,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         let face = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
         let eye = safe_normalize(view.world_position - in.world_position.xyz, face);
-        // A rock wall binds the rocks' params, whose `wall.x` is 1, and a
-        // floor the ground's, whose `wall.x` is 0 (`ground::GroundParams`).
+        // A rock wall binds its own rock params (`wall`) alongside the area's
+        // ground (`ground`), so the soil bank at its foot runs the exact same
+        // ground shader as the floor.
 @if(ROCK_WALL) {
         var contact = 1.0;
 @if(VERTEX_TANGENTS) {
         contact = in.world_tangent.w;
 }
-        ground_px = wall_surface(in.world_position.xyz, view.mip_bias, face, eye, contact);
+        ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
 } @else {
         ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias, face, eye);
 }
@@ -1958,9 +1965,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(GROUND_LAYERS) {
     // The ground's relief shades its main light: the sun where it
     // reaches, else the baked light's main direction, else the sky
-    // straight above, a little to the side.
-    // (A rock wall has no floor relief to march: `wall_surface`.)
-@if(!ROCK_WALL) {
+    // straight above, a little to the side. On a rock wall, only the soil
+    // bank at its foot (`wall_foot_share`) runs the ground shader and takes
+    // this shadow.
     if ground_on && pbr_on && raw_has_normal {
         var ground_light = vec3<f32>(0.25, 0.94, 0.22);
         if dir_str > 0.12 {
@@ -1969,9 +1976,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if probe_list.sun_way.w > 0.5 {
             ground_light = probe_list.sun_way.xyz;
         }
+@if(ROCK_WALL) {
+        if wall_foot_share > 0.001 {
+            contact_vis = contact_vis * mix(1.0, ground_shadow(normalize(ground_light)), wall_foot_share);
+        }
+} @else {
         contact_vis = contact_vis * ground_shadow(normalize(ground_light));
-    }
 }
+    }
 }
 }
 @if(HAS_HEIGHT_MAP) {

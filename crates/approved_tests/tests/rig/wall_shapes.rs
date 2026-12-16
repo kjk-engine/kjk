@@ -16,7 +16,7 @@
 use asset_odyssey::model::MeshIr;
 use glam::{Mat4, Quat, Vec3};
 use kjk_game::wall_bake::{AreaKey, Bake, Entry, mesh_key};
-use kjk_game::wall_shape::{AreaShape, RoomMesh, SOIL_HEIGHT_M, SOIL_OUT_M, SOIL_SINK, Shape};
+use kjk_game::wall_shape::{AreaShape, RoomMesh, SOIL_HEIGHT_M, SOIL_OUT_M, Shape};
 
 use crate::wall_shape_reference as reference;
 
@@ -55,6 +55,8 @@ fn shape(depth: f32) -> Shape {
         size: 3.0,
         layer: 0.9,
         step: 0.2,
+        bank_width: SOIL_OUT_M,
+        bank_height: SOIL_HEIGHT_M,
     }
 }
 
@@ -136,10 +138,10 @@ fn two_meshes_sharing_an_edge_move_it_alike() {
     };
     assert!(!edge(&a).is_empty());
     assert_eq!(edge(&a), edge(&b));
-    // Only the pile of soil stands out, no farther than SOIL_OUT_M and no
-    // higher than its tallest; the foot stays at the floor's height.
+    // Only the bank of soil stands out, within its pinch-and-swell bound
+    // and no higher than its tallest; the rock above only pushes in.
     for p in a.positions.iter().chain(&b.positions) {
-        assert!(p[0] <= SOIL_OUT_M + 1e-4, "{p:?} stands out too far");
+        assert!(p[0] <= 2.2 * SOIL_OUT_M + 0.05, "{p:?} stands out too far");
         if p[2] > 1.6 * SOIL_HEIGHT_M {
             assert!(p[0] <= 1e-5, "{p:?} moved out above the soil");
         }
@@ -181,15 +183,11 @@ fn the_soil_does_not_come_up_through_a_sloping_floor() {
     let shaped = area(shape(1.0), &[&w, &floor], Mat4::IDENTITY)
         .shaped(&w, Mat4::IDENTITY)
         .mesh;
-    // Only corners that stood above the floor (z >= 0 at the wall) are
-    // pushed out. A corner pushed out x metres sank SOIL_SINK * x, so it
-    // stood at z + SOIL_SINK * x.
+    // Corners deep beneath the sloping floor stay unmoved, so nothing deep
+    // under the floor pokes back up through it.
     for p in &shaped.positions {
-        if p[0] > 1e-4 {
-            assert!(
-                p[2] + SOIL_SINK * p[0] >= -1e-4,
-                "{p:?} came out from under the floor"
-            );
+        if p[2] < -0.42 {
+            assert!(p[0] <= 1e-4, "{p:?} came out from deep under the floor");
         }
     }
 }
@@ -319,6 +317,8 @@ fn the_fast_shaping_matches_the_first_bit_for_bit() {
                 size: 3.0,
                 layer: 0.9,
                 step: 0.2,
+                bank_width: SOIL_OUT_M,
+                bank_height: SOIL_HEIGHT_M,
             };
             let old = reference::AreaShape::build(
                 old_shape,
@@ -333,12 +333,8 @@ fn the_fast_shaping_matches_the_first_bit_for_bit() {
                 .filter(|part| part.texture.as_deref() == Some(ROCK))
             {
                 let new = fast.shaped(part, to_game);
-                let was = old.shaped(part, to_game);
-                let was_contact: Vec<u32> = old
-                    .contact_tangents(&was, to_game)
-                    .iter()
-                    .map(|t| t[3].to_bits())
-                    .collect();
+                let (was, was_contact) = old.shaped(part, to_game);
+                let was_contact: Vec<u32> = was_contact.iter().map(|c| c.to_bits()).collect();
                 let bits3 =
                     |v: &[[f32; 3]]| v.iter().map(|p| p.map(f32::to_bits)).collect::<Vec<_>>();
                 let bits2 =
@@ -366,9 +362,9 @@ fn the_fast_shaping_matches_the_first_bit_for_bit() {
                     .map(|c| c.to_bits())
                     .collect();
                 let was_kept: Vec<u32> = old
-                    .contact_tangents(part, to_game)
+                    .contacts(part, to_game)
                     .iter()
-                    .map(|t| t[3].to_bits())
+                    .map(|c| c.to_bits())
                     .collect();
                 assert_eq!(kept, was_kept, "contact of the unshaped mesh");
                 assert!(
