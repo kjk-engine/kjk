@@ -1,13 +1,12 @@
-//! `kjk-studio`: kjk Studio, the visual editor of the kjk Modding SDK
+//! kjk Studio, the visual editor of the kjk Modding SDK
 //! (`docs/modding-sdk/studio/GUIDE.md`). Opens a KOTOR module, a new map
 //! recipe, or a Jedi Academy level, edits it across the Scene, Scripts, and
 //! Agent workspaces, and saves directly into a standard `engine_api = "0.4"`
 //! mod folder. It never writes into a game install.
-
-// A window program on Windows: no console beside it in a release build.
-// Started from a terminal with CLI or headless flags, it attaches to its
-// parent console (`attach_console`, finding 43).
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+//!
+//! The program `kjk-studio` (`src/kjk_studio.rs`) calls [`run`]. Studio is a
+//! library so that a change in a crate below it compiles the small program
+//! again, not all of Studio.
 
 mod agent;
 mod agent_ws;
@@ -152,7 +151,9 @@ fn attach_console() {
     }
 }
 
-fn main() -> ExitCode {
+/// Runs kjk Studio with the program's command line, and returns its exit
+/// code.
+pub fn run() -> ExitCode {
     // Register the built-in stage plugins so sim worlds build without an unset plugin error.
     sim::set_default_stage_plugins(combat_builtin::stage_plugins());
     // The game reads this stamp for crash reports and run manifests (`build.rs`).
@@ -192,7 +193,7 @@ fn main() -> ExitCode {
         (Some(game), Some(module)) => (game.clone(), module.clone()),
         (None, None) => {
             let headless = cli.headless;
-            return run(runtime::RunOptions {
+            return run_game(runtime::RunOptions {
                 commands,
                 script,
                 headless,
@@ -224,7 +225,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        return run(runtime::RunOptions {
+        return run_game(runtime::RunOptions {
             commands,
             script,
             headless: cli.headless,
@@ -269,7 +270,7 @@ fn main() -> ExitCode {
         fov: None,
     });
     let headless = cli.headless;
-    run(runtime::RunOptions {
+    run_game(runtime::RunOptions {
         commands,
         script,
         headless,
@@ -357,7 +358,7 @@ fn run_import(source: Option<&str>, out: Option<&Path>, id: Option<&str>) -> Exi
     }
 }
 
-fn run(options: runtime::RunOptions) -> ExitCode {
+fn run_game(options: runtime::RunOptions) -> ExitCode {
     let exit = runtime::run(options);
     child::stop_all();
     match exit {

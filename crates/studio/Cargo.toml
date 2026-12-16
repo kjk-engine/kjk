@@ -7,9 +7,16 @@ license.workspace = true
 publish.workspace = true
 description = "kjk Studio, the visual editor of the kjk Modding SDK (docs/modding-sdk/studio/GUIDE.md). Changes KOTOR areas, builds new maps, writes scripts and conversations, and saves directly into a mod folder."
 
+# The library is `kjk_studio`, so its logs keep their `kjk_studio::…`
+# targets. The program is four lines (`src/kjk_studio.rs`), so that a change
+# in a crate below Studio compiles the program again, not all of Studio.
+[lib]
+name = "kjk_studio"
+path = "src/lib.rs"
+
 [[bin]]
 name = "kjk-studio"
-path = "src/main.rs"
+path = "src/kjk_studio.rs"
 
 [dependencies]
 asset_ja.workspace = true
