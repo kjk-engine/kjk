@@ -570,6 +570,11 @@ pub(crate) fn use_folder(
         if in_use.get(name) == Some(&source) {
             continue;
         }
+        // As for an edit: the armed functions take the folder's numbers.
+        #[cfg(feature = "disk-shaders")]
+        if let Some(old) = in_use.get(name) {
+            crate::lookdev::shader_edited(name, old, &source);
+        }
         replace(shaders, name, &source);
         in_use.insert(name.clone(), source);
         changed.push(name.clone());
