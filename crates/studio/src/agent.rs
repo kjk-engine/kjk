@@ -486,12 +486,12 @@ impl Link {
                         }
                         None => {
                             self.link_state.record_error(line);
-                            "redo takes scene".to_string()
+                            "redo takes scene, walls, materials or ground".to_string()
                         }
                     },
                     ["redo", ..] => {
                         self.link_state.record_error(line);
-                        "redo takes scene".to_string()
+                        "redo takes scene, walls, materials or ground".to_string()
                     }
                     // The watcher of the area's remaster files (`watch_area`).
                     ["watch", on @ ("on" | "off")] => {
@@ -979,7 +979,7 @@ impl Link {
                     .area_data
                     .as_deref()
                     .map(kjk_game::area_data::AreaData::refused)
-                    .unwrap_or_default()
+                    .unwrap_or_else(Vec::new)
                     .into_iter()
                     .map(|(system, why)| serde_json::json!({"system": system.name(), "why": why}))
                     .collect::<Vec<_>>(),

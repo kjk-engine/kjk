@@ -311,9 +311,12 @@ struct Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
-    fn of(area: &'a AreaRooms) -> Result<Inputs<'a>, String> {
-        let rock = area
-            .area_data
+    fn of(
+        rooms: &[RoomView],
+        models: &'a [Placed],
+        area_data: &crate::area_data::AreaData,
+    ) -> Result<Inputs<'a>, String> {
+        let rock = area_data
             .rock()?
             .ok_or("no mod of the profile has a rock material file (surface/materials.toml)")?;
         let shape =
@@ -325,12 +328,9 @@ impl<'a> Inputs<'a> {
             .collect();
         Ok(Inputs {
             shape,
-            floor: area
-                .area_data
-                .ground()
-                .map_or_else(Vec::new, |g| g.textures),
-            rooms: room_meshes(&area.rooms, &area.models),
-            candidates: candidates(&area.rooms, &area.models, &area.area_data, &textures),
+            floor: area_data.ground().map_or_else(Vec::new, |g| g.textures),
+            rooms: room_meshes(rooms, models),
+            candidates: candidates(rooms, models, area_data, &textures),
             textures: rock.textures,
         })
     }
@@ -362,8 +362,18 @@ pub fn floor_textures(ground: Option<&crate::ground::AreaGround>) -> Vec<String>
 
 /// Shapes the rock walls of `area` (`wall_shape`) into a bake.
 pub fn bake(area: &AreaRooms) -> Result<(Bake, Report), String> {
+    bake_rooms(&area.rooms, &area.models, &area.area_data)
+}
+
+/// Shapes the rock walls of the rooms `rooms`, drawn by `models`, with the
+/// rock and the ground that `area_data`'s files hold now, into a bake.
+pub fn bake_rooms(
+    rooms: &[RoomView],
+    models: &[Placed],
+    area_data: &crate::area_data::AreaData,
+) -> Result<(Bake, Report), String> {
     let started = Instant::now();
-    let inputs = Inputs::of(area)?;
+    let inputs = Inputs::of(rooms, models, area_data)?;
     let key = inputs.key();
     let unique = inputs.unique(&key);
     if unique.is_empty() {
@@ -716,6 +726,23 @@ impl WallShapes {
             note,
             missed: AtomicUsize::new(0),
         })
+    }
+
+    /// The shapes of `bake`, made in the running program (`redo`) for the
+    /// rooms of `area` and its rock's `textures`.
+    pub fn of_bake(area: &str, textures: &[String], bake: Bake) -> WallShapes {
+        let note = format!(
+            "walls: the rock walls of {area} were shaped in the running program: {}",
+            bake.summary()
+        );
+        bevy::log::info!("{note}");
+        WallShapes {
+            textures: textures.iter().map(|t| t.to_ascii_lowercase()).collect(),
+            key: bake.key,
+            bake: Some(bake),
+            note,
+            missed: AtomicUsize::new(0),
+        }
     }
 
     /// Whether `part` is a rock wall the rock asks to shape.

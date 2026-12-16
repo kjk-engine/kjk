@@ -11,6 +11,27 @@
 //! scene already loaded (`scene::SceneContent`), as a draw does, with
 //! nothing read from the install or the mods.
 //!
+//! `RedoKind::Walls` shapes the rock walls again (`wall_bake::bake_rooms`)
+//! on a thread of the compute pool, from the room meshes the loaded scene
+//! holds and the rock and ground files as they are now. The new shapes
+//! then take the place of the old ones in the scene's walls, with the same
+//! pictures, and the scene is spawned again. The shapes are kept in memory
+//! only: no bake file is written. A redo of the walls asked while one
+//! shapes waits for it, and the redos of the walls that wait start as one.
+//!
+//! `RedoKind::Materials` writes the area's shared shader data again: the
+//! rock's numbers, read again from its file, and its pictures when their
+//! files changed, and the ground's numbers and pictures. No entity is
+//! spawned again, so the ray tracing structures stay as they are. The
+//! materials each entity was spawned with stay as well.
+//!
+//! `RedoKind::Ground` makes the area's ground again (`viewer::GroundJob`)
+//! on a thread of the compute pool, from its ground file as it is now, the
+//! rooms' walk faces and the plants standing now. The new ground is
+//! uploaded as `RedoKind::Materials` uploads, with nothing spawned again,
+//! unless its list of textures changed: the spawn reads that list, so the
+//! scene is then spawned again.
+//!
 //! A redo is finished on the first frame at which what it asked has run
 //! and, when the rays are traced (`ray_structures`), the rooms' merged ray
 //! tracing structures were built again after the spawn. Until then the
@@ -20,9 +41,11 @@
 //! why.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
 use crate::scene::SceneContent;
 
@@ -32,7 +55,21 @@ use crate::scene::SceneContent;
 pub enum RedoKind {
     /// Every entity of the loaded area spawned again from the loaded scene.
     Scene,
+    /// The rock walls shaped again, then the scene spawned again.
+    Walls,
+    /// The area's shared shader data written again (`AreaUploads`).
+    Materials,
+    /// The area's ground made again, then uploaded.
+    Ground,
 }
+
+/// Every kind, in a fixed order.
+pub const KINDS: [RedoKind; 4] = [
+    RedoKind::Scene,
+    RedoKind::Walls,
+    RedoKind::Materials,
+    RedoKind::Ground,
+];
 
 impl RedoKind {
     /// Its name, as the agent link's `redo` takes it and `Redos::report`
@@ -40,16 +77,23 @@ impl RedoKind {
     pub fn name(self) -> &'static str {
         match self {
             RedoKind::Scene => "scene",
+            RedoKind::Walls => "walls",
+            RedoKind::Materials => "materials",
+            RedoKind::Ground => "ground",
         }
     }
 
     /// The kind named `name`.
     pub fn named(name: &str) -> Option<RedoKind> {
-        [RedoKind::Scene]
-            .into_iter()
-            .find(|kind| kind.name() == name)
+        KINDS.into_iter().find(|kind| kind.name() == name)
     }
 }
+
+/// Changed to have the area's shared shader data uploaded again: the
+/// rock's and the ground's numbers, and their pictures when the scene
+/// holds other pictures than the last upload.
+#[derive(Resource, Default)]
+pub struct AreaUploads(pub u64);
 
 /// A redo asked by a message, for code that has no `Redos` at hand.
 #[derive(Message, Clone, Copy, Debug)]
@@ -59,6 +103,20 @@ pub struct Redo(pub RedoKind);
 /// is counted finished with a note.
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
+/// The scene a redo's work was made for: its light probes, which only a
+/// draw makes, so a scene drawn again holds others. The walls' and the
+/// materials' swaps check it, and not the walls they started from, so a
+/// redo of the materials may swap the walls while a redo of the walls
+/// shapes them.
+fn drawn(scene: &SceneContent) -> Weak<crate::light_probes::AreaProbes> {
+    Arc::downgrade(&scene.0.probes)
+}
+
+/// Whether `scene` is the scene `token` was taken from (`drawn`).
+fn same_scene(scene: &SceneContent, token: &Weak<crate::light_probes::AreaProbes>) -> bool {
+    std::ptr::eq(Arc::as_ptr(&scene.0.probes), token.as_ptr())
+}
+
 /// How many outcomes `Redos` keeps.
 const KEPT: usize = 20;
 
@@ -66,9 +124,38 @@ const KEPT: usize = 20;
 /// (`ray_structures::STABLE_FRAMES`).
 const STABLE_FRAMES: u32 = 30;
 
+/// The rock walls' shapes made on another thread, or why not.
+type Shaping = Task<Result<crate::wall_bake::WallShapes, String>>;
+
+/// The rock walls made again from the rock's file on another thread, none
+/// when the area's mods have no rock file now, or why not.
+type Remaking = Task<Result<Option<crate::surface_walls::AreaWalls>, String>>;
+
+/// The area's ground made again on another thread, none when no mod has a
+/// ground file for it now, or why not.
+type Grounding = Task<Result<Option<Arc<crate::ground::AreaGround>>, String>>;
+
 /// How a running redo stands.
-#[derive(Clone, Copy, Debug)]
 enum Stage {
+    /// Making the ground again, for the area the scene drew then.
+    Grounding {
+        task: Grounding,
+        area: Weak<asset_odyssey::module::AreaIr>,
+    },
+    /// Making the walls again from the rock's file, for the scene drawn
+    /// then (`drawn`).
+    Remaking {
+        task: Remaking,
+        scene: Weak<crate::light_probes::AreaProbes>,
+    },
+    /// The shared shader data asked to be uploaded again, this many frames
+    /// ago.
+    Upload { frames: u32 },
+    /// Shaping the walls, for the scene drawn then (`drawn`).
+    Shaping {
+        task: Shaping,
+        scene: Weak<crate::light_probes::AreaProbes>,
+    },
     /// Asked, waiting for its spawn, which was asked when the scene count
     /// (`scene::spawns`) was this.
     Spawn { spawns: u64 },
@@ -78,7 +165,6 @@ enum Stage {
 }
 
 /// A redo that runs.
-#[derive(Clone, Debug)]
 struct Running {
     kind: RedoKind,
     /// The numbers of the redos of its kind it stands for: a redo asked
@@ -86,6 +172,11 @@ struct Running {
     numbers: Vec<u32>,
     started: Instant,
     stage: Stage,
+    /// The rooms' ray tracing structures' build it waited for, by its
+    /// number since the run started, and how many frames it waited after
+    /// the spawn (`ray_structures::room_builds`). None when the rays are
+    /// not traced.
+    waited: Option<(u64, u32)>,
 }
 
 /// What became of a redo.
@@ -98,6 +189,9 @@ pub struct Outcome {
     pub ms: u64,
     /// Why it did not run, or what it waited for in vain.
     pub error: Option<String>,
+    /// The rooms' ray tracing structures' build it waited for, and the
+    /// frames it waited after the spawn, when the rays are traced.
+    pub waited: Option<(u64, u32)>,
 }
 
 /// The redos asked, running and finished.
@@ -161,6 +255,7 @@ impl Redos {
                 "n": outcome.number,
                 "ms": outcome.ms,
                 "error": outcome.error,
+                "rays": outcome.waited.map(|(build, frames)| serde_json::json!({"build": build, "frames": frames})),
             })).collect::<Vec<_>>(),
         })
     }
@@ -169,9 +264,13 @@ impl Redos {
         let ms = running.started.elapsed().as_millis() as u64;
         for &number in &running.numbers {
             *self.finished.entry(running.kind).or_insert(0) += 1;
-            match &error {
-                None => info!("redo {} {number} took {ms} ms", running.kind.name()),
-                Some(why) => warn!(
+            match (&error, running.waited) {
+                (None, Some((build, frames))) => info!(
+                    "redo {} {number} took {ms} ms, with the rooms' ray tracing structures built again (build {build}, {frames} frames after the spawn)",
+                    running.kind.name()
+                ),
+                (None, None) => info!("redo {} {number} took {ms} ms", running.kind.name()),
+                (Some(why), _) => warn!(
                     "redo {} {number} ended after {ms} ms: {why}",
                     running.kind.name()
                 ),
@@ -181,6 +280,7 @@ impl Redos {
                 number,
                 ms,
                 error: error.clone(),
+                waited: running.waited,
             });
         }
         while self.last.len() > KEPT {
@@ -195,6 +295,7 @@ fn start(
     mut redos: ResMut<Redos>,
     mut messages: MessageReader<Redo>,
     scene: Option<ResMut<SceneContent>>,
+    mut uploads: ResMut<AreaUploads>,
 ) {
     for Redo(kind) in messages.read() {
         redos.ask(*kind);
@@ -203,26 +304,61 @@ fn start(
         return;
     }
     let mut scene = scene;
+    let shaping = (redos.running.iter()).any(|r| matches!(r.stage, Stage::Shaping { .. }));
+    let mut walls = Vec::new();
     for (kind, number) in std::mem::take(&mut redos.waiting) {
         match kind {
             RedoKind::Scene => {
-                let joined = (redos.running.iter_mut())
-                    .find(|r| r.kind == kind && matches!(r.stage, Stage::Spawn { .. }));
-                if let Some(running) = joined {
-                    running.numbers.push(number);
-                    continue;
-                }
                 let running = Running {
                     kind,
                     numbers: vec![number],
                     started: Instant::now(),
+                    waited: None,
                     stage: Stage::Spawn {
                         spawns: crate::scene::spawns(),
                     },
                 };
-                match scene.as_mut() {
-                    Some(scene) => {
-                        scene.set_changed();
+                ask_spawn(&mut redos, running, scene.as_mut());
+            }
+            RedoKind::Walls => walls.push(number),
+            RedoKind::Ground => {
+                let running = Running {
+                    kind,
+                    numbers: vec![number],
+                    started: Instant::now(),
+                    waited: None,
+                    stage: Stage::Upload { frames: 0 },
+                };
+                let job = (scene.as_deref())
+                    .ok_or_else(|| "no area is loaded".to_string())
+                    .and_then(|scene| crate::viewer::GroundJob::new(&scene.0));
+                match job {
+                    Ok(job) => {
+                        let area = job.area();
+                        let task = AsyncComputeTaskPool::get().spawn(async move { job.run() });
+                        redos.running.push(Running {
+                            stage: Stage::Grounding { task, area },
+                            ..running
+                        });
+                    }
+                    Err(why) => redos.finish(&running, Some(why)),
+                }
+            }
+            RedoKind::Materials => {
+                let mut running = Running {
+                    kind,
+                    numbers: vec![number],
+                    started: Instant::now(),
+                    waited: None,
+                    stage: Stage::Upload { frames: 0 },
+                };
+                match scene.as_deref().map(remake_walls) {
+                    Some(Some(stage)) => {
+                        running.stage = stage;
+                        redos.running.push(running);
+                    }
+                    Some(None) => {
+                        uploads.0 += 1;
                         redos.running.push(running);
                     }
                     None => redos.finish(&running, Some("no area is loaded".into())),
@@ -230,20 +366,219 @@ fn start(
             }
         }
     }
+    if walls.is_empty() {
+        return;
+    }
+    if shaping {
+        // One shaping at a time: these start when it is done.
+        (redos.waiting).extend(walls.into_iter().map(|number| (RedoKind::Walls, number)));
+        return;
+    }
+    let mut running = Running {
+        kind: RedoKind::Walls,
+        numbers: walls,
+        started: Instant::now(),
+        stage: Stage::Spawn { spawns: 0 },
+        waited: None,
+    };
+    match scene.as_deref().map(shape_walls) {
+        Some(Ok(stage)) => {
+            running.stage = stage;
+            redos.running.push(running);
+        }
+        Some(Err(why)) => redos.finish(&running, Some(why)),
+        None => redos.finish(&running, Some("no area is loaded".into())),
+    }
+}
+
+/// Puts `running` to wait for the scene spawned again, which it asks, or
+/// joins it to a redo of its kind that waits for that already.
+fn ask_spawn(redos: &mut Redos, mut running: Running, scene: Option<&mut ResMut<SceneContent>>) {
+    let joined = (redos.running.iter_mut())
+        .find(|r| r.kind == running.kind && matches!(r.stage, Stage::Spawn { .. }));
+    if let Some(joined) = joined {
+        joined.numbers.append(&mut running.numbers);
+        return;
+    }
+    running.stage = Stage::Spawn {
+        spawns: crate::scene::spawns(),
+    };
+    match scene {
+        Some(scene) => {
+            // Marked changed, so the scene's systems spawn it again.
+            scene.set_changed();
+            redos.running.push(running);
+        }
+        None => redos.finish(&running, Some("no area is loaded".into())),
+    }
+}
+
+/// Starts making the walls of `scene`'s area again from the rock's file on
+/// a thread of the compute pool. Their pictures are read again only when
+/// their files changed. None when the area has no rock walls.
+fn remake_walls(scene: &SceneContent) -> Option<Stage> {
+    let loaded = &scene.0;
+    let walls = Arc::clone(loaded.walls.as_ref()?);
+    let area_data = Arc::clone(&loaded.area_data);
+    let token = drawn(scene);
+    let task = AsyncComputeTaskPool::get().spawn(async move {
+        let Some(rock) = area_data.rock()? else {
+            return Ok(None);
+        };
+        if let Some(fresh) = walls.with_rock(rock) {
+            return Ok(Some(fresh));
+        }
+        let fresh = (area_data.walls())
+            .ok_or("the rock's file or its pictures do not read, so the walls are kept")?;
+        Ok(Some(crate::surface_walls::AreaWalls::clone(&fresh)))
+    });
+    Some(Stage::Remaking { task, scene: token })
+}
+
+/// Starts shaping the walls of `scene`'s area on a thread of the compute
+/// pool, from a copy of its rooms' placed models.
+fn shape_walls(scene: &SceneContent) -> Result<Stage, String> {
+    let loaded = &scene.0;
+    if loaded.walls.is_none() {
+        return Err("the area has no rock walls".into());
+    }
+    let mut models = Vec::new();
+    let rooms: Vec<crate::viewer::RoomView> = (loaded.rooms.iter())
+        .map(|room| crate::viewer::RoomView {
+            name: room.name.clone(),
+            model: room.model.map(|index| {
+                models.push(loaded.models[index].clone());
+                models.len() - 1
+            }),
+            visible: Vec::new(),
+            sees_all: room.sees_all,
+            floor: Vec::new(),
+            floor_error: None,
+        })
+        .collect();
+    let area_data = Arc::clone(&loaded.area_data);
+    let area = area_data.area().to_string();
+    let task = AsyncComputeTaskPool::get().spawn(async move {
+        let (bake, report) = crate::wall_bake::bake_rooms(&rooms, &models, &area_data)?;
+        info!(
+            "redo walls: shaped {} meshes and {} corners in {:.0} ms",
+            report.meshes,
+            report.corners,
+            report.build_ms + report.shape_ms
+        );
+        let rock = area_data
+            .rock()?
+            .ok_or("no mod of the profile has a rock material file")?;
+        Ok(crate::wall_bake::WallShapes::of_bake(
+            &area,
+            &rock.textures,
+            bake,
+        ))
+    });
+    Ok(Stage::Shaping {
+        task,
+        scene: drawn(scene),
+    })
 }
 
 /// Moves the running redos on, and counts those whose frame is drawn.
-fn follow(mut redos: ResMut<Redos>) {
+fn follow(
+    mut redos: ResMut<Redos>,
+    mut scene: Option<ResMut<SceneContent>>,
+    mut uploads: ResMut<AreaUploads>,
+) {
     if redos.running.is_empty() {
         return;
     }
     let traced = crate::ray_structures::traced_in_shaders();
     let builds = crate::ray_structures::room_builds();
     let mut done = Vec::new();
+    let mut spawn = Vec::new();
     for (at, running) in redos.running.iter_mut().enumerate() {
         let late = running.started.elapsed() > WAIT_LIMIT;
-        match running.stage {
-            Stage::Spawn { spawns } if crate::scene::spawns() > spawns => {
+        match &mut running.stage {
+            Stage::Remaking { task, scene: token } => {
+                let Some(made) = block_on(future::poll_once(task)) else {
+                    continue;
+                };
+                let swapped = made.and_then(|fresh| {
+                    let scene = scene.as_mut().ok_or("no area is loaded")?;
+                    if !same_scene(scene, token) {
+                        return Err(
+                            "the area was drawn again while its walls were made again".into()
+                        );
+                    }
+                    let held = (scene.0.walls.as_ref()).ok_or("the area has no rock walls now")?;
+                    let fresh = fresh.map(|mut fresh| {
+                        // Kept from the scene, as a redo of the walls may have
+                        // shaped them meanwhile.
+                        fresh.shapes = held.shapes.clone();
+                        Arc::new(fresh)
+                    });
+                    // Not a change of the scene: nothing is spawned again.
+                    scene.bypass_change_detection().0.walls = fresh;
+                    Ok(())
+                });
+                match swapped {
+                    Ok(()) => {
+                        uploads.0 += 1;
+                        running.stage = Stage::Upload { frames: 0 };
+                    }
+                    Err(why) => done.push((at, Some(why))),
+                }
+            }
+            Stage::Grounding { task, area } => {
+                let Some(made) = block_on(future::poll_once(task)) else {
+                    continue;
+                };
+                let swapped = made.and_then(|fresh| {
+                    let scene = scene.as_mut().ok_or("no area is loaded")?;
+                    let same = (scene.0.grass_source.as_ref()).is_some_and(|source| {
+                        std::ptr::eq(Arc::as_ptr(&source.area), area.as_ptr())
+                    });
+                    if !same {
+                        return Err(
+                            "the area was drawn again while its ground was made again".into()
+                        );
+                    }
+                    let textures = |ground: Option<&Arc<crate::ground::AreaGround>>| {
+                        ground.map(|g| g.ground.textures.clone())
+                    };
+                    let respawn = textures(scene.0.ground.as_ref()) != textures(fresh.as_ref());
+                    if respawn {
+                        // The spawn reads the ground's textures.
+                        scene.0.ground = fresh;
+                    } else {
+                        scene.bypass_change_detection().0.ground = fresh;
+                    }
+                    Ok(respawn)
+                });
+                match swapped {
+                    Ok(true) => spawn.push(at),
+                    Ok(false) => {
+                        uploads.0 += 1;
+                        running.stage = Stage::Upload { frames: 0 };
+                    }
+                    Err(why) => done.push((at, Some(why))),
+                }
+            }
+            Stage::Upload { frames } => {
+                // Finished once the frame that uploads has run.
+                if *frames >= 1 {
+                    done.push((at, None));
+                }
+                *frames += 1;
+            }
+            Stage::Shaping { task, scene: token } => {
+                let Some(shaped) = block_on(future::poll_once(task)) else {
+                    continue;
+                };
+                match shaped.and_then(|shapes| swap_walls(scene.as_mut(), token, shapes)) {
+                    Ok(()) => spawn.push(at),
+                    Err(why) => done.push((at, Some(why))),
+                }
+            }
+            Stage::Spawn { spawns } if crate::scene::spawns() > *spawns => {
                 running.stage = Stage::Rays { builds, frames: 0 };
             }
             Stage::Spawn { .. } if late => done.push((
@@ -258,7 +593,10 @@ fn follow(mut redos: ResMut<Redos>) {
                 builds: before,
                 frames,
             } => {
-                let built = builds > before && frames >= STABLE_FRAMES;
+                let built = builds > *before && *frames >= STABLE_FRAMES;
+                if traced && built {
+                    running.waited = Some((builds, *frames));
+                }
                 if !traced || built {
                     done.push((at, None));
                 } else if late {
@@ -270,18 +608,41 @@ fn follow(mut redos: ResMut<Redos>) {
                         )),
                     ));
                 } else {
-                    running.stage = Stage::Rays {
-                        builds: before,
-                        frames: frames + 1,
-                    };
+                    *frames += 1;
                 }
             }
         }
+    }
+    // The walls swapped in wait for the scene spawned again, which the swap
+    // asked by changing the scene.
+    for at in spawn {
+        redos.running[at].stage = Stage::Spawn {
+            spawns: crate::scene::spawns(),
+        };
     }
     for (at, error) in done.into_iter().rev() {
         let running = redos.running.remove(at);
         redos.finish(&running, error);
     }
+}
+
+/// Puts `shapes` in the place of the scene's walls' shapes, when the scene
+/// is still the one they were shaped for (`token`). The scene is changed,
+/// so it is spawned again.
+fn swap_walls(
+    scene: Option<&mut ResMut<SceneContent>>,
+    token: &Weak<crate::light_probes::AreaProbes>,
+    shapes: crate::wall_bake::WallShapes,
+) -> Result<(), String> {
+    let scene = scene.ok_or("no area is loaded")?;
+    if !same_scene(scene, token) {
+        return Err("the area was drawn again while its walls were shaped".into());
+    }
+    let held = (scene.0.walls.as_ref()).ok_or("the area has no rock walls now")?;
+    let mut fresh = (**held).clone();
+    fresh.shapes = Some(Arc::new(shapes));
+    scene.0.walls = Some(Arc::new(fresh));
+    Ok(())
 }
 
 /// The redo paths' resource, message and systems.
@@ -290,6 +651,7 @@ pub(crate) struct RedoPlugin;
 impl Plugin for RedoPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Redos>()
+            .init_resource::<AreaUploads>()
             .add_message::<Redo>()
             .add_systems(PreUpdate, start)
             .add_systems(Last, follow);
