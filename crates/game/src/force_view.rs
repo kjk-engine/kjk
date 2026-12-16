@@ -23,24 +23,17 @@ use sim::combat::force::Power;
 use sim::motion::Anim;
 
 use crate::cast::Hitboxes;
+use crate::force_fx::Pending;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx::SprayStores;
 use crate::scene::game_to_bevy;
 use crate::scene_fx::{self, ShaderMeshes, View};
 use crate::shots::OwnFire;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
-use crate::viewer::EffectBlend;
-use crate::viewer_ja::Files;
 
 const UNIT: f32 = asset_ja::UNIT;
 /// JA's client frames, as the effects are timed (QUIRKS.md Q-0005).
 const FRAME_MS: f32 = 1000.0 / 60.0;
-/// A grip's puffs in the rig viewer (`force_fx`): how long each lives, how
-/// fast it drifts (units a second, along the view's left), and its two
-/// shaders.
-pub(crate) const PUFF_MS: f32 = 120.0;
-pub(crate) const PUFF_SPEED: f32 = 55.0;
-pub(crate) const GRIP_SHADERS: [&str; 2] = ["gfx/effects/forcePush", "gfx/effects/sabers/red_glow"];
 /// How long a lightning efx's primitives may live, at most (ms): how far
 /// back its copies are played.
 const LIGHTNING_BACK_MS: f32 = 250.0;
@@ -79,56 +72,8 @@ fn glow_colour(texture: &TextureIr) -> Vec3 {
     }
 }
 
-/// The effects' files, read from JA's.
-pub struct Setup {
-    /// Lightning at levels 1 and 2, and at 3.
-    lightning: [fx::Effect; 2],
-    textures: BTreeMap<String, TextureIr>,
-    blends: BTreeMap<String, EffectBlend>,
-}
-
-/// Reads the powers' effects; what is missing goes to the notes.
-pub fn load(files: &Files, notes: &mut Vec<String>) -> Setup {
-    let lightning = [
-        "effects/force/lightning.efx",
-        "effects/force/lightningwide.efx",
-    ]
-    .map(|path| crate::viewer_ja::effect_file(files, path, notes));
-    let mut shaders: Vec<String> = lightning
-        .iter()
-        .flat_map(|effect| &effect.templates)
-        .flat_map(|template| &template.shaders)
-        .map(|shader| shader.to_ascii_lowercase())
-        .collect();
-    shaders.sort();
-    shaders.dedup();
-    let (textures, missing) = crate::viewer_ja::textures(files, &shaders);
-    if !missing.is_empty() {
-        notes.push(format!(
-            "force effects: no texture for {}",
-            missing.join(", ")
-        ));
-    }
-    let blends = crate::viewer_ja::effect_blends(files, shaders, notes);
-    Setup {
-        lightning,
-        textures,
-        blends,
-    }
-}
-
 /// Its systems; a session comes in with `install`.
 pub struct ForceViewPlugin;
-
-/// A session's powers' effects, put into `app`: their meshes are made on
-/// the next frame.
-pub fn install(app: &mut World, setup: Setup) {
-    app.insert_resource(Pending(Some(setup)));
-}
-
-/// The setup until the first frame builds the meshes.
-#[derive(Resource)]
-struct Pending(Option<Setup>);
 
 /// The effects and the meshes they are drawn into.
 #[derive(Resource)]
@@ -226,22 +171,6 @@ fn frames(from: f32, to: f32) -> impl Iterator<Item = f32> {
     (first..)
         .map(|k| k as f32 * FRAME_MS)
         .take_while(move |&t| t <= to)
-}
-
-/// The grip's tint at the client's clock `t` (ms): a slow pulse of red.
-pub(crate) fn grip_red(t: f32) -> u8 {
-    let wave = (t * 0.004).sin() * 0.08 + 0.1;
-    (200.0 + wave * 255.0).min(255.0) as u8
-}
-
-/// The two puffs a grip adds each time, in order: (speed along the view's
-/// left in units a second, rotation in degrees, colour, shader). The first
-/// drifts left tinted `red`, the second right, white and turned over.
-pub(crate) fn grip_pair(red: u8) -> [(f32, f32, [u8; 3], &'static str); 2] {
-    [
-        (PUFF_SPEED, 0.0, [red, 0, 0], GRIP_SHADERS[0]),
-        (-PUFF_SPEED, 180.0, [255, 255, 255], GRIP_SHADERS[1]),
-    ]
 }
 
 #[allow(clippy::too_many_arguments)]

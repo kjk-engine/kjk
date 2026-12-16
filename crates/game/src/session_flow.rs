@@ -1058,7 +1058,7 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     crate::sound::install(world, sounds);
     crate::blade_fx::install(world, blades);
     world.insert_resource(weapons);
-    crate::force_view::install(world, powers);
+    crate::force_fx::install(world, powers);
     crate::hud::install(world, hud);
     world.resource_mut::<Ui>().stack.clear();
     crate::lifecycle_view::hand_over(world);

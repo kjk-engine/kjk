@@ -125,7 +125,7 @@ pub struct Loaded {
     pub sounds: crate::sound::Bank,
     pub blades: crate::blade_fx::Setup,
     pub weapons: crate::weapon_sounds::WeaponSounds,
-    pub powers: crate::force_view::Setup,
+    pub powers: crate::force_fx::Setup,
     pub hud: crate::hud::HudSetup,
 }
 
@@ -1380,7 +1380,7 @@ struct Ja {
     blade_textures: BTreeMap<String, TextureIr>,
     lost_blade_textures: Vec<String>,
     effects: crate::combat_fx::Setup,
-    powers: crate::force_view::Setup,
+    powers: crate::force_fx::Setup,
     blades: crate::blade_fx::Setup,
     sounds: crate::sound::Bank,
     notes: Vec<String>,
@@ -1476,7 +1476,7 @@ fn load_ja(
     let effects = timed("ja/effects", || {
         crate::combat_fx::load(files, &named, &shaders, &mut notes)
     });
-    let powers = timed("ja/powers", || crate::force_view::load(files, &mut notes));
+    let powers = timed("ja/powers", || crate::force_fx::load(files, &mut notes));
     let blades = timed("ja/blades", || crate::blade_fx::load(files, &mut notes));
     let keyframed = rig.events.torso.iter().chain(&rig.events.legs);
     let names: Vec<String> = crate::combat_fx::sounds()
