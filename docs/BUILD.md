@@ -50,8 +50,11 @@ named after their libraries, which the hot-patching tool needs.
 ### Rendering systems in crates of their own
 
 A rendering system that can live apart from the game is a crate above it,
-named for the system (`crates/game_grass`, library `kjk_game_grass`, the
-grass of the areas and its shader). Only the two programs depend on it.
+named for the system (`crates/game_grass`, package and library `game_grass`, the
+grass of the areas and its shader). Its folder, its package and its library
+share that one name, because the hot-patching tool finds a library by its
+package and the commit stamp finds a package by its folder. Only the two
+programs depend on it.
 Neither the game nor the programs' libraries do, so an edit in the system
 compiles the system and the two programs, not the game. `cargo tree -p
 kjk_studio` and `cargo tree -p kjk` show no such crate.

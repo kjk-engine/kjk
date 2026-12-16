@@ -1,5 +1,5 @@
 //! What the game knows of the grass's meshes, which the grass system
-//! (`kjk_game_grass`) draws: the two vertex attributes of their layout,
+//! (`game_grass`) draws: the two vertex attributes of their layout,
 //! which the warm-up rebuilds from a remembered pair, and the room each
 //! patch belongs to, which the room culling reads (`entity_cull`).
 

@@ -10,10 +10,8 @@ description = "The grass of KOTOR's areas: its patches, its sway, its fade and i
 # A rendering system in a crate of its own (docs/BUILD.md). Only the
 # programs `kjk` and `kjk-studio` depend on it, and hand it to the game
 # (`kjk_game::systems`), so that an edit here compiles this crate and the
-# programs, not the game or the programs' libraries.
-[lib]
-name = "kjk_game_grass"
-path = "src/lib.rs"
+# programs, not the game or the programs' libraries. Its package, its
+# library and its folder share one name, which the hot-patching tool needs.
 
 [dependencies]
 game.workspace = true
