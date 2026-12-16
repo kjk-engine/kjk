@@ -81,6 +81,14 @@ jobs:
       - name: Linux packages
         run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
 
+      # The approved test of the main shader's soft switches links the main
+      # shader with Bevy's own shader modules, read from the packages that
+      # cargo unpacks (main_shader_soft_switches.rs). This job builds no
+      # Bevy rendering crate, so cargo has not unpacked them: this does,
+      # without building them.
+      - name: fetch the packages' sources
+        run: cargo fetch --locked
+
       # Determinism, collision probes, movement measures, the network, the
       # sound device's stream; no Bevy.
       - name: approved tests
