@@ -36,6 +36,16 @@ use std::time::Duration;
 /// clock, or a virtual one).
 pub type Clock = Arc<dyn Fn() -> NetTime + Send + Sync>;
 
+/// Which ends of a join-code join got a public address from STUN. A side
+/// without one can only be reached from its own network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublicAddresses {
+    /// This computer got a public address.
+    pub here: bool,
+    /// The host got one. On the host, the same as `here`.
+    pub host: bool,
+}
+
 /// How long a socket with Steam beside it waits at most: Steam's messages
 /// wake nobody, so they are looked for this often.
 #[cfg(feature = "steam")]
@@ -148,6 +158,15 @@ impl Socket {
     pub fn relay_room_alive(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
         #[cfg(feature = "relay")]
         return self.relay.as_ref().map(Relay::room_alive_handle);
+        #[cfg(not(feature = "relay"))]
+        None
+    }
+
+    /// Which ends of a join-code join have a public address, where a relay
+    /// is beside the socket.
+    pub fn relay_public_addresses(&self) -> Option<PublicAddresses> {
+        #[cfg(feature = "relay")]
+        return self.relay.as_ref().map(Relay::public_addresses);
         #[cfg(not(feature = "relay"))]
         None
     }

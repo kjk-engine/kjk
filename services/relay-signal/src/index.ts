@@ -4,13 +4,19 @@
 // Zero TURN billing risk, zero gameplay traffic:
 // 1. Issues short join codes (`XXX-XXX`) backed by a per-room SQLite Durable Object.
 // 2. Exchanges STUN/LAN UDP address candidates and ephemeral X25519 public keys.
-// 3. Uses instant short-polls (no DO wall-clock sleep), in-memory ops rate limits,
-//    and lazy room TTL writes (~1 SQLite write per 90 min) to maximize capacity
-//    within Cloudflare's Workers Free Plan ($0 hard-stopped daily limits).
+// 3. The host keeps one WebSocket open to its room (the hibernation API), and the
+//    room sends each guest to the host the moment the guest is ready. An idle
+//    room hibernates: Cloudflare bills no duration for it, and protocol pings
+//    are answered without waking it. This keeps the service within Cloudflare's
+//    Workers Free Plan ($0 hard-stopped daily limits).
+// 4. A room lives while its host is connected. It is deleted 120 seconds after
+//    it is created if the host never connects, and 60 seconds after the host's
+//    connection closes if the host does not reconnect.
 
 export interface Env {
   RELAY_ROOM: DurableObjectNamespace;
   QUOTA_GUARD: DurableObjectNamespace;
+  STUN_HOSTS?: string;
   STUN_HOST?: string;
   ROOM_TTL_SECONDS?: string;
   MAX_ROOMS_PER_IP_PER_HOUR?: string;
@@ -25,7 +31,10 @@ export interface Candidate {
 }
 
 export interface IceConfig {
+  /** The first STUN server, kept for clients that read one server. */
   stun: string;
+  /** Every STUN server a client should ask, in order. */
+  stun_servers: string[];
 }
 
 const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -35,6 +44,15 @@ const PUBKEY_HEX_LEN = 64;
 const UNREADY_GUEST_TTL_SECS = 30;
 const MAX_LIFETIME_JOINS_PER_ROOM = 256;
 const REQUIRED_CLIENT_HEADER = "x-kjk-relay";
+const DEFAULT_STUN_SERVERS = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
+/** How long a new room waits for its host's WebSocket before it is deleted. */
+const HOST_CONNECT_GRACE_SECS = 120;
+/** How long a room waits for its host to reconnect after the host's WebSocket closes. */
+const HOST_RECONNECT_GRACE_SECS = 60;
+/** The least time between two candidate updates from one host connection. */
+const CANDIDATE_UPDATE_MIN_SECS = 15;
+/** `WebSocket.OPEN`, spelled out so the tests need no WebSocket global. */
+const WS_OPEN = 1;
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (!raw) return fallback;
@@ -331,8 +349,23 @@ async function checkQuota(
   };
 }
 
+function stunServers(env: Env): string[] {
+  const listed = (env.STUN_HOSTS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (listed.length > 0) return listed;
+  if (env.STUN_HOST) return [env.STUN_HOST];
+  return DEFAULT_STUN_SERVERS;
+}
+
 function stunIceConfig(env: Env): IceConfig {
-  return { stun: env.STUN_HOST || "stun.cloudflare.com:3478" };
+  const servers = stunServers(env);
+  return { stun: servers[0], stun_servers: servers };
+}
+
+function roomTtlSeconds(env: Env): number {
+  return parsePositiveInt(env.ROOM_TTL_SECONDS, 10800);
 }
 
 export async function handleRequest(request: Request, env: Env): Promise<Response> {
@@ -341,10 +374,12 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   const method = request.method.toUpperCase();
 
   if (method === "GET" && path === "/health") {
+    const ice = stunIceConfig(env);
     return jsonResponse({
       ok: true,
       mode: "stun-only",
-      stun: env.STUN_HOST || "stun.cloudflare.com:3478",
+      stun: ice.stun,
+      stun_servers: ice.stun_servers,
     });
   }
 
@@ -366,7 +401,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       );
     }
 
-    const roomTtl = parsePositiveInt(env.ROOM_TTL_SECONDS, 10800);
+    const roomTtl = roomTtlSeconds(env);
     const hostToken = randomTokenHex(32);
 
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -378,7 +413,6 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         body: JSON.stringify({
           code,
           host_token: hostToken,
-          ttl_seconds: roomTtl,
         }),
       });
       if (created.status === 409) continue;
@@ -450,8 +484,8 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   }
 
   // All remaining routes require a 64-hex bearer token AND per-IP rate limiting
-  // BEFORE waking any RelayRoom Durable Object. `ops` buckets stay in-memory so
-  // polls perform zero SQLite writes.
+  // BEFORE waking any RelayRoom Durable Object. `ops` buckets stay in memory, so
+  // they write nothing to SQLite.
   const token = bearerToken(request);
   if (!token) {
     return errorResponse(401, "missing or malformed bearer token");
@@ -478,7 +512,6 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     if (!candidates) {
       return errorResponse(400, "invalid host candidates");
     }
-    const roomTtl = parsePositiveInt(env.ROOM_TTL_SECONDS, 10800);
     return roomStub.fetch("https://room.internal/host", {
       method: "PUT",
       headers: { "content-type": "application/json" },
@@ -486,9 +519,27 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         host_token: token,
         pubkey: body.pubkey.toLowerCase(),
         candidates,
-        ttl_seconds: roomTtl,
       }),
     });
+  }
+
+  // The host's WebSocket. The request goes to the room unchanged, so the
+  // upgrade headers reach it.
+  if (method === "GET" && rest === "host/ws") {
+    if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") {
+      return errorResponse(426, "expected a websocket upgrade");
+    }
+    const afterRaw = url.searchParams.get("after") || "0";
+    const after = Number.parseInt(afterRaw, 10);
+    if (!Number.isSafeInteger(after) || after < 0) {
+      return errorResponse(400, "invalid after cursor");
+    }
+    return roomStub.fetch(
+      new Request(`https://room.internal/host-ws?after=${after}`, {
+        method: "GET",
+        headers: request.headers,
+      })
+    );
   }
 
   const guestCandMatch = rest.match(/^guests\/([0-9]+)\/candidates$/);
@@ -518,24 +569,6 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     });
   }
 
-  if (method === "GET" && rest === "poll") {
-    const afterRaw = url.searchParams.get("after") || "0";
-    const after = Number.parseInt(afterRaw, 10);
-    if (!Number.isSafeInteger(after) || after < 0) {
-      return errorResponse(400, "invalid after cursor");
-    }
-    const roomTtl = parsePositiveInt(env.ROOM_TTL_SECONDS, 10800);
-    return roomStub.fetch("https://room.internal/poll", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        host_token: token,
-        after,
-        ttl_seconds: roomTtl,
-      }),
-    });
-  }
-
   if (method === "DELETE" && rest === "") {
     return roomStub.fetch("https://room.internal/delete", {
       method: "POST",
@@ -552,6 +585,7 @@ interface RoomRecord {
   host_token: string;
   host_pubkey: string | null;
   host_candidates: Candidate[];
+  /** When the room is deleted (Unix seconds), unless its host is connected then. */
   expires_at: number;
   next_guest_id: number;
   next_ready_seq: number;
@@ -568,14 +602,101 @@ interface GuestRecord {
   created_at: number;
 }
 
+/** A ready guest, as the host receives it. */
+interface WireGuest {
+  guest_id: number;
+  ready_seq: number;
+  pubkey: string;
+  candidates: Candidate[];
+}
+
+/** What a host socket keeps across hibernation (`serializeAttachment`). */
+interface HostAttachment {
+  /** The highest guest `ready_seq` this host connection acknowledged. */
+  acked: number;
+  /** When this connection last changed the host's candidates (Unix seconds). */
+  candidates_at: number;
+}
+
+function guestMessage(guest: WireGuest): string {
+  return JSON.stringify({ type: "guest", ...guest });
+}
+
+function readAttachment(ws: WebSocket): HostAttachment {
+  let raw: Partial<HostAttachment> | null = null;
+  try {
+    raw = ws.deserializeAttachment() as Partial<HostAttachment> | null;
+  } catch {
+    // A closed socket has no attachment left.
+  }
+  const acked = raw?.acked;
+  const candidatesAt = raw?.candidates_at;
+  return {
+    acked: typeof acked === "number" && Number.isSafeInteger(acked) && acked > 0 ? acked : 0,
+    candidates_at: typeof candidatesAt === "number" && Number.isFinite(candidatesAt) ? candidatesAt : 0,
+  };
+}
+
+function closeQuietly(ws: WebSocket, reason: string): void {
+  try {
+    ws.close(1000, reason);
+  } catch {
+    // Already closed.
+  }
+}
+
 export class RelayRoom {
+  private state: DurableObjectState;
   private storage: DurableObjectStorage;
+  private env: Env;
   private cachedRoom: RoomRecord | null | undefined = undefined;
   private cachedGuests = new Map<number, GuestRecord>();
+  // The highest sequence acknowledged on host connections that have closed.
+  // An open connection keeps its own in its attachment, which survives
+  // hibernation.
   private ackedSeq = 0;
 
-  constructor(state: DurableObjectState) {
+  constructor(state: DurableObjectState, env: Env) {
+    this.state = state;
     this.storage = state.storage;
+    this.env = env;
+  }
+
+  /** The room's open host sockets. A closing socket no longer counts. */
+  private hostSockets(except?: WebSocket): WebSocket[] {
+    return this.state
+      .getWebSockets("host")
+      .filter((ws) => ws !== except && ws.readyState === WS_OPEN);
+  }
+
+  /** The highest guest `ready_seq` the host has acknowledged. */
+  private currentAckedSeq(): number {
+    let acked = this.ackedSeq;
+    for (const ws of this.state.getWebSockets("host")) {
+      acked = Math.max(acked, readAttachment(ws).acked);
+    }
+    return acked;
+  }
+
+  private async deleteRoom(): Promise<void> {
+    for (const ws of this.state.getWebSockets()) {
+      closeQuietly(ws, "room closed");
+    }
+    await this.storage.deleteAll();
+    await this.storage.deleteAlarm();
+    this.cachedRoom = null;
+    this.cachedGuests.clear();
+    this.ackedSeq = 0;
+  }
+
+  /** Moves the room's end to `expiresAt` and its alarm to `alarmAt` (Unix seconds). */
+  private async setExpiry(room: RoomRecord, expiresAt: number, alarmAt: number): Promise<void> {
+    room.expires_at = expiresAt;
+    await this.storage.transaction(async (txn) => {
+      await txn.put("room", room);
+      await txn.setAlarm(alarmAt * 1000);
+    });
+    this.cachedRoom = room;
   }
 
   private async loadRoom(now: number): Promise<RoomRecord | null> {
@@ -595,11 +716,10 @@ export class RelayRoom {
       }
       this.cachedRoom = stored ?? null;
     }
-    if (this.cachedRoom && this.cachedRoom.expires_at <= now) {
-      await this.storage.deleteAll();
-      this.cachedRoom = null;
-      this.cachedGuests.clear();
-      this.ackedSeq = 0;
+    // A room past its end is gone, unless its host is still connected (the
+    // alarm that moves the end has not run yet).
+    if (this.cachedRoom && this.cachedRoom.expires_at <= now && this.hostSockets().length === 0) {
+      await this.deleteRoom();
     }
     return this.cachedRoom;
   }
@@ -615,13 +735,8 @@ export class RelayRoom {
     return null;
   }
 
-  private async readyGuestsAfter(room: RoomRecord, after: number) {
-    const guests: Array<{
-      guest_id: number;
-      ready_seq: number;
-      pubkey: string;
-      candidates: Candidate[];
-    }> = [];
+  private async readyGuestsAfter(room: RoomRecord, after: number): Promise<WireGuest[]> {
+    const guests: WireGuest[] = [];
     for (const id of room.active_guest_ids) {
       const guest = await this.loadGuest(id);
       if (guest && guest.ready && guest.pubkey && guest.ready_seq > after) {
@@ -645,10 +760,9 @@ export class RelayRoom {
       const body = (await request.json()) as {
         code: string;
         host_token: string;
-        ttl_seconds: number;
       };
       const existing = await this.loadRoom(now);
-      if (existing && existing.expires_at > now) {
+      if (existing) {
         return errorResponse(409, "room code already active");
       }
       const record: RoomRecord = {
@@ -656,7 +770,7 @@ export class RelayRoom {
         host_token: body.host_token,
         host_pubkey: null,
         host_candidates: [],
-        expires_at: now + body.ttl_seconds,
+        expires_at: now + HOST_CONNECT_GRACE_SECS,
         next_guest_id: 1,
         next_ready_seq: 1,
         active_guest_ids: [],
@@ -674,7 +788,7 @@ export class RelayRoom {
           await txn.delete(oldKeys);
         }
         await txn.put("room", record);
-        await txn.setAlarm((record.expires_at + 60) * 1000);
+        await txn.setAlarm(record.expires_at * 1000);
         return true;
       });
       if (!created) {
@@ -700,20 +814,60 @@ export class RelayRoom {
         host_token: string;
         pubkey: string;
         candidates: Candidate[];
-        ttl_seconds: number;
       };
       if (!constantTimeEqual(room.host_token, body.host_token)) {
         return errorResponse(403, "invalid room or token");
       }
       room.host_pubkey = body.pubkey;
       room.host_candidates = body.candidates;
-      room.expires_at = now + body.ttl_seconds;
-      await this.storage.transaction(async (txn) => {
-        await txn.put("room", room);
-        await txn.setAlarm((room.expires_at + 60) * 1000);
-      });
+      await this.storage.put("room", room);
       this.cachedRoom = room;
       return jsonResponse({ ok: true });
+    }
+
+    if (url.pathname === "/host-ws") {
+      const token = bearerToken(request);
+      if (!token || !constantTimeEqual(room.host_token, token)) {
+        return errorResponse(403, "invalid room or token");
+      }
+      if (!room.host_pubkey) {
+        return errorResponse(409, "host is still initializing; retry shortly");
+      }
+      if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") {
+        return errorResponse(426, "expected a websocket upgrade");
+      }
+      const after = Number.parseInt(url.searchParams.get("after") || "0", 10);
+      if (!Number.isSafeInteger(after) || after < 0) {
+        return errorResponse(400, "invalid after cursor");
+      }
+
+      // The room lives while its host is connected. The alarm moves the end
+      // again when it comes, so a connection writes at most once every half
+      // period.
+      const ttl = roomTtlSeconds(this.env);
+      if (room.expires_at < now + Math.floor(ttl / 2)) {
+        await this.setExpiry(room, now + ttl + HOST_CONNECT_GRACE_SECS, now + ttl);
+      }
+      const acked = Math.max(this.currentAckedSeq(), after);
+      const backlog = await this.readyGuestsAfter(room, after);
+
+      // Nothing is awaited from here to the response, so no guest can become
+      // ready between reading the backlog and accepting the socket.
+      const older = this.state.getWebSockets("host");
+      const pair = new WebSocketPair();
+      const client = pair[0];
+      const server = pair[1];
+      this.state.acceptWebSocket(server, ["host"]);
+      const attachment: HostAttachment = { acked, candidates_at: 0 };
+      server.serializeAttachment(attachment);
+      this.ackedSeq = Math.max(this.ackedSeq, acked);
+      for (const guest of backlog) {
+        server.send(guestMessage(guest));
+      }
+      for (const ws of older) {
+        closeQuietly(ws, "replaced by a newer host connection");
+      }
+      return new Response(null, { status: 101, webSocket: client });
     }
 
     if (url.pathname === "/join") {
@@ -730,13 +884,14 @@ export class RelayRoom {
 
       // Prune expired unready guests (>30s) and already-delivered guests so a
       // griefer or long session with reconnects cannot permanently wedge the room.
+      const acked = this.currentAckedSeq();
       const keptIds: number[] = [];
       const expiredIds: number[] = [];
       for (const id of room.active_guest_ids) {
         const g = await this.loadGuest(id);
         if (!g) continue;
         const expiredUnready = !g.ready && now - g.created_at > UNREADY_GUEST_TTL_SECS;
-        const delivered = g.ready && g.ready_seq > 0 && g.ready_seq <= this.ackedSeq;
+        const delivered = g.ready && g.ready_seq > 0 && g.ready_seq <= acked;
         if (expiredUnready || delivered) {
           expiredIds.push(id);
         } else {
@@ -807,40 +962,23 @@ export class RelayRoom {
       });
       this.cachedRoom = room;
       this.cachedGuests.set(body.guest_id, guest);
-      return jsonResponse({ ok: true });
-    }
 
-    if (url.pathname === "/poll") {
-      const body = (await request.json()) as {
-        host_token: string;
-        after: number;
-        ttl_seconds: number;
-      };
-      if (!constantTimeEqual(room.host_token, body.host_token)) {
-        return errorResponse(403, "invalid room or token");
-      }
-
-      if (body.after > this.ackedSeq) {
-        this.ackedSeq = body.after;
-      }
-
-      // Only extend persisted TTL when less than half remains (~1 write / 90 min).
-      if (room.expires_at - now < Math.floor(body.ttl_seconds / 2)) {
-        room.expires_at = now + body.ttl_seconds;
-        await this.storage.transaction(async (txn) => {
-          await txn.put("room", room);
-          await txn.setAlarm((room.expires_at + 60) * 1000);
-        });
-        this.cachedRoom = room;
-      }
-
-      const guests = await this.readyGuestsAfter(room, body.after);
-      const cursor = guests.reduce((max, g) => Math.max(max, g.ready_seq), body.after);
-      return jsonResponse({
-        guests,
-        cursor,
-        expires_in: Math.max(0, room.expires_at - now),
+      // The host hears about the guest at once. A host that is reconnecting
+      // gets the guest in the backlog of its next connection.
+      const message = guestMessage({
+        guest_id: guest.guest_id,
+        ready_seq: guest.ready_seq,
+        pubkey: body.pubkey,
+        candidates: body.candidates,
       });
+      for (const ws of this.hostSockets()) {
+        try {
+          ws.send(message);
+        } catch {
+          // The socket closed meanwhile.
+        }
+      }
+      return jsonResponse({ ok: true });
     }
 
     if (url.pathname === "/delete") {
@@ -848,25 +986,98 @@ export class RelayRoom {
       if (!constantTimeEqual(room.host_token, body.host_token)) {
         return errorResponse(403, "invalid room or token");
       }
-      await this.storage.deleteAll();
-      this.cachedRoom = null;
-      this.cachedGuests.clear();
-      this.ackedSeq = 0;
+      await this.deleteRoom();
       return jsonResponse({ ok: true });
     }
 
     return errorResponse(404, "not found");
   }
 
-  async alarm(): Promise<void> {
+  /**
+   * Messages from the host: `{"type":"ack","seq":N}` acknowledges guests up to
+   * `ready_seq` N, and `{"type":"candidates","candidates":[...]}` replaces the
+   * host's candidates after its public address changed.
+   */
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== "string" || message.length > MAX_BODY_BYTES) return;
+    let parsed: Record<string, unknown>;
+    try {
+      const value: unknown = JSON.parse(message);
+      if (!value || typeof value !== "object") return;
+      parsed = value as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    const attachment = readAttachment(ws);
+
+    if (parsed.type === "ack") {
+      const seq = parsed.seq;
+      if (typeof seq === "number" && Number.isSafeInteger(seq) && seq > attachment.acked) {
+        attachment.acked = seq;
+        ws.serializeAttachment(attachment);
+      }
+      return;
+    }
+
+    if (parsed.type === "candidates") {
+      const candidates = sanitizeCandidates(parsed.candidates);
+      if (!candidates) return;
+      const now = Math.floor(Date.now() / 1000);
+      // A host changes its address rarely. Many changes in a row would only
+      // use up the daily limit on storage writes.
+      if (now - attachment.candidates_at < CANDIDATE_UPDATE_MIN_SECS) return;
+      const room = await this.loadRoom(now);
+      if (!room || JSON.stringify(room.host_candidates) === JSON.stringify(candidates)) return;
+      room.host_candidates = candidates;
+      await this.storage.put("room", room);
+      this.cachedRoom = room;
+      attachment.candidates_at = now;
+      ws.serializeAttachment(attachment);
+    }
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    closeQuietly(ws, "closed");
+    await this.hostLeft(ws);
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.hostLeft(ws);
+  }
+
+  /**
+   * The host's connection `ws` closed. The room waits
+   * `HOST_RECONNECT_GRACE_SECS` for the host to reconnect, unless the room is
+   * already deleted or the host already has a newer connection.
+   */
+  private async hostLeft(ws: WebSocket): Promise<void> {
+    this.ackedSeq = Math.max(this.ackedSeq, readAttachment(ws).acked);
     const now = Math.floor(Date.now() / 1000);
     const room = await this.loadRoom(now);
-    if (!room || room.expires_at <= now) {
-      await this.storage.deleteAll();
-      this.cachedRoom = null;
-      this.cachedGuests.clear();
-      this.ackedSeq = 0;
+    if (!room || this.hostSockets(ws).length > 0) return;
+    const end = now + HOST_RECONNECT_GRACE_SECS;
+    await this.setExpiry(room, end, end);
+  }
+
+  async alarm(): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    const room =
+      this.cachedRoom ?? (await this.storage.get<RoomRecord>("room")) ?? null;
+    this.cachedRoom = room;
+    if (!room) {
+      await this.deleteRoom();
+      return;
     }
+    if (this.hostSockets().length > 0) {
+      const ttl = roomTtlSeconds(this.env);
+      await this.setExpiry(room, now + ttl + HOST_CONNECT_GRACE_SECS, now + ttl);
+      return;
+    }
+    if (room.expires_at > now) {
+      await this.storage.setAlarm(room.expires_at * 1000);
+      return;
+    }
+    await this.deleteRoom();
   }
 }
 
