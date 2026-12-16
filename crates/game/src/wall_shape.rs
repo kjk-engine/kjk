@@ -684,11 +684,16 @@ impl AreaShape {
         // the push to after. Both sums are welded across meshes by the
         // unmoved place, and the direction comes from the field that
         // touching meshes share, so two meshes stay lit alike along their
-        // seam, and the soil bank's curve shades as it bends.
-        let mut before: HashMap<[i32; 3], Vec3> = HashMap::with_capacity(total / 2);
-        let mut after: HashMap<[i32; 3], Vec3> = HashMap::with_capacity(total / 2);
-        for (m, (verts, tris)) in cut.iter().enumerate() {
+        // seam, and the soil bank's curve shades as it bends. Each mesh sums
+        // its own corners on every core. Only corners on a mesh's open
+        // edges can share a place with another corner, so only they are
+        // welded through one table.
+        let sums = on_all_cores(cut.len(), 1, |m| {
+            let (verts, tris) = &cut[m];
             let base = starts[m];
+            let mut before = vec![Vec3::ZERO; verts.len()];
+            let mut after = vec![Vec3::ZERO; verts.len()];
+            let mut edges: HashMap<(u32, u32), u32> = HashMap::with_capacity(tris.len() * 2);
             for &[i0, i1, i2] in tris {
                 let (a, b, c) = (i0 as usize, i1 as usize, i2 as usize);
                 let orig_n = (verts[b].game - verts[a].game).cross(verts[c].game - verts[a].game);
@@ -697,10 +702,28 @@ impl AreaShape {
                 let (p0, p1, p2) = (moved[base + a].0, moved[base + b].0, moved[base + c].0);
                 let moved_n = (p1 - p0).cross(p2 - p0) * sign;
                 for idx in [a, b, c] {
-                    let key = weld_key(verts[idx].game);
-                    *before.entry(key).or_default() += orig_n * sign;
-                    *after.entry(key).or_default() += moved_n;
+                    before[idx] += orig_n * sign;
+                    after[idx] += moved_n;
                 }
+                for (x, y) in [(i0, i1), (i1, i2), (i2, i0)] {
+                    *edges.entry((x.min(y), x.max(y))).or_default() += 1;
+                }
+            }
+            let mut open = vec![false; verts.len()];
+            for ((x, y), n) in edges {
+                if n == 1 {
+                    open[x as usize] = true;
+                    open[y as usize] = true;
+                }
+            }
+            (before, after, open)
+        });
+        let mut welded: HashMap<[i32; 3], (Vec3, Vec3)> = HashMap::new();
+        for (m, (before, after, open)) in sums.iter().enumerate() {
+            for i in (0..open.len()).filter(|&i| open[i]) {
+                let w = welded.entry(weld_key(cut[m].0[i].game)).or_default();
+                w.0 += before[i];
+                w.1 += after[i];
             }
         }
         let shaped: Vec<Shaped> = targets
@@ -719,15 +742,13 @@ impl AreaShape {
                 let mut contact = Vec::with_capacity(verts.len());
                 for (i, c) in verts.iter().enumerate() {
                     let (moved_game, dir, at) = moved[base + i];
-                    let key = weld_key(c.game);
-                    let was = before
-                        .get(&key)
-                        .and_then(|n| n.try_normalize())
-                        .unwrap_or(dir);
-                    let now = after
-                        .get(&key)
-                        .and_then(|n| n.try_normalize())
-                        .unwrap_or(dir);
+                    let (before, after, open) = &sums[m];
+                    let (was, now) = if open[i] {
+                        welded[&weld_key(c.game)]
+                    } else {
+                        (before[i], after[i])
+                    };
+                    let (was, now) = (was.normalize_or(dir), now.normalize_or(dir));
                     let normal = (dir + now - was).normalize_or(dir);
                     out.positions
                         .push(to_local.transform_point3(moved_game).to_array());
