@@ -71,7 +71,7 @@ pub(crate) struct KjkDlssRenderContext {
 /// Drops in for `bevy::anti_alias::dlss::DlssPlugin` with `PreNeuralInputs`
 /// forwarding.
 #[derive(Default)]
-pub(crate) struct KjkDlssPlugin;
+pub struct KjkDlssPlugin;
 
 impl Plugin for KjkDlssPlugin {
     fn build(&self, app: &mut App) {
