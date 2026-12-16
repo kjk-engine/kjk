@@ -57,7 +57,7 @@ pub struct GpuLight {
     pub way: Vec4,
     /// The rooms a fight's light does not reach. Bit `r` (counting through
     /// x, then y, z and w) stands for room `r`, which a room's meshes carry
-    /// as their `MeshTag` (`r + 1`). `crate::spawn::pick_lights` sets the bit of
+    /// as their `MeshTag` (`r + 1`). `game_render::spawn::pick_lights` sets the bit of
     /// each room not linked with the light's own (`fight_rooms::linked`).
     /// Rooms past `VIS_ROOMS` are always reached.
     pub unseen: UVec4,
@@ -180,7 +180,7 @@ impl Default for LightList {
     }
 }
 
-/// What `AREA_LIGHTS` holds: the lights `crate::spawn::pick_lights` chose and the
+/// What `AREA_LIGHTS` holds: the lights `game_render::spawn::pick_lights` chose and the
 /// lightning's flash (`weather`). Each changes its own part here and puts
 /// the whole list up (`upload`), one small write either way.
 #[derive(Resource, Default)]

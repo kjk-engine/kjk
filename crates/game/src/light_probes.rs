@@ -1802,7 +1802,7 @@ impl Plugin for LightProbesPlugin {
 pub struct Unowned;
 
 /// Each `Unowned` mesh carries the number of the body it hangs on in its
-/// tag (`crate::spawn::owner_tag`), so it takes the body's probe light and casts
+/// tag (`game_render::spawn::owner_tag`), so it takes the body's probe light and casts
 /// no shadow of the body on itself. A weapon not yet hung keeps none.
 fn own_armed_meshes(
     meshes: Query<(Entity, Option<&MeshTag>), With<Unowned>>,

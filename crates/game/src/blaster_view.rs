@@ -225,7 +225,7 @@ pub struct BlasterShots {
 }
 
 /// The bolts' lights shown, in Bevy's space, as of this frame: candidates
-/// beside the scene's (`crate::spawn::pick_lights`).
+/// beside the scene's (`game_render::spawn::pick_lights`).
 #[derive(Resource, Default, PartialEq)]
 pub struct ShotLights(pub Vec<GpuLight>);
 

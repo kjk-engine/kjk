@@ -190,7 +190,7 @@ pub fn baked_anywhere(lightmaps: bool) -> bool {
 }
 
 /// Whether the currently drawn scene uses fitted lights (`Mode != Mode::Off`).
-/// Updated on every scene swap (`settings::follow_area`, `crate::spawn::spawn_scene`)
+/// Updated on every scene swap (`settings::follow_area`, `game_render::spawn::spawn_scene`)
 /// so `FITTED_LIGHTS` turns on for scenes with mod lighting and back off for
 /// areas without it (finding 10).
 static ACTIVE_SCENE_FITTED: AtomicBool = AtomicBool::new(false);

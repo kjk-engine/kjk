@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "kjk's rendering hub: the main material, the spawner of KOTOR's models, the scene's passes, the weather, the effects and the run of the game."
+description = "kjk's rendering hub: the main material, the spawner of KOTOR's models, the scene's passes, the weather and the run of the game."
 
 # The package and the library share one name, which the hot-patching tool
 # needs. The game (`kjk_game`) is below it and names nothing of it.

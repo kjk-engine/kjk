@@ -208,7 +208,7 @@ const BOXY_FILL: f32 = 0.7;
 const FILL_GRID: usize = 16;
 
 /// A mesh's `MeshTag` with this bit set carries the model it is part of
-/// in the other bits (`crate::spawn::owner_tag`). A character's capsules and a
+/// in the other bits (`game_render::spawn::owner_tag`). A character's capsules and a
 /// placeable's box cast no shadow on the meshes of their own model. A room
 /// mesh's tag is its room's index plus 1, without this bit.
 pub const OWNER_TAG: u32 = 1 << 31;

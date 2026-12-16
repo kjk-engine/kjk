@@ -10,7 +10,7 @@
 //! at model variation 1, `weapons::sheet_models`) read and readied on a
 //! thread (`weapons::arm`: a lightsaber's planes give
 //! way to JA blades), then spawned under the scene's root
-//! (`crate::spawn::Spawner`) and handed to `play_view` (`Rearms`), which hangs
+//! (`game_render::spawn::Spawner`) and handed to `play_view` (`Rearms`), which hangs
 //! them in the hands (`cast::Cast::rearm`) and retires the old ones. What
 //! a character holds is noted once its load is done; one that failed is
 //! not tried again in that module.

@@ -1,7 +1,7 @@
 //! Occlusion queries on the rooms the culling would draw, so a room hidden
 //! behind walls or a closed door is not drawn (issue 464).
 //!
-//! The culling (`crate::spawn::cull_rooms`) picks the rooms the VIS and the fog
+//! The culling (`game_render::spawn::cull_rooms`) picks the rooms the VIS and the fog
 //! show from the camera. Each frame, every one of them that is not exempt
 //! is tested on the GPU. Its bounding box, grown by `MARGIN`, is drawn
 //! against the depth the opaque pass left, without writing anything, inside
@@ -532,7 +532,7 @@ impl RoomQueries {
     }
 }
 
-/// The culling's use of the occlusion queries (`crate::spawn::cull_rooms`).
+/// The culling's use of the occlusion queries (`game_render::spawn::cull_rooms`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Occlusion<'w> {
     queries: ResMut<'w, RoomQueries>,

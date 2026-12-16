@@ -598,7 +598,7 @@ impl Measured {
         (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
     }
 
-    /// The shadow tiles' facts (`game::shadow_tiles`), each number
+    /// The shadow tiles' facts (`game_render::shadow_tiles`), each number
     /// averaged over the windows. `cpu_us` holds each step's CPU time.
     fn tiles(&self) -> Option<Value> {
         let averaged = |path: &[&str]| -> Option<f64> {
@@ -636,7 +636,7 @@ impl Measured {
         }))
     }
 
-    /// The ray-tracing acceleration structure counters (`game::ray_structures`),
+    /// The ray-tracing acceleration structure counters (`game_render::ray_structures`),
     /// summarized across the measurement windows.
     fn ray_structures(&self) -> Option<Value> {
         let last = self
@@ -873,7 +873,7 @@ fn run_scene(
     let frames = last["frame"].as_u64().unwrap_or(0) - first["frame"].as_u64().unwrap_or(0);
     let ms = last["elapsed_ms"].as_u64().unwrap_or(0) - first["elapsed_ms"].as_u64().unwrap_or(0);
     // Each window's vitals, with the shadow tiles' counts and CPU times
-    // (`game::shadow_tiles`) when it drew any.
+    // (`game_render::shadow_tiles`) when it drew any.
     let windows = dumps[1..]
         .iter()
         .map(|dump| {

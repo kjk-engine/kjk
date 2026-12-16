@@ -1,5 +1,5 @@
 //! What the views ask of the material their meshes are drawn with. The
-//! renderer's main material answers it (`kjk_game_render`'s
+//! renderer's main material answers it (`game_render`'s
 //! `view_materials`). A view's system that makes or changes a material is
 //! generic over the material, and the renderer adds it with its own. The
 //! view then changes the material in the same system and the same frame as

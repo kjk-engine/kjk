@@ -61,7 +61,7 @@ names an environment map, a bump map, a blending mode or a decal keeps its
 own look. kjk changes only weapon models.
 """
 source = "the owner's call, 2026-11-07 (issue 171)"
-see = "game::material::weapon_surface"
+see = "game_render::material::weapon_surface"
 
 [knockdown]
 title = "Getting Up"

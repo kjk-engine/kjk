@@ -1542,7 +1542,7 @@ const ROOM_SEE_THROUGH_HINT: u32 = 1;
 
 /// A placeable's mesh is see-through from a transparency hint of 2: the
 /// renderer blends a mesh with a hint above 1 and draws one with hint 1 by
-/// its texture's alpha (`game::material::surface`). The base and posts of
+/// its texture's alpha (`game_render::material::surface`). The base and posts of
 /// the cages in the Sith base on Taris carry hint 1 and are drawn solid;
 /// their force fields carry 2, or alpha 0.35.
 const PLACEABLE_SEE_THROUGH_HINT: u32 = 2;

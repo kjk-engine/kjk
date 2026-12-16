@@ -166,7 +166,7 @@ impl Held {
 
     /// The weapon spawned later as `root` with its node entities, its
     /// blades `first_blade` on in `LiveBlades`
-    /// (`crate::spawn::Spawner::live_blades`).
+    /// (`game_render::spawn::Spawner::live_blades`).
     pub fn spawned(&self, (root, nodes): (Entity, &[Entity]), first_blade: usize) -> Armed {
         Armed {
             root,

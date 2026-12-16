@@ -35,7 +35,7 @@ static CAME_BACK: AtomicBool = AtomicBool::new(false);
 /// (`back_to_menu_saying`), carried across the restart (`--notice`).
 static NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
-/// Active `--profile` and `--bake` options carried from [`crate::runtime::RunOptions`]
+/// Active `--profile` and `--bake` options carried from `game_render::runtime::RunOptions`
 /// into the app for sessions launched from the main menu, `--load`, or a co-op lobby.
 #[derive(Resource, Clone, Default)]
 pub struct RunContext {

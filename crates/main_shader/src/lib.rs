@@ -21,7 +21,8 @@ pub const HOME_FILE: &str = "odyssey_bindings.wesl";
 /// The module of [`HOME_FILE`], as WESL names it.
 pub const HOME: &str = "kjk::odyssey_bindings";
 
-/// The modules of the main shader that the game holds, in `crates/game/src`.
+/// The modules of the main shader that the rendering hub holds, in
+/// `crates/game_render/src`.
 /// The root imports each one as `kjk::<file name without .wesl>`.
 pub const MODULES: &[&str] = &[
     "odyssey_ambient.wesl",

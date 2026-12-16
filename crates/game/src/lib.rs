@@ -1,6 +1,7 @@
-//! `kjk_game`, the runtime `kjk` plays in: the Bevy app (window, rendering,
-//! the play view, the screens, sound and movies), the sim's host, and the
-//! sessions it hosts or joins. The command line, the verbs that check and
+//! `kjk_game`, the runtime `kjk` plays in: the play view, the screens, sound
+//! and movies, the sim's host, and the sessions it hosts or joins. The
+//! rendering hub (`game_render`) sits above this crate. It holds the
+//! rendering, and it builds the Bevy app and runs it. The command line, the verbs that check and
 //! measure and the playthroughs are the binary's (`launcher`, library `kjk`),
 //! built on this one so that a change to them rebuilds only them.
 

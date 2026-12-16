@@ -908,7 +908,7 @@ Running and checking:
   Effects Quality. It steps between Low and High (`display.effects`,
   High). At High, smoke, mist and the other particles of KOTOR's emitters
   are drawn as before. At Low they are drawn at half the frame's width and
-  half its height, and then laid over the frame (`game::effects_quality`).
+  half its height, and then laid over the frame (`game_render::effects_quality`).
   KOTOR 2 has no such option, so this is also a deliberate change.
   KOTOR 2's Anisotropy row on the advanced page, just above Lighting, is
   Ambient Occlusion.

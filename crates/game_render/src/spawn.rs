@@ -2672,7 +2672,8 @@ fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
 pub struct SceneTextures(pub BTreeMap<String, Handle<Image>>);
 
 /// Lets go of the scene's textures once the systems that spawn with the
-/// scene have drawn with them, before the warm-up. A texture that no
+/// scene have drawn with them, right after the warm-up starts (both run in
+/// `WarmupStart`). A texture that no
 /// material took is then freed, as it was before the spawner published
 /// them.
 fn forget_scene_textures(mut textures: ResMut<SceneTextures>) {

@@ -2611,7 +2611,7 @@ impl Shell {
 
     /// What its front faces' and its back faces' alpha are multiplied by
     /// with the camera `distance` metres from its centre
-    /// (`crate::material::GpuAnimated::sides`).
+    /// (`game_render::material::GpuAnimated::sides`).
     fn sides(self, distance: f32) -> (f32, f32) {
         let t = ((self.radius + SHELL_FADE_M - distance) / SHELL_FADE_M).clamp(0.0, 1.0);
         let inside = t * t * (3.0 - 2.0 * t);

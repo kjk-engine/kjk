@@ -4,7 +4,7 @@
 //! (Z up) to Bevy's (Y up), the bones' animator, the blades' records, and
 //! the helpers that turn a model's textures and meshes into Bevy's images
 //! and meshes. The renderer's half, which spawns the scene's models with
-//! their materials and lights, is `kjk_game_render`'s `spawn`.
+//! their materials and lights, is `game_render`'s `spawn`.
 
 #[cfg(feature = "probes")]
 pub mod camera_room_probes;

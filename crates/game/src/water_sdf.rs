@@ -2,7 +2,7 @@
 //! startup-generated tileable 2D Worley/Voronoi cellular seafoam texture
 //! (`WATER_FOAM`).
 //!
-//! When a module scene loads (`crate::spawn::update_water_sdf`), `build_area_water_sdf`
+//! When a module scene loads (`game_render::spawn::update_water_sdf`), `build_area_water_sdf`
 //! rasterizes the area's non-water room & obstacle geometry at the dominant
 //! opaque sea elevation into a `256×256` world-space `Rgba8Unorm` texture:
 //! - `R`: signed shoreline distance in `[-LAND_RANGE_M .. +MAX_SHORE_M]`
