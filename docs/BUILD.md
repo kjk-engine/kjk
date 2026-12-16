@@ -64,14 +64,19 @@ Logs keep their module paths as targets: the game's read `kjk_game::…`,
 the CLI's and the verbs' `kjk::…`. The default filter is Bevy's (`info`
 and up, every target), so both show as before.
 
-kjk's library stamps the commit as `KJK_GIT_SHA` and the release tag as
-`KJK_VERSION` (`crates/launcher/stamp.rs`, which every stamped crate's build
-script reads), and passes them to `game` at
-startup (`kjk_game::set_build_stamp`). kjk Studio stamps itself the same
-way and passes its stamp to the game. The save editor stamps itself too
-and reads the stamp in its own crate. `game/build.rs` does not watch git
-state or sibling crates, so editing unrelated crates or making a commit
-never rebuilds `game`.
+The program `kjk` stamps the commit as `KJK_GIT_SHA` and the release tag as
+`KJK_VERSION` (`crates/launcher/build.rs`, through `crates/launcher/stamp.rs`,
+which every stamped program's build script reads). It hands the stamp to
+its library (`kjk::run`), which passes it to `game` at startup
+(`kjk_game::set_build_stamp`). The program `kjk-studio` stamps itself the
+same way (`crates/studio/build.rs`) and hands its stamp to `kjk_studio::run`.
+The stamp is taken in the program's package, because only that package
+reaches every crate the program is built from, the rendering systems in
+crates of their own among them. The libraries have no build script, so a
+commit does not compile them again. The save editor stamps itself too and
+reads the stamp in its own crate. `game/build.rs` does not watch git state
+or sibling crates, so editing unrelated crates or making a commit never
+rebuilds `game`.
 
 A program's build script runs again when the commit moves, or when a crate
 that the program is built from changes. Those crates are the ones that

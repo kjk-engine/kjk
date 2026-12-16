@@ -2,10 +2,12 @@ mod stamp;
 
 use std::path::{Path, PathBuf};
 
-/// Stamps the commit into the binary as `KJK_GIT_SHA` (`stamp.rs`). The
-/// stamp is written again when the commit moves or a crate `kjk` is built
-/// from changes. On Windows, the script builds in the icon (`kjk.rc`). With
-/// Steam, it puts Steam's library beside the binary.
+/// Stamps the commit into the program `kjk` as `KJK_GIT_SHA`, and the
+/// release as `KJK_VERSION` (`stamp.rs`). The program hands the stamp to its
+/// library (`kjk::run`). The stamp is written again when the commit moves or
+/// a crate `kjk` is built from changes, the rendering systems in crates of
+/// their own among them. On Windows, the script builds in the icon
+/// (`kjk.rc`). With Steam, it puts Steam's library beside the binary.
 fn main() {
     let mut left_out = Vec::new();
     if std::env::var_os("CARGO_FEATURE_COMBAT_ACTION").is_none() {

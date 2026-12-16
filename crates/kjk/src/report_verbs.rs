@@ -299,7 +299,7 @@ fn replay_text(
     let mut out = String::new();
     let _ = writeln!(out, "unpacked to {}", folder.display());
     let made = sim::flight::build(bytes).map_err(|error| format!("{name}: {error}"))?;
-    let here = env!("KJK_GIT_SHA");
+    let here = kjk_game::build_stamp().git_sha;
     if made != here {
         let _ = writeln!(
             out,
