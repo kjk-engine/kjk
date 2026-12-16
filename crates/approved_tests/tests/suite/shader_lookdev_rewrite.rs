@@ -396,7 +396,7 @@ fn a_decided_link_drops_out() {
 
 /// The copied shader cache's hook, handing each module to a rewrite, as the
 /// game's own hook does (`lookdev::Hook`).
-struct Hook(Arc<Rewriter>);
+pub(crate) struct Hook(pub(crate) Arc<Rewriter>);
 
 impl SourceHook for Hook {
     fn rewrite(
