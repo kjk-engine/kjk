@@ -65,7 +65,14 @@ In a look-dev build, a float number written in a function of the main shader can
 
 An armed function reads each number from a buffer, so its compiled code is slower, and Metal takes longer to make its pipeline. That is why only the functions that are edited are armed, and not every function.
 
-The code is in `crates/game/src/lookdev.rs` (`shader_edited`) and in `crates/shader_lookdev` (`arm`, `numbers_of`). The shader cache compares an armed function's text with its numbers masked, which the hook gives it (`shader_lookdev::compared`), so an edit of its numbers alone changes no declaration.
+A number read from the table is not known when the shader compiles, so the compiler cannot fold it into the expressions around it. Two things can then differ from a players' build, which keeps every number in the text:
+
+- A number that makes a constant expression invalid, such as a division of a constant by `0.0`, is accepted in a look-dev build, where the number is read from the table. A players' build refuses the same text when it compiles.
+- An expression with a folded number can give a slightly different result from the same expression computed while the shader runs, for example `pow` of a value just below zero.
+
+So the last look of a tuned function is checked with `KJK_LOOKDEV_DISARM=1`, which compiles every number in the text, as a players' build does.
+
+The code is in `crates/game/src/lookdev/numbers.rs` (`shader_edited`) and in `crates/shader_lookdev` (`arm`, `numbers_of`). The shader cache compares an armed function's text with its numbers masked, which the hook gives it (`shader_lookdev::compared`), so an edit of its numbers alone changes no declaration.
 
 ### Spare slots
 
