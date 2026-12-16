@@ -97,8 +97,14 @@ static REWRITTEN: Mutex<Option<HashMap<u64, Option<Arc<str>>>>> = Mutex::new(Non
 /// should change.
 pub fn set(lookdev: Option<Lookdev>) {
     *STATE.write().unwrap_or_else(PoisonError::into_inner) = lookdev.map(Arc::new);
+    // A rewrite that started before keeps its old key, so it cannot leave
+    // its text in the cache for the new settings.
+    SETTINGS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     *REWRITTEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
+
+/// Counts the calls of [`set`].
+static SETTINGS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// The look-dev rewrites in force.
 pub fn get() -> Option<Arc<Lookdev>> {
@@ -131,7 +137,28 @@ pub(crate) fn rewrite(
         module.hash(&mut hasher);
         source.hash(&mut hasher);
         generation.hash(&mut hasher);
-        let mut flags: Vec<_> = features.flags.iter().collect();
+        SETTINGS
+            .load(core::sync::atomic::Ordering::Relaxed)
+            .hash(&mut hasher);
+        // Only the switches the text names, and those the rewrite needs to
+        // read its tests, change what it gives: the variants of one edit
+        // that differ in other switches share a text.
+        let needed = |name: &str| {
+            mentions(source, name)
+                || lookdev
+                    .soft
+                    .iter()
+                    .any(|soft| soft.when.as_deref() == Some(name))
+                || lookdev
+                    .numbers
+                    .as_ref()
+                    .is_some_and(|numbers| numbers.when == name)
+        };
+        let mut flags: Vec<_> = features
+            .flags
+            .iter()
+            .filter(|(name, _)| needed(name))
+            .collect();
         flags.sort_by(|a, b| a.0.cmp(b.0));
         for (name, feature) in flags {
             name.hash(&mut hasher);
@@ -295,9 +322,37 @@ impl Soften<'_> {
 
     fn declarations(&mut self, declarations: &[GlobalDeclarationNode]) -> Result<(), String> {
         let mut chain = OutsideChain::default();
+        // Whether a link of the current chain was kept for sure.
+        let mut taken = false;
         for declaration in declarations {
             let at = Some(declaration.span().start);
             chain.check(self, declaration.attributes(), at)?;
+            // What WESL drops from the variant is not walked.
+            let condition = declaration
+                .attributes()
+                .iter()
+                .find(|attribute| attribute.is_condcomp())
+                .map(|attribute| attribute.node());
+            let dead = match condition {
+                Some(Attribute::If(expression)) => {
+                    let decided = self.evaluate(expression)?;
+                    taken = decided == Condition::True;
+                    decided == Condition::False
+                }
+                Some(Attribute::Elif(expression)) if !taken => {
+                    let decided = self.evaluate(expression)?;
+                    taken = decided == Condition::True;
+                    decided == Condition::False
+                }
+                Some(Attribute::Elif(_) | Attribute::Else) => taken,
+                _ => {
+                    taken = false;
+                    false
+                }
+            };
+            if dead {
+                continue;
+            }
             match declaration.node() {
                 GlobalDeclaration::Compound(block) => self.declarations(&block.body)?,
                 GlobalDeclaration::Struct(item) => {
@@ -376,9 +431,9 @@ impl Soften<'_> {
                 {
                     end += 1;
                 }
-                self.chain(&statements[index..end], &statements[end..], outer)?;
-                for link in &statements[index..end] {
-                    let names = self.declared(link);
+                let kept = self.chain(&statements[index..end], &statements[end..], outer)?;
+                for link in kept {
+                    let names = self.declared(&statements[index + link]);
                     self.declare(names);
                 }
                 index = end;
@@ -395,12 +450,14 @@ impl Soften<'_> {
 
     /// An `@if` with its `@elif` and `@else` statements. `after` holds the
     /// statements that follow it in the same list.
+    /// Returns the links that the variant may run, by their index, whose
+    /// names the list then declares.
     fn chain(
         &mut self,
         links: &[StatementNode],
         after: &[StatementNode],
         outer: &[&[StatementNode]],
-    ) -> Result<(), String> {
+    ) -> Result<Vec<usize>, String> {
         let mut conditions = Vec::with_capacity(links.len());
         let mut soft = false;
         for link in links {
@@ -415,16 +472,22 @@ impl Soften<'_> {
         let first_live = conditions.iter().find(|c| **c != Condition::False);
         if !soft || !matches!(first_live, Some(Condition::Test(_))) {
             // WESL decides this chain alone, and opens the block it keeps
-            // into the list.
+            // into the list. The links it drops are not walked: they are
+            // not in the variant.
             let mut opened = vec![after];
             opened.extend_from_slice(outer);
-            for link in links {
+            let kept = links
+                .iter()
+                .zip(&conditions)
+                .position(|(_, condition)| *condition == Condition::True);
+            if let Some(kept) = kept {
+                let link = &links[kept];
                 match link.node() {
                     Statement::Compound(compound) => self.block(&compound.statements, &opened)?,
                     _ => self.inside(link)?,
                 }
             }
-            return Ok(());
+            return Ok(kept.into_iter().collect());
         }
         let live: Vec<(&StatementNode, &Condition)> = {
             let mut live = Vec::new();
@@ -468,26 +531,29 @@ impl Soften<'_> {
                 .unwrap_or_else(|| link.span());
             match link.node() {
                 Statement::Compound(compound) => {
+                    let lines = newlines(&self.source[attribute.range()]);
                     self.edits.push(Edit {
                         start: attribute.start,
                         end: attribute.end,
-                        text: head,
+                        text: format!("{head}{lines}"),
                     });
                     self.block(&compound.statements, &[])?;
                 }
                 // Its declaration went above the chain.
                 Statement::Declaration(_) if !hoisted.is_empty() => {
+                    let lines = newlines(&self.source[attribute.start..span.end]);
                     self.edits.push(Edit {
                         start: attribute.start,
                         end: span.end,
-                        text: format!("{head} {{}}"),
+                        text: format!("{head} {{}}{lines}"),
                     });
                 }
                 _ => {
+                    let lines = newlines(&self.source[attribute.range()]);
                     self.edits.push(Edit {
                         start: attribute.start,
                         end: attribute.end,
-                        text: format!("{head} {{"),
+                        text: format!("{head} {{{lines}"),
                     });
                     self.edits.push(Edit {
                         start: span.end,
@@ -498,7 +564,17 @@ impl Soften<'_> {
                 }
             }
         }
-        Ok(())
+        let mut kept = Vec::new();
+        for (index, condition) in conditions.iter().enumerate() {
+            if *condition == Condition::False {
+                continue;
+            }
+            kept.push(index);
+            if *condition == Condition::True {
+                break;
+            }
+        }
+        Ok(kept)
     }
 
     /// The names the live links declare in the list around the chain and
@@ -579,15 +655,23 @@ impl Soften<'_> {
                              which may change what it returns"
                         ));
                     }
+                    // A function of the module called before it may write a
+                    // private global that the value reads.
+                    if let Some(function) = self.calls_in(&preceding) {
+                        return refuse(&format!(
+                            "the branch calls `{function}` before it, which may write what \
+                             its value reads"
+                        ));
+                    }
                     let mut read = None;
                     visit_idents(value, &mut |ident| {
-                        if read.is_none() && mentions(&preceding, ident) {
+                        if read.is_none() && writes(&preceding, ident) {
                             read = Some(ident.to_string());
                         }
                     });
                     if let Some(read) = read {
                         return refuse(&format!(
-                            "its value reads `{read}`, which the branch uses before it"
+                            "its value reads `{read}`, which the branch changes before it"
                         ));
                     }
                 }
@@ -621,8 +705,15 @@ impl Soften<'_> {
                         {
                             return refuse("its value reads a name the branch declares before it");
                         }
-                        // On one line, so the lines after keep their numbers.
-                        Some(value.split_whitespace().collect::<Vec<_>>().join(" "))
+                        // On one line, so the lines after keep their numbers,
+                        // and without its comments, which would hide the rest
+                        // of that line.
+                        Some(
+                            without_comments(value)
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
                     }
                     None => None,
                 };
@@ -632,18 +723,35 @@ impl Soften<'_> {
                 }
             }
             let same = values.iter().all(|(value, _)| *value == values[0].0);
+            let closed = live
+                .last()
+                .is_some_and(|(_, condition)| **condition == Condition::True);
+            // Above the chain the value runs on every path, also where no
+            // branch runs when the chain has no `@else`.
             if let Some(function) = calls
-                && !same
+                && (!same || !closed)
             {
                 return refuse(&format!(
                     "its value calls `{function}`, which may write what other code reads, and \
                      above the chain it would run on every path"
                 ));
             }
-            let closed = live
-                .last()
-                .is_some_and(|(_, condition)| **condition == Condition::True);
             let outer = !closed && self.in_scope(name);
+            // A `var` that takes the outer variable's value where no branch
+            // runs is a new variable there too, so a later write would miss
+            // the outer one.
+            if outer && var {
+                let later: String = after
+                    .iter()
+                    .map(|statement| without_comments(&self.source[statement.span().range()]))
+                    .collect();
+                if writes(&later, name) {
+                    return refuse(
+                        "it falls back to a variable declared before the chain, which the \
+                         statements after it change",
+                    );
+                }
+            }
             if same && !outer {
                 values.truncate(1);
             }
@@ -659,6 +767,23 @@ impl Soften<'_> {
                 None if values.iter().all(|(value, _)| value.is_none()) => String::new(),
                 None => return refuse("a branch gives it no value"),
             };
+            // `select` takes scalars and vectors only.
+            let composite = |text: &str| {
+                let text = text.trim_start();
+                text.starts_with("mat")
+                    || text.starts_with("array")
+                    || text.chars().next().is_some_and(char::is_uppercase)
+            };
+            if values.len() > 1
+                && (ty.as_deref().is_some_and(composite)
+                    || values
+                        .iter()
+                        .any(|(value, _)| value.as_deref().is_some_and(composite)))
+            {
+                return refuse(
+                    "its value is a matrix, an array or a structure, which `select` cannot pick",
+                );
+            }
             for (chosen, condition) in values[..values.len() - 1].iter().rev() {
                 let (Some(chosen), Condition::Test(test)) = (chosen, condition) else {
                     return refuse("a branch gives it no value");
@@ -720,6 +845,34 @@ impl Soften<'_> {
     }
 
     /// The first function of the module's own that `expression` calls.
+    /// A function of the module that `text` calls, if any: a name of
+    /// `functions`, or a path, followed by `(`.
+    fn calls_in(&self, text: &str) -> Option<String> {
+        let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+        let mut start = None;
+        for (at, c) in text
+            .char_indices()
+            .chain(core::iter::once((text.len(), ' ')))
+        {
+            if is_ident(c) || c == ':' {
+                start.get_or_insert(at);
+                continue;
+            }
+            let Some(from) = start.take() else {
+                continue;
+            };
+            let word = &text[from..at];
+            if !text[at..].trim_start().starts_with('(') {
+                continue;
+            }
+            let name = word.rsplit("::").next().unwrap_or(word);
+            if word.contains("::") || self.functions.iter().any(|known| known == name) {
+                return Some(name.to_string());
+            }
+        }
+        None
+    }
+
     fn calls(&self, expression: &Expression) -> Option<String> {
         let mut found = None;
         visit_calls(expression, &mut |call| {
@@ -911,7 +1064,17 @@ impl Soften<'_> {
                 for part in [&item.initializer, &item.update].into_iter().flatten() {
                     self.no_soft(part.attributes(), at)?;
                 }
-                self.block(&item.body.statements, &[])
+                // The loop's own variable is in scope in its body.
+                let own = match item.initializer.as_ref().map(|part| part.node()) {
+                    Some(Statement::Declaration(declaration)) => {
+                        vec![declaration.ident.name().to_string()]
+                    }
+                    _ => Vec::new(),
+                };
+                self.scopes.push(own);
+                let done = self.block(&item.body.statements, &[]);
+                self.scopes.pop();
+                done
             }
             Statement::While(item) => self.block(&item.body.statements, &[]),
             _ => Ok(()),
@@ -1211,7 +1374,25 @@ fn without_comments(text: &str) -> String {
         if tail.starts_with("//") {
             rest = tail.find('\n').map_or("", |end| &tail[end..]);
         } else if tail.starts_with("/*") {
-            rest = tail.find("*/").map_or("", |end| &tail[end + 2..]);
+            // WGSL's block comments nest.
+            let mut depth = 0usize;
+            let mut at = 0;
+            rest = "";
+            while at < tail.len() {
+                if tail[at..].starts_with("/*") {
+                    depth += 1;
+                    at += 2;
+                } else if tail[at..].starts_with("*/") {
+                    depth -= 1;
+                    at += 2;
+                    if depth == 0 {
+                        rest = &tail[at..];
+                        break;
+                    }
+                } else {
+                    at += tail[at..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
         } else {
             out.push('/');
             rest = &tail[1..];
@@ -1223,11 +1404,66 @@ fn without_comments(text: &str) -> String {
 
 /// Whether `text` holds `name` as a whole identifier.
 fn mentions(text: &str, name: &str) -> bool {
+    occurrences(text, name).next().is_some()
+}
+
+/// Where `text` holds `name` as a whole identifier. A field or a swizzle
+/// after a `.`, such as the `a` of `colour.a`, is not the name.
+fn occurrences<'t>(text: &'t str, name: &'t str) -> impl Iterator<Item = usize> + 't {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
-    text.match_indices(name).any(|(at, _)| {
-        let before = text[..at].chars().next_back();
+    text.match_indices(name).filter_map(move |(at, _)| {
+        let before = text[..at].trim_end().chars().next_back();
         let after = text[at + name.len()..].chars().next();
-        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+        (!text[..at].chars().next_back().is_some_and(is_ident)
+            && before != Some('.')
+            && !after.is_some_and(is_ident))
+        .then_some(at)
+    })
+}
+
+/// Whether `text` may change the variable `name`: it assigns to it or to
+/// a part of it, steps it with `++` or `--`, or takes its address.
+fn writes(text: &str, name: &str) -> bool {
+    occurrences(text, name).any(|at| {
+        if text[..at].trim_end().ends_with('&') && !text[..at].trim_end().ends_with("&&") {
+            return true;
+        }
+        // Past the fields and indices that follow it.
+        let mut rest = text[at + name.len()..].trim_start();
+        loop {
+            if let Some(field) = rest.strip_prefix('.') {
+                let field = field.trim_start();
+                let end = field
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or(field.len());
+                rest = field[end..].trim_start();
+            } else if rest.starts_with('[') {
+                let mut depth = 0usize;
+                let mut end = rest.len();
+                for (i, c) in rest.char_indices() {
+                    match c {
+                        '[' => depth += 1,
+                        ']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = i + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                rest = rest[end..].trim_start();
+            } else {
+                break;
+            }
+        }
+        rest.starts_with("++")
+            || rest.starts_with("--")
+            || (rest.starts_with('=') && !rest.starts_with("=="))
+            || ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]
+                .iter()
+                .any(|op| rest.starts_with(op))
     })
 }
 
@@ -1680,6 +1916,93 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(text.contains("params.bits & 1u"), "{text}");
+    }
+
+    #[test]
+    fn block_comments_nest() {
+        assert_eq!(without_comments("a /* x /* y */ z */ b"), "a  b");
+        assert_eq!(without_comments("a /*/ x */ b"), "a  b");
+    }
+
+    #[test]
+    fn a_field_is_not_a_local_name() {
+        let source = "fn f(colour: vec4<f32>) -> f32 {\n    @if(EDGE) {\n        let a = 1.0;\n    }\n    return colour.a;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(!text.contains("select("), "{text}");
+    }
+
+    #[test]
+    fn a_call_in_a_branch_without_else_does_not_move() {
+        let source = "fn helper() -> f32 { return 1.0; }\nfn f() -> f32 {\n    @if(EDGE) {\n        let x = helper();\n    }\n    return x;\n}\n";
+        let why = soft(source, &[]).unwrap_err();
+        assert!(why.contains("every path"), "{why}");
+    }
+
+    #[test]
+    fn a_matrix_is_not_picked_by_select() {
+        let source = "fn f() -> mat2x2<f32> {\n    @if(EDGE) {\n        let m = mat2x2<f32>(1.0, 0.0, 0.0, 1.0);\n    } @else {\n        let m = mat2x2<f32>(2.0, 0.0, 0.0, 2.0);\n    }\n    return m;\n}\n";
+        let why = soft(source, &[]).unwrap_err();
+        assert!(why.contains("select"), "{why}");
+    }
+
+    #[test]
+    fn attributes_over_several_lines_keep_the_line_numbers() {
+        let source = "fn f() -> f32 {\n    var x = 1.0;\n    @if(\n        EDGE\n    ) {\n        x = 2.0;\n    }\n    @if(\n        TRIM\n    )\n    x = 3.0;\n    return x;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert_eq!(text.lines().count(), source.lines().count(), "{text}");
+        let source = "fn f() -> f32 {\n    @if(\n        EDGE\n    )\n    let x = 2.0;\n    @else\n    let x = 3.0;\n    return x;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert_eq!(text.lines().count(), source.lines().count(), "{text}");
+        assert!(
+            text.trim_end().ends_with("return x;\n}") || text.contains("    return x;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_comment_in_a_moved_value_goes() {
+        let source = "fn f() -> f32 {\n    @if(EDGE) {\n        let x = 1.0 + // one\n            2.0;\n    } @else {\n        let x = 3.0;\n    }\n    return x;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(!text.contains("// one"), "{text}");
+        text.parse::<TranslationUnit>().unwrap();
+    }
+
+    #[test]
+    fn a_value_does_not_move_above_a_call_that_may_write_it() {
+        let source = "var<private> film: vec2<f32>;\nfn wet() { film = vec2<f32>(1.0); }\nfn f() -> f32 {\n    @if(EDGE) {\n        wet();\n        let x = film.x;\n    } @else {\n        let x = 0.0;\n    }\n    return x;\n}\n";
+        let why = soft(source, &[]).unwrap_err();
+        assert!(why.contains("calls `wet` before it"), "{why}");
+    }
+
+    #[test]
+    fn a_value_moves_above_statements_that_only_read_what_it_reads() {
+        let source = "fn f(p: vec2<f32>) -> f32 {\n    var out = 0.0;\n    @if(EDGE) {\n        out = p.y;\n        let x = p.x;\n    } @else {\n        let x = 0.0;\n    }\n    return x + out;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(text.contains("select(0.0, p.x, "), "{text}");
+    }
+
+    #[test]
+    fn a_loop_variable_is_in_scope() {
+        let source = "fn f() -> f32 {\n    var sum = 0.0;\n    for (var i = 0; i < 2; i++) {\n        @if(EDGE) {\n            var i = 5;\n        }\n        sum += f32(i);\n    }\n    return sum;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(text.contains("select(i, 5, "), "{text}");
+    }
+
+    #[test]
+    fn a_new_copy_of_an_outer_variable_that_is_written_later_does_not_move() {
+        let source = "fn f() -> f32 {\n    var a = 1.0;\n    {\n        @if(EDGE) {\n            var a = 2.0;\n        }\n        a = a + 1.0;\n    }\n    return a;\n}\n";
+        let why = soft(source, &[]).unwrap_err();
+        assert!(why.contains("falls back"), "{why}");
+    }
+
+    #[test]
+    fn a_branch_the_variant_drops_is_not_walked() {
+        let source = "fn helper() -> f32 { return 1.0; }\nfn f() -> f32 {\n    @if(HARD) {\n        @if(EDGE) {\n            let x = helper();\n        }\n        let y = x;\n    }\n    return 0.0;\n}\n@if(HARD) {\n    fn g() -> f32 {\n        @if(EDGE) {\n            let z = helper();\n        }\n        return z;\n    }\n}\n";
+        let text = soft(source, &[]).unwrap();
+        assert!(
+            text.as_ref().is_none_or(|text| !text.contains("if (")),
+            "{text:?}"
+        );
     }
 
     #[test]
