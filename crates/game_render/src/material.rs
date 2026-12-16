@@ -3199,10 +3199,10 @@ fn prepass_reads_as_main() -> Result<String, String> {
             })
             .collect()
     }
-    let main = reads(kjk_game::shader_checks::odyssey_source());
-    let prepass = reads(kjk_game::shader_checks::listed_source(
-        "odyssey_prepass.wesl",
-    ));
+    let main_source = crate::shaders::main_source();
+    let prepass_source = crate::shaders::ODYSSEY_PREPASS.text();
+    let main = reads(&main_source);
+    let prepass = reads(&prepass_source);
     sim::probe::check(
         !prepass.is_empty() && prepass.iter().all(|read| main.contains(read)),
         format!("main pass {main:?}, prepass {prepass:?}"),

@@ -8,7 +8,9 @@
 //! shaders, since the main shader's own module declares the look-dev
 //! bindings (`main_shader::spare_slots_in`). The hub loads
 //! each where its plugin is built, and hands the list to the game when the
-//! program starts (`runtime::install`).
+//! program starts, as the first installed system (`runtime::HUB`). The
+//! checks of the main shader against the game's numbers are the hub's own
+//! (probe group "main shader").
 
 use kjk_game::shader_checks::SystemShader;
 use kjk_game::system_shader;
@@ -173,4 +175,178 @@ const fn joined<const A: usize, const B: usize, const N: usize>(
         at += 1;
     }
     out
+}
+
+/// The hub's probe groups, which `kjk sim probes` runs beside the game's
+/// (`runtime::HUB`). Empty without the `probes` feature.
+#[cfg(feature = "probes")]
+pub const PROBES: &[kjk_game::systems::ProbeGroup] = &[("main shader", probes)];
+#[cfg(not(feature = "probes"))]
+pub const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
+
+/// The main surface shader and its modules, one after the other, for the
+/// checks that look for a declaration in whichever file holds it.
+#[cfg(feature = "probes")]
+pub(crate) fn main_source() -> String {
+    std::iter::once(ODYSSEY)
+        .chain(MAIN_MODULES)
+        .map(|shader| shader.text())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The probes of the main shader (`kjk sim probes`, group "main shader").
+#[cfg(feature = "probes")]
+fn probes() -> kjk_game::systems::Checks {
+    let found = mismatched_lengths();
+    let detail = if found.is_empty() {
+        "none".to_string()
+    } else {
+        found.join("; ")
+    };
+    vec![(
+        "the shaders' list lengths are the CPU's",
+        sim::probe::check(found.is_empty(), detail),
+    )]
+}
+
+/// The value of `const NAME: u32 = N;` (or `Nu`) in `source`.
+#[cfg(feature = "probes")]
+fn wgsl_const(source: &str, name: &str) -> Option<usize> {
+    let wanted = format!("const {name}: u32 = ");
+    source.lines().find_map(|line| {
+        let value = line.trim().strip_prefix(&wanted)?;
+        value
+            .trim_end_matches(';')
+            .trim_end_matches('u')
+            .parse()
+            .ok()
+    })
+}
+
+/// The length of the field `field: array<_, N>` in `source`.
+#[cfg(feature = "probes")]
+fn wgsl_array(source: &str, field: &str) -> Option<usize> {
+    let wanted = format!("{field}: array<");
+    let declared = format!(" {wanted}");
+    source.lines().find_map(|line| {
+        let line = line.trim();
+        let rest = (line.strip_prefix(&wanted))
+            .or_else(|| line.split_once(&declared).map(|(_, rest)| rest))?;
+        let (_, length) = rest.rsplit_once(", ")?;
+        length
+            .trim_end_matches(';')
+            .trim_end_matches(">,")
+            .trim_end_matches('>')
+            .parse()
+            .ok()
+    })
+}
+
+/// The lengths in `odyssey.wesl` (with its modules) and `odyssey_prepass.wesl` that differ
+/// from the CPU's, as "name: shader N, CPU M". A shader that clamps to a
+/// longer length than the CPU wrote would still read past what the CPU
+/// meant.
+#[cfg(feature = "probes")]
+fn mismatched_lengths() -> Vec<String> {
+    use kjk_game::shadows;
+    let source = &main_source();
+    let prepass = &ODYSSEY_PREPASS.text();
+    let wanted: [(&str, Option<usize>, usize); 22] = [
+        ("CASTERS", wgsl_const(source, "CASTERS"), shadows::CASTERS),
+        (
+            "NEAR_BOXES",
+            wgsl_const(source, "NEAR_BOXES"),
+            shadows::NEAR_BOXES,
+        ),
+        (
+            "CAPSULES",
+            wgsl_const(source, "CAPSULES"),
+            shadows::CAPSULES,
+        ),
+        ("TILES", wgsl_const(source, "TILES"), shadows::TILES),
+        ("BOXES", wgsl_const(source, "BOXES"), shadows::BOXES),
+        (
+            "KEPT_TILES",
+            wgsl_const(source, "KEPT_TILES"),
+            shadows::KEPT_TILES,
+        ),
+        (
+            "KEPT_LIGHTS",
+            wgsl_const(source, "KEPT_LIGHTS"),
+            shadows::KEPT_LIGHTS,
+        ),
+        (
+            "MAX_LIGHTS",
+            wgsl_const(source, "MAX_LIGHTS"),
+            kjk_game::lights::MAX_LIGHTS,
+        ),
+        (
+            "TILE_MASK_WORDS",
+            wgsl_const(source, "TILE_MASK_WORDS"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "ANIMATED_SLOTS",
+            wgsl_const(source, "ANIMATED_SLOTS"),
+            kjk_game::lights::ANIMATED_SLOTS,
+        ),
+        (
+            "prepass ANIMATED_SLOTS",
+            wgsl_const(prepass, "ANIMATED_SLOTS"),
+            kjk_game::lights::ANIMATED_SLOTS,
+        ),
+        (
+            "animated",
+            wgsl_array(source, "animated"),
+            kjk_game::lights::ANIMATED_SLOTS,
+        ),
+        (
+            "prepass animated",
+            wgsl_array(prepass, "animated"),
+            kjk_game::lights::ANIMATED_SLOTS,
+        ),
+        (
+            "PROBE_SLOTS",
+            wgsl_const(source, "PROBE_SLOTS"),
+            kjk_game::light_probes::PROBE_SLOTS,
+        ),
+        ("casters", wgsl_array(source, "casters"), shadows::CASTERS),
+        (
+            "capsules",
+            wgsl_array(source, "capsules"),
+            shadows::CAPSULES,
+        ),
+        (
+            "near_boxes",
+            wgsl_array(source, "near_boxes"),
+            shadows::NEAR_BOXES,
+        ),
+        ("boxes", wgsl_array(source, "boxes"), shadows::BOXES),
+        (
+            "lights",
+            wgsl_array(source, "lights"),
+            kjk_game::lights::MAX_LIGHTS,
+        ),
+        (
+            "tile_masks",
+            wgsl_array(source, "tile_masks"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "entries",
+            wgsl_array(source, "entries"),
+            kjk_game::light_probes::PROBE_SLOTS,
+        ),
+        (
+            "room_lights",
+            wgsl_array(source, "room_lights"),
+            kjk_game::light_probes::PROBE_SLOTS,
+        ),
+    ];
+    wanted
+        .into_iter()
+        .filter(|(_, shader, cpu)| *shader != Some(*cpu))
+        .map(|(name, shader, cpu)| format!("{name}: shader {shader:?}, CPU {cpu}"))
+        .collect()
 }

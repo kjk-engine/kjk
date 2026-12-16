@@ -24,34 +24,37 @@ use kjk_game::screens::{add_games, back_saves_up, screen_assets, take_or_start_s
 use kjk_game::viewer::LoadedScene;
 
 /// Installs the program's rendering systems in crates of their own
-/// (`systems::SystemCrate`), with the game's own area builders (the rain's
-/// map, its runoff, the fitted lights and the fog's beam maps). A program
-/// calls it once, before it loads its first area. A test or a tool that
-/// has no systems passes none.
+/// (`systems::SystemCrate`), after the rendering hub's own entry (`HUB`). A
+/// program calls it once, before it loads its first area. A test or a tool
+/// that has no systems passes none.
 ///
 /// Panics, naming the system, when the systems clash with the game or with
 /// each other, or when a second call gives other systems
 /// (`systems::install`).
 pub fn install(systems: &'static [kjk_game::systems::SystemCrate]) {
-    let shaders: Vec<&str> = kjk_game::shader_checks::SHADERS
-        .iter()
-        .map(|(file, _)| *file)
-        .collect();
-    kjk_game::systems::install(
-        systems,
-        &kjk_game::systems::GameNames {
-            builders: &[
-                crate::rain::AREA_BUILDER,
-                crate::rain_runoff::AREA_BUILDER,
-                crate::fitted_lights::AREA_BUILDER,
-                crate::fog_beams::AREA_BUILDER,
-            ],
-            attributes: &crate::warmup::ATTRIBUTES,
-            shaders: &shaders,
-            hub_shaders: &crate::shaders::SHADERS,
-        },
-    );
+    let all: Vec<&'static kjk_game::systems::SystemCrate> =
+        std::iter::once(&HUB).chain(systems).collect();
+    kjk_game::systems::install(&all);
 }
+
+/// What the rendering hub gives the game as a rendering system does: its
+/// shaders, its area builders (the rain's map, its runoff, the fitted
+/// lights and the fog's beam maps), the vertex attributes of its meshes
+/// and its probe groups. The hub adds its plugins itself (`run`) and loads
+/// each shader where its plugin is built, so its plugin here adds nothing.
+pub static HUB: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
+    name: "the rendering hub",
+    plugin: |_| {},
+    shaders: &crate::shaders::SHADERS,
+    area_builders: &[
+        crate::rain::AREA_BUILDER,
+        crate::rain_runoff::AREA_BUILDER,
+        crate::fitted_lights::AREA_BUILDER,
+        crate::fog_beams::AREA_BUILDER,
+    ],
+    vertex_attributes: &crate::warmup::ATTRIBUTES,
+    probes: crate::shaders::PROBES,
+};
 
 pub struct RunOptions {
     pub commands: Vec<Command>,

@@ -154,8 +154,13 @@ pub(super) fn rearm(rewriter: &Rewriter) {
         if super::module_of(&file).is_none() {
             continue;
         }
-        let source = kjk_game::shader_checks::listed_source(&file);
-        let Some(numbers) = shader_lookdev::numbers_of(source) else {
+        let Some(shader) = crate::shaders::SHADERS
+            .iter()
+            .find(|shader| shader.file == file)
+        else {
+            continue;
+        };
+        let Some(numbers) = shader_lookdev::numbers_of(&shader.text()) else {
             continue;
         };
         for key in keys {

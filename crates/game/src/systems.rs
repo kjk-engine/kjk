@@ -7,8 +7,12 @@
 //! reaches the game. A program hands its list in once, before any area
 //! loads (`runtime::install`). From then on the game takes from that list
 //! the system's plugin, its shaders, its area builders, the vertex
-//! attributes of its meshes and its probe groups.
+//! attributes of its meshes and its probe groups. The rendering hub
+//! (`crates/game_render`) gives the game its shaders, its area builders,
+//! its vertex attributes and its probe groups the same way, as the first
+//! entry of the list; it adds its plugins itself.
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use bevy::mesh::{MeshVertexAttribute, MeshVertexAttributeId};
@@ -27,8 +31,10 @@ pub struct SystemCrate {
     /// its extract gates (`extract_gates::gate_material`).
     pub plugin: fn(&mut App),
     /// The system's shaders, each from `system_shader!`. They are loaded
-    /// before the plugin is added, compiled again when their files change
-    /// in a development build, and checked by `kjk sim probes`.
+    /// before the plugin is added, unless the system loaded them already
+    /// (the rendering hub loads each where its plugin is built), compiled
+    /// again when their files change in a development build, and checked
+    /// by `kjk sim probes`.
     pub shaders: &'static [SystemShader],
     /// What the system makes from an area while it loads, each builder
     /// with the builders it reads (`AreaBuilder::after`).
@@ -47,45 +53,27 @@ pub type ProbeGroup = (&'static str, fn() -> Checks);
 /// A probe group's checks, by name (`sim::probe::Checks`).
 pub type Checks = Vec<(&'static str, Result<String, String>)>;
 
-static INSTALLED: OnceLock<&'static [SystemCrate]> = OnceLock::new();
+static INSTALLED: OnceLock<Vec<&'static SystemCrate>> = OnceLock::new();
 
 /// Held while `install` runs, so that the systems and the area builders are
 /// installed together or not at all.
 static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// What the game itself has that a system may not take the name of: its
-/// area builders, its vertex attributes, its shaders' file names, and the
-/// rendering hub's shaders, which the hub loads itself.
-pub struct GameNames<'a> {
-    pub builders: &'a [AreaBuilder],
-    pub attributes: &'a [(&'static str, MeshVertexAttribute)],
-    pub shaders: &'a [&'static str],
-    pub hub_shaders: &'static [SystemShader],
-}
-
-static HUB_SHADERS: OnceLock<&'static [SystemShader]> = OnceLock::new();
-
-/// The rendering hub's shaders (`crates/game_render`), as the program
-/// installed them (`install`): none in a program or a test that installed
-/// nothing. The checks of the shaders read them (`shader_checks`).
-pub fn hub_shaders() -> &'static [SystemShader] {
-    HUB_SHADERS.get().copied().unwrap_or(&[])
-}
-
-/// Installs the program's rendering systems (`runtime::install`, which
-/// passes what the game has). The systems and the area builders are
+/// Installs the program's rendering systems (`runtime::install`, which puts
+/// the rendering hub first). The systems and the area builders are
 /// installed in one step. A second call with the same systems, by name,
 /// changes nothing, as a test that builds many apps in one process does.
 ///
 /// Panics, naming the system: when a second call gives other systems; when
-/// a system's shader, vertex attribute or area builder has the name of the
-/// game's or another system's; or when the area builders cannot be ordered
+/// a system's shader has the file name of the game's or of another
+/// system's; when its vertex attribute or area builder has the name of
+/// another system's; or when the area builders cannot be ordered
 /// (`area_builds::ordered`).
-pub fn install(systems: &'static [SystemCrate], game: &GameNames) {
+pub fn install(systems: &[&'static SystemCrate]) {
     let _installing = INSTALLING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let names = |list: &[SystemCrate]| list.iter().map(|system| system.name).collect::<Vec<_>>();
+    let names = |list: &[&SystemCrate]| list.iter().map(|system| system.name).collect::<Vec<_>>();
     if let Some(known) = INSTALLED.get() {
         assert!(
             names(known) == names(systems),
@@ -95,42 +83,29 @@ pub fn install(systems: &'static [SystemCrate], game: &GameNames) {
         );
         return;
     }
-    if let Err(why) = clashes(systems, game) {
+    if let Err(why) = clashes(systems) {
         panic!("{why}");
     }
-    let owners = std::iter::once(("the game", game.builders)).chain(
-        systems
-            .iter()
-            .map(|system| (system.name, system.area_builders)),
-    );
+    let owners = systems
+        .iter()
+        .map(|system| (system.name, system.area_builders));
     match crate::area_builds::ordered(owners) {
         Ok(order) => crate::area_builds::install(order),
         Err(why) => panic!("the area builders cannot be ordered: {why}"),
     }
-    let _ = HUB_SHADERS.set(game.hub_shaders);
-    let _ = INSTALLED.set(systems);
+    let _ = INSTALLED.set(systems.to_vec());
 }
 
-/// A system's shader or vertex attribute that takes the name of the game's
-/// or of another system's. Two shaders of one file name would share one
-/// handle and one path, and two attributes of one name or id would be read
-/// as one.
-fn clashes(systems: &[SystemCrate], game: &GameNames) -> Result<(), String> {
-    let mut shaders: Vec<(&str, &str)> = game
-        .shaders
+/// A system's shader that takes the file name of the game's or of another
+/// system's, or its vertex attribute that takes the name of another
+/// system's. Two shaders of one file name would share one handle and one
+/// path, and two attributes of one name or id would be read as one.
+fn clashes(systems: &[&SystemCrate]) -> Result<(), String> {
+    let mut shaders: Vec<(&str, &str)> = crate::shader_checks::SHADERS
         .iter()
-        .map(|file| ("the game", *file))
-        .chain(
-            game.hub_shaders
-                .iter()
-                .map(|shader| ("the rendering hub", shader.file)),
-        )
+        .map(|(file, _)| ("the game", *file))
         .collect();
-    let mut attributes: Vec<(&str, &str, MeshVertexAttributeId)> = game
-        .attributes
-        .iter()
-        .map(|(name, attribute)| ("the game", *name, attribute.id))
-        .collect();
+    let mut attributes: Vec<(&str, &str, MeshVertexAttributeId)> = Vec::new();
     for system in systems {
         for shader in system.shaders {
             if let Some((owner, _)) = shaders.iter().find(|(_, file)| *file == shader.file) {
@@ -157,18 +132,33 @@ fn clashes(systems: &[SystemCrate], game: &GameNames) -> Result<(), String> {
     Ok(())
 }
 
-/// The rendering systems the program installed: none in a program or a
-/// test that installed none.
-pub fn installed() -> &'static [SystemCrate] {
-    INSTALLED.get().copied().unwrap_or(&[])
+/// The rendering systems the program installed, the rendering hub first:
+/// none in a program or a test that installed none.
+pub fn installed() -> &'static [&'static SystemCrate] {
+    INSTALLED.get().map_or(&[], Vec::as_slice)
 }
 
-/// Loads every installed system's shaders, then adds its plugin, to `app`
-/// (`ScenePlugin`).
+/// Each installed system's name, with the folder of its shaders' files.
+/// A system without shaders has none.
+pub fn shader_folders() -> impl Iterator<Item = (&'static str, &'static Path)> {
+    installed().iter().filter_map(|system| {
+        let shader = system.shaders.first()?;
+        Some((system.name, Path::new(shader.path).parent()?))
+    })
+}
+
+/// Loads every installed system's shaders that it has not loaded itself,
+/// then adds its plugin, to `app` (`runtime::run`).
 pub fn add(app: &mut App) {
     for system in installed() {
         debug!(target: "systems", name = system.name, "rendering system added");
-        for shader in system.shaders {
+        let loaded = app.world().resource::<Assets<Shader>>();
+        let wanted: Vec<_> = system
+            .shaders
+            .iter()
+            .filter(|shader| !loaded.contains(shader.handle().id()))
+            .collect();
+        for shader in wanted {
             shader.load(app);
         }
         (system.plugin)(app);

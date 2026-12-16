@@ -55,8 +55,16 @@ install with the same systems, by name, changes nothing, as in a test that
 builds many apps in one process. A second install with other systems stops
 the program, because a program's systems do not change while it runs. The
 install also stops the program, naming the system, when a system's shader
-file, vertex attribute or area builder takes the name of the game's or of
-another system's. Here is the grass's constant, from
+file takes the name of the game's or of another system's, or when its
+vertex attribute or area builder takes the name of another system's.
+
+The rendering hub gives the game its shaders, its area builders, its
+vertex attributes and its probe groups through the same type
+(`game_render::runtime::HUB`). `runtime::install` puts it first in the
+list. Its plugin adds nothing, because the hub adds its plugins itself
+and loads each of its shaders where the plugin that needs it is built.
+`systems::add` does not load a shader again that its system loaded
+already. Here is the grass's constant, from
 `crates/game_grass/src/lib.rs`:
 
 ```rust
