@@ -973,7 +973,6 @@ impl Plugin for PlayViewPlugin {
             .init_resource::<BodyHeads>()
             .init_resource::<crate::made::MineDomes>()
             .init_resource::<crate::stealth_view::Cloaks>()
-            .init_resource::<crate::holo_view::Holograms>()
             .init_resource::<crate::going_view::Fading>()
             .init_resource::<Cues>()
             .init_resource::<crate::severing::Cuts>()
@@ -1033,14 +1032,11 @@ impl Plugin for PlayViewPlugin {
             )
             .add_systems(
                 PostUpdate,
-                // A mine's dome tinted, a stealthed character's look and a
-                // hologram's look once their meshes stand. A body going is
-                // faded at the same point (`going_view::GoingViewPlugin`).
-                (
-                    crate::made::light_mines,
-                    crate::stealth_view::cloaks,
-                    crate::holo_view::draw,
-                )
+                // A mine's dome tinted and a stealthed character's look once
+                // their meshes stand. A body going is faded and a hologram's
+                // look drawn at the same point (`going_view::GoingViewPlugin`,
+                // `holo_view::HoloViewPlugin`).
+                (crate::made::light_mines, crate::stealth_view::cloaks)
                     .run_if(resource_exists::<View>)
                     .after(Drawn)
                     .after(crate::severing::Severed),

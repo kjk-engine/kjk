@@ -18,6 +18,22 @@ use crate::material::OdysseyMaterial;
 use crate::scene::SceneContent;
 use crate::sim_host::PresentedSnapshot;
 
+/// Draws the holograms in play.
+pub struct HoloViewPlugin;
+
+impl Plugin for HoloViewPlugin {
+    fn build(&self, app: &mut App) {
+        // A hologram's look once its meshes stand, as a mine's dome is tinted
+        // and a stealthed character's look is drawn (`play_view`).
+        app.init_resource::<Holograms>().add_systems(
+            PostUpdate,
+            draw.run_if(resource_exists::<crate::play_view::View>)
+                .after(crate::play_view::Drawn)
+                .after(crate::severing::Severed),
+        );
+    }
+}
+
 /// The look on each hologram drawn, by character.
 #[derive(Resource, Default)]
 pub struct Holograms {
@@ -51,7 +67,7 @@ pub fn holograms(snapshot: &sim::Snapshot, views: &[crate::viewer::CreatureView]
 /// Each frame: the hologram look on the holograms drawn, and on what they
 /// put on since (a head hung later); none on those gone.
 #[allow(clippy::too_many_arguments)]
-pub fn draw(
+fn draw(
     presented: Res<PresentedSnapshot>,
     scene: Option<Res<SceneContent>>,
     roots: Res<BodyRoots>,
