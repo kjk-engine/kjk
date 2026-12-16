@@ -172,9 +172,8 @@ impl Shaders {
                 files.push((format!("embedded://kjk/{file}"), text));
             }
         }
-        let metadata = metadata();
         for package in ["bevy_render", "bevy_pbr", "bevy_core_pipeline"] {
-            let root = package_src(&metadata, package);
+            let root = package_src(package);
             for path in wesl_files(&root) {
                 let relative = path.strip_prefix(&root).expect("under its root");
                 let text = std::fs::read_to_string(&path).expect("a Bevy shader");
@@ -258,38 +257,40 @@ impl Shaders {
     }
 }
 
-/// What cargo knows of the workspace's packages (`cargo metadata`).
-fn metadata() -> serde_json::Value {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
-    let output = std::process::Command::new(cargo)
-        .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--offline",
-            "--manifest-path",
-        ])
-        .arg(&manifest)
-        .output()
-        .expect("cargo metadata");
-    serde_json::from_slice(&output.stdout).expect("cargo metadata's answer")
-}
-
 /// The `src` folder of the package `name` that cargo builds the workspace
-/// with: Bevy's from crates.io, or a copy of `third_party`.
-fn package_src(metadata: &serde_json::Value, name: &str) -> PathBuf {
-    let manifest = metadata["packages"]
-        .as_array()
-        .expect("the packages")
-        .iter()
-        .find(|package| package["name"] == name)
-        .and_then(|package| package["manifest_path"].as_str())
-        .unwrap_or_else(|| panic!("the package {name}"));
-    Path::new(manifest)
-        .parent()
-        .expect("a package folder")
-        .join("src")
+/// with: its copy in `third_party`, or else its folder in cargo's registry
+/// at the version that `Cargo.lock` names.
+fn package_src(name: &str) -> PathBuf {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let copy = repo.join("third_party").join(name).join("src");
+    if copy.is_dir() {
+        return copy;
+    }
+    let lock = std::fs::read_to_string(repo.join("Cargo.lock")).expect("Cargo.lock");
+    let version = lock
+        .split("[[package]]")
+        .find_map(|entry| {
+            let mut lines = entry.lines().map(str::trim);
+            (lines.find(|line| line.starts_with("name = "))? == format!("name = \"{name}\""))
+                .then(|| {
+                    lines
+                        .find_map(|line| line.strip_prefix("version = "))
+                        .map(|version| version.trim_matches('"').to_owned())
+                })
+                .flatten()
+        })
+        .unwrap_or_else(|| panic!("Cargo.lock names no package {name}"));
+    let cargo_home = std::env::var_os("CARGO_HOME").map_or_else(
+        || Path::new(&std::env::var_os("HOME").expect("a home folder")).join(".cargo"),
+        PathBuf::from,
+    );
+    let registry = cargo_home.join("registry/src");
+    std::fs::read_dir(&registry)
+        .unwrap_or_else(|error| panic!("{}: {error}", registry.display()))
+        .flatten()
+        .map(|index| index.path().join(format!("{name}-{version}/src")))
+        .find(|src| src.is_dir())
+        .unwrap_or_else(|| panic!("{name} {version} is not in {}", registry.display()))
 }
 
 /// The WESL files under `root`.
