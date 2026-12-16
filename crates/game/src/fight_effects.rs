@@ -248,3 +248,48 @@ pub(crate) fn nearest_muzzle(
                 .total_cmp(&b.distance_squared(near))
         })
 }
+
+/// What the saber marks on the walls (`saber_marks`) are drawn from: the
+/// cuts the blades make, and the shaders the fights' effects load for them.
+pub mod wall_marks {
+    use bevy::prelude::*;
+
+    pub(crate) const BURN: &str = "gfx/damage/rivetmark";
+    pub(crate) const GLOW: &str = "gfx/effects/saberDamageGlow";
+    /// The shaders the marks are drawn with.
+    pub const SHADERS: &[&str] = &[BURN, GLOW];
+
+    /// Where a blade dragged along a wall since the last strip: from, to (units),
+    /// the wall's normal there, when (the view's ms), and how many client frames
+    /// it took.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Cut {
+        pub from: Vec3,
+        pub to: Vec3,
+        pub normal: Vec3,
+        pub ms: f32,
+        pub frames: u32,
+        /// Seeds the strip's random numbers.
+        pub seed: (u32, u32),
+    }
+
+    /// The cuts made since the marks were last drawn.
+    #[derive(Resource, Default)]
+    pub struct Cuts(pub Vec<Cut>);
+}
+
+/// The textures the marks on bodies (`body_marks`) draw, which the fights'
+/// effects load.
+pub mod body_marks {
+    /// The textures the mark's stages draw (files, not shaders: a shader name
+    /// gives its first stage only): the burn band, then the glow streak.
+    pub(crate) const BURN: &str = "gfx/damage/saberburnmark2.tga";
+    pub(crate) const GLOW: &str = "gfx/damage/saberglowmark.jpg";
+    /// The textures of a bolt burn's three layers: the burn, its embers and the
+    /// flash of the hit.
+    pub(crate) const BOLT_BURN: &str = "gfx/damage/bodyburnmark2.tga";
+    pub(crate) const BOLT_EMBERS: &str = "gfx/damage/bodyburnmark_glow.jpg";
+    pub(crate) const BOLT_FLASH: &str = "gfx/effects/whiteglow.jpg";
+    /// The textures the combat effects load for the marks.
+    pub const TEXTURES: &[&str] = &[BURN, GLOW, BOLT_BURN, BOLT_EMBERS, BOLT_FLASH];
+}

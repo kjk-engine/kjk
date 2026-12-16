@@ -48,9 +48,9 @@ use sim::combat::saber::{Kit, Move, blades};
 use sim::{EntityState, Instances, Level, Seat, SimId, Snapshot};
 
 use crate::cast;
+use crate::fight_effects::wall_marks::{Cut, Cuts};
 use crate::fight_effects::{Added, Burst, Bursts, FightDrawn};
 use crate::lifecycle_view::SceneCamera;
-use crate::saber_marks::{Cut, Cuts};
 use crate::scene::DrawnBlades;
 use crate::script_fx::Shake;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};

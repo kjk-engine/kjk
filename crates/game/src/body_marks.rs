@@ -71,24 +71,13 @@ use sim::combat::{Delivery, Location, Outcome, mind};
 use crate::blade_fx::Wielders;
 use crate::bolt_hits::{self, BoltHits, BurnSize, MOST_BOLT_BURNS};
 use crate::cast::{BodyRoots, Hitboxes};
+use crate::fight_effects::body_marks::{BOLT_BURN, BOLT_EMBERS, BOLT_FLASH, BURN, GLOW, TEXTURES};
 use crate::glow_shell::{GlowMaterial, SceneMeshes};
 use crate::scene::{DrawnBlades, game_to_bevy};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use crate::surface::Surface;
 
 const UNIT: f32 = asset_ja::UNIT;
-
-/// The textures the mark's stages draw (files, not shaders: a shader name
-/// gives its first stage only): the burn band, then the glow streak.
-const BURN: &str = "gfx/damage/saberburnmark2.tga";
-const GLOW: &str = "gfx/damage/saberglowmark.jpg";
-/// The textures of a bolt burn's three layers: the burn, its embers and the
-/// flash of the hit.
-const BOLT_BURN: &str = "gfx/damage/bodyburnmark2.tga";
-const BOLT_EMBERS: &str = "gfx/damage/bodyburnmark_glow.jpg";
-const BOLT_FLASH: &str = "gfx/effects/whiteglow.jpg";
-/// The textures the combat effects load for the marks.
-pub const TEXTURES: &[&str] = &[BURN, GLOW, BOLT_BURN, BOLT_EMBERS, BOLT_FLASH];
 
 /// How long a bolt burn lasts, and how long it fades out at the end of that
 /// time (ms).

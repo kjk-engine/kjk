@@ -1470,8 +1470,8 @@ fn load_ja(
         .iter()
         .copied()
         .chain(crate::grenade_view::SHADERS.iter().copied())
-        .chain(crate::saber_marks::SHADERS.iter().copied())
-        .chain(crate::body_marks::TEXTURES.iter().copied())
+        .chain(crate::fight_effects::wall_marks::SHADERS.iter().copied())
+        .chain(crate::fight_effects::body_marks::TEXTURES.iter().copied())
         .collect();
     let effects = timed("ja/effects", || {
         crate::fight_effects::load(files, &named, &shaders, &mut notes)

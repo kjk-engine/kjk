@@ -38,12 +38,9 @@ use std::collections::{HashMap, VecDeque};
 use asset_ja::fx::Rng;
 use bevy::prelude::*;
 
+use crate::fight_effects::wall_marks::{BURN, Cut, GLOW};
 use crate::scene_fx::{Batch, ShaderMeshes, vertex_colour};
 
-const BURN: &str = "gfx/damage/rivetmark";
-const GLOW: &str = "gfx/effects/saberDamageGlow";
-/// The shaders the marks are drawn with.
-pub const SHADERS: &[&str] = &[BURN, GLOW];
 /// How far a strip reaches either side of the blade's line and past its
 /// ends (units).
 const RADIUS: f32 = 0.65;
@@ -67,24 +64,6 @@ const LIFE_MS: f32 = 10_000.0;
 const FADE_MS: f32 = 1000.0;
 /// How far back a glow is dated (ms).
 const GLOW_BACK_MS: f32 = 8500.0;
-
-/// Where a blade dragged along a wall since the last strip: from, to (units),
-/// the wall's normal there, when (the view's ms), and how many client frames
-/// it took.
-#[derive(Clone, Copy, Debug)]
-pub struct Cut {
-    pub from: Vec3,
-    pub to: Vec3,
-    pub normal: Vec3,
-    pub ms: f32,
-    pub frames: u32,
-    /// Seeds the strip's random numbers.
-    pub seed: (u32, u32),
-}
-
-/// The cuts made since the marks were last drawn.
-#[derive(Resource, Default)]
-pub struct Cuts(pub Vec<Cut>);
 
 /// The level's faces overlapping a box (units: its least and most
 /// corners), each a triangle anticlockwise seen from outside.

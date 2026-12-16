@@ -81,13 +81,14 @@ use sim::{EntityState, Instances, Kind, SimId, Snapshot};
 use crate::blaster_view::{BlasterShots, BoltShown, Flash, Flashed, Pulse};
 use crate::bolt_hits::{self, BoltHit, BoltHits, Trail};
 use crate::cast::{self, Guns, Hitboxes};
+use crate::fight_effects::wall_marks::Cuts;
 use crate::fight_effects::{
     Added, BLADE_HIT_SOUNDS, Bursts, CONVERGE, Contact, Contacts, FightDrawn, Pending,
     drawn_line_over, gun_muzzle, nearest_muzzle,
 };
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx::SprayStores;
-use crate::saber_marks::{self, Cuts, DrawnLevel};
+use crate::saber_marks::{self, DrawnLevel};
 use crate::scene::{SceneContent, game_to_bevy};
 use crate::scene_fx::{self, Batch, ShaderMeshes};
 use crate::script_fx::{HookVisual, HookVisuals, Place};
