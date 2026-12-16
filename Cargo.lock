@@ -4001,6 +4001,7 @@ dependencies = [
  "main_shader",
  "map_build",
  "meshopt",
+ "miniz_oxide 0.9.1",
  "mod_abi",
  "movie",
  "net",

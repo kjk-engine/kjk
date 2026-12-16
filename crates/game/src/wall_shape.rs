@@ -1068,6 +1068,10 @@ fn simplify(shaped: &Shaped, to_game: Mat4) -> Shaped {
         meshopt::SimplifyOptions::LockBorder | meshopt::SimplifyOptions::ErrorAbsolute,
         None,
     );
+    // In the order the graphics card's vertex cache takes best, which the
+    // bake's index codec also packs best (`wall_bake::Bake::encode`). The
+    // corners below then come in the order the triangles first use them.
+    let indices = meshopt::optimize_vertex_cache(&indices, n);
     // Keep only the corners the simplified triangles use, in the order
     // they first appear.
     let mut remap = vec![u32::MAX; n];

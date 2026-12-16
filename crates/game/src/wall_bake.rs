@@ -30,7 +30,7 @@ use crate::wall_shape::{AreaShape, RoomMesh, Shape};
 
 /// The version of the shaping's output. Raise it with any change to
 /// `wall_shape` that moves a corner, so every older bake turns stale.
-pub const FORMAT: &str = "kjk wall shape 2";
+pub const FORMAT: &str = "kjk wall shape 3";
 
 /// A stamp of the shaping code, `wall_shape.rs`: a hash of its text without
 /// its comments and blank space. A bake carries the stamp of the code that
@@ -500,17 +500,20 @@ impl Bake {
             let mut w = Vec::new();
             put_bytes(&mut w, e.room.as_bytes());
             w.extend_from_slice(&e.mesh.to_le_bytes());
-            put_planes(
-                &mut w,
-                e.positions.as_flattened().iter().map(|v| v.to_bits()),
-            );
-            put_planes(&mut w, e.normals.as_flattened().iter().map(|v| v.to_bits()));
-            put_planes(&mut w, e.uv1.as_flattened().iter().map(|v| v.to_bits()));
-            put_planes(&mut w, e.uv2.as_flattened().iter().map(|v| v.to_bits()));
-            put_planes(&mut w, e.indices.iter().copied());
-            put_planes(&mut w, e.contact.iter().map(|v| v.to_bits()));
-            put_planes(&mut w, e.kept_contact.iter().map(|v| v.to_bits()));
-            lz4_flex::compress_prepend_size(&w)
+            if let Some(packed) = pack_mesh(e) {
+                w.push(MESH_PACKED);
+                w.extend_from_slice(&packed);
+                return miniz_oxide::deflate::compress_to_vec(&w, DEFLATE_LEVEL);
+            }
+            w.push(MESH_LISTS);
+            put_steps(&mut w, e.positions.as_flattened(), 3, POSITION_STEPS);
+            put_normals(&mut w, &e.normals);
+            put_steps(&mut w, e.uv1.as_flattened(), 2, UV_STEPS);
+            put_steps(&mut w, e.uv2.as_flattened(), 2, LIGHTMAP_STEPS);
+            put_ints(&mut w, e.indices.iter().map(|&i| i as i32), 1);
+            put_steps(&mut w, &e.contact, 1, CONTACT_STEPS);
+            put_steps(&mut w, &e.kept_contact, 1, CONTACT_STEPS);
+            miniz_oxide::deflate::compress_to_vec(&w, DEFLATE_LEVEL)
         });
         for (k, body) in keys.into_iter().zip(packed) {
             out.extend_from_slice(k);
@@ -550,26 +553,28 @@ impl Bake {
         }
         let code = r.key().ok();
         let entries = crate::wall_shape::on_all_cores(packed.len(), 1, |i| {
-            let raw = lz4_flex::decompress_size_prepended(packed[i].1)
-                .map_err(|e| format!("a mesh does not decompress: {e}"))?;
+            let raw = miniz_oxide::inflate::decompress_to_vec(packed[i].1)
+                .map_err(|e| format!("a mesh does not decompress: {e:?}"))?;
             let mut r = Reader { bytes: &raw, at: 0 };
-            let floats = |r: &mut Reader| -> Result<Vec<f32>, String> {
-                Ok(r.planes()?.into_iter().map(f32::from_bits).collect())
-            };
             let room = String::from_utf8_lossy(r.bytes()?).into_owned();
             let mesh = r.u32()?;
+            match r.take(1)?[0] {
+                MESH_PACKED => return Ok((packed[i].0, unpack_mesh(&mut r, room, mesh)?)),
+                MESH_LISTS => {}
+                other => return Err(format!("a mesh is of an unknown kind ({other})")),
+            }
             Ok::<_, String>((
                 packed[i].0,
                 Entry {
                     room,
                     mesh,
-                    positions: floats(&mut r)?.as_chunks::<3>().0.to_vec(),
-                    normals: floats(&mut r)?.as_chunks::<3>().0.to_vec(),
-                    uv1: floats(&mut r)?.as_chunks::<2>().0.to_vec(),
-                    uv2: floats(&mut r)?.as_chunks::<2>().0.to_vec(),
-                    indices: r.planes()?,
-                    contact: floats(&mut r)?,
-                    kept_contact: floats(&mut r)?,
+                    positions: r.steps(3, POSITION_STEPS)?.as_chunks::<3>().0.to_vec(),
+                    normals: r.normals()?,
+                    uv1: r.steps(2, UV_STEPS)?.as_chunks::<2>().0.to_vec(),
+                    uv2: r.steps(2, LIGHTMAP_STEPS)?.as_chunks::<2>().0.to_vec(),
+                    indices: r.ints(1)?.into_iter().map(|i| i as u32).collect(),
+                    contact: r.steps(1, CONTACT_STEPS)?,
+                    kept_contact: r.steps(1, CONTACT_STEPS)?,
                 },
             ))
         })
@@ -593,6 +598,252 @@ impl Bake {
             self.took_ms as f64 / 1000.0
         )
     }
+}
+
+// Format 3 stores each number only as finely as it matters: a corner's
+// place to a quarter of a millimetre, a texture coordinate to 1/4096 of a
+// repeat, a lightmap coordinate to 1/65536, the soil's contact to 1/65536,
+// and a normal in two 16-bit numbers (octahedral). Each number is a whole
+// count of those steps, written as its difference from the same number of
+// the corner before, so neighbours that lie close write small numbers,
+// which compress far better. A list that does not fit the steps is written
+// whole, as format 2 wrote it.
+
+/// How hard deflate works on each mesh, from 1 to 10.
+const DEFLATE_LEVEL: u8 = 9;
+/// Steps a metre for a corner's place.
+const POSITION_STEPS: f32 = 4096.0;
+/// Steps a repeat for a texture coordinate.
+const UV_STEPS: f32 = 4096.0;
+/// Steps across a lightmap.
+const LIGHTMAP_STEPS: f32 = 65536.0;
+/// Steps from no contact with the soil to full contact.
+const CONTACT_STEPS: f32 = 65536.0;
+/// The largest count of steps a list may hold, so its differences stay
+/// within an `i32`.
+const MOST_STEPS: f32 = (1 << 29) as f32;
+
+/// A mesh written by `pack_mesh`.
+const MESH_PACKED: u8 = 2;
+/// A mesh written as lists (`put_steps`), when it does not fit `pack_mesh`.
+const MESH_LISTS: u8 = 1;
+
+/// One corner of a shaped mesh in steps, for meshoptimizer's vertex codec.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PackedCorner {
+    at: [i32; 3],
+    normal: [i16; 2],
+    uv1: [i32; 2],
+    uv2: [i32; 2],
+    contact: u16,
+    spare: u16,
+}
+
+/// Whether the mesh has texture coordinates (bit 0) and lightmap
+/// coordinates (bit 1).
+const HAS_UV1: u8 = 1;
+const HAS_UV2: u8 = 2;
+
+/// `e` packed with meshoptimizer's codecs (Kapoulkine, "meshoptimizer",
+/// vertex and index buffer compression): its corners as `PackedCorner`s
+/// and its triangles, which the shaping put in the vertex cache's order
+/// (`wall_shape::simplify`). None when a number does not fit its steps, a
+/// normal is not of unit length, or a list is not one a corner.
+fn pack_mesh(e: &Entry) -> Option<Vec<u8>> {
+    let n = e.positions.len();
+    let fits = |v: f32, steps: f32| v.is_finite() && (v * steps).abs() < MOST_STEPS;
+    let unit = |p: &[f32; 3]| {
+        let len = Vec3::from_array(*p).length();
+        len.is_finite() && (len - 1.0).abs() < 1.0e-3
+    };
+    let ok = e.normals.len() == n
+        && e.contact.len() == n
+        && (e.uv1.is_empty() || e.uv1.len() == n)
+        && (e.uv2.is_empty() || e.uv2.len() == n)
+        && e.positions
+            .as_flattened()
+            .iter()
+            .all(|&v| fits(v, POSITION_STEPS))
+        && e.uv1.as_flattened().iter().all(|&v| fits(v, UV_STEPS))
+        && e.uv2
+            .as_flattened()
+            .iter()
+            .all(|&v| fits(v, LIGHTMAP_STEPS))
+        && e.contact.iter().all(|&c| (0.0..=1.0).contains(&c))
+        && e.normals.iter().all(unit)
+        && e.indices.len() % 3 == 0
+        && e.indices.iter().all(|&i| (i as usize) < n);
+    if !ok {
+        return None;
+    }
+    let step = |v: f32, steps: f32| (v * steps).round() as i32;
+    let corners: Vec<PackedCorner> = (0..n)
+        .map(|i| {
+            let [x, y] = octahedral(Vec3::from_array(e.normals[i]));
+            let p = e.positions[i];
+            let uv1 = e.uv1.get(i).copied().unwrap_or_default();
+            let uv2 = e.uv2.get(i).copied().unwrap_or_default();
+            PackedCorner {
+                at: p.map(|v| step(v, POSITION_STEPS)),
+                normal: [(x * 32767.0).round() as i16, (y * 32767.0).round() as i16],
+                uv1: uv1.map(|v| step(v, UV_STEPS)),
+                uv2: uv2.map(|v| step(v, LIGHTMAP_STEPS)),
+                contact: (e.contact[i] * 65535.0).round() as u16,
+                spare: 0,
+            }
+        })
+        .collect();
+    let vertices = meshopt::encode_vertex_buffer(&corners).ok()?;
+    let indices = meshopt::encode_index_buffer(&e.indices, n).ok()?;
+    let mut w = Vec::new();
+    w.push(if e.uv1.is_empty() { 0 } else { HAS_UV1 } | if e.uv2.is_empty() { 0 } else { HAS_UV2 });
+    w.extend_from_slice(&(n as u32).to_le_bytes());
+    w.extend_from_slice(&(e.indices.len() as u32).to_le_bytes());
+    put_bytes(&mut w, &vertices);
+    put_bytes(&mut w, &indices);
+    put_steps(&mut w, &e.kept_contact, 1, CONTACT_STEPS);
+    Some(w)
+}
+
+/// The mesh `pack_mesh` wrote.
+fn unpack_mesh(r: &mut Reader, room: String, mesh: u32) -> Result<Entry, String> {
+    let has = r.take(1)?[0];
+    let n = r.u32()? as usize;
+    let index_count = r.u32()? as usize;
+    let corners: Vec<PackedCorner> = meshopt::decode_vertex_buffer(r.bytes()?, n)
+        .map_err(|e| format!("a mesh's corners do not decode: {e:?}"))?;
+    let indices: Vec<u32> = meshopt::decode_index_buffer(r.bytes()?, index_count)
+        .map_err(|e| format!("a mesh's triangles do not decode: {e:?}"))?;
+    if indices.iter().any(|&i| i as usize >= n) {
+        return Err("a mesh's triangle names a corner it does not have".into());
+    }
+    let kept_contact = r.steps(1, CONTACT_STEPS)?;
+    let unstep = |v: i32, steps: f32| v as f32 / steps;
+    Ok(Entry {
+        room,
+        mesh,
+        positions: corners
+            .iter()
+            .map(|c| c.at.map(|v| unstep(v, POSITION_STEPS)))
+            .collect(),
+        normals: corners
+            .iter()
+            .map(|c| {
+                unfold_octahedral([c.normal[0] as f32 / 32767.0, c.normal[1] as f32 / 32767.0])
+                    .to_array()
+            })
+            .collect(),
+        uv1: if has & HAS_UV1 != 0 {
+            corners
+                .iter()
+                .map(|c| c.uv1.map(|v| unstep(v, UV_STEPS)))
+                .collect()
+        } else {
+            Vec::new()
+        },
+        uv2: if has & HAS_UV2 != 0 {
+            corners
+                .iter()
+                .map(|c| c.uv2.map(|v| unstep(v, LIGHTMAP_STEPS)))
+                .collect()
+        } else {
+            Vec::new()
+        },
+        indices,
+        contact: corners.iter().map(|c| c.contact as f32 / 65535.0).collect(),
+        kept_contact,
+    })
+}
+
+/// A list written whole, as bits in byte planes.
+const LIST_WHOLE: u8 = 0;
+/// A list written as differences of whole counts of steps.
+const LIST_STEPS: u8 = 1;
+
+fn zigzag(v: i32) -> u32 {
+    ((v << 1) ^ (v >> 31)) as u32
+}
+
+fn unzigzag(u: u32) -> i32 {
+    ((u >> 1) as i32) ^ -((u & 1) as i32)
+}
+
+/// `values`, rows of `n` numbers, each written as its difference from the
+/// same number of the row before.
+fn put_ints(w: &mut Vec<u8>, values: impl Iterator<Item = i32>, n: usize) {
+    let mut before = vec![0i32; n];
+    let diffs: Vec<u32> = values
+        .enumerate()
+        .map(|(k, v)| {
+            let d = v.wrapping_sub(before[k % n]);
+            before[k % n] = v;
+            zigzag(d)
+        })
+        .collect();
+    put_planes(w, diffs.iter().copied());
+}
+
+/// `values`, rows of `n` numbers, as whole counts of 1/`steps`, or whole
+/// when one does not fit.
+fn put_steps(w: &mut Vec<u8>, values: &[f32], n: usize, steps: f32) {
+    if values
+        .iter()
+        .all(|v| v.is_finite() && (v * steps).abs() < MOST_STEPS)
+    {
+        w.push(LIST_STEPS);
+        put_ints(w, values.iter().map(|v| (v * steps).round() as i32), n);
+    } else {
+        w.push(LIST_WHOLE);
+        put_planes(w, values.iter().map(|v| v.to_bits()));
+    }
+}
+
+/// `normals` packed in two 16-bit numbers each (octahedral), or whole when
+/// one is not of unit length.
+fn put_normals(w: &mut Vec<u8>, normals: &[[f32; 3]]) {
+    let unit = |n: &[f32; 3]| {
+        let len = Vec3::from_array(*n).length();
+        len.is_finite() && (len - 1.0).abs() < 1.0e-3
+    };
+    if normals.iter().all(unit) {
+        w.push(LIST_STEPS);
+        put_ints(
+            w,
+            normals.iter().flat_map(|n| {
+                let [x, y] = octahedral(Vec3::from_array(*n));
+                [(x * 32767.0).round() as i32, (y * 32767.0).round() as i32]
+            }),
+            2,
+        );
+    } else {
+        w.push(LIST_WHOLE);
+        put_planes(w, normals.as_flattened().iter().map(|v| v.to_bits()));
+    }
+}
+
+/// A unit vector folded onto the square from -1 to 1 (Cigolle and others,
+/// "A Survey of Efficient Representations for Independent Unit Vectors").
+fn octahedral(n: Vec3) -> [f32; 2] {
+    let n = n / (n.x.abs() + n.y.abs() + n.z.abs());
+    let sign = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+    if n.z >= 0.0 {
+        [n.x, n.y]
+    } else {
+        [(1.0 - n.y.abs()) * sign(n.x), (1.0 - n.x.abs()) * sign(n.y)]
+    }
+}
+
+/// The unit vector `octahedral` folded.
+fn unfold_octahedral([x, y]: [f32; 2]) -> Vec3 {
+    let z = 1.0 - x.abs() - y.abs();
+    let sign = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+    let (x, y) = if z < 0.0 {
+        ((1.0 - y.abs()) * sign(x), (1.0 - x.abs()) * sign(y))
+    } else {
+        (x, y)
+    };
+    Vec3::new(x, y, z).normalize()
 }
 
 fn put_bytes(w: &mut Vec<u8>, bytes: &[u8]) {
@@ -645,6 +896,58 @@ impl<'a> Reader<'a> {
     fn bytes(&mut self) -> Result<&'a [u8], String> {
         let n = self.u32()? as usize;
         self.take(n)
+    }
+
+    /// Numbers written by `put_ints`.
+    fn ints(&mut self, n: usize) -> Result<Vec<i32>, String> {
+        let mut before = vec![0i32; n];
+        Ok(self
+            .planes()?
+            .into_iter()
+            .enumerate()
+            .map(|(k, d)| {
+                let v = before[k % n].wrapping_add(unzigzag(d));
+                before[k % n] = v;
+                v
+            })
+            .collect())
+    }
+
+    /// Numbers written by `put_steps`.
+    fn steps(&mut self, n: usize, steps: f32) -> Result<Vec<f32>, String> {
+        match self.take(1)?[0] {
+            LIST_STEPS => Ok(self
+                .ints(n)?
+                .into_iter()
+                .map(|v| v as f32 / steps)
+                .collect()),
+            LIST_WHOLE => Ok(self.planes()?.into_iter().map(f32::from_bits).collect()),
+            other => Err(format!("a list is of an unknown kind ({other})")),
+        }
+    }
+
+    /// Normals written by `put_normals`.
+    fn normals(&mut self) -> Result<Vec<[f32; 3]>, String> {
+        match self.take(1)?[0] {
+            LIST_STEPS => Ok(self
+                .ints(2)?
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[x, y]| {
+                    unfold_octahedral([*x as f32 / 32767.0, *y as f32 / 32767.0]).to_array()
+                })
+                .collect()),
+            LIST_WHOLE => Ok(self
+                .planes()?
+                .into_iter()
+                .map(f32::from_bits)
+                .collect::<Vec<f32>>()
+                .as_chunks::<3>()
+                .0
+                .to_vec()),
+            other => Err(format!("a list of normals is of an unknown kind ({other})")),
+        }
     }
 
     /// Numbers written by `put_planes`.
@@ -845,5 +1148,128 @@ impl WallShapes {
     /// Starts the count of `missed` again, for a new spawn.
     pub fn forget_missed(&self) {
         self.missed.store(0, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bake read back from its bytes keeps every corner within half a
+    /// step of where it was, every normal within a few hundredths of a
+    /// degree, and every index as it was.
+    #[test]
+    fn a_bake_reads_back_within_its_steps() {
+        let corners = 500;
+        let at = |i: usize, k: f32| ((i as f32 * 0.731 + k).sin() * 37.0) + k;
+        let entry = Entry {
+            room: "room".into(),
+            mesh: 3,
+            positions: (0..corners)
+                .map(|i| [at(i, 1.0), at(i, 2.0), at(i, 3.0)])
+                .collect(),
+            normals: (0..corners)
+                .map(|i| {
+                    Vec3::new(at(i, 4.0), at(i, 5.0), at(i, 6.0) - 20.0)
+                        .normalize()
+                        .to_array()
+                })
+                .collect(),
+            uv1: (0..corners).map(|i| [at(i, 7.0), at(i, 8.0)]).collect(),
+            uv2: (0..corners)
+                .map(|i| [(i as f32 / 500.0), 1.0 - i as f32 / 500.0])
+                .collect(),
+            indices: (0..corners as u32 * 3).map(|i| (i * 7) % 500).collect(),
+            contact: (0..corners).map(|i| i as f32 / 500.0).collect(),
+            kept_contact: vec![0.25; 10],
+        };
+        let key = [7u8; 32];
+        let bake = Bake {
+            key: AreaKey {
+                numbers: [1; 32],
+                textures: [2; 32],
+                rooms: [3; 32],
+            },
+            took_ms: 12,
+            corners: corners as u64,
+            entries: HashMap::from([(key, entry)]),
+            code: Some([9; 32]),
+        };
+        let read = Bake::decode(&bake.encode()).expect("the bake reads back");
+        let (was, now) = (&bake.entries[&key], &read.entries[&key]);
+        let near = |a: &[f32], b: &[f32], steps: f32| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| (x - y).abs() <= 0.5 / steps + 1.0e-6)
+        };
+        assert!(near(
+            was.positions.as_flattened(),
+            now.positions.as_flattened(),
+            POSITION_STEPS
+        ));
+        assert!(near(
+            was.uv1.as_flattened(),
+            now.uv1.as_flattened(),
+            UV_STEPS
+        ));
+        assert!(near(
+            was.uv2.as_flattened(),
+            now.uv2.as_flattened(),
+            LIGHTMAP_STEPS
+        ));
+        assert!(near(&was.contact, &now.contact, CONTACT_STEPS));
+        assert!(near(&was.kept_contact, &now.kept_contact, CONTACT_STEPS));
+        // The index codec may start a triangle at another of its corners,
+        // which keeps its winding.
+        let turned = |t: &[u32; 3]| {
+            let k = (0..3).min_by_key(|&k| t[k]).expect("three corners");
+            [t[k], t[(k + 1) % 3], t[(k + 2) % 3]]
+        };
+        let triangles = |i: &[u32]| i.as_chunks::<3>().0.iter().map(turned).collect::<Vec<_>>();
+        assert_eq!(triangles(&was.indices), triangles(&now.indices));
+        for (a, b) in was.normals.iter().zip(&now.normals) {
+            let cos = Vec3::from_array(*a).dot(Vec3::from_array(*b));
+            assert!(
+                cos > 0.99999,
+                "a normal turned by {} degrees",
+                cos.acos().to_degrees()
+            );
+        }
+        assert_eq!(read.code, bake.code);
+    }
+
+    /// A mesh that does not fit the packed form, here one with a normal of
+    /// no length, is written as lists and still reads back.
+    #[test]
+    fn a_mesh_that_does_not_pack_reads_back_as_lists() {
+        let entry = Entry {
+            room: "room".into(),
+            mesh: 0,
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            uv1: Vec::new(),
+            uv2: Vec::new(),
+            indices: vec![0, 1, 2],
+            contact: vec![0.0, 0.5, 1.0],
+            kept_contact: Vec::new(),
+        };
+        assert!(pack_mesh(&entry).is_none());
+        let bake = Bake {
+            key: AreaKey {
+                numbers: [0; 32],
+                textures: [0; 32],
+                rooms: [0; 32],
+            },
+            took_ms: 0,
+            corners: 3,
+            entries: HashMap::from([([1; 32], entry)]),
+            code: None,
+        };
+        let read = Bake::decode(&bake.encode()).expect("the bake reads back");
+        let now = &read.entries[&[1; 32]];
+        assert_eq!(now.normals[1], [0.0, 0.0, 0.0]);
+        assert_eq!(now.indices, vec![0, 1, 2]);
+        assert!(now.uv1.is_empty() && now.uv2.is_empty());
     }
 }

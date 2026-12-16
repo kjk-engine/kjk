@@ -72,6 +72,7 @@ image.workspace = true
 # which Bevy does not re-export. It is the glam Bevy itself uses.
 glam.workspace = true
 lz4_flex.workspace = true
+miniz_oxide.workspace = true
 # The window's icon (`src/window_icon.rs`), on bevy's own winit.
 winit = { version = "0.30", default-features = false }
 rfd.workspace = true
