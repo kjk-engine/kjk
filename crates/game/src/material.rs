@@ -4228,7 +4228,7 @@ fn tiled_and_split_probes() -> sim::probe::Checks {
         &area,
     );
     plain.params.flags = UNLIT;
-    let plain_key = OdysseyKey::from(&plain);
+    let plain_key = OdysseyKey::specialised(&plain);
     let mut shadowed_area = area;
     shadowed_area.shadowed = true;
     let mut lit_lm = OdysseyMaterial::new(
@@ -4243,7 +4243,7 @@ fn tiled_and_split_probes() -> sim::probe::Checks {
     lit_lm.dir_lightmap = Some(base_img.clone());
     lit_lm.pbr_rm = Some(base_img);
     lit_lm.params.flags |= HAS_DIR_LIGHTMAP | HAS_PBR_RM;
-    let lit_key = OdysseyKey::from(&lit_lm);
+    let lit_key = OdysseyKey::specialised(&lit_lm);
     let keys_ok = plain_key.plain_unlit
         && !plain_key.has_lightmap
         && !plain_key.has_dir_lightmap
