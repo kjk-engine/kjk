@@ -175,7 +175,7 @@ impl Plugin for TargetGlowPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    fade.after(kjk_game::target_view::project),
+                    fade.after(kjk_game::target_view::TargetViewProjected),
                     follow
                         .after(bevy::transform::TransformSystems::Propagate)
                         .before(bevy::camera::CameraUpdateSystems),

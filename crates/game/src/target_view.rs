@@ -957,7 +957,7 @@ fn model_root(
 /// While the point cannot be projected, the block keeps the last one, as
 /// KOTOR 2's keeps its place.
 #[allow(clippy::type_complexity)]
-pub fn project(
+pub(crate) fn project(
     (mut targeted, mut look_turn, mut glow): (
         ResMut<Targeted>,
         ResMut<LookTurn>,
