@@ -361,7 +361,7 @@ fn bind(
         movers.bound.insert(fx);
         let own = &loaded.own_fx[fx];
         let placed = &loaded.models[own.model];
-        let sprays = model_fx::sprays(
+        let sprays = crate::fx_looks::sprays(
             (&own.fx, &placed.ir, &own.chunks),
             (&spawner.textures, &loaded.textures, &area),
             &mut stores,
@@ -579,7 +579,7 @@ fn pose(
             }
         }
         if mover.lit.is_none() && !matches!(own.plays, Plays::Body) {
-            mover.lit = model_fx::own_materials(
+            mover.lit = crate::fx_looks::own_materials(
                 (&own.fx, ir, &mover.nodes),
                 &model_fx::glows(ir, &loaded.textures),
                 &children,
@@ -590,7 +590,7 @@ fn pose(
             for ((_, at, ..), name) in mover.moments.iter().zip(&mover.names) {
                 lit.key(&own.fx, name, *at);
             }
-            lit.show(&mut materials, animated.as_deref_mut());
+            crate::fx_looks::show(lit, &mut materials, animated.as_deref_mut());
         }
     }
 }
@@ -618,7 +618,10 @@ fn draw(
         Has<NoAutoAabb>,
     )>,
     mut commands: Commands,
-    (mut stores, mut body_lights): (model_fx::SprayStores, ResMut<crate::scene::BodyLights>),
+    (mut stores, mut body_lights): (
+        crate::quad_list::SprayStores,
+        ResMut<crate::scene::BodyLights>,
+    ),
     (lighting, visual, mut facts, dump_due): DrawVisuals<'_>,
 ) {
     let modern_water = visual
@@ -813,7 +816,10 @@ fn draw(
     });
     for one in stepping {
         if let Some(laid) = one.laid {
-            one.spray.put(laid, stores.assets());
+            let (meshes, buffers, materials) = stores.assets();
+            if let Some((material, change)) = one.spray.put(laid, (meshes, buffers)) {
+                crate::fx_looks::change_spray(materials, material, change);
+            }
         }
         let drawn = if one.shown && one.seen && !one.spray.is_empty() {
             Visibility::Inherited

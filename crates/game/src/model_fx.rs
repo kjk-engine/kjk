@@ -42,12 +42,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::{Blending, Encoding, TextureIr};
-use bevy::camera::visibility::NoFrustumCulling;
-use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec4};
-use bevy::prelude::{
-    Assets, Children, Commands, Entity, Handle, Image, Mesh, Mesh3d, MeshMaterial3d, Query,
-    Transform, Visibility,
-};
+use bevy::asset::UntypedHandle;
+use bevy::math::{Mat4, Quat, Vec2, Vec3};
+use bevy::prelude::{Assets, Entity, Handle, Mesh};
 use bevy::prelude::{GlobalTransform, Projection};
 use bevy::render::storage::ShaderBuffer;
 use fmt_odyssey::mdl::{
@@ -56,12 +53,9 @@ use fmt_odyssey::mdl::{
 };
 use vfs::resolver::Resolver;
 
-use crate::heat_haze::HeatHazeMaterial;
-use crate::lights::{AreaLight, Lighting, PARTICLE_BYTES};
-use crate::material::OdysseyMaterial;
+use crate::lights::PARTICLE_BYTES;
 #[cfg(feature = "probes")]
 use crate::probe_kit::{Checks, check};
-use crate::spawn::Stores;
 
 #[cfg(feature = "probes")]
 mod probes;
@@ -1823,23 +1817,65 @@ pub fn detonates_over(clip: &AnimationIr, (at, elapsed): (f32, f32), dt: f32) ->
     detonates(clip, from, at + f32::EPSILON)
 }
 
+/// The material of an effect's mesh or spray, a copy of its own that the
+/// rendering hub made and changes (`FxLooks`).
+pub struct EffectMaterial(UntypedHandle);
+
+impl EffectMaterial {
+    /// `material`, made by the rendering hub.
+    pub fn new(material: UntypedHandle) -> EffectMaterial {
+        EffectMaterial(material)
+    }
+
+    /// The handle the rendering hub made it from.
+    pub fn handle(&self) -> &UntypedHandle {
+        &self.0
+    }
+}
+
 /// A mesh whose alpha or self-illumination a clip keys, with a material of
 /// its own: its node, and its alpha and self-illumination now (the rest
 /// pose's until a clip keys them; then where the last clip left them).
 /// `looks` are a mesh's whose alpha is keyed (`surface::Looks`): it is
 /// drawn with its opaque surface while its alpha is 1 and blended while it
-/// is below 1.
+/// is below 1 (`FxLooks::show`).
 pub struct Lit {
     node: usize,
-    material: Handle<OdysseyMaterial>,
+    material: EffectMaterial,
     alpha: f32,
     illum: [f32; 3],
     looks: Option<crate::surface::Looks>,
 }
 
 impl Lit {
-    pub fn material(&self) -> bevy::asset::AssetId<OdysseyMaterial> {
-        self.material.id()
+    /// The mesh of `node` drawn with `material`, at `alpha` and `illum` (its
+    /// mesh's own), with its `looks` if its alpha is keyed.
+    pub fn new(
+        node: usize,
+        material: EffectMaterial,
+        (alpha, illum): (f32, [f32; 3]),
+        looks: Option<crate::surface::Looks>,
+    ) -> Lit {
+        Lit {
+            node,
+            material,
+            alpha,
+            illum,
+            looks,
+        }
+    }
+
+    pub fn material(&self) -> &EffectMaterial {
+        &self.material
+    }
+
+    /// Its alpha and self-illumination now.
+    pub fn light(&self) -> (f32, [f32; 3]) {
+        (self.alpha, self.illum)
+    }
+
+    pub fn looks(&self) -> Option<&crate::surface::Looks> {
+        self.looks.as_ref()
     }
 
     /// Back to its mesh's own alpha and self-illumination (`ir` its model).
@@ -1860,56 +1896,48 @@ impl Lit {
             self.illum = sample_illum(&keys.illum, at).unwrap_or(self.illum);
         }
     }
+}
 
-    /// Its material made to show its alpha and self-illumination: through
-    /// its slot (`crate::material::Animated`), else (no slot left, or no slots
-    /// where no material plugin runs) the material itself.
-    pub fn show(
-        &self,
-        materials: &mut Assets<OdysseyMaterial>,
-        animated: Option<&mut crate::material::Animated>,
-    ) {
-        self.surface(materials);
-        let illum = Vec3::from_array(self.illum);
-        if animated.is_some_and(|animated| {
-            animated.light(self.material.id(), (self.alpha, illum), materials)
-        }) {
-            return;
-        }
-        let glow = illum.extend(1.0);
-        if materials
-            .get(&self.material)
-            .is_some_and(|m| m.params.tint.w != self.alpha || m.params.self_illum != glow)
-            && let Some(mut material) = materials.get_mut(&self.material)
-        {
-            material.params.tint.w = self.alpha;
-            material.params.self_illum = glow;
-        }
-    }
+/// What a spray's material must be told after its particles were laid
+/// (`Spray::put`): whether they took the room's light, and the list it
+/// reads when the list grew.
+pub struct SprayChange {
+    pub room_lit: Option<bool>,
+    pub list: Option<Handle<ShaderBuffer>>,
+}
 
-    /// Its material blended while its keyed alpha is below 1, and drawn
-    /// with its opaque surface again once the alpha is back at 1. KOTOR's
-    /// executable blends a mesh only while its alpha is below 1. Blended,
-    /// a mesh writes no depth, so a body whose clip keys its alpha at 1
-    /// showed its far arm through its chest: the Star Forge's captive Jedi
-    /// (`plc_endcorps`, its `torso` keyed 1 in its `default` clip; issue
-    /// 408). The same holds for a mesh blended at rest by its own alpha
-    /// and keyed up to 1: the captives' drained bodies. The surface changes
-    /// only when the alpha crosses 1, so the material is not rebuilt every
-    /// frame.
-    fn surface(&self, materials: &mut Assets<OdysseyMaterial>) {
-        let Some(looks) = &self.looks else {
-            return;
-        };
-        let whole = self.alpha >= 1.0;
-        if materials
-            .get(&self.material)
-            .is_some_and(|m| m.wants_look(looks, whole))
-            && let Some(mut material) = materials.get_mut(&self.material)
-        {
-            material.show_look(looks, whole);
-        }
-    }
+/// What drawing an effect model asks of the materials its meshes and sprays
+/// are drawn with. The rendering hub does it (`fx_looks::FxMaterials`); the
+/// views and the effect models below it reach it through `&mut dyn`.
+pub trait FxLooks {
+    /// Gives each mesh of a model (`fx`, `ir`, spawned as `nodes`) whose
+    /// alpha or self-illumination a clip keys a material of its own, and
+    /// returns them; `glows` are the nodes whose texture is additive
+    /// (`glows`). `None` until the model's meshes are spawned.
+    fn own_materials(
+        &mut self,
+        model: (&ModelFx, &ModelIr, &[Entity]),
+        glows: &[usize],
+    ) -> Option<Vec<Lit>>;
+    /// Shows `lit`'s alpha and self-illumination in its material, and its
+    /// look while faded or whole.
+    fn show(&mut self, lit: &Lit);
+    /// Draws the meshes under `nodes` at `alpha` of what they were, blended,
+    /// each with a material of its own. Whether the meshes stood yet.
+    fn fade(&mut self, nodes: &[Entity], alpha: f32) -> bool;
+    /// Draws the meshes under `nodes` from both sides, their front faces at
+    /// `front` times their alpha and their back faces at `back` times it
+    /// (`fx_model::Drawing::sides`). On the `first` call each mesh but the
+    /// `keyed` ones takes a material of its own.
+    fn sides(
+        &mut self,
+        nodes: &[Entity],
+        keyed: &[Lit],
+        first: bool,
+        sides: (f32, f32),
+    ) -> crate::fx_model::SidesSet;
+    /// Tells a spray's material what changed (`Spray::put`).
+    fn change_spray(&mut self, material: &EffectMaterial, change: SprayChange);
 }
 
 /// The nodes of `ir` whose mesh's texture its TXI makes additive
@@ -1925,84 +1953,6 @@ pub fn glows(ir: &ModelIr, textures: &BTreeMap<String, TextureIr>) -> Vec<usize>
         })
         .map(|mesh| mesh.node)
         .collect()
-}
-
-/// The meshes of a model's nodes (`ir`, spawned as `nodes`) a clip keys
-/// alpha or self-illumination on, each given a copy of its material: one
-/// keyed alpha drawn blended while its alpha is below 1 (`Lit::surface`),
-/// or added by its alpha when it is additive or
-/// its node one of `glows` (reone draws a texture its TXI makes additive
-/// additive with alpha or without; xoreos only without: the swoop's
-/// thruster cards, `lmg_jet01` and `02`, are DXT5 with alpha); `None`
-/// until the model's meshes are spawned. A copy goes on scrolling and
-/// flipping as its material did (`moving`).
-pub(crate) fn own_materials(
-    (fx, ir, nodes): (&ModelFx, &ModelIr, &[Entity]),
-    glows: &[usize],
-    children: &Query<&Children>,
-    (mesh_materials, materials, mut moving): (
-        &mut Query<&mut MeshMaterial3d<OdysseyMaterial>>,
-        &mut Assets<OdysseyMaterial>,
-        Option<&mut crate::spawn::AnimatedMaterials>,
-    ),
-) -> Option<Vec<Lit>> {
-    let mut keyed: BTreeMap<usize, bool> = BTreeMap::new();
-    for surfaces in fx.surfaces.values() {
-        // A node a clip only scales keeps the materials it has.
-        let drawn = surfaces
-            .iter()
-            .filter(|(_, surface)| !surface.alpha.is_empty() || !surface.illum.is_empty());
-        for (&index, surface) in drawn {
-            *keyed.entry(index).or_insert(false) |= !surface.alpha.is_empty();
-        }
-    }
-    let mut lit = Vec::new();
-    for (&node, &fades) in &keyed {
-        let Some(mesh) = ir.meshes.iter().find(|mesh| mesh.node == node) else {
-            continue;
-        };
-        let meshes: Vec<Entity> = children
-            .get(nodes[node])
-            .map(|kids| {
-                kids.iter()
-                    .copied()
-                    .filter(|kid| mesh_materials.contains(*kid))
-                    .collect()
-            })
-            .unwrap_or(Vec::new());
-        if meshes.is_empty() {
-            // Not spawned yet (its texture missing: never drawn).
-            continue;
-        }
-        for entity in meshes {
-            let Ok(mut handle) = mesh_materials.get_mut(entity) else {
-                continue;
-            };
-            let mut copy = materials.get(&handle.0).cloned()?;
-            let mut looks = None;
-            if fades && (glows.contains(&node) || copy.surface == crate::surface::Surface::Additive)
-            {
-                copy = copy.faded_additive();
-            } else if fades && let Some(keyed) = copy.keyed_looks() {
-                // Blended only while the alpha is below 1 (`Lit::surface`).
-                copy.show_look(&keyed, mesh.alpha >= 1.0);
-                looks = Some(keyed);
-            }
-            let material = materials.add(copy);
-            if let Some(moving) = moving.as_deref_mut() {
-                moving.copied(&handle.0, &material);
-            }
-            handle.0 = material.clone();
-            lit.push(Lit {
-                node,
-                material,
-                alpha: mesh.alpha,
-                illum: mesh.self_illum,
-                looks,
-            });
-        }
-    }
-    (!keyed.is_empty() || lit.is_empty()).then_some(lit)
 }
 
 /// What a weather emitter's particles keep to (`weather`): the camera's
@@ -2042,7 +1992,7 @@ pub struct Spray {
     /// entity's space.
     pub(crate) parent: Entity,
     /// Its material; none for a heat haze's, which is of another kind.
-    material: Option<Handle<OdysseyMaterial>>,
+    material: Option<EffectMaterial>,
     /// Where its emitter was (Bevy space) when the room's light was last
     /// looked up there (`light_by`), and that light.
     looked: Option<(Vec3, Option<Vec3>)>,
@@ -2070,34 +2020,13 @@ struct Pulled {
 }
 
 /// The quads a pulled spray's list and mesh first hold (`Pulled`).
-const FIRST_QUADS: usize = 16;
+pub(crate) const FIRST_QUADS: usize = 16;
 
 /// A spray's particles laid out (`Spray::build`): a mesh made anew, or its
 /// list's bytes.
 pub enum Laid {
     Mesh(Box<Mesh>),
     Pulled(Vec<u8>),
-}
-
-pub type SprayAssets<'a> = (
-    &'a mut Assets<Mesh>,
-    &'a mut Assets<ShaderBuffer>,
-    &'a mut Assets<OdysseyMaterial>,
-);
-
-/// The stores of `SprayAssets` as a system takes them.
-#[derive(bevy::ecs::system::SystemParam)]
-pub struct SprayStores<'w> {
-    meshes: bevy::prelude::ResMut<'w, Assets<Mesh>>,
-    buffers: bevy::prelude::ResMut<'w, Assets<ShaderBuffer>>,
-    materials: bevy::prelude::ResMut<'w, Assets<OdysseyMaterial>>,
-}
-
-impl SprayStores<'_> {
-    /// Its stores, to write a spray's particles to.
-    pub fn assets(&mut self) -> SprayAssets<'_> {
-        (&mut self.meshes, &mut self.buffers, &mut self.materials)
-    }
 }
 
 pub(crate) fn list_bytes(
@@ -2133,153 +2062,6 @@ pub(crate) fn particle_list(bytes: Vec<u8>) -> ShaderBuffer {
     ShaderBuffer::new(bytes, bevy::asset::RenderAssetUsages::RENDER_WORLD)
 }
 
-/// A spray under `parent` for each emitter of a model (`fx`, `ir`, its
-/// emitters' `chunks`) that is drawn, their seeds drawn on from `seed`: a
-/// heat haze's with its own material, a chunk's with its model's texture
-/// blended, the rest with the emitter's texture added or blended.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn sprays(
-    (fx, ir, chunks): (&ModelFx, &ModelIr, &BTreeMap<String, Chunk>),
-    (textures, texture_irs, area): (
-        &BTreeMap<&str, Handle<Image>>,
-        &BTreeMap<String, TextureIr>,
-        &AreaLight,
-    ),
-    stores: &mut Stores,
-    hazes: &mut Assets<HeatHazeMaterial>,
-    commands: &mut Commands,
-    parent: Entity,
-    seed: &mut u32,
-) -> Vec<Spray> {
-    fx.emitters
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.update != Update::Other)
-        .map(|(k, e)| {
-            let chunk = e.chunk.as_ref().and_then(|name| chunks.get(name));
-            // Room for a few quads, grown as its particles need: most
-            // emitters have far fewer than they may, and the whole list
-            // is written each frame.
-            let quads = (!e.distorts() && chunk.is_none()).then_some(FIRST_QUADS);
-            let mesh = stores.meshes.add(match quads {
-                Some(quads) => blank_quads(quads),
-                None => crate::scene::coloured_quads(Vec::new(), Vec::new(), Vec::new()),
-            });
-            let mut pulled = None;
-            let mut own_material = None;
-            let spray = commands
-                .spawn((
-                    Mesh3d(mesh.clone()),
-                    Transform::IDENTITY,
-                    Visibility::Hidden,
-                    NoFrustumCulling,
-                    crate::passes::DynamicLegacyBounds::Unbounded,
-                ))
-                .id();
-            if e.distorts() {
-                let art = textures.get(e.texture.as_str()).cloned();
-                commands
-                    .entity(spray)
-                    .insert(MeshMaterial3d(hazes.add(HeatHazeMaterial::new(art))));
-            } else {
-                let (texture, surface) = match chunk {
-                    Some(chunk) => (chunk.texture.as_str(), crate::surface::Surface::BlendVertex),
-                    // Added by the texture's alpha: KOTOR's flares and
-                    // sparks are white, their shape in their alpha; one
-                    // without alpha adds whole.
-                    None if e.blend == Blend::Lighten => {
-                        (e.texture.as_str(), crate::surface::Surface::Lighten)
-                    }
-                    None => (e.texture.as_str(), crate::surface::Surface::BlendVertex),
-                };
-                let lighting = Lighting {
-                    self_illum: [0.0; 3],
-                    ambient: [1.0; 3],
-                    diffuse: [1.0; 3],
-                    alpha: 1.0,
-                    is_static: false,
-                    is_room: false,
-                    room_flat: false,
-                    fogged: surface == crate::surface::Surface::BlendVertex,
-                };
-                let made = OdysseyMaterial::new(
-                    Vec4::ONE,
-                    textures.get(texture).cloned(),
-                    None,
-                    None,
-                    surface,
-                    &lighting,
-                    area,
-                );
-                // Punch-through: whole where its alpha is above nothing
-                // (the second ion ray's rings), as the executable draws it.
-                let mut made = match (chunk, e.blend) {
-                    (None, Blend::PunchThrough) => made.punch_through(),
-                    _ => made,
-                };
-                if e.blend == Blend::Lighten
-                    || e.facing == Facing::Linked
-                    || e.update == Update::Lightning
-                {
-                    made = made.no_soft_fade();
-                }
-                let buffer = quads.map(|quads| {
-                    stores
-                        .buffers
-                        .add(particle_list(vec![0; quads * 4 * PARTICLE_BYTES]))
-                });
-                if let Some(buffer) = &buffer {
-                    made.particles = buffer.clone();
-                }
-                let material = stores.materials.add(made);
-                pulled = buffer
-                    .zip(quads)
-                    .map(|(buffer, quads)| Pulled { buffer, quads });
-                commands
-                    .entity(spray)
-                    .insert(MeshMaterial3d(material.clone()));
-                own_material = Some(material);
-            }
-            commands.entity(parent).add_child(spray);
-            *seed = seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-            let node = emitter_node(ir, &e.node);
-            let reference = node
-                .filter(|_| e.update == Update::Lightning || e.p2p.is_some())
-                .and_then(|node| ir.nodes.iter().position(|child| child.parent == Some(node)));
-            let trim = if !e.distorts() && chunk.is_none() {
-                trim_for(
-                    texture_irs.get(e.texture.as_str()),
-                    &e.texture,
-                    e.grid,
-                    e.blend,
-                )
-            } else {
-                None
-            };
-            Spray {
-                emitter: k,
-                node,
-                reference,
-                target: None,
-                values: Values::of(e),
-                particles: Particles::new(*seed, e.limit()),
-                mesh,
-                pulled,
-                empty: true,
-                shape: Shape::default(),
-                spare: Vec::new(),
-                entity: spray,
-                parent,
-                material: own_material,
-                looked: None,
-                room_lit: false,
-                weather: None,
-                trim,
-            }
-        })
-        .collect()
-}
-
 /// The node of `ir`'s emitter `name` (lowercase): the emitter's own, not
 /// another node of its name (`fx_rain`'s emitter shares the model's name
 /// with the root above it).
@@ -2310,6 +2092,60 @@ pub fn aim(
 }
 
 impl Spray {
+    /// The spray of `fx`'s emitter `k` (of the model `ir`; `chunked` when it
+    /// draws a chunk model, `texture_irs` its textures read), its seed
+    /// `seed`, drawn by `entity` under `parent` into `mesh` with `material`
+    /// (none for a heat haze's), its particles pulled from `list` (the list
+    /// and how many quads it holds) when it has one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        (fx, k, ir): (&ModelFx, usize, &ModelIr),
+        (texture_irs, chunked): (&BTreeMap<String, TextureIr>, bool),
+        seed: u32,
+        (mesh, list, material): (
+            Handle<Mesh>,
+            Option<(Handle<ShaderBuffer>, usize)>,
+            Option<EffectMaterial>,
+        ),
+        (entity, parent): (Entity, Entity),
+    ) -> Spray {
+        let e = &fx.emitters[k];
+        let node = emitter_node(ir, &e.node);
+        let reference = node
+            .filter(|_| e.update == Update::Lightning || e.p2p.is_some())
+            .and_then(|node| ir.nodes.iter().position(|child| child.parent == Some(node)));
+        let trim = if !e.distorts() && !chunked {
+            trim_for(
+                texture_irs.get(e.texture.as_str()),
+                &e.texture,
+                e.grid,
+                e.blend,
+            )
+        } else {
+            None
+        };
+        Spray {
+            emitter: k,
+            node,
+            reference,
+            target: None,
+            values: Values::of(e),
+            particles: Particles::new(seed, e.limit()),
+            mesh,
+            pulled: list.map(|(buffer, quads)| Pulled { buffer, quads }),
+            empty: true,
+            shape: Shape::default(),
+            spare: Vec::new(),
+            entity,
+            parent,
+            material,
+            looked: None,
+            room_lit: false,
+            weather: None,
+            trim,
+        }
+    }
+
     /// Its particles riding with it drawn `by` times their sizes
     /// (`Particles::grown`): a gun's flash as small as it is shown
     /// (`blaster_view`).
@@ -2497,16 +2333,22 @@ impl Spray {
     }
 
     /// `laid` (`build`'s) made its mesh, or written to its list; a list
-    /// grown gets a mesh as long and its material reads the new one. Its
-    /// material is told whether its particles took the room's light
-    /// (`OdysseyMaterial::room_lit`) when that changed.
-    pub fn put(&mut self, laid: Laid, (meshes, buffers, materials): SprayAssets) {
+    /// grown gets a mesh as long. Its material must then read the new list,
+    /// and be told whether its particles took the room's light
+    /// (`OdysseyMaterial::room_lit`) when that changed: its material and
+    /// the change, if there is one (`FxLooks::change_spray`).
+    pub fn put(
+        &mut self,
+        laid: Laid,
+        (meshes, buffers): (&mut Assets<Mesh>, &mut Assets<ShaderBuffer>),
+    ) -> Option<(&EffectMaterial, SprayChange)> {
+        let mut change = SprayChange {
+            room_lit: None,
+            list: None,
+        };
         let room_lit = self.particles.light.is_some();
-        if room_lit != self.room_lit
-            && let Some(material) = &self.material
-            && let Some(mut material) = materials.get_mut(material)
-        {
-            material.room_lit(room_lit);
+        if room_lit != self.room_lit && self.material.is_some() {
+            change.room_lit = Some(room_lit);
             self.room_lit = room_lit;
         }
         match (laid, self.pulled.as_mut()) {
@@ -2518,15 +2360,11 @@ impl Spray {
                     {
                         self.spare = spare;
                     }
-                    return;
-                }
-                pulled.quads = quads;
-                pulled.buffer = buffers.add(particle_list(bytes));
-                let _ = meshes.insert(&self.mesh, blank_quads(quads));
-                if let Some(material) = &self.material
-                    && let Some(mut material) = materials.get_mut(material)
-                {
-                    material.particles = pulled.buffer.clone();
+                } else {
+                    pulled.quads = quads;
+                    pulled.buffer = buffers.add(particle_list(bytes));
+                    let _ = meshes.insert(&self.mesh, blank_quads(quads));
+                    change.list = Some(pulled.buffer.clone());
                 }
             }
             (Laid::Mesh(mesh), _) => {
@@ -2536,6 +2374,11 @@ impl Spray {
             }
             (Laid::Pulled(_), None) => {}
         }
+        let changed = change.room_lit.is_some() || change.list.is_some();
+        self.material
+            .as_ref()
+            .filter(|_| changed)
+            .map(|material| (material, change))
     }
 }
 

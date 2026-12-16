@@ -125,6 +125,7 @@ pub mod fp_tune;
 pub mod frame_gen;
 mod frames_in_flight;
 mod fsr_pass;
+pub mod fx_looks;
 mod fx_model;
 mod gait;
 #[cfg(feature = "probes")]

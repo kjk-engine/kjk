@@ -1325,6 +1325,7 @@ fn effects(
     swap: Res<SceneSwap>,
     cameras: Query<&Transform, SceneCamera>,
     mut drawing: Drawing,
+    mut looks: crate::fx_looks::FxMaterials,
     own: Option<Res<OwnSeat>>,
 ) {
     let view = &mut *view;
@@ -1380,14 +1381,14 @@ fn effects(
         let surfaces = floor
             .as_ref()
             .map(|floor| floor as crate::model_fx::Surfaces);
-        drawing.effects(spawned, surfaces, (now_ms, dt), facing);
+        drawing.effects(&mut looks, spawned, surfaces, (now_ms, dt), facing);
     }
     for ghost in &mut drawn.ghosts {
         for model in &ghost.models {
-            ghost.faded |= drawing.fade(model, GHOST_ALPHA);
+            ghost.faded |= drawing.fade(&mut looks, model, GHOST_ALPHA);
         }
         for model in &mut ghost.models {
-            drawing.effects(model, None, (ghost.ms, dt), facing);
+            drawing.effects(&mut looks, model, None, (ghost.ms, dt), facing);
         }
     }
 }

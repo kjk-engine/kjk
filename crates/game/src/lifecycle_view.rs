@@ -32,6 +32,7 @@ use sim::Kind;
 use sim::module::ObjectKind;
 
 use crate::material::OdysseyMaterial;
+use crate::model_fx::FxLooks;
 use crate::pipelines::{Compiled, WarmingUp};
 use crate::scene::{self, Animator, SceneContent, SceneModel};
 use crate::sim_host::{Loading, PresentedSnapshot};
@@ -831,21 +832,13 @@ fn door_state(
 
 /// What a door's keyed alpha is shown through: its meshes' materials, and
 /// the animated materials' slots where the material plugin runs.
-type DoorMaterials<'w, 's> = (
-    Query<'w, 's, &'static Children>,
-    Query<'w, 's, &'static mut MeshMaterial3d<crate::material::OdysseyMaterial>>,
-    ResMut<'w, Assets<crate::material::OdysseyMaterial>>,
-    Option<ResMut<'w, crate::material::Animated>>,
-    Option<ResMut<'w, crate::spawn::AnimatedMaterials>>,
-);
-
 fn doors(
     scene: Option<Res<SceneContent>>,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     presented: Res<PresentedSnapshot>,
     models: Query<&SceneModel>,
     mut transforms: Query<&mut Transform>,
-    (children, mut mesh_materials, mut materials, mut animated, mut moving): DoorMaterials,
+    mut looks: crate::fx_looks::FxMaterials,
     mut doors: Local<Doors>,
 ) {
     let (Some(scene), Some(swap)) = (scene, swap) else {
@@ -932,11 +925,9 @@ fn doors(
         if door.lit.is_none() && shown.is_some() {
             let nodes = models.iter().find(|model| model.index == door.model);
             door.lit = nodes.and_then(|model| {
-                crate::model_fx::own_materials(
+                looks.own_materials(
                     (&fx, &placed.ir, &model.nodes),
                     &crate::model_fx::glows(&placed.ir, &scene.0.textures),
-                    &children,
-                    (&mut mesh_materials, &mut materials, moving.as_deref_mut()),
                 )
             });
         }
@@ -945,7 +936,7 @@ fn doors(
                 Some((name, at)) => lit.key(&fx, name, *at),
                 None => lit.reset(&placed.ir),
             }
-            lit.show(&mut materials, animated.as_deref_mut());
+            looks.show(lit);
         }
     }
 }

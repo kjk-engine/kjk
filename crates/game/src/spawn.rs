@@ -4086,7 +4086,7 @@ fn draw_blades(
     mut drawn: ResMut<DrawnBlades>,
     transforms: Query<&GlobalTransform, Without<crate::passes::DynamicLegacyBounds>>,
     cameras: Query<&GlobalTransform, With<FlyCamera>>,
-    mut stores: crate::model_fx::SprayStores,
+    mut stores: crate::quad_list::SprayStores,
     mut part_vis: Query<
         (
             &mut Visibility,

@@ -29,7 +29,6 @@ pub use crate::kotor2_feats_probes::probes as kotor2_feats;
 pub use crate::kotor2_powers_probes::probes as kotor2_powers;
 pub use crate::light_probes::probes::probes as light_probes;
 pub use crate::lighting_pack::probes::probes as lighting_pack;
-pub use crate::model_fx::limit_probes as particle_limits;
 pub use crate::own_fx::probes as script_room_clips;
 pub use crate::pazaak_view::probes as pazaak_watch;
 pub use crate::playthrough::probes as chase;
@@ -46,3 +45,11 @@ pub use crate::sith_bleed_probes::probes as sith_bleed;
 pub use crate::viewer::kept_probes::probes as kept_companion;
 pub use crate::viewer::undrawn_probes::probes as undrawn_creature;
 pub use crate::weather::probes as weather;
+
+/// How many particles an emitter keeps, and how a door's keyed meshes are
+/// drawn (`model_fx::limit_probes`, `fx_looks::probes`).
+pub fn particle_limits() -> sim::probe::Checks {
+    let mut checks = crate::model_fx::limit_probes();
+    checks.extend(crate::fx_looks::probes::probes());
+    checks
+}

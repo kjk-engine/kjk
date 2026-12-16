@@ -2025,6 +2025,7 @@ fn draw(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
+    mut looks: crate::fx_looks::FxMaterials,
     (cameras, globals): (SceneCameraView, Query<&GlobalTransform>),
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
     (mut loops, mut carried, ambience): (
@@ -2354,7 +2355,7 @@ fn draw(
             if let Ok(mut visibility) = drawing.visibility.get_mut(live.spawned.root) {
                 visibility.set_if_neq(shown);
             }
-            let mut begun = drawing.begin_effects(&mut live.spawned, (now_ms, dt));
+            let mut begun = drawing.begin_effects(&mut looks, &mut live.spawned, (now_ms, dt));
             // Another character's bubble, or one the camera no longer
             // follows, is drawn as KOTOR draws it. A bubble the camera stays
             // far outside of keeps its own material, drawn from the front.
@@ -2366,7 +2367,7 @@ fn draw(
                 ),
             };
             if let Some(sides) = sides {
-                live.sides = match drawing.sides(begun.spawned(), first, sides) {
+                live.sides = match drawing.sides(&mut looks, begun.spawned(), first, sides) {
                     fx_model::SidesSet::Waiting => live.sides,
                     fx_model::SidesSet::Partly => Sides::Own { set: None },
                     fx_model::SidesSet::All => Sides::Own { set: Some(sides) },
@@ -2411,7 +2412,7 @@ fn draw(
         step_queued(&queue);
     });
     for begun in begun {
-        drawing.finish_effects(begun);
+        drawing.finish_effects(&mut looks, begun);
     }
     view.live.retain(|live| {
         let end = live.until.map_or(live.since, |until| until.max(live.since)) as f64;

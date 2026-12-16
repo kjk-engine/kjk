@@ -7,7 +7,6 @@ use bevy::render::storage::ShaderBuffer;
 
 use crate::lights::PARTICLE_BYTES;
 use crate::material::OdysseyMaterial;
-use crate::model_fx::SprayAssets;
 
 const FIRST_QUADS: usize = 16;
 
@@ -102,4 +101,26 @@ fn blank(quads: usize, coloured: bool) -> Mesh {
     }
     let vertices = quads * 4;
     crate::scene::blade_mesh(vec![[0.0; 3]; vertices], vec![[0.0; 2]; vertices])
+}
+
+/// What a spray's or a quad list's particles are written to.
+pub type SprayAssets<'a> = (
+    &'a mut Assets<Mesh>,
+    &'a mut Assets<ShaderBuffer>,
+    &'a mut Assets<OdysseyMaterial>,
+);
+
+/// The stores of `SprayAssets` as a system takes them.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct SprayStores<'w> {
+    meshes: bevy::prelude::ResMut<'w, Assets<Mesh>>,
+    buffers: bevy::prelude::ResMut<'w, Assets<ShaderBuffer>>,
+    materials: bevy::prelude::ResMut<'w, Assets<OdysseyMaterial>>,
+}
+
+impl SprayStores<'_> {
+    /// Its stores, to write a spray's particles to.
+    pub fn assets(&mut self) -> SprayAssets<'_> {
+        (&mut self.meshes, &mut self.buffers, &mut self.materials)
+    }
 }

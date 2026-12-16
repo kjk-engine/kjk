@@ -87,7 +87,7 @@ use crate::fight_effects::{
     drawn_line_over, gun_muzzle, nearest_muzzle,
 };
 use crate::lifecycle_view::SceneCamera;
-use crate::model_fx::SprayStores;
+use crate::quad_list::SprayStores;
 use crate::saber_marks::{self, DrawnLevel};
 use crate::scene::{SceneContent, game_to_bevy};
 use crate::scene_fx::{self, Batch, ShaderMeshes};

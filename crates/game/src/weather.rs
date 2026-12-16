@@ -489,6 +489,7 @@ fn hold(
     profile: Option<Res<crate::weather_air::AreaProfile>>,
     cameras: Query<Entity, SceneCamera>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
+    mut looks: crate::fx_looks::FxMaterials,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
 ) {
     let held = &mut *held;
@@ -533,7 +534,7 @@ fn hold(
         let facing = fx_model::facing(eye.map_or(Quat::IDENTITY, |eye| eye.rotation));
         let mut drawing = posing.p1();
         for copy in &mut out.copies {
-            drawing.effects(copy, None, (ms, dt), facing);
+            drawing.effects(&mut looks, copy, None, (ms, dt), facing);
             particles += copy
                 .sprays
                 .iter()

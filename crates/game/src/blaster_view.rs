@@ -599,6 +599,7 @@ fn draw(
     (guns, places): (Res<Guns>, Query<&GlobalTransform>),
     cameras: Query<Entity, SceneCamera>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
+    mut looks: crate::fx_looks::FxMaterials,
     (mut lights, mut facts): (ResMut<ShotLights>, ResMut<console::DumpFacts>),
     lighting: Option<Res<crate::rolloff::LightingMode>>,
 ) {
@@ -924,7 +925,7 @@ fn draw(
         if let Ok(mut visible) = drawing.visibility.get_mut(copy.root) {
             *visible = Visibility::Inherited;
         }
-        drawing.effects(copy, None, (now, dt), facing);
+        drawing.effects(&mut looks, copy, None, (now, dt), facing);
         if let Some(Loaded::Ready(Some(read))) = models.get(&model) {
             lit.extend(light(
                 read,

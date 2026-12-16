@@ -37,10 +37,10 @@ use asset_odyssey::texture::{FrameStrip, TextureIr};
 
 use crate::lights::{AreaLight, Lighting};
 use crate::material::OdysseyMaterial;
-use crate::model_fx::{SprayAssets, SprayStores};
 use crate::particle_light::sprite_takes_light;
 use crate::particle_light::{ParticleLight, SpriteLight};
 use crate::quad_list::{QuadList, Quads};
+use crate::quad_list::{SprayAssets, SprayStores};
 use crate::scene::SceneEntity;
 use crate::scene_camera::{Eye, eye_of};
 use crate::surface::Surface;

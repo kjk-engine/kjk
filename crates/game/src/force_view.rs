@@ -25,7 +25,7 @@ use sim::motion::Anim;
 use crate::cast::Hitboxes;
 use crate::force_fx::Pending;
 use crate::lifecycle_view::SceneCamera;
-use crate::model_fx::SprayStores;
+use crate::quad_list::SprayStores;
 use crate::scene::ForceLights;
 use crate::scene::game_to_bevy;
 use crate::scene_fx::{self, ShaderMeshes, View};
