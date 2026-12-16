@@ -607,16 +607,16 @@ impl Stage {
 
     /// The stage with none of its module's own creatures: an empty floor
     /// to call foes onto (the sandbox; Malak waits in his hall otherwise).
+    ///
+    /// Creature placements are skipped when the module is installed rather
+    /// than removed from `ModuleData::placements`, so every door, placeable,
+    /// and trigger keeps the placement index that matches the collision level
+    /// and scene models.
     pub fn without_creatures(mut self) -> Stage {
-        let Some(module) = self.level.module() else {
+        if self.level.module().is_none() {
             return self;
-        };
-        let mut data = module.as_ref().clone();
-        data.placements.retain(|placement| match placement {
-            sim::module::Placement::Own(object) => object.kind != sim::module::ObjectKind::Creature,
-            sim::module::Placement::Template { .. } => false,
-        });
-        self.level = self.level.clone().with_module(data);
+        }
+        self.level = self.level.clone().without_creatures();
         if let Some(plan) = &mut self.plan {
             plan.level = self.level.clone();
         }

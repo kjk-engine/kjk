@@ -21,14 +21,11 @@ use crate::d20::{self, Mitigation, RoundInput, Side, outcome};
 use crate::feats;
 use crate::host::Host;
 use crate::state::{
-    self, ActorState, Blow, MOST_BLOWS, PendingGrenade, Slot, blow_bits, flags, kind, slot_flags,
+    self, ActorState, Blow, MOST_BLOWS, PendingItem, Slot, blow_bits, flags, kind, slot_flags,
 };
 
-/// Release timing in milliseconds of KOTOR's `throwgren` animation clip.
-pub const GRENADE_RELEASE_MS: u64 = 820;
-
-/// Crowd-control bits that cancel a pending grenade throw before release.
-const GRENADE_CANCEL_CC: u32 = HELPLESS | cc_flags::FEAR;
+/// Crowd-control bits that cancel a pending item use or grenade throw before its threshold.
+const ITEM_CANCEL_CC: u32 = HELPLESS | cc_flags::FEAR;
 
 /// A character who is stunned, paralyzed, asleep, knocked down, held or
 /// choked starts no round.
@@ -97,12 +94,31 @@ fn step(
     let player = side & combatant_flags::PLAYER_CONTROLLED != 0;
     st.set(flags::RESUMED_NOW, false);
 
-    if let Some(pending) = st.pending_grenade {
-        if me.life != 0 || me.cc_flags & GRENADE_CANCEL_CC != 0 {
-            st.pending_grenade = None;
+    if let Some(pending) = st.pending_item {
+        if me.life != 0 || me.cc_flags & ITEM_CANCEL_CC != 0 {
+            st.pending_item = None;
+            cmd::cancel_item_exchange(host, id);
         } else if cx.now >= pending.due_ms {
-            st.pending_grenade = None;
-            cmd::lob_grenade(host, id, pending.target, pending.at(), pending.spell_row);
+            st.pending_item = None;
+            if pending.item_kind == consumable_kind::GRENADE {
+                cmd::lob_grenade(
+                    host,
+                    id,
+                    pending.target,
+                    pending.at(),
+                    pending.item_id,
+                    pending.spell_row,
+                );
+            } else {
+                cmd::apply_item_use(
+                    host,
+                    id,
+                    pending.target,
+                    pending.item_id,
+                    pending.spell_row,
+                    false,
+                );
+            }
         }
     }
 
@@ -173,6 +189,9 @@ fn step(
         }
         st.set(flags::FORCE_JUMP_PENDING, false);
         st.blows_len = 0;
+        if st.pending_item.take().is_some() {
+            cmd::cancel_item_exchange(host, id);
+        }
         return;
     }
     let moving = me.actor_flags & actor_flags::MOVING != 0;
@@ -180,10 +199,16 @@ fn step(
     crate::queue::follow_nav(st, moving, host.rules().nav_patience);
     // The player walking the leader by hand (WASD / stick) empties its queue.
     // Passive velocity, knockback, or post-stop momentum never cancels it.
-    if player && manual_move && (st.queue_len > 0 || st.has(flags::AUTO_ATTACK)) {
+    if player
+        && manual_move
+        && (st.queue_len > 0 || st.has(flags::AUTO_ATTACK) || st.pending_item.is_some())
+    {
         st.clear_queue();
         st.set(flags::AUTO_ATTACK | flags::FORCE_JUMP_PENDING, false);
         st.set(flags::MOVE_CANCELLED, true);
+        if st.pending_item.take().is_some() {
+            cmd::cancel_item_exchange(host, id);
+        }
         if st.has(flags::NAV) {
             cmd::stop(host, id);
             st.set(flags::NAV | flags::MOVED, false);
@@ -198,6 +223,9 @@ fn step(
         if st.has(flags::NAV) && st.has(flags::AUTO_ATTACK) {
             cmd::stop(host, id);
             st.set(flags::NAV | flags::MOVED, false);
+        }
+        if st.pending_item.take().is_some() {
+            cmd::cancel_item_exchange(host, id);
         }
         st.clear_queue();
         st.set(
@@ -219,6 +247,9 @@ fn step(
                 *blow = Blow::default();
             }
             st.blows_len = 0;
+            if st.pending_item.take().is_some() {
+                cmd::cancel_item_exchange(host, id);
+            }
             st.set(
                 flags::IN_ROUND | flags::FREE_ITEM_USED | flags::FROM_SCRIPT,
                 false,
@@ -251,8 +282,9 @@ fn step(
     start_round(host, cx, id, side, me, others, st);
 }
 
-/// Triggers a consumable use for `actor`, staging grenades for their release
-/// moment and applying other consumables immediately.
+/// Triggers an animated action-bar or combat-round consumable use for `actor`,
+/// staging grenades and consumables until their K1 `AIActionItemCastSpell`
+/// release or impact threshold.
 pub(crate) fn trigger_consumable(
     host: &mut Host<'_>,
     now: u64,
@@ -262,29 +294,91 @@ pub(crate) fn trigger_consumable(
     st: &mut ActorState,
 ) -> i32 {
     if item.kind == consumable_kind::GRENADE {
+        let rules = *host.rules();
+        let dist_cm = host.distance_cm(actor, target).unwrap_or(i32::MAX);
+        let close = dist_cm < rules.grenade_near_range_cm;
+        let release_ms = if close {
+            rules.grenade_near_release_ms
+        } else {
+            rules.grenade_far_release_ms
+        };
+        let duration_ms = rules.item_inject_duration_ms;
         return match cmd::start_grenade_throw(
             host,
             actor,
             target,
             item.item_id,
             item.spell_row,
-            GRENADE_RELEASE_MS as u16,
+            release_ms as u16,
+            duration_ms as u16,
+            close,
         ) {
-            crate::host::GrenadeThrowStatus::Started => {
+            crate::host::ItemUseStatus::Started => {
                 let target_pos_m = host.summary(target).map_or([0.0; 3], |s| s.pos_m);
-                st.pending_grenade = Some(PendingGrenade {
-                    due_ms: now + GRENADE_RELEASE_MS,
+                st.pending_item = Some(PendingItem {
+                    due_ms: now + release_ms,
                     target,
+                    item_id: item.item_id,
                     spell_row: item.spell_row,
+                    item_kind: item.kind,
                     at_bits: target_pos_m.map(f32::to_bits),
                 });
                 0
             }
-            crate::host::GrenadeThrowStatus::Exhausted => 0,
-            crate::host::GrenadeThrowStatus::Refused(code) => code,
+            #[cfg(feature = "mock-host")]
+            crate::host::ItemUseStatus::Applied => 0,
+            crate::host::ItemUseStatus::Exhausted => 0,
+            crate::host::ItemUseStatus::Refused(code) => code,
         };
     }
-    cmd::use_item(host, actor, target, item.item_id, item.spell_row)
+    let rules = *host.rules();
+    let is_shield = item.kind == consumable_kind::SHIELD;
+    let (impact_ms, duration_ms) = if is_shield {
+        (rules.item_shield_impact_ms, rules.item_shield_duration_ms)
+    } else {
+        (rules.item_inject_impact_ms, rules.item_inject_duration_ms)
+    };
+    match cmd::start_item_use(
+        host,
+        actor,
+        target,
+        item.item_id,
+        item.spell_row,
+        impact_ms as u16,
+        duration_ms as u16,
+    ) {
+        crate::host::ItemUseStatus::Started => {
+            st.pending_item = Some(PendingItem {
+                due_ms: now + impact_ms,
+                target,
+                item_id: item.item_id,
+                spell_row: item.spell_row,
+                item_kind: item.kind,
+                at_bits: [0; 3],
+            });
+            0
+        }
+        #[cfg(feature = "mock-host")]
+        crate::host::ItemUseStatus::Applied => 0,
+        crate::host::ItemUseStatus::Exhausted => 0,
+        crate::host::ItemUseStatus::Refused(code) => code,
+    }
+}
+
+/// Applies an inventory-screen free item immediately without playing an
+/// animation, matching KOTOR 1's `CSWSCreature::InstantUseItem`.
+pub(crate) fn trigger_instant_consumable(
+    host: &mut Host<'_>,
+    now: u64,
+    actor: u32,
+    target: u32,
+    item: ConsumableEntry,
+    st: &mut ActorState,
+) -> i32 {
+    if item.kind == consumable_kind::GRENADE {
+        return trigger_consumable(host, now, actor, target, item, st);
+    }
+    cmd::apply_item_use(host, actor, target, item.item_id, item.spell_row, true)
 }
 
 /// Uses an item from the inventory screen at once, if the character has
@@ -307,7 +401,7 @@ fn use_free_item(host: &mut Host<'_>, now: u64, id: u32, st: &mut ActorState) {
         slot.target
     };
     if let Some(item) = host.find_consumable(id, slot.row as u8, slot.item_id) {
-        trigger_consumable(host, now, id, target, item, st);
+        trigger_instant_consumable(host, now, id, target, item, st);
         st.set(flags::FREE_ITEM_USED, true);
     } else {
         cmd::log_status(
@@ -877,7 +971,7 @@ fn is_object_target(host: &Host<'_>, target: u32) -> bool {
 
 /// Whether `target` is a valid weapon attack target for `id`: either a living
 /// hostile creature or an intact bashable door / attackable placeable.
-fn valid_attack_target(host: &Host<'_>, id: u32, target: u32) -> bool {
+pub(crate) fn valid_attack_target(host: &Host<'_>, id: u32, target: u32) -> bool {
     living_foe(host, id, target) || bashable_object(host, target)
 }
 
@@ -929,7 +1023,8 @@ fn next_action(
     }
     let keeps_attacking = st.has(flags::AUTO_ATTACK) && (cx.auto_requeue || !player);
     if !keeps_attacking && player {
-        if st.target != NO_ID && !valid_attack_target(host, id, st.target) {
+        let combat_lapsed = !st.has(flags::AUTO_ATTACK) && me.combat_until_ms <= cx.now;
+        if st.target != NO_ID && (!valid_attack_target(host, id, st.target) || combat_lapsed) {
             st.target = NO_ID;
             st.set(flags::TARGET_ALIVE, false);
             cmd::set_target(host, id, NO_ID);
@@ -1005,6 +1100,10 @@ fn start_round(
                     .is_some_and(|s| s.life == 0 || (is_revitalize && s.life == 2));
                 if !target_valid {
                     st.pop();
+                    if st.has(flags::NAV) {
+                        cmd::stop(host, id);
+                        st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+                    }
                     if slot.flags & slot_flags::SCRIPT != 0 {
                         ai_bridge::failed(host, id, slot.kind, slot.target);
                     }
@@ -1051,17 +1150,45 @@ fn start_round(
             } else {
                 slot.target
             };
+            let item_kind = slot.row as u8;
             // Never throw a queued offensive grenade at a dead corpse.
             if target != id && host.summary(target).is_none_or(|s| s.life != 0) {
                 st.pop();
+                if st.has(flags::NAV) {
+                    cmd::stop(host, id);
+                    st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+                }
                 if target == st.target {
                     st.target = NO_ID;
                     cmd::set_target(host, id, NO_ID);
                 }
                 return;
             }
+            // Walk into grenade range (28 m, K1 spells.2da range L) and clear
+            // line of sight before starting the throw animation.
+            if item_kind == consumable_kind::GRENADE && target != id {
+                let dist_cm = host.distance_cm(id, target).unwrap_or(i32::MAX);
+                let has_los = host.los(id, target);
+                let rules = *host.rules();
+                if dist_cm > rules.grenade_range_cm || !has_los {
+                    if !st.has(flags::NAV) {
+                        cmd::combat_until(host, id, cx.now + rules.combat_hold_ms);
+                        let chase_m = if has_los {
+                            (rules.grenade_range_m * 0.85).max(1.0)
+                        } else {
+                            rules.out_of_sight_chase_m
+                        };
+                        cmd::chase(host, id, target, chase_m);
+                        st.start_nav();
+                    }
+                    return;
+                }
+                if st.has(flags::NAV) {
+                    cmd::stop(host, id);
+                    st.set(flags::NAV | flags::MOVED, false);
+                }
+            }
             st.pop();
-            let item_kind = slot.row as u8;
             if let Some(item) = host.find_consumable(id, item_kind, slot.item_id) {
                 if item_kind == consumable_kind::MINE {
                     cmd::lay_mine(host, id, item.item_id, me.pos_m);
@@ -1139,6 +1266,10 @@ fn attack_round(
     };
     if !valid_attack_target(host, id, target) {
         st.pop();
+        if st.has(flags::NAV) {
+            cmd::stop(host, id);
+            st.set(flags::NAV | flags::MOVED, false);
+        }
         if slot.flags & slot_flags::SCRIPT != 0 {
             ai_bridge::failed(host, id, slot.kind, slot.target);
         }
@@ -1155,11 +1286,26 @@ fn attack_round(
         return;
     };
     let object_target = foe.actor_flags & actor_flags::OBJECT_TARGET != 0;
+    let object_melee = object_target && !d20::wields_ranged(&my_sheet);
     // Out of reach or out of sight: Force Jump if eligible (`10..=25 m` LOS,
     // regular ActionAttack, lightsaber, Force Jump feat), otherwise run to
     // the target first.
     let dist_cm = host.distance_cm(id, target).unwrap_or(i32::MAX);
-    let reach_cm = (me.main_range_m * 100.0) as i32 + 25;
+    // Melee attacks on doors and placeables follow KOTOR's `GetUseRange` rule:
+    // the attacker's personal space plus the 0.75 m object use range from the
+    // nearest action point. A standing attacker may swing up to 0.5 m farther
+    // (`MaxAttackRange = DesiredAttackRange + 0.5`).
+    let desired_object_m = me.personal_space_m.max(0.0) + host.rules().object_use_range_m;
+    let reach_cm = if object_melee {
+        let limit_m = if st.has(flags::NAV) {
+            desired_object_m
+        } else {
+            desired_object_m + host.rules().object_melee_standing_extra_m
+        };
+        (limit_m * 100.0) as i32
+    } else {
+        (me.main_range_m * 100.0) as i32 + 25
+    };
     let has_los = host.los(id, target);
     if dist_cm > reach_cm || !has_los {
         if !st.has(flags::NAV) {
@@ -1185,7 +1331,11 @@ fn attack_round(
                 // for a blaster, whose reach is longer than the distance,
                 // and the character would stand still forever.
                 let range = if has_los {
-                    (me.main_range_m * 0.9).max(0.5)
+                    if object_melee {
+                        desired_object_m
+                    } else {
+                        (me.main_range_m * 0.9).max(0.5)
+                    }
                 } else {
                     host.rules().out_of_sight_chase_m
                 };

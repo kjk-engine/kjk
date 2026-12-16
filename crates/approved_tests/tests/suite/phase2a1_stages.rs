@@ -145,25 +145,24 @@ const ZERO_DT: [&str; 4] = [
 const ZERO_DT_ONLY: [&str; 1] = ["session.mod_paused"];
 
 /// The stages that run only while no active `[sim]` mod replaces
-/// `"combat.action"` (PR 5.1 / Phase C).
-const COMBAT_ACTION: [&str; 7] = [
+/// `"combat.action"` (PR 5.1 / Phase C). `combat.bolts` stays live across all
+/// modes so lobbed Classic grenades and cutscene bolts still fly and detonate.
+const COMBAT_ACTION: [&str; 6] = [
     "pre.stances",
     "pre.feat_styles",
     "combat.fire",
     "combat.sabers",
     "combat.strikes",
     "combat.grapples",
-    "combat.bolts",
 ];
 
-/// The five combat stages grouped under a single `modes::combat_action_live`
+/// The four combat stages grouped under a single `modes::combat_action_live`
 /// parent set.
-const ACTION_COMBAT_BLOCK: [&str; 5] = [
+const ACTION_COMBAT_BLOCK: [&str; 4] = [
     "combat.fire",
     "combat.sabers",
     "combat.strikes",
     "combat.grapples",
-    "combat.bolts",
 ];
 
 /// The stages after which `bevy_ecs` applies queued commands, in tick order.
@@ -346,7 +345,7 @@ fn built_schedule_matches_stages() {
     assert_eq!(
         action_block_groups.len(),
         1,
-        "all 5 action combat stages must share one parent set for once-per-tick evaluation"
+        "all 4 action combat stages must share one parent set for once-per-tick evaluation"
     );
     assert_eq!(
         pre_action_groups.len(),
@@ -355,7 +354,7 @@ fn built_schedule_matches_stages() {
     );
     assert!(
         action_block_groups.is_disjoint(&pre_action_groups),
-        "PreStances and PreFeatStyles must not share the 5-stage action combat parent set"
+        "PreStances and PreFeatStyles must not share the 4-stage action combat parent set"
     );
     let syncs: Vec<&str> = systems
         .iter()
@@ -385,7 +384,7 @@ fn built_schedule_matches_stages() {
         let expect_running = at > 0 && !ZERO_DT.contains(&id);
         let expect_stepping = ZERO_DT.contains(&id) && !ZERO_DT_ONLY.contains(&id);
         let expect_zero_dt = ZERO_DT_ONLY.contains(&id);
-        let expect_combat_action = COMBAT_ACTION.contains(&id) && id != "combat.bolts";
+        let expect_combat_action = COMBAT_ACTION.contains(&id);
         if id == "combat.fire" {
             seen_fire = true;
             if !system.name.ends_with("::cutscene_combat::fire") {

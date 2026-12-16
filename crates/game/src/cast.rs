@@ -5670,8 +5670,23 @@ impl Cast {
                 Some(own) if own.id == id => own.ms,
                 _ => ms,
             };
+            let exchanges = newest.map_or(&[][..], |snap| snap.combat_exchanges.as_slice());
+            let snap_ms = newest.map_or(ms as u64, |snap| snap.time_ms);
+            let hiding_weapons = at.fighter.as_ref().is_some_and(|f| {
+                if odyssey_native {
+                    acting::hides_weapons_odyssey(f, ms, exchanges, id, snap_ms)
+                } else {
+                    acting::hides_weapons(f, ms)
+                }
+            });
             let armed = at.fighter.as_ref().is_none_or(|f| {
-                weapons::armed(f, ms, fought.contains(&id), member.figure.equipped)
+                weapons::armed_for(
+                    f,
+                    ms,
+                    fought.contains(&id),
+                    member.figure.equipped,
+                    hiding_weapons,
+                )
             });
             let reach = reach
                 .get(&id)
@@ -6062,6 +6077,13 @@ impl Cast {
             };
             let looked_through = Some(id) == me && self.eye.is_some();
             if let (Some(fighter), Some(wielded)) = (&at.fighter, self.holdings.wielded_mut(id)) {
+                let exchanges = newest.map_or(&[][..], |snap| snap.combat_exchanges.as_slice());
+                let snap_ms = newest.map_or(ms as u64, |snap| snap.time_ms);
+                let hiding_weapons = if odyssey_native {
+                    acting::hides_weapons_odyssey(fighter, ms, exchanges, id, snap_ms)
+                } else {
+                    acting::hides_weapons(fighter, ms)
+                };
                 let moment = weapons::Moment {
                     fighter,
                     alive: at.alive,
@@ -6070,7 +6092,9 @@ impl Cast {
                     thrown_at: at.thrown_at,
                     torso: at.state.torso.anim.name(),
                     armed,
-                    hidden: if grenade_hides_weapons(&member.figure) {
+                    hidden: if grenade_hides_weapons(&member.figure)
+                        || (odyssey_native && hiding_weapons)
+                    {
                         weapons::Hide::All
                     } else {
                         hidden(&self.unequipped, id)
@@ -6082,6 +6106,7 @@ impl Cast {
                     } else {
                         0.0
                     },
+                    hiding: hiding_weapons,
                 };
                 let drawing = std::time::Instant::now();
                 wielded.draw(&moment, transforms, props);
@@ -6314,6 +6339,12 @@ fn paired_clip(
 /// end, it holds its last frame and fades out over half its transition time
 /// (`FADE_OUT_SHARE`). When its exchange ends first (`ends`), it fades out
 /// over the same time just before the exchange ends instead.
+/// Maximum fade-in / fade-out transition time (seconds) used for a paired
+/// one-shot combat exchange clip (`one_shot_weight`). KOTOR's `Gob::Animate`
+/// blends recursively per frame, so clips with a 0.5 s (`inject`, `activate`)
+/// or 1.0 s (`throwgren`) transition reach full weight in roughly 0.25 s.
+const MAX_EXCHANGE_TRANSITION_S: f32 = 0.25;
+
 pub(crate) fn one_shot_weight(
     length: f32,
     transition: f32,
@@ -9401,8 +9432,14 @@ fn place<T: Transforms>(
             hear(heard, shows, (acted, figure.breath.wield), ms);
             // A grapple finisher's pair plays the finisher's clips alone: no
             // throw, swing or flinch is laid over them (`drawn_acting`).
+            // In OdysseyNative mode, grenade throws play through `paired`
+            // (`CombatExchangeKind::GrenadeThrow`), not JA's upper-body overlay.
             let free = at.fighter.as_ref().filter(|f| f.grapple.is_none());
-            throw.follow(free, figure.launcher);
+            if odyssey_native {
+                *throw = acting::Throw::default();
+            } else {
+                throw.follow(free, figure.launcher);
+            }
             // A stun baton (wield 1) swings KOTOR's own swings. Bare hands
             // (wield 8) throw KOTOR 2's finishers, or KOTOR's own strikes.
             baton.follow(free, figure.breath.wield == 1, ms);
@@ -9498,12 +9535,14 @@ fn place<T: Transforms>(
                         clip.clip().name.eq_ignore_ascii_case(&paired.name)
                     };
                     let clip = &acted.iter().find(named)?.1;
-                    let weight = one_shot_weight(
-                        clip.length(),
-                        clip.transition(),
-                        paired.seconds,
-                        paired.ends,
-                    );
+                    // KOTOR's `Gob::Animate` blends recursively per frame, so
+                    // even clips with a 0.5 s (`inject`, `activate`) or 1.0 s
+                    // (`throwgren`) transition reach full weight in ~0.25 s.
+                    // Capping the transition here prevents long-transition
+                    // exchanges from fading out before reaching full amplitude.
+                    let transition = clip.transition().min(MAX_EXCHANGE_TRANSITION_S);
+                    let weight =
+                        one_shot_weight(clip.length(), transition, paired.seconds, paired.ends);
                     Some((clip, paired.seconds, weight))
                 });
             body.drawn.extend(
@@ -9920,7 +9959,11 @@ fn place<T: Transforms>(
                     .follow(acted, false, (ms, stance::phase(body.root)));
                 lay(
                     &mut (shown.into_iter())
-                        .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
+                        .chain(
+                            throw
+                                .shown(acted, ms)
+                                .filter(|_| !odyssey_native && eye.is_none()),
+                        )
                         .chain(swung)
                         .chain(punched.into_iter().flatten()),
                     transforms,
@@ -10066,8 +10109,13 @@ fn place<T: Transforms>(
             lay(
                 &mut (shown.into_iter())
                     // Not on a body looked through, whose hand throws
-                    // by itself (`grenade_aim`).
-                    .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
+                    // by itself (`grenade_aim`), and not in OdysseyNative
+                    // mode where `paired` plays the full-body throw clip.
+                    .chain(
+                        throw
+                            .shown(acted, ms)
+                            .filter(|_| !odyssey_native && eye.is_none()),
+                    )
                     .chain(swung)
                     .chain(punched.into_iter().flatten()),
                 transforms,

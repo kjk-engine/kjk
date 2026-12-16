@@ -140,10 +140,6 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
     st.set(flags::MOVE_CANCELLED, false);
     match command {
         Command::Push(mut slot) => {
-            let had_nav = st.has(flags::NAV);
-            if st.drop_auto() && had_nav {
-                cmd::stop(host, actor);
-            }
             if matches!(slot.kind, kind::ATTACK | kind::FEAT) {
                 if slot.target == NO_ID {
                     slot.target = st.target;
@@ -151,6 +147,14 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
                 if slot.target == NO_ID || slot.target == actor {
                     return;
                 }
+            }
+            let had_nav = st.has(flags::NAV);
+            let dropped_auto = st.drop_auto();
+            if had_nav && (dropped_auto || st.queue_len == 0) {
+                cmd::stop(host, actor);
+                st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+            }
+            if matches!(slot.kind, kind::ATTACK | kind::FEAT) {
                 choose_target(host, actor, slot.target, st);
             } else if !st.has(flags::IN_ROUND)
                 && st.target == NO_ID
@@ -161,6 +165,10 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
                 // actions replace any earlier pending OOC actions rather than
                 // piling up behind them.
                 st.queue_len = 0;
+                if st.has(flags::NAV) {
+                    cmd::stop(host, actor);
+                    st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+                }
             }
             st.push(slot);
         }
@@ -178,16 +186,29 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
                     } else {
                         st.set(flags::IN_ROUND | flags::AUTO_ATTACK, false);
                         st.blows_len = 0;
+                        if st.has(flags::NAV) {
+                            cmd::stop(host, actor);
+                            st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+                        }
                     }
                 } else {
                     st.cancel(index - 1);
                 }
             } else {
+                let cancelled_front = index == 0 && st.queue_len > 0;
                 st.cancel(index);
+                if cancelled_front && st.has(flags::NAV) {
+                    cmd::stop(host, actor);
+                    st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+                }
             }
         }
         Command::Clear => {
             st.clear_all();
+            if st.has(flags::NAV) {
+                cmd::stop(host, actor);
+                st.set(flags::NAV | flags::MOVED, false);
+            }
             st.set(
                 flags::FORCE_JUMP_PENDING | flags::FORCE_JUMP_TRIED | flags::TARGET_ALIVE,
                 false,
@@ -198,7 +219,17 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
             st.set(flags::FORCE_JUMP_PENDING, false);
             st.move_to(point_dm);
         }
-        Command::Target(target) => choose_target(host, actor, target, st),
+        Command::Target(target) => {
+            if st.target != target {
+                let had_nav = st.has(flags::NAV);
+                let dropped_auto = st.drop_auto();
+                if had_nav && (dropped_auto || st.queue_len == 0) {
+                    cmd::stop(host, actor);
+                    st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+                }
+            }
+            choose_target(host, actor, target, st);
+        }
         Command::Item {
             kind,
             free,
@@ -249,7 +280,7 @@ fn use_item(
     if free
         && !st.has(flags::FREE_ITEM_USED)
         && let Some(item) = host.find_consumable(actor, item_kind, item_id)
-        && crate::rounds::trigger_consumable(host, now, actor, target, item, st) == 0
+        && crate::rounds::trigger_instant_consumable(host, now, actor, target, item, st) == 0
     {
         st.set(flags::FREE_ITEM_USED, true);
         return;

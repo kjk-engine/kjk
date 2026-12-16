@@ -184,6 +184,7 @@ impl Key {
 fn holster(
     actions: Option<Res<crate::pad::Actions>>,
     bar_use: Option<Res<crate::hud_api::BarUse>>,
+    mode_caps: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     taken: Busy,
     (outgoing, aim, time): (
         Option<ResMut<Outgoing>>,
@@ -193,6 +194,20 @@ fn holster(
     mut low: ResMut<LowReady>,
     (presented, own): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
 ) {
+    if mode_caps
+        .as_deref()
+        .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::COMBAT_ACTION))
+    {
+        low.on = false;
+        low.drawing_s = 0.0;
+        low.key = Key::default();
+        LOWERED_BY_ITSELF_MS.store(NEVER, Ordering::Relaxed);
+        RAISED_MS.store(NEVER, Ordering::Relaxed);
+        if let Some(mut aim) = aim {
+            aim.1 &= !sim::holds::LOWERED;
+        }
+        return;
+    }
     let busy = busy(taken);
     // Whether the own character's weapon is away now, as the newest shown
     // world has it. With no character of the player's, it counts as away.

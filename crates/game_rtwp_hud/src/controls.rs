@@ -144,7 +144,7 @@ fn handle_pointer(
     {
         return;
     }
-    if cursor_pick::hostile(&pick) && pick.entity_id == input.target_entity {
+    if cursor_pick::marked_hostile(&pick) && pick.entity_id == input.target_entity {
         st.soft_target = pick.entity_id;
         let action = ClassicAction::attack(pick.entity_id);
         send(action.input_name(), action.encode_payload());

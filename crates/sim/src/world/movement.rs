@@ -707,13 +707,29 @@ pub(super) fn move_actors(
                 .iter()
                 .any(|strike| strike.by.0 == id.0.0);
         let restricted = scripts.state.party.restrict || screen_blacked_out(&module, clock.time_ms);
+        let classic_combat = modes.replaced_now(crate::hooks::ModeCaps::COMBAT_ACTION, held);
+        // Classic combat follows the combat state rather than manual real-time
+        // draw or holster overrides. Heal any stale manual sheath on running
+        // steps after a mode switch or save load, leaving scripted overrides
+        // and restricted suit holstering alone.
+        if classic_combat
+            && !restricted
+            && modes.transitions.is_empty()
+            && matches!(
+                fighting.0.sheath,
+                Sheath::Drawn | Sheath::Holstered | Sheath::Holstering
+            )
+        {
+            fighting.0.sheath = Sheath::Fight;
+        }
         // Its seat's draw or holster key puts its weapon away when it is out
         // (`Sheath::Holstering`) and draws it when it is away
         // (`Sheath::Drawn`). Its weapon step plays either. The key draws
         // nothing in a conversation or in the player restrict mode, nor when
         // it put a readied grenade away (`ready_grenades`).
         let mut drew = false;
-        if let Some(seat) = seat
+        if !classic_combat
+            && let Some(seat) = seat
             && fighting.0.alive()
             && !grenade_keys.0.contains(&id.0)
             && inputs.0.actions().contains(&(seat.0, Action::Holster))
@@ -1281,7 +1297,7 @@ pub(super) fn move_actors(
             fighter: &mut fighting.0,
             kit: &kit,
             player: avatar.is_some() || (rules.duel() && leads.is_some()),
-            keyed: seat.is_some(),
+            keyed: seat.is_some() && !classic_combat,
             others: &others,
             is_hostile: &is_hostile,
             rng: &mut rolls,

@@ -64,10 +64,10 @@ const FORCE_LEAP_EXCHANGE_MS: u16 = 1_500;
 const FORCE_LEAP_HIT_MS: u16 = 100;
 
 pub use sim_world::ground_nav::{
-    ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_DEFLECTED,
-    FacingGoalEntry, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS, MAX_REPLICATED_EXCHANGES,
-    NavGoalEntry, WeaponGripStyle, classify_exchange_kind, creature_model, opt_sim_id,
-    walks_or_runs_motion,
+    ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_CLOSE_THROW,
+    EXCHANGE_FLAG_DEFLECTED, FacingGoalEntry, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS,
+    MAX_REPLICATED_EXCHANGES, NavGoalEntry, WeaponGripStyle, classify_exchange_kind,
+    creature_model, opt_sim_id, walks_or_runs_motion,
 };
 
 /// Hard cap on active `ForceLeap` arcs stored in snapshots.
