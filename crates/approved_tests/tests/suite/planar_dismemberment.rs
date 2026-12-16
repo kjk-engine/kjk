@@ -13,6 +13,8 @@ use fmt_odyssey::mdl::Model;
 use glam::{Mat4, Quat, Vec3};
 use ragdoll::slice::{MeshData, Side, SliceArgs, SlicePlane, slice_mesh};
 use ragdoll::{Frame, Material, Solid, Template, World};
+
+use crate::planar_dismemberment_pieces::{Tally, cut_and_check, model_body, sweep};
 use vfs::resolver::{Resolver, TextureQuality};
 
 /// Builds a closed cylinder centered on the Z axis (`z in [z0, z1]`, radius `r`),
@@ -661,10 +663,18 @@ fn ragdoll_world_vertical_overhead_cleave_splits_spine_laterally() {
 /// slices real KOTOR 1 & KOTOR 2 creature/humanoid/droid models across waist,
 /// diagonal chest, and neck planes, asserting 0 panics, finite geometry, valid
 /// closed caps, and reporting per-cut timing statistics.
+///
+/// Every character model that a ragdoll fits is also cut as the game cuts
+/// it, by those three planes and by a sweep of 24 more, with its skinned and
+/// rigid meshes and the head and body halves that `split_mixed_head_mesh`
+/// makes. Every piece must pass the checks of `planar_dismemberment_pieces`.
 #[test]
 fn creature_model_census_if_installed() {
     approved_tests::init_stage_plugins();
     let disc = discovery();
+    let mut census = Tally::default();
+    let mut fitted_models = 0usize;
+    let mut failing_models: Vec<String> = Vec::new();
     let mut tested_models = 0usize;
     let mut total_slices = 0usize;
     let mut total_caps = 0usize;
@@ -691,7 +701,7 @@ fn creature_model_census_if_installed() {
                     || low.starts_with("n_")
                     || low.starts_with("pm")
                     || low.starts_with("pf");
-                if !is_char || models.contains_key(&low) || models.len() >= 80 {
+                if !is_char || models.contains_key(&low) {
                     continue;
                 }
                 let Ok(mdl) = loc.read() else {
@@ -715,17 +725,18 @@ fn creature_model_census_if_installed() {
             if ir.meshes.is_empty() {
                 continue;
             }
-            // Compute model Z-bounds across all meshes to place waist, diagonal chest, and neck planes.
-            let mut z_min = f32::INFINITY;
-            let mut z_max = f32::NEG_INFINITY;
+            // Compute model bounds across all meshes to place waist, diagonal chest, and neck planes.
+            let mut low_corner = Vec3::splat(f32::INFINITY);
+            let mut high_corner = Vec3::splat(f32::NEG_INFINITY);
             for mesh in &ir.meshes {
                 let nw = mat4_from_odyssey(ir.nodes[mesh.node].world);
                 for &p in &mesh.positions {
                     let wp = nw.transform_point3(Vec3::from_array(p));
-                    z_min = z_min.min(wp.z);
-                    z_max = z_max.max(wp.z);
+                    low_corner = low_corner.min(wp);
+                    high_corner = high_corner.max(wp);
                 }
             }
+            let (z_min, z_max) = (low_corner.z, high_corner.z);
             let height = z_max - z_min;
             if !height.is_finite() || height < 0.25 {
                 continue;
@@ -745,6 +756,27 @@ fn creature_model_census_if_installed() {
                 SlicePlane::new(Vec3::new(0.0, 0.0, z_min + height * 0.84), Vec3::Z),
             ];
 
+            if let Some(body) = model_body(name, &ir) {
+                let middle = (low_corner + high_corner) * 0.5;
+                let points: Vec<Vec3> = [0.3, 0.52, 0.62, 0.84]
+                    .iter()
+                    .map(|f| middle.with_z(z_min + height * f))
+                    .collect();
+                let mut tally = Tally::default();
+                for plane in planes.iter().copied().chain(sweep(&points, 6)) {
+                    cut_and_check(&body, plane, &mut tally);
+                }
+                fitted_models += 1;
+                if tally.failures() > 0 {
+                    let counts: Vec<usize> = tally.checks.iter().map(|c| c.pieces).collect();
+                    failing_models.push(format!("{}:{name} {counts:?}", game.key()));
+                }
+                census.add(&tally);
+            }
+            // The cap checks below sample the first 80 models of each game.
+            if game_models > 80 {
+                continue;
+            }
             for plane in planes {
                 let t0 = Instant::now();
                 let mut model_straddled = false;
@@ -879,6 +911,21 @@ fn creature_model_census_if_installed() {
         );
     }
 
+    if fitted_models > 0 {
+        println!(
+            "census checks: {fitted_models} models with a ragdoll, {} with failures",
+            failing_models.len()
+        );
+        for line in failing_models.iter().take(60) {
+            println!("  {line}");
+        }
+        census.print("census checks");
+        assert_eq!(
+            census.failures(),
+            0,
+            "cut pieces of real models stretch (see the counts above)"
+        );
+    }
     if tested_models > 0 {
         let avg_ms = total_ms / total_slices.max(1) as f64;
         println!(
