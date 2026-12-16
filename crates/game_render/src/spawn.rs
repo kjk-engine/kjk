@@ -562,7 +562,14 @@ impl SmallTex {
     }
 }
 
-/// Builds per-triangle local-space surface metadata (`RayTriLocal`) for a room mesh part.
+/// Fewest triangles of a slice that `build_ray_tris` gives a thread. A mesh
+/// of fewer than twice as many stays on the calling thread.
+const RAY_TRIS_SLICE: usize = 4096;
+
+/// Builds per-triangle local-space surface metadata (`RayTriLocal`) for a
+/// room mesh part. Each triangle's record depends on that triangle alone, so
+/// the triangles are worked in slices on several threads
+/// (`session::par_slices`).
 #[allow(clippy::too_many_arguments)]
 fn build_ray_tris(
     positions: &[[f32; 3]],
@@ -574,14 +581,57 @@ fn build_ray_tris(
     diffuse: [f32; 3],
     lamp_texels: bool,
 ) -> Vec<crate::ray_structures::RayTriLocal> {
+    let mesh = (positions, uv1, xform, tex);
+    let light = (self_illum, diffuse, lamp_texels);
+    build_ray_tris_cut(mesh, light, indices, RAY_TRIS_SLICE).0
+}
+
+/// A mesh part as `build_ray_tris_cut` reads it: its positions, its second
+/// texture coordinates, its node's transform and its small texture.
+type RayTriMesh<'a> = (&'a [[f32; 3]], &'a [[f32; 2]], Mat4, Option<&'a SmallTex>);
+
+/// `build_ray_tris` with slices of at least `min` triangles. It also gives
+/// how many slices were worked.
+fn build_ray_tris_cut(
+    (positions, uv1, xform, tex): RayTriMesh<'_>,
+    (self_illum, diffuse, lamp_texels): ([f32; 3], [f32; 3], bool),
+    indices: &[u32],
+    min: usize,
+) -> (Vec<crate::ray_structures::RayTriLocal>, usize) {
+    let slices = std::sync::atomic::AtomicUsize::new(0);
+    let records = session::par_slices(indices.as_chunks::<3>().0, min, |triangles| {
+        slices.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ray_tris_of(
+            positions,
+            uv1,
+            triangles,
+            xform,
+            tex,
+            (self_illum, diffuse),
+            lamp_texels,
+        )
+    });
+    (records, slices.into_inner())
+}
+
+/// `build_ray_tris` over `triangles` on the calling thread.
+fn ray_tris_of(
+    positions: &[[f32; 3]],
+    uv1: &[[f32; 2]],
+    triangles: &[[u32; 3]],
+    xform: Mat4,
+    tex: Option<&SmallTex>,
+    (self_illum, diffuse): ([f32; 3], [f32; 3]),
+    lamp_texels: bool,
+) -> Vec<crate::ray_structures::RayTriLocal> {
     let glow_lin = [
         self_illum[0].max(0.0).powf(2.2),
         self_illum[1].max(0.0).powf(2.2),
         self_illum[2].max(0.0).powf(2.2),
     ];
     let has_glow = glow_lin[0].max(glow_lin[1]).max(glow_lin[2]) > 0.005;
-    let mut out = Vec::with_capacity(indices.len() / 3);
-    for &[a, b, c] in indices.as_chunks::<3>().0 {
+    let mut out = Vec::with_capacity(triangles.len());
+    for &[a, b, c] in triangles {
         let (Some(pa), Some(pb), Some(pc)) = (
             positions.get(a as usize),
             positions.get(b as usize),
@@ -769,6 +819,18 @@ fn node_rest_transforms(nodes: &[asset_odyssey::model::NodeIr]) -> Vec<Mat4> {
         .collect()
 }
 
+/// The attributes a mesh's key reads, each with the id the key holds for
+/// it. The key also reads the indices.
+const KEY_ATTRIBUTES: [(u8, bevy::mesh::MeshVertexAttribute); 7] = [
+    (0, Mesh::ATTRIBUTE_POSITION),
+    (1, Mesh::ATTRIBUTE_NORMAL),
+    (2, Mesh::ATTRIBUTE_UV_0),
+    (3, Mesh::ATTRIBUTE_UV_1),
+    (4, Mesh::ATTRIBUTE_COLOR),
+    (5, Mesh::ATTRIBUTE_JOINT_INDEX),
+    (6, Mesh::ATTRIBUTE_JOINT_WEIGHT),
+];
+
 fn mesh_cache_key(
     mesh: &Mesh,
     usage: RenderAssetUsages,
@@ -779,15 +841,9 @@ fn mesh_cache_key(
     let mut flags =
         (usage.bits() & 0x0f) | (u8::from(whole_skin) << 4) | (u8::from(split_head) << 5);
     let mut verts = 0u32;
-    for (id, attr) in [
-        (0u8, Mesh::ATTRIBUTE_POSITION),
-        (1u8, Mesh::ATTRIBUTE_NORMAL),
-        (2u8, Mesh::ATTRIBUTE_UV_0),
-        (3u8, Mesh::ATTRIBUTE_UV_1),
-        (4u8, Mesh::ATTRIBUTE_COLOR),
-        (5u8, Mesh::ATTRIBUTE_JOINT_INDEX),
-        (6u8, Mesh::ATTRIBUTE_JOINT_WEIGHT),
-    ] {
+    let mut buffers: [&[u8]; KEY_ATTRIBUTES.len() + 1] = [&[]; KEY_ATTRIBUTES.len() + 1];
+    let mut count = 0;
+    for (id, attr) in KEY_ATTRIBUTES {
         if let Some(values) = mesh.attribute(attr) {
             if id == 1 {
                 flags |= 1 << 6;
@@ -798,7 +854,8 @@ fn mesh_cache_key(
             hasher.update(&[id]);
             let bytes = values.get_bytes();
             hasher.update(&(bytes.len() as u64).to_le_bytes());
-            hasher.update(bytes);
+            buffers[count] = bytes;
+            count += 1;
             if id == 0 {
                 verts = values.len() as u32;
             }
@@ -807,15 +864,18 @@ fn mesh_cache_key(
     let mut indices = 0u32;
     if let Some(idx) = mesh.indices() {
         indices = idx.len() as u32;
-        // One update for the whole buffer: blake3 is slow fed four bytes at a time.
-        let (width, bytes): (u8, Vec<u8>) = match idx {
-            Indices::U16(v) => (16, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
-            Indices::U32(v) => (32, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+        let width: u8 = match idx {
+            Indices::U16(_) => 16,
+            Indices::U32(_) => 32,
         };
         hasher.update(&[width]);
         hasher.update(&(indices as u64).to_le_bytes());
-        hasher.update(&bytes);
+        if let Some(bytes) = mesh.get_index_buffer_bytes() {
+            buffers[count] = bytes;
+            count += 1;
+        }
     }
+    hash_buffers(&mut hasher, &buffers[..count]);
     let full = hasher.finalize();
     let mut digest = [0u8; 16];
     digest.copy_from_slice(&full.as_bytes()[..16]);
@@ -824,6 +884,51 @@ fn mesh_cache_key(
         verts,
         indices,
         flags,
+    }
+}
+
+/// Bytes of mesh data that `hash_buffers` hashes as one piece on a thread.
+const HASH_PIECE: usize = 1 << 20;
+
+/// Feeds the contents of `buffers` to `hasher`. It first feeds the number
+/// of buffers and each buffer's length, then one byte for the way it hashes
+/// them. When the buffers hold two pieces of `HASH_PIECE` bytes or less,
+/// their bytes are fed as they are (byte 0). Otherwise each buffer is cut
+/// in pieces of `HASH_PIECE` bytes, the pieces are hashed on several
+/// threads, and their hashes are fed in their order (byte 1). The way and
+/// the cut depend only on the lengths, which are fed first, so equal
+/// buffers always give equal hashes, and the number of threads changes
+/// nothing. A room of baked rock walls holds tens of megabytes of mesh
+/// data.
+fn hash_buffers(hasher: &mut blake3::Hasher, buffers: &[&[u8]]) {
+    hash_buffers_cut(hasher, buffers, HASH_PIECE);
+}
+
+/// `hash_buffers` with pieces of `piece` bytes.
+fn hash_buffers_cut(hasher: &mut blake3::Hasher, buffers: &[&[u8]], piece: usize) {
+    hasher.update(&(buffers.len() as u64).to_le_bytes());
+    for buffer in buffers {
+        hasher.update(&(buffer.len() as u64).to_le_bytes());
+    }
+    let total: usize = buffers.iter().map(|buffer| buffer.len()).sum();
+    if total <= 2 * piece {
+        hasher.update(&[0]);
+        for buffer in buffers {
+            hasher.update(buffer);
+        }
+        return;
+    }
+    hasher.update(&[1]);
+    let pieces: Vec<&[u8]> = (buffers.iter())
+        .flat_map(|buffer| buffer.chunks(piece))
+        .collect();
+    let hashes = session::par_slices(&pieces, 1, |pieces| {
+        (pieces.iter())
+            .map(|piece| *blake3::hash(piece).as_bytes())
+            .collect()
+    });
+    for hash in &hashes {
+        hasher.update(hash);
     }
 }
 
@@ -4742,6 +4847,14 @@ pub fn visual_probes() -> sim::probe::Checks {
             "mesh cache shares one mesh among identical placeables",
             mesh_cache_dedup_probe(),
         ),
+        (
+            "ray records made in slices on several threads equal those made whole",
+            ray_tris_slices_probe(),
+        ),
+        (
+            "mesh data hashed in pieces gives one key to equal meshes and another to a mesh with one vertex moved",
+            mesh_key_pieces_probe(),
+        ),
     ]
 }
 
@@ -6084,6 +6197,178 @@ fn stunt_node_unmerged_probe() -> Result<String, String> {
     sim::probe::check(
         draws == 1 && meshes == 2,
         format!("prop_merged_draws={draws} meshes={meshes}"),
+    )
+}
+
+/// A probe mesh part: its positions, its second texture coordinates and
+/// its triangles.
+#[cfg(feature = "probes")]
+type ProbeGrid = (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<[u32; 3]>);
+
+/// A grid of `side` by `side` quads, two triangles each, with a texture
+/// coordinate of the second set at every vertex. The last triangle names a
+/// vertex that does not exist, which gets the grey record.
+#[cfg(feature = "probes")]
+fn ray_tris_probe_grid(side: u32) -> ProbeGrid {
+    let mut positions = Vec::new();
+    let mut uv1 = Vec::new();
+    for y in 0..=side {
+        for x in 0..=side {
+            let (fx, fy) = (x as f32, y as f32);
+            positions.push([fx, fy, (fx * 0.37 + fy * 0.11).sin()]);
+            uv1.push([fx / side as f32, fy / side as f32]);
+        }
+    }
+    let row = side + 1;
+    let mut triangles = Vec::new();
+    for y in 0..side {
+        for x in 0..side {
+            let a = y * row + x;
+            triangles.push([a, a + 1, a + row]);
+            triangles.push([a + 1, a + row + 1, a + row]);
+        }
+    }
+    triangles.push([0, 1, row * row + 5]);
+    (positions, uv1, triangles)
+}
+
+/// The ray records of a mesh part, made by `build_ray_tris`' own code in at
+/// least two slices of at least 16 triangles on several threads, equal to
+/// the bit those made whole on one thread. A second mesh of 8,193 triangles,
+/// more than twice `RAY_TRIS_SLICE`, goes through `build_ray_tris` itself,
+/// with two trailing indices that make no triangle, and its records equal
+/// those made whole too. Every field of a record is compared. A record that depended on its
+/// triangle's place in the whole mesh would differ here. The mesh has a
+/// small texture of 4 by 4 texels, as a room surface with a texture
+/// does, so the texture's path runs. On a machine whose threads give no
+/// second slice, nothing is cut, and the probe fails and says so.
+#[cfg(feature = "probes")]
+fn ray_tris_slices_probe() -> Result<String, String> {
+    use crate::ray_structures::RayTriLocal;
+    let xform = Mat4::from_rotation_y(0.7) * Mat4::from_translation(Vec3::new(1.0, -2.0, 3.0));
+    let tex = SmallTex {
+        width: 4,
+        height: 4,
+        rgba: (0..64u32).map(|i| (i * 37 % 256) as u8).collect(),
+    };
+    let (self_illum, diffuse) = ([0.6, 0.3, 0.1], [0.8, 0.7, 0.5]);
+    let whole_of = |positions: &[[f32; 3]], uv1: &[[f32; 2]], triangles: &[[u32; 3]]| {
+        let lights = (self_illum, diffuse);
+        ray_tris_of(positions, uv1, triangles, xform, Some(&tex), lights, true)
+    };
+    let bits = |record: &RayTriLocal| {
+        let RayTriLocal {
+            albedo_flags,
+            emissive_rgb9e5,
+            local_normal,
+        } = *record;
+        (
+            albedo_flags,
+            emissive_rgb9e5,
+            local_normal.map(f32::to_bits),
+        )
+    };
+    let differ = |a: &[RayTriLocal], b: &[RayTriLocal]| {
+        (a.iter().zip(b))
+            .filter(|(a, b)| bits(a) != bits(b))
+            .count()
+    };
+    // Slices of at least 16 triangles, through build_ray_tris' own code.
+    let (positions, uv1, triangles) = ray_tris_probe_grid(24);
+    let indices: Vec<u32> = triangles.iter().flatten().copied().collect();
+    let whole = whole_of(&positions, &uv1, &triangles);
+    let mesh = (positions.as_slice(), uv1.as_slice(), xform, Some(&tex));
+    let (sliced, slices) = build_ray_tris_cut(mesh, (self_illum, diffuse, true), &indices, 16);
+    if slices < 2 {
+        return Err(format!(
+            "nothing was cut: this machine gave {slices} slice, so the records were not made on several threads"
+        ));
+    }
+    let small_differ = differ(&whole, &sliced);
+    // build_ray_tris itself, on more than twice RAY_TRIS_SLICE triangles,
+    // with two trailing indices that make no triangle.
+    let (positions, uv1, triangles) = ray_tris_probe_grid(64);
+    let mut indices: Vec<u32> = triangles.iter().flatten().copied().collect();
+    indices.extend([0, 1]);
+    let big_whole = whole_of(&positions, &uv1, &triangles);
+    let big = build_ray_tris(
+        &positions,
+        &uv1,
+        &indices,
+        xform,
+        Some(&tex),
+        self_illum,
+        diffuse,
+        true,
+    );
+    let big_differ = differ(&big_whole, &big);
+    sim::probe::check(
+        whole.len() == sliced.len()
+            && small_differ == 0
+            && triangles.len() >= 2 * RAY_TRIS_SLICE
+            && big.len() == triangles.len()
+            && big_differ == 0,
+        format!(
+            "small: triangles={} slices={slices} differ={small_differ}; big: triangles={} records={} differ={big_differ}",
+            whole.len(),
+            triangles.len(),
+            big.len()
+        ),
+    )
+}
+
+/// Mesh data hashed in pieces of 256 bytes on several threads gives the
+/// hash that the same pieces give when they are hashed one after another on
+/// one thread. The probe writes that one-thread stream out by hand (the
+/// number of buffers, their lengths, byte 1, the pieces' hashes), so it pins
+/// the format of `hash_buffers_cut` on purpose: a change of that format must
+/// change this probe too. Two copies of one mesh of more than 2 MB get one
+/// key, and a mesh that differs from them by one vertex gets another.
+#[cfg(feature = "probes")]
+fn mesh_key_pieces_probe() -> Result<String, String> {
+    let first: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let second: Vec<u8> = (0..1300u32).map(|i| (i * 13 % 239) as u8).collect();
+    let buffers: [&[u8]; 2] = [&first, &second];
+    let mut cut = blake3::Hasher::new();
+    hash_buffers_cut(&mut cut, &buffers, 256);
+    let mut one_thread = blake3::Hasher::new();
+    one_thread.update(&(buffers.len() as u64).to_le_bytes());
+    for buffer in buffers {
+        one_thread.update(&(buffer.len() as u64).to_le_bytes());
+    }
+    one_thread.update(&[1]);
+    for buffer in buffers {
+        for piece in buffer.chunks(256) {
+            one_thread.update(blake3::hash(piece).as_bytes());
+        }
+    }
+    let pieces_equal = cut.finalize() == one_thread.finalize();
+    let mesh = |moved: f32| {
+        let positions: Vec<[f32; 3]> = (0..200_000u32)
+            .map(|i| {
+                [
+                    i as f32,
+                    (i % 97) as f32,
+                    if i == 1234 { moved } else { 0.0 },
+                ]
+            })
+            .collect();
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_indices(Indices::U32((0..199_998u32).collect()));
+        mesh_cache_key(&mesh, RenderAssetUsages::default(), false, false)
+    };
+    let (a, b, c) = (mesh(0.0), mesh(0.0), mesh(0.5));
+    sim::probe::check(
+        pieces_equal && a == b && a != c,
+        format!(
+            "pieces_equal={pieces_equal} copies_share={} moved_differs={}",
+            a == b,
+            a != c
+        ),
     )
 }
 
