@@ -24,10 +24,12 @@ use ui::vm::{Bar, DuelBars, OverheadView};
 
 use kjk_game::hud_api::{
     ActionDuelBar, ActiveModeCapabilities, Body, BodyHeads, BodyHeights, BodyRoots, DuelOptions,
-    HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, SHELL_PUSH_M as PUSH_M, SWAY,
-    SceneCamera, SceneSwap, ShellBodies as Bodies, ShellMaterial, ShellMeshes, ShellParams,
-    Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, follow_shells, game_to_bevy, gauges,
-    hostility, hud_installed, me as own_me, sheet as cast_sheet, weapon as cast_weapon,
+    HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, SWAY, SceneCamera, SceneSwap,
+    Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, game_to_bevy, gauges, hostility,
+    hud_installed, me as own_me, sheet as cast_sheet, weapon as cast_weapon,
+};
+use kjk_game::shell::{
+    Bodies, PUSH_M, ShellMaterial, ShellMeshes, ShellParams, follow as follow_shells,
 };
 
 /// The Stamina bar's colours, from few points to many (`hud::GAUGE_BANDS`

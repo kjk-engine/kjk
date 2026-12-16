@@ -199,10 +199,6 @@ pub use crate::settings::KeyMap;
 pub use crate::settings::{
     Action as KeyAction, Applied as SettingsApplied, BAR, DuelOptions, MouseFeel, PAD_BAR,
 };
-pub use crate::shell::{
-    Bodies as ShellBodies, PUSH_M as SHELL_PUSH_M, ShellMaterial, ShellMeshes, ShellParams,
-    follow as follow_shells,
-};
 pub use crate::shots::{OwnFire, ReticleInput};
 #[cfg(feature = "probes")]
 pub use crate::sim_host::{Controls, Look, player_command};

@@ -316,7 +316,7 @@ pub mod shader_data;
 pub mod shadow_tiles;
 pub mod shadows;
 pub mod sharpen;
-mod shell;
+pub mod shell;
 pub mod shot_fx;
 pub mod shots;
 mod sim_blades;
