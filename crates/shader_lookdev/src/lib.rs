@@ -54,9 +54,9 @@ pub use main_shader::{Lookdev, NumberTable, SoftSwitch};
 /// process has its own.
 #[derive(Default)]
 pub struct Rewriter {
-    settings: RwLock<Option<Arc<Lookdev>>>,
-    /// Counts the calls of [`Rewriter::set`].
-    settings_set: std::sync::atomic::AtomicU64,
+    /// The settings, and how many times [`Rewriter::set`] was called, which
+    /// are read together.
+    settings: RwLock<(u64, Option<Arc<Lookdev>>)>,
     /// The texts already rewritten, by module, source and features.
     rewritten: Mutex<HashMap<u64, Option<Arc<str>>>>,
     table: Mutex<Table>,
@@ -76,19 +76,26 @@ impl Rewriter {
     /// Variants linked before keep their text: the program queues again
     /// what should change.
     pub fn set(&self, lookdev: Option<Lookdev>) {
-        *self
-            .settings
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = lookdev.map(Arc::new);
-        // A rewrite that started before keeps its old key, so it cannot
-        // leave its text in the cache for the new settings.
-        self.settings_set
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        {
+            let mut settings = self
+                .settings
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            // A rewrite that started before keeps the count it read in its
+            // key, so it cannot leave its text in the cache for the new
+            // settings.
+            *settings = (settings.0 + 1, lookdev.map(Arc::new));
+        }
         lock(&self.rewritten).clear();
     }
 
     /// The look-dev rewrites in force.
     pub fn get(&self) -> Option<Arc<Lookdev>> {
+        self.settings_read().1
+    }
+
+    /// The count of [`Rewriter::set`] calls and the settings, read at once.
+    fn settings_read(&self) -> (u64, Option<Arc<Lookdev>>) {
         self.settings
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -102,18 +109,33 @@ impl Rewriter {
     /// A number that changes whenever a link of the same text with the
     /// same features would give another text: when the settings change, or
     /// when a function is armed or moves in the table. A cache of linked
-    /// texts keyed by sources and features must add it to its key.
+    /// texts keyed by sources and features must add it to its key. It is
+    /// made from the settings and the armed functions themselves, with a
+    /// hash whose result never changes, so a cache kept on disk between
+    /// runs can use it.
     pub fn fingerprint(&self) -> u64 {
-        let mut hasher = std::hash::DefaultHasher::new();
-        self.settings_set
-            .load(std::sync::atomic::Ordering::Relaxed)
-            .hash(&mut hasher);
+        let mut hasher = Fnv::default();
+        self.get().hash(&mut hasher);
         self.table(|table| {
             let mut armed: Vec<_> = table.armed.iter().collect();
             armed.sort();
             armed.hash(&mut hasher);
         });
         hasher.finish()
+    }
+
+    /// The armed functions of `module`, by key, with their places.
+    fn armed_in(&self, module: &str) -> Vec<(String, (usize, usize))> {
+        let mut armed: Vec<_> = self.table(|table| {
+            table
+                .armed
+                .iter()
+                .filter(|((armed_in, _), _)| armed_in == module)
+                .map(|((_, key), place)| (key.clone(), *place))
+                .collect()
+        });
+        armed.sort();
+        armed
     }
 
     /// Where the numbers of the armed function `function` of `module` are
@@ -137,22 +159,24 @@ impl Rewriter {
         source: &str,
         features: &Features,
     ) -> Result<Option<Arc<str>>, String> {
-        let Some(lookdev) = self.get() else {
+        // What the text is made from is read once, and the key is made of
+        // what was read: a link that runs while the settings or the table
+        // change keeps a key of its own, and never leaves a text under the
+        // key of the new state.
+        let (set, Some(lookdev)) = self.settings_read() else {
             return Ok(None);
         };
         if root.to_string() != lookdev.root {
             return Ok(None);
         }
         let module = module.to_string();
-        let generation = self.table(|table| table.generation);
+        let armed = self.armed_in(&module);
         let key = {
             let mut hasher = std::hash::DefaultHasher::new();
             module.hash(&mut hasher);
             source.hash(&mut hasher);
-            generation.hash(&mut hasher);
-            self.settings_set
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .hash(&mut hasher);
+            armed.hash(&mut hasher);
+            set.hash(&mut hasher);
             // Only the switches the text names, and those the rewrite needs to
             // read its tests, change what it gives: the variants of one edit
             // that differ in other switches share a text.
@@ -186,7 +210,7 @@ impl Rewriter {
             .numbers
             .as_ref()
             .filter(|numbers| features.flags.get(&numbers.when) == Some(&Feature::Enable))
-            .and_then(|numbers| self.read_numbers(source, &module, &lookdev.home, numbers));
+            .and_then(|numbers| read_numbers(source, &module, &armed, &lookdev.home, numbers));
         let text = match &read {
             Some(read) => {
                 Some(soften(read, &module, &lookdev, features)?.unwrap_or_else(|| read.clone()))
@@ -232,20 +256,16 @@ impl Rewriter {
             {
                 table.values[at..at + values.len()].copy_from_slice(values);
                 table.armed.insert(key, (at, values.len()));
-                table.generation += 1;
                 table.changed = true;
                 return true;
             }
             let at = table.values.len();
             if at + values.len() > room {
-                if table.armed.remove(&key).is_some() {
-                    table.generation += 1;
-                }
+                table.armed.remove(&key);
                 return false;
             }
             table.values.extend_from_slice(values);
             table.armed.insert(key, (at, values.len()));
-            table.generation += 1;
             table.changed = true;
             true
         })
@@ -320,54 +340,6 @@ impl Rewriter {
             "// armed at {at}, {len} numbers\n{}",
             masked(source, node, &numbers)
         ))
-    }
-
-    /// `source` with the numbers of its armed functions read from the table,
-    /// or `None` when `module` has no armed function. A function whose count of
-    /// numbers is not the one it was armed with keeps its numbers: the program
-    /// arms it again before the next link.
-    fn read_numbers(
-        &self,
-        source: &str,
-        module: &str,
-        home: &str,
-        numbers: &NumberTable,
-    ) -> Option<String> {
-        let armed: HashMap<String, (usize, usize)> = self.table(|table| {
-            table
-                .armed
-                .iter()
-                .filter(|((armed_in, _), _)| armed_in == module)
-                .map(|((_, key), place)| (key.clone(), *place))
-                .collect()
-        });
-        if armed.is_empty() {
-            return None;
-        }
-        let unit: TranslationUnit = source.parse().ok()?;
-        let array = if module == home {
-            numbers.array.replace(&format!("{home}::"), "")
-        } else {
-            numbers.array.clone()
-        };
-        let mut edits = Vec::new();
-        for_functions(&unit.global_declarations, &mut |key, _, function| {
-            let Some(&(at, len)) = armed.get(&key) else {
-                return;
-            };
-            let spans = numbers_in(function);
-            if spans.len() != len {
-                return;
-            }
-            for (index, (span, _)) in spans.iter().enumerate() {
-                edits.push(Edit {
-                    start: span.start,
-                    end: span.end,
-                    text: format!("{array}[{}]", numbers.first + at + index),
-                });
-            }
-        });
-        (!edits.is_empty()).then(|| apply(source, edits))
     }
 }
 
@@ -1652,10 +1624,70 @@ struct Table {
     /// it has, by module and function key ([`FunctionNumbers::key`]).
     armed: HashMap<(String, String), (usize, usize)>,
     values: Vec<f32>,
-    /// Counts the armings, which change the rewritten texts.
-    generation: u64,
     /// Whether `values` changed since [`Rewriter::take_table`].
     changed: bool,
+}
+
+/// `source` with the numbers of its armed functions read from the table,
+/// or `None` when `module` has no armed function. A function whose count of
+/// numbers is not the one it was armed with keeps its numbers: the program
+/// arms it again before the next link.
+fn read_numbers(
+    source: &str,
+    module: &str,
+    armed: &[(String, (usize, usize))],
+    home: &str,
+    numbers: &NumberTable,
+) -> Option<String> {
+    if armed.is_empty() {
+        return None;
+    }
+    let unit: TranslationUnit = source.parse().ok()?;
+    let array = if module == home {
+        numbers.array.replace(&format!("{home}::"), "")
+    } else {
+        numbers.array.clone()
+    };
+    let mut edits = Vec::new();
+    for_functions(&unit.global_declarations, &mut |key, _, function| {
+        let Some(&(_, (at, len))) = armed.iter().find(|(armed_key, _)| *armed_key == key) else {
+            return;
+        };
+        let spans = numbers_in(function);
+        if spans.len() != len {
+            return;
+        }
+        for (index, (span, _)) in spans.iter().enumerate() {
+            edits.push(Edit {
+                start: span.start,
+                end: span.end,
+                text: format!("{array}[{}]", numbers.first + at + index),
+            });
+        }
+    });
+    (!edits.is_empty()).then(|| apply(source, edits))
+}
+
+/// The 64-bit FNV-1a hash, whose result is the same in every run and with
+/// every toolchain.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
 }
 
 /// One function of a module, with its numbers.

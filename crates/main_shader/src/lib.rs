@@ -201,7 +201,7 @@ pub const fn names_spare_slot(source: &str) -> bool {
 
 /// The settings of the text rewrite that a look-dev build makes in each
 /// module of a link of the main shader (`shader_lookdev`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Lookdev {
     /// The module path of the shader whose links are rewritten, such as
     /// `kjk::odyssey`.
@@ -218,7 +218,7 @@ pub struct Lookdev {
 }
 
 /// Where the shader reads the numbers of the armed functions.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NumberTable {
     /// The WGSL array the numbers are read from, such as
     /// `kjk::odyssey_bindings::lookdev_values`.
@@ -233,7 +233,7 @@ pub struct NumberTable {
 }
 
 /// A soft switch and its run-time test.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SoftSwitch {
     /// The switch's name, as `@if` names it.
     pub name: String,
