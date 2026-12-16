@@ -197,7 +197,8 @@ impl Compiled {
             CachedPipelineState::Ok(_) => return,
             CachedPipelineState::Err(
                 ShaderCacheError::ShaderNotLoaded(_)
-                | ShaderCacheError::ShaderImportNotYetAvailable,
+                | ShaderCacheError::ShaderImportNotYetAvailable
+                | ShaderCacheError::LinkOvertaken,
             )
             | CachedPipelineState::Queued
             | CachedPipelineState::Creating(_) => {
@@ -1225,7 +1226,8 @@ fn watch(
         if waiting_set.contains(&n) && !stall.stuck.contains_key(&n) {
             match &pipeline.state {
                 CachedPipelineState::Ok(_) => {}
-                CachedPipelineState::Creating(_) => {
+                CachedPipelineState::Creating(_)
+                | CachedPipelineState::Err(ShaderCacheError::LinkOvertaken) => {
                     compiling = true;
                     pending.push(n);
                 }
