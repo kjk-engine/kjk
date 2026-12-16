@@ -833,6 +833,19 @@ fn spawn(
     }
 }
 
+/// A patch's components (`patch_bundle`). Its bounds (`.3`) also give a
+/// chunk its drawing range.
+type PatchBundle = (
+    (GrassOf, scene::RoomPart),
+    Mesh3d,
+    MeshMaterial3d<GrassMaterial>,
+    Aabb,
+    NoAutoAabb,
+    Transform,
+    Visibility,
+    kjk_game::warmup::WarmupMesh,
+);
+
 /// The components of one grass entity: its room, its mesh of `tufts`, its
 /// material, and its box grown by the sway (`bounds`). The box is marked
 /// `NoAutoAabb`, because Bevy would otherwise replace it with the mesh's own
@@ -846,16 +859,7 @@ fn patch_bundle(
     grass: &SceneGrass,
     visibility: Visibility,
     (meshes, material): (&mut Assets<Mesh>, &Handle<GrassMaterial>),
-) -> (
-    (GrassOf, scene::RoomPart),
-    Mesh3d,
-    MeshMaterial3d<GrassMaterial>,
-    Aabb,
-    NoAutoAabb,
-    Transform,
-    Visibility,
-    kjk_game::warmup::WarmupMesh,
-) {
+) -> PatchBundle {
     (
         (GrassOf(room), scene::RoomPart(room)),
         Mesh3d(meshes.add(patch_mesh(tufts, colors, grass.quad_size))),
