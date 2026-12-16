@@ -486,12 +486,12 @@ impl Link {
                         }
                         None => {
                             self.link_state.record_error(line);
-                            "redo takes scene, walls or materials".to_string()
+                            "redo takes scene, walls, materials or ground".to_string()
                         }
                     },
                     ["redo", ..] => {
                         self.link_state.record_error(line);
-                        "redo takes scene, walls or materials".to_string()
+                        "redo takes scene, walls, materials or ground".to_string()
                     }
                     // The watcher of the area's remaster files (`watch_area`).
                     ["watch", on @ ("on" | "off")] => {

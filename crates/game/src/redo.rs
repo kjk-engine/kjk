@@ -25,6 +25,13 @@
 //! spawned again, so the ray tracing structures stay as they are. The
 //! materials each entity was spawned with stay as well.
 //!
+//! `RedoKind::Ground` makes the area's ground again (`viewer::GroundJob`)
+//! on a thread of the compute pool, from its ground file as it is now, the
+//! rooms' walk faces and the plants standing now. The new ground is
+//! uploaded as `RedoKind::Materials` uploads, with nothing spawned again,
+//! unless its list of textures changed: the spawn reads that list, so the
+//! scene is then spawned again.
+//!
 //! A redo is finished on the first frame at which what it asked has run
 //! and, when the rays are traced (`ray_structures`), the rooms' merged ray
 //! tracing structures were built again after the spawn. Until then the
@@ -52,10 +59,17 @@ pub enum RedoKind {
     Walls,
     /// The area's shared shader data written again (`AreaUploads`).
     Materials,
+    /// The area's ground made again, then uploaded.
+    Ground,
 }
 
 /// Every kind, in a fixed order.
-pub const KINDS: [RedoKind; 3] = [RedoKind::Scene, RedoKind::Walls, RedoKind::Materials];
+pub const KINDS: [RedoKind; 4] = [
+    RedoKind::Scene,
+    RedoKind::Walls,
+    RedoKind::Materials,
+    RedoKind::Ground,
+];
 
 impl RedoKind {
     /// Its name, as the agent link's `redo` takes it and `Redos::report`
@@ -65,6 +79,7 @@ impl RedoKind {
             RedoKind::Scene => "scene",
             RedoKind::Walls => "walls",
             RedoKind::Materials => "materials",
+            RedoKind::Ground => "ground",
         }
     }
 
@@ -102,8 +117,17 @@ type Shaping = Task<Result<crate::wall_bake::WallShapes, String>>;
 /// when the area's mods have no rock file now, or why not.
 type Remaking = Task<Result<Option<crate::surface_walls::AreaWalls>, String>>;
 
+/// The area's ground made again on another thread, none when no mod has a
+/// ground file for it now, or why not.
+type Grounding = Task<Result<Option<Arc<crate::ground::AreaGround>>, String>>;
+
 /// How a running redo stands.
 enum Stage {
+    /// Making the ground again, for the area the scene drew then.
+    Grounding {
+        task: Grounding,
+        area: Weak<asset_odyssey::module::AreaIr>,
+    },
     /// Making the walls again from the rock's file, for the walls the
     /// scene held then.
     Remaking {
@@ -268,6 +292,28 @@ fn start(
                 ask_spawn(&mut redos, running, scene.as_mut());
             }
             RedoKind::Walls => walls.push(number),
+            RedoKind::Ground => {
+                let running = Running {
+                    kind,
+                    numbers: vec![number],
+                    started: Instant::now(),
+                    stage: Stage::Upload { frames: 0 },
+                };
+                let job = (scene.as_deref())
+                    .ok_or_else(|| "no area is loaded".to_string())
+                    .and_then(|scene| crate::viewer::GroundJob::new(&scene.0));
+                match job {
+                    Ok(job) => {
+                        let area = job.area();
+                        let task = AsyncComputeTaskPool::get().spawn(async move { job.run() });
+                        redos.running.push(Running {
+                            stage: Stage::Grounding { task, area },
+                            ..running
+                        });
+                    }
+                    Err(why) => redos.finish(&running, Some(why)),
+                }
+            }
             RedoKind::Materials => {
                 let mut running = Running {
                     kind,
@@ -438,6 +484,41 @@ fn follow(
                 });
                 match swapped {
                     Ok(()) => {
+                        uploads.0 += 1;
+                        running.stage = Stage::Upload { frames: 0 };
+                    }
+                    Err(why) => done.push((at, Some(why))),
+                }
+            }
+            Stage::Grounding { task, area } => {
+                let Some(made) = block_on(future::poll_once(task)) else {
+                    continue;
+                };
+                let swapped = made.and_then(|fresh| {
+                    let scene = scene.as_mut().ok_or("no area is loaded")?;
+                    let same = (scene.0.grass_source.as_ref()).is_some_and(|source| {
+                        std::ptr::eq(Arc::as_ptr(&source.area), area.as_ptr())
+                    });
+                    if !same {
+                        return Err(
+                            "the area was drawn again while its ground was made again".into()
+                        );
+                    }
+                    let textures = |ground: Option<&Arc<crate::ground::AreaGround>>| {
+                        ground.map(|g| g.ground.textures.clone())
+                    };
+                    let respawn = textures(scene.0.ground.as_ref()) != textures(fresh.as_ref());
+                    if respawn {
+                        // The spawn reads the ground's textures.
+                        scene.0.ground = fresh;
+                    } else {
+                        scene.bypass_change_detection().0.ground = fresh;
+                    }
+                    Ok(respawn)
+                });
+                match swapped {
+                    Ok(true) => spawn.push(at),
+                    Ok(false) => {
                         uploads.0 += 1;
                         running.stage = Stage::Upload { frames: 0 };
                     }

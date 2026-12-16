@@ -479,7 +479,8 @@ pub struct GrassPatch {
 #[derive(Clone)]
 pub struct GrassSource {
     resolver: Resolver,
-    area: Arc<asset_odyssey::module::AreaIr>,
+    /// A draw makes it anew, so it tells the scene drawn (`redo`).
+    pub(crate) area: Arc<asset_odyssey::module::AreaIr>,
 }
 
 /// A patch's tufts for the Ultra path's blades (`GrassPatch::blades`).
@@ -3966,6 +3967,65 @@ impl FloraJob {
             );
         }
         grass
+    }
+}
+
+/// The making of an area's ground again (`ground`, `redo`), which owns
+/// what it reads, so it can run on another thread while the scene keeps
+/// drawing. `new` takes it from the loaded scene, and `run` reads the
+/// ground file and makes the ground's mask from the rooms' walk faces and
+/// the plants standing now. The caller puts the result in
+/// `LoadedScene::ground`.
+pub struct GroundJob {
+    source: GrassSource,
+    area_data: Arc<crate::area_data::AreaData>,
+    plants: Vec<Vec2>,
+}
+
+impl GroundJob {
+    /// The job that makes `scene`'s ground again from its area data's ground
+    /// file. It reads the area through the scene's grass, so an area
+    /// without grass has none.
+    pub fn new(scene: &LoadedScene) -> Result<GroundJob, String> {
+        let source = scene.grass_source.clone().ok_or_else(|| {
+            format!(
+                "{} has no grass, which the ground is read through",
+                scene.name
+            )
+        })?;
+        let plants = (scene.grass.as_ref())
+            .and_then(|grass| {
+                let prepared = grass.prepared.as_ref()?;
+                Some(crate::grass::standing_plants(grass, &prepared.0))
+            })
+            .unwrap_or_default();
+        Ok(GroundJob {
+            source,
+            area_data: Arc::clone(&scene.area_data),
+            plants,
+        })
+    }
+
+    /// The area's grass's area, which a draw replaces: it tells whether
+    /// the scene the job was made from is still drawn.
+    pub fn area(&self) -> std::sync::Weak<asset_odyssey::module::AreaIr> {
+        Arc::downgrade(&self.source.area)
+    }
+
+    /// The area's ground made again, or none when no mod has a ground file
+    /// for it. A ground file that does not read, or whose mask does not
+    /// build, is an error, so the caller keeps the ground it has.
+    pub fn run(&self) -> Result<Option<Arc<crate::ground::AreaGround>>, String> {
+        let (resolver, area) = (&self.source.resolver, self.source.area.as_ref());
+        let walks = par_map(&area.rooms, |room| {
+            parsed_or_left_out_arc(resolver, &room.model).map(|parsed| room_walk(&parsed, room))
+        });
+        let area_walk: Vec<(u32, [[f32; 3]; 3])> = walks.into_iter().flatten().flatten().collect();
+        let ground = area_ground(resolver, area, &self.area_data, &area_walk, &self.plants);
+        if ground.is_none() && self.area_data.has_ground() {
+            return Err("the ground file does not read or its mask does not build".into());
+        }
+        Ok(ground)
     }
 }
 

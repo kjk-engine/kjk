@@ -1272,6 +1272,7 @@ pub(crate) fn apply_flora(
     mut view: ResMut<kjk_game::grass::FloraView>,
     mut ground_view: ResMut<kjk_game::ground::GroundView>,
     mut running: Local<Option<FloraTask>>,
+    mut redos: ResMut<kjk_game::redo::Redos>,
 ) {
     view.set_if_neq(state.flora_view);
     ground_view.set_if_neq(state.ground_view);
@@ -1319,6 +1320,11 @@ pub(crate) fn apply_flora(
     let FloraTask { data, started, .. } = running.take().expect("checked above");
     let swap = std::time::Instant::now();
     let loaded = &mut scene.bypass_change_detection().0;
+    // The ground's mask reads where the plants stand, so it is made again
+    // for the new ones.
+    if data.has_ground() {
+        redos.ask(kjk_game::redo::RedoKind::Ground);
+    }
     loaded.area_data = data;
     loaded.grass = done;
     redraw.0 += 1;
