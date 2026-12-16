@@ -221,6 +221,9 @@ pub struct RigInput {
     /// How far the mouse moved this frame, in pixels, while the right
     /// button was held. Zero otherwise.
     pub orbit: [f32; 2],
+    /// Direct angular orbit delta this frame, in degrees (`[yaw_right, pitch_down]`),
+    /// supplied by a gamepad right stick.
+    pub orbit_deg: [f32; 2],
     /// The controlled character's facing, in degrees.
     pub leader_yaw: f32,
     /// The controlled character moves this frame.
@@ -333,6 +336,14 @@ impl CameraRig {
         }
     }
 
+    /// Updates the rig's horizontal yaw to match an external camera view (for
+    /// instance, when returning to third person from first person).
+    pub fn sync_yaw(&mut self, yaw_deg: f32) {
+        if yaw_deg.is_finite() {
+            self.yaw_deg = yaw_deg.rem_euclid(360.0);
+        }
+    }
+
     /// Steps the rig by `real_dt` seconds toward the character standing at
     /// `feet_m`. The game passes the frame's real time, not game time, so
     /// the rig moves while the game is paused.
@@ -347,16 +358,28 @@ impl CameraRig {
                 .clamp(MIN_DISTANCE_M, MAX_DISTANCE_M);
             self.manual_zoom = true;
         }
-        let orbiting = input.orbit != [0.0; 2];
+        let mouse_orbit = input.orbit != [0.0; 2] && input.orbit.iter().all(|n| n.is_finite());
+        let pad_orbit =
+            input.orbit_deg != [0.0; 2] && input.orbit_deg.iter().all(|n| n.is_finite());
+        let orbiting = mouse_orbit || pad_orbit;
         if input.pan.is_finite() {
             let pan_rate = self.style.rotation_deg_per_sec;
             self.yaw_deg -= input.pan.clamp(-1.0, 1.0) * pan_rate * dt;
         }
-        if orbiting && input.orbit.iter().all(|n| n.is_finite()) {
-            self.yaw_deg -= input.orbit[0] * ORBIT_DEG_PER_PIXEL;
-            self.pitch_deg = (self.pitch_deg + input.orbit[1] * ORBIT_DEG_PER_PIXEL)
-                .clamp(MIN_PITCH_DEG, MAX_PITCH_DEG);
-            if input.orbit[1].abs() > 0.0 {
+        if orbiting {
+            if mouse_orbit {
+                self.yaw_deg -= input.orbit[0] * ORBIT_DEG_PER_PIXEL;
+                self.pitch_deg = (self.pitch_deg + input.orbit[1] * ORBIT_DEG_PER_PIXEL)
+                    .clamp(MIN_PITCH_DEG, MAX_PITCH_DEG);
+            }
+            if pad_orbit {
+                self.yaw_deg -= input.orbit_deg[0];
+                self.pitch_deg =
+                    (self.pitch_deg + input.orbit_deg[1]).clamp(MIN_PITCH_DEG, MAX_PITCH_DEG);
+            }
+            if (mouse_orbit && input.orbit[1].abs() > 0.0)
+                || (pad_orbit && input.orbit_deg[1].abs() > 0.0)
+            {
                 self.manual_pitch = true;
             }
         } else {

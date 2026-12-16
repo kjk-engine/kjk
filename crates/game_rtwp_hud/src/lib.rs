@@ -14,12 +14,12 @@ pub mod ui_data;
 use bevy::prelude::*;
 pub use kjk_game::hud_api::active_native_hud_mod;
 use kjk_game::hud_api::{
-    Acted, ActiveCombatModes, ActiveModInputs, ActiveModeCapabilities, ClassicTarget,
+    Acted, Actions, ActiveCombatModes, ActiveModInputs, ActiveModeCapabilities, ClassicTarget,
     ClassicTargetContext, ClassicTargetKind, CombatModeIds, DrawnTargets, FrameWorld,
-    FrameWorldArgs, HudEvents, HudEventsDispatched, HudShown, IncomingModNotices, KotorHudLayouts,
-    LastSceneCamera, ModActions, ModCursor, ModKeyMap, ModPadMap, ModeGeneration, ModesPublished,
-    MovieShowing, NativeKotorHudRegistered, Outgoing, OwnSeat, PadPresses, PhotoMode,
-    PresentedSnapshot, ReplyInput, SceneSwap, ScriptedPointer, TargetViewProjected,
+    FrameWorldArgs, HudEvents, HudEventsDispatched, HudShown, IncomingModNotices, KeyAction,
+    KotorHudLayouts, LastSceneCamera, ModActions, ModCursor, ModKeyMap, ModPadMap, ModeGeneration,
+    ModesPublished, MovieShowing, NativeKotorHudRegistered, Outgoing, OwnSeat, PadPresses,
+    PhotoMode, PresentedSnapshot, ReplyInput, SceneSwap, ScriptedPointer, TargetViewProjected,
     TargetViewUpdated, Targeted, Ui, UiFloated, UiStepped, ViewInputTracker, ViewModRuntime,
     ViewModsBaseStepped, ViewModsStepped, body_sheet, build_frame_world, hud_installed,
     photo_mode_off, pointer_state, register_builtin_ui_layer, resolve_targeted_object,
@@ -461,6 +461,15 @@ pub(crate) fn step_classic_hud(
         world.target_entity = id;
     }
 
+    // Target cycling on LT/RT is unified through `combat_modes::cycle_classic_target`
+    // when `ClassicTarget` is present so triggers cycle hostiles in combat and
+    // all selectable objects out of combat without double-sending `target_changed`.
+    let view_pressed_mask = if classic_target.is_some() {
+        view_pressed_mask & !(controls::BIT_TARGET_PREV | controls::BIT_TARGET_NEXT)
+    } else {
+        view_pressed_mask
+    };
+
     let hud_row = rows::own_hud_row(current, mod_id, world.own_entity);
     let paused = current.paused_by.is_some();
     let frame_input = ClassicFrameInput {
@@ -512,11 +521,17 @@ pub(crate) fn step_classic_hud(
 
 /// Populates the Classic personal action bar on `ui.vm.hud` and publishes its
 /// selected icons onto the UI data bus right after `hud::show`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_classic_bar(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
     swap: Option<Res<SceneSwap>>,
+    presses: Option<Res<PadPresses>>,
+    (replies, showing, photo): (
+        Option<Res<ReplyInput>>,
+        Option<Res<MovieShowing>>,
+        Option<Res<PhotoMode>>,
+    ),
     mut ui: Option<ResMut<Ui>>,
     mut hud_model: ResMut<kotor_hud_model::KotorHudModel>,
     hud_layouts: Option<Res<KotorHudLayouts>>,
@@ -526,8 +541,14 @@ fn sync_classic_bar(
     };
     if !ui::screens::hud::classic(&ui.vm) {
         hud_model.active = false;
+        hud_model.bar_nav_active = false;
         return;
     }
+    let busy = ui.stack.is_open()
+        || showing.is_some_and(|s| s.0)
+        || replies.is_some_and(|r| r.active)
+        || photo.is_some_and(|p| p.is_on());
+    hud_model.bar_nav_active = !busy && presses.as_deref().is_some_and(|p| p.modifier_held);
     let snapshot = presented.0.current();
     let Some((entity, sheet)) = swap
         .as_ref()
@@ -783,23 +804,39 @@ fn handle_classic_hud_view_event(
     handled
 }
 
-/// Processes Classic KOTOR HUD target-menu navigation from the gamepad (D-pad
-/// Left/Right selects the column, D-pad Up/Down cycles the column's entries,
-/// A or keyboard `R` confirms) while `input.kotor_controls` is provided and no
-/// screen, dialogue, movie, or photo mode takes input (`Part 4.4`).
-#[allow(clippy::too_many_arguments)]
+/// Processes Classic KOTOR HUD target-menu and personal action-bar navigation
+/// from the gamepad while `input.kotor_controls` is provided and no screen,
+/// dialogue, movie, or photo mode takes input (`Part 4.4`):
+/// - Bare D-pad Left/Right selects the target column (or steps non-hostile
+///   target choices such as mine Disarm/Recover).
+/// - Bare D-pad Up/Down cycles entries inside the selected target column.
+/// - `A` or `X` (or keyboard `R`) queues the selected Classic target column
+///   action; on a non-hostile target, `A` performs its interaction (Talk, Open,
+///   Loot, Use, Disarm, Revive).
+/// - Holding `LB` focuses the personal action bar (Medpacs, Stims, Shields,
+///   Self Force Powers, Mines, TSL Forms): `LB` + D-pad Left/Right picks the
+///   slot, `LB` + D-pad Up/Down cycles its entries, and `LB` + `A` uses or
+///   queues it.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn navigate_kotor_hud(
     presses: Option<Res<PadPresses>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
-    (replies, showing): (Option<Res<ReplyInput>>, Option<Res<MovieShowing>>),
-    photo: Option<Res<PhotoMode>>,
+    (replies, showing, photo): (
+        Option<Res<ReplyInput>>,
+        Option<Res<MovieShowing>>,
+        Option<Res<PhotoMode>>,
+    ),
     mode_caps: Option<Res<ActiveModeCapabilities>>,
     mut hud_model: ResMut<kotor_hud_model::KotorHudModel>,
     mut ui: Option<ResMut<Ui>>,
-    presented: Option<Res<PresentedSnapshot>>,
+    (presented, own_seat): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
     mod_inputs: Option<Res<ActiveModInputs>>,
-    mut outgoing: Option<ResMut<Outgoing>>,
-    mut acted: Option<ResMut<Acted>>,
+    (mut outgoing, mut acted, mut targeted, mut actions): (
+        Option<ResMut<Outgoing>>,
+        Option<ResMut<Acted>>,
+        Option<ResMut<Targeted>>,
+        Option<ResMut<Actions>>,
+    ),
 ) {
     let Some(presses) = presses else {
         return;
@@ -815,26 +852,28 @@ fn navigate_kotor_hud(
         || replies.is_some_and(|r| r.active)
         || photo.is_some_and(|p| p.is_on());
     if busy {
+        hud_model.bar_nav_active = false;
         return;
     }
-    let left = presses.any(&[GamepadButton::DPadLeft]);
-    let right = presses.any(&[GamepadButton::DPadRight]);
-    let up = presses.any(&[GamepadButton::DPadUp]);
-    let down = presses.any(&[GamepadButton::DPadDown]);
-    let confirm = presses.any(&[GamepadButton::South])
-        || keys
-            .as_deref()
-            .is_some_and(|k| k.just_pressed(KeyCode::KeyR));
-    if !(left || right || up || down || confirm) {
-        return;
-    }
+
     let hud_mod = mode_caps
         .as_deref()
         .and_then(|caps| caps.provider(sim::hooks::ModeCaps::KOTOR_HUD))
         .map(str::to_owned)
         .or_else(|| ui.as_deref().and_then(|u| u.vm.bus.hud_mod()));
-    let paused = presented.is_some_and(|p| p.0.current().paused_by.is_some());
-    hud_model.handle_gamepad_nav(left, right, up, down, confirm, |name, payload| {
+    let paused = presented
+        .as_deref()
+        .is_some_and(|p| p.0.current().paused_by.is_some());
+    let own_entity = presented
+        .as_deref()
+        .zip(own_seat.as_deref())
+        .and_then(|(p, seat)| p.0.current().standing(seat.0))
+        .map_or(mod_abi::NO_ID, |e| e.id.0);
+
+    let mut send = |name: &str, payload: Vec<u8>| {
+        if paused && name == "menu_used" {
+            return;
+        }
         if let (Some(inputs), Some(out), Some(mod_id)) = (
             mod_inputs.as_deref(),
             outgoing.as_deref_mut(),
@@ -845,17 +884,73 @@ fn navigate_kotor_hud(
                 resolved, payload, paused,
             ));
         }
-    });
-    if confirm
-        && let Some(menu_idx) =
-            hud_model.selected_engine_choice(hud_model.selected_target_col.min(2))
-        && let Some(acted) = acted.as_deref_mut()
-    {
-        acted.0 = true;
-        acted.1 = Some(menu_idx);
+    };
+
+    if presses.modifier_held {
+        hud_model.bar_nav_active = true;
+        let left = presses.any_shifted(&[GamepadButton::DPadLeft]);
+        let right = presses.any_shifted(&[GamepadButton::DPadRight]);
+        let up = presses.any_shifted(&[GamepadButton::DPadUp]);
+        let down = presses.any_shifted(&[GamepadButton::DPadDown]);
+        let confirm = presses.any_shifted(&[GamepadButton::South]);
+        if left || right || up || down || confirm {
+            hud_model.handle_bar_gamepad_nav(left, right, up, down, confirm, own_entity, &mut send);
+            if let Some(ui) = ui.as_deref_mut() {
+                if let Some(mod_id) = hud_mod.as_deref() {
+                    hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
+                }
+                if let Some(hud) = ui.vm.hud.as_mut() {
+                    for (i, slot) in hud.classic_bar.iter_mut().enumerate() {
+                        slot.lit = i == hud_model.selected_bar_slot;
+                    }
+                }
+            }
+        }
+        return;
     }
-    if let (Some(ui), Some(mod_id)) = (ui.as_deref_mut(), hud_mod.as_deref()) {
-        hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
+
+    hud_model.bar_nav_active = false;
+    let left = presses.any(&[GamepadButton::DPadLeft]);
+    let right = presses.any(&[GamepadButton::DPadRight]);
+    let up = presses.any(&[GamepadButton::DPadUp]);
+    let down = presses.any(&[GamepadButton::DPadDown]);
+    let a_pressed = presses.any(&[GamepadButton::South]);
+    let x_pressed = presses.any(&[GamepadButton::West]);
+    let r_pressed = keys
+        .as_deref()
+        .is_some_and(|k| k.just_pressed(KeyCode::KeyR));
+    if !(left || right || up || down || a_pressed || x_pressed || r_pressed) {
+        return;
+    }
+
+    if hud_model.target_active {
+        let confirm = a_pressed || x_pressed || r_pressed;
+        hud_model.handle_gamepad_nav(left, right, up, down, confirm, &mut send);
+        if confirm
+            && let Some(menu_idx) =
+                hud_model.selected_engine_choice(hud_model.selected_target_col.min(2))
+            && let Some(acted) = acted.as_deref_mut()
+        {
+            acted.0 = true;
+            acted.1 = Some(menu_idx);
+        }
+        if x_pressed && let Some(actions) = actions.as_deref_mut() {
+            actions.clear_pressed(KeyAction::Use);
+        }
+        if let (Some(ui), Some(mod_id)) = (ui.as_deref_mut(), hud_mod.as_deref()) {
+            hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
+        }
+    } else if let Some(targeted) = targeted.as_deref_mut()
+        && targeted.object.is_some()
+    {
+        if (left || right) && targeted.choices.len() > 1 {
+            let len = targeted.choices.len() as isize;
+            let delta = if right { 1 } else { -1 };
+            targeted.selected = (targeted.selected as isize + delta).rem_euclid(len) as usize;
+        }
+        if a_pressed && let Some(acted) = acted.as_deref_mut() {
+            acted.0 = true;
+        }
     }
 }
 

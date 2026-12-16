@@ -376,12 +376,12 @@ fn classic_inputs() -> Vec<ModeInputSpec> {
             .with_default_key("Backspace"),
         ModeInputSpec::action("queue_clear", "Clear Action Queue", tag::QUEUE_CLEAR)
             .with_default_key("Delete")
-            .with_default_gamepad("X"),
+            .with_default_gamepad("LB+B"),
         ModeInputSpec::action("click_move", "Move to Point", tag::CLICK_MOVE),
         ModeInputSpec::action("set_target", "Select Target", tag::SET_TARGET),
         ModeInputSpec::action("swap_weapons", "Swap Weapon Set", tag::SWAP_WEAPONS)
             .with_default_key("KeyB")
-            .with_default_gamepad("Y")
+            .with_default_gamepad("LB+X")
             .tsl_only_defaults(),
         ModeInputSpec::action("use_consumable", "Use Item", tag::USE_CONSUMABLE),
         ModeInputSpec::action("use_power", "Use Force Power", tag::USE_POWER),

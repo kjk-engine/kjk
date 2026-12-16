@@ -1076,8 +1076,8 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
         assert_eq!(pad_of("pad_slot_down"), None);
         assert_eq!(pad_of("pad_queue"), None);
         assert_eq!(pad_of("pad_cancel"), Some("B"));
-        assert_eq!(pad_of("queue_clear"), Some("X"));
-        assert_eq!(pad_of("swap_weapons"), is_tsl.then_some("Y"));
+        assert_eq!(pad_of("queue_clear"), Some("LB+B"));
+        assert_eq!(pad_of("swap_weapons"), is_tsl.then_some("LB+X"));
         assert_eq!(
             desc.hud_slots(is_tsl),
             if is_tsl {

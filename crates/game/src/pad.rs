@@ -972,7 +972,7 @@ impl Actions {
 
     /// Clears a pressed edge for `action` (e.g. when Classic KOTOR controls
     /// repurpose `Q`/`E`/`Z`/`C` while a switchable combat mode is active).
-    pub(crate) fn clear_pressed(&mut self, action: Action) {
+    pub fn clear_pressed(&mut self, action: Action) {
         self.pressed &= !bit(action);
     }
 
@@ -1168,12 +1168,22 @@ fn mouse_number(button: MouseButton) -> u16 {
 #[derive(Resource, Debug, Clone, Default)]
 pub struct PadPresses {
     pressed: Vec<GamepadButton>,
+    shifted_pressed: Vec<GamepadButton>,
+    /// Whether any connected gamepad is currently holding the pad modifier
+    /// button (`LB` by default).
+    pub modifier_held: bool,
     pub flick: IVec2,
 }
 
 impl PadPresses {
     pub fn any(&self, buttons: &[GamepadButton]) -> bool {
         buttons.iter().any(|button| self.pressed.contains(button))
+    }
+
+    pub fn any_shifted(&self, buttons: &[GamepadButton]) -> bool {
+        buttons
+            .iter()
+            .any(|button| self.shifted_pressed.contains(button))
     }
 }
 
@@ -1365,6 +1375,8 @@ pub fn classic_mode_suppressed(action: Action) -> bool {
             | Action::Block
             | Action::Wheel
             | Action::Holster
+            | Action::LockOn
+            | Action::Orbit
             | Action::Attack
             | Action::AltAttack
             | Action::Aim
@@ -1397,6 +1409,8 @@ fn classic_suppressed_mask() -> Bits {
         Action::Block,
         Action::Wheel,
         Action::Holster,
+        Action::LockOn,
+        Action::Orbit,
         Action::Attack,
         Action::AltAttack,
         Action::Aim,
@@ -1716,12 +1730,17 @@ pub(crate) fn sample(
             if !active_mod_pad_chords.contains(&chord) {
                 active_mod_pad_chords.push(chord);
             }
-            let on = gamepads
-                .iter()
-                .any(|(_, gp, _)| crate::settings::ModPadMap::chord_held(chord, gp));
-            let went = gamepads
-                .iter()
-                .any(|(_, gp, _)| crate::settings::ModPadMap::chord_just_pressed(chord, gp));
+            let pad_modifier = pad_map.modifier();
+            let on = gamepads.iter().any(|(_, gp, _)| {
+                crate::settings::ModPadMap::chord_held_with_modifier(chord, gp, pad_modifier)
+            });
+            let went = gamepads.iter().any(|(_, gp, _)| {
+                crate::settings::ModPadMap::chord_just_pressed_with_modifier(
+                    chord,
+                    gp,
+                    pad_modifier,
+                )
+            });
             if on && !raw_held.contains(&idx) {
                 raw_held.push(idx);
             }
@@ -1760,6 +1779,8 @@ pub(crate) fn sample(
     }
 
     presses.pressed.clear();
+    presses.shifted_pressed.clear();
+    presses.modifier_held = false;
     let mut pushed = IVec2::ZERO;
     let mut look = Vec2::ZERO;
     // The action sharing the orbit's chord, if one does (`TAP_ON_ORBIT`).
@@ -1783,13 +1804,24 @@ pub(crate) fn sample(
         if used {
             next.device = Device::Pad(PadKind::of(pad.vendor_id(), pad.product_id()));
         }
-        let first_layer = !pad.pressed(pad_map.modifier());
-        presses.pressed.extend(
-            pad.digital()
-                .get_just_pressed()
-                .filter(|button| first_layer && is_known(**button))
-                .copied(),
-        );
+        let modifier = pad_map.modifier();
+        let shifted = pad.pressed(modifier);
+        presses.modifier_held |= shifted;
+        if shifted {
+            presses.shifted_pressed.extend(
+                pad.digital()
+                    .get_just_pressed()
+                    .filter(|button| **button != modifier && is_known(**button))
+                    .copied(),
+            );
+        } else {
+            presses.pressed.extend(
+                pad.digital()
+                    .get_just_pressed()
+                    .filter(|button| is_known(**button))
+                    .copied(),
+            );
+        }
         let axis = |value: f32| i32::from(value > FLICK) - i32::from(value < -FLICK);
         if pushed == IVec2::ZERO {
             pushed = IVec2::new(axis(left.x), axis(left.y));
@@ -1815,10 +1847,13 @@ pub(crate) fn sample(
         let layer = |button| pressed.layer(entity, pad, button, wheeling, pad_map);
         for (action, chord) in &pad_map.bindings {
             // While a switchable combat mode (e.g. Classic KOTOR RTwP) is on
-            // during play, suppress conflicting JA gamepad combat bindings and
-            // any stock chord claimed by an active mod's gamepad binding.
+            // during play, suppress conflicting JA gamepad combat bindings,
+            // LB+D-Pad chords repurposed for the Classic personal action bar,
+            // and any stock chord claimed by an active mod's gamepad binding.
             if !menus
-                && ((classic_active && classic_mode_suppressed(*action))
+                && ((classic_active
+                    && (classic_mode_suppressed(*action)
+                        || matches!(action, Action::SwitchWeapons | Action::Security)))
                     || active_mod_pad_chords.contains(chord))
             {
                 continue;

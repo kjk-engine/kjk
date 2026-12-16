@@ -742,6 +742,14 @@ pub fn sync_look_to_rig(look: &mut Look, rig_yaw_deg: f32, view_offset_deg: [f32
     look.pitch = (-view_offset_deg[0]).clamp(-pitch_limit(), pitch_limit());
 }
 
+/// Computes world view angles `[pitch, yaw, roll]` from `look` and the body's
+/// `view_offset_deg`, matching `sim::motion::view_of`.
+pub fn look_view_angles(look: Look, view_offset_deg: [f32; 2]) -> [f32; 3] {
+    let pitch = (look.pitch + view_offset_deg[0]).clamp(-pitch_limit(), pitch_limit());
+    let yaw = (look.yaw + view_offset_deg[1]).rem_euclid(360.0);
+    [pitch, yaw, 0.0]
+}
+
 /// Applies a `[view_wasm]` look-steering request (`set_look_steer`) onto `look`
 /// before `player_command` builds the tick's `Command`.
 ///
@@ -3533,7 +3541,7 @@ fn advance(
             mut mod_look_steer,
             camera_taken,
             watching,
-            host_rig,
+            mut host_rig,
         ),
         mut ui,
         camera_aim,
@@ -3549,7 +3557,7 @@ fn advance(
             Option<ResMut<crate::view_mods::ModLookSteer>>,
             Option<Res<crate::play_view::CameraTaken>>,
             Option<Res<crate::dialogue_view::Watching>>,
-            Option<Res<crate::combat_modes::HostCameraRig>>,
+            Option<ResMut<crate::combat_modes::HostCameraRig>>,
         ),
         Option<ResMut<crate::ui_view::Ui>>,
         Res<CameraAim>,
@@ -4193,6 +4201,17 @@ fn advance(
             time.delta_secs(),
             autopilot_active,
             is_steer_protected,
+        );
+    }
+    if let Some(rig) = host_rig.as_deref_mut() {
+        let paused_fp = rig.is_first_person()
+            && authority.last.paused_by.is_some()
+            && !is_steer_protected
+            && matches!(authority.driver, Driver::Player(None));
+        rig.set_paused_first_person_view(
+            paused_fp.then(|| {
+                look_view_angles(authority.look, view_offset_deg(&authority.last, own_seat))
+            }),
         );
     }
     let picked = replies.as_deref_mut().and_then(|input| input.pick.take());

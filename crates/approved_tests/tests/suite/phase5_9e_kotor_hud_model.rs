@@ -108,7 +108,8 @@ fn k1_and_tsl_bar_layouts_declared_in_manifests() {
         ]
     );
 
-    // K1 swap_weapons has neither default_key nor default_gamepad; TSL keeps KeyB + Y.
+    // K1 swap_weapons has neither default_key nor default_gamepad; TSL keeps KeyB + LB+X
+    // so bare Y stays free for switching the active party leader.
     let mut k1_inputs = session::mod_hooks::ModInputs::default();
     k1_inputs.merge_combat_modes(&classic_mock::classic_registry(), false);
     let k1_swap = k1_inputs
@@ -127,7 +128,7 @@ fn k1_and_tsl_bar_layouts_declared_in_manifests() {
         .find(|i| i.input_id == "swap_weapons")
         .expect("tsl swap input");
     assert_eq!(tsl_swap.default_key.as_deref(), Some("KeyB"));
-    assert_eq!(tsl_swap.default_gamepad.as_deref(), Some("Y"));
+    assert_eq!(tsl_swap.default_gamepad.as_deref(), Some("LB+X"));
 
     // Invalid slot name is rejected.
     let bad = r#"
@@ -1353,5 +1354,153 @@ mod hud_model_tests {
         // and selected_engine_choice returns Some(1) for `target_view::Acted`.
         assert!(model.confirm_target_col(1).is_none());
         assert_eq!(model.selected_engine_choice(1), Some(1));
+    }
+
+    #[test]
+    fn classic_gamepad_camera_rig_first_person_and_action_bar() {
+        approved_tests::init_stage_plugins();
+
+        // 1. Third-person CameraRig orbits yaw and pitch directly from right-stick degrees.
+        let mut rig = session::view_rig::CameraRig::new(0.0);
+        rig.step(
+            session::view_rig::RigInput {
+                orbit_deg: [15.0, -8.0],
+                ..Default::default()
+            },
+            [0.0, 0.0, 0.0],
+            1.0 / 60.0,
+        );
+        assert!(
+            (rig.yaw_deg - 345.0).abs() < 1e-3,
+            "right-stick right should orbit yaw right (got {})",
+            rig.yaw_deg
+        );
+        assert!(
+            rig.pitch_deg < session::view_rig::START_PITCH_DEG,
+            "right-stick up (negative pitch_down) should tilt pitch up (got {})",
+            rig.pitch_deg
+        );
+
+        // Returning from first person syncs the third-person rig's yaw cleanly.
+        rig.sync_yaw(125.0);
+        assert!((rig.yaw_deg - 125.0).abs() < 1e-3);
+
+        // 2. HostCameraRig yields yaw control in first person and stores live paused angles.
+        let mut host_rig = kjk_game::combat_modes::HostCameraRig::default();
+        host_rig.reset(true);
+        let _ = host_rig.shot([0.0, 0.0, 0.0], 1.63, 40.0, 55.0, |_, to| to);
+        assert!(host_rig.yaw_deg().is_some());
+
+        host_rig.sync_first_person(true, 180.0);
+        assert!(host_rig.is_first_person());
+        assert!(
+            host_rig.yaw_deg().is_none(),
+            "first person must release rig_yaw so sim_host does not freeze look"
+        );
+        host_rig.set_paused_first_person_view(Some([-12.0, 210.0, 0.0]));
+        assert_eq!(
+            host_rig.paused_first_person_view(),
+            Some([-12.0, 210.0, 0.0])
+        );
+
+        host_rig.sync_first_person(false, 210.0);
+        assert!(!host_rig.is_first_person());
+        assert_eq!(host_rig.paused_first_person_view(), None);
+        assert!(
+            (host_rig.yaw_deg().unwrap_or_default() - 180.0).abs() < 1e-3,
+            "exiting first person resumes from synced yaw"
+        );
+
+        // 3. Shorthand modifier chords parse cleanly and never leak into unmodified bindings.
+        let lb_b = kjk_game::settings::mod_pad_chord("LB+B").expect("parse LB+B");
+        let lb_x = kjk_game::settings::mod_pad_chord("LB+X").expect("parse LB+X");
+        assert_eq!(lb_b.name(), "LB+East");
+        assert_eq!(lb_x.name(), "LB+West");
+
+        // 4. Personal action bar gamepad navigation selects, cycles, highlights, and confirms.
+        use game_rtwp_hud::kotor_hud_model::{HudBarAction, HudBarEntry};
+        let mut bar_model = KotorHudModel {
+            active: true,
+            bar_nav_active: true,
+            bar_slots: vec![
+                vec![
+                    HudBarEntry {
+                        icon: "i_medpac".into(),
+                        count: Some(3),
+                        dim: false,
+                        action: HudBarAction::Consumable {
+                            kind: consumable_kind::MEDPAC,
+                            item_id: 10,
+                            spell_row: 1,
+                        },
+                    },
+                    HudBarEntry {
+                        icon: "i_adv_medpac".into(),
+                        count: Some(2),
+                        dim: false,
+                        action: HudBarAction::Consumable {
+                            kind: consumable_kind::MEDPAC,
+                            item_id: 11,
+                            spell_row: 2,
+                        },
+                    },
+                ],
+                vec![HudBarEntry {
+                    icon: "ip_heal".into(),
+                    count: None,
+                    dim: false,
+                    action: HudBarAction::Power(21),
+                }],
+            ],
+            bar_indices: vec![0, 0],
+            ..Default::default()
+        };
+        let mut sent = Vec::new();
+        // Cycle slot 0 down to Advanced Medpac and confirm.
+        bar_model.handle_bar_gamepad_nav(false, false, false, true, true, 1, |k, p| {
+            sent.push((k.to_string(), p));
+        });
+        assert_eq!(bar_model.selected_bar_slot, 0);
+        assert_eq!(bar_model.bar_indices[0], 1);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].0, "menu_used");
+        assert_eq!(sent[1].0, "use_consumable");
+        let Some(ClassicAction::UseConsumable(med)) =
+            ClassicAction::decode(tag::USE_CONSUMABLE, &sent[1].1)
+        else {
+            panic!("expected use_consumable");
+        };
+        assert_eq!(
+            (med.kind, med.item_id, med.target),
+            (consumable_kind::MEDPAC, 11, 1)
+        );
+
+        // Step right to slot 1 (Force Heal) and confirm.
+        sent.clear();
+        bar_model.handle_bar_gamepad_nav(false, true, false, false, true, 1, |k, p| {
+            sent.push((k.to_string(), p));
+        });
+        assert_eq!(bar_model.selected_bar_slot, 1);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "use_power");
+        let Some(ClassicAction::UsePower(pow)) = ClassicAction::decode(tag::USE_POWER, &sent[0].1)
+        else {
+            panic!("expected use_power");
+        };
+        assert_eq!((pow.row, pow.target), (21, 1));
+
+        // 5. Classic suppression suppresses JA LockOn & Orbit while preserving Use & Leader.
+        assert!(kjk_game::pad::classic_mode_suppressed(
+            kjk_game::settings::Action::LockOn
+        ));
+        assert!(kjk_game::pad::classic_mode_suppressed(
+            kjk_game::settings::Action::Orbit
+        ));
+        assert!(!kjk_game::pad::classic_mode_suppressed(
+            kjk_game::settings::Action::Use
+        ));
+        assert!(!kjk_game::pad::classic_mode_suppressed(
+            kjk_game::settings::Action::Leader
+        ));
     }
 }
