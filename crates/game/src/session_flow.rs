@@ -1283,6 +1283,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     uninstall_ui_plugins(world);
 
     // 7. Tear down the 3D scene and restore the menu `Camera2d`.
+    crate::scene::uninstall(world);
     crate::teardown::run(world, crate::teardown::Step::Scene);
 
     // 8. Reset per-process session statics, menu hold, DLSS retry, and UI back to MainMenu.

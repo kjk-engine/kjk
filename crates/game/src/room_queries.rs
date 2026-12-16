@@ -231,7 +231,7 @@ impl Answers {
 
 /// Resets room-occlusion queries and clears queued boxes/answers on return to
 /// the main menu.
-pub fn uninstall(world: &mut World) {
+pub(crate) fn uninstall(world: &mut World) {
     if let Some(mut queries) = world.get_resource_mut::<RoomQueries>() {
         queries.reset(&[]);
     }

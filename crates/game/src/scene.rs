@@ -1939,3 +1939,103 @@ fn cull_rooms_at_cut(
     culling.shown.clone_from(&picked);
     culling.picked = picked;
 }
+
+/// The scene's 3D camera given way back to the main menu's `Camera2d` (mirror
+/// of `scene_camera::replace_camera`), preserving any headless render target.
+pub(crate) fn restore_menu_camera(world: &mut World) {
+    let old: Vec<(Entity, Option<RenderTarget>)> = world
+        .query_filtered::<(Entity, Option<&RenderTarget>), Or<(
+            With<FlyCamera>,
+            With<crate::pipelines::PrewarmCamera>,
+            With<crate::pipelines::MenuPrewarmCamera>,
+        )>>()
+        .iter(world)
+        .map(|(entity, target)| (entity, target.cloned()))
+        .collect();
+    let target = old.first().and_then(|(_, target)| target.clone());
+    for (entity, _) in old {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    let has_menu_camera = world
+        .query_filtered::<Entity, With<Camera2d>>()
+        .iter(world)
+        .next()
+        .is_some();
+    if !has_menu_camera {
+        let mut camera = world.spawn((Camera2d, CompositingSpace::Srgb));
+        if let Some(target) = target {
+            camera.insert(target);
+        }
+    }
+}
+
+/// Tears down the loaded 3D scene, despawns all `SceneEntity`s, restores the
+/// menu camera, and resets the scene's and the lighting's state on return to
+/// the menu. The rendering hub resets its own caches after it
+/// (`teardown::Step::Scene`).
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<SceneContent>();
+    let entities: Vec<Entity> = world
+        .query_filtered::<Entity, With<SceneEntity>>()
+        .iter(world)
+        .collect();
+    for entity in entities {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    restore_menu_camera(world);
+    crate::teardown::run(world, crate::teardown::Step::SceneEffects);
+    crate::room_queries::uninstall(world);
+    world.insert_resource(ClearColor(Color::BLACK));
+    world.insert_resource(AreaFogColor([0.0; 3]));
+    if let Some(mut r) = world.get_resource_mut::<Culling>() {
+        *r = Culling::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ControlledRoom>() {
+        *r = ControlledRoom::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ControlledAt>() {
+        *r = ControlledAt::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<SceneLights>() {
+        *r = SceneLights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<CarriedLights>() {
+        *r = CarriedLights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BodyLights>() {
+        *r = BodyLights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BladeLights>() {
+        *r = BladeLights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<LiveBlades>() {
+        *r = LiveBlades::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<DrawnBlades>() {
+        *r = DrawnBlades::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<RetiredBlades>() {
+        *r = RetiredBlades::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::shadows::RoomSurfaces>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::shadows::Casters>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::temporal::TemporalCut>() {
+        r.0 = true;
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::speed_blur::SpeedBlurActive>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::exposure::ExposureFrame>() {
+        *r = Default::default();
+    }
+    world.remove_resource::<crate::loose_view::Slow>();
+    world.remove_resource::<crate::loose_view::Orbit>();
+}
