@@ -395,6 +395,30 @@ pub struct Lighting {
     pub fogged: bool,
 }
 
+impl Lighting {
+    /// How one mesh of a blade a mod ships is lit (`BladeSpec::meshes`), its
+    /// texture's facts `facts`. A mesh whose texture is a decal glows at full
+    /// light (`crate::surface::decal_glow`), as it does on any other model. The
+    /// Schematic Lightsaber Mod's blade cores are blended decal meshes with no
+    /// self-illumination. Lit by the area's lamps alone, they showed grey and
+    /// dark on the side away from the light.
+    pub fn shipped_blade(
+        part: &asset_odyssey::model::MeshIr,
+        facts: &asset_odyssey::texture::TextureFacts,
+    ) -> Lighting {
+        Lighting {
+            self_illum: crate::surface::decal_glow(part.self_illum, Some(facts)),
+            ambient: part.ambient,
+            diffuse: part.diffuse,
+            alpha: part.alpha,
+            is_static: false,
+            is_room: false,
+            room_flat: false,
+            fogged: false,
+        }
+    }
+}
+
 /// The area's distance fog (ARE `SunFog*`): its colour, and the distances
 /// from the eye where it begins and where it is whole.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -2365,7 +2365,7 @@ impl<'t> Spawner<'t> {
 
     /// The material one mesh of a blade a mod ships is drawn with
     /// (`BladeSpec::meshes`): by its texture's TXI, as KOTOR draws a hilt's
-    /// mesh (its glows added), lit as `shipped_lighting` says, its
+    /// mesh (its glows added), lit as `Lighting::shipped_blade` says, its
     /// flip-book cycling. `None` when its texture did not load.
     fn shipped_material(
         &mut self,
@@ -3966,34 +3966,12 @@ pub(crate) fn shipped_odyssey_material(
         other => other,
     };
     let has_alpha = (blade_facts.alpha && blade_facts.alpha_mean != Some(1.0)) || part.alpha < 1.0;
-    let lighting = shipped_lighting(part, &blade_facts);
+    let lighting = Lighting::shipped_blade(part, &blade_facts);
     OdysseyMaterial::new(Vec4::ONE, image, None, None, surface, &lighting, area)
         .opaque_texture(!blade_facts.alpha)
         .culled(!blade_facts.decal)
         .glowing(shipped_glow(surface, has_alpha))
         .unlit_unshadowed()
-}
-
-/// How one mesh of a blade a mod ships is lit (`BladeSpec::meshes`), its
-/// texture's facts `facts`. A mesh whose texture is a decal glows at full
-/// light (`crate::surface::decal_glow`), as it does on any other model. The
-/// Schematic Lightsaber Mod's blade cores are blended decal meshes with no
-/// self-illumination. Lit by the area's lamps alone, they showed grey and
-/// dark on the side away from the light.
-pub(crate) fn shipped_lighting(
-    part: &asset_odyssey::model::MeshIr,
-    facts: &TextureFacts,
-) -> Lighting {
-    Lighting {
-        self_illum: crate::surface::decal_glow(part.self_illum, Some(facts)),
-        ambient: part.ambient,
-        diffuse: part.diffuse,
-        alpha: part.alpha,
-        is_static: false,
-        is_room: false,
-        room_flat: false,
-        fogged: false,
-    }
 }
 
 /// How many times as bright one mesh of a blade a mod ships is drawn under
@@ -4667,6 +4645,10 @@ pub fn visual_probes() -> sim::probe::Checks {
             blade_centering_and_glow_probe(),
         ),
         (
+            "shipped 3D blade core is unlit and unshadowed",
+            shipped_blade_unlit_unshadowed_probe(),
+        ),
+        (
             "empty creature weapon model falls back to variation 001",
             creature_weapon_fallback_probe(),
         ),
@@ -4869,6 +4851,64 @@ fn headgear_owner_tag_probe() -> Result<String, String> {
     sim::probe::check(all_root, format!("expected=0x{expected:x} tags={tags:?}"))
 }
 
+/// A made-up blade core a mod ships: no self-illumination, fully opaque,
+/// lit by ambient and diffuse light of 1.
+#[cfg(feature = "probes")]
+fn probe_blade_core() -> asset_odyssey::model::MeshIr {
+    asset_odyssey::model::MeshIr {
+        node: 0,
+        positions: vec![],
+        normals: vec![],
+        uv1: vec![],
+        uv2: vec![],
+        indices: vec![],
+        texture: Some("w_lsabcr_probe".to_string()),
+        lightmap: None,
+        transparency_hint: 0,
+        skinned: false,
+        shadow: false,
+        self_illum: [0.0; 3],
+        alpha: 1.0,
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        uv_scroll: None,
+        skin: None,
+        dangly: None,
+        referenced: false,
+    }
+}
+
+/// A 3D blade core a mod ships is drawn unlit and unshadowed, whether its
+/// texture is solid or a blended decal (`shipped_odyssey_material`).
+#[cfg(feature = "probes")]
+fn shipped_blade_unlit_unshadowed_probe() -> Result<String, String> {
+    let part = probe_blade_core();
+    let area = crate::lights::AreaLight {
+        shadowed: true,
+        probed: true,
+        ..crate::lights::AreaLight::ambient([0.2; 3])
+    };
+    let opaque = shipped_odyssey_material(None, &part, &TextureFacts::default(), &area);
+    let blended = shipped_odyssey_material(
+        None,
+        &part,
+        &TextureFacts {
+            decal: true,
+            alpha: true,
+            ..Default::default()
+        },
+        &area,
+    );
+    sim::probe::check(
+        opaque.is_unlit_unshadowed() && blended.is_unlit_unshadowed(),
+        format!(
+            "opaque {}, blended {}",
+            opaque.is_unlit_unshadowed(),
+            blended.is_unlit_unshadowed()
+        ),
+    )
+}
+
 #[cfg(feature = "probes")]
 fn blade_centering_and_glow_probe() -> Result<String, String> {
     let hilt = GlobalTransform::from_translation(Vec3::new(100.0, 25.0, -40.0));
@@ -4890,27 +4930,7 @@ fn blade_centering_and_glow_probe() -> Result<String, String> {
         && (Vec3::from_array(positions[1]) - Vec3::new(0.0, 0.5, 0.0)).length() < 1e-4;
     let opaque_glow = shipped_glow(Surface::Opaque, false);
     let additive_glow = shipped_glow(Surface::Additive, true);
-    let part = asset_odyssey::model::MeshIr {
-        node: 0,
-        positions: vec![],
-        normals: vec![],
-        uv1: vec![],
-        uv2: vec![],
-        indices: vec![],
-        texture: Some("w_lsabcr_probe".to_string()),
-        lightmap: None,
-        transparency_hint: 0,
-        skinned: false,
-        shadow: false,
-        self_illum: [0.0; 3],
-        alpha: 1.0,
-        ambient: [1.0; 3],
-        diffuse: [1.0; 3],
-        uv_scroll: None,
-        skin: None,
-        dangly: None,
-        referenced: false,
-    };
+    let part = probe_blade_core();
     let area = crate::lights::AreaLight::ambient([0.2; 3]);
     let cases = [
         (
