@@ -17,6 +17,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
+use bevy::app::MainScheduleOrder;
+use bevy::ecs::schedule::ScheduleLabel;
 use bevy::prelude::*;
 use ui::intent::{Intent, SessionIntent};
 use ui::vm::SessionView;
@@ -192,10 +194,28 @@ pub(crate) enum Progress {
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionGen(pub u64);
 
-/// `Last` system set in which [`SessionFlowPlugin`] finishes session installs
-/// and executes in-process return-to-menu teardown. External HUD plugins order
-/// their own teardown systems `.after(SessionLifecycle)` so they run in the
-/// same frame.
+/// The schedule in which [`SessionFlowPlugin`] installs a prepared session
+/// and tears a session down for an in-process return to the main menu. It
+/// runs after `PostUpdate` and before `Last`.
+///
+/// Installing a session replaces the menu's camera with the scene camera,
+/// and returning to the menu despawns the scene camera. Both happen in
+/// exclusive systems. Many `Last` systems (temporal, ambient occlusion,
+/// screen-space reflections, volumetrics, rain splashes, prepasses) queue
+/// commands on the cameras, and a `Last` system set has no order against
+/// them. When an exclusive system despawned a camera between such a queue
+/// and its `ApplyDeferred`, the queued command met a despawned entity and
+/// Bevy's default error handler panicked. In this schedule the commands of
+/// `Update` and `PostUpdate` have already been applied, and no `Last`
+/// system has queued any yet.
+#[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SessionTransition;
+
+/// The system set in [`SessionTransition`] in which [`SessionFlowPlugin`]
+/// finishes session installs and executes in-process return-to-menu
+/// teardown. HUD plugins add their own teardown systems to
+/// [`SessionTransition`] `.after(SessionLifecycle)`, so they run in the
+/// same frame and before any `Last` system.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionLifecycle;
 
@@ -296,13 +316,10 @@ impl Plugin for SessionFlowPlugin {
                     .after(crate::ui_view::Stepped)
                     .after(crate::save_view::Acted),
             )
-            .add_systems(
-                Last,
-                (finish, return_to_menu).chain().in_set(SessionLifecycle),
-            )
             .add_systems(Startup, |mut ui: ResMut<Ui>| {
                 ui.vm.campaigns = crate::installs::campaigns(&crate::discover());
             });
+        add_session_transition(app);
         if let Some(id) = take(&LOAD_AT_START) {
             app.add_systems(Startup, move |mut intents: ResMut<UiIntents>| {
                 intents.0.push(Intent::Session(SessionIntent::Solo {
@@ -1141,9 +1158,24 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     Ok(())
 }
 
-/// Exclusive `Last` system: handles a queued in-process return to the main
-/// menu after `Update`/`PostUpdate` commands (such as `menu_figure::note_won`)
-/// have been applied.
+/// Adds the install and teardown systems to [`SessionTransition`], and puts
+/// that schedule into the frame after `PostUpdate`. The plugin calls this in
+/// `build`, so that `ExecutorsPlugin::finish` finds the schedule in the order
+/// and runs it on one thread like the frame's other schedules.
+fn add_session_transition(app: &mut App) {
+    app.add_systems(
+        SessionTransition,
+        (finish, return_to_menu).chain().in_set(SessionLifecycle),
+    );
+    if let Some(mut order) = app.world_mut().get_resource_mut::<MainScheduleOrder>() {
+        order.insert_after(PostUpdate, SessionTransition);
+    }
+}
+
+/// Exclusive [`SessionTransition`] system: handles a queued in-process
+/// return to the main menu after `Update`/`PostUpdate` commands (such as
+/// `menu_figure::note_won`) have been applied, and before any `Last`
+/// system queues commands on the scene camera it despawns.
 fn return_to_menu(world: &mut World) {
     let request = world
         .get_resource_mut::<Flow>()
@@ -1496,6 +1528,37 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
     checks.push((
         "uninstall restores menu camera, archives sessions, and bumps SessionGen",
         result,
+    ));
+
+    // 3. Installs and teardowns run in `SessionTransition`, after `PostUpdate`
+    //    and before `Last`. A `Last` system's queued camera commands then
+    //    never meet a camera despawned before their `ApplyDeferred` (the
+    //    return-to-menu crash on the Steam Deck).
+    let mut app = App::new();
+    add_session_transition(&mut app);
+    let order = &app.world().resource::<MainScheduleOrder>().labels;
+    let at = |label: bevy::ecs::schedule::InternedScheduleLabel| {
+        order.iter().position(|named| *named == label)
+    };
+    let post_update = at(PostUpdate.intern());
+    let transition = at(SessionTransition.intern());
+    let last = at(Last.intern());
+    let systems = app
+        .get_schedule(SessionTransition)
+        .map_or(0, |schedule| schedule.systems_len());
+    let ordered = matches!(
+        (post_update, transition, last),
+        (Some(post_update), Some(transition), Some(last))
+            if post_update < transition && transition < last
+    );
+    checks.push((
+        "installs and teardowns run between PostUpdate and Last",
+        sim::probe::check(
+            ordered && systems == 2,
+            format!(
+                "PostUpdate at {post_update:?}, SessionTransition at {transition:?}, Last at {last:?}, {systems} systems"
+            ),
+        ),
     ));
 
     checks

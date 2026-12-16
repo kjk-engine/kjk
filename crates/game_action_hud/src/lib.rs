@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use kjk_game::hud_api::{
     ActionPickState, ActionWheelState, AimLock, HudShown, ModeGeneration, ModesPublished,
-    SessionGen, SessionLifecycle, UiStepped,
+    SessionGen, SessionLifecycle, SessionTransition, UiStepped,
 };
 
 #[cfg(feature = "probes")]
@@ -95,12 +95,17 @@ impl Plugin for ActionHudPlugin {
                 .before(wheel_view::show)
                 .before(bar_setup_view::show),
         )
-        .add_systems(Last, teardown_on_session_end.after(SessionLifecycle));
+        .add_systems(
+            SessionTransition,
+            teardown_on_session_end.after(SessionLifecycle),
+        );
     }
 }
 
 /// Tears down real-time action HUD resources and spawned shell entities when
-/// `SessionGen` advances on an in-process return to the main menu.
+/// `SessionGen` advances on an in-process return to the main menu. It runs in
+/// `SessionTransition`, before `Last`, because it despawns entities that
+/// `Last` systems may otherwise have queued commands on.
 fn teardown_on_session_end(world: &mut World, mut seen: Local<u64>) {
     let current = world.get_resource::<SessionGen>().map_or(0, |g| g.0);
     if current == *seen {
