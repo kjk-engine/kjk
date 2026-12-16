@@ -472,6 +472,27 @@ impl Link {
                             why
                         }
                     },
+                    // Load-time work redone in the running Studio
+                    // (`kjk_game::redo`).
+                    ["redo", what] => match kjk_game::redo::RedoKind::named(what) {
+                        Some(kind) => {
+                            state.redos_asked.push(kind);
+                            let asked = state.redos.1.get(&kind).copied().unwrap_or(0);
+                            let waiting = state.redos_asked.iter().filter(|k| **k == kind).count();
+                            let number = asked + waiting as u32;
+                            format!(
+                                "ok: redo {number} of the {what} is asked; live.json's redos.finished.{what} reaches {number} once it is drawn"
+                            )
+                        }
+                        None => {
+                            self.link_state.record_error(line);
+                            "redo takes scene".to_string()
+                        }
+                    },
+                    ["redo", ..] => {
+                        self.link_state.record_error(line);
+                        "redo takes scene".to_string()
+                    }
                     // The watcher of the area's remaster files (`watch_area`).
                     ["watch", on @ ("on" | "off")] => {
                         state.watch = *on == "on";
@@ -950,6 +971,7 @@ impl Link {
                 "save_ms": state.timings.save_ms.round(),
             },
             "light_view": format!("{:?}", state.light_view),
+            "redos": state.redos.0,
             "watch": {
                 "on": state.watch,
                 "changes_applied": state.watched,

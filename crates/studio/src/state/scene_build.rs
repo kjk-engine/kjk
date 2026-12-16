@@ -1206,6 +1206,24 @@ pub(crate) fn watch_area(
     *running = Some(WatchTask { from, task });
 }
 
+/// Hands the redos the agent link asked to the game (`kjk_game::redo`),
+/// and keeps what `live.json` shows of them.
+pub(crate) fn forward_redos(
+    mut state: ResMut<EditorState>,
+    mut redos: ResMut<kjk_game::redo::Redos>,
+) {
+    for kind in std::mem::take(&mut state.redos_asked) {
+        redos.ask(kind);
+    }
+    if redos.is_changed() || state.redos.0.is_null() {
+        let counts = [kjk_game::redo::RedoKind::Scene]
+            .into_iter()
+            .map(|kind| (kind, redos.asked(kind)))
+            .collect();
+        state.redos = (redos.report(), counts);
+    }
+}
+
 /// The flora's placing in the background: the reload's area data, the
 /// number of redraws it started at, when it started, and the task.
 pub(crate) struct FloraTask {

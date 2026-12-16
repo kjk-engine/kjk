@@ -431,6 +431,7 @@ impl Plugin for ScenePlugin {
         app.add_plugins((
             crate::warmup::WarmupPlugin,
             crate::room_queries::RoomQueriesPlugin,
+            crate::redo::RedoPlugin,
         ))
         .add_observer(lean_camera)
         .add_systems(
@@ -4236,6 +4237,15 @@ fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
     commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
 }
 
+/// How many times `spawn_scene` spawned a scene since the run started.
+static SPAWNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times a scene was spawned since the run started: after a draw,
+/// or again from the loaded scene (`redo`).
+pub fn spawns() -> u64 {
+    SPAWNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_scene(
     mut commands: Commands,
@@ -4307,6 +4317,10 @@ pub(crate) fn spawn_scene(
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
         spawner.wall_shapes = walls.shapes.clone();
+        // A scene spawned again from the same shapes counts its own misses.
+        if let Some(shapes) = &walls.shapes {
+            shapes.forget_missed();
+        }
     }
     spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
@@ -4821,6 +4835,7 @@ pub(crate) fn spawn_scene(
             loaded.missing_models.join(", ")
         );
     }
+    SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The room whose walkable floor is topmost at (x, y), as reone's elevation

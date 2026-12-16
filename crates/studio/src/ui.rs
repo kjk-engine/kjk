@@ -402,6 +402,7 @@ pub(crate) fn register_systems(app: &mut App) {
             state::publish,
             crate::picture::hand_over,
             crate::picture::quit_when_written,
+            state::forward_redos,
         )
             .chain()
             .run_if(resource_exists::<EditorState>),

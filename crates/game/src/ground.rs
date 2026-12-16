@@ -1069,6 +1069,34 @@ pub fn empty_image() -> Image {
     image
 }
 
+/// The pictures a system uploaded last, known by the `Arc` that holds
+/// them, so a scene spawned again with the same pictures (`redo`) does not
+/// upload them again.
+pub(crate) struct Uploaded<T>(Option<Option<std::sync::Weak<T>>>);
+
+impl<T> Default for Uploaded<T> {
+    fn default() -> Self {
+        Uploaded(None)
+    }
+}
+
+impl<T> Uploaded<T> {
+    /// Whether `now` holds other pictures than the last upload. They are
+    /// then noted as uploaded. The `Weak` keeps the last allocation, so a
+    /// new `Arc` cannot take its address.
+    pub(crate) fn renew(&mut self, now: Option<&Arc<T>>) -> bool {
+        let same = self.0.as_ref().is_some_and(|last| match (last, now) {
+            (None, None) => true,
+            (Some(last), Some(now)) => std::ptr::eq(last.as_ptr(), Arc::as_ptr(now)),
+            _ => false,
+        });
+        if !same {
+            self.0 = Some(now.map(Arc::downgrade));
+        }
+        !same
+    }
+}
+
 /// Uploads the loaded area's mask and its params, again when the view
 /// changes.
 fn update_ground(
@@ -1076,12 +1104,13 @@ fn update_ground(
     view: Res<GroundView>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut uploaded: Local<Uploaded<AreaGround>>,
 ) {
     if !(scene.is_changed() || view.is_changed()) {
         return;
     }
     let ground: Option<&Arc<AreaGround>> = scene.0.ground.as_ref();
-    if scene.is_changed() {
+    if scene.is_changed() && uploaded.renew(ground) {
         let image = ground.map_or_else(empty_image, |g| g.mask.image());
         let _ = images.insert(&GROUND_MASK, image);
         let cover = ground.and_then(|g| g.cover.as_ref());
