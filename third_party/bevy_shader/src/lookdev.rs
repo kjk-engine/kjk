@@ -1257,7 +1257,8 @@ fn table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
 /// Arms the function `function` of `module` with its numbers `values`, in
 /// the order of its text, or writes them when it is armed with as many.
 /// The next link of a variant that uses it reads them from the table.
-/// Returns `false` when the table has no room left. A function armed
+/// A function armed before with more numbers keeps its place. Returns
+/// `false` when the table has no room left. A function armed
 /// before with another count is then no longer armed, and keeps its numbers
 /// in its text.
 pub fn arm(module: &str, function: &str, values: &[f32]) -> bool {
@@ -1267,6 +1268,16 @@ pub fn arm(module: &str, function: &str, values: &[f32]) -> bool {
             && len == values.len()
         {
             table.values[at..at + len].copy_from_slice(values);
+            table.changed = true;
+            return true;
+        }
+        // Fewer numbers than before fit in the function's old place.
+        if let Some(&(at, len)) = table.armed.get(&key)
+            && values.len() < len
+        {
+            table.values[at..at + values.len()].copy_from_slice(values);
+            table.armed.insert(key, (at, values.len()));
+            table.generation += 1;
             table.changed = true;
             return true;
         }
