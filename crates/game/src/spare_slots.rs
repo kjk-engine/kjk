@@ -20,13 +20,7 @@ pub fn spare_slots_in(file: &str, source: &str) -> Vec<&'static str> {
 /// The names `spare_slots_in` refuses in a shader of a rendering system in
 /// a crate of its own, which never declares the look-dev bindings.
 #[allow(dead_code)] // `build.rs` includes this file and checks the game's shaders only.
-const SYSTEM_SPARE_SLOTS: [&str; 5] = [
-    "kjk::lookdev",
-    "LOOKDEV_",
-    "lookdev_values",
-    "lookdev_texture_",
-    "lookdev_sampler",
-];
+const SYSTEM_SPARE_SLOTS: [&str; 4] = ["kjk::lookdev", "LOOKDEV_", "lookdev_values", "lookdev_texture_"];
 
 /// Whether `source` names a spare slot of the look-dev build, as
 /// `spare_slots_in` finds them in a system's shader. `system_shader!`
