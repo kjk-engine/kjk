@@ -10,7 +10,6 @@
 pub mod camera_room_probes;
 
 use crate::lights::GpuLight;
-use crate::material::{self};
 use crate::transforms::Transforms;
 use crate::viewer::{LoadedScene, Placed, RoomView};
 use asset_odyssey::model::Matrix;
@@ -1123,7 +1122,10 @@ pub(crate) fn fill_variant(
         return;
     }
     let texture = match rescale {
-        true => Cow::Owned(rescaled_cutout_ir(texture, material::PUNCH_THROUGH_CUT)),
+        true => Cow::Owned(rescaled_cutout_ir(
+            texture,
+            crate::surface::PUNCH_THROUGH_CUT,
+        )),
         false => Cow::Borrowed(texture),
     };
     if !images.contains(base.id()) {

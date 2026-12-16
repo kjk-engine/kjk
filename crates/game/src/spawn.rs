@@ -5863,7 +5863,7 @@ fn mip0_untouched_probe() -> Result<String, String> {
         faces: Vec::new(),
         frame_mips: Vec::new(),
     };
-    ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    ir.rescale_alpha_mips_for_coverage(crate::surface::PUNCH_THROUGH_CUT, 2.5);
     let rgba_ok = ir.mips[0] == orig_rgba;
 
     // 8x8 BC3 test (4 blocks per mip 0, 1 block per mip 1).
@@ -5888,7 +5888,7 @@ fn mip0_untouched_probe() -> Result<String, String> {
         faces: Vec::new(),
         frame_mips: Vec::new(),
     };
-    bc3_ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    bc3_ir.rescale_alpha_mips_for_coverage(crate::surface::PUNCH_THROUGH_CUT, 2.5);
     let bc3_ok = bc3_ir.mips[0] == orig_bc3;
     sim::probe::check(rgba_ok && bc3_ok, format!("rgba={rgba_ok} bc3={bc3_ok}"))
 }
@@ -5960,7 +5960,7 @@ fn thin_fence_distant_coverage_probe() -> Result<String, String> {
         faces: Vec::new(),
         frame_mips: Vec::new(),
     };
-    ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    ir.rescale_alpha_mips_for_coverage(crate::surface::PUNCH_THROUGH_CUT, 2.5);
     let m0 = cov(&ir.mips[0]);
     let m2 = cov(&ir.mips[2]);
 
@@ -5989,7 +5989,7 @@ fn thin_fence_distant_coverage_probe() -> Result<String, String> {
         faces: Vec::new(),
         frame_mips: Vec::new(),
     };
-    bar2_ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    bar2_ir.rescale_alpha_mips_for_coverage(crate::surface::PUNCH_THROUGH_CUT, 2.5);
     let bar2_m3 = cov(&bar2_ir.mips[3]);
 
     let ok = (m0 - 0.0625).abs() < 1e-4
@@ -6029,7 +6029,7 @@ fn shared_images_variant_isolation_probe() -> Result<String, String> {
     let h1 = shared.image_variant(
         "fence",
         1,
-        || Cow::Owned(rescaled_cutout_ir(&ir, material::PUNCH_THROUGH_CUT)),
+        || Cow::Owned(rescaled_cutout_ir(&ir, crate::surface::PUNCH_THROUGH_CUT)),
         &mut images,
     );
     let h0_cached = shared.image("fence", &ir, &mut images);
@@ -6064,7 +6064,7 @@ fn flipbook_cutout_rescaled_all_frames_probe() -> Result<String, String> {
         faces: Vec::new(),
         frame_mips: vec![m0, m1],
     };
-    ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    ir.rescale_alpha_mips_for_coverage(crate::surface::PUNCH_THROUGH_CUT, 2.5);
     let cov = |mip: &[u8]| mip.as_chunks::<4>().0.iter().filter(|p| p[3] > 89).count();
     let ok = cov(&ir.frame_mips[0][2]) > 0
         && cov(&ir.frame_mips[1][2]) > 0

@@ -368,3 +368,13 @@ pub fn is_weapon_model(model: &str) -> bool {
         .get(..2)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("w_"))
 }
+
+/// The alpha a punch-through texel must be above to be drawn. Both games'
+/// executables draw a texture whose TXI says `blending punchthrough` with
+/// the alpha test "greater than 0.35", and every other texture with
+/// "greater than 0". The shaders keep the same number (`odyssey.wesl`,
+/// `odyssey_prepass.wesl`). At a distance, where the GPU reads a smaller mip
+/// level, the small holes of a cut-out (the gaps in Telos's tree crowns)
+/// average to a faint alpha. Cut at 0, they showed the colours stored in the
+/// holes as dark and blue blotches.
+pub const PUNCH_THROUGH_CUT: f32 = 0.35;

@@ -55,7 +55,7 @@ use crate::render_options::{
     a2c_enabled, blend_discard_enabled, modern_water_enabled, overdraw_debug, overdraw_scale,
     split_shaders_enabled, tiled_lights_enabled,
 };
-use crate::surface::Surface;
+use crate::surface::{PUNCH_THROUGH_CUT, Surface};
 
 /// A slot of `ANIMATED`, over its material's own values: its UV offset
 /// added, its alpha times the tint's, its self-illumination in place of
@@ -392,16 +392,6 @@ const PLAIN_UNLIT_MASK: u32 = UNLIT
 /// there. The mark is not one of the flags because all 32 bits of the flags
 /// are taken.
 const ROOM_GLOW: f32 = 2.0;
-
-/// The alpha a punch-through texel must be above to be drawn. Both games'
-/// executables draw a texture whose TXI says `blending punchthrough` with
-/// the alpha test "greater than 0.35", and every other texture with
-/// "greater than 0". The shaders keep the same number (`odyssey.wesl`,
-/// `odyssey_prepass.wesl`). At a distance, where the GPU reads a smaller mip
-/// level, the small holes of a cut-out (the gaps in Telos's tree crowns)
-/// average to a faint alpha. Cut at 0, they showed the colours stored in the
-/// holes as dark and blue blotches.
-pub const PUNCH_THROUGH_CUT: f32 = 0.35;
 
 pub struct OdysseyMaterialPlugin;
 
