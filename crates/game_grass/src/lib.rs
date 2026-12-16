@@ -74,6 +74,10 @@
 //! seen against, and each tuft's colour turns a little by a hash of its
 //! point.
 
+// `SHADERS` checks the grass's shader for the look-dev build's spare
+// slots while this crate compiles, and the shader is long.
+#![allow(long_running_const_eval)]
+
 use asset_odyssey::grass::Tuft;
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::primitives::Aabb;
@@ -100,12 +104,10 @@ use console::{AnimationTime, DumpDue, DumpFacts};
 
 use bevy::mesh::{MeshVertexAttribute, VertexFormat};
 use kjk_game::display::Display;
+use kjk_game::grass_load::{FloraRedraw, FloraView, prepare};
 #[cfg(feature = "probes")]
 use kjk_game::probe_kit::{Checks, check, not_installed};
 use kjk_game::scene::{self, Culling, SceneContent, SceneRoot};
-use kjk_game::grass_load::{
-    FloraRedraw, FloraView, PreparedFlora, ground_lightmap, is_ground_unlit, prepare,
-};
 use kjk_game::viewer::{LoadedScene, SceneGrass};
 
 mod flora_shadow;
@@ -290,7 +292,10 @@ impl Plugin for GrassPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&NO_SHAPES, kjk_game::shader_data::buffer_of(&[Vec4::ZERO; 16]));
+            .insert(
+                &NO_SHAPES,
+                kjk_game::shader_data::buffer_of(&[Vec4::ZERO; 16]),
+            );
         game_render::warmup::register_stand_ins(app, WARMUP_KIND, 1, stand_in);
         game_render::extract_gates::gate_material::<GrassMaterial>(app);
         app.add_plugins((
@@ -1449,7 +1454,6 @@ fn spawn(
     }
 }
 
-
 /// A patch's components (`patch_bundle`). Its bounds (`.3`) also give a
 /// chunk its drawing range.
 type PatchBundle = (
@@ -1628,13 +1632,7 @@ pub struct GrassContact(pub bool);
 fn contact_mode(
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
-    cameras: Query<
-        (),
-        (
-            With<MotionVectorPrepass>,
-            kjk_game::scene_view::SceneCamera,
-        ),
-    >,
+    cameras: Query<(), (With<MotionVectorPrepass>, kjk_game::scene_view::SceneCamera)>,
     mut contact: ResMut<GrassContact>,
     patches: Query<&MeshMaterial3d<GrassMaterial>, (With<GrassOf>, Without<GrassShaped>)>,
     shaped: Query<(), With<GrassShaped>>,

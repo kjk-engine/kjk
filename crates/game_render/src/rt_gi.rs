@@ -171,7 +171,7 @@ pub struct RtGiResources {
 }
 
 impl RtGiResources {
-    pub(crate) fn volume(&self) -> &Buffer {
+    pub fn volume(&self) -> &Buffer {
         &self.volume
     }
 }

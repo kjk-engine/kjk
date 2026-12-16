@@ -9,8 +9,7 @@ use asset_odyssey::grass::Tuft;
 use bevy::prelude::*;
 
 use crate::scene;
-use crate::viewer::{LoadedScene, SceneGrass};
-use crate::{flora, grass_blades};
+use crate::viewer::SceneGrass;
 
 /// Changed when the loaded scene's grass was placed again without the
 /// scene changing (`viewer::rebuild_flora`): the grass is spawned again.
@@ -30,7 +29,6 @@ pub enum FloraView {
     /// Each plant kind in its flora file's `map` colour.
     Kinds,
 }
-
 
 /// Each tuft's ground light: the self-illumination of the mesh drawn under
 /// it, where that mesh has no lightmap. Such a mesh of a room is lit by its
@@ -332,7 +330,6 @@ fn under_tufts(
         .collect()
 }
 
-
 /// The plant (an index of the flora's kinds, or `flora::NONE`) of each
 /// shaped tuft of each patch, by its layer's rules
 /// (`flora::Layer::choose`). A tuft's light is the light under it, ranked
@@ -489,23 +486,22 @@ fn choose_plants(
     chosen
 }
 
-
 /// What drawing the flora needs apart from the entities: the shapes of
 /// each group of kinds, each layer's slots, the kind chosen for every tuft,
 /// and each plant's group. It is made from the textures, the grass and its
 /// flora alone, so it can be made in the background (`prepare`).
 pub struct PreparedFlora {
-    groups: Vec<crate::grass_blades::Shapes>,
-    group_of: Vec<usize>,
-    flora_kinds: Vec<Option<Vec<u8>>>,
-    slots: Vec<Vec<u8>>,
+    pub groups: Vec<crate::grass_blades::Shapes>,
+    pub group_of: Vec<usize>,
+    pub flora_kinds: Vec<Option<Vec<u8>>>,
+    pub slots: Vec<Vec<u8>>,
     /// Each group's own picture and its list of shapes, as drawn.
-    group_images: Vec<Option<Image>>,
-    group_bytes: Vec<Vec<u8>>,
+    pub group_images: Vec<Option<Image>>,
+    pub group_bytes: Vec<Vec<u8>>,
     /// Each group's relief of its leaves (`grass_blades::Shapes::relief`).
-    group_reliefs: Vec<Option<Image>>,
+    pub group_reliefs: Vec<Option<Image>>,
     /// Each group's maps of its leaves (`grass_blades::Shapes::maps`).
-    group_maps: Vec<Option<Image>>,
+    pub group_maps: Vec<Option<Image>>,
 }
 
 /// A `PreparedFlora` that a `SceneGrass` carries. Two are equal when they
