@@ -12,8 +12,7 @@ use asset_odyssey::texture::TextureFacts;
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
-use crate::material::{self};
-use kjk_game::surface::{Surface};
+use kjk_game::surface::Surface;
 use crate::modules::ResolverSource;
 use crate::viewer;
 
