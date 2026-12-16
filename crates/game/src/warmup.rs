@@ -69,9 +69,11 @@ impl Plugin for WarmupPlugin {
             return;
         };
         let compiled = Compiled::default();
+        bevy::render::render_resource::limit_warmup_compiles(compiles_at_once());
         render
             .insert_resource(compiled.clone())
-            .add_systems(Render, watch.in_set(RenderSystems::Cleanup));
+            .add_systems(Render, watch.in_set(RenderSystems::Cleanup))
+            .add_systems(Render, warm_screenshots.in_set(RenderSystems::Queue));
         app.insert_resource(compiled)
             .init_resource::<WarmedSet>()
             .init_resource::<WarmupModule>()
@@ -100,6 +102,51 @@ impl Plugin for WarmupPlugin {
             )
             .add_systems(Last, note_shapes)
             .add_systems(Last, facts);
+    }
+}
+
+/// How many pipelines a warm-up creates at once on worker threads, on
+/// macOS (`compile_warmup_off_thread`): 0, no limit, unless
+/// `KJK_WARMUP_COMPILES` says another number. The limit is counted once a
+/// frame, and a scene's first frames are slow, so any limit made a warm
+/// start slower. It is there for a machine whose Metal compiles slow each
+/// other down on a cold shader cache.
+const COMPILES_AT_ONCE: usize = 0;
+
+fn compiles_at_once() -> usize {
+    std::env::var("KJK_WARMUP_COMPILES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(COMPILES_AT_ONCE)
+}
+
+/// While a warm-up runs, the pipeline that copies a view into a picture
+/// (Bevy's screenshot) is made for the format of every view's output, so
+/// the first picture does not wait for it.
+fn warm_screenshots(
+    compiled: Res<Compiled>,
+    views: Query<&bevy::render::view::ViewTarget>,
+    screenshot: Option<Res<bevy::render::view::screenshot::ScreenshotToScreenPipeline>>,
+    pipelines: Option<
+        ResMut<
+            bevy::render::render_resource::SpecializedRenderPipelines<
+                bevy::render::view::screenshot::ScreenshotToScreenPipeline,
+            >,
+        >,
+    >,
+    cache: Res<PipelineCache>,
+) {
+    let (Some(screenshot), Some(mut pipelines)) = (screenshot, pipelines) else {
+        return;
+    };
+    if compiled.0.stage.load(Ordering::Relaxed) != WARMING {
+        return;
+    }
+    for format in views
+        .iter()
+        .filter_map(|view| view.out_texture_view_format())
+    {
+        pipelines.specialize(&cache, &screenshot, format);
     }
 }
 
@@ -310,6 +357,7 @@ impl Warmup {
     ) -> Warmup {
         let counts = &compiled.0;
         counts.stage.store(WARMING, Ordering::Relaxed);
+        bevy::render::render_resource::compile_warmup_off_thread(true);
         Warmup {
             stand_ins,
             started: Instant::now(),
@@ -1207,6 +1255,11 @@ fn watch(
     let minimized = windows
         .iter()
         .any(|w| w.physical_width == 0 || w.physical_height == 0);
+    // Pipelines go to worker threads while a warm-up runs, and no longer
+    // once it is done (`Warmup::begin`).
+    bevy::render::render_resource::compile_warmup_off_thread(
+        counts.stage.load(Ordering::Relaxed) == WARMING,
+    );
     let warm = counts.stage.load(Ordering::Relaxed) == WARM;
     let stall = &mut *stall;
     let waiting_set: HashSet<usize> = cache.waiting_pipelines().collect();
