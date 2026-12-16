@@ -45,14 +45,16 @@ use kjk_game::scene_camera::{Eye, eye_of};
 use kjk_game::surface::Surface;
 use kjk_game::viewer::{Effect, EffectBlend, Effects};
 
-const SHADER: Handle<Shader> = crate::shaders::REFRACTION.handle();
+/// The distortions' shader, one of the effects' (`effects::SYSTEM`).
+pub(crate) const SHADER_FILE: kjk_game::shader_checks::SystemShader =
+    kjk_game::system_shader!("refraction.wesl");
+const SHADER: Handle<Shader> = SHADER_FILE.handle();
 const UNIT: f32 = asset_ja::UNIT;
 
 pub struct EffectsPlugin;
 
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
-        crate::shaders::REFRACTION.load(app);
         app.add_plugins(MaterialPlugin::<RefractionMaterial>::default());
         crate::extract_gates::gate_material::<RefractionMaterial>(app);
         crate::warmup::register_stand_ins(app, "refraction", 0, refraction_stand_in);

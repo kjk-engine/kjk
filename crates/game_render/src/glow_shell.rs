@@ -42,7 +42,11 @@ use crate::material::{self, OdysseyMaterial};
 use kjk_game::scene;
 use kjk_game::surface::Surface;
 
-pub(crate) const SHADER: Handle<Shader> = crate::shaders::GLOW_SHELL.handle();
+/// The glow shells' shader, one of the effects' (`effects::SYSTEM`). Its
+/// reads of the sway buffer clamp their index.
+pub(crate) const SHADER_FILE: kjk_game::shader_checks::SystemShader =
+    kjk_game::system_shader!("glow_shell.wesl", clamped = ["sway["]);
+pub(crate) const SHADER: Handle<Shader> = SHADER_FILE.handle();
 
 /// How far a glow's shell stands out of its mesh (metres): the game's
 /// vertex program's `program.env[12].x`.
@@ -52,7 +56,6 @@ pub struct GlowShellPlugin;
 
 impl Plugin for GlowShellPlugin {
     fn build(&self, app: &mut App) {
-        crate::shaders::GLOW_SHELL.load(app);
         app.add_plugins(MaterialPlugin::<GlowMaterial>::default());
         crate::extract_gates::gate_material::<GlowMaterial>(app);
         crate::legacy_blend::copy_blends_of(&SHADER);

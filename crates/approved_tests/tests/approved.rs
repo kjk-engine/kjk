@@ -14025,8 +14025,8 @@ fn saber_combat_overhaul() {
 }
 
 /// Every `.wesl` file of the game is listed in `shader_checks::SHADERS`, and
-/// every `.wesl` file of the rendering hub is a `system_shader!` of
-/// `game_render::shaders` or a module of the main shader
+/// every `.wesl` file of the rendering hub is a `system_shader!` of one of
+/// its Rust files or a module of the main shader
 /// (`main_shader::MODULES`), so the shader bounds probes (`kjk sim probes`,
 /// "shader bounds" and "system shaders") read it and its buffer reads can be
 /// listed as clamped. The weather and fog shaders were once left out.
@@ -14047,9 +14047,14 @@ fn every_shader_listed_for_the_bounds_checks() {
     };
     let checks = std::fs::read_to_string(crates.join("game/src/shader_checks.rs"))
         .expect("shader_checks.rs");
-    // Without white space, as rustfmt may break a `system_shader!` call.
-    let hub: String = std::fs::read_to_string(crates.join("game_render/src/shaders.rs"))
-        .expect("game_render's shaders.rs")
+    // The hub's Rust files, without white space, as rustfmt may break a
+    // `system_shader!` call.
+    let hub: String = std::fs::read_dir(crates.join("game_render/src"))
+        .expect("game_render's sources")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".rs"))
+        .map(|entry| std::fs::read_to_string(entry.path()).expect("a Rust file of game_render"))
+        .collect::<String>()
         .split_whitespace()
         .collect();
     let mut missing: Vec<String> = shaders_in("game/src")
@@ -14057,13 +14062,14 @@ fn every_shader_listed_for_the_bounds_checks() {
         .filter(|name| !checks.contains(&format!("include_str!(\"{name}\")")))
         .chain(shaders_in("game_render/src").into_iter().filter(|name| {
             !hub.contains(&format!("system_shader!(checked_by_build_script\"{name}\""))
+                && !hub.contains(&format!("system_shader!(\"{name}\""))
                 && !main_shader::MODULES.contains(&name.as_str())
         }))
         .collect();
     missing.sort();
     assert!(
         missing.is_empty(),
-        "not in shader_checks::SHADERS or game_render::shaders: {missing:?}"
+        "not in shader_checks::SHADERS or a system_shader! of game_render: {missing:?}"
     );
 }
 

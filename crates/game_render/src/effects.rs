@@ -11,7 +11,7 @@ use kjk_game::systems::{ProbeGroup, SystemCrate};
 pub const SYSTEM: SystemCrate = SystemCrate {
     name: "effects",
     plugin,
-    shaders: &[],
+    shaders: &[crate::glow_shell::SHADER_FILE, crate::scene_fx::SHADER_FILE],
     area_builders: &[],
     vertex_attributes: &[],
     probes: PROBES,

@@ -66,9 +66,6 @@ pub const EFFECTS_QUALITY: SystemShader =
     system_shader!(checked_by_build_script "effects_quality.wesl");
 pub const SHELL: SystemShader =
     system_shader!(checked_by_build_script "shell.wesl", clamped = ["sway["]);
-pub const GLOW_SHELL: SystemShader =
-    system_shader!(checked_by_build_script "glow_shell.wesl", clamped = ["sway["]);
-pub const REFRACTION: SystemShader = system_shader!(checked_by_build_script "refraction.wesl");
 pub const SSR: SystemShader = system_shader!(checked_by_build_script "ssr.wesl", clamped = ["ddgi.probes[", "lights.lights["]);
 pub const RT_DIRECT: SystemShader = system_shader!(checked_by_build_script
     "rt_direct.wesl",
@@ -127,7 +124,7 @@ pub const RAIN_SPLASHES: SystemShader = system_shader!(checked_by_build_script
 );
 
 /// The hub's shaders but the main shader's modules.
-const OWN: [SystemShader; 28] = [
+const OWN: [SystemShader; 26] = [
     ODYSSEY,
     ODYSSEY_PREPASS,
     LIGHTING,
@@ -142,8 +139,6 @@ const OWN: [SystemShader; 28] = [
     LEGACY_BLEND,
     EFFECTS_QUALITY,
     SHELL,
-    GLOW_SHELL,
-    REFRACTION,
     SSR,
     RT_DIRECT,
     RT_GI,
