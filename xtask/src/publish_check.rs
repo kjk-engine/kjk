@@ -265,10 +265,21 @@ fn test_harnesses(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
 const GAME_SOURCES: &str = "crates/game/src/";
 const SHADER_CHECKS: &str = "crates/game/src/shader_checks.rs";
 
-/// Refuses a game file that builds a shader into the program past
-/// `shader_checks`. With the `disk-shaders` feature such a shader would still
-/// be a source of the game, and an edit to it would rebuild the game. The
-/// rule refuses four shapes, with comments left out:
+/// Whether `path` is a Rust file of a rendering system in a crate of its own
+/// (`crates/game_<system>/src`, docs/SYSTEM-CRATES.md).
+fn system_source(path: &str) -> bool {
+    path.strip_prefix("crates/game_")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(_, rest)| rest.starts_with("src/"))
+}
+
+/// Refuses a file of the game or of a rendering system's crate that builds a
+/// shader into the program past `shader_checks`. With the `disk-shaders`
+/// feature such a shader would still be a source of its crate, an edit to it
+/// would rebuild the crate, and a system's shader would not be checked or
+/// compiled again while kjk runs. A system's shader goes through
+/// `kjk_game::system_shader!`. The rule refuses four shapes, with comments
+/// left out:
 ///
 /// - `include_str!`, `include_bytes!` or wgpu's `include_wgsl!` of a `.wesl`
 ///   or `.wgsl` file.
@@ -281,9 +292,18 @@ const SHADER_CHECKS: &str = "crates/game/src/shader_checks.rs";
 fn built_in_shaders(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
     const OURS: &str = "crate::shader_checks::";
     for (path, content) in files {
-        if !path.starts_with(GAME_SOURCES) || !path.ends_with(".rs") || path == SHADER_CHECKS {
+        let system = system_source(path);
+        if !(path.starts_with(GAME_SOURCES) || system)
+            || !path.ends_with(".rs")
+            || path == SHADER_CHECKS
+        {
             continue;
         }
+        let instead = if system {
+            "Name it with `kjk_game::system_shader!` in the system's `SystemCrate` instead"
+        } else {
+            "Load it through `shader_checks` instead (`shader_source!` or its `load_internal_asset!`)"
+        };
         let code = uncommented(&String::from_utf8_lossy(content));
         let line_of = |at: usize| code[..at].matches('\n').count() + 1;
         let mut reported = Vec::new();
@@ -296,9 +316,7 @@ fn built_in_shaders(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
             findings.push(Finding {
                 path: path.clone(),
                 line,
-                what: format!(
-                    "{what} builds a shader into the program. Load it through `shader_checks` instead (`shader_source!` or its `load_internal_asset!`)."
-                ),
+                what: format!("{what} builds a shader into the program. {instead}."),
             })
         };
         let invoked = |at: usize, name: &str| code[at + name.len()..].trim_start().starts_with('!');
