@@ -441,6 +441,22 @@ fn versioned(mut bytes: Vec<u8>, version: u32) -> Vec<u8> {
     bytes
 }
 
+/// `bytes` with its stored template pack version (bytes 12..16) replaced.
+fn pack_versioned(mut bytes: Vec<u8>, version: u32) -> Vec<u8> {
+    bytes[12..16].copy_from_slice(&version.to_le_bytes());
+    bytes
+}
+
+/// `bytes` with its embedded snapshot (`KJKS`) version replaced.
+fn snapshot_versioned(mut bytes: Vec<u8>, version: u32) -> Vec<u8> {
+    let at = bytes
+        .windows(4)
+        .position(|w| w == b"KJKS")
+        .expect("fixture save holds a KJKS snapshot");
+    bytes[at + 4..at + 8].copy_from_slice(&version.to_le_bytes());
+    bytes
+}
+
 /// What `open_bytes` makes of each kind of save, named.
 fn open_refusals() -> Result<String, String> {
     use crate::Refusal;
@@ -448,16 +464,82 @@ fn open_refusals() -> Result<String, String> {
     let bytes = sink_bytes();
     let half = bytes[..bytes.len() / 2].to_vec();
     type Case = (&'static str, Vec<u8>, fn(&Refusal) -> bool);
-    let cases: [Case; 3] = [
+    let cases: [Case; 7] = [
+        ("newer_save", versioned(bytes.clone(), now + 3), |r| {
+            matches!(
+                r,
+                Refusal::Newer {
+                    format: "save format",
+                    found,
+                    reads_up_to,
+                } if *found == sim::SAVE_FORMAT + 3 && *reads_up_to == sim::SAVE_FORMAT
+            )
+        }),
+        ("older_save", versioned(bytes.clone(), oldest - 1), |r| {
+            matches!(
+                r,
+                Refusal::Older {
+                    format: "save format",
+                    found,
+                    reads_from,
+                } if *found == sim::SAVE_OLDEST - 1 && *reads_from == sim::SAVE_OLDEST
+            )
+        }),
         (
-            "newer",
-            versioned(bytes.clone(), now + 3),
-            |r| matches!(r, Refusal::Newer { found, reads_up_to } if *found == sim::SAVE_FORMAT + 3 && *reads_up_to == sim::SAVE_FORMAT),
+            "newer_snapshot",
+            snapshot_versioned(bytes.clone(), sim::SNAPSHOT_FORMAT + 1),
+            |r| {
+                matches!(
+                    r,
+                    Refusal::Newer {
+                        format: "snapshot format",
+                        found,
+                        reads_up_to,
+                    } if *found == sim::SNAPSHOT_FORMAT + 1 && *reads_up_to == sim::SNAPSHOT_FORMAT
+                )
+            },
         ),
         (
-            "older",
-            versioned(bytes.clone(), oldest - 1),
-            |r| matches!(r, Refusal::Older { found, reads_from } if *found == sim::SAVE_OLDEST - 1 && *reads_from == sim::SAVE_OLDEST),
+            "older_snapshot",
+            snapshot_versioned(bytes.clone(), sim::SNAPSHOT_OLDEST - 1),
+            |r| {
+                matches!(
+                    r,
+                    Refusal::Older {
+                        format: "snapshot format",
+                        found,
+                        reads_from,
+                    } if *found == sim::SNAPSHOT_OLDEST - 1 && *reads_from == sim::SNAPSHOT_OLDEST
+                )
+            },
+        ),
+        (
+            "newer_pack",
+            pack_versioned(bytes.clone(), sim::PACK_FORMAT + 1),
+            |r| {
+                matches!(
+                    r,
+                    Refusal::Newer {
+                        format: "template format",
+                        found,
+                        reads_up_to,
+                    } if *found == sim::PACK_FORMAT + 1 && *reads_up_to == sim::PACK_FORMAT
+                )
+            },
+        ),
+        (
+            "older_pack",
+            pack_versioned(bytes.clone(), sim::PACK_OLDEST - 1),
+            |r| {
+                matches!(
+                    r,
+                    Refusal::Older {
+                        format: "template format",
+                        found,
+                        reads_from,
+                    } if *found == sim::PACK_OLDEST - 1 && *reads_from == sim::PACK_OLDEST
+                )
+            },
         ),
         ("cut", half, |r| matches!(r, Refusal::Damaged(_))),
     ];

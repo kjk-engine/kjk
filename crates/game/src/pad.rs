@@ -1462,6 +1462,7 @@ type Overlays<'w> = (
     Option<Res<'w, crate::combat_modes::CombatModeIds>>,
     Option<Res<'w, crate::combat_modes::ActiveCombatModes>>,
     Option<Res<'w, crate::combat_modes::ActiveModeCapabilities>>,
+    Option<Res<'w, crate::sim_host::PresentedSnapshot>>,
 );
 
 /// The layer each held button of each pad went down on. A button keeps that
@@ -1575,7 +1576,7 @@ pub(crate) fn sample(
     mut mod_actions: ResMut<ModActions>,
     mut presses: ResMut<PadPresses>,
     (mut boost, mut was_busy, mut flicked, mut stepping, mut orbited, mut pressed, mut wheeled): Kept,
-    (picking, scripted_play, wheel, photo, mode_ids, active_modes, mode_caps): Overlays,
+    (picking, scripted_play, wheel, photo, mode_ids, active_modes, mode_caps, presented): Overlays,
     scripted: Option<Res<ScriptedPad>>,
     (mut kept_keys, mut kept_mods, mut crouched, mut roll_left): (
         Local<Bits>,
@@ -1651,9 +1652,13 @@ pub(crate) fn sample(
     (next.held, next.pressed) = gate_keys(open, &mut kept_keys, held, down);
     mod_actions.held.clear();
     mod_actions.pressed.clear();
-    let classic_active = mode_caps
+    let in_minigame = presented
         .as_deref()
-        .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::KOTOR_CONTROLS));
+        .is_some_and(|p| p.0.current().minigame.is_some());
+    let classic_active = !in_minigame
+        && mode_caps
+            .as_deref()
+            .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::KOTOR_CONTROLS));
     if !menus && classic_active {
         let mask = classic_suppressed_mask();
         next.held &= !mask;
