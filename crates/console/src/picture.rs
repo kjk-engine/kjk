@@ -121,6 +121,11 @@ impl Pictures {
         note: Option<String>,
     ) -> Option<impl FnMut(On<ScreenshotCaptured>) + use<>> {
         let (ticket, request) = self.queue.pop_front()?;
+        // An older file of that name goes now, so the file is there again
+        // only once this picture is written whole. Removed when the picture
+        // was asked, it would come back when a picture asked before this
+        // one to the same file was written.
+        let _ = std::fs::remove_file(&request.path);
         if let Some(note) = &note {
             warn!(target: "console", "picture: {}: {note}", request.path.display());
         }
