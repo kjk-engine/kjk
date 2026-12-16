@@ -29,6 +29,19 @@ fn main() {
         .join("main_shader_modules.rs");
     std::fs::write(path, out).expect("the main shader's modules written");
 
+    // The mark that `system_shader!(checked_by_build_script ..)` asks for:
+    // the scan below takes the place of its check while the crate compiles.
+    let mark = std::path::Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"))
+        .join("spare_slots_scanned.rs");
+    std::fs::write(
+        mark,
+        "/// The hub's build script refuses, in a players' build, a shader of the\n\
+         /// hub that names a spare slot of the look-dev build, so the hub's\n\
+         /// shaders may be named with `system_shader!(checked_by_build_script ..)`.\n\
+         pub(crate) const SPARE_SLOTS_SCANNED: () = ();\n",
+    )
+    .expect("the scan's mark written");
+
     // A players' build refuses a shader that names a spare slot of the
     // look-dev build (docs/MAIN-SHADER.md, "Spare slots"). A look-dev build
     // reads its shaders from disk and checks nothing here, so that a shader

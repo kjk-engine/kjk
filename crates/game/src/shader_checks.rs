@@ -259,20 +259,40 @@ pub struct SystemShader {
 /// nothing, and the file is read while kjk runs. Only a build with
 /// `disk-shaders` or `probes` keeps the file's path.
 ///
-/// The rendering hub names its shaders with
+/// The rendering hub alone names its shaders with
 /// `system_shader!(checked_by_build_script "odyssey.wesl", ..)`, which is
 /// the same without the check of spare slots: its build script makes that
 /// check (`main_shader::spare_slots_in`), because the main shader's own
 /// module declares the look-dev bindings, and because a check of the main
-/// shader's text while the crate compiles takes too long.
+/// shader's text while the crate compiles takes too long. That form does
+/// not compile in a crate without `crate::SPARE_SLOTS_SCANNED`, which only
+/// the hub's build script writes, after its scan. A system crate uses the
+/// first form.
 #[macro_export]
+// `crate::SPARE_SLOTS_SCANNED` names the calling crate's mark on purpose.
+#[allow(clippy::crate_in_macro_def)]
 macro_rules! system_shader {
     ($file:literal) => {
         $crate::system_shader!($file, clamped = [])
     };
     ($file:literal, clamped = [$($list:literal),* $(,)?]) => {{
         const SHADER: $crate::shader_checks::SystemShader =
-            $crate::system_shader!(checked_by_build_script $file, clamped = [$($list),*]);
+            $crate::shader_checks::SystemShader {
+                file: $file,
+                #[cfg(not(feature = "disk-shaders"))]
+                source: ::core::include_str!(::core::concat!(
+                    ::core::env!("CARGO_MANIFEST_DIR"),
+                    "/src/",
+                    $file
+                )),
+                #[cfg(feature = "disk-shaders")]
+                source: "",
+                #[cfg(any(feature = "disk-shaders", feature = "probes"))]
+                path: ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), "/src/", $file),
+                #[cfg(not(any(feature = "disk-shaders", feature = "probes")))]
+                path: "",
+                clamped: &[$($list),*],
+            };
         const _: () = ::core::assert!(
             !$crate::shader_checks::names_spare_slot(SHADER.source),
             ::core::concat!(
@@ -287,7 +307,9 @@ macro_rules! system_shader {
     (checked_by_build_script $file:literal) => {
         $crate::system_shader!(checked_by_build_script $file, clamped = [])
     };
-    (checked_by_build_script $file:literal, clamped = [$($list:literal),* $(,)?]) => {
+    (checked_by_build_script $file:literal, clamped = [$($list:literal),* $(,)?]) => {{
+        // Written by the build script that scans the crate's shaders.
+        const _: () = crate::SPARE_SLOTS_SCANNED;
         $crate::shader_checks::SystemShader {
             file: $file,
             #[cfg(not(feature = "disk-shaders"))]
@@ -304,7 +326,7 @@ macro_rules! system_shader {
             path: "",
             clamped: &[$($list),*],
         }
-    };
+    }};
 }
 
 impl SystemShader {

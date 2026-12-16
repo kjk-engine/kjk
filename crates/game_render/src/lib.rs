@@ -1,9 +1,12 @@
-//! `game_render`, kjk's rendering hub: the main material and its shaders,
-//! the spawner of KOTOR's models, the scene's passes, the weather, the
-//! effects, and the run of the game (`runtime`). It sits above the game
-//! (`kjk_game`), which holds what is not rendering, and below the programs'
-//! libraries (`kjk`, `kjk_studio`) and the rendering systems in crates of
-//! their own (docs/SYSTEM-CRATES.md). The game names nothing of it.
+//! `game_render`, kjk's rendering hub: the main material and its shaders
+//! (`shaders`), the spawner of KOTOR's models, the scene's passes, the
+//! weather and the fog, the particles, and the run of the game (`runtime`).
+//! It sits above the game (`kjk_game`), which holds what is not rendering,
+//! and below the programs' libraries (`kjk`, `kjk_studio`) and the
+//! rendering systems in crates of their own (`game_effects`, `game_grass`,
+//! docs/SYSTEM-CRATES.md). The game names nothing of it.
+
+include!(concat!(env!("OUT_DIR"), "/spare_slots_scanned.rs"));
 
 pub mod air_light;
 pub mod atmosphere;
