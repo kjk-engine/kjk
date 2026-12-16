@@ -98,7 +98,10 @@ impl Plugin for ScenePlugin {
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
             .add_plugins(crate::shader_checks::ShaderDiskPlugin)
             .add_plugins((
-                OdysseyMaterialPlugin,
+                (
+                    OdysseyMaterialPlugin,
+                    crate::gui_scene_view::GuiSceneViewPlugin,
+                ),
                 crate::shell::ShellPlugin,
                 crate::scene_fx::EffectsPlugin,
                 crate::heat_haze::HeatHazePlugin,

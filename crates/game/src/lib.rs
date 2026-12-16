@@ -139,6 +139,7 @@ mod grenade_view;
 mod ground_lean;
 pub mod grunts;
 mod gui_scene;
+mod gui_scene_view;
 mod head_look;
 #[cfg(feature = "probes")]
 pub mod head_look_probes;

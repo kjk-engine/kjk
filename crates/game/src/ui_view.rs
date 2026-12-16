@@ -469,22 +469,24 @@ const REDRAWN: u8 = 3;
 /// leaves for play (`ui::motion`). No screen of the stack has this name.
 const PAGE_FADING: &str = "page_fading";
 
-pub struct UiViewPlugin {
+pub struct UiViewPlugin<H> {
     assets: std::sync::Mutex<Option<GuiAssets>>,
     pending: std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>,
     start: Option<&'static str>,
+    hub: std::marker::PhantomData<fn() -> H>,
 }
 
 #[derive(Resource)]
 struct PendingScreens(std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>);
 
-impl UiViewPlugin {
+impl<H> UiViewPlugin<H> {
     /// Screens drawn from `assets`, opening `start` first.
-    pub fn new(assets: Option<GuiAssets>, start: Option<&'static str>) -> UiViewPlugin {
+    pub fn new(assets: Option<GuiAssets>, start: Option<&'static str>) -> UiViewPlugin<H> {
         UiViewPlugin {
             assets: std::sync::Mutex::new(assets),
             pending: std::sync::Mutex::new(None),
             start,
+            hub: std::marker::PhantomData,
         }
     }
 
@@ -493,11 +495,12 @@ impl UiViewPlugin {
     pub fn pending(
         handle: std::thread::JoinHandle<Result<GuiAssets, String>>,
         start: Option<&'static str>,
-    ) -> UiViewPlugin {
+    ) -> UiViewPlugin<H> {
         UiViewPlugin {
             assets: std::sync::Mutex::new(None),
             pending: std::sync::Mutex::new(Some(handle)),
             start,
+            hub: std::marker::PhantomData,
         }
     }
 }
@@ -588,7 +591,7 @@ fn poll_screens(
     }
 }
 
-impl Plugin for UiViewPlugin {
+impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
     fn build(&self, app: &mut App) {
         let mut assets = self.assets.lock().expect("the UI's assets lock").take();
         let pending = self.pending.lock().expect("the UI's pending lock").take();
@@ -646,7 +649,7 @@ impl Plugin for UiViewPlugin {
         app.add_plugins((
             UiMaterialPlugin,
             UiCompositePlugin,
-            crate::gui_scene::GuiScenePlugin,
+            crate::gui_scene::GuiScenePlugin::<H>::default(),
             crate::graphics_guard::GraphicsGuardPlugin,
         ))
         .insert_resource(ui)

@@ -63,6 +63,16 @@ pub trait SpawnModels {
     /// The images. A system that spawns models holds the only access to
     /// them, so a view adds the images of its own textures here.
     fn images(&mut self) -> &mut Assets<Image>;
+    /// Spawns under `parent` the mesh of a GUI scene's emitter, hidden and
+    /// with no quads yet, drawn unlit with `texture` as `surface`, `rank`th
+    /// in the emitters' order (`OdysseyMaterial::emitted`): the entity and
+    /// its mesh.
+    fn emitter_mesh(
+        &mut self,
+        commands: &mut Commands,
+        parent: Entity,
+        look: (Option<Handle<Image>>, crate::surface::Surface, u32),
+    ) -> (Entity, Handle<Mesh>);
 }
 
 /// The models of one batch spawned (`SpawnModels::spawner`).

@@ -13,11 +13,9 @@ use asset_odyssey::emitter::{Blend, EmitterIr, Look, Params, Particle, Render, S
 use asset_odyssey::model::Matrix;
 use asset_odyssey::texture::TextureIr;
 use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::NoAutoAabb;
 use bevy::prelude::*;
 
-use crate::lights::{AreaLight, Lighting};
-use crate::material::OdysseyMaterial;
+use crate::model_spawn::SpawnModels;
 use crate::quad_batch::Batch;
 use crate::surface::Surface;
 
@@ -51,11 +49,7 @@ pub(crate) fn spawn(
     parent: Entity,
     emitters: impl IntoIterator<Item = (EmitterIr, Params, Matrix)>,
     textures: &BTreeMap<String, TextureIr>,
-    (images, meshes, materials): (
-        &mut Assets<Image>,
-        &mut Assets<Mesh>,
-        &mut Assets<OdysseyMaterial>,
-    ),
+    spawning: &mut dyn SpawnModels,
     eye: (Vec3, Vec3),
     seconds: f32,
 ) -> Emitters {
@@ -80,7 +74,7 @@ pub(crate) fn spawn(
             Some(
                 images_by_name
                     .entry(name.to_string())
-                    .or_insert_with(|| images.add(crate::scene::image(texture)))
+                    .or_insert_with(|| spawning.images().add(crate::scene::image(texture)))
                     .clone(),
             )
         });
@@ -88,39 +82,7 @@ pub(crate) fn spawn(
             Blend::Lighten => Surface::Lighten,
             Blend::Normal | Blend::PunchThrough => Surface::BlendVertex,
         };
-        let material = materials.add(
-            OdysseyMaterial::new(
-                Vec4::ONE,
-                texture,
-                None,
-                None,
-                surface,
-                &Lighting {
-                    self_illum: [0.0; 3],
-                    ambient: [1.0; 3],
-                    diffuse: [1.0; 3],
-                    alpha: 1.0,
-                    is_static: false,
-                    is_room: true,
-                    room_flat: false,
-                    fogged: false,
-                },
-                &AreaLight::ambient([1.0; 3]),
-            )
-            .emitted(rank),
-        );
-        let mesh = meshes.add(Batch::default().into_mesh());
-        let child = commands
-            .spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-                Aabb::default(),
-                NoAutoAabb,
-            ))
-            .id();
-        commands.entity(parent).add_child(child);
+        let (child, mesh) = spawning.emitter_mesh(commands, parent, (texture, surface, rank));
         let mut stream = Stream::new(0x9e37_79b9 ^ (index as u32 + 1).wrapping_mul(0x85eb_ca6b));
         // Run on in steps a frame long, as the screen would have.
         let step = 1.0 / 30.0;

@@ -7,16 +7,23 @@ use std::collections::BTreeMap;
 
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::TextureIr;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
 use bevy::ecs::system::{SystemParam, SystemParamItem};
 use bevy::prelude::*;
 
 use crate::fx_looks::FxMaterials;
 use crate::heat_haze::HeatHazeMaterial;
-use crate::lights::AreaLight;
+use crate::lights::{AreaLight, Lighting};
+use crate::material::OdysseyMaterial;
 use crate::model_fx::{Chunk, FxLooks, ModelFx, Spray};
-use crate::model_spawn::{Batch, LooksParam, ModelsParam, RenderHub, SpawnModel, SpawnModels};
+use crate::model_spawn::{
+    Batch as SpawnBatch, LooksParam, ModelsParam, RenderHub, SpawnModel, SpawnModels,
+};
+use crate::quad_batch::Batch;
 use crate::scene::{LiveBlades, SharedImages};
 use crate::spawn::{AnimatedMaterials, ModelAssets, Spawner, Stores};
+use crate::surface::Surface;
 use crate::viewer::{BladeSpec, Placed};
 
 /// The rendering hub, as the run gives it to the views' plugins.
@@ -53,7 +60,7 @@ impl SpawnModels for ModelSpawning<'_> {
         &'a mut self,
         (textures, shared): (&'a BTreeMap<String, TextureIr>, Option<&'a SharedImages>),
         area: AreaLight,
-        batch: Batch,
+        batch: SpawnBatch,
     ) -> Box<dyn SpawnModel + 'a> {
         let animated = self.animated.as_deref_mut();
         batch_spawner(&mut self.assets, (textures, shared), area, batch, animated)
@@ -61,6 +68,49 @@ impl SpawnModels for ModelSpawning<'_> {
 
     fn images(&mut self) -> &mut Assets<Image> {
         self.assets.split().0
+    }
+
+    fn emitter_mesh(
+        &mut self,
+        commands: &mut Commands,
+        parent: Entity,
+        (texture, surface, rank): (Option<Handle<Image>>, Surface, u32),
+    ) -> (Entity, Handle<Mesh>) {
+        let (_, stores) = self.assets.split();
+        let material = stores.materials.add(
+            OdysseyMaterial::new(
+                Vec4::ONE,
+                texture,
+                None,
+                None,
+                surface,
+                &Lighting {
+                    self_illum: [0.0; 3],
+                    ambient: [1.0; 3],
+                    diffuse: [1.0; 3],
+                    alpha: 1.0,
+                    is_static: false,
+                    is_room: true,
+                    room_flat: false,
+                    fogged: false,
+                },
+                &AreaLight::ambient([1.0; 3]),
+            )
+            .emitted(rank),
+        );
+        let mesh = stores.meshes.add(Batch::default().into_mesh());
+        let child = commands
+            .spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                Aabb::default(),
+                NoAutoAabb,
+            ))
+            .id();
+        commands.entity(parent).add_child(child);
+        (child, mesh)
     }
 }
 
@@ -71,7 +121,7 @@ pub(crate) fn batch_spawner<'a>(
     assets: &'a mut ModelAssets,
     (textures, shared): (&'a BTreeMap<String, TextureIr>, Option<&'a SharedImages>),
     area: AreaLight,
-    batch: Batch,
+    batch: SpawnBatch,
     animated: Option<&'a mut AnimatedMaterials>,
 ) -> Box<dyn SpawnModel + 'a> {
     let (images, stores) = assets.split();

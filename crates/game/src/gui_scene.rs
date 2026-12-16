@@ -50,6 +50,7 @@ use bevy::camera::{
     ScalingMode, SubCameraView,
 };
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
@@ -63,11 +64,10 @@ use vfs::resolver::Resolver;
 
 use crate::lifecycle_view::{OverlayCamera, PictureWait};
 use crate::lights::{AreaLight, GpuLight, LightList};
-use crate::material::OdysseyMaterial;
+use crate::model_spawn::{Batch, SpawnModels};
 use crate::pipelines::{Compiled, WarmingUp};
 use crate::scene::{SceneContent, SceneModel, bounds_where, to_mat4};
 use crate::sim_host::{OwnSeat, PresentedSnapshot};
-use crate::spawn::{ModelAssets, Spawner};
 use crate::ui_composite::UiComposite;
 use crate::ui_view::Ui;
 use crate::viewer::{self, Placed};
@@ -104,7 +104,13 @@ const STAGE_HOOKS: [(&str, &str); 3] = [
 /// whose particles live longer runs until they are all out).
 const STAGE_WARM: f32 = 4.0;
 
-pub struct GuiScenePlugin;
+pub struct GuiScenePlugin<H>(std::marker::PhantomData<fn() -> H>);
+
+impl<H> Default for GuiScenePlugin<H> {
+    fn default() -> Self {
+        GuiScenePlugin(std::marker::PhantomData)
+    }
+}
 
 /// The systems that keep the catalogue's 3D views going each frame, after
 /// `want_staged` has spawned them (the catalogue's own system calls it).
@@ -117,40 +123,36 @@ pub(crate) struct StagedViews;
 
 impl Plugin for StagedViewsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<GuiScenes>()
-            .add_systems(
-                Update,
-                (
-                    layer,
-                    view_samples,
-                    crate::emitter_view::step,
-                    particle_facts,
-                )
-                    .chain()
-                    .in_set(StagedViews),
+        app.init_resource::<GuiScenes>().add_systems(
+            Update,
+            (
+                layer,
+                view_samples,
+                crate::emitter_view::step,
+                particle_facts,
             )
-            .add_systems(PostUpdate, light_views);
+                .chain()
+                .in_set(StagedViews),
+        );
     }
 }
 
-impl Plugin for GuiScenePlugin {
+impl<H: crate::model_spawn::RenderHub> Plugin for GuiScenePlugin<H> {
     fn build(&self, app: &mut App) {
-        app.init_resource::<GuiScenes>()
-            .add_systems(
-                Update,
-                (
-                    want,
-                    hold_menu,
-                    turn_figures,
-                    layer,
-                    view_samples,
-                    crate::emitter_view::step,
-                    particle_facts,
-                )
-                    .chain()
-                    .after(crate::ui_view::Stepped),
+        app.init_resource::<GuiScenes>().add_systems(
+            Update,
+            (
+                want::<H>,
+                hold_menu,
+                turn_figures,
+                layer,
+                view_samples,
+                crate::emitter_view::step,
+                particle_facts,
             )
-            .add_systems(PostUpdate, light_views);
+                .chain()
+                .after(crate::ui_view::Stepped),
+        );
     }
 }
 
@@ -1203,14 +1205,38 @@ type InPlay<'w> = (
 
 /// The views the screens draw: sized, read, spawned; the others put away.
 #[allow(clippy::too_many_arguments)]
-fn want(
+fn want<H: crate::model_spawn::RenderHub>(
+    commands: Commands,
+    scenes: ResMut<GuiScenes>,
+    ui: Option<Res<Ui>>,
+    window: Query<&Camera, With<UiComposite>>,
+    cameras: Query<&mut Camera, Without<UiComposite>>,
+    visibilities: Query<&mut Visibility>,
+    mut assets: StaticSystemParam<H::Models>,
+    content_presented_body_own_swap_made: InPlay,
+) {
+    let assets = <H::Models as crate::model_spawn::ModelsParam>::models(&mut assets);
+    want_with(
+        commands,
+        scenes,
+        ui,
+        window,
+        cameras,
+        visibilities,
+        assets,
+        content_presented_body_own_swap_made,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn want_with(
     mut commands: Commands,
     mut scenes: ResMut<GuiScenes>,
     ui: Option<Res<Ui>>,
     window: Query<&Camera, With<UiComposite>>,
     mut cameras: Query<&mut Camera, Without<UiComposite>>,
     mut visibilities: Query<&mut Visibility>,
-    mut assets: ModelAssets,
+    assets: &mut dyn crate::model_spawn::SpawnModels,
     (content, presented, body, own, swap, made): InPlay,
 ) {
     let (Some(ui), Some(camera)) = (ui, window.iter().next()) else {
@@ -1266,7 +1292,7 @@ fn want(
         (&ui.layers, gui, &ui.vm.campaigns),
         (logical, physical.x as f32 / logical.x.max(1.0)),
         &member,
-        (&mut cameras, &mut visibilities, &mut assets),
+        (&mut cameras, &mut visibilities, &mut *assets),
     );
 }
 
@@ -1284,7 +1310,7 @@ pub(crate) fn want_staged(
     (cameras, visibilities, assets): (
         &mut Query<&mut Camera, Without<UiComposite>>,
         &mut Query<&mut Visibility>,
-        &mut ModelAssets,
+        &mut dyn SpawnModels,
     ),
 ) {
     let member = |_: usize, alignment: u8| {
@@ -1337,7 +1363,7 @@ fn want_views(
     (cameras, visibilities, assets): (
         &mut Query<&mut Camera, Without<UiComposite>>,
         &mut Query<&mut Visibility>,
-        &mut ModelAssets,
+        &mut dyn SpawnModels,
     ),
 ) {
     let wanted = drawn(layers, logical, scale);
@@ -1373,7 +1399,7 @@ fn want_views(
         };
         let aspect = size.x as f32 / size.y as f32;
         let mut resized = false;
-        if let Some(mut image) = assets.split().0.get_mut(&live.image)
+        if let Some(mut image) = assets.images().get_mut(&live.image)
             && (image.width(), image.height()) != (size.x, size.y)
         {
             image.resize(Extent3d {
@@ -1438,7 +1464,7 @@ fn want_views(
             live.state = match (read, free_layer(&taken)) {
                 (Ok(ready), Some(layer)) => {
                     taken.insert(layer);
-                    spawn(commands, &live.image, layer, ready, assets, true)
+                    spawn(commands, &live.image, layer, ready, &mut *assets, true)
                 }
                 (Ok(_), None) => {
                     warn!(target: "ui", ?view, "a 3D view is not drawn: no render layer is free");
@@ -1485,7 +1511,9 @@ fn want_views(
                     && let Some(read) = block_on(poll_once(task))
                 {
                     entry.state = match read {
-                        Ok(ready) => spawn(commands, &image, entry.layer, ready, assets, active),
+                        Ok(ready) => {
+                            spawn(commands, &image, entry.layer, ready, &mut *assets, active)
+                        }
                         Err(why) => {
                             warn!(target: "ui", ?game, %why, "a main menu 3D view is not drawn");
                             State::Failed
@@ -1585,7 +1613,7 @@ fn spawn(
     image: &Handle<Image>,
     layer: usize,
     ready: Ready,
-    assets: &mut ModelAssets,
+    spawning: &mut dyn SpawnModels,
     active: bool,
 ) -> State {
     let Ready {
@@ -1614,20 +1642,19 @@ fn spawn(
         .entity(root)
         .add_child(pivot)
         .insert(ViewFigure(pivot));
-    let (images, mut stores) = assets.split();
     // A staged figure is lit by its stage's lights and ambient (none on
     // the sheet: reone's GUI scenes have no ambient light); the other views
     // flat.
     let ambient = stage.as_ref().map_or([1.0; 3], |stage| stage.ambient);
-    let aspect = images.get(image).map_or(1.0, |image| {
+    let aspect = spawning.images().get(image).map_or(1.0, |image| {
         image.width() as f32 / image.height().max(1) as f32
     });
-    let mut spawner = Spawner::new(&textures, AreaLight::ambient(ambient), images);
+    let area = AreaLight::ambient(ambient);
+    let mut spawner = spawning.spawner((&textures, None), area, Batch::default());
     let mut nodes = Vec::new();
     for (index, placed) in models.iter().enumerate() {
         let (model, its) = spawner.placed(
             commands,
-            &mut stores,
             (placed, usize::MAX - index, false),
             (pivot, &nodes, 0),
         );
@@ -1635,6 +1662,7 @@ fn spawn(
         commands.entity(model).remove::<SceneModel>();
         nodes.push(its);
     }
+    drop(spawner);
     // A stage's backdrop fills the view, drawn on black: its particles add
     // light, which a clear view would not keep. Lights alone keep it clear.
     let clear = if let Some(stage) = stage {
@@ -1653,15 +1681,15 @@ fn spawn(
             root,
             stage.emitters,
             &stage.textures,
-            (images, stores.meshes, stores.materials),
+            spawning,
             eye,
             warm,
         );
         commands.entity(root).insert(emitters);
-        let lights = stores
-            .buffers
-            .add(crate::shader_data::buffer_of(&LightList::of(stage.lights)));
-        commands.entity(root).insert(ViewLights(lights));
+        commands.entity(root).insert(ViewLights {
+            lights: LightList::of(stage.lights),
+            buffer: None,
+        });
         if backdrop { Color::BLACK } else { Color::NONE }
     } else {
         Color::NONE
@@ -1754,30 +1782,12 @@ fn turn_figures(
     }
 }
 
-/// A view's own lights (its stage's), for its materials.
+/// A view's own lights (its stage's), for its materials, and the buffer
+/// the rendering hub made of them (`gui_scene_view`).
 #[derive(Component)]
-struct ViewLights(Handle<ShaderBuffer>);
-
-/// Each lit view's materials given its lights rather than the area's.
-fn light_views(
-    roots: Query<(Entity, &ViewLights)>,
-    children: Query<&Children>,
-    surfaces: Query<&MeshMaterial3d<OdysseyMaterial>>,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
-) {
-    for (root, ViewLights(lights)) in &roots {
-        for entity in children.iter_descendants(root) {
-            let Ok(handle) = surfaces.get(entity) else {
-                continue;
-            };
-            let stale = materials
-                .get(&handle.0)
-                .is_some_and(|material| material.lights != *lights);
-            if stale && let Some(mut material) = materials.get_mut(&handle.0) {
-                material.lights = lights.clone();
-            }
-        }
-    }
+pub(crate) struct ViewLights {
+    pub(crate) lights: LightList,
+    pub(crate) buffer: Option<Handle<ShaderBuffer>>,
 }
 
 /// A screen's 3D view's camera.

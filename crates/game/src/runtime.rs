@@ -249,8 +249,11 @@ pub fn run(options: RunOptions) -> AppExit {
         _ => None,
     };
     let catalogue = match &options.scene {
-        Scene::Catalogue(start) => Some(crate::catalogue_view::CataloguePlugin {
+        Scene::Catalogue(start) => Some(crate::catalogue_view::CataloguePlugin::<
+            crate::render_hub::Hub,
+        > {
             start: (**start).clone(),
+            hub: std::marker::PhantomData,
         }),
         _ => None,
     };
@@ -557,20 +560,24 @@ pub fn run(options: RunOptions) -> AppExit {
             let pending =
                 crate::launch_times::timed("app/game plugins/game screens", take_or_start_screens);
             let plugin = match pending {
-                Ok(ready) => crate::ui_view::UiViewPlugin::new(
+                Ok(ready) => crate::ui_view::UiViewPlugin::<crate::render_hub::Hub>::new(
                     ready
                         .inspect_err(|error| warn!("the game's screens: {error}"))
                         .ok(),
                     start,
                 ),
-                Err(handle) => crate::ui_view::UiViewPlugin::pending(handle, start),
+                Err(handle) => {
+                    crate::ui_view::UiViewPlugin::<crate::render_hub::Hub>::pending(handle, start)
+                }
             };
             app.add_plugins(plugin);
         } else {
             let assets = crate::launch_times::timed("app/game plugins/game screens", screen_assets)
                 .inspect_err(|error| warn!("the game's screens: {error}"))
                 .ok();
-            app.add_plugins(crate::ui_view::UiViewPlugin::new(assets, start));
+            app.add_plugins(crate::ui_view::UiViewPlugin::<crate::render_hub::Hub>::new(
+                assets, start,
+            ));
         }
     }
     app.insert_resource(crate::console_view::Scripted(!options.commands.is_empty()));
