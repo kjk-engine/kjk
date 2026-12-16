@@ -153,6 +153,7 @@ impl Plugin for ScenePlugin {
                     clear_to_fog,
                     kjk_game::scene_camera::area_far_plane,
                     crate::warmup::start.in_set(kjk_game::pipelines::WarmupStart),
+                    forget_scene_textures.in_set(kjk_game::pipelines::WarmupStart),
                 )
                     .chain()
                     .run_if(resource_exists_and_changed::<SceneContent>)
@@ -2664,11 +2665,19 @@ fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
 }
 
 /// The handles of the textures that the spawner loaded for the scene, by
-/// name. A system that spawns with the scene, after `SceneSpawn` and before
-/// the warm-up (`WarmupStart`), draws with them: the laid-out effects do
-/// (`scene_fx`).
+/// name, from the scene's spawn to the start of the warm-up. A system that
+/// spawns with the scene, after `SceneSpawn` and before the warm-up
+/// (`WarmupStart`), draws with them: the laid-out effects do (`scene_fx`).
 #[derive(Resource, Default)]
 pub struct SceneTextures(pub BTreeMap<String, Handle<Image>>);
+
+/// Lets go of the scene's textures once the systems that spawn with the
+/// scene have drawn with them, before the warm-up. A texture that no
+/// material took is then freed, as it was before the spawner published
+/// them.
+fn forget_scene_textures(mut textures: ResMut<SceneTextures>) {
+    textures.0.clear();
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_scene(
