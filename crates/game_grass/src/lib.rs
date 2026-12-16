@@ -228,7 +228,10 @@ impl Plugin for GrassPlugin {
                 PostUpdate,
                 flash
                     .run_if(resource_exists_and_changed::<kjk_game::weather::Flash>)
-                    .after(kjk_game::weather::FlashLit),
+                    .after(kjk_game::weather::FlashLit)
+                    // Its materials' change goes to the render world in the
+                    // same frame as the area's own flash.
+                    .before(bevy::asset::AssetEventSystems),
             );
     }
 }
