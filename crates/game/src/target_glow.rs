@@ -30,7 +30,7 @@
 //!    hostile one. The glow is strongest at the outline and fades to
 //!    nothing a few pixels out, and it is never opaque.
 //!
-//! A new target's glow fades in over `FADE_SECONDS`. The glow of the target
+//! A new target's glow fades in over `GLOW_FADE_SECONDS`. The glow of the target
 //! the player looked at before fades out over the same time, while the new
 //! one fades in.
 
@@ -43,14 +43,12 @@ use crate::glow_shell::{GlowMaterial, SceneMeshes};
 use crate::lifecycle_view::{OverlayCamera, SceneCamera};
 use crate::material::OdysseyMaterial;
 use crate::surface::Surface;
+use crate::target_view::{GLOW_FADE_SECONDS, GlowTarget};
 use crate::ui_composite::UiComposite;
 
 /// The layer the target's mesh copies are on: only the glow's camera draws
 /// it.
 pub const MASK_LAYER: usize = 23;
-
-/// How long a glow takes to fade in, and to fade out (seconds).
-pub const FADE_SECONDS: f32 = 0.25;
 
 /// The glow round a target that is not hostile in `game`, in the world's
 /// stored (gamma-encoded) values: the colour the game's screens and HUD
@@ -63,14 +61,6 @@ pub fn friendly_glow(game: vfs::Game) -> [f32; 3] {
 /// The glow round a hostile target, in stored values: the red the HUD
 /// draws a hostile target's name and bar in (`ui::screens::hud::HOSTILE`).
 pub const HOSTILE_GLOW: [f32; 3] = ui::screens::hud::HOSTILE;
-
-/// What the glow is drawn round this frame, which `target_view::project`
-/// works out: the entity whose descendants are the target's meshes, and
-/// whether the target is hostile. `None` while the target has no glow:
-/// there is no target, its reticle is off, or the reticle keeps the games'
-/// look.
-#[derive(Resource, Default, Clone, Copy, PartialEq)]
-pub struct GlowTarget(pub Option<(Entity, bool)>);
 
 /// One glow: what it is drawn round, how far it has faded in, and the mesh
 /// copies it has put on (the mesh, its copy).
@@ -196,7 +186,7 @@ impl Plugin for TargetGlowPlugin {
 
 /// The level a glow reaches `seconds` later, fading in or out.
 pub fn faded(level: f32, rising: bool, seconds: f32) -> f32 {
-    let step = seconds / FADE_SECONDS;
+    let step = seconds / GLOW_FADE_SECONDS;
     if rising {
         (level + step).min(1.0)
     } else {
@@ -544,7 +534,7 @@ pub fn probes() -> sim::probe::Checks {
         level = faded(level, true, 0.05);
         steps += 1;
     }
-    let half = faded(1.0, false, FADE_SECONDS / 2.0);
+    let half = faded(1.0, false, GLOW_FADE_SECONDS / 2.0);
     let mut slots = [Slot::empty(), Slot::empty()];
     let first = Entity::from_raw_u32(1).expect("an entity");
     let second = Entity::from_raw_u32(2).expect("an entity");
