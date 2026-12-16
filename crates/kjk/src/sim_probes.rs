@@ -60,6 +60,7 @@ const GROUPS: &[Group] = &[
     ("room objects", game_render::material::room_object_probes),
     ("scene visuals", game_render::spawn::visual_probes),
     ("transparency hints", game_render::material::hint_probes),
+    ("skins and meshes", game_render::mesh_shapes_probes),
     ("pbr material", game_render::material::pbr_probes),
     ("phase5 visuals", game_render::material::phase5_probes),
     ("phase6 rt", phase6_rt_probes),

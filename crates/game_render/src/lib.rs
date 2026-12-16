@@ -24,12 +24,15 @@ pub mod legacy_blend;
 pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
+#[cfg(feature = "probes")]
+pub use mesh_shapes::probes as mesh_shapes_probes;
 #[cfg(feature = "disk-shaders")]
 pub(crate) mod lookdev;
 mod loose_sim;
 mod made_view;
 pub mod material;
 mod menu_offers;
+mod mesh_shapes;
 mod motion_proxy;
 mod near_cut;
 pub mod own_fx;

@@ -37,14 +37,14 @@ use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{
-    Indices, MeshVertexAttribute, MeshVertexAttributeId, PrimitiveTopology, VertexAttributeValues,
-    VertexFormat,
+    Indices, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues, VertexFormat,
 };
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 
 use crate::material::{OdysseyMaterial, WarmupSpec};
+use crate::mesh_shapes::{Shapes, jointed, shape, shape_of};
 use crate::rain_fall::RainMaterial;
 use crate::rain_runoff::RunoffMaterial;
 use kjk_game::heat_haze::HeatHazeMaterial;
@@ -84,7 +84,6 @@ impl Plugin for WarmupPlugin {
                     finish.run_if(resource_exists::<Warmup>).before(start),
                 ),
             )
-            .init_resource::<Shapes>()
             .add_systems(
                 PostUpdate,
                 (
@@ -93,7 +92,6 @@ impl Plugin for WarmupPlugin {
                 )
                     .in_set(Learned),
             )
-            .add_systems(Last, note_shapes)
             .add_systems(Last, kjk_game::pipelines::facts)
             .configure_sets(
                 PostStartup,
@@ -157,19 +155,14 @@ impl Warmup {
     }
 }
 
-/// A mesh entity's mesh, skin and layers.
-type MeshData = (
-    &'static Mesh3d,
-    Option<&'static SkinnedMesh>,
-    Option<&'static RenderLayers>,
-);
+/// A mesh entity's mesh and layers.
+type MeshData = (&'static Mesh3d, Option<&'static RenderLayers>);
 
 /// A mesh a rendering system marked for the warm-up (`WarmupMesh`), with
 /// what `MeshData` holds.
 type MarkedData = (
     &'static Mesh3d,
     &'static WarmupMesh,
-    Option<&'static SkinnedMesh>,
     Option<&'static RenderLayers>,
 );
 
@@ -560,7 +553,6 @@ type OdysseyEntity<'w, 's, F> = Query<
     (
         &'static Mesh3d,
         &'static MeshMaterial3d<OdysseyMaterial>,
-        Option<&'static SkinnedMesh>,
         Option<&'static RenderLayers>,
     ),
     F,
@@ -590,7 +582,7 @@ fn rain_pairs(
 ) -> Vec<String> {
     let scene = RenderLayers::default();
     let mut out = Vec::new();
-    for ((mesh, skin, layers), runoff) in rainy {
+    for ((mesh, layers), runoff) in rainy {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
         }
@@ -603,7 +595,7 @@ fn rain_pairs(
                 if sheet { "sheet" } else { "runoff" }
             }
         };
-        if let Some(shape) = shape_line(read, &mesh.0, skin) {
+        if let Some((shape, _)) = shape_line(read, &mesh.0) {
             let line = format!("{kind} {shape}");
             if !out.contains(&line) {
                 out.push(line);
@@ -621,18 +613,10 @@ fn collect_pairs<'a>(
         Item = (
             &'a Mesh3d,
             &'a MeshMaterial3d<OdysseyMaterial>,
-            Option<&'a SkinnedMesh>,
             Option<&'a RenderLayers>,
         ),
     >,
-    marked: impl Iterator<
-        Item = (
-            &'a Mesh3d,
-            &'a WarmupMesh,
-            Option<&'a SkinnedMesh>,
-            Option<&'a RenderLayers>,
-        ),
-    >,
+    marked: impl Iterator<Item = (&'a Mesh3d, &'a WarmupMesh, Option<&'a RenderLayers>)>,
 ) -> Vec<String> {
     let scene = RenderLayers::default();
     let mut seen = HashSet::new();
@@ -644,14 +628,14 @@ fn collect_pairs<'a>(
     };
     let mut has_skinned = false;
     const RIGID_CHARACTER_SHAPE: &str = "triangles rigid position,normal,uv0,uv1,colour";
-    for (mesh, mat_handle, skin, layers) in odyssey {
+    for (mesh, mat_handle, layers) in odyssey {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
         }
         let Some(mat) = odyssey_assets.get(&mat_handle.0) else {
             continue;
         };
-        let Some(shape) = shape_line(read, &mesh.0, skin) else {
+        let Some((shape, skinned)) = shape_line(read, &mesh.0) else {
             continue;
         };
         let spec = mat.warmup_spec();
@@ -659,7 +643,7 @@ fn collect_pairs<'a>(
         if spec.culled
             && !spec.motion_only
             && !spec.wound_cap
-            && skin.is_some()
+            && skinned
             && matches!(
                 spec.surface,
                 Surface::Opaque | Surface::OpaqueEnvMasked | Surface::Cutout
@@ -686,7 +670,7 @@ fn collect_pairs<'a>(
         // Combat effects on characters (corpse/stealth alpha fade, Force/shield
         // glow shells, saber/blaster body marks, and Force-wave heat haze)
         // otherwise compile their first pipeline mid-fight.
-        if skin.is_some() {
+        if skinned {
             has_skinned = true;
             if matches!(
                 canonical_surface(spec.surface),
@@ -722,11 +706,11 @@ fn collect_pairs<'a>(
         }
         push(format!("heat_haze {RIGID_CHARACTER_SHAPE}"));
     }
-    for (mesh, kinds, skin, layers) in marked {
+    for (mesh, kinds, layers) in marked {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
         }
-        if let Some(shape) = shape_line(read, &mesh.0, skin) {
+        if let Some((shape, _)) = shape_line(read, &mesh.0) {
             for kind in kinds.0 {
                 push(format!("{kind} {shape}"));
             }
@@ -1067,75 +1051,17 @@ fn screens_mesh() -> Mesh {
     .with_inserted_indices(Indices::U32(vec![0, 1, 2]))
 }
 
-/// A mesh's vertex layout: its attributes, their formats and its topology
-/// (what a mesh brings to its pipeline).
-type Shape = (
-    Vec<(MeshVertexAttributeId, VertexFormat)>,
-    PrimitiveTopology,
-);
-
-fn shape(data: &Mesh) -> Option<Shape> {
-    let attributes = data.try_attributes().ok()?;
-    Some((
-        attributes
-            .map(|(attribute, _)| (attribute.id, attribute.format))
-            .collect(),
-        data.primitive_topology(),
-    ))
-}
-
-/// Each mesh's layout, noted when the mesh is added or changed, while its
-/// data can still be read. A mesh made for the render world only
-/// (`RenderAssetUsages::RENDER_WORLD`) has no data in the main world once
-/// it is drawn, so a warm-up after that could not tell its layout.
-#[derive(Resource, Default)]
-pub(crate) struct Shapes(HashMap<AssetId<Mesh>, Shape>);
-
-/// Notes the layout of each mesh added or changed this frame, and forgets
-/// the meshes that are gone. It runs after the asset events are sent and
-/// before the frame's meshes go to the render world.
-fn note_shapes(
-    mut events: MessageReader<AssetEvent<Mesh>>,
-    meshes: Res<Assets<Mesh>>,
-    mut shapes: ResMut<Shapes>,
-) {
-    for event in events.read() {
-        match *event {
-            AssetEvent::Added { id } | AssetEvent::Modified { id } => {
-                // A mesh kept in the main world can be read when needed.
-                let Some(data) = meshes.get(id) else {
-                    continue;
-                };
-                if data.asset_usage.contains(RenderAssetUsages::MAIN_WORLD)
-                    || shapes.0.contains_key(&id)
-                {
-                    continue;
-                }
-                if let Some(shape) = shape(data) {
-                    shapes.0.insert(id, shape);
-                }
-            }
-            AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
-                shapes.0.remove(&id);
-            }
-            AssetEvent::LoadedWithDependencies { .. } => {}
-        }
-    }
-}
-
-/// A mesh's layout, read from its data. A mesh whose data has gone to the
-/// render world falls back to the layout noted in `Shapes`.
-fn shape_of(meshes: &Assets<Mesh>, shapes: &Shapes, mesh: &Handle<Mesh>) -> Option<Shape> {
-    (meshes.get(mesh).and_then(shape)).or_else(|| shapes.0.get(&mesh.id()).cloned())
-}
-
+/// The words a pair line gives `mesh`'s shape (`made_shape` reads them
+/// back), and whether the mesh is drawn skinned. The mesh is skinned when it
+/// has joint data, as Bevy tells it (`mesh_shapes`), whatever skin its
+/// entity has.
 fn shape_line(
     (meshes, shapes): (&Assets<Mesh>, &Shapes),
     mesh: &Handle<Mesh>,
-    skin: Option<&SkinnedMesh>,
-) -> Option<String> {
-    let (attributes, topology) = shape_of(meshes, shapes, mesh)?;
-    let topology = TOPOLOGIES.iter().find(|(_, known)| *known == topology)?.0;
+) -> Option<(String, bool)> {
+    let shape = shape_of(meshes, shapes, mesh)?;
+    let (attributes, topology) = &shape;
+    let topology = TOPOLOGIES.iter().find(|(_, known)| known == topology)?.0;
     let names = attributes
         .iter()
         .map(|(id, _)| {
@@ -1146,8 +1072,9 @@ fn shape_line(
                 .or_else(|| kjk_game::systems::vertex_attribute_name(*id))
         })
         .collect::<Option<Vec<_>>>()?;
-    let skinned = if skin.is_some() { "skinned" } else { "rigid" };
-    Some(format!("{topology} {skinned} {}", names.join(",")))
+    let skinned = jointed(&shape);
+    let word = if skinned { "skinned" } else { "rigid" };
+    Some((format!("{topology} {word} {}", names.join(",")), skinned))
 }
 
 fn remembered_pairs(store: &store::Store, module: &str) -> Vec<String> {
@@ -1291,6 +1218,10 @@ fn zeros(format: VertexFormat) -> Option<VertexAttributeValues> {
 }
 
 /// A mesh of one triangle with the given topology, skinning and attributes.
+/// `None` when the skinning word disagrees with the attributes: a skinned
+/// shape without joint data, or a rigid one with it. Bevy cannot draw such
+/// a mesh (`mesh_shapes`), and a line remembered by an older build may name
+/// one.
 fn made_shape(
     topology: &str,
     skinned: &str,
@@ -1318,6 +1249,9 @@ fn made_shape(
         mesh.insert_attribute(attribute, values);
     }
     mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
+    if shape(&mesh).is_none_or(|shape| jointed(&shape) != skinned) {
+        return None;
+    }
     let skin = skinned.then(|| SkinnedMesh {
         inverse_bindposes: bindposes.add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY])),
         joints: vec![Entity::PLACEHOLDER],
@@ -1679,4 +1613,32 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
         "{} CORE_PAIRS parsed and round-tripped",
         spawned.len()
     ))
+}
+
+/// Builds a stand-in for each skinning word, with and without joint data.
+/// Only the shapes Bevy can draw are built, and each has a skin exactly
+/// when it has joint data (`made_shape`).
+#[cfg(feature = "probes")]
+pub(crate) fn stand_in_skin_probe() -> Result<String, String> {
+    let mut meshes = Assets::<Mesh>::default();
+    let mut bindposes = Assets::<SkinnedMeshInverseBindposes>::default();
+    let cases = [
+        ("skinned", "position,normal,joints,weights", Some(true)),
+        ("rigid", "position,normal", Some(false)),
+        ("skinned", "position,normal,uv0,uv1,colour", None),
+        ("rigid", "position,normal,joints,weights", None),
+    ];
+    let mut seen = Vec::new();
+    for (word, attrs, expected) in cases {
+        let made = made_shape("triangles", word, attrs, &mut meshes, &mut bindposes)
+            .map(|(_, skin)| skin.is_some());
+        seen.push(format!("{word} {attrs}: skin {made:?}"));
+        if made != expected {
+            return Err(format!(
+                "expected skin {expected:?}, saw {}",
+                seen.join("; ")
+            ));
+        }
+    }
+    Ok(seen.join("; "))
 }

@@ -282,7 +282,7 @@ fn follow(
         }
         global.set_if_neq(*its_global);
         shown.set_if_neq(*its_shown);
-        // What the mesh took since its proxy was made.
+        // What the mesh took or lost since its proxy was made.
         let mut proxy = commands.entity(entity);
         match (skin, its_skin) {
             (Some(mut skin), Some(its_skin)) => {
@@ -295,7 +295,10 @@ fn follow(
             (None, Some(its_skin)) => {
                 proxy.insert(its_skin.clone());
             }
-            _ => {}
+            (Some(_), None) => {
+                proxy.remove::<SkinnedMesh>();
+            }
+            (None, None) => {}
         }
         if its_unculled && !unculled {
             proxy.insert(NoFrustumCulling);
