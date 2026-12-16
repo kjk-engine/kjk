@@ -177,6 +177,21 @@ in `LoadedScene::rooms`. The room culling then counts it with the rooms,
 not as an object. The grass puts `RoomPart(room)` on every patch, beside its
 own marker `GrassOf(room)`.
 
+## The return to the main menu
+
+The player can return to the main menu without leaving the program
+(`session_flow::uninstall`). A system that keeps state for a session, such
+as resources, entities or meshes of its own, takes part in that teardown.
+Its plugin registers a function with `kjk_game::teardown::add(app, step,
+teardown)`. The game runs every function of a step at that step of its own
+teardown, in the order the plugins registered them. A system's state for
+the play goes at `Step::PlayEffects`, the last step of the play view's
+teardown, unless it must run beside one of the game's own steps. State
+tied to the scene's laid-out content goes at `Step::SceneEffects`, which
+runs after the menu's camera is back. The effects register theirs this way
+(`crates/game_effects`), and so does the rendering hub for the warm-up and
+the scene.
+
 ## Ordering against the game
 
 The system orders its systems against sets that the game or the hub
