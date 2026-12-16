@@ -70,7 +70,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use asset_ja::fx::{self, Rng, Spawned};
-use asset_odyssey::texture::TextureIr;
 use bevy::prelude::*;
 use collision::{Bodies, CollisionWorld as _, Contents, Extents};
 use console::DumpFacts;
@@ -82,6 +81,10 @@ use sim::{EntityState, Instances, Kind, SimId, Snapshot};
 use crate::blaster_view::{BlasterShots, BoltShown, Flash, Flashed, Pulse};
 use crate::bolt_hits::{self, BoltHit, BoltHits, Trail};
 use crate::cast::{self, Guns, Hitboxes};
+use crate::fight_effects::{
+    Added, BLADE_HIT_SOUNDS, Bursts, CONVERGE, Contact, Contacts, FightDrawn, Pending,
+    drawn_line_over, gun_muzzle, nearest_muzzle,
+};
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx::SprayStores;
 use crate::saber_marks::{self, Cuts, DrawnLevel};
@@ -92,7 +95,6 @@ use crate::shots::{self, Fate, Handover, OwnBolt, OwnFire, Shot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use crate::sound::{Cue, Cues};
 use crate::viewer::EffectBlend;
-use crate::viewer_ja::Files;
 use crate::weapon_sounds::{Met, WeaponSounds};
 
 const UNIT: f32 = asset_ja::UNIT;
@@ -103,10 +105,6 @@ const FRAME_MS: f32 = 1000.0 / 60.0;
 const SURFACE: f32 = 6.0;
 /// A shot's sound's gain.
 const FIRE_GAIN: f32 = 1.0;
-/// How far a bolt flies (units) before it is drawn on its own way rather
-/// than from the gun (`Path::launch`), and how far along its way the gun is
-/// aimed: about 6.5 m, the barrel then a few degrees off the view.
-pub const CONVERGE: f32 = 256.0;
 /// Each shot's fire sound's playback rate, and its share of `FIRE_GAIN`,
 /// drawn from these (a blaster has one fire sound: the same one, unvaried,
 /// wears).
@@ -121,9 +119,6 @@ const MARK_FADE_MS: f32 = 1000.0;
 /// The most effects runners start for one settling (a runner that runs
 /// itself stops there).
 const MOST_RUNS: usize = 64;
-/// How deep runners' effects are read.
-const RUNNER_DEPTH: usize = 3;
-
 /// KOTOR's sparks (`visualeffects.2da` rows, drawn by `script_fx`), as its
 /// executable plays them: a blade's hit on a body `VFX_COM_SPARKS_LIGHTSABER`
 /// (`v_spkb_imp`), a parry `VFX_COM_SPARKS_PARRY_METAL` (`v_parrspr_imp`)
@@ -156,13 +151,6 @@ const SHOT_MATCH_MS: f32 = 50.0;
 /// How bright a muzzle flash lights what is near when it is not before the
 /// eyes (`weapons::EyeFlash::glow` sets those).
 const MUZZLE_GLOW: f32 = 0.6;
-/// A lightsaber's hit on a body sounds one of these (`EV_SABER_HIT`).
-const BLADE_HIT_SOUNDS: [&str; 3] = [
-    "sound/weapons/saber/saberhit1.wav",
-    "sound/weapons/saber/saberhit2.wav",
-    "sound/weapons/saber/saberhit3.wav",
-];
-
 /// `weaponsounds.2da`'s rows (by label) for a blow whose striker's row is
 /// not known: a melee weapon's blades', the rest's unarmed.
 const BLADE_ROW: &str = "Blade";
@@ -174,160 +162,8 @@ const CONTACT_MATCH_MS: f32 = 1000.0;
 /// it, should one show after all, is not drawn.
 const KEEP_ENDED_MS: f64 = 1000.0;
 
-/// A joined player's own blade meeting a body as its client draws it (I22
-/// C20): `by` cut `victim` at `point` (units).
-pub struct Contact {
-    pub by: SimId,
-    pub victim: SimId,
-    pub point: Vec3,
-}
-
-/// The contacts found since the last frame (`play_view` adds, this draws).
-#[derive(Resource, Default)]
-pub struct Contacts(pub Vec<Contact>);
-
-/// An effect another view asks for: by name (one `load` was given, under
-/// `effects/`), where (units), facing, at which moment (the view's ms),
-/// played how many times at once.
-pub struct Burst {
-    pub effect: &'static str,
-    pub at: Vec3,
-    pub normal: Vec3,
-    pub ms: f32,
-    pub times: u32,
-    /// Its whole axis (forward, left, up) where its roll matters (a
-    /// power's, along the caster's aim); else one made from `normal`.
-    pub axis: Option<[Vec3; 3]>,
-}
-
-/// The effects asked for since the last frame.
-#[derive(Resource, Default)]
-pub struct Bursts(pub Vec<Burst>);
-
-/// Primitives other views made themselves since the last frame (a beam),
-/// drawn with the impacts.
-#[derive(Resource, Default)]
-pub struct Added(pub Vec<Spawned>);
-
-/// The fight's drawing: views that ask for effects run before it.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FightDrawn;
-
-/// Every sound the fight asks for itself (`sound::load`; the effects' own
-/// are `Setup::sounds`).
-pub fn sounds() -> impl Iterator<Item = String> {
-    BLADE_HIT_SOUNDS.into_iter().map(String::from)
-}
-
-/// The fight's effects, read from JA's files, with their shaders' textures
-/// and blends.
-pub struct Setup {
-    /// The effects other views ask for by name (`Bursts`).
-    named: BTreeMap<&'static str, fx::Effect>,
-    /// The effects runners play, by name.
-    runners: BTreeMap<String, fx::Effect>,
-    textures: BTreeMap<String, TextureIr>,
-    blends: BTreeMap<String, EffectBlend>,
-}
-
-impl Setup {
-    /// Merges another loaded effect set (such as mod ambient effects) into this one.
-    pub fn extend(&mut self, other: Setup) {
-        self.named.extend(other.named);
-        self.runners.extend(other.runners);
-        self.textures.extend(other.textures);
-        self.blends.extend(other.blends);
-    }
-}
-
-/// Reads `named` for the other views' `Bursts`, with `shaders` no effect
-/// names; what is missing or not
-/// supported goes to the notes.
-pub fn load(
-    files: &Files,
-    named: &[&'static str],
-    shaders: &[&str],
-    notes: &mut Vec<String>,
-) -> Setup {
-    let named: BTreeMap<&'static str, fx::Effect> = named
-        .iter()
-        .map(|&name| {
-            let effect =
-                crate::viewer_ja::effect_file(files, &format!("effects/{name}.efx"), notes);
-            (name, effect)
-        })
-        .collect();
-    // The effects runners play, read as deep as `RUNNER_DEPTH`.
-    let mut runners: BTreeMap<String, fx::Effect> = BTreeMap::new();
-    let mut wanted: BTreeSet<String> = named.values().flat_map(runs_of).collect();
-    for _ in 0..RUNNER_DEPTH {
-        for name in std::mem::take(&mut wanted) {
-            if runners.contains_key(&name) {
-                continue;
-            }
-            let effect =
-                crate::viewer_ja::effect_file(files, &format!("effects/{name}.efx"), notes);
-            wanted.extend(runs_of(&effect));
-            runners.insert(name, effect);
-        }
-    }
-    let mut shaders: Vec<String> = named
-        .values()
-        .chain(runners.values())
-        .flat_map(|effect| &effect.templates)
-        .flat_map(|template| &template.shaders)
-        .map(String::as_str)
-        .chain(shaders.iter().copied())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    shaders.sort();
-    shaders.dedup();
-    let (textures, missing) = crate::viewer_ja::textures(files, &shaders);
-    if !missing.is_empty() {
-        notes.push(format!(
-            "combat effects: no texture for {}",
-            missing.join(", ")
-        ));
-    }
-    let blends = crate::viewer_ja::effect_blends(files, shaders, notes);
-    Setup {
-        named,
-        runners,
-        textures,
-        blends,
-    }
-}
-
-/// The effects `effect`'s runners play.
-fn runs_of(effect: &fx::Effect) -> Vec<String> {
-    effect
-        .templates
-        .iter()
-        .filter(|t| t.kind == fx::Kind::Runner)
-        .flat_map(|t| t.play.iter().cloned())
-        .collect()
-}
-
-impl Setup {
-    /// Every sound its effects may play.
-    pub fn sounds(&self) -> impl Iterator<Item = &str> {
-        self.named
-            .values()
-            .chain(self.runners.values())
-            .flat_map(|effect| &effect.templates)
-            .flat_map(|template| &template.sounds)
-            .map(String::as_str)
-    }
-}
-
 /// Its systems; a session comes in with `install`.
 pub struct CombatFxPlugin;
-
-/// A session's effects, put into `app`: their meshes are made on the next
-/// frame.
-pub fn install(app: &mut World, setup: Setup) {
-    app.insert_resource(Pending(Some(setup)));
-}
 
 /// The effects and the meshes they are drawn into, and what the hits left.
 #[derive(Resource)]
@@ -406,9 +242,6 @@ struct Tally {
 type Trails = BTreeMap<(u32, u64), Trail>;
 
 /// The setup until the first frame builds the meshes.
-#[derive(Resource)]
-struct Pending(Option<Setup>);
-
 impl Plugin for CombatFxPlugin {
     fn build(&self, app: &mut App) {
         // Empty until a session is installed; the blades' and shots'
@@ -1294,33 +1127,6 @@ struct Path {
     converge: f32,
 }
 
-/// Where a bolt from `base` (units) at `velocity` (units per second),
-/// leaving the gun `launch` off its way, is drawn `t` ms after it was
-/// fired, and its way as drawn there (a unit vector, toward where it will be
-/// a frame on). It is drawn off its way by all of `launch` at first and by
-/// none once `converge` units out, in step with the way flown.
-fn drawn_line_over(
-    (base, velocity, launch): (Vec3, Vec3, Vec3),
-    converge: f32,
-    t: f32,
-) -> (Vec3, Vec3) {
-    let at = |t: f32| {
-        let off =
-            launch * (1.0 - velocity.length() * t / 1000.0 / converge.max(1.0)).clamp(0.0, 1.0);
-        base + velocity * (t / 1000.0) + off
-    };
-    let (here, next) = (at(t), at(t + FRAME_MS));
-    (
-        here,
-        (next - here).normalize_or(velocity.normalize_or(Vec3::Y)),
-    )
-}
-
-/// [`drawn_line_over`] closing over the default `CONVERGE` units.
-pub(crate) fn drawn_line((base, velocity, launch): (Vec3, Vec3, Vec3), t: f32) -> (Vec3, Vec3) {
-    drawn_line_over((base, velocity, launch), CONVERGE, t)
-}
-
 impl Path {
     /// The bolt `key` in `model` as drawn at `now`: none before it was
     /// fired, nor once it stopped (KOTOR's bolt goes as it arrives).
@@ -1360,36 +1166,6 @@ fn bolt_model(
         _ => Vec3::ONE,
     };
     Some((model, tint))
-}
-
-/// Where `who`'s gun in `hand` (`Guns`) as drawn lets its shots out
-/// (units), if it holds one with a muzzle.
-pub fn gun_muzzle(
-    guns: &Guns,
-    places: &Query<&GlobalTransform>,
-    (who, hand): (SimId, u8),
-) -> Option<Vec3> {
-    let guns = guns.0.get(&who)?;
-    let (root, muzzle) = guns[usize::from(hand.min(1))].or(guns[0])?;
-    let place = places.get(root).ok()?;
-    Some(game_to_bevy().inverse() * place.transform_point(muzzle) / UNIT)
-}
-
-/// The muzzle of `who`'s guns as drawn nearest `near` (units): the one a
-/// bolt that left the sim's muzzle there was fired from.
-pub(crate) fn nearest_muzzle(
-    guns: &Guns,
-    places: &Query<&GlobalTransform>,
-    who: SimId,
-    near: Vec3,
-) -> Option<Vec3> {
-    [0, 1]
-        .into_iter()
-        .filter_map(|hand| gun_muzzle(guns, places, (who, hand)))
-        .min_by(|a, b| {
-            a.distance_squared(near)
-                .total_cmp(&b.distance_squared(near))
-        })
 }
 
 /// Takes the launch of `who`'s bolt fired at `fired` from the sim's muzzle

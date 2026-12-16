@@ -48,7 +48,7 @@ use sim::combat::saber::{Kit, Move, blades};
 use sim::{EntityState, Instances, Level, Seat, SimId, Snapshot};
 
 use crate::cast;
-use crate::combat_fx::{Added, Burst, Bursts, FightDrawn};
+use crate::fight_effects::{Added, Burst, Bursts, FightDrawn};
 use crate::lifecycle_view::SceneCamera;
 use crate::saber_marks::{Cut, Cuts};
 use crate::scene::DrawnBlades;

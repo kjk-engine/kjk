@@ -2504,7 +2504,7 @@ pub fn apply(
 pub fn smoulder(
     presented: Res<crate::sim_host::PresentedSnapshot>,
     mut smoulders: ResMut<Smoulders>,
-    mut bursts: Option<ResMut<crate::combat_fx::Bursts>>,
+    mut bursts: Option<ResMut<crate::fight_effects::Bursts>>,
     mut blasters: Option<ResMut<BlasterShots>>,
     globals: Query<&GlobalTransform>,
 ) {
@@ -2517,7 +2517,7 @@ pub fn smoulder(
             };
             let at = to_game * node.transform_point(wound.local) / collision::UNIT;
             while wound.next_ms <= now.min(wound.until_ms) {
-                bursts.0.push(crate::combat_fx::Burst {
+                bursts.0.push(crate::fight_effects::Burst {
                     effect: SMOULDER,
                     at,
                     normal: Vec3::Z,

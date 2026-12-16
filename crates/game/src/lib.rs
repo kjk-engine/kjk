@@ -75,6 +75,7 @@ pub mod cast;
 pub mod character;
 pub mod clip_events;
 mod combat_fx;
+pub mod fight_effects;
 /// The Classic mode's blaster exchange probes (`PARITY-FIXES.md`, R20).
 #[cfg(feature = "probes")]
 pub use combat_fx::exchange_shot_probes;

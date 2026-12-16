@@ -1054,7 +1054,7 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     world.insert_resource(SceneContent(Box::new(scene)));
     crate::sim_host::install(world, sim)?;
     crate::play_view::install(world, view);
-    crate::combat_fx::install(world, effects);
+    crate::fight_effects::install(world, effects);
     crate::sound::install(world, sounds);
     crate::blade_fx::install(world, blades);
     world.insert_resource(weapons);

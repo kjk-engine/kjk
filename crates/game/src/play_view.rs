@@ -49,7 +49,7 @@ use crate::blade_fx::ClashShake;
 use crate::cast::{
     self, BodyHeads, BodyHeights, BodyRig, BodyRoots, Cast, Guns, Hitboxes, Own, Rig,
 };
-use crate::combat_fx::{Contact, Contacts};
+use crate::fight_effects::{Contact, Contacts};
 use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
 use crate::lifecycle_view::SceneCamera;
@@ -1061,7 +1061,7 @@ impl Plugin for PlayViewPlugin {
                     crate::severing::smoulder
                         .run_if(resource_exists::<crate::sim_host::PresentedSnapshot>)
                         .after(bevy::transform::TransformSystems::Propagate)
-                        .before(crate::combat_fx::FightDrawn),
+                        .before(crate::fight_effects::FightDrawn),
                     crate::sever_fx::step_and_draw
                         .after(bevy::transform::TransformSystems::Propagate)
                         .before(bevy::asset::AssetEventSystems),

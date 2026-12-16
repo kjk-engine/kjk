@@ -317,14 +317,14 @@ impl Plugin for BlasterViewPlugin {
                     .chain()
                     .run_if(resource_exists::<BlasterView>)
                     .run_if(resource_exists::<PresentedSnapshot>)
-                    .after(crate::combat_fx::FightDrawn)
+                    .after(crate::fight_effects::FightDrawn)
                     .before(bevy::asset::AssetEventSystems),
             )
             .add_systems(
                 PostUpdate,
                 forget
                     .run_if(not(resource_exists::<BlasterView>))
-                    .after(crate::combat_fx::FightDrawn),
+                    .after(crate::fight_effects::FightDrawn),
             );
     }
 }

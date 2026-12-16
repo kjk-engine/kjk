@@ -28,7 +28,7 @@ use sim::motion::{MotionState, events};
 use sim::{EntityState, Instances, Level, SimId, Snapshot};
 
 use crate::cast;
-use crate::combat_fx::{Burst, Bursts, FightDrawn};
+use crate::fight_effects::{Burst, Bursts, FightDrawn};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::sound::{Cue, Cues};
 

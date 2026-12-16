@@ -257,7 +257,7 @@ impl Plugin for BodyMarksPlugin {
             PostUpdate,
             mark.run_if(resource_exists::<Looks>)
                 .run_if(resource_exists::<PresentedSnapshot>)
-                .after(crate::combat_fx::FightDrawn)
+                .after(crate::fight_effects::FightDrawn)
                 .after(crate::scene::BladesDrawn)
                 .after(crate::loose_parts::Draped),
         );

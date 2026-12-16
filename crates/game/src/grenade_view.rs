@@ -26,7 +26,7 @@ use sim::combat::{Location, Missile, grenades};
 use sim::{SimId, Snapshot};
 
 use crate::cast::Hitboxes;
-use crate::combat_fx::Added;
+use crate::fight_effects::Added;
 use crate::fx_model::{Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;

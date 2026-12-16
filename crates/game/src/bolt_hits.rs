@@ -122,7 +122,7 @@ pub(crate) fn pick_trail(trails: &[Trail], by: SimId, ms: f32, node: Vec3) -> Op
 /// The line a trail was drawn along when it met the body at `ms` (the
 /// view's): its point then (game space, units) and its way (a unit vector).
 pub(crate) fn line_of(trail: &Trail, ms: f32) -> (Vec3, Vec3) {
-    crate::combat_fx::drawn_line((trail.base, trail.velocity, trail.launch), ms - trail.fired)
+    crate::fight_effects::drawn_line((trail.base, trail.velocity, trail.launch), ms - trail.fired)
 }
 
 /// The point of the line through `from` along `way` (a unit vector) that

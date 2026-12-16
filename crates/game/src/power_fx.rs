@@ -53,7 +53,7 @@ use sim::combat::force::{ForceState, Gesture, Power, Shapes};
 use sim::combat::{Missile, Outcome, grenades};
 use sim::{EntityState, SimId, Snapshot};
 
-use crate::combat_fx::FightDrawn;
+use crate::fight_effects::FightDrawn;
 use crate::grenade_view;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::sound::{Cue, Cues, Hold, Loops};
