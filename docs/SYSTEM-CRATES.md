@@ -141,7 +141,7 @@ own marker `GrassOf(room)`.
 The system orders its systems against sets that the game declares, never
 against a function of the game. The sets so far are `scene::SceneSpawn` and
 `scene::RoomsCulled`, `pipelines::WarmupStart`, `weather::FlashLit`,
-`lifecycle_view::AssetsCounted`, `passes::SsrPass`,
+`scene_view::AssetsCounted`, `passes::SsrPass`,
 `passes::VolumetricsPass` and `settings::AreaFollowed`. The grass spawns its
 patches after `SceneSpawn` and before `WarmupStart`, so that the warm-up
 sees its meshes. A system that needs another point in the frame asks for a

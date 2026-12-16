@@ -156,7 +156,7 @@ pub mod launch_times;
 pub mod leader_view;
 pub mod level_data;
 pub mod lifecycle;
-pub mod lifecycle_view;
+mod lifecycle_view;
 #[cfg(feature = "probes")]
 pub use lifecycle_view::scene_hold_probes;
 mod legacy_blend;
@@ -298,6 +298,7 @@ pub mod save_shot;
 pub mod save_view;
 pub mod scene;
 mod scene_fx;
+pub mod scene_view;
 pub mod script_fx;
 mod script_screens;
 pub mod seat_tokens;

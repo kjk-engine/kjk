@@ -162,7 +162,7 @@ fn flash(flash: Res<kjk_game::weather::Flash>, mut grass: ResMut<Assets<GrassMat
 }
 
 /// How many grass materials are loaded, beside the other materials in the
-/// dump's `assets` (`lifecycle_view::AssetsCounted`).
+/// dump's `assets` (`scene_view::AssetsCounted`).
 fn count(grass: Res<Assets<GrassMaterial>>, facts: Option<ResMut<DumpFacts>>) {
     let Some(mut facts) = facts.filter(|facts| facts.wanted()) else {
         return;
@@ -241,7 +241,7 @@ impl Plugin for GrassPlugin {
                     twins,
                     blow,
                     count
-                        .after(kjk_game::lifecycle_view::AssetsCounted)
+                        .after(kjk_game::scene_view::AssetsCounted)
                         .before(console::ConsoleQueue),
                 ),
             )
@@ -1067,7 +1067,7 @@ fn blow(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     (time, held): (Res<Time>, Res<AnimationTime>),
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
-    cameras: Query<&Msaa, kjk_game::lifecycle_view::SceneCamera>,
+    cameras: Query<&Msaa, kjk_game::scene_view::SceneCamera>,
     mut written: Local<Vec3>,
 ) {
     if patches.is_empty() {

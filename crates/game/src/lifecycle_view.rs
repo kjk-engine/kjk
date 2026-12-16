@@ -22,6 +22,7 @@
 //! (ordered after it, not clearing, on a render layer nothing else is on),
 //! so it needs no UI plugin and shows in headless captures too.
 
+pub use crate::scene_view::{AssetsCounted, OverlayCamera, SceneCamera};
 use std::time::Instant;
 
 use bevy::camera::visibility::RenderLayers;
@@ -420,18 +421,6 @@ struct Overlay {
 #[derive(Component)]
 struct OverlayPart;
 
-/// The loading screen's camera: the views that place cameras leave it be.
-#[derive(Component)]
-pub struct OverlayCamera;
-
-/// The scene's 3D cameras, not the loading screen's and not a pipeline
-/// pre-warm's.
-pub type SceneCamera = (
-    With<Camera3d>,
-    Without<OverlayCamera>,
-    Without<crate::pipelines::PrewarmCamera>,
-);
-
 /// Drawn as it is (the texture, or white, times `tint`), blended by the
 /// tint's alpha, over whatever its camera's target already shows
 /// (`OdysseyMaterial::on_top`).
@@ -746,13 +735,6 @@ fn loading_screen(
         }
     }
 }
-
-/// The count of the loaded assets in the dump (`count_assets`). A rendering
-/// system outside this crate adds the count of its own materials to the
-/// dump's `assets` after it, and before the console writes the dump
-/// (`console::ConsoleQueue`).
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AssetsCounted;
 
 /// How many meshes, images and materials are loaded: a module left must
 /// take its own with it (`dump` shows them).
