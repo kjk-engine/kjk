@@ -1835,7 +1835,44 @@ impl SmallTex {
     }
 }
 
-/// Builds per-triangle local-space surface metadata (`RayTriLocal`) for a room mesh part.
+/// Fewest triangles `build_ray_tris` gives one thread, so a small mesh
+/// stays on the calling thread.
+const RAY_TRIS_SLICE: usize = 4096;
+
+/// `work` done on every core over `items` cut in slices of at least `min`
+/// items, the slices' results put back in their order. A job too small for
+/// two slices runs on the calling thread alone.
+fn on_cores<T: Sync, R: Send>(
+    items: &[T],
+    min: usize,
+    work: impl Fn(&[T]) -> Vec<R> + Sync,
+) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let slices = threads.min(items.len() / min.max(1)).max(1);
+    if slices == 1 {
+        return work(items);
+    }
+    let per = items.len().div_ceil(slices);
+    let work = &work;
+    std::thread::scope(|scope| {
+        let running: Vec<_> = items
+            .chunks(per)
+            .map(|slice| scope.spawn(move || work(slice)))
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|thread| {
+                thread
+                    .join()
+                    .expect("a thread of the scene's spawn panicked")
+            })
+            .collect()
+    })
+}
+
+/// Builds per-triangle local-space surface metadata (`RayTriLocal`) for a
+/// room mesh part. Each triangle's record depends on that triangle alone, so
+/// the triangles are worked on every core (`on_cores`).
 #[allow(clippy::too_many_arguments)]
 fn build_ray_tris(
     positions: &[[f32; 3]],
@@ -1847,14 +1884,37 @@ fn build_ray_tris(
     diffuse: [f32; 3],
     lamp_texels: bool,
 ) -> Vec<crate::ray_structures::RayTriLocal> {
+    on_cores(indices.as_chunks::<3>().0, RAY_TRIS_SLICE, |triangles| {
+        ray_tris_of(
+            positions,
+            uv1,
+            triangles,
+            xform,
+            tex,
+            (self_illum, diffuse),
+            lamp_texels,
+        )
+    })
+}
+
+/// `build_ray_tris` over `triangles` on the calling thread.
+fn ray_tris_of(
+    positions: &[[f32; 3]],
+    uv1: &[[f32; 2]],
+    triangles: &[[u32; 3]],
+    xform: Mat4,
+    tex: Option<&SmallTex>,
+    (self_illum, diffuse): ([f32; 3], [f32; 3]),
+    lamp_texels: bool,
+) -> Vec<crate::ray_structures::RayTriLocal> {
     let glow_lin = [
         self_illum[0].max(0.0).powf(2.2),
         self_illum[1].max(0.0).powf(2.2),
         self_illum[2].max(0.0).powf(2.2),
     ];
     let has_glow = glow_lin[0].max(glow_lin[1]).max(glow_lin[2]) > 0.005;
-    let mut out = Vec::with_capacity(indices.len() / 3);
-    for &[a, b, c] in indices.as_chunks::<3>().0 {
+    let mut out = Vec::with_capacity(triangles.len());
+    for &[a, b, c] in triangles {
         let (Some(pa), Some(pb), Some(pc)) = (
             positions.get(a as usize),
             positions.get(b as usize),
@@ -2052,6 +2112,7 @@ fn mesh_cache_key(
     let mut flags =
         (usage.bits() & 0x0f) | (u8::from(whole_skin) << 4) | (u8::from(split_head) << 5);
     let mut verts = 0u32;
+    let mut buffers: Vec<&[u8]> = Vec::new();
     for (id, attr) in [
         (0u8, Mesh::ATTRIBUTE_POSITION),
         (1u8, Mesh::ATTRIBUTE_NORMAL),
@@ -2071,7 +2132,7 @@ fn mesh_cache_key(
             hasher.update(&[id]);
             let bytes = values.get_bytes();
             hasher.update(&(bytes.len() as u64).to_le_bytes());
-            hasher.update(bytes);
+            buffers.push(bytes);
             if id == 0 {
                 verts = values.len() as u32;
             }
@@ -2080,15 +2141,17 @@ fn mesh_cache_key(
     let mut indices = 0u32;
     if let Some(idx) = mesh.indices() {
         indices = idx.len() as u32;
-        // One update for the whole buffer: blake3 is slow fed four bytes at a time.
-        let (width, bytes): (u8, Vec<u8>) = match idx {
-            Indices::U16(v) => (16, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
-            Indices::U32(v) => (32, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+        let width: u8 = match idx {
+            Indices::U16(_) => 16,
+            Indices::U32(_) => 32,
         };
         hasher.update(&[width]);
         hasher.update(&(indices as u64).to_le_bytes());
-        hasher.update(&bytes);
+        if let Some(bytes) = mesh.get_index_buffer_bytes() {
+            buffers.push(bytes);
+        }
     }
+    hash_buffers(&mut hasher, &buffers);
     let full = hasher.finalize();
     let mut digest = [0u8; 16];
     digest.copy_from_slice(&full.as_bytes()[..16]);
@@ -2097,6 +2160,36 @@ fn mesh_cache_key(
         verts,
         indices,
         flags,
+    }
+}
+
+/// Bytes of mesh data that `hash_buffers` hashes as one piece on a thread.
+const HASH_PIECE: usize = 1 << 20;
+
+/// Feeds the contents of `buffers` to `hasher`. When they hold more than
+/// two pieces of `HASH_PIECE` bytes, each buffer is cut in pieces, the
+/// pieces are hashed on every core, and their hashes are fed in their
+/// order. The cut depends only on the buffers' lengths, which the key holds
+/// before them, so equal meshes still get equal keys. A room of baked rock
+/// walls holds tens of megabytes of mesh data.
+fn hash_buffers(hasher: &mut blake3::Hasher, buffers: &[&[u8]]) {
+    let total: usize = buffers.iter().map(|buffer| buffer.len()).sum();
+    if total <= 2 * HASH_PIECE {
+        for buffer in buffers {
+            hasher.update(buffer);
+        }
+        return;
+    }
+    let pieces: Vec<&[u8]> = (buffers.iter())
+        .flat_map(|buffer| buffer.chunks(HASH_PIECE))
+        .collect();
+    let hashes = on_cores(&pieces, 1, |pieces| {
+        (pieces.iter())
+            .map(|piece| *blake3::hash(piece).as_bytes())
+            .collect()
+    });
+    for hash in &hashes {
+        hasher.update(hash);
     }
 }
 
