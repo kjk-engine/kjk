@@ -111,7 +111,7 @@ probes = [
 # without it.
 editor_tools = ["collision/audit"]
 # Hosting and joining through Steam (`game/steam`); off, by address only.
-steam = ["game/steam", "game_render/steam"]
+steam = ["game/steam"]
 # Hosting and joining by short room code (`game/relay`: STUN UDP hole-punching).
 relay = ["game/relay"]
 # DLSS as an anti-aliasing choice (`game/dlss`); needs NVIDIA's SDK to build.
@@ -120,7 +120,7 @@ dlss = ["game/dlss", "game_render/dlss"]
 # (`cargo xtask dist`). A build without it refuses a profile with a WASM mod.
 wasm-mods = ["game/wasm-mods"]
 # FSR 3.1 as an anti-aliasing choice (`game/fsr`).
-fsr = ["game/fsr", "game_render/fsr"]
+fsr = ["game/fsr"]
 # Shaders read from disk instead of built in (`game/disk-shaders`).
 disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
 

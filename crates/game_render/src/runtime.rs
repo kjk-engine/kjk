@@ -15,12 +15,12 @@ use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::window::{ExitCondition, WindowMode};
 use bevy::winit::WinitPlugin;
-use console::{CaptureTarget, Command, ConsolePlugin, DumpFacts, RunFolder};
+use console::{CaptureTarget, Command, DumpFacts, RunFolder};
 use kjk_game::display::game_window;
 use kjk_game::render_options::parse_vulkan_extra_exts;
 use kjk_game::run_files::create_run_folder;
 use kjk_game::scene::{FrameSize, Headless, SceneContent};
-use kjk_game::screens::{add_games, back_saves_up, screen_assets, take_or_start_screens};
+use kjk_game::screens::{add_games, back_saves_up};
 use kjk_game::viewer::LoadedScene;
 
 /// Installs the program's rendering systems in crates of their own
@@ -373,234 +373,61 @@ pub fn run(options: RunOptions) -> AppExit {
             close_when_requested: !options.asks_before_closing,
             ..default()
         }))
-        .add_plugins(kjk_game::window_icon::WindowIconPlugin)
         .insert_resource(CaptureTarget::PrimaryWindow);
     }
-    // Load the persistent wgpu pipeline cache before FSR and scene plugins so
-    // both Bevy's `PipelineCache` and FSR's worker share it.
-    app.add_plugins(kjk_game::pipeline_disk_cache::PipelineDiskCachePlugin);
-    #[cfg(all(feature = "dlss", any(windows, target_os = "linux")))]
-    app.add_plugins((
-        bevy::anti_alias::fxaa::FxaaPlugin,
-        bevy::anti_alias::smaa::SmaaPlugin,
-        bevy::anti_alias::taa::TemporalAntiAliasPlugin,
-        bevy::anti_alias::contrast_adaptive_sharpening::CasPlugin,
-        kjk_game::dlss_pass::KjkDlssPlugin,
-    ));
-    #[cfg(feature = "fsr")]
-    app.add_plugins(kjk_game::fsr_pass::FsrPlugin);
-    app.add_plugins(kjk_game::frame_gen::FrameGenPlugin);
-    app.add_plugins(kjk_game::pass_times::PassTimesPlugin);
-    laps.lap("engine (window, render device)");
-    // After Bevy's render plugin, which makes the render device that loads
-    // ReShade's Vulkan layer.
-    app.add_plugins(kjk_game::reshade::ReshadePlugin {
-        window: !options.headless,
-    });
-    app.add_plugins((
+    kjk_game::app_plugins::engine(
+        &mut app,
+        (!options.headless, &mut laps),
         ScenePlugin,
-        kjk_game::executors::ExecutorsPlugin,
         crate::extract_gates::ExtractGatesPlugin,
-    ));
-    if thunder {
-        // Its mixer first, so the plugin opens no menu one.
-        kjk_game::sound::install(app.world_mut(), kjk_game::sound::Bank::default());
-        app.add_plugins(kjk_game::sound::SoundPlugin)
-            .insert_resource(kjk_game::sound::SceneClock);
-    }
-    if let Some(setup) = setup {
-        app.add_plugins(setup);
-    }
-    if let Some(catalogue) = catalogue {
-        app.add_plugins((kjk_game::sound::SoundPlugin, catalogue));
-    }
-    if let Some(setup) = sim {
-        app.add_plugins((
-            kjk_game::sim_host::SimHostPlugin::new(*setup),
-            kjk_game::sim_view::SimViewPlugin,
-        ));
-    }
+    );
+    kjk_game::app_plugins::extras(
+        &mut app,
+        kjk_game::app_plugins::Extras {
+            thunder,
+            setup,
+            catalogue,
+            sim: sim.map(|setup| *setup),
+            // The menu's game in a window is the one friends join and are
+            // joined from; a headless or scripted run never shows the
+            // player in Steam.
+            steam_menu: menu && !options.headless && options.script.is_empty(),
+        },
+    );
     // The menu and the loading screen fill the window's height; the sides
     // stay black.
     let black = menu || launch.is_some();
-    // The menu's game in a window is the one friends join and are joined
-    // from; a headless or scripted run never shows the player in Steam.
-    #[cfg(feature = "steam")]
-    if menu && !options.headless && options.script.is_empty() {
-        app.add_plugins(kjk_game::steam_join::SteamJoinPlugin);
-    }
     if black {
         // The play waits, dormant, for a session the menu starts (or the
         // run's own, loading meanwhile).
-        let flow = launch.map_or_else(
-            kjk_game::session_flow::SessionFlowPlugin::default,
-            kjk_game::session_flow::SessionFlowPlugin::launching,
+        kjk_game::app_plugins::play::<crate::render_hub::Hub, _, _, _>(
+            &mut app,
+            kjk_game::app_plugins::Play {
+                launch,
+                menu,
+                headless: options.headless,
+            },
+            kjk_game::app_plugins::PlayHub {
+                near_cut: crate::near_cut::NearCutPlugin,
+                made_view: crate::made_view::MadeViewPlugin,
+                remote_view: crate::remote_view::RemoteViewPlugin,
+            },
         );
-        app.add_plugins((
-            kjk_game::sim_host::SimHostPlugin::dormant(),
-            (
-                kjk_game::play_view::PlayViewPlugin::<crate::render_hub::Hub>::default(),
-                crate::near_cut::NearCutPlugin,
-            ),
-            kjk_game::ambient_fx::AmbientFxPlugin,
-            kjk_game::sound::SoundPlugin,
-            (
-                kjk_game::blade_fx::BladeFxPlugin,
-                kjk_game::landing_fx::LandingFxPlugin,
-            ),
-            kjk_game::shot_fx::ShotFxPlugin,
-            (
-                kjk_game::power_fx::PowerFxPlugin,
-                kjk_game::blasts::BlastsPlugin,
-            ),
-            kjk_game::lifecycle_view::LifecycleViewPlugin::<crate::render_hub::Hub>::default(),
-            (
-                kjk_game::fade_view::FadeViewPlugin::<crate::material::OdysseyMaterial>::default(),
-                kjk_game::going_view::GoingViewPlugin::<crate::material::OdysseyMaterial>::default(
-                ),
-                kjk_game::camera_tune::BodyFadePlugin::<crate::material::OdysseyMaterial>::default(
-                ),
-                crate::made_view::MadeViewPlugin,
-            ),
-            kjk_game::video_effect::VideoEffectPlugin,
-            kjk_game::hud::HudPlugin::<crate::material::OdysseyMaterial>::default(),
-            flow,
-            (
-                kjk_game::ambience::AmbiencePlugin,
-                kjk_game::minigame_view::MinigameViewPlugin::<crate::render_hub::Hub>::default(),
-                kjk_game::script_fx::ScriptFxPlugin::<crate::render_hub::Hub>::default(),
-                kjk_game::blaster_view::BlasterViewPlugin::<crate::render_hub::Hub>::default(),
-                kjk_game::grenade_view::GrenadeViewPlugin::<crate::render_hub::Hub>::default(),
-                crate::remote_view::RemoteViewPlugin,
-                // KOTOR's own opening logo movies (`leclogo`, `biologo`,
-                // `legal`) are skipped at startup; `SplashPlugin` plays kjk's
-                // own Möbius splash screen instead.
-                kjk_game::movie_view::MovieViewPlugin::<crate::material::OdysseyMaterial>::new(
-                    false,
-                    kjk_game::movie_view::played(options.headless),
-                ),
-                kjk_game::splash::SplashPlugin {
-                    enabled: menu
-                        && !options.headless
-                        && !kjk_game::session_flow::skips_logos()
-                        && !kjk_game::splash::skipped(),
-                },
-            ),
-        ))
-        .init_resource::<kjk_game::bolt_hits::BoltHits>();
     }
     if let Some(start) = screens {
-        if !combat_modes.is_empty()
-            && !app
-                .world()
-                .contains_resource::<kjk_game::settings::ActiveModInputs>()
-        {
-            let initial_tsl = app
-                .world()
-                .get_resource::<kjk_game::session_flow::RunContext>()
-                .and_then(|ctx| ctx.profile.as_ref().map(|(_, loaded)| loaded.profile.game))
-                .or_else(kjk_game::menu_figure::newest_campaign)
-                == Some(vfs::Game::Kotor2);
-            let mut mod_inputs = session::mod_hooks::ModInputs::default();
-            mod_inputs.merge_combat_modes(&combat_modes, initial_tsl);
-            app.insert_resource(kjk_game::settings::ActiveModInputs(mod_inputs));
-        }
-        app.add_plugins((
-            kjk_game::settings::SettingsPlugin,
-            (
-                kjk_game::display::DisplayPlugin,
-                crate::menu_offers::MenuOffersPlugin,
-            ),
-            kjk_game::loot::LootPlugin,
-            (
-                kjk_game::lock_view::LockViewPlugin,
-                kjk_game::ui_sounds::UiSoundsPlugin,
-            ),
-            kjk_game::use_view::UseViewPlugin,
-            (
-                kjk_game::target_view::TargetViewPlugin,
-                kjk_game::stim_fx::StimFxPlugin,
-            ),
-            (
-                kjk_game::bark_view::BarkViewPlugin,
-                kjk_game::arena::ArenaPlugin,
-                kjk_game::console_view::ConsoleViewPlugin,
-                kjk_game::floaty_view::FloatyViewPlugin,
-                kjk_game::message_log::MessageLogPlugin,
-            ),
-            kjk_game::party_calls::PartyCallsPlugin,
-            (
-                kjk_game::leader_view::LeaderViewPlugin,
-                kjk_game::holster_view::HolsterViewPlugin,
-                kjk_game::weapon_set_view::WeaponSetViewPlugin,
-                kjk_game::form_view::FormViewPlugin,
-            ),
-            kjk_game::merchant::MerchantPlugin,
-            kjk_game::pazaak_view::PazaakViewPlugin,
-            kjk_game::terminal::TerminalPlugin,
-            kjk_game::character::CharacterPlugin,
-            kjk_game::script_screens::ScriptScreensPlugin,
-            (
-                kjk_game::save_view::SaveViewPlugin,
-                kjk_game::save_shot::SaveShotPlugin,
-                kjk_game::report::ReportPlugin,
-                kjk_game::photo_mode::PhotoModePlugin,
-            ),
-        ));
-        app.add_plugins((
-            kjk_game::view_mods::ViewModPlugin,
-            kjk_game::combat_modes::CombatModesPlugin,
-        ));
-        if black {
-            app.insert_resource(ClearColor(Color::BLACK));
-        }
-        let non_blocking_screens = menu && !options.headless && options.commands.is_empty();
-        if non_blocking_screens {
-            let pending = kjk_game::launch_times::timed(
-                "app/game plugins/game screens",
-                take_or_start_screens,
-            );
-            let plugin = match pending {
-                Ok(ready) => kjk_game::ui_view::UiViewPlugin::<crate::render_hub::Hub>::new(
-                    ready
-                        .inspect_err(|error| warn!("the game's screens: {error}"))
-                        .ok(),
-                    start,
-                ),
-                Err(handle) => kjk_game::ui_view::UiViewPlugin::<crate::render_hub::Hub>::pending(
-                    handle, start,
-                ),
-            };
-            app.add_plugins(plugin);
-        } else {
-            let assets =
-                kjk_game::launch_times::timed("app/game plugins/game screens", screen_assets)
-                    .inspect_err(|error| warn!("the game's screens: {error}"))
-                    .ok();
-            app.add_plugins(
-                kjk_game::ui_view::UiViewPlugin::<crate::render_hub::Hub>::new(assets, start),
-            );
-        }
+        kjk_game::app_plugins::screens::<crate::render_hub::Hub, _>(
+            &mut app,
+            kjk_game::app_plugins::Screens {
+                start,
+                combat_modes: &combat_modes,
+                black,
+                non_blocking: menu && !options.headless && options.commands.is_empty(),
+            },
+            crate::menu_offers::MenuOffersPlugin,
+        );
     }
-    app.insert_resource(kjk_game::console_view::Scripted(
-        !options.commands.is_empty(),
-    ));
-    let exit_when_done = options.headless && !options.commands.is_empty();
-    app.add_plugins((
-        ConsolePlugin {
-            commands: options.commands,
-            exit_when_done,
-        },
-        kjk_game::launch_times::LaunchTimesPlugin,
-        kjk_game::crash::DeviceLostPlugin,
-        kjk_game::render_facts::RenderFactsPlugin,
-        kjk_game::perf_server::PerfServerPlugin,
-        kjk_game::frames_in_flight::FramesInFlightPlugin {
-            headless: options.headless,
-        },
-        kjk_game::picture::PicturePlugin,
-    ))
-    .add_systems(
+    kjk_game::app_plugins::tools(&mut app, options.commands, options.headless);
+    app.add_systems(
         Startup,
         (
             log_render_adapter,

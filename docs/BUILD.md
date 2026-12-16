@@ -25,8 +25,12 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
   hub, above the game. It holds the main material and the main shader
   (`odyssey.wesl` and its modules), the spawner of KOTOR's models, the
   scene's passes, the shadows, the weather and the fog, the particles, the
-  warm-up of the pipelines, and the run of the game (`runtime`). Nothing in
-  `game` names it. A view of the game that needs the hub, such as the
+  warm-up of the pipelines, and the run of the game (`runtime`). The run
+  adds the game's plugins as five groups that the game exports
+  (`kjk_game::app_plugins`: the engine, the extras, the play, the screens
+  and the tools), each with the hub's own plugins passed in at their
+  places. The order of every plugin is therefore kept in the game. Nothing in
+  `game` names the hub. A view of the game that needs the hub, such as the
   wardrobe or the armory, goes through the interfaces of
   `kjk_game::model_spawn` and `kjk_game::model_fx`, which the hub answers.
 - `crates/kjk` (package `kjk`, library `kjk`): the command line, the verbs

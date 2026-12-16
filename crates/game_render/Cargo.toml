@@ -50,8 +50,6 @@ main_shader.workspace = true
 probes = ["game/probes"]
 disk-shaders = ["game/disk-shaders", "dep:shader_lookdev"]
 dlss = ["game/dlss", "dep:bevy_render"]
-fsr = ["game/fsr"]
-steam = ["game/steam"]
 
 [lints]
 workspace = true
