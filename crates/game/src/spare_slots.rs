@@ -7,7 +7,7 @@ pub fn spare_slots_in(file: &str, source: &str) -> Vec<&'static str> {
     let mut found = Vec::new();
     let mut names = vec!["kjk::lookdev", "LOOKDEV_"];
     if file != "odyssey_bindings.wesl" {
-        names.extend(["lookdev_values", "lookdev_texture_", "lookdev_sampler"]);
+        names.extend(["lookdev_values", "lookdev_texture_"]);
     }
     for name in names {
         if source.contains(name) {

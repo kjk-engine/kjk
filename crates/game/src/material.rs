@@ -1888,11 +1888,10 @@ pub struct OdysseyBound {
     #[cfg(feature = "disk-shaders")]
     #[storage(47, read_only, visibility(fragment))]
     lookdev_values: Handle<ShaderBuffer>,
-    /// In a look-dev build, the spare textures and their one sampler
-    /// (`lookdev::SPARE_TEXTURES`).
+    /// In a look-dev build, the spare textures, which the material's
+    /// `water_spectrum_sampler` samples (`lookdev::SPARE_TEXTURES`).
     #[cfg(feature = "disk-shaders")]
     #[texture(48, visibility(fragment))]
-    #[sampler(52, visibility(fragment))]
     lookdev_texture_0: Handle<Image>,
     #[cfg(feature = "disk-shaders")]
     #[texture(49, visibility(fragment))]
