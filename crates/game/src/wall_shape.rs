@@ -495,8 +495,9 @@ impl AreaShape {
 
     /// One corner `c` moved into the rock: its place and normal in its
     /// node's space, and its `contact`.
-    fn corner(&self, c: &Corner, to_game: Mat4, to_local: Mat4) -> ([f32; 3], [f32; 3], f32) {
-        let eps = 0.02;
+    /// Its place in its node's space and in the game's, the direction it
+    /// moved in (game space), and its `contact`.
+    fn corner(&self, c: &Corner, to_game: Mat4, to_local: Mat4) -> ([f32; 3], Vec3, Vec3, f32) {
         let n = self.direction(c.game, c.out);
         let here = self.faces.near(c.game);
         let d = self.depth(c.game, here.pinned);
@@ -507,28 +508,9 @@ impl AreaShape {
         let level = Vec3::new(n.x, n.y, 0.0).normalize_or(n);
         let out_soil = self.soil_out(c.game, &here);
         let moved = c.game - n * d + level * out_soil - Vec3::Z * (SOIL_SINK * out_soil);
-        // The moved surface leans towards where the push deepens.
-        let net = |q: Vec3| {
-            let near = self.faces.near(q);
-            self.depth(q, near.pinned) - self.soil_out(q, &near)
-        };
-        let grad = Vec3::new(
-            net(c.game + Vec3::X * eps) - net(c.game - Vec3::X * eps),
-            net(c.game + Vec3::Y * eps) - net(c.game - Vec3::Y * eps),
-            net(c.game + Vec3::Z * eps) - net(c.game - Vec3::Z * eps),
-        ) / (2.0 * eps);
-        let along = grad - n * n.dot(grad);
-        let normal = (n + along).normalize_or(n);
         let position = to_local.transform_point3(moved);
         let contact = self.contact(to_game.transform_point3(position));
-        (
-            position.to_array(),
-            to_local
-                .transform_vector3(normal)
-                .normalize_or_zero()
-                .to_array(),
-            contact,
-        )
+        (position.to_array(), moved, n, contact)
     }
 
     /// `contact` for each corner of `part`, unshaped (`to_game` taking it
@@ -584,15 +566,24 @@ impl AreaShape {
                 out.uv1.clear();
                 out.uv2.clear();
                 let mut contact = Vec::with_capacity(verts.len());
+                let mut game = Vec::with_capacity(verts.len());
+                let mut dirs = Vec::with_capacity(verts.len());
                 for c in &verts {
-                    let (position, normal, at) =
+                    let (position, at_game, dir, at) =
                         moved.next().expect("a moved corner for each corner");
                     out.positions.push(position);
-                    out.normals.push(normal);
                     out.uv1.push(c.uv1);
                     out.uv2.push(c.uv2);
                     contact.push(at);
+                    game.push(at_game);
+                    dirs.push(dir);
                 }
+                let to_local = target.to_game.inverse();
+                let before: Vec<Vec3> = verts.iter().map(|c| c.game).collect();
+                out.normals = corner_normals(&before, &game, &dirs, &triangles)
+                    .into_iter()
+                    .map(|n| to_local.transform_vector3(n).normalize_or_zero().to_array())
+                    .collect();
                 if part.uv1.len() != part.positions.len() {
                     out.uv1.clear();
                 }
@@ -828,6 +819,45 @@ fn face_normal(
 
 /// The distance from `p` to triangle `t` (Ericson, Real-Time Collision
 /// Detection, 5.1.5).
+/// Each corner's normal: the direction it moved in (`dirs`, the field
+/// that touching meshes share), turned by as much as the push turned the
+/// mesh around it. That turn is the change of the corner's area-weighted
+/// normal from the mesh before the push (`before`) to after it (`after`).
+/// Taking the turn from the mesh replaces a normal worked out from six more
+/// samples of the push around each corner, which made the shaping seven
+/// times the work. Taking the base from the shared field keeps two meshes
+/// that touch lit alike along their seam.
+fn corner_normals(
+    before: &[Vec3],
+    after: &[Vec3],
+    dirs: &[Vec3],
+    triangles: &[[u32; 3]],
+) -> Vec<Vec3> {
+    let sums = |game: &[Vec3]| {
+        let mut sums = vec![Vec3::ZERO; game.len()];
+        for t in triangles {
+            let [a, b, c] = t.map(|i| game[i as usize]);
+            let mut n = (b - a).cross(c - a);
+            let out = dirs[t[0] as usize] + dirs[t[1] as usize] + dirs[t[2] as usize];
+            if n.dot(out) < 0.0 {
+                n = -n;
+            }
+            for &i in t {
+                sums[i as usize] += n;
+            }
+        }
+        sums
+    };
+    let (was, now) = (sums(before), sums(after));
+    dirs.iter()
+        .zip(was.iter().zip(&now))
+        .map(|(d, (w, n))| {
+            let turn = n.normalize_or(*d) - w.normalize_or(*d);
+            (*d + turn).normalize_or(*d)
+        })
+        .collect()
+}
+
 /// The size of the cells of the direction field, in metres.
 const FIELD_CELL_M: f32 = 0.5;
 /// How far a rock face reaches into the direction field, in metres.
