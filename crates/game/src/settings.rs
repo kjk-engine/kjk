@@ -201,11 +201,34 @@ pub fn mod_pad_setting_key(entry: &session::mod_hooks::ResolvedModInput) -> Stri
     }
 }
 
+fn pad_button_shorthand(raw: &str) -> Option<GamepadButton> {
+    if let Some(chord) = crate::pad::Chord::named(raw)
+        && chord.modifier.is_none()
+    {
+        return Some(chord.button);
+    }
+    match raw {
+        "A" | "Cross" => Some(GamepadButton::South),
+        "B" | "Circle" => Some(GamepadButton::East),
+        "X" | "Square" => Some(GamepadButton::West),
+        "Y" | "Triangle" => Some(GamepadButton::North),
+        "LB" | "L1" => Some(GamepadButton::LeftTrigger),
+        "RB" | "R1" => Some(GamepadButton::RightTrigger),
+        "LT" | "L2" => Some(GamepadButton::LeftTrigger2),
+        "RT" | "R2" => Some(GamepadButton::RightTrigger2),
+        "LS" | "L3" | "LeftStickPress" => Some(GamepadButton::LeftThumb),
+        "RS" | "R3" | "RightStickPress" => Some(GamepadButton::RightThumb),
+        "Back" | "View" | "Share" => Some(GamepadButton::Select),
+        "Menu" | "Options" => Some(GamepadButton::Start),
+        _ => None,
+    }
+}
+
 /// Parses a mod input's `default_gamepad` (or saved `modpad.*` value) into a
 /// [`crate::pad::Chord`]. Accepts full `Chord::named` strings (`RightThumb`,
 /// `LB+South`, `DPadUp`) as well as common controller shorthands (`R3`, `L3`,
 /// `LB`, `RB`, `LT`, `RT`, `L2`, `R2`, `Back`, `View`, `Menu`, `A`, `B`, `X`,
-/// `Y`, `Cross`, `Circle`, `Square`, `Triangle`).
+/// `Y`, `Cross`, `Circle`, `Square`, `Triangle`, and `LB+B`, `LB+X` combos).
 pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == UNBOUND {
@@ -214,21 +237,15 @@ pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
     if let Some(chord) = crate::pad::Chord::named(trimmed) {
         return Some(chord);
     }
-    let button = match trimmed {
-        "A" | "Cross" => GamepadButton::South,
-        "B" | "Circle" => GamepadButton::East,
-        "X" | "Square" => GamepadButton::West,
-        "Y" | "Triangle" => GamepadButton::North,
-        "LB" | "L1" => GamepadButton::LeftTrigger,
-        "RB" | "R1" => GamepadButton::RightTrigger,
-        "LT" | "L2" => GamepadButton::LeftTrigger2,
-        "RT" | "R2" => GamepadButton::RightTrigger2,
-        "LS" | "L3" | "LeftStickPress" => GamepadButton::LeftThumb,
-        "RS" | "R3" | "RightStickPress" => GamepadButton::RightThumb,
-        "Back" | "View" | "Share" => GamepadButton::Select,
-        "Menu" | "Options" => GamepadButton::Start,
-        _ => return None,
-    };
+    if let Some((mod_raw, btn_raw)) = trimmed.split_once('+') {
+        let modifier = pad_button_shorthand(mod_raw.trim())?;
+        let button = pad_button_shorthand(btn_raw.trim())?;
+        return (modifier != button).then_some(crate::pad::Chord {
+            modifier: Some(modifier),
+            button,
+        });
+    }
+    let button = pad_button_shorthand(trimmed)?;
     Some(crate::pad::Chord {
         modifier: None,
         button,
@@ -1147,16 +1164,42 @@ pub struct ModPadMap {
 }
 
 impl ModPadMap {
+    /// Returns true if `chord` is currently held on `gamepad` without being
+    /// shadowed by the pad's modifier layer (`pad_modifier`).
+    pub fn chord_held_with_modifier(
+        chord: crate::pad::Chord,
+        gamepad: &Gamepad,
+        pad_modifier: GamepadButton,
+    ) -> bool {
+        let mod_ok = match chord.modifier {
+            Some(m) => gamepad.pressed(m),
+            None => chord.button == pad_modifier || !gamepad.pressed(pad_modifier),
+        };
+        mod_ok && gamepad.pressed(chord.button)
+    }
+
+    /// Returns true if `chord` was just pressed this frame on `gamepad`
+    /// without being shadowed by the pad's modifier layer (`pad_modifier`).
+    pub fn chord_just_pressed_with_modifier(
+        chord: crate::pad::Chord,
+        gamepad: &Gamepad,
+        pad_modifier: GamepadButton,
+    ) -> bool {
+        let mod_ok = match chord.modifier {
+            Some(m) => gamepad.pressed(m),
+            None => chord.button == pad_modifier || !gamepad.pressed(pad_modifier),
+        };
+        mod_ok && gamepad.just_pressed(chord.button)
+    }
+
     /// Returns true if `chord` is currently held on `gamepad`.
     pub fn chord_held(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
-        let mod_ok = chord.modifier.is_none_or(|m| gamepad.pressed(m));
-        mod_ok && gamepad.pressed(chord.button)
+        Self::chord_held_with_modifier(chord, gamepad, crate::pad::DEFAULT_MODIFIER)
     }
 
     /// Returns true if `chord` was just pressed this frame on `gamepad`.
     pub fn chord_just_pressed(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
-        let mod_ok = chord.modifier.is_none_or(|m| gamepad.pressed(m));
-        mod_ok && gamepad.just_pressed(chord.button)
+        Self::chord_just_pressed_with_modifier(chord, gamepad, crate::pad::DEFAULT_MODIFIER)
     }
 }
 

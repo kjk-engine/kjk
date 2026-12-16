@@ -299,12 +299,29 @@ pub struct Once {
     /// Begun, not yet shown; and when (sim ms) it was first shown.
     pending: bool,
     from: Option<f64>,
+    /// When (sim ms) an interruption began fading the clip out early.
+    fade_out_from: Option<f64>,
 }
+
+/// Duration (seconds) over which an interrupted draw/flourish fades out.
+const CANCEL_FADE_S: f32 = 0.15;
 
 impl Once {
     /// The clip plays from the next frame shown.
     pub fn begin(&mut self) {
         self.pending = true;
+        self.fade_out_from = None;
+    }
+
+    /// Interrupts the clip cleanly: drops an unstarted clip or fades out a
+    /// playing one over `CANCEL_FADE_S` on subsequent `shown` calls.
+    pub fn cancel(&mut self) {
+        self.pending = false;
+        if self.from.is_some() && self.fade_out_from.is_none() {
+            // Sentinel `f64::NEG_INFINITY` tells `shown` to latch `ms` on the
+            // next rendered frame so callers need not pass `ms` here.
+            self.fade_out_from = Some(f64::NEG_INFINITY);
+        }
     }
 
     /// The clip at `ms` (sim ms), the first of `clips` the body has: how
@@ -317,6 +334,7 @@ impl Once {
     ) -> Option<(&'a Animator, f32, f32)> {
         if std::mem::take(&mut self.pending) {
             self.from = Some(ms);
+            self.fade_out_from = None;
         }
         let from = self.from?;
         let found = clips
@@ -324,24 +342,49 @@ impl Once {
             .find_map(|wanted| bound.iter().find(|(a, _)| *a == wanted));
         let Some((_, clip)) = found else {
             self.from = None;
+            self.fade_out_from = None;
             return None;
         };
         let at = ((ms - from) / 1000.0).max(0.0) as f32;
         let length = clip.length();
         if at >= length {
             self.from = None;
+            self.fade_out_from = None;
             return None;
         }
         let fade = clip.transition().max(f32::EPSILON);
-        let weight = (at / fade).min((length - at) / fade).clamp(0.0, 1.0);
+        let mut linear = (at / fade).min((length - at) / fade).clamp(0.0, 1.0);
+        if let Some(cancel_start) = self.fade_out_from {
+            let start = if cancel_start.is_finite() {
+                cancel_start
+            } else {
+                self.fade_out_from = Some(ms);
+                ms
+            };
+            let elapsed = ((ms - start) / 1000.0).max(0.0) as f32;
+            if elapsed >= CANCEL_FADE_S {
+                self.from = None;
+                self.fade_out_from = None;
+                return None;
+            }
+            linear *= (1.0 - elapsed / CANCEL_FADE_S).clamp(0.0, 1.0);
+        }
+        let weight = linear * linear * (3.0 - 2.0 * linear);
         (weight > 0.0).then_some((clip, at, weight))
     }
 }
 
-/// The clips a body of wield number `wield` draws (`Once::shown`), and
-/// flinches with (the wield's, else a creature model's own).
-pub fn draw_of(wield: u8) -> [u16; 1] {
-    [DRAW + u16::from(wield)]
+/// The clips a body of wield number `wield` draws or flourishes with
+/// (`Once::shown`), falling back to `g2w1` for K1 double-bladed / dual
+/// wields (`3`, `4`) when a male supermodel omits `g3w1` / `g4w1`.
+pub fn draw_of(wield: u8) -> [u16; 2] {
+    let primary = DRAW + u16::from(wield);
+    let fallback = if matches!(wield, 3 | 4) {
+        DRAW + 2
+    } else {
+        primary
+    };
+    [primary, fallback]
 }
 
 fn flinch_of(wield: u8) -> [u16; 2] {

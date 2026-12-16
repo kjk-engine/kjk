@@ -801,7 +801,7 @@ pub(crate) fn advance(
             ui_open,
             camera_taken,
             watching,
-            host_rig,
+            mut host_rig,
         ),
         mut copies,
     ): (
@@ -816,7 +816,7 @@ pub(crate) fn advance(
             Option<Res<crate::ui_view::UiOpen>>,
             Option<Res<crate::play_view::CameraTaken>>,
             Option<Res<crate::dialogue_view::Watching>>,
-            Option<Res<crate::combat_modes::HostCameraRig>>,
+            Option<ResMut<crate::combat_modes::HostCameraRig>>,
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
@@ -1163,6 +1163,18 @@ pub(crate) fn advance(
             autopilot_active,
             is_steer_protected,
         );
+    }
+    if let Some(rig) = host_rig.as_deref_mut() {
+        let paused_fp = rig.is_first_person()
+            && own.presented.current().paused_by.is_some()
+            && !is_steer_protected
+            && matches!(joined.driver, Driver::Player(None));
+        rig.set_paused_first_person_view(paused_fp.then(|| {
+            crate::sim_host::look_view_angles(
+                joined.look,
+                crate::sim_host::view_offset_deg(own.presented.current(), joined.joining.seat),
+            )
+        }));
     }
     // A scripted run's screens answer into the script's command, as the
     // host's do (`Controls::scripted`).

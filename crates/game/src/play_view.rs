@@ -2447,6 +2447,7 @@ fn view_keys(
     mut view: ResMut<View>,
     lock: Option<Res<crate::hud_api::ActionLockState>>,
     modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+    mut host_rig: Option<ResMut<crate::combat_modes::HostCameraRig>>,
 ) {
     if let Some(tune) = tune.as_deref().filter(|_| view.tuned) {
         view.tune = *tune;
@@ -2555,6 +2556,9 @@ fn view_keys(
             settings.keep_first_person(first);
         }
     }
+    if let Some(rig) = host_rig.as_deref_mut() {
+        rig.set_first_person(view.camera_mode == CameraMode::First);
+    }
 }
 
 /// What the view takes over each frame: seats armed again, blades retired,
@@ -2616,7 +2620,7 @@ fn draw(
     (
         mut lives,
         (mut sim_blades, mut audit),
-        (mut aim, mut camera_aim, mut near, mut taken),
+        (mut aim, mut camera_aim, mut near, mut taken, mut low_ready),
         watching,
         (
             mut taken_shot,
@@ -2636,6 +2640,7 @@ fn draw(
             ResMut<crate::sim_host::CameraAim>,
             ResMut<crate::camera_tune::OwnNear>,
             ResMut<CameraTaken>,
+            Option<ResMut<crate::holster_view::LowReady>>,
         ),
         Option<ResMut<crate::dialogue_view::Watching>>,
         (
@@ -2772,6 +2777,16 @@ fn draw(
             .0
             .extend(view.cast.rearm(at, &rearm.sheet, rearm.arms, &mut commands));
         if let Some(id) = id.filter(|_| rearm.draws) {
+            view.cast.draws(id);
+        }
+    }
+    if let Some(low) = low_ready.as_deref_mut() {
+        if let Some(id) = low.cancel_flourish.take() {
+            view.cast.cancel_draw(id);
+        }
+        if let Some(id) = low.flourish.take()
+            && view.cast.anim_rig_mode() == crate::odyssey_anim::AnimationRigMode::OdysseyNative
+        {
             view.cast.draws(id);
         }
     }
@@ -3248,14 +3263,18 @@ fn draw(
     // Free look turns the head alone, away from where the body faces and
     // aims (`camera_tune::Orbit::first`).
     let free_look = view.orbit != [0.0; 2];
+    let first_view = host_rig
+        .as_deref()
+        .and_then(|rig| rig.paused_first_person_view())
+        .unwrap_or(at.view);
     let first = body.and_then(|body| {
         let planning = planning.as_ref()?;
         let mut eye_height = at.origin;
         eye_height[2] += at.state.eye_height;
         let angles = if free_look {
-            looked_around(at.view, view.orbit)
+            looked_around(first_view, view.orbit)
         } else {
-            at.view
+            first_view
         };
         let drawn = first_person::Drawn {
             place: &|entity| first_person::place(entity, &transforms, &parents),
@@ -3398,9 +3417,16 @@ fn draw(
         (at.origin[2] + at.state.eye_height) * UNIT,
     ];
     let head_height_m = (eye_m[2] - soles.z).clamp(0.8, 2.2);
-    let host_shot = host_rig
-        .as_deref_mut()
-        .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace));
+    if let Some(rig) = host_rig.as_deref_mut() {
+        rig.sync_first_person(first.is_some(), first_view[1]);
+    }
+    let host_shot = if first.is_some() {
+        None
+    } else {
+        host_rig
+            .as_deref_mut()
+            .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace))
+    };
     let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
     let (shot, aimed, mod_active) = place_camera(
         view,
@@ -3415,7 +3441,7 @@ fn draw(
         active.0 = mod_active;
     }
     taken_shot.shot = shot;
-    taken_shot.held_view = first.map(|_| at.view);
+    taken_shot.held_view = first.map(|_| first_view);
     taken_shot.grenade_shown = first.and(view.cast.grenade_shown);
     aim.0 = aimed.filter(|_| !watching);
     aim.1 = view.hands;
