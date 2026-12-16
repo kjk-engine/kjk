@@ -53,11 +53,12 @@
 //! macro_picture = "rock/cliff_macro.png"
 //! macro_pbr = "rock/cliff_macro_pbr.png"
 //! macro_tile_m = 10.0
-//! # How wet the whole rock is (default 0.25), and how much wetter it is in
-//! # the streaks where rain runs down steep faces (default 0.6). Wet rock is
-//! # darker and glossier.
-//! wet = 0.25
+//! # How dark the stains are where rain has run down the steep faces for
+//! # years, from 0 to 1 (default 0.6). The rock is wetted by the area's
+//! # weather and its look file's `damp`, not by this file.
 //! streaks = 0.6
+//! # How much pale lichen crusts the drier rock, from 0 to 1 (default 0).
+//! lichen = 0.5
 //! # Optional: moss on ledges and on faces that look up, in clumps, packed
 //! # like `picture` and `pbr` (the soil family's moss fits), with how much
 //! # grows (0 to 2, default 0.6) and the metres a repeat covers.
@@ -143,10 +144,14 @@ struct RockToml {
     macro_relief: f32,
     #[serde(default = "default_turn")]
     turn: f32,
-    #[serde(default = "default_wet")]
-    wet: f32,
+    /// No longer read: the area's weather and its look file's `damp` wet
+    /// the rock. Still accepted, so an older file is not refused.
+    #[serde(default)]
+    wet: Option<f32>,
     #[serde(default = "default_streaks")]
     streaks: f32,
+    #[serde(default)]
+    lichen: f32,
     #[serde(default)]
     moss_picture: Option<String>,
     #[serde(default)]
@@ -197,10 +202,6 @@ fn default_bank_width() -> f32 {
 
 fn default_bank_height() -> f32 {
     crate::wall_shape::SOIL_HEIGHT_M
-}
-
-fn default_wet() -> f32 {
-    0.25
 }
 
 fn default_streaks() -> f32 {
@@ -275,10 +276,10 @@ pub struct Rock {
     pub macro_tile_m: f32,
     pub macro_colour: f32,
     pub macro_relief: f32,
-    /// How wet the whole rock is, and how much wetter its rain streaks
-    /// are, from 0 to 1.
-    pub wet: f32,
+    /// How dark the stains are where rain has run down, and how much
+    /// lichen crusts the drier rock, from 0 to 1.
     pub streaks: f32,
+    pub lichen: f32,
     /// Moss on its ledges: its pictures, how much grows, and the metres
     /// one repeat covers.
     pub moss_picture: Option<PathBuf>,
@@ -330,6 +331,12 @@ impl Materials {
             .rock
             .into_iter()
             .map(|r| {
+                if r.wet.is_some() {
+                    bevy::log::warn!(
+                        "rock `{}`: `wet` is no longer read. The area's weather and its look file's `damp` wet the rock",
+                        r.name
+                    );
+                }
                 if r.textures.is_empty() {
                     return Err(format!("rock `{}`: `textures` names no texture", r.name));
                 }
@@ -352,8 +359,8 @@ impl Materials {
                     macro_tile_m: r.macro_tile_m.clamp(1.0, 200.0),
                     macro_colour: r.macro_colour.clamp(0.0, 1.0),
                     macro_relief: r.macro_relief.clamp(0.0, 4.0),
-                    wet: r.wet.clamp(0.0, 1.0),
                     streaks: r.streaks.clamp(0.0, 1.0),
+                    lichen: r.lichen.clamp(0.0, 1.0),
                     moss_picture: r.moss_picture.as_deref().map(|p| folder.join(p)),
                     moss_pbr: r.moss_pbr.as_deref().map(|p| folder.join(p)),
                     moss: r.moss.clamp(0.0, 2.0),
@@ -558,7 +565,7 @@ impl AreaWalls {
         params.tiles[3] = 1.0 / self.rock.soil_tile_m;
         params.look.w = self.soil_layer.map_or(0.0, |layer| layer as f32 + 1.0);
         params.wall_wet = Vec4::new(
-            self.rock.wet,
+            self.rock.lichen,
             self.rock.streaks,
             if self.moss_layer.is_some() {
                 self.rock.moss

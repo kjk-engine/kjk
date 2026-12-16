@@ -932,19 +932,19 @@ pub struct WeatherBound {
 /// (`extended`).
 #[derive(AsBindGroup)]
 pub struct GroundBound {
-    #[texture(39)]
-    #[sampler(40)]
+    #[texture(52)]
+    #[sampler(53)]
     mask: Handle<Image>,
-    #[storage(41, read_only)]
+    #[storage(54, read_only)]
     params: Handle<ShaderBuffer>,
-    #[texture(42, dimension = "2d_array")]
-    #[sampler(43)]
+    #[texture(55, dimension = "2d_array")]
+    #[sampler(56)]
     surfaces: Handle<Image>,
-    #[texture(44, dimension = "2d_array")]
+    #[texture(57, dimension = "2d_array")]
     surfaces_pbr: Handle<Image>,
-    #[texture(45, dimension = "2d_array")]
+    #[texture(58, dimension = "2d_array")]
     cover: Handle<Image>,
-    #[texture(46, dimension = "2d_array")]
+    #[texture(59, dimension = "2d_array")]
     cover_data: Handle<Image>,
 }
 
@@ -953,11 +953,11 @@ pub struct GroundBound {
 /// runs the exact same ground shader and layers as the floor it meets.
 #[derive(AsBindGroup)]
 pub struct WallBound {
-    #[storage(52, read_only)]
+    #[storage(60, read_only)]
     params: Handle<ShaderBuffer>,
-    #[texture(53, dimension = "2d_array")]
+    #[texture(61, dimension = "2d_array")]
     surfaces: Handle<Image>,
-    #[texture(54, dimension = "2d_array")]
+    #[texture(62, dimension = "2d_array")]
     surfaces_pbr: Handle<Image>,
 }
 
@@ -978,7 +978,8 @@ pub struct WeatherParams {
     pub wet: Vec4,
     /// The rain falling on it: x how much, 1 in heavy rain and 2.5 in a
     /// downpour, which sets how many drops ring the puddles, y 1 where the
-    /// look file has rain.
+    /// look file has rain, z the least wetness the surface keeps whatever
+    /// the weather (`look_file::AreaLook::damp`).
     pub rain: Vec4,
     /// xyz: where the fog of low ground thins over the far sky, and the
     /// most fog that sky keeps (`look_file::AreaLook::sky_fog`). w: how far
@@ -989,7 +990,7 @@ pub struct WeatherParams {
 impl WeatherParams {
     /// Whether it wets the surface or fills puddles on it.
     fn wets(&self) -> bool {
-        self.wet.x > 0.0 || self.area.x > 0.0
+        self.wet.x > 0.0 || self.area.x > 0.0 || self.rain.z > 0.0
     }
 }
 
@@ -1050,7 +1051,7 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
     };
     [
         BindGroupLayoutEntry {
-            binding: 52,
+            binding: 60,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
@@ -1059,8 +1060,8 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
             },
             count: None,
         },
-        array(53),
-        array(54),
+        array(61),
+        array(62),
     ]
 }
 
@@ -1078,7 +1079,7 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
     };
     [
         BindGroupLayoutEntry {
-            binding: 39,
+            binding: 52,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
@@ -1088,13 +1089,13 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 40,
+            binding: 53,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 41,
+            binding: 54,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
@@ -1104,7 +1105,7 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 42,
+            binding: 55,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
@@ -1114,14 +1115,14 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 43,
+            binding: 56,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
-        array(44),
-        array(45),
-        array(46),
+        array(57),
+        array(58),
+        array(59),
     ]
 }
 

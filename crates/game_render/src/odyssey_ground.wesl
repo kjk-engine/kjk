@@ -1,4 +1,4 @@
-// Ground layers: the ground's bindings (39 to 46), its layers of surfaces,
+// Ground layers: the ground's bindings (52 to 59), its layers of surfaces,
 // their cover, relief and shadow. It is split out of the main surface shader,
 // `odyssey.wesl`, which imports it.
 
@@ -67,20 +67,20 @@ var<private> ground_hit_along: vec2<f32>;
 var<private> ground_hit_face: vec3<f32>;
 // The cover's share at the pixel.
 var<private> ground_hit_share: f32;
-@group(constants::MATERIAL_BIND_GROUP) @binding(39) var ground_mask: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(40) var ground_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(41) var<storage, read> ground: GroundParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(52) var ground_mask: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(53) var ground_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(54) var<storage, read> ground: GroundParams;
 // Each surface layer's picture: its colour, and its height in alpha.
-@group(constants::MATERIAL_BIND_GROUP) @binding(42) var ground_surfaces: texture_2d_array<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(43) var ground_surface_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(55) var ground_surfaces: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(56) var ground_surface_sampler: sampler;
 // Each surface layer's normal X and Y (OpenGL) in RG, roughness in B and
 // occlusion in A.
-@group(constants::MATERIAL_BIND_GROUP) @binding(44) var ground_surfaces_pbr: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(57) var ground_surfaces_pbr: texture_2d_array<f32>;
 // A cover's tiles, each level after the other: the colour with alpha, and
 // the normal's X and Y (OpenGL) in RG, the height in B and each piece's
 // rank, the order it fell in, in A.
-@group(constants::MATERIAL_BIND_GROUP) @binding(45) var ground_cover: texture_2d_array<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(46) var ground_cover_data: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(58) var ground_cover: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(59) var ground_cover_data: texture_2d_array<f32>;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there
 // is none) and how much of the cover lies around it.
 struct CoverPiece {
