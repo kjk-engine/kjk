@@ -887,6 +887,22 @@ fn grass_in_scenes() {
     probed("grass in scenes", &kjk_game_grass::probes(), 3);
 }
 
+/// The grass's culling (`kjk_game_grass::culling_probes`): split into
+/// chunks, the patches keep every tuft; a patch's bounds keep the sway's
+/// margin; the distance cull stops at the grass's far distance; and the
+/// coverage mips cut at 0.40 and give the Classic art back. These checks ran
+/// in `kjk sim probes` until the grass left the game for a crate of its own.
+/// Needs `--features rig`.
+/// (proposed 2026-12-16)
+#[test]
+fn grass_culling() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("grass_culling skipped: run with --features rig (builds the grass's crate)");
+    #[cfg(feature = "rig")]
+    probed("grass culling", &kjk_game_grass::culling_probes(), 4);
+}
+
 /// A danglymesh's spring and the area's wind (`kjk::probes::dangly`), as
 /// the executables run them: a still area has no wind, a windy one's noise
 /// cells stay within 0 to 0.963 and its gusts turn it within its limits; a
