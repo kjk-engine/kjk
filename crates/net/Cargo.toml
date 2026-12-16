@@ -23,6 +23,7 @@ rustls = { workspace = true, optional = true }
 rustls-native-certs = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+tungstenite = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
 x25519-dalek = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
@@ -51,6 +52,7 @@ relay = [
     "dep:rustls-native-certs",
     "dep:serde",
     "dep:serde_json",
+    "dep:tungstenite",
     "dep:ureq",
     "dep:x25519-dalek",
     "dep:zeroize",

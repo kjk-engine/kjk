@@ -8643,6 +8643,13 @@ fn net_checks(probes: net::probes::Probes) -> Vec<(String, Result<String, String
 /// 2026-12-05 for https://github.com/kjk-engine/kjk/issues/1054 and
 /// approved by David on 2026-12-05. An action made after the host abandons
 /// an install, as it does when the module fails to load, reaches the host.
+/// Four checks were proposed on 2026-12-16 for joins by code, and wait on
+/// the owner's approval. "handshake: refusal timeout after a longer wait":
+/// a client told to wait 20 seconds gives up after 20 seconds.
+/// "handshake: an expired cookie is asked for again": a client whose Connects
+/// were lost asks for a new cookie after 5 seconds and is accepted with it.
+/// "relay: two STUN servers, each with its own tx_id" and "relay: host
+/// refreshes its public address every 20 seconds" cover the STUN changes.
 #[test]
 fn net_core() {
     approved_tests::init_stage_plugins();

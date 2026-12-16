@@ -686,6 +686,7 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                                 nonce_key: [0; 32],
                                 rebuild_beside: false,
                                 rules: Arc::clone(active_rules),
+                                give_up_us: net::handshake::GIVE_UP_US,
                             };
                             if let Ok(client) =
                                 Client::connect(creds, Peer::Addr(server_addr), nonce, now, config)

@@ -52,6 +52,8 @@ miniz_oxide.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
 mod_abi.workspace = true
 net = { workspace = true, features = ["probes", "relay"] }
+# `relay_e2e`: the signaling mock's WebSocket end.
+tungstenite.workspace = true
 original_find.workspace = true
 patcher.workspace = true
 # `perf_job_areas`: the perf server's area files.
