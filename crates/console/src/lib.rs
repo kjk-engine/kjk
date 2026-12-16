@@ -44,11 +44,7 @@ const SETTLED_FRAMES: u32 = 3;
 /// How long a film waits for pipelines, then for a captured frame.
 const PIPELINE_LIMIT: Duration = Duration::from_secs(60);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
-/// How long a screenshot waits to be taken. The game takes it after at
-/// most 120 s even when pipelines are still compiling
-/// (`kjk_game::picture`), so this limit is only met when no game takes
-/// pictures.
-const PICTURE_LIMIT: Duration = Duration::from_secs(150);
+
 
 /// Where a run writes its files (screenshots, dumps).
 #[derive(Resource, Clone, Debug)]
@@ -707,12 +703,16 @@ fn run_queue(
             });
             // Whether the file is written, or why the screenshot failed.
             let written: Result<bool, String> = if let Some(outcome) = pictures.outcome(ticket) {
-                match outcome.error {
-                    Some(why) => Err(why),
-                    None if !outcome.path.is_file() => {
+                match (outcome.error, outcome.note) {
+                    (Some(why), _) => Err(why),
+                    // A picture of a view that never settled fails the
+                    // command, as a scene that never finishes compiling did
+                    // before the picture module.
+                    (None, Some(note)) => Err(format!("{}: {note}", outcome.path.display())),
+                    (None, None) if !outcome.path.is_file() => {
                         Err(format!("{} was not written", outcome.path.display()))
                     }
-                    None => Ok(true),
+                    (None, None) => Ok(true),
                 }
             } else if let Some(shows) = pictures.taken(ticket) {
                 match active.taken_at {
@@ -729,11 +729,6 @@ fn run_queue(
                     }
                     Some(_) => Ok(false),
                 }
-            } else if active.since.elapsed() > PICTURE_LIMIT {
-                Err(format!(
-                    "the picture was not taken within {} s",
-                    PICTURE_LIMIT.as_secs()
-                ))
             } else {
                 Ok(false)
             };

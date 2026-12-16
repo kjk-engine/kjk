@@ -32,11 +32,13 @@ pub struct PictureRequest {
     pub bare: bool,
 }
 
-/// What became of one picture: its file, and why it was not written.
+/// What became of one picture: its file, why it was not written, and a
+/// note when it was taken before the view had settled.
 #[derive(Clone, Debug)]
 pub struct Outcome {
     pub path: PathBuf,
     pub error: Option<String>,
+    pub note: Option<String>,
 }
 
 /// How many pictures the tickets remember, the latest ones.
@@ -107,18 +109,25 @@ impl Pictures {
                 Outcome {
                     path: request.path,
                     error: Some(why),
+                    note: None,
                 },
             );
         }
     }
 
     /// Takes the next picture: the frame the caller captures now. `clock`
-    /// is the game's time it shows. Returns what writes the captured frame.
+    /// is the game's time it shows. `note` says why the view had not
+    /// settled, when the wait for it ran out. Returns what writes the
+    /// captured frame.
     pub fn take_next(
         &mut self,
         clock: Option<f64>,
+        note: Option<String>,
     ) -> Option<impl FnMut(On<ScreenshotCaptured>) + use<>> {
         let (ticket, request) = self.queue.pop_front()?;
+        if let Some(note) = &note {
+            warn!(target: "console", "picture: {}: {note}", request.path.display());
+        }
         if request.bare {
             // The frame captured is the one drawn next, so the panels stay
             // out past it.
@@ -130,7 +139,7 @@ impl Pictures {
             shared.taken.pop_front();
         }
         drop(shared);
-        Some(self.writer(request.path, Some(ticket)))
+        Some(self.writer(request.path, Some(ticket), note))
     }
 
     /// What writes a captured frame to `path` on a worker thread, and records
@@ -140,6 +149,7 @@ impl Pictures {
         &self,
         path: PathBuf,
         ticket: Option<u64>,
+        note: Option<String>,
     ) -> impl FnMut(On<ScreenshotCaptured>) + use<> {
         let mut writing = Some(Writing::new(&self.writing));
         let shared = self.shared.clone();
@@ -151,6 +161,7 @@ impl Pictures {
             let image = captured.image.clone();
             let path = path.clone();
             let shared = shared.clone();
+            let note = note.clone();
             std::thread::spawn(move || {
                 let result = write_picture(image, &path);
                 match &result {
@@ -171,6 +182,7 @@ impl Pictures {
                             Outcome {
                                 path,
                                 error: result.err(),
+                                note,
                             },
                         );
                 }
