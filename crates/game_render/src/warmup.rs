@@ -44,11 +44,9 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 
-use crate::glow_shell::GlowMaterial;
 use crate::material::{OdysseyMaterial, WarmupSpec};
 use crate::rain_fall::RainMaterial;
 use crate::rain_runoff::RunoffMaterial;
-use crate::scene_fx::RefractionMaterial;
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::pipelines::{
     Compiled, LAYER, Prewarm, PrewarmAtLaunch, PrewarmCamera, PrewarmInMenu, WarmingUp,
@@ -91,7 +89,8 @@ impl Plugin for WarmupPlugin {
                 (
                     extend.run_if(resource_exists::<Warmup>).before(learn),
                     learn,
-                ),
+                )
+                    .in_set(Learned),
             )
             .add_systems(Last, note_shapes)
             .add_systems(Last, kjk_game::pipelines::facts)
@@ -180,11 +179,9 @@ type Sample = (Handle<Mesh>, Option<SkinnedMesh>);
 #[derive(SystemParam)]
 pub(crate) struct WarmMaterials<'w> {
     odyssey: ResMut<'w, Assets<OdysseyMaterial>>,
-    refraction: ResMut<'w, Assets<RefractionMaterial>>,
     /// The stand-ins' makers that rendering systems registered
     /// (`register_stand_ins`).
     stand_ins: Option<Res<'w, StandIns>>,
-    glow: ResMut<'w, Assets<GlowMaterial>>,
     capsule: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
     heat_haze: Option<ResMut<'w, Assets<HeatHazeMaterial>>>,
     rain: Option<ResMut<'w, Assets<RainMaterial>>>,
@@ -326,6 +323,36 @@ pub type StandInMaker = fn(words: &[&str], entity: Entity, world: &mut World);
 #[derive(Resource, Default)]
 pub struct StandIns(Vec<(&'static str, usize, StandInMaker)>);
 
+/// The set of the systems that read the meshes spawned after a scene's
+/// warm-up began, in `PostUpdate`. A rendering system marks its meshes
+/// (`WarmupMesh`) before it, so that the warm-up reads them in the same frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Learned;
+
+/// What a rendering system may later draw over a character of the area,
+/// such as a glow shell, so that the warm-up compiles its pipelines with
+/// the character's (`register_over_characters`). `mesh` gives the pairs for
+/// one skinned mesh of the shape `shape`. `any` gives the pairs for an area
+/// with any skinned mesh, given the shape of a rigid character mesh.
+#[derive(Clone, Copy)]
+pub struct OverCharacters {
+    pub mesh: fn(shape: &str) -> Vec<String>,
+    pub any: fn(rigid: &str) -> Vec<String>,
+}
+
+/// The registered `OverCharacters`.
+#[derive(Resource, Default)]
+pub struct OverCharactersList(Vec<OverCharacters>);
+
+/// Registers what a rendering system may draw over the area's characters
+/// (`OverCharacters`).
+pub fn register_over_characters(app: &mut App, over: OverCharacters) {
+    app.world_mut()
+        .get_resource_or_init::<OverCharactersList>()
+        .0
+        .push(over);
+}
+
 /// Registers `maker` for the warm-up's pairs of `kind`, each of which has
 /// `words` words between the kind and the mesh's shape.
 pub fn register_stand_ins(app: &mut App, kind: &'static str, words: usize, maker: StandInMaker) {
@@ -402,9 +429,6 @@ fn spawn_pair_stand_ins(
         Some(sample)
     };
     let mut odyssey_cache: HashMap<WarmupSpec, Handle<OdysseyMaterial>> = HashMap::new();
-    let mut glow_templates: Option<Vec<GlowMaterial>> = None;
-    let mut glow_cache: HashMap<usize, Handle<GlowMaterial>> = HashMap::new();
-    let mut refraction_handle: Option<Handle<RefractionMaterial>> = None;
     let mut heat_haze_handle: Option<Handle<HeatHazeMaterial>> = None;
     let mut rain_handle: Option<Handle<RainMaterial>> = None;
     let mut runoff_handles: HashMap<bool, Handle<RunoffMaterial>> = HashMap::new();
@@ -434,15 +458,6 @@ fn spawn_pair_stand_ins(
                             .odyssey
                             .add(OdysseyMaterial::warmup_stand_in(spec))
                     })
-                    .clone();
-                spawned.push(spawn_one_stand_in(commands, &sample, handle));
-            }
-            ["refraction", topo, skinned, attrs] => {
-                let Some(sample) = get_shape(topo, skinned, attrs) else {
-                    continue;
-                };
-                let handle = refraction_handle
-                    .get_or_insert_with(|| materials.refraction.add(RefractionMaterial::default()))
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
             }
@@ -489,22 +504,6 @@ fn spawn_pair_stand_ins(
                         .add(crate::saber_capsule::CapsuleMaterial::default());
                     spawned.push(spawn_one_stand_in(commands, &(mesh.clone(), None), handle));
                 }
-            }
-            ["glow", index, topo, skinned, attrs] => {
-                let (Ok(index), Some(sample)) =
-                    (index.parse::<usize>(), get_shape(topo, skinned, attrs))
-                else {
-                    continue;
-                };
-                let templates = glow_templates.get_or_insert_with(GlowMaterial::stand_ins);
-                let Some(template) = templates.get(index) else {
-                    continue;
-                };
-                let handle = glow_cache
-                    .entry(index)
-                    .or_insert_with(|| materials.glow.add(template.clone()))
-                    .clone();
-                spawned.push(spawn_one_stand_in(commands, &sample, handle));
             }
             [kind, rest @ ..] => {
                 let registered = materials.stand_ins.as_deref().and_then(|stand_ins| {
@@ -565,18 +564,6 @@ type OdysseyEntity<'w, 's, F> = Query<
     ),
     F,
 >;
-type GlowEntity<'w, 's, F> = Query<
-    'w,
-    's,
-    (
-        &'static Mesh3d,
-        &'static MeshMaterial3d<GlowMaterial>,
-        Option<&'static SkinnedMesh>,
-        Option<&'static RenderLayers>,
-    ),
-    F,
->;
-
 /// The falling rain's and the runoff's meshes (its sheets' too), which a weather
 /// area spawns before its warm-up (`atmosphere::spawn_atmosphere`,
 /// `rain_runoff::spawn_runoff`).
@@ -628,26 +615,11 @@ fn rain_pairs(
 fn collect_pairs<'a>(
     read: (&Assets<Mesh>, &Shapes),
     odyssey_assets: &Assets<OdysseyMaterial>,
-    glow_assets: &Assets<GlowMaterial>,
+    over: &[OverCharacters],
     odyssey: impl Iterator<
         Item = (
             &'a Mesh3d,
             &'a MeshMaterial3d<OdysseyMaterial>,
-            Option<&'a SkinnedMesh>,
-            Option<&'a RenderLayers>,
-        ),
-    >,
-    glow: impl Iterator<
-        Item = (
-            &'a Mesh3d,
-            &'a MeshMaterial3d<GlowMaterial>,
-            Option<&'a SkinnedMesh>,
-            Option<&'a RenderLayers>,
-        ),
-    >,
-    refracting: impl Iterator<
-        Item = (
-            &'a Mesh3d,
             Option<&'a SkinnedMesh>,
             Option<&'a RenderLayers>,
         ),
@@ -670,7 +642,6 @@ fn collect_pairs<'a>(
         }
     };
     let mut has_skinned = false;
-    let lighten_glow = Surface::ALL.iter().position(|&s| s == Surface::Lighten);
     const RIGID_CHARACTER_SHAPE: &str = "triangles rigid position,normal,uv0,uv1,colour";
     for (mesh, mat_handle, skin, layers) in odyssey {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
@@ -736,46 +707,19 @@ fn collect_pairs<'a>(
                 push(format_odyssey_pair(fade, &shape));
                 push(format_odyssey_pair(fade, RIGID_CHARACTER_SHAPE));
             }
-            if let Some(index) = lighten_glow {
-                push(format!("glow {index} {shape}"));
+            for pair in over.iter().flat_map(|over| (over.mesh)(&shape)) {
+                push(pair);
             }
         }
     }
     if has_skinned {
-        if let Some(index) = lighten_glow {
-            push(format!("glow {index} {RIGID_CHARACTER_SHAPE}"));
-        }
-        for surface in [Surface::Blend, Surface::AddOne] {
-            if let Some(index) = Surface::ALL.iter().position(|&s| s == surface) {
-                push(format!(
-                    "glow {index} triangles skinned position,normal,uv0,joints,weights"
-                ));
-            }
+        for pair in over
+            .iter()
+            .flat_map(|over| (over.any)(RIGID_CHARACTER_SHAPE))
+        {
+            push(pair);
         }
         push(format!("heat_haze {RIGID_CHARACTER_SHAPE}"));
-    }
-    for (mesh, mat_handle, skin, layers) in glow {
-        if layers.is_some_and(|layers| !layers.intersects(&scene)) {
-            continue;
-        }
-        let Some(mat) = glow_assets.get(&mat_handle.0) else {
-            continue;
-        };
-        let Some(index) = mat.warmup_index() else {
-            continue;
-        };
-        let Some(shape) = shape_line(read, &mesh.0, skin) else {
-            continue;
-        };
-        push(format!("glow {index} {shape}"));
-    }
-    for (mesh, skin, layers) in refracting {
-        if layers.is_some_and(|layers| !layers.intersects(&scene)) {
-            continue;
-        }
-        if let Some(shape) = shape_line(read, &mesh.0, skin) {
-            push(format!("refraction {shape}"));
-        }
     }
     for (mesh, kinds, skin, layers) in marked {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
@@ -809,9 +753,8 @@ pub(crate) fn start(
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut materials: WarmMaterials,
     odyssey: OdysseyEntity<Without<StandIn>>,
-    glow: GlowEntity<Without<StandIn>>,
-    refracting: Query<MeshData, (With<MeshMaterial3d<RefractionMaterial>>, Without<StandIn>)>,
     marked: Query<MarkedData, Without<StandIn>>,
+    over: Option<Res<OverCharactersList>>,
     rainy: RainEntity,
     previous: Option<ResMut<Warmup>>,
     mut queue: Option<ResMut<PrewarmQueue>>,
@@ -829,10 +772,8 @@ pub(crate) fn start(
     let mut pairs = collect_pairs(
         read,
         &materials.odyssey,
-        &materials.glow,
+        over.as_deref().map_or(&[][..], |over| &over.0),
         odyssey.iter(),
-        glow.iter(),
-        refracting.iter(),
         marked.iter(),
     );
     pairs.extend(rain_pairs(read, materials.runoff.as_deref(), &rainy));
@@ -1244,23 +1185,10 @@ fn extend(
         Without<StandIn>,
         Or<(Added<Mesh3d>, Changed<MeshMaterial3d<OdysseyMaterial>>)>,
     )>,
-    glow: GlowEntity<(
-        Without<StandIn>,
-        Or<(Added<Mesh3d>, Changed<MeshMaterial3d<GlowMaterial>>)>,
-    )>,
-    refracting: Query<
-        MeshData,
-        (
-            With<MeshMaterial3d<RefractionMaterial>>,
-            Without<StandIn>,
-            Or<(Added<Mesh3d>, Changed<MeshMaterial3d<RefractionMaterial>>)>,
-        ),
-    >,
     marked: Query<MarkedData, (Without<StandIn>, Or<(Added<Mesh3d>, Changed<WarmupMesh>)>)>,
+    over: Option<Res<OverCharactersList>>,
 ) {
-    if !warmup.scene
-        || (odyssey.is_empty() && glow.is_empty() && refracting.is_empty() && marked.is_empty())
-    {
+    if !warmup.scene || (odyssey.is_empty() && marked.is_empty()) {
         return;
     }
     let (Some(shapes), Some(compiled)) = (shapes, compiled) else {
@@ -1269,10 +1197,8 @@ fn extend(
     let pairs = collect_pairs(
         (&*meshes, &*shapes),
         &materials.odyssey,
-        &materials.glow,
+        over.as_deref().map_or(&[][..], |over| &over.0),
         odyssey.iter(),
-        glow.iter(),
-        refracting.iter(),
         marked.iter(),
     );
     let same_camera = warmed.camera_key == Some(warmup.camera_key);
@@ -1307,38 +1233,24 @@ fn learn(
     meshes: Res<Assets<Mesh>>,
     shapes: Res<Shapes>,
     odyssey_assets: Res<Assets<OdysseyMaterial>>,
-    glow_assets: Res<Assets<GlowMaterial>>,
     module: Option<Res<WarmupModule>>,
     odyssey: OdysseyEntity<(
         Without<StandIn>,
         Or<(Added<Mesh3d>, Changed<MeshMaterial3d<OdysseyMaterial>>)>,
     )>,
-    glow: GlowEntity<(
-        Without<StandIn>,
-        Or<(Added<Mesh3d>, Changed<MeshMaterial3d<GlowMaterial>>)>,
-    )>,
-    refracting: Query<
-        MeshData,
-        (
-            With<MeshMaterial3d<RefractionMaterial>>,
-            Without<StandIn>,
-            Or<(Added<Mesh3d>, Changed<MeshMaterial3d<RefractionMaterial>>)>,
-        ),
-    >,
     marked: Query<MarkedData, (Without<StandIn>, Or<(Added<Mesh3d>, Changed<WarmupMesh>)>)>,
+    over: Option<Res<OverCharactersList>>,
     mut known: Local<HashSet<String>>,
 ) {
-    if odyssey.is_empty() && glow.is_empty() && refracting.is_empty() && marked.is_empty() {
+    if odyssey.is_empty() && marked.is_empty() {
         return;
     }
     let read = (&*meshes, &*shapes);
     let pairs = collect_pairs(
         read,
         &odyssey_assets,
-        &glow_assets,
+        over.as_deref().map_or(&[][..], |over| &over.0),
         odyssey.iter(),
-        glow.iter(),
-        refracting.iter(),
         marked.iter(),
     );
     let new: Vec<String> = pairs
@@ -1661,8 +1573,6 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
     world.init_resource::<Assets<Mesh>>();
     world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
     world.init_resource::<Assets<OdysseyMaterial>>();
-    world.init_resource::<Assets<RefractionMaterial>>();
-    world.init_resource::<Assets<GlowMaterial>>();
     world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
 
     let pairs: Vec<String> = CORE_PAIRS.iter().map(|s| (*s).to_string()).collect();

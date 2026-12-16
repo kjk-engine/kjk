@@ -1045,7 +1045,7 @@ fn script_room_clip_probe() -> Result<String, String> {
     };
     let mut app = crate::render_hub::scene_app();
     app.add_plugins(OwnFxPlugin)
-        .init_resource::<Assets<crate::scene_fx::RefractionMaterial>>()
+        .init_resource::<crate::spawn::SceneTextures>()
         .init_resource::<Culling>()
         .insert_resource(presented(0))
         .insert_resource(SceneContent(Box::new(scene)))

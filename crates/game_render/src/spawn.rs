@@ -160,6 +160,7 @@ impl Plugin for ScenePlugin {
                     .before(kjk_game::scene_camera::apply_camera_request),
             )
             .init_resource::<Culling>()
+            .init_resource::<SceneTextures>()
             .init_resource::<ControlledRoom>()
             .init_resource::<ControlledAt>()
             .init_resource::<SceneLights>()
@@ -2663,6 +2664,13 @@ fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
     commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
 }
 
+/// The handles of the textures that the spawner loaded for the scene, by
+/// name. A system that spawns with the scene, after `SceneSpawn` and before
+/// the warm-up (`WarmupStart`), draws with them: the laid-out effects do
+/// (`scene_fx`).
+#[derive(Resource, Default)]
+pub struct SceneTextures(pub BTreeMap<String, Handle<Image>>);
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_scene(
     mut commands: Commands,
@@ -2671,7 +2679,7 @@ pub(crate) fn spawn_scene(
     old: Query<Entity, With<SceneEntity>>,
     (mut culling, mut queries): (ResMut<Culling>, ResMut<kjk_game::room_queries::RoomQueries>),
     mut assets: ModelAssets,
-    mut refractions: ResMut<Assets<crate::scene_fx::RefractionMaterial>>,
+    mut scene_textures: ResMut<SceneTextures>,
     mut facts: ResMut<DumpFacts>,
     mut warmup_module: Option<ResMut<kjk_game::pipelines::WarmupModule>>,
 ) {
@@ -3157,14 +3165,11 @@ pub(crate) fn spawn_scene(
     facts
         .0
         .insert("blades".into(), serde_json::json!(loaded.blades.len()));
-    crate::scene_fx::spawn(
-        &mut commands,
-        &loaded.effects,
-        (&spawner.textures, &loaded.textures),
-        (stores.meshes, stores.buffers, stores.materials),
-        &mut refractions,
-        loaded.ambient,
-    );
+    scene_textures.0 = spawner
+        .textures
+        .iter()
+        .map(|(&name, handle)| (name.to_owned(), handle.clone()))
+        .collect();
     facts.0.insert(
         "cutout_mips".into(),
         serde_json::json!({

@@ -172,13 +172,55 @@ fn mrt_blend(original: BlendState) -> Option<(BlendState, BlendState, bool)> {
     Some((accum, trans, false))
 }
 
+/// The blend of TSL's hologram pass, `GL_ONE, GL_SRC_ALPHA`: the
+/// hologram's colour added to what is behind, which its alpha dims.
+pub fn hologram_blend() -> BlendState {
+    BlendState {
+        color: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::SrcAlpha,
+            operation: BlendOperation::Add,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::Zero,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        },
+    }
+}
+
+/// The fragment shaders of other crates whose blended draws are copied as
+/// the game's own are (`copy_blends_of`).
+static COPIED: std::sync::RwLock<Vec<AssetId<Shader>>> = std::sync::RwLock::new(Vec::new());
+
+/// Copies the blended draws of the fragment shader `shader` into the legacy
+/// blend's two targets, as the main material's are. A rendering system's
+/// plugin calls it for a shader whose draws blend like KOTOR's (the glow
+/// shells do).
+pub fn copy_blends_of(shader: &Handle<Shader>) {
+    let mut copied = COPIED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !copied.contains(&shader.id()) {
+        copied.push(shader.id());
+    }
+}
+
+/// Whether `copy_blends_of` named the shader `id`.
+fn copied(id: AssetId<Shader>) -> bool {
+    COPIED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&id)
+}
+
 /// Builds a two-target (`accum_colour`, `transmittance`) variant of `original`
 /// when `original` represents a legacy non-depth-writing transparent draw.
 fn mrt_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescriptor> {
     let fragment = original.fragment.as_ref()?;
     let sid = fragment.shader.id();
     let known_shader = sid == crate::material::SHADER.id()
-        || sid == crate::glow_shell::SHADER.id()
+        || copied(sid)
         || sid == crate::shell::SHADER.id()
         || sid == crate::saber_capsule::SHADER.id();
     if !known_shader {
@@ -1811,7 +1853,7 @@ pub fn probes() -> sim::probe::Checks {
             && trans.color.dst_factor == BlendFactor::One
     });
 
-    let hologram = crate::glow_shell::hologram_blend();
+    let hologram = hologram_blend();
     let hologram_ok = mrt_blend(hologram).is_some_and(|(accum, trans, modulate)| {
         !modulate
             && accum.color.src_factor == BlendFactor::One

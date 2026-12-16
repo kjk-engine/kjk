@@ -53,16 +53,53 @@ pub struct EffectsPlugin;
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         crate::shaders::REFRACTION.load(app);
-        app.add_plugins(MaterialPlugin::<RefractionMaterial>::default())
-            .add_systems(
-                PostUpdate,
-                // Before the meshes' changes are sent on: after it, the
-                // effects would show a frame late (as the blades did).
-                draw_effects
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .before(bevy::asset::AssetEventSystems),
-            );
+        app.add_plugins(MaterialPlugin::<RefractionMaterial>::default());
+        crate::extract_gates::gate_material::<RefractionMaterial>(app);
+        crate::warmup::register_stand_ins(app, "refraction", 0, refraction_stand_in);
+        app.add_systems(
+            Update,
+            count_refractions
+                .after(kjk_game::scene_view::AssetsCounted)
+                .before(console::ConsoleQueue),
+        );
+        app.add_systems(
+            PostUpdate,
+            // Before the meshes' changes are sent on: after it, the
+            // effects would show a frame late (as the blades did).
+            draw_effects
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(bevy::asset::AssetEventSystems),
+        )
+        .add_systems(
+            Update,
+            // After the scene's models, whose textures it shares, and
+            // before the warm-up reads the new meshes.
+            spawn_laid_out
+                .after(kjk_game::scene::SceneSpawn)
+                .before(kjk_game::pipelines::WarmupStart)
+                .run_if(resource_exists_and_changed::<kjk_game::scene::SceneContent>),
+        );
     }
+}
+
+/// Spawns the scene's laid-out effects (`spawn`), with the textures the
+/// spawner loaded for the scene (`spawn::SceneTextures`).
+fn spawn_laid_out(
+    mut commands: Commands,
+    scene: Res<kjk_game::scene::SceneContent>,
+    textures: Res<crate::spawn::SceneTextures>,
+    mut stores: SprayStores,
+    mut refractions: ResMut<Assets<RefractionMaterial>>,
+) {
+    let loaded = &scene.0;
+    spawn(
+        &mut commands,
+        &loaded.effects,
+        (&textures.0, &loaded.textures),
+        stores.assets(),
+        &mut refractions,
+        loaded.ambient,
+    );
 }
 
 /// The screen copy a distortion shows (see the module docs).
@@ -272,7 +309,10 @@ pub struct EffectMeshes {
 pub fn spawn(
     commands: &mut Commands,
     effects: &Effects,
-    (textures, irs): (&BTreeMap<&str, Handle<Image>>, &BTreeMap<String, TextureIr>),
+    (textures, irs): (
+        &BTreeMap<String, Handle<Image>>,
+        &BTreeMap<String, TextureIr>,
+    ),
     (meshes, buffers, materials): SprayAssets,
     refractions: &mut Assets<RefractionMaterial>,
     ambient: [f32; 3],
@@ -306,6 +346,7 @@ pub fn spawn(
         commands.spawn((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(refractions.add(RefractionMaterial::default())),
+            crate::warmup::WarmupMesh(&["refraction"]),
             Transform::IDENTITY,
             NoFrustumCulling,
             SceneEntity,
@@ -728,4 +769,23 @@ pub(crate) fn distort(
     for face in faces {
         indices.extend(face.map(|i| i + base));
     }
+}
+
+/// The refraction materials, counted in the dump's `assets` (`scene_view::add_asset_count`).
+fn count_refractions(
+    materials: Res<Assets<RefractionMaterial>>,
+    facts: Option<ResMut<console::DumpFacts>>,
+) {
+    let Some(mut facts) = facts.filter(|facts| facts.wanted()) else {
+        return;
+    };
+    kjk_game::scene_view::add_asset_count(&mut facts, "refraction_materials", materials.len());
+}
+
+/// Gives a warm-up stand-in of the pairs `refraction` its material.
+fn refraction_stand_in(_words: &[&str], entity: Entity, world: &mut World) {
+    let material = world
+        .resource_mut::<Assets<RefractionMaterial>>()
+        .add(RefractionMaterial::default());
+    world.entity_mut(entity).insert(MeshMaterial3d(material));
 }

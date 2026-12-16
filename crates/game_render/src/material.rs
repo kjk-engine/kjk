@@ -579,8 +579,6 @@ impl Plugin for OdysseyMaterialPlugin {
 /// rest (`lifecycle_view::count_assets`).
 fn count_materials(
     materials: Res<Assets<OdysseyMaterial>>,
-    glow: Option<Res<Assets<crate::glow_shell::GlowMaterial>>>,
-    refraction: Option<Res<Assets<crate::scene_fx::RefractionMaterial>>>,
     shell: Option<Res<Assets<crate::shell::ShellMaterial>>>,
     facts: Option<ResMut<console::DumpFacts>>,
 ) {
@@ -590,11 +588,6 @@ fn count_materials(
     let len = |assets: Option<usize>| assets.unwrap_or(0);
     for (key, count) in [
         ("materials", materials.len()),
-        ("glow_materials", len(glow.map(|assets| assets.len()))),
-        (
-            "refraction_materials",
-            len(refraction.map(|assets| assets.len())),
-        ),
         ("shell_materials", len(shell.map(|assets| assets.len()))),
     ] {
         kjk_game::scene_view::add_asset_count(&mut facts, key, count);

@@ -54,6 +54,23 @@ impl Plugin for GlowShellPlugin {
     fn build(&self, app: &mut App) {
         crate::shaders::GLOW_SHELL.load(app);
         app.add_plugins(MaterialPlugin::<GlowMaterial>::default());
+        crate::extract_gates::gate_material::<GlowMaterial>(app);
+        crate::legacy_blend::copy_blends_of(&SHADER);
+        crate::warmup::register_stand_ins(app, "glow", 1, glow_stand_in);
+        crate::warmup::register_over_characters(
+            app,
+            crate::warmup::OverCharacters {
+                mesh: glows_over_mesh,
+                any: glows_over_any,
+            },
+        );
+        app.add_systems(PostUpdate, mark_for_warmup.before(crate::warmup::Learned));
+        app.add_systems(
+            Update,
+            count_glows
+                .after(kjk_game::scene_view::AssetsCounted)
+                .before(console::ConsoleQueue),
+        );
     }
 }
 
@@ -214,23 +231,6 @@ impl GlowMaterial {
 /// by (`program.env[7]`).
 pub const HOLOGRAM_LUMINANCE: [f32; 3] = [0.30, 0.59, 0.11];
 
-/// The blend of TSL's hologram pass, `GL_ONE, GL_SRC_ALPHA`: the
-/// hologram's colour added to what is behind, which its alpha dims.
-pub fn hologram_blend() -> BlendState {
-    BlendState {
-        color: BlendComponent {
-            src_factor: BlendFactor::One,
-            dst_factor: BlendFactor::SrcAlpha,
-            operation: BlendOperation::Add,
-        },
-        alpha: BlendComponent {
-            src_factor: BlendFactor::Zero,
-            dst_factor: BlendFactor::One,
-            operation: BlendOperation::Add,
-        },
-    }
-}
-
 /// What a shell's pipeline depends on: its blend.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlowKey {
@@ -340,7 +340,7 @@ impl Material for GlowMaterial {
                     continue;
                 }
                 target.blend = match key.bind_group_data.hologram {
-                    true => Some(hologram_blend()),
+                    true => Some(crate::legacy_blend::hologram_blend()),
                     false => material::blend(key.bind_group_data.surface),
                 };
             }
@@ -663,7 +663,7 @@ pub fn hologram_probes() -> sim::probe::Checks {
     let shell = glow.hologram_material(None, false);
     let key = GlowKey::from(&shell);
     let mark = GlowMaterial::mark(Handle::default(), 0.0, Surface::Blend);
-    let blend = key.hologram.then(hologram_blend);
+    let blend = key.hologram.then(crate::legacy_blend::hologram_blend);
     vec![
         (
             "a hologram's shell takes the hologram pass and its filter",
@@ -687,4 +687,106 @@ pub fn hologram_probes() -> sim::probe::Checks {
             check(!GlowKey::from(&mark).hologram, String::new()),
         ),
     ]
+}
+
+/// The glow materials, counted in the dump's `assets` (`scene_view::add_asset_count`).
+fn count_glows(materials: Res<Assets<GlowMaterial>>, facts: Option<ResMut<console::DumpFacts>>) {
+    let Some(mut facts) = facts.filter(|facts| facts.wanted()) else {
+        return;
+    };
+    kjk_game::scene_view::add_asset_count(&mut facts, "glow_materials", materials.len());
+}
+
+/// The kinds of the warm-up's pairs of a glow, one for each
+/// `GlowMaterial::warmup_index`: each surface, the distortion, and the
+/// hologram drawn and depth-only.
+const GLOW_KINDS: [&[&str]; Surface::ALL.len() + 3] = [
+    &["glow 0"],
+    &["glow 1"],
+    &["glow 2"],
+    &["glow 3"],
+    &["glow 4"],
+    &["glow 5"],
+    &["glow 6"],
+    &["glow 7"],
+    &["glow 8"],
+    &["glow 9"],
+    &["glow 10"],
+    &["glow 11"],
+    &["glow 12"],
+];
+
+/// Marks each glow mesh with its warm-up kind (`GLOW_KINDS`), as its
+/// material says, so that the warm-up compiles its pipeline.
+fn mark_for_warmup(
+    mut commands: Commands,
+    glows: Res<Assets<GlowMaterial>>,
+    meshes: Query<
+        (Entity, &MeshMaterial3d<GlowMaterial>),
+        Or<(Added<Mesh3d>, Changed<MeshMaterial3d<GlowMaterial>>)>,
+    >,
+) {
+    for (entity, material) in &meshes {
+        let kinds = glows
+            .get(&material.0)
+            .and_then(GlowMaterial::warmup_index)
+            .and_then(|index| GLOW_KINDS.get(index));
+        match kinds {
+            Some(&kinds) => {
+                commands
+                    .entity(entity)
+                    .try_insert(crate::warmup::WarmupMesh(kinds));
+            }
+            None => {
+                commands
+                    .entity(entity)
+                    .try_remove::<crate::warmup::WarmupMesh>();
+            }
+        }
+    }
+}
+
+/// Gives a warm-up stand-in of the pairs `glow <index>` its material.
+fn glow_stand_in(words: &[&str], entity: Entity, world: &mut World) {
+    let Some(template) = words
+        .first()
+        .and_then(|word| word.parse::<usize>().ok())
+        .and_then(|index| GlowMaterial::stand_ins().into_iter().nth(index))
+    else {
+        return;
+    };
+    let material = world.resource_mut::<Assets<GlowMaterial>>().add(template);
+    world.entity_mut(entity).insert(MeshMaterial3d(material));
+}
+
+/// The index of the glow drawn over a surface `surface` (`GLOW_KINDS`).
+fn glow_index(surface: Surface) -> Option<usize> {
+    Surface::ALL.iter().position(|&known| known == surface)
+}
+
+/// The glow a character's mesh of the shape `shape` may wear later (a
+/// Force or shield shell), for the warm-up.
+fn glows_over_mesh(shape: &str) -> Vec<String> {
+    glow_index(Surface::Lighten)
+        .map(|index| format!("glow {index} {shape}"))
+        .into_iter()
+        .collect()
+}
+
+/// The glows any area with characters may draw later, for the warm-up: the
+/// shell over a rigid character mesh of the shape `rigid`, and the blended
+/// and added glows over a skinned one.
+fn glows_over_any(rigid: &str) -> Vec<String> {
+    let mut pairs = Vec::new();
+    if let Some(index) = glow_index(Surface::Lighten) {
+        pairs.push(format!("glow {index} {rigid}"));
+    }
+    for surface in [Surface::Blend, Surface::AddOne] {
+        if let Some(index) = glow_index(surface) {
+            pairs.push(format!(
+                "glow {index} triangles skinned position,normal,uv0,joints,weights"
+            ));
+        }
+    }
+    pairs
 }
