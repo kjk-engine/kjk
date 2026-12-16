@@ -653,12 +653,12 @@ trait HudLook {
     fn set_tint(&mut self, material: bevy::asset::UntypedAssetId, tint: Vec4);
 }
 
-struct Look<'a, 'w, 's, M: ViewMaterial> {
-    materials: &'a mut ResMut<'w, Assets<M>>,
+struct Look<'a, 'r, 'w, 's, M: ViewMaterial> {
+    materials: &'a mut ResMut<'r, Assets<M>>,
     icon: &'a mut Query<'w, 's, &'static mut MeshMaterial3d<M>>,
 }
 
-impl<M: ViewMaterial> HudLook for Look<'_, '_, '_, M> {
+impl<M: ViewMaterial> HudLook for Look<'_, '_, '_, '_, M> {
     fn set_icon(&mut self, entity: Entity, icon: &UntypedHandle) {
         let icon = icon.clone().typed::<M>();
         if let Ok(mut handle) = self.icon.get_mut(entity)
