@@ -6372,7 +6372,7 @@ fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> 
 /// `KJK_HIDE_TEXTURES`, a comma-separated list of texture names, leaves out
 /// every mesh drawn with one of them. A test switch for look work, such as
 /// judging rock walls with an area's own plants gone.
-fn hidden_for_test(texture: &str) -> bool {
+pub fn hidden_for_test(texture: &str) -> bool {
     static HIDDEN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     HIDDEN
         .get_or_init(|| {
