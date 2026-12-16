@@ -84,7 +84,7 @@ only under Enhanced lighting. Soft particle edges read the main pass's
 depth, not the prepass's, so they need no prepass.
 
 The approved test `prepass_readers_declared` reads every `.rs` and `.wgsl`
-file of `crates/game/src` and `crates/game_render/src`. It fails when a file that reads a prepass's
+file of the `src` folder of `crates/game` and of every `crates/game_*` crate (the rendering hub, the rendering systems in crates of their own and the HUDs). It fails when a file that reads a prepass's
 texture (`depth_prepass_texture`, `normal_prepass_texture`,
 `motion_vector_prepass_texture`, `prepass_utils::` or
 `ViewPrepassTextures`) is missing from its table of declared readers, or

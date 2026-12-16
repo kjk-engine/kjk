@@ -10843,8 +10843,19 @@ fn prepass_readers_declared() {
             }
         }
     }
-    let roots = ["../game/src", "../game_render/src"]
-        .map(|dir| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir));
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut roots: Vec<std::path::PathBuf> = std::fs::read_dir(&crates)
+        .expect("the crates folder")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == "game" || name.starts_with("game_"))
+        })
+        .map(|path| path.join("src"))
+        .filter(|src| src.is_dir())
+        .collect();
+    roots.sort();
     let mut files = Vec::new();
     for root in &roots {
         walk(root, &mut files);
