@@ -292,6 +292,7 @@ dependencies = [
  "asset_ja",
  "asset_odyssey",
  "audio",
+ "bevy_asset",
  "bevy_ecs",
  "bevy_shader",
  "bink",
@@ -318,9 +319,11 @@ dependencies = [
  "level_data",
  "loose",
  "loose_wear",
+ "main_shader",
  "map_build",
  "miniz_oxide 0.9.1",
  "mod_abi",
+ "naga",
  "net",
  "original_find",
  "patcher",
@@ -338,6 +341,7 @@ dependencies = [
  "script_ncs",
  "serde_json",
  "session",
+ "shader_lookdev",
  "sim",
  "sim_core",
  "store",
@@ -349,6 +353,7 @@ dependencies = [
  "vfs",
  "wasm-encoder",
  "wasm_host",
+ "wesl",
  "xtask",
  "zip",
 ]
@@ -3911,7 +3916,6 @@ dependencies = [
  "bevy_internal",
  "bevy_post_process",
  "bevy_render",
- "bevy_shader",
  "blake3",
  "collision",
  "collision_odyssey",
@@ -3928,6 +3932,7 @@ dependencies = [
  "loose",
  "loose_wear",
  "lz4_flex",
+ "main_shader",
  "map_build",
  "mod_abi",
  "movie",
@@ -3944,12 +3949,12 @@ dependencies = [
  "serde",
  "serde_json",
  "session",
+ "shader_lookdev",
  "sim",
  "sp-fidelity",
  "sp-fidelity-wgpu",
  "store",
  "sysinfo",
- "toml",
  "toml_edit",
  "tracing-chrome",
  "ui",
@@ -5219,6 +5224,10 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "main_shader"
+version = "0.0.0"
 
 [[package]]
 name = "map_build"
@@ -7343,6 +7352,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest",
+]
+
+[[package]]
+name = "shader_lookdev"
+version = "0.0.0"
+dependencies = [
+ "main_shader",
+ "wesl",
+ "wgsl-parse",
 ]
 
 [[package]]

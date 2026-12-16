@@ -340,6 +340,17 @@ impl PipelineCache {
         self.render_pipeline_hook = Some(hook);
     }
 
+    /// kjk: sets the hook of this cache's shader cache, which changes the
+    /// text of each WESL module for a link and the text an edit compares a
+    /// function by (`bevy_shader::SourceHook`). Set it before the shaders
+    /// it changes are extracted, in `RenderStartup`.
+    pub fn set_shader_source_hook(&self, hook: Arc<dyn bevy_shader::SourceHook>) {
+        self.shader_cache
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_source_hook(hook);
+    }
+
     /// Sets the `wgpu::PipelineCache` passed to every render, compute and mesh
     /// pipeline created by this cache.
     pub fn set_wgpu_pipeline_cache(&self, cache: Option<Arc<wgpu::PipelineCache>>) {

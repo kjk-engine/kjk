@@ -192,6 +192,12 @@ new set in the game.
 
 ## What is not open yet
 
+`SystemCrate::shaders` lists a system's own shaders, such as `grass.wesl`,
+each with a pipeline of its own. The crate `main_shader`
+(`crates/main_shader`) holds another list, the modules of the main surface
+shader, with its soft switches and its spare slots. A system crate cannot
+yet add a module or a binding to the main shader.
+
 A system whose shader needs a slot in the main material's bind group, such
 as the rain, cannot leave the game through these hooks yet. Nor can a system
 whose game code reads its data. Those wait for the cut of the game crate.

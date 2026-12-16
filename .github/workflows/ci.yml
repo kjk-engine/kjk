@@ -82,13 +82,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
 
       # Determinism, collision probes, movement measures, the network, the
-      # sound device's stream; no Bevy.
+      # sound device's stream, and the main shader's links (bevy_shader, but
+      # no Bevy rendering crate).
       - name: approved tests
         run: cargo test --release -p approved_tests
 
       # The copied bevy_shader's own tests (third_party/README.md), which
-      # cover which pipelines a shader edit queues again. The approved tests
-      # do not depend on bevy_shader, so they never run its tests. The step
+      # cover which pipelines a shader edit queues again. `cargo test -p
+      # approved_tests` builds bevy_shader but does not run its tests. The step
       # builds with --release, so it reuses the crates that the approved
       # tests built, such as bevy_ecs.
       - name: bevy_shader tests

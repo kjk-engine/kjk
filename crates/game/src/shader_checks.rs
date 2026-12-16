@@ -139,34 +139,10 @@ pub fn listed_source(file: &str) -> &'static str {
 }
 
 /// The modules of the main surface shader, `odyssey.wesl`, which imports
-/// each as `kjk::<file name without .wesl>`. Each is also in `SHADERS`.
-pub const ODYSSEY_MODULES: &[&str] = &[
-    "odyssey_ambient.wesl",
-    "odyssey_bindings.wesl",
-    "odyssey_brdf.wesl",
-    "odyssey_casters.wesl",
-    "odyssey_contact_shadow.wesl",
-    "odyssey_fight_lights.wesl",
-    "odyssey_fitted_lights.wesl",
-    "odyssey_helpers.wesl",
-    "odyssey_light_list.wesl",
-    "odyssey_lightmap.wesl",
-    "odyssey_material_maps.wesl",
-    "odyssey_overdraw.wesl",
-    "odyssey_parallax.wesl",
-    "odyssey_probes.wesl",
-    "odyssey_ray_gi.wesl",
-    "odyssey_ray_shadows.wesl",
-    "odyssey_room_shadow.wesl",
-    "odyssey_shadows.wesl",
-    "odyssey_water.wesl",
-    "odyssey_weather.wesl",
-    "odyssey_wound.wesl",
-];
-
-/// `ODYSSEY_MODULES`, as an iterator.
+/// each as `kjk::<file name without .wesl>` (`main_shader::MODULES`). Each
+/// is also in `SHADERS`.
 pub fn odyssey_modules() -> impl Iterator<Item = &'static str> {
-    ODYSSEY_MODULES.iter().copied()
+    main_shader::MODULES.iter().copied()
 }
 
 /// The main surface shader and its modules, one after the other, for the
@@ -265,6 +241,10 @@ pub fn wesl_from(
     shader(source, name)
 }
 
+/// Re-exported for `system_shader!`, whose callers cannot name
+/// `main_shader`.
+pub use main_shader::names_spare_slot;
+
 /// A shader of a rendering system in a crate of its own (`systems`), made
 /// by `system_shader!` in that crate.
 #[derive(Clone, Copy, Debug)]
@@ -290,7 +270,7 @@ pub struct SystemShader {
 ///
 /// A build without the system's `disk-shaders` feature builds the file into
 /// the program, and fails to compile when the file names a spare slot of
-/// the look-dev build (`names_spare_slot`, docs/MAIN-SHADER.md). A build
+/// the look-dev build (`main_shader::names_spare_slot`, docs/MAIN-SHADER.md). A build
 /// with that feature does not build the file in, so an edit to it compiles
 /// nothing, and the file is read while kjk runs. Only a build with
 /// `disk-shaders` or `probes` keeps the file's path.
@@ -466,53 +446,59 @@ fn seed(file: &str, source: &str) {
     }
 }
 
-/// What a look-dev build of the main shader adds to the loading of shaders,
-/// set once by the main material's look-dev code (`lookdev::install`)
-/// before the main shader is first loaded.
-#[cfg(feature = "disk-shaders")]
-pub struct LookdevHooks {
-    /// The switches every variant of the main shader has on.
-    pub root_defs: fn() -> Vec<bevy::shader::ShaderDefVal>,
-    /// Called with the old and the new text of a shader file that changed
-    /// on disk, before the shader is replaced.
-    pub edited: fn(&str, &str, &str),
-}
-
-#[cfg(feature = "disk-shaders")]
-static LOOKDEV: std::sync::OnceLock<LookdevHooks> = std::sync::OnceLock::new();
-
-/// Sets the look-dev hooks (`LookdevHooks`). Only the first call counts.
-#[cfg(feature = "disk-shaders")]
-pub fn set_lookdev(hooks: LookdevHooks) {
-    let _ = LOOKDEV.set(hooks);
-}
-
 fn shader(source: impl Into<std::borrow::Cow<'static, str>>, name: &str) -> Shader {
     let mut shader = Shader::from_wesl(source, format!("embedded://kjk/{name}"));
     if checked() {
         shader.validate_shader = ValidateShader::Enabled;
     }
-    // The spare switches are on in every variant of the main shader, which
-    // tests them at run time (`lookdev`).
-    #[cfg(feature = "disk-shaders")]
-    if name == "odyssey.wesl"
-        && let Some(hooks) = LOOKDEV.get()
-    {
-        shader.shader_defs = (hooks.root_defs)();
-    }
     shader
 }
 
-/// Replaces the shader `name` with its last source and its switches now,
-/// so that every variant of it is compiled again.
+/// Replaces the shader `name` with its last source and the switches
+/// `defs`, which every variant of it has on, so that every variant of it is
+/// compiled again.
 #[cfg(feature = "disk-shaders")]
-pub(crate) fn compile_again(shaders: &mut Assets<Shader>, name: &str) {
+pub(crate) fn compile_again(
+    shaders: &mut Assets<Shader>,
+    name: &str,
+    defs: Vec<bevy::shader::ShaderDefVal>,
+) {
     let source = lock(&IN_USE)
         .get(name)
         .cloned()
         .unwrap_or_else(|| listed_source(name).to_owned());
-    replace(shaders, name, &source);
+    replace_with(shaders, name, &source, Some(defs));
 }
+
+/// What a shader edit tells the app's look-dev state, so that an armed
+/// function takes its new numbers. The main material's look-dev code
+/// (`lookdev::install`) inserts it with the old and the new text of a file.
+#[cfg(feature = "disk-shaders")]
+#[derive(Resource)]
+pub struct ShaderEdits(pub Box<ShaderEdited>);
+
+/// What `ShaderEdits` calls with a file's name, its old text and its new.
+#[cfg(feature = "disk-shaders")]
+pub type ShaderEdited = dyn Fn(&str, &str, &str) + Send + Sync;
+
+#[cfg(feature = "disk-shaders")]
+impl ShaderEdits {
+    fn shader_edited(&self, file: &str, old: &str, new: &str) {
+        (self.0)(file, old, new);
+    }
+}
+
+#[cfg(feature = "disk-shaders")]
+pub(crate) type Edits<'w> = Option<Res<'w, ShaderEdits>>;
+
+/// A build without look-dev has nothing to tell.
+#[cfg(not(feature = "disk-shaders"))]
+pub(crate) type Edits<'w> = Option<Res<'w, NoLookdev>>;
+
+/// The look-dev state that a build without look-dev never has.
+#[cfg(not(feature = "disk-shaders"))]
+#[derive(Resource)]
+pub(crate) struct NoLookdev;
 
 /// The folder that `KJK_SHADER_DIR` names, if it is set.
 pub fn shader_dir() -> Option<&'static Path> {
@@ -739,7 +725,10 @@ fn touched() -> bool {
 pub(crate) fn use_folder(
     dir: Option<&Path>,
     shaders: &mut Assets<Shader>,
+    edits: &Edits,
 ) -> Result<Vec<String>, String> {
+    #[cfg(not(feature = "disk-shaders"))]
+    let _ = edits;
     if shader_dir().is_none() {
         return match dir {
             Some(dir) => Err(no_shader_dir(dir)),
@@ -761,6 +750,11 @@ pub(crate) fn use_folder(
             .map_err(|error| format!("{}: {error}", from.display()))?;
         if in_use.get(name) == Some(&source) {
             continue;
+        }
+        // As for an edit: the armed functions take the folder's numbers.
+        #[cfg(feature = "disk-shaders")]
+        if let (Some(old), Some(lookdev)) = (in_use.get(name), edits) {
+            lookdev.shader_edited(name, old, &source);
         }
         replace(shaders, name, &source);
         in_use.insert(name.clone(), source);
@@ -790,6 +784,17 @@ static IN_USE: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Strin
     std::sync::LazyLock::new(Mutex::default);
 
 fn replace(shaders: &mut Assets<Shader>, name: &str, source: &str) {
+    replace_with(shaders, name, source, None);
+}
+
+/// Replaces the shader `name` with `source`, with the switches `defs` that
+/// every variant of it has on, or with those it had.
+fn replace_with(
+    shaders: &mut Assets<Shader>,
+    name: &str,
+    source: &str,
+    defs: Option<Vec<bevy::shader::ShaderDefVal>>,
+) {
     let path = format!("embedded://kjk/{name}");
     let ids: Vec<_> = shaders
         .iter()
@@ -798,12 +803,18 @@ fn replace(shaders: &mut Assets<Shader>, name: &str, source: &str) {
         .collect();
     for id in ids {
         if let Some(mut slot) = shaders.get_mut(id) {
+            // The switches that every variant has on stay, unless new ones
+            // are given (`lookdev::set_root_defs`).
+            let kept = std::mem::take(&mut slot.shader_defs);
             *slot = shader(source.to_owned(), name);
+            slot.shader_defs = defs.clone().unwrap_or(kept);
         }
     }
 }
 
-fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
+fn reload_changed(mut shaders: ResMut<Assets<Shader>>, edits: Edits) {
+    #[cfg(not(feature = "disk-shaders"))]
+    let _ = edits;
     let mut on_disk = lock(&ON_DISK);
     for (name, file, seen) in on_disk.iter_mut() {
         let Ok(now) = stamp(file) else {
@@ -822,8 +833,8 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
         }
         bevy::render::render_resource::note_shader_file(name, now.written);
         #[cfg(feature = "disk-shaders")]
-        if let (Some(old), Some(hooks)) = (lock(&IN_USE).get(name.as_str()), LOOKDEV.get()) {
-            (hooks.edited)(name, old, &source);
+        if let (Some(old), Some(lookdev)) = (lock(&IN_USE).get(name.as_str()), &edits) {
+            lookdev.shader_edited(name, old, &source);
         }
         replace(&mut shaders, name, &source);
         lock(&IN_USE).insert(name.clone(), source);
@@ -1262,15 +1273,13 @@ pub fn unconverted_shaders() -> Vec<String> {
     found
 }
 
-include!("spare_slots.rs");
-
 /// The shaders that name a spare slot of the look-dev build
-/// (`spare_slots_in`), each with the names. A players' build refuses them
+/// (`main_shader::spare_slots_in`), each with the names. A players' build refuses them
 /// too (`build.rs`).
 pub fn spare_slots_named() -> Vec<String> {
     sources()
         .filter_map(|(file, source)| {
-            let found = spare_slots_in(file, source);
+            let found = main_shader::spare_slots_in(file, source);
             (!found.is_empty()).then(|| format!("{file} names {}", found.join(", ")))
         })
         .collect()
@@ -1341,7 +1350,7 @@ pub fn system_probes() -> sim::probe::Checks {
     let spare: Vec<String> = shaders
         .iter()
         .filter_map(|&(file, source)| {
-            let found = spare_slots_in(file, source);
+            let found = main_shader::spare_slots_in(file, source);
             (!found.is_empty()).then(|| format!("{file} names {}", found.join(", ")))
         })
         .collect();

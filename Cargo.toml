@@ -55,6 +55,8 @@ saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 save_import = { path = "crates/save_import" }
 game = { path = "crates/game" }
+main_shader = { path = "crates/main_shader" }
+shader_lookdev = { path = "crates/shader_lookdev" }
 game_action_hud = { path = "crates/game_action_hud" }
 game_rtwp_hud = { path = "crates/game_rtwp_hud" }
 rules = { path = "crates/rules" }
