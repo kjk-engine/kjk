@@ -40,7 +40,7 @@ lz4_flex.workspace = true
 tracing-chrome.workspace = true
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"], optional = true }
+bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"] }
 
 # The main shader's modules, which `build.rs` writes as the hub's shaders.
 [build-dependencies]
@@ -49,7 +49,7 @@ main_shader.workspace = true
 [features]
 probes = ["game/probes"]
 disk-shaders = ["game/disk-shaders", "dep:shader_lookdev"]
-dlss = ["game/dlss", "dep:bevy_render"]
+dlss = ["game/dlss"]
 
 [lints]
 workspace = true
