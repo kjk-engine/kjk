@@ -7550,6 +7550,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim_pin"
+version = "0.0.0"
+dependencies = [
+ "combat_builtin",
+ "sim",
+]
+
+[[package]]
 name = "sim_world"
 version = "0.0.0"
 dependencies = [
