@@ -913,6 +913,7 @@ impl Link {
                 .map(|outcome| serde_json::json!({
                     "file": outcome.path.file_name().map(|name| name.to_string_lossy().into_owned()),
                     "error": outcome.error,
+                    "note": outcome.note,
                 }))
                 .collect::<Vec<_>>(),
             "answered": self.answered,

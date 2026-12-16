@@ -9,7 +9,8 @@
 //! are still compiling, as during a shader reload whose last pipelines draw
 //! meanwhile, the view is not ready, for at most `PictureWait`'s longest
 //! compile. The file is written on a worker thread
-//! (`console::Pictures::writer`).
+//! (`console::Pictures::writer`). A picture taken because a wait ran out
+//! carries a note that says so (`console::Outcome::note`).
 
 use std::path::PathBuf;
 
@@ -135,12 +136,25 @@ fn take(
     let film = film_frames();
     if waiting.settled < PICTURE_SETTLED_FRAMES || waiting.frames < film {
         if waiting.frames <= film {
-            let writer = pictures.writer(film_path(&path, waiting.frames), None);
+            let writer = pictures.writer(film_path(&path, waiting.frames), None, None);
             commands.spawn(screenshot).observe(writer);
         }
         return;
     }
-    if let Some(writer) = pictures.take_next(clock.0) {
+    // A wait that ran out takes the picture all the same, with a note that
+    // says so.
+    let note = compiled
+        .filter(|compiled| {
+            warmup.is_some() || compiled.waiting() > 0 || !compiled.passes_ready()
+        })
+        .map(|compiled| {
+            format!(
+                "taken after {:.0} s with {} pipelines still compiling",
+                (waiting.wait.as_ref()).map_or(0.0, PictureWait::waited),
+                compiled.waiting()
+            )
+        });
+    if let Some(writer) = pictures.take_next(clock.0, note) {
         commands.spawn(screenshot).observe(writer);
     }
 }
