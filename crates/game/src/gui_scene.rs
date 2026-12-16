@@ -280,6 +280,12 @@ impl GuiScenes {
         self.menu.held
     }
 
+    /// Resets the main-menu initial picture wait so returning to the main menu
+    /// waits for its freshly spawned 3D scene instead of flashing an empty frame.
+    pub(crate) fn reset_menu_hold(&mut self) {
+        self.menu = MenuHold::default();
+    }
+
     /// Whether the main menu has finished its initial hold and is visible.
     pub(crate) fn menu_shown(&self) -> bool {
         self.menu.done

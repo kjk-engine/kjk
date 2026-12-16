@@ -227,6 +227,34 @@ struct PendingSaves {
     rerun: bool,
 }
 
+/// Clears in-flight save requests and starts an async save-list rescan when
+/// returning to the main menu so any saves made during the session appear.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<SaveRequest>() {
+        *r = SaveRequest::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<SaveOutcome>() {
+        *r = SaveOutcome::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Autosaved>() {
+        *r = Autosaved::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Received>() {
+        *r = Received::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Played>() {
+        *r = Played::default();
+    }
+    if let Some(mut pending) = world.get_resource_mut::<PendingSaves>() {
+        pending.rerun = true;
+    } else {
+        world.insert_resource(PendingSaves {
+            rx: spawn_save_scan(),
+            rerun: false,
+        });
+    }
+}
+
 fn spawn_save_scan() -> Mutex<mpsc::Receiver<SavesLoaded>> {
     // Run on a dedicated short-lived OS thread rather than `AsyncComputeTaskPool`
     // or `IoTaskPool` so cold save listings never compete with shader compilation

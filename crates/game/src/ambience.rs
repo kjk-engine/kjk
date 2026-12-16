@@ -155,6 +155,38 @@ impl Plugin for AmbiencePlugin {
     }
 }
 
+/// Resets all area/session ambience state when returning to the main menu,
+/// keeping the background file-reader worker alive so `menu` resumes menu
+/// music immediately.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut ambience) = world.get_resource_mut::<Ambience>() {
+        let worker = ambience.worker.take();
+        *ambience = Ambience {
+            worker,
+            music_state: sound::AS_PLACED,
+            ..Ambience::default()
+        };
+    }
+    if let Some(mut heard) = world.get_resource_mut::<Heard>() {
+        *heard = Heard::default();
+    }
+    if let Some(mut heard_at) = world.get_resource_mut::<HeardAt>() {
+        *heard_at = HeardAt::default();
+    }
+    if let Some(mut exploded) = world.get_resource_mut::<crate::made::Exploded>() {
+        *exploded = Default::default();
+    }
+    if let Some(mut steps) = world.get_resource_mut::<ClipSteps>() {
+        *steps = ClipSteps::default();
+    }
+    if let Some(mut walkers) = world.get_resource_mut::<ClipStepWalkers>() {
+        *walkers = ClipStepWalkers::default();
+    }
+    if let Some(mut feet) = world.get_resource_mut::<PosedFeet>() {
+        *feet = PosedFeet::default();
+    }
+}
+
 /// The music of each game's main menu and of its character creation.
 /// KOTOR 2 plays `mus_sion` in its main menu. Its character creation plays
 /// the music of the `classsel` row of `loadscreens.2da` (`mus_main` in
@@ -212,6 +244,9 @@ fn menu(
     // The menu's files come from the campaign's install, told to the
     // thread before any file of it is asked for.
     if ambience.menu_game != Some(game) {
+        ambience.beds.clear();
+        ambience.asked.clear();
+        ambience.failed.clear();
         let _ = worker.ask.send(Ask::Menu(game));
         ambience.menu_game = Some(game);
     }

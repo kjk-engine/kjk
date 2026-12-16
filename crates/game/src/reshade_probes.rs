@@ -46,6 +46,7 @@ fn cursor_after(screen: [bool; 3], talking: [bool; 3]) -> Option<(CursorGrabMode
         .init_resource::<crate::swallow::Swallowed>()
         .init_resource::<crate::ui_view::UiOpen>()
         .init_resource::<crate::dialogue_view::ReplyInput>()
+        .init_resource::<crate::sim_host::CursorState>()
         .init_resource::<Overlay>()
         .add_systems(Update, crate::sim_host::grab_cursor);
     let window = app

@@ -1024,6 +1024,16 @@ pub fn entity(snapshot: &Snapshot, id: SimId) -> Option<&EntityState> {
         .map(|i| &snapshot.entities[i])
 }
 
+/// How many events a fighter's ring gained since the view last saw its
+/// count at `seen`, now that the count is `next_event`
+/// (`Fighter::next_event`, which wraps). A count that went back gained
+/// none. That happens when a save is loaded in place: its fighters count
+/// on from the save's numbers, below what the view saw before the load.
+pub(crate) fn events_since(next_event: u16, seen: u16) -> u16 {
+    let fresh = next_event.wrapping_sub(seen);
+    if fresh > u16::MAX / 2 { 0 } else { fresh }
+}
+
 /// The weapon a character has out: its sheet's in the hand its fighter
 /// uses, as the sim reads it.
 pub fn weapon(entity: &EntityState, objects: &Instances) -> Weapon {

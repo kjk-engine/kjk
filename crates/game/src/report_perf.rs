@@ -66,6 +66,8 @@ pub struct Facts {
     pub temporal: Option<Temporal>,
     pub prepasses: Option<PrepassFacts>,
     pub frame_gen: Option<FrameGenFacts>,
+    /// Low latency mode and the measured input delay (`latency`).
+    pub latency: Option<crate::latency::LatencyFacts>,
 }
 
 /// FSR 3.1 frame generation facts for `performance.txt`.
@@ -197,6 +199,45 @@ pub fn gather(world: &mut World, f12: bool) -> Facts {
                     telemetry: status.telemetry(),
                 }
             }),
+        latency: Some(crate::latency::facts(display.low_latency)),
+    }
+}
+
+/// The low latency lines of `performance.txt`.
+fn latency_text(out: &mut String, latency: &crate::latency::LatencyFacts) {
+    let yes = |yes: bool| if yes { "offers" } else { "does not offer" };
+    let _ = writeln!(
+        out,
+        "Low latency mode is set to {}, and the game uses {}. The graphics driver {} AMD Anti-Lag and {} NVIDIA's low latency mode.",
+        latency.mode.name(),
+        latency.method.name(),
+        yes(latency.support.amd),
+        yes(latency.support.nvidia),
+    );
+    for (delay, frame_gen, spread) in &latency.spreads {
+        let Some(spread) = spread else {
+            continue;
+        };
+        let until = match delay {
+            crate::latency::Delay::GpuDone => "the graphics card finished it",
+            crate::latency::Delay::Present => "it was presented",
+        };
+        let frames = if *frame_gen {
+            "with frame generation"
+        } else {
+            "without frame generation"
+        };
+        let _ = writeln!(
+            out,
+            "In the last {} frames {frames}, the time from reading input until {until} was {:.2} ms at the median, {:.2} ms at the 95th percentile, {:.2} ms at the 99th percentile and {:.2} ms at most.",
+            spread.count, spread.p50, spread.p95, spread.p99, spread.max,
+        );
+    }
+    if let Some((present, gpu)) = latency.driver {
+        let _ = writeln!(
+            out,
+            "NVIDIA's driver timed a recent frame at {present:.2} ms from reading input to the end of its present, and {gpu:.2} ms to the end of the graphics card's work.",
+        );
     }
 }
 
@@ -612,6 +653,9 @@ fn pacing(out: &mut String, facts: &Facts, when: &str) {
             );
         }
     }
+    if let Some(latency) = &facts.latency {
+        latency_text(out, latency);
+    }
     let on = |on: bool| if on { "on" } else { "off" };
     let _ = match &facts.prepasses {
         Some(prepasses) => writeln!(
@@ -710,6 +754,7 @@ pub fn probes() -> sim::probe::Checks {
             why: "temporal".into(),
         }),
         frame_gen: None,
+        latency: None,
     };
     let headless = Facts {
         f12: false,

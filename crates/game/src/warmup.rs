@@ -75,6 +75,7 @@ impl Plugin for WarmupPlugin {
         app.insert_resource(compiled)
             .init_resource::<WarmedSet>()
             .init_resource::<WarmupModule>()
+            .init_resource::<PrewarmInstallSeen>()
             .add_systems(
                 Update,
                 (
@@ -1072,7 +1073,10 @@ fn finish(
     mut commands: Commands,
     warmup: Res<Warmup>,
     compiled: Res<Compiled>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    (windows, cameras): (
+        Query<&Window, With<bevy::window::PrimaryWindow>>,
+        Query<&Camera>,
+    ),
     mut warmed: ResMut<WarmedSet>,
     queue: Option<Res<PrewarmQueue>>,
     disk_cache: Option<Res<crate::pipeline_disk_cache::SharedPipelineCache>>,
@@ -1083,6 +1087,14 @@ fn finish(
     if windows
         .iter()
         .any(|w| w.physical_width() == 0 || w.physical_height() == 0)
+    {
+        return;
+    }
+    if !warmup.scene
+        && warmup
+            .stand_ins
+            .iter()
+            .any(|&entity| cameras.get(entity).is_ok_and(|camera| !camera.is_active))
     {
         return;
     }
@@ -1827,7 +1839,7 @@ pub(crate) fn prewarm(
         bindposes: &mut bindposes,
         materials: &mut materials,
     };
-    stands.begin(
+    let camera = stands.begin(
         &compiled,
         &features,
         target,
@@ -1836,6 +1848,40 @@ pub(crate) fn prewarm(
         true,
         "pipeline pre-warm (loading)",
     );
+    commands.entity(camera).insert(MenuPrewarmCamera);
+}
+
+/// The camera of a main-menu / launch pipeline pre-warm (`prewarm`). Kept
+/// among scene cameras so camera-feature sync keeps its features in step
+/// (avoiding ~35 extra pipelines on first scene), while `rest_scene` and
+/// `host_composite` ignore it so it stays active until its pairs actually
+/// compile.
+#[derive(Component)]
+pub(crate) struct MenuPrewarmCamera;
+
+/// Tracks the last `Loading::started` instant handled by `prewarm_install`,
+/// reset on session teardown so a new session can prewarm again.
+#[derive(Resource, Default)]
+struct PrewarmInstallSeen(Option<Instant>);
+
+/// Aborts any in-flight pipeline warm-up or pre-warm when leaving a session
+/// in-process. Compiled pipelines in `WarmedSet` remain valid for the process
+/// and are preserved.
+pub(crate) fn abort(world: &mut World) {
+    world.remove_resource::<PrewarmQueue>();
+    if let Some(warmup) = world.remove_resource::<Warmup>() {
+        for entity in warmup.stand_ins {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
+    }
+    if let Some(compiled) = world.get_resource::<Compiled>() {
+        compiled.0.stage.store(0, Ordering::Relaxed);
+    }
+    if let Some(mut seen) = world.get_resource_mut::<PrewarmInstallSeen>() {
+        seen.0 = None;
+    }
 }
 
 /// The camera of an install's pipeline pre-warm (`prewarm_install`). It is
@@ -1938,7 +1984,7 @@ fn prewarm_install(
     scene_cameras: Query<Option<&RenderTarget>, With<crate::scene::FlyCamera>>,
     (compiled, warmup, warmed): (Option<Res<Compiled>>, Option<Res<Warmup>>, Res<WarmedSet>),
     features: crate::scene::SceneCameraFeatures,
-    mut seen: Local<Option<Instant>>,
+    mut seen: ResMut<PrewarmInstallSeen>,
 ) {
     // A new install under way: started, not committed yet.
     let Some(started) = loading
@@ -1947,7 +1993,7 @@ fn prewarm_install(
     else {
         return;
     };
-    if *seen == Some(started) {
+    if seen.0 == Some(started) {
         return;
     }
     // With DLSS or FSR the pre-warm waits until the loading screen covers
@@ -1956,7 +2002,7 @@ fn prewarm_install(
     if features.vendor_upscaler() && !crate::lifecycle_view::screen_up(&loading) {
         return;
     }
-    *seen = Some(started);
+    seen.0 = Some(started);
     // Only once a scene was warmed with the cameras the next one will have;
     // a session's first scene has `prewarm`.
     let Some(compiled) = compiled else {

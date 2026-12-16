@@ -1349,7 +1349,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 92] = [
+const DEFAULTS: [(&str, &str); 93] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1373,6 +1373,7 @@ const DEFAULTS: [(&str, &str); 92] = [
     ("display.msaa", "4"),
     (ui::screens::options::SHARPENING, "0.35"),
     ("display.frame_gen", "off"),
+    ("display.low_latency", "on"),
     ("display.preset", "custom"),
     (GRAPHICS_REVISION, "1"),
     ("display.shadows", "high"),
@@ -1839,6 +1840,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.msaa",
             ui::screens::options::SHARPENING,
             "display.frame_gen",
+            "display.low_latency",
             "display.shadows",
             AMBIENT_OCCLUSION,
             "display.ao_strength",
@@ -2783,6 +2785,7 @@ impl Settings {
             grass: get("display.grass") != "false",
             frame_gen: crate::frame_gen::env_override()
                 .unwrap_or_else(|| crate::frame_gen::FrameGenMode::named(get("display.frame_gen"))),
+            low_latency: crate::latency::LatencyMode::named(get("display.low_latency")),
         }
     }
 

@@ -16,7 +16,9 @@ use crate::{
     sync_world::MainEntity,
     view::{
         screenshot::SubmitScreenshotCommandsState,
-        window::frame_gen::{FrameGenPresentContext, PrimaryWindowPresenter},
+        window::frame_gen::{
+            FrameGenPresentContext, PrimaryWindowLatencyHooks, PrimaryWindowPresenter,
+        },
         ExtractedWindow, SurfaceData, ViewTarget,
     },
 };
@@ -103,6 +105,14 @@ pub fn render_system(
     #[cfg(feature = "trace")]
     let _span = info_span!("main_render_schedule").entered();
 
+    // kjk: low latency mode's timing and driver markers.
+    let latency_hooks = world
+        .get_resource::<PrimaryWindowLatencyHooks>()
+        .and_then(|hooks| hooks.0.clone());
+    if let Some(hooks) = &latency_hooks {
+        hooks.render_start();
+    }
+
     world.run_schedule(RenderGraph);
 
     {
@@ -116,6 +126,9 @@ pub fn render_system(
         crate::gpu_readback::submit_readback_commands(world, &mut encoder);
 
         render_queue.submit([encoder.finish()]);
+        if let Some(hooks) = &latency_hooks {
+            hooks.render_end(render_queue);
+        }
     }
 
     {
@@ -134,6 +147,14 @@ pub fn render_system(
                 });
 
                 if view_needs_present || window.needs_initial_present {
+                    let hooks = latency_hooks.as_ref().filter(|_| is_primary);
+                    let handed_off = is_primary
+                        && window.offscreen_scene_texture.is_some()
+                        && surface_data.is_some()
+                        && presenter.as_deref().is_some_and(|p| p.0.is_some());
+                    if let Some(hooks) = hooks {
+                        hooks.present_start(handed_off);
+                    }
                     if is_primary
                         && let Some(scene_texture) = window.offscreen_scene_texture.take()
                         && let Some(surface_data) = surface_data
@@ -152,6 +173,9 @@ pub fn render_system(
                         }
                     } else {
                         window.present(&render_queue);
+                    }
+                    if let Some(hooks) = hooks {
+                        hooks.present_end(handed_off);
                     }
                     window.needs_initial_present = false;
                 }
@@ -226,6 +250,56 @@ async fn find_adapter_by_name(
     None
 }
 
+/// The adapter `initialize_renderer` uses: the one named by `WGPU_ADAPTER_NAME`
+/// (or the settings) when there is one, otherwise wgpu's own choice.
+async fn select_adapter(
+    instance: &Instance,
+    options: &WgpuSettings,
+    compatible_surface: Option<&wgpu::Surface<'_>>,
+    force_fallback_adapter: bool,
+    desired_adapter_name: Option<&str>,
+) -> Option<Adapter> {
+    let request_adapter_options = RequestAdapterOptions {
+        power_preference: options.power_preference,
+        compatible_surface,
+        force_fallback_adapter,
+        apply_limit_buckets: false,
+    };
+
+    #[cfg(not(target_family = "wasm"))]
+    let selected_adapter = match desired_adapter_name {
+        Some(adapter_name) => {
+            find_adapter_by_name(
+                instance,
+                options,
+                request_adapter_options.compatible_surface,
+                adapter_name,
+            )
+            .await
+        }
+        None => None,
+    };
+    #[cfg(target_family = "wasm")]
+    let selected_adapter = {
+        if desired_adapter_name.is_some() {
+            warn!("Choosing an adapter is not supported on wasm.");
+        }
+        None
+    };
+
+    if selected_adapter.is_some() {
+        return selected_adapter;
+    }
+    debug!(
+        "Searching for adapter with options: {:?}",
+        request_adapter_options
+    );
+    instance
+        .request_adapter(&request_adapter_options)
+        .await
+        .ok()
+}
+
 /// Initializes the renderer by retrieving and preparing the GPU instance, device and queue
 /// for the specified backend.
 pub async fn initialize_renderer(
@@ -235,7 +309,7 @@ pub async fn initialize_renderer(
     #[cfg(feature = "raw_vulkan_init")]
     raw_vulkan_init_settings: raw_vulkan_init::RawVulkanInitSettings,
 ) -> RenderResources {
-    let instance_descriptor = wgpu::InstanceDescriptor {
+    let instance_descriptor = || wgpu::InstanceDescriptor {
         backends,
         flags: options.instance_flags,
         memory_budget_thresholds: options.instance_memory_budget_thresholds,
@@ -262,33 +336,43 @@ pub async fn initialize_renderer(
     };
 
     #[cfg(not(feature = "raw_vulkan_init"))]
-    let instance = Instance::new(instance_descriptor);
+    let instance = Instance::new(instance_descriptor());
     #[cfg(feature = "raw_vulkan_init")]
     let mut additional_vulkan_features = raw_vulkan_init::AdditionalVulkanFeatures::default();
+    // kjk: the raw Vulkan instance only when the allowed backends include
+    // Vulkan, so `WGPU_BACKEND=dx12` keeps choosing DX12.
     #[cfg(feature = "raw_vulkan_init")]
-    let instance = raw_vulkan_init::create_raw_vulkan_instance(
-        instance_descriptor,
-        &raw_vulkan_init_settings,
-        &mut additional_vulkan_features,
-    );
+    let raw_vulkan = backends.contains(Backends::VULKAN);
+    #[cfg(feature = "raw_vulkan_init")]
+    let instance = if raw_vulkan {
+        raw_vulkan_init::create_raw_vulkan_instance(
+            instance_descriptor(),
+            &raw_vulkan_init_settings,
+            &mut additional_vulkan_features,
+        )
+    } else {
+        Instance::new(instance_descriptor())
+    };
 
-    let surface = primary_window.and_then(|wrapper| {
-        let maybe_handle = wrapper
-            .0
-            .lock()
-            .expect("Couldn't get the window handle in time for renderer initialization");
-        if let Some(wrapper) = maybe_handle.as_ref() {
-            // SAFETY: Plugins should be set up on the main thread.
-            let handle = unsafe { wrapper.get_handle() };
-            Some(
-                instance
-                    .create_surface(handle)
-                    .expect("Failed to create wgpu surface"),
-            )
-        } else {
-            None
-        }
-    });
+    let make_surface = |instance: &Instance| {
+        primary_window.as_ref().and_then(|wrapper| {
+            let maybe_handle = wrapper
+                .0
+                .lock()
+                .expect("Couldn't get the window handle in time for renderer initialization");
+            if let Some(wrapper) = maybe_handle.as_ref() {
+                // SAFETY: Plugins should be set up on the main thread.
+                let handle = unsafe { wrapper.get_handle() };
+                Some(
+                    instance
+                        .create_surface(handle)
+                        .expect("Failed to create wgpu surface"),
+                )
+            } else {
+                None
+            }
+        })
+    };
 
     let force_fallback_adapter = std::env::var("WGPU_FORCE_FALLBACK_ADAPTER")
         .map_or(options.force_fallback_adapter, |v| {
@@ -299,43 +383,42 @@ pub async fn initialize_renderer(
         .as_deref()
         .map_or(options.adapter_name.clone(), |x| Some(x.to_lowercase()));
 
-    let request_adapter_options = RequestAdapterOptions {
-        power_preference: options.power_preference,
-        compatible_surface: surface.as_ref(),
+    let surface = make_surface(&instance);
+    #[cfg_attr(
+        not(feature = "raw_vulkan_init"),
+        expect(unused_mut, reason = "only the raw Vulkan fallback chooses again")
+    )]
+    let mut selected_adapter = select_adapter(
+        &instance,
+        options,
+        surface.as_ref(),
         force_fallback_adapter,
-        apply_limit_buckets: false,
-    };
+        desired_adapter_name.as_deref(),
+    )
+    .await;
+    drop(surface);
 
-    #[cfg(not(target_family = "wasm"))]
-    let mut selected_adapter = if let Some(adapter_name) = desired_adapter_name {
-        find_adapter_by_name(
+    // kjk: a Vulkan driver that loads but has no usable adapter falls back
+    // to wgpu's own choice among every allowed backend (DX12 on Windows),
+    // as a build without raw Vulkan init would.
+    #[cfg(feature = "raw_vulkan_init")]
+    let instance = if selected_adapter.is_none() && raw_vulkan {
+        warn!("No usable Vulkan adapter; choosing among every allowed backend");
+        additional_vulkan_features = raw_vulkan_init::AdditionalVulkanFeatures::default();
+        let instance = Instance::new(instance_descriptor());
+        let surface = make_surface(&instance);
+        selected_adapter = select_adapter(
             &instance,
             options,
-            request_adapter_options.compatible_surface,
-            &adapter_name,
+            surface.as_ref(),
+            force_fallback_adapter,
+            desired_adapter_name.as_deref(),
         )
-        .await
+        .await;
+        instance
     } else {
-        None
+        instance
     };
-    #[cfg(target_family = "wasm")]
-    let mut selected_adapter = None;
-
-    #[cfg(target_family = "wasm")]
-    if desired_adapter_name.is_some() {
-        warn!("Choosing an adapter is not supported on wasm.");
-    }
-
-    if selected_adapter.is_none() {
-        debug!(
-            "Searching for adapter with options: {:?}",
-            request_adapter_options
-        );
-        selected_adapter = instance
-            .request_adapter(&request_adapter_options)
-            .await
-            .ok();
-    }
 
     let adapter = selected_adapter.expect(GPU_NOT_FOUND_ERROR_MESSAGE);
     let adapter_info = adapter.get_info();

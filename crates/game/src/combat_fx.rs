@@ -409,6 +409,37 @@ type Trails = BTreeMap<(u32, u64), Trail>;
 #[derive(Resource)]
 struct Pending(Option<Setup>);
 
+/// Tears down combat effects, despawns their persistent shader meshes, and
+/// resets death-cry tracking when returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Pending>();
+    if let Some(drawn) = world.remove_resource::<Drawn>() {
+        drawn.shaders.despawn(world);
+    }
+    if let Some(mut r) = world.get_resource_mut::<Contacts>() {
+        *r = Contacts::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<OwnFire>() {
+        *r = OwnFire::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Bursts>() {
+        *r = Bursts::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Added>() {
+        *r = Added::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Cuts>() {
+        *r = Cuts::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BoltHits>() {
+        *r = BoltHits::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Cried>() {
+        *r = Cried::default();
+    }
+    crate::body_marks::uninstall(world);
+}
+
 impl Plugin for CombatFxPlugin {
     fn build(&self, app: &mut App) {
         // Empty until a session is installed; the blades' and shots'
@@ -420,6 +451,7 @@ impl Plugin for CombatFxPlugin {
             .init_resource::<Added>()
             .init_resource::<Cuts>()
             .init_resource::<BoltHits>()
+            .init_resource::<Cried>()
             .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
             .add_systems(
                 PostUpdate,
@@ -435,7 +467,7 @@ impl Plugin for CombatFxPlugin {
 
 /// The creatures alive in the last snapshot seen (in the scene swap
 /// `generation`), and the death lines put in the sound bank.
-#[derive(Default)]
+#[derive(Resource, Default)]
 struct Cried {
     generation: u32,
     alive: BTreeSet<SimId>,
@@ -448,7 +480,7 @@ fn cries(
     presented: Option<Res<PresentedSnapshot>>,
     swap: Option<Res<SceneSwap>>,
     scene: Option<Res<SceneContent>>,
-    mut cried: Local<Cried>,
+    mut cried: ResMut<Cried>,
     mut cues: ResMut<Cues>,
     mut bank: ResMut<crate::sound::Added>,
 ) {
@@ -684,6 +716,7 @@ fn draw(
         drawn.generation = swap.generation;
         drawn.impacts.clear();
         drawn.seen.clear();
+        drawn.seen_exchanges.clear();
         drawn.marks.clear();
         drawn.saber_marks.clear();
         cuts.0.clear();
@@ -1906,7 +1939,7 @@ fn hits(
         };
         // A character first seen has seen its ring already.
         let seen = *drawn.seen.entry(entity.id).or_insert(fighter.next_event);
-        let fresh = fighter.next_event.wrapping_sub(seen);
+        let fresh = cast::events_since(fighter.next_event, seen);
         drawn.seen.insert(entity.id, fighter.next_event);
         for event in fighter.events.iter().flatten() {
             if event.sequence.wrapping_sub(seen) >= fresh {
