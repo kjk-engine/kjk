@@ -45,10 +45,10 @@ use vfs::Game;
 
 use crate::movie_verbs::Film;
 
-use crate::lifecycle_view::{OverlayCamera, unlit};
-use crate::material::OdysseyMaterial;
+use crate::lifecycle_view::OverlayCamera;
 use crate::sim_host::{PresentedSnapshot, SceneSwap, Waited, shown_ms};
 use crate::sound::Beds;
+use crate::view_material::ViewMaterial;
 
 /// Its own layer, over the screens'.
 const LAYER: usize = 11;
@@ -115,14 +115,26 @@ pub fn played(headless: bool) -> bool {
     }
 }
 
-/// The movies' systems; `opening` plays the game's logos first (the
-/// menu's start); `play` false skips every one (`played`).
-pub struct MovieViewPlugin {
+/// The movies' systems, which draw the pictures with the material `M`.
+/// `opening` plays the game's logos first (the menu's start). `play` false
+/// skips every one (`played`).
+pub struct MovieViewPlugin<M> {
     pub opening: bool,
     pub play: bool,
+    material: std::marker::PhantomData<fn() -> M>,
 }
 
-impl Plugin for MovieViewPlugin {
+impl<M> MovieViewPlugin<M> {
+    pub fn new(opening: bool, play: bool) -> Self {
+        MovieViewPlugin {
+            opening,
+            play,
+            material: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<M: ViewMaterial> Plugin for MovieViewPlugin<M> {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movies>()
             .init_resource::<Showing>()
@@ -132,7 +144,7 @@ impl Plugin for MovieViewPlugin {
             })
             // After the screens, which a movie keeps from the keys that
             // skip it.
-            .add_systems(Update, show.after(crate::ui_view::Stepped));
+            .add_systems(Update, show::<M>.after(crate::ui_view::Stepped));
         if self.opening {
             app.world_mut()
                 .resource_mut::<Movies>()
@@ -208,7 +220,8 @@ type Loaded = Result<(Pictures, Option<Stream>), String>;
 struct Quads {
     entities: Vec<Entity>,
     meshes: Vec<Handle<Mesh>>,
-    materials: Vec<Handle<OdysseyMaterial>>,
+    /// Of the material the plugin was given.
+    materials: Vec<UntypedHandle>,
 }
 
 /// The stage the movies play on: its camera and the black to the window's
@@ -296,9 +309,9 @@ struct Clocks<'w> {
 
 /// What the picture is drawn with, and where.
 #[derive(SystemParam)]
-struct Drawing<'w, 's> {
+struct Drawing<'w, 's, M: ViewMaterial> {
     meshes: ResMut<'w, Assets<Mesh>>,
-    materials: ResMut<'w, Assets<OdysseyMaterial>>,
+    materials: ResMut<'w, Assets<M>>,
     images: ResMut<'w, Assets<Image>>,
     /// The stage's camera, whose view has the window's shape.
     cameras: Query<'w, 's, &'static Camera>,
@@ -315,7 +328,7 @@ fn fitted((width, height): (u32, u32), aspect: f32) -> Transform {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn show(
+fn show<M: ViewMaterial>(
     mut commands: Commands,
     mut movies: ResMut<Movies>,
     mut showing: ResMut<Showing>,
@@ -327,7 +340,7 @@ fn show(
     ),
     mut swallowed: ResMut<crate::swallow::Swallowed>,
     mut gamepads: Query<&mut bevy::input::gamepad::Gamepad>,
-    drawing: Drawing,
+    drawing: Drawing<M>,
     mut beds: ResMut<Beds>,
     target: Option<Res<console::CaptureTarget>>,
     mut facts: ResMut<console::DumpFacts>,
@@ -386,7 +399,7 @@ fn show(
             backdrop.add(
                 &mut commands,
                 (&mut meshes, &mut materials),
-                unlit(Vec4::new(0.0, 0.0, 0.0, 1.0), None),
+                M::overlay(Vec4::new(0.0, 0.0, 0.0, 1.0), None),
                 Transform::from_xyz(0.0, 0.0, 0.0).with_scale(Vec3::new(8000.0, 960.0, 1.0)),
             );
             theatre.stage = Some(Stage {
@@ -439,7 +452,7 @@ fn show(
                 screening.quads.add(
                     &mut commands,
                     (&mut meshes, &mut materials),
-                    unlit(Vec4::ONE, Some(image.clone())),
+                    M::overlay(Vec4::ONE, Some(image.clone())),
                     fitted((width, height), aspect),
                 );
                 screening.picture = Some(image);
@@ -565,17 +578,17 @@ fn show(
 
 impl Quads {
     /// A quad on the movies' layer.
-    fn add(
+    fn add<M: ViewMaterial>(
         &mut self,
         commands: &mut Commands,
-        (meshes, materials): (&mut Assets<Mesh>, &mut Assets<OdysseyMaterial>),
-        material: OdysseyMaterial,
+        (meshes, materials): (&mut Assets<Mesh>, &mut Assets<M>),
+        material: M,
         place: Transform,
     ) {
         let mesh = meshes.add(Rectangle::new(1.0, 1.0));
         let material = materials.add(material);
         self.meshes.push(mesh.clone());
-        self.materials.push(material.clone());
+        self.materials.push(material.clone().untyped());
         self.entities.push(
             commands
                 .spawn((
@@ -589,10 +602,10 @@ impl Quads {
     }
 
     /// Every quad despawned, and what it was drawn with dropped.
-    fn remove(
+    fn remove<M: ViewMaterial>(
         &mut self,
         commands: &mut Commands,
-        (meshes, materials): (&mut Assets<Mesh>, &mut Assets<OdysseyMaterial>),
+        (meshes, materials): (&mut Assets<Mesh>, &mut Assets<M>),
     ) {
         for entity in self.entities.drain(..) {
             commands.entity(entity).despawn();
@@ -601,7 +614,7 @@ impl Quads {
             meshes.remove(&mesh);
         }
         for material in self.materials.drain(..) {
-            materials.remove(&material);
+            materials.remove(material.id().typed::<M>());
         }
     }
 }

@@ -34,11 +34,11 @@ use sim::combat::force;
 use sim::combat::items::{self, KINDS, Use};
 use vfs::{Discovery, Game};
 
-use crate::lifecycle_view::{gui_quad, unlit};
-use crate::material::OdysseyMaterial;
+use crate::lifecycle_view::gui_quad;
 use crate::pad::Prompts;
 use crate::settings::Action;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SelectedPower};
+use crate::view_material::ViewMaterial;
 
 /// The overlay camera's layer, shared with the conversation screen
 /// (`dialogue_view`).
@@ -117,7 +117,14 @@ pub fn hud_installed(hud: Option<Res<Hud>>) -> bool {
 }
 
 /// Its systems; a session comes in with `install`.
-pub struct HudPlugin;
+/// The HUD's plugin, which draws the HUD's parts with the material `M`.
+pub struct HudPlugin<M>(std::marker::PhantomData<fn() -> M>);
+
+impl<M> Default for HudPlugin<M> {
+    fn default() -> Self {
+        HudPlugin(std::marker::PhantomData)
+    }
+}
 
 /// A session's HUD, put into `app`: it is built on the next frame.
 pub fn install(app: &mut World, setup: HudSetup) {
@@ -126,7 +133,7 @@ pub fn install(app: &mut World, setup: HudSetup) {
     crate::dialogue_view::install(app, dialogue);
 }
 
-impl Plugin for HudPlugin {
+impl<M: ViewMaterial> Plugin for HudPlugin<M> {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             crate::dialogue_view::DialogueViewPlugin,
@@ -134,15 +141,16 @@ impl Plugin for HudPlugin {
             crate::scripted_input::ScriptedInputPlugin,
         ));
         app.init_resource::<crate::progress::Told>()
-            .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
+            .add_systems(PreUpdate, spawn::<M>.run_if(resource_exists::<Pending>))
             .add_systems(
                 Update,
                 (
                     follow,
-                    show.in_set(HudShown)
+                    show::<M>
+                        .in_set(HudShown)
                         .after(crate::combat_modes::ModesPublished)
                         .before(console::ConsoleQueue),
-                    crate::progress::marks.after(show),
+                    crate::progress::marks.after(show::<M>),
                 )
                     .run_if(resource_exists::<Hud>)
                     .before(crate::ui_view::Stepped),
@@ -167,7 +175,8 @@ pub struct Hud {
     duel: (Part, Part),
     power: Entity,
     /// Each power row's material (its icon).
-    icons: BTreeMap<u16, Handle<OdysseyMaterial>>,
+    /// The icons' materials, of the material the plugin was given.
+    icons: BTreeMap<u16, UntypedHandle>,
     slots: [Part; KINDS],
     pips: [[Part; PIPS]; KINDS],
 }
@@ -176,7 +185,8 @@ pub struct Hud {
 #[derive(Clone, Copy)]
 struct Part {
     entity: Entity,
-    material: AssetId<OdysseyMaterial>,
+    /// Its material, of the material the plugin was given.
+    material: bevy::asset::UntypedAssetId,
 }
 
 /// The view an overlay camera that draws the HUD looks through: KOTOR's
@@ -207,12 +217,12 @@ fn own_camera(commands: &mut Commands) -> Entity {
         .id()
 }
 
-fn spawn(
+fn spawn<M: ViewMaterial>(
     mut commands: Commands,
     mut pending: ResMut<Pending>,
     screens: Query<Entity, With<crate::ui_view::UiCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut materials: ResMut<Assets<M>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let Some(icons) = pending.0.take() else {
@@ -224,7 +234,7 @@ fn spawn(
     };
     let quad = meshes.add(Rectangle::new(1.0, 1.0));
     let mut part = |rect: [f32; 4], depth: f32, tint: Vec4| {
-        let material = materials.add(unlit(tint, None));
+        let material = materials.add(M::overlay(tint, None));
         let entity = commands
             .spawn((
                 Mesh3d(quad.clone()),
@@ -242,7 +252,7 @@ fn spawn(
             .id();
         Part {
             entity,
-            material: material.id(),
+            material: material.id().untyped(),
         }
     };
     let shade = Vec4::new(0.0, 0.0, 0.0, 0.55);
@@ -278,18 +288,18 @@ fn spawn(
     // Icons are stored bottom row first (TPC): turned over.
     let mut place = gui_quad(POWER, 1.0);
     place.scale.y = -place.scale.y;
-    let icons: BTreeMap<u16, Handle<OdysseyMaterial>> = icons
+    let icons: BTreeMap<u16, Handle<M>> = icons
         .iter()
         .map(|(row, icon)| {
             let image = images.add(crate::scene::image(icon));
-            (*row, materials.add(unlit(Vec4::ONE, Some(image))))
+            (*row, materials.add(M::overlay(Vec4::ONE, Some(image))))
         })
         .collect();
     let first = icons
         .values()
         .next()
         .cloned()
-        .unwrap_or_else(|| materials.add(unlit(Vec4::ZERO, None)));
+        .unwrap_or_else(|| materials.add(M::overlay(Vec4::ZERO, None)));
     let power = commands
         .spawn((
             Mesh3d(quad.clone()),
@@ -307,7 +317,10 @@ fn spawn(
         shield,
         duel,
         power,
-        icons,
+        icons: icons
+            .into_iter()
+            .map(|(row, icon)| (row, icon.untyped()))
+            .collect(),
         slots,
         pips,
     });
@@ -631,7 +644,7 @@ const KIT_SHOWN: f32 = 2.0;
 const KIT_FADE: f32 = 0.5;
 
 #[allow(clippy::too_many_arguments)]
-fn show(
+fn show<M: ViewMaterial>(
     mut droid_kit: Local<Kit>,
     hud: Option<Res<Hud>>,
     presented: Res<PresentedSnapshot>,
@@ -639,9 +652,9 @@ fn show(
     selected: Option<Res<SelectedPower>>,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     prompts: Prompts,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut materials: ResMut<Assets<M>>,
     mut parts: Query<(&mut Transform, &mut Visibility)>,
-    mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
+    mut icon: Query<&mut MeshMaterial3d<M>>,
     mut facts: ResMut<console::DumpFacts>,
     (mut ui, made, kotor, (real, action_duel), mut cameras, scene): KotorSide,
 ) {
@@ -691,6 +704,7 @@ fn show(
         .filter(|row| choices.contains(row))
         .or_else(|| choices.first().copied());
     let material = power.and_then(|row| hud.icons.get(&row));
+    let material = material.map(|icon| icon.clone().typed::<M>());
     // Set only when changed, so an unchanged part is not marked changed.
     if let Ok((_, mut visibility)) = parts.get_mut(hud.power) {
         visibility.set_if_neq(if material.is_some() {
@@ -700,9 +714,9 @@ fn show(
         });
     }
     if let (Some(material), Ok(mut handle)) = (material, icon.get_mut(hud.power))
-        && handle.0 != *material
+        && handle.0 != material
     {
-        handle.0 = material.clone();
+        handle.0 = material;
     }
     let mut set = |part: Part, place: Option<Transform>, tint: Option<Vec4>, shown: bool| {
         if let Ok((mut transform, mut visibility)) = parts.get_mut(part.entity) {
@@ -717,11 +731,11 @@ fn show(
         }
         if let Some(tint) = tint
             && materials
-                .get(part.material)
-                .is_some_and(|material| material.params.tint != tint)
-            && let Some(mut material) = materials.get_mut(part.material)
+                .get(part.material.typed::<M>())
+                .is_some_and(|material| material.tint() != tint)
+            && let Some(mut material) = materials.get_mut(part.material.typed::<M>())
         {
-            material.params.tint = tint;
+            material.set_tint(tint);
         }
     };
     // The bars count the most as effects and worn items leave it, as the

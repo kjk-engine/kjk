@@ -430,7 +430,7 @@ pub fn run(options: RunOptions) -> AppExit {
             crate::lifecycle_view::LifecycleViewPlugin,
             crate::fade_view::FadeViewPlugin::<crate::material::OdysseyMaterial>::default(),
             crate::video_effect::VideoEffectPlugin,
-            crate::hud::HudPlugin,
+            crate::hud::HudPlugin::<crate::material::OdysseyMaterial>::default(),
             flow,
             (
                 crate::ambience::AmbiencePlugin,
@@ -442,10 +442,10 @@ pub fn run(options: RunOptions) -> AppExit {
                 // KOTOR's own opening logo movies (`leclogo`, `biologo`,
                 // `legal`) are skipped at startup; `SplashPlugin` plays kjk's
                 // own Möbius splash screen instead.
-                crate::movie_view::MovieViewPlugin {
-                    opening: false,
-                    play: crate::movie_view::played(options.headless),
-                },
+                crate::movie_view::MovieViewPlugin::<crate::material::OdysseyMaterial>::new(
+                    false,
+                    crate::movie_view::played(options.headless),
+                ),
                 crate::splash::SplashPlugin {
                     enabled: menu
                         && !options.headless
