@@ -1026,8 +1026,9 @@ fn finish(
 }
 
 /// The vertex attributes a remembered layout can name: those the scene's
-/// meshes are made of.
-const ATTRIBUTES: [(&str, MeshVertexAttribute); 10] = [
+/// meshes are made of. A rendering system in a crate of its own names its
+/// own (`SystemCrate::vertex_attributes`).
+const ATTRIBUTES: [(&str, MeshVertexAttribute); 8] = [
     ("position", Mesh::ATTRIBUTE_POSITION),
     ("normal", Mesh::ATTRIBUTE_NORMAL),
     ("uv0", Mesh::ATTRIBUTE_UV_0),
@@ -1035,8 +1036,6 @@ const ATTRIBUTES: [(&str, MeshVertexAttribute); 10] = [
     ("colour", Mesh::ATTRIBUTE_COLOR),
     ("joints", Mesh::ATTRIBUTE_JOINT_INDEX),
     ("weights", Mesh::ATTRIBUTE_JOINT_WEIGHT),
-    ("sway", crate::grass_mesh::SWAY),
-    ("base", crate::grass_mesh::BASE),
     ("dangly", crate::dangly::SLOT),
 ];
 
@@ -1181,6 +1180,7 @@ fn shape_line(
                 .iter()
                 .find(|(_, known)| known.id == *id)
                 .map(|(name, _)| *name)
+                .or_else(|| crate::systems::vertex_attribute_name(*id))
         })
         .collect::<Option<Vec<_>>>()?;
     let skinned = if skin.is_some() { "skinned" } else { "rigid" };
@@ -1342,6 +1342,20 @@ fn learn(
     }
 }
 
+/// Three vertices' values of zero in `format`, for a stand-in's triangle.
+/// `None` for a format that no scene mesh uses.
+fn zeros(format: VertexFormat) -> Option<VertexAttributeValues> {
+    Some(match format {
+        VertexFormat::Float32 => VertexAttributeValues::Float32(vec![0.0; 3]),
+        VertexFormat::Float32x2 => VertexAttributeValues::Float32x2(vec![[0.0; 2]; 3]),
+        VertexFormat::Float32x3 => VertexAttributeValues::Float32x3(vec![[0.0; 3]; 3]),
+        VertexFormat::Float32x4 => VertexAttributeValues::Float32x4(vec![[0.0; 4]; 3]),
+        VertexFormat::Uint32 => VertexAttributeValues::Uint32(vec![0; 3]),
+        VertexFormat::Uint16x4 => VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+        _ => return None,
+    })
+}
+
 /// A mesh of one triangle with the given topology, skinning and attributes.
 fn made_shape(
     topology: &str,
@@ -1358,14 +1372,14 @@ fn made_shape(
     };
     let mut mesh = Mesh::new(topology, RenderAssetUsages::RENDER_WORLD);
     for name in attrs.split(',') {
-        let attribute = ATTRIBUTES.iter().find(|(known, _)| *known == name)?.1;
+        let attribute = ATTRIBUTES
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, attribute)| *attribute)
+            .or_else(|| crate::systems::vertex_attribute(name))?;
         let values = match name {
-            "uv0" | "uv1" => VertexAttributeValues::Float32x2(vec![[0.0; 2]; 3]),
             "colour" | "weights" => VertexAttributeValues::Float32x4(vec![[1.0, 0.0, 0.0, 0.0]; 3]),
-            "joints" => VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
-            "sway" => VertexAttributeValues::Float32(vec![0.0; 3]),
-            "dangly" => VertexAttributeValues::Uint32(vec![0; 3]),
-            _ => VertexAttributeValues::Float32x3(vec![[0.0; 3]; 3]),
+            _ => zeros(attribute.format)?,
         };
         mesh.insert_attribute(attribute, values);
     }

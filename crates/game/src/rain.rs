@@ -439,6 +439,7 @@ pub fn empty_image() -> Image {
 /// The rain map's builder, run while an area loads (`area_builds`).
 pub const AREA_BUILDER: crate::area_builds::AreaBuilder = crate::area_builds::AreaBuilder {
     name: "rain map",
+    after: &[],
     build: |scene, _| Some(build(scene)?),
 };
 

@@ -66,14 +66,25 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use console::{AnimationTime, DumpDue, DumpFacts};
 
+use bevy::mesh::{MeshVertexAttribute, VertexFormat};
 use kjk_game::display::Display;
-use kjk_game::grass_mesh::{BASE, GrassOf, SWAY};
 #[cfg(feature = "probes")]
 use kjk_game::probe_kit::{Checks, check, not_installed};
 use kjk_game::scene::{self, Culling, SceneContent, SceneRoot};
 use kjk_game::viewer::{LoadedScene, SceneGrass};
 
-const SHADER: Handle<Shader> = uuid_handle!("470ea61e-cb4d-4fad-b6d0-102c4586b024");
+/// Each vertex's share of the sway: 0 at the bottom edge, 1 at the top.
+const SWAY: MeshVertexAttribute =
+    MeshVertexAttribute::new("GrassSway", 988_540_917, VertexFormat::Float32);
+/// The cluster's point, the same on its four vertices: what its fade, sway
+/// and drawing at all go by.
+const BASE: MeshVertexAttribute =
+    MeshVertexAttribute::new("GrassBase", 988_540_918, VertexFormat::Float32x3);
+
+/// A room's grass mesh: the room's index in `LoadedScene::rooms`. Each also
+/// carries the game's `scene::RoomPart`, which the room culling reads.
+#[derive(Component)]
+struct GrassOf(usize);
 /// The grass's shader, which imports the game's `kjk::lighting`.
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
     &[kjk_game::system_shader!("grass.wesl")];
@@ -109,16 +120,27 @@ pub const CLOCK: Handle<ShaderBuffer> = uuid_handle!("b7e2c1a4-3d59-4f86-9a0c-5e
 /// The texture's alpha test (`grass.wesl`'s `ALPHA_TEST`).
 const ALPHA_TEST: f32 = 0.4;
 
-pub struct GrassPlugin;
+struct GrassPlugin;
 
 /// The grass as a rendering system that a program hands to the game
-/// (`kjk_game::systems`).
-pub const SYSTEM: kjk_game::systems::System = kjk_game::systems::System {
+/// (`kjk_game::systems`, docs/BUILD.md).
+pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
     name: "grass",
-    add: |app| {
+    plugin: |app| {
         app.add_plugins(GrassPlugin);
     },
+    shaders: SHADERS,
+    // The grass is spawned from the area as loaded (`SceneGrass`).
+    area_builders: &[],
+    vertex_attributes: &[("sway", SWAY), ("base", BASE)],
+    probes: PROBES,
 };
+
+/// The grass's probe groups in `kjk sim probes`.
+#[cfg(feature = "probes")]
+const PROBES: &[kjk_game::systems::ProbeGroup] = &[("grass culling", culling_probes)];
+#[cfg(not(feature = "probes"))]
+const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
 
 /// The kind of the warm-up's pairs for the grass's pipelines
 /// (`warmup::WarmupMesh`): `grass 0` or `grass 1`, without or with the
@@ -195,7 +217,6 @@ struct StandInMaterials([Option<Handle<GrassMaterial>>; 2]);
 
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
-        SHADERS[0].load(app, &SHADER);
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
@@ -298,11 +319,11 @@ pub struct GrassMotion;
 
 impl Material for GrassMaterial {
     fn vertex_shader() -> ShaderRef {
-        ShaderRef::Handle(SHADER)
+        ShaderRef::Handle(SHADERS[0].handle())
     }
 
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Handle(SHADER)
+        ShaderRef::Handle(SHADERS[0].handle())
     }
 
     /// A twin is alpha masked: Bevy's prepass leaves blended surfaces out.
@@ -332,11 +353,11 @@ impl Material for GrassMaterial {
     }
 
     fn prepass_vertex_shader() -> ShaderRef {
-        ShaderRef::Handle(SHADER)
+        ShaderRef::Handle(SHADERS[0].handle())
     }
 
     fn prepass_fragment_shader() -> ShaderRef {
-        ShaderRef::Handle(SHADER)
+        ShaderRef::Handle(SHADERS[0].handle())
     }
 
     fn enable_shadows() -> bool {
@@ -826,7 +847,7 @@ fn patch_bundle(
     visibility: Visibility,
     (meshes, material): (&mut Assets<Mesh>, &Handle<GrassMaterial>),
 ) -> (
-    GrassOf,
+    (GrassOf, scene::RoomPart),
     Mesh3d,
     MeshMaterial3d<GrassMaterial>,
     Aabb,
@@ -836,7 +857,7 @@ fn patch_bundle(
     kjk_game::warmup::WarmupMesh,
 ) {
     (
-        GrassOf(room),
+        (GrassOf(room), scene::RoomPart(room)),
         Mesh3d(meshes.add(patch_mesh(tufts, colors, grass.quad_size))),
         MeshMaterial3d(material.clone()),
         bounds(tufts, grass.quad_size, grass.wind),

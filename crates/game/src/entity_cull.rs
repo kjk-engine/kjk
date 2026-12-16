@@ -49,10 +49,11 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use console::DumpFacts;
 
-use crate::grass_mesh::GrassOf;
 use crate::motion_proxy::MotionProxy;
 use crate::play_view::OwnBody;
-use crate::scene::{Culling, FlyCamera, RoomOf, SceneContent, SceneModel, SceneRoot, game_to_bevy};
+use crate::scene::{
+    Culling, FlyCamera, RoomOf, RoomPart, SceneContent, SceneModel, SceneRoot, game_to_bevy,
+};
 use crate::sky_box::SkyBox;
 
 /// How far (metres) from a room's bounds an object still counts as
@@ -117,8 +118,9 @@ enum Owner {
     Outside,
 }
 
-/// The entities whose meshes belong to the rooms: rooms' models and grass.
-type RoomParts = Or<(With<RoomOf>, With<GrassOf>)>;
+/// The entities whose meshes belong to the rooms: rooms' models, and the
+/// meshes rendering systems draw as parts of rooms, such as the grass.
+type RoomParts = Or<(With<RoomOf>, With<RoomPart>)>;
 
 /// What finds the owner of a mesh (`Owners::of`).
 #[derive(SystemParam)]
@@ -131,7 +133,7 @@ struct Owners<'w, 's> {
 
 impl Owners<'_, '_> {
     /// Walks up from `entity` to the scene's root. A mesh under a room's
-    /// model or a grass patch belongs to the rooms. A sky box or a mesh that
+    /// model or a room part (`RoomPart`) belongs to the rooms. A sky box or a mesh that
     /// never reaches the scene's root belongs to nothing (`Owner::Outside`).
     /// Any other mesh belongs to the topmost entity below the scene's root.
     fn of(&self, mut entity: Entity) -> Owner {
@@ -207,7 +209,7 @@ fn add_mesh((bounds, count): &mut Seen, mesh_box: Option<(Vec3, Vec3)>) {
 }
 
 /// Marker additions that change whether an entity belongs to a room or sky.
-type AddedMarkers = Or<(Added<RoomOf>, Added<GrassOf>, Added<SkyBox>)>;
+type AddedMarkers = Or<(Added<RoomOf>, Added<RoomPart>, Added<SkyBox>)>;
 
 /// Hierarchy-change signals that invalidate the per-mesh `Owner` cache.
 #[derive(SystemParam)]

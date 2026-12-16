@@ -23,15 +23,24 @@ use bevy::window::{ExitCondition, WindowMode};
 use bevy::winit::WinitPlugin;
 use console::{CaptureTarget, Command, ConsolePlugin, DumpFacts, RunFolder};
 
-/// Registers what rendering builds from an area while it loads
-/// (`area_builds`): the rain's map, its runoff, which reads the map, the
-/// fitted lights, and the fog's beam maps, which read the fitted lights. A program calls it
-/// before it loads its first area.
-pub fn register_area_builders() {
-    crate::area_builds::add(crate::rain::AREA_BUILDER);
-    crate::area_builds::add(crate::rain_runoff::AREA_BUILDER);
-    crate::area_builds::add(crate::fitted_lights::AREA_BUILDER);
-    crate::area_builds::add(crate::fog_beams::AREA_BUILDER);
+/// Installs the program's rendering systems in crates of their own
+/// (`systems::SystemCrate`), with the game's own area builders (the rain's
+/// map, its runoff, the fitted lights and the fog's beam maps). A program
+/// calls it once, before it loads its first area. A test or a tool that
+/// has no systems passes none.
+///
+/// Panics, naming the system and the builder, when the area builders
+/// cannot be ordered (`area_builds::ordered`).
+pub fn install(systems: &'static [crate::systems::SystemCrate]) {
+    crate::systems::install(
+        systems,
+        &[
+            crate::rain::AREA_BUILDER,
+            crate::rain_runoff::AREA_BUILDER,
+            crate::fitted_lights::AREA_BUILDER,
+            crate::fog_beams::AREA_BUILDER,
+        ],
+    );
 }
 
 pub struct RunOptions {

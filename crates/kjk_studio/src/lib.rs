@@ -193,13 +193,12 @@ fn attach_console() {
 /// Runs kjk Studio with the program's command line and the rendering
 /// systems in crates of their own that the program `kjk-studio` hands in
 /// (`kjk_game::systems`), and returns its exit code.
-pub fn run(systems: &'static [kjk_game::systems::System]) -> ExitCode {
-    kjk_game::systems::install(systems);
+pub fn run(systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
+    // The rendering systems and what rendering builds from an area while
+    // it loads, before Studio loads its first.
+    runtime::install(systems);
     // Register the built-in stage plugins so sim worlds build without an unset plugin error.
     sim::set_default_stage_plugins(combat_builtin::stage_plugins());
-    // What rendering builds from an area while it loads, before Studio
-    // loads its first.
-    runtime::register_area_builders();
     // The game reads this stamp for crash reports and run manifests (`build.rs`).
     kjk_game::set_build_stamp(kjk_game::BuildStamp {
         version: env!("KJK_VERSION"),

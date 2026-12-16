@@ -306,11 +306,18 @@ impl SystemShader {
         shader(source, self.file)
     }
 
-    /// Puts the shader (`shader`) in `app`'s shaders under `handle`.
-    pub fn load(&self, app: &mut App, handle: &Handle<Shader>) {
+    /// The shader's handle, fixed by its file name. A material of the
+    /// system names its shader with it (`ShaderRef::Handle`).
+    pub fn handle(&self) -> Handle<Shader> {
+        Handle::Uuid(module_uuid(self.file), std::marker::PhantomData)
+    }
+
+    /// Puts the shader (`shader`) in `app`'s shaders under its handle
+    /// (`systems::add` does, for every installed system).
+    pub fn load(&self, app: &mut App) {
         app.world_mut()
             .resource_mut::<Assets<Shader>>()
-            .insert(handle.id(), self.shader())
+            .insert(self.handle().id(), self.shader())
             .expect("an internal asset's handle is never removed");
     }
 
@@ -1169,6 +1176,82 @@ pub fn spare_slots_named() -> Vec<String> {
             (!found.is_empty()).then(|| format!("{file} names {}", found.join(", ")))
         })
         .collect()
+}
+
+/// The shader files in the source folders of the installed rendering
+/// systems (`SystemCrate::shaders`) that are not WESL, or that their
+/// system does not list.
+#[cfg(feature = "probes")]
+fn unlisted_system_shaders() -> Vec<String> {
+    let mut found = Vec::new();
+    for system in crate::systems::installed() {
+        let folders: std::collections::BTreeSet<&Path> = system
+            .shaders
+            .iter()
+            .filter_map(|shader| Path::new(shader.path).parent())
+            .collect();
+        for folder in folders {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            for name in entries
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+            {
+                if name.ends_with(".wgsl") {
+                    found.push(format!("{}: {name} still WGSL", system.name));
+                } else if name.ends_with(".wesl")
+                    && system.shaders.iter().all(|shader| shader.file != name)
+                {
+                    found.push(format!("{}: {name} not in its shaders", system.name));
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The probes of the shaders of the installed rendering systems in crates
+/// of their own (`kjk sim probes`, group "system shaders"): the checks of
+/// "shader bounds" that apply to a shader outside this crate.
+#[cfg(feature = "probes")]
+pub fn system_probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    let shaders: Vec<(&str, &str)> = crate::systems::installed()
+        .iter()
+        .flat_map(|system| system.shaders)
+        .map(|shader| (shader.file, shader.source))
+        .collect();
+    let listed = |found: Vec<String>| {
+        let detail = if found.is_empty() {
+            format!("none in {} shaders", shaders.len())
+        } else {
+            found.join("; ")
+        };
+        check(found.is_empty(), detail)
+    };
+    let spare: Vec<String> = shaders
+        .iter()
+        .filter_map(|&(file, source)| {
+            let found = spare_slots_in(file, source);
+            (!found.is_empty()).then(|| format!("{file} names {}", found.join(", ")))
+        })
+        .collect();
+    vec![
+        (
+            "every loop whose count is read from a buffer is clamped",
+            listed(unclamped_loops_in(shaders.iter().copied())),
+        ),
+        (
+            "every shader is a listed WESL file",
+            listed(unlisted_system_shaders()),
+        ),
+        (
+            "no shader names a spare slot of the look-dev build",
+            listed(spare),
+        ),
+    ]
 }
 
 /// The probes of the shaders' source (`kjk sim probes`, group "shader

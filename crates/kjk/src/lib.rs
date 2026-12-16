@@ -1247,7 +1247,7 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
     init_build_stamp();
     sim::set_default_stage_plugins(builtin_stage_plugins());
-    kjk_game::runtime::register_area_builders();
+    kjk_game::runtime::install(&[]);
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
         .map(String::from)
@@ -1269,7 +1269,7 @@ pub fn verify_profile_handlers(
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
     sim::set_default_stage_plugins(builtin_stage_plugins());
-    kjk_game::runtime::register_area_builders();
+    kjk_game::runtime::install(&[]);
     let play_res = play::bodies("", "").and_then(|bodies| {
         let options = play::Options {
             aim: None,
@@ -1398,11 +1398,10 @@ fn init_build_stamp() {
 /// Parses the command line and runs what it asks for, with the rendering
 /// systems in crates of their own that the program `kjk` hands in
 /// (`kjk_game::systems`).
-pub fn run(systems: &'static [kjk_game::systems::System]) -> ExitCode {
-    kjk_game::systems::install(systems);
+pub fn run(systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
+    kjk_game::runtime::install(systems);
     init_build_stamp();
     sim::set_default_stage_plugins(builtin_stage_plugins());
-    kjk_game::runtime::register_area_builders();
     launch_times::start();
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
