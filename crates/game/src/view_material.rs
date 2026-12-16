@@ -18,4 +18,8 @@ pub trait ViewMaterial: Material {
 
     /// Multiplies the material's texture by `tint` from now on.
     fn set_tint(&mut self, tint: Vec4);
+
+    /// A copy of the material that its tint's alpha can fade: drawn
+    /// blended if the material is opaque.
+    fn fadeable(&self) -> Self;
 }

@@ -428,7 +428,11 @@ pub fn run(options: RunOptions) -> AppExit {
             (crate::power_fx::PowerFxPlugin, crate::blasts::BlastsPlugin),
             crate::force_view::ForceViewPlugin,
             crate::lifecycle_view::LifecycleViewPlugin,
-            crate::fade_view::FadeViewPlugin::<crate::material::OdysseyMaterial>::default(),
+            (
+                crate::fade_view::FadeViewPlugin::<crate::material::OdysseyMaterial>::default(),
+                crate::going_view::GoingViewPlugin::<crate::material::OdysseyMaterial>::default(),
+                crate::camera_tune::BodyFadePlugin::<crate::material::OdysseyMaterial>::default(),
+            ),
             crate::video_effect::VideoEffectPlugin,
             crate::hud::HudPlugin::<crate::material::OdysseyMaterial>::default(),
             flow,

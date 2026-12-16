@@ -32,10 +32,31 @@ use sim::module::ObjectKind;
 
 use crate::cast::BodyRoots;
 use crate::made::Made;
-use crate::material::OdysseyMaterial;
 use crate::scene::{SceneContent, SceneModel};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
-use crate::surface::Surface;
+use crate::view_material::ViewMaterial;
+
+/// The fade of what is going, drawn with the material `M` (`fade`).
+pub struct GoingViewPlugin<M>(std::marker::PhantomData<fn() -> M>);
+
+impl<M> Default for GoingViewPlugin<M> {
+    fn default() -> Self {
+        GoingViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<M: ViewMaterial> Plugin for GoingViewPlugin<M> {
+    fn build(&self, app: &mut App) {
+        // A body going faded once its meshes stand.
+        app.add_systems(
+            PostUpdate,
+            fade::<M>
+                .run_if(resource_exists::<crate::play_view::View>)
+                .after(crate::play_view::Drawn)
+                .after(crate::severing::Severed),
+        );
+    }
+}
 
 /// How long a dead body lies drawn once the sim has taken it (sim ms), and
 /// how long it then fades.
@@ -49,7 +70,7 @@ pub const MOST_LYING: usize = 10;
 /// left lying, longest lying first.
 #[derive(Resource, Default)]
 pub struct Fading {
-    meshes: BTreeMap<SimId, Vec<(Handle<OdysseyMaterial>, f32)>>,
+    meshes: BTreeMap<SimId, Vec<(UntypedHandle, f32)>>,
     generation: u32,
     placed_seen: BTreeSet<u32>,
     placed_hidden: BTreeSet<u32>,
@@ -146,18 +167,15 @@ pub fn lies_on(level: &sim::Level, facts: Option<&sim::module::ObjectData>) -> b
 /// (the dead taken away whole, those done lying faded), and the module's
 /// placeables gone hidden.
 #[allow(clippy::too_many_arguments)]
-pub fn fade(
+pub fn fade<M: ViewMaterial>(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     scene: Res<SceneContent>,
     (roots, made): (Res<BodyRoots>, Option<Res<Made>>),
     scene_models: Query<(Entity, &SceneModel)>,
     children: Query<&Children>,
-    (mut meshes, mut visibility): (
-        Query<&mut MeshMaterial3d<OdysseyMaterial>>,
-        Query<&mut Visibility>,
-    ),
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    (mut meshes, mut visibility): (Query<&mut MeshMaterial3d<M>>, Query<&mut Visibility>),
+    mut materials: ResMut<Assets<M>>,
     mut fading: ResMut<Fading>,
 ) {
     let snapshot = presented.0.current();
@@ -241,8 +259,9 @@ pub fn fade(
             vacant.insert(own);
         }
         for (handle, was) in fading.meshes.get(&id).into_iter().flatten() {
-            if let Some(mut material) = materials.get_mut(handle) {
-                material.params.tint.w = was * alpha;
+            if let Some(mut material) = materials.get_mut(handle.id().typed::<M>()) {
+                let tint = material.tint();
+                material.set_tint(tint.with_w(was * alpha));
             }
         }
     }
@@ -369,34 +388,25 @@ impl Fading {
     }
 }
 
-/// A copy of `material` that can be faded: an opaque surface blended.
-pub(crate) fn blended(material: &OdysseyMaterial) -> OdysseyMaterial {
-    let mut faded = material.clone();
-    if faded.surface.is_opaque() {
-        faded.surface = Surface::Blend;
-    }
-    faded
-}
-
 /// `root`'s meshes each given a blended copy of its material: the copies,
 /// with the alpha each had.
-fn own_materials(
+fn own_materials<M: ViewMaterial>(
     root: Entity,
     children: &Query<&Children>,
-    meshes: &mut Query<&mut MeshMaterial3d<OdysseyMaterial>>,
-    materials: &mut Assets<OdysseyMaterial>,
-) -> Vec<(Handle<OdysseyMaterial>, f32)> {
+    meshes: &mut Query<&mut MeshMaterial3d<M>>,
+    materials: &mut Assets<M>,
+) -> Vec<(UntypedHandle, f32)> {
     let mut own = Vec::new();
     for entity in children.iter_descendants(root) {
         let Ok(mut handle) = meshes.get_mut(entity) else {
             continue;
         };
-        let Some(faded) = materials.get(&handle.0).map(blended) else {
+        let Some(faded) = materials.get(&handle.0).map(M::fadeable) else {
             continue;
         };
-        let was = faded.params.tint.w;
+        let was = faded.tint().w;
         handle.0 = materials.add(faded);
-        own.push((handle.0.clone(), was));
+        own.push((handle.0.clone().untyped(), was));
     }
     own
 }

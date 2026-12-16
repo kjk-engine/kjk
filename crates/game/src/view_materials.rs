@@ -39,4 +39,12 @@ impl ViewMaterial for OdysseyMaterial {
     fn set_tint(&mut self, tint: Vec4) {
         self.params.tint = tint;
     }
+
+    fn fadeable(&self) -> Self {
+        let mut faded = self.clone();
+        if faded.surface.is_opaque() {
+            faded.surface = Surface::Blend;
+        }
+        faded
+    }
 }

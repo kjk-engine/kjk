@@ -130,7 +130,10 @@ impl Plugin for ScenePlugin {
                 crate::rt_gi::RtGiPlugin,
                 crate::rt_direct::RtDirectPlugin,
                 crate::fixed_bounds::FixedBoundsPlugin,
-                crate::loose_view::LooseViewPlugin,
+                (
+                    crate::loose_view::LooseViewPlugin::<OdysseyMaterial>::default(),
+                    crate::loose_sim::LooseSimPlugin,
+                ),
                 crate::entity_cull::EntityCullPlugin,
             ))
             .add_plugins((

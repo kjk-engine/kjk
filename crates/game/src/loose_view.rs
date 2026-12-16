@@ -35,9 +35,9 @@ use console::{CameraRequest, DumpDue, DumpFacts};
 use ragdoll::{Group, Solid, Template};
 
 use crate::lifecycle_view::SceneCamera;
-use crate::material::OdysseyMaterial;
 use crate::scene::{FlyCamera, SceneContent, SceneModel, camera_transform, game_to_bevy, to_mat4};
 use crate::sim_blades::Quads;
+use crate::view_material::ViewMaterial;
 use console::CameraPose;
 
 /// What a viewer draws over the first model of its scene.
@@ -383,13 +383,13 @@ fn garment_marks(
 }
 
 /// The body's surfaces drawn faint, once its meshes exist.
-fn ghost(
+fn ghost<M: ViewMaterial>(
     mut commands: Commands,
     scene: Option<Res<SceneContent>>,
     bodies: Query<(Entity, &SceneModel), Without<Ghosted>>,
     children: Query<&Children>,
-    mut meshes: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut meshes: Query<&mut MeshMaterial3d<M>>,
+    mut materials: ResMut<Assets<M>>,
 ) {
     let Some(alpha) = scene.and_then(|scene| scene.0.loose.as_ref()?.ghost) else {
         return;
@@ -402,11 +402,11 @@ fn ghost(
             let Ok(mut worn) = meshes.get_mut(descendant) else {
                 continue;
             };
-            let Some(mut copy) = materials.get(&worn.0).map(crate::going_view::blended) else {
+            let Some(mut copy) = materials.get(&worn.0).map(M::fadeable) else {
                 continue;
             };
-            copy.params.tint.w *= alpha;
-            copy.params.tint *= Vec4::new(BRIGHTEN, BRIGHTEN, BRIGHTEN, 1.0);
+            let tint = copy.tint() * Vec4::new(BRIGHTEN, BRIGHTEN, BRIGHTEN, alpha);
+            copy.set_tint(tint);
             worn.0 = materials.add(copy);
         }
         commands.entity(entity).insert(Ghosted);
@@ -660,15 +660,28 @@ pub(crate) fn orbit(
     }
 }
 
-pub struct LooseViewPlugin;
+pub struct LooseViewPlugin<M>(std::marker::PhantomData<fn() -> M>);
 
-impl Plugin for LooseViewPlugin {
+impl<M> Default for LooseViewPlugin<M> {
+    fn default() -> Self {
+        LooseViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<M: ViewMaterial> Plugin for LooseViewPlugin<M> {
     fn build(&self, app: &mut App) {
-        app.add_plugins(crate::loose_sim::LooseSimPlugin);
         app.init_resource::<Overlay>().add_systems(
             PostUpdate,
-            (start, ghost, draw)
+            (start, ghost::<M>, draw)
                 .chain()
+                .after(TransformSystems::Propagate),
+        )
+        // With the robes' draping (`loose_parts`), wherever robes are in play.
+        .add_systems(
+            PostUpdate,
+            debug_overlay::<M>
+                .run_if(resource_exists::<crate::loose_parts::DebugView>)
+                .in_set(crate::loose_parts::Draped)
                 .after(TransformSystems::Propagate),
         );
     }
@@ -700,7 +713,7 @@ pub(crate) fn overlaid() -> bool {
 /// cyan mark on the target. `KJK_LOOSE_OVERLAY` draws it, and
 /// `KJK_LOOSE_GHOST=0.5` fades the body to half.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn debug_overlay(
+pub(crate) fn debug_overlay<M: ViewMaterial>(
     mut commands: Commands,
     debug: Res<crate::loose_parts::DebugView>,
     cameras: Query<&GlobalTransform, SceneCamera>,
@@ -709,8 +722,8 @@ pub(crate) fn debug_overlay(
     mut was_empty: Local<bool>,
     mut ghosted: Local<Option<Entity>>,
     children: Query<&Children>,
-    mut worn: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
-    mut odyssey: ResMut<Assets<OdysseyMaterial>>,
+    mut worn: Query<&mut MeshMaterial3d<M>>,
+    mut odyssey: ResMut<Assets<M>>,
 ) {
     if !overlaid() {
         return;
@@ -723,10 +736,11 @@ pub(crate) fn debug_overlay(
             let Ok(mut material) = worn.get_mut(descendant) else {
                 continue;
             };
-            let Some(mut copy) = odyssey.get(&material.0).map(crate::going_view::blended) else {
+            let Some(mut copy) = odyssey.get(&material.0).map(M::fadeable) else {
                 continue;
             };
-            copy.params.tint.w *= alpha;
+            let tint = copy.tint();
+            copy.set_tint(tint.with_w(tint.w * alpha));
             material.0 = odyssey.add(copy);
             any = true;
         }

@@ -991,7 +991,7 @@ impl Plugin for LoosePartsPlugin {
             .init_resource::<ClothPhysics>()
             .add_systems(
                 PostUpdate,
-                (crate::loose_view::debug_overlay, drape::drape, comb::comb)
+                (drape::drape, comb::comb)
                     .in_set(Draped)
                     .after(bevy::transform::TransformSystems::Propagate),
             )

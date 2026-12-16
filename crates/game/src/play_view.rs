@@ -1039,14 +1039,13 @@ impl Plugin for PlayViewPlugin {
             )
             .add_systems(
                 PostUpdate,
-                // A mine's dome tinted, a stealthed character's look, a
-                // hologram's look and a body going faded once their meshes
-                // stand.
+                // A mine's dome tinted, a stealthed character's look and a
+                // hologram's look once their meshes stand. A body going is
+                // faded at the same point (`going_view::GoingViewPlugin`).
                 (
                     crate::made::light_mines,
                     crate::stealth_view::cloaks,
                     crate::holo_view::draw,
-                    crate::going_view::fade,
                 )
                     .run_if(resource_exists::<View>)
                     .after(Drawn)
