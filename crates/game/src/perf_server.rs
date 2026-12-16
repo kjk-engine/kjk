@@ -82,7 +82,7 @@ const PIPELINE_LIMIT: Duration = Duration::from_secs(300);
 /// The fewest frames after start-up before the first job.
 const WARM_FRAMES: u32 = 240;
 
-pub(crate) struct PerfServerPlugin;
+pub struct PerfServerPlugin;
 
 impl Plugin for PerfServerPlugin {
     fn build(&self, app: &mut App) {

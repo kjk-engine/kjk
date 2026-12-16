@@ -215,9 +215,9 @@ pub(crate) fn grip_pair(red: u8) -> [(f32, f32, [u8; 3], &'static str); 2] {
 /// The effects' files, read from JA's.
 pub struct Setup {
     /// Lightning at levels 1 and 2, and at 3.
-    pub(crate) lightning: [fx::Effect; 2],
-    pub(crate) textures: BTreeMap<String, asset_odyssey::texture::TextureIr>,
-    pub(crate) blends: BTreeMap<String, EffectBlend>,
+    pub lightning: [fx::Effect; 2],
+    pub textures: BTreeMap<String, asset_odyssey::texture::TextureIr>,
+    pub blends: BTreeMap<String, EffectBlend>,
 }
 
 /// Reads the powers' effects; what is missing goes to the notes.
@@ -258,4 +258,4 @@ pub fn install(app: &mut bevy::prelude::World, setup: Setup) {
 
 /// The setup until the first frame builds the meshes.
 #[derive(bevy::prelude::Resource)]
-pub(crate) struct Pending(pub(crate) Option<Setup>);
+pub struct Pending(pub Option<Setup>);

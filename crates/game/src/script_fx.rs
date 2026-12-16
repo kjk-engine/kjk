@@ -451,16 +451,16 @@ impl Row {
 
 /// What a model's read gave: it and its textures, or nothing where the
 /// install lacks it.
-pub(crate) type Read = Option<(Arc<Model>, Arc<BTreeMap<String, TextureIr>>)>;
+pub type Read = Option<(Arc<Model>, Arc<BTreeMap<String, TextureIr>>)>;
 
-pub(crate) enum Loaded<T> {
+pub enum Loaded<T> {
     Loading(Task<T>),
     Ready(T),
 }
 
 impl<T> Loaded<T> {
     /// Ready once its task is done.
-    pub(crate) fn poll(&mut self) -> Option<&T> {
+    pub fn poll(&mut self) -> Option<&T> {
         if let Loaded::Loading(task) = self
             && let Some(done) = block_on(poll_once(task))
         {

@@ -36,18 +36,18 @@ pub struct RtGiEnabled;
 
 /// System set grouping `legacy_blend` pass execution before `heat_haze` gives back.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct LegacyBlendDrawn;
+pub struct LegacyBlendDrawn;
 
 /// Marks a single-sample linear HDR scene camera that routes legacy
 /// non-depth-writing transparents through the two-texture composite pass.
 #[derive(Component, ExtractComponent, Clone, Copy)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct LinearLegacyBlend;
+pub struct LinearLegacyBlend;
 
 /// Optional tight local-space bounds for dynamic `NoFrustumCulling` meshes
 /// (`QuadList`, particle sprays, saber trails).
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum DynamicLegacyBounds {
+pub enum DynamicLegacyBounds {
     /// Bounds are not tracked; conservatively treat as full viewport.
     #[default]
     Unbounded,
@@ -58,9 +58,7 @@ pub(crate) enum DynamicLegacyBounds {
 }
 
 /// Computes an `Aabb` enclosing `positions`, or `None` when empty.
-pub(crate) fn aabb_from_positions(
-    positions: &[[f32; 3]],
-) -> Option<bevy::camera::primitives::Aabb> {
+pub fn aabb_from_positions(positions: &[[f32; 3]]) -> Option<bevy::camera::primitives::Aabb> {
     let first = *positions.first()?;
     let mut low = Vec3::from_array(first);
     let mut high = low;
@@ -76,7 +74,7 @@ pub(crate) fn aabb_from_positions(
 /// frame. The distortions drawn after the transparent pass (`heat_haze`)
 /// come after them, as they came after the particles before.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ParticlesDrawn;
+pub struct ParticlesDrawn;
 
 /// Exact render-resolution coverage mask (`R8Unorm`, `ViewTarget` extent) of
 /// legacy non-depth-writing transparents drawn this frame, published for
@@ -85,7 +83,7 @@ pub(crate) struct ParticlesDrawn;
 /// Absent for a view on frames where no legacy transparents were drawn, so
 /// callers fall back to a zero mask at zero bandwidth cost.
 #[derive(Resource, Default)]
-pub(crate) struct LegacyTransparencyMasks(
+pub struct LegacyTransparencyMasks(
     std::sync::Mutex<
         std::collections::HashMap<
             bevy::render::view::RetainedViewEntity,
@@ -95,14 +93,14 @@ pub(crate) struct LegacyTransparencyMasks(
 );
 
 impl LegacyTransparencyMasks {
-    pub(crate) fn clear_view(&self, key: bevy::render::view::RetainedViewEntity) {
+    pub fn clear_view(&self, key: bevy::render::view::RetainedViewEntity) {
         self.0
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .remove(&key);
     }
 
-    pub(crate) fn set_view(
+    pub fn set_view(
         &self,
         key: bevy::render::view::RetainedViewEntity,
         tex: bevy::render::render_resource::Texture,

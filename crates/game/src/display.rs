@@ -348,7 +348,7 @@ const RESTING_CEILING: u32 = 60;
 
 /// Whether the safety ceilings are switched off (`KJK_UNCAPPED=1`). The
 /// benchmark sets it, because it measures how fast the game can draw.
-pub(crate) fn uncapped() -> bool {
+pub fn uncapped() -> bool {
     std::env::var("KJK_UNCAPPED").is_ok_and(|value| value == "1")
 }
 
@@ -1770,7 +1770,7 @@ fn vignette_fades() -> Result<String, String> {
 
 /// The game's window as it is first made. The player cannot drag it smaller
 /// than `crate::display::SMALLEST_WINDOW`.
-pub(crate) fn game_window() -> Window {
+pub fn game_window() -> Window {
     Window {
         title: "kjk".into(),
         resize_constraints: crate::display::window_limits(),

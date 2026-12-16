@@ -2029,7 +2029,7 @@ struct Pulled {
 }
 
 /// The quads a pulled spray's list and mesh first hold (`Pulled`).
-pub(crate) const FIRST_QUADS: usize = 16;
+pub const FIRST_QUADS: usize = 16;
 
 /// A spray's particles laid out (`Spray::build`): a mesh made anew, or its
 /// list's bytes.
@@ -2038,7 +2038,7 @@ pub enum Laid {
     Pulled(Vec<u8>),
 }
 
-pub(crate) fn list_bytes(
+pub fn list_bytes(
     mut bytes: Vec<u8>,
     positions: &[[f32; 3]],
     uvs: &[[f32; 2]],
@@ -2057,7 +2057,7 @@ pub(crate) fn list_bytes(
 }
 
 /// `quads` quads of nothing, as a pulled spray's mesh (`Pulled`).
-pub(crate) fn blank_quads(quads: usize) -> Mesh {
+pub fn blank_quads(quads: usize) -> Mesh {
     let vertices = quads * 4;
     crate::scene::coloured_quads(
         vec![[0.0; 3]; vertices],
@@ -2067,14 +2067,14 @@ pub(crate) fn blank_quads(quads: usize) -> Mesh {
 }
 
 /// `bytes` as a pulled spray's list: moved to the GPU, not kept.
-pub(crate) fn particle_list(bytes: Vec<u8>) -> ShaderBuffer {
+pub fn particle_list(bytes: Vec<u8>) -> ShaderBuffer {
     ShaderBuffer::new(bytes, bevy::asset::RenderAssetUsages::RENDER_WORLD)
 }
 
 /// The node of `ir`'s emitter `name` (lowercase): the emitter's own, not
 /// another node of its name (`fx_rain`'s emitter shares the model's name
 /// with the root above it).
-pub(crate) fn emitter_node(ir: &ModelIr, name: &str) -> Option<usize> {
+pub fn emitter_node(ir: &ModelIr, name: &str) -> Option<usize> {
     ir.emitters
         .iter()
         .find(|emitter| emitter.name == name)

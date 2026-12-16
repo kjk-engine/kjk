@@ -235,7 +235,7 @@ impl Spawned {
 /// area's light, `model_spawn::SpawnModels::spawner`), the heat hazes'
 /// materials, the textures read, whether the scene is lit, the root to spawn
 /// under, and the emitters' seeds, drawn on.
-pub(crate) struct Spawning<'a, 'w, 's> {
+pub struct Spawning<'a, 'w, 's> {
     pub spawner: Box<dyn SpawnModel + 'a>,
     pub hazes: &'a mut Assets<HeatHazeMaterial>,
     pub textures: &'a BTreeMap<String, TextureIr>,

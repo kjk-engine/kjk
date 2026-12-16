@@ -67,7 +67,7 @@ pub(crate) fn wanted() -> bool {
     std::env::var("KJK_PASS_TIMES").is_ok_and(|value| value == "1")
 }
 
-pub(crate) struct PassTimesPlugin;
+pub struct PassTimesPlugin;
 
 impl Plugin for PassTimesPlugin {
     fn build(&self, app: &mut App) {
@@ -131,7 +131,7 @@ impl Plugin for PassTimesPlugin {
 
 /// The render world's pass timer. A pass asks it for timestamp pairs.
 #[derive(Resource)]
-pub(crate) struct PassTimes(Mutex<Inner>);
+pub struct PassTimes(Mutex<Inner>);
 
 impl Drop for PassTimes {
     fn drop(&mut self) {
@@ -153,7 +153,7 @@ impl Drop for PassTimes {
 /// Where a pass writes its timestamps: the query set, the index of its
 /// first query, and how many pairs it has from there. The query before the
 /// first is the tie pass's (`PassTimes::tie`).
-pub(crate) struct Pairs {
+pub struct Pairs {
     pub set: wgpu::QuerySet,
     pub first: u32,
     #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
@@ -175,7 +175,7 @@ struct Tie {
 
 impl Pairs {
     /// The timestamp writes of a compute pass, for the pair `pair`.
-    pub(crate) fn compute(&self, pair: u32) -> wgpu::ComputePassTimestampWrites<'_> {
+    pub fn compute(&self, pair: u32) -> wgpu::ComputePassTimestampWrites<'_> {
         wgpu::ComputePassTimestampWrites {
             query_set: &self.set,
             beginning_of_pass_write_index: Some(self.first + pair * 2),
@@ -184,7 +184,7 @@ impl Pairs {
     }
 
     /// The timestamp writes of a render pass, for the pair `pair`.
-    pub(crate) fn render(&self, pair: u32) -> wgpu::RenderPassTimestampWrites<'_> {
+    pub fn render(&self, pair: u32) -> wgpu::RenderPassTimestampWrites<'_> {
         wgpu::RenderPassTimestampWrites {
             query_set: &self.set,
             beginning_of_pass_write_index: Some(self.first + pair * 2),
@@ -240,7 +240,7 @@ struct Totals {
 impl PassTimes {
     /// Timestamp pairs for `count` passes of the pass named `name` this
     /// frame, or `None` when the frame has no room or is not timed.
-    pub(crate) fn pairs(&self, name: &'static str, count: u32) -> Option<Pairs> {
+    pub fn pairs(&self, name: &'static str, count: u32) -> Option<Pairs> {
         let mut inner = self.0.lock().ok()?;
         let index = inner.current?;
         let set = inner.set.clone();
@@ -262,7 +262,7 @@ impl PassTimes {
 
     /// Records the tie pass of `pairs`: one thread that reads a texel of
     /// `input`, which ends once `input` is drawn.
-    pub(crate) fn tie(
+    pub fn tie(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         input: &wgpu::TextureView,

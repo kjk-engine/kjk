@@ -62,7 +62,7 @@ pub struct FlyCamera {
 
 /// A module room's root entity: index into `LoadedScene::rooms`.
 #[derive(Component)]
-pub(crate) struct RoomOf(pub(crate) usize);
+pub struct RoomOf(pub usize);
 
 /// On a mesh that a rendering system draws as part of a room, such as a
 /// room's grass: the room's index in `LoadedScene::rooms`. The room
@@ -104,12 +104,12 @@ pub struct Culling {
     controlled_room: Option<usize>,
     /// What the rooms give a fight's light (its room, the rooms it does
     /// not reach), worked out when the scene is spawned.
-    pub(crate) fight: crate::fight_rooms::FightRooms,
+    pub fight: crate::fight_rooms::FightRooms,
 }
 
 /// Whether two boxes, each its lowest and highest corner, come within
 /// `margin` of each other on every axis.
-pub(crate) fn boxes_meet(
+pub fn boxes_meet(
     (low, high): (Vec3, Vec3),
     (other_low, other_high): (Vec3, Vec3),
     margin: f32,
@@ -121,7 +121,7 @@ pub(crate) fn boxes_meet(
 impl Culling {
     /// The culling of a newly loaded scene: each room's bounds and what the
     /// rooms give a fight's light, and nothing picked yet.
-    pub(crate) fn of_scene(loaded: &LoadedScene) -> Culling {
+    pub fn of_scene(loaded: &LoadedScene) -> Culling {
         let bounds = room_bounds(loaded);
         Culling {
             fight: crate::fight_rooms::FightRooms::new(&loaded.rooms, &bounds),
@@ -134,7 +134,7 @@ impl Culling {
     }
 
     /// Each room's model's corners, lowest and highest; `None` without one.
-    pub(crate) fn bounds(&self) -> &[Option<(Vec3, Vec3)>] {
+    pub fn bounds(&self) -> &[Option<(Vec3, Vec3)>] {
         &self.bounds
     }
 
@@ -153,7 +153,7 @@ impl Culling {
         self.shown.get(room).copied().unwrap_or(true)
     }
 
-    pub(crate) fn shown(&self) -> &[bool] {
+    pub fn shown(&self) -> &[bool] {
         &self.shown
     }
 
@@ -161,7 +161,7 @@ impl Culling {
     /// metres, meet the box from `low` to `high` (game space). A room that
     /// is only seen (a sky) is left out, because its bounds can hold the
     /// whole area. `out` stays empty for a box that meets no room.
-    pub(crate) fn rooms_meeting(
+    pub fn rooms_meeting(
         &self,
         rooms: &[RoomView],
         (low, high): (Vec3, Vec3),
@@ -339,7 +339,7 @@ fn model_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
 }
 
 /// The bounds of each room of `loaded` (game space).
-pub(crate) fn room_bounds(loaded: &crate::viewer::LoadedScene) -> Vec<Option<(Vec3, Vec3)>> {
+pub fn room_bounds(loaded: &crate::viewer::LoadedScene) -> Vec<Option<(Vec3, Vec3)>> {
     (loaded.rooms.iter())
         .map(|room| {
             room.model
@@ -383,18 +383,18 @@ pub fn local_triangles(ir: &asset_odyssey::model::ModelIr) -> Vec<[Vec3; 3]> {
 /// The room the controlled character stands in (`room_at` under its
 /// feet), found each frame; `None` off every floor.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct ControlledRoom(pub Option<usize>);
+pub struct ControlledRoom(pub Option<usize>);
 
 /// Where the controlled character stands (game space, metres): its feet
 /// as the sim presents them, else (the viewers, no sim) on the floor
 /// under the camera (the eye height under it off every floor).
 #[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
-pub(crate) struct ControlledAt(pub Option<Vec3>);
+pub struct ControlledAt(pub Option<Vec3>);
 
 /// What a scene spawned at its top level: despawned (with everything
 /// under it) when the next scene replaces it.
 #[derive(Component)]
-pub(crate) struct SceneEntity;
+pub struct SceneEntity;
 
 /// The scene's root, game space (metres, +Z up) turned to Bevy's: models
 /// placed in the world hang from it.
@@ -454,7 +454,7 @@ pub fn placement(placed: &Placed) -> Mat4 {
 /// too: a cut reads it (`severing`), and so do a body's marks
 /// (`body_marks`), a head's too. Every other mesh is kept only where it is
 /// drawn.
-pub(crate) fn mesh_usage(
+pub fn mesh_usage(
     placed: &Placed,
     part: &asset_odyssey::model::MeshIr,
     creature: bool,
@@ -469,7 +469,7 @@ pub(crate) fn mesh_usage(
 /// The pose that frames a lone model: from its front (models face the
 /// game's +Y), a little to the side and above, far enough to fit it.
 /// The game-space box `models`' meshes fill at rest; `None` for none.
-pub(crate) fn bounds(models: &[Placed]) -> Option<(Vec3, Vec3)> {
+pub fn bounds(models: &[Placed]) -> Option<(Vec3, Vec3)> {
     bounds_where(models, |_| true)
 }
 
@@ -498,7 +498,7 @@ pub(crate) fn bounds_where<'a>(
 /// shells, refraction, speed blur, ring distortion and the modern water read
 /// the transmission texture, which Bevy binds only for a camera with
 /// `ScreenSpaceTransmission`.
-pub(crate) fn camera_view() -> impl Bundle {
+pub fn camera_view() -> impl Bundle {
     (
         Camera3d::default(),
         bevy::pbr::ScreenSpaceTransmission::default(),
@@ -550,13 +550,11 @@ pub(crate) fn encoded_view() -> impl Bundle {
 /// `keep_encoded_views` resolves these views to sRGB again after Bevy.
 #[derive(Component, ExtractComponent, Clone, Copy)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct EncodedView;
+pub struct EncodedView;
 
 /// Puts back the sRGB space of every view made by `encoded_view`, after Bevy
 /// resolved it to linear. The clear and the final copy to the window read it.
-pub(crate) fn keep_encoded_views(
-    mut views: Query<&mut ResolvedCompositingSpace, With<EncodedView>>,
-) {
+pub fn keep_encoded_views(mut views: Query<&mut ResolvedCompositingSpace, With<EncodedView>>) {
     for mut space in &mut views {
         if space.0 != Some(CompositingSpace::Srgb) {
             space.0 = Some(CompositingSpace::Srgb);
@@ -660,7 +658,7 @@ type FlyCameraOwners<'w> = (
 /// In walk mode (`walk`) the mouse also looks while the game holds the
 /// cursor, and nothing moves while a screen is open (a bug report's box
 /// takes typing).
-pub(crate) fn fly(
+pub fn fly(
     (time, controls): (Res<Time>, Option<Res<FlyControls>>),
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
@@ -756,12 +754,12 @@ pub(crate) fn fly(
 /// Whether the GPU samples BC formats, so DXT textures upload as their
 /// blocks (set once the render device is up; until then, and without it,
 /// they are decoded to RGBA8).
-pub(crate) static BLOCKS_ON_GPU: AtomicBool = AtomicBool::new(false);
+pub static BLOCKS_ON_GPU: AtomicBool = AtomicBool::new(false);
 
 /// The longest side of a texture the GPU takes, in texels. It is set once
 /// the render device is up. Until then it is wgpu's default limit, which
 /// the GPUs the game runs on meet.
-pub(crate) static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(8192);
+pub static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(8192);
 
 /// The longest side of a texture the GPU takes (`TEXTURE_SIDE`).
 pub(crate) fn texture_side() -> u32 {
@@ -831,7 +829,7 @@ pub fn texture_frames(texture: &TextureIr, images: &mut Assets<Image>) -> Frames
 
 /// A flip-book texture's frames (`proceduretype cycle`), one image each,
 /// and its rate; none for a texture of one frame.
-pub(crate) fn flipbook_images(
+pub fn flipbook_images(
     texture: &TextureIr,
     images: &mut Assets<Image>,
 ) -> Option<(Vec<Handle<Image>>, f32)> {
@@ -859,7 +857,7 @@ fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
 /// TSL's executable plays one (its cycling texture controller), each frame
 /// shows for `1 / fps` seconds, then the next, back to the first after the
 /// last.
-pub(crate) fn flipbook_frame(count: usize, fps: f32, seconds: f32) -> usize {
+pub fn flipbook_frame(count: usize, fps: f32, seconds: f32) -> usize {
     let frames = count as f32;
     let at = (seconds * fps).rem_euclid(frames);
     (at.floor() as usize).min(count.saturating_sub(1))
@@ -938,27 +936,27 @@ pub(crate) fn upload(texture: &TextureIr) -> Image {
 /// Every light in the scene, and the ones the shader gets now (`None`
 /// until the scene's first are picked).
 #[derive(Resource, Default)]
-pub(crate) struct SceneLights {
-    pub(crate) all: Vec<GpuLight>,
+pub struct SceneLights {
+    pub all: Vec<GpuLight>,
     /// The room each of `all` is in (`LoadedScene::rooms`). A placeable's
     /// light is in none.
-    pub(crate) rooms: Vec<Option<usize>>,
+    pub rooms: Vec<Option<usize>>,
     /// The lights of the shader's list now, in its order: their places in
     /// `all`, then past it the carried and fight lights' (`pick_lights`).
-    pub(crate) active: Option<Vec<usize>>,
+    pub active: Option<Vec<usize>>,
 }
 
 /// Lights that move with what carries them (a worn item's light,
 /// `script_fx`), in Bevy world space, as of this frame: candidates beside
 /// the scene's.
 #[derive(Resource, Default, PartialEq)]
-pub(crate) struct CarriedLights(pub Vec<GpuLight>);
+pub struct CarriedLights(pub Vec<GpuLight>);
 
 /// The lights creatures' bodies carry, where their nodes stand and as
 /// their clips key them (`own_fx`), in Bevy world space, as of this frame:
 /// candidates beside the scene's.
 #[derive(Resource, Default, PartialEq)]
-pub(crate) struct BodyLights(pub Vec<GpuLight>);
+pub struct BodyLights(pub Vec<GpuLight>);
 
 /// Where the rooms and placeables are posed by their clips (`own_fx`): after
 /// the play view, before the minigame's view.
@@ -986,13 +984,13 @@ pub struct StagedModels(pub BTreeSet<usize>);
 /// last frame drawn: a fight's lights (`LIGHT_COMBAT`), so a saber tints
 /// the walls and floor about it in its colour.
 #[derive(Resource, Default, PartialEq)]
-pub(crate) struct BladeLights(pub Vec<GpuLight>);
+pub struct BladeLights(pub Vec<GpuLight>);
 
 /// The powers' lights as of this frame (lightning's), in Bevy's space:
 /// candidates beside the scene's (`spawn::pick_lights`), written by the
 /// Force effects' drawing (`force_view`).
 #[derive(Resource, Default, PartialEq)]
-pub(crate) struct ForceLights(pub Vec<GpuLight>);
+pub struct ForceLights(pub Vec<GpuLight>);
 
 /// The images an area's textures were uploaded as, by texture name. Every
 /// creature, placeable, weapon, change of clothes, visual effect and
@@ -1016,21 +1014,21 @@ pub struct SharedImages {
     textures: std::sync::Mutex<BTreeMap<String, std::sync::Weak<TextureIr>>>,
     /// Cut-out images that spawns reserved and a material uses. The
     /// `build_cutouts` system builds them before the frame is drawn.
-    pub(crate) cutout_jobs: std::sync::Mutex<Vec<(Arc<TextureIr>, VariantImages)>>,
+    pub cutout_jobs: std::sync::Mutex<Vec<(Arc<TextureIr>, VariantImages)>>,
     /// The area's look of the maps and its prepared height maps
     /// (`material_maps::AreaMaps::of_area`). Everything spawned in the area
     /// later draws its maps with them too.
-    pub(crate) maps: std::sync::Mutex<crate::material_maps::AreaMaps>,
+    pub maps: std::sync::Mutex<crate::material_maps::AreaMaps>,
     /// The area's look file. Everything spawned in the area later takes its
     /// weather too.
-    pub(crate) look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
+    pub look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
 type ImageKey = (String, u8, u16);
 
 /// A texture's image and, for a flip-book, each frame's image and the rate.
-pub(crate) type VariantImages = (Handle<Image>, Option<(Vec<Handle<Image>>, f32)>);
+pub type VariantImages = (Handle<Image>, Option<(Vec<Handle<Image>>, f32)>);
 
 impl SharedImages {
     /// Puts `texture` in the place of the stock image uploaded as `name`,
@@ -1049,7 +1047,7 @@ impl SharedImages {
 
     /// The stock (`variant = 0`) image of texture `name`: the one uploaded before when it is
     /// still loaded, else `texture` uploaded now.
-    pub(crate) fn image(
+    pub fn image(
         &self,
         name: &str,
         texture: &TextureIr,
@@ -1060,7 +1058,7 @@ impl SharedImages {
 
     /// The image of texture `name` in `variant`. It is the image uploaded before when that one
     /// is still loaded. Otherwise `build` makes the texture and it is uploaded now.
-    pub(crate) fn image_variant<'a>(
+    pub fn image_variant<'a>(
         &self,
         name: &str,
         variant: u8,
@@ -1094,7 +1092,7 @@ impl SharedImages {
 
     /// One shared copy of the stock texture `name`. Every material that keeps it holds the same
     /// copy, and the copy goes when the last of them does.
-    pub(crate) fn texture(&self, name: &str, texture: &TextureIr) -> Arc<TextureIr> {
+    pub fn texture(&self, name: &str, texture: &TextureIr) -> Arc<TextureIr> {
         let mut known = self
             .textures
             .lock()
@@ -1107,7 +1105,7 @@ impl SharedImages {
         kept
     }
 
-    pub(crate) fn queue_cutout(&self, texture: Arc<TextureIr>, handles: VariantImages) {
+    pub fn queue_cutout(&self, texture: Arc<TextureIr>, handles: VariantImages) {
         self.cutout_jobs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1125,7 +1123,7 @@ fn flipbook_rate(texture: &TextureIr) -> Option<(usize, f32)> {
 /// The images of texture `name` in `variant`, and of its flip-book frames.
 /// Each one still loaded in `shared` is taken from there. Each other one is
 /// only reserved, and the second value is true. `fill_variant` builds those.
-pub(crate) fn reserve_variant(
+pub fn reserve_variant(
     shared: Option<&SharedImages>,
     (name, texture): (&str, &TextureIr),
     variant: u8,
@@ -1153,7 +1151,7 @@ pub(crate) fn reserve_variant(
 /// Uploads `texture` into each image of `handles` that is not loaded yet.
 /// With `rescale`, the texture's mips are rescaled for cut-outs first
 /// (`rescaled_cutout_ir`). Nothing is rescaled when every image is loaded.
-pub(crate) fn fill_variant(
+pub fn fill_variant(
     texture: &TextureIr,
     rescale: bool,
     (base, frames): &VariantImages,
@@ -1191,7 +1189,7 @@ pub struct RetiredBlades(pub Vec<usize>);
 /// stored so `rolloff` can adjust `ClearColor` between gamma and linear
 /// space when `LightingMode` or `Msaa` changes.
 #[derive(Resource, Default, Clone, Copy, Debug)]
-pub(crate) struct AreaFogColor(pub [f32; 3]);
+pub struct AreaFogColor(pub [f32; 3]);
 
 /// The triangle's height at (x, y), when (x, y) lies over it.
 pub(crate) fn height_at(a: [f32; 3], b: [f32; 3], c: [f32; 3], x: f32, y: f32) -> Option<f32> {
@@ -1210,7 +1208,7 @@ pub(crate) fn height_at(a: [f32; 3], b: [f32; 3], c: [f32; 3], x: f32, y: f32) -
 /// a minimized window. Bevy then leaves those cameras out of the frame's
 /// drawing, and the game's own systems read their size as 0 by 0. When the
 /// frame is sized again, every such camera is sized from its image again.
-pub(crate) fn minimized_frame(
+pub fn minimized_frame(
     minimized: Option<Res<console::FrameMinimized>>,
     target: Option<Res<console::CaptureTarget>>,
     mut cameras: Query<(&mut Camera, &RenderTarget, &mut Projection)>,
@@ -1264,7 +1262,7 @@ pub struct Unbound {
 /// A clip's tracks matched to `ir`'s nodes (by name, animated nodes at or
 /// under the clip's root, as reone); `None` for a clip that keys none of
 /// them. A clip of length 0 is a pose.
-pub(crate) fn unbound(
+pub fn unbound(
     ir: &asset_odyssey::model::ModelIr,
     clip: &std::sync::Arc<asset_odyssey::anim::AnimationIr>,
 ) -> Option<Unbound> {
@@ -1292,7 +1290,7 @@ pub(crate) fn unbound(
 
 impl Unbound {
     /// Its tracks bound to the spawned model's node entities.
-    pub(crate) fn bind(&self, nodes: &[Entity]) -> Option<Animator> {
+    pub fn bind(&self, nodes: &[Entity]) -> Option<Animator> {
         let bindings: Vec<(Entity, Vec3, Quat, usize)> = self
             .tracks
             .iter()
@@ -1309,7 +1307,7 @@ impl Unbound {
 }
 
 /// Binds a clip that lasts a while to a model's nodes (`unbound`).
-pub(crate) fn animator(
+pub fn animator(
     placed: &Placed,
     clip: &std::sync::Arc<asset_odyssey::anim::AnimationIr>,
     nodes: &[Entity],
@@ -1322,7 +1320,7 @@ pub(crate) fn animator(
 
 /// A clip's pose, as reone computes it: position = rest + scale × key, the
 /// orientation the key's; nodes without a key keep their rest pose.
-pub(crate) fn animate(
+pub fn animate(
     time: Res<Time>,
     held: Res<AnimationTime>,
     slow: Option<Res<crate::loose_view::Slow>>,
@@ -1391,7 +1389,7 @@ impl Animator {
     }
 
     /// Poses the bound nodes as the clip has them `at` seconds in.
-    pub(crate) fn pose(&self, at: f32, transforms: &mut impl Transforms) {
+    pub fn pose(&self, at: f32, transforms: &mut impl Transforms) {
         for &(entity, rest_t, rest_r, track) in &self.bindings {
             let (translation, rotation) = self.local(at, (rest_t, rest_r, track));
             transforms.set(entity, |now| Transform {
@@ -1515,7 +1513,7 @@ pub struct LiveBlade {
 }
 
 /// Seconds into a repeating period (the time itself when there is none).
-pub(crate) fn within(seconds: f32, period: f32) -> f32 {
+pub fn within(seconds: f32, period: f32) -> f32 {
     if period > 0.0 {
         seconds % period
     } else {
@@ -1534,7 +1532,7 @@ pub fn level_mesh(part: &asset_odyssey::model::MeshIr) -> Mesh {
 /// lightmap's UVs when `lightmapped`; every triangle, or only `piece`'s
 /// (corner indices into `part.positions`), its vertices numbered anew so
 /// the mesh's bounds are the piece's.
-pub(crate) fn odyssey_mesh(
+pub fn odyssey_mesh(
     part: &asset_odyssey::model::MeshIr,
     usage: RenderAssetUsages,
     lightmapped: bool,
@@ -1593,7 +1591,7 @@ pub(crate) fn odyssey_mesh(
 /// indices in their order: a room's light panels, each one apart. One piece
 /// when they all touch, or when there would be more than `MOST_PIECES`
 /// (scattered glints are not worth a draw each).
-pub(crate) fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> {
+pub fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> {
     const MOST_PIECES: usize = 64;
     let triangles = indices.len() / 3;
     let mut parent: Vec<usize> = (0..triangles).collect();
@@ -1629,7 +1627,7 @@ pub(crate) fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec
 
 /// A mesh of quads. An empty one is given a single degenerate quad: Bevy's
 /// mesh allocator logs use-after-free errors for meshes that go empty.
-pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -> Mesh {
+pub fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -> Mesh {
     if positions.is_empty() {
         positions = vec![[0.0; 3]; 4];
         uvs = vec![[0.0; 2]; 4];
@@ -1655,7 +1653,7 @@ pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -
 
 /// `blade_mesh` with vertex colours; never empty: an invisible quad keeps
 /// the mesh allocated.
-pub(crate) fn coloured_quads(
+pub fn coloured_quads(
     mut positions: Vec<[f32; 3]>,
     mut uvs: Vec<[f32; 2]>,
     mut colours: Vec<[f32; 4]>,
@@ -1723,7 +1721,7 @@ pub fn rescaled_cutout_ir(texture: &TextureIr, cut: f32) -> TextureIr {
 
 /// The room whose walkable floor is topmost at (x, y), as reone's elevation
 /// test finds it (a ray cast down from high above; the nearest hit wins).
-pub(crate) fn room_at(rooms: &[RoomView], x: f32, y: f32) -> Option<usize> {
+pub fn room_at(rooms: &[RoomView], x: f32, y: f32) -> Option<usize> {
     floor_at(rooms, x, y).map(|(index, _)| index)
 }
 
@@ -1780,7 +1778,7 @@ fn floor_at_band(
 /// Where the controlled character stands and the room it stands in: its
 /// body's feet in the presented snapshot (the own seat's, seat 0's
 /// without one), else the floor under the camera.
-pub(crate) fn find_controlled(
+pub fn find_controlled(
     scene: Option<Res<SceneContent>>,
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     seat: Option<Res<crate::sim_host::OwnSeat>>,
@@ -1821,7 +1819,7 @@ pub(crate) fn find_controlled(
 /// closed doors (`room_queries`). The frustum culling of each mesh then
 /// draws only those in view.
 #[allow(clippy::type_complexity)]
-pub(crate) fn cull_rooms(
+pub fn cull_rooms(
     scene: Option<Res<SceneContent>>,
     cameras: Query<(Ref<Transform>, &bevy::camera::primitives::Frustum), With<FlyCamera>>,
     mut rooms: Query<(&RoomOf, &mut Visibility)>,
@@ -1957,7 +1955,7 @@ fn show_rooms(rooms: &mut Query<(&RoomOf, &mut Visibility)>, shown: &[bool]) {
 /// Adds `cull_rooms_at_cut` to `app`. It runs after the camera is placed
 /// and the transforms are propagated, and before the rooms' visibility is
 /// propagated to their meshes.
-pub(crate) fn add_cut_culling(app: &mut App) {
+pub fn add_cut_culling(app: &mut App) {
     app.add_systems(
         PostUpdate,
         cull_rooms_at_cut

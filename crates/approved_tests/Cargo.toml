@@ -92,6 +92,7 @@ wasm-encoder = { version = "=0.263.0", optional = true }
 # (timeline_jolt_ceilings, weapon_holdings), never in CI.
 kjk = { path = "../kjk", optional = true }
 game = { workspace = true, optional = true }
+game_render = { workspace = true, optional = true }
 # The grass, a rendering system in a crate of its own (`grass_in_scenes`).
 game_grass = { path = "../game_grass", optional = true }
 game_action_hud = { workspace = true, optional = true }
@@ -111,6 +112,7 @@ rig = [
     "dep:console",
     "kjk/probes",
     "game/probes",
+    "game_render/probes",
     "game_grass/probes",
     "game_action_hud/probes",
     "game_rtwp_hud/probes",

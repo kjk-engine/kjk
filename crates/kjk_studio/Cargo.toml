@@ -29,6 +29,7 @@ fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 fonts.workspace = true
 game.workspace = true
+game_render.workspace = true
 glam.workspace = true
 level_data.workspace = true
 map_build.workspace = true
@@ -59,7 +60,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 
 [features]
 # Shaders read from disk instead of built in (`game/disk-shaders`).
-disk-shaders = ["game/disk-shaders"]
+disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
 
 [lints]
 workspace = true

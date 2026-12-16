@@ -35,7 +35,7 @@ use crate::viewer::Placed;
 /// The built-in lights' table, which names the lamps of the areas that come
 /// with none of their own (`[[lamp]]`) as well as the fitted lights' placed
 /// lights (`fitted_lights`).
-pub(crate) const FITTINGS: &str = include_str!("../../../data/lights/fittings.toml");
+pub const FITTINGS: &str = include_str!("../../../data/lights/fittings.toml");
 
 /// The built-in lamps of `FITTINGS`, read once.
 fn built_in() -> &'static BuiltInLamps {

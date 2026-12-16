@@ -21,7 +21,7 @@ use super::presenter::{FgAsyncKick, FgBridge, FgPresenter, PendingFgFrame};
 use super::worker::CameraBasis;
 use super::{ActiveFrameGen, FrameGenStatus};
 
-pub(crate) struct FrameGenPlugin;
+pub struct FrameGenPlugin;
 
 #[derive(Resource, Default)]
 struct PrevGateState {

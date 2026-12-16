@@ -180,7 +180,7 @@ impl Emitters {
 
 /// The pixels of a `size` image a quad covers, cut to the image and to what
 /// lies in front of the eye. Uses fixed stack buffers (no heap allocations).
-pub(crate) fn covered(corners: &[[f32; 3]; 4], clip_from_world: Mat4, size: Vec2) -> f64 {
+pub fn covered(corners: &[[f32; 3]; 4], clip_from_world: Mat4, size: Vec2) -> f64 {
     const NEAR_W: f32 = 1e-4;
     let clip = corners.map(|corner| clip_from_world * Vec3::from_array(corner).extend(1.0));
     let mut all_out = u8::MAX;

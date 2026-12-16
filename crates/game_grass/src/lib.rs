@@ -153,7 +153,7 @@ const WARMUP_PAIRS: &[&str] = &["grass 0", "grass 1"];
 /// The lightning's flash (`weather::Flash`) into the grass's few
 /// materials, when it changes, as the weather puts it into the area's
 /// light list.
-fn flash(flash: Res<kjk_game::weather::Flash>, mut grass: ResMut<Assets<GrassMaterial>>) {
+fn flash(flash: Res<game_render::weather::Flash>, mut grass: ResMut<Assets<GrassMaterial>>) {
     let (at, colour) = (flash.at.extend(flash.radius), flash.colour.extend(0.0));
     for (_, material) in grass.iter_mut() {
         material.params.flash_at = at;
@@ -221,8 +221,8 @@ impl Plugin for GrassPlugin {
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(&CLOCK, kjk_game::shader_data::buffer_of(&Vec4::ZERO));
-        kjk_game::warmup::register_stand_ins(app, WARMUP_KIND, 1, stand_in);
-        kjk_game::extract_gates::gate_material::<GrassMaterial>(app);
+        game_render::warmup::register_stand_ins(app, WARMUP_KIND, 1, stand_in);
+        game_render::extract_gates::gate_material::<GrassMaterial>(app);
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
             .add_systems(
                 Update,
@@ -248,8 +248,8 @@ impl Plugin for GrassPlugin {
             .add_systems(
                 PostUpdate,
                 flash
-                    .run_if(resource_exists_and_changed::<kjk_game::weather::Flash>)
-                    .after(kjk_game::weather::FlashLit)
+                    .run_if(resource_exists_and_changed::<game_render::weather::Flash>)
+                    .after(game_render::weather::FlashLit)
                     // Its materials' change goes to the render world in the
                     // same frame as the area's own flash.
                     .before(bevy::asset::AssetEventSystems),
@@ -343,7 +343,7 @@ impl Material for GrassMaterial {
     /// Sorted by the middle of its patch, nearer than a saber's blade in the
     /// grass, it drew over the blade (issue 193).
     fn depth_bias(&self) -> f32 {
-        kjk_game::material::GRASS_AFTER_MESHES
+        game_render::material::GRASS_AFTER_MESHES
     }
 
     /// Only the twins reach it: Bevy's prepass leaves the blended patches
@@ -843,7 +843,7 @@ type PatchBundle = (
     NoAutoAabb,
     Transform,
     Visibility,
-    kjk_game::warmup::WarmupMesh,
+    game_render::warmup::WarmupMesh,
 );
 
 /// The components of one grass entity: its room, its mesh of `tufts`, its
@@ -868,7 +868,7 @@ fn patch_bundle(
         NoAutoAabb,
         Transform::IDENTITY,
         visibility,
-        kjk_game::warmup::WarmupMesh(WARMUP_PAIRS),
+        game_render::warmup::WarmupMesh(WARMUP_PAIRS),
     )
 }
 

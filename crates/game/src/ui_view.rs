@@ -54,7 +54,7 @@ use crate::ui_input::{Held, gather};
 use crate::ui_material::{UiMaterial, UiMaterialPlugin, UiParams};
 
 /// The screens' render layer: nothing else is on it.
-pub(crate) const LAYER: usize = 9;
+pub const LAYER: usize = 9;
 
 /// The open screens, what they draw with and what they show.
 #[derive(Resource)]

@@ -19,7 +19,7 @@ use std::time::Instant;
 /// loading screen waits for a new area's warm-up, the scene's cameras see
 /// this layer alone, so they draw the stand-ins and nothing of the area
 /// (`lifecycle_view::hold_scene`).
-pub(crate) const LAYER: usize = 12;
+pub const LAYER: usize = 12;
 
 /// The log's message for a pipeline compiled after a warm-up, which the
 /// bench looks for.
@@ -32,7 +32,7 @@ pub(crate) const WARM: u8 = 2;
 
 /// What the render world has compiled, shared with the main world.
 #[derive(Resource, Clone, Default)]
-pub(crate) struct Compiled(Arc<Counts>);
+pub struct Compiled(Arc<Counts>);
 
 #[derive(Default)]
 struct Counts {
@@ -82,7 +82,7 @@ impl Compiled {
     /// A render pipeline a pass draws with this frame, once it is compiled.
     /// While it compiles the pass skips its work and the scene waits for
     /// it (`passes_ready`).
-    pub(crate) fn render<'a>(
+    pub fn render<'a>(
         &self,
         cache: &'a PipelineCache,
         id: CachedRenderPipelineId,
@@ -92,7 +92,7 @@ impl Compiled {
     }
 
     /// A compute pipeline a pass dispatches this frame, as `render`.
-    pub(crate) fn compute<'a>(
+    pub fn compute<'a>(
         &self,
         cache: &'a PipelineCache,
         id: CachedComputePipelineId,
@@ -145,29 +145,29 @@ impl Compiled {
     }
 
     /// How many render frames the render world has drawn.
-    pub(crate) fn frames(&self) -> u64 {
+    pub fn frames(&self) -> u64 {
         self.0.frames.load(Ordering::Relaxed)
     }
 
     /// How many pipelines the render world has compiled since it started.
-    pub(crate) fn ready(&self) -> usize {
+    pub fn ready(&self) -> usize {
         self.0.ready.load(Ordering::Relaxed)
     }
 
     /// How many render frames in a row compiled nothing and left nothing
     /// waiting but stuck pipelines.
-    pub(crate) fn quiet_frames(&self) -> u64 {
+    pub fn quiet_frames(&self) -> u64 {
         self.0.quiet.load(Ordering::Relaxed)
     }
 
     /// Notes that a warm-up is under way.
-    pub(crate) fn note_warming(&self) {
+    pub fn note_warming(&self) {
         self.0.stage.store(WARMING, Ordering::Relaxed);
     }
 
     /// Notes that a warm-up ended: the scene's own leaves the pipelines
     /// warm, a pre-warm leaves them as if none had run.
-    pub(crate) fn note_warmed(&self, scene: bool) {
+    pub fn note_warmed(&self, scene: bool) {
         self.0
             .stage
             .store(if scene { WARM } else { 0 }, Ordering::Relaxed);
@@ -194,14 +194,14 @@ impl Compiled {
 
 /// Active module name used to key persisted `(MaterialSpec, MeshLayout)` pairs.
 #[derive(Resource, Default, Clone)]
-pub(crate) struct WarmupModule(pub Option<String>);
+pub struct WarmupModule(pub Option<String>);
 
 /// The module whose pairs a scene's meshes are remembered under. A play
 /// scene is named after its bodies and its module ("play pmbal in
 /// end_m01aa", `play::compose`), but the loading screen's pre-warm knows only
 /// the module (`kjk play --stage end_m01aa`). Both must use the same key, or
 /// the pre-warm never finds what the scenes remembered.
-pub(crate) fn module_of(scene: &str) -> String {
+pub fn module_of(scene: &str) -> String {
     let module = scene
         .rsplit_once(" in ")
         .map_or(scene, |(_, module)| module);
@@ -284,7 +284,7 @@ impl Stall {
 
 /// Shares `compiled` with the render world, which counts into it what its
 /// pipeline cache compiles (`watch`).
-pub(crate) fn watch_render_world(render: &mut bevy::app::SubApp, compiled: Compiled) {
+pub fn watch_render_world(render: &mut bevy::app::SubApp, compiled: Compiled) {
     render
         .insert_resource(compiled)
         .add_systems(Render, watch.in_set(RenderSystems::Cleanup));
@@ -510,7 +510,7 @@ fn key(pipeline: &bevy::render::render_resource::CachedPipeline) -> String {
 }
 
 /// The pipelines compiled after a warm-up so far, in the dumps' facts.
-pub(crate) fn facts(compiled: Res<Compiled>, mut facts: ResMut<console::DumpFacts>) {
+pub fn facts(compiled: Res<Compiled>, mut facts: ResMut<console::DumpFacts>) {
     if !facts.wanted() {
         return;
     }

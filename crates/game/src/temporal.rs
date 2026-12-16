@@ -272,7 +272,7 @@ impl Default for Temporal {
 
 /// The cameras taking the choice's samples and texture (`apply`).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Applied;
+pub struct Applied;
 
 pub struct TemporalPlugin;
 

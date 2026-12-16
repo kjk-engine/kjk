@@ -53,7 +53,7 @@ use std::sync::Arc;
 use asset_odyssey::module::ModuleIr;
 use clap::Parser;
 use fmt_odyssey::ResType;
-use kjk_game::runtime;
+use game_render::runtime;
 use kjk_game::viewer::ResolverSource;
 use studio_core::Project;
 use vfs::Game;

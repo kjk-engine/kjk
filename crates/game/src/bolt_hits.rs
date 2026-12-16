@@ -40,7 +40,7 @@ pub(crate) const HEAVY_PERCENT: i32 = 15;
 pub(crate) const BURN_GAP_MS: u64 = 500;
 /// The most bolt burns kept on one body. A new one past these replaces the
 /// oldest bolt burn.
-pub(crate) const MOST_BOLT_BURNS: usize = 6;
+pub const MOST_BOLT_BURNS: usize = 6;
 /// The models, in both games, whose head is a helmet or a full mask with no
 /// face showing: the Sith trooper's (and its lighter copy), the
 /// Mandalorian's, Mandalore's, and the head of KOTOR 2's Sith assassin. A
@@ -63,10 +63,10 @@ pub(crate) fn armoured_head(name: &str) -> bool {
 }
 /// How long a record of a bolt hit is kept (ms), so that a system that runs
 /// before the records are written in a frame still sees them in the next.
-pub(crate) const KEPT_MS: u64 = 350;
+pub const KEPT_MS: u64 = 350;
 
 /// How long a bolt's trail is kept after the bolt was last drawn (ms).
-pub(crate) const TRAIL_MS: f32 = 500.0;
+pub const TRAIL_MS: f32 = 500.0;
 /// A hit is matched only to a bolt drawn within this long of it (ms).
 pub(crate) const TRAIL_MATCH_MS: f32 = 250.0;
 /// A hit is matched only to a bolt whose line passes this near the hit
@@ -76,7 +76,7 @@ pub(crate) const TRAIL_NEAR_M: f32 = 1.5;
 /// A bolt as the view drew it, kept for `TRAIL_MS` after it was last drawn.
 /// Its line is the one `combat_fx` draws the bolt along (`line_of`).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Trail {
+pub struct Trail {
     /// Who fired it.
     pub owner: SimId,
     /// Where it started (game space, units), and its velocity (units per
@@ -101,7 +101,7 @@ pub(crate) struct Trail {
 /// whose line passes nearest. A bolt that is already past the node at the
 /// hit's time, by more than the distance it flies in one tick, missed and
 /// flew on, so it is never picked.
-pub(crate) fn pick_trail(trails: &[Trail], by: SimId, ms: f32, node: Vec3) -> Option<&Trail> {
+pub fn pick_trail(trails: &[Trail], by: SimId, ms: f32, node: Vec3) -> Option<&Trail> {
     let tick_s = 1.0 / sim::TICK_HZ as f32;
     trails
         .iter()
@@ -121,7 +121,7 @@ pub(crate) fn pick_trail(trails: &[Trail], by: SimId, ms: f32, node: Vec3) -> Op
 
 /// The line a trail was drawn along when it met the body at `ms` (the
 /// view's): its point then (game space, units) and its way (a unit vector).
-pub(crate) fn line_of(trail: &Trail, ms: f32) -> (Vec3, Vec3) {
+pub fn line_of(trail: &Trail, ms: f32) -> (Vec3, Vec3) {
     crate::fight_effects::drawn_line((trail.base, trail.velocity, trail.launch), ms - trail.fired)
 }
 
@@ -129,13 +129,13 @@ pub(crate) fn line_of(trail: &Trail, ms: f32) -> (Vec3, Vec3) {
 /// lies nearest `point`, in the units the three are given in. This is where
 /// a bolt's line passes the body's hit location, so it lies on the body even
 /// when `from` is the bolt as drawn a little past the body.
-pub(crate) fn nearest_on_line((from, way): (Vec3, Vec3), point: Vec3) -> Vec3 {
+pub fn nearest_on_line((from, way): (Vec3, Vec3), point: Vec3) -> Vec3 {
     from + way * (point - from).dot(way)
 }
 
 /// How large a bolt burn is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BurnSize {
+pub enum BurnSize {
     /// A bolt from a one-handed gun.
     Pistol,
     /// A bolt from a two-handed gun.
@@ -194,7 +194,7 @@ pub struct BoltHits(pub Vec<BoltHit>);
 /// Whether `hit` leaves a burn, given when the body's last bolt burn was
 /// laid (snapshot ms), or `None` when it has none. A hit on a bare head
 /// never burns. A hit on an armoured head burns as a hit anywhere else does.
-pub(crate) fn burns(hit: &BoltHit, last_burn_ms: Option<u64>) -> bool {
+pub fn burns(hit: &BoltHit, last_burn_ms: Option<u64>) -> bool {
     if hit.location == Location::Head && !hit.armoured_head {
         return false;
     }
@@ -212,7 +212,7 @@ pub(crate) fn always_burns(hit: &BoltHit) -> bool {
 
 /// How large the burn of a bolt from a gun held in one hand (`one_handed`)
 /// or two is, or of a Power Blast.
-pub(crate) fn burn_size(one_handed: bool, power_blast: bool) -> BurnSize {
+pub fn burn_size(one_handed: bool, power_blast: bool) -> BurnSize {
     match (power_blast, one_handed) {
         (true, _) => BurnSize::PowerBlast,
         (false, true) => BurnSize::Pistol,

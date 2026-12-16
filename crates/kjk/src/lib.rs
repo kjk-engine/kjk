@@ -218,16 +218,19 @@ probes!(
 // The game's modules and session builders the CLI and the verbs name, by
 // their paths here (`crate::scene`, `crate::discover`) as before the split;
 // the second list only the verbs and probes name.
+use game_render::runtime;
+#[cfg(feature = "probes")]
+use game_render::{fx_looks, own_fx, weather};
 use kjk_game::{
     ByHandParty, HostSpec, JoinSpec, by_hand, discover, fingerprint_cache, games_manifest,
     host_session, import_verbs, installs, join_session, launch_times, lifecycle, modules,
     movie_verbs, net_join, netem_conditions, persona, play, play_view, rig_timeline, run_files,
-    runtime, save_view, scene, session_flow, setup, store_verbs, viewer, viewer_ja, viewer_rig,
+    save_view, scene, session_flow, setup, store_verbs, viewer, viewer_ja, viewer_rig,
 };
 #[cfg(feature = "probes")]
 use kjk_game::{
-    acting, alignment_look, character, dangly, fight_rooms, fx_looks, light_probes, model_fx,
-    net_feel, own_fx, pazaak_view, script_fx, shadows, sim_host, skeleton, sound, weapons, weather,
+    acting, alignment_look, character, dangly, fight_rooms, light_probes, model_fx, net_feel,
+    pazaak_view, script_fx, shadows, sim_host, skeleton, sound, weapons,
 };
 #[cfg(feature = "checks")]
 use kjk_game::{cast, minigame_bot, stage, transcript};
@@ -1252,7 +1255,7 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 /// `kjk_game::build_stamp` gives `dev` and `unknown`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
     sim::set_default_stage_plugins(builtin_stage_plugins());
-    kjk_game::runtime::install(&[]);
+    game_render::runtime::install(&[]);
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
         .map(String::from)
@@ -1274,7 +1277,7 @@ pub fn verify_profile_handlers(
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
     sim::set_default_stage_plugins(builtin_stage_plugins());
-    kjk_game::runtime::install(&[]);
+    game_render::runtime::install(&[]);
     let play_res = play::bodies("", "").and_then(|bodies| {
         let options = play::Options {
             aim: None,
@@ -1403,7 +1406,7 @@ pub use kjk_game::BuildStamp;
 /// systems among them.
 pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
     kjk_game::set_build_stamp(stamp);
-    kjk_game::runtime::install(systems);
+    game_render::runtime::install(systems);
     sim::set_default_stage_plugins(builtin_stage_plugins());
     launch_times::start();
     sim::combat::choose::log_choices(

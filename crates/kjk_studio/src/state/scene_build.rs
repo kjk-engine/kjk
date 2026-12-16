@@ -126,7 +126,7 @@ pub(super) fn box_top_triangles(shape: &CollisionBox) -> [[[f32; 3]; 3]; 2] {
 
 /// Converts a game runtime fitted `Light` into a `studio_core::Light` for
 /// inspector display.
-pub(super) fn from_game_light(light: &kjk_game::fitted_lights::Light) -> Light {
+pub(super) fn from_game_light(light: &game_render::fitted_lights::Light) -> Light {
     Light {
         name: String::new(),
         at: light.at.to_array(),
@@ -466,15 +466,17 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
         if kjk_game::light_mode::wanted_in_rt_mode(scene.lighting_mode, scene.baked) {
             if scene
                 .builds
-                .get::<kjk_game::fitted_lights::Prebuilt>()
+                .get::<game_render::fitted_lights::Prebuilt>()
                 .is_none()
             {
                 let prebuilt =
-                    kjk_game::fitted_lights::build_for_scene(&scene, state.setup.game.key());
+                    game_render::fitted_lights::build_for_scene(&scene, state.setup.game.key());
                 scene.builds.insert(std::sync::Arc::new(prebuilt));
             }
         } else {
-            scene.builds.remove::<kjk_game::fitted_lights::Prebuilt>();
+            scene
+                .builds
+                .remove::<game_render::fitted_lights::Prebuilt>();
         }
         let instances = &ir.areas[area].instances;
         let mut models_of: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
@@ -733,7 +735,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     state.editor.seen_lights.clear();
     state.editor.seen_on_placeable.clear();
     if state.show_lights {
-        let found = kjk_game::fitted_lights::explained(&scene);
+        let found = game_render::fitted_lights::explained(&scene);
         let fitted: Vec<_> = found
             .iter()
             .filter(|(_, source, _)| source != "placed")

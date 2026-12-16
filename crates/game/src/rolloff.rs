@@ -67,11 +67,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static ENHANCED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
 
 /// Whether Enhanced lighting is currently active for shader pipeline selection.
-pub(crate) fn enhanced_in_shaders() -> bool {
+pub fn enhanced_in_shaders() -> bool {
     ENHANCED_IN_SHADERS.load(Ordering::Relaxed)
 }
 
-pub(crate) fn set_enhanced_in_shaders(enhanced: bool) {
+pub fn set_enhanced_in_shaders(enhanced: bool) {
     ENHANCED_IN_SHADERS.store(enhanced, Ordering::Relaxed);
 }
 
@@ -307,7 +307,7 @@ type MarkedCamera = (
 
 /// Whether Phase 6 live ReSTIR DI fitted-light + twin-sun shading is active
 /// for the active `lighting`, area (`baked`), RT trace state (`traced`), and `mode`.
-pub(crate) fn rt_direct_active_for(
+pub fn rt_direct_active_for(
     lighting: LightingMode,
     baked: bool,
     traced: bool,

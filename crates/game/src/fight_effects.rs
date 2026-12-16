@@ -29,7 +29,7 @@ pub const CONVERGE: f32 = 256.0;
 const RUNNER_DEPTH: usize = 3;
 
 /// A lightsaber's hit on a body sounds one of these (`EV_SABER_HIT`).
-pub(crate) const BLADE_HIT_SOUNDS: [&str; 3] = [
+pub const BLADE_HIT_SOUNDS: [&str; 3] = [
     "sound/weapons/saber/saberhit1.wav",
     "sound/weapons/saber/saberhit2.wav",
     "sound/weapons/saber/saberhit3.wav",
@@ -86,11 +86,11 @@ pub fn sounds() -> impl Iterator<Item = String> {
 /// and blends.
 pub struct Setup {
     /// The effects other views ask for by name (`Bursts`).
-    pub(crate) named: BTreeMap<&'static str, fx::Effect>,
+    pub named: BTreeMap<&'static str, fx::Effect>,
     /// The effects runners play, by name.
-    pub(crate) runners: BTreeMap<String, fx::Effect>,
-    pub(crate) textures: BTreeMap<String, TextureIr>,
-    pub(crate) blends: BTreeMap<String, EffectBlend>,
+    pub runners: BTreeMap<String, fx::Effect>,
+    pub textures: BTreeMap<String, TextureIr>,
+    pub blends: BTreeMap<String, EffectBlend>,
 }
 
 impl Setup {
@@ -190,14 +190,14 @@ pub fn install(app: &mut World, setup: Setup) {
 }
 
 #[derive(Resource)]
-pub(crate) struct Pending(pub(crate) Option<Setup>);
+pub struct Pending(pub Option<Setup>);
 
 /// Where a bolt from `base` (units) at `velocity` (units per second),
 /// leaving the gun `launch` off its way, is drawn `t` ms after it was
 /// fired, and its way as drawn there (a unit vector, toward where it will be
 /// a frame on). It is drawn off its way by all of `launch` at first and by
 /// none once `converge` units out, in step with the way flown.
-pub(crate) fn drawn_line_over(
+pub fn drawn_line_over(
     (base, velocity, launch): (Vec3, Vec3, Vec3),
     converge: f32,
     t: f32,
@@ -234,7 +234,7 @@ pub fn gun_muzzle(
 
 /// The muzzle of `who`'s guns as drawn nearest `near` (units): the one a
 /// bolt that left the sim's muzzle there was fired from.
-pub(crate) fn nearest_muzzle(
+pub fn nearest_muzzle(
     guns: &Guns,
     places: &Query<&GlobalTransform>,
     who: SimId,
@@ -254,8 +254,8 @@ pub(crate) fn nearest_muzzle(
 pub mod wall_marks {
     use bevy::prelude::*;
 
-    pub(crate) const BURN: &str = "gfx/damage/rivetmark";
-    pub(crate) const GLOW: &str = "gfx/effects/saberDamageGlow";
+    pub const BURN: &str = "gfx/damage/rivetmark";
+    pub const GLOW: &str = "gfx/effects/saberDamageGlow";
     /// The shaders the marks are drawn with.
     pub const SHADERS: &[&str] = &[BURN, GLOW];
 
@@ -283,13 +283,13 @@ pub mod wall_marks {
 pub mod body_marks {
     /// The textures the mark's stages draw (files, not shaders: a shader name
     /// gives its first stage only): the burn band, then the glow streak.
-    pub(crate) const BURN: &str = "gfx/damage/saberburnmark2.tga";
-    pub(crate) const GLOW: &str = "gfx/damage/saberglowmark.jpg";
+    pub const BURN: &str = "gfx/damage/saberburnmark2.tga";
+    pub const GLOW: &str = "gfx/damage/saberglowmark.jpg";
     /// The textures of a bolt burn's three layers: the burn, its embers and the
     /// flash of the hit.
-    pub(crate) const BOLT_BURN: &str = "gfx/damage/bodyburnmark2.tga";
-    pub(crate) const BOLT_EMBERS: &str = "gfx/damage/bodyburnmark_glow.jpg";
-    pub(crate) const BOLT_FLASH: &str = "gfx/effects/whiteglow.jpg";
+    pub const BOLT_BURN: &str = "gfx/damage/bodyburnmark2.tga";
+    pub const BOLT_EMBERS: &str = "gfx/damage/bodyburnmark_glow.jpg";
+    pub const BOLT_FLASH: &str = "gfx/effects/whiteglow.jpg";
     /// The textures the combat effects load for the marks.
     pub const TEXTURES: &[&str] = &[BURN, GLOW, BOLT_BURN, BOLT_EMBERS, BOLT_FLASH];
 }

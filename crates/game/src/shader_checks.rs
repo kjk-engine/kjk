@@ -40,21 +40,27 @@ use std::time::{Duration, SystemTime};
 /// built into the program, or read from disk with `disk-shaders`
 /// (`disk_source`).
 #[cfg(not(feature = "disk-shaders"))]
+#[doc(hidden)]
+#[macro_export]
 macro_rules! shader_source {
     ($file:literal) => {
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/", $file))
     };
 }
 #[cfg(feature = "disk-shaders")]
+#[doc(hidden)]
+#[macro_export]
 macro_rules! shader_source {
     ($file:literal) => {
         $crate::shader_checks::disk_source($file)
     };
 }
-pub(crate) use shader_source;
+pub use crate::shader_source;
 
 /// Bevy's `load_internal_asset!` for a kjk shader, which takes its source
 /// from `shader_source!`.
+#[doc(hidden)]
+#[macro_export]
 macro_rules! load_internal_asset {
     ($app:ident, $handle:expr, $file:literal, $loader:expr) => {{
         let mut assets = $app.world_mut().resource_mut::<bevy::asset::Assets<_>>();
@@ -66,7 +72,7 @@ macro_rules! load_internal_asset {
             .expect("an internal asset's handle is never removed");
     }};
 }
-pub(crate) use load_internal_asset;
+pub use crate::load_internal_asset;
 
 /// With `disk-shaders`, `include_str!` in this file gives an empty text.
 /// `SHADERS` then names the same files without building them in, and
@@ -458,7 +464,7 @@ fn shader(source: impl Into<std::borrow::Cow<'static, str>>, name: &str) -> Shad
 /// `defs`, which every variant of it has on, so that every variant of it is
 /// compiled again.
 #[cfg(feature = "disk-shaders")]
-pub(crate) fn compile_again(
+pub fn compile_again(
     shaders: &mut Assets<Shader>,
     name: &str,
     defs: Vec<bevy::shader::ShaderDefVal>,
@@ -844,89 +850,173 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>, edits: Edits) {
 
 /// Every kjk shader, by its file name.
 pub const SHADERS: &[(&str, &str)] = &[
-    ("air_light.wesl", include_str!("air_light.wesl")),
+    (
+        "air_light.wesl",
+        include_str!("../../game_render/src/air_light.wesl"),
+    ),
     (
         "ambient_occlusion.wesl",
         include_str!("ambient_occlusion.wesl"),
     ),
-    ("cloth.wesl", include_str!("cloth.wesl")),
-    ("dangly.wesl", include_str!("dangly.wesl")),
-    ("effects_quality.wesl", include_str!("effects_quality.wesl")),
+    (
+        "cloth.wesl",
+        include_str!("../../game_render/src/cloth.wesl"),
+    ),
+    (
+        "dangly.wesl",
+        include_str!("../../game_render/src/dangly.wesl"),
+    ),
+    (
+        "effects_quality.wesl",
+        include_str!("../../game_render/src/effects_quality.wesl"),
+    ),
     ("exposure.wesl", include_str!("exposure.wesl")),
-    ("fog_grid.wesl", include_str!("fog_grid.wesl")),
-    ("glow_shell.wesl", include_str!("glow_shell.wesl")),
+    (
+        "fog_grid.wesl",
+        include_str!("../../game_render/src/fog_grid.wesl"),
+    ),
+    (
+        "glow_shell.wesl",
+        include_str!("../../game_render/src/glow_shell.wesl"),
+    ),
     ("heat_haze.wesl", include_str!("heat_haze.wesl")),
-    ("legacy_blend.wesl", include_str!("legacy_blend.wesl")),
-    ("lighting.wesl", include_str!("lighting.wesl")),
+    (
+        "legacy_blend.wesl",
+        include_str!("../../game_render/src/legacy_blend.wesl"),
+    ),
+    (
+        "lighting.wesl",
+        include_str!("../../game_render/src/lighting.wesl"),
+    ),
     ("motion_debug.wesl", include_str!("motion_debug.wesl")),
-    ("nowhere.wesl", include_str!("nowhere.wesl")),
+    (
+        "nowhere.wesl",
+        include_str!("../../game_render/src/nowhere.wesl"),
+    ),
     (
         "nowhere_fragment.wesl",
-        include_str!("nowhere_fragment.wesl"),
+        include_str!("../../game_render/src/nowhere_fragment.wesl"),
     ),
-    ("odyssey.wesl", include_str!("odyssey.wesl")),
-    ("odyssey_ambient.wesl", include_str!("odyssey_ambient.wesl")),
+    (
+        "odyssey.wesl",
+        include_str!("../../game_render/src/odyssey.wesl"),
+    ),
+    (
+        "odyssey_ambient.wesl",
+        include_str!("../../game_render/src/odyssey_ambient.wesl"),
+    ),
     (
         "odyssey_bindings.wesl",
-        include_str!("odyssey_bindings.wesl"),
+        include_str!("../../game_render/src/odyssey_bindings.wesl"),
     ),
-    ("odyssey_brdf.wesl", include_str!("odyssey_brdf.wesl")),
-    ("odyssey_casters.wesl", include_str!("odyssey_casters.wesl")),
+    (
+        "odyssey_brdf.wesl",
+        include_str!("../../game_render/src/odyssey_brdf.wesl"),
+    ),
+    (
+        "odyssey_casters.wesl",
+        include_str!("../../game_render/src/odyssey_casters.wesl"),
+    ),
     (
         "odyssey_contact_shadow.wesl",
-        include_str!("odyssey_contact_shadow.wesl"),
+        include_str!("../../game_render/src/odyssey_contact_shadow.wesl"),
     ),
     (
         "odyssey_fight_lights.wesl",
-        include_str!("odyssey_fight_lights.wesl"),
+        include_str!("../../game_render/src/odyssey_fight_lights.wesl"),
     ),
     (
         "odyssey_fitted_lights.wesl",
-        include_str!("odyssey_fitted_lights.wesl"),
+        include_str!("../../game_render/src/odyssey_fitted_lights.wesl"),
     ),
-    ("odyssey_helpers.wesl", include_str!("odyssey_helpers.wesl")),
+    (
+        "odyssey_helpers.wesl",
+        include_str!("../../game_render/src/odyssey_helpers.wesl"),
+    ),
     (
         "odyssey_light_list.wesl",
-        include_str!("odyssey_light_list.wesl"),
+        include_str!("../../game_render/src/odyssey_light_list.wesl"),
     ),
     (
         "odyssey_lightmap.wesl",
-        include_str!("odyssey_lightmap.wesl"),
+        include_str!("../../game_render/src/odyssey_lightmap.wesl"),
     ),
     (
         "odyssey_material_maps.wesl",
-        include_str!("odyssey_material_maps.wesl"),
+        include_str!("../../game_render/src/odyssey_material_maps.wesl"),
     ),
     (
         "odyssey_overdraw.wesl",
-        include_str!("odyssey_overdraw.wesl"),
+        include_str!("../../game_render/src/odyssey_overdraw.wesl"),
     ),
     (
         "odyssey_parallax.wesl",
-        include_str!("odyssey_parallax.wesl"),
+        include_str!("../../game_render/src/odyssey_parallax.wesl"),
     ),
-    ("odyssey_prepass.wesl", include_str!("odyssey_prepass.wesl")),
-    ("odyssey_probes.wesl", include_str!("odyssey_probes.wesl")),
-    ("odyssey_ray_gi.wesl", include_str!("odyssey_ray_gi.wesl")),
+    (
+        "odyssey_prepass.wesl",
+        include_str!("../../game_render/src/odyssey_prepass.wesl"),
+    ),
+    (
+        "odyssey_probes.wesl",
+        include_str!("../../game_render/src/odyssey_probes.wesl"),
+    ),
+    (
+        "odyssey_ray_gi.wesl",
+        include_str!("../../game_render/src/odyssey_ray_gi.wesl"),
+    ),
     (
         "odyssey_ray_shadows.wesl",
-        include_str!("odyssey_ray_shadows.wesl"),
+        include_str!("../../game_render/src/odyssey_ray_shadows.wesl"),
     ),
     (
         "odyssey_room_shadow.wesl",
-        include_str!("odyssey_room_shadow.wesl"),
+        include_str!("../../game_render/src/odyssey_room_shadow.wesl"),
     ),
-    ("odyssey_shadows.wesl", include_str!("odyssey_shadows.wesl")),
-    ("odyssey_water.wesl", include_str!("odyssey_water.wesl")),
-    ("odyssey_weather.wesl", include_str!("odyssey_weather.wesl")),
-    ("odyssey_wound.wesl", include_str!("odyssey_wound.wesl")),
-    ("particles.wesl", include_str!("particles.wesl")),
-    ("rain_fall.wesl", include_str!("rain_fall.wesl")),
-    ("rain_map.wesl", include_str!("rain_map.wesl")),
-    ("rain_ripples.wesl", include_str!("rain_ripples.wesl")),
-    ("rain_runoff.wesl", include_str!("rain_runoff.wesl")),
-    ("rain_splashes.wesl", include_str!("rain_splashes.wesl")),
-    ("refraction.wesl", include_str!("refraction.wesl")),
+    (
+        "odyssey_shadows.wesl",
+        include_str!("../../game_render/src/odyssey_shadows.wesl"),
+    ),
+    (
+        "odyssey_water.wesl",
+        include_str!("../../game_render/src/odyssey_water.wesl"),
+    ),
+    (
+        "odyssey_weather.wesl",
+        include_str!("../../game_render/src/odyssey_weather.wesl"),
+    ),
+    (
+        "odyssey_wound.wesl",
+        include_str!("../../game_render/src/odyssey_wound.wesl"),
+    ),
+    (
+        "particles.wesl",
+        include_str!("../../game_render/src/particles.wesl"),
+    ),
+    (
+        "rain_fall.wesl",
+        include_str!("../../game_render/src/rain_fall.wesl"),
+    ),
+    (
+        "rain_map.wesl",
+        include_str!("../../game_render/src/rain_map.wesl"),
+    ),
+    (
+        "rain_ripples.wesl",
+        include_str!("../../game_render/src/rain_ripples.wesl"),
+    ),
+    (
+        "rain_runoff.wesl",
+        include_str!("../../game_render/src/rain_runoff.wesl"),
+    ),
+    (
+        "rain_splashes.wesl",
+        include_str!("../../game_render/src/rain_splashes.wesl"),
+    ),
+    (
+        "refraction.wesl",
+        include_str!("../../game_render/src/refraction.wesl"),
+    ),
     ("reshade_depth.wesl", include_str!("reshade_depth.wesl")),
     (
         "reshade_depth_debug.wesl",
@@ -934,16 +1024,37 @@ pub const SHADERS: &[(&str, &str)] = &[
     ),
     ("ring_distort.wesl", include_str!("ring_distort.wesl")),
     ("rolloff.wesl", include_str!("rolloff.wesl")),
-    ("rt_direct.wesl", include_str!("rt_direct.wesl")),
-    ("rt_gi.wesl", include_str!("rt_gi.wesl")),
-    ("saber_capsule.wesl", include_str!("saber_capsule.wesl")),
+    (
+        "rt_direct.wesl",
+        include_str!("../../game_render/src/rt_direct.wesl"),
+    ),
+    (
+        "rt_gi.wesl",
+        include_str!("../../game_render/src/rt_gi.wesl"),
+    ),
+    (
+        "saber_capsule.wesl",
+        include_str!("../../game_render/src/saber_capsule.wesl"),
+    ),
     ("screen_copy.wesl", include_str!("screen_copy.wesl")),
-    ("shadow_tiles.wesl", include_str!("shadow_tiles.wesl")),
-    ("shell.wesl", include_str!("shell.wesl")),
-    ("sky_haze.wesl", include_str!("sky_haze.wesl")),
-    ("skin_once.wesl", include_str!("skin_once.wesl")),
+    (
+        "shadow_tiles.wesl",
+        include_str!("../../game_render/src/shadow_tiles.wesl"),
+    ),
+    (
+        "shell.wesl",
+        include_str!("../../game_render/src/shell.wesl"),
+    ),
+    (
+        "sky_haze.wesl",
+        include_str!("../../game_render/src/sky_haze.wesl"),
+    ),
+    (
+        "skin_once.wesl",
+        include_str!("../../game_render/src/skin_once.wesl"),
+    ),
     ("speed_blur.wesl", include_str!("speed_blur.wesl")),
-    ("ssr.wesl", include_str!("ssr.wesl")),
+    ("ssr.wesl", include_str!("../../game_render/src/ssr.wesl")),
     ("sway.wesl", include_str!("sway.wesl")),
     ("ui.wesl", include_str!("ui.wesl")),
     ("ui_composite.wesl", include_str!("ui_composite.wesl")),
@@ -951,7 +1062,10 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("upscale.wesl", include_str!("upscale.wesl")),
     ("sharpen.wesl", include_str!("sharpen.wesl")),
     ("video_effect.wesl", include_str!("video_effect.wesl")),
-    ("volumetrics.wesl", include_str!("volumetrics.wesl")),
+    (
+        "volumetrics.wesl",
+        include_str!("../../game_render/src/volumetrics.wesl"),
+    ),
 ];
 
 /// The lists in buffers that a shader reads at an index it got from a

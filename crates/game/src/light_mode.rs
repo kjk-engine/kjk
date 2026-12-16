@@ -40,7 +40,7 @@ impl Mode {
 }
 
 /// `KJK_FITTED_LIGHTS`, when it is set.
-pub(crate) fn variable() -> Option<&'static str> {
+pub fn variable() -> Option<&'static str> {
     static VALUE: OnceLock<Option<String>> = OnceLock::new();
     VALUE
         .get_or_init(|| std::env::var("KJK_FITTED_LIGHTS").ok())

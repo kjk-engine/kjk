@@ -117,7 +117,7 @@ pub fn overdraw_scale() -> u32 {
 /// Whether Enhanced lighting draws an `OpaqueAlpha` surface as a `Cutout` when its texture's
 /// alpha is close to on or off (`TextureFacts::binary_alpha`). It is on unless
 /// `KJK_BINARY_CUTOUT=off` is set.
-pub(crate) fn binary_cutout_enabled() -> bool {
+pub fn binary_cutout_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_BINARY_CUTOUT"))
 }
@@ -125,7 +125,7 @@ pub(crate) fn binary_cutout_enabled() -> bool {
 /// Whether Enhanced lighting gives cut-out textures rescaled mip levels, so that thin cut-outs
 /// keep the same coverage at a distance (`TextureIr::rescale_alpha_mips_for_coverage`). It is
 /// on unless `KJK_ALPHA_MIP_COVERAGE=off` is set.
-pub(crate) fn alpha_mip_coverage_enabled() -> bool {
+pub fn alpha_mip_coverage_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_ALPHA_MIP_COVERAGE"))
 }
@@ -141,14 +141,14 @@ pub(crate) fn particle_trim_enabled() -> bool {
 /// Whether blended surfaces skip pixels that would not change the image. An alpha-blended
 /// surface skips pixels with alpha 0, and an additive surface skips black pixels. It is on
 /// unless `KJK_BLEND_DISCARD=off` is set.
-pub(crate) fn blend_discard_enabled() -> bool {
+pub fn blend_discard_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_BLEND_DISCARD"))
 }
 
 /// Whether Enhanced lighting with MSAA draws `Cutout` surfaces with alpha to coverage, which
 /// smooths their edges. It is on unless `KJK_A2C=off` is set.
-pub(crate) fn a2c_enabled() -> bool {
+pub fn a2c_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_A2C"))
 }
@@ -170,7 +170,7 @@ pub enum RtDirectMode {
     All,
 }
 
-pub(crate) fn rt_direct_mode_from(phase6: bool, value: Option<&str>) -> RtDirectMode {
+pub fn rt_direct_mode_from(phase6: bool, value: Option<&str>) -> RtDirectMode {
     if !phase6 {
         return RtDirectMode::Off;
     }
@@ -204,28 +204,28 @@ pub fn rt_reflections_enabled() -> bool {
 
 /// Whether static room sub-meshes sharing a material and spatial cell are merged at spawn
 /// (`KJK_MERGE_ROOMS=off` disables).
-pub(crate) fn merge_rooms_enabled() -> bool {
+pub fn merge_rooms_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_MERGE_ROOMS"))
 }
 
 /// Whether rigid static placeable sub-meshes sharing a material inside one model are merged
 /// at spawn (`KJK_MERGE_PROPS=off` disables).
-pub(crate) fn merge_props_enabled() -> bool {
+pub fn merge_props_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_MERGE_PROPS"))
 }
 
 /// Whether identical immutable meshes are deduplicated across instances for hardware instancing
 /// (`KJK_SHARE_MESHES=off` disables).
-pub(crate) fn share_meshes_enabled() -> bool {
+pub fn share_meshes_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_SHARE_MESHES"))
 }
 
 /// Horizontal game-XY cell size in metres for static room mesh merging (`KJK_MERGE_CELL_M`,
 /// default `0.0` which merges the whole room per material since rooms are already VIS-culled).
-pub(crate) fn merge_cell_meters() -> f32 {
+pub fn merge_cell_meters() -> f32 {
     static CELL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *CELL.get_or_init(|| {
         std::env::var("KJK_MERGE_CELL_M")
@@ -238,7 +238,7 @@ pub(crate) fn merge_cell_meters() -> f32 {
 
 /// Whether intermediate static `NodeIr` entities are omitted on pure-static unreferenced rooms
 /// (`KJK_PRUNE_ROOM_NODES=off` disables).
-pub(crate) fn prune_room_nodes_enabled() -> bool {
+pub fn prune_room_nodes_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_PRUNE_ROOM_NODES"))
 }
@@ -260,14 +260,14 @@ pub(crate) fn skip_idle_transmission_enabled() -> bool {
 /// Whether `OdysseyMaterial` specializes `odyssey.wesl` by lightmap, directional
 /// lightmap, PBR RM map, shadow, and plain-unlit features to cut fragment VGPR
 /// pressure (`KJK_SPLIT_SHADERS=off` disables).
-pub(crate) fn split_shaders_enabled() -> bool {
+pub fn split_shaders_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_SPLIT_SHADERS"))
 }
 
 /// Whether main-camera screen-space `32x18` tiled local light culling and
 /// precomputed `LightList` category bitmasks are active (`KJK_TILED_LIGHTS=off` disables).
-pub(crate) fn tiled_lights_enabled() -> bool {
+pub fn tiled_lights_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_TILED_LIGHTS"))
 }
@@ -350,7 +350,7 @@ pub fn set_available(on: bool) {
 
 /// Parses `KJK_VULKAN_EXTRA_EXTS` (comma-separated Vulkan device extension names),
 /// filtering invalid entries and preserving first-seen order without duplicates.
-pub(crate) fn parse_vulkan_extra_exts(raw: &str) -> Vec<String> {
+pub fn parse_vulkan_extra_exts(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     for item in raw.split(',') {
         let trimmed = item.trim();

@@ -225,7 +225,7 @@ struct Shaders {
 impl Shaders {
     fn read() -> Self {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let game = here.join("../game/src");
+        let game = here.join("../game_render/src");
         let mut files = Vec::new();
         // kjk's shaders, by the name the game registers them under.
         for entry in std::fs::read_dir(&game)

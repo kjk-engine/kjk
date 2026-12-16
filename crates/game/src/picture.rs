@@ -32,7 +32,7 @@ use crate::pipelines::{Compiled, WarmingUp};
 /// 0.1 per channel, out of 255). The first frame differed by 0.26.
 const PICTURE_SETTLED_FRAMES: u32 = 10;
 
-pub(crate) struct PicturePlugin;
+pub struct PicturePlugin;
 
 impl Plugin for PicturePlugin {
     fn build(&self, app: &mut App) {

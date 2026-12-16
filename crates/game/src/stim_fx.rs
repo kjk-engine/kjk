@@ -535,7 +535,7 @@ impl StimFx {
     }
 }
 
-pub(crate) struct StimFxPlugin;
+pub struct StimFxPlugin;
 
 impl Plugin for StimFxPlugin {
     fn build(&self, app: &mut App) {

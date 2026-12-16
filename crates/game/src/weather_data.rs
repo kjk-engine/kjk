@@ -14,7 +14,7 @@ use vfs::Game;
 use vfs::resolver::Resolver;
 
 /// The side of the square the particles are folded into.
-pub(crate) const SQUARE_M: f32 = 10.0;
+pub const SQUARE_M: f32 = 10.0;
 
 /// The model whose light a flash is, and that light's node.
 pub(crate) const LIGHTNING_MODEL: &str = "fx_lightning01";
@@ -41,18 +41,14 @@ pub struct FlashClip {
 
 impl Lightning {
     /// Flash clip `clip` (1 to 3).
-    pub(crate) fn clip(&self, clip: u8) -> Option<&FlashClip> {
+    pub fn clip(&self, clip: u8) -> Option<&FlashClip> {
         self.flashes.get(usize::from(clip).checked_sub(1)?)
     }
 }
 
 /// What an area with `weather` lightning plays; none without a chance of
 /// it. The light is `fx_lightning01`'s; the thunder TSL's alone.
-pub(crate) fn lightning(
-    resolver: &Resolver,
-    game: Game,
-    weather: &AreaWeather,
-) -> Option<Lightning> {
+pub fn lightning(resolver: &Resolver, game: Game, weather: &AreaWeather) -> Option<Lightning> {
     if weather.lightning == 0 {
         return None;
     }
@@ -128,14 +124,14 @@ fn controller(node: &Node, kind: u32) -> Option<&Controller> {
 }
 
 /// A weather particle's place folded into the 10 m square round `centre` (x and y).
-pub(crate) fn wrapped(at: Vec3, centre: Vec2) -> Vec3 {
+pub fn wrapped(at: Vec3, centre: Vec2) -> Vec3 {
     let half = SQUARE_M / 2.0;
     let fold = |v: f32, c: f32| (v - c + half).rem_euclid(SQUARE_M) - half + c;
     Vec3::new(fold(at.x, centre.x), fold(at.y, centre.y), at.z)
 }
 
 /// TSL's thunder by its pair: close (with a flash), then distant.
-pub(crate) const THUNDER: [&str; 4] = [
+pub const THUNDER: [&str; 4] = [
     "as_wt_thundercl1",
     "as_wt_thundercl2",
     "as_wt_thunderds1",

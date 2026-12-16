@@ -1050,7 +1050,7 @@ impl LoadedScene {
     /// The lightmap the game's data stores under `name`: the one a baked
     /// lightmap is drawn in the place of (`stored_lightmaps`), or the one
     /// the area draws.
-    pub(crate) fn stored_lightmap(&self, name: &str) -> Option<&TextureIr> {
+    pub fn stored_lightmap(&self, name: &str) -> Option<&TextureIr> {
         stored_or_drawn(&self.stored_lightmaps, &self.textures, name)
     }
 }
@@ -1058,7 +1058,7 @@ impl LoadedScene {
 /// The lightmap the game's data stores under `name`: from `stored`, the
 /// stored lightmaps a baked one is drawn in the place of, by name in lower
 /// case, else from `drawn`, the area's textures.
-pub(crate) fn stored_or_drawn<'a>(
+pub fn stored_or_drawn<'a>(
     stored: &'a BTreeMap<String, TextureIr>,
     drawn: &'a BTreeMap<String, TextureIr>,
     name: &str,
@@ -2217,7 +2217,7 @@ fn add_stored_fill_klm(
 
 /// True when a decoded `.klm` lightmap has near-zero linear brightness while
 /// the vanilla stored lightmap it replaces has usable illumination.
-pub(crate) fn klm_is_dead(klm: &TextureIr, stored: &TextureIr) -> bool {
+pub fn klm_is_dead(klm: &TextureIr, stored: &TextureIr) -> bool {
     let Some(mip) = klm.mips.first() else {
         return false;
     };
@@ -4091,7 +4091,7 @@ pub(crate) fn aligned_of(game: Game, good_evil: Option<u8>) -> creature::Aligned
 /// still draws it. Dark side Bastila is one: her template is the Temple
 /// Summit's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Kept {
+pub struct Kept {
     /// Its `appearance.2da` row.
     pub appearance: u32,
     /// The items its template equips on its body and its head (UTI
@@ -4137,7 +4137,7 @@ impl Kept {
 /// name; `None` where the install lacks it), each template's look and each
 /// humanoid body's scripted clips, and what was placed, refused or missing.
 #[derive(Default)]
-pub(crate) struct CreatureLoad {
+pub struct CreatureLoad {
     pub models: BTreeMap<String, Option<ModelIr>>,
     looks: BTreeMap<String, Result<creature::CreatureLook, creature::CreatureRefusal>>,
     /// The tables the looks read, read once.
@@ -4810,7 +4810,7 @@ pub fn hang_headgear(
 
 /// Derives the default variation-1 model name (e.g. `w_hvyblstr_006` ->
 /// `w_hvyblstr_001`) when an equipped weapon model is missing or has no meshes.
-pub(crate) fn weapon_fallback_name(name: &str) -> Option<String> {
+pub fn weapon_fallback_name(name: &str) -> Option<String> {
     if name.len() <= 4 || name.to_ascii_lowercase().starts_with("g_w_null") {
         return None;
     }
@@ -4828,7 +4828,7 @@ pub(crate) fn weapon_fallback_name(name: &str) -> Option<String> {
 /// Loads a creature's equipped weapon model (`name`), falling back to variation
 /// `_001` when a variation model is missing or has zero meshes (such as K1's
 /// `w_hvyblstr_006` used by heavy blaster pistols).
-pub(crate) fn load_weapon_model(
+pub fn load_weapon_model(
     loaded: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
     name: &str,

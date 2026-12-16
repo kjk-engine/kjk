@@ -470,7 +470,7 @@ fn texture_mean(texture: &TextureIr) -> Option<(Vec3, f32)> {
 }
 
 /// How opaque `facts` is for lightmap occlusion given the raw mean alpha of its
-/// mip (`0.0..=1.0`). Matches `kjk_game::material`: textures with an envmap or
+/// mip (`0.0..=1.0`). Matches `game_render::material`: textures with an envmap or
 /// bumpmap repurpose their alpha channel as a reflectivity mask rather than
 /// transparency, so they stay solid (`1.0`). Non-alpha formats are also solid,
 /// whereas additive, decal, and translucent water (`wateralpha < 1.0`) surfaces

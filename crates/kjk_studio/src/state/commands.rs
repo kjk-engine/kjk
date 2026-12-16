@@ -2068,7 +2068,7 @@ pub(super) fn start_bake(
     let folder = crate::bake::folder_of(&light_kinds, &project.module);
     std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let dump = folder.join(format!("lights-{label}.txt"));
-    kjk_game::fitted_lights::dump_lights(scene, &dump.to_string_lossy());
+    game_render::fitted_lights::dump_lights(scene, &dump.to_string_lossy());
     if !dump.is_file() {
         return Err(format!(
             "the lights' dump {} was not written",

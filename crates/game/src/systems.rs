@@ -55,10 +55,10 @@ static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What the game itself has that a system may not take the name of: its
 /// area builders, its vertex attributes and its shaders' file names.
-pub(crate) struct GameNames<'a> {
-    pub(crate) builders: &'a [AreaBuilder],
-    pub(crate) attributes: &'a [(&'static str, MeshVertexAttribute)],
-    pub(crate) shaders: &'a [&'static str],
+pub struct GameNames<'a> {
+    pub builders: &'a [AreaBuilder],
+    pub attributes: &'a [(&'static str, MeshVertexAttribute)],
+    pub shaders: &'a [&'static str],
 }
 
 /// Installs the program's rendering systems (`runtime::install`, which
@@ -70,7 +70,7 @@ pub(crate) struct GameNames<'a> {
 /// a system's shader, vertex attribute or area builder has the name of the
 /// game's or another system's; or when the area builders cannot be ordered
 /// (`area_builds::ordered`).
-pub(crate) fn install(systems: &'static [SystemCrate], game: &GameNames) {
+pub fn install(systems: &'static [SystemCrate], game: &GameNames) {
     let _installing = INSTALLING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -148,7 +148,7 @@ pub fn installed() -> &'static [SystemCrate] {
 
 /// Loads every installed system's shaders, then adds its plugin, to `app`
 /// (`ScenePlugin`).
-pub(crate) fn add(app: &mut App) {
+pub fn add(app: &mut App) {
     for system in installed() {
         debug!(target: "systems", name = system.name, "rendering system added");
         for shader in system.shaders {

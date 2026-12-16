@@ -32,7 +32,7 @@ const TIMED_PASSES: u32 = 24;
 /// How many dispatches the mean wait for the FSR thread is taken over.
 const WAIT_WINDOW: u32 = 600;
 
-pub(crate) struct FsrPlugin;
+pub struct FsrPlugin;
 
 impl Plugin for FsrPlugin {
     fn build(&self, app: &mut App) {

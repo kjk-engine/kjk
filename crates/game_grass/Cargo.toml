@@ -15,6 +15,7 @@ description = "The grass of KOTOR's areas: its patches, its sway, its fade and i
 
 [dependencies]
 game.workspace = true
+game_render.workspace = true
 asset_odyssey.workspace = true
 bevy.workspace = true
 console.workspace = true
@@ -25,10 +26,10 @@ vfs.workspace = true
 [features]
 # The grass's checks (`probes`, `culling_probes`), which the approved tests
 # run, with the game's (`game/probes`).
-probes = ["game/probes"]
+probes = ["game/probes", "game_render/probes"]
 # The grass's shader read from its file and compiled again when it changes
 # (`game/disk-shaders`, `shader_checks::SystemShader`).
-disk-shaders = ["game/disk-shaders"]
+disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
 
 [lints]
 workspace = true

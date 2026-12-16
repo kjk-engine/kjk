@@ -17,6 +17,7 @@ path = "src/lib.rs"
 
 [dependencies]
 game.workspace = true
+game_render.workspace = true
 game_action_hud = { workspace = true, optional = true }
 game_rtwp_hud = { workspace = true, optional = true }
 loose_wear.workspace = true
@@ -94,6 +95,7 @@ probes = [
     "editor_tools",
     "combat_builtin/probes",
     "game/probes",
+    "game_render/probes",
     "game_action_hud?/probes",
     "game_rtwp_hud?/probes",
     "commands/probes",
@@ -109,18 +111,18 @@ probes = [
 # without it.
 editor_tools = ["collision/audit"]
 # Hosting and joining through Steam (`game/steam`); off, by address only.
-steam = ["game/steam"]
+steam = ["game/steam", "game_render/steam"]
 # Hosting and joining by short room code (`game/relay`: STUN UDP hole-punching).
 relay = ["game/relay"]
 # DLSS as an anti-aliasing choice (`game/dlss`); needs NVIDIA's SDK to build.
-dlss = ["game/dlss"]
+dlss = ["game/dlss", "game_render/dlss"]
 # WASM mods (`game/wasm-mods`, docs/WASM.md). The players' build has it
 # (`cargo xtask dist`). A build without it refuses a profile with a WASM mod.
 wasm-mods = ["game/wasm-mods"]
 # FSR 3.1 as an anti-aliasing choice (`game/fsr`).
-fsr = ["game/fsr"]
+fsr = ["game/fsr", "game_render/fsr"]
 # Shaders read from disk instead of built in (`game/disk-shaders`).
-disk-shaders = ["game/disk-shaders"]
+disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
 
 [lints]
 workspace = true

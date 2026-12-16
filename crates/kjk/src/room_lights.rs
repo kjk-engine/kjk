@@ -53,7 +53,7 @@ use crate::light_probes::{Level, Surface};
 use crate::modules::ResolverSource;
 use crate::room_light_fit::read_rgb;
 use crate::viewer;
-use kjk_game::fitted_lights::{LAMP_TEXTURE, LampTexture, longest, parts};
+use game_render::fitted_lights::{LAMP_TEXTURE, LampTexture, longest, parts};
 
 /// How far from a lamp or a glowing surface its lightmap texels are read
 /// (metres).

@@ -67,7 +67,7 @@ pub fn eased(now: Vec3, target: Vec3, dt: f32) -> Vec3 {
 
 /// What the scene's emitters read the room's light from.
 #[derive(SystemParam)]
-pub(crate) struct ParticleLight<'w> {
+pub struct ParticleLight<'w> {
     scene: Option<Res<'w, SceneContent>>,
     culling: Option<Res<'w, Culling>>,
     area: Option<Res<'w, AreaLights>>,
@@ -117,7 +117,7 @@ impl ParticleLight<'_> {
     /// emitter is at the origin of its transform in `spaces`, which is in
     /// the space of the entity the spray hangs from (`Spray::parent`).
     /// `globals` says where that entity is.
-    pub(crate) fn light_sprays(
+    pub fn light_sprays(
         &self,
         (fx, sprays, spaces): (&ModelFx, &mut [Spray], &[Mat4]),
         globals: &Query<&GlobalTransform>,
@@ -136,7 +136,7 @@ impl ParticleLight<'_> {
     }
 
     /// What lights the effect sprites drawn this frame (`SpriteLight`).
-    pub(crate) fn sprites(&self) -> SpriteLight<impl Fn(Vec3) -> Option<Vec3> + '_> {
+    pub fn sprites(&self) -> SpriteLight<impl Fn(Vec3) -> Option<Vec3> + '_> {
         let lookup = self.lookup();
         let bits = self.area.as_ref().map_or(0, |area| area.0.enhanced);
         SpriteLight::new(
@@ -196,7 +196,7 @@ pub(crate) fn old_tint(ambient: Vec3, bits: u32) -> Vec3 {
 /// light at a point (Bevy space). It is `None` where sprites keep the
 /// area's flat ambient, as they did before. Lookups are kept for the frame
 /// by cell (`SPRITE_CELL`).
-pub(crate) struct SpriteLight<F> {
+pub struct SpriteLight<F> {
     light: Option<F>,
     bits: u32,
     cells: std::collections::HashMap<IVec3, Option<Vec3>>,
@@ -204,7 +204,7 @@ pub(crate) struct SpriteLight<F> {
 
 impl SpriteLight<fn(Vec3) -> Option<Vec3>> {
     /// Sprites that keep the area's flat ambient, as they did before.
-    pub(crate) fn unlit() -> SpriteLight<fn(Vec3) -> Option<Vec3>> {
+    pub fn unlit() -> SpriteLight<fn(Vec3) -> Option<Vec3>> {
         SpriteLight::new(None, 0)
     }
 }
@@ -225,7 +225,7 @@ impl<F: Fn(Vec3) -> Option<Vec3>> SpriteLight<F> {
     /// batch's one material then skips that tint for all its quads. Whether
     /// the batch was lit, which is what its material must say
     /// (`OdysseyMaterial::room_lit`). An unlit batch is left as it was.
-    pub(crate) fn light_quads(
+    pub fn light_quads(
         &mut self,
         positions: &[[f32; 3]],
         colours: &mut [[f32; 4]],
@@ -487,6 +487,6 @@ fn sprite_probes() -> crate::probe_kit::Checks {
 /// scorch marks on walls are alpha-blended. Added sprites (sparks, energy)
 /// shine by their own light. A modulating sprite (a saber's burn mark)
 /// multiplies the lit wall behind it already.
-pub(crate) fn sprite_takes_light(blend: EffectBlend, glow: f32) -> bool {
+pub fn sprite_takes_light(blend: EffectBlend, glow: f32) -> bool {
     blend == EffectBlend::Alpha && glow <= 1.0
 }

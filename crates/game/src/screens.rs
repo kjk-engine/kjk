@@ -41,7 +41,7 @@ pub fn open_screens_default() {
 
 /// Returns either an already-finished `GuiAssets` result (`Ok`) or the
 /// in-flight background `JoinHandle` (`Err`) for non-blocking windowed startup.
-pub(crate) fn take_or_start_screens()
+pub fn take_or_start_screens()
 -> Result<Result<GuiAssets, String>, JoinHandle<Result<GuiAssets, String>>> {
     let handle = SCREENS
         .lock()
@@ -58,7 +58,7 @@ pub(crate) fn take_or_start_screens()
 }
 
 /// The screens' assets: those `open_screens` started, else opened now.
-pub(crate) fn screen_assets() -> Result<GuiAssets, String> {
+pub fn screen_assets() -> Result<GuiAssets, String> {
     let opening = SCREENS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -249,7 +249,7 @@ pub fn skinned_with_profile(
 /// Before a player's game first touches the saves with a new release, the
 /// whole saves' folder kept in `save-backups` beside it
 /// (`saves::backup_on_new_version`); not for saves elsewhere (`KJK_SAVES`).
-pub(crate) fn back_saves_up() -> Result<(), String> {
+pub fn back_saves_up() -> Result<(), String> {
     if std::env::var_os("KJK_SAVES").is_some() {
         return Ok(());
     }
@@ -266,7 +266,7 @@ pub(crate) fn back_saves_up() -> Result<(), String> {
 }
 
 /// The games' facts into the manifest the run wrote.
-pub(crate) fn add_games(path: &std::path::Path, games: serde_json::Value) {
+pub fn add_games(path: &std::path::Path, games: serde_json::Value) {
     let Some(mut manifest) = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

@@ -682,7 +682,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 
 #[derive(Resource)]
 pub struct View {
-    pub(crate) cast: Cast,
+    pub cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
     /// Recent snapshots, oldest first, and the last one followed.

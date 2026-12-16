@@ -128,11 +128,11 @@ pub const HEM: f32 = 0.15;
 
 /// A shadow mesh's vertex as its second, third and fourth joints place it.
 /// `Mesh::ATTRIBUTE_POSITION` holds it as its first joint places it.
-pub(crate) const PLACE_1: MeshVertexAttribute =
+pub const PLACE_1: MeshVertexAttribute =
     MeshVertexAttribute::new("ShadowPlace1", 988_540_931, VertexFormat::Float32x3);
-pub(crate) const PLACE_2: MeshVertexAttribute =
+pub const PLACE_2: MeshVertexAttribute =
     MeshVertexAttribute::new("ShadowPlace2", 988_540_932, VertexFormat::Float32x3);
-pub(crate) const PLACE_3: MeshVertexAttribute =
+pub const PLACE_3: MeshVertexAttribute =
     MeshVertexAttribute::new("ShadowPlace3", 988_540_933, VertexFormat::Float32x3);
 
 /// The shadows' list, which every Odyssey material reads.
@@ -148,7 +148,7 @@ pub const CAPSULES: usize = 512;
 
 /// A light this wide (metres) is the area's sun. It is far off and over all
 /// of the area (Taris's is 800 wide, some 290 m above the streets).
-pub(crate) const SUN_RADIUS: f32 = 100.0;
+pub const SUN_RADIUS: f32 = 100.0;
 
 /// How far a character or a light moves (metres) before the test of
 /// whether the light sees the character is made again.
@@ -211,7 +211,7 @@ const FILL_GRID: usize = 16;
 /// in the other bits (`crate::spawn::owner_tag`). A character's capsules and a
 /// placeable's box cast no shadow on the meshes of their own model. A room
 /// mesh's tag is its room's index plus 1, without this bit.
-pub(crate) const OWNER_TAG: u32 = 1 << 31;
+pub const OWNER_TAG: u32 = 1 << 31;
 
 /// How far past a character's sphere its shadow is traced (metres,
 /// `odyssey_casters.wesl`'s `SHADOW_REACH`), and past a box's (`BOX_REACH`).
@@ -924,7 +924,7 @@ struct Traced {
 /// Tracks placeable look/animation mutations so Layer 1 kept shadow tiles and
 /// room occlusion queries invalidate cleanly when dynamic placeables change.
 #[derive(Resource, Default)]
-pub(crate) struct PlaceablePoseEpoch {
+pub struct PlaceablePoseEpoch {
     pub global: u64,
     /// Incremented only on discrete placeable state/look changes (`own_fx::look`),
     /// never on continuous looping ambient animations (`own_fx::pose`), so kept
@@ -935,7 +935,7 @@ pub(crate) struct PlaceablePoseEpoch {
 }
 
 impl PlaceablePoseEpoch {
-    pub(crate) fn note_changed(&mut self, model: usize, continuous: bool) {
+    pub fn note_changed(&mut self, model: usize, continuous: bool) {
         if continuous {
             let count = self.consecutive_moving.entry(model).or_insert(0);
             *count = count.saturating_add(1);
@@ -951,7 +951,7 @@ impl PlaceablePoseEpoch {
         *entry = entry.wrapping_add(1);
     }
 
-    pub(crate) fn note_idle(&mut self, model: usize) {
+    pub fn note_idle(&mut self, model: usize) {
         if let Some(count) = self.consecutive_moving.get_mut(&model) {
             if *count > 0 {
                 *count = 0;
@@ -1159,7 +1159,7 @@ fn bounds(capsules: &[(Vec3, Vec3, f32)]) -> (Vec3, f32) {
 
 /// The smallest sphere holding spheres `one` and `other` (xyz the centre,
 /// w the radius).
-pub(crate) fn spheres_joined(one: Vec4, other: Vec4) -> Vec4 {
+pub fn spheres_joined(one: Vec4, other: Vec4) -> Vec4 {
     let apart = one.truncate().distance(other.truncate());
     if apart + other.w <= one.w {
         return one;
@@ -2356,7 +2356,7 @@ pub fn surfaces(placed: &crate::viewer::Placed, to_bevy: Quat, frame: Mat4) -> V
 
 /// Where along `direction` from `origin` the ray meets `triangle`
 /// (Möller–Trumbore), on either face.
-pub(crate) fn ray_hit(origin: Vec3, direction: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
+pub fn ray_hit(origin: Vec3, direction: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
     let (ab, ac) = (*b - *a, *c - *a);
     let p = direction.cross(ac);
     let det = ab.dot(p);

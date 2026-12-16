@@ -957,7 +957,7 @@ fn model_root(
 /// While the point cannot be projected, the block keeps the last one, as
 /// KOTOR 2's keeps its place.
 #[allow(clippy::type_complexity)]
-pub(crate) fn project(
+pub fn project(
     (mut targeted, mut look_turn, mut glow): (
         ResMut<Targeted>,
         ResMut<LookTurn>,
@@ -1393,7 +1393,7 @@ type ReticleBody = ([f32; 3], f32);
 /// world it was on, and the reticle of the target before fading out on that
 /// point, with how much of it is left.
 #[derive(Default)]
-pub(crate) struct ReticleFade {
+pub struct ReticleFade {
     object: Option<u32>,
     shown: f32,
     last: Option<(ui::vm::TargetReticle, ReticleBody)>,
@@ -1455,7 +1455,7 @@ impl ReticleFade {
 
 /// What the off-screen arrow kept from the frame before (`offscreen_arrow`).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct ArrowState {
+pub struct ArrowState {
     /// The target the rest is about. A new target starts afresh.
     object: Option<u32>,
     /// The arrow showed.

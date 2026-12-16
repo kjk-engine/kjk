@@ -805,7 +805,7 @@ mod rig_tests {
     use asset_odyssey::lightmap::encode_klm_mip0_bytes;
     use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
     use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
-    use kjk_game::fitted_lights::{self, LightInputs};
+    use game_render::fitted_lights::{self, LightInputs};
     use kjk_game::installs::{
         ja_required_for_profile, open_with_profile_in_store, open_with_profile_in_store_with_ja,
     };

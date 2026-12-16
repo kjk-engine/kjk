@@ -439,7 +439,7 @@ impl Default for VisualSettings {
 }
 
 /// Returns `*visual` when present, else `VisualSettings::default()` (avoids `Option::unwrap_or_default`).
-pub(crate) fn active(visual: Option<&VisualSettings>) -> VisualSettings {
+pub fn active(visual: Option<&VisualSettings>) -> VisualSettings {
     visual.copied().unwrap_or_else(VisualSettings::default)
 }
 

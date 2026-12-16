@@ -1799,7 +1799,7 @@ impl Plugin for LightProbesPlugin {
 /// where it hangs: a weapon armed during play (`armory`). `own_armed_meshes`
 /// gives it the number of the body it hangs on.
 #[derive(Component)]
-pub(crate) struct Unowned;
+pub struct Unowned;
 
 /// Each `Unowned` mesh carries the number of the body it hangs on in its
 /// tag (`crate::spawn::owner_tag`), so it takes the body's probe light and casts
@@ -1846,7 +1846,7 @@ pub(crate) type FallbackSuns = (Option<(Vec3, Vec3)>, Option<(Vec3, Vec3)>);
 
 /// Extracts up to two primary directional suns from `scene_lights` when an area
 /// has no baked `ProbeSun` metadata (e.g. unbaked Dune Sea / custom mods).
-pub(crate) fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
+pub fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
     let mut suns = lights.iter().filter_map(|light| {
         if light.position_radius.w < crate::shadows::SUN_RADIUS
             || light.kind.x != 0

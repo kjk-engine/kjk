@@ -31,7 +31,7 @@ fn framing(scene: &LoadedScene) -> CameraPose {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CameraPipelineKey {
+pub struct CameraPipelineKey {
     hdr: bool,
     msaa: u32,
     motion: bool,
@@ -52,7 +52,7 @@ pub(crate) struct CameraPipelineKey {
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct SceneCameraFeatures<'w> {
+pub struct SceneCameraFeatures<'w> {
     temporal: Res<'w, crate::temporal::Temporal>,
     display: Option<Res<'w, crate::display::Display>>,
     lighting: Option<Res<'w, crate::rolloff::LightingMode>>,
@@ -91,7 +91,7 @@ impl SceneCameraFeatures<'_> {
     /// keeps one history for every camera, so a second camera that draws
     /// beside the scene's would show in the scene's frames. DLSS makes a
     /// context for each camera, which takes time and memory.
-    pub(crate) fn vendor_upscaler(&self) -> bool {
+    pub fn vendor_upscaler(&self) -> bool {
         use crate::temporal::{Antialias, Upscaler};
         matches!(
             self.temporal.used,
@@ -183,7 +183,7 @@ impl SceneCameraFeatures<'_> {
     }
 
     /// Key of the camera configuration that affects render pipeline specialization.
-    pub(crate) fn pipeline_key(&self) -> CameraPipelineKey {
+    pub fn pipeline_key(&self) -> CameraPipelineKey {
         let d = self.derive();
         let msaa_n = match d.msaa {
             Msaa::Sample2 => 2,
@@ -232,7 +232,7 @@ impl SceneCameraFeatures<'_> {
 /// Attaches the active temporal, HDR, AO, prepass, and Phase 1–6 pass
 /// components to a newly spawned 3D scene camera so render frame 1 already
 /// compiles the real scene and pass pipelines without multi-frame convergence.
-pub(crate) fn attach_camera_features(camera: &mut EntityCommands, features: &SceneCameraFeatures) {
+pub fn attach_camera_features(camera: &mut EntityCommands, features: &SceneCameraFeatures) {
     let lighting = features.lighting.as_deref();
     let (msaa, hdr) = crate::temporal::apply_initial_to_camera(
         camera,
@@ -289,7 +289,7 @@ pub(crate) fn attach_camera_features_world(world: &mut World, entity: Entity) {
     state.apply(world);
 }
 
-pub(crate) fn spawn_camera(
+pub fn spawn_camera(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     headless: Res<Headless>,
@@ -369,7 +369,7 @@ fn scene_camera(scene: &LoadedScene) -> impl Bundle {
 /// Gives the scene cameras the new area's far plane. A look file's sky may
 /// stand farther than 1,000 m, such as the Refugee Landing Pad's sky dome
 /// at about 1,105 m.
-pub(crate) fn area_far_plane(
+pub fn area_far_plane(
     scene: Res<SceneContent>,
     mut cameras: Query<&mut Projection, crate::lifecycle_view::SceneCamera>,
 ) {
@@ -389,7 +389,7 @@ pub(crate) fn area_far_plane(
     }
 }
 
-pub(crate) fn apply_camera_request(
+pub fn apply_camera_request(
     mut request: ResMut<CameraRequest>,
     mut cameras: Query<(&mut Transform, &mut FlyCamera, &mut Projection)>,
 ) {
@@ -409,14 +409,14 @@ pub(crate) fn apply_camera_request(
 
 /// Where effects are seen from, in game-space units: the eye and the
 /// view's left and up.
-pub(crate) struct Eye {
+pub struct Eye {
     pub eye: Vec3,
     pub left: Vec3,
     pub up: Vec3,
 }
 
 /// The eye of a camera placed in Bevy's space.
-pub(crate) fn eye_of(camera: &GlobalTransform) -> Eye {
+pub fn eye_of(camera: &GlobalTransform) -> Eye {
     let to_game = crate::scene::game_to_bevy().inverse();
     Eye {
         eye: to_game * camera.translation() / asset_ja::UNIT,

@@ -69,15 +69,15 @@ pub struct PreNeuralInputs {
 /// reactive-mask generation inside [`PreNeuralSlot`].
 #[derive(Component, ExtractComponent, Clone, Copy)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct MeteredExposureEnabled;
+pub struct MeteredExposureEnabled;
 
 #[derive(Resource, ExtractResource, Clone, Copy, Default)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct ExposureFrame {
+pub struct ExposureFrame {
     pub(crate) dt: f32,
     pub(crate) reset: bool,
     pub(crate) metered: bool,
-    pub(crate) reactive_mask: bool,
+    pub reactive_mask: bool,
 }
 
 /// Whether `KJK_DLSS_EXPOSURE` asks for the metered exposure texture.

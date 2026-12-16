@@ -213,7 +213,7 @@ fn watch_picture(loading: Res<Loading>, mut picture: ResMut<Picture>, drawing: D
 /// pipelines compile (`hold_scene`). Other systems (such as `ray_structures`)
 /// skip building per-frame acceleration structures while held.
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SceneHold(pub bool);
+pub struct SceneHold(pub bool);
 
 /// A scene camera that sees only the warm-up's stand-ins, and the layers it
 /// saw before (none: the scene's own).
@@ -453,7 +453,7 @@ fn bar_fill(done: f32) -> Transform {
 /// never flash the full screen), or immediately when handed over from the
 /// menu/session loading screen.
 /// Whether the loading screen of the install under way covers the area left.
-pub(crate) fn screen_up(loading: &Loading) -> bool {
+pub fn screen_up(loading: &Loading) -> bool {
     up(loading, false)
 }
 

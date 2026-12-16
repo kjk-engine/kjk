@@ -9,14 +9,14 @@ use bevy::prelude::*;
 
 /// Quads being gathered for one shader's mesh.
 #[derive(Default)]
-pub(crate) struct Batch {
-    pub(crate) positions: Vec<[f32; 3]>,
-    pub(crate) uvs: Vec<[f32; 2]>,
-    pub(crate) colours: Vec<[f32; 4]>,
+pub struct Batch {
+    pub positions: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub colours: Vec<[f32; 4]>,
 }
 
 impl Batch {
-    pub(crate) fn quad(
+    pub fn quad(
         &mut self,
         corners: [(Vec3, [f32; 2]); 4],
         colour: [f32; 4],
@@ -29,13 +29,13 @@ impl Batch {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.positions.is_empty()
     }
 
     /// The texture coordinates from vertex `from` on moved to frame
     /// `frame` of a strip of `frames` (`FrameStrip`).
-    pub(crate) fn show_frame(&mut self, from: usize, frame: u32, frames: u32) {
+    pub fn show_frame(&mut self, from: usize, frame: u32, frames: u32) {
         let (frame, frames) = (frame as f32, frames.max(1) as f32);
         for uv in &mut self.uvs[from..] {
             uv[1] = (frame + uv[1].clamp(0.0, 1.0)) / frames;
@@ -43,13 +43,13 @@ impl Batch {
     }
 
     /// The quads as one mesh (a degenerate quad when there are none).
-    pub(crate) fn into_mesh(self) -> Mesh {
+    pub fn into_mesh(self) -> Mesh {
         quads(self.positions, self.uvs, self.colours)
     }
 
     /// The vertices as triangles by `indices` (a degenerate quad when there
     /// are none).
-    pub(crate) fn into_triangles(self, indices: Vec<u32>) -> Mesh {
+    pub fn into_triangles(self, indices: Vec<u32>) -> Mesh {
         if indices.is_empty() {
             return quads(Vec::new(), Vec::new(), Vec::new());
         }
@@ -58,7 +58,7 @@ impl Batch {
 
     /// A line's quad (`fx::Strip`): its two triangles share its start's far
     /// corner and its end's near one.
-    pub(crate) fn strip(
+    pub fn strip(
         &mut self,
         [a, b, c, d]: fx::Strip,
         colour: [f32; 4],

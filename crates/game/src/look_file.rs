@@ -161,7 +161,7 @@ pub fn vec3(table: &toml_edit::Table, key: &str) -> Option<[f32; 3]> {
 }
 
 /// `value` as a finite number, whether written as a float or an integer.
-pub(crate) fn finite(value: &toml_edit::Value) -> Option<f32> {
+pub fn finite(value: &toml_edit::Value) -> Option<f32> {
     value
         .as_float()
         .map(|value| value as f32)

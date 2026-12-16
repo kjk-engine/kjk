@@ -41,8 +41,8 @@ const GROUPS: &[Group] = &[
     ("camera sizes", kjk_game::display::probes),
     ("sharpening", kjk_game::sharpen::probes),
     ("scene hold", kjk_game::scene_hold_probes),
-    ("legacy blend", kjk_game::legacy_blend_probes),
-    ("entity culling", kjk_game::entity_cull_probes),
+    ("legacy blend", game_render::legacy_blend_probes),
+    ("entity culling", game_render::entity_cull_probes),
     ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),
     ("klm lightmap", klm_lightmap_probes),
@@ -54,14 +54,14 @@ const GROUPS: &[Group] = &[
         "catalogue commands",
         kjk_game::catalogue_view::command_probes,
     ),
-    ("cut-out surfaces", kjk_game::material::cutout_probes),
-    ("alpha mips", kjk_game::spawn::alpha_mip_probes),
-    ("texture sort key", kjk_game::material::sort_key_probes),
-    ("room objects", kjk_game::material::room_object_probes),
-    ("scene visuals", kjk_game::spawn::visual_probes),
-    ("transparency hints", kjk_game::material::hint_probes),
-    ("pbr material", kjk_game::material::pbr_probes),
-    ("phase5 visuals", kjk_game::material::phase5_probes),
+    ("cut-out surfaces", game_render::material::cutout_probes),
+    ("alpha mips", game_render::spawn::alpha_mip_probes),
+    ("texture sort key", game_render::material::sort_key_probes),
+    ("room objects", game_render::material::room_object_probes),
+    ("scene visuals", game_render::spawn::visual_probes),
+    ("transparency hints", game_render::material::hint_probes),
+    ("pbr material", game_render::material::pbr_probes),
+    ("phase5 visuals", game_render::material::phase5_probes),
     ("phase6 rt", phase6_rt_probes),
     ("visual settings", kjk_game::visual_settings::probes),
     #[cfg(feature = "combat-action")]
@@ -96,8 +96,8 @@ const GROUPS: &[Group] = &[
     ("effect head node", kjk_game::script_fx::head_node_probes),
     ("effect aim", kjk_game::script_fx::aim_probes),
     ("beam source", kjk_game::script_fx::beam_source_probes),
-    ("holograms", kjk_game::glow_shell::hologram_probes),
-    ("target glow", kjk_game::target_glow::probes),
+    ("holograms", game_render::glow_shell::hologram_probes),
+    ("target glow", game_render::target_glow::probes),
     ("hologram templates", hologram_templates),
     ("line video effect", kjk_game::video_effect::line_probes),
     ("stunt events", crate::play_view::stunt_heard_probes),
@@ -205,8 +205,8 @@ const GROUPS: &[Group] = &[
     ("holster key", kjk_game::holster_view::probes),
     #[cfg(feature = "combat-action")]
     ("pistol grip key", game_action_hud::grip_view::probes),
-    ("bolt burns", kjk_game::body_marks::probes),
-    ("armour burns", kjk_game::body_marks::armour_probes::probes),
+    ("bolt burns", game_render::body_marks::probes),
+    ("armour burns", game_render::body_marks::armour_probes::probes),
     #[cfg(feature = "combat-action")]
     ("reticle view", game_action_hud::reticle_view::probes),
     ("disruptor beams", kjk_game::shot_fx::probes),
@@ -431,9 +431,9 @@ fn klm_lightmap_probes() -> sim::probe::Checks {
 
 /// Phase 6 real-time RT tier probes (DDGI, ReSTIR DI, and env-var feature bits).
 fn phase6_rt_probes() -> sim::probe::Checks {
-    let mut checks = kjk_game::material::phase6_probes();
-    checks.extend(kjk_game::rt_gi::probes());
-    checks.extend(kjk_game::rt_direct::probes());
+    let mut checks = game_render::material::phase6_probes();
+    checks.extend(game_render::rt_gi::probes());
+    checks.extend(game_render::rt_direct::probes());
     checks
 }
 

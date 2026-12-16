@@ -586,7 +586,7 @@ fn bolt_hits() {
     probed("bolt hits", &kjk_game::bolt_hits::probes(), 16);
 }
 
-/// The burns bolts leave on bodies (`kjk_game::body_marks::probes`). A mark
+/// The burns bolts leave on bodies (`game_render::body_marks::probes`). A mark
 /// keeps a triangle that crosses its depth window and drops one wholly in
 /// front of it. A lightsaber's mark on a curved strip keeps no triangle
 /// farther than its reach from the hit across the blade, and keeps a
@@ -611,10 +611,10 @@ fn bolt_burns() {
     #[cfg(not(feature = "rig"))]
     println!("bolt_burns skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("bolt burns", &kjk_game::body_marks::probes(), 11);
+    probed("bolt burns", &game_render::body_marks::probes(), 11);
 }
 
-/// A bolt burn on armour (`kjk_game::body_marks::armour_probes`). The Sith
+/// A bolt burn on armour (`game_render::body_marks::armour_probes`). The Sith
 /// trooper (`g_sithtroop01`) is loaded as the scene loads it and posed at
 /// rest, and a pistol's bolt strikes its chest from the front. The burn is
 /// made on at least one drawn mesh of its body model, never of its head, and
@@ -629,7 +629,7 @@ fn armour_burns() {
     #[cfg(feature = "rig")]
     probed(
         "armour burns",
-        &kjk_game::body_marks::armour_probes::probes(),
+        &game_render::body_marks::armour_probes::probes(),
         1,
     );
 }
@@ -10843,9 +10843,12 @@ fn prepass_readers_declared() {
             }
         }
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../game/src");
+    let roots = ["../game/src", "../game_render/src"]
+        .map(|dir| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir));
     let mut files = Vec::new();
-    walk(&root, &mut files);
+    for root in &roots {
+        walk(root, &mut files);
+    }
     let mut readers: Vec<String> = files
         .iter()
         .filter(|path| {
@@ -10855,7 +10858,10 @@ fn prepass_readers_declared() {
                 .any(|code| PREPASS_READS.iter().any(|read| code.contains(read)))
         })
         .map(|path| {
-            let relative = path.strip_prefix(&root).expect("under the sources");
+            let relative = roots
+                .iter()
+                .find_map(|root| path.strip_prefix(root).ok())
+                .expect("under the sources");
             relative.to_string_lossy().replace('\\', "/")
         })
         .collect();
@@ -10865,7 +10871,7 @@ fn prepass_readers_declared() {
         .map(|(file, _)| file.to_string())
         .collect();
     listed.sort();
-    assert!(files.len() > 100, "the game's sources found at {root:?}");
+    assert!(files.len() > 100, "the game's sources found at {roots:?}");
     assert_eq!(
         readers, listed,
         "the files reading a prepass's texture, against PREPASS_READERS"

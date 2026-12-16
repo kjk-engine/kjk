@@ -58,7 +58,7 @@ const COPIES: usize = 48;
 const SPARE: usize = 4;
 /// A bolt's clip in flight, a flash's, a mine's blast (`made::exploded`).
 const TRAVEL: &str = "travel01";
-pub(crate) const IMPACT: &str = "impact";
+pub const IMPACT: &str = "impact";
 pub(crate) const ACTIVATE: &str = "activate";
 /// How long a flash without its clip is kept (ms).
 const FLASH_MS: f64 = 2000.0;
@@ -227,7 +227,7 @@ pub struct BlasterShots {
 /// The bolts' lights shown, in Bevy's space, as of this frame: candidates
 /// beside the scene's (`crate::spawn::pick_lights`).
 #[derive(Resource, Default, PartialEq)]
-pub(crate) struct ShotLights(pub Vec<GpuLight>);
+pub struct ShotLights(pub Vec<GpuLight>);
 
 /// A model read: the model, its textures, and its light's colour as its
 /// `travel01` keys it (seconds, colour).

@@ -667,7 +667,7 @@ pub struct BackupFailed(pub String);
 /// and on a player's, of the last run that ended unexpectedly, once
 /// (`unexpected_end`, then `SEEN`), of saves not backed up, and of a
 /// display put back to a window (`crate::display::recover`).
-pub(crate) fn notice(
+pub fn notice(
     mut commands: bevy::prelude::Commands,
     player: bevy::prelude::Res<PlayerRun>,
     folder: bevy::prelude::Res<console::RunFolder>,

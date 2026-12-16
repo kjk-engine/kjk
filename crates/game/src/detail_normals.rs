@@ -63,15 +63,15 @@ const UNWRITTEN: f32 = 4.0;
 /// The label a transmissive material gives its pipeline. Bevy labels it as
 /// an opaque one, but it draws in the transmissive pass, which has one
 /// colour target.
-pub(crate) const TRANSMISSIVE_LABEL: &str = "transmissive_mesh_pipeline";
+pub const TRANSMISSIVE_LABEL: &str = "transmissive_mesh_pipeline";
 
 /// The main opaque pass, with the normal target (`main_pass`).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct MainOpaquePass;
+pub struct MainOpaquePass;
 
 /// The view's normal target, while its main pass has one.
 #[derive(Component)]
-pub(crate) struct ViewDetailNormals(pub(crate) CachedTexture);
+pub struct ViewDetailNormals(pub CachedTexture);
 
 pub struct DetailNormalsPlugin;
 
@@ -119,7 +119,7 @@ fn install_hook(mut cache: ResMut<PipelineCache>) {
 
 /// Whether `descriptor` draws in the main opaque pass of a view that has the
 /// normal target, as Bevy queued it with one colour target.
-pub(crate) fn takes_target(descriptor: &RenderPipelineDescriptor) -> bool {
+pub fn takes_target(descriptor: &RenderPipelineDescriptor) -> bool {
     let opaque = matches!(
         descriptor.label.as_deref(),
         Some("opaque_mesh_pipeline" | "alpha_to_coverage_mesh_pipeline")
@@ -137,7 +137,7 @@ pub(crate) fn takes_target(descriptor: &RenderPipelineDescriptor) -> bool {
         })
 }
 
-pub(crate) fn target(write_mask: ColorWrites) -> Option<ColorTargetState> {
+pub fn target(write_mask: ColorWrites) -> Option<ColorTargetState> {
     Some(ColorTargetState {
         format: FORMAT,
         blend: None,

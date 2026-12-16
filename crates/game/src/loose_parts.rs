@@ -78,7 +78,7 @@ mod comb;
 mod drape;
 #[cfg(feature = "probes")]
 pub mod probes;
-pub(crate) use drape::Draping;
+pub use drape::Draping;
 
 pub(crate) fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
@@ -668,7 +668,7 @@ impl Histories {
 /// The bodies the cast posed this frame, with what the solver did over
 /// the run, for the dumps.
 #[derive(Resource, Default)]
-pub(crate) struct Solving {
+pub struct Solving {
     worn: Vec<Worn>,
     histories: Histories,
     cut: bool,
@@ -712,7 +712,7 @@ impl Solving {
 
     /// Stops the cloth/strand solver for a severed body so its robe freezes
     /// in its cut-frame billowed shape and never re-drapes over sliced meshes.
-    pub(crate) fn freeze_severed(&mut self, root: Entity) {
+    pub fn freeze_severed(&mut self, root: Entity) {
         self.states.remove(&root);
         self.worn.retain(|w| w.root != root);
     }
@@ -779,7 +779,7 @@ const CLOTH_WIND_GAIN: f32 = 5.0;
 
 /// The area's wind that a body at `at` (game space) meets (metres a
 /// second). `KJK_WIND_GAIN` replaces `CLOTH_WIND_GAIN`, a tuning aid.
-pub(crate) fn area_wind(wind: &Wind, at: Vec3) -> Vec3 {
+pub fn area_wind(wind: &Wind, at: Vec3) -> Vec3 {
     static GAIN: OnceLock<f32> = OnceLock::new();
     let gain = *GAIN.get_or_init(|| {
         let set = std::env::var("KJK_WIND_GAIN").ok();
@@ -971,11 +971,11 @@ pub(crate) fn solve(
 /// Every system that writes the transforms of a body's bones. The solver
 /// reads the final pose after all of them.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct PosesBones;
+pub struct PosesBones;
 
 /// Cloth draping and hair combing after transform propagation.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Draped;
+pub struct Draped;
 
 /// Robes and capes in play.
 pub(crate) struct LoosePartsPlugin;

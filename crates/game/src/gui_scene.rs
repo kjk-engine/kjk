@@ -1785,9 +1785,9 @@ fn turn_figures(
 /// A view's own lights (its stage's), for its materials, and the buffer
 /// the rendering hub made of them (`gui_scene_view`).
 #[derive(Component)]
-pub(crate) struct ViewLights {
-    pub(crate) lights: LightList,
-    pub(crate) buffer: Option<Handle<ShaderBuffer>>,
+pub struct ViewLights {
+    pub lights: LightList,
+    pub buffer: Option<Handle<ShaderBuffer>>,
 }
 
 /// A screen's 3D view's camera.
