@@ -194,25 +194,39 @@ impl AreaLights {
     }
 }
 
-/// Exact 2D projected tangent bounds for a sphere `(a, d, r)` with `d > r`
-/// onto NDC via focal length `f` (positive).
-fn project_sphere_axis(a: f32, d: f32, r: f32, f: f32) -> (f32, f32) {
-    let t2 = a * a + d * d - r * r;
+/// Exact 2D projected tangent bounds for a sphere `(a, d, r)` onto NDC via
+/// focal length `f` (positive), clipped to the near plane `z = -near` when
+/// the sphere straddles the near plane.
+fn project_sphere_axis(a: f32, d: f32, r: f32, f: f32, near: f32) -> (f32, f32) {
+    let dist2 = a * a + d * d;
+    let t2 = dist2 - r * r;
     if t2 <= 0.0 {
         return (-1.0, 1.0);
     }
     let t = t2.sqrt();
     let min_den = d * t + a * r;
     let max_den = d * t - a * r;
-    let lo = if min_den <= 1e-4 {
-        -1.0
+    let crosses_near = d - r <= near;
+    let cap_r = if crosses_near {
+        (r * r - (d - near) * (d - near)).max(0.0).sqrt()
     } else {
-        ((a * t - d * r) / min_den) * f
+        0.0
     };
-    let hi = if max_den <= 1e-4 {
-        1.0
+    let z_lo = min_den * (t / dist2);
+    let z_hi = max_den * (t / dist2);
+    let lo = if min_den > 1e-4 && (!crosses_near || z_lo >= near) {
+        ((a * t - d * r) / min_den) * f
+    } else if crosses_near {
+        ((a - cap_r) / near) * f
     } else {
+        -1.0
+    };
+    let hi = if max_den > 1e-4 && (!crosses_near || z_hi >= near) {
         ((a * t + d * r) / max_den) * f
+    } else if crosses_near {
+        ((a + cap_r) / near) * f
+    } else {
+        1.0
     };
     (lo.min(hi), lo.max(hi))
 }
@@ -308,17 +322,17 @@ impl LightList {
             let c = view_from_world.transform_point3(light.position_radius.truncate());
             // Right-handed view space looks down -Z; forward distance is -c.z.
             let d = -c.z;
-            if d + radius <= 0.0 {
-                // Entire bounding sphere is behind the camera plane.
+            if d + radius <= near {
+                // Entire bounding sphere is behind the near plane.
                 continue;
             }
-            if d - radius <= near {
-                // Sphere intersects or encloses the near plane.
+            if c.length_squared() <= radius * radius {
+                // Camera eye sits inside the light's bounding sphere.
                 set_rect(bit, 0, TILE_COLS - 1, 0, TILE_ROWS - 1);
                 continue;
             }
-            let (mut min_nx, mut max_nx) = project_sphere_axis(c.x, d, radius, fx);
-            let (mut min_ny, mut max_ny) = project_sphere_axis(c.y, d, radius, fy);
+            let (mut min_nx, mut max_nx) = project_sphere_axis(c.x, d, radius, fx, near);
+            let (mut min_ny, mut max_ny) = project_sphere_axis(c.y, d, radius, fy, near);
             // Account for asymmetric / jittered projection offset if any.
             min_nx -= proj.z_axis.x.abs();
             max_nx += proj.z_axis.x.abs();

@@ -10,63 +10,58 @@
 //! before the shader is first compiled.
 
 use bevy::prelude::*;
-use shader_lookdev::{FunctionNumbers, Rewriter};
+use shader_lookdev::{Edited, Edits, Rewriter};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Called with the old and the new text of a shader file that changed,
-/// before the shader is replaced. A function of the main shader whose
-/// numbers alone changed is armed, or has its numbers written when it is
-/// armed already. An armed function whose code changed is armed again with
-/// its new numbers. The replaced shader then compiles only what changed
-/// beyond the numbers of armed functions (`shader_lookdev`).
-pub(crate) fn shader_edited(rewriter: &Rewriter, file: &str, old: &str, new: &str) {
+/// before the shader is replaced (`shader_lookdev::Edits::edited`). A
+/// function of the main shader whose numbers alone changed is armed, or has
+/// its numbers written when it is armed already. An armed function whose
+/// code changed is armed again with its new numbers. The replaced shader
+/// then compiles only what changed beyond the numbers of armed functions.
+/// The new text is compared with the last text of the file that parsed, so
+/// a save that does not parse changes nothing in the table.
+pub(crate) fn shader_edited(
+    rewriter: &Rewriter,
+    edits: &mut Edits,
+    file: &str,
+    old: &str,
+    new: &str,
+) {
     let Some(module) = super::module_of(file) else {
         return;
     };
-    let (Some(old), Some(new)) = (
-        shader_lookdev::numbers_of(old),
-        shader_lookdev::numbers_of(new),
-    ) else {
-        return;
-    };
-    let old: HashMap<&str, &FunctionNumbers> = old.iter().map(|f| (f.key.as_str(), f)).collect();
     let mut newly_armed = false;
-    for function in &new {
-        let name = function.key.split('#').next().unwrap_or(&function.key);
-        let armed = rewriter.is_armed(&module, &function.key);
-        match old.get(function.key.as_str()) {
-            Some(before) if before.masked == function.masked => {
-                if before.values == function.values {
-                    continue;
-                }
-                if armed && rewriter.write(&module, &function.key, &function.values) {
-                    info!(
-                        "look-dev: {file}: the numbers of {name} are written to its table, and nothing is compiled for them"
-                    );
-                } else if rewriter.arm(&module, &function.key, &function.values) {
-                    newly_armed = true;
-                    info!(
-                        "look-dev: {file}: {name} now reads its {} numbers from a table. This edit compiles it once, and a later edit of its numbers alone compiles nothing.",
-                        function.values.len()
-                    );
-                } else {
-                    warn!(
-                        "look-dev: {file}: {name} is not armed, as the table of numbers is full. KJK_LOOKDEV_DISARM=1 at the next start disarms every function and empties it."
-                    );
-                }
+    for done in edits.edited(rewriter, &module, file, old, new) {
+        let name = |key: &str| key.split('#').next().unwrap_or(key).to_owned();
+        match done {
+            Edited::Written { function } => info!(
+                "look-dev: {file}: the numbers of {} are written to its table, and nothing is compiled for them",
+                name(&function)
+            ),
+            Edited::Armed { function, count } => {
+                newly_armed = true;
+                info!(
+                    "look-dev: {file}: {} now reads its {count} numbers from a table. This edit compiles it once, and a later edit of its numbers alone compiles nothing.",
+                    name(&function)
+                );
             }
-            _ if armed => {
-                // Its code changed: it compiles, and reads its new numbers
-                // from the table once it is ready.
-                let armed_again = rewriter.arm(&module, &function.key, &function.values);
-                if !armed_again {
-                    warn!(
-                        "look-dev: {file}: {name} changed and the table of numbers is full, so it keeps its numbers in the text. KJK_LOOKDEV_DISARM=1 at the next start disarms every function and empties it."
-                    );
-                }
-            }
-            _ => {}
+            Edited::ArmedAgain { .. } => {}
+            Edited::Full {
+                function,
+                was_armed: false,
+            } => warn!(
+                "look-dev: {file}: {} is not armed, as the table of numbers is full. KJK_LOOKDEV_DISARM=1 at the next start disarms every function and empties it.",
+                name(&function)
+            ),
+            Edited::Full {
+                function,
+                was_armed: true,
+            } => warn!(
+                "look-dev: {file}: {} changed and the table of numbers is full, so it keeps its numbers in the text. KJK_LOOKDEV_DISARM=1 at the next start disarms every function and empties it.",
+                name(&function)
+            ),
         }
     }
     if newly_armed {

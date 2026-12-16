@@ -9,9 +9,9 @@ use sim::SimId;
 use sim::motion::MotionState;
 
 use super::{
-    BOLT_DEPTH, BOLT_LIFE_MS, BoltStages, DEPTH, FACING_M, Laid, Posed, SIZE, UNIT, bolt_aim,
-    bolt_tints, burn_place, cover, first_meeting, gore, head_weighted, index_list, make_room,
-    mark_axes,
+    BOLT_DEPTH, BOLT_LIFE_MS, BoltStages, DEPTH, FACING_M, Laid, Posed, SIZE, UNIT,
+    blade_near_victim_root, bolt_aim, bolt_tints, burn_place, cover, first_meeting, game_to_bevy,
+    gore, head_weighted, index_list, make_room, mark_axes,
 };
 use crate::bolt_hits::MOST_BOLT_BURNS;
 use crate::probe_kit::{Checks, check};
@@ -21,6 +21,7 @@ pub fn probes() -> Checks {
     vec![
         ("gore_crosses_window", gore_crosses_window()),
         ("saber_off_skin", saber_off_skin()),
+        ("broad_phase_game_space", broad_phase_game_space()),
         ("bolt_tints_timing", bolt_tints_timing()),
         ("bolt_cap", bolt_cap()),
         ("bolt_cap_spares_saber", bolt_cap_spares_saber()),
@@ -83,6 +84,28 @@ fn crossing_kept(hit: Vec3, ray: Vec3, axes: (Vec3, Vec3), depth: (f32, f32)) ->
     (
         kept([corner(front, t), corner(behind, -s), corner(behind, s)]),
         kept([corner(front, t), corner(front, -s), corner(front, s)]),
+    )
+}
+
+/// The broad-phase sphere cull converts a victim's Bevy-space root transform
+/// into game space before comparing against game-space saber blades, so victims
+/// far from the world origin are never wrongly culled.
+fn broad_phase_game_space() -> Result<String, String> {
+    let victim_game = Vec3::new(42.0, 85.0, 6.0);
+    let victim_bevy = game_to_bevy() * victim_game;
+    let near_blade = [
+        victim_game + Vec3::new(0.4, 0.2, 1.0),
+        victim_game + Vec3::new(0.4, 1.4, 1.0),
+    ];
+    let far_blade = [
+        victim_game + Vec3::new(10.0, 0.0, 1.0),
+        victim_game + Vec3::new(11.0, 0.0, 1.0),
+    ];
+    let near_ok = blade_near_victim_root(&[near_blade], victim_bevy);
+    let far_ok = !blade_near_victim_root(&[far_blade], victim_bevy);
+    check(
+        near_ok && far_ok,
+        format!("near blade kept {near_ok}; far blade culled {far_ok}"),
     )
 }
 

@@ -229,6 +229,22 @@ impl Answers {
     }
 }
 
+/// Resets room-occlusion queries and clears queued boxes/answers on return to
+/// the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut queries) = world.get_resource_mut::<RoomQueries>() {
+        queries.reset(&[]);
+    }
+    if let Some(mut boxes) = world.get_resource_mut::<QueryBoxes>() {
+        boxes.boxes.clear();
+    }
+    if let Some(answers) = world.get_resource::<Answers>()
+        && let Ok(mut waiting) = answers.0.lock()
+    {
+        waiting.clear();
+    }
+}
+
 /// What the culling knows from the answers, room by room.
 #[derive(Resource)]
 pub(crate) struct RoomQueries {

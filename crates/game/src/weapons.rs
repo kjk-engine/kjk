@@ -2189,6 +2189,10 @@ pub struct Moment<'a> {
     /// sighted`). A large pistol is shrunk less the further it is raised
     /// (`eye_scale`).
     pub sighted: f32,
+    /// Whether the character's active clip hides equipped items (for example
+    /// `inject`, Security, or a mine clip; `OdysseyNative` grenade throws do
+    /// not hide equipped items).
+    pub hiding: bool,
 }
 
 /// Which of a character's weapon models a conversation hides (S8): its
@@ -2292,10 +2296,22 @@ pub fn in_hand(armed: bool, lowering: bool, (carries, hiding): (bool, bool)) -> 
 /// script holds a lightsaber lit that he does not carry (issue 550).
 /// The dead keep what they fell with.
 pub fn armed(fighter: &Fighter, ms: f64, targeted: bool, equipped: bool) -> bool {
+    armed_for(
+        fighter,
+        ms,
+        targeted,
+        equipped,
+        crate::acting::hides_weapons(fighter, ms),
+    )
+}
+
+/// Like [`armed`], with an explicit `hiding` override for `OdysseyNative`
+/// weapon visibility rules (`acting::hides_weapons_odyssey`).
+pub fn armed_for(fighter: &Fighter, ms: f64, targeted: bool, equipped: bool, hiding: bool) -> bool {
     if !fighter.alive() {
         return true;
     }
-    if crate::acting::hides_weapons(fighter, ms) {
+    if hiding {
         return false;
     }
     // A put-away flourish holds the hilt until it is done.
@@ -2693,7 +2709,7 @@ impl Wielded {
         for (slot, wield) in self.slots.iter_mut().enumerate() {
             let Some(wield) = wield else { continue };
             let lowering = at.torso == "TORSO_DROPWEAP1";
-            let hiding = crate::acting::hides_weapons(fighter, at.ms);
+            let hiding = at.hiding;
             let held = match (at.guns_in_hand, wield.holster) {
                 (Some(drawn), Some(_)) => drawn && !hiding,
                 _ => in_hand(at.armed, lowering, (self.carries, hiding)),
@@ -4107,6 +4123,7 @@ fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
             guns_in_hand: None,
             eye: false,
             sighted: 0.0,
+            hiding: false,
         };
         let (mut transforms, mut visibility, parents, mut commands) =
             state.get_mut(world).map_err(|e| format!("state: {e}"))?;

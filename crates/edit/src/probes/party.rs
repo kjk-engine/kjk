@@ -227,6 +227,20 @@ pub(super) fn checked_k1() -> Result<String, String> {
     if checked != (Checked::Stepped { ticks: 60 }) {
         return Err(format!("{checked:?}"));
     }
+    // A save made with Classic Combat Mode (built-in mode index) also loads
+    // and steps cleanly in the editor's planned level.
+    let builtin_index = combat_builtin::combat_modes()
+        .entries()
+        .iter()
+        .find_map(|m| m.mod_index_u16());
+    if let Some(mod_index) = builtin_index {
+        let mut classic = save.clone();
+        classic.snapshot.active_sim_modes.push(mod_index);
+        let classic_checked = crate::load_and_step(&classic, &discovery, 10)?;
+        if classic_checked != (Checked::Stepped { ticks: 10 }) {
+            return Err(format!("classic mode: {classic_checked:?}"));
+        }
+    }
     let mut world = crate::check::stepped(&save, &discovery, 1)?;
     let goods = world.snapshot().goods;
     let held = goods

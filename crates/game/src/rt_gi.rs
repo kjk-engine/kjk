@@ -400,14 +400,16 @@ fn update_state(
         flags |= 64;
     }
 
-    // On baked areas with RT reflections and forced RT direct both off, static
-    // DDGI irradiance is never read: rooms use `.klm` lightmaps and only sample
-    // C0 dynamic combat bounce (`dyn_irrad`) while combat or its decay tail is
-    // active. Skip C1 entirely and skip C0 out of combat.
-    let baked_dyn_only = baked
-        && !visual.rt_reflections
-        && visual.rt_direct != crate::render_options::RtDirectMode::All;
-    let skip_far = baked_dyn_only;
+    // On baked areas with forced RT direct off, static C0 DDGI irradiance is
+    // never read by rooms or characters (`.klm` lightmaps provide static GI,
+    // and RT reflections sample C1 directly when `BAKED_DYN_ONLY` bit 128 is set).
+    // C0 only needs to update dynamic combat bounce (`dyn_irrad`) while combat
+    // or its decay tail is active, and C1 only runs when RT reflections need it.
+    let baked_dyn_only = baked && visual.rt_direct != crate::render_options::RtDirectMode::All;
+    if baked_dyn_only {
+        flags |= 128;
+    }
+    let skip_far = baked_dyn_only && !visual.rt_reflections;
     let skip_near = c1_only || (baked_dyn_only && !dyn_active);
 
     state.active = true;

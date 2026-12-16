@@ -130,7 +130,7 @@ fn configure_vulkan_extra_exts(app: &mut App) {
     if exts.is_empty() {
         return;
     }
-    #[cfg(all(feature = "dlss", any(windows, target_os = "linux")))]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let leaked: Vec<&'static std::ffi::CStr> = exts
             .into_iter()
@@ -170,7 +170,7 @@ fn configure_vulkan_extra_exts(app: &mut App) {
             });
         }
     }
-    #[cfg(not(all(feature = "dlss", any(windows, target_os = "linux"))))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = app;
         bevy::log::info!(
@@ -297,6 +297,7 @@ pub fn run(options: RunOptions) -> AppExit {
     #[cfg(dlss)]
     app.insert_resource(crate::temporal::dlss_project_id());
     configure_vulkan_extra_exts(&mut app);
+    crate::latency::configure_device(&mut app);
     // Bevy caps `async_compute` at 4 threads by default, throttling parallel
     // shader & Vulkan pipeline compilation on multi-core CPUs while `compute`
     // threads sit idle (our schedules run single-threaded via `ExecutorsPlugin`).
@@ -383,6 +384,7 @@ pub fn run(options: RunOptions) -> AppExit {
     #[cfg(feature = "fsr")]
     app.add_plugins(crate::fsr_pass::FsrPlugin);
     app.add_plugins(crate::frame_gen::FrameGenPlugin);
+    app.add_plugins(crate::latency::LatencyPlugin);
     app.add_plugins(crate::pass_times::PassTimesPlugin);
     laps.lap("engine (window, render device)");
     // After Bevy's render plugin, which makes the render device that loads
@@ -442,6 +444,7 @@ pub fn run(options: RunOptions) -> AppExit {
             crate::sound::SoundPlugin,
             (
                 crate::blade_fx::BladeFxPlugin,
+                crate::blade_debug::BladeDebugPlugin,
                 crate::landing_fx::LandingFxPlugin,
             ),
             crate::body_marks::BodyMarksPlugin,

@@ -10,7 +10,7 @@ import kjk::odyssey_bindings::{
 import kjk::odyssey_helpers::{max3, safe_normalize};
 import kjk::odyssey_light_list::{combat_light_count, fight_point, light_at, reaches_room};
 import kjk::odyssey_casters::{Near};
-import kjk::odyssey_shadows::{light_visibility};
+import kjk::odyssey_shadows::{light_visibility, light_visibility_samples};
 import kjk::odyssey_brdf::{ggx_spec};
 
 // The fight's lights that may reach the pixel at `frag_xy`, as a bitmask.
@@ -105,9 +105,14 @@ fn fight_reaches(light: GpuLight, room: u32) -> bool {
 }
 
 // At most this many combat lights trace shadows at a single pixel. Any weaker
-// combat lights beyond the brightest six still contribute unshadowed so
-// heavy firefights keep a bounded shadow-ray budget.
-const MAX_COMBAT_SHADOW_LIGHTS: u32 = 6u;
+// combat lights beyond the brightest three still contribute unshadowed so
+// heavy lightsaber firefights keep a bounded shadow-ray and capsule budget.
+const MAX_COMBAT_SHADOW_LIGHTS: u32 = 3u;
+// Combat shadows fade smoothly to unshadowed between `COMBAT_SHADOW_SKIP` and
+// `COMBAT_SHADOW_FULL` so dark rooms never show a hard shadow cutoff ring while
+// skipping shadow rays/capsules on imperceptible outer falloff halos.
+const COMBAT_SHADOW_SKIP: f32 = 0.004;
+const COMBAT_SHADOW_FULL: f32 = 0.02;
 
 // Fused diffuse and specular combat lighting evaluated with one visibility
 // query per light.
@@ -117,20 +122,20 @@ struct CombatResult {
 }
 
 // Selects up to `MAX_COMBAT_SHADOW_LIGHTS` highest-contribution combat lights
-// from `mask` at `position`. When `mask` already has at most six bits set, it
-// returns `mask` directly with no extra pass.
-fn combat_shadow_mask(
+// from `mask` at `position` (`x`: shadow bitmask, `y`: single brightest light
+// bit so it keeps 2 opposed RT shadow rays even when moving fast).
+fn combat_shadow_select(
     mask: u32,
     position: vec3<f32>,
     room: u32,
     is_room: bool,
     static_only: bool,
-) -> u32 {
-    if countOneBits(mask) <= MAX_COMBAT_SHADOW_LIGHTS {
-        return mask;
+) -> vec2<u32> {
+    if countOneBits(mask) <= 1u {
+        return vec2<u32>(mask, mask);
     }
-    var top_idx = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
-    var top_score = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var top_idx = array<u32, 3>(0u, 0u, 0u);
+    var top_score = array<f32, 3>(0.0, 0.0, 0.0);
     var count = 0u;
     var rem = mask;
     while rem != 0u {
@@ -173,10 +178,17 @@ fn combat_shadow_mask(
         }
     }
     var chosen = 0u;
+    var best_bit = 0u;
+    var best_s = 0.0;
     for (var k = 0u; k < count; k++) {
-        chosen = chosen | (1u << top_idx[k]);
+        let bit = 1u << top_idx[k];
+        chosen = chosen | bit;
+        if top_score[k] > best_s {
+            best_s = top_score[k];
+            best_bit = bit;
+        }
     }
-    return chosen;
+    return vec2<u32>(chosen, best_bit);
 }
 
 // Evaluates combat diffuse and specular highlights together in one pass over
@@ -217,7 +229,9 @@ fn combat_lights_fused(
     let surface_normal = select(vec3<f32>(0.0), geom_normal, has_normal);
     let spec_n = select(geom_normal, shade_normal, pbr_on);
     let mirrored = select(vec3<f32>(0.0, 1.0, 0.0), reflect(-view_dir, spec_n), want_spec);
-    let shadow_mask = combat_shadow_mask(mask, position, room, is_room, static_only);
+    let shadow_sel = combat_shadow_select(mask, position, room, is_room, static_only);
+    let shadow_mask = shadow_sel.x;
+    let primary_bit = shadow_sel.y;
     var lit_sum = vec3<f32>(0.0);
     var spec_sum = vec3<f32>(0.0);
     while mask != 0u {
@@ -267,8 +281,11 @@ fn combat_lights_fused(
         }
         var vis = 1.0;
 @if(!TRANSPARENT_SURFACE) {
-        if (shadow_mask & (1u << i)) != 0u {
-            vis = light_visibility(i, light, position, surface_normal, near);
+        let contrib = max(max3(lit_raw), max3(spec_add));
+        if (shadow_mask & (1u << i)) != 0u && contrib > COMBAT_SHADOW_SKIP {
+            let samples = select(1u, 2u, (primary_bit & (1u << i)) != 0u);
+            let raw_vis = light_visibility_samples(i, light, position, surface_normal, near, samples);
+            vis = mix(1.0, raw_vis, smoothstep(COMBAT_SHADOW_SKIP, COMBAT_SHADOW_FULL, contrib));
         }
 }
         if has_diff {

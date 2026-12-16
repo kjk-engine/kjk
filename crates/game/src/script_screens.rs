@@ -384,7 +384,7 @@ fn open(
     (prompts, mut state): (crate::pad::Prompts, Local<OpenState>),
 ) {
     if own.is_none() {
-        state.credits_rolled = false;
+        *state = OpenState::default();
     }
     let ui = &mut *ui;
     // A page's tokens: the scripts' and the player's as a line's

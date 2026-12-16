@@ -1629,6 +1629,15 @@ pub fn note_played(game: Game) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(game);
 }
 
+/// Resets per-session lightmap state on return to the main menu so `offered`
+/// inspects all installed games again and `drawn` catches up to `wanted`.
+pub(crate) fn return_to_menu() {
+    *PLAYED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    with_choice(|choice| choice.drawn = choice.wanted);
+}
+
 /// Whether the options offer Enhanced Lightmaps: a download is installed
 /// for the game being played, or before any area has loaded, for either
 /// game.

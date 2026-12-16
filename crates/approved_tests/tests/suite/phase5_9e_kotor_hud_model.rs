@@ -1033,10 +1033,11 @@ mod classic_hud_tests {
             "queued item must be exact Advanced Medpac id ({adv_id}), not plain ({plain_id})"
         );
 
-        // Unpause and advance so the Classic round resolves and consumes the exact Advanced Medpac!
+        // Unpause and advance past the 750 ms Classic medpac impact delay so the
+        // Classic round resolves and consumes the exact Advanced Medpac!
         step_at(&mut world, 4, &acts(&[(Seat(0), Action::Resume)]));
         assert!(world.snapshot().paused_by.is_none());
-        for t in 5..30 {
+        for t in 5..60 {
             step_at(&mut world, t, &TickInput::default());
         }
         assert!(

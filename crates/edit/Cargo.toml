@@ -9,6 +9,7 @@ description = "A saved game opened, changed by kjk's own rules and checked, for 
 
 [dependencies]
 asset_odyssey.workspace = true
+combat_builtin.workspace = true
 fmt_odyssey.workspace = true
 saves.workspace = true
 script_ncs = { workspace = true, optional = true }

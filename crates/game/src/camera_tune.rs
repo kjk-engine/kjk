@@ -591,6 +591,7 @@ pub(crate) struct CameraInput<'w, 's> {
     autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
     lock: Option<Res<'w, crate::hud_api::ActionLockState>>,
     modes: Option<Res<'w, crate::combat_modes::ActiveModeCapabilities>>,
+    presented: Option<Res<'w, crate::sim_host::PresentedSnapshot>>,
 }
 
 /// Whether the player moves the character this frame: a movement key held,
@@ -639,15 +640,20 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.pitch += (to[1].clamp(-ORBIT_PITCH, ORBIT_PITCH) - orbit.pitch).clamp(-most, most);
         return;
     }
-    // While a Classic KOTOR camera rig owns the view (`ModeCaps::KOTOR_RIG`),
-    // disable JA free-orbit and Always-Face-Forward-off `orbit.running` so
-    // `S` (`Action::Backward`) reaches `ground_nav` untouched instead of being
-    // rewritten to `forward_only` + a 180° orbit handoff.
-    if input
+    // While a Classic KOTOR camera rig (`ModeCaps::KOTOR_RIG`) or a minigame
+    // owns the view, disable JA free-orbit and Always-Face-Forward-off
+    // `orbit.running` so movement keys (`A`/`D`/`S`) and mouse look reach the
+    // simulation untouched instead of being rewritten to `forward_only` or
+    // eaten by standing camera orbit.
+    let kotor_rig = input
         .modes
         .as_deref()
-        .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG))
-    {
+        .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG));
+    let in_minigame = input
+        .presented
+        .as_deref()
+        .is_some_and(|p| p.0.current().minigame.is_some());
+    if kotor_rig || in_minigame {
         orbit.held = false;
         orbit.standing = false;
         orbit.running = false;

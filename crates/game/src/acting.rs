@@ -1493,6 +1493,56 @@ pub fn hides_items(acting: &Acting, ms: f64) -> bool {
 /// long as the launch's after its shot.
 const THROW_HIDES_MS: u64 = 700;
 
+/// Whether `actor` is playing a Classic `CombatExchangeKind::ItemUse` whose
+/// clip (`inject`) hides equipped items in KOTOR's `animations.2da`.
+pub fn exchange_hides_weapons(
+    exchanges: &[sim::CombatExchange],
+    actor: sim::SimId,
+    now_ms: u64,
+) -> bool {
+    use sim::combat::items::{Use, use_of};
+    exchanges.iter().any(|ex| {
+        ex.is_active_at(now_ms)
+            && ex.attacker == actor
+            && ex.kind == sim::CombatExchangeKind::ItemUse
+            && !matches!(
+                use_of(ex.swing_row),
+                Some(Use::Shield { .. } | Use::Activated | Use::Squad { .. })
+            )
+    })
+}
+
+/// Whether `actor` is playing a Classic `CombatExchangeKind::GrenadeThrow`
+/// (whose `throwgren` / `throwgren1` rows do not set `hideequippeditems`).
+pub fn exchange_is_grenade_throw(
+    exchanges: &[sim::CombatExchange],
+    actor: sim::SimId,
+    now_ms: u64,
+) -> bool {
+    exchanges.iter().any(|ex| {
+        ex.is_active_at(now_ms)
+            && ex.attacker == actor
+            && ex.kind == sim::CombatExchangeKind::GrenadeThrow
+    })
+}
+
+/// Whether `fighter`'s weapons are hidden at `ms` (sim ms) in `OdysseyNative`
+/// mode: a scripted clip in `HIDES_ITEMS` or an active `inject` `ItemUse`
+/// exchange hides equipped items, while Classic grenade throws (`throwgren` /
+/// `throwgren1`) do not.
+pub fn hides_weapons_odyssey(
+    fighter: &sim::combat::Fighter,
+    ms: f64,
+    exchanges: &[sim::CombatExchange],
+    actor: sim::SimId,
+    now_ms: u64,
+) -> bool {
+    fighter
+        .acting
+        .is_some_and(|acting| hides_items(&acting, ms))
+        || exchange_hides_weapons(exchanges, actor, now_ms)
+}
+
 /// Whether `fighter`'s weapons are hidden at `ms` (sim ms): a clip that
 /// hides its equipped items plays (`hides_items`), or it charges or has just
 /// thrown a grenade, its hand on the grenade, not the weapon (`Throw`).

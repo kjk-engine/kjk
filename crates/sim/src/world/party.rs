@@ -543,6 +543,7 @@ pub(super) fn ready(
         ResMut<Leaving>,
     ),
     bodies: Query<(&Avatar, &Id, &Player, &Fighting)>,
+    companions: Query<(&Id, &Player), Without<Avatar>>,
     mut objects: Query<(&Id, &mut Object)>,
 ) {
     let authority = clock.reason != StepReason::Predict;
@@ -555,7 +556,15 @@ pub(super) fn ready(
         .filter(|(.., fighting)| fighting.0.alive())
         .map(|(avatar, id, player, _)| {
             let body = super::acting_body(avatar.0, id.0, lent);
-            (avatar.0, body, player.0)
+            let motion = if body == id.0 {
+                player.0
+            } else {
+                companions
+                    .iter()
+                    .find(|(cid, _)| cid.0 == body)
+                    .map_or(player.0, |(_, cp)| cp.0)
+            };
+            (avatar.0, body, motion)
         })
         .collect();
     standing.sort_by_key(|(seat, ..)| *seat);

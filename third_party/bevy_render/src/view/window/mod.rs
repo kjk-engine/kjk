@@ -443,7 +443,9 @@ pub fn create_surfaces(
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut presenter: Option<ResMut<PrimaryWindowPresenter>>,
+    latency_hooks: Option<Res<frame_gen::PrimaryWindowLatencyHooks>>,
 ) {
+    let latency_hooks = latency_hooks.as_deref().and_then(|hooks| hooks.0.as_deref());
     let wants_fg = presenter
         .as_deref()
         .and_then(|p| p.0.as_deref())
@@ -455,13 +457,13 @@ pub fn create_surfaces(
                 raw_window_handle: handle.get_window_handle(),
             };
             // SAFETY: The window handles in ExtractedWindows will always be valid objects to create surfaces on
-            let surface = unsafe {
+            let surface = alloc::sync::Arc::new(unsafe {
                 // NOTE: On some OSes this MUST be called from the main thread.
                 // As of wgpu 0.15, only fallible if the given window is a HTML canvas and obtaining a WebGPU or WebGL2 context fails.
                 render_instance
                     .create_surface_unsafe(surface_target)
                     .expect("Failed to create wgpu surface")
-            };
+            });
             let caps = surface.get_capabilities(&render_adapter);
             let present_mode = present_mode(&window, &caps);
             let formats = &caps.formats;
@@ -524,6 +526,10 @@ pub fn create_surfaces(
                 "Configured window swapchain surface"
             );
 
+            let hooks = latency_hooks.filter(|_| is_primary);
+            if let Some(hooks) = hooks {
+                hooks.surface_configuring(&surface);
+            }
             render_device.configure_surface(&surface, &configuration);
             window.surface_fg_configured = fg_here;
             window.surface_needs_reconfigure = false;
@@ -532,9 +538,12 @@ pub fn create_surfaces(
             {
                 p.on_surface_configured(&configuration);
             }
+            if let Some(hooks) = hooks {
+                hooks.surface_configured(&surface);
+            }
 
             commands.entity(entity).insert(SurfaceData {
-                surface: WgpuSurface::new(alloc::sync::Arc::new(surface)),
+                surface: WgpuSurface::new(surface),
                 configuration,
                 texture_view_format,
             });
@@ -579,6 +588,11 @@ pub fn create_surfaces(
             if fg_here {
                 frame_gen::apply_fg_surface_config(&mut data.configuration, &caps);
             }
+            let hooks = latency_hooks.filter(|_| is_primary);
+            let surface = data.surface_arc();
+            if let Some(hooks) = hooks {
+                hooks.surface_configuring(&surface);
+            }
             render_device.configure_surface(&data.surface, &data.configuration);
             window.surface_fg_configured = fg_here;
             window.surface_needs_reconfigure = false;
@@ -586,6 +600,9 @@ pub fn create_surfaces(
                 && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
             {
                 p.on_surface_configured(&data.configuration);
+            }
+            if let Some(hooks) = hooks {
+                hooks.surface_configured(&surface);
             }
         }
     }

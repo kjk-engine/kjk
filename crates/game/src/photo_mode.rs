@@ -588,6 +588,15 @@ pub fn off(photo: Option<Res<PhotoMode>>) -> bool {
     photo.is_none_or(|photo| !photo.is_on())
 }
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<PhotoMode>() {
+        *r = PhotoMode::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Replay>() {
+        *r = Replay::default();
+    }
+}
+
 /// One replay tick asked for by the step control, and whether a replay
 /// plays (`sim_host` says so each frame).
 #[derive(Resource, Default)]

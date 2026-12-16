@@ -980,6 +980,21 @@ pub(crate) struct Draped;
 /// Robes and capes in play.
 pub(crate) struct LoosePartsPlugin;
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<Solving>() {
+        *r = Solving::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<DebugView>() {
+        *r = DebugView::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<drape::Draping>() {
+        *r = drape::Draping::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<comb::Combing>() {
+        *r = comb::Combing::default();
+    }
+}
+
 impl Plugin for LoosePartsPlugin {
     fn build(&self, app: &mut App) {
         solve_in_this_run(wanted());

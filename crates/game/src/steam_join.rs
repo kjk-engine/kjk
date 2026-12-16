@@ -29,6 +29,12 @@ fn open() {
     }
 }
 
+pub(crate) fn clear_presence() {
+    if let Ok(client) = steam::client() {
+        client.friends().clear_rich_presence();
+    }
+}
+
 /// Steam's join requests, as Join intents from the main menu.
 fn joins(
     mut ui: ResMut<Ui>,
