@@ -230,7 +230,7 @@ pub(crate) fn shader_edited(file: &str, old: &str, new: &str) {
                     );
                 } else {
                     warn!(
-                        "look-dev: {file}: {name} is not armed, as the table of numbers is full. A restart empties it."
+                        "look-dev: {file}: {name} is not armed, as the table of numbers is full. KJK_LOOKDEV_DISARM=1 at the next start disarms every function and empties it."
                     );
                 }
             }
@@ -241,7 +241,7 @@ pub(crate) fn shader_edited(file: &str, old: &str, new: &str) {
                     bevy_shader::lookdev::arm(&module, &function.key, &function.values);
                 if !armed_again {
                     warn!(
-                        "look-dev: {file}: {name} changed and the table of numbers is full, so it keeps its numbers in the text. A restart empties it."
+                        "look-dev: {file}: {name} changed and the table of numbers is full, so it keeps its numbers in the text. KJK_LOOKDEV_DISARM=1 at the next start disarms every function and empties it."
                     );
                 }
             }
@@ -262,8 +262,13 @@ fn armed_file() -> PathBuf {
     let hash = dir.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/lookdev")
+    // The build folder the program was built into.
+    let target = option_env!("CARGO_TARGET_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"),
+        PathBuf::from,
+    );
+    target
+        .join("lookdev")
         .join(format!("armed-{hash:016x}.txt"))
 }
 
@@ -289,14 +294,32 @@ fn save_armed() {
 /// Arms again the functions a run before armed, with their numbers as the
 /// files hold them now. A function that is gone is left out.
 fn rearm() {
+    // An armed function reads every number from the table, which the
+    // compiler cannot fold. KJK_LOOKDEV_DISARM=1 starts with none armed.
+    if matches!(
+        std::env::var("KJK_LOOKDEV_DISARM").as_deref(),
+        Ok("1" | "on")
+    ) {
+        if std::fs::remove_file(armed_file()).is_ok() {
+            info!(
+                "look-dev: KJK_LOOKDEV_DISARM: no function reads its numbers from a table ({} removed)",
+                armed_file().display()
+            );
+        }
+        return;
+    }
     let Ok(text) = std::fs::read_to_string(armed_file()) else {
         return;
     };
-    let mut armed = 0;
+    // Each module is read once, however many of its functions are armed.
+    let mut by_module: HashMap<&str, Vec<&str>> = HashMap::new();
     for line in text.lines() {
-        let Some((module, key)) = line.split_once(' ') else {
-            continue;
-        };
+        if let Some((module, key)) = line.split_once(' ') {
+            by_module.entry(module).or_default().push(key);
+        }
+    }
+    let mut armed = 0;
+    for (module, keys) in by_module {
         let Some(file) = module
             .strip_prefix("kjk::")
             .map(|stem| format!("{stem}.wesl"))
@@ -310,15 +333,17 @@ fn rearm() {
         let Some(numbers) = bevy_shader::lookdev::numbers_of(source) else {
             continue;
         };
-        if let Some(function) = numbers.iter().find(|f| f.key == key)
-            && bevy_shader::lookdev::arm(module, key, &function.values)
-        {
-            armed += 1;
+        for key in keys {
+            if let Some(function) = numbers.iter().find(|f| f.key == key)
+                && bevy_shader::lookdev::arm(module, key, &function.values)
+            {
+                armed += 1;
+            }
         }
     }
     if armed > 0 {
         info!(
-            "look-dev: {armed} functions read their numbers from a table, as a run before left them ({})",
+            "look-dev: {armed} functions read their numbers from a table, as a run before left them ({}). KJK_LOOKDEV_DISARM=1 at start disarms them.",
             armed_file().display()
         );
     }
@@ -495,6 +520,70 @@ fn read_spare(text: &str) -> Result<(Spare, Vec<String>), String> {
             }
         }
     }
+    // Each name becomes a function of kjk::lookdev, and a texture also
+    // gives NAME_level: a name may not be taken twice, nor be a word of
+    // WGSL.
+    const RESERVED: &[&str] = &[
+        "alias",
+        "array",
+        "bitcast",
+        "bool",
+        "break",
+        "case",
+        "const",
+        "const_assert",
+        "continue",
+        "continuing",
+        "default",
+        "diagnostic",
+        "discard",
+        "else",
+        "enable",
+        "f16",
+        "f32",
+        "false",
+        "fn",
+        "for",
+        "i32",
+        "if",
+        "import",
+        "let",
+        "loop",
+        "override",
+        "package",
+        "requires",
+        "return",
+        "select",
+        "self",
+        "struct",
+        "super",
+        "switch",
+        "true",
+        "u32",
+        "var",
+        "while",
+    ];
+    let mut taken: Vec<String> = Vec::new();
+    let mut free = |name: &str, also: Option<String>, wrong: &mut Vec<String>| {
+        let names: Vec<String> = std::iter::once(name.to_owned()).chain(also).collect();
+        if let Some(clash) = names
+            .iter()
+            .find(|name| RESERVED.contains(&name.as_str()) || taken.contains(name))
+        {
+            wrong.push(format!(
+                "the name `{clash}` is a word of WGSL or is given twice, so `{name}` is left out"
+            ));
+            return false;
+        }
+        taken.extend(names);
+        true
+    };
+    spare
+        .values
+        .retain(|(name, _)| free(name, None, &mut wrong));
+    spare
+        .textures
+        .retain(|(name, _)| free(name, Some(format!("{name}_level")), &mut wrong));
     let mut keep = |kind: &str, count: usize, most: usize| {
         if count > most {
             wrong.push(format!(
