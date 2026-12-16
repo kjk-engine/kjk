@@ -48,7 +48,7 @@ impl AreaBuilds {
 pub struct AreaBuilder {
     pub name: &'static str,
     /// The names of the builders it reads, which run before it. The rain's
-    /// runoff reads the rain's map, so it names `"rain"`.
+    /// runoff reads the rain's map, so it names `"rain map"`.
     pub after: &'static [&'static str],
     pub build: fn(&LoadedScene, Game) -> Option<Arc<dyn Any + Send + Sync>>,
 }
