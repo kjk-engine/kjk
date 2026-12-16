@@ -111,8 +111,10 @@ pub fn module_path(file: &str) -> String {
 ///
 /// `HAS_HEIGHT_MAP` is not one: it declares `uv` by a call of `parallax_uv`
 /// on a name it declares before, which a run-time test cannot hold.
-pub const SOFT_SWITCHES: [&str; 12] = [
-    "ALPHA_TEST",
+/// `ALPHA_TEST` is not one either. It guards a `discard`, which tested at
+/// run time would stay in the shader of every opaque surface and turn off
+/// the graphics card's early depth test there.
+pub const SOFT_SWITCHES: [&str; 11] = [
     "HAS_LIGHTMAP_TEX",
     "HAS_DIR_LIGHTMAP_TEX",
     "HAS_PBR_RM_TEX",
