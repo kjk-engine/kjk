@@ -6,5 +6,5 @@ fn main() -> std::process::ExitCode {
         version: env!("KJK_VERSION"),
         git_sha: env!("KJK_GIT_SHA"),
     };
-    kjk::run(stamp, &[game_grass::SYSTEM])
+    kjk::run(stamp, &[game_grass::SYSTEM, game_render::effects::SYSTEM])
 }

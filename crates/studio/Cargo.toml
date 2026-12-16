@@ -19,6 +19,8 @@ path = "src/kjk_studio.rs"
 kjk_studio = { path = "../kjk_studio" }
 # The rendering systems in crates of their own (`kjk_game::systems`).
 game_grass = { path = "../game_grass" }
+# The effects, a rendering system the hub holds until it has a crate of its own.
+game_render.workspace = true
 
 [features]
 # Shaders read from disk instead of built in (`game/disk-shaders`).

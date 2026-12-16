@@ -96,8 +96,6 @@ const GROUPS: &[Group] = &[
     ("effect head node", kjk_game::script_fx::head_node_probes),
     ("effect aim", kjk_game::script_fx::aim_probes),
     ("beam source", kjk_game::script_fx::beam_source_probes),
-    ("holograms", game_render::glow_shell::hologram_probes),
-    ("target glow", game_render::target_glow::probes),
     ("hologram templates", hologram_templates),
     ("line video effect", kjk_game::video_effect::line_probes),
     ("stunt events", crate::play_view::stunt_heard_probes),
@@ -205,8 +203,6 @@ const GROUPS: &[Group] = &[
     ("holster key", kjk_game::holster_view::probes),
     #[cfg(feature = "combat-action")]
     ("pistol grip key", game_action_hud::grip_view::probes),
-    ("bolt burns", game_render::body_marks::probes),
-    ("armour burns", game_render::body_marks::armour_probes::probes),
     #[cfg(feature = "combat-action")]
     ("reticle view", game_action_hud::reticle_view::probes),
     ("disruptor beams", kjk_game::shot_fx::probes),

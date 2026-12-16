@@ -12,6 +12,7 @@ mod combat_fx;
 /// The Classic mode's blaster exchange probes (`PARITY-FIXES.md`, R20).
 #[cfg(feature = "probes")]
 pub use combat_fx::exchange_shot_probes;
+pub mod effects;
 pub mod effects_quality;
 mod entity_cull;
 pub mod extract_gates;

@@ -439,22 +439,17 @@ pub fn run(options: RunOptions) -> AppExit {
                 kjk_game::play_view::PlayViewPlugin::<crate::render_hub::Hub>::default(),
                 crate::near_cut::NearCutPlugin,
             ),
-            (
-                crate::combat_fx::CombatFxPlugin,
-                kjk_game::ambient_fx::AmbientFxPlugin,
-            ),
+            kjk_game::ambient_fx::AmbientFxPlugin,
             kjk_game::sound::SoundPlugin,
             (
                 kjk_game::blade_fx::BladeFxPlugin,
                 kjk_game::landing_fx::LandingFxPlugin,
             ),
-            crate::body_marks::BodyMarksPlugin,
             kjk_game::shot_fx::ShotFxPlugin,
             (
                 kjk_game::power_fx::PowerFxPlugin,
                 kjk_game::blasts::BlastsPlugin,
             ),
-            crate::force_view::ForceViewPlugin,
             kjk_game::lifecycle_view::LifecycleViewPlugin::<crate::render_hub::Hub>::default(),
             (
                 kjk_game::fade_view::FadeViewPlugin::<crate::material::OdysseyMaterial>::default(),
@@ -462,10 +457,6 @@ pub fn run(options: RunOptions) -> AppExit {
                 ),
                 kjk_game::camera_tune::BodyFadePlugin::<crate::material::OdysseyMaterial>::default(
                 ),
-                crate::holo_view::HoloViewPlugin,
-                crate::stealth_view::StealthViewPlugin,
-                crate::severing::SeveringPlugin,
-                crate::script_glow_view::ScriptGlowViewPlugin,
                 crate::made_view::MadeViewPlugin,
             ),
             kjk_game::video_effect::VideoEffectPlugin,
@@ -525,7 +516,6 @@ pub fn run(options: RunOptions) -> AppExit {
             kjk_game::use_view::UseViewPlugin,
             (
                 kjk_game::target_view::TargetViewPlugin,
-                crate::target_glow::TargetGlowPlugin,
                 kjk_game::stim_fx::StimFxPlugin,
             ),
             (

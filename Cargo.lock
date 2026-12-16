@@ -5003,6 +5003,7 @@ dependencies = [
  "bevy",
  "embed-resource",
  "game_grass",
+ "game_render",
  "kjk",
 ]
 
@@ -7759,6 +7760,7 @@ name = "studio"
 version = "0.0.0"
 dependencies = [
  "game_grass",
+ "game_render",
  "kjk_studio",
 ]
 
