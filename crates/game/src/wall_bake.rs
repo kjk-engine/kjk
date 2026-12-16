@@ -32,6 +32,28 @@ use crate::wall_shape::{AreaShape, RoomMesh, Shape};
 /// `wall_shape` that moves a corner, so every older bake turns stale.
 pub const FORMAT: &str = "kjk wall shape 1";
 
+/// A stamp of the shaping code, `wall_shape.rs`: a hash of its text without
+/// its comments and blank space. A bake carries the stamp of the code that
+/// made it (`Bake::code`). A development build, which reads its shaders from
+/// disk, treats a bake made by other shaping code as stale, so an edit of
+/// the shaping shows. A player's build ignores the stamp, and a bake stays
+/// valid for it until `FORMAT` is raised. The shaping uses only `bevy::math`
+/// and the standard library, so this file holds everything it does.
+pub fn shaping_code() -> Key {
+    static CODE: std::sync::LazyLock<Key> = std::sync::LazyLock::new(|| {
+        let mut code = blake3::Hasher::new();
+        for line in include_str!("wall_shape.rs").lines() {
+            let line = line.split_once("//").map_or(line, |(code, _)| code).trim();
+            if !line.is_empty() {
+                code.update(line.as_bytes());
+                code.update(b"\n");
+            }
+        }
+        *code.finalize().as_bytes()
+    });
+    *CODE
+}
+
 const MAGIC: &[u8; 8] = b"KJKWALL1";
 
 /// A BLAKE3 hash.
@@ -264,6 +286,9 @@ pub struct Bake {
     pub took_ms: u64,
     pub corners: u64,
     pub entries: HashMap<Key, Entry>,
+    /// The stamp of the shaping code that made it (`shaping_code`), or none
+    /// for a bake made before bakes carried one.
+    pub code: Option<Key>,
 }
 
 /// What `bake` did.
@@ -395,6 +420,7 @@ pub fn bake(area: &AreaRooms) -> Result<(Bake, Report), String> {
         took_ms: started.elapsed().as_millis() as u64,
         corners,
         entries,
+        code: Some(shaping_code()),
     };
     Ok((bake, report))
 }
@@ -435,6 +461,11 @@ impl Bake {
             out.extend_from_slice(k);
             put_bytes(&mut out, &body);
         }
+        // The stamp comes last, so a build that reads no stamp reads the
+        // bake as before.
+        if let Some(code) = &self.code {
+            out.extend_from_slice(code);
+        }
         out
     }
 
@@ -462,6 +493,7 @@ impl Bake {
         for _ in 0..count {
             packed.push((r.key()?, r.bytes()?));
         }
+        let code = r.key().ok();
         let entries = crate::wall_shape::on_all_cores(packed.len(), 1, |i| {
             let raw = lz4_flex::decompress_size_prepended(packed[i].1)
                 .map_err(|e| format!("a mesh does not decompress: {e}"))?;
@@ -493,6 +525,7 @@ impl Bake {
             took_ms,
             corners,
             entries,
+            code,
         })
     }
 
@@ -642,6 +675,16 @@ impl WallShapes {
                                     "walls: the wall shape bake {} is stale ({summary}): {} changed since it was made. The rock walls of {area} are drawn unshaped. {again}",
                                     file.display(),
                                     changes.join(" and ")
+                                ),
+                            )
+                        } else if cfg!(feature = "disk-shaders")
+                            && bake.code.is_some_and(|code| code != shaping_code())
+                        {
+                            (
+                                None,
+                                format!(
+                                    "walls: the wall shape bake {} is stale ({summary}): the shaping code (wall_shape.rs) changed since it was made. The rock walls of {area} are drawn unshaped. {again}",
+                                    file.display()
                                 ),
                             )
                         } else if missing > 0 {
