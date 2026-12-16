@@ -390,43 +390,56 @@ impl SystemShader {
 
     /// The shader's text for the checks that read the hub's shaders by
     /// name (`listed_source`), read once and kept for the rest of the run.
+    /// It comes from the same file as the shader's own (`read`), so a
+    /// check or look-dev's re-arming reads the text that is compiled.
     fn listed_text(&self) -> &'static str {
-        if !self.source.is_empty() {
-            return self.source;
-        }
         static READ: Mutex<Vec<(&str, &str)>> = Mutex::new(Vec::new());
         let mut read = lock(&READ);
         if let Some((_, text)) = read.iter().find(|(file, _)| *file == self.file) {
             return text;
         }
-        let text: &'static str = Box::leak(self.text().into_owned().into_boxed_str());
+        let from_file = self
+            .in_named_folder()
+            .or_else(|| self.in_own_folder())
+            .and_then(|file| std::fs::read_to_string(file).ok());
+        let text: &'static str = match from_file {
+            Some(text) => Box::leak(text.into_boxed_str()),
+            None => self.source,
+        };
         read.push((self.file, text));
         text
+    }
+
+    /// The shader's file in the folder that `KJK_SHADER_DIR` names, when a
+    /// person set it and the folder holds the file. A development build's
+    /// own default folder is the game's, which holds no system's shader.
+    fn in_named_folder(&self) -> Option<PathBuf> {
+        std::env::var_os("KJK_SHADER_DIR")
+            .and(shader_dir())
+            .map(|dir| dir.join(self.file))
+            .filter(|file| file.is_file())
+    }
+
+    /// The shader's file in the system's own folder, in a development
+    /// build, which holds no copy of the shader. Any other build uses its
+    /// copy instead.
+    fn in_own_folder(&self) -> Option<PathBuf> {
+        self.source
+            .is_empty()
+            .then(|| PathBuf::from(self.path))
+            .filter(|file| file.is_file())
     }
 
     /// The text of the shader's file, read and tracked for the shader
     /// registered as `name`, or `None` when no file is to be read: kjk
     /// reads no shaders from disk, or the files cannot be read.
     fn read(&self, name: &str) -> Option<String> {
-        let own = Path::new(self.path);
-        // `KJK_SHADER_DIR` when a person set it. A development build's own
-        // default folder is the game's, which holds no system's shader.
         let asked = std::env::var_os("KJK_SHADER_DIR").is_some();
-        let from_dir = shader_dir()
-            .filter(|_| asked)
-            .map(|dir| dir.join(self.file))
-            .filter(|file| file.is_file());
+        let from_dir = self.in_named_folder();
         if asked && from_dir.is_none() {
             old_folder_named();
         }
-        // The system's own folder in a development build, which holds no
-        // copy of the shader. Any other build uses its copy instead.
-        let from_own = self
-            .source
-            .is_empty()
-            .then(|| own.to_owned())
-            .filter(|file| file.is_file());
-        let Some(file) = from_dir.or(from_own) else {
+        let Some(file) = from_dir.or_else(|| self.in_own_folder()) else {
             if asked {
                 info!(
                     "KJK_SHADER_DIR: it has no {}, so {} is used",
