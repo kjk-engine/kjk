@@ -158,9 +158,7 @@ fn take(
     // A wait that ran out takes the picture all the same, with a note that
     // says so.
     let note = compiled
-        .filter(|compiled| {
-            warmup.is_some() || compiled.waiting() > 0 || !compiled.passes_ready()
-        })
+        .filter(|compiled| warmup.is_some() || compiled.waiting() > 0 || !compiled.passes_ready())
         .map(|compiled| {
             format!(
                 "taken after {:.0} s with {} pipelines still compiling",
