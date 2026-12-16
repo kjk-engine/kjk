@@ -1768,9 +1768,6 @@ fn vignette_fades() -> Result<String, String> {
     if ok { Ok(seen) } else { Err(seen) }
 }
 
-/// Starts opening the screens' assets of `campaign` (the game the run plays:
-/// its tables, talk table and items; on the install the run shares,
-/// `installs`) on a thread, so they open while a run loads.
 /// The game's window as it is first made. The player cannot drag it smaller
 /// than `crate::display::SMALLEST_WINDOW`.
 pub(crate) fn game_window() -> Window {

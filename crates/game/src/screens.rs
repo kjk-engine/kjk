@@ -10,6 +10,9 @@ use ui::assets::GuiAssets;
 /// The game's screens' assets being opened on a thread (`open_screens`).
 static SCREENS: Mutex<Option<JoinHandle<Result<GuiAssets, String>>>> = Mutex::new(None);
 
+/// Starts opening the screens' assets of `campaign` (the game the run plays:
+/// its tables, talk table and items; on the install the run shares,
+/// `installs`) on a thread, so they open while a run loads.
 pub fn open_screens(campaign: vfs::Game) {
     let opening = std::thread::spawn(move || campaign_screens(campaign));
     *SCREENS.lock().unwrap_or_else(PoisonError::into_inner) = Some(opening);
