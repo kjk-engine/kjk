@@ -38,7 +38,7 @@ A look-dev build is one made with the `disk-shaders` feature, such as the ones `
 
 ### Wide variants
 
-The main shader has one variant for each combination of feature switches that the scene uses. In a look-dev build, thirteen of those switches are tested at run time instead. They are listed in `SOFT_SWITCHES` in `crates/game/src/material.rs`, and they are called soft switches. The scene then draws with a few wide variants, and an edit of a function compiles those few in place of one variant per combination.
+The main shader has one variant for each combination of feature switches that the scene uses. In a look-dev build, twelve of those switches are tested at run time instead. They are listed in `SOFT_SWITCHES` in `crates/game/src/material.rs`, and they are called soft switches. `HAS_HEIGHT_MAP` is not one of them: its branch declares the texture coordinate `uv` with a call of `parallax_uv`, which a run-time test cannot hold, so a material with a height map still has variants of its own. The scene then draws with a few wide variants, and an edit of a function compiles those few in place of one variant per combination.
 
 - A soft switch is a switch of the material's key that only changes the fragment shader's statements. In a look-dev build the material's key leaves it out, and the material's own value of it is a bit of `OdysseyParams::switches` in its uniform.
 - When a variant is linked, each `@if` on a statement that names a soft switch becomes an ordinary `if` that tests that bit. The rewrite is in `third_party/bevy_shader/src/lookdev.rs`. It changes the text in place, so an error still points at the line of the file.

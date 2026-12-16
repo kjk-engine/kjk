@@ -4465,7 +4465,6 @@ impl OdysseyKey {
             room_unlit: !self.particles && self.depth_write && self.blend.is_none(),
             slot_tint: true,
             emissive_map: mapped,
-            height_map: mapped,
             packed_height: mapped,
             paint_coat: mapped,
             wet: self.enhanced && !self.particles && material.weather.is_some(),
@@ -4487,7 +4486,6 @@ impl OdysseyKey {
             self.room_unlit,
             self.slot_tint,
             self.emissive_map,
-            self.height_map,
             self.height_map && self.packed_height,
             self.paint_coat,
             self.weather && self.wet,
@@ -4499,7 +4497,9 @@ impl OdysseyKey {
 /// statements, and that a look-dev build tests at run time
 /// (`lookdev::wide`). `OdysseyKey::soft_switches` gives their values in
 /// this order, and bit `i` of `OdysseyParams::switches` is switch `i`.
-pub(crate) const SOFT_SWITCHES: [&str; 13] = [
+/// `HAS_HEIGHT_MAP` is not one: it declares `uv` by a call of `parallax_uv`
+/// on a name it declares before, which a run-time test cannot hold.
+pub(crate) const SOFT_SWITCHES: [&str; 12] = [
     "ALPHA_TEST",
     "HAS_LIGHTMAP_TEX",
     "HAS_DIR_LIGHTMAP_TEX",
@@ -4509,7 +4509,6 @@ pub(crate) const SOFT_SWITCHES: [&str; 13] = [
     "ROOM_SURFACE",
     "SLOT_TINT",
     "HAS_EMISSIVE_MAP",
-    "HAS_HEIGHT_MAP",
     "HAS_PACKED_HEIGHT",
     "HAS_PAINT_COAT",
     "WET_SURFACE",
@@ -4947,6 +4946,9 @@ impl Material for OdysseyMaterial {
             }
             if key.wound_cap {
                 fragment.shader_defs.push("WOUND_CAP".into());
+            }
+            if key.height_map {
+                fragment.shader_defs.push("HAS_HEIGHT_MAP".into());
             }
             for (name, on) in SOFT_SWITCHES.iter().zip(key.soft_switches(split)) {
                 if on {
