@@ -93,7 +93,9 @@ impl Pictures {
 
     /// The picture to take next, and its ticket.
     pub fn next(&self) -> Option<(u64, &PictureRequest)> {
-        self.queue.front().map(|(ticket, request)| (*ticket, request))
+        self.queue
+            .front()
+            .map(|(ticket, request)| (*ticket, request))
     }
 
     /// Gives up the next picture without taking it, for the reason `why`.
@@ -196,7 +198,11 @@ impl Pictures {
     /// What became of the latest pictures, oldest first.
     pub fn latest(&self) -> Vec<Outcome> {
         let shared = self.shared();
-        shared.outcomes.iter().map(|(_, outcome)| outcome.clone()).collect()
+        shared
+            .outcomes
+            .iter()
+            .map(|(_, outcome)| outcome.clone())
+            .collect()
     }
 
     /// How many pictures were written or refused so far, which tells a

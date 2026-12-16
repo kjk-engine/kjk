@@ -205,8 +205,8 @@ fn remove_program(folder: &Path, name: &str) -> Result<(), String> {
     let crate_name = name.replace('-', "_");
     let mut doomed = vec![folder.join(name)];
     let deps = folder.join("deps");
-    let listed = std::fs::read_dir(&deps)
-        .map_err(|error| format!("reading {}: {error}", deps.display()))?;
+    let listed =
+        std::fs::read_dir(&deps).map_err(|error| format!("reading {}: {error}", deps.display()))?;
     for entry in listed.flatten() {
         let path = entry.path();
         let file = entry.file_name().to_string_lossy().into_owned();
