@@ -38,7 +38,7 @@ use bevy::render::render_resource::{
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
-use crate::material::{self, OdysseyMaterial};
+use game_render::material::{self, OdysseyMaterial};
 use kjk_game::scene;
 use kjk_game::surface::Surface;
 
@@ -57,17 +57,20 @@ pub struct GlowShellPlugin;
 impl Plugin for GlowShellPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<GlowMaterial>::default());
-        crate::extract_gates::gate_material::<GlowMaterial>(app);
-        crate::legacy_blend::copy_blends_of(&SHADER);
-        crate::warmup::register_stand_ins(app, "glow", 1, glow_stand_in);
-        crate::warmup::register_over_characters(
+        game_render::extract_gates::gate_material::<GlowMaterial>(app);
+        game_render::legacy_blend::copy_blends_of(&SHADER);
+        game_render::warmup::register_stand_ins(app, "glow", 1, glow_stand_in);
+        game_render::warmup::register_over_characters(
             app,
-            crate::warmup::OverCharacters {
+            game_render::warmup::OverCharacters {
                 mesh: glows_over_mesh,
                 any: glows_over_any,
             },
         );
-        app.add_systems(PostUpdate, mark_for_warmup.before(crate::warmup::Learned));
+        app.add_systems(
+            PostUpdate,
+            mark_for_warmup.before(game_render::warmup::Learned),
+        );
         app.add_systems(
             Update,
             count_glows
@@ -343,7 +346,7 @@ impl Material for GlowMaterial {
                     continue;
                 }
                 target.blend = match key.bind_group_data.hologram {
-                    true => Some(crate::legacy_blend::hologram_blend()),
+                    true => Some(game_render::legacy_blend::hologram_blend()),
                     false => material::blend(key.bind_group_data.surface),
                 };
             }
@@ -666,7 +669,7 @@ pub fn hologram_probes() -> sim::probe::Checks {
     let shell = glow.hologram_material(None, false);
     let key = GlowKey::from(&shell);
     let mark = GlowMaterial::mark(Handle::default(), 0.0, Surface::Blend);
-    let blend = key.hologram.then(crate::legacy_blend::hologram_blend);
+    let blend = key.hologram.then(game_render::legacy_blend::hologram_blend);
     vec![
         (
             "a hologram's shell takes the hologram pass and its filter",
@@ -738,12 +741,12 @@ fn mark_for_warmup(
             Some(&kinds) => {
                 commands
                     .entity(entity)
-                    .try_insert(crate::warmup::WarmupMesh(kinds));
+                    .try_insert(game_render::warmup::WarmupMesh(kinds));
             }
             None => {
                 commands
                     .entity(entity)
-                    .try_remove::<crate::warmup::WarmupMesh>();
+                    .try_remove::<game_render::warmup::WarmupMesh>();
             }
         }
     }

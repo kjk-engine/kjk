@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use game_render::{bevy_mesh_odyssey, classify_bevy_mesh_side, classify_scoped_nodes};
+use game_effects::{bevy_mesh_odyssey, classify_bevy_mesh_side, classify_scoped_nodes};
 use glam::{Mat4, Quat, Vec3};
 use kjk_game::{
     Doll, SwingPass, blade_hit_part, blade_joint_clears, blade_part_frame, blade_primary_part,

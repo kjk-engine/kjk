@@ -40,7 +40,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureFormat};
 
 use crate::glow_shell::{GlowMaterial, SceneMeshes};
-use crate::material::OdysseyMaterial;
+use game_render::material::OdysseyMaterial;
 use kjk_game::lifecycle_view::{OverlayCamera, SceneCamera};
 use kjk_game::surface::Surface;
 use kjk_game::target_view::{GLOW_FADE_SECONDS, GlowTarget};

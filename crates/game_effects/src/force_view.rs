@@ -22,8 +22,8 @@ use sim::EntityState;
 use sim::combat::force::Power;
 use sim::motion::Anim;
 
-use crate::quad_list::SprayStores;
 use crate::scene_fx::{self, ShaderMeshes, View};
+use game_render::quad_list::SprayStores;
 use kjk_game::cast::Hitboxes;
 use kjk_game::force_fx::Pending;
 use kjk_game::lifecycle_view::SceneCamera;

@@ -23,11 +23,11 @@ use ragdoll::slice::{CapMesh, CollarMesh, MeshData, Side, SliceArgs, SlicePlane,
 use ragdoll::{Frame, Material, PartSplit, SliceResult};
 use sim::SimId;
 
-use crate::material::OdysseyMaterial;
 use crate::sever_fx::{
     CLIP_BLADE_FLESH, CLIP_SABER_FLESH, CLIP_SABER_METAL, DroidSparker, SEAR_SOUNDS, SeverFx,
     build_wound_noise_image,
 };
+use game_render::material::OdysseyMaterial;
 use kjk_game::blaster_view::{BlasterShots, Pulse};
 use kjk_game::dismemberment::{
     Cuts, CutsUndone, DismemberPunch, Edge, SMOULDER, Sever, Severed, roll,
@@ -1084,7 +1084,7 @@ pub fn apply(
         // Remove stale `ShadowMesh` on `body_root` so `shadow_tiles` & Ultra RT rebuild cleanly!
         commands
             .entity(body_root)
-            .remove::<crate::shadow_tiles::ShadowMesh>();
+            .remove::<game_render::shadow_tiles::ShadowMesh>();
 
         // 4. Shared cap (`wound_cap`) and exterior molten-wrap collar (`wound_collar`) materials.
         let cut_seed = (roll(sever.victim, sever.hit_tick, 7) >> 40) as f32 / ((1u32 << 24) as f32);
@@ -1296,7 +1296,7 @@ pub fn apply(
                                 .insert((Mesh3d(empty), bevy::camera::visibility::NoFrustumCulling))
                                 .remove::<(
                                     kjk_game::fixed_bounds::FixedBox,
-                                    crate::shadow_tiles::Baked,
+                                    game_render::shadow_tiles::Baked,
                                     kjk_game::dangly::Dangly,
                                 )>();
                             let piece_mat = sliced_mat_opt.unwrap_or_else(|| material.0.clone());
@@ -1838,7 +1838,7 @@ pub fn apply(
                                     .remove::<(
                                         kjk_game::fixed_bounds::FixedBox,
                                         bevy::camera::visibility::DynamicSkinnedMeshBounds,
-                                        crate::shadow_tiles::Baked,
+                                        game_render::shadow_tiles::Baked,
                                         kjk_game::dangly::Dangly,
                                     )>();
                                 part_marks(&mut commands, &mut meshes, Some(&pos_skin));
@@ -1921,7 +1921,7 @@ pub fn apply(
                                         .remove::<(
                                             kjk_game::fixed_bounds::FixedBox,
                                             bevy::camera::visibility::DynamicSkinnedMeshBounds,
-                                            crate::shadow_tiles::Baked,
+                                            game_render::shadow_tiles::Baked,
                                             kjk_game::dangly::Dangly,
                                         )>();
                                 }
@@ -1958,7 +1958,7 @@ pub fn apply(
                         .remove::<(
                             kjk_game::fixed_bounds::FixedBox,
                             bevy::camera::visibility::DynamicSkinnedMeshBounds,
-                            crate::shadow_tiles::Baked,
+                            game_render::shadow_tiles::Baked,
                             kjk_game::dangly::Dangly,
                         )>();
 
@@ -2125,7 +2125,7 @@ pub fn apply(
                                     ))
                                     .remove::<(
                                         kjk_game::fixed_bounds::FixedBox,
-                                        crate::shadow_tiles::Baked,
+                                        game_render::shadow_tiles::Baked,
                                         kjk_game::dangly::Dangly,
                                     )>();
                                 let pos_mesh_h = if cloth_info.is_some() || dangly.is_some() {
@@ -2200,7 +2200,7 @@ pub fn apply(
                         ))
                         .remove::<(
                             kjk_game::fixed_bounds::FixedBox,
-                            crate::shadow_tiles::Baked,
+                            game_render::shadow_tiles::Baked,
                             kjk_game::dangly::Dangly,
                         )>();
 

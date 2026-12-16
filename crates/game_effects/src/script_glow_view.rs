@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use bevy::prelude::*;
 
 use crate::glow_shell::{Glow, GlowMaterial, SceneMeshes};
-use crate::material::OdysseyMaterial;
+use game_render::material::OdysseyMaterial;
 use kjk_game::script_fx::{GlowLook, GlowsPlaced, ScriptFx};
 use kjk_game::sim_host::PresentedSnapshot;
 

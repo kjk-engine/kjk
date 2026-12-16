@@ -78,9 +78,9 @@ use sim::combat::{Delivery, Event, Missile, Outcome, mind, weapons};
 use sim::module::ObjectKind;
 use sim::{EntityState, Instances, Kind, SimId, Snapshot};
 
-use crate::quad_list::SprayStores;
 use crate::saber_marks::{self, DrawnLevel};
 use crate::scene_fx::{self, ShaderMeshes};
+use game_render::quad_list::SprayStores;
 use kjk_game::blaster_view::{BlasterShots, BoltShown, Flash, Flashed, Pulse};
 use kjk_game::bolt_hits::{self, BoltHit, BoltHits, Trail};
 use kjk_game::cast::{self, Guns, Hitboxes};

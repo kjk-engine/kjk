@@ -586,7 +586,7 @@ fn bolt_hits() {
     probed("bolt hits", &kjk_game::bolt_hits::probes(), 16);
 }
 
-/// The burns bolts leave on bodies (`game_render::body_marks::probes`). A mark
+/// The burns bolts leave on bodies (`game_effects::body_marks::probes`). A mark
 /// keeps a triangle that crosses its depth window and drops one wholly in
 /// front of it. A lightsaber's mark on a curved strip keeps no triangle
 /// farther than its reach from the hit across the blade, and keeps a
@@ -611,10 +611,10 @@ fn bolt_burns() {
     #[cfg(not(feature = "rig"))]
     println!("bolt_burns skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("bolt burns", &game_render::body_marks::probes(), 11);
+    probed("bolt burns", &game_effects::body_marks::probes(), 11);
 }
 
-/// A bolt burn on armour (`game_render::body_marks::armour_probes`). The Sith
+/// A bolt burn on armour (`game_effects::body_marks::armour_probes`). The Sith
 /// trooper (`g_sithtroop01`) is loaded as the scene loads it and posed at
 /// rest, and a pistol's bolt strikes its chest from the front. The burn is
 /// made on at least one drawn mesh of its body model, never of its head, and
@@ -629,7 +629,7 @@ fn armour_burns() {
     #[cfg(feature = "rig")]
     probed(
         "armour burns",
-        &game_render::body_marks::armour_probes::probes(),
+        &game_effects::body_marks::armour_probes::probes(),
         1,
     );
 }

@@ -18,8 +18,7 @@ path = "src/kjk.rs"
 kjk = { path = "../kjk", default-features = false }
 # The rendering systems in crates of their own (`kjk_game::systems`).
 game_grass = { path = "../game_grass" }
-# The effects, a rendering system the hub holds until it has a crate of its own.
-game_render.workspace = true
+game_effects.workspace = true
 # Bevy's own features from the command line (`--features bevy/...`), as CI's
 # screenshot job builds kjk. kjk already builds Bevy, so this adds nothing.
 bevy.workspace = true
@@ -33,14 +32,14 @@ default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "s
 checks = ["kjk/checks"]
 combat-action = ["kjk/combat-action"]
 combat-rtwp = ["kjk/combat-rtwp"]
-probes = ["kjk/probes", "game_grass/probes"]
+probes = ["kjk/probes", "game_grass/probes", "game_effects/probes"]
 editor_tools = ["kjk/editor_tools"]
 steam = ["kjk/steam"]
 relay = ["kjk/relay"]
 dlss = ["kjk/dlss"]
 wasm-mods = ["kjk/wasm-mods"]
 fsr = ["kjk/fsr"]
-disk-shaders = ["kjk/disk-shaders", "game_grass/disk-shaders"]
+disk-shaders = ["kjk/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders"]
 
 [lints]
 workspace = true

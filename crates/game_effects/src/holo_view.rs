@@ -12,7 +12,7 @@ use sim::module::ObjectKind;
 use sim::{Kind, SimId};
 
 use crate::glow_shell::{Glow, GlowMaterial, SceneMeshes};
-use crate::material::OdysseyMaterial;
+use game_render::material::OdysseyMaterial;
 use kjk_game::cast::BodyRoots;
 use kjk_game::made::Made;
 use kjk_game::scene::SceneContent;

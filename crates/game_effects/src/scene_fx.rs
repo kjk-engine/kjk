@@ -33,9 +33,9 @@ use console::AnimationTime;
 
 use asset_odyssey::texture::{FrameStrip, TextureIr};
 
-use crate::material::OdysseyMaterial;
-use crate::quad_list::{QuadList, Quads};
-use crate::quad_list::{SprayAssets, SprayStores};
+use game_render::material::OdysseyMaterial;
+use game_render::quad_list::{QuadList, Quads};
+use game_render::quad_list::{SprayAssets, SprayStores};
 use kjk_game::lights::{AreaLight, Lighting};
 use kjk_game::particle_light::sprite_takes_light;
 use kjk_game::particle_light::{ParticleLight, SpriteLight};
@@ -56,8 +56,8 @@ pub struct EffectsPlugin;
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<RefractionMaterial>::default());
-        crate::extract_gates::gate_material::<RefractionMaterial>(app);
-        crate::warmup::register_stand_ins(app, "refraction", 0, refraction_stand_in);
+        game_render::extract_gates::gate_material::<RefractionMaterial>(app);
+        game_render::warmup::register_stand_ins(app, "refraction", 0, refraction_stand_in);
         app.add_systems(
             Update,
             count_refractions
@@ -89,7 +89,7 @@ impl Plugin for EffectsPlugin {
 fn spawn_laid_out(
     mut commands: Commands,
     scene: Res<kjk_game::scene::SceneContent>,
-    textures: Res<crate::spawn::SceneTextures>,
+    textures: Res<game_render::spawn::SceneTextures>,
     mut stores: SprayStores,
     mut refractions: ResMut<Assets<RefractionMaterial>>,
 ) {
@@ -348,7 +348,7 @@ pub fn spawn(
         commands.spawn((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(refractions.add(RefractionMaterial::default())),
-            crate::warmup::WarmupMesh(&["refraction"]),
+            game_render::warmup::WarmupMesh(&["refraction"]),
             Transform::IDENTITY,
             NoFrustumCulling,
             SceneEntity,

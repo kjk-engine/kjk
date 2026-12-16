@@ -3,7 +3,24 @@
 //! characters (holograms, stealth, the target's glow), the fights' effects
 //! (blaster and saber marks, the Force's), the laid-out effects of the
 //! area, and the dismemberment's cuts. The program hands `SYSTEM` to its
-//! library, as it does a system in a crate of its own.
+//! library. Only the programs depend on this crate.
+
+pub mod body_marks;
+mod combat_fx;
+/// The Classic mode's blaster exchange probes (`PARITY-FIXES.md`, R20).
+#[cfg(feature = "probes")]
+pub use combat_fx::exchange_shot_probes;
+mod force_view;
+pub mod glow_shell;
+pub mod holo_view;
+pub use severing::{bevy_mesh_odyssey, classify_bevy_mesh_side, classify_scoped_nodes};
+mod saber_marks;
+mod scene_fx;
+mod script_glow_view;
+mod sever_fx;
+mod severing;
+mod stealth_view;
+pub mod target_glow;
 
 use bevy::prelude::*;
 use kjk_game::systems::{ProbeGroup, SystemCrate};
@@ -24,7 +41,7 @@ fn plugin(app: &mut App) {
         crate::scene_fx::EffectsPlugin,
         crate::glow_shell::GlowShellPlugin,
     ));
-    if app.is_plugin_added::<kjk_game::play_view::PlayViewPlugin<crate::render_hub::Hub>>() {
+    if app.is_plugin_added::<kjk_game::play_view::PlayViewPlugin<game_render::render_hub::Hub>>() {
         app.add_plugins((
             crate::combat_fx::CombatFxPlugin,
             crate::body_marks::BodyMarksPlugin,

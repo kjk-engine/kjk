@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use ragdoll::Material as DollMaterial;
 
-use crate::material::OdysseyMaterial;
+use game_render::material::OdysseyMaterial;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{SceneEntity, game_to_bevy};
 use kjk_game::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
