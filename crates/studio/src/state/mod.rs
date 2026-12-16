@@ -399,6 +399,11 @@ pub struct EditorState {
     /// A `reload` found the flora alone changed: its plants are placed
     /// again without drawing the area again (`apply_flora`).
     pub(crate) flora_asked: bool,
+    /// Whether the drawn area's remaster files are watched, and a change is
+    /// applied without a `reload` (`watch_area`, the agent link's `watch`).
+    pub(crate) watch: bool,
+    /// How many changes the watcher applied.
+    pub(crate) watched: u32,
     /// How the flora is drawn (`flora view`).
     pub(crate) flora_view: kjk_game::grass::FloraView,
     /// How the floors the area's ground takes over are drawn (`ground view`).
@@ -608,6 +613,8 @@ impl EditorState {
             area_data: None,
             reload_asked: false,
             flora_asked: false,
+            watch: true,
+            watched: 0,
             flora_view: kjk_game::grass::FloraView::Plants,
             ground_view: kjk_game::ground::GroundView::Off,
             light_view: kjk_game::fitted_lights::Mode::Off,

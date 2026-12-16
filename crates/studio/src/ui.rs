@@ -386,7 +386,7 @@ impl Default for UiState {
 pub(crate) fn register_systems(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        (state::redraw, state::apply_flora)
+        (state::watch_area, state::redraw, state::apply_flora)
             .chain()
             .run_if(resource_exists::<EditorState>),
     )

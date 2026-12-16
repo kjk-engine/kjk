@@ -472,6 +472,15 @@ impl Link {
                             why
                         }
                     },
+                    // The watcher of the area's remaster files (`watch_area`).
+                    ["watch", on @ ("on" | "off")] => {
+                        state.watch = *on == "on";
+                        format!("ok: the area's remaster files are watched: {on}")
+                    }
+                    ["watch", ..] => {
+                        self.link_state.record_error(line);
+                        "watch takes on or off".to_string()
+                    }
                     // The flora drawn as plants or as a map of them.
                     ["flora", "view", view] => {
                         use kjk_game::grass::FloraView;
@@ -941,6 +950,18 @@ impl Link {
                 "save_ms": state.timings.save_ms.round(),
             },
             "light_view": format!("{:?}", state.light_view),
+            "watch": {
+                "on": state.watch,
+                "changes_applied": state.watched,
+                "refused": state
+                    .area_data
+                    .as_deref()
+                    .map(kjk_game::area_data::AreaData::refused)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(system, why)| serde_json::json!({"system": system.name(), "why": why}))
+                    .collect::<Vec<_>>(),
+            },
             "pictures": state
                 .pictures
                 .iter()
