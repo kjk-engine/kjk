@@ -1,0 +1,279 @@
+//! What the main surface shader, `odyssey.wesl`, is made of
+//! (docs/MAIN-SHADER.md): its modules, its soft switches, its spare slots
+//! and the settings of its look-dev rewrites. The game, its build script,
+//! the approved tests and the probes read them here, so that each has one
+//! home. A rendering system in a crate of its own adds its module of the
+//! main shader here too ([`register`]).
+//!
+//! This crate depends on nothing, so that a build script can use it. The
+//! text rewrite that a look-dev build makes with these settings is the
+//! crate `shader_lookdev`.
+
+use std::sync::{Mutex, PoisonError};
+
+/// The file of the main shader's root module.
+pub const ROOT_FILE: &str = "odyssey.wesl";
+
+/// The main shader's root module, as WESL names it.
+pub const ROOT: &str = "kjk::odyssey";
+
+/// The file of the module that declares the main shader's bindings, which
+/// the look-dev build's run-time tests read.
+pub const HOME_FILE: &str = "odyssey_bindings.wesl";
+
+/// The module of [`HOME_FILE`], as WESL names it.
+pub const HOME: &str = "kjk::odyssey_bindings";
+
+/// The modules of the main shader that the game holds, in `crates/game/src`.
+/// The root imports each one as `kjk::<file name without .wesl>`.
+pub const MODULES: &[&str] = &[
+    "odyssey_ambient.wesl",
+    "odyssey_bindings.wesl",
+    "odyssey_brdf.wesl",
+    "odyssey_casters.wesl",
+    "odyssey_contact_shadow.wesl",
+    "odyssey_fight_lights.wesl",
+    "odyssey_fitted_lights.wesl",
+    "odyssey_helpers.wesl",
+    "odyssey_light_list.wesl",
+    "odyssey_lightmap.wesl",
+    "odyssey_material_maps.wesl",
+    "odyssey_overdraw.wesl",
+    "odyssey_parallax.wesl",
+    "odyssey_probes.wesl",
+    "odyssey_ray_gi.wesl",
+    "odyssey_ray_shadows.wesl",
+    "odyssey_room_shadow.wesl",
+    "odyssey_shadows.wesl",
+    "odyssey_water.wesl",
+    "odyssey_weather.wesl",
+    "odyssey_wound.wesl",
+];
+
+/// A module of the main shader that a rendering system in a crate of its
+/// own holds: what any of its shaders gives, a file name, a text and a
+/// path, and nothing that only this crate understands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Module {
+    /// Its file name, such as `odyssey_rain.wesl`. The root imports it as
+    /// `kjk::<file name without .wesl>`, and `KJK_SHADER_DIR` replaces it
+    /// with the file of this name.
+    pub file: &'static str,
+    /// Its text, as the program is built with it (`include_str!`).
+    pub source: &'static str,
+    /// Where the file lives in the repository, such as
+    /// `crates/game_rain/src/odyssey_rain.wesl`, for the checks that read
+    /// it from disk.
+    pub path: &'static str,
+}
+
+static REGISTERED: Mutex<Vec<Module>> = Mutex::new(Vec::new());
+
+/// Adds a rendering system's module to the main shader, before the program
+/// builds an app. A second call with the same file changes nothing.
+pub fn register(module: Module) {
+    let mut registered = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !registered.iter().any(|known| known.file == module.file) {
+        registered.push(module);
+    }
+}
+
+/// The modules that rendering systems registered ([`register`]).
+pub fn registered() -> Vec<Module> {
+    REGISTERED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Whether the file `file` holds the root or a module of the main shader:
+/// one of the game's ([`MODULES`]) or a registered one.
+pub fn is_main_shader_file(file: &str) -> bool {
+    file == ROOT_FILE
+        || MODULES.contains(&file)
+        || registered().iter().any(|module| module.file == file)
+}
+
+/// The module that the file `file` holds, as WESL names it, such as
+/// `kjk::odyssey_brdf` for `odyssey_brdf.wesl`.
+pub fn module_path(file: &str) -> String {
+    format!("kjk::{}", file.trim_end_matches(".wesl"))
+}
+
+/// The main shader's soft switches, in the order of their bits in
+/// `OdysseyParams::switches`. A soft switch is a feature switch of a
+/// material's key that only guards statements of the fragment shader. A
+/// look-dev build tests them at run time, so that materials which differ
+/// only by them share one wide variant. The game keeps the condition that
+/// turns each one on beside its name (`material::SOFT_SWITCHES`), and the
+/// compiler checks that the two lists name the same switches in the same
+/// order ([`is_soft_switch`]).
+///
+/// `HAS_HEIGHT_MAP` is not one: it declares `uv` by a call of `parallax_uv`
+/// on a name it declares before, which a run-time test cannot hold.
+pub const SOFT_SWITCHES: [&str; 12] = [
+    "ALPHA_TEST",
+    "HAS_LIGHTMAP_TEX",
+    "HAS_DIR_LIGHTMAP_TEX",
+    "HAS_PBR_RM_TEX",
+    "SHADOWED_SURFACE",
+    "PLAIN_UNLIT_SURFACE",
+    "ROOM_SURFACE",
+    "SLOT_TINT",
+    "HAS_EMISSIVE_MAP",
+    "HAS_PACKED_HEIGHT",
+    "HAS_PAINT_COAT",
+    "WET_SURFACE",
+];
+
+/// Whether `name` is the soft switch of bit `bit` ([`SOFT_SWITCHES`]), for
+/// a check made as the game compiles.
+pub const fn is_soft_switch(bit: usize, name: &str) -> bool {
+    if bit >= SOFT_SWITCHES.len() {
+        return false;
+    }
+    let (a, b) = (SOFT_SWITCHES[bit].as_bytes(), name.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// How many spare values `lookdev.toml` may name. They are the first
+/// values of the look-dev values (`odyssey_bindings::lookdev_values`,
+/// binding 47).
+pub const SPARE_VALUES: usize = 32;
+
+/// Where the spare switches are in the look-dev values, one value each:
+/// 1.0 when on and 0.0 when off. A bit pattern packed into one `f32` would
+/// be a subnormal number, which a graphics card may read as 0.
+pub const SWITCHES_AT: usize = SPARE_VALUES;
+
+/// How many spare switches `lookdev.toml` may name.
+pub const SPARE_SWITCHES: usize = 16;
+
+/// How many spare textures `lookdev.toml` may name, at bindings 48 to 51.
+pub const SPARE_TEXTURES: usize = 4;
+
+/// Where the numbers of the armed functions start in the look-dev values.
+pub const NUMBERS_AT: usize = 64;
+
+/// How many numbers of armed functions the look-dev values hold.
+pub const TABLE_LEN: usize = 16 * 1024;
+
+/// How many values the look-dev values hold in all.
+pub const VALUES_LEN: usize = NUMBERS_AT + TABLE_LEN;
+
+/// The feature switch that every variant of the main pass has on in a
+/// look-dev build, and that declares the look-dev bindings.
+pub const LOOKDEV: &str = "LOOKDEV";
+
+/// The spare slots of the look-dev build that the shader file `file` names
+/// (docs/MAIN-SHADER.md, "Spare slots"): the module `kjk::lookdev` of the
+/// spare values and textures, a spare switch (`LOOKDEV_` and a name), or
+/// the look-dev bindings, which [`HOME_FILE`] alone declares. Comments
+/// count too. A shipped shader may name none of them.
+pub fn spare_slots_in(file: &str, source: &str) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    let mut names = vec!["kjk::lookdev", "LOOKDEV_"];
+    if file != HOME_FILE {
+        names.extend(["lookdev_values", "lookdev_texture_"]);
+    }
+    for name in names {
+        if source.contains(name) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// The settings of the text rewrite that a look-dev build makes in each
+/// module of a link of the main shader (`shader_lookdev`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lookdev {
+    /// The module path of the shader whose links are rewritten, such as
+    /// `kjk::odyssey`.
+    pub root: String,
+    /// The module that holds what the run-time tests read, such as
+    /// `kjk::odyssey_bindings`. Inside it, a test reads its names without
+    /// the module's path.
+    pub home: String,
+    /// The soft switches.
+    pub soft: Vec<SoftSwitch>,
+    /// Where the armed functions read their numbers, or `None` to keep
+    /// every number in the text.
+    pub numbers: Option<NumberTable>,
+}
+
+/// Where the shader reads the numbers of the armed functions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NumberTable {
+    /// The WGSL array the numbers are read from, such as
+    /// `kjk::odyssey_bindings::lookdev_values`.
+    pub array: String,
+    /// The index in that array of the table's first number.
+    pub first: usize,
+    /// How many numbers the table holds.
+    pub len: usize,
+    /// The feature switch a variant has on when it declares the array.
+    /// Variants without it keep their numbers in the text.
+    pub when: String,
+}
+
+/// A soft switch and its run-time test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoftSwitch {
+    /// The switch's name, as `@if` names it.
+    pub name: String,
+    /// A WGSL expression of type `bool` that is true when the switch is on,
+    /// such as `(kjk::odyssey_bindings::params.switches & 4u) != 0u`.
+    pub test: String,
+    /// A feature switch the variant must have on to read `test`. In a
+    /// variant without it, the switch is off: its test is `false`.
+    pub when: Option<String>,
+}
+
+/// The settings of the main shader's look-dev rewrite: the soft switches
+/// when `wide` (`KJK_WIDE_SHADERS` is not `off`), then the spare switches
+/// that `lookdev.toml` names, in its order, and the table of the armed
+/// functions' numbers. A soft switch reads its bit of the material's
+/// uniform. A spare switch reads its value in the look-dev values, which
+/// only a variant with [`LOOKDEV`] declares.
+pub fn lookdev<'a>(wide: bool, spare_switches: impl IntoIterator<Item = &'a str>) -> Lookdev {
+    let soft = SOFT_SWITCHES
+        .iter()
+        .enumerate()
+        .filter(|_| wide)
+        .map(|(bit, name)| SoftSwitch {
+            name: (*name).into(),
+            test: format!("({HOME}::params.switches & {}u) != 0u", 1u32 << bit),
+            when: None,
+        });
+    let spare = spare_switches
+        .into_iter()
+        .take(SPARE_SWITCHES)
+        .enumerate()
+        .map(|(index, name)| SoftSwitch {
+            name: name.into(),
+            test: format!("{HOME}::lookdev_values[{}] != 0.0", SWITCHES_AT + index),
+            when: Some(LOOKDEV.into()),
+        });
+    Lookdev {
+        root: ROOT.into(),
+        home: HOME.into(),
+        soft: soft.chain(spare).collect(),
+        numbers: Some(NumberTable {
+            array: format!("{HOME}::lookdev_values"),
+            first: NUMBERS_AT,
+            len: TABLE_LEN,
+            when: LOOKDEV.into(),
+        }),
+    }
+}

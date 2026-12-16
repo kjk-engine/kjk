@@ -16,7 +16,8 @@ use bevy::shader::Shader;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::{Lookdev, SPARE_MODULE, SPARE_SWITCHES, SPARE_TEXTURES, SPARE_VALUES, SWITCHES_AT};
+use super::{Lookdev, SPARE_MODULE, SPARE_TEXTURES};
+use main_shader::{SPARE_SWITCHES, SPARE_VALUES, SWITCHES_AT};
 
 /// The spare slots that `lookdev.toml` names.
 #[derive(Clone, Debug, Default, PartialEq)]

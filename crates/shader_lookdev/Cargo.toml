@@ -12,6 +12,7 @@ description = "The look-dev build's rewrite of a WESL module's text: soft switch
 # versions of `wesl` and `wgsl-parse` are the copy's, so that the syntax
 # trees the hook passes are the same types.
 [dependencies]
+main_shader.workspace = true
 wesl = "0.6.0"
 wgsl-parse = "0.6.0"
 

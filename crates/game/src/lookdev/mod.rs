@@ -26,7 +26,7 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderDefVal};
 use bevy::time::common_conditions::on_real_timer;
-use shader_lookdev::{Lookdev as Settings, NumberTable, Rewriter, SoftSwitch};
+use shader_lookdev::Rewriter;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -39,22 +39,13 @@ use spare::Spare;
 /// changes, so a write keeps every bind group.
 pub const VALUES: Handle<ShaderBuffer> = uuid_handle!("2c7f0a91-5b3e-4d68-a1c4-7e9d3f0b6a25");
 
-/// How many spare values there may be, at the start of `VALUES`.
-const SPARE_VALUES: usize = 32;
-
-/// Where the spare switches are in `VALUES`, one value each: 1.0 when on
-/// and 0.0 when off. A bit pattern packed into one `f32` would be a
-/// subnormal number, which a graphics card may read as 0.
-const SWITCHES_AT: usize = SPARE_VALUES;
-
-/// How many spare switches there may be.
-const SPARE_SWITCHES: usize = 16;
+use main_shader::{NUMBERS_AT, VALUES_LEN};
 
 /// The spare textures, at bindings 48 to 51. They are sampled with the
 /// material's linear, repeating `water_spectrum_sampler` (binding 25): a
 /// sampler of their own would be Metal's 16th of the fragment stage in an
 /// area with weather and water.
-pub const SPARE_TEXTURES: [Handle<Image>; 4] = [
+pub const SPARE_TEXTURES: [Handle<Image>; main_shader::SPARE_TEXTURES] = [
     uuid_handle!("6d1b8e44-0f6a-4c3e-9b27-51c0a7e2d913"),
     uuid_handle!("a3e95f02-7c41-4b8d-8e66-2f1d0b9c4a57"),
     uuid_handle!("0c84d7b3-9e25-4f1a-b6c3-7a5e2d18f069"),
@@ -63,12 +54,6 @@ pub const SPARE_TEXTURES: [Handle<Image>; 4] = [
 
 /// `kjk::lookdev`, the module of the spare values and textures.
 const SPARE_MODULE: Handle<Shader> = uuid_handle!("8e3c5a17-2d94-4b6f-a0c8-1f7e9b2d4c63");
-
-/// Where the armed functions' numbers start in `VALUES`.
-pub(crate) const NUMBERS_AT: usize = 64;
-
-/// How many numbers `VALUES` holds.
-const VALUES_LEN: usize = NUMBERS_AT + shader_lookdev::TABLE_LEN;
 
 /// Whether the main shader draws with wide variants: on unless
 /// `KJK_WIDE_SHADERS` is `off` or `0`.
@@ -130,45 +115,9 @@ impl Lookdev {
 
 /// The rewrites of the main shader's text for a look-dev build: the soft
 /// switches when `wide`, the spare switches, and the numbers of the armed
-/// functions.
-fn rewrites(wide: bool, spare: &Spare) -> Settings {
-    let spare = spare
-        .switches
-        .iter()
-        .enumerate()
-        .map(|(bit, (name, _))| SoftSwitch {
-            name: name.clone(),
-            test: format!(
-                "kjk::odyssey_bindings::lookdev_values[{}] != 0.0",
-                SWITCHES_AT + bit
-            ),
-            when: Some("LOOKDEV".into()),
-        });
-    let soft: Vec<SoftSwitch> = SOFT_SWITCHES
-        .iter()
-        .enumerate()
-        .map(|(bit, (name, _))| SoftSwitch {
-            name: (*name).into(),
-            test: format!(
-                "(kjk::odyssey_bindings::params.switches & {}u) != 0u",
-                1u32 << bit
-            ),
-            when: None,
-        })
-        .collect();
-    Settings {
-        root: "kjk::odyssey".into(),
-        home: "kjk::odyssey_bindings".into(),
-        soft: if wide { soft } else { Vec::new() }
-            .into_iter()
-            .chain(spare)
-            .collect(),
-        numbers: Some(NumberTable {
-            array: "kjk::odyssey_bindings::lookdev_values".into(),
-            first: NUMBERS_AT,
-            when: "LOOKDEV".into(),
-        }),
-    }
+/// functions (`main_shader::lookdev`).
+fn rewrites(wide: bool, spare: &Spare) -> main_shader::Lookdev {
+    main_shader::lookdev(wide, spare.switches.iter().map(|(name, _)| name.as_str()))
 }
 
 /// Sets up the main shader's look-dev rewrites, before any of its variants
@@ -289,8 +238,7 @@ impl bevy::shader::SourceHook for Hook {
 /// The module of the main shader that the file `file` holds, such as
 /// `kjk::odyssey_shadows`, or `None` for another shader's file.
 fn module_of(file: &str) -> Option<String> {
-    let main = file == "odyssey.wesl" || crate::shader_checks::odyssey_modules().any(|m| m == file);
-    main.then(|| format!("kjk::{}", file.trim_end_matches(".wesl")))
+    main_shader::is_main_shader_file(file).then(|| main_shader::module_path(file))
 }
 
 /// Writes the look-dev values to the graphics card when they changed: the
