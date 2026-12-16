@@ -36,7 +36,14 @@ pub(crate) struct PicturePlugin;
 
 impl Plugin for PicturePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, take.after(console::ConsoleQueue));
+        // The system holds the images for writing, so it runs only while a
+        // picture is asked, and other systems that use the images run beside
+        // it the rest of the time.
+        app.add_systems(
+            Update,
+            take.after(console::ConsoleQueue)
+                .run_if(|pictures: Res<Pictures>| pictures.next().is_some()),
+        );
     }
 }
 
@@ -87,7 +94,6 @@ fn take(
 ) {
     let compiled = compiled.as_deref();
     let Some((ticket, request)) = pictures.next() else {
-        *waiting = Waiting::default();
         return;
     };
     if waiting.ticket != Some(ticket) {
