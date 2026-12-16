@@ -151,6 +151,9 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      old look draws while the new one is created. When every pipeline of
      the reload is ready, they all change in the same frame. A pipeline
      whose new version fails keeps its last one, and its error is logged.
+     `CachedPipeline::queued_again` counts how many times a pipeline was
+     queued again, so that kjk's warm-up can tell that a pipeline it gave
+     up waiting for is being created anew.
    - When `catch_refused_pipelines` is on, each pipeline is created
      inside a validation error scope (`created`). A pipeline the driver
      refuses, such as one whose binding is not in its layout, is then an
