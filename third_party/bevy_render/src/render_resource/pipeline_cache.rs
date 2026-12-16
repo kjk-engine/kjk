@@ -27,7 +27,7 @@ use bevy_tasks::Task;
 use bevy_utils::default;
 use core::{future::Future, mem};
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
     Mutex, PoisonError, RwLock,
 };
 use wgpu::{PipelineCompilationOptions, VertexBufferLayout as RawVertexBufferLayout};
@@ -330,9 +330,6 @@ pub struct PipelineCache {
     /// kjk: the shader reload under way, for its log line
     /// (`reload_report`).
     reload: Option<reload_report::Reload>,
-    /// kjk: how many more warm-up pipelines may start on a worker thread
-    /// in this pass over the queue (`limit_warmup_compiles`).
-    warmup_slots: Option<usize>,
 }
 
 impl PipelineCache {
@@ -418,7 +415,6 @@ impl PipelineCache {
             needs_shader_reload: true,
             render_pipeline_hook: None,
             reload: None,
-            warmup_slots: None,
         }
     }
 
@@ -1074,18 +1070,6 @@ impl PipelineCache {
             }
         }
 
-        // kjk: the warm-up's compiles at once on macOS, under its limit.
-        self.warmup_slots = (cfg!(target_os = "macos") && WARMUP_OFF_THREAD.load(Ordering::Relaxed))
-            .then(|| WARMUP_LIMIT.load(Ordering::Relaxed))
-            .filter(|&limit| limit > 0)
-            .map(|limit| {
-                let running = pipelines
-                    .iter()
-                    .filter(|pipeline| matches!(pipeline.state, CachedPipelineState::Creating(_)))
-                    .count();
-                limit.saturating_sub(running)
-            });
-
         for id in waiting_pipelines {
             self.process_pipeline(&mut pipelines[id], id);
         }
@@ -1103,20 +1087,9 @@ impl PipelineCache {
                 .entered();
                 // kjk: a pipeline created again after a reload keeps drawing
                 // its last one meanwhile, so it may be created off the
-                // render thread (`compile_reloads_off_thread`). So may every
-                // pipeline while a warm-up runs (`compile_warmup_off_thread`),
-                // at most `limit_warmup_compiles` at once.
-                let reload =
+                // render thread (`compile_reloads_off_thread`).
+                let off_thread =
                     cached_pipeline.kept.is_some() && OFF_THREAD.load(Ordering::Relaxed);
-                let warmup = !reload && WARMUP_OFF_THREAD.load(Ordering::Relaxed);
-                if warmup && let Some(slots) = self.warmup_slots.as_mut() {
-                    if *slots == 0 {
-                        self.waiting_pipelines.insert(id);
-                        return;
-                    }
-                    *slots -= 1;
-                }
-                let off_thread = reload || warmup;
                 cached_pipeline.state = match &cached_pipeline.descriptor {
                     PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
                         self.start_create_render_pipeline(off_thread, id, *descriptor.clone())
@@ -1374,32 +1347,6 @@ static OFF_THREAD: AtomicBool = AtomicBool::new(false);
 /// before.
 pub fn compile_reloads_off_thread(on: bool) {
     OFF_THREAD.store(on, Ordering::Relaxed);
-}
-
-/// kjk: whether every pipeline is created off the render thread on macOS
-/// (`compile_warmup_off_thread`).
-static WARMUP_OFF_THREAD: AtomicBool = AtomicBool::new(false);
-
-/// kjk: how many of them may be created at once, or 0 for no limit
-/// (`limit_warmup_compiles`).
-static WARMUP_LIMIT: AtomicUsize = AtomicUsize::new(0);
-
-/// kjk: makes every pipeline that is queued while `on` holds be created on
-/// a worker thread on macOS, as on other systems. kjk turns it on while a
-/// warm-up compiles a scene's pipelines behind its loading screen, so that
-/// they are created side by side, and off afterwards, so that a pipeline
-/// first needed during play is created as before.
-pub fn compile_warmup_off_thread(on: bool) {
-    WARMUP_OFF_THREAD.store(on, Ordering::Relaxed);
-}
-
-/// kjk: lets at most `limit` of the pipelines that
-/// `compile_warmup_off_thread` sends to worker threads be created at once.
-/// The others wait in the queue for a later frame. 0 sets no limit. On
-/// macOS, Metal's compiles slow each other down when many run side by
-/// side on a cold shader cache.
-pub fn limit_warmup_compiles(limit: usize) {
-    WARMUP_LIMIT.store(limit, Ordering::Relaxed);
 }
 
 #[cfg(all(
