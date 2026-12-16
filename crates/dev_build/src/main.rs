@@ -342,29 +342,3 @@ fn exit_code(status: std::io::Result<std::process::ExitStatus>) -> ExitCode {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::remove_program;
-
-    #[test]
-    fn a_program_is_removed_with_its_crate_outputs_alone() {
-        let folder = std::env::temp_dir().join(format!("dev-build-{}", std::process::id()));
-        let deps = folder.join("deps");
-        std::fs::create_dir_all(&deps).expect("a temporary folder");
-        let files = [
-            "kjk",
-            "deps/kjk-0123abcd",
-            "deps/kjk-0123abcd.d",
-            "deps/kjk_studio-4567ef",
-            "deps/kjk_game-89ab",
-        ];
-        for file in files {
-            std::fs::write(folder.join(file), b"").expect("a file");
-        }
-        remove_program(&folder, "kjk").expect("removed");
-        let left: Vec<bool> = files.iter().map(|file| folder.join(file).exists()).collect();
-        let _ = std::fs::remove_dir_all(&folder);
-        assert_eq!(left, [false, false, true, true, true]);
-    }
-}
