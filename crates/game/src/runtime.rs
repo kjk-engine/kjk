@@ -413,7 +413,10 @@ pub fn run(options: RunOptions) -> AppExit {
         );
         app.add_plugins((
             crate::sim_host::SimHostPlugin::dormant(),
-            crate::play_view::PlayViewPlugin,
+            (
+                crate::play_view::PlayViewPlugin,
+                crate::near_cut::NearCutPlugin,
+            ),
             (
                 crate::combat_fx::CombatFxPlugin,
                 crate::ambient_fx::AmbientFxPlugin,

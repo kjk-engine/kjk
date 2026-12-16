@@ -199,6 +199,7 @@ pub mod modules;
 mod motion_proxy;
 pub mod movie_verbs;
 mod movie_view;
+mod near_cut;
 pub mod net_feel;
 mod net_graph;
 pub mod net_join;

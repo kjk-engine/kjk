@@ -992,15 +992,9 @@ impl Plugin for PlayViewPlugin {
             .add_systems(Update, stance_picks.run_if(resource_exists::<View>))
             .add_systems(
                 PostUpdate,
-                (
-                    first_person::unseen_layers
-                        .after(Drawn)
-                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-                    first_person::near_cut_tags
-                        .after(Drawn)
-                        .before(crate::motion_proxy::ProxiesSynced)
-                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-                ),
+                first_person::unseen_layers
+                    .after(Drawn)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             )
             .add_systems(
                 PostUpdate,
