@@ -293,6 +293,7 @@ type DrawWanted = (
     bool,
     (kjk_game::fitted_lights::Mode, Option<PathBuf>, bool),
     bool,
+    bool,
 );
 
 /// The editor's state.
@@ -325,6 +326,12 @@ pub struct EditorState {
     collision: Option<(u64, collision_odyssey::ModuleCollision)>,
     pub(crate) show_collision: bool,
     shown_collision: bool,
+    /// Viewer mode: the window draws only the view, with no panel, marker,
+    /// gizmo or editor overlay, for looking at a level as the game draws
+    /// it. `viewer_since` says when it was turned on, for its hint.
+    pub(crate) viewer: bool,
+    shown_viewer: bool,
+    pub(crate) viewer_since: Option<std::time::Instant>,
     /// How the view lights the rooms (`fitted_lights::Mode`), the bake the
     /// Baked view shows, and whether the lights are drawn; with what the
     /// scene was last drawn with.
@@ -451,13 +458,18 @@ pub struct EditorState {
     /// An installed level's built-in lights and lamps from `data/lights/fittings.toml`
     /// shown read-only in Studio (decision D23).
     pub(crate) shipped_lights: (Vec<studio_core::Light>, Vec<studio_core::Lamp>),
-    /// A picture of the window the agent link asked for, and the file it
-    /// goes to (`ui::take_shot`).
-    pub(crate) pending_shot: Option<PathBuf>,
-    /// A picture of the view alone that the agent link asked for
-    /// (`shot view`): its file, and how many frames are still drawn
-    /// without the panels before it is taken.
-    pub(crate) pending_bare: Option<(PathBuf, u8)>,
+    /// The pictures the agent link or `--shot` asked for since the last
+    /// frame (`picture::hand_over`).
+    pub(crate) pictures_asked: Vec<crate::picture::Asked>,
+    /// Where the panels stand with pictures of the view alone
+    /// (`picture::panels_hidden`).
+    pub(crate) panels: crate::picture::Panels,
+    /// The ticket of the picture of `--shot`, once it is asked.
+    pub(crate) quit_after_picture: Option<u64>,
+    /// What became of the latest pictures, for `live.json`, and how many
+    /// had finished when they were copied.
+    pub(crate) pictures: Vec<console::Outcome>,
+    pub(crate) pictures_finished: u64,
     /// What the command running now answers beyond "ok", for the agent
     /// link: the number of a node it made, or what it found.
     pub(crate) answer: Option<String>,
@@ -504,6 +516,16 @@ type BakeSeen = (std::time::Instant, u64, Option<PathBuf>, bool);
 impl EditorState {
     /// The state `setup` starts from, with its scene drawn.
     pub fn new(setup: EditSetup) -> Result<(EditorState, LoadedScene), String> {
+        Self::new_viewing(setup, false)
+    }
+
+    /// The editor of `setup`, drawn once, in viewer mode when `viewer` is
+    /// set (`kjk-studio --viewer`), so that turning viewer mode on does not
+    /// draw the whole area a second time.
+    pub fn new_viewing(
+        setup: EditSetup,
+        viewer: bool,
+    ) -> Result<(EditorState, LoadedScene), String> {
         let mut project = setup.project.clone();
         // Built-in lights and lamps from `data/lights/fittings.toml` are kept
         // strictly read-only in `shipped_lights` (decision D23): adding a mod
@@ -565,6 +587,9 @@ impl EditorState {
             collision: None,
             show_collision: false,
             shown_collision: false,
+            viewer,
+            shown_viewer: viewer,
+            viewer_since: viewer.then(std::time::Instant::now),
             show_nav: false,
             shown_nav: false,
             draw_failed: None,
@@ -612,8 +637,11 @@ impl EditorState {
             hidden: Vec::new(),
             refusal: None,
             shipped_lights,
-            pending_shot: None,
-            pending_bare: None,
+            pictures_asked: Vec::new(),
+            panels: Default::default(),
+            quit_after_picture: None,
+            pictures: Vec::new(),
+            pictures_finished: 0,
             answer: None,
             refused: None,
             listening: Default::default(),
@@ -976,6 +1004,15 @@ fn changes_talk(edit: &Edit) -> bool {
 }
 
 impl EditorState {
+    /// Turns viewer mode on or off (`viewer`). The scene is drawn again,
+    /// without or with the editor's boxes and outlines.
+    pub(crate) fn set_viewer(&mut self, on: bool) {
+        if on && !self.viewer {
+            self.viewer_since = Some(std::time::Instant::now());
+        }
+        self.viewer = on;
+    }
+
     fn area_index(ir: &ModuleIr, area: &str) -> Option<usize> {
         ir.areas
             .iter()

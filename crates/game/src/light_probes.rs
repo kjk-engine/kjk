@@ -31,7 +31,7 @@
 //! Each model's entry also gives the strongest direction of its light
 //! (`room_light`), eased the same way. A character or a placeable keeps the
 //! room's light off the floor from that direction, not from straight above
-//! (`odyssey.wesl`'s `room_light_visibility`, `docs/LIGHTING-PLAN.md` step
+//! (`odyssey_room_shadow.wesl`'s `room_light_visibility`, `docs/LIGHTING-PLAN.md` step
 //! 7b).
 //!
 //! `KJK_PROBES=off` leaves Enhanced lighting without probe light.
@@ -267,7 +267,7 @@ pub fn room_shadow() -> RoomShadow {
 /// At 0.6 radians (34 degrees) a body 1.8 m tall throws a shadow 2.7 m long.
 const LEAST_ELEVATION: f32 = 0.6;
 /// The room's light's source spans this many radians across its half where
-/// the light comes from all sides alike. It is `odyssey.wesl`'s
+/// the light comes from all sides alike. It is `odyssey_shadows.wesl`'s
 /// `OVERHEAD_SOURCE`, so an evenly lit room looks as it did with the source
 /// straight above.
 const WIDE_SOURCE: f32 = 0.45;
@@ -1572,7 +1572,7 @@ fn pixels_of<'t>(
     })
 }
 
-/// The most one area lamp lights a model with, as `odyssey.wesl`'s
+/// The most one area lamp lights a model with, as `odyssey_bindings.wesl`'s
 /// `LAMP_MOST` caps it.
 const LAMP_MOST: f32 = 2.0;
 
@@ -2072,7 +2072,7 @@ fn light_objects(
         )
         .extend(if hybrid { 1.0 } else { 0.0 });
     // Legacy probes-sun.txt sets curve.x >= 1.0; live unbaked sun uses curve.x = 0.0, w = 1.0
-    // so `probe_sun()` in odyssey.wesl does not apply `probe_sun_curve`.
+    // so `probe_sun()` in odyssey_probes.wesl does not apply `probe_sun_curve`.
     let sun_curve = loaded.probes.sun.map_or_else(
         || {
             if fb_sun1.is_some() {

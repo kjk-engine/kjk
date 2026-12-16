@@ -31,6 +31,7 @@ mod markers;
 mod nav_links;
 mod outliner;
 mod picker;
+mod picture;
 mod play_lighting;
 mod quest_links;
 mod quests;
@@ -101,12 +102,25 @@ struct Cli {
     /// Run without a window, rendering into an off-screen image.
     #[arg(long)]
     headless: bool,
+    /// Start in viewer mode: only the view, with no panel or editor
+    /// overlay, as the `viewer on` command gives.
+    #[arg(long)]
+    viewer: bool,
     /// Headless frame size, e.g. `1600x900`.
     #[arg(long, value_parser = parse_size)]
     size: Option<(u32, u32)>,
+    /// Take one picture of the view alone, without the panels, once it has
+    /// settled, write it to this PNG file and quit. The file is written
+    /// under a temporary name and renamed, so it is whole once it is there.
+    #[arg(long, value_name = "FILE")]
+    shot: Option<PathBuf>,
+    /// Where the camera starts: X Y Z in metres, then yaw and pitch in
+    /// degrees, as the agent link's `camera` command takes them.
+    #[arg(long, num_args = 5, allow_negative_numbers = true, value_names = ["X", "Y", "Z", "YAW", "PITCH"])]
+    camera: Option<Vec<f32>>,
 }
 
-fn parse_size(text: &str) -> Result<(u32, u32), String> {
+pub(crate) fn parse_size(text: &str) -> Result<(u32, u32), String> {
     let (width, height) = text
         .split_once('x')
         .ok_or("use WIDTHxHEIGHT, e.g. 1600x900")?;
@@ -119,6 +133,44 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
     Ok((number(width)?, number(height)?))
 }
 
+/// Checks `--viewer`, `--shot` and `--camera`, which only a KOTOR level
+/// opened as GAME MODULE takes. The picker and Jedi Academy levels would
+/// ignore them, and a `--shot` run would then never end.
+fn check_level_flags(cli: &Cli) -> Result<(), String> {
+    let given: Vec<&str> = [
+        (cli.viewer, "--viewer"),
+        (cli.shot.is_some(), "--shot"),
+        (cli.camera.is_some(), "--camera"),
+    ]
+    .into_iter()
+    .filter_map(|(given, flag)| given.then_some(flag))
+    .collect();
+    let kotor_level = cli.module.is_some()
+        && cli
+            .game
+            .as_deref()
+            .is_some_and(|game| !game.eq_ignore_ascii_case("ja"));
+    if !given.is_empty() && !kotor_level {
+        return Err(format!(
+            "{} only work with a KOTOR level, opened as GAME MODULE",
+            given.join(", ")
+        ));
+    }
+    if let Some(shot) = &cli.shot
+        && !shot
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
+        return Err("--shot writes a PNG file, so its name must end in .png".into());
+    }
+    if let Some(camera) = &cli.camera
+        && camera.iter().any(|number| !number.is_finite())
+    {
+        return Err("--camera takes five finite numbers".into());
+    }
+    Ok(())
+}
+
 /// Attaches to the parent terminal console on Windows ONLY when CLI or
 /// headless flags are passed (finding 43: interactive GUI launches stay
 /// detached so Ctrl+C in a terminal never kills an unsaved Studio window).
@@ -128,8 +180,9 @@ fn attach_console() {
     let cli_mode = std::env::args().skip(1).any(|arg| {
         matches!(
             arg.as_str(),
-            "--help" | "-h" | "--version" | "-V" | "--headless" | "--cmds" | "import"
+            "--help" | "-h" | "--version" | "-V" | "--headless" | "--cmds" | "--shot" | "import"
         ) || arg.starts_with("--cmds=")
+            || arg.starts_with("--shot=")
     });
     if cli_mode {
         // SAFETY: AttachConsole takes a process id and fails harmlessly when no
@@ -157,6 +210,11 @@ fn main() -> ExitCode {
         .is_some_and(|g| g.eq_ignore_ascii_case("import"))
     {
         return run_import(cli.module.as_deref(), cli.out.as_deref(), cli.id.as_deref());
+    }
+
+    if let Err(why) = check_level_flags(&cli) {
+        eprintln!("kjk-studio: {why}");
+        return ExitCode::from(2);
     }
 
     let commands = match console::parse_with_edits(cli.cmds.as_deref().unwrap_or("")) {
@@ -238,13 +296,31 @@ fn main() -> ExitCode {
         }
     };
     picker::record_recent(&setup.project.folder);
-    let (state, scene) = match state::EditorState::new(setup) {
+    let (mut state, scene) = match state::EditorState::new_viewing(setup, cli.viewer) {
         Ok(drawn) => drawn,
         Err(error) => {
             eprintln!("kjk-studio: failed to render area: {error}");
             return ExitCode::FAILURE;
         }
     };
+    if let Some(path) = cli.shot {
+        state.pictures_asked.push(picture::Asked {
+            request: console::PictureRequest {
+                path,
+                of: None,
+                size: None,
+                settle: console::Settle::View,
+            },
+            bare: true,
+            quit: true,
+        });
+    }
+    let camera = cli.camera.map(|numbers| console::CameraPose {
+        position: [numbers[0], numbers[1], numbers[2]],
+        yaw: numbers[3],
+        pitch: numbers[4],
+        fov: None,
+    });
     let headless = cli.headless;
     run(runtime::RunOptions {
         commands,
@@ -253,7 +329,17 @@ fn main() -> ExitCode {
         size,
         games: Box::new(|| serde_json::Value::Null),
         scene: runtime::Scene::Loaded(Box::new(scene)),
-        plugins: Some(Box::new(move |app| ui::install(app, state, headless))),
+        plugins: Some(Box::new(move |app| {
+            ui::install(app, state, headless);
+            if let Some(pose) = camera {
+                app.add_systems(
+                    bevy::app::Startup,
+                    move |mut request: bevy::prelude::ResMut<console::CameraRequest>| {
+                        request.0 = Some(pose);
+                    },
+                );
+            }
+        })),
         asks_before_closing: true,
         sound: true,
         tool_window: Some(STUDIO_WINDOW),

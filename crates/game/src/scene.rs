@@ -318,14 +318,14 @@ fn log_picked(name: Option<&str>, picked: &[bool], cut: bool) {
 }
 
 /// The tag a mesh of room `room` carries. It is the room's index plus 1,
-/// so a mesh with no tag (0) is in no room (`odyssey.wesl` `mesh_room`).
+/// so a mesh with no tag (0) is in no room (`odyssey_light_list.wesl` `mesh_room`).
 fn room_tag(room: usize) -> bevy::mesh::MeshTag {
     bevy::mesh::MeshTag::new(room as u32 + 1)
 }
 
 /// The `MeshTag` of a mesh of model `model`, a character's or a
 /// placeable's: the model with `shadows::OWNER_TAG` set. Its own capsules
-/// or box cast no shadow on it (`odyssey.wesl`'s `near_casters`).
+/// or box cast no shadow on it (`odyssey_shadows.wesl`'s `near_casters`).
 fn owner_tag(model: usize) -> bevy::mesh::MeshTag {
     bevy::mesh::MeshTag::new(crate::shadows::OWNER_TAG | model as u32)
 }

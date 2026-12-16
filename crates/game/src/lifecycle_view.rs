@@ -109,6 +109,11 @@ impl PictureWait {
         drawn || settled_timeout || self.waited() >= LONGEST_COMPILE
     }
 
+    /// Whether `LONGEST_COMPILE` has passed since the wait began.
+    pub(crate) fn compile_timed_out(&self) -> bool {
+        self.waited() >= LONGEST_COMPILE
+    }
+
     /// Whether `LONGEST_WAIT` has passed since the wait began.
     pub(crate) fn timed_out(&self) -> bool {
         self.waited() >= LONGEST_WAIT

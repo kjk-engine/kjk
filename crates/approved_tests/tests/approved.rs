@@ -10768,7 +10768,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 17] = [
+const PREPASS_READERS: [(&str, &str); 20] = [
     (
         "detail_normals.rs",
         "The main pass's shading normal target exists only in a view that already has the normal prepass, so it declares nothing. `detail_normals::main_pass` reads the normal prepass texture only when `KJK_PASS_TIMES` times the main opaque pass, to start the pass's timer after the prepass. The target takes its size from the view's main texture.",
@@ -10799,7 +10799,19 @@ const PREPASS_READERS: [(&str, &str); 17] = [
     ),
     (
         "odyssey.wesl",
-        "Ambient occlusion reads the depth, and its debug view of the normals reads the normals (`ambient_occlusion::mark` declares `Need::AMBIENT_OCCLUSION` for both); `rolloff::mark` also declares the depth prepass for contact shadows, modern water, and soft particles.",
+        "Soft particles read the depth. `rolloff::mark` declares the depth prepass for them. The debug view of the ambient occlusion's normals reads the normals. `ambient_occlusion::mark` declares `Need::AMBIENT_OCCLUSION` for it.",
+    ),
+    (
+        "odyssey_ambient.wesl",
+        "Ambient occlusion reads the depth. `ambient_occlusion::mark` declares `Need::AMBIENT_OCCLUSION` for it.",
+    ),
+    (
+        "odyssey_contact_shadow.wesl",
+        "The screen-space contact shadow reads the depth. `rolloff::mark` declares the depth prepass for contact shadows.",
+    ),
+    (
+        "odyssey_water.wesl",
+        "Modern water reads the depth. `rolloff::mark` declares the depth prepass for modern water.",
     ),
     (
         "motion_debug.wesl",

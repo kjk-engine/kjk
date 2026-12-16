@@ -292,7 +292,9 @@ dependencies = [
  "asset_ja",
  "asset_odyssey",
  "audio",
+ "bevy_asset",
  "bevy_ecs",
+ "bevy_shader",
  "bink",
  "blake3",
  "bumps",
@@ -316,9 +318,11 @@ dependencies = [
  "level_data",
  "loose",
  "loose_wear",
+ "main_shader",
  "map_build",
  "miniz_oxide 0.9.1",
  "mod_abi",
+ "naga",
  "net",
  "original_find",
  "patcher",
@@ -336,6 +340,7 @@ dependencies = [
  "script_ncs",
  "serde_json",
  "session",
+ "shader_lookdev",
  "sim",
  "sim_core",
  "store",
@@ -347,6 +352,7 @@ dependencies = [
  "vfs",
  "wasm-encoder",
  "wasm_host",
+ "wesl",
  "xtask",
  "zip",
 ]
@@ -1615,6 +1621,7 @@ dependencies = [
  "tracing",
  "wesl",
  "wgpu-types",
+ "wgsl-parse",
 ]
 
 [[package]]
@@ -3088,6 +3095,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dev_build"
+version = "0.0.0"
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3922,10 +3933,12 @@ dependencies = [
  "loose",
  "loose_wear",
  "lz4_flex",
+ "main_shader",
  "map_build",
  "mod_abi",
  "movie",
  "net",
+ "notify",
  "patcher",
  "perf_job",
  "ragdoll",
@@ -3937,6 +3950,7 @@ dependencies = [
  "serde",
  "serde_json",
  "session",
+ "shader_lookdev",
  "sim",
  "sp-fidelity",
  "sp-fidelity-wgpu",
@@ -4793,6 +4807,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kqueue"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d763e5b24120b4ddf50de6c92308156765aabfbbccebf401da7cff2d70a41ea"
+dependencies = [
+ "kqueue-sys",
+ "libc",
+]
+
+[[package]]
+name = "kqueue-sys"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+]
+
+[[package]]
 name = "ktx2"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5134,6 +5168,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
+name = "main_shader"
+version = "0.0.0"
+
+[[package]]
 name = "map_build"
 version = "0.0.0"
 dependencies = [
@@ -5223,6 +5261,18 @@ name = "mint"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e53debba6bda7a793e5f99b8dacf19e626084f525f7829104ba9898f367d85ff"
+
+[[package]]
+name = "mio"
+version = "1.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
+dependencies = [
+ "libc",
+ "log",
+ "wasi",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "mod_abi"
@@ -5427,6 +5477,34 @@ name = "nonmax"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
+
+[[package]]
+name = "notify"
+version = "8.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab"
+dependencies = [
+ "bitflags 2.13.2",
+ "inotify",
+ "kqueue",
+ "libc",
+ "log",
+ "mio",
+ "notify-types",
+ "objc2-core-foundation",
+ "objc2-core-services",
+ "walkdir",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "notify-types"
+version = "2.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbd044e85df3d939d8e32a1c35a3b737c7d0a4eeb7acd737bd207644e00f4e5f"
+dependencies = [
+ "bitflags 2.13.2",
+]
 
 [[package]]
 name = "ntapi"
@@ -5733,6 +5811,16 @@ dependencies = [
  "objc2 0.5.2",
  "objc2-contacts",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-services"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "583300ad934cba24ff5292aee751ecc070f7ca6b39a574cc21b7b5e588e06a0b"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
 ]
 
 [[package]]
@@ -7206,6 +7294,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest",
+]
+
+[[package]]
+name = "shader_lookdev"
+version = "0.0.0"
+dependencies = [
+ "main_shader",
+ "wesl",
+ "wgsl-parse",
 ]
 
 [[package]]

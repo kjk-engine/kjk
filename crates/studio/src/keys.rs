@@ -40,6 +40,7 @@ pub(crate) enum Action {
     ShowCollision,
     ShowNav,
     ShowLights,
+    Viewer,
     Play,
     PlayHere,
     Walk,
@@ -203,6 +204,15 @@ pub(crate) const ACTIONS: &[About] = &[
         does: "Toggle collision overlay",
         place: Place::View,
         defaults: &["Alt+C", "F2"],
+    },
+    About {
+        action: Action::Viewer,
+        name: "viewer",
+        does: "Toggle viewer mode: only the view, with no panels",
+        place: Place::View,
+        // macOS takes F11 for showing the desktop, so a second key works
+        // there too.
+        defaults: &["F11", "Alt+V"],
     },
     About {
         action: Action::ShowNav,

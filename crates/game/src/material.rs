@@ -131,7 +131,7 @@ const PROBED: u32 = 32768;
 const LAMP_TEXELS: u32 = 65536;
 /// A room's surface with no lightmap, in an area whose bake asks for its
 /// unlit rooms to be dark (`AreaLight::dark_unlit`). Under the baked trial
-/// it takes `odyssey.wesl`'s `BAKED_UNLIT_LIGHT` and the fitted lights, not
+/// it takes `odyssey_bindings.wesl`'s `BAKED_UNLIT_LIGHT` and the fitted lights, not
 /// half of full light.
 const DARK_UNLIT: u32 = 131072;
 /// A room's surface with a lightmap, opaque or not. Under the baked trial
@@ -156,7 +156,7 @@ const WATER: u32 = 4194304;
 /// stored gamma-encoded values even while the scene camera is linear.
 const ON_TOP: u32 = 1 << 23;
 /// The lightmap is true linear HDR (`Rgba16Float` `.klm`): skip gamma decode
-/// and `BAKED_GAIN` scaling in `odyssey.wesl`.
+/// and `BAKED_GAIN` scaling in `odyssey_bindings.wesl`.
 const LINEAR_LIGHTMAP: u32 = 1 << 24;
 /// A non-water diffuse texture carries a grayscale height bump map (`bumpmaptexture`).
 const HAS_BUMPMAP: u32 = 1 << 25;
@@ -1129,8 +1129,13 @@ pub struct OdysseyMaterialPlugin;
 
 impl Plugin for OdysseyMaterialPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(feature = "disk-shaders")]
+        crate::lookdev::install(app);
         load_internal_asset!(app, LIGHTING, "lighting.wesl", crate::shader_checks::wesl);
         load_internal_asset!(app, SHADER, "odyssey.wesl", crate::shader_checks::wesl);
+        #[cfg(feature = "disk-shaders")]
+        crate::lookdev::set_root_defs(app);
+        crate::shader_checks::load_odyssey_modules(app);
         load_internal_asset!(
             app,
             PARTICLES_SHADER,
@@ -1695,6 +1700,11 @@ pub struct OdysseyParams {
     /// a bump map bends the light. z: 1 when the particles' vertex colours
     /// hold the room's light (`OdysseyMaterial::room_lit`), else 0.
     pub glow: Vec4,
+    /// In a look-dev build, the material's soft switches (`SOFT_SWITCHES`)
+    /// as bits, which a wide variant tests (`lookdev::wide`). Written when
+    /// the bind group is made (`OdysseyMaterial::bound`).
+    #[cfg(feature = "disk-shaders")]
+    pub switches: u32,
 }
 
 /// An Odyssey mesh's material. Its bind group is made by hand
@@ -1889,6 +1899,25 @@ pub struct OdysseyBound {
     water_sdf: Handle<Image>,
     #[storage(29, read_only, visibility(fragment))]
     water_sdf_params: Handle<ShaderBuffer>,
+    /// In a look-dev build, the look-dev values: the spare values, then the
+    /// numbers of the armed functions (`lookdev::VALUES`).
+    #[cfg(feature = "disk-shaders")]
+    #[storage(47, read_only, visibility(fragment))]
+    lookdev_values: Handle<ShaderBuffer>,
+    /// In a look-dev build, the spare textures, which the material's
+    /// `water_spectrum_sampler` samples (`lookdev::SPARE_TEXTURES`).
+    #[cfg(feature = "disk-shaders")]
+    #[texture(48, visibility(fragment))]
+    lookdev_texture_0: Handle<Image>,
+    #[cfg(feature = "disk-shaders")]
+    #[texture(49, visibility(fragment))]
+    lookdev_texture_1: Handle<Image>,
+    #[cfg(feature = "disk-shaders")]
+    #[texture(50, visibility(fragment))]
+    lookdev_texture_2: Handle<Image>,
+    #[cfg(feature = "disk-shaders")]
+    #[texture(51, visibility(fragment))]
+    lookdev_texture_3: Handle<Image>,
 }
 
 /// What a material with a glow map, a height map or a paint coat binds
@@ -1922,7 +1951,7 @@ pub struct WeatherBound {
     puddle_map: Handle<Image>,
 }
 
-/// How an area's weather draws on a material (`odyssey.wesl`'s
+/// How an area's weather draws on a material (`odyssey_bindings.wesl`'s
 /// `WeatherParams`), from its look file (`look_file::AreaLook`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct WeatherParams {
@@ -2009,7 +2038,7 @@ fn maps_entries() -> [BindGroupLayoutEntry; 4] {
     ]
 }
 
-/// The binding of the rain map's sampler (`odyssey.wesl`'s
+/// The binding of the rain map's sampler (`odyssey_bindings.wesl`'s
 /// `rain_map_sampler`), which `as_bind_group` adds to `WeatherBound`'s.
 const RAIN_MAP_SAMPLER_BINDING: u32 = 39;
 
@@ -2084,18 +2113,18 @@ fn weather_entries() -> [BindGroupLayoutEntry; 6] {
     ]
 }
 
-/// The binding of the scene's acceleration structure (`odyssey.wesl`'s
+/// The binding of the scene's acceleration structure (`odyssey_bindings.wesl`'s
 /// `scene_rays`, `ray_structures`).
 const RAYS_BINDING: u32 = 17;
 
 /// The binding of the numbers of the merged placeables' and doors'
-/// geometries (`odyssey.wesl`'s `ray_numbers`, `RayStructures::numbers`).
+/// geometries (`odyssey_bindings.wesl`'s `ray_numbers`, `RayStructures::numbers`).
 const NUMBERS_BINDING: u32 = 18;
 
-/// The binding of Phase 6 live DDGI diffuse GI probe volume (`odyssey.wesl`'s `ddgi`).
+/// The binding of Phase 6 live DDGI diffuse GI probe volume (`odyssey_bindings.wesl`'s `ddgi`).
 const DDGI_BINDING: u32 = 30;
 
-/// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey.wesl`'s `rt_direct`).
+/// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey_bindings.wesl`'s `rt_direct`).
 const RT_DIRECT_BINDING: u32 = 31;
 
 impl OdysseyMaterial {
@@ -2121,7 +2150,13 @@ impl OdysseyMaterial {
 impl OdysseyMaterial {
     fn bound(&self) -> OdysseyBound {
         OdysseyBound {
+            #[cfg(not(feature = "disk-shaders"))]
             params: self.params,
+            #[cfg(feature = "disk-shaders")]
+            params: OdysseyParams {
+                switches: soft_switch_bits(self),
+                ..self.params
+            },
             base: self.base.clone(),
             lightmap: self.lightmap.clone(),
             envmap: self.envmap.clone(),
@@ -2142,6 +2177,16 @@ impl OdysseyMaterial {
             water_foam: crate::water_sdf::WATER_FOAM,
             water_sdf: crate::water_sdf::WATER_SDF,
             water_sdf_params: crate::water_sdf::WATER_SDF_PARAMS,
+            #[cfg(feature = "disk-shaders")]
+            lookdev_values: crate::lookdev::VALUES,
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_0: crate::lookdev::SPARE_TEXTURES[0].clone(),
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_1: crate::lookdev::SPARE_TEXTURES[1].clone(),
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_2: crate::lookdev::SPARE_TEXTURES[2].clone(),
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_3: crate::lookdev::SPARE_TEXTURES[3].clone(),
         }
     }
 }
@@ -2655,6 +2700,8 @@ impl OdysseyMaterial {
                     },
                     0.0,
                 ),
+                #[cfg(feature = "disk-shaders")]
+                switches: 0,
             },
             base,
             lightmap,
@@ -4044,7 +4091,7 @@ fn tiled_and_split_probes() -> sim::probe::Checks {
         &area,
     );
     plain.params.flags = UNLIT;
-    let plain_key = OdysseyKey::from(&plain);
+    let plain_key = OdysseyKey::specialised(&plain);
     let mut shadowed_area = area;
     shadowed_area.shadowed = true;
     let mut lit_lm = OdysseyMaterial::new(
@@ -4059,7 +4106,7 @@ fn tiled_and_split_probes() -> sim::probe::Checks {
     lit_lm.dir_lightmap = Some(base_img.clone());
     lit_lm.pbr_rm = Some(base_img);
     lit_lm.params.flags |= HAS_DIR_LIGHTMAP | HAS_PBR_RM;
-    let lit_key = OdysseyKey::from(&lit_lm);
+    let lit_key = OdysseyKey::specialised(&lit_lm);
     let keys_ok = plain_key.plain_unlit
         && !plain_key.has_lightmap
         && !plain_key.has_dir_lightmap
@@ -4184,7 +4231,7 @@ fn prepass_reads_as_main() -> Result<String, String> {
             })
             .collect()
     }
-    let main = reads(crate::shader_checks::listed_source("odyssey.wesl"));
+    let main = reads(crate::shader_checks::odyssey_source());
     let prepass = reads(crate::shader_checks::listed_source("odyssey_prepass.wesl"));
     sim::probe::check(
         !prepass.is_empty() && prepass.iter().all(|read| main.contains(read)),
@@ -4347,7 +4394,24 @@ impl OdysseyKey {
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {
+    /// The material's key. In a look-dev build with wide variants
+    /// (`lookdev::wide`), the switches the shader tests at run time are
+    /// left out of it, so materials that differ only by them share a
+    /// pipeline.
     fn from(material: &OdysseyMaterial) -> OdysseyKey {
+        let key = OdysseyKey::specialised(material);
+        #[cfg(feature = "disk-shaders")]
+        if crate::lookdev::wide() {
+            return key.widened(material);
+        }
+        key
+    }
+}
+
+impl OdysseyKey {
+    /// The key of the variant made for this material alone, which
+    /// players' builds always draw.
+    pub(crate) fn specialised(material: &OdysseyMaterial) -> OdysseyKey {
         let surface = material.surface;
         let particles = material.particles.id() != NO_PARTICLES.id();
         let surface_blend = blend(surface);
@@ -4427,6 +4491,98 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             slot_tint: material.slot_tint,
         }
     }
+
+    /// The key with each soft switch (`SOFT_SWITCHES`) on wherever a
+    /// material with the same pipeline could have it, so that the wide
+    /// variant declares what each one needs. The material's own switches
+    /// reach the shader in its uniform (`OdysseyParams::switches`).
+    #[cfg(feature = "disk-shaders")]
+    fn widened(self, material: &OdysseyMaterial) -> OdysseyKey {
+        let split = split_shaders_enabled();
+        let mapped = self.enhanced && !self.particles && material.maps.is_some();
+        OdysseyKey {
+            has_lightmap: true,
+            has_dir_lightmap: self.enhanced,
+            has_pbr_rm: self.enhanced,
+            shadowed: true,
+            plain_unlit: split && !self.wound_cap,
+            room_unlit: !self.particles && self.depth_write && self.blend.is_none(),
+            slot_tint: true,
+            emissive_map: mapped,
+            packed_height: mapped,
+            paint_coat: mapped,
+            wet: self.enhanced && !self.particles && material.weather.is_some(),
+            ..self
+        }
+    }
+
+    /// Each soft switch with whether it is on, in the order of
+    /// `SOFT_SWITCHES`. `specialize` turns on the ones that are on, and a
+    /// look-dev build writes them into the material's uniform as bits.
+    fn soft_switches(&self, split: bool) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+        SOFT_SWITCHES
+            .iter()
+            .map(move |(name, on)| (*name, on(self, split)))
+    }
+}
+
+/// Whether a soft switch is on for a key, with whether the shaders are
+/// split (`split_shaders_enabled`).
+type SoftSwitchOn = fn(&OdysseyKey, bool) -> bool;
+
+/// The main shader's soft switches (`main_shader::SOFT_SWITCHES`): the
+/// feature switches that only guard statements, and that a look-dev build
+/// tests at run time (`lookdev::wide`). Each name stands beside the
+/// condition that turns it on, which players' builds push as a switch of
+/// the variant. Bit `i` of `OdysseyParams::switches` is switch `i`. The
+/// check below this table makes the game fail to compile when its names
+/// differ from the home crate's list, or come in another order.
+pub(crate) const SOFT_SWITCHES: [(&str, SoftSwitchOn); main_shader::SOFT_SWITCHES.len()] = [
+    ("HAS_LIGHTMAP_TEX", |key, split| {
+        (!split || key.has_lightmap) && !key.particles
+    }),
+    ("HAS_DIR_LIGHTMAP_TEX", |key, split| {
+        key.enhanced && (!split || key.has_dir_lightmap) && !key.particles
+    }),
+    ("HAS_PBR_RM_TEX", |key, split| {
+        key.enhanced && (!split || key.has_pbr_rm) && !key.particles
+    }),
+    ("SHADOWED_SURFACE", |key, split| {
+        (!split || key.shadowed) && !key.particles
+    }),
+    ("PLAIN_UNLIT_SURFACE", |key, split| {
+        split && key.plain_unlit && !key.particles
+    }),
+    ("ROOM_SURFACE", |key, _| key.room_unlit),
+    ("SLOT_TINT", |key, _| key.slot_tint),
+    ("HAS_EMISSIVE_MAP", |key, _| key.emissive_map),
+    ("HAS_PACKED_HEIGHT", |key, _| {
+        key.height_map && key.packed_height
+    }),
+    ("HAS_PAINT_COAT", |key, _| key.paint_coat),
+    ("WET_SURFACE", |key, _| key.weather && key.wet),
+];
+
+const _: () = {
+    let mut bit = 0;
+    while bit < SOFT_SWITCHES.len() {
+        assert!(
+            main_shader::is_soft_switch(bit, SOFT_SWITCHES[bit].0),
+            "material::SOFT_SWITCHES must name main_shader::SOFT_SWITCHES in its order"
+        );
+        bit += 1;
+    }
+};
+
+/// The bits of `material`'s soft switches in its own variant
+/// (`OdysseyParams::switches`).
+#[cfg(feature = "disk-shaders")]
+pub(crate) fn soft_switch_bits(material: &OdysseyMaterial) -> u32 {
+    OdysseyKey::specialised(material)
+        .soft_switches(split_shaders_enabled())
+        .enumerate()
+        .filter(|(_, (_, on))| *on)
+        .fold(0, |bits, (bit, _)| bits | 1 << bit)
 }
 
 /// Whether a surface writes depth: the opaque ones, and the blended ones
@@ -4847,50 +5003,27 @@ impl Material for OdysseyMaterial {
             if key.sided {
                 fragment.shader_defs.push("TWO_SIDED".into());
             }
-            if key.room_unlit {
-                fragment.shader_defs.push("ROOM_SURFACE".into());
-            }
             if key.wound_cap {
                 fragment.shader_defs.push("WOUND_CAP".into());
             }
-            if split && key.plain_unlit && !key.particles {
-                fragment.shader_defs.push("PLAIN_UNLIT_SURFACE".into());
+            if key.height_map {
+                fragment.shader_defs.push("HAS_HEIGHT_MAP".into());
             }
-            if (!split || key.has_lightmap) && !key.particles {
-                fragment.shader_defs.push("HAS_LIGHTMAP_TEX".into());
+            if key.alpha_test {
+                fragment.shader_defs.push("ALPHA_TEST".into());
             }
-            if key.enhanced && (!split || key.has_dir_lightmap) && !key.particles {
-                fragment.shader_defs.push("HAS_DIR_LIGHTMAP_TEX".into());
+            for (name, on) in key.soft_switches(split) {
+                if on {
+                    fragment.shader_defs.push(name.into());
+                }
             }
-            if key.enhanced && (!split || key.has_pbr_rm) && !key.particles {
-                fragment.shader_defs.push("HAS_PBR_RM_TEX".into());
-            }
+            #[cfg(feature = "disk-shaders")]
+            fragment.shader_defs.push("LOOKDEV".into());
             if key.maps {
                 fragment.shader_defs.push("MATERIAL_MAPS".into());
             }
-            if key.slot_tint {
-                fragment.shader_defs.push("SLOT_TINT".into());
-            }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());
-                if key.wet {
-                    fragment.shader_defs.push("WET_SURFACE".into());
-                }
-            }
-            if key.emissive_map {
-                fragment.shader_defs.push("HAS_EMISSIVE_MAP".into());
-            }
-            if key.height_map {
-                fragment.shader_defs.push("HAS_HEIGHT_MAP".into());
-                if key.packed_height {
-                    fragment.shader_defs.push("HAS_PACKED_HEIGHT".into());
-                }
-            }
-            if key.paint_coat {
-                fragment.shader_defs.push("HAS_PAINT_COAT".into());
-            }
-            if (!split || key.shadowed) && !key.particles {
-                fragment.shader_defs.push("SHADOWED_SURFACE".into());
             }
             if tiled_lights_enabled() && !key.particles {
                 fragment.shader_defs.push("TILED_LIGHTS".into());
@@ -4906,9 +5039,6 @@ impl Material for OdysseyMaterial {
             }
             if discard_blend && key.additive_blend {
                 fragment.shader_defs.push("ADDITIVE_BLEND".into());
-            }
-            if key.alpha_test {
-                fragment.shader_defs.push("ALPHA_TEST".into());
             }
             if key.near_cut {
                 fragment.shader_defs.push("NEAR_CUT".into());

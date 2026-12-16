@@ -324,6 +324,12 @@ impl SkinOnce {
         let Some(id) = self.pipeline.filter(|_| self.used) else {
             return State::Off;
         };
+        // A pipeline whose new version is compiling or failed after a
+        // shader edit keeps its last version, which the pass uses. Only a
+        // shader edit keeps a pipeline, so a player's build never has one.
+        if cache.get_compute_pipeline(id).is_some() {
+            return State::Ready;
+        }
         match cache.get_compute_pipeline_state(id) {
             CachedPipelineState::Ok(_) => State::Ready,
             CachedPipelineState::Err(_) => State::Off,

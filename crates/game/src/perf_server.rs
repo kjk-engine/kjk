@@ -120,9 +120,11 @@ impl Plugin for PerfServerPlugin {
                     limit_in_flight
                         .in_set(RenderSystems::ExtractCommands)
                         .before(render_started),
-                    render_started.in_set(RenderSystems::ExtractCommands),
+                    render_started
+                        .in_set(RenderSystems::ExtractCommands)
+                        .after(crate::frames_in_flight::InFlightWait),
                     open_frame.in_set(RenderSystems::ExtractCommands),
-                    (mark_submitted, read_back, count_pipelines).in_set(RenderSystems::Cleanup),
+                    (read_back, count_pipelines).in_set(RenderSystems::Cleanup),
                     render_ended.in_set(RenderSystems::PostCleanup),
                 ),
             )
@@ -246,9 +248,6 @@ struct SharedInner {
     dump: AtomicUsize,
     /// The last timestamp of the latest frame read back.
     frame_end: AtomicU64,
-    /// Frames the render thread submitted, and those the GPU finished.
-    submitted: AtomicU64,
-    finished: AtomicU64,
     /// The render schedule's wall ms, and the render thread's CPU ms, by tag.
     render: Mutex<HashMap<u64, Vec<f32>>>,
     render_cpu: Mutex<HashMap<u64, Vec<f32>>>,
@@ -311,34 +310,17 @@ struct Slot {
     last: Arc<Mutex<Vec<u64>>>,
 }
 
-/// How many frames may be on the GPU at once: 3, as a swapchain allows, or
-/// 1 for frames whose passes are timed, so that no pass's interval holds
-/// another frame's work. Headless, nothing else keeps the CPU from running
-/// far ahead of the GPU, which makes frame times come in bursts.
-fn limit_in_flight(device: Res<RenderDevice>, tag: Option<Res<Tag>>, shared: Res<Shared>) {
-    let most = if tag.is_some_and(|tag| tag.serial) {
-        1
-    } else {
-        3
-    };
-    let waited = Instant::now();
-    while shared.0.submitted.load(Ordering::Acquire)
-        >= shared.0.finished.load(Ordering::Acquire) + most
-        && waited.elapsed() < Duration::from_secs(2)
-    {
-        let _ = device.poll(wgpu::PollType::Poll);
-        std::thread::sleep(Duration::from_micros(100));
+/// How many frames may be on the GPU at once: 1 for frames whose passes
+/// are timed, so that no pass's interval holds another frame's work. Every
+/// other headless frame is capped at 3 by `frames_in_flight`.
+fn limit_in_flight(
+    device: Res<RenderDevice>,
+    tag: Option<Res<Tag>>,
+    in_flight: Res<crate::frames_in_flight::InFlight>,
+) {
+    if tag.is_some_and(|tag| tag.serial) {
+        in_flight.wait_below(&device, 1);
     }
-}
-
-/// Counts this frame as submitted, and as finished once the GPU is done
-/// with it.
-fn mark_submitted(queue: Res<RenderQueue>, shared: Res<Shared>) {
-    let frame = shared.0.submitted.fetch_add(1, Ordering::AcqRel) + 1;
-    let shared = shared.clone();
-    queue.on_submitted_work_done(move || {
-        shared.0.finished.fetch_max(frame, Ordering::AcqRel);
-    });
 }
 
 /// Counts a frame of block `tag` that was not timed, and why.
@@ -991,6 +973,7 @@ struct Reach<'w> {
     area_visual: Option<Res<'w, crate::visual_settings::AreaVisual>>,
     intents: ResMut<'w, crate::ui_view::UiIntents>,
     shaders: ResMut<'w, Assets<Shader>>,
+    shader_edits: crate::shader_checks::Edits<'w>,
     step_time: ResMut<'w, bevy::time::TimeUpdateStrategy>,
     target: Option<Res<'w, console::CaptureTarget>>,
     scene: Option<Res<'w, crate::scene::SceneContent>>,
@@ -1352,7 +1335,7 @@ fn put_in_place(
     run.failed_before = world.failed();
     let chosen = variant.map(|index| &run.job.variants[index]);
     let dir = chosen.and_then(|variant| variant.shaders.as_deref());
-    let changed = crate::shader_checks::use_folder(dir, &mut world.shaders)?;
+    let changed = crate::shader_checks::use_folder(dir, &mut world.shaders, &world.shader_edits)?;
     if !changed.is_empty() {
         info!("perf server: compiling {}", changed.join(", "));
     }
@@ -1604,8 +1587,10 @@ fn advance(
                 let path = dir.join(format!("{name}.png"));
                 let done = Arc::new(AtomicBool::new(false));
                 let flag = done.clone();
-                // Saved as the console's `screenshot` saves it.
-                let mut save = console::save_unorm_too(path);
+                // Saved by the console's writer, but at once and on this
+                // thread: the perf server takes its picture of the frame it
+                // timed, without the settle wait of `screenshot`.
+                let mut save = console::save_picture(path);
                 let shot = match target {
                     console::CaptureTarget::PrimaryWindow => Screenshot::primary_window(),
                     console::CaptureTarget::Image(handle) => Screenshot::image(handle.clone()),

@@ -1,0 +1,106 @@
+# The main surface shader
+
+The main surface shader draws every Odyssey mesh: rooms, characters, placeables, water and particles. Its entry file is `crates/game/src/odyssey.wesl`. The rest of its code is in WESL modules beside it, one per topic, which `odyssey.wesl` imports as `kjk::odyssey_<topic>`.
+
+## The files
+
+| File | What it holds |
+|---|---|
+| `odyssey.wesl` | `shade`, `finish_surface`, the particles' `shade` and the four entry points |
+| `odyssey_bindings.wesl` | every binding of the material, the structs that Rust writes, and the flags and lengths that Rust must match |
+| `odyssey_casters.wesl` | the lists of characters' capsules, placeables' boxes and shadow tiles, their lengths and lookups, and the casters near a pixel (`Near`) |
+| `odyssey_shadows.wesl` | the shadows of capsules, boxes and tiles, and a light's visibility |
+| `odyssey_room_shadow.wesl` | a room's baked light, kept off by characters and placeables |
+| `odyssey_ray_shadows.wesl`, `odyssey_ray_gi.wesl` | shadows traced with ray queries, and the DDGI probe grid with the ray-traced direct light |
+| `odyssey_light_list.wesl`, `odyssey_fight_lights.wesl`, `odyssey_fitted_lights.wesl`, `odyssey_probes.wesl` | the light list and mesh tags, the fight's lights, the fitted lights, and the light probes |
+| `odyssey_ambient.wesl`, `odyssey_lightmap.wesl`, `odyssey_contact_shadow.wesl`, `odyssey_brdf.wesl` | ambient occlusion, the lightmap's bicubic sampling, the screen-space contact shadow, and the specular light |
+| `odyssey_material_maps.wesl`, `odyssey_parallax.wesl` | the glow map, the PBR values and the shading normal, and the height map's parallax |
+| `odyssey_water.wesl`, `odyssey_weather.wesl`, `odyssey_wound.wesl` | water and the shore, rain on surfaces and puddles, and the wound cap |
+| `odyssey_helpers.wesl`, `odyssey_overdraw.wesl` | small math helpers, and the overdraw debug view |
+
+Each file says at its top what it holds. A module imports every declaration it uses from another module by name, so its import lines are its whole interface. No two modules import each other, directly or through others.
+
+## Adding to the shader
+
+A new system writes its shader code in a module of its own, not in `odyssey.wesl`. It does these things:
+
+1. It names the file `odyssey_<topic>.wesl` and puts it in `crates/game/src`.
+2. It adds the file to `MODULES` in `crates/main_shader/src/lib.rs` and to `SHADERS` in `crates/game/src/shader_checks.rs`. `MODULES` registers it so that `odyssey.wesl` can import it, and is the one list of the main shader's modules that the game, the approved tests and the probes read. `SHADERS` builds it into the program and runs the shader bounds probes on it.
+
+A module of the main shader lives in `crates/game/src` for now. A rendering system in a crate of its own cannot add one yet: the pull request that moves such systems out of the game adds that registration, where both sides exist. Such a system's own shaders can already be checked against the spare slots while its crate compiles, with `main_shader::names_spare_slot`, a `const fn`.
+3. It imports what it uses from other modules, and `odyssey.wesl` imports what it needs from the new module. An import of a declaration that exists only under a feature switch carries the same switch: `@if(SWITCH) import kjk::odyssey_<topic>::{name};`.
+4. It declares a new binding in `odyssey_bindings.wesl`, and adds the same entry to the bind group layout in `crates/game/src/material.rs`, which is written by hand.
+5. If it reads a prepass texture, it adds its file to `PREPASS_READERS` in `crates/approved_tests/tests/approved.rs`.
+
+`KJK_SHADER_DIR=src` reads the modules from disk like every other kjk shader, and an edit to a module recompiles the shader at once (`docs/RUN.md`).
+
+## In a look-dev build
+
+A look-dev build is one made with the `disk-shaders` feature, such as the ones `cargo kjk-dev` and `cargo studio-dev` make (`docs/BUILD.md`, "A build for look work"). In it, the main shader is built for fast edits. Players' builds have none of this.
+
+### Wide variants
+
+The main shader has one variant for each combination of feature switches that the scene uses. In a look-dev build, eleven of those switches are tested at run time instead. They are listed in `SOFT_SWITCHES` in `crates/main_shader/src/lib.rs`, and they are called soft switches. The game keeps the condition that turns each one on beside its name, in `SOFT_SWITCHES` in `crates/game/src/material.rs`, and it does not compile when the two lists differ in their names or their order. `HAS_HEIGHT_MAP` is not one of them: its branch declares the texture coordinate `uv` with a call of `parallax_uv`, which a run-time test cannot hold, so a material with a height map still has variants of its own. `ALPHA_TEST` is not one either: it guards a `discard`, and a `discard` tested at run time would stay in the shader of every opaque surface, where it turns off the graphics card's early depth test. So an alpha-tested material has variants of its own too. The scene then draws with a few wide variants, and an edit of a function compiles those few in place of one variant per combination.
+
+- A soft switch is a switch of the material's key that only changes the fragment shader's statements. In a look-dev build the material's key leaves it out, and the material's own value of it is a bit of `OdysseyParams::switches` in its uniform.
+- When a variant is linked, each `@if` on a statement that names a soft switch becomes an ordinary `if` that tests that bit. The rewrite is kjk's crate `shader_lookdev`, which the game hands to the copied shader cache through its hook (`bevy_shader::SourceHook`, third_party/README.md). It changes the text in place, so an error still points at the line of the file.
+- A wide variant has every soft switch on outside its functions, so that what one guards there (an import, a declaration, a struct member) is declared. So a soft switch may not be negated outside a function, and no `@else` may follow it there.
+- A block under a soft switch that declares a name the code after it uses would hide that name inside a run-time `if`. The rewrite moves such a declaration above the block, and picks its value with `select` when the branches give different values. It refuses a declaration whose value reads something the block did before it, or calls a function of the shader, because that value could change once it moves.
+- The rewrite fails with the file, the line and the reason when it cannot turn a soft switch into a run-time test. The variant then keeps its last version, and the error is in the log. The approved test `every_soft_switch_becomes_a_run_time_test` (`crates/approved_tests/tests/suite/main_shader_soft_switches.rs`) checks every module of the shader.
+
+`KJK_WIDE_SHADERS=off` draws a look-dev build with one variant per combination, as players' builds do. A wide variant draws the same picture as the variants it replaces, up to rounding. In the pictures compared when the wide variants were built, in the area `402dxn`, no pixel differed by more than 2 of 255. What a wide variant costs per frame is an open question, because it has not been measured. It runs the tests on every pixel. Frame times are only measured on the specialised variants.
+
+To make another switch soft, it must only change the fragment shader's statements: no pipeline state, no binding and nothing in the prepass. Add its name to `main_shader::SOFT_SWITCHES`, add it with the condition that turns it on to the game's `SOFT_SWITCHES` at the same place, and give it its wide value in `OdysseyKey::widened`.
+
+### Numbers read from a table
+
+In a look-dev build, a float number written in a function of the main shader can be changed without a compile, once the function is armed.
+
+- The first time an edit changes only numbers in a function, the function is armed. That edit compiles the variants that use it, once. From then on, every float number in that function is read from a table on the graphics card, the look-dev values at binding 47 (`lookdev_values` in `odyssey_bindings.wesl`).
+- A later edit that changes only numbers in armed functions writes the new numbers into the table and compiles nothing. The shader reload's log line then says that no pipeline was queued, and the program says which function's numbers it wrote.
+- An edit that changes numbers and code in one save compiles what the code changed, and writes the numbers of the armed functions. An armed function whose code changes is compiled again and armed with its new numbers.
+- Numbers in a `const` declaration or in a `const_assert` stay in the text, because WGSL needs their values as it compiles. So do whole numbers, and every number outside a function, such as a module's `const`. An edit of one of those compiles as before.
+- The armed functions are kept in a file in the build folder (`target/lookdev/armed-<folder>.txt`, one for each shader folder). A restarted program arms them again before it first compiles the shader, so the first number edit after a restart compiles nothing either. An armed function reads every number from the table, which the compiler cannot fold, so it stays armed only until it is disarmed: starting with `KJK_LOOKDEV_DISARM=1` deletes the file and arms nothing.
+- The table holds 16,384 numbers. When it is full, a function is no longer armed, and the log says so. A restart empties it, keeping only the functions in the file.
+
+An armed function reads each number from a buffer, so its compiled code is slower, and Metal takes longer to make its pipeline. That is why only the functions that are edited are armed, and not every function.
+
+A number read from the table is not known when the shader compiles, so the compiler cannot fold it into the expressions around it. Two things can then differ from a players' build, which keeps every number in the text:
+
+- A number that makes a constant expression invalid, such as a division of a constant by `0.0`, is accepted in a look-dev build, where the number is read from the table. A players' build refuses the same text when it compiles.
+- An expression with a folded number can give a slightly different result from the same expression computed while the shader runs, for example `pow` of a value just below zero.
+
+So the last look of a tuned function is checked with `KJK_LOOKDEV_DISARM=1`, which compiles every number in the text, as a players' build does.
+
+The code is in `crates/game/src/lookdev/numbers.rs` (`shader_edited`) and in `crates/shader_lookdev` (`arm`, `numbers_of`). The shader cache compares an armed function's text with its numbers masked, which the hook gives it (`shader_lookdev::compared`), so an edit of its numbers alone changes no declaration.
+
+### Spare slots
+
+A new value, texture or switch of the main shader needs a Rust build and a restart, because `crates/game/src/material.rs` holds the material's uniform values, its bindings and its switches by hand. A look-dev build has spare ones, named in the file `lookdev.toml` in the shader folder (by default `crates/game/src/lookdev.toml`, which git ignores). The program reads the file again within a quarter of a second of a save.
+
+```toml
+# Up to 32 spare values. Each becomes a function kjk::lookdev::NAME() that
+# returns it. Changing a value compiles nothing.
+[values]
+wall_wetness = 0.3
+
+# Up to 4 spare textures, read as they are stored (no sRGB conversion), with
+# one linear sampler that repeats. Each becomes two functions,
+# kjk::lookdev::NAME(uv) and kjk::lookdev::NAME_level(uv, level). A path is
+# from this file's folder.
+[textures]
+grime = "pictures/grime.png"
+
+# Up to 16 spare switches, each named LOOKDEV_ and more. A shader tests one
+# with @if(LOOKDEV_NAME), as a soft switch: flipping it compiles nothing.
+[switches]
+LOOKDEV_WET_ROCK = true
+```
+
+- A shader reads a spare value or texture through the module `kjk::lookdev`, which the program makes from the file. For example `import kjk::lookdev::{wall_wetness};`, or `kjk::lookdev::wall_wetness()` in place.
+- Adding, removing or renaming a value or a texture changes that module, so it compiles the variants that use it. Changing a value or a switch's on or off writes the look-dev values and compiles nothing. Naming another picture reads it, and makes every material's bind group again.
+- Adding, removing or renaming a spare switch compiles the whole main shader again, since every variant tests the switches.
+- A spare switch works as a soft switch everywhere, also in a build with `KJK_WIDE_SHADERS=off`. So it may only be negated inside a function.
+- A variant without the switch `LOOKDEV` has no look-dev bindings. Today every variant that links the main shader has it: the depth prepass links its own shader, `odyssey_prepass.wesl`. Should a variant without it link the main shader, a spare switch there is off, a spare value reads 0 and a spare texture reads white.
+
+**Before it ships.** A shipped shader may not name a spare slot: the module `kjk::lookdev`, a name that starts with `LOOKDEV_`, or the look-dev bindings `lookdev_values`, and `lookdev_texture_0` to `lookdev_texture_3`, which only `odyssey_bindings.wesl` declares (`main_shader::spare_slots_in`, and its `const fn` form `names_spare_slot`). A players' build then fails in the game crate's `build.rs`, and the probe "no shader names a spare slot of the look-dev build" of `kjk sim probes` (group "shader bounds") fails. So a value or a texture that is kept moves into a real Rust field and binding first: a field of `OdysseyParams` or of a system's own params, or a binding of `OdysseyBound`, written in `material.rs` like the others. A switch that is kept becomes a switch of the material's key, or a soft switch (`SOFT_SWITCHES`).

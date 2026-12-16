@@ -121,6 +121,7 @@ pub mod fp_hands;
 pub mod fp_pose_probes;
 pub mod fp_tune;
 pub mod frame_gen;
+mod frames_in_flight;
 mod fsr_pass;
 mod fx_model;
 mod gait;
@@ -177,6 +178,8 @@ pub mod loose_view;
 mod loot;
 #[cfg(feature = "probes")]
 pub use loot::pointer_probes as loot_pointer_probes;
+#[cfg(feature = "disk-shaders")]
+pub(crate) mod lookdev;
 mod made;
 mod map_view;
 pub mod material;
@@ -208,6 +211,7 @@ pub mod pazaak_view;
 mod perf;
 pub mod persona;
 pub mod photo_mode;
+mod picture;
 mod pipeline_disk_cache;
 pub mod placeable_light;
 pub mod play;

@@ -198,7 +198,8 @@ impl Compiled {
             CachedPipelineState::Ok(_) => return,
             CachedPipelineState::Err(
                 ShaderCacheError::ShaderNotLoaded(_)
-                | ShaderCacheError::ShaderImportNotYetAvailable,
+                | ShaderCacheError::ShaderImportNotYetAvailable
+                | ShaderCacheError::LinkOvertaken,
             )
             | CachedPipelineState::Queued
             | CachedPipelineState::Creating(_) => {
@@ -1159,11 +1160,28 @@ const STUCK_UNLOADED: f32 = 2.0;
 
 /// Since when nothing was compiled while pipelines waited (none: some were
 /// compiled, or none waited), and the pipelines found stuck (by their
-/// place in the cache), which no longer count as waiting.
+/// place in the cache), which no longer count as waiting. Each stuck
+/// pipeline keeps how many times a shader edit had queued it again
+/// (`CachedPipeline::queued_again`) when it was found stuck.
 #[derive(Default)]
 struct Stall {
     since: Option<Instant>,
-    stuck: HashSet<usize>,
+    stuck: HashMap<usize, u32>,
+    /// How many pipelines waited the frame before.
+    pending: usize,
+}
+
+impl Stall {
+    /// Counts the stuck pipeline `n` as waiting again.
+    fn release(&mut self, n: usize, counts: &Counts) {
+        if self.stuck.remove(&n).is_some() {
+            counts
+                .stuck
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&n);
+        }
+    }
 }
 
 /// Counts what the pipeline cache has compiled, for the main world, and
@@ -1188,17 +1206,25 @@ fn watch(
         .any(|w| w.physical_width == 0 || w.physical_height == 0);
     let warm = counts.stage.load(Ordering::Relaxed) == WARM;
     let stall = &mut *stall;
-    let waiting_set: HashSet<usize> = (cache.waiting_pipelines())
-        .filter(|n| !stall.stuck.contains(n))
-        .collect();
+    let waiting_set: HashSet<usize> = cache.waiting_pipelines().collect();
     let mut pending = Vec::new();
     let (mut compiling, mut unloaded) = (false, false);
     let mut new = 0;
     for (n, pipeline) in cache.pipelines().enumerate() {
-        if waiting_set.contains(&n) {
+        // A stuck pipeline counts again once it is compiled, or once a
+        // shader edit queues it again, whatever made it stuck.
+        let queued_again = stall
+            .stuck
+            .get(&n)
+            .is_some_and(|&then| then != pipeline.queued_again);
+        if queued_again || matches!(pipeline.state, CachedPipelineState::Ok(_)) {
+            stall.release(n, counts);
+        }
+        if waiting_set.contains(&n) && !stall.stuck.contains_key(&n) {
             match &pipeline.state {
                 CachedPipelineState::Ok(_) => {}
-                CachedPipelineState::Creating(_) => {
+                CachedPipelineState::Creating(_)
+                | CachedPipelineState::Err(ShaderCacheError::LinkOvertaken) => {
                     compiling = true;
                     pending.push(n);
                 }
@@ -1217,7 +1243,7 @@ fn watch(
                         ?error,
                         "pipeline failed to compile; no picture waits for it"
                     );
-                    stall.stuck.insert(n);
+                    stall.stuck.insert(n, pipeline.queued_again);
                 }
             }
         }
@@ -1229,13 +1255,6 @@ fn watch(
         }
         ready[n] = true;
         new += 1;
-        if stall.stuck.remove(&n) {
-            counts
-                .stuck
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&n);
-        }
         if warm {
             counts.late.fetch_add(1, Ordering::Relaxed);
             warn!(
@@ -1247,9 +1266,12 @@ fn watch(
         }
     }
     counts.waiting.store(pending.len(), Ordering::Relaxed);
-    if new > 0 || pending.is_empty() {
+    // A reload compiles pipelines that were ready before, so `new` stays 0
+    // while it goes on: fewer pipelines waiting also counts as progress.
+    if new > 0 || pending.is_empty() || pending.len() < stall.pending {
         stall.since = None;
     }
+    stall.pending = pending.len();
     let stalled = stall
         .since
         .get_or_insert_with(Instant::now)
@@ -1258,16 +1280,18 @@ fn watch(
     let busy = (compiling && stalled < STUCK_COMPILING) || (unloaded && stalled < STUCK_UNLOADED);
     let mut cleared = pending.is_empty();
     if !pending.is_empty() && !busy {
-        let stuck: Vec<String> = (cache.pipelines().enumerate())
-            .filter(|(n, _)| pending.contains(n))
-            .map(|(_, pipeline)| label(pipeline))
-            .collect();
+        let mut stuck = Vec::new();
+        for (n, pipeline) in cache.pipelines().enumerate() {
+            if pending.contains(&n) {
+                stuck.push(label(pipeline));
+                stall.stuck.insert(n, pipeline.queued_again);
+            }
+        }
         warn!(
             target: "pipelines",
             ?stuck,
             "pipelines stuck, nothing compiled for {stalled:.1} s: no picture waits for them"
         );
-        stall.stuck.extend(pending.iter().copied());
         counts
             .stuck
             .lock()

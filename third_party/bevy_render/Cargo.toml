@@ -239,7 +239,10 @@ version = "0.4"
 
 [dependencies.wgpu]
 version = "30"
+# kjk: `std` makes wgpu's error scopes per thread, so pipelines created on
+# several threads can each sit in one (`pipeline_cache`'s `created`).
 features = [
+    "std",
     "wgsl",
     "dx12",
     "metal",

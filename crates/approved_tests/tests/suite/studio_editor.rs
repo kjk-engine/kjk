@@ -780,6 +780,7 @@ fn agent_link_limits() {
     let link_dir = root.join("link");
     let proj_dir = root.join("project");
     let exports_dir = root.join("exports");
+    #[cfg(unix)]
     let outside = root.join("outside.txt");
     std::fs::create_dir_all(&link_dir).expect("mkdir link");
     std::fs::create_dir_all(&proj_dir).expect("mkdir proj");

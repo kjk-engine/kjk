@@ -75,7 +75,7 @@ pub struct RainMap {
 }
 
 /// The puddles' shapes at the middle of each of the rain map's cells, as
-/// `odyssey.wesl`'s `puddle_field` works them out: in the first byte of a
+/// `odyssey_weather.wesl`'s `puddle_field` works them out: in the first byte of a
 /// cell the pools' field, in the second the noise that breaks their edges,
 /// from -`RIM_RANGE` (0) to `RIM_RANGE` (255). The field does not change
 /// with time or the weather, so it is made once, on the loader thread.
@@ -85,7 +85,7 @@ pub struct PuddleField(Vec<u8>);
 /// How far the noise on the puddles' edges moves the field either way.
 const RIM_RANGE: f32 = 0.055;
 
-/// The integer hash of the wet surfaces (`odyssey.wesl`'s `wet_u32_hash`).
+/// The integer hash of the wet surfaces (`odyssey_weather.wesl`'s `wet_u32_hash`).
 fn wet_u32_hash(v: u32) -> u32 {
     let mut x = v;
     x = (x ^ (x >> 15)).wrapping_mul(2_246_822_519);
@@ -93,7 +93,7 @@ fn wet_u32_hash(v: u32) -> u32 {
     x ^ (x >> 16)
 }
 
-/// A lattice corner's gradient (`odyssey.wesl`'s `wet_hash22`).
+/// A lattice corner's gradient (`odyssey_weather.wesl`'s `wet_hash22`).
 fn wet_hash22(i: IVec2) -> Vec2 {
     let iu = (i + IVec2::splat(65_536)).as_uvec2();
     let h = wet_u32_hash(
@@ -103,7 +103,7 @@ fn wet_hash22(i: IVec2) -> Vec2 {
     Vec2::new((h & 65_535) as f32, (h >> 16) as f32) * (2.0 / 65_535.0) - Vec2::ONE
 }
 
-/// The puddles' gradient noise (`odyssey.wesl`'s `puddle_gnoise2`).
+/// The puddles' gradient noise (`odyssey_weather.wesl`'s `puddle_gnoise2`).
 fn puddle_noise(p: Vec2) -> f32 {
     let i = p.floor();
     let f = p - i;
@@ -123,7 +123,7 @@ fn puddle_turn(p: Vec2) -> Vec2 {
     Vec2::new(0.80 * p.x + 0.60 * p.y, -0.60 * p.x + 0.80 * p.y)
 }
 
-/// Four octaves of the puddles' noise (`odyssey.wesl`'s `puddle_fbm`).
+/// Four octaves of the puddles' noise (`odyssey_weather.wesl`'s `puddle_fbm`).
 fn puddle_fbm(p_in: Vec2) -> f32 {
     let mut p = p_in;
     let mut sum = puddle_noise(p) * 0.52;
@@ -136,7 +136,7 @@ fn puddle_fbm(p_in: Vec2) -> f32 {
 }
 
 /// The pools' field and the noise on their edges at `xz`, Bevy's x and z
-/// (`odyssey.wesl`'s `puddle_field`).
+/// (`odyssey_weather.wesl`'s `puddle_field`).
 fn puddle_field(xz: Vec2) -> (f32, f32) {
     let q = Vec2::new(
         0.7986 * xz.x + 0.6018 * xz.y,
@@ -277,7 +277,7 @@ impl RainMap {
         top * (1.0 - f.y) + bottom * f.y
     }
 
-    /// As `rain_exposure` in `odyssey.wesl` answers it.
+    /// As `rain_exposure` in `odyssey_weather.wesl` answers it.
     pub fn exposure(&self, world: Vec3) -> f32 {
         let cell = (Vec2::new(world.x, world.z) - self.min) / self.cell;
         let y = world.y + COVER_BIAS_M;

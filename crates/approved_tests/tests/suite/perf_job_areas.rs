@@ -25,9 +25,16 @@ fn perf_job_area_profile() {
         area.settings.as_deref(),
         Some(Path::new("/tools/perf/areas/settings.json"))
     );
+    // The path is joined to the area file's folder, so its separator is the
+    // system's own: a backslash on Windows.
     assert_eq!(
         area.profile_args(),
-        ["--profile", "/tools/perf/areas/../slice/profile-mods.toml"].map(std::ffi::OsString::from),
+        [
+            std::ffi::OsString::from("--profile"),
+            Path::new("/tools/perf/areas")
+                .join("../slice/profile-mods.toml")
+                .into_os_string(),
+        ],
         "the server is started with the profile"
     );
 
