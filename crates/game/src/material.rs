@@ -415,17 +415,17 @@ pub struct OdysseyMaterialPlugin;
 /// Every material prepared again when a new area changes whether the
 /// shaders hold the fitted lights (`crate::light_mode::in_shaders`), so that
 /// each one takes the shaders that match. The settings follow the area's
-/// lighting first (`settings::AreaFollowed`). `fitted` is what the shaders
-/// held the frame before.
+/// lighting first (`settings::AreaFollowed`).
 fn follow_lights(
     scene: Option<Res<crate::scene::SceneContent>>,
     materials: Option<ResMut<Assets<OdysseyMaterial>>>,
-    mut fitted: Local<Option<bool>>,
+    mut held: ResMut<FittedHeld>,
 ) {
     let now = crate::light_mode::in_shaders();
-    let was = fitted.replace(now);
+    let was = held.0;
+    held.set_if_neq(FittedHeld(now));
     if scene.is_some_and(|scene| scene.is_changed())
-        && was.is_some_and(|was| was != now)
+        && was != now
         && let Some(mut materials) = materials
     {
         // Each material borrowed for change is prepared again.
@@ -433,8 +433,15 @@ fn follow_lights(
     }
 }
 
+/// Whether the shaders held the fitted lights the frame before
+/// (`follow_lights`). It starts at what they held when the app was built,
+/// so that a change in the first frame is seen too.
+#[derive(Resource, PartialEq)]
+struct FittedHeld(bool);
+
 impl Plugin for OdysseyMaterialPlugin {
     fn build(&self, app: &mut App) {
+        app.insert_resource(FittedHeld(crate::light_mode::in_shaders()));
         app.add_systems(
             Update,
             follow_lights
