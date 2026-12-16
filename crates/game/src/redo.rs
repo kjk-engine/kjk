@@ -103,6 +103,20 @@ pub struct Redo(pub RedoKind);
 /// is counted finished with a note.
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
+/// The scene a redo's work was made for: its light probes, which only a
+/// draw makes, so a scene drawn again holds others. The walls' and the
+/// materials' swaps check it, and not the walls they started from, so a
+/// redo of the materials may swap the walls while a redo of the walls
+/// shapes them.
+fn drawn(scene: &SceneContent) -> Weak<crate::light_probes::AreaProbes> {
+    Arc::downgrade(&scene.0.probes)
+}
+
+/// Whether `scene` is the scene `token` was taken from (`drawn`).
+fn same_scene(scene: &SceneContent, token: &Weak<crate::light_probes::AreaProbes>) -> bool {
+    std::ptr::eq(Arc::as_ptr(&scene.0.probes), token.as_ptr())
+}
+
 /// How many outcomes `Redos` keeps.
 const KEPT: usize = 20;
 
@@ -128,19 +142,19 @@ enum Stage {
         task: Grounding,
         area: Weak<asset_odyssey::module::AreaIr>,
     },
-    /// Making the walls again from the rock's file, for the walls the
-    /// scene held then.
+    /// Making the walls again from the rock's file, for the scene drawn
+    /// then (`drawn`).
     Remaking {
         task: Remaking,
-        walls: Weak<crate::surface_walls::AreaWalls>,
+        scene: Weak<crate::light_probes::AreaProbes>,
     },
     /// The shared shader data asked to be uploaded again, this many frames
     /// ago.
     Upload { frames: u32 },
-    /// Shaping the walls, for the walls the scene held then.
+    /// Shaping the walls, for the scene drawn then (`drawn`).
     Shaping {
         task: Shaping,
-        walls: Weak<crate::surface_walls::AreaWalls>,
+        scene: Weak<crate::light_probes::AreaProbes>,
     },
     /// Asked, waiting for its spawn, which was asked when the scene count
     /// (`scene::spawns`) was this.
@@ -388,7 +402,7 @@ fn remake_walls(scene: &SceneContent) -> Option<Stage> {
     let loaded = &scene.0;
     let walls = Arc::clone(loaded.walls.as_ref()?);
     let area_data = Arc::clone(&loaded.area_data);
-    let weak = Arc::downgrade(&walls);
+    let token = drawn(scene);
     let task = AsyncComputeTaskPool::get().spawn(async move {
         let Some(rock) = area_data.rock()? else {
             return Ok(None);
@@ -400,14 +414,16 @@ fn remake_walls(scene: &SceneContent) -> Option<Stage> {
             .ok_or("the rock's file or its pictures do not read, so the walls are kept")?;
         Ok(Some(crate::surface_walls::AreaWalls::clone(&fresh)))
     });
-    Some(Stage::Remaking { task, walls: weak })
+    Some(Stage::Remaking { task, scene: token })
 }
 
 /// Starts shaping the walls of `scene`'s area on a thread of the compute
 /// pool, from a copy of its rooms' placed models.
 fn shape_walls(scene: &SceneContent) -> Result<Stage, String> {
     let loaded = &scene.0;
-    let walls = (loaded.walls.as_ref()).ok_or("the area has no rock walls")?;
+    if loaded.walls.is_none() {
+        return Err("the area has no rock walls".into());
+    }
     let mut models = Vec::new();
     let rooms: Vec<crate::viewer::RoomView> = (loaded.rooms.iter())
         .map(|room| crate::viewer::RoomView {
@@ -443,7 +459,7 @@ fn shape_walls(scene: &SceneContent) -> Result<Stage, String> {
     });
     Ok(Stage::Shaping {
         task,
-        walls: Arc::downgrade(walls),
+        scene: drawn(scene),
     })
 }
 
@@ -463,15 +479,18 @@ fn follow(
     for (at, running) in redos.running.iter_mut().enumerate() {
         let late = running.started.elapsed() > WAIT_LIMIT;
         match &mut running.stage {
-            Stage::Remaking { task, walls } => {
+            Stage::Remaking { task, scene: token } => {
                 let Some(made) = block_on(future::poll_once(task)) else {
                     continue;
                 };
                 let swapped = made.and_then(|fresh| {
                     let scene = scene.as_mut().ok_or("no area is loaded")?;
-                    let held = (scene.0.walls.as_ref())
-                        .filter(|held| std::ptr::eq(Arc::as_ptr(held), walls.as_ptr()))
-                        .ok_or("the area was drawn again while its walls were made again")?;
+                    if !same_scene(scene, token) {
+                        return Err(
+                            "the area was drawn again while its walls were made again".into()
+                        );
+                    }
+                    let held = (scene.0.walls.as_ref()).ok_or("the area has no rock walls now")?;
                     let fresh = fresh.map(|mut fresh| {
                         // Kept from the scene, as a redo of the walls may have
                         // shaped them meanwhile.
@@ -532,11 +551,11 @@ fn follow(
                 }
                 *frames += 1;
             }
-            Stage::Shaping { task, walls } => {
+            Stage::Shaping { task, scene: token } => {
                 let Some(shaped) = block_on(future::poll_once(task)) else {
                     continue;
                 };
-                match shaped.and_then(|shapes| swap_walls(scene.as_mut(), walls, shapes)) {
+                match shaped.and_then(|shapes| swap_walls(scene.as_mut(), token, shapes)) {
                     Ok(()) => spawn.push(at),
                     Err(why) => done.push((at, Some(why))),
                 }
@@ -587,17 +606,18 @@ fn follow(
 }
 
 /// Puts `shapes` in the place of the scene's walls' shapes, when the scene
-/// still holds the walls they were shaped for (`walls`). The scene is
-/// changed, so it is spawned again.
+/// is still the one they were shaped for (`token`). The scene is changed,
+/// so it is spawned again.
 fn swap_walls(
     scene: Option<&mut ResMut<SceneContent>>,
-    walls: &Weak<crate::surface_walls::AreaWalls>,
+    token: &Weak<crate::light_probes::AreaProbes>,
     shapes: crate::wall_bake::WallShapes,
 ) -> Result<(), String> {
     let scene = scene.ok_or("no area is loaded")?;
-    let held = (scene.0.walls.as_ref())
-        .filter(|held| std::ptr::eq(Arc::as_ptr(held), walls.as_ptr()))
-        .ok_or("the area was drawn again while its walls were shaped")?;
+    if !same_scene(scene, token) {
+        return Err("the area was drawn again while its walls were shaped".into());
+    }
+    let held = (scene.0.walls.as_ref()).ok_or("the area has no rock walls now")?;
     let mut fresh = (**held).clone();
     fresh.shapes = Some(Arc::new(shapes));
     scene.0.walls = Some(Arc::new(fresh));

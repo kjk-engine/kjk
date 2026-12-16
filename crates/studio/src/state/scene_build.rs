@@ -1102,28 +1102,60 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
 }
 
 /// Puts the area data a reload read (`data`, with what it found changed)
-/// in place, and asks for what shows the change: the flora's plants
-/// placed again when the flora alone changed, and the area drawn again for
-/// any other change. Answers what it did, as `reload` answers.
+/// in place, and asks for what shows the change. The flora's plants are
+/// placed again (`apply_flora`). A change of the look, the light file, the
+/// rock or the ground is applied in the drawn scene by the redo paths
+/// (`apply_area_change`). A changed replacement of a room or a model, or a
+/// changed picture of the area's surroundings, draws the area again.
+/// Answers what it did, as `reload` answers.
 fn apply_reload(
     state: &mut EditorState,
     data: kjk_game::area_data::AreaData,
     changed: &kjk_game::area_data::Changed,
 ) -> String {
+    use kjk_game::area_data::System;
+    let surroundings = |data: Option<&kjk_game::area_data::AreaData>| {
+        data.and_then(kjk_game::area_data::AreaData::surroundings_file)
+            .map(|file| (file.label(), file.modified()))
+    };
+    let surroundings_moved = surroundings(state.area_data.as_deref()) != surroundings(Some(&data));
     // Kept whatever changed, as it holds which broken files were reported.
     state.area_data = Some(std::sync::Arc::new(data));
     let mut answer = if changed.is_empty() {
         "ok: nothing changed".to_string()
-    } else if changed.only_flora() {
-        state.flora_asked = true;
-        format!(
-            "ok: changed {}; its plants are placed again, and the area is not drawn again",
-            changed.names()
-        )
-    } else {
+    } else if changed.has(System::Replacements) || surroundings_moved {
         state.reload_asked = true;
         state.quiet = SETTLE_FRAMES;
         format!("ok: changed {}; the area is drawn again", changed.names())
+    } else {
+        let mut how = Vec::new();
+        if changed.has(System::Flora) {
+            state.flora_asked = true;
+            how.push("the plants are placed again");
+        }
+        if changed.has(System::Look) || changed.has(System::Lights) {
+            how.push("the area is spawned again (redo scene)");
+        }
+        if changed.has(System::Walls) {
+            how.push(
+                "the rock is made again (redo materials, and redo walls when its shape changed)",
+            );
+        }
+        if changed.has(System::Ground) {
+            how.push("the ground is made again (redo ground)");
+        }
+        if changed
+            .systems()
+            .iter()
+            .any(|system| *system != System::Flora)
+        {
+            state.area_change = Some(changed.clone());
+        }
+        format!(
+            "ok: changed {}; {}, without drawing the area again. live.json's redos say when each is drawn",
+            changed.names(),
+            how.join("; ")
+        )
     };
     let refused = (state.area_data.as_deref()).map(kjk_game::area_data::AreaData::refused);
     for (system, why) in refused.iter().flatten() {
@@ -1139,6 +1171,85 @@ fn apply_reload(
         ));
     }
     answer
+}
+
+/// The rock's four shape numbers, which its walls' shaping reads.
+fn shape_numbers(rock: &kjk_game::surface_walls::Rock) -> [f32; 4] {
+    [
+        rock.shape_depth_m,
+        rock.shape_size_m,
+        rock.shape_layer_m,
+        rock.shape_step_m,
+    ]
+}
+
+/// Applies a change of the area's look, light, rock or ground files in the
+/// drawn scene (`apply_reload`), through the redo paths
+/// (`kjk_game::redo`). The scene takes the new area data. A new look file
+/// or light file is put in the scene, whose fitted lights are made again,
+/// and the scene is spawned again. A changed rock file asks a redo of the
+/// materials, and a redo of the walls when its shape numbers or its
+/// textures differ from the drawn rock's. A changed ground file asks a redo
+/// of the ground, and a redo of the walls when its textures changed, as the
+/// walls' foot blends into them. A rock file new to an area without rock
+/// walls draws the area again, as only a draw reads the rock's pictures.
+pub(crate) fn apply_area_change(
+    mut state: ResMut<EditorState>,
+    scene: Option<ResMut<SceneContent>>,
+    mut redos: ResMut<kjk_game::redo::Redos>,
+) {
+    use kjk_game::area_data::System;
+    use kjk_game::redo::RedoKind;
+    if state.area_change.is_none() {
+        return;
+    }
+    let changed = state.area_change.take().expect("checked above");
+    let (Some(data), Some(mut scene)) = (state.area_data.clone(), scene) else {
+        return;
+    };
+    // Not a change of the scene: what spawns it again is a redo.
+    let loaded = &mut scene.bypass_change_detection().0;
+    loaded.area_data = std::sync::Arc::clone(&data);
+    let mut walls = false;
+    if changed.has(System::Look) || changed.has(System::Lights) {
+        if changed.has(System::Look) {
+            loaded.look = data.look();
+        }
+        if changed.has(System::Lights)
+            && loaded.fitted_lights.is_some()
+            && let Some(game) = loaded.game
+        {
+            let lights = kjk_game::fitted_lights::build_for_scene(loaded, game.key());
+            loaded.fitted_lights = Some(lights);
+        }
+        redos.ask(RedoKind::Scene);
+    }
+    if changed.has(System::Walls) {
+        let rock = data.rock().ok().flatten();
+        match (loaded.walls.as_ref(), rock) {
+            (None, Some(_)) => {
+                state.reload_asked = true;
+                state.quiet = SETTLE_FRAMES;
+            }
+            (Some(drawn), Some(rock)) => {
+                redos.ask(RedoKind::Materials);
+                walls |= shape_numbers(&drawn.rock) != shape_numbers(&rock)
+                    || drawn.rock.textures != rock.textures;
+            }
+            (_, None) => {
+                redos.ask(RedoKind::Materials);
+            }
+        }
+    }
+    if changed.has(System::Ground) {
+        redos.ask(RedoKind::Ground);
+        let drawn = (loaded.ground.as_ref()).map(|ground| ground.ground.textures.clone());
+        let fresh = data.ground().map(|ground| ground.textures);
+        walls |= loaded.walls.is_some() && drawn != fresh;
+    }
+    if walls {
+        redos.ask(RedoKind::Walls);
+    }
 }
 
 /// How often the watcher reads the drawn area's remaster files again

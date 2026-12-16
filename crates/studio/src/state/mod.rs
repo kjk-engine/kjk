@@ -404,6 +404,9 @@ pub struct EditorState {
     pub(crate) watch: bool,
     /// How many changes the watcher applied.
     pub(crate) watched: u32,
+    /// A change of the area's files that the redo paths apply in the drawn
+    /// scene (`apply_area_change`).
+    pub(crate) area_change: Option<kjk_game::area_data::Changed>,
     /// Redos asked by the agent link and not handed to the game's
     /// `kjk_game::redo::Redos` yet (`forward_redos`).
     pub(crate) redos_asked: Vec<kjk_game::redo::RedoKind>,
@@ -624,6 +627,7 @@ impl EditorState {
             flora_asked: false,
             watch: true,
             watched: 0,
+            area_change: None,
             redos_asked: Vec::new(),
             redos: (serde_json::Value::Null, std::collections::BTreeMap::new()),
             flora_view: kjk_game::grass::FloraView::Plants,
