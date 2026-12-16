@@ -27,10 +27,16 @@ pub(crate) fn bare(root: &mut egui::Ui, state: &EditorState, ui_state: &mut UiSt
             if let Some(since) = state.viewer_since
                 && since.elapsed().as_secs_f32() < VIEWER_HINT_S
             {
+                let keys = state.keys.map.shown(crate::keys::Action::Viewer);
+                let hint = if keys.is_empty() {
+                    "Viewer mode. Send `viewer off` to show the panels again.".to_string()
+                } else {
+                    format!("Viewer mode. Press {keys} to show the panels again.")
+                };
                 ui.painter().text(
                     rect.center_top() + egui::vec2(0.0, 24.0),
                     egui::Align2::CENTER_TOP,
-                    "Viewer mode. Press F11 to show the panels again.",
+                    hint,
                     egui::FontId::proportional(16.0),
                     egui::Color32::WHITE,
                 );

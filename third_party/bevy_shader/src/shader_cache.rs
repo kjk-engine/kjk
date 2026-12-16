@@ -290,12 +290,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                     Source::SpirV(data) => ShaderCacheSource::SpirV(data.as_ref()),
                     Source::Wesl(_) => {
                         if let Some(module_path) = wesl_module_path(&shader.import_path) {
-                            let mut compiler_options = wesl::CompileOptions {
-                                imports: true,
-                                condcomp: true,
-                                visibility: false,
-                                ..Default::default()
-                            };
+                            let mut compiler_options = wesl_options();
 
                             let mut closure_defs = Vec::new();
                             let mut visited = HashSet::new();
@@ -385,6 +380,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                                 id,
                                 &module_path,
                                 &self.module_path_to_asset_id,
+                                compiler_options.mangler,
                             );
                             dependencies = LinkedDependencies {
                                 ids,
@@ -540,12 +536,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             Source::SpirV(data) => PreparedShaderSource::SpirV(data.as_ref().to_vec()),
             Source::Wesl(_) => {
                 if let Some(module_path) = wesl_module_path(&shader.import_path) {
-                    let mut compiler_options = wesl::CompileOptions {
-                        imports: true,
-                        condcomp: true,
-                        visibility: false,
-                        ..Default::default()
-                    };
+                    let mut compiler_options = wesl_options();
 
                     let mut closure_defs = Vec::new();
                     let mut visited = HashSet::new();
@@ -625,6 +616,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                         id,
                         &module_path,
                         &self.module_path_to_asset_id,
+                        compiler_options.mangler,
                     );
                     dependencies = LinkedDependencies {
                         ids,
@@ -1004,6 +996,17 @@ impl<'a> wesl::Resolver for ShaderResolver<'a> {
     }
 }
 
+/// kjk: the options every WESL link of the cache starts from. The mangler
+/// they name is also the one `VariantUsage` mangles a changed name with.
+fn wesl_options() -> wesl::CompileOptions {
+    wesl::CompileOptions {
+        imports: true,
+        condcomp: true,
+        visibility: false,
+        ..Default::default()
+    }
+}
+
 /// Type of error returned by a `PipelineCache` when the creation of a GPU pipeline object failed.
 #[expect(missing_docs, reason = "Enum variants are self-explanatory")]
 #[derive(Error, Debug)]
@@ -1018,6 +1021,10 @@ pub enum ShaderCacheError {
     ShaderImportNotYetAvailable,
     #[error("Could not create shader module: {0}")]
     CreateShaderModule(String),
+    /// kjk: the driver refused a pipeline (`PipelineCache`'s
+    /// `catch_refused_pipelines`).
+    #[error("Could not create pipeline: {0}")]
+    CreatePipeline(String),
 }
 
 #[cfg(test)]
