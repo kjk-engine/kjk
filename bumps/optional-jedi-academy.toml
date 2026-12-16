@@ -1,4 +1,0 @@
-sim = "Classic combat (modes replacing `combat.action`) suppresses JA pain-flinch so Classic timing and RNG match with or without Jedi Academy."
-
-[formats]
-replay = "optional trailing `NOJA` section marking a JA-free recording."
