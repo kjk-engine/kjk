@@ -26,7 +26,6 @@ use bevy::render::render_resource::{
     BlendState, Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor,
     TextureViewDimension,
 };
-use bevy::render::view::ResolvedCompositingSpace;
 use console::{AnimationTime, CameraPose, DumpFacts};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -450,22 +449,6 @@ pub fn placement(placed: &Placed) -> Mat4 {
     }
 }
 
-/// Where a mesh of `placed` is kept. A skinned mesh stays in main memory
-/// too: a cut reads it (`severing`), and so do a body's marks
-/// (`body_marks`), a head's too. Every other mesh is kept only where it is
-/// drawn.
-pub fn mesh_usage(
-    placed: &Placed,
-    part: &asset_odyssey::model::MeshIr,
-    creature: bool,
-) -> RenderAssetUsages {
-    if creature || part.skin.is_some() || placed.attach.is_some() {
-        RenderAssetUsages::default()
-    } else {
-        RenderAssetUsages::RENDER_WORLD
-    }
-}
-
 /// The pose that frames a lone model: from its front (models face the
 /// game's +Y), a little to the side and above, far enough to fit it.
 /// The game-space box `models`' meshes fill at rest; `None` for none.
@@ -551,16 +534,6 @@ pub(crate) fn encoded_view() -> impl Bundle {
 #[derive(Component, ExtractComponent, Clone, Copy)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct EncodedView;
-
-/// Puts back the sRGB space of every view made by `encoded_view`, after Bevy
-/// resolved it to linear. The clear and the final copy to the window read it.
-pub fn keep_encoded_views(mut views: Query<&mut ResolvedCompositingSpace, With<EncodedView>>) {
-    for mut space in &mut views {
-        if space.0 != Some(CompositingSpace::Srgb) {
-            space.0 = Some(CompositingSpace::Srgb);
-        }
-    }
-}
 
 /// A camera drawing over the world on its target, at `order` (the fade,
 /// the loading screen, the HUD, the screens, a movie): it does not clear,
@@ -851,16 +824,6 @@ fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
         facts: texture.facts.clone(),
         ..*texture
     })
-}
-
-/// The frame a flip-book of `count` frames at `fps` shows `seconds` in. As
-/// TSL's executable plays one (its cycling texture controller), each frame
-/// shows for `1 / fps` seconds, then the next, back to the first after the
-/// last.
-pub fn flipbook_frame(count: usize, fps: f32, seconds: f32) -> usize {
-    let frames = count as f32;
-    let at = (seconds * fps).rem_euclid(frames);
-    (at.floor() as usize).min(count.saturating_sub(1))
 }
 
 pub(crate) fn upload(texture: &TextureIr) -> Image {
@@ -1584,45 +1547,6 @@ pub fn odyssey_mesh(
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; v_count]);
     mesh.insert_indices(Indices::U32(indices));
     mesh
-}
-
-/// A see-through mesh's triangles grouped into the pieces that touch (share
-/// a corner's place, to the millimetre), each piece its triangles' corner
-/// indices in their order: a room's light panels, each one apart. One piece
-/// when they all touch, or when there would be more than `MOST_PIECES`
-/// (scattered glints are not worth a draw each).
-pub fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> {
-    const MOST_PIECES: usize = 64;
-    let triangles = indices.len() / 3;
-    let mut parent: Vec<usize> = (0..triangles).collect();
-    fn root(parent: &mut [usize], mut at: usize) -> usize {
-        while parent[at] != at {
-            parent[at] = parent[parent[at]];
-            at = parent[at];
-        }
-        at
-    }
-    let mut first_at: std::collections::HashMap<[i32; 3], usize> = Default::default();
-    for (triangle, corners) in indices.as_chunks::<3>().0.iter().enumerate() {
-        for &corner in corners {
-            let Some(p) = positions.get(corner as usize) else {
-                continue;
-            };
-            let key = p.map(|axis| (axis * 1000.0).round() as i32);
-            let other = *first_at.entry(key).or_insert(triangle);
-            let (a, b) = (root(&mut parent, triangle), root(&mut parent, other));
-            parent[a] = b;
-        }
-    }
-    let mut pieces: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
-    for (triangle, corners) in indices.as_chunks::<3>().0.iter().enumerate() {
-        let at = root(&mut parent, triangle);
-        pieces.entry(at).or_default().extend_from_slice(corners);
-    }
-    if pieces.len() > MOST_PIECES {
-        return vec![indices.to_vec()];
-    }
-    pieces.into_values().collect()
 }
 
 /// A mesh of quads. An empty one is given a single degenerate quad: Bevy's

@@ -623,7 +623,8 @@ impl Glow {
         if self.frames.len() < 2 {
             return;
         }
-        let wanted = &self.frames[scene::flipbook_frame(self.frames.len(), self.fps, seconds)];
+        let wanted =
+            &self.frames[game_render::spawn::flipbook_frame(self.frames.len(), self.fps, seconds)];
         if materials
             .get(&self.material)
             .is_some_and(|material| material.texture.as_ref() != Some(wanted))

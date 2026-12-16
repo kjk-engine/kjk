@@ -9,9 +9,10 @@ use bevy::prelude::*;
 use super::{
     BOLT_DEPTH, BOLT_SIZE, Posed, UNIT, burn_place, cover, mark_axes, nearest_on_triangle,
 };
+use game_render::spawn::mesh_usage;
 use kjk_game::bolt_hits::BurnSize;
 use kjk_game::probe_kit::{Checks, check, not_installed};
-use kjk_game::scene::{mesh_usage, odyssey_mesh, placement, to_mat4};
+use kjk_game::scene::{odyssey_mesh, placement, to_mat4};
 use kjk_game::viewer::{CreatureLoad, Placed, resolver};
 
 const TEMPLATE: &str = "g_sithtroop01";

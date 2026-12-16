@@ -87,7 +87,7 @@ use kjk_game::cast::{self, Guns, Hitboxes};
 use kjk_game::fight_effects::wall_marks::Cuts;
 use kjk_game::fight_effects::{
     Added, BLADE_HIT_SOUNDS, Bursts, CONVERGE, Contact, Contacts, FightDrawn, Pending,
-    drawn_line_over, gun_muzzle, nearest_muzzle,
+    drawn_line_over, gun_muzzle,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::quad_batch::Batch;
@@ -1946,4 +1946,21 @@ fn hit_sound(
         }
     };
     Some(Cue::at(name, at, ms))
+}
+
+/// The muzzle of `who`'s guns as drawn nearest `near` (units): the one a
+/// bolt that left the sim's muzzle there was fired from.
+fn nearest_muzzle(
+    guns: &Guns,
+    places: &Query<&GlobalTransform>,
+    who: SimId,
+    near: Vec3,
+) -> Option<Vec3> {
+    [0, 1]
+        .into_iter()
+        .filter_map(|hand| gun_muzzle(guns, places, (who, hand)))
+        .min_by(|a, b| {
+            a.distance_squared(near)
+                .total_cmp(&b.distance_squared(near))
+        })
 }

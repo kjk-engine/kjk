@@ -232,23 +232,6 @@ pub fn gun_muzzle(
     Some(game_to_bevy().inverse() * place.transform_point(muzzle) / UNIT)
 }
 
-/// The muzzle of `who`'s guns as drawn nearest `near` (units): the one a
-/// bolt that left the sim's muzzle there was fired from.
-pub fn nearest_muzzle(
-    guns: &Guns,
-    places: &Query<&GlobalTransform>,
-    who: SimId,
-    near: Vec3,
-) -> Option<Vec3> {
-    [0, 1]
-        .into_iter()
-        .filter_map(|hand| gun_muzzle(guns, places, (who, hand)))
-        .min_by(|a, b| {
-            a.distance_squared(near)
-                .total_cmp(&b.distance_squared(near))
-        })
-}
-
 /// What the saber marks on the walls (`saber_marks`) are drawn from: the
 /// cuts the blades make, and the shaders the fights' effects load for them.
 pub mod wall_marks {
