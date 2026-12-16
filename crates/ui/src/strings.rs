@@ -601,6 +601,11 @@ pub const SHARPENING_HELP: &str = "Sharpens the picture when TAA, FSR, DLAA or D
 pub const FRAME_GEN: &str = "Frame Generation";
 pub const FRAME_GEN_OFF: &str = "Off";
 pub const FRAME_GEN_FSR3: &str = "FSR 3.1";
+pub const LOW_LATENCY: &str = "Low Latency Mode";
+pub const LOW_LATENCY_OFF: &str = "Off";
+pub const LOW_LATENCY_ON: &str = "On";
+pub const LOW_LATENCY_BOOST: &str = "On + Boost";
+pub const LOW_LATENCY_HELP: &str = "Low latency mode makes the game wait to read your input until the graphics card is nearly ready to draw the next frame. Your actions then show up on screen sooner. It helps most when the graphics card limits the frame rate, and when frame generation is on. It can lower the frame rate by a few percent. On + Boost also keeps an NVIDIA graphics card's clock speed high while the game waits, which lowers the delay a little more but uses more power.";
 pub const FRAME_GEN_HELP: &str = "Generates intermediate frames between rendered ones to raise the frame rate. Frame generation works best when the game runs at 60 frames per second or more without it. It adds about one frame of input delay.";
 pub const NEEDS_SINGLE_SAMPLE_AA: &str =
     "Needs Off, TAA, FSR, DLAA or DLSS anti-aliasing (not 2x or 4x).";

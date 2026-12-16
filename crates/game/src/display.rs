@@ -100,6 +100,8 @@ pub struct Display {
     pub grass: bool,
     /// Frame generation mode (`frame_gen`).
     pub frame_gen: crate::frame_gen::FrameGenMode,
+    /// Low latency mode (`latency`).
+    pub low_latency: crate::latency::LatencyMode,
 }
 
 impl Default for Display {
@@ -114,6 +116,7 @@ impl Default for Display {
             gamma: 1.0,
             grass: true,
             frame_gen: crate::frame_gen::FrameGenMode::Off,
+            low_latency: crate::latency::LatencyMode::default(),
         }
     }
 }
@@ -401,6 +404,10 @@ pub(crate) fn paced_rates(display: &Display, window: bool) -> (Option<u32>, Opti
 /// Holds each frame until its time while a frame rate is due (`paced_rate`),
 /// so the GPU and CPU rest between frames. It runs in every frame the app
 /// runs, a menu's too. The ceilings apply only to a game with a window.
+/// The wait itself happens after the frame has gone to the render thread
+/// and before the next frame reads input (`latency::wait_before_input`), so
+/// a frame's input is not made older by it. Only a run without a render
+/// thread waits here.
 /// A headless run keeps its own pace of 60 frames a second, or no limit at
 /// all with `KJK_UNCAPPED=1` (`runtime`). The sim keeps its own clock
 /// (`sim_host`), so a limit changes how many ticks a frame steps, never what
@@ -420,13 +427,18 @@ fn pace(
     let fg_generating = fg_status
         .as_deref()
         .is_some_and(crate::frame_gen::FrameGenStatus::is_actively_generating);
-    let Some(fps) = paced_rate_for_fg(&display, resting, ceilings, fg_generating) else {
+    let rate = paced_rate_for_fg(&display, resting, ceilings, fg_generating);
+    crate::latency::simulation_end(fg_generating, rate);
+    let Some(fps) = rate else {
         *next = None;
         return;
     };
     let period = Duration::from_secs_f64(1.0 / f64::from(fps));
     let (wait, due) = paced(*next, Instant::now(), period);
     *next = Some(due);
+    if crate::latency::wait_before_input(due) {
+        return;
+    }
     if !wait.is_zero() {
         std::thread::sleep(wait);
     }

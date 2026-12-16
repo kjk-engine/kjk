@@ -152,6 +152,7 @@ pub mod installs;
 mod ja_footsteps;
 pub mod lamps;
 mod landing_fx;
+pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
 pub mod level_data;
