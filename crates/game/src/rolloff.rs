@@ -437,7 +437,7 @@ fn mark(
 /// uses single-sample (`Msaa::Off`, including TAA / kjk Upscaler / DLSS). When
 /// multi-sample MSAA (2x/4x) is active, the main pass stays gamma-encoded to
 /// avoid multi-sample transmissive conflicts and converts to linear before bloom.
-pub(crate) fn linear_main_active(
+pub fn linear_main_active(
     lighting: Option<&LightingMode>,
     cameras: &Query<&Msaa, SceneCamera>,
 ) -> bool {

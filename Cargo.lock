@@ -311,6 +311,7 @@ dependencies = [
  "fmt_odyssey",
  "game",
  "game_action_hud",
+ "game_grass",
  "game_rtwp_hud",
  "glam 0.33.11",
  "kjk",
@@ -3980,6 +3981,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_grass"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "bevy",
+ "console",
+ "game",
+ "serde_json",
+ "sim",
+ "vfs",
+]
+
+[[package]]
 name = "game_rtwp_hud"
 version = "0.0.0"
 dependencies = [
@@ -4940,6 +4954,7 @@ name = "launcher"
 version = "0.0.0"
 dependencies = [
  "embed-resource",
+ "game_grass",
  "kjk",
 ]
 
@@ -7682,6 +7697,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "studio"
 version = "0.0.0"
 dependencies = [
+ "game_grass",
  "kjk_studio",
 ]
 

@@ -22,12 +22,12 @@ pub(crate) fn encoded<T: ShaderType + WriteInto>(value: &T) -> Vec<u8> {
 }
 
 /// A buffer holding `value`, usable in both worlds.
-pub(crate) fn buffer_of<T: ShaderType + WriteInto>(value: &T) -> ShaderBuffer {
+pub fn buffer_of<T: ShaderType + WriteInto>(value: &T) -> ShaderBuffer {
     ShaderBuffer::new(encoded(value), RenderAssetUsages::default())
 }
 
 /// Puts `value` in `buffer`. The buffer's size becomes the value's.
-pub(crate) fn set<T: ShaderType + WriteInto>(buffer: &mut ShaderBuffer, value: &T) {
+pub fn set<T: ShaderType + WriteInto>(buffer: &mut ShaderBuffer, value: &T) {
     let _ = replace_bytes(buffer, encoded(value));
 }
 

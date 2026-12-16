@@ -1,0 +1,33 @@
+[package]
+name = "game_grass"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The grass of KOTOR's areas: its patches, its sway, its fade and its shader, drawn above the game."
+
+# A rendering system in a crate of its own (docs/BUILD.md). Only the
+# programs `kjk` and `kjk-studio` depend on it, and hand it to the game
+# (`kjk_game::systems`), so that an edit here compiles this crate and the
+# programs, not the game or the programs' libraries.
+[lib]
+name = "kjk_game_grass"
+path = "src/lib.rs"
+
+[dependencies]
+game.workspace = true
+asset_odyssey.workspace = true
+bevy.workspace = true
+console.workspace = true
+serde_json.workspace = true
+sim.workspace = true
+vfs.workspace = true
+
+[features]
+# The grass's checks (`probes`, `culling_probes`), which the approved tests
+# run, with the game's (`game/probes`).
+probes = ["game/probes"]
+
+[lints]
+workspace = true

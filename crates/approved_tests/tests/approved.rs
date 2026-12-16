@@ -869,7 +869,7 @@ fn pazaak_watch_view() {
     probed("pazaak view", &kjk::probes::pazaak_watch(), 6);
 }
 
-/// The grass a K1 module's scene is drawn with (`kjk::probes::grass`):
+/// The grass a K1 module's scene is drawn with (`kjk_game_grass::probes`):
 /// Dantooine's courtyard (`danm14aa`) has patches with tufts, placed the
 /// same on a second build; the Endar Spire (`end_m01aa`) has none; an area
 /// naming a texture the install lacks keeps its grass but no patches. The
@@ -884,7 +884,7 @@ fn grass_in_scenes() {
     #[cfg(not(feature = "rig"))]
     println!("grass_in_scenes skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("grass in scenes", &kjk::probes::grass(), 3);
+    probed("grass in scenes", &kjk_game_grass::probes(), 3);
 }
 
 /// A danglymesh's spring and the area's wind (`kjk::probes::dangly`), as

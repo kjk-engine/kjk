@@ -45,7 +45,7 @@ pub fn pbr_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("KJK_PBR").map_or(true, |value| value != "off"))
 }
 
-pub(crate) fn env_enabled(var: &str) -> bool {
+pub fn env_enabled(var: &str) -> bool {
     std::env::var(var).map_or(true, |value| {
         let trimmed = value.trim();
         !trimmed.eq_ignore_ascii_case("off") && trimmed != "0"
@@ -93,7 +93,7 @@ pub fn soft_particles_enabled() -> bool {
 /// - `1`: count all fragment draws into additive RGB buckets (R=opaque/cutout, G=OpaqueAlpha/grass, B=blended)
 /// - `2`: count only non-opaque surfaces (G/B), while opaque surfaces still write depth and output 0
 /// - `3`: count non-depth-writing surfaces *before* fragment `discard` (while depth-writing surfaces keep their discards)
-pub(crate) fn overdraw_debug() -> u32 {
+pub fn overdraw_debug() -> u32 {
     static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("KJK_OVERDRAW_DEBUG").as_deref() {
         Ok("1" | "on") => 1,
@@ -104,7 +104,7 @@ pub(crate) fn overdraw_debug() -> u32 {
 }
 
 /// Divisor used by `OVERDRAW_DEBUG` (`KJK_OVERDRAW_SCALE`, default `32`, clamped `1..=256`).
-pub(crate) fn overdraw_scale() -> u32 {
+pub fn overdraw_scale() -> u32 {
     static SCALE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *SCALE.get_or_init(|| {
         std::env::var("KJK_OVERDRAW_SCALE")

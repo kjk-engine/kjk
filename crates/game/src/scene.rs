@@ -81,7 +81,7 @@ const EYE_ROOM_MARGIN: f32 = 0.5;
 /// What the room culling knows: each room's bounds (game space), from the
 /// scene's spawn, and which rooms show.
 #[derive(Resource, Default)]
-pub(crate) struct Culling {
+pub struct Culling {
     /// Each room's model's corners, lowest and highest; `None` without one.
     bounds: Vec<Option<(Vec3, Vec3)>>,
     shown: Vec<bool>,
@@ -143,7 +143,7 @@ impl Culling {
     }
 
     /// Whether room `room` shows now; every room before the first check.
-    pub(crate) fn shows(&self, room: usize) -> bool {
+    pub fn shows(&self, room: usize) -> bool {
         self.shown.get(room).copied().unwrap_or(true)
     }
 
@@ -799,7 +799,7 @@ pub(crate) fn set_anisotropy(samples: u16) {
 
 /// `texture` for any material: a DXT1 with holes is decoded (its holes
 /// opaque black), as only the scene's material samples it as the games did.
-pub(crate) fn image(texture: &TextureIr) -> Image {
+pub fn image(texture: &TextureIr) -> Image {
     if texture.encoding == Encoding::Bc1Holes {
         return upload(&texture.decoded());
     }
@@ -809,7 +809,7 @@ pub(crate) fn image(texture: &TextureIr) -> Image {
 /// `texture` for the scene's material (`OdysseyMaterial`), which takes a
 /// texture without alpha as opaque (`opaque_texture`): DXT1 with holes
 /// stays in blocks.
-pub(crate) fn material_image(texture: &TextureIr) -> Image {
+pub fn material_image(texture: &TextureIr) -> Image {
     upload(texture)
 }
 
@@ -1193,7 +1193,7 @@ pub(crate) fn minimized_frame(
 }
 
 /// The time animations read: the clock, or what `anim <seconds>` holds.
-pub(crate) fn animation_seconds(time: &Time, held: &AnimationTime) -> f32 {
+pub fn animation_seconds(time: &Time, held: &AnimationTime) -> f32 {
     held.0.unwrap_or_else(|| time.elapsed_secs())
 }
 
@@ -1671,7 +1671,7 @@ pub(crate) static AREA_FAR: std::sync::atomic::AtomicU32 =
 /// A copy of `texture` whose mip levels' alpha is scaled up (by at most 2.5
 /// times) so each level keeps the first level's coverage at the alpha test
 /// `cut`.
-pub(crate) fn rescaled_cutout_ir(texture: &TextureIr, cut: f32) -> TextureIr {
+pub fn rescaled_cutout_ir(texture: &TextureIr, cut: f32) -> TextureIr {
     let mut rescaled = texture.clone();
     rescaled.rescale_alpha_mips_for_coverage(cut, 2.5);
     rescaled

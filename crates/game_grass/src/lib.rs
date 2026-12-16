@@ -66,12 +66,12 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use console::{AnimationTime, DumpDue, DumpFacts};
 
-use crate::display::Display;
-use crate::grass_mesh::{BASE, GrassOf, SWAY};
+use kjk_game::display::Display;
+use kjk_game::grass_mesh::{BASE, GrassOf, SWAY};
 #[cfg(feature = "probes")]
-use crate::probe_kit::{Checks, check, not_installed};
-use crate::scene::{self, Culling, SceneContent, SceneRoot};
-use crate::viewer::{LoadedScene, SceneGrass};
+use kjk_game::probe_kit::{Checks, check, not_installed};
+use kjk_game::scene::{self, Culling, SceneContent, SceneRoot};
+use kjk_game::viewer::{LoadedScene, SceneGrass};
 
 const SHADER: Handle<Shader> = uuid_handle!("470ea61e-cb4d-4fad-b6d0-102c4586b024");
 /// The grass's shader, which imports the game's `kjk::lighting`.
@@ -110,6 +110,15 @@ const ALPHA_TEST: f32 = 0.4;
 
 pub struct GrassPlugin;
 
+/// The grass as a rendering system that a program hands to the game
+/// (`kjk_game::systems`).
+pub const SYSTEM: kjk_game::systems::System = kjk_game::systems::System {
+    name: "grass",
+    add: |app| {
+        app.add_plugins(GrassPlugin);
+    },
+};
+
 /// The kind of the warm-up's pairs for the grass's pipelines
 /// (`warmup::WarmupMesh`): `grass 0` or `grass 1`, without or with the
 /// motion vectors, then the mesh's shape.
@@ -121,7 +130,7 @@ const WARMUP_PAIRS: &[&str] = &["grass 0", "grass 1"];
 /// The lightning's flash (`weather::Flash`) into the grass's few
 /// materials, when it changes, as the weather puts it into the area's
 /// light list.
-fn flash(flash: Res<crate::weather::Flash>, mut grass: ResMut<Assets<GrassMaterial>>) {
+fn flash(flash: Res<kjk_game::weather::Flash>, mut grass: ResMut<Assets<GrassMaterial>>) {
     let (at, colour) = (flash.at.extend(flash.radius), flash.colour.extend(0.0));
     for (_, material) in grass.iter_mut() {
         material.params.flash_at = at;
@@ -187,7 +196,7 @@ impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
         // Built into the program. `KJK_SHADER_DIR` still replaces it while
         // kjk runs, when that folder holds a `grass.wesl`.
-        let shader = crate::shader_checks::wesl(SHADER_SOURCE, "grass.wesl");
+        let shader = kjk_game::shader_checks::wesl(SHADER_SOURCE, "grass.wesl");
         app.world_mut()
             .resource_mut::<Assets<Shader>>()
             .insert(SHADER.id(), shader)
@@ -195,9 +204,9 @@ impl Plugin for GrassPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&CLOCK, crate::shader_data::buffer_of(&Vec4::ZERO));
-        crate::warmup::register_stand_ins(app, WARMUP_KIND, 1, stand_in);
-        crate::extract_gates::gate_material::<GrassMaterial>(app);
+            .insert(&CLOCK, kjk_game::shader_data::buffer_of(&Vec4::ZERO));
+        kjk_game::warmup::register_stand_ins(app, WARMUP_KIND, 1, stand_in);
+        kjk_game::extract_gates::gate_material::<GrassMaterial>(app);
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
             .add_systems(
                 Update,
@@ -206,7 +215,7 @@ impl Plugin for GrassPlugin {
                 // and Enhanced, and does nothing in other frames.
                 spawn
                     .after(scene::SceneSpawn)
-                    .before(crate::pipelines::WarmupStart),
+                    .before(kjk_game::pipelines::WarmupStart),
             )
             .add_systems(
                 Update,
@@ -215,14 +224,14 @@ impl Plugin for GrassPlugin {
                     show.after(scene::RoomsCulled),
                     twins,
                     blow,
-                    count.after(crate::lifecycle_view::AssetsCounted),
+                    count.after(kjk_game::lifecycle_view::AssetsCounted),
                 ),
             )
             .add_systems(
                 PostUpdate,
                 flash
-                    .run_if(resource_exists_and_changed::<crate::weather::Flash>)
-                    .after(crate::weather::FlashLit),
+                    .run_if(resource_exists_and_changed::<kjk_game::weather::Flash>)
+                    .after(kjk_game::weather::FlashLit),
             );
     }
 }
@@ -313,7 +322,7 @@ impl Material for GrassMaterial {
     /// Sorted by the middle of its patch, nearer than a saber's blade in the
     /// grass, it drew over the blade (issue 193).
     fn depth_bias(&self) -> f32 {
-        crate::material::GRASS_AFTER_MESHES
+        kjk_game::material::GRASS_AFTER_MESHES
     }
 
     /// Only the twins reach it: Bevy's prepass leaves the blended patches
@@ -375,12 +384,12 @@ impl Material for GrassMaterial {
         if let Some(fragment) = descriptor.fragment.as_mut()
             && !prepass
         {
-            let overdraw = !hidden && crate::render_options::overdraw_debug() != 0;
+            let overdraw = !hidden && kjk_game::render_options::overdraw_debug() != 0;
             let blend = if overdraw {
                 fragment.shader_defs.push("OVERDRAW_DEBUG".into());
                 fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
                     "OVERDRAW_SCALE".into(),
-                    crate::render_options::overdraw_scale(),
+                    kjk_game::render_options::overdraw_scale(),
                 ));
                 BlendState {
                     color: BlendComponent {
@@ -510,7 +519,7 @@ fn unlightmapped_tuft_color(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> 
             }
             best.map(|(_, idx)| {
                 let p = &rp.probes[idx];
-                crate::light_probes::ProbeSample {
+                kjk_game::light_probes::ProbeSample {
                     light: p.light,
                     direct_scale: p.direct_scale,
                     sun: p.sun,
@@ -536,7 +545,7 @@ fn unlightmapped_tuft_color(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> 
         }
         Some(sample) => {
             let gain = if loaded.baked {
-                crate::stored_fill::GAIN
+                kjk_game::stored_fill::GAIN
             } else {
                 1.0
             };
@@ -622,7 +631,7 @@ fn chunk_side() -> Option<f32> {
     static SIDE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *SIDE.get_or_init(|| {
         let metres = std::env::var("KJK_GRASS_CHUNKS").ok();
-        crate::render_options::env_enabled("KJK_GRASS_CHUNKS").then(|| {
+        kjk_game::render_options::env_enabled("KJK_GRASS_CHUNKS").then(|| {
             metres
                 .and_then(|metres| metres.trim().parse().ok())
                 .unwrap_or(CHUNK_M)
@@ -637,7 +646,7 @@ fn chunk_side() -> Option<f32> {
 /// turns it off.
 fn coverage_mips() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::render_options::env_enabled("KJK_GRASS_MIPS"))
+    *ON.get_or_init(|| kjk_game::render_options::env_enabled("KJK_GRASS_MIPS"))
 }
 
 /// The grass texture as a lighting mode draws it. Classic lighting draws the
@@ -648,7 +657,7 @@ fn grass_art(art: &asset_odyssey::texture::TextureIr, enhanced: bool) -> Image {
     if !(enhanced && coverage_mips() && art.can_rescale_alpha_mips()) {
         return scene::image(art);
     }
-    scene::image(&crate::scene::rescaled_cutout_ir(art, ALPHA_TEST))
+    scene::image(&kjk_game::scene::rescaled_cutout_ir(art, ALPHA_TEST))
 }
 
 /// `tufts` cut into the squares of a grid `side` metres wide over the
@@ -695,7 +704,7 @@ fn spawn(
     scene: Option<Res<SceneContent>>,
     culling: Res<Culling>,
     display: Option<Res<Display>>,
-    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     roots: Query<Entity, With<SceneRoot>>,
     old: Query<Entity, With<GrassOf>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -824,7 +833,7 @@ fn patch_bundle(
     NoAutoAabb,
     Transform,
     Visibility,
-    crate::warmup::WarmupMesh,
+    kjk_game::warmup::WarmupMesh,
 ) {
     (
         GrassOf(room),
@@ -834,7 +843,7 @@ fn patch_bundle(
         NoAutoAabb,
         Transform::IDENTITY,
         visibility,
-        crate::warmup::WarmupMesh(WARMUP_PAIRS),
+        kjk_game::warmup::WarmupMesh(WARMUP_PAIRS),
     )
 }
 
@@ -1036,15 +1045,15 @@ fn blow(
     patches: Query<(), With<GrassOf>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     (time, held): (Res<Time>, Res<AnimationTime>),
-    lighting: Option<Res<crate::rolloff::LightingMode>>,
-    cameras: Query<&Msaa, crate::lifecycle_view::SceneCamera>,
+    lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
+    cameras: Query<&Msaa, kjk_game::lifecycle_view::SceneCamera>,
     mut written: Local<Vec3>,
 ) {
     if patches.is_empty() {
         return;
     }
     let seconds = scene::animation_seconds(&time, &held);
-    let linear = if crate::rolloff::linear_main_active(lighting.as_deref(), &cameras) {
+    let linear = if kjk_game::rolloff::linear_main_active(lighting.as_deref(), &cameras) {
         1.0
     } else {
         0.0
@@ -1053,7 +1062,7 @@ fn blow(
     if clock != *written
         && let Some(mut buffer) = buffers.get_mut(&CLOCK)
     {
-        crate::shader_data::set(&mut buffer, &clock.extend(0.0));
+        kjk_game::shader_data::set(&mut buffer, &clock.extend(0.0));
         *written = clock;
     }
 }
@@ -1062,7 +1071,7 @@ fn blow(
 /// and hides (the same entity, whatever the option does).
 #[cfg(feature = "probes")]
 fn option_probes() -> Checks {
-    let mut settings = crate::settings::Settings::defaults();
+    let mut settings = kjk_game::settings::Settings::defaults();
     let on = settings.display().grass;
     settings.apply("display.grass", "false");
     let read = check(on && !settings.display().grass, format!("{on} then off"));
@@ -1119,8 +1128,8 @@ fn scene_probes() -> Checks {
     use vfs::Game;
     use vfs::resolver::Resolver;
 
-    use crate::viewer;
-    let discovery = crate::discover();
+    use kjk_game::viewer;
+    let discovery = kjk_game::discover();
     if discovery.get(Game::Kotor1).is_none() {
         return vec![("grass_in_scenes", Ok(not_installed(Game::Kotor1)))];
     }

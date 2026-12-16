@@ -1,5 +1,5 @@
 //! The view layers' checks the approved tests run, without a window
-//! (`docs/TESTS.md`): `grass_in_scenes`, `weather_in_scenes`,
+//! (`docs/TESTS.md`): `weather_in_scenes`,
 //! `particle_limits` and `script_room_clips`; the playthrough's chase
 //! (`harness_chase`); watching a pazaak match (`pazaak_watch_view`); and a
 //! held node under a straightened spine (`held_node_straightened`); and a
@@ -24,7 +24,6 @@ pub use crate::creation_probes::classic_start_probes as classic_start;
 pub use crate::dangly::probes as dangly;
 pub use crate::detail_bake::probes as detail_bake;
 pub use crate::fight_rooms::probes::probes as fight_rooms;
-pub use crate::grass::probes as grass;
 pub use crate::kotor1_level_50_probes::probes as kotor1_level_50;
 pub use crate::kotor2_feats_probes::probes as kotor2_feats;
 pub use crate::kotor2_powers_probes::probes as kotor2_powers;

@@ -6,10 +6,10 @@
 use bevy::prelude::*;
 use console::{AnimationTime, DumpDue, DumpFacts};
 
-pub(crate) use sim::probe::{Checks, check};
+pub use sim::probe::{Checks, check};
 
 /// What a check says when it is skipped because `game` is not installed.
-pub(crate) fn not_installed(game: vfs::Game) -> String {
+pub fn not_installed(game: vfs::Game) -> String {
     format!("skipped: no KOTOR install (set {} in .env)", game.env_var())
 }
 

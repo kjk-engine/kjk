@@ -109,9 +109,8 @@ fn tier1_templates_and_parity_contracts_validate() {
         .expect("tier1-rules rules must apply cleanly");
     assert!(changed >= 2);
 
-    let rec_src =
-        include_str!("../../../kjk/templates/mod/tier1-records/records/spells.rec.toml")
-            .replace("{{GAME}}", "tsl");
+    let rec_src = include_str!("../../../kjk/templates/mod/tier1-records/records/spells.rec.toml")
+        .replace("{{GAME}}", "tsl");
     let patches = parse_record_toml(&rec_src, "spells.rec.toml").expect("template record patch");
     assert_eq!(patches.len(), 2);
 

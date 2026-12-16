@@ -16,6 +16,8 @@ path = "src/kjk.rs"
 
 [dependencies]
 kjk = { path = "../kjk", default-features = false }
+# The rendering systems in crates of their own (`kjk_game::systems`).
+game_grass = { path = "../game_grass" }
 
 [build-dependencies]
 # kjk.exe's icon (`kjk.rc`), through the toolchain's resource compiler.

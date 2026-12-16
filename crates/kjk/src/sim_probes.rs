@@ -56,7 +56,6 @@ const GROUPS: &[Group] = &[
     ),
     ("cut-out surfaces", kjk_game::material::cutout_probes),
     ("alpha mips", kjk_game::spawn::alpha_mip_probes),
-    ("grass culling", kjk_game::grass::culling_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
     ("room objects", kjk_game::material::room_object_probes),
     ("scene visuals", kjk_game::spawn::visual_probes),

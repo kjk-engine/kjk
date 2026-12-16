@@ -3,7 +3,7 @@
 //! it plays is the game's (`kjk_game`, `crates/game`). The library has two
 //! other doors, both for the approved tests: [`rig_measure`], the skeleton
 //! probes' measures without a window (`timeline_jolt_ceilings`), and
-//! `probes` (with the `probes` feature, off by default), the grass's, the
+//! `probes` (with the `probes` feature, off by default), the
 //! weather's and the emitters' checks.
 
 // `outln!`, the game's `println!` for piped output.
@@ -226,8 +226,8 @@ use kjk_game::{
 };
 #[cfg(feature = "probes")]
 use kjk_game::{
-    acting, alignment_look, character, dangly, fight_rooms, grass, light_probes, model_fx,
-    net_feel, own_fx, pazaak_view, script_fx, shadows, sim_host, skeleton, sound, weapons, weather,
+    acting, alignment_look, character, dangly, fight_rooms, light_probes, model_fx, net_feel,
+    own_fx, pazaak_view, script_fx, shadows, sim_host, skeleton, sound, weapons, weather,
 };
 #[cfg(feature = "checks")]
 use kjk_game::{cast, minigame_bot, stage, transcript};
@@ -1395,8 +1395,11 @@ fn init_build_stamp() {
     });
 }
 
-/// Parses the command line and runs what it asks for.
-pub fn run() -> ExitCode {
+/// Parses the command line and runs what it asks for, with the rendering
+/// systems in crates of their own that the program `kjk` hands in
+/// (`kjk_game::systems`).
+pub fn run(systems: &'static [kjk_game::systems::System]) -> ExitCode {
+    kjk_game::systems::install(systems);
     init_build_stamp();
     sim::set_default_stage_plugins(builtin_stage_plugins());
     kjk_game::runtime::register_area_builders();
