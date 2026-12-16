@@ -219,7 +219,9 @@ impl Plugin for GrassPlugin {
                     show.after(scene::RoomsCulled),
                     twins,
                     blow,
-                    count.after(kjk_game::lifecycle_view::AssetsCounted),
+                    count
+                        .after(kjk_game::lifecycle_view::AssetsCounted)
+                        .before(console::ConsoleQueue),
                 ),
             )
             .add_systems(

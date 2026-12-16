@@ -384,7 +384,9 @@ impl Plugin for LifecycleViewPlugin {
                     )
                         .chain()
                         .run_if(resource_exists::<Loading>),
-                    count_assets.in_set(AssetsCounted),
+                    count_assets
+                        .in_set(AssetsCounted)
+                        .before(console::ConsoleQueue),
                     hold_scene
                         .after(watch_picture)
                         .after(crate::pipelines::WarmupStart)
@@ -747,7 +749,8 @@ fn loading_screen(
 
 /// The count of the loaded assets in the dump (`count_assets`). A rendering
 /// system outside this crate adds the count of its own materials to the
-/// dump's `assets` after it.
+/// dump's `assets` after it, and before the console writes the dump
+/// (`console::ConsoleQueue`).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssetsCounted;
 
