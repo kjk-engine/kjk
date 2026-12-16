@@ -152,6 +152,12 @@ pub struct Pocket {
     pub density: f32,
 }
 
+/// Pockets that other systems add to the area's air, by the system's name,
+/// such as the denser air round a fall's foot (`water_falls`). They come
+/// after the profile's own, up to `MAX_POCKETS` in all.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct AddedPockets(pub std::collections::BTreeMap<&'static str, Vec<Pocket>>);
+
 /// An area's weather profile (the look file's `[weather]` table over the
 /// area file's values).
 #[derive(Clone, Debug)]
@@ -488,6 +494,7 @@ impl Plugin for WeatherAirPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AreaProfile>()
             .init_resource::<AirNow>()
+            .init_resource::<AddedPockets>()
             .add_systems(
                 Update,
                 load.after(crate::spawn::spawn_scene)
@@ -561,6 +568,7 @@ pub(crate) fn step(
     mut runoff: Option<ResMut<crate::rain_runoff::RunoffShare>>,
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
     (timeline, scripted): (Res<console::Timeline>, Res<console::RainSet>),
+    added: Option<Res<AddedPockets>>,
 ) {
     let Some(profile) = area.profile.as_ref() else {
         return;
@@ -705,7 +713,13 @@ pub(crate) fn step(
         height_scale: profile.height_scale,
         wisps: profile.wisps,
         wind: profile.wind,
-        pockets: profile.pockets.clone(),
+        pockets: profile
+            .pockets
+            .iter()
+            .chain(added.iter().flat_map(|added| added.0.values().flatten()))
+            .take(MAX_POCKETS)
+            .copied()
+            .collect(),
     };
     if now.air.as_ref() != Some(&air) {
         now.air = Some(air);
