@@ -391,7 +391,7 @@ pub struct BakedProbe {
 /// before the bake's curve. The shader adds the sun's colour times how
 /// squarely a surface faces the sun times the probes' share of it, and puts
 /// the sum through the bake's curve (`eased_level` in
-/// `crates/launcher/src/detail_bake/gpu.rs`). Without the sun on a model's
+/// `crates/kjk/src/detail_bake/gpu.rs`). Without the sun on a model's
 /// sides, Yoda in danm13 was 0.42 of his floor against 0.70 today.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProbeSun {

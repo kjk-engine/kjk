@@ -1102,7 +1102,7 @@ struct BakeFolder {
     /// The least share of its stored linear light each texel of a baked
     /// lightmap shows: `floor.txt`. The bake writes it for a module with the
     /// stored fill, so a wall that no lamp reaches is not black (`FILL_FLOOR`
-    /// in `crates/launcher/src/detail_bake/gpu.rs`).
+    /// in `crates/kjk/src/detail_bake/gpu.rs`).
     floors: BTreeMap<String, f32>,
     /// Whether the bake asks for its rooms' surfaces with no lightmap to be
     /// dark (`unlit.txt`, `dark_unlit`).

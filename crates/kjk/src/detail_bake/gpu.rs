@@ -3018,7 +3018,7 @@ fn write_probes_sun(
     let facing: f32 = PROBE_AXES.iter().map(|axis| axis.dot(toward).max(0.0)).sum();
     let strength = luma(colour).max(1e-6);
     let mut text = String::from(
-        "# The probes for the live sun (crates/launcher/src/detail_bake/gpu.rs, write_probes_sun).\n\
+        "# The probes for the live sun (crates/kjk/src/detail_bake/gpu.rs, write_probes_sun).\n\
          # sun: its way in Bevy's space (x y z), its linear colour (r g b), and the curve's gamma, knee and most over the knee.\n\
          # Then each probe: its room, its place (x y z), the share of the sun that reaches it, and the\n\
          # linear light without the sun on a surface facing east, west, up, down, south and north.\n\

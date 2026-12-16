@@ -8,7 +8,7 @@ area you touch.
 
 | file | about | when to read |
 |---|---|---|
-| [`BUILD.md`](BUILD.md) | toolchain pin, Windows MSVC requirement, first build, running `kjk` | before your first build |
+| [`BUILD.md`](BUILD.md) | toolchain pin, Windows MSVC requirement, first build, running `kjk`; the crates of the programs (`game`, the libraries `kjk` and `kjk_studio`, the programs `launcher` and `studio`) and the rendering systems in crates of their own (`game_grass`), with the hooks a new one uses | before your first build, and before you add a rendering system |
 | [`RELEASE.md`](RELEASE.md) | the player's build (`cargo xtask dist`), its packages, the first-run setup, where a player's files go | before making a release, or touching the setup |
 | [`BUG-REPORTS.md`](BUG-REPORTS.md) | F12's bug report zip (what it holds, where it goes) and `kjk report show` / `replay` | before opening a player's report, or touching what a report holds |
 | [`RULEBOOK.md`](RULEBOOK.md) | every number the game's rules use and what it does, generated from `data/rules/*.toml` (`data/rules/README.md`); `kjk rules` adds the game data's | any number a rule plays by: change it there, never in code |

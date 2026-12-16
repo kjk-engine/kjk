@@ -46,7 +46,7 @@
 //!
 //! None of this needs the `probes` feature: the player's build has it.
 //! `kjk lighting pack`, which makes the zip and the manifest, is a
-//! developer's command (`crates/launcher/src/lighting_pack.rs`).
+//! developer's command (`crates/kjk/src/lighting_pack.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

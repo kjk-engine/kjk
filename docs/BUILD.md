@@ -13,29 +13,83 @@ cargo probes sim probes --only "…"       # builds and runs a probe verb with `
 The log's first `kjk_game` line names the render backend, adapter and
 driver: `render adapter backend=Vulkan adapter=… driver=…`.
 
-## Two crates: `game` and `launcher`
+## The crates of the programs
 
 - `crates/game` (package `game`, library `kjk_game`): the runtime. The
   Bevy app (window, rendering, the play view, the screens, sound and
   movies), the sim's host, and the sessions it hosts or joins. Its
   `probes` feature builds the game's own checks and the layers' probes.
-- `crates/launcher` (package `launcher`, library and binary `kjk`): the
-  command line, the verbs that check and measure, the playthroughs and
-  chain, the probes. It builds on `game`; nothing in `game` names it.
-  `launcher`'s default features enable `checks` (`kjk chain` and
-  `kjk playthrough`, alongside unconditional `kjk golden`, `kjk report
-  replay`, `kjk module` and `kjk play`) without compiling the layers'
-  probe code. The opt-in `probes` feature (`--features probes`, or the
-  `cargo probes` / `cargo kjk-probes` aliases in `.cargo/config.toml`)
-  turns on `game/probes`, the layers' probes, and the remaining checking
-  verbs (`kjk sim probes`, `kjk gui probes`, `kjk bench`, etc.).
+- `crates/kjk` (package `kjk`, library `kjk`): the command line, the verbs
+  that check and measure, the playthroughs and chain, the probes. It
+  builds on `game`; nothing in `game` names it. Its default features
+  enable `checks` (`kjk chain` and `kjk playthrough`, alongside
+  unconditional `kjk golden`, `kjk report replay`, `kjk module` and
+  `kjk play`) without compiling the layers' probe code. The opt-in
+  `probes` feature (`--features probes`, or the `cargo probes` /
+  `cargo kjk-probes` aliases in `.cargo/config.toml`) turns on
+  `game/probes`, the layers' probes, and the remaining checking verbs
+  (`kjk sim probes`, `kjk gui probes`, `kjk bench`, etc.).
+- `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
+  Studio, built on `game`.
+- `crates/launcher` (package `launcher`, the program `kjk`) and
+  `crates/studio` (package `studio`, the program `kjk-studio`): the two
+  programs. Each is a few lines that run its library with the rendering
+  systems in crates of their own (below). Each has the features of its
+  library under the same names and turns the library's on, so
+  `cargo build -p launcher --features probes` and
+  `cargo build -p studio --features disk-shaders` work as before. The
+  launcher's build script builds in the Windows icon and puts Steam's
+  library beside the program.
+
+A library and its program are separate packages because Cargo gives every
+dependency of a package to every target in it. A crate that only the
+program depends on would otherwise be a dependency of the library too, and
+an edit in it would compile the library again. The libraries' packages are
+named after their libraries, which the hot-patching tool needs.
+
+### Rendering systems in crates of their own
+
+A rendering system that can live apart from the game is a crate above it,
+named for the system (`crates/game_grass`, library `kjk_game_grass`, the
+grass of the areas and its shader). Only the two programs depend on it.
+Neither the game nor the programs' libraries do, so an edit in the system
+compiles the system and the two programs, not the game. `cargo tree -p
+kjk_studio` and `cargo tree -p kjk` show no such crate.
+
+A new rendering system goes in a crate of its own when it can reach the
+game only through these hooks:
+
+- The system's crate exports a `kjk_game::systems::System` (its name and a
+  function that adds its plugin). The programs hand the list to their
+  library (`kjk::run(&[...])`, `kjk_studio::run(&[...])`), which installs
+  it (`kjk_game::systems::install`). The scene's plugin then adds every
+  installed system to every app that draws a scene.
+- The warm-up compiles the system's pipelines before the first frame if the
+  system marks its meshes with `warmup::WarmupMesh` and registers a maker
+  for their stand-ins' materials (`warmup::register_stand_ins`).
+- The system's material is gated like the game's own in the extract
+  schedule (`extract_gates::gate_material`).
+- The system orders its systems against sets the game declares
+  (`scene::SceneSpawn`, `pipelines::WarmupStart`, `weather::FlashLit`,
+  `lifecycle_view::AssetsCounted`), never against a system's function.
+- The game keeps the plain data that its own code reads of the system
+  (`grass_mesh.rs`: the grass meshes' vertex attributes and the room each
+  patch belongs to).
+
+A system's shaders are built into the program, also with `disk-shaders`.
+While kjk runs, `KJK_SHADER_DIR` replaces one when that folder holds a file
+of its name. Its checks run in the approved tests, with the system's own
+`probes` feature, not in `kjk sim probes`. A system that its hooks do not
+reach yet stays in the game. Rain, for example, needs a slot in the main
+material's bind group.
 
 Logs keep their module paths as targets: the game's read `kjk_game::…`,
 the CLI's and the verbs' `kjk::…`. The default filter is Bevy's (`info`
 and up, every target), so both show as before.
 
-The launcher stamps the commit as `KJK_GIT_SHA` and the release tag as
-`KJK_VERSION` (`crates/launcher/stamp.rs`), and passes them to `game` at
+kjk's library stamps the commit as `KJK_GIT_SHA` and the release tag as
+`KJK_VERSION` (`crates/launcher/stamp.rs`, which every stamped crate's build
+script reads), and passes them to `game` at
 startup (`kjk_game::set_build_stamp`). kjk Studio stamps itself the same
 way and passes its stamp to the game. The save editor stamps itself too
 and reads the stamp in its own crate. `game/build.rs` does not watch git
