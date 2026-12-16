@@ -78,6 +78,14 @@ pub struct RemoteView {
     ready: BTreeMap<Seat, [u64; 3]>,
 }
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut view) = world.get_resource_mut::<RemoteView>() {
+        view.generation = 0;
+        view.live.clear();
+        view.ready.clear();
+    }
+}
+
 /// TSL's remote and its textures, from TSL's own data.
 fn read_remote() -> Read {
     let install = crate::installs::open(&crate::discover(), vfs::Game::Kotor2).ok()?;

@@ -240,14 +240,26 @@ pub fn quads_meet(a: &[[Vec3; 3]; 2], b: &[[Vec3; 3]; 2]) -> bool {
 
 pub use sim_world::saber::sweep::{CONTACTS, Contact, Delivery, Pay, Swing};
 
-/// A blade back in a body within this long of leaving it is the same pass (ms).
+/// How long a blade must be out of a target before a pass ends in a move of
+/// several swings (ms; `SwingActionExt::due_with_early`).
+pub const PASS_EXIT_MS: u64 = rules::sabers::sweep::PASS_EXIT_MS;
+
+/// Cooldown between consecutive hits on the same target (and continuous-contact
+/// hit interval) in a move of several swings (ms; `SwingActionExt::due_with_early`).
 pub const PASS_GAP_MS: u64 = rules::sabers::sweep::PASS_GAP_MS;
 
 /// One pass of a move of several swings is worth up to this many blows (thousandths).
 pub const PASS_BLOWS: u32 = rules::sabers::sweep::PASS_BLOWS;
 
-/// A move of several swings reaches up to this many rolls in all (thousandths).
+/// One pass of a rapid spin attack (`SPINATTACK`, `SPINATTACK_DUAL`) is worth
+/// up to this many blows (thousandths).
+pub const SPIN_PASS_BLOWS: u32 = rules::sabers::sweep::SPIN_PASS_BLOWS;
+
+/// A butterfly, spin or two-bladed jump attack reaches up to this many rolls in all (thousandths).
 pub const SEVERAL_BUDGET: u32 = rules::sabers::sweep::SEVERAL_BUDGET;
+
+/// A kata reaches up to this many rolls in all (thousandths).
+pub const KATA_BUDGET: u32 = rules::sabers::sweep::KATA_BUDGET;
 
 /// Returns the yaw from `from` to `to` in degrees, in `(-180, 180]`.
 #[inline]
@@ -289,6 +301,10 @@ impl ContactActionExt for Contact {
         if self.pending <= 0.0 {
             return None;
         }
+        let remaining = u32::from(pay.budget.saturating_sub(self.delivered));
+        if remaining == 0 {
+            return None;
+        }
         let sweep = &book.sabers.sweep;
         let pass = u32::from(pay.pass);
         let least = if self.delivered == 0 || pay.several {
@@ -296,26 +312,14 @@ impl ContactActionExt for Contact {
         } else {
             1
         };
-        let share = ((self.pending / sweep.nominal * pass as f32) as u32)
-            .clamp(least, pass)
-            .min(u32::from(pay.budget.saturating_sub(self.delivered))) as u16;
+        let raw = ((self.pending / sweep.nominal * pass as f32) as u32).clamp(least, pass);
+        let share = if pay.several && raw >= remaining && remaining > 1 {
+            (remaining / 2).max(1)
+        } else {
+            raw.min(remaining)
+        } as u16;
         (share > 0).then_some(share)
     }
-}
-
-#[inline]
-fn several_swings(saber_move: Move) -> bool {
-    saber_move.kata()
-        || matches!(
-            saber_move,
-            Move::BUTTERFLY_LEFT
-                | Move::BUTTERFLY_RIGHT
-                | Move::SPINATTACK
-                | Move::SPINATTACK_DUAL
-                | Move::JUMPATTACK_DUAL
-                | Move::JUMPATTACK_STAFF_LEFT
-                | Move::JUMPATTACK_STAFF_RIGHT
-        )
 }
 
 /// Real-time sweep debt tracking and delivery helpers on [`Swing`].
@@ -357,6 +361,7 @@ pub trait SwingActionExt {
     fn turn(&mut self, victim: SimId, point: Vec3, now: u64);
     fn pass(&mut self, victim: SimId, point: Vec3, now: u64);
     fn verdict(&self, victim: SimId) -> Option<bool>;
+    fn verdict_at(&mut self, victim: SimId, now: u64) -> Option<bool>;
     fn has_hurt(&self, victim: SimId) -> bool;
     fn drop_pending(&mut self, victim: SimId);
     fn due(&mut self, now: u64, ending: bool) -> Vec<Delivery>;
@@ -432,11 +437,15 @@ impl SwingActionExt for Swing {
 
     #[inline]
     fn pass_share_with_rules(&self, book: &rules::RuleBook) -> u16 {
-        if !several_swings(self.saber_move) {
+        if !self.saber_move.several_swings() {
             return 1000;
         }
-        let whole =
-            u64::from(damage::whole_cadence_ms(book)) * u64::from(book.sabers.sweep.pass_blows);
+        let blows = if matches!(self.saber_move, Move::SPINATTACK | Move::SPINATTACK_DUAL) {
+            book.sabers.sweep.spin_pass_blows
+        } else {
+            book.sabers.sweep.pass_blows
+        };
+        let whole = u64::from(damage::whole_cadence_ms(book)) * u64::from(blows);
         (whole / u64::from(self.cadence_ms.max(1))).min(1000) as u16
     }
 
@@ -447,7 +456,9 @@ impl SwingActionExt for Swing {
 
     #[inline]
     fn budget_with_rules(&self, book: &rules::RuleBook) -> u16 {
-        if several_swings(self.saber_move) {
+        if self.saber_move.kata() {
+            book.sabers.sweep.kata_budget as u16
+        } else if self.saber_move.several_swings() {
             book.sabers.sweep.several_budget as u16
         } else {
             1000
@@ -461,7 +472,7 @@ impl SwingActionExt for Swing {
 
     #[inline]
     fn pay_with_rules(&self, book: &rules::RuleBook) -> Pay {
-        if !several_swings(self.saber_move) {
+        if !self.saber_move.several_swings() {
             return Pay::ONE;
         }
         Pay {
@@ -501,6 +512,8 @@ impl SwingActionExt for Swing {
             pending: 0.0,
             delivered: 0,
             touched_ms: now,
+            started_ms: now,
+            delivered_ms: 0,
             point,
             direction,
             turned: false,
@@ -513,6 +526,7 @@ impl SwingActionExt for Swing {
             && !contact.turned
         {
             if contact.pending == 0.0 {
+                contact.started_ms = now;
                 contact.point = point;
                 contact.direction = direction;
             }
@@ -526,6 +540,7 @@ impl SwingActionExt for Swing {
             contact.turned = true;
             contact.drawn = true;
             contact.pending = 0.0;
+            contact.touched_ms = now;
         }
     }
 
@@ -541,6 +556,16 @@ impl SwingActionExt for Swing {
         (self.contacts.iter().flatten())
             .find(|c| c.victim == victim && c.drawn)
             .map(|c| c.turned)
+    }
+
+    #[inline]
+    fn verdict_at(&mut self, victim: SimId, now: u64) -> Option<bool> {
+        let contact =
+            (self.contacts.iter_mut().flatten()).find(|c| c.victim == victim && c.drawn)?;
+        if contact.turned {
+            contact.touched_ms = now;
+        }
+        Some(contact.turned)
     }
 
     #[inline]
@@ -572,6 +597,11 @@ impl SwingActionExt for Swing {
         mut early: impl FnMut(&Contact, u16) -> bool,
     ) -> Vec<Delivery> {
         let (cadence_ms, pay) = (self.cadence_ms, self.pay_with_rules(book));
+        let exit_ms = if pay.several {
+            book.sabers.sweep.pass_exit_ms
+        } else {
+            0
+        };
         let gap_ms = if pay.several {
             book.sabers.sweep.pass_gap_ms
         } else {
@@ -579,19 +609,39 @@ impl SwingActionExt for Swing {
         };
         let mut out = Vec::new();
         for contact in self.contacts.iter_mut().flatten() {
-            let left = ending || contact.touched_ms + gap_ms < now;
+            let exited = contact.touched_ms + exit_ms < now;
+            if pay.several && contact.turned && exited && !ending {
+                // Once blades separate after a JA turn/parry in a multi-swing
+                // move, clear the cached verdict so later passes roll fresh.
+                contact.turned = false;
+                contact.drawn = false;
+            }
             let due = contact.due_share_with_rules(pay, book);
             let Some(share) = due else {
-                if left {
+                if ending || exited {
                     contact.pending = 0.0;
                 }
                 continue;
             };
-            let is_early = !left && early(contact, share);
-            if !left && !is_early {
-                continue;
+            let is_early;
+            if pay.several {
+                let cooled =
+                    contact.delivered == 0 || contact.delivered_ms.saturating_add(gap_ms) <= now;
+                let sustained = contact.started_ms.saturating_add(gap_ms) <= now;
+                is_early = !ending && !exited && !sustained && cooled && early(contact, share);
+                let ready = ending || (cooled && (exited || sustained || is_early));
+                if !ready {
+                    continue;
+                }
+            } else {
+                let left = ending || exited;
+                is_early = !left && early(contact, share);
+                if !left && !is_early {
+                    continue;
+                }
             }
             contact.pending = 0.0;
+            contact.delivered_ms = now;
             // On a single-swing early lethal delivery, spend the swing's full
             // budget so the same swing can never double-hit if a hook reduces damage.
             contact.delivered = if is_early && !pay.several {

@@ -249,6 +249,60 @@ struct Theatre {
     played: Vec<String>,
 }
 
+/// Stops any active movie, despawns its stage/quads, and clears the movie
+/// queue when returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut movies) = world.get_resource_mut::<Movies>() {
+        movies.0.clear();
+    }
+    if let Some(mut showing) = world.get_resource_mut::<Showing>() {
+        showing.0 = false;
+    }
+    if let Some(mut facts) = world.get_resource_mut::<console::DumpFacts>() {
+        facts.0.remove("movie");
+    }
+    let (screening, stage) = match world.get_resource_mut::<Theatre>() {
+        Some(mut theatre) => {
+            theatre.real_ms = 0.0;
+            theatre.played.clear();
+            (theatre.screening.take(), theatre.stage.take())
+        }
+        None => (None, None),
+    };
+    fn despawn_quads(world: &mut World, mut quads: Quads) {
+        for entity in quads.entities.drain(..) {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
+        if let Some(mut meshes) = world.get_resource_mut::<Assets<Mesh>>() {
+            for mesh in quads.meshes.drain(..) {
+                meshes.remove(&mesh);
+            }
+        }
+        if let Some(mut materials) = world.get_resource_mut::<Assets<OdysseyMaterial>>() {
+            for material in quads.materials.drain(..) {
+                materials.remove(&material);
+            }
+        }
+    }
+    if let Some(mut screening) = screening {
+        despawn_quads(world, screening.quads);
+        if let Some(image) = screening.picture.take()
+            && let Some(mut images) = world.get_resource_mut::<Assets<Image>>()
+        {
+            images.remove(&image);
+        }
+        // Dropping `screening` stops the Bink decode thread and sound stream.
+    }
+    if let Some(stage) = stage {
+        despawn_quads(world, stage.backdrop);
+        if let Ok(entity) = world.get_entity_mut(stage.camera) {
+            entity.despawn();
+        }
+    }
+}
+
 fn sound_name(movie: &str) -> String {
     format!("movie/{movie}")
 }

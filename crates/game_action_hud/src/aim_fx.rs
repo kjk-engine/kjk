@@ -86,6 +86,7 @@ fn draw(
     (mut shots, doors): (ResMut<BlasterShots>, Res<PresentedDoors>),
 ) {
     let (Some(presented), Some(swap)) = (presented, swap) else {
+        *since = Since::default();
         return;
     };
     if since.generation != swap.generation {

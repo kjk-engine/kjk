@@ -27,12 +27,15 @@ enum HostInner<'a> {
     },
 }
 
-/// Outcome of requesting a Classic grenade throw from the host.
+/// Outcome of requesting a staged Classic item use or grenade throw from the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GrenadeThrowStatus {
-    /// Throw accepted and finite deduction reserved; stage `pending_grenade`.
+pub(crate) enum ItemUseStatus {
+    /// Action accepted and item availability confirmed; stage `pending_item`.
     Started,
-    /// Unpaused call, but the grenade item is already exhausted in this call.
+    /// Action completed immediately on a mock V7 host without staging `pending_item`.
+    #[cfg(feature = "mock-host")]
+    Applied,
+    /// Unpaused call, but the item is absent or exhausted in this call.
     Exhausted,
     /// Host rejected the command (for example while paused).
     Refused(i32),
@@ -465,8 +468,9 @@ impl<'a> Host<'a> {
         }
     }
 
-    /// Consumes a grenade item and starts its throw animation without spawning
+    /// Starts a grenade throw animation without deducting the item or spawning
     /// the ballistic projectile yet.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_grenade_throw(
         &mut self,
         actor: u32,
@@ -474,7 +478,9 @@ impl<'a> Host<'a> {
         item_id: u32,
         spell_row: u16,
         release_ms: u16,
-    ) -> GrenadeThrowStatus {
+        duration_ms: u16,
+        close: bool,
+    ) -> ItemUseStatus {
         #[cfg(feature = "mock-host")]
         let paused = match &self.inner {
             HostInner::Ecs(h) => h.is_paused(),
@@ -483,13 +489,19 @@ impl<'a> Host<'a> {
         #[cfg(not(feature = "mock-host"))]
         let paused = self.inner.is_paused();
         if paused {
-            return GrenadeThrowStatus::Refused(SIM_ERR_PAUSED_FORBIDDEN);
+            return ItemUseStatus::Refused(SIM_ERR_PAUSED_FORBIDDEN);
         }
         #[cfg(feature = "mock-host")]
         match &mut self.inner {
-            HostInner::Ecs(h) => {
-                h.start_grenade_throw(actor, target, item_id, spell_row, release_ms)
-            }
+            HostInner::Ecs(h) => h.start_grenade_throw(
+                actor,
+                target,
+                item_id,
+                spell_row,
+                release_ms,
+                duration_ms,
+                close,
+            ),
             HostInner::V7 { host, mod_index } => match host.emit_sim_cmd(
                 *mod_index,
                 ValidatedSimCmd::UseConsumable(mod_abi::sim_v7::SimCmdUseConsumable {
@@ -502,22 +514,30 @@ impl<'a> Host<'a> {
                     pad: 0,
                 }),
             ) {
-                Ok(()) => GrenadeThrowStatus::Started,
-                Err(code) => GrenadeThrowStatus::Refused(code),
+                Ok(()) => ItemUseStatus::Applied,
+                Err(code) => ItemUseStatus::Refused(code),
             },
         }
         #[cfg(not(feature = "mock-host"))]
-        self.inner
-            .start_grenade_throw(actor, target, item_id, spell_row, release_ms)
+        self.inner.start_grenade_throw(
+            actor,
+            target,
+            item_id,
+            spell_row,
+            release_ms,
+            duration_ms,
+            close,
+        )
     }
 
-    /// Spawns a ballistic thrown grenade projectile from `actor` toward
-    /// `target`, using `target_pos_m` when the target is absent.
+    /// Deducts one grenade and spawns its ballistic projectile from `actor`
+    /// toward `target`, using `target_pos_m` when the target is absent.
     pub fn lob_grenade(
         &mut self,
         actor: u32,
         target: u32,
         target_pos_m: [f32; 3],
+        item_id: u32,
         spell_row: u16,
     ) -> i32 {
         #[cfg(feature = "mock-host")]
@@ -532,13 +552,138 @@ impl<'a> Host<'a> {
         }
         #[cfg(feature = "mock-host")]
         let result = match &mut self.inner {
-            HostInner::Ecs(h) => h.lob_grenade(actor, target, target_pos_m, spell_row),
+            HostInner::Ecs(h) => h.lob_grenade(actor, target, target_pos_m, item_id, spell_row),
             HostInner::V7 { .. } => Ok(()),
         };
         #[cfg(not(feature = "mock-host"))]
         let result = self
             .inner
-            .lob_grenade(actor, target, target_pos_m, spell_row);
+            .lob_grenade(actor, target, target_pos_m, item_id, spell_row);
+        match result {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    }
+
+    /// Starts an animated consumable use without deducting the item or
+    /// applying its spell impact yet.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_item_use(
+        &mut self,
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        impact_ms: u16,
+        duration_ms: u16,
+    ) -> ItemUseStatus {
+        #[cfg(feature = "mock-host")]
+        let paused = match &self.inner {
+            HostInner::Ecs(h) => h.is_paused(),
+            HostInner::V7 { host, .. } => host.is_paused(),
+        };
+        #[cfg(not(feature = "mock-host"))]
+        let paused = self.inner.is_paused();
+        if paused {
+            return ItemUseStatus::Refused(SIM_ERR_PAUSED_FORBIDDEN);
+        }
+        #[cfg(feature = "mock-host")]
+        match &mut self.inner {
+            HostInner::Ecs(h) => {
+                h.start_item_use(actor, target, item_id, spell_row, impact_ms, duration_ms)
+            }
+            HostInner::V7 { host, mod_index } => match host.emit_sim_cmd(
+                *mod_index,
+                ValidatedSimCmd::UseConsumable(mod_abi::sim_v7::SimCmdUseConsumable {
+                    kind: mod_abi::sim_v7::sim_cmd::USE_CONSUMABLE,
+                    flags: 0,
+                    actor,
+                    target,
+                    item_id,
+                    spell_row,
+                    pad: 0,
+                }),
+            ) {
+                Ok(()) => ItemUseStatus::Applied,
+                Err(code) => ItemUseStatus::Refused(code),
+            },
+        }
+        #[cfg(not(feature = "mock-host"))]
+        self.inner
+            .start_item_use(actor, target, item_id, spell_row, impact_ms, duration_ms)
+    }
+
+    /// Deducts one consumable item and applies its spell impact script and
+    /// audio without starting a new animation exchange.
+    pub(crate) fn apply_item_use(
+        &mut self,
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        instant: bool,
+    ) -> i32 {
+        #[cfg(feature = "mock-host")]
+        let paused = match &self.inner {
+            HostInner::Ecs(h) => h.is_paused(),
+            HostInner::V7 { host, .. } => host.is_paused(),
+        };
+        #[cfg(not(feature = "mock-host"))]
+        let paused = self.inner.is_paused();
+        if paused {
+            return SIM_ERR_PAUSED_FORBIDDEN;
+        }
+        #[cfg(feature = "mock-host")]
+        let result = match &mut self.inner {
+            HostInner::Ecs(h) => h.apply_item_use(actor, target, item_id, spell_row, instant),
+            HostInner::V7 { host, mod_index } => {
+                if instant {
+                    host.emit_sim_cmd(
+                        *mod_index,
+                        ValidatedSimCmd::UseConsumable(mod_abi::sim_v7::SimCmdUseConsumable {
+                            kind: mod_abi::sim_v7::sim_cmd::USE_CONSUMABLE,
+                            flags: 0,
+                            actor,
+                            target,
+                            item_id,
+                            spell_row,
+                            pad: 0,
+                        }),
+                    )
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        #[cfg(not(feature = "mock-host"))]
+        let result = self
+            .inner
+            .apply_item_use(actor, target, item_id, spell_row, instant);
+        match result {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    }
+
+    /// Clears any active item-use or grenade-throw exchange started by `actor`.
+    pub(crate) fn cancel_item_exchange(&mut self, actor: u32) -> i32 {
+        #[cfg(feature = "mock-host")]
+        let paused = match &self.inner {
+            HostInner::Ecs(h) => h.is_paused(),
+            HostInner::V7 { host, .. } => host.is_paused(),
+        };
+        #[cfg(not(feature = "mock-host"))]
+        let paused = self.inner.is_paused();
+        if paused {
+            return SIM_ERR_PAUSED_FORBIDDEN;
+        }
+        #[cfg(feature = "mock-host")]
+        let result = match &mut self.inner {
+            HostInner::Ecs(h) => h.cancel_item_exchange(actor),
+            HostInner::V7 { .. } => Ok(()),
+        };
+        #[cfg(not(feature = "mock-host"))]
+        let result = self.inner.cancel_item_exchange(actor);
         match result {
             Ok(()) => 0,
             Err(code) => code,

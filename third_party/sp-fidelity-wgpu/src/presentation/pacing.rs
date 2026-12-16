@@ -24,9 +24,11 @@ impl Default for FramePacingTuning {
     }
 }
 
-/// AMD's ten-sample estimator. Exposed for the independent C++ oracle and for
-/// integrations supplying their own performance counter. `sample` is called
-/// after interpolation completes, never when CPU encoding starts.
+/// Ten-sample frame-pacing estimator adapted from AMD's `SimpleMovingAverage`
+/// and `interpolationThread` math, with a warm-start ramp from the first valid
+/// interval (`count >= 1`) so early post-reset frames are paced immediately
+/// instead of clumping for 10 frames. `sample` is called after interpolation
+/// completes, never when CPU encoding starts.
 pub struct FramePacing {
     frequency: i64,
     previous: i64,
@@ -48,11 +50,17 @@ impl FramePacing {
 
     /// Return the interval before *each* generated/real presentation, in ticks.
     pub fn sample(&mut self, completed: i64, reset: bool, tuning: FramePacingTuning) -> i64 {
-        let delta = (completed - self.previous) as f64 * f64::from(self.previous > 0);
+        if self.previous <= 0 || reset {
+            self.previous = completed;
+            self.count = 0;
+            self.index = 0;
+            return 0;
+        }
+        let delta = (completed - self.previous) as f64;
         self.previous = completed;
         // C++ converts the integer frequency to float and multiplies in float
         // before promoting the threshold to double. Preserve both roundings.
-        if delta > f64::from(self.frequency as f32 * 0.1f32) || reset {
+        if delta <= 0.0 || delta > f64::from(self.frequency as f32 * 0.1f32) {
             self.count = 0;
             self.index = 0;
         } else {
@@ -60,17 +68,22 @@ impl FramePacing {
             self.index = (self.index + 1) % 10;
             self.count = self.count.wrapping_add(1);
         }
-        let (average, variance) = if self.count < 10 {
+        let (average, variance) = if self.count == 0 {
             (0., 0.)
         } else {
-            let average = self.history.iter().sum::<f64>() / 10.;
-            let variance = (self
-                .history
-                .iter()
-                .map(|x| (x - average) * (x - average))
-                .sum::<f64>()
-                / 10.)
-                .sqrt();
+            let n = (self.count as usize).min(10);
+            let slice = &self.history[..n];
+            let average = slice.iter().sum::<f64>() / n as f64;
+            let variance = if n >= 2 {
+                (slice
+                    .iter()
+                    .map(|x| (x - average) * (x - average))
+                    .sum::<f64>()
+                    / n as f64)
+                    .sqrt()
+            } else {
+                0.
+            };
             (average, variance)
         };
         let margin = (self.frequency as f64 * (f64::from(tuning.safety_margin_ms) / 1000.)) as i64;

@@ -80,6 +80,24 @@ const CLOSING_FRAMES: u32 = 120;
 
 pub struct LootPlugin;
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<Outgoing>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Told>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Pending>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Given>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Closing>() {
+        r.0.clear();
+    }
+}
+
 impl Plugin for LootPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Outgoing>()

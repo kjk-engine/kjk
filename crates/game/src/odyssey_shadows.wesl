@@ -48,7 +48,7 @@ fn baked_sun_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<
     }
 @if(RAY_QUERIES) {
     if shadows.rays != 0u {
-        return ray_visibility(position, normal, direction, RAY_REACH, SUN_RAY_SOURCE, near, 0u, false);
+        return ray_visibility(position, normal, direction, RAY_REACH, SUN_RAY_SOURCE, near, 0u, false, 2u);
     }
 }
     return cone_visibility(position, direction, 100.0, SUN_SOURCE, near, 0u, false);
@@ -240,11 +240,11 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
         var at = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
         var count = 0u;
         for (var c = 0u; c < min(shadows.count, CASTERS); c++) {
-            let sphere = shadows.casters[min(c, CASTERS - 1u)].sphere;
+            let idx = min(c, CASTERS - 1u);
+            let sphere = shadows.casters[idx].sphere;
             let off = position - sphere.xyz;
             let apart2 = dot(off, off);
-            let tiles_z = shadows.casters[min(c, CASTERS - 1u)].tiles.z;
-            let floor_y = bitcast<f32>(tiles_z);
+            let floor_y = bitcast<f32>(shadows.casters[idx].tiles.z);
             let aloft = max((sphere.y - sphere.w) - floor_y, 0.0);
             let reach = sphere.w + SHADOW_REACH + min(aloft * 2.5, 14.0);
             if apart2 >= reach * reach
@@ -253,11 +253,11 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
             {
                 continue;
             }
-            if shadows.casters[min(c, CASTERS - 1u)].lights.w == owner {
+            if shadows.casters[idx].lights.w == owner {
                 continue;
             }
             if room < VIS_ROOMS
-                && (shadows.casters[min(c, CASTERS - 1u)].unseen[room / 32u] & (1u << (room % 32u))) != 0u
+                && (shadows.casters[idx].unseen[room / 32u] & (1u << (room % 32u))) != 0u
             {
                 continue;
             }
@@ -265,7 +265,7 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
             // and darkens surfaces within `CONTACT_REACH` of its sphere.
             // A point outside both leaves the caster out.
             let contact_reach = sphere.w + CONTACT_REACH;
-            if shadows.low != 0u && apart2 >= contact_reach * contact_reach && !in_tiles(position, caster_at(c)) {
+            if shadows.low != 0u && apart2 >= contact_reach * contact_reach && !in_tiles(position, shadows.casters[idx]) {
                 continue;
             }
             hold_nearest(&count, &at, &far, NEAR_CASTERS, c, apart2);
@@ -337,14 +337,17 @@ fn capsule_occlusion(position: vec3<f32>, direction: vec3<f32>, distance: f32, s
     let sin_b = min(radius * inv_gap, 1.0);
     let cos_a = clamp(ahead * inv_gap, -1.0, 1.0);
     let cos_b = sqrt(max(1.0 - sin_b * sin_b, 0.0));
+    let cos_sum = cos_b * cos_s - sin_b * sin_s;
     // Exact angular cull: `apart >= blocker + source` iff `cos(apart) <= cos(blocker + source)`.
-    if cos_a <= cos_b * cos_s - sin_b * sin_s {
+    if cos_a <= cos_sum {
         return 0.0;
     }
-    let blocker = asin(sin_b);
-    let apart = acos(cos_a);
-    let overlap = saturate((blocker + source - apart) / max(2.0 * min(blocker, source), 1e-6));
-    let covered = min(1.0, (blocker * blocker) / max(source * source, 1e-6));
+    // Exact inner boundary: `apart <= |blocker - source|` iff `cos(apart) >= cos(blocker - source)`.
+    // Interpolating in cosine space preserves exact penumbra start/end boundaries
+    // without `asin`/`acos` per capsule (producing a slightly firmer cosine-shaped mid-fade).
+    let cos_diff = cos_b * cos_s + sin_b * sin_s;
+    let overlap = saturate((cos_a - cos_sum) / max(cos_diff - cos_sum, 1e-6));
+    let covered = min(1.0, (sin_b * sin_b) / max(sin_s * sin_s, 1e-6));
     // A capsule only just in front of the surface, toward the light, hides
     // little, so it does not end at a hard line where it passes behind.
     let in_front = smoothstep(0.0, radius, ahead);
@@ -487,6 +490,10 @@ fn near_lights_mask(near: Near) -> u32 {
 // with no caster near. The surface faces `normal`, which is 0 for a mesh
 // without normals. Only a fight's ray reads it.
 fn light_visibility(index: u32, light: GpuLight, position: vec3<f32>, normal: vec3<f32>, near: Near) -> f32 {
+    return light_visibility_samples(index, light, position, normal, near, select(2u, 1u, light.kind.z == LIGHT_COMBAT));
+}
+
+fn light_visibility_samples(index: u32, light: GpuLight, position: vec3<f32>, normal: vec3<f32>, near: Near, ray_samples: u32) -> f32 {
     let fight = light.kind.z == LIGHT_COMBAT;
     var walls = false;
 @if(RAY_QUERIES) {
@@ -509,7 +516,7 @@ fn light_visibility(index: u32, light: GpuLight, position: vec3<f32>, normal: ve
     }
 @if(RAY_QUERIES) {
     if shadows.rays != 0u {
-        return ray_visibility(position, normal, to_light / distance, select(distance, RAY_REACH, sun), select(source, SUN_RAY_SOURCE, sun), near, 1u << index, fight);
+        return ray_visibility(position, normal, to_light / distance, select(distance, RAY_REACH, sun), select(source, SUN_RAY_SOURCE, sun), near, 1u << index, fight, ray_samples);
     }
 }
     return cone_visibility(position, to_light / distance, distance, source, near, 1u << index, fight);

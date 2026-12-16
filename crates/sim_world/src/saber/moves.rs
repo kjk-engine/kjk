@@ -820,6 +820,24 @@ impl Move {
         self.within(DUAL_SPIN_PROTECT as usize, A3_SPECIAL as usize + 1)
     }
 
+    /// A special move whose animation swings the blade through a target
+    /// several times (the katas, butterflies, spins and two-bladed jump
+    /// attacks).
+    #[inline]
+    pub fn several_swings(self) -> bool {
+        self.kata()
+            || matches!(
+                self,
+                BUTTERFLY_LEFT
+                    | BUTTERFLY_RIGHT
+                    | SPINATTACK
+                    | SPINATTACK_DUAL
+                    | JUMPATTACK_DUAL
+                    | JUMPATTACK_STAFF_LEFT
+                    | JUMPATTACK_STAFF_RIGHT
+            )
+    }
+
     /// A kata or a spin.
     #[inline]
     pub fn winds_up(self) -> bool {

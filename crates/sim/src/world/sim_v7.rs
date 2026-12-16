@@ -1245,11 +1245,16 @@ impl SimV7Host for WorldSimV7Host<'_> {
             return Some(math::length(math::sub(sb.pos_m, sa.pos_m)));
         }
         let obj = self.objects.get(&b)?;
-        let d_center = math::length(math::sub(obj.pos_m, sa.pos_m));
+        let soles_m = [
+            sa.pos_m[0],
+            sa.pos_m[1],
+            sa.pos_m[2] + rules::movement::body::SOLE_Z * UNIT,
+        ];
+        let d_center = math::length(math::sub(obj.pos_m, soles_m));
         let d_use = obj
             .facts
-            .nearest_use_point(sa.pos_m)
-            .map_or(d_center, |pt| math::length(math::sub(pt, sa.pos_m)));
+            .nearest_use_point(soles_m)
+            .map_or(d_center, |pt| math::length(math::sub(pt, soles_m)));
         Some(d_center.min(d_use))
     }
 
@@ -2395,13 +2400,19 @@ fn spawn_classic_grenade(
         math::scale(target_pos_m, 1.0 / UNIT)
     };
     let throw_rules = &book.grenades.throw;
+    let launched = &book.grenades.launched;
     let base = sim_world::muzzle(&caster_ps, throw_rules.muzzle);
     let dx = target_u[0] - base[0];
     let dy = target_u[1] - base[1];
     let dz = target_u[2] - base[2];
     let horiz = (dx * dx + dy * dy).sqrt();
+    let dist_m = (dx * dx + dy * dy + dz * dz).sqrt() * UNIT;
     let g = book.movement.air.gravity;
-    let flight_s = (horiz / (throw_rules.speed * 0.85).max(100.0)).clamp(0.20, 1.10);
+    let speed_mps = (launched.speed_per_log * collision::trig::ln(dist_m.max(1.0))
+        + launched.speed_base)
+        .max(1.0);
+    let max_flight_s = (book.grenades.flight.fuse_ms as f32 / 1000.0).max(0.20);
+    let flight_s = (dist_m / speed_mps).clamp(0.20, max_flight_s);
     let velocity = if horiz > 1.0 {
         [
             dx / flight_s,
@@ -2604,6 +2615,8 @@ fn push_consumable_exchange(
     spell_row: u16,
     is_grenade: bool,
     hit_ms: u16,
+    duration_ms: u16,
+    flags: u16,
     now: u64,
     tick: u64,
 ) {
@@ -2634,8 +2647,8 @@ fn push_consumable_exchange(
             start_tick: tick,
             start_ms: now,
             hit_ms,
-            duration_ms: DEFAULT_EXCHANGE_DURATION_MS as u16,
-            flags: 0,
+            duration_ms,
+            flags,
             bolt_style: 0,
             bolt_color: 0,
         });
@@ -2650,6 +2663,8 @@ fn exec_start_grenade_throw(
     item_id: u32,
     spell_row: u16,
     release_ms: u16,
+    duration_ms: u16,
+    close: bool,
     now: u64,
 ) {
     let Some(&actor_ent) = actors.get(&actor) else {
@@ -2661,10 +2676,7 @@ fn exec_start_grenade_throw(
     {
         return;
     }
-    let Some(spell_row) = deduct_consumable_item(world, actor, item_id, false, spell_row) else {
-        return;
-    };
-    if spell_row == 0 {
+    if classic_grenade_deduction_limit(world, item_id, spell_row).is_none() {
         return;
     }
     let tick = world.resource::<Clock>().tick;
@@ -2673,17 +2685,36 @@ fn exec_start_grenade_throw(
     if let Some(mut f) = world.entity_mut(actor_ent).get_mut::<Fighting>() {
         f.0.combat_until = f.0.combat_until.max(now + crate::combat::COMBAT_MS);
     }
+    let flags = if close {
+        super::ground_nav::EXCHANGE_FLAG_CLOSE_THROW
+    } else {
+        0
+    };
     push_consumable_exchange(
-        world, actors, actor, actor_ent, target, target_id, spell_row, true, release_ms, now, tick,
+        world,
+        actors,
+        actor,
+        actor_ent,
+        target,
+        target_id,
+        spell_row,
+        true,
+        release_ms,
+        duration_ms,
+        flags,
+        now,
+        tick,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_lob_grenade(
     world: &mut World,
     actors: &BTreeMap<u32, Entity>,
     actor: u32,
     target: u32,
     target_pos_m: [f32; 3],
+    item_id: u32,
     spell_row: u16,
     now: u64,
 ) {
@@ -2694,6 +2725,12 @@ fn exec_lob_grenade(
         f.0.alive() && !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some())
     });
     if !can_throw {
+        return;
+    }
+    let Some(spell_row) = deduct_consumable_item(world, actor, item_id, false, spell_row) else {
+        return;
+    };
+    if spell_row == 0 {
         return;
     }
     let target_id = if target == NO_ID { actor } else { target };
@@ -2709,6 +2746,117 @@ fn exec_lob_grenade(
         now,
         &book,
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_start_item_use(
+    world: &mut World,
+    actors: &BTreeMap<u32, Entity>,
+    actor: u32,
+    target: u32,
+    item_id: u32,
+    spell_row: u16,
+    impact_ms: u16,
+    duration_ms: u16,
+    now: u64,
+) {
+    let Some(&actor_ent) = actors.get(&actor) else {
+        return;
+    };
+    if !world
+        .get::<Fighting>(actor_ent)
+        .is_some_and(|f| f.0.alive())
+    {
+        return;
+    }
+    if classic_grenade_deduction_limit(world, item_id, spell_row).is_none() {
+        return;
+    }
+    let tick = world.resource::<Clock>().tick;
+    let target_id = if target == NO_ID { actor } else { target };
+    face_consumable_target(world, actors, actor, actor_ent, target_id);
+    push_consumable_exchange(
+        world,
+        actors,
+        actor,
+        actor_ent,
+        target,
+        target_id,
+        spell_row,
+        false,
+        impact_ms,
+        duration_ms,
+        0,
+        now,
+        tick,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_apply_item_use(
+    world: &mut World,
+    actors: &BTreeMap<u32, Entity>,
+    actor: u32,
+    target: u32,
+    item_id: u32,
+    spell_row: u16,
+    instant: bool,
+    now: u64,
+) {
+    let Some(&actor_ent) = actors.get(&actor) else {
+        return;
+    };
+    let can_use = world.get::<Fighting>(actor_ent).is_some_and(|f| {
+        f.0.alive()
+            && (instant
+                || !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some()))
+    });
+    if !can_use {
+        return;
+    }
+    let Some(spell_row) = deduct_consumable_item(world, actor, item_id, false, spell_row) else {
+        return;
+    };
+    if spell_row == 0 {
+        return;
+    }
+    let target_id = if target == NO_ID { actor } else { target };
+    let at = actors
+        .get(&target_id)
+        .and_then(|&e| world.get::<Player>(e))
+        .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
+    if let Some(mut f) = world.entity_mut(actor_ent).get_mut::<Fighting>() {
+        let stamp = if f.0.pack.last.0 == spell_row && f.0.pack.last.1 >= now {
+            f.0.pack.last.1.saturating_add(1)
+        } else {
+            now.max(1)
+        };
+        f.0.pack.last = (spell_row, stamp);
+    }
+    world.resource_mut::<super::scripts::Casts>().0.push(Cast {
+        caster: ObjectId(actor),
+        row: spell_row,
+        target: ObjectId(target_id),
+        at,
+        caught: vec![ObjectId(target_id)],
+        rolled: Vec::new(),
+        from_item: true,
+        area_effect: None,
+    });
+}
+
+fn exec_cancel_item_exchange(world: &mut World, actor: u32) {
+    world
+        .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
+        .entries
+        .retain(|e| {
+            !(e.attacker == SimId(actor)
+                && matches!(
+                    e.kind,
+                    super::ground_nav::CombatExchangeKind::ItemUse
+                        | super::ground_nav::CombatExchangeKind::GrenadeThrow
+                ))
+        });
 }
 
 fn exec_use_consumable(
@@ -2781,6 +2929,8 @@ fn exec_use_consumable(
             spell_row,
             is_grenade,
             if is_grenade { 0 } else { HALF_ROUND_MS },
+            DEFAULT_EXCHANGE_DURATION_MS as u16,
+            0,
             now,
             tick,
         );
@@ -2802,7 +2952,6 @@ fn exec_set_nav_goal(
     {
         return;
     }
-    let mut is_door_object = false;
     let mut is_object_target = false;
     let point = if c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID {
         if let Some(&tgt_ent) = actors.get(&c.target) {
@@ -2810,7 +2959,6 @@ fn exec_set_nav_goal(
                 p.0.origin
             } else if let Some(facts) = world.get::<Object>(tgt_ent).and_then(|o| o.facts.clone()) {
                 is_object_target = true;
-                is_door_object = facts.kind == crate::module::ObjectKind::Door;
                 let att_pos_m = world
                     .get::<Player>(actor_ent)
                     .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
@@ -2828,16 +2976,11 @@ fn exec_set_nav_goal(
         }
         math::scale(c.point_m, 1.0 / UNIT)
     };
-    let mut range_m = if c.range_m.is_finite() {
+    let range_m = if c.range_m.is_finite() {
         c.range_m.clamp(0.1, 100.0)
     } else {
         1.5
     };
-    // For melee approaches to a door's walkable action point, stop near the
-    // action point rather than a full melee reach away from it.
-    if is_door_object && range_m <= 2.5 {
-        range_m = range_m.min(0.8);
-    }
     let range = range_m / UNIT;
     let run = c.flags & nav_flags::RUN != 0;
     let target =
@@ -3954,6 +4097,8 @@ fn classic_exec_script_cmd(
             item_id,
             spell_row,
             release_ms,
+            duration_ms,
+            close,
         } => {
             exec_start_grenade_throw(
                 world,
@@ -3963,6 +4108,8 @@ fn classic_exec_script_cmd(
                 item_id,
                 spell_row,
                 release_ms,
+                duration_ms,
+                close,
                 now,
             );
         }
@@ -3970,6 +4117,7 @@ fn classic_exec_script_cmd(
             actor,
             target,
             target_pos_m,
+            item_id,
             spell_row,
         } => {
             exec_lob_grenade(
@@ -3978,9 +4126,51 @@ fn classic_exec_script_cmd(
                 actor,
                 target,
                 target_pos_m,
+                item_id,
                 spell_row,
                 now,
             );
+        }
+        ClassicScriptCmd::StartItemUse {
+            actor,
+            target,
+            item_id,
+            spell_row,
+            impact_ms,
+            duration_ms,
+        } => {
+            exec_start_item_use(
+                world,
+                actors_by_id,
+                actor,
+                target,
+                item_id,
+                spell_row,
+                impact_ms,
+                duration_ms,
+                now,
+            );
+        }
+        ClassicScriptCmd::ApplyItemUse {
+            actor,
+            target,
+            item_id,
+            spell_row,
+            instant,
+        } => {
+            exec_apply_item_use(
+                world,
+                actors_by_id,
+                actor,
+                target,
+                item_id,
+                spell_row,
+                instant,
+                now,
+            );
+        }
+        ClassicScriptCmd::CancelItemExchange { actor } => {
+            exec_cancel_item_exchange(world, actor);
         }
         ClassicScriptCmd::LayMine(c) => {
             exec_lay_mine(world, actors_by_id, c, now);

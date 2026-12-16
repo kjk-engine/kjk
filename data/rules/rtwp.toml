@@ -101,6 +101,17 @@ detail = "Clearing a stalled navigation flag lets the round clock issue a fresh 
 source = "Classic combat navigation watchdog"
 see = "combat_rtwp::queue::follow_nav"
 
+[rounds.object_melee_standing_extra_m]
+name = "Standing Melee Reach Margin for Objects"
+type = "f32"
+value = 0.5
+unit = "m"
+range = [0.0, 2.0]
+summary = "A character standing still can make a melee attack against a door or placeable up to {rtwp.rounds.object_melee_standing_extra_m:bare} meters farther than its approach range."
+detail = "KOTOR checks MaxAttackRange as DesiredAttackRange plus 0.5 meters before ordering an approach walk, while an approaching character walks to DesiredAttackRange."
+source = "KOTOR 1 executable (CSWSCreature::MaxAttackRange and AIActionPhysicalAttacks)"
+see = "combat_rtwp::rounds::attack_round"
+
 [pauses]
 title = "Automatic Pauses and Targeting"
 summary = "Classic combat watches for nearby enemies within {rtwp.pauses.enemy_sighted_pause_m:bare} meters and re-acquires targets within {rtwp.pauses.enemy_sighted_m:bare} meters."
@@ -748,3 +759,91 @@ summary = "The free inventory item used during combat refreshes every {rtwp.part
 detail = "Each character may use one item from the inventory screen per round without spending its combat round."
 source = "KOTOR and KOTOR 2 one free inventory item per combat round (3.0 seconds)"
 see = "combat_rtwp::Rules::free_item_cooldown_ms"
+
+[party.item_inject_impact_ms]
+name = "Consumable Use Impact Delay"
+type = "u64"
+value = 750
+unit = "ms"
+range = [0, 10000]
+summary = "Medpacs, antidotes, stims, droid repair kits, and squad recovery stims used from the action bar apply their effect {rtwp.party.item_inject_impact_ms:s} after the animation starts."
+detail = "If the user dies, is incapacitated, or cancels the action by moving before this threshold, the item is not consumed and its effect does not apply."
+source = "KOTOR 1 CSWSCreature::AIActionItemCastSpell threshold for medical, adrenaline, droid repair, and squad recovery items (750 ms)"
+see = "combat_rtwp::Rules::item_inject_impact_ms"
+
+[party.item_inject_duration_ms]
+name = "Consumable Use Animation Length"
+type = "u64"
+value = 1500
+unit = "ms"
+range = [100, 10000]
+summary = "The Classic action-bar item use animation for medpacs, stims, droid repair kits, squad recovery stims, and grenades runs for {rtwp.party.item_inject_duration_ms:s}."
+detail = "The character finishes playing the animation after the effect or grenade release threshold."
+source = "KOTOR 1 CSWSCreature::AIActionItemCastSpell duration for medical, adrenaline, droid repair, squad recovery, and grenade items (1500 ms)"
+see = "combat_rtwp::Rules::item_inject_duration_ms"
+
+[party.item_shield_impact_ms]
+name = "Energy Shield Activation Delay"
+type = "u64"
+value = 600
+unit = "ms"
+range = [0, 10000]
+summary = "Energy shields activated from the action bar take effect {rtwp.party.item_shield_impact_ms:s} after the activation animation starts."
+detail = "If the user is stopped before this threshold, the shield charge is not consumed."
+source = "KOTOR 1 CSWSCreature::AIActionItemCastSpell threshold for forearm energy shields (600 ms)"
+see = "combat_rtwp::Rules::item_shield_impact_ms"
+
+[party.item_shield_duration_ms]
+name = "Energy Shield Animation Length"
+type = "u64"
+value = 1000
+unit = "ms"
+range = [100, 10000]
+summary = "The Classic energy shield activation animation runs for {rtwp.party.item_shield_duration_ms:s}."
+detail = "Energy shields play the activate clip for one second before returning to the ready stance."
+source = "KOTOR 1 CSWSCreature::AIActionItemCastSpell duration for forearm energy shields (1000 ms)"
+see = "combat_rtwp::Rules::item_shield_duration_ms"
+
+[party.grenade_far_release_ms]
+name = "Long Grenade Throw Release Delay"
+type = "u64"
+value = 800
+unit = "ms"
+range = [0, 10000]
+summary = "A grenade thrown at a target at least {rtwp.party.grenade_near_range_m:bare} meters away leaves the hand {rtwp.party.grenade_far_release_ms:s} after the throw animation begins."
+detail = "The grenade is deducted from inventory and spawned as a ballistic projectile at this threshold."
+source = "KOTOR 1 CSWSCreature::AIActionItemCastSpell release threshold for throwgren (800 ms)"
+see = "combat_rtwp::Rules::grenade_far_release_ms"
+
+[party.grenade_near_release_ms]
+name = "Short Grenade Throw Release Delay"
+type = "u64"
+value = 700
+unit = "ms"
+range = [0, 10000]
+summary = "A grenade thrown at a target closer than {rtwp.party.grenade_near_range_m:bare} meters leaves the hand {rtwp.party.grenade_near_release_ms:s} after the close throw animation begins."
+detail = "Targets closer than the near-range threshold use the shorter throwgren1 clip and release earlier."
+source = "KOTOR 1 CSWSCreature::AIActionItemCastSpell release threshold for throwgren1 (700 ms)"
+see = "combat_rtwp::Rules::grenade_near_release_ms"
+
+[party.grenade_near_range_m]
+name = "Short Grenade Throw Distance"
+type = "f32"
+value = 10.0
+unit = "m"
+range = [0.0, 50.0]
+summary = "Grenade throws aimed at targets closer than {rtwp.party.grenade_near_range_m:bare} meters play the close throw animation."
+detail = "Throws at or beyond this distance play the long throw animation."
+source = "KOTOR 1 CSWSCreature::AIActionItemCastSpell near-throw distance cutoff (10.0 meters)"
+see = "combat_rtwp::Rules::grenade_near_range_cm"
+
+[party.grenade_range_m]
+name = "Grenade Throw Range"
+type = "f32"
+value = 28.0
+unit = "m"
+range = [1.0, 100.0]
+summary = "A character walks within {rtwp.party.grenade_range_m:bare} meters with line of sight before throwing a grenade."
+detail = "This matches the long spell range row used by every grenade in spells.2da."
+source = "KOTOR 1 spells.2da range L and ranges.2da long range (28.0 meters)"
+see = "combat_rtwp::Rules::grenade_range_cm"

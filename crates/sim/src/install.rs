@@ -810,11 +810,14 @@ pub(crate) fn assemble(
             missile: None,
         });
     }
-    // A seat playing a creature (`world::switch`): that creature, the
-    // scripts' PC, arrives where its seat's player does, and the seat's own
-    // benched character stands in the creature's place: TSL's Atton, played
-    // from the cantina back to the Ebon Hawk, stands on the waypoint whose
-    // trigger asks whether the PC entered it (`k_301_attonwarn2`).
+    // A seat playing a creature (`world::switch`), or Seat 0 leading through
+    // a companion (`world::lent`): that creature, the scripts' PC, arrives
+    // where its seat's player does, and the seat's own character stands in
+    // the creature's place: TSL's Atton, played from the cantina back to the
+    // Ebon Hawk, stands on the waypoint whose trigger asks whether the PC
+    // entered it (`k_301_attonwarn2`), and Bastila leading out of the Jedi
+    // Enclave arrives on the courtyard waypoint rather than behind it in the
+    // open doorway back inside.
     let driven: Vec<(usize, usize)> = entities
         .iter()
         .enumerate()
@@ -824,6 +827,12 @@ pub(crate) fn assemble(
                 .position(|other| {
                     matches!(other.kind, Kind::Object(..))
                         && other.fighter.and_then(|f| f.mind.driver) == Some(seat)
+                })
+                .or_else(|| {
+                    let leader = lent.filter(|_| seat == Seat(0))?;
+                    entities.iter().position(|other| {
+                        matches!(other.kind, Kind::Object(..)) && other.id == leader
+                    })
                 })
                 .map(|creature| (at, creature)),
             _ => None,
@@ -847,16 +856,21 @@ pub(crate) fn assemble(
     }
     // Arriving inside a trigger that leads out, or in an open door's
     // doorway, is not entering it (no bounce back): for each seat's player,
-    // and the companion a guest drives as its seat (`world::drivers`). Any
-    // other trigger the party arrives in is entered, as reone's first move
-    // in it enters it (TSL's Peragus wakes the Exile so: its `Awaken`
-    // trigger lies on the module's entry, in the kolto tank).
+    // the companion a guest drives as its seat (`world::drivers`), and the
+    // companion Seat 0 leads through (`world::lent`). Any other trigger the
+    // party arrives in is entered, as reone's first move in it enters it
+    // (TSL's Peragus wakes the Exile so: its `Awaken` trigger lies on the
+    // module's entry, in the kolto tank).
     let seats: Vec<(u64, MotionState)> = entities
         .iter()
         .filter_map(|entity| {
             let seat = match entity.kind {
                 Kind::Avatar(seat) => seat,
-                _ => entity.fighter?.mind.driver?,
+                _ => entity
+                    .fighter?
+                    .mind
+                    .driver
+                    .or_else(|| lent.filter(|id| *id == entity.id).map(|_| Seat(0)))?,
             };
             Some((crate::party::bit(seat), entity.player?))
         })
@@ -1141,6 +1155,9 @@ pub(crate) fn anew(
         .iter()
         .filter_map(|&index| {
             let object = instances.get(index)?;
+            if level.skips_creatures() && object.kind == ObjectKind::Creature {
+                return None;
+            }
             let id = SimId(*next_id);
             *next_id += 1;
             Some(placed(id, index, object))

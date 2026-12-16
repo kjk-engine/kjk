@@ -421,10 +421,108 @@ impl Transition {
 /// Coordinates a zero-stutter, single-frame-capture campaign switch on the
 /// main menu (`waiting` -> GPU snapshot -> `captured` -> swap + `active` wipe).
 #[derive(Resource, Default)]
-struct CampaignSwitch {
+pub(crate) struct CampaignSwitch {
     waiting: Option<vfs::Game>,
     captured: Option<vfs::Game>,
     active: Option<Transition>,
+}
+
+impl CampaignSwitch {
+    pub(crate) fn busy(&self) -> bool {
+        self.waiting.is_some() || self.captured.is_some() || self.active.is_some()
+    }
+}
+
+/// Resets play-scoped UI state and re-opens the main menu (and an optional
+/// disconnect/error message over it) when returning to the main menu in-process.
+pub(crate) fn return_to_menu(world: &mut World, notice: Option<String>) {
+    if let Some(mut intents) = world.get_resource_mut::<UiIntents>() {
+        intents.0.clear();
+    }
+    if let Some(mut switch) = world.get_resource_mut::<CampaignSwitch>() {
+        *switch = CampaignSwitch::default();
+    }
+    if let Some(mut kotor) = world.get_resource_mut::<KotorHud>() {
+        kotor.0 = false;
+    }
+    if let Some(mut open) = world.get_resource_mut::<UiOpen>() {
+        open.0 = true;
+    }
+    if let Some(mut drawn) = world.get_resource_mut::<Drawn>() {
+        drawn.fresh = REDRAWN;
+    }
+    {
+        let mut composites = world.query::<&mut UiComposite>();
+        for mut composite in composites.iter_mut(world) {
+            composite.keep_world = false;
+            composite.show_still = false;
+            composite.docked = false;
+            composite.capture = false;
+            composite.progress = -1.0;
+        }
+    }
+    if let Some(mut ui) = world.get_resource_mut::<Ui>() {
+        let ui = &mut *ui;
+        if let Some(assets) = ui.assets.as_mut() {
+            assets.leave_module();
+        }
+        let prev = std::mem::take(&mut ui.vm);
+        ui.vm = ViewModel {
+            settings: prev.settings,
+            movie_duels: prev.movie_duels,
+            movie_duels_incomplete: prev.movie_duels_incomplete,
+            keys: prev.keys,
+            pad_keys: prev.pad_keys,
+            pad_names: prev.pad_names,
+            pad_kind: prev.pad_kind,
+            pad_playing: prev.pad_playing,
+            displays: prev.displays,
+            antialias: prev.antialias,
+            ultra_shadows: prev.ultra_shadows,
+            baked_lighting: crate::lighting_bakes::offered(),
+            fsr_failed: prev.fsr_failed,
+            frame_gen_available: prev.frame_gen_available,
+            frame_gen_failed: prev.frame_gen_failed,
+            graphics_reverted: prev.graphics_reverted,
+            saves: prev.saves,
+            catalogue: prev.catalogue,
+            new_game: prev.new_game,
+            campaigns: prev.campaigns,
+            credits: prev.credits,
+            combat: prev.combat,
+            session: ui::vm::SessionView {
+                version: prev.session.version,
+                campaign: ui.assets.as_ref().map(|a| a.game).or(prev.session.campaign),
+                ..ui::vm::SessionView::default()
+            },
+            ..ViewModel::default()
+        };
+        ui.layers.clear();
+        ui.layer_roles.clear();
+        ui.scripted.clear();
+        ui.scripted_hold = None;
+        ui.scripted_turn = 0.0;
+        ui.over = ui::over_play::OverPlay::default();
+        ui.datapad_up = None;
+        ui.datapad_read = None;
+        ui.hotkeys.clear();
+        ui.float_pointer = None;
+        ui.floating = Floating::default();
+        ui.summary_ok = None;
+        ui.summary_hover = false;
+        ui.summary_closed = false;
+        ui.hud_hidden = false;
+        ui.photo = None;
+        ui.saves_for = None;
+        ui.pressed = false;
+        ui.stack.veil_world = false;
+        ui.stack.clear();
+        ui.stack.open("main_menu", &ui.vm);
+        if let Some(notice) = notice {
+            ui.vm.session.error = Some(notice);
+            ui.stack.open("message", &ui.vm);
+        }
+    }
 }
 
 /// The GPU side: the camera, each run's entity and mesh, and the images
@@ -735,13 +833,15 @@ fn host_composite(
         Option<&RenderTarget>,
         Option<&UiComposite>,
         Has<CompositeHost>,
+        Has<crate::warmup::PrewarmCamera>,
+        Has<crate::warmup::MenuPrewarmCamera>,
     )>,
     shown: Query<(&RenderLayers, &InheritedVisibility), With<Mesh3d>>,
 ) {
     let Some(ui) = drawn.camera else {
         return;
     };
-    let Ok((_, camera, layers, target, Some(composite), _)) = cameras.get(ui) else {
+    let Ok((_, camera, layers, target, Some(composite), _, _, _)) = cameras.get(ui) else {
         return;
     };
     let (order, target, composite) = (camera.order, target.cloned(), composite.clone());
@@ -753,8 +853,10 @@ fn host_composite(
         .then(|| {
             cameras
                 .iter()
-                .filter(|(entity, camera, _, at, ..)| {
+                .filter(|(entity, camera, _, at, _, _, prewarm, menu_prewarm)| {
                     *entity != ui
+                        && !prewarm
+                        && !menu_prewarm
                         && camera.is_active
                         && camera.order < order
                         && same_target(*at, target.as_ref())
@@ -763,7 +865,7 @@ fn host_composite(
                 .map(|(entity, ..)| entity)
         })
         .flatten();
-    for (entity, mut camera, _, _, held, hosting) in &mut cameras {
+    for (entity, mut camera, _, _, held, hosting, _, _) in &mut cameras {
         if entity == ui {
             let active = host.is_none();
             if camera.is_active != active {
@@ -2399,7 +2501,13 @@ fn rest_scene(
     mut shot: Option<ResMut<crate::save_shot::SaveShot>>,
     windows: Query<(), With<bevy::window::PrimaryWindow>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
-    mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
+    mut cameras: Query<
+        &mut Camera,
+        (
+            crate::lifecycle_view::SceneCamera,
+            Without<crate::warmup::MenuPrewarmCamera>,
+        ),
+    >,
     mut composites: Query<&mut crate::ui_composite::UiComposite>,
     measuring: Option<Res<crate::graphics_guard::Measuring>>,
     mut rest: Local<WorldRest>,

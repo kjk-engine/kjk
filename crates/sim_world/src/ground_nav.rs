@@ -32,6 +32,9 @@ pub const MAX_MOD_FACING_GOALS: usize = MAX_MOD_NAV_GOALS;
 /// Bit flag on [`CombatExchange::flags`] marking a deflected blaster bolt.
 pub const EXCHANGE_FLAG_DEFLECTED: u16 = 1 << 3;
 
+/// Bit flag on [`CombatExchange::flags`] marking a close-range grenade throw (`throwgren1`).
+pub const EXCHANGE_FLAG_CLOSE_THROW: u16 = 1 << 8;
+
 /// Semantic kind of a paired combat choreography exchange replicated to views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]

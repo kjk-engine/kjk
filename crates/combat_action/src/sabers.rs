@@ -761,17 +761,19 @@ impl Step<'_> {
             .find(victim)
             .map_or(self.own_rules(at), |d| self.pair_rules(at, d));
         if confirms.blade_exchange() {
-            self.confirmed(at, victim);
+            self.confirmed(at, victim, blow.swung);
         }
     }
 
     /// MDA's hit-confirm (`docs/SABER-RULES.md` 4.7): a blow that lands
     /// halves its striker's weapon timer (at least `hits::CONFIRM_LEAST`),
-    /// and one on a foe winding up a swing cancels it.
-    fn confirmed(&mut self, at: usize, victim: SimId) {
+    /// and one on a foe winding up a swing cancels it. Special moves
+    /// (katas, spins, butterflies, jumps) keep their full weapon timer so
+    /// landing an early hit does not cancel the rest of the move.
+    fn confirmed(&mut self, at: usize, victim: SimId, swung: Move) {
         let hits = &self.book.duel.hits;
         let striker = &mut self.men[at].f;
-        if striker.weapon_wait_ms > 0 {
+        if striker.weapon_wait_ms > 0 && !swung.special() && !striker.saber.current_move.special() {
             let halved = (striker.weapon_wait_ms as f32 * hits.confirm) as i32;
             striker.weapon_wait_ms = halved.max(hits.confirm_least);
         }
@@ -1276,7 +1278,7 @@ impl Step<'_> {
     /// swing keeps the verdict (`Swing::verdict`).
     fn turned(&mut self, a: usize, d: usize, point: Vec3) -> bool {
         let victim = self.men[d].id;
-        if let Some(turned) = self.men[a].f.swing.verdict(victim) {
+        if let Some(turned) = self.men[a].f.swing.verdict_at(victim, self.now) {
             return turned;
         }
         let turned = self.misses(a, d);

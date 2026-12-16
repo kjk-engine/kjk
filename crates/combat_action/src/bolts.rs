@@ -72,6 +72,9 @@ pub fn fly(
     mut bolts: Query<(Entity, &Id, &mut Bolt)>,
     mut commands: Commands,
 ) {
+    if bolts.is_empty() {
+        return;
+    }
     let rulebook = &rulebook.0;
     let now = clock.time_ms;
     let authority = clock.reason != StepReason::Predict;

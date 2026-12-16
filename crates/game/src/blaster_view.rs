@@ -304,6 +304,16 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     });
 }
 
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<BlasterView>();
+    if let Some(mut r) = world.get_resource_mut::<BlasterShots>() {
+        *r = BlasterShots::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ShotLights>() {
+        *r = ShotLights::default();
+    }
+}
+
 pub struct BlasterViewPlugin;
 
 impl Plugin for BlasterViewPlugin {
