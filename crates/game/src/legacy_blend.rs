@@ -70,7 +70,7 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, RenderApp, RenderStartup};
-use bevy::shader::ShaderDefVal;
+use bevy::shader::{ShaderCacheError, ShaderDefVal};
 
 use crate::effects_quality::HalfFrame;
 
@@ -438,6 +438,20 @@ struct Variants {
     half_passes: HashMap<TextureFormat, crate::effects_quality::LegacyPasses>,
 }
 
+/// The error of a copy that failed for good, which is then forgotten. A
+/// copy whose new version failed after a shader edit keeps drawing its last
+/// version (`CachedPipeline::kept`), so it is not forgotten, and neither is
+/// a link that an edit overtook, which the cache tries again at once. Only a
+/// shader edit keeps a pipeline or overtakes a link, so a player's build
+/// never has either.
+fn failed(cache: &PipelineCache, id: CachedRenderPipelineId) -> Option<&ShaderCacheError> {
+    match cache.get_render_pipeline_state(id) {
+        CachedPipelineState::Err(ShaderCacheError::LinkOvertaken) => None,
+        CachedPipelineState::Err(err) if cache.get_render_pipeline(id).is_none() => Some(err),
+        _ => None,
+    }
+}
+
 impl Variants {
     fn mrt(
         &mut self,
@@ -447,13 +461,8 @@ impl Variants {
         if let Some(cached) = self.mrt.get_mut(&id) {
             // A two-target copy that failed to compile is forgotten here, so its
             // items fall back to their original pipeline instead of staying hidden.
-            // A copy whose new version failed after a shader edit keeps
-            // drawing its last version (`CachedPipeline::kept`), so it is kept.
-            // Only a shader edit keeps a pipeline, so a player's build never
-            // has one.
             if let Some((mrt_id, _)) = *cached
-                && let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(mrt_id)
-                && cache.get_render_pipeline(mrt_id).is_none()
+                && let Some(err) = failed(cache, mrt_id)
             {
                 error!("legacy blend pipeline failed, drawing its items unblended: {err}");
                 *cached = None;
@@ -490,7 +499,7 @@ impl Variants {
                 .map(|copy| cache.queue_render_pipeline(copy))
         });
         let half = half?;
-        if let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(half) {
+        if let Some(err) = failed(cache, half) {
             error!("half-size legacy particle pipeline failed, drawing them full size: {err}");
             self.half.insert(id, None);
             return None;
