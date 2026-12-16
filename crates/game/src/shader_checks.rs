@@ -390,8 +390,9 @@ impl Watch {
                     !event.kind.is_access()
                         && (event.paths.is_empty()
                             || event.paths.iter().any(|path| {
-                                path.extension()
-                                    .is_some_and(|extension| extension == "wesl" || extension == "wgsl")
+                                path.extension().is_some_and(|extension| {
+                                    extension == "wesl" || extension == "wgsl"
+                                })
                             }))
                 }
             };
