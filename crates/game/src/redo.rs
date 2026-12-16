@@ -172,6 +172,11 @@ struct Running {
     numbers: Vec<u32>,
     started: Instant,
     stage: Stage,
+    /// The rooms' ray tracing structures' build it waited for, by its
+    /// number since the run started, and how many frames it waited after
+    /// the spawn (`ray_structures::room_builds`). None when the rays are
+    /// not traced.
+    waited: Option<(u64, u32)>,
 }
 
 /// What became of a redo.
@@ -184,6 +189,9 @@ pub struct Outcome {
     pub ms: u64,
     /// Why it did not run, or what it waited for in vain.
     pub error: Option<String>,
+    /// The rooms' ray tracing structures' build it waited for, and the
+    /// frames it waited after the spawn, when the rays are traced.
+    pub waited: Option<(u64, u32)>,
 }
 
 /// The redos asked, running and finished.
@@ -247,6 +255,7 @@ impl Redos {
                 "n": outcome.number,
                 "ms": outcome.ms,
                 "error": outcome.error,
+                "rays": outcome.waited.map(|(build, frames)| serde_json::json!({"build": build, "frames": frames})),
             })).collect::<Vec<_>>(),
         })
     }
@@ -255,9 +264,13 @@ impl Redos {
         let ms = running.started.elapsed().as_millis() as u64;
         for &number in &running.numbers {
             *self.finished.entry(running.kind).or_insert(0) += 1;
-            match &error {
-                None => info!("redo {} {number} took {ms} ms", running.kind.name()),
-                Some(why) => warn!(
+            match (&error, running.waited) {
+                (None, Some((build, frames))) => info!(
+                    "redo {} {number} took {ms} ms, with the rooms' ray tracing structures built again (build {build}, {frames} frames after the spawn)",
+                    running.kind.name()
+                ),
+                (None, None) => info!("redo {} {number} took {ms} ms", running.kind.name()),
+                (Some(why), _) => warn!(
                     "redo {} {number} ended after {ms} ms: {why}",
                     running.kind.name()
                 ),
@@ -267,6 +280,7 @@ impl Redos {
                 number,
                 ms,
                 error: error.clone(),
+                waited: running.waited,
             });
         }
         while self.last.len() > KEPT {
@@ -299,6 +313,7 @@ fn start(
                     kind,
                     numbers: vec![number],
                     started: Instant::now(),
+                    waited: None,
                     stage: Stage::Spawn {
                         spawns: crate::scene::spawns(),
                     },
@@ -311,6 +326,7 @@ fn start(
                     kind,
                     numbers: vec![number],
                     started: Instant::now(),
+                    waited: None,
                     stage: Stage::Upload { frames: 0 },
                 };
                 let job = (scene.as_deref())
@@ -333,6 +349,7 @@ fn start(
                     kind,
                     numbers: vec![number],
                     started: Instant::now(),
+                    waited: None,
                     stage: Stage::Upload { frames: 0 },
                 };
                 match scene.as_deref().map(remake_walls) {
@@ -362,6 +379,7 @@ fn start(
         numbers: walls,
         started: Instant::now(),
         stage: Stage::Spawn { spawns: 0 },
+        waited: None,
     };
     match scene.as_deref().map(shape_walls) {
         Some(Ok(stage)) => {
@@ -576,6 +594,9 @@ fn follow(
                 frames,
             } => {
                 let built = builds > *before && *frames >= STABLE_FRAMES;
+                if traced && built {
+                    running.waited = Some((builds, *frames));
+                }
                 if !traced || built {
                     done.push((at, None));
                 } else if late {
