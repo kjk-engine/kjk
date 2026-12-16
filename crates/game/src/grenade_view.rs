@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asset_ja::fx::sprite_particle;
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::transform::helper::TransformHelper;
@@ -69,13 +70,20 @@ const GLOW_FLASH: (f32, f32) = (1.6, 150.0);
 /// The shaders this draws with that no effect file names.
 pub const SHADERS: &[&str] = &[GLOW];
 
-pub struct GrenadeViewPlugin;
+pub struct GrenadeViewPlugin<H>(std::marker::PhantomData<fn() -> H>);
 
-impl Plugin for GrenadeViewPlugin {
+impl<H> Default for GrenadeViewPlugin<H> {
+    fn default() -> Self {
+        GrenadeViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<H: crate::model_spawn::RenderHub> Plugin for GrenadeViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            draw.run_if(resource_exists::<GrenadeView>)
+            draw::<H>
+                .run_if(resource_exists::<GrenadeView>)
                 .run_if(resource_exists::<PresentedSnapshot>)
                 .after(crate::play_view::Drawn)
                 .before(bevy::transform::TransformSystems::Propagate),
@@ -246,17 +254,57 @@ fn readied(snapshot: &Snapshot, level: &sim::Level) -> BTreeMap<SimId, (u16, Opt
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn draw(
+fn draw<H: crate::model_spawn::RenderHub>(
+    view: ResMut<GrenadeView>,
+    presented: Res<PresentedSnapshot>,
+    swap: Res<SceneSwap>,
+    scene: Res<SceneContent>,
+    hitboxes: Option<Res<Hitboxes>>,
+    roots: Query<Entity, With<SceneRoot>>,
+    mut models: StaticSystemParam<H::Models>,
+    hazes: ResMut<Assets<HeatHazeMaterial>>,
+    posing: ParamSet<(TransformHelper, Query<&mut Transform>)>,
+    cameras_looked_shot: (
+        Query<&GlobalTransform, SceneCamera>,
+        Option<Res<crate::first_person::Eyes>>,
+        Option<Res<crate::play_view::ShotTaken>>,
+    ),
+    visibility: Query<&mut Visibility>,
+    added_facts_dump_due: (
+        ResMut<Added>,
+        ResMut<console::DumpFacts>,
+        Res<console::DumpDue>,
+    ),
+    commands: Commands,
+) {
+    let models = <H::Models as crate::model_spawn::ModelsParam>::models(&mut models);
+    draw_with(
+        view,
+        presented,
+        swap,
+        scene,
+        hitboxes,
+        roots,
+        models,
+        hazes,
+        posing,
+        cameras_looked_shot,
+        visibility,
+        added_facts_dump_due,
+        commands,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn draw_with(
     mut view: ResMut<GrenadeView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     scene: Res<SceneContent>,
     hitboxes: Option<Res<Hitboxes>>,
     roots: Query<Entity, With<SceneRoot>>,
-    (mut models, mut hazes): (
-        crate::render_hub::ModelSpawning,
-        ResMut<Assets<HeatHazeMaterial>>,
-    ),
+    models: &mut dyn crate::model_spawn::SpawnModels,
+    mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut posing: ParamSet<(TransformHelper, Query<&mut Transform>)>,
     (cameras, looked, shot): (
         Query<&GlobalTransform, SceneCamera>,
@@ -328,7 +376,7 @@ fn draw(
             continue;
         };
         let place = (&*scene, root, id.0 | 1);
-        let Some(spawned) = spawn_model(read, (&mut models, &mut hazes), place, &mut commands)
+        let Some(spawned) = spawn_model(read, (&mut *models, &mut hazes), place, &mut commands)
         else {
             continue;
         };
@@ -372,7 +420,7 @@ fn draw(
             continue;
         };
         let place = (&*scene, root, id.0 | 1);
-        if let Some(spawned) = spawn_model(read, (&mut models, &mut hazes), place, &mut commands) {
+        if let Some(spawned) = spawn_model(read, (&mut *models, &mut hazes), place, &mut commands) {
             view.held.insert(id, (spawned, row));
         }
     }

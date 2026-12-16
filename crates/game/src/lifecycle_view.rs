@@ -27,12 +27,12 @@ use std::time::Instant;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use sim::Kind;
 use sim::module::ObjectKind;
 
 use crate::material::OdysseyMaterial;
-use crate::model_fx::FxLooks;
 use crate::pipelines::{Compiled, WarmingUp};
 use crate::scene::{self, Animator, SceneContent, SceneModel};
 use crate::sim_host::{Loading, PresentedSnapshot};
@@ -368,9 +368,15 @@ fn aged(picture: &mut Picture, seconds: f32) {
     });
 }
 
-pub struct LifecycleViewPlugin;
+pub struct LifecycleViewPlugin<H>(std::marker::PhantomData<fn() -> H>);
 
-impl Plugin for LifecycleViewPlugin {
+impl<H> Default for LifecycleViewPlugin<H> {
+    fn default() -> Self {
+        LifecycleViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<H: crate::model_spawn::RenderHub> Plugin for LifecycleViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.init_resource::<Overlay>()
             .init_resource::<GameScreen>()
@@ -397,7 +403,7 @@ impl Plugin for LifecycleViewPlugin {
             )
             .add_systems(
                 PostUpdate,
-                doors
+                doors::<H>
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .before(bevy::transform::TransformSystems::Propagate),
             );
@@ -832,13 +838,28 @@ fn door_state(
 
 /// What a door's keyed alpha is shown through: its meshes' materials, and
 /// the animated materials' slots where the material plugin runs.
-fn doors(
+#[allow(clippy::too_many_arguments)]
+fn doors<H: crate::model_spawn::RenderHub>(
+    scene: Option<Res<SceneContent>>,
+    swap: Option<Res<crate::sim_host::SceneSwap>>,
+    presented: Res<PresentedSnapshot>,
+    models: Query<&SceneModel>,
+    transforms: Query<&mut Transform>,
+    mut looks: StaticSystemParam<H::Looks>,
+    doors: Local<Doors>,
+) {
+    let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
+    doors_with(scene, swap, presented, models, transforms, looks, doors)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn doors_with(
     scene: Option<Res<SceneContent>>,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     presented: Res<PresentedSnapshot>,
     models: Query<&SceneModel>,
     mut transforms: Query<&mut Transform>,
-    mut looks: crate::fx_looks::FxMaterials,
+    looks: &mut dyn crate::model_fx::FxLooks,
     mut doors: Local<Doors>,
 ) {
     let (Some(scene), Some(swap)) = (scene, swap) else {

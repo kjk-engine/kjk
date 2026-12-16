@@ -448,7 +448,7 @@ pub fn run(options: RunOptions) -> AppExit {
             crate::shot_fx::ShotFxPlugin,
             (crate::power_fx::PowerFxPlugin, crate::blasts::BlastsPlugin),
             crate::force_view::ForceViewPlugin,
-            crate::lifecycle_view::LifecycleViewPlugin,
+            crate::lifecycle_view::LifecycleViewPlugin::<crate::render_hub::Hub>::default(),
             (
                 crate::fade_view::FadeViewPlugin::<crate::material::OdysseyMaterial>::default(),
                 crate::going_view::GoingViewPlugin::<crate::material::OdysseyMaterial>::default(),
@@ -464,10 +464,10 @@ pub fn run(options: RunOptions) -> AppExit {
             flow,
             (
                 crate::ambience::AmbiencePlugin,
-                crate::minigame_view::MinigameViewPlugin,
-                crate::script_fx::ScriptFxPlugin,
-                crate::blaster_view::BlasterViewPlugin,
-                crate::grenade_view::GrenadeViewPlugin,
+                crate::minigame_view::MinigameViewPlugin::<crate::render_hub::Hub>::default(),
+                crate::script_fx::ScriptFxPlugin::<crate::render_hub::Hub>::default(),
+                crate::blaster_view::BlasterViewPlugin::<crate::render_hub::Hub>::default(),
+                crate::grenade_view::GrenadeViewPlugin::<crate::render_hub::Hub>::default(),
                 crate::remote_view::RemoteViewPlugin,
                 // KOTOR's own opening logo movies (`leclogo`, `biologo`,
                 // `legal`) are skipped at startup; `SplashPlugin` plays kjk's

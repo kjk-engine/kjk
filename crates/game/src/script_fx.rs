@@ -84,6 +84,7 @@ use std::sync::Arc;
 
 use asset_odyssey::hooks;
 use asset_odyssey::texture::{Blending, TextureIr};
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task, block_on, poll_once};
 use sim::combat::Outcome;
@@ -97,7 +98,7 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx;
-use crate::model_spawn::{Batch, SpawnModels};
+use crate::model_spawn::Batch;
 use crate::scene::{SceneContent, SceneModel, SceneRoot};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
@@ -242,15 +243,21 @@ const SHELL_INNER_SHARE: f32 = 0.75;
 const SHELL_ROUND: f32 = 0.8;
 const SHELL_MIN_M: f32 = 1.0;
 
-pub struct ScriptFxPlugin;
+pub struct ScriptFxPlugin<H>(std::marker::PhantomData<fn() -> H>);
 
-impl Plugin for ScriptFxPlugin {
+impl<H> Default for ScriptFxPlugin<H> {
+    fn default() -> Self {
+        ScriptFxPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<H: crate::model_spawn::RenderHub> Plugin for ScriptFxPlugin<H> {
     fn build(&self, app: &mut App) {
         app.init_resource::<OwnScreen>()
             .init_resource::<HookVisuals>()
             .add_systems(
                 PostUpdate,
-                (spawn, draw, glow.in_set(GlowsPlaced))
+                (spawn::<H>, draw::<H>, glow.in_set(GlowsPlaced))
                     .chain()
                     .run_if(resource_exists::<ScriptFx>)
                     .run_if(resource_exists::<PresentedSnapshot>)
@@ -1509,13 +1516,54 @@ fn asked_by_hand(
 /// sounds, and spawns each effect once its time has come and all of its
 /// are read.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn spawn(
+fn spawn<H: crate::model_spawn::RenderHub>(
+    view: ResMut<ScriptFx>,
+    presented: Res<PresentedSnapshot>,
+    swap: Res<SceneSwap>,
+    scene: Res<SceneContent>,
+    roots: Query<Entity, With<SceneRoot>>,
+    mut model_stores: StaticSystemParam<H::Models>,
+    added_forget_hazes_cues: (
+        ResMut<Added>,
+        ResMut<Forget>,
+        ResMut<Assets<HeatHazeMaterial>>,
+        ResMut<Cues>,
+    ),
+    hitboxes_ambience: (Res<crate::cast::Hitboxes>, Res<crate::ambience::Ambience>),
+    bodies_made_children_placed_globals: (
+        Option<Res<BodyRoots>>,
+        Option<Res<crate::made::Made>>,
+        Query<&Children>,
+        Query<(Entity, &SceneModel)>,
+        Query<&GlobalTransform>,
+    ),
+    requested_hooked: (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
+    commands: Commands,
+) {
+    let model_stores = <H::Models as crate::model_spawn::ModelsParam>::models(&mut model_stores);
+    spawn_with(
+        view,
+        presented,
+        swap,
+        scene,
+        roots,
+        model_stores,
+        added_forget_hazes_cues,
+        hitboxes_ambience,
+        bodies_made_children_placed_globals,
+        requested_hooked,
+        commands,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn spawn_with(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     scene: Res<SceneContent>,
     roots: Query<Entity, With<SceneRoot>>,
-    mut model_stores: crate::render_hub::ModelSpawning,
+    model_stores: &mut dyn crate::model_spawn::SpawnModels,
     (mut added, mut forget, mut hazes, mut cues): (
         ResMut<Added>,
         ResMut<Forget>,
@@ -2024,11 +2072,51 @@ type SceneCameraView<'w, 's> = Query<
 /// their emitters; one done (ended, its clips over, its particles gone, or
 /// `LIFE_MS` past its end) goes.
 #[allow(clippy::too_many_arguments)]
-fn draw(
+fn draw<H: crate::model_spawn::RenderHub>(
+    view: ResMut<ScriptFx>,
+    presented: Res<PresentedSnapshot>,
+    posing: ParamSet<(Query<&mut Transform>, Drawing)>,
+    mut looks: StaticSystemParam<H::Looks>,
+    cameras_globals: (SceneCameraView, Query<&GlobalTransform>),
+    facts_dump_due: (ResMut<console::DumpFacts>, Res<console::DumpDue>),
+    loops_carried_ambience: (
+        ResMut<Loops>,
+        ResMut<crate::scene::CarriedLights>,
+        Res<crate::ambience::Ambience>,
+    ),
+    swap_hitboxes_doors_own: (
+        Res<SceneSwap>,
+        Res<crate::cast::Hitboxes>,
+        Res<crate::sim_host::PresentedDoors>,
+        Option<Res<OwnSeat>>,
+    ),
+    lighting_room_light: (
+        Option<Res<crate::rolloff::LightingMode>>,
+        crate::particle_light::ParticleLight,
+    ),
+    commands: Commands,
+) {
+    let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
+    draw_with(
+        view,
+        presented,
+        posing,
+        looks,
+        cameras_globals,
+        facts_dump_due,
+        loops_carried_ambience,
+        swap_hitboxes_doors_own,
+        lighting_room_light,
+        commands,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_with(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
-    mut looks: crate::fx_looks::FxMaterials,
+    looks: &mut dyn crate::model_fx::FxLooks,
     (cameras, globals): (SceneCameraView, Query<&GlobalTransform>),
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
     (mut loops, mut carried, ambience): (
@@ -2358,7 +2446,7 @@ fn draw(
             if let Ok(mut visibility) = drawing.visibility.get_mut(live.spawned.root) {
                 visibility.set_if_neq(shown);
             }
-            let mut begun = drawing.begin_effects(&mut looks, &mut live.spawned, (now_ms, dt));
+            let mut begun = drawing.begin_effects(&mut *looks, &mut live.spawned, (now_ms, dt));
             // Another character's bubble, or one the camera no longer
             // follows, is drawn as KOTOR draws it. A bubble the camera stays
             // far outside of keeps its own material, drawn from the front.
@@ -2370,7 +2458,7 @@ fn draw(
                 ),
             };
             if let Some(sides) = sides {
-                live.sides = match drawing.sides(&mut looks, begun.spawned(), first, sides) {
+                live.sides = match drawing.sides(&mut *looks, begun.spawned(), first, sides) {
                     fx_model::SidesSet::Waiting => live.sides,
                     fx_model::SidesSet::Partly => Sides::Own { set: None },
                     fx_model::SidesSet::All => Sides::Own { set: Some(sides) },
@@ -2415,7 +2503,7 @@ fn draw(
         step_queued(&queue);
     });
     for begun in begun {
-        drawing.finish_effects(&mut looks, begun);
+        drawing.finish_effects(&mut *looks, begun);
     }
     view.live.retain(|live| {
         let end = live.until.map_or(live.since, |until| until.max(live.since)) as f64;

@@ -41,6 +41,7 @@ use std::sync::Arc;
 use asset_odyssey::anim::sample_orientation;
 use asset_odyssey::hooks;
 use asset_odyssey::texture::TextureIr;
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use sim::Seat;
@@ -64,13 +65,19 @@ const BULLETS_DRAWN: usize = 48;
 const NEAR_M: f32 = 40.0;
 const FAR_M: f32 = 600.0;
 
-pub struct MinigameViewPlugin;
+pub struct MinigameViewPlugin<H>(std::marker::PhantomData<fn() -> H>);
 
-impl Plugin for MinigameViewPlugin {
+impl<H> Default for MinigameViewPlugin<H> {
+    fn default() -> Self {
+        MinigameViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<H: crate::model_spawn::RenderHub> Plugin for MinigameViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            (load, draw, effects, sounds)
+            (load::<H>, draw, effects::<H>, sounds)
                 .chain()
                 .run_if(resource_exists::<MinigameView>)
                 .run_if(resource_exists::<PresentedSnapshot>)
@@ -312,13 +319,41 @@ fn read(installer: &Installer, module: &str, rules: &Rules) -> Result<Ready, Str
 /// Starts reading the minigame's models when a course comes into view,
 /// and spawns them once read.
 #[allow(clippy::too_many_arguments)]
-fn load(
+fn load<H: crate::model_spawn::RenderHub>(
+    view: ResMut<MinigameView>,
+    presented: Res<PresentedSnapshot>,
+    swap: Res<SceneSwap>,
+    scene: Res<SceneContent>,
+    roots: Query<Entity, With<SceneRoot>>,
+    mut models: StaticSystemParam<H::Models>,
+    added_forget_hazes: (
+        ResMut<Added>,
+        ResMut<Forget>,
+        ResMut<Assets<HeatHazeMaterial>>,
+    ),
+    commands: Commands,
+) {
+    let models = <H::Models as crate::model_spawn::ModelsParam>::models(&mut models);
+    load_with(
+        view,
+        presented,
+        swap,
+        scene,
+        roots,
+        models,
+        added_forget_hazes,
+        commands,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_with(
     mut view: ResMut<MinigameView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     scene: Res<SceneContent>,
     roots: Query<Entity, With<SceneRoot>>,
-    mut models: crate::render_hub::ModelSpawning,
+    models: &mut dyn crate::model_spawn::SpawnModels,
     (mut added, mut forget, mut hazes): (
         ResMut<Added>,
         ResMut<Forget>,
@@ -372,7 +407,7 @@ fn load(
                         ready,
                         &scene.0,
                         root,
-                        (&mut models, &mut hazes),
+                        (&mut *models, &mut hazes),
                         &mut commands,
                     )))
                 }
@@ -1317,13 +1352,28 @@ fn falloff(n: usize) -> audio::Falloff {
 
 /// What the clips key beyond places and turns, after the camera is placed
 /// (see the module documentation).
-fn effects(
+#[allow(clippy::too_many_arguments)]
+fn effects<H: crate::model_spawn::RenderHub>(
+    view: ResMut<MinigameView>,
+    presented: Res<PresentedSnapshot>,
+    swap: Res<SceneSwap>,
+    cameras: Query<&Transform, SceneCamera>,
+    drawing: Drawing,
+    mut looks: StaticSystemParam<H::Looks>,
+    own: Option<Res<OwnSeat>>,
+) {
+    let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
+    effects_with(view, presented, swap, cameras, drawing, looks, own)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn effects_with(
     mut view: ResMut<MinigameView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     cameras: Query<&Transform, SceneCamera>,
     mut drawing: Drawing,
-    mut looks: crate::fx_looks::FxMaterials,
+    looks: &mut dyn crate::model_fx::FxLooks,
     own: Option<Res<OwnSeat>>,
 ) {
     let view = &mut *view;
@@ -1379,14 +1429,14 @@ fn effects(
         let surfaces = floor
             .as_ref()
             .map(|floor| floor as crate::model_fx::Surfaces);
-        drawing.effects(&mut looks, spawned, surfaces, (now_ms, dt), facing);
+        drawing.effects(&mut *looks, spawned, surfaces, (now_ms, dt), facing);
     }
     for ghost in &mut drawn.ghosts {
         for model in &ghost.models {
-            ghost.faded |= drawing.fade(&mut looks, model, GHOST_ALPHA);
+            ghost.faded |= drawing.fade(&mut *looks, model, GHOST_ALPHA);
         }
         for model in &mut ghost.models {
-            drawing.effects(&mut looks, model, None, (ghost.ms, dt), facing);
+            drawing.effects(&mut *looks, model, None, (ghost.ms, dt), facing);
         }
     }
 }
