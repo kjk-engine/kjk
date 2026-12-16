@@ -1018,7 +1018,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
                 (
                     crate::armory::arm::<H>,
                     crate::headgear::note_talks,
-                    crate::made::track,
+                    crate::made::track::<H>,
                     crate::wardrobe::dress::<H>,
                     follow_keys,
                     view_keys,
@@ -1029,19 +1029,6 @@ impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
                     .after(crate::dismemberment::CutsUndone)
                     .before(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::asset::AssetEventSystems),
-            )
-            .add_systems(
-                PostUpdate,
-                // A mine's dome tinted once its meshes stand. A body going is
-                // faded, and a stealthed character's look and a hologram's
-                // look are drawn, at the same point
-                // (`going_view::GoingViewPlugin`,
-                // `stealth_view::StealthViewPlugin`,
-                // `holo_view::HoloViewPlugin`).
-                crate::made::light_mines
-                    .run_if(resource_exists::<View>)
-                    .after(Drawn)
-                    .after(crate::dismemberment::Severed),
             )
             // A mine's blast, seen and heard as the sim tells of it.
             .add_systems(

@@ -72,6 +72,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use asset_odyssey::texture::TextureIr;
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use console::{DumpDue, DumpFacts};
@@ -81,9 +82,9 @@ use vfs::Game;
 use vfs::resolver::Resolver;
 
 use crate::lifecycle::Installer;
+use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::scene::{LiveBlades, SceneContent, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
-use crate::spawn::{ModelAssets, Spawner};
 use crate::viewer::{self, BladeSpec, CreatureLoad, CreatureView, LoadedScene, Placed};
 use crate::weapons::{self, Armed, Arms, Sabers};
 
@@ -709,11 +710,7 @@ impl Made {
     fn spawn_prop(
         prop: Prop,
         (scene, root): (&mut LoadedScene, Entity),
-        (assets, commands, animated): (
-            &mut ModelAssets,
-            &mut Commands,
-            &mut crate::spawn::AnimatedMaterials,
-        ),
+        (models, commands): (&mut dyn SpawnModels, &mut Commands),
     ) -> (Entity, Range<usize>) {
         let first = scene.models.len();
         scene.models.extend(prop.models);
@@ -723,21 +720,22 @@ impl Made {
                 ..own
             });
         }
-        let (images, mut stores) = assets.split();
-        let mut spawner =
-            Spawner::sharing(&prop.textures, scene.area_light(), images, &scene.images);
+        let mut spawner = models.spawner(
+            (&prop.textures, Some(&scene.images)),
+            scene.area_light(),
+            Batch::default(),
+        );
         let (mut roots, mut nodes) = (Vec::new(), Vec::new());
         for (n, placed) in scene.models[first..].iter().enumerate() {
             let (model, its) = spawner.placed(
                 commands,
-                &mut stores,
                 (placed, first + n, !scene.lit),
                 (root, &nodes, first),
             );
             roots.push(model);
             nodes.push(its);
         }
-        animated.adopt(&mut spawner);
+        spawner.animate();
         drop(spawner);
         for (name, texture) in prop.textures {
             scene.textures.entry(name).or_insert(texture);
@@ -758,16 +756,10 @@ impl Made {
         &mut self,
         (index, entity, mut ready): (u32, &EntityState, Ready),
         (scene, root): (&mut LoadedScene, Entity),
-        (lives, assets, commands, animated): (
-            &mut LiveBlades,
-            &mut ModelAssets,
-            &mut Commands,
-            &mut crate::spawn::AnimatedMaterials,
-        ),
+        (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
     ) -> (Entity, Range<usize>) {
         self.notes.append(&mut ready.notes);
-        let (view, arms, body, models) =
-            spawned(ready, (scene, root), (lives, assets, commands, animated));
+        let (view, arms, body, models) = spawned(ready, (scene, root), (lives, models, commands));
         scene.creature_views.push(view);
         self.arrived.push(Arrival {
             index,
@@ -804,16 +796,40 @@ impl Made {
 /// spawned, and those it no longer has go (see the module documentation).
 /// Their facts, for a dump only.
 #[allow(clippy::too_many_arguments)]
-pub fn track(
+pub fn track<H: RenderHub>(
+    made: ResMut<Made>,
+    presented: Res<PresentedSnapshot>,
+    scene: (Res<SceneSwap>, ResMut<SceneContent>),
+    (roots, lives): (Query<Entity, With<SceneRoot>>, ResMut<LiveBlades>),
+    mut models: StaticSystemParam<H::Models>,
+    commands: Commands,
+    (dump, domes): ((ResMut<DumpFacts>, Res<DumpDue>), ResMut<MineDomes>),
+    hides: (
+        Option<Res<crate::settings::Settings>>,
+        Res<crate::headgear::TalkHides>,
+    ),
+    transforms: Query<&mut Transform>,
+) {
+    let models = H::Models::models(&mut models);
+    let at = (roots, lives, domes);
+    track_with(
+        made, presented, scene, at, models, commands, dump, hides, transforms,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn track_with(
     mut made: ResMut<Made>,
     presented: Res<PresentedSnapshot>,
     (swap, mut content): (Res<SceneSwap>, ResMut<SceneContent>),
-    roots: Query<Entity, With<SceneRoot>>,
-    mut lives: ResMut<LiveBlades>,
-    mut assets: ModelAssets,
+    (roots, mut lives, mut domes): (
+        Query<Entity, With<SceneRoot>>,
+        ResMut<LiveBlades>,
+        ResMut<MineDomes>,
+    ),
+    models: &mut dyn SpawnModels,
     mut commands: Commands,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
-    (mut domes, mut animated): (ResMut<MineDomes>, ResMut<crate::spawn::AnimatedMaterials>),
     (settings, talk): (
         Option<Res<crate::settings::Settings>>,
         Res<crate::headgear::TalkHides>,
@@ -925,7 +941,7 @@ pub fn track(
                 let models = made.spawn(
                     (index, entity, ready),
                     (scene, root),
-                    (&mut lives, &mut assets, &mut commands, &mut animated),
+                    (&mut lives, &mut *models, &mut commands),
                 );
                 (Some(models), ms, "drawn".to_string())
             }
@@ -960,20 +976,20 @@ pub fn track(
             made,
             (snapshot, &objects, level),
             (scene, root),
-            (&mut assets, &mut commands, &mut animated, &mut transforms),
+            (&mut *models, &mut commands, &mut transforms),
         );
         track_mines(
             made,
             (snapshot, &objects, level),
             (scene, root),
-            (&mut assets, &mut commands, &mut animated),
+            (&mut *models, &mut commands),
             &mut domes,
         );
         track_floor(
             made,
             (snapshot, level),
             (scene, root),
-            (&mut assets, &mut commands, &mut animated),
+            (&mut *models, &mut commands),
         );
         let hidden = |who: &str| {
             (settings.as_ref()).is_some_and(|settings| crate::headgear::hidden_in(settings, who))
@@ -983,7 +999,7 @@ pub fn track(
             made,
             (snapshot, &objects, level, &hidden),
             (scene, root),
-            (&mut lives, &mut assets, &mut commands, &mut animated),
+            (&mut lives, &mut *models, &mut commands),
         );
     }
     made.load_stealth_texture(level);
@@ -997,7 +1013,7 @@ pub fn track(
             .flatten();
         match read {
             Some(texture) => {
-                let (images, _) = assets.split();
+                let images = models.images();
                 let frames = crate::scene::texture_frames(&texture, images);
                 made.stealth_field = Some((texture, frames));
             }
@@ -1014,7 +1030,7 @@ pub fn track(
             .and_then(|task| block_on(poll_once(task)))
             .flatten();
         if let Some(texture) = read {
-            let (images, _) = assets.split();
+            let images = models.images();
             made.hologram_filter = Some(images.add(crate::scene::material_image(&texture)));
         }
     }
@@ -1066,12 +1082,7 @@ pub fn track(
 fn spawned(
     ready: Ready,
     (scene, root): (&mut LoadedScene, Entity),
-    (lives, assets, commands, animated): (
-        &mut LiveBlades,
-        &mut ModelAssets,
-        &mut Commands,
-        &mut crate::spawn::AnimatedMaterials,
-    ),
+    (lives, spawning, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
 ) -> (CreatureView, [Option<Armed>; 2], Entity, Range<usize>) {
     let Ready {
         mut models,
@@ -1098,31 +1109,28 @@ fn spawned(
     }
     scene.models.extend(models);
     let added = &scene.models[first..];
-    let (images, mut stores) = assets.split();
-    let mut spawner = Spawner::sharing(&textures, scene.area_light(), images, &scene.images);
-    spawner.bakes = true;
+    let batch = Batch {
+        bakes: true,
+        ..Batch::default()
+    };
+    let mut spawner =
+        spawning.spawner((&textures, Some(&scene.images)), scene.area_light(), batch);
     let (mut roots, mut nodes) = (Vec::new(), Vec::new());
     for (n, placed) in added.iter().enumerate() {
         let (model, its) = spawner.placed(
             commands,
-            &mut stores,
             (placed, first + n, !scene.lit),
             (root, &nodes, first),
         );
         roots.push(model);
         nodes.push(its);
     }
-    let first_blade = spawner.live_blades(
-        commands,
-        &mut stores,
-        lives,
-        (&blades, |model| roots[model]),
-    );
+    let first_blade = spawner.live_blades(commands, lives, &blades, &|model| roots[model]);
     let arms = arms.map(|held| {
         held.map(|held| held.spawned((roots[held.model], &nodes[held.model]), first_blade))
     });
     let body = roots[view.body - first];
-    animated.adopt(&mut spawner);
+    spawner.animate();
     drop(spawner);
     for (name, texture) in textures {
         scene.textures.entry(name).or_insert(texture);
@@ -1234,12 +1242,7 @@ fn track_disguises(
         crate::headgear::Hidden,
     ),
     (scene, root): (&mut LoadedScene, Entity),
-    (lives, assets, commands, animated): (
-        &mut LiveBlades,
-        &mut ModelAssets,
-        &mut Commands,
-        &mut crate::spawn::AnimatedMaterials,
-    ),
+    (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
 ) {
     // The alignment each creature's own body was dressed for.
     let views = &scene.creature_views;
@@ -1321,7 +1324,7 @@ fn track_disguises(
             Ok(mut ready) => {
                 made.notes.append(&mut ready.notes);
                 let (view, _, body, models) =
-                    spawned(ready, (scene, root), (lives, assets, commands, animated));
+                    spawned(ready, (scene, root), (lives, models, commands));
                 commands.entity(body).insert(Visibility::Hidden);
                 let guised = Guised {
                     root: body,
@@ -1422,10 +1425,9 @@ fn track_props(
     made: &mut Made,
     (snapshot, objects, level): (&sim::Snapshot, &Instances, &sim::Level),
     (scene, root): (&mut LoadedScene, Entity),
-    (assets, commands, animated, transforms): (
-        &mut ModelAssets,
+    (models, commands, transforms): (
+        &mut dyn SpawnModels,
         &mut Commands,
-        &mut crate::spawn::AnimatedMaterials,
         &mut Query<&mut Transform>,
     ),
 ) {
@@ -1511,11 +1513,7 @@ fn track_props(
                         placed.facing = yaw.to_radians();
                     }
                 }
-                Some(Made::spawn_prop(
-                    prop,
-                    (scene, root),
-                    (assets, commands, animated),
-                ))
+                Some(Made::spawn_prop(prop, (scene, root), (models, commands)))
             }
             Err(error) => {
                 made.notes.push(format!("#{index} {error}"));
@@ -1598,11 +1596,7 @@ fn track_mines(
     made: &mut Made,
     (snapshot, objects, level): (&sim::Snapshot, &Instances, &sim::Level),
     (scene, root): (&mut LoadedScene, Entity),
-    (assets, commands, animated): (
-        &mut ModelAssets,
-        &mut Commands,
-        &mut crate::spawn::AnimatedMaterials,
-    ),
+    (models, commands): (&mut dyn SpawnModels, &mut Commands),
     domes: &mut MineDomes,
 ) {
     use sim::trap as bits;
@@ -1665,7 +1659,7 @@ fn track_mines(
         };
         let models = match read {
             Ok(prop) => {
-                let spawned = Made::spawn_prop(prop, (scene, root), (assets, commands, animated));
+                let spawned = Made::spawn_prop(prop, (scene, root), (models, commands));
                 domes.0.push(spawned.0);
                 Some(spawned)
             }
@@ -1751,11 +1745,7 @@ fn track_floor(
     made: &mut Made,
     (snapshot, level): (&sim::Snapshot, &sim::Level),
     (scene, root): (&mut LoadedScene, Entity),
-    (assets, commands, animated): (
-        &mut ModelAssets,
-        &mut Commands,
-        &mut crate::spawn::AnimatedMaterials,
-    ),
+    (models, commands): (&mut dyn SpawnModels, &mut Commands),
 ) {
     let goods = &snapshot.goods;
     let present: BTreeMap<u32, (&str, sim::inventory::Lying)> = goods
@@ -1802,11 +1792,7 @@ fn track_floor(
             continue;
         };
         let models = match read {
-            Ok(prop) => Some(Made::spawn_prop(
-                prop,
-                (scene, root),
-                (assets, commands, animated),
-            )),
+            Ok(prop) => Some(Made::spawn_prop(prop, (scene, root), (models, commands))),
             Err(error) => {
                 made.notes.push(format!("item #{id} {error}"));
                 None
@@ -1834,32 +1820,6 @@ fn track_floor(
 /// Drawn mines' model roots whose domes are still to be made lit.
 #[derive(Resource, Default)]
 pub struct MineDomes(pub Vec<Entity>);
-
-/// Makes each newly drawn mine's self-lit meshes (the two shells of its
-/// dome) lit and culled (`OdysseyMaterial::mine_dome`). A mine is kept in
-/// the list until its meshes are there.
-pub fn light_mines(
-    mut domes: ResMut<MineDomes>,
-    children: Query<&Children>,
-    meshes: Query<&MeshMaterial3d<crate::material::OdysseyMaterial>>,
-    mut materials: ResMut<Assets<crate::material::OdysseyMaterial>>,
-) {
-    domes.0.retain(|&root| {
-        let mut found = false;
-        for entity in children.iter_descendants(root) {
-            let Ok(handle) = meshes.get(entity) else {
-                continue;
-            };
-            found = true;
-            if let Some(mut material) = materials.get_mut(&handle.0)
-                && material.params.self_illum.truncate() != Vec3::ZERO
-            {
-                material.mine_dome();
-            }
-        }
-        !found
-    });
-}
 
 /// Drops saber-textured blade/slash planes from a weapon placed on the floor
 /// (`load_floor_item`) so dropped lightsabers and modded vibroweapons with

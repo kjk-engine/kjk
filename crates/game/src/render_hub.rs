@@ -65,6 +65,10 @@ impl SpawnModels for ModelSpawning<'_> {
             animated: self.animated.as_deref_mut(),
         })
     }
+
+    fn images(&mut self) -> &mut Assets<Image> {
+        self.assets.split().0
+    }
 }
 
 /// One batch's spawner, with the stores its models go to.

@@ -56,6 +56,9 @@ pub trait SpawnModels {
         area: AreaLight,
         batch: Batch,
     ) -> Box<dyn SpawnModel + 'a>;
+    /// The images. A system that spawns models holds the only access to
+    /// them, so a view adds the images of its own textures here.
+    fn images(&mut self) -> &mut Assets<Image>;
 }
 
 /// The models of one batch spawned (`SpawnModels::spawner`).
