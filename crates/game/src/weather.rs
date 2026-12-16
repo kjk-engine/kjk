@@ -379,7 +379,7 @@ fn storm(
 /// The flash's light, when it changes: into the area's shared light list
 /// (`AREA_LIGHTS`, which every scene material reads; a 3D view's stage keeps
 /// its own and is not flashed). The grass adds it to its own few materials
-/// (`kjk_game_grass`, after `FlashLit`).
+/// (`game_grass`, after `FlashLit`).
 fn light(
     flash: Res<Flash>,
     area: Option<ResMut<AreaLights>>,

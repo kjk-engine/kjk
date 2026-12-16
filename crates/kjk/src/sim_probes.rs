@@ -136,6 +136,8 @@ const GROUPS: &[Group] = &[
     ("flight", sim::flight::probes),
     ("crash", kjk_game::crash::probes),
     ("shader bounds", kjk_game::shader_checks::probes),
+    ("system shaders", kjk_game::shader_checks::system_probes),
+    ("area builders", kjk_game::area_builds::probes),
     ("render facts", kjk_game::render_facts::probes),
     ("report performance", kjk_game::report_perf::probes),
     ("room queries", kjk_game::room_query_probes),
@@ -450,17 +452,27 @@ fn speeds() -> sim::probe::Checks {
 /// Runs every group, or with `only` the groups and cases it names
 /// (comma-separated); fails if any check fails.
 pub fn probes(only: Option<&str>) -> ExitCode {
+    // The game's groups, then those of the rendering systems in crates of
+    // their own that the program installed (`SystemCrate::probes`).
+    let groups: Vec<&Group> = GROUPS
+        .iter()
+        .chain(
+            kjk_game::systems::installed()
+                .iter()
+                .flat_map(|system| system.probes),
+        )
+        .collect();
     let wanted: Option<Vec<&str>> = only.map(|only| only.split(',').map(str::trim).collect());
     let picked = |name: &str| wanted.as_ref().is_none_or(|wanted| wanted.contains(&name));
     let groups_only = wanted.as_ref().is_some_and(|wanted| {
         !wanted.is_empty()
             && wanted
                 .iter()
-                .all(|name| GROUPS.iter().any(|(g, _)| g == name))
+                .all(|name| groups.iter().any(|(g, _)| g == name))
     });
     let mut failed = 0;
     let mut facts = Vec::new();
-    for (group, run) in GROUPS {
+    for (group, run) in groups {
         let whole = picked(group);
         if groups_only && !whole {
             continue;

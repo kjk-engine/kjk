@@ -312,6 +312,8 @@ fn scene_sun(scene: &LoadedScene) -> Option<Vec3> {
 /// lights' (`area_builds`).
 pub const AREA_BUILDER: crate::area_builds::AreaBuilder = crate::area_builds::AreaBuilder {
     name: "fog beams",
+    // It reads the fitted lights (`fitted_lights::Prebuilt`).
+    after: &["fitted lights"],
     build: |scene, _| Some(prebuild(scene)?),
 };
 

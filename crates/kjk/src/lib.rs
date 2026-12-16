@@ -253,11 +253,7 @@ use clap::{Parser, Subcommand};
 use vfs::{DirIndex, Game, Source};
 
 #[derive(Parser)]
-#[command(
-    name = "kjk",
-    about = "kjk: KOTOR worlds with Jedi Academy combat",
-    version = concat!(env!("KJK_VERSION"), " (", env!("KJK_GIT_SHA"), ")")
-)]
+#[command(name = "kjk", about = "kjk: KOTOR worlds with Jedi Academy combat")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -1152,7 +1148,15 @@ enum StoreVerb {
 /// That overflows Windows' 1 MB main thread before anything prints; macOS and
 /// Linux give the main thread 8 MB. Release frames are a fraction of that.
 fn parse_cli() -> Cli {
-    on_cli_thread(Cli::parse)
+    on_cli_thread(|| {
+        use clap::{CommandFactory, FromArgMatches};
+        // The program's stamp (`run`), which `--version` prints.
+        let stamp = kjk_game::build_stamp();
+        let version: &'static str =
+            Box::leak(format!("{} ({})", stamp.version, stamp.git_sha).into_boxed_str());
+        let matches = Cli::command().version(version).get_matches();
+        Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+    })
 }
 
 /// `parse`, run on a thread with the stack that clap's command tree needs
@@ -1245,9 +1249,8 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 /// [`run`], for tests verifying that
 /// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
-    init_build_stamp();
     sim::set_default_stage_plugins(builtin_stage_plugins());
-    kjk_game::runtime::register_area_builders();
+    kjk_game::runtime::install(&[]);
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
         .map(String::from)
@@ -1269,7 +1272,7 @@ pub fn verify_profile_handlers(
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
     sim::set_default_stage_plugins(builtin_stage_plugins());
-    kjk_game::runtime::register_area_builders();
+    kjk_game::runtime::install(&[]);
     let play_res = play::bodies("", "").and_then(|bodies| {
         let options = play::Options {
             aim: None,
@@ -1387,22 +1390,19 @@ fn linux_environment() {
     }
 }
 
-/// Supplies this binary's compile-time release tag and git commit to `kjk_game`.
-fn init_build_stamp() {
-    kjk_game::set_build_stamp(kjk_game::BuildStamp {
-        version: env!("KJK_VERSION"),
-        git_sha: env!("KJK_GIT_SHA"),
-    });
-}
+/// The commit and the release a program was built from, which the program
+/// hands to `run` (`crates/launcher/build.rs`).
+pub use kjk_game::BuildStamp;
 
-/// Parses the command line and runs what it asks for, with the rendering
-/// systems in crates of their own that the program `kjk` hands in
-/// (`kjk_game::systems`).
-pub fn run(systems: &'static [kjk_game::systems::System]) -> ExitCode {
-    kjk_game::systems::install(systems);
-    init_build_stamp();
+/// Parses the command line and runs what it asks for, with the program's
+/// commit stamp and the rendering systems in crates of their own that the
+/// program `kjk` hands in (`kjk_game::systems`). The program stamps itself,
+/// because only its build sees every crate it is built from, the rendering
+/// systems among them.
+pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
+    kjk_game::set_build_stamp(stamp);
+    kjk_game::runtime::install(systems);
     sim::set_default_stage_plugins(builtin_stage_plugins());
-    kjk_game::runtime::register_area_builders();
     launch_times::start();
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),

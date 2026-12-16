@@ -218,7 +218,7 @@ pub fn note_scene_mode(mode: Mode) {
 /// `fitted_lights` and the trials' code each cost about as much alone.
 /// Each material asks this as it is prepared (`material::OdysseyKey`). When
 /// the answer changes, the game prepares every material again
-/// (`settings::follow_area`).
+/// (`material::follow_lights`).
 pub fn in_shaders() -> bool {
     static ALWAYS: OnceLock<bool> = OnceLock::new();
     *ALWAYS.get_or_init(|| {

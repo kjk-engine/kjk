@@ -56,7 +56,7 @@ fn probe_light(owner: u32, normal: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(blended, 1.0);
 }
 
-// The bake's curve (`eased_level` in `crates/launcher/src/detail_bake/gpu.rs`)
+// The bake's curve (`eased_level` in `crates/kjk/src/detail_bake/gpu.rs`)
 // on linear light with the live sun added, at the level the lightmaps store
 // (half, `GAIN` there). The bake puts each probe's side through it, and the
 // shader puts the blend of the sides through it, which is the same for a

@@ -1,8 +1,10 @@
-//! The commit stamp that the build scripts of kjk, kjk Studio and the save
-//! editor write into their program. `KJK_GIT_SHA` is the commit. It ends in
-//! `-dirty` when what the program is built from had changes at build time.
-//! `KJK_VERSION` is the release. `studio/build.rs` and `save_editor/build.rs`
-//! read this file by path.
+//! The commit stamp that the build scripts of the programs `kjk`,
+//! `kjk-studio` and the save editor write into their program. `KJK_GIT_SHA`
+//! is the commit. It ends in `-dirty` when what the program is built from
+//! had changes at build time. `KJK_VERSION` is the release. The programs'
+//! packages stamp themselves, not their libraries, so that the stamp covers
+//! every crate a program is built from. `studio/build.rs` and
+//! `save_editor/build.rs` read this file by path.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

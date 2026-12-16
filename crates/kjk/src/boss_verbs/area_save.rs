@@ -69,8 +69,8 @@ pub(super) fn write(
         area: format!("{module} from {}", meta.area),
         saved: saves::now(),
         blake3: None,
-        build: Some(env!("KJK_GIT_SHA").to_string()),
-        version: Some(env!("KJK_VERSION").to_string()),
+        build: Some(kjk_game::build_stamp().git_sha.to_string()),
+        version: Some(kjk_game::build_stamp().version.to_string()),
         formats: Some(Formats {
             save: sim::SAVE_FORMAT,
             snapshot: sim::SNAPSHOT_FORMAT,

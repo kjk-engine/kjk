@@ -64,6 +64,12 @@ pub struct FlyCamera {
 #[derive(Component)]
 pub(crate) struct RoomOf(pub(crate) usize);
 
+/// On a mesh that a rendering system draws as part of a room, such as a
+/// room's grass: the room's index in `LoadedScene::rooms`. The room
+/// culling counts such a mesh with the rooms, not as an object.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct RoomPart(pub usize);
+
 /// A placed model's root: its index in `LoadedScene::models` and its node
 /// entities (in the model's node order), for systems that pose it live.
 #[derive(Component)]

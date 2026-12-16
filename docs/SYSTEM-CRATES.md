@@ -1,0 +1,172 @@
+# Rendering systems in crates of their own
+
+This page is for a person who moves a rendering system out of the game crate
+into a crate of its own. The grass (`crates/game_grass`) is the first such
+crate, and it is the example throughout.
+
+## Why a system lives in a crate of its own
+
+Rust compiles a crate as one unit, so an edit anywhere in the game crate
+compiles all of it. A rendering system in a crate of its own sits above the
+game. Only the two programs, `kjk` (`crates/launcher`) and `kjk-studio`
+(`crates/studio`), depend on it. The game and the programs' libraries
+(`crates/kjk` and `crates/kjk_studio`) do not. So an edit in the system
+compiles the system and the two programs, and not the game or the libraries.
+`cargo tree -e normal -p kjk` and `cargo tree -e normal -p kjk_studio` show
+no system crate.
+
+## The crate
+
+- **Its name.** The folder, the package and the library share one name,
+  `game_<system>`: `crates/game_grass`, package `game_grass`, library
+  `game_grass`. Leave out the `[lib]` section, so that the library takes the
+  package's name. The hot-patching tool finds a library by its package's
+  name, and the commit stamp finds a package by its folder's name.
+- **Its dependencies.** It depends on `game` and on whatever else it needs.
+  Nothing in the workspace depends on it but the two programs.
+- **Its features.** It has a `probes` feature that turns on `game/probes`,
+  and a `disk-shaders` feature that turns on `game/disk-shaders`. The
+  programs turn on the system's feature with their own:
+  `crates/launcher/Cargo.toml` lists `game_<system>/probes` under its
+  `probes` feature, and both programs list `game_<system>/disk-shaders`
+  under their `disk-shaders` feature.
+- **The programs.** Each program's one line hands the system to its
+  library, after the systems already there:
+  `kjk::run(&[game_grass::SYSTEM])` in `crates/launcher/src/kjk.rs`, and
+  `kjk_studio::run(&[game_grass::SYSTEM])` in
+  `crates/studio/src/kjk_studio.rs`.
+
+## The one registration: `SystemCrate`
+
+A system crate exports one constant of the type
+`kjk_game::systems::SystemCrate`, and that constant is the only way the
+system reaches the game. The program hands it to its library, and the
+library installs it once, before any area loads (`runtime::install`). Here
+is the grass's, from `crates/game_grass/src/lib.rs`:
+
+```rust
+pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
+    name: "grass",
+    plugin: |app| {
+        app.add_plugins(GrassPlugin);
+    },
+    shaders: SHADERS,
+    area_builders: &[],
+    vertex_attributes: &[("sway", SWAY), ("base", BASE)],
+    probes: PROBES,
+};
+```
+
+Its fields:
+
+- **`name`.** The system's name. The log names the system with it, and so
+  does the message of any error at start-up.
+- **`plugin`.** A function that adds the system to an app. The game calls
+  it for every app that draws a scene, after it has loaded the system's
+  shaders. The plugin adds the system's systems and materials. It is also
+  where the system registers its warm-up stand-ins and its extract gates,
+  which are resources of the app:
+  - `warmup::register_stand_ins` gives the warm-up a maker of the
+    material of a stand-in. The warm-up then compiles the system's
+    pipelines before the first frame. The system marks its meshes with
+    `warmup::WarmupMesh`, which names the kinds of the warm-up's pairs.
+    The grass registers the kind `grass`, with one word, `0` or `1`, for
+    its pipelines without and with the motion vectors.
+  - `extract_gates::gate_material::<M>` gates the system's material in
+    the extract schedule like the game's own, so that an area without the
+    system's meshes pays nothing for it.
+- **`shaders`.** The system's shaders. Each one is made by
+  `kjk_game::system_shader!("<file>.wesl")`, which reads `src/<file>.wesl`
+  of the system's crate. The grass has one:
+
+  ```rust
+  pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
+      &[kjk_game::system_shader!("grass.wesl")];
+  ```
+
+  The game loads each shader before it adds the plugin, under a handle
+  fixed by the file's name. A material names its shader with that handle:
+  `ShaderRef::Handle(SHADERS[0].handle())`. The shader is registered as
+  `embedded://kjk/<file>`, as the game's own are, so it imports the game's
+  modules (`kjk::lighting`) the same way. Its text is built into the
+  program. A development build (`disk-shaders`) reads it instead from
+  `KJK_SHADER_DIR` when that folder holds a file of its name, and otherwise
+  from the system's own `src` folder. It compiles the shader again when
+  that file changes, as it does for the game's shaders. `kjk sim probes`
+  checks the shaders in its group "system shaders": no loop's count is read
+  from a buffer without a clamp, no shader names a spare slot of the
+  look-dev build, and every shader file in the system's folder is a WESL
+  file that the system lists.
+- **`area_builders`.** What the system makes from an area while the area
+  loads, off the main thread. Each `area_builds::AreaBuilder` has a name, a
+  function, and `after`, the names of the builders whose results it reads.
+  The function gets the area as loaded and returns a value, which the load
+  keeps by its type in `LoadedScene::builds`. A system reads it there with
+  `scene.builds.get::<T>()`. The game's own builders are `"rain map"`,
+  `"rain runoff"` (after `"rain map"`), `"fitted lights"` and `"fog beams"`
+  (after `"fitted lights"`). A system's builder may name those, or another
+  system's. The grass builds nothing while an area loads, so its list is
+  empty. At start-up, the game orders every builder after the ones it
+  names. It stops the program, naming the system and the builder, when a
+  builder names one that nobody has, when two builders share a name, or
+  when builders wait on each other in a cycle. The group "area builders"
+  of `kjk sim probes` checks that order.
+- **`vertex_attributes`.** The vertex attributes of the system's own
+  meshes, each with a short name. The warm-up remembers the layout of every
+  mesh it saw by these names, and makes a stand-in mesh with the same
+  layout at the next start. The grass's meshes have two attributes of
+  their own, `("sway", SWAY)` and `("base", BASE)`.
+- **`probes`.** The system's probe groups, each a name and a function that
+  returns its checks. `kjk sim probes` runs them after the game's. They
+  exist only with the system's `probes` feature, so the constant has two
+  versions:
+
+  ```rust
+  #[cfg(feature = "probes")]
+  const PROBES: &[kjk_game::systems::ProbeGroup] = &[("grass culling", culling_probes)];
+  #[cfg(not(feature = "probes"))]
+  const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
+  ```
+
+## A mesh that belongs to a room
+
+A mesh that the system draws as part of a room, such as a patch of grass,
+carries the game's component `scene::RoomPart(room)`, with the room's index
+in `LoadedScene::rooms`. The room culling then counts it with the rooms,
+not as an object. The grass puts `RoomPart(room)` on every patch, beside its
+own marker `GrassOf(room)`.
+
+## Ordering against the game
+
+The system orders its systems against sets that the game declares, never
+against a function of the game. The sets so far are `scene::SceneSpawn` and
+`scene::RoomsCulled`, `pipelines::WarmupStart`, `weather::FlashLit`,
+`scene_view::AssetsCounted`, `passes::SsrPass`,
+`passes::VolumetricsPass` and `settings::AreaFollowed`. The grass spawns its
+patches after `SceneSpawn` and before `WarmupStart`, so that the warm-up
+sees its meshes. A system that needs another point in the frame asks for a
+new set in the game.
+
+## What a system crate must not do
+
+- It must not register itself anywhere but its `SystemCrate`. It does not
+  call `area_builds`, load its shaders by hand, add its plugin to an app,
+  or ask a program to call anything of its own.
+- It must not name the game's internals to reach its result. When the
+  system needs something of the game that is not public, it asks for a
+  hook, a set or a public item, and says why. Each such item is listed in
+  the pull request that adds it. When the game names an item of the
+  system, the system is not yet ready to leave the game.
+- It must not change what the game draws or does when the program leaves
+  the system out. The game runs without any system installed, in the
+  approved tests and in tools.
+- It must not build a shader into the program by itself
+  (`include_str!` of a `.wesl` or `.wgsl` file). `cargo xtask
+  publish-check` refuses that in the game and in every `crates/game_*`
+  crate. A shader goes through `system_shader!`.
+
+## What is not open yet
+
+A system whose shader needs a slot in the main material's bind group, such
+as the rain, cannot leave the game through these hooks yet. Nor can a system
+whose game code reads its data. Those wait for the cut of the game crate.

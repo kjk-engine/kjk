@@ -443,6 +443,8 @@ pub struct RunoffPoints(Vec<Point>);
 /// (`area_builds`).
 pub const AREA_BUILDER: crate::area_builds::AreaBuilder = crate::area_builds::AreaBuilder {
     name: "rain runoff",
+    // It reads the rain's map (`rain::RainMap`).
+    after: &["rain map"],
     build: |scene, _| Some(prebuild(scene)?),
 };
 

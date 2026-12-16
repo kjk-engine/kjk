@@ -2,5 +2,9 @@
 //! crates of their own, which only the programs depend on.
 
 fn main() -> std::process::ExitCode {
-    kjk::run(&[kjk_game_grass::SYSTEM])
+    let stamp = kjk::BuildStamp {
+        version: env!("KJK_VERSION"),
+        git_sha: env!("KJK_GIT_SHA"),
+    };
+    kjk::run(stamp, &[game_grass::SYSTEM])
 }

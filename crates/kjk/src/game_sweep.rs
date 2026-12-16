@@ -854,7 +854,7 @@ impl<'a> Report<'a> {
     fn facts(&self) -> Value {
         json!({
             "verb": "sweep",
-            "git": env!("KJK_GIT_SHA"),
+            "git": kjk_game::build_stamp().git_sha,
             "games": self.options.games.iter().map(|g| g.key()).collect::<Vec<_>>(),
             "seconds_stepped": self.options.seconds,
             "seconds": self.seconds,
@@ -871,7 +871,7 @@ impl<'a> Report<'a> {
         let mut text = format!(
             "# Whole-game sweep\n\n{} at {}, {} s of scripts a module, {:.0} s in all. Modules are scored: {SCORING}.\n",
             self.games(" and "),
-            env!("KJK_GIT_SHA"),
+            kjk_game::build_stamp().git_sha,
             self.options.seconds,
             self.seconds
         );
@@ -1003,7 +1003,7 @@ impl<'a> Report<'a> {
 </body></html>
 "#,
             games_named = self.games(" and "),
-            git = env!("KJK_GIT_SHA"),
+            git = kjk_game::build_stamp().git_sha,
             seconds = self.options.seconds,
             total = self.seconds,
         )

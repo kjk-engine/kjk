@@ -869,7 +869,7 @@ fn pazaak_watch_view() {
     probed("pazaak view", &kjk::probes::pazaak_watch(), 6);
 }
 
-/// The grass a K1 module's scene is drawn with (`kjk_game_grass::probes`):
+/// The grass a K1 module's scene is drawn with (`game_grass::probes`):
 /// Dantooine's courtyard (`danm14aa`) has patches with tufts, placed the
 /// same on a second build; the Endar Spire (`end_m01aa`) has none; an area
 /// naming a texture the install lacks keeps its grass but no patches. The
@@ -884,23 +884,7 @@ fn grass_in_scenes() {
     #[cfg(not(feature = "rig"))]
     println!("grass_in_scenes skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("grass in scenes", &kjk_game_grass::probes(), 3);
-}
-
-/// The grass's culling (`kjk_game_grass::culling_probes`): split into
-/// chunks, the patches keep every tuft; a patch's bounds keep the sway's
-/// margin; the distance cull stops at the grass's far distance; and the
-/// coverage mips cut at 0.40 and give the Classic art back. These checks ran
-/// in `kjk sim probes` until the grass left the game for a crate of its own.
-/// Needs `--features rig`.
-/// (proposed 2026-12-16)
-#[test]
-fn grass_culling() {
-    approved_tests::init_stage_plugins();
-    #[cfg(not(feature = "rig"))]
-    println!("grass_culling skipped: run with --features rig (builds the grass's crate)");
-    #[cfg(feature = "rig")]
-    probed("grass culling", &kjk_game_grass::culling_probes(), 4);
+    probed("grass in scenes", &game_grass::probes(), 3);
 }
 
 /// A danglymesh's spring and the area's wind (`kjk::probes::dangly`), as

@@ -1092,7 +1092,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
     let mut facts = json!({
         "verb": "chain",
         "game": options.game,
-        "git": env!("KJK_GIT_SHA"),
+        "git": kjk_game::build_stamp().git_sha,
         "binary": cache.as_ref().map(|(inputs, _)| &inputs.binary),
         "data": cache.as_ref().map(|(inputs, _)| &inputs.data),
         "seconds": began.elapsed().as_secs_f64(),

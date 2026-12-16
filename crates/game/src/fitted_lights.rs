@@ -2777,6 +2777,7 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
 /// asks for them to be made on the main thread.
 pub const AREA_BUILDER: crate::area_builds::AreaBuilder = crate::area_builds::AreaBuilder {
     name: "fitted lights",
+    after: &[],
     build: |scene, game| {
         (wanted_in_rt_mode(scene.lighting_mode, scene.baked)
             && std::env::var_os("KJK_FITTED_DUMP").is_none())

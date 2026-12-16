@@ -214,15 +214,10 @@ pub(crate) const NEAR_CUT_TAG: u32 = 1 << 30;
 #[derive(Component, Debug, Clone, PartialEq)]
 pub(crate) struct NearCutRoot(pub Vec<Entity>);
 
-/// On a mesh whose tag `near_cut_tags` gave `NEAR_CUT_TAG` (the
-/// renderer's `near_cut`). If its material was swapped for a copy that is cut
-/// near the eye, the original material and the copy, so that the original
-/// goes back once the mesh is no longer cut.
+/// On a mesh whose tag the near cut gave `NEAR_CUT_TAG` (the renderer's
+/// `near_cut`, `near_cut::near_cut_tags`).
 #[derive(Component)]
-pub(crate) struct NearCutMesh {
-    pub original: Option<UntypedHandle>,
-    pub cloned: Option<bevy::asset::UntypedAssetId>,
-}
+pub(crate) struct NearCutMesh;
 
 /// Puts the meshes under each `Unseen` part (and `SplitHeadMesh` meshes under
 /// each `HideSplitHead` node) on `UNSEEN`, a mesh spawned there later too, and

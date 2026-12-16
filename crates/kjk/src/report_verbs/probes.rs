@@ -28,7 +28,7 @@ fn fixture(name: &str, bent: bool) -> PathBuf {
         &run.last,
         &id,
         run.world.script_state(),
-        env!("KJK_GIT_SHA"),
+        kjk_game::build_stamp().git_sha,
     );
     for tick in 1..=TICKS {
         let input = pilot(setup.pilot, tick, setup.world.seats);

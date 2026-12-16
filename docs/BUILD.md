@@ -50,58 +50,33 @@ named after their libraries, which the hot-patching tool needs.
 ### Rendering systems in crates of their own
 
 A rendering system that can live apart from the game is a crate above it,
-named for the system (`crates/game_grass`, library `kjk_game_grass`, the
-grass of the areas and its shader). Only the two programs depend on it.
-Neither the game nor the programs' libraries do, so an edit in the system
-compiles the system and the two programs, not the game. `cargo tree -p
-kjk_studio` and `cargo tree -p kjk` show no such crate.
-
-A new rendering system goes in a crate of its own when it can reach the
-game only through these hooks:
-
-- The system's crate exports a `kjk_game::systems::System` (its name and a
-  function that adds its plugin). The programs hand the list to their
-  library (`kjk::run(&[...])`, `kjk_studio::run(&[...])`), which installs
-  it (`kjk_game::systems::install`). The scene's plugin then adds every
-  installed system to every app that draws a scene.
-- The warm-up compiles the system's pipelines before the first frame if the
-  system marks its meshes with `warmup::WarmupMesh` and registers a maker
-  for their stand-ins' materials (`warmup::register_stand_ins`).
-- The system's material is gated like the game's own in the extract
-  schedule (`extract_gates::gate_material`).
-- The system orders its systems against sets the game declares
-  (`scene::SceneSpawn`, `pipelines::WarmupStart`, `weather::FlashLit`,
-  `lifecycle_view::AssetsCounted`), never against a system's function.
-- The game keeps the plain data that its own code reads of the system
-  (`grass_mesh.rs`: the grass meshes' vertex attributes and the room each
-  patch belongs to).
-
-A system names each of its shaders with `kjk_game::system_shader!("name.wesl")`,
-which builds `src/name.wesl` of the system's crate into the program and
-keeps the file's path (`shader_checks::SystemShader`). The system loads it
-with `SystemShader::load`. A development build (`disk-shaders`, which each
-system crate forwards to the game and each program forwards to its
-systems) reads the shader from `KJK_SHADER_DIR` when that folder holds a
-file of its name, and otherwise from the system's own `src` folder. It
-compiles the shader again when that file changes, as it does for the
-game's shaders. A build without `disk-shaders` uses the built-in copy,
-unless `KJK_SHADER_DIR` is set. The system's checks run in the approved tests, with the system's own
-`probes` feature, not in `kjk sim probes`. A system that its hooks do not
-reach yet stays in the game. Rain, for example, needs a slot in the main
-material's bind group.
+named for the system: `crates/game_grass`, whose package and library are
+both `game_grass`, holds the grass of the areas and its shader. Only the two
+programs depend on it. Neither the game nor the programs' libraries do, so
+an edit in the system compiles the system and the two programs, not the
+game. Each system crate reaches the game through one constant,
+`kjk_game::systems::SystemCrate`, which its programs hand to their
+libraries. [`SYSTEM-CRATES.md`](SYSTEM-CRATES.md) is the page for adding
+one: the crate, each field of that constant, and what a system crate must
+not do.
 
 Logs keep their module paths as targets: the game's read `kjk_game::…`,
 the CLI's and the verbs' `kjk::…`. The default filter is Bevy's (`info`
 and up, every target), so both show as before.
 
-kjk's library stamps the commit as `KJK_GIT_SHA` and the release tag as
-`KJK_VERSION` (`crates/launcher/stamp.rs`, which every stamped crate's build
-script reads), and passes them to `game` at
-startup (`kjk_game::set_build_stamp`). kjk Studio stamps itself the same
-way and passes its stamp to the game. The save editor stamps itself too
-and reads the stamp in its own crate. `game/build.rs` does not watch git
-state or sibling crates, so editing unrelated crates or making a commit
-never rebuilds `game`.
+The program `kjk` stamps the commit as `KJK_GIT_SHA` and the release tag as
+`KJK_VERSION` (`crates/launcher/build.rs`, through `crates/launcher/stamp.rs`,
+which every stamped program's build script reads). It hands the stamp to
+its library (`kjk::run`), which passes it to `game` at startup
+(`kjk_game::set_build_stamp`). The program `kjk-studio` stamps itself the
+same way (`crates/studio/build.rs`) and hands its stamp to `kjk_studio::run`.
+The stamp is taken in the program's package, because only that package
+reaches every crate the program is built from, the rendering systems in
+crates of their own among them. The libraries have no build script, so a
+commit does not compile them again. The save editor stamps itself too and
+reads the stamp in its own crate. `game/build.rs` does not watch git state
+or sibling crates, so editing unrelated crates or making a commit never
+rebuilds `game`.
 
 A program's build script runs again when the commit moves, or when a crate
 that the program is built from changes. Those crates are the ones that
