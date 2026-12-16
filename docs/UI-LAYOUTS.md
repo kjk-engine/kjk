@@ -352,9 +352,12 @@ how it reads. A new field is an entry there, a field of
   with `bind_edge` then always shows its arrow at the area's left or right
   side, as KOTOR 1 does for a target behind the player.
 - `unhide = true` restores a native HUD control that the stock HUD hides
-  when a mod layer overrides it. `when_mode_active = true` restricts a
-  control or override to render and receive clicks only while the owning
-  mod's switchable sim mode is active in `Snapshot::active_sim_modes`.
+  when a mod layer overrides it. `when_mode_active = true` (or a mod ID)
+  gates an added control to render and receive clicks only while the
+  matching switchable sim mode is active in `Snapshot::active_sim_modes`; on
+  an existing base control, its overlay bindings, `unhide`, and events apply
+  only while that mode is active, leaving the base control's own visibility
+  intact when the mode is off.
 - `on_right_click`, `on_wheel_up`, and `on_wheel_down` bind right-clicks and
   scroll-wheel ticks over the control to declared mod input IDs
   (`<mod_id>:<input_id>`), delivering them to the view mod's UI event queue

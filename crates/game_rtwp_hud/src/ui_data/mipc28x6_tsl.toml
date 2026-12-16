@@ -118,13 +118,11 @@ when_mode_active = "kjk.kotor.classic_rtwp"
 [[control]]
 tag = "TB_SOLO"
 on_press = "@hud:solo"
-unhide = true
 when_mode_active = "kjk.kotor.classic_rtwp"
 
 [[control]]
 tag = "TB_STEALTH"
 on_press = "@hud:stealth"
-unhide = true
 when_mode_active = "kjk.kotor.classic_rtwp"
 
 [[control]]
