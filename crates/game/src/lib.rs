@@ -185,10 +185,10 @@ pub mod loose_view;
 mod loot;
 #[cfg(feature = "probes")]
 pub use loot::pointer_probes as loot_pointer_probes;
-mod made;
-mod map_view;
 #[cfg(feature = "disk-shaders")]
 pub(crate) mod lookdev;
+mod made;
+mod map_view;
 pub mod material;
 pub mod material_maps;
 mod menu_figure;
