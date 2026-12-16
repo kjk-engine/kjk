@@ -1620,7 +1620,7 @@ pub(super) fn bake_lights(
         let mut stated = read_levels(options.levels.as_deref())?;
         // The levels of the area's light file come before the --levels
         // file's (`fitted_lights::remaster_levels`).
-        let remastered = kjk_game::fitted_lights::remaster_levels(
+        let remastered = game_render::fitted_lights::remaster_levels(
             &kjk_game::area_data::AreaData::load(level_data, &area.resref),
         );
         if !remastered.is_empty() {

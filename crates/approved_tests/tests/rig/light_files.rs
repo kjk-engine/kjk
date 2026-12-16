@@ -3,10 +3,10 @@
 //! lights, and a change reaches a stand-in by its lamp.
 //!
 //! Moved 2026-12-15 from the unit tests inside the game, awaiting approval.
-//! Built only with `--features rig`, as it reads the game's library.
+//! Built only with `--features rig`, as it reads the game's rendering hub.
 
+use game_render::fitted_lights::{Light, remaster_lights};
 use glam::Vec3;
-use kjk_game::fitted_lights::{Light, remaster_lights};
 
 fn lamp(at: Vec3) -> Light {
     Light {
