@@ -853,14 +853,38 @@ const SWAY_EASE: f32 = 0.64;
 /// `base`, seen from `eye`, `seconds` into the sway's clock. The wind in
 /// Bevy's space: game +X is Bevy's +X, game +Y its -Z; still past the near
 /// radius, easing in from inside it.
+///
+/// KOTOR's own grass sways as one wave that rolls across the ground, at one
+/// speed and along the wind only. The flora's cards and blades
+/// (`GRASS_SHAPED`) each sway on their own: each tuft at its own speed
+/// (0.7 to 1.3 times the wave's) and by its own amount (0.75 to 1.25
+/// times), in the gusts that come and go over the ground (`gust_at`), and
+/// a little across the wind.
 fn pushed(base: vec3<f32>, eye: vec3<f32>, sway: f32, seconds: f32) -> vec2<f32> {
     let to_eye = base - eye;
     let distance2 = dot(to_eye, to_eye);
     let near2 = grass.shape.z;
     let wind = vec2<f32>(grass.wind.x, -grass.wind.y);
     let near = 1.0 - smoothstep(near2 * SWAY_EASE, near2, distance2);
+    var push = vec2<f32>(0.0);
+@if(GRASS_SHAPED) {
+    let dice = fract(sin(vec3<f32>(
+        dot(base.xz, vec2<f32>(12.9898, 78.233)),
+        dot(base.xz, vec2<f32>(39.3468, 11.135)),
+        dot(base.xz, vec2<f32>(73.156, 52.235)),
+    )) * 43758.5453);
+    let rate = 1.7 * (0.7 + 0.6 * dice.y);
+    let own = sin(seconds * rate + 6.2831853 * dice.x);
+    let wave = gust_at(vec3<f32>(base.x, -base.z, base.y), seconds);
+    let amount = 0.75 + 0.5 * dice.z;
+    let along = (0.35 + 0.45 * wave + 0.3 * own) * amount;
+    let across = 0.3 * sin(seconds * rate * 1.37 + 6.2831853 * dice.y) * (0.5 + 0.5 * wave) * amount;
+    push = wind * along + vec2<f32>(-wind.y, wind.x) * across;
+} @else {
     let gust = 0.6 + 0.4 * sin(seconds * 1.7 + base.x * 0.3 + base.z * 0.3);
-    return wind * sway * grass.shape.x * gust * near;
+    push = wind * gust;
+}
+    return push * sway * grass.shape.x * near;
 }
 
 // A frond keeps this share of its motion in a still area, takes the whole
