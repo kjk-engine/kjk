@@ -126,15 +126,13 @@ pub fn render_system(
         crate::gpu_readback::submit_readback_commands(world, &mut encoder);
 
         render_queue.submit([encoder.finish()]);
-        if let Some(hooks) = &latency_hooks {
-            hooks.render_end(render_queue);
-        }
     }
 
     {
         #[cfg(feature = "trace")]
         let _span = info_span!("present_frames").entered();
 
+        let mut render_end_sent = false;
         if let Ok((views, mut windows, render_device, render_queue, mut presenter)) =
             present_state.get_mut(world)
         {
@@ -152,6 +150,13 @@ pub fn render_system(
                         && window.offscreen_scene_texture.is_some()
                         && surface_data.is_some()
                         && presenter.as_deref().is_some_and(|p| p.0.is_some());
+                    if !handed_off
+                        && let Some(hooks) = hooks
+                        && !render_end_sent
+                    {
+                        hooks.render_end(&render_queue);
+                        render_end_sent = true;
+                    }
                     if let Some(hooks) = hooks {
                         hooks.present_start(handed_off);
                     }
@@ -171,6 +176,12 @@ pub fn render_system(
                         if needs_reconfig {
                             window.surface_needs_reconfigure = true;
                         }
+                        if let Some(hooks) = hooks
+                            && !render_end_sent
+                        {
+                            hooks.render_end(&render_queue);
+                            render_end_sent = true;
+                        }
                     } else {
                         window.present(&render_queue);
                     }
@@ -180,6 +191,10 @@ pub fn render_system(
                     window.needs_initial_present = false;
                 }
             }
+        }
+        if !render_end_sent && let Some(hooks) = &latency_hooks {
+            let render_queue = world.resource::<RenderQueue>();
+            hooks.render_end(render_queue);
         }
 
         #[cfg(feature = "tracing-tracy")]

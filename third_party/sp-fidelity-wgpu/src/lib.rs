@@ -328,11 +328,25 @@ struct Handle {
     name: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextureBufferSync {
+    /// Both `texture` and `buffer` hold the same latest texels.
+    Clean,
+    /// `buffer` was written by a buffer-backed pass or `clear_buffer`; `texture`
+    /// must be synchronized via `to_texture` before any texture-bound access.
+    BufferDirty,
+    /// `texture` was written (or freshly created); `buffer` must be synchronized
+    /// via `to_buffer` before any buffer-backed access.
+    TextureDirty,
+}
+
 struct TextureBuffer {
     texture: wgpu::Texture,
     buffer: wgpu::Buffer,
     to_buffer: wgpu::BindGroup,
     to_texture: Option<wgpu::BindGroup>,
+    sync: TextureBufferSync,
+    last_used: u64,
 }
 
 struct TextureBufferPipelines {
@@ -419,7 +433,13 @@ struct EffectContext {
 /// [`FfxInterfaceRef`] (see [`ffx_get_interface_wgpu`]).
 pub struct FfxWgpuBackend {
     device: wgpu::Device,
+    queue: Option<wgpu::Queue>,
     pipeline_cache: Option<std::sync::Arc<wgpu::PipelineCache>>,
+    /// Reusable constant staging buffer and bump cursor reset at each
+    /// `ffx_take_command_list_wgpu`, avoiding per-frame `create_buffer_init`.
+    constant_staging: Option<wgpu::Buffer>,
+    constant_staging_cursor: u64,
+    frame_epoch: u64,
     fp16: bool,
     capabilities: Capabilities,
     reflections: reflections::Formats,
@@ -597,7 +617,11 @@ impl FfxWgpuBackend {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             device: device.clone(),
+            queue: None,
             pipeline_cache: None,
+            constant_staging: None,
+            constant_staging_cursor: 0,
+            frame_epoch: 0,
             reflections: reflections::Formats::default(),
             fp16: device.features().contains(wgpu::Features::SHADER_F16),
             capabilities: Capabilities::of(device.features()),
@@ -644,6 +668,13 @@ impl FfxWgpuBackend {
         self.pipeline_cache = cache;
     }
 
+    /// Attaches a `wgpu::Queue` so `stage_constants` reuses a persistent staging
+    /// buffer via `queue.write_buffer` instead of allocating a new upload buffer
+    /// on every dispatch.
+    pub fn set_queue(&mut self, queue: wgpu::Queue) {
+        self.queue = Some(queue);
+    }
+
     /// `ffxGetCommandListDX12`: moves `encoder` into the backend and returns
     /// the `FfxCommandList` that dispatch descriptions carry.
     pub fn ffx_get_command_list_wgpu(&mut self, encoder: wgpu::CommandEncoder) -> FfxCommandList {
@@ -669,15 +700,20 @@ impl FfxWgpuBackend {
         for handle in self.external_handles.drain(..) {
             self.handles.remove(&handle);
         }
+        self.frame_epoch = self.frame_epoch.wrapping_add(1);
+        self.constant_staging_cursor = 0;
         self.prune_texture_buffers();
         Some(encoder)
     }
 
     fn prune_texture_buffers(&mut self) {
+        let epoch = self.frame_epoch;
         self.texture_buffers.retain(|backing| {
-            self.handles
-                .values()
-                .any(|handle| handle.object == Object::Texture(backing.texture.clone()))
+            epoch.saturating_sub(backing.last_used) <= 60
+                || self
+                    .handles
+                    .values()
+                    .any(|handle| handle.object == Object::Texture(backing.texture.clone()))
         });
     }
 
@@ -957,6 +993,20 @@ impl FfxWgpuBackend {
             return Ok(());
         }
         let texture = self.texture(clear.target)?.clone();
+        // Fast path: if this texture already has a buffer backing and is cleared
+        // to zero, clear its buffer directly and mark it BufferDirty instead of
+        // running a clear compute pass followed by a `to_buffer` transfer pass.
+        if clear.color == [0.0; 4]
+            && let Some(backing) = self
+                .texture_buffers
+                .iter_mut()
+                .find(|backing| backing.texture == texture)
+        {
+            encoder.clear_buffer(&backing.buffer, 0, None);
+            backing.sync = TextureBufferSync::BufferDirty;
+            backing.last_used = self.frame_epoch;
+            return Ok(());
+        }
         // Only zero is used for narrow integer formats by the SDK; their
         // nonzero ClearFloat conversion is not part of this backend contract.
         if matches!(
@@ -1019,17 +1069,29 @@ impl FfxWgpuBackend {
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(texture.width().div_ceil(8), texture.height().div_ceil(8), 1);
+        if let Some(backing) = self
+            .texture_buffers
+            .iter_mut()
+            .find(|backing| backing.texture == texture)
+        {
+            backing.sync = TextureBufferSync::TextureDirty;
+            backing.last_used = self.frame_epoch;
+        }
         Ok(())
     }
 
     fn execute_copy(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         copy: &FfxCopyJobDescription,
     ) -> Result<(), FfxErrorCode> {
-        let src = self.resource(copy.src)?;
-        let dst = self.resource(copy.dst)?;
-        match (&src.handle.object, &dst.handle.object) {
+        let src_obj = self.resource(copy.src)?.handle.object.clone();
+        let dst_obj = self.resource(copy.dst)?.handle.object.clone();
+        let src_row_pitch = self.resource(copy.src)?.upload_row_pitch;
+        if let Object::Texture(from) = &src_obj {
+            self.ensure_texture_synced(encoder, from)?;
+        }
+        match (&src_obj, &dst_obj) {
             (Object::Buffer(from), Object::Buffer(to)) => {
                 let size = if copy.size == 0 {
                     from.size() - u64::from(copy.src_offset)
@@ -1045,7 +1107,7 @@ impl FfxWgpuBackend {
                 );
             }
             (Object::Buffer(from), Object::Texture(to)) => {
-                let row_pitch = src.upload_row_pitch.ok_or(FFX_ERROR_INVALID_ARGUMENT)?;
+                let row_pitch = src_row_pitch.ok_or(FFX_ERROR_INVALID_ARGUMENT)?;
                 encoder.copy_buffer_to_texture(
                     wgpu::TexelCopyBufferInfo {
                         buffer: from,
@@ -1073,6 +1135,15 @@ impl FfxWgpuBackend {
                 );
             }
             (Object::Texture(_), Object::Buffer(_)) => return Err(FFX_ERROR_INVALID_ARGUMENT),
+        }
+        if let Object::Texture(to) = &dst_obj
+            && let Some(backing) = self
+                .texture_buffers
+                .iter_mut()
+                .find(|backing| backing.texture == *to)
+        {
+            backing.sync = TextureBufferSync::TextureDirty;
+            backing.last_used = self.frame_epoch;
         }
         Ok(())
     }
@@ -1308,11 +1379,16 @@ impl FfxWgpuBackend {
     /// job, each constant buffer's WGSL binding, offset and size; a job whose
     /// pipeline is invalid stages nothing and fails when it executes.
     fn stage_constants(
-        &self,
+        &mut self,
         jobs: &[FfxGpuJobDescription],
     ) -> (Option<wgpu::Buffer>, Vec<Vec<StagedConstants>>) {
         let mut words: Vec<u32> = Vec::new();
         let mut ranges = Vec::with_capacity(jobs.len());
+        let base_offset = if self.queue.is_some() {
+            self.constant_staging_cursor
+        } else {
+            0
+        };
         for job in jobs {
             let mut job_ranges = Vec::new();
             if let FfxGpuJobDescriptor::Compute(compute) = &job.descriptor
@@ -1329,21 +1405,51 @@ impl FfxWgpuBackend {
                     words.resize(start + size.div_ceil(4) as usize, 0);
                     job_ranges.push(StagedConstants {
                         binding: wgsl,
-                        offset: start as u64 * 4,
+                        offset: base_offset + start as u64 * 4,
                         size: (words.len() - start) as u64 * 4,
                     });
                 }
             }
             ranges.push(job_ranges);
         }
-        let upload = (!words.is_empty()).then(|| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("FfxConstantBuffer upload"),
-                    contents: bytemuck::cast_slice(&words),
-                    usage: wgpu::BufferUsages::COPY_SRC,
-                })
-        });
+        if words.is_empty() {
+            return (None, ranges);
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&words);
+        let upload = if let Some(queue) = self.queue.as_ref() {
+            let needed = base_offset + bytes.len() as u64;
+            let need_realloc = self
+                .constant_staging
+                .as_ref()
+                .is_none_or(|buf| buf.size() < needed);
+            if need_realloc {
+                let cap = needed.next_power_of_two().max(64 * 1024);
+                let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("FfxConstantBuffer staging"),
+                    size: cap,
+                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.constant_staging = Some(buf);
+                // Reallocating mid-frame resets the active buffer; if cursor was
+                // non-zero (multiple execute_gpu_jobs in one encoder), earlier
+                // jobs already referenced the old buffer, which stays alive via
+                // its clone in the encoder. Start at `base_offset` cleanly.
+            }
+            let buf = self.constant_staging.as_ref().unwrap();
+            queue.write_buffer(buf, base_offset, bytes);
+            self.constant_staging_cursor = needed.next_multiple_of(16);
+            Some(buf.clone())
+        } else {
+            Some(
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("FfxConstantBuffer upload"),
+                        contents: bytes,
+                        usage: wgpu::BufferUsages::COPY_SRC,
+                    }),
+            )
+        };
         (upload, ranges)
     }
 
@@ -1853,11 +1959,12 @@ impl FfxWgpuBackend {
         {
             return Err(FFX_ERROR_INVALID_ARGUMENT.into());
         }
-        if self
+        if let Some(backing) = self
             .texture_buffers
-            .iter()
-            .any(|backing| &backing.texture == texture)
+            .iter_mut()
+            .find(|backing| &backing.texture == texture)
         {
+            backing.last_used = self.frame_epoch;
             return Ok(());
         }
         let scopes = CreationScopes::push(&self.device);
@@ -1938,25 +2045,116 @@ impl FfxWgpuBackend {
                 .contains(wgpu::TextureUsages::STORAGE_BINDING)
                 .then(|| group(&pipelines.to_texture)),
             buffer,
+            sync: TextureBufferSync::TextureDirty,
+            last_used: self.frame_epoch,
         };
         scopes.check()?;
         self.texture_buffers.push(backing);
         Ok(())
     }
 
+    /// Flushes `buffer -> texture` lazily if `texture` has a dirty buffer backing.
+    fn ensure_texture_synced(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> Result<(), FfxErrorCode> {
+        let dirty = self
+            .texture_buffers
+            .iter()
+            .find(|backing| &backing.texture == texture)
+            .is_some_and(|backing| backing.sync == TextureBufferSync::BufferDirty);
+        if dirty {
+            self.sync_texture_buffer(encoder, texture, false)?;
+            if let Some(backing) = self
+                .texture_buffers
+                .iter_mut()
+                .find(|backing| &backing.texture == texture)
+            {
+                backing.sync = TextureBufferSync::Clean;
+                backing.last_used = self.frame_epoch;
+            }
+        }
+        Ok(())
+    }
+
     /// WGSL cannot return a texture atomic's previous value. SPD's private
     /// single-row counter remains permanently backed by a buffer. Shared and
     /// two-dimensional integer textures retain their handles and synchronize
-    /// packed texels around each buffer-backed pass, including SRV reads.
-    /// Rg16Sint uses one word with signed X in low16 and signed Y in high16;
-    /// Metal cannot read and write that texture format in one pass.
+    /// lazily: consecutive buffer-backed passes read/write the buffer directly
+    /// with zero transfer passes, flushing `to_buffer` only when the texture
+    /// was modified and `to_texture` only when a texture-bound pass reads it.
     fn back_buffer_bindings(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         job: &FfxComputeJobDescription,
     ) -> Result<(), JobFailure> {
-        let effect = self.pipeline(&job.pipeline)?.effect;
-        for resource in self.buffer_texture_resources(job, false)? {
+        let pipeline = self.pipeline(&job.pipeline)?;
+        let effect = pipeline.effect;
+        let mut tex_reads: Vec<FfxResourceInternal> = Vec::new();
+        let mut tex_writes: Vec<FfxResourceInternal> = Vec::new();
+        let mut buf_reads: Vec<FfxResourceInternal> = Vec::new();
+        let mut buf_writes: Vec<FfxResourceInternal> = Vec::new();
+        for (binding, resource) in job
+            .pipeline
+            .srv_texture_bindings
+            .iter()
+            .zip(&job.srv_textures)
+        {
+            let is_buf = pipeline
+                .entries
+                .get(&(FFX_WGSL_BINDING_OFFSET_SRV + binding.slot_index))
+                .is_some_and(|entry| matches!(entry.ty, wgpu::BindingType::Buffer { .. }));
+            let list = if is_buf { &mut buf_reads } else { &mut tex_reads };
+            if !list.contains(&resource.resource) {
+                list.push(resource.resource);
+            }
+        }
+        for (binding, resource) in job
+            .pipeline
+            .uav_texture_bindings
+            .iter()
+            .zip(&job.uav_textures)
+        {
+            let is_buf = pipeline
+                .entries
+                .get(&(FFX_WGSL_BINDING_OFFSET_UAV + binding.slot_index))
+                .is_some_and(|entry| matches!(entry.ty, wgpu::BindingType::Buffer { .. }));
+            let list = if is_buf { &mut buf_writes } else { &mut tex_writes };
+            if !list.contains(&resource.resource) {
+                list.push(resource.resource);
+            }
+        }
+
+        // 1. Flush any dirty buffers before texture-bound reads/writes.
+        for resource in tex_reads.iter().chain(&tex_writes) {
+            if let Object::Texture(texture) = &self.resource(*resource)?.handle.object {
+                let texture = texture.clone();
+                self.ensure_texture_synced(encoder, &texture)?;
+            }
+        }
+        for resource in &tex_writes {
+            if let Object::Texture(texture) = &self.resource(*resource)?.handle.object {
+                let texture = texture.clone();
+                if let Some(backing) = self
+                    .texture_buffers
+                    .iter_mut()
+                    .find(|backing| backing.texture == texture)
+                {
+                    backing.sync = TextureBufferSync::TextureDirty;
+                    backing.last_used = self.frame_epoch;
+                }
+            }
+        }
+
+        // 2. Ensure buffer-backed resources exist and sync `to_buffer` only if TextureDirty.
+        let mut all_buf = buf_reads;
+        for resource in &buf_writes {
+            if !all_buf.contains(resource) {
+                all_buf.push(*resource);
+            }
+        }
+        for resource in all_buf {
             let r = self.resource(resource)?;
             let Object::Texture(texture) = &r.handle.object else {
                 continue;
@@ -2000,7 +2198,28 @@ impl FfxWgpuBackend {
                 }
             } else {
                 self.create_texture_buffer(&texture)?;
-                self.sync_texture_buffer(encoder, &texture, true)?;
+                let need_to_buf = self
+                    .texture_buffers
+                    .iter()
+                    .find(|backing| backing.texture == texture)
+                    .is_some_and(|backing| backing.sync == TextureBufferSync::TextureDirty);
+                if need_to_buf {
+                    self.sync_texture_buffer(encoder, &texture, true)?;
+                }
+                if let Some(backing) = self
+                    .texture_buffers
+                    .iter_mut()
+                    .find(|backing| backing.texture == texture)
+                {
+                    backing.sync = if buf_writes.contains(&resource) {
+                        TextureBufferSync::BufferDirty
+                    } else if need_to_buf {
+                        TextureBufferSync::Clean
+                    } else {
+                        backing.sync
+                    };
+                    backing.last_used = self.frame_epoch;
+                }
             }
         }
         Ok(())
@@ -2485,6 +2704,10 @@ impl FfxInterface for FfxWgpuBackend {
             && let Some(r) = slot.take()
         {
             self.handles.remove(&r.handle_id);
+            if let Object::Texture(texture) = &r.handle.object {
+                self.texture_buffers
+                    .retain(|backing| backing.texture != *texture);
+            }
         }
         self.prune_texture_buffers();
         self.clear_groups.clear();
@@ -2927,7 +3150,8 @@ impl FfxInterface for FfxWgpuBackend {
                 failure = Some((job, error));
                 break;
             }
-            if let FfxGpuJobDescriptor::Compute(compute) = &job.descriptor
+            if observer.is_some()
+                && let FfxGpuJobDescriptor::Compute(compute) = &job.descriptor
                 && let Err(error) = self.restore_buffer_bindings(&mut encoder, compute)
             {
                 failure = Some((job, JobFailure::from(error)));

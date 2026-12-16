@@ -1774,49 +1774,37 @@ fn upload(
     // The lights about the casters nearest the camera, for the dump.
     let mut about: Vec<serde_json::Value> = Vec::new();
     let ultra = settings == ShadowSettings::Ultra;
-    let mut merged_ultra: Vec<Caster> = Vec::new();
+    let mut merged: Vec<Caster> = Vec::new();
     let mut near: Vec<(&Caster, Vec3, f32)> = if settings.on() {
-        if ultra {
-            // Under Ultra no shadow tiles are drawn; merge severed limb casters
-            // back into their owner's model so a dismembered corpse never gets
-            // duplicated in `CasterSlots` and skinned/BLAS-built multiple times.
-            for caster in &casters.bodies {
-                if caster.capsules.is_empty() {
-                    continue;
-                }
-                if let Some(existing) = merged_ultra.iter_mut().find(|c| c.model == caster.model) {
-                    if existing.limb && !caster.limb {
-                        existing.root = caster.root;
-                        existing.limb = false;
-                    }
-                    existing.capsules.extend_from_slice(&caster.capsules);
-                } else {
-                    merged_ultra.push(Caster {
-                        root: caster.root,
-                        model: caster.model,
-                        capsules: caster.capsules.clone(),
-                        limb: caster.limb,
-                    });
-                }
+        // Merge severed limb casters back into their owner's model under every
+        // shadow tier so a dismembered corpse never duplicates shadow casters,
+        // capsule loops, shadow tiles, or SkinOnce/BLAS work.
+        for caster in &casters.bodies {
+            if caster.capsules.is_empty() {
+                continue;
             }
-            merged_ultra
-                .iter()
-                .map(|caster| {
-                    let (centre, radius) = bounds(&caster.capsules);
-                    (caster, centre, radius)
-                })
-                .collect()
-        } else {
-            casters
-                .bodies
-                .iter()
-                .filter(|caster| !caster.capsules.is_empty())
-                .map(|caster| {
-                    let (centre, radius) = bounds(&caster.capsules);
-                    (caster, centre, radius)
-                })
-                .collect()
+            if let Some(existing) = merged.iter_mut().find(|c| c.model == caster.model) {
+                if existing.limb && !caster.limb {
+                    existing.root = caster.root;
+                    existing.limb = false;
+                }
+                existing.capsules.extend_from_slice(&caster.capsules);
+            } else {
+                merged.push(Caster {
+                    root: caster.root,
+                    model: caster.model,
+                    capsules: caster.capsules.clone(),
+                    limb: caster.limb,
+                });
+            }
         }
+        merged
+            .iter()
+            .map(|caster| {
+                let (centre, radius) = bounds(&caster.capsules);
+                (caster, centre, radius)
+            })
+            .collect()
     } else {
         Vec::new()
     };

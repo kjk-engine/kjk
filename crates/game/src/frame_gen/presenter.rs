@@ -79,6 +79,7 @@ struct PresentJob {
     gpu_done: Receiver<Instant>,
     surface: Arc<wgpu::Surface<'static>>,
     surface_copy_dst: bool,
+    vsync: bool,
     frames: Vec<PresentFrameOut>,
     reset: bool,
     generated: bool,
@@ -93,6 +94,7 @@ struct PresentOutcome {
 struct PacedJob {
     surface: Arc<wgpu::Surface<'static>>,
     surface_copy_dst: bool,
+    vsync: bool,
     frames: Vec<PresentFrameOut>,
     interval: Duration,
     reset: bool,
@@ -232,6 +234,7 @@ impl FgPresenterInner {
         let (worker_disp, fg_dispatches) = mpsc::channel();
         worker::spawn(
             device.clone(),
+            queue.clone(),
             pipeline_cache.clone(),
             worker_req,
             worker_ctx,
@@ -434,6 +437,26 @@ impl FgPresenterInner {
         needs_reconfig
     }
 
+    fn try_retire_slot(&mut self, idx: usize) -> Option<bool> {
+        let Some(slot) = self.slots.get_mut(idx) else {
+            return Some(false);
+        };
+        let Some(rx) = slot.pending.as_ref() else {
+            return Some(false);
+        };
+        match rx.try_recv() {
+            Ok(outcome) => {
+                slot.pending = None;
+                Some(outcome.needs_reconfigure)
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                slot.pending = None;
+                Some(false)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
+    }
+
     fn retire_all_slots(&mut self) -> bool {
         let mut needs_reconfig = false;
         for idx in 0..self.slots.len() {
@@ -588,9 +611,13 @@ impl FgPresenterInner {
             return false;
         }
         self.ensure_slots(device, display_size, surface_format);
-        let t0 = Instant::now();
-        let needs_reconfig = self.retire_slot(self.next_slot);
-        let retire_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        // Never block `RenderGraphSystems::Begin` if the presenter is still
+        // finishing the oldest slot; let `RenderGraph` execute immediately and
+        // retire the slot at frame end in `present`.
+        let Some(needs_reconfig) = self.try_retire_slot(self.next_slot) else {
+            return false;
+        };
+        let retire_ms = 0.0;
         let slot_idx = self.next_slot;
 
         if let Some(timer) = self.pass_timer.as_mut() {
@@ -1077,6 +1104,10 @@ impl FgPresenterInner {
         }
 
         let (done_tx, done_rx) = mpsc::channel();
+        let vsync = matches!(
+            ctx.surface_config.present_mode,
+            wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed | wgpu::PresentMode::AutoVsync
+        );
         let job = PresentJob {
             gpu_done: gpu_done_rx,
             surface: ctx.surface,
@@ -1084,6 +1115,7 @@ impl FgPresenterInner {
                 .surface_config
                 .usage
                 .contains(wgpu::TextureUsages::COPY_DST),
+            vsync,
             frames,
             reset: is_reset,
             generated: produce_interpolated,
@@ -1155,12 +1187,49 @@ fn wait_gpu_done(
     }
 }
 
+/// RAII guard requesting 1 ms Windows multimedia timer resolution so
+/// `thread::sleep(500us / 1ms)` in `fg_pacer` and `fg_presenter` does not
+/// oversleep to the 15.6 ms default OS tick and corrupt pacing intervals.
+#[cfg(target_os = "windows")]
+struct TimerResolutionGuard;
+
+#[cfg(target_os = "windows")]
+impl TimerResolutionGuard {
+    fn acquire() -> Self {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(u_period: u32) -> u32;
+        }
+        // SAFETY: paired with `timeEndPeriod(1)` in `Drop`.
+        unsafe {
+            timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for TimerResolutionGuard {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeEndPeriod(u_period: u32) -> u32;
+        }
+        // SAFETY: matches `timeBeginPeriod(1)` in `acquire`.
+        unsafe {
+            timeEndPeriod(1);
+        }
+    }
+}
+
 fn pacer_loop(
     device: wgpu::Device,
     rx: Receiver<PresentJob>,
     tx: SyncSender<PacedJob>,
     stop: Arc<AtomicBool>,
 ) {
+    #[cfg(target_os = "windows")]
+    let _timer_guard = TimerResolutionGuard::acquire();
     // 1 GHz synthetic counter matches Duration nanoseconds cleanly for AMD's
     // 10-sample estimator.
     let origin = Instant::now();
@@ -1189,6 +1258,7 @@ fn pacer_loop(
         let paced = PacedJob {
             surface: job.surface,
             surface_copy_dst: job.surface_copy_dst,
+            vsync: job.vsync,
             frames: job.frames,
             interval: Duration::from_nanos(interval_ns),
             reset: job.reset,
@@ -1210,6 +1280,8 @@ fn presenter_loop(
     stop: Arc<AtomicBool>,
     status: FrameGenStatus,
 ) {
+    #[cfg(target_os = "windows")]
+    let _timer_guard = TimerResolutionGuard::acquire();
     let mut last_present: Option<Instant> = None;
     while let Ok(job) = rx.recv() {
         if stop.load(Ordering::Acquire) {
@@ -1276,9 +1348,13 @@ fn presenter_loop(
             // Submit the swapchain copy BEFORE waiting for the pacing deadline
             // (matching AMD's presentation loop) so the copy executes in
             // parallel with the wait and both interpolated and real frames are
-            // evenly spaced from `last_present`.
+            // evenly spaced from `last_present`. When VSync (`Fifo`/`FifoRelaxed`)
+            // is active, `get_current_texture` + `present` already pace onto
+            // consecutive VBlanks; sleeping afterwards would push presents past
+            // the VBlank and cause sawtooth frame times.
             queue.submit([encoder.finish()]);
-            if let Some(prev) = last_present
+            if !job.vsync
+                && let Some(prev) = last_present
                 && !job.interval.is_zero()
             {
                 hybrid_wait_until(prev + job.interval, job.tuning, &stop);

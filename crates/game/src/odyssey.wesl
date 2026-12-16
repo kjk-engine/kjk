@@ -1461,11 +1461,11 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
         var at = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
         var count = 0u;
         for (var c = 0u; c < min(shadows.count, CASTERS); c++) {
-            let sphere = shadows.casters[min(c, CASTERS - 1u)].sphere;
+            let caster = shadows.casters[min(c, CASTERS - 1u)];
+            let sphere = caster.sphere;
             let off = position - sphere.xyz;
             let apart2 = dot(off, off);
-            let tiles_z = shadows.casters[min(c, CASTERS - 1u)].tiles.z;
-            let floor_y = bitcast<f32>(tiles_z);
+            let floor_y = bitcast<f32>(caster.tiles.z);
             let aloft = max((sphere.y - sphere.w) - floor_y, 0.0);
             let reach = sphere.w + SHADOW_REACH + min(aloft * 2.5, 14.0);
             if apart2 >= reach * reach
@@ -1474,11 +1474,11 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
             {
                 continue;
             }
-            if shadows.casters[min(c, CASTERS - 1u)].lights.w == owner {
+            if caster.lights.w == owner {
                 continue;
             }
             if room < VIS_ROOMS
-                && (shadows.casters[min(c, CASTERS - 1u)].unseen[room / 32u] & (1u << (room % 32u))) != 0u
+                && (caster.unseen[room / 32u] & (1u << (room % 32u))) != 0u
             {
                 continue;
             }
@@ -1486,7 +1486,7 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
             // and darkens surfaces within `CONTACT_REACH` of its sphere.
             // A point outside both leaves the caster out.
             let contact_reach = sphere.w + CONTACT_REACH;
-            if shadows.low != 0u && apart2 >= contact_reach * contact_reach && !in_tiles(position, caster_at(c)) {
+            if shadows.low != 0u && apart2 >= contact_reach * contact_reach && !in_tiles(position, caster) {
                 continue;
             }
             hold_nearest(&count, &at, &far, NEAR_CASTERS, c, apart2);
@@ -1558,14 +1558,17 @@ fn capsule_occlusion(position: vec3<f32>, direction: vec3<f32>, distance: f32, s
     let sin_b = min(radius * inv_gap, 1.0);
     let cos_a = clamp(ahead * inv_gap, -1.0, 1.0);
     let cos_b = sqrt(max(1.0 - sin_b * sin_b, 0.0));
+    let cos_sum = cos_b * cos_s - sin_b * sin_s;
     // Exact angular cull: `apart >= blocker + source` iff `cos(apart) <= cos(blocker + source)`.
-    if cos_a <= cos_b * cos_s - sin_b * sin_s {
+    if cos_a <= cos_sum {
         return 0.0;
     }
-    let blocker = asin(sin_b);
-    let apart = acos(cos_a);
-    let overlap = saturate((blocker + source - apart) / max(2.0 * min(blocker, source), 1e-6));
-    let covered = min(1.0, (blocker * blocker) / max(source * source, 1e-6));
+    // Exact inner boundary: `apart <= |blocker - source|` iff `cos(apart) >= cos(blocker - source)`.
+    // Interpolating smoothly in cosine space matches the spherical-disc penumbra
+    // boundaries exactly while avoiding `asin`/`acos` per capsule.
+    let cos_diff = cos_b * cos_s + sin_b * sin_s;
+    let overlap = saturate((cos_a - cos_sum) / max(cos_diff - cos_sum, 1e-6));
+    let covered = min(1.0, (sin_b * sin_b) / max(sin_s * sin_s, 1e-6));
     // A capsule only just in front of the surface, toward the light, hides
     // little, so it does not end at a hard line where it passes behind.
     let in_front = smoothstep(0.0, radius, ahead);
@@ -1934,8 +1937,12 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     let side = normalize(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(direction.x) > 0.9));
     let across = normalize(cross(direction, side));
     let up = cross(across, direction);
+    // Ultra requires temporal AA (FSR/DLSS/TAA), which blends temporally jittered
+    // rays (`ray_noise`) across frames. Combat lights use 1 jittered ray per light
+    // (halving combat ray cost); stationary sun/room shadows keep 2 opposed rays.
+    let ray_samples = select(2u, 1u, fight);
     var vis_sum = 0.0;
-    for (var s = 0u; s < 2u; s++) {
+    for (var s = 0u; s < ray_samples; s++) {
         let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
         let turn = 6.2831853 * r.y;
         let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan_s);
@@ -1984,7 +1991,7 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
         let hit = rayQueryGetCommittedIntersection(&query);
         vis_sum = vis_sum + select(1.0 - soft_block, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
     }
-    return vis_sum * 0.5;
+    return vis_sum / f32(ray_samples);
 }
 }
 
@@ -3315,7 +3322,7 @@ fn compute_shading_normal(
 
 // At most this many fitted lights cast shadows at one fragment: the ones
 // that give it the most.
-const FITTED_CAST: u32 = 4u;
+const FITTED_CAST: u32 = 3u;
 // At `Shadows = Low`, trace at most two fitted lights per fragment while keeping
 // the real capsule occlusion loops.
 const FITTED_CAST_LOW: u32 = 2u;
@@ -3410,42 +3417,36 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
         let mask = select(0u, RAY_CHARS, (cone_hits & 1u) != 0u)
             | select(0u, RAY_PROPS, (cone_hits & 2u) != 0u)
             | select(0u, RAY_ROOM_DOORS, block_rooms);
-        var vis_sum = 0.0;
-        for (var s = 0u; s < 2u; s++) {
-            let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
-            let turn = 6.2831853 * r.y;
-            let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan_s);
-            let way = direction + offset;
-            let length_of_way = max(length(way), 1e-6);
-            let toward = way / length_of_way;
-            let reach = min(trimmed * length_of_way, RAY_REACH);
-            if block_rooms && reach <= RAY_START {
-                vis_sum = vis_sum + 1.0;
-                continue;
-            }
-            if opaque_room_doors {
-                rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_ROOM_DOORS, RAY_START, reach, origin, toward));
-                _ = rayQueryProceed(&query);
-                let hit = rayQueryGetCommittedIntersection(&query);
-                vis_sum = vis_sum + select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
-                continue;
-            }
-            var soft_block = 0.0;
-            rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RAY_START, reach, origin, toward));
-            while rayQueryProceed(&query) {
-                let hit = rayQueryGetCandidateIntersection(&query);
-                let block = ray_blocks_fitted(ray_number(hit.instance_custom_data, hit.geometry_index), position, direction, distance, near, block_rooms);
-                if block >= 0.99 {
-                    soft_block = 1.0;
-                    rayQueryConfirmIntersection(&query);
-                } else {
-                    soft_block = max(soft_block, block);
-                }
-            }
-            let hit = rayQueryGetCommittedIntersection(&query);
-            vis_sum = vis_sum + select(1.0 - soft_block, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+        // Single temporally jittered ray per fitted light (resolved by FSR/DLSS/TAA).
+        let turn = 6.2831853 * noise.y;
+        let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(noise.x) * tan_s);
+        let way = direction + offset;
+        let length_of_way = max(length(way), 1e-6);
+        let toward = way / length_of_way;
+        let reach = min(trimmed * length_of_way, RAY_REACH);
+        if block_rooms && reach <= RAY_START {
+            return 1.0;
         }
-        return vis_sum * 0.5;
+        if opaque_room_doors {
+            rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_ROOM_DOORS, RAY_START, reach, origin, toward));
+            _ = rayQueryProceed(&query);
+            let hit = rayQueryGetCommittedIntersection(&query);
+            return select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+        }
+        var soft_block = 0.0;
+        rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RAY_START, reach, origin, toward));
+        while rayQueryProceed(&query) {
+            let hit = rayQueryGetCandidateIntersection(&query);
+            let block = ray_blocks_fitted(ray_number(hit.instance_custom_data, hit.geometry_index), position, direction, distance, near, block_rooms);
+            if block >= 0.99 {
+                soft_block = 1.0;
+                rayQueryConfirmIntersection(&query);
+            } else {
+                soft_block = max(soft_block, block);
+            }
+        }
+        let hit = rayQueryGetCommittedIntersection(&query);
+        return select(1.0 - soft_block, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
     }
 }
     let cos_s = cos(source);
@@ -3677,9 +3678,13 @@ fn fight_reaches(light: GpuLight, room: u32) -> bool {
 }
 
 // At most this many combat lights trace shadows at a single pixel. Any weaker
-// combat lights beyond the brightest six still contribute unshadowed so
-// heavy firefights keep a bounded shadow-ray budget.
-const MAX_COMBAT_SHADOW_LIGHTS: u32 = 6u;
+// combat lights beyond the brightest three still contribute unshadowed so
+// heavy lightsaber firefights keep a bounded shadow-ray and capsule budget.
+const MAX_COMBAT_SHADOW_LIGHTS: u32 = 3u;
+// Combat lights weaker than this at the outer rim of their falloff contribute
+// smoothly unshadowed rather than spending shadow rays or capsule loops on an
+// imperceptible contribution (< ~1% linear).
+const COMBAT_SHADOW_FAINT: f32 = 0.02;
 
 // Fused diffuse and specular combat lighting evaluated with one visibility
 // query per light.
@@ -3689,7 +3694,7 @@ struct CombatResult {
 }
 
 // Selects up to `MAX_COMBAT_SHADOW_LIGHTS` highest-contribution combat lights
-// from `mask` at `position`. When `mask` already has at most six bits set, it
+// from `mask` at `position`. When `mask` already has at most three bits set, it
 // returns `mask` directly with no extra pass.
 fn combat_shadow_mask(
     mask: u32,
@@ -3701,8 +3706,8 @@ fn combat_shadow_mask(
     if countOneBits(mask) <= MAX_COMBAT_SHADOW_LIGHTS {
         return mask;
     }
-    var top_idx = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
-    var top_score = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var top_idx = array<u32, 3>(0u, 0u, 0u);
+    var top_score = array<f32, 3>(0.0, 0.0, 0.0);
     var count = 0u;
     var rem = mask;
     while rem != 0u {
@@ -3839,7 +3844,9 @@ fn combat_lights_fused(
         }
         var vis = 1.0;
 @if(!TRANSPARENT_SURFACE) {
-        if (shadow_mask & (1u << i)) != 0u {
+        if (shadow_mask & (1u << i)) != 0u
+            && (max3(lit_raw) > COMBAT_SHADOW_FAINT || max3(spec_add) > COMBAT_SHADOW_FAINT)
+        {
             vis = light_visibility(i, light, position, surface_normal, near);
         }
 }

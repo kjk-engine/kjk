@@ -303,10 +303,14 @@ fn amd_update(mode: i32, max_fps: Option<u32>, stage: Option<(i32, u64)>) {
     let Some(amd) = &vendor.amd else {
         return;
     };
-    let mut state = locked(&amd.state);
-    if let Some(max_fps) = max_fps {
-        state.max_fps = max_fps;
-    }
+    let current_max_fps = {
+        let mut state = locked(&amd.state);
+        if let Some(max_fps) = max_fps {
+            state.max_fps = max_fps;
+        }
+        state.on = mode == ANTI_LAG_MODE_ON;
+        state.max_fps
+    };
     let info = stage.map(|(stage, frame_index)| AntiLagPresentationInfo {
         s_type: ANTI_LAG_PRESENTATION_INFO,
         p_next: std::ptr::null_mut(),
@@ -317,13 +321,14 @@ fn amd_update(mode: i32, max_fps: Option<u32>, stage: Option<(i32, u64)>) {
         s_type: ANTI_LAG_DATA,
         p_next: std::ptr::null(),
         mode,
-        max_fps: state.max_fps,
+        max_fps: current_max_fps,
         presentation_info: info.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
     };
     // SAFETY: the device was made with `VK_AMD_anti_lag` and its feature,
-    // and `data` and `info` live for the call.
+    // and `data` and `info` live for the call. Drop `amd.state` before calling
+    // into the driver so `ANTI_LAG_STAGE_INPUT` sleeping inside the driver never
+    // blocks `ANTI_LAG_STAGE_PRESENT` on `fg_presenter`.
     unsafe { (amd.update)(vendor.device.handle(), &data) };
-    state.on = mode == ANTI_LAG_MODE_ON;
 }
 
 /// Marks frame `frame` for NVIDIA's driver.

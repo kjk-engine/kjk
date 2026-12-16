@@ -2596,8 +2596,13 @@ pub fn cool(
         }
     }
     for (id, age_s) in updated {
+        // Quantize cooling material updates (~30 Hz while freshly molten, ~10 Hz
+        // during the slow char tail) so Bevy does not re-extract and re-upload
+        // every seared material at 150+ FPS for 18 seconds.
+        let min_step = if age_s < 2.0 { 0.03 } else { 0.10 };
         if let Some(mat) = caps.get(id)
-            && (mat.params.uv_offset.x - age_s).abs() <= 1.0e-4
+            && (mat.params.uv_offset.x - age_s).abs() < min_step
+            && age_s < 17.99
         {
             continue;
         }

@@ -467,7 +467,9 @@ fn mark(
         state.severed_bodies.clear();
     }
     let now = view_ms(&presented.0) as f32;
-    looks.pulse(now / 1000.0, &mut materials);
+    if !state.laid.is_empty() {
+        looks.pulse(now / 1000.0, &mut materials);
+    }
     state.laid.retain(|laid| {
         let over = laid.until <= now;
         if over {
@@ -528,6 +530,7 @@ fn mark(
     // Each struck body's meshes as posed now, worked out once this frame
     // however many blades, marks and burns meet it.
     let mut posed: BTreeMap<SimId, Vec<Posed>> = BTreeMap::new();
+    let mut marked_hits: BTreeSet<(SimId, SimId)> = BTreeSet::new();
     for &(by, victim, _) in &state.hits {
         if state.severed_bodies.contains(&victim) {
             continue;
@@ -539,6 +542,24 @@ fn mark(
         if blades.is_empty() {
             continue;
         }
+        // Broad-phase sphere cull before running full CPU vertex skinning:
+        // skip `posed_of` whenever every striker blade is farther than 2.6 m
+        // from the victim's root transform.
+        if let Some(root_pos) = roots
+            .0
+            .get(&victim)
+            .and_then(|&root| places.get(root).ok())
+            .map(|gt| gt.translation())
+        {
+            let near_victim = blades.iter().any(|&[hilt, tip]| {
+                let mid = (hilt + tip) * 0.5;
+                let reach = (tip - hilt).length() * 0.5 + 2.6;
+                mid.distance_squared(root_pos) <= reach * reach
+            });
+            if !near_victim {
+                continue;
+            }
+        }
         let body = posed
             .entry(victim)
             .or_insert_with(|| world.posed_of(victim, &meshes));
@@ -549,8 +570,14 @@ fn mark(
                     at,
                     ray: tip - hilt,
                 });
+                marked_hits.insert((by, victim));
             }
         }
+    }
+    if !marked_hits.is_empty() {
+        state
+            .hits
+            .retain(|&(by, victim, _)| !marked_hits.contains(&(by, victim)));
     }
     for asked in wanted {
         let body = posed

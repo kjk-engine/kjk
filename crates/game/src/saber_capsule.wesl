@@ -26,13 +26,13 @@ struct Capsule {
 
 // `saber_capsule::Part::Core`.
 const PART_CORE: u32 = 1u;
-// The ray steps a quarter of the tube's radius at a time, so a ray across
-// the tube from the side takes 8 steps. A ray down the blade crosses more of
-// the tube and takes longer steps, at most these many.
-const STEP: f32 = 0.25;
+// The ray steps half a tube radius at a time with midpoint quadrature, so a
+// ray across the tube from the side takes 4 steps and a grazing ray down the
+// blade takes at most 12 (glow) or 8 (core) steps.
+const STEP: f32 = 0.5;
 const MIN_STEPS: f32 = 4.0;
-const GLOW_STEPS: f32 = 32.0;
-const CORE_STEPS: f32 = 16.0;
+const GLOW_STEPS: f32 = 12.0;
+const CORE_STEPS: f32 = 8.0;
 // The core's density is its texture over this many core widths. With it,
 // the core seen from the side matches JA's core quad in side-on renders of
 // the four K1 colours.

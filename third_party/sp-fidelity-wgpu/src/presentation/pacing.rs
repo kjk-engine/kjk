@@ -60,17 +60,22 @@ impl FramePacing {
             self.index = (self.index + 1) % 10;
             self.count = self.count.wrapping_add(1);
         }
-        let (average, variance) = if self.count < 10 {
+        let (average, variance) = if self.count == 0 {
             (0., 0.)
         } else {
-            let average = self.history.iter().sum::<f64>() / 10.;
-            let variance = (self
-                .history
-                .iter()
-                .map(|x| (x - average) * (x - average))
-                .sum::<f64>()
-                / 10.)
-                .sqrt();
+            let n = (self.count as usize).min(10);
+            let slice = &self.history[..n];
+            let average = slice.iter().sum::<f64>() / n as f64;
+            let variance = if n >= 2 {
+                (slice
+                    .iter()
+                    .map(|x| (x - average) * (x - average))
+                    .sum::<f64>()
+                    / n as f64)
+                    .sqrt()
+            } else {
+                0.
+            };
             (average, variance)
         };
         let margin = (self.frequency as f64 * (f64::from(tuning.safety_margin_ms) / 1000.)) as i64;

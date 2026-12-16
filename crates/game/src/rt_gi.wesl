@@ -618,62 +618,65 @@ fn trace_probe_ray(
         let hit_pos = probe_pos + ray_dir * hit.t;
         let surf = lookup_hit_surface(hit.instance_custom_data, hit.geometry_index, hit.primitive_index, ray_dir);
         let hit_n = surf.normal;
-        let max_fitted = select(16u, 10u, is_far);
-        let ris_seed = bitcast<u32>(cell.x) * 374761393u
-            + bitcast<u32>(cell.y) * 668265263u
-            + bitcast<u32>(cell.z) * 2147483647u
-            + ray_idx * 26699u
-            + u32(frame_f) * 48611u;
-        var direct = vec3<f32>(0.0);
-        if !surf.has_emissive {
-            direct = eval_fitted_at(hit_pos, hit_n, surf.room, max_fitted, ris_seed);
-        }
-        var s1_vis = 1.0;
-        var s1_traced = false;
-        if gi_params.sun1_dir_on.w > 0.5 {
-            let s1_face = max(dot(hit_n, gi_params.sun1_dir_on.xyz), 0.0);
-            if s1_face > 0.01 {
-                s1_traced = true;
-                if trace_occluded(hit_pos + hit_n * 0.06, gi_params.sun1_dir_on.xyz, sun_reach) {
-                    s1_vis = 0.0;
-                } else {
-                    direct = direct + gi_params.sun1_col.rgb * s1_face;
-                }
-            }
-        }
-        if gi_params.sun2_dir_on.w > 0.5 {
-            let s2_face = max(dot(hit_n, gi_params.sun2_dir_on.xyz), 0.0);
-            if s2_face > 0.01 {
-                var s2_vis = s1_vis;
-                if !s1_traced || dot(gi_params.sun1_dir_on.xyz, gi_params.sun2_dir_on.xyz) <= 0.99 {
-                    s2_vis = select(1.0, 0.0, trace_occluded(hit_pos + hit_n * 0.06, gi_params.sun2_dir_on.xyz, sun_reach));
-                }
-                direct = direct + gi_params.sun2_col.rgb * (s2_face * s2_vis);
-            }
-        }
+        let baked_dyn_only = !is_far && (flags & 128) != 0;
         var combat = vec3<f32>(0.0);
         if eval_combat {
             combat = eval_combat_at(hit_pos, hit_n);
         }
         let bounce_pos = hit_pos + hit_n * 0.12;
-        var bounce_static: vec3<f32>;
-        if is_far {
-            bounce_static = sample_cascade_prev(true, bounce_pos, hit_n, false).rgb;
-        } else {
-            bounce_static = sample_prev_ddgi_near(bounce_pos, hit_n);
-        }
         var bounce_dyn = vec3<f32>(0.0);
         if need_dyn {
             bounce_dyn = sample_cascade_prev(false, bounce_pos, hit_n, true).rgb;
         }
-        // Physical cosine-weighted diffuse transport matching `detail_bake/gpu.wgsl`:
-        // `direct` already carries the receiving room's set `b` scale; emissive surfaces
-        // contribute direct linear radiance scaled moderately by the room scale.
-        let len_words = arrayLength(&fitted);
-        let emissive_scale = clamp(fitted_room_scale(surf.room, len_words), 0.5, 2.5);
-        let emissive_term = surf.emissive * emissive_scale;
-        let diffuse_bounce = (direct + combat + bounce_static * 0.85) * surf.albedo;
-        hit_rad = sanitize_hdr(min(emissive_term + diffuse_bounce, vec3<f32>(6.0)));
+        if !baked_dyn_only {
+            let max_fitted = select(16u, 10u, is_far);
+            let ris_seed = bitcast<u32>(cell.x) * 374761393u
+                + bitcast<u32>(cell.y) * 668265263u
+                + bitcast<u32>(cell.z) * 2147483647u
+                + ray_idx * 26699u
+                + u32(frame_f) * 48611u;
+            var direct = vec3<f32>(0.0);
+            if !surf.has_emissive {
+                direct = eval_fitted_at(hit_pos, hit_n, surf.room, max_fitted, ris_seed);
+            }
+            var s1_vis = 1.0;
+            var s1_traced = false;
+            if gi_params.sun1_dir_on.w > 0.5 {
+                let s1_face = max(dot(hit_n, gi_params.sun1_dir_on.xyz), 0.0);
+                if s1_face > 0.01 {
+                    s1_traced = true;
+                    if trace_occluded(hit_pos + hit_n * 0.06, gi_params.sun1_dir_on.xyz, sun_reach) {
+                        s1_vis = 0.0;
+                    } else {
+                        direct = direct + gi_params.sun1_col.rgb * s1_face;
+                    }
+                }
+            }
+            if gi_params.sun2_dir_on.w > 0.5 {
+                let s2_face = max(dot(hit_n, gi_params.sun2_dir_on.xyz), 0.0);
+                if s2_face > 0.01 {
+                    var s2_vis = s1_vis;
+                    if !s1_traced || dot(gi_params.sun1_dir_on.xyz, gi_params.sun2_dir_on.xyz) <= 0.99 {
+                        s2_vis = select(1.0, 0.0, trace_occluded(hit_pos + hit_n * 0.06, gi_params.sun2_dir_on.xyz, sun_reach));
+                    }
+                    direct = direct + gi_params.sun2_col.rgb * (s2_face * s2_vis);
+                }
+            }
+            var bounce_static: vec3<f32>;
+            if is_far {
+                bounce_static = sample_cascade_prev(true, bounce_pos, hit_n, false).rgb;
+            } else {
+                bounce_static = sample_prev_ddgi_near(bounce_pos, hit_n);
+            }
+            // Physical cosine-weighted diffuse transport matching `detail_bake/gpu.wgsl`:
+            // `direct` already carries the receiving room's set `b` scale; emissive surfaces
+            // contribute direct linear radiance scaled moderately by the room scale.
+            let len_words = arrayLength(&fitted);
+            let emissive_scale = clamp(fitted_room_scale(surf.room, len_words), 0.5, 2.5);
+            let emissive_term = surf.emissive * emissive_scale;
+            let diffuse_bounce = (direct + combat + bounce_static * 0.85) * surf.albedo;
+            hit_rad = sanitize_hdr(min(emissive_term + diffuse_bounce, vec3<f32>(6.0)));
+        }
         if need_dyn {
             // Keep a minimum reflectance floor for combat bounce so lightsabers stay vivid
             // near dark walls in baked areas under Auto while picking up bright wall tints.
@@ -961,9 +964,12 @@ fn update_near(
     }
 
     let pair_id = wg_id.x;
-    var do_trace = true;
+    let baked_dyn_only = (flags & 128) != 0;
+    var do_trace = !baked_dyn_only || in_combat || has_prev_dyn;
 @if(SS_OPT) {
-    if same_cell && cs.w > 16 && vis0_w >= 0.45 && ((pair_id ^ frame_u) & 15u) != 0u {
+    if !do_trace {
+        // Baked dynamic-only mode skips near probes outside the combat bounce sphere.
+    } else if same_cell && cs.w > 16 && vis0_w >= 0.45 && ((pair_id ^ frame_u) & 15u) != 0u {
         do_trace = false;
     } else {
         let grid_center = origin + vec3<i32>(
