@@ -21,7 +21,7 @@
 //!
 //! The effect sprites of `scene_fx` and `combat_fx` (smoke puffs, dust and
 //! scorch marks) are lit too, when they are alpha-blended and do not glow
-//! (`scene_fx::sprite_takes_light`). All the sprites of one shader are one
+//! (`sprite_takes_light`). All the sprites of one shader are one
 //! mesh with one material, so each quad takes the light at its own middle
 //! (`SpriteLight`). A sprite lives a short time, so its light is read where
 //! it is now, with no easing. A quad with no probe near takes the shader's
@@ -42,7 +42,7 @@ use crate::light_probes::{self, AreaProbes, Mode};
 use crate::lights::{AreaLights, GpuLight};
 use crate::model_fx::{ModelFx, RoomLightAt, Spray};
 use crate::scene::{Culling, SceneContent, SceneLights};
-use crate::viewer::LoadedScene;
+use crate::viewer::{EffectBlend, LoadedScene};
 
 /// `KJK_PARTICLE_LIGHT`, read once. Any value but `off` leaves the room's
 /// light on.
@@ -387,7 +387,7 @@ pub fn probes() -> crate::probe_kit::Checks {
     checks
 }
 
-/// The effect sprites (`SpriteLight`, `scene_fx::sprite_takes_light`): an
+/// The effect sprites (`SpriteLight`, `sprite_takes_light`): an
 /// alpha-blended sprite in a room at 0.1, added, modulating and glowing
 /// sprites, Classic lighting, a sprite with no probe near, and two sprites
 /// of one batch in two rooms.
@@ -395,8 +395,6 @@ pub fn probes() -> crate::probe_kit::Checks {
 fn sprite_probes() -> crate::probe_kit::Checks {
     use crate::probe_kit::check;
     use crate::render_options::{ENHANCED_BIT, LINEAR_MAIN_BIT, SOFT_PARTICLES_BIT};
-    use crate::scene_fx::sprite_takes_light;
-    use crate::viewer::EffectBlend;
 
     // A dark room round x = 0 and a bright one round x = 10 (game space).
     let area = probed_area(&[(0.0, 0.1), (10.0, 0.8)]);
@@ -481,4 +479,14 @@ fn sprite_probes() -> crate::probe_kit::Checks {
         ),
     ));
     checks
+}
+
+/// Whether an effect shader's sprites take the room's light under Enhanced
+/// lighting (`particle_light`): alpha-blended ones that do not glow
+/// (`glow`, the material's `glow.x`, at most 1). Smoke puffs, dust and
+/// scorch marks on walls are alpha-blended. Added sprites (sparks, energy)
+/// shine by their own light. A modulating sprite (a saber's burn mark)
+/// multiplies the lit wall behind it already.
+pub(crate) fn sprite_takes_light(blend: EffectBlend, glow: f32) -> bool {
+    blend == EffectBlend::Alpha && glow <= 1.0
 }

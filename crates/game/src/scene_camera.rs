@@ -406,3 +406,21 @@ pub(crate) fn apply_camera_request(
         request.0 = None;
     }
 }
+
+/// Where effects are seen from, in game-space units: the eye and the
+/// view's left and up.
+pub(crate) struct Eye {
+    pub eye: Vec3,
+    pub left: Vec3,
+    pub up: Vec3,
+}
+
+/// The eye of a camera placed in Bevy's space.
+pub(crate) fn eye_of(camera: &GlobalTransform) -> Eye {
+    let to_game = crate::scene::game_to_bevy().inverse();
+    Eye {
+        eye: to_game * camera.translation() / asset_ja::UNIT,
+        left: to_game * -camera.right().as_vec3(),
+        up: to_game * camera.up().as_vec3(),
+    }
+}

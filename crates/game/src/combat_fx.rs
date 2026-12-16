@@ -748,7 +748,7 @@ fn draw(
     let Some(camera) = cameras.iter().next() else {
         return;
     };
-    let eye = scene_fx::eye_of(camera);
+    let eye = crate::scene_camera::eye_of(camera);
     let to_bevy = |p: Vec3| game_to_bevy() * (p * UNIT);
     // The host's copies of own bolts: each drawn as far off as the own bolt
     // was when it took over, closing; none for one that stopped.

@@ -367,7 +367,7 @@ fn sound(
     let eye = cameras
         .iter()
         .next()
-        .map(|(camera, _)| crate::scene_fx::eye_of(camera).eye);
+        .map(|(camera, _)| crate::scene_camera::eye_of(camera).eye);
     if let (Some((at, from, look)), Some((camera, projection))) =
         (blades.flash, cameras.iter().next())
     {
@@ -439,7 +439,7 @@ fn flare(
         return None;
     }
     let to_game = crate::scene::game_to_bevy().inverse();
-    let eye = crate::scene_fx::eye_of(camera).eye;
+    let eye = crate::scene_camera::eye_of(camera).eye;
     let forward = to_game * camera.forward().as_vec3();
     let away = at - eye;
     if away.dot(forward) < 0.2 {

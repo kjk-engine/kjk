@@ -823,7 +823,7 @@ fn mix(
     let mut listener_eye_m = None;
     let mut listener_entity = None;
     if let Some(camera) = cameras.iter().next() {
-        let eye = crate::scene_fx::eye_of(camera);
+        let eye = crate::scene_camera::eye_of(camera);
         let seat = seat.map_or(Seat(0), |seat| seat.0);
         let entity = current
             .and_then(|current| crate::cast::me(current, seat))

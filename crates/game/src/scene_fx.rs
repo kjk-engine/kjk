@@ -38,9 +38,11 @@ use asset_odyssey::texture::{FrameStrip, TextureIr};
 use crate::lights::{AreaLight, Lighting};
 use crate::material::OdysseyMaterial;
 use crate::model_fx::{SprayAssets, SprayStores};
+use crate::particle_light::sprite_takes_light;
 use crate::particle_light::{ParticleLight, SpriteLight};
 use crate::quad_list::{QuadList, Quads};
 use crate::scene::SceneEntity;
+use crate::scene_camera::{Eye, eye_of};
 use crate::surface::Surface;
 use crate::viewer::{Effect, EffectBlend, Effects};
 
@@ -440,14 +442,6 @@ impl Batch {
     }
 }
 
-/// Where effects are seen from, in game-space units: the eye and the
-/// view's left and up.
-pub(crate) struct Eye {
-    pub eye: Vec3,
-    pub left: Vec3,
-    pub up: Vec3,
-}
-
 /// A primitive at `now` (client frames `frame` ms apart) into its shader's
 /// batch, drawn as the renderer draws its kind: a sprite facing the view, a
 /// line or lightning square to the eye's line of sight. An animated map
@@ -596,16 +590,6 @@ impl Puff {
     }
 }
 
-/// The eye of a camera placed in Bevy's space.
-pub(crate) fn eye_of(camera: &GlobalTransform) -> Eye {
-    let to_game = crate::scene::game_to_bevy().inverse();
-    Eye {
-        eye: to_game * camera.translation() / UNIT,
-        left: to_game * -camera.right().as_vec3(),
-        up: to_game * camera.up().as_vec3(),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_effects(
     time: Res<Time>,
@@ -720,16 +704,6 @@ fn draw_effects(
         }
         drawn.refraction_empty = empty;
     }
-}
-
-/// Whether an effect shader's sprites take the room's light under Enhanced
-/// lighting (`particle_light`): alpha-blended ones that do not glow
-/// (`glow`, the material's `glow.x`, at most 1). Smoke puffs, dust and
-/// scorch marks on walls are alpha-blended. Added sprites (sparks, energy)
-/// shine by their own light. A modulating sprite (a saber's burn mark)
-/// multiplies the lit wall behind it already.
-pub(crate) fn sprite_takes_light(blend: EffectBlend, glow: f32) -> bool {
-    blend == EffectBlend::Alpha && glow <= 1.0
 }
 
 /// A shader's vertex colour from the effect's colour bytes: additive art
