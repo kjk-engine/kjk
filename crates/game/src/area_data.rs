@@ -20,6 +20,12 @@
 //! files and gives a print of them, and a reload compares the prints. A
 //! new system, such as the rocks, is a new part, and the two calls stay as
 //! they are.
+//!
+//! A reload keeps the last good state of a system whose fresh files do
+//! not parse (`Part::problem`), so a file saved half-written or with a
+//! typo leaves the area as it was. The refusal is reported once for each
+//! version of the broken file (`Changed::refused`), and it stays listed
+//! (`AreaData::refused`) until the file parses again.
 
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -57,39 +63,50 @@ impl System {
     }
 }
 
-/// The systems whose files changed in a reload (`AreaData::reload`).
+/// The systems whose files changed in a reload (`AreaData::reload`), and
+/// the systems whose fresh files were refused.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Changed(Vec<System>);
+pub struct Changed {
+    systems: Vec<System>,
+    refused: Vec<(System, String)>,
+}
 
 impl Changed {
     /// Whether no system changed.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.systems.is_empty()
     }
 
     /// Whether `system` changed.
     pub fn has(&self, system: System) -> bool {
-        self.0.contains(&system)
+        self.systems.contains(&system)
     }
 
     /// Whether the flora changed and no other system did.
     pub fn only_flora(&self) -> bool {
-        self.0 == [System::Flora]
+        self.systems == [System::Flora]
     }
 
     /// The systems that changed, in a fixed order.
     pub fn systems(&self) -> &[System] {
-        &self.0
+        &self.systems
     }
 
     /// The names of the systems that changed, joined by commas, or
     /// "nothing".
     pub fn names(&self) -> String {
-        if self.0.is_empty() {
+        if self.systems.is_empty() {
             return "nothing".into();
         }
-        let names: Vec<&str> = self.0.iter().map(|system| system.name()).collect();
+        let names: Vec<&str> = self.systems.iter().map(|system| system.name()).collect();
         names.join(", ")
+    }
+
+    /// The systems whose fresh files were refused by this reload, each with
+    /// why. A version of a file is refused once: a later reload that finds
+    /// the same broken file says nothing more of it.
+    pub fn refused(&self) -> &[(System, String)] {
+        &self.refused
     }
 }
 
@@ -106,6 +123,9 @@ pub struct AreaData {
     replacements: ReplacementsPart,
     ground: GroundPart,
     walls: WallsPart,
+    /// The systems whose fresh files a reload refused, by system: the print
+    /// of the refused files and why. The last good state of each is kept.
+    refused: BTreeMap<System, (u64, String)>,
 }
 
 impl AreaData {
@@ -123,7 +143,18 @@ impl AreaData {
             walls: WallsPart::read(&mods, &area),
             area,
             mods,
+            refused: BTreeMap::new(),
         };
+        // The flora's, the ground's and the walls' users say their own
+        // problems when they read the files.
+        for (system, why) in [
+            (System::Look, data.look.problem()),
+            (System::Lights, data.lights.problem()),
+        ] {
+            if let Some(why) = why {
+                bevy::log::warn!("area data: {} {}: {why}", data.area, system.name());
+            }
+        }
         bevy::log::info!(
             "area data: {} from {} mods: flora {}, look {}, lights {}, {} replacements, ground {}",
             data.area,
@@ -137,18 +168,36 @@ impl AreaData {
         data
     }
 
-    /// Reads the files again, keeps the systems whose files changed, and
-    /// says which they are.
+    /// Reads the files again, keeps the systems whose files changed and
+    /// parse, and says which they are. A system whose fresh files do not
+    /// parse keeps its last good state, and the reload that first finds
+    /// that version of its files says why (`Changed::refused`).
     pub fn reload(&mut self) -> Changed {
-        let mut changed = Vec::new();
-        renew(&mut self.flora, &self.mods, &self.area, &mut changed);
-        renew(&mut self.look, &self.mods, &self.area, &mut changed);
-        renew(&mut self.lights, &self.mods, &self.area, &mut changed);
-        renew(&mut self.replacements, &self.mods, &self.area, &mut changed);
-        renew(&mut self.ground, &self.mods, &self.area, &mut changed);
-        renew(&mut self.walls, &self.mods, &self.area, &mut changed);
-        changed.sort();
-        Changed(changed)
+        let mut changed = Changed::default();
+        let (mods, area) = (&self.mods, self.area.as_str());
+        let refused = &mut self.refused;
+        renew(&mut self.flora, (mods, area), refused, &mut changed);
+        renew(&mut self.look, (mods, area), refused, &mut changed);
+        renew(&mut self.lights, (mods, area), refused, &mut changed);
+        renew(&mut self.replacements, (mods, area), refused, &mut changed);
+        renew(&mut self.ground, (mods, area), refused, &mut changed);
+        renew(&mut self.walls, (mods, area), refused, &mut changed);
+        changed.systems.sort();
+        for (system, why) in &changed.refused {
+            bevy::log::warn!(
+                "area data: {area} {}: {why}. Its last good state is kept",
+                system.name()
+            );
+        }
+        changed
+    }
+
+    /// The systems whose files do not parse now, each with why. Each keeps
+    /// the last state that parsed.
+    pub fn refused(&self) -> Vec<(System, &str)> {
+        (self.refused.iter())
+            .map(|(system, (_, why))| (*system, why.as_str()))
+            .collect()
     }
 
     /// The area's name in lower case.
@@ -275,15 +324,41 @@ trait Part: Sized {
     const SYSTEM: System;
     fn read(mods: &[ModSource], area: &str) -> Self;
     fn print(&self) -> u64;
+    /// Why the files read cannot be used, when a file does not read or
+    /// parse.
+    fn problem(&self) -> Option<&str> {
+        None
+    }
 }
 
-/// Reads `part` again into its place, and notes its system in `changed`
-/// when its files changed.
-fn renew<P: Part>(part: &mut P, mods: &[ModSource], area: &str, changed: &mut Vec<System>) {
+/// Reads `part` again into its place when its files changed and parse, and
+/// notes its system in `changed`. Fresh files that do not parse leave
+/// `part` as it is, and are noted in `changed` the first time this version
+/// of them is read.
+fn renew<P: Part>(
+    part: &mut P,
+    (mods, area): (&[ModSource], &str),
+    refused: &mut BTreeMap<System, (u64, String)>,
+    changed: &mut Changed,
+) {
     let fresh = P::read(mods, area);
-    if fresh.print() != part.print() {
-        *part = fresh;
-        changed.push(P::SYSTEM);
+    if fresh.print() == part.print() {
+        refused.remove(&P::SYSTEM);
+        return;
+    }
+    match fresh.problem() {
+        None => {
+            refused.remove(&P::SYSTEM);
+            *part = fresh;
+            changed.systems.push(P::SYSTEM);
+        }
+        Some(why) => {
+            let seen = refused.get(&P::SYSTEM).map(|(print, _)| *print);
+            if seen != Some(fresh.print()) {
+                refused.insert(P::SYSTEM, (fresh.print(), why.to_string()));
+                changed.refused.push((P::SYSTEM, why.to_string()));
+            }
+        }
     }
 }
 
@@ -339,6 +414,7 @@ struct FloraPart {
     /// The mod folder and the file.
     file: Option<(PathBuf, PathBuf)>,
     print: u64,
+    problem: Option<String>,
 }
 
 impl Part for FloraPart {
@@ -354,6 +430,7 @@ impl Part for FloraPart {
             crate::flora::file_of(root, area, variant.as_deref()).map(|file| (root.clone(), file))
         });
         let mut hasher = DefaultHasher::new();
+        let mut problem = None;
         if let Some((root, file)) = &file {
             file.hash(&mut hasher);
             // Every flora file of the folder, as one may name another
@@ -364,18 +441,24 @@ impl Part for FloraPart {
                     std::fs::read(root.join(&name)).ok().hash(&mut hasher);
                 }
             }
-            if let Ok(flora) = crate::flora::Flora::read(root, file, 1.0) {
-                stamp_path(&flora.sheet, &mut hasher);
+            match crate::flora::Flora::read(root, file, 1.0) {
+                Ok(flora) => stamp_path(&flora.sheet, &mut hasher),
+                Err(why) => problem = Some(format!("{}: {why}", file.display())),
             }
         }
         FloraPart {
             file,
             print: hasher.finish(),
+            problem,
         }
     }
 
     fn print(&self) -> u64 {
         self.print
+    }
+
+    fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 }
 
@@ -386,6 +469,7 @@ impl Part for FloraPart {
 struct GroundPart {
     file: Option<PathBuf>,
     print: u64,
+    problem: Option<String>,
 }
 
 impl Part for GroundPart {
@@ -403,14 +487,24 @@ impl Part for GroundPart {
             file.hash(&mut hasher);
             std::fs::read(file).ok().hash(&mut hasher);
         }
+        let problem = file.as_ref().and_then(|file| {
+            crate::ground::Ground::read(file)
+                .err()
+                .map(|why| format!("{}: {why}", file.display()))
+        });
         GroundPart {
             file,
             print: hasher.finish(),
+            problem,
         }
     }
 
     fn print(&self) -> u64 {
         self.print
+    }
+
+    fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 }
 
@@ -422,6 +516,7 @@ struct WallsPart {
     file: Option<PathBuf>,
     bake: Option<PathBuf>,
     print: u64,
+    problem: Option<String>,
 }
 
 impl Part for WallsPart {
@@ -444,10 +539,13 @@ impl Part for WallsPart {
         if let Some(bake) = &bake {
             stamp_path(bake, &mut hasher);
         }
+        let mut problem = None;
         if let Some(file) = &file {
             file.hash(&mut hasher);
             std::fs::read(file).ok().hash(&mut hasher);
-            if let Ok(m) = crate::surface_walls::Materials::read(file) {
+            let read = crate::surface_walls::Materials::read(file)
+                .inspect_err(|why| problem = Some(format!("{}: {why}", file.display())));
+            if let Ok(m) = read {
                 for rock in &m.rocks {
                     let optional = [
                         &rock.macro_picture,
@@ -468,11 +566,16 @@ impl Part for WallsPart {
             file,
             bake,
             print: hasher.finish(),
+            problem,
         }
     }
 
     fn print(&self) -> u64 {
         self.print
+    }
+
+    fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 }
 
@@ -484,6 +587,7 @@ struct LookPart {
     look: Option<Arc<Look>>,
     surroundings: Option<ModFileRef>,
     print: u64,
+    problem: Option<String>,
 }
 
 impl Part for LookPart {
@@ -491,14 +595,14 @@ impl Part for LookPart {
 
     fn read(mods: &[ModSource], area: &str) -> LookPart {
         let mut hasher = DefaultHasher::new();
+        let mut problem = None;
         let look = latest_file(mods, "looks", area, "toml").and_then(|file| {
-            let text = text_of(&file)
-                .inspect_err(|why| bevy::log::warn!("look file {}: {why}", file.label()))
-                .ok()?;
-            text.hash(&mut hasher);
-            Look::parse(&text)
-                .inspect(|_| bevy::log::info!("look file: {}", file.label()))
-                .inspect_err(|why| bevy::log::warn!("look file {}: {why}", file.label()))
+            let parsed = text_of(&file).and_then(|text| {
+                text.hash(&mut hasher);
+                Look::parse(&text)
+            });
+            parsed
+                .inspect_err(|why| problem = Some(format!("look file {}: {why}", file.label())))
                 .ok()
                 .map(Arc::new)
         });
@@ -510,11 +614,16 @@ impl Part for LookPart {
             look,
             surroundings,
             print: hasher.finish(),
+            problem,
         }
     }
 
     fn print(&self) -> u64 {
         self.print
+    }
+
+    fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 }
 
@@ -523,27 +632,40 @@ impl Part for LookPart {
 struct LightsPart {
     text: Option<String>,
     print: u64,
+    problem: Option<String>,
 }
 
 impl Part for LightsPart {
     const SYSTEM: System = System::Lights;
 
     fn read(mods: &[ModSource], area: &str) -> LightsPart {
+        let mut problem = None;
         let text = latest_file(mods, "lights", area, "toml").and_then(|file| {
-            text_of(&file)
-                .inspect_err(|why| bevy::log::warn!("light file {}: {why}", file.label()))
-                .ok()
+            let text = text_of(&file)
+                .inspect_err(|why| problem = Some(format!("light file {}: {why}", file.label())))
+                .ok()?;
+            // Parsed for the problem alone. A broken file read as the area
+            // loads is still held, as its users skip what does not parse.
+            if let Err(why) = toml_edit::Document::parse(text.as_str()) {
+                problem = Some(format!("light file {}: {why}", file.label()));
+            }
+            Some(text)
         });
         let mut hasher = DefaultHasher::new();
         text.hash(&mut hasher);
         LightsPart {
             text,
             print: hasher.finish(),
+            problem,
         }
     }
 
     fn print(&self) -> u64 {
         self.print
+    }
+
+    fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 }
 

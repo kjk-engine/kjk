@@ -518,12 +518,13 @@ fn update_walls(
     view: Res<GroundView>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut uploaded: Local<crate::ground::Uploaded<AreaWalls>>,
 ) {
     if !(scene.is_changed() || view.is_changed()) {
         return;
     }
     let walls: Option<&Arc<AreaWalls>> = scene.0.walls.as_ref();
-    if scene.is_changed() {
+    if scene.is_changed() && uploaded.renew(walls) {
         let colour = walls.map_or_else(crate::ground::empty_surfaces, |w| {
             w.surfaces.image(&w.surfaces.colour)
         });

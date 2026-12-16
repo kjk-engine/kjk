@@ -386,7 +386,7 @@ impl Default for UiState {
 pub(crate) fn register_systems(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        (state::redraw, state::apply_flora)
+        (state::watch_area, state::redraw, state::apply_flora)
             .chain()
             .run_if(resource_exists::<EditorState>),
     )
@@ -402,6 +402,7 @@ pub(crate) fn register_systems(app: &mut App) {
             state::publish,
             crate::picture::hand_over,
             crate::picture::quit_when_written,
+            state::forward_redos,
         )
             .chain()
             .run_if(resource_exists::<EditorState>),

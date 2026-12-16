@@ -765,8 +765,13 @@ impl WallShapes {
         self.bake.is_some()
     }
 
-    /// How many meshes the spawns looked for in the bake and did not find.
+    /// How many meshes the spawn looked for in the bake and did not find.
     pub fn missed(&self) -> usize {
         self.missed.load(Ordering::Relaxed)
+    }
+
+    /// Starts the count of `missed` again, for a new spawn.
+    pub fn forget_missed(&self) {
+        self.missed.store(0, Ordering::Relaxed);
     }
 }

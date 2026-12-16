@@ -10,7 +10,8 @@
 //! temporal anti-aliasing gather its history at the camera. While pipelines
 //! are still compiling, as during a shader reload whose last pipelines draw
 //! meanwhile, the view is not ready, for at most `PictureWait`'s longest
-//! compile. The file is written on a worker thread
+//! compile. A picture also waits while a redo runs (`redo`). The file is
+//! written on a worker thread
 //! (`console::Pictures::writer`). A picture taken because a wait ran out
 //! carries a note that says so (`console::Outcome::note`).
 
@@ -78,6 +79,14 @@ fn film_path(path: &std::path::Path, frame: u32) -> PathBuf {
     path.with_file_name(format!("{stem}-f{frame:02}.png"))
 }
 
+/// What a picture of a settled view waits for: the warm-up, the pipelines
+/// being compiled, and the redos (`redo`).
+type Waits<'w> = (
+    Option<Res<'w, Warmup>>,
+    Option<Res<'w, Compiled>>,
+    Option<Res<'w, crate::redo::Redos>>,
+);
+
 /// Takes the next picture asked once the view has settled. A run without a
 /// window draws into an image (`CaptureTarget::Image`), which is first
 /// brought to the size asked for.
@@ -87,7 +96,7 @@ fn take(
     mut pictures: ResMut<Pictures>,
     target: Option<Res<CaptureTarget>>,
     window: Query<(), With<PrimaryWindow>>,
-    (warmup, compiled): (Option<Res<Warmup>>, Option<Res<Compiled>>),
+    (warmup, compiled, redos): Waits<'_>,
     mut images: ResMut<Assets<Image>>,
     clock: Res<GameClock>,
     mut waiting: Local<Waiting>,
@@ -146,7 +155,10 @@ fn take(
     // compile, not only the loading screen's shorter wait.
     let reloading = compiled.is_some_and(|compiled| compiled.waiting() > 0)
         && !(waiting.wait.as_ref()).is_some_and(PictureWait::compile_timed_out);
+    // A redo asked or running changes the view once it is done (`redo`).
+    let redoing = redos.is_some_and(|redos| redos.busy());
     let ready = !reloading
+        && !redoing
         && (waiting.wait.as_mut()).is_none_or(|wait| wait.ready(compiled, warmup.is_some()));
     waiting.settled = if ready { waiting.settled + 1 } else { 0 };
     // A film of the settle runs to its last frame before the picture. One

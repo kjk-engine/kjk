@@ -1098,19 +1098,130 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
     };
     let mut data = (**held).clone();
     let changed = data.reload();
-    if changed.is_empty() {
-        return Ok("ok: nothing changed".into());
-    }
+    Ok(apply_reload(state, data, &changed))
+}
+
+/// Puts the area data a reload read (`data`, with what it found changed)
+/// in place, and asks for what shows the change: the flora's plants
+/// placed again when the flora alone changed, and the area drawn again for
+/// any other change. Answers what it did, as `reload` answers.
+fn apply_reload(
+    state: &mut EditorState,
+    data: kjk_game::area_data::AreaData,
+    changed: &kjk_game::area_data::Changed,
+) -> String {
+    // Kept whatever changed, as it holds which broken files were reported.
     state.area_data = Some(std::sync::Arc::new(data));
-    let how = if changed.only_flora() {
+    let mut answer = if changed.is_empty() {
+        "ok: nothing changed".to_string()
+    } else if changed.only_flora() {
         state.flora_asked = true;
-        "its plants are placed again, and the area is not drawn again"
+        format!(
+            "ok: changed {}; its plants are placed again, and the area is not drawn again",
+            changed.names()
+        )
     } else {
         state.reload_asked = true;
         state.quiet = SETTLE_FRAMES;
-        "the area is drawn again"
+        format!("ok: changed {}; the area is drawn again", changed.names())
     };
-    Ok(format!("ok: changed {}; {how}", changed.names()))
+    let refused = (state.area_data.as_deref()).map(kjk_game::area_data::AreaData::refused);
+    for (system, why) in refused.iter().flatten() {
+        answer.push_str(&format!(
+            "; the {} files do not parse ({why}), so their last good state is kept",
+            system.name()
+        ));
+    }
+    for (system, why) in changed.refused() {
+        state.say(format!(
+            "The {} files do not parse, so their last good state is kept: {why}",
+            system.name()
+        ));
+    }
+    answer
+}
+
+/// How often the watcher reads the drawn area's remaster files again
+/// (`watch_area`).
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A read of the area's remaster files in the background: the area data it
+/// started from, and the task, which gives the data read and what changed.
+pub(crate) struct WatchTask {
+    from: std::sync::Arc<kjk_game::area_data::AreaData>,
+    task: bevy::tasks::Task<(kjk_game::area_data::AreaData, kjk_game::area_data::Changed)>,
+}
+
+/// The watcher of the drawn area's remaster files. Every `WATCH_EVERY` of
+/// real time, while `watch` is on, a task reads the files again
+/// (`AreaData::reload`) on a copy of the area data, off the main thread. A
+/// change it finds is applied as the agent link's `reload` applies it
+/// (`apply_reload`), unless a reload or a drawing replaced the area data
+/// meanwhile. One read runs at a time, and none while a drawing that a
+/// change asked for waits.
+pub(crate) fn watch_area(
+    mut state: ResMut<EditorState>,
+    mut running: Local<Option<WatchTask>>,
+    mut next: Local<Option<std::time::Instant>>,
+) {
+    if let Some(watch) = running.as_mut() {
+        let Some((data, changed)) = bevy::tasks::block_on(
+            bevy::tasks::futures_lite::future::poll_once(&mut watch.task),
+        ) else {
+            return;
+        };
+        let from = running.take().expect("polled above").from;
+        let current =
+            (state.area_data.as_ref()).is_some_and(|held| std::sync::Arc::ptr_eq(held, &from));
+        let refusals_moved = data.refused() != from.refused();
+        if current && (!changed.is_empty() || !changed.refused().is_empty() || refusals_moved) {
+            let answer = apply_reload(&mut state, data, &changed);
+            if !changed.is_empty() {
+                state.watched += 1;
+                let said = answer.strip_prefix("ok: ").unwrap_or(&answer).to_string();
+                state.say(format!("The area's files changed: {said}"));
+            }
+        }
+        return;
+    }
+    if !state.watch {
+        return;
+    }
+    let now = std::time::Instant::now();
+    if next.is_some_and(|at| now < at) {
+        return;
+    }
+    *next = Some(now + WATCH_EVERY);
+    if state.reload_asked || state.flora_asked {
+        return;
+    }
+    let Some(from) = state.area_data.clone() else {
+        return;
+    };
+    let mut data = (*from).clone();
+    let task = bevy::tasks::IoTaskPool::get().spawn(async move {
+        let changed = data.reload();
+        (data, changed)
+    });
+    *running = Some(WatchTask { from, task });
+}
+
+/// Hands the redos the agent link asked to the game (`kjk_game::redo`),
+/// and keeps what `live.json` shows of them.
+pub(crate) fn forward_redos(
+    mut state: ResMut<EditorState>,
+    mut redos: ResMut<kjk_game::redo::Redos>,
+) {
+    for kind in std::mem::take(&mut state.redos_asked) {
+        redos.ask(kind);
+    }
+    if redos.is_changed() || state.redos.0.is_null() {
+        let counts = [kjk_game::redo::RedoKind::Scene]
+            .into_iter()
+            .map(|kind| (kind, redos.asked(kind)))
+            .collect();
+        state.redos = (redos.report(), counts);
+    }
 }
 
 /// The flora's placing in the background: the reload's area data, the

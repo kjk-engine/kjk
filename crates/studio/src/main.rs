@@ -296,25 +296,7 @@ fn main() -> ExitCode {
         }
     };
     picker::record_recent(&setup.project.folder);
-    let (mut state, scene) = match state::EditorState::new_viewing(setup, cli.viewer) {
-        Ok(drawn) => drawn,
-        Err(error) => {
-            eprintln!("kjk-studio: failed to render area: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Some(path) = cli.shot {
-        state.pictures_asked.push(picture::Asked {
-            request: console::PictureRequest {
-                path,
-                of: None,
-                size: None,
-                settle: console::Settle::View,
-            },
-            bare: true,
-            quit: true,
-        });
-    }
+    let (viewer, shot) = (cli.viewer, cli.shot);
     let camera = cli.camera.map(|numbers| console::CameraPose {
         position: [numbers[0], numbers[1], numbers[2]],
         yaw: numbers[3],
@@ -328,8 +310,32 @@ fn main() -> ExitCode {
         headless,
         size,
         games: Box::new(|| serde_json::Value::Null),
-        scene: runtime::Scene::Loaded(Box::new(scene)),
+        // The first draw puts its scene in place of this empty one. It runs
+        // among the program's plugins because the logger exists only from
+        // then on, and its lines name a stale wall bake.
+        scene: runtime::Scene::Loaded(Box::default()),
         plugins: Some(Box::new(move |app| {
+            let (mut state, scene) = match state::EditorState::new_viewing(setup, viewer) {
+                Ok(drawn) => drawn,
+                Err(error) => {
+                    bevy::log::error!("kjk-studio: failed to render area: {error}");
+                    // No window is open yet.
+                    std::process::exit(1);
+                }
+            };
+            if let Some(path) = shot {
+                state.pictures_asked.push(picture::Asked {
+                    request: console::PictureRequest {
+                        path,
+                        of: None,
+                        size: None,
+                        settle: console::Settle::View,
+                    },
+                    bare: true,
+                    quit: true,
+                });
+            }
+            app.insert_resource(kjk_game::scene::SceneContent(Box::new(scene)));
             ui::install(app, state, headless);
             if let Some(pose) = camera {
                 app.add_systems(

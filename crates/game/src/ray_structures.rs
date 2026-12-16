@@ -231,6 +231,12 @@ pub fn available() -> bool {
     AVAILABLE.load(Ordering::Relaxed)
 }
 
+/// How many times the rooms' merged structures were built since the run
+/// started.
+pub fn room_builds() -> u64 {
+    ROOM_BUILDS.load(Ordering::Relaxed)
+}
+
 /// Whether ray-traced structures are actively traced (`RayQueries::traced`).
 pub fn traced_in_shaders() -> bool {
     TRACED_IN_SHADERS.load(Ordering::Relaxed)
