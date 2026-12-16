@@ -285,9 +285,10 @@ struct Vertex {
     // On a stiff blade, xyz from its frond's root to its stalk and w the
     // share of the frond's turn the stalk takes; 0 elsewhere.
     stalk: vec4<f32>,
-    // The frond's turns at its tip (radians): x side to side, y its dip and
-    // z the plant's tilt in a full gust.
-    turns: vec3<f32>,
+    // The frond's turns at its tip (radians): x side to side, y its dip, z
+    // the plant's tilt in a full gust and w its own tilt from side to side
+    // (`flora::Sway::swing`).
+    turns: vec4<f32>,
     // The frond's sway and the flutter, in radians a second; z how far
     // along the frond it is.
     rates: vec3<f32>,
@@ -444,7 +445,8 @@ struct Kind {
     leaf: vec4<f32>,
     back_tint: vec4<f32>,
     // Its fronds' sway (`flora::Sway`), when `KIND_FRONDS`: x lean, y bend,
-    // z droop, w speed; and `flutter` x spread, y flutter, z its speed.
+    // z droop, w speed; and `flutter` x spread, y flutter, z its speed, w
+    // swing.
     sway: vec4<f32>,
     flutter: vec4<f32>,
 }
@@ -700,7 +702,12 @@ fn vertex_of(a: Attributes) -> Vertex {
                 kind.flutter.y * tall * m.z,
                 dot(corner.place.xyz, vec3<f32>(61.0, 47.0, 37.0)),
             );
-            v.turns = vec3<f32>(kind.sway.y * amount, kind.sway.z * amount, kind.sway.x);
+            v.turns = vec4<f32>(
+                kind.sway.y * amount,
+                kind.sway.z * amount,
+                kind.sway.x,
+                kind.flutter.w * amount,
+            );
             v.rates = vec3<f32>(
                 6.2831853 * kind.sway.w * (1.0 + 0.3 * spread * (2.0 * pick.z - 1.0)),
                 6.2831853 * kind.flutter.z * (0.85 + 0.3 * pick.y),
@@ -902,9 +909,18 @@ fn frond_turn(base: vec3<f32>, base_world: vec3<f32>, eye: vec3<f32>, vertex: Ve
     let up = vec3<f32>(0.0, 0.0, 1.0);
     let flat = vec3<f32>(vertex.reach.xy, 0.0);
     let out_way = select(vec3<f32>(way, 0.0), flat / max(length(flat), 1e-5), dot(flat, flat) > 1e-10);
+    // The tilt from side to side (`swing`): about a level axis, mostly
+    // along the wind and a little off it, by the frond's own dice, with its
+    // own timing, so an upright blade moves where turning about the
+    // upright would only spin it.
+    let off = 0.6 * sin(vertex.frond.x);
+    let swing_way = vec3<f32>(way.x * cos(off) - way.y * sin(off), way.x * sin(off) + way.y * cos(off), 0.0);
+    let swing = 0.65 * sin(1.13 * phase + 1.3) + 0.35 * sin(1.71 * phase + 0.4);
+    let tilt = cross(up, swing_way) * (vertex.turns.w * swing * (0.5 + 0.7 * gust));
     let spin = up * (vertex.turns.x * side * (0.6 + 0.6 * gust))
         + cross(up, out_way) * (vertex.turns.y * gust)
-        + cross(up, vec3<f32>(way, 0.0)) * (vertex.turns.z * gust);
+        + cross(up, vec3<f32>(way, 0.0)) * (vertex.turns.z * gust)
+        + tilt;
     var moved = cross(spin * (vertex.frond.y * power), vertex.reach);
     if vertex.stalk.w > 0.0 || dot(vertex.stalk.xyz, vertex.stalk.xyz) > 0.0 {
         // A stiff blade follows its stalk, which moves with its stem, and
@@ -913,10 +929,13 @@ fn frond_turn(base: vec3<f32>, base_world: vec3<f32>, eye: vec3<f32>, vertex: Ve
         let stalk_way = select(vec3<f32>(way, 0.0), stalk_flat / max(length(stalk_flat), 1e-5), dot(stalk_flat, stalk_flat) > 1e-10);
         let stem_spin = up * (vertex.turns.x * side * (0.6 + 0.6 * gust))
             + cross(up, stalk_way) * (vertex.turns.y * gust)
-            + cross(up, vec3<f32>(way, 0.0)) * (vertex.turns.z * gust);
+            + cross(up, vec3<f32>(way, 0.0)) * (vertex.turns.z * gust)
+            + tilt;
         let rock = 0.65 * sin(phase - BLADE_LAG) + 0.35 * sin(1.83 * phase + 0.7);
+        let blade_swing = 0.65 * sin(1.13 * phase + 1.3 - BLADE_LAG) + 0.35 * sin(1.71 * phase + 0.4 - BLADE_LAG);
         let blade_spin = up * (vertex.turns.x * rock * (0.6 + 0.6 * gust))
-            + cross(up, out_way) * (vertex.turns.y * gust);
+            + cross(up, out_way) * (vertex.turns.y * gust)
+            + cross(up, swing_way) * (vertex.turns.w * blade_swing * (0.5 + 0.7 * gust));
         moved = cross(stem_spin * (vertex.stalk.w * power), vertex.stalk.xyz)
             + cross(blade_spin * power, vertex.reach);
     }

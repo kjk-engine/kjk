@@ -1714,7 +1714,7 @@ impl Shapes {
             ]);
             let sway = k.sway;
             put(&[sway.lean, sway.bend, sway.droop, sway.speed]);
-            put(&[sway.spread, sway.flutter, sway.flutter_speed, 0.0]);
+            put(&[sway.spread, sway.flutter, sway.flutter_speed, sway.swing]);
         }
         for template in &self.templates {
             let measures = plant_measures(template);

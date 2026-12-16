@@ -139,6 +139,11 @@ pub struct Sway {
     pub flutter: f32,
     /// How many times a second a leaflet flutters.
     pub flutter_speed: f32,
+    /// How far a frond tilts from side to side at its tip, in radians,
+    /// mostly along the wind. `bend` turns a frond about the upright, which
+    /// moves a frond that arches out, such as a fern's, but leaves an
+    /// upright grass blade spinning in place. This tilt moves the blade.
+    pub swing: f32,
 }
 
 impl Default for Sway {
@@ -151,6 +156,7 @@ impl Default for Sway {
             spread: 1.0,
             flutter: 0.004,
             flutter_speed: 1.6,
+            swing: 0.0,
         }
     }
 }
@@ -167,6 +173,7 @@ struct SwayToml {
     spread: Option<f32>,
     flutter: Option<f32>,
     flutter_speed: Option<f32>,
+    swing: Option<f32>,
 }
 
 impl SwayToml {
@@ -183,6 +190,7 @@ impl SwayToml {
                 .flutter_speed
                 .unwrap_or(under.flutter_speed)
                 .clamp(0.0, 12.0),
+            swing: self.swing.unwrap_or(under.swing).clamp(0.0, 0.5),
         }
     }
 }
