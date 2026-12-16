@@ -11,7 +11,7 @@ import kjk::odyssey_helpers::{max3};
 // ground takes over shows the colour of its strongest layer, unlit, in
 // place of `value`.
 fn with_ground_map(in: VertexOutput, value: vec4<f32>) -> vec4<f32> {
-@if(GROUND_LAYERS) {
+@if(GROUND_LAYERS && !ROCK_WALL) {
     if u32(ground.info.z) == 1u {
         var lit = 1.0;
 @if(HAS_LIGHTMAP_TEX && VERTEX_UVS_B) {

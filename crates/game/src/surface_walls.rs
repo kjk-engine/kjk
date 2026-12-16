@@ -76,11 +76,15 @@
 //! # into pieces of `shape_step_m` metres and pushed into the rock by up to
 //! # `shape_depth_m` metres (default 0, off), in bulges about `shape_size_m`
 //! # across (default 3) and in layers `shape_layer_m` high (default 0.9).
-//! # They never move out, so paths and collisions stay where they are.
+//! # At the foot of the wall a small bank of soil rises `bank_height_m`
+//! # metres high (default 0.26) and reaches `bank_width_m` metres out over
+//! # the path (default 0.28); 0 turns the bank off.
 //! shape_depth_m = 0.5
 //! shape_size_m = 3.0
 //! shape_layer_m = 0.9
 //! shape_step_m = 0.2
+//! bank_width_m = 0.28
+//! bank_height_m = 0.26
 //! ```
 //!
 //! Only the first rock of the file is drawn for now.
@@ -165,6 +169,10 @@ struct RockToml {
     shape_layer_m: f32,
     #[serde(default = "default_shape_step")]
     shape_step_m: f32,
+    #[serde(default = "default_bank_width")]
+    bank_width_m: f32,
+    #[serde(default = "default_bank_height")]
+    bank_height_m: f32,
 }
 
 fn default_soil_tile() -> f32 {
@@ -181,6 +189,14 @@ fn default_shape_layer() -> f32 {
 
 fn default_shape_step() -> f32 {
     0.2
+}
+
+fn default_bank_width() -> f32 {
+    crate::wall_shape::SOIL_OUT_M
+}
+
+fn default_bank_height() -> f32 {
+    crate::wall_shape::SOIL_HEIGHT_M
 }
 
 fn default_wet() -> f32 {
@@ -282,6 +298,10 @@ pub struct Rock {
     pub shape_size_m: f32,
     pub shape_layer_m: f32,
     pub shape_step_m: f32,
+    /// The soil bank at the foot of the walls: its average outward reach
+    /// and height in metres (0 turns the bank off).
+    pub bank_width_m: f32,
+    pub bank_height_m: f32,
 }
 
 /// The file of rock materials.
@@ -345,6 +365,8 @@ impl Materials {
                     shape_size_m: r.shape_size_m.clamp(0.5, 50.0),
                     shape_layer_m: r.shape_layer_m.clamp(0.1, 10.0),
                     shape_step_m: r.shape_step_m.clamp(0.05, 2.0),
+                    bank_width_m: r.bank_width_m.clamp(0.0, 2.0),
+                    bank_height_m: r.bank_height_m.clamp(0.0, 2.0),
                     name: r.name,
                 })
             })

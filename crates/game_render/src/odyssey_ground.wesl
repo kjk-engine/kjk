@@ -118,14 +118,29 @@ fn ground_weights(world: vec3<f32>, lit: f32) -> vec4<f32> {
 // within `blend.y` of it, so moss creeps into the soil's hollows before it
 // covers its bumps.
 fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec3<f32>) -> GroundPixel {
-    let w = ground_weights(world, lit);
     let flat_game = vec2<f32>(world.x, -world.z);
     // The footprint of the pixel, taken here where every pixel runs, and
     // widened by the view's mip bias.
     let sharp = exp2(bias);
     let across = dpdx(flat_game) * sharp;
     let along = dpdy(flat_game) * sharp;
-    let fade = 1.0 - smoothstep(8.0, 16.0, distance(world, view.world_position));
+    return ground_surface_at(world, lit, flat_game, across, along, face, eye, 1.0);
+}
+// The ground's surfaces at `world` with precomputed screen-space derivatives
+// (`across`, `along`), so both floors (`ground_surface`) and the soil bank at
+// the foot of rock walls (`odyssey_rock_wall`) run the exact same ground shader.
+fn ground_surface_at(
+    world: vec3<f32>,
+    lit: f32,
+    flat_game: vec2<f32>,
+    across: vec2<f32>,
+    along: vec2<f32>,
+    face: vec3<f32>,
+    eye: vec3<f32>,
+    slope_fade: f32,
+) -> GroundPixel {
+    let w = ground_weights(world, lit);
+    let fade = (1.0 - smoothstep(8.0, 16.0, distance(world, view.world_position))) * slope_fade;
     ground_hit_w = w;
     ground_hit_across = across;
     ground_hit_along = along;

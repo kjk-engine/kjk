@@ -1175,13 +1175,15 @@ fn apply_reload(
     answer
 }
 
-/// The rock's four shape numbers, which its walls' shaping reads.
-fn shape_numbers(rock: &kjk_game::surface_walls::Rock) -> [f32; 4] {
+/// The rock's shape numbers, which its walls' shaping reads.
+fn shape_numbers(rock: &kjk_game::surface_walls::Rock) -> [f32; 6] {
     [
         rock.shape_depth_m,
         rock.shape_size_m,
         rock.shape_layer_m,
         rock.shape_step_m,
+        rock.bank_width_m,
+        rock.bank_height_m,
     ]
 }
 
