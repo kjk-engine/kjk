@@ -225,14 +225,46 @@ yet add a module or a binding to the main shader.
 
 A system whose shader needs a slot in the main material's bind group cannot
 leave the hub through these hooks yet. The rain and the fog are such
-systems. The main material binds the rain's map and its puddle map, and the
-volumetric lights, and the reflections read the rain's area and clock. They
-stay in the hub until a system crate can add a module and its bindings to
-the main shader: the main material would then own its bindings for wetness
-and for volumetric lights as plain data, which the rain and the fog fill.
+systems, and they are tied to the hub in these places:
+
+- **The main material's bindings.** The main material binds the area's
+  weather (`WeatherParams`, binding 36), the rain's occlusion map and its
+  numbers (bindings 37 to 39) and the puddles' map (bindings 40 and 41).
+  `odyssey_bindings.wesl`, `odyssey.wesl` and `odyssey_weather.wesl` import
+  `kjk::rain_map` and `kjk::rain_ripples` when the material has weather.
+- **The reflections.** `ssr.rs` reads the rain's area, its intensity and
+  its clock (`rain::RainArea`, `rain::RainIntensity` and `rain::RainClock`),
+  and `ssr.wesl` imports `kjk::rain_ripples` for the rings on wet floors.
+- **The fog's shader.** `fog_grid.wesl` imports the rain's `kjk::rain_map`.
+- **The run.** `runtime::run` reads `atmosphere::rain_materials_wanted`
+  before it adds any plugin and inserts `atmosphere::RainInProfile`.
+- **The hub's own registrations.** The hub's entry (`runtime::HUB`) lists
+  the area builders of the rain's map, its runoff and the fog's beam maps.
+  `ScenePlugin` adds `VolumetricsPlugin`, and the spawner inserts
+  `volumetrics::FittedVolumeLights`. The warm-up names the rain's and the
+  runoff's materials (`warmup.rs`) instead of registering them as stand-ins
+  (`warmup::register_stand_ins`). The menu's offers read
+  `fog_grid::FogGridArea` (`menu_offers.rs`).
+- **The grass.** The grass, a system crate, reads the lightning's flash
+  (`weather::Flash`) and orders itself after `weather::FlashLit`. Its
+  shader imports `kjk::lighting` for the flash and the fog.
+
+Most of the registrations map onto `SystemCrate::area_builders`, onto the
+warm-up's stand-ins, or onto a resource of the game that the system would
+fill. The bindings need more: a system crate must be able to add a module
+and its bindings to the main shader. The main material would then own its
+bindings for wetness as plain data, which the rain fills.
 
 The shell effect (`game_render::shell`) also stays in the hub, because the
 duel HUD (`crates/game_action_hud`) draws a shell around each fighter with
-it. So an edit in the hub compiles the duel HUD again. That ends when the
-shell becomes data that a plugin of the hub draws, as the script effects'
-glows are (`script_glow_view`).
+it (`duel_view.rs`). It is the HUD's only use of the hub, so an edit in the
+hub compiles the duel HUD again. That ends when the shell becomes data in
+the game that the HUD fills and a plugin draws, as the script effects'
+glows are drawn by `script_glow_view` in `crates/game_effects`. The shell
+could then move to `crates/game_effects` too, and `game_action_hud` would
+no longer depend on the hub. Three ties inside the hub would change with
+it. The legacy blend names the shell's shader (`legacy_blend::mrt_copy`),
+where a system calls `legacy_blend::copy_blends_of`. Its extract gate is
+added by the hub (`extract_gates.rs`), where a system calls
+`extract_gates::gate_material`. The dump counts its materials with the
+hub's (`material::count_materials`), and that count would move with it.
