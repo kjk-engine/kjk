@@ -153,11 +153,13 @@ impl Pictures {
         ));
         let shared = self.shared.clone();
         let asked = Instant::now();
-        move |captured: On<ScreenshotCaptured>| {
+        move |mut captured: On<ScreenshotCaptured>| {
             let Some(writing) = writing.take() else {
                 return;
             };
-            let image = captured.image.clone();
+            // The image is handed to the writer thread, not copied: nothing
+            // reads the captured event after its observers.
+            let image = std::mem::take(&mut captured.image);
             let path = path.clone();
             let shared = shared.clone();
             let note = note.clone();
@@ -276,8 +278,8 @@ impl Drop for Writing {
 /// Saves a screenshot to `path` on the thread that receives it
 /// (`write_picture`).
 pub fn save_picture(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
-    move |captured: On<ScreenshotCaptured>| {
-        if let Err(why) = write_picture(captured.image.clone(), &path) {
+    move |mut captured: On<ScreenshotCaptured>| {
+        if let Err(why) = write_picture(std::mem::take(&mut captured.image), &path) {
             error!(target: "console", "{}: {why}", path.display());
         }
     }
