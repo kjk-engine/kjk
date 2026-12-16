@@ -43,7 +43,7 @@ use std::time::{Duration, SystemTime};
 use crate::material::SOFT_SWITCHES;
 
 /// The look-dev values (`odyssey_bindings::lookdev_values`, binding 47): the
-/// spare values from 0, the spare switches' bits at `SWITCH_BITS_AT`, then
+/// spare values from 0, the spare switches from `SWITCHES_AT`, then
 /// the numbers of the armed functions from `NUMBERS_AT` on. Its size never
 /// changes, so a write keeps every bind group.
 pub const VALUES: Handle<ShaderBuffer> = uuid_handle!("2c7f0a91-5b3e-4d68-a1c4-7e9d3f0b6a25");
@@ -51,14 +51,18 @@ pub const VALUES: Handle<ShaderBuffer> = uuid_handle!("2c7f0a91-5b3e-4d68-a1c4-7
 /// How many spare values there may be, at the start of `VALUES`.
 const SPARE_VALUES: usize = 32;
 
-/// Where the spare switches' bits are in `VALUES`, as the bits of an `f32`.
-const SWITCH_BITS_AT: usize = SPARE_VALUES;
+/// Where the spare switches are in `VALUES`, one value each: 1.0 when on
+/// and 0.0 when off. A bit pattern packed into one `f32` would be a
+/// subnormal number, which a graphics card may read as 0.
+const SWITCHES_AT: usize = SPARE_VALUES;
 
 /// How many spare switches there may be.
 const SPARE_SWITCHES: usize = 16;
 
-/// The spare textures, at bindings 48 to 51. The sampler at binding 52 is
-/// the first one's, and samples them all.
+/// The spare textures, at bindings 48 to 51. They are sampled with the
+/// material's linear, repeating `water_spectrum_sampler` (binding 25): a
+/// sampler of their own would be Metal's 16th of the fragment stage in an
+/// area with weather and water.
 pub const SPARE_TEXTURES: [Handle<Image>; 4] = [
     uuid_handle!("6d1b8e44-0f6a-4c3e-9b27-51c0a7e2d913"),
     uuid_handle!("a3e95f02-7c41-4b8d-8e66-2f1d0b9c4a57"),
@@ -94,8 +98,8 @@ fn rewrites(wide: bool) -> Lookdev {
     let spare = spare().switches.into_iter().enumerate().map(|(bit, (name, _))| SoftSwitch {
         name,
         test: format!(
-            "(bitcast<u32>(kjk::odyssey_bindings::lookdev_values[{SWITCH_BITS_AT}]) & {}u) != 0u",
-            1u32 << bit
+            "kjk::odyssey_bindings::lookdev_values[{}] != 0.0",
+            SWITCHES_AT + bit
         ),
         when: Some("LOOKDEV".into()),
     });
@@ -516,8 +520,8 @@ fn spare_module(spare: &Spare) -> String {
     }
     for (index, (name, _)) in spare.textures.iter().enumerate() {
         read += &format!(
-            "fn {name}(uv: vec2<f32>) -> vec4<f32> {{ return textureSample(kjk::odyssey_bindings::lookdev_texture_{index}, kjk::odyssey_bindings::lookdev_sampler, uv); }}\n\
-             fn {name}_level(uv: vec2<f32>, level: f32) -> vec4<f32> {{ return textureSampleLevel(kjk::odyssey_bindings::lookdev_texture_{index}, kjk::odyssey_bindings::lookdev_sampler, uv, level); }}\n"
+            "fn {name}(uv: vec2<f32>) -> vec4<f32> {{ return textureSample(kjk::odyssey_bindings::lookdev_texture_{index}, kjk::odyssey_bindings::water_spectrum_sampler, uv); }}\n\
+             fn {name}_level(uv: vec2<f32>, level: f32) -> vec4<f32> {{ return textureSampleLevel(kjk::odyssey_bindings::lookdev_texture_{index}, kjk::odyssey_bindings::water_spectrum_sampler, uv, level); }}\n"
         );
         fallback += &format!(
             "fn {name}(uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(1.0); }}\n\
@@ -538,17 +542,13 @@ fn module_shader(spare: &Spare) -> Shader {
 /// Puts the spare values and the spare switches' bits in the look-dev
 /// values (`upload_values`).
 fn write_spare_slots(spare: &Spare) {
-    let mut slots = vec![0.0f32; SWITCH_BITS_AT + 1];
+    let mut slots = vec![0.0f32; SWITCHES_AT + SPARE_SWITCHES];
     for (slot, (_, value)) in slots.iter_mut().zip(&spare.values) {
         *slot = *value;
     }
-    let bits = spare
-        .switches
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, on))| *on)
-        .fold(0u32, |bits, (bit, _)| bits | 1 << bit);
-    slots[SWITCH_BITS_AT] = f32::from_bits(bits);
+    for (slot, (_, on)) in slots[SWITCHES_AT..].iter_mut().zip(&spare.switches) {
+        *slot = if *on { 1.0 } else { 0.0 };
+    }
     *lock(&SLOTS) = (slots, true);
 }
 
