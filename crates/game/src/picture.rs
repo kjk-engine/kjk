@@ -1,7 +1,9 @@
 //! Takes the pictures asked of the view (`console::Pictures`): the console's
 //! `screenshot`, and kjk Studio's agent link and `--shot`.
 //!
-//! A picture is taken once the view has settled. The view is ready when
+//! A picture that asks for it (`Settle::View`) is taken once the view has
+//! settled. The console's `screenshot` waits for its own settle and asks
+//! for the frame it is next (`Settle::Now`). The view is ready when
 //! the render world can draw it whole (`lifecycle_view::PictureWait`, as
 //! for the loading screen), and the picture is taken after
 //! `PICTURE_SETTLED_FRAMES` ready frames in a row, which also lets the
@@ -18,7 +20,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::Extent3d;
 use bevy::render::view::screenshot::Screenshot;
 use bevy::window::PrimaryWindow;
-use console::{CaptureTarget, GameClock, Pictures};
+use console::{CaptureTarget, GameClock, Pictures, Settle};
 
 use crate::lifecycle_view::PictureWait;
 use crate::warmup::{Compiled, Warmup};
@@ -95,7 +97,12 @@ fn take(
             ..Waiting::default()
         };
     }
-    let (path, of, size) = (request.path.clone(), request.of.clone(), request.size);
+    let (path, of, size, settle) = (
+        request.path.clone(),
+        request.of.clone(),
+        request.size,
+        request.settle,
+    );
     let screenshot = match (of, target.as_deref()) {
         (Some(image), _) => Screenshot::image(image),
         (None, Some(CaptureTarget::Image(image))) => {
@@ -120,6 +127,13 @@ fn take(
             return;
         }
     };
+    // The console's screenshot waited for its own settle before it asked.
+    if settle == Settle::Now {
+        if let Some(writer) = pictures.take_next(clock.0, None) {
+            commands.spawn(screenshot).observe(writer);
+        }
+        return;
+    }
     waiting.frames += 1;
     // A shader reload compiles pipelines while their last versions draw, so
     // the view looks settled. A picture waits for them up to the longest
@@ -135,7 +149,8 @@ fn take(
     let film = film_frames();
     if waiting.settled < PICTURE_SETTLED_FRAMES || waiting.frames < film {
         if waiting.frames <= film {
-            let writer = pictures.writer(film_path(&path, waiting.frames), None, None);
+            let writer =
+                pictures.writer(film_path(&path, waiting.frames), None, None, Settle::View);
             commands.spawn(screenshot).observe(writer);
         }
         return;

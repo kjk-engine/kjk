@@ -480,6 +480,7 @@ impl Link {
                                         path,
                                         of: None,
                                         size,
+                                        settle: console::Settle::View,
                                     },
                                     bare,
                                     quit: false,

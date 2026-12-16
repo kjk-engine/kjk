@@ -309,6 +309,7 @@ fn main() -> ExitCode {
                 path,
                 of: None,
                 size: None,
+                settle: console::Settle::View,
             },
             bare: true,
             quit: true,

@@ -18,6 +18,18 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::ScreenshotCaptured;
 
+/// When a picture is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// In the frame it is next in the queue. The console's `screenshot`
+    /// waits for its own settle before it asks, so that it captures the frame
+    /// it always captured, one rendered frame for each frame of a `clip`.
+    Now,
+    /// Once the view has settled (`kjk_game::picture`), for a picture after
+    /// a camera move or a shader edit.
+    View,
+}
+
 /// A picture asked of the view.
 pub struct PictureRequest {
     /// The file it is written to. Its extension names the format.
@@ -28,6 +40,8 @@ pub struct PictureRequest {
     /// The size the run's frame is brought to first, for a run without a
     /// window.
     pub size: Option<(u32, u32)>,
+    /// When it is taken.
+    pub settle: Settle,
 }
 
 /// What became of one picture: its file, why it was not written, and a
@@ -135,7 +149,7 @@ impl Pictures {
             shared.taken.pop_front();
         }
         drop(shared);
-        Some(self.writer(request.path, Some(ticket), note))
+        Some(self.writer(request.path, Some(ticket), note, request.settle))
     }
 
     /// What writes a captured frame to `path` on a worker thread, and records
@@ -146,6 +160,7 @@ impl Pictures {
         path: PathBuf,
         ticket: Option<u64>,
         note: Option<String>,
+        settle: Settle,
     ) -> impl FnMut(On<ScreenshotCaptured>) + use<> {
         let mut writing = Some(Writing::new(
             &self.writing,
@@ -157,21 +172,22 @@ impl Pictures {
             let Some(writing) = writing.take() else {
                 return;
             };
-            // The image is handed to the writer thread, not copied: nothing
-            // reads the captured event after its observers.
+            // The image is handed to the writer, not copied: nothing reads
+            // the captured event after its observers.
             let image = std::mem::take(&mut captured.image);
             let path = path.clone();
             let shared = shared.clone();
             let note = note.clone();
-            std::thread::spawn(move || {
+            let write = move || {
                 let result = write_picture(image, &path);
                 match &result {
-                    Ok(()) => info!(
+                    Ok(()) if settle == Settle::View => info!(
                         target: "console",
                         "picture: {} written {:.2} s after it was taken",
                         path.display(),
                         asked.elapsed().as_secs_f64()
                     ),
+                    Ok(()) => {}
                     Err(why) => error!(target: "console", "picture: {}: {why}", path.display()),
                 }
                 if let Some(ticket) = ticket {
@@ -188,7 +204,18 @@ impl Pictures {
                         );
                 }
                 drop(writing);
-            });
+            };
+            // The console's screenshot (`Settle::Now`) is written on the
+            // thread that receives it, as before the picture module, so its
+            // script goes on in the next frame and a `clip` renders one
+            // frame for each frame it captures. A picture of a settled view
+            // is written on a worker thread.
+            match settle {
+                Settle::Now => write(),
+                Settle::View => {
+                    std::thread::spawn(write);
+                }
+            }
         }
     }
 
