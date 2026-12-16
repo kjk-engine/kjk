@@ -57,10 +57,9 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-use crate::passes::VolumetricsPass;
+use crate::passes::{VolumetricsEnabled, VolumetricsPass};
 use crate::rolloff::LightingMode;
 use crate::scene::SceneContent;
-use crate::volumetrics::VolumetricsEnabled;
 
 const SHADER: Handle<Shader> = uuid_handle!("b3a1f6d2-4c8e-4e07-9a52-7d1e0c6f2b84");
 

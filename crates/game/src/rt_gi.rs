@@ -21,12 +21,13 @@
 use std::num::NonZero;
 use std::sync::OnceLock;
 
+use crate::passes::RtGiEnabled;
 use crate::shader_checks::load_internal_asset;
 use bevy::asset::uuid_handle;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
@@ -157,12 +158,6 @@ fn combat_bounding_sphere(area: Option<&AreaLights>) -> (bool, Vec4) {
     let radius = (max_p - center).length() + COMBAT_BOUNCE_MARGIN;
     (true, center.extend(radius))
 }
-
-/// Marks the one scene camera whose view updates the DDGI volume, so the probe update runs
-/// once per frame and not again for every overlay camera.
-#[derive(Component, ExtractComponent, Clone, Copy)]
-#[extract_app(bevy::render::RenderApp)]
-pub(crate) struct RtGiEnabled;
 
 /// GPU buffer and compute pipelines backing the live 2-cascade DDGI volume.
 #[derive(Resource)]

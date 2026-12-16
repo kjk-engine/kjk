@@ -17,3 +17,19 @@ pub struct SsrEnabled;
 /// System set grouping `volumetrics::pass` between `MainPass` and `EarlyPostProcess`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VolumetricsPass;
+
+/// Marks a single-sample linear HDR scene camera eligible for volumetric scattering.
+#[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct VolumetricsEnabled;
+
+/// Marks a scene camera that draws the ray-traced direct light (`rt_direct`).
+#[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct RtDirectEnabled;
+
+/// Marks the one scene camera whose view updates the DDGI volume, so the probe update runs
+/// once per frame and not again for every overlay camera.
+#[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct RtGiEnabled;

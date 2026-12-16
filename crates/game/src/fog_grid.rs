@@ -62,10 +62,11 @@ use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::lifecycle_view::SceneCamera;
+use crate::passes::VolumetricsEnabled;
 use crate::passes::VolumetricsPass;
 use crate::rolloff::LightingMode;
 use crate::scene::BladeLights;
-use crate::volumetrics::{FittedVolumeLights, VolumetricsEnabled};
+use crate::volumetrics::FittedVolumeLights;
 
 const SHADER: Handle<Shader> = uuid_handle!("5d0b7c1e-93a4-4f62-b8e1-2c7a9f40d613");
 const AIR_LIGHT_SHADER: Handle<Shader> = uuid_handle!("7c2e5b10-3d6a-4f84-9e1b-0a8f4c6d2e37");

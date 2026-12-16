@@ -1,9 +1,9 @@
 //! Spawns what a run draws: nothing, one model, or a module's rooms. It
 //! turns the scene's models into Bevy meshes with their materials and
-//! lights, picks the lights each frame, draws the blades, and places the
-//! scene's camera with the features the settings ask for. The scene's
-//! shared vocabulary (its resources, markers, camera bundles and the
-//! conversion from the game's space) is `scene`'s.
+//! lights, picks the lights each frame, and draws the blades. The scene's
+//! camera is `scene_camera`'s. The scene's shared vocabulary (its
+//! resources, markers, camera bundles and the conversion from the game's
+//! space) is `scene`'s.
 //!
 //! Everything stays in the game's space (Z up) under one root turned into
 //! Bevy's (Y up).
@@ -14,36 +14,34 @@ use std::sync::atomic::Ordering;
 
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::{CompositingSpace, RenderTarget};
+use bevy::camera::RenderTarget;
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::extract_component::ExtractComponentPlugin;
-use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
 use bevy::render::view::{NoIndirectDrawing, ResolveCompositingSpaces, prepare_view_targets};
 use bevy::render::{Render, RenderApp, RenderSystems};
-use console::{AnimationTime, CameraPose, CameraRequest, CaptureTarget, DumpFacts};
+use console::{AnimationTime, DumpFacts};
 
 use crate::lights::{AreaLight, GpuLight, LightList, Lighting, MAX_LIGHTS};
 use crate::material::{self, OdysseyMaterial, OdysseyMaterialPlugin};
 use crate::quad_list::{QuadList, Quads};
 use crate::scene::{
-    AREA_FAR, AreaFogColor, BLOCKS_ON_GPU, BladeLights, BladesDrawn, BodyLights, CarriedLights,
-    ControlledAt, ControlledRoom, Culling, DrawnBlades, EYE_HEIGHT, EncodedView, FlyCamera,
-    FrameSize, Headless, LightsPicked, LiveBlade, LiveBlades, RetiredBlades, RoomOf, RoomsCulled,
-    SceneContent, SceneEntity, SceneLights, SceneModel, SceneRoot, SceneSpawn, SharedImages,
-    TEXTURE_SIDE, VariantImages, add_cut_culling, animate, animation_seconds, animator, blade_mesh,
-    bounds, camera_transform, camera_view, cull_rooms, fill_variant, find_controlled,
+    AreaFogColor, BLOCKS_ON_GPU, BladeLights, BladesDrawn, BodyLights, CarriedLights, ControlledAt,
+    ControlledRoom, Culling, DrawnBlades, EncodedView, FlyCamera, LightsPicked, LiveBlade,
+    LiveBlades, RetiredBlades, RoomOf, RoomsCulled, SceneContent, SceneEntity, SceneLights,
+    SceneModel, SceneRoot, SceneSpawn, SharedImages, TEXTURE_SIDE, VariantImages, add_cut_culling,
+    animate, animation_seconds, animator, blade_mesh, cull_rooms, fill_variant, find_controlled,
     flipbook_frame, flipbook_images, fly, game_to_bevy, keep_encoded_views, local_bounds,
     local_triangles, material_image, mesh_usage, minimized_frame, odyssey_mesh, placement,
     reserve_variant, room_at, see_through_pieces, to_mat4, within,
 };
 use crate::surface::Surface;
-use crate::viewer::{LoadedScene, Placed};
+use crate::viewer::Placed;
 
 /// How far from 1 a skinned vertex's weights may add up and still count as
 /// whole. A vertex whose weights do not add up is drawn pulled towards the
@@ -143,7 +141,7 @@ impl Plugin for ScenePlugin {
                 crate::surroundings::SurroundingsPlugin,
             ))
             .add_plugins(crate::atmosphere::WeatherAndFogPlugin)
-            .add_systems(Startup, spawn_camera)
+            .add_systems(Startup, crate::scene_camera::spawn_camera)
             .add_systems(Update, crate::walk::step)
             .add_systems(
                 Update,
@@ -154,12 +152,12 @@ impl Plugin for ScenePlugin {
                     update_water_sdf,
                     spawn_scene.in_set(SceneSpawn),
                     clear_to_fog,
-                    area_far_plane,
+                    crate::scene_camera::area_far_plane,
                     crate::warmup::start.in_set(crate::pipelines::WarmupStart),
                 )
                     .chain()
                     .run_if(resource_exists_and_changed::<SceneContent>)
-                    .before(apply_camera_request),
+                    .before(crate::scene_camera::apply_camera_request),
             )
             .init_resource::<Culling>()
             .init_resource::<ControlledRoom>()
@@ -176,7 +174,7 @@ impl Plugin for ScenePlugin {
                 Update,
                 (
                     crate::loose_view::orbit,
-                    apply_camera_request,
+                    crate::scene_camera::apply_camera_request,
                     fly,
                     find_controlled,
                     cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
@@ -231,398 +229,6 @@ impl Plugin for ScenePlugin {
         if let Some(mut settings) = app.world_mut().get_resource_mut::<GlobalClusterSettings>() {
             settings.gpu_clustering = None;
         }
-    }
-}
-
-fn framing(scene: &LoadedScene) -> CameraPose {
-    let (min, max) = bounds(&scene.models).unwrap_or((Vec3::splat(-1.0), Vec3::splat(1.0)));
-    let centre = (min + max) / 2.0;
-    let radius = ((max - min).length() / 2.0).max(0.1);
-    let from = Vec3::new(0.55, 1.0, 0.35).normalize();
-    let eye = centre + from * radius * 2.6;
-    let look = (centre - eye).normalize();
-    CameraPose {
-        position: eye.to_array(),
-        yaw: look.y.atan2(look.x).to_degrees(),
-        pitch: look.z.asin().to_degrees(),
-        fov: None,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CameraPipelineKey {
-    hdr: bool,
-    msaa: u32,
-    motion: bool,
-    ao_level: u8,
-    depth_full: bool,
-    normals: bool,
-    enhanced: bool,
-    bloom: bool,
-    legacy_blend: bool,
-    decode_before_bloom: bool,
-    classic_dlss_guard: bool,
-    ssr: u8,
-    volumetrics: bool,
-    exposure: bool,
-    rt_direct: bool,
-    rt_gi: bool,
-    fitted_in_shaders: bool,
-}
-
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct SceneCameraFeatures<'w> {
-    temporal: Res<'w, crate::temporal::Temporal>,
-    display: Option<Res<'w, crate::display::Display>>,
-    lighting: Option<Res<'w, crate::rolloff::LightingMode>>,
-    visual: Option<Res<'w, crate::visual_settings::VisualSettings>>,
-    ao: Res<'w, crate::ambient_occlusion::AmbientOcclusion>,
-    ao_supported: Res<'w, crate::ambient_occlusion::Supported>,
-    forced: Res<'w, crate::prepasses::Forced>,
-    load_check: Res<'w, crate::prepasses::LoadCheck>,
-    ray_queries: Option<Res<'w, crate::render_options::RayQueries>>,
-    scene: Option<Res<'w, SceneContent>>,
-}
-
-struct DerivedCameraFlags {
-    msaa: Msaa,
-    hdr: bool,
-    dlss: bool,
-    fsr: bool,
-    enhanced: bool,
-    visual: crate::visual_settings::VisualSettings,
-    ao_level: Option<bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel>,
-    depth_needed: bool,
-    normals: bool,
-    motion: bool,
-    ssr_on: bool,
-    vol_on: bool,
-    exposure_on: bool,
-    rt_direct_on: bool,
-    rt_gi_on: bool,
-    legacy_blend: bool,
-    decode_before_bloom: bool,
-    classic_dlss_guard: bool,
-}
-
-impl SceneCameraFeatures<'_> {
-    /// Whether the cameras upscale with DLSS or FSR, or FSR is starting. FSR
-    /// keeps one history for every camera, so a second camera that draws
-    /// beside the scene's would show in the scene's frames. DLSS makes a
-    /// context for each camera, which takes time and memory.
-    pub(crate) fn vendor_upscaler(&self) -> bool {
-        use crate::temporal::{Antialias, Upscaler};
-        matches!(
-            self.temporal.used,
-            Antialias::Upscale(Upscaler::Dlss | Upscaler::Fsr, _)
-        ) || self.temporal.fsr_starting.is_some()
-    }
-
-    fn derive(&self) -> DerivedCameraFlags {
-        let used = self.temporal.used;
-        let dlss = matches!(
-            used,
-            crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Dlss, _)
-        );
-        let fsr = matches!(
-            used,
-            crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Fsr, _)
-        );
-        let fsr_hdr = fsr || self.temporal.fsr_starting.is_some();
-        let enhanced = self.lighting.as_deref().is_some_and(|l| l.enhanced());
-        let hdr = dlss || fsr_hdr || enhanced;
-        let msaa = used.msaa();
-        let visual = crate::visual_settings::active(self.visual.as_deref());
-        let ao_level = crate::ambient_occlusion::active_level(
-            *self.ao,
-            self.visual.as_deref(),
-            self.lighting.as_deref().copied(),
-            &self.temporal,
-            self.ao_supported.0,
-            msaa,
-        );
-        let traced = self.ray_queries.as_deref().is_some_and(|q| q.traced);
-        let baked = self.scene.as_deref().is_some_and(|s| s.0.baked);
-        let wanted = enhanced && hdr;
-        let legacy_blend = wanted && msaa == Msaa::Off;
-        let decode_before_bloom = wanted && msaa != Msaa::Off;
-        let classic_dlss_guard = !enhanced && hdr && (dlss || fsr);
-        let ssr_on = enhanced
-            && hdr
-            && msaa == Msaa::Off
-            && visual.ssr_quality != crate::visual_settings::SsrQuality::Off;
-        let vol_on = enhanced
-            && hdr
-            && msaa == Msaa::Off
-            && visual.volumetrics_quality != crate::visual_settings::VolumetricsQuality::Off
-            && visual.volumetrics_strength > 0.0;
-        let exposure_on = (crate::exposure::metered_exposure_requested()
-            || crate::exposure::reactive_mask_requested())
-            && hdr
-            && msaa == Msaa::Off
-            && (enhanced || dlss || fsr);
-        let lighting_mode = self
-            .lighting
-            .as_deref()
-            .copied()
-            .unwrap_or(crate::rolloff::LightingMode::Classic);
-        let rt_direct_wanted =
-            crate::rolloff::rt_direct_active_for(lighting_mode, baked, traced, visual.rt_direct);
-        let rt_direct_on = legacy_blend && rt_direct_wanted;
-        let rt_gi_on =
-            legacy_blend && traced && (visual.rt_gi || rt_direct_wanted || visual.rt_reflections);
-        let rt_needs = traced && (rt_direct_wanted || visual.rt_gi);
-        let motion = used.temporal() || (legacy_blend && rt_needs);
-        let normals = ao_level.is_some() || ssr_on || (legacy_blend && rt_needs);
-        let depth_needed = motion
-            || normals
-            || vol_on
-            || (legacy_blend
-                && (visual.contact_shadows || visual.modern_water || visual.soft_particles));
-        DerivedCameraFlags {
-            msaa,
-            hdr,
-            dlss,
-            fsr,
-            enhanced,
-            visual,
-            ao_level,
-            depth_needed,
-            normals,
-            motion,
-            ssr_on,
-            vol_on,
-            exposure_on,
-            rt_direct_on,
-            rt_gi_on,
-            legacy_blend,
-            decode_before_bloom,
-            classic_dlss_guard,
-        }
-    }
-
-    /// Key of the camera configuration that affects render pipeline specialization.
-    pub(crate) fn pipeline_key(&self) -> CameraPipelineKey {
-        let d = self.derive();
-        let msaa_n = match d.msaa {
-            Msaa::Sample2 => 2,
-            Msaa::Sample4 => 4,
-            _ => 1,
-        };
-        let ao_level = match d.ao_level {
-            None => 0,
-            Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Low) => 1,
-            Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Medium) => 2,
-            Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::High)
-            | Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Ultra)
-            | Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Custom { .. }) => 3,
-        };
-        let depth_full = d.depth_needed
-            || d.normals
-            || d.motion
-            || self.forced.0 == Some(crate::prepasses::DepthCoverage::Full)
-            || (self.forced.0.is_none() && self.load_check.full);
-        CameraPipelineKey {
-            hdr: d.hdr,
-            msaa: msaa_n,
-            motion: d.motion,
-            ao_level,
-            depth_full,
-            normals: d.normals,
-            enhanced: d.enhanced,
-            bloom: d.enhanced && d.hdr && d.visual.bloom_strength > 0.0,
-            legacy_blend: d.legacy_blend,
-            decode_before_bloom: d.decode_before_bloom,
-            classic_dlss_guard: d.classic_dlss_guard,
-            ssr: if d.ssr_on {
-                d.visual.ssr_quality.as_u32() as u8
-            } else {
-                0
-            },
-            volumetrics: d.vol_on,
-            exposure: d.exposure_on,
-            rt_direct: d.rt_direct_on,
-            rt_gi: d.rt_gi_on,
-            fitted_in_shaders: crate::light_mode::in_shaders(),
-        }
-    }
-}
-
-/// Attaches the active temporal, HDR, AO, prepass, and Phase 1–6 pass
-/// components to a newly spawned 3D scene camera so render frame 1 already
-/// compiles the real scene and pass pipelines without multi-frame convergence.
-pub(crate) fn attach_camera_features(camera: &mut EntityCommands, features: &SceneCameraFeatures) {
-    let lighting = features.lighting.as_deref();
-    let (msaa, hdr) = crate::temporal::apply_initial_to_camera(
-        camera,
-        &features.temporal,
-        features.display.as_deref(),
-        lighting,
-    );
-    let d = features.derive();
-    if let Some(level) = d.ao_level {
-        camera.insert(crate::ambient_occlusion::component(level));
-    }
-    crate::prepasses::apply_initial_to_camera(
-        camera,
-        &features.forced,
-        &features.load_check,
-        d.depth_needed,
-        d.normals,
-        d.motion,
-    );
-    crate::rolloff::apply_initial_to_camera(
-        camera,
-        lighting,
-        &d.visual,
-        hdr,
-        msaa,
-        d.dlss || d.fsr,
-    );
-    if d.ssr_on {
-        camera.insert(crate::passes::SsrEnabled);
-    }
-    if d.vol_on {
-        camera.insert(crate::volumetrics::VolumetricsEnabled);
-    }
-    if d.exposure_on {
-        camera.insert(crate::exposure::MeteredExposureEnabled);
-    }
-    if d.rt_direct_on {
-        camera.insert(crate::rt_direct::RtDirectEnabled);
-    }
-    if d.rt_gi_on {
-        camera.insert(crate::rt_gi::RtGiEnabled);
-    }
-}
-
-/// Applies `attach_camera_features` to `entity` directly on `world`.
-pub(crate) fn attach_camera_features_world(world: &mut World, entity: Entity) {
-    let mut state = bevy::ecs::system::SystemState::<(Commands, SceneCameraFeatures)>::new(world);
-    {
-        if let Ok((mut commands, features)) = state.get_mut(world) {
-            let mut camera = commands.entity(entity);
-            attach_camera_features(&mut camera, &features);
-        }
-    }
-    state.apply(world);
-}
-
-fn spawn_camera(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    headless: Res<Headless>,
-    size: Res<FrameSize>,
-    scene: Option<Res<SceneContent>>,
-    features: SceneCameraFeatures,
-) {
-    let target = if headless.0 {
-        let (width, height) = (size.0, size.1);
-        let mut image =
-            Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
-        // A screenshot copies the texture back to the CPU.
-        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-        let handle = images.add(image);
-        commands.insert_resource(CaptureTarget::Image(handle.clone()));
-        Some(RenderTarget::Image(handle.into()))
-    } else {
-        None
-    };
-    let Some(scene) = scene else {
-        let mut camera = commands.spawn((Camera2d, CompositingSpace::Srgb));
-        if let Some(target) = target {
-            camera.insert(target);
-        }
-        return;
-    };
-    let mut camera = commands.spawn(scene_camera(&scene.0));
-    if let Some(target) = target {
-        camera.insert(target);
-    }
-    attach_camera_features(&mut camera, &features);
-}
-
-/// The menu's camera given way to `scene`'s, drawing into what it drew
-/// into (a session started from the menu).
-pub(crate) fn replace_camera(world: &mut World, scene: &LoadedScene) {
-    let old: Vec<(Entity, Option<RenderTarget>)> = world
-        .query_filtered::<(Entity, Option<&RenderTarget>), With<Camera2d>>()
-        .iter(world)
-        .map(|(entity, target)| (entity, target.cloned()))
-        .collect();
-    let target = old.first().and_then(|(_, target)| target.clone());
-    for (entity, _) in old {
-        world.despawn(entity);
-    }
-    let entity = {
-        let mut camera = world.spawn(scene_camera(scene));
-        if let Some(target) = target {
-            camera.insert(target);
-        }
-        camera.id()
-    };
-    attach_camera_features_world(world, entity);
-}
-
-/// A scene's camera, at its entry (or framing it all).
-fn scene_camera(scene: &LoadedScene) -> impl Bundle {
-    let pose = match scene.entry {
-        Some((position, direction)) => CameraPose {
-            position: [position[0], position[1], position[2] + EYE_HEIGHT],
-            yaw: direction[1].atan2(direction[0]).to_degrees(),
-            pitch: -5.0,
-            fov: None,
-        },
-        None => framing(scene),
-    };
-    (
-        camera_view(),
-        camera_transform(&pose),
-        FlyCamera {
-            yaw: pose.yaw,
-            pitch: pose.pitch,
-        },
-    )
-}
-
-/// Gives the scene cameras the new area's far plane. A look file's sky may
-/// stand farther than 1,000 m, such as the Refugee Landing Pad's sky dome
-/// at about 1,105 m.
-fn area_far_plane(
-    scene: Res<SceneContent>,
-    mut cameras: Query<&mut Projection, crate::lifecycle_view::SceneCamera>,
-) {
-    let far = scene
-        .0
-        .look
-        .as_deref()
-        .and_then(|look| look.view_far)
-        .unwrap_or(PerspectiveProjection::default().far);
-    AREA_FAR.store(far.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    for mut projection in &mut cameras {
-        if matches!(&*projection, Projection::Perspective(p) if p.far != far)
-            && let Projection::Perspective(perspective) = &mut *projection
-        {
-            perspective.far = far;
-        }
-    }
-}
-
-fn apply_camera_request(
-    mut request: ResMut<CameraRequest>,
-    mut cameras: Query<(&mut Transform, &mut FlyCamera, &mut Projection)>,
-) {
-    let Some(pose) = request.0 else { return };
-    for (mut transform, mut fly, mut projection) in &mut cameras {
-        *transform = camera_transform(&pose);
-        fly.yaw = pose.yaw;
-        fly.pitch = pose.pitch;
-        if let (Some(fov), Projection::Perspective(perspective)) = (pose.fov, &mut *projection) {
-            perspective.fov = fov.to_radians();
-        }
-    }
-    if !cameras.is_empty() {
-        request.0 = None;
     }
 }
 

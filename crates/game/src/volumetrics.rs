@@ -18,7 +18,7 @@ use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::binding_types::{
     acceleration_structure, texture_2d, texture_depth_2d, uniform_buffer,
@@ -41,7 +41,7 @@ use bevy::shader::ShaderDefVal;
 
 use crate::fitted_lights::GridLight;
 use crate::lifecycle_view::SceneCamera;
-use crate::passes::VolumetricsPass;
+use crate::passes::{VolumetricsEnabled, VolumetricsPass};
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
 use crate::ray_structures::RayStructures;
 use crate::render_options::RayQueries;
@@ -54,11 +54,6 @@ const MAX_DIST: f32 = 36.0;
 const LOCAL_DENSITY: f32 = 0.0065;
 const SUN_DENSITY: f32 = 0.009;
 const UNIFORM_BYTES: usize = 1648;
-
-/// Marks a single-sample linear HDR scene camera eligible for volumetric scattering.
-#[derive(Component, ExtractComponent, Clone, Copy)]
-#[extract_app(bevy::render::RenderApp)]
-pub(crate) struct VolumetricsEnabled;
 
 /// Fitted lights of the active scene kept on CPU for volumetric selection (`scene.rs`).
 #[derive(Resource, Default)]

@@ -11,6 +11,7 @@
 use std::num::NonZero;
 use std::sync::OnceLock;
 
+use crate::passes::RtDirectEnabled;
 use crate::shader_checks::load_internal_asset;
 use bevy::asset::uuid_handle;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
@@ -20,7 +21,7 @@ use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
@@ -68,10 +69,6 @@ fn debug_mode() -> u32 {
             .unwrap_or(0)
     })
 }
-
-#[derive(Component, ExtractComponent, Clone, Copy)]
-#[extract_app(bevy::render::RenderApp)]
-pub(crate) struct RtDirectEnabled;
 
 type RtDirectBindKey = (usize, [TextureViewId; 3], [BufferId; 2]);
 

@@ -298,6 +298,7 @@ mod saber_marks;
 pub mod save_shot;
 pub mod save_view;
 pub mod scene;
+mod scene_camera;
 mod scene_fx;
 pub mod script_fx;
 mod script_screens;

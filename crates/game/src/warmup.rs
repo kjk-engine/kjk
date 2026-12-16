@@ -98,7 +98,7 @@ impl Plugin for WarmupPlugin {
 /// Pairs already warmed in this process for the current camera pipeline key.
 #[derive(Resource, Default)]
 pub(crate) struct WarmedSet {
-    camera_key: Option<crate::spawn::CameraPipelineKey>,
+    camera_key: Option<crate::scene_camera::CameraPipelineKey>,
     lines: HashSet<String>,
     scene_warmed: bool,
 }
@@ -115,7 +115,7 @@ pub(crate) struct Warmup {
     /// scene's own (the pre-warm's is not).
     phase: &'static str,
     scene: bool,
-    camera_key: crate::spawn::CameraPipelineKey,
+    camera_key: crate::scene_camera::CameraPipelineKey,
     lines: Vec<String>,
     /// The module whose remembered pairs a pre-warm draws. The main menu
     /// pre-warms the last-played module, which may not be the one the
@@ -129,7 +129,7 @@ impl Warmup {
         stand_ins: Vec<Entity>,
         phase: &'static str,
         scene: bool,
-        camera_key: crate::spawn::CameraPipelineKey,
+        camera_key: crate::scene_camera::CameraPipelineKey,
         lines: Vec<String>,
     ) -> Warmup {
         compiled.note_warming();
@@ -807,7 +807,7 @@ pub(crate) fn start(
     mut queue: Option<ResMut<PrewarmQueue>>,
     compiled: Option<Res<Compiled>>,
     shapes: Option<Res<Shapes>>,
-    features: crate::spawn::SceneCameraFeatures,
+    features: crate::scene_camera::SceneCameraFeatures,
     warmed: Res<WarmedSet>,
     module: Option<Res<WarmupModule>>,
 ) {
@@ -1434,7 +1434,7 @@ pub(crate) fn prewarm(
     mut materials: WarmMaterials,
     screen: Query<Option<&RenderTarget>, With<Camera2d>>,
     compiled: Option<Res<Compiled>>,
-    features: crate::spawn::SceneCameraFeatures,
+    features: crate::scene_camera::SceneCameraFeatures,
     module: Option<Res<WarmupModule>>,
 ) {
     let Some(compiled) = compiled else {
@@ -1489,7 +1489,7 @@ impl PrewarmStands<'_, '_, '_, '_> {
     fn begin(
         self,
         compiled: &Compiled,
-        features: &crate::spawn::SceneCameraFeatures,
+        features: &crate::scene_camera::SceneCameraFeatures,
         target: Option<RenderTarget>,
         module: Option<String>,
         pairs: Vec<String>,
@@ -1523,7 +1523,7 @@ impl PrewarmStands<'_, '_, '_, '_> {
         if let Some(target) = target {
             camera.insert(target);
         }
-        crate::spawn::attach_camera_features(&mut camera, features);
+        crate::scene_camera::attach_camera_features(&mut camera, features);
         let camera = camera.id();
         spawned.push(camera);
         let mut warmup = Warmup::begin(
@@ -1560,7 +1560,7 @@ fn prewarm_install(
     loading: Res<crate::sim_host::Loading>,
     scene_cameras: Query<Option<&RenderTarget>, With<crate::scene::FlyCamera>>,
     (compiled, warmup, warmed): (Option<Res<Compiled>>, Option<Res<Warmup>>, Res<WarmedSet>),
-    features: crate::spawn::SceneCameraFeatures,
+    features: crate::scene_camera::SceneCameraFeatures,
     mut seen: Local<Option<Instant>>,
 ) {
     // A new install under way: started, not committed yet.

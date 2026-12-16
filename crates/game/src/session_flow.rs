@@ -1057,7 +1057,7 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     if let Some(module) = sim.level.module() {
         crate::menu_figure::note_played(&module.game, &module.name);
     }
-    crate::spawn::replace_camera(world, &scene);
+    crate::scene_camera::replace_camera(world, &scene);
     world.insert_resource(SceneContent(Box::new(scene)));
     crate::sim_host::install(world, sim)?;
     crate::play_view::install(world, view);
