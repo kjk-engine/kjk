@@ -56,6 +56,10 @@ pub mod save {
     pub const DISCORD_COMBAT_FORCE_RULES_2026_12_05: crate::Since =
         crate::Since(crate::Stored::Save, 106);
     pub const PERAGUS_TELOS_2026_12_04: crate::Since = crate::Since(crate::Stored::Save, 107);
+    pub const PHASE4_MOD_STATE_AND_MANIFEST: crate::Since = crate::Since(crate::Stored::Save, 108);
+    pub const PHASE5_9G_FORCE_RULES: crate::Since = crate::Since(crate::Stored::Save, 109);
+    pub const VANILLA_IMPORT_PHASE_2A_STORY: crate::Since = crate::Since(crate::Stored::Save, 110);
+    pub const FIX_NPC_CONVERSATION_CAMERA: crate::Since = crate::Since(crate::Stored::Save, 111);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -130,6 +134,22 @@ pub mod snapshot {
     pub const FEAT_MODDING_PHASE_2B: crate::Since = crate::Since(crate::Stored::Snapshot, 137);
     pub const FEAT_UNARMED_CONTROLS: crate::Since = crate::Since(crate::Stored::Snapshot, 138);
     pub const FIX_SEATED_LYING_SCENES: crate::Since = crate::Since(crate::Stored::Snapshot, 139);
+    pub const DYNAMIC_CAMERA_MEDPAC: crate::Since = crate::Since(crate::Stored::Snapshot, 140);
+    pub const HYBRID_SABER_BLASTER_SHOTS: crate::Since = crate::Since(crate::Stored::Snapshot, 141);
+    pub const PHASE4_MOD_STATE_AND_MANIFEST: crate::Since = crate::Since(crate::Stored::Snapshot, 142);
+    pub const PHASE5_1_STAGE_REPLACE_PAUSE: crate::Since = crate::Since(crate::Stored::Snapshot, 143);
+    pub const PHASE5_4_ODYSSEY_ANIM_NAV: crate::Since = crate::Since(crate::Stored::Snapshot, 144);
+    pub const PHASE5_7A_RUNTIME_COOP_AI: crate::Since = crate::Since(crate::Stored::Snapshot, 145);
+    pub const PHASE5_9C_MODE_SWITCH: crate::Since = crate::Since(crate::Stored::Snapshot, 146);
+    pub const PHASE5_9D_COOP_CLASSIC: crate::Since = crate::Since(crate::Stored::Snapshot, 147);
+    pub const PHASE5_9G_FORCE_RULES: crate::Since = crate::Since(crate::Stored::Snapshot, 148);
+    pub const PHASE5_9H_COMBAT_RULES: crate::Since = crate::Since(crate::Stored::Snapshot, 149);
+    pub const PORT_KJK_STUDIO_NAV_LINKS: crate::Since = crate::Since(crate::Stored::Snapshot, 150);
+    pub const HELD_FLAGS_WIDE: crate::Since = crate::Since(crate::Stored::Snapshot, 151);
+    pub const BUG_FIXES_2026_12_11: crate::Since = crate::Since(crate::Stored::Snapshot, 152);
+    pub const VANILLA_IMPORT_PHASE_2B_STORY: crate::Since = crate::Since(crate::Stored::Snapshot, 153);
+    pub const FIX_NPC_CONVERSATION_CAMERA: crate::Since = crate::Since(crate::Stored::Snapshot, 154);
+    pub const FIX_KATA_HITS: crate::Since = crate::Since(crate::Stored::Snapshot, 155);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }

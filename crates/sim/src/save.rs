@@ -287,7 +287,23 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// (`State::seen_templates`) and current galaxy planet (`Galaxy::current`). Old
 /// saves: old saves initialize `seen_templates` empty and seed from currently
 /// carried datapads once loaded.
-pub const VERSION: u32 = 107 + crate::pending::SAVE;
+/// 108: Phase 4: saved sim-affecting mod manifest records (`Save::mods`) for
+/// mid-save lifecycle checks and upgrades. Old saves: old saves read empty
+/// `Save::mods`; active mods with pre-existing rows receive `from_schema =
+/// LEGACY (u32::MAX)`.
+/// 109: kept party sheets carry `Sheet::force_levels` and `PLAYER_CHARACTER`;
+/// deferred casts carry `Cast::from_item` and `Cast::area_effect`. Old saves:
+/// old saves read `force_levels = [0; 4]`, `PLAYER_CHARACTER` cleared,
+/// `from_item = false`, and `area_effect = None`.
+/// 110: the scripts' state keeps whether a story restore's first step is still
+/// to come (`State::load_from_save`), which `GetLoadFromSaveGame` reads. Old
+/// saves: old saves read `load_from_save = false`, so `GetLoadFromSaveGame`
+/// returns 0 for them, as it always did before.
+/// 111: a conversation and a conversation asked for keep their other party when
+/// two non-players converse (`Conversation::partner`, `Start::partner`). Old
+/// saves: an old save's conversations and starts read `partner = INVALID`:
+/// their lines fall back to the player, as they did when the game was saved.
+pub const VERSION: u32 = 111 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
