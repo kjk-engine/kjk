@@ -50,12 +50,29 @@ use crate::lights::{
     ANIMATED, ANIMATED_SLOTS, AREA_LIGHTS, AreaLight, AreaLights, GpuParticle, LightList, Lighting,
     NO_PARTICLES, STAND_IN_PARTICLES,
 };
+#[cfg(feature = "probes")]
+use crate::lights::{
+    GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL, LIGHT_SOURCE_ROOM_ANIMATED, TILE_COLS, TILE_COUNT,
+    TILE_ROWS, animated_lamp_kind,
+};
 use crate::material_maps::{MapParams, MaterialMaps};
+#[cfg(feature = "probes")]
+use crate::render_options::{
+    CONTACT_SHADOWS_BIT, ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT, RT_DIRECT_BIT,
+    RT_GI_BIT, RT_REFLECTIONS_BIT, RtDirectMode, SOFT_PARTICLES_BIT, SSR_BIT, rt_direct_mode_from,
+};
 use crate::render_options::{
     a2c_enabled, blend_discard_enabled, modern_water_enabled, overdraw_debug, overdraw_scale,
     split_shaders_enabled, tiled_lights_enabled,
 };
 use crate::surface::{PUNCH_THROUGH_CUT, Surface};
+#[cfg(feature = "probes")]
+use crate::surface::{
+    is_legacy_wave_emitter, is_opaque_water, is_shore_water, surface, surface_for_lighting,
+    water_for_lighting,
+};
+#[cfg(feature = "probes")]
+use asset_odyssey::texture::TextureFacts;
 
 /// A slot of `ANIMATED`, over its material's own values: its UV offset
 /// added, its alpha times the tint's, its self-illumination in place of

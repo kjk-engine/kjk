@@ -52,6 +52,14 @@ use crate::scene::{self, ControlledAt, ControlledRoom, SceneContent, SceneRoot, 
 use crate::sim_host::PresentedSnapshot;
 use crate::sound::{Added, Cue, Cues};
 use crate::spawn::{ModelAssets, Spawner};
+#[cfg(feature = "probes")]
+use crate::weather_data::{FlashClip, Lightning, SQUARE_M, THUNDER, lightning, wrapped};
+#[cfg(feature = "probes")]
+use asset_odyssey::module::AreaWeather;
+#[cfg(feature = "probes")]
+use audio::Clip;
+#[cfg(feature = "probes")]
+use vfs::Game;
 
 /// How far over the controlled character's feet the copies stand (the side four 5 m
 /// more, `rig_offsets`).

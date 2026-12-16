@@ -14,7 +14,7 @@ use bevy::prelude::*;
 
 use super::{Lit, ModelFx, Surface, own_materials};
 use crate::lights::{AreaLight, Lighting};
-use crate::material::{self, OdysseyMaterial};
+use crate::material::OdysseyMaterial;
 use crate::probe_kit::{Checks, check};
 
 /// The door's clip, its faded node and the clip's length (s).

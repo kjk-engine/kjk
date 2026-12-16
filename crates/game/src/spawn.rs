@@ -6008,6 +6008,9 @@ fn thin_fence_distant_coverage_probe() -> Result<String, String> {
 #[cfg(feature = "probes")]
 fn shared_images_variant_isolation_probe() -> Result<String, String> {
     use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr, made_mips};
+    use std::borrow::Cow;
+
+    use crate::scene::rescaled_cutout_ir;
 
     let ir = TextureIr {
         width: 4,
