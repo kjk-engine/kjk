@@ -5,8 +5,11 @@
 //! the render world can draw it whole (`lifecycle_view::PictureWait`, as
 //! for the loading screen), and the picture is taken after
 //! `PICTURE_SETTLED_FRAMES` ready frames in a row, which also lets the
-//! temporal anti-aliasing gather its history at the camera. The file is
-//! written on a worker thread (`console::Pictures::writer`).
+//! temporal anti-aliasing gather its history at the camera. While pipelines
+//! are still compiling, as during a shader reload whose last pipelines draw
+//! meanwhile, the view is not ready, for at most `PictureWait`'s longest
+//! compile. The file is written on a worker thread
+//! (`console::Pictures::writer`).
 
 use std::path::PathBuf;
 
@@ -118,7 +121,13 @@ fn take(
         }
     };
     waiting.frames += 1;
-    let ready = (waiting.wait.as_mut()).is_none_or(|wait| wait.ready(compiled, warmup.is_some()));
+    // A shader reload compiles pipelines while their last versions draw, so
+    // the view looks settled. A picture waits for them up to the longest
+    // compile, not only the loading screen's shorter wait.
+    let reloading = compiled.is_some_and(|compiled| compiled.waiting() > 0)
+        && !(waiting.wait.as_ref()).is_some_and(PictureWait::compile_timed_out);
+    let ready = !reloading
+        && (waiting.wait.as_mut()).is_none_or(|wait| wait.ready(compiled, warmup.is_some()));
     waiting.settled = if ready { waiting.settled + 1 } else { 0 };
     // A film of the settle runs to its last frame before the picture. One
     // frame takes one screenshot of a target, so the frame of the picture
