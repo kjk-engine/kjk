@@ -35,7 +35,7 @@ relay = ["kjk/relay"]
 dlss = ["kjk/dlss"]
 wasm-mods = ["kjk/wasm-mods"]
 fsr = ["kjk/fsr"]
-disk-shaders = ["kjk/disk-shaders"]
+disk-shaders = ["kjk/disk-shaders", "game_grass/disk-shaders"]
 
 [lints]
 workspace = true

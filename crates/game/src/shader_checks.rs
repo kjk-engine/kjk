@@ -265,6 +265,93 @@ pub fn wesl_from(
     shader(source, name)
 }
 
+/// A shader of a rendering system in a crate of its own (`systems`), made
+/// by `system_shader!` in that crate: its file name, its source as built
+/// into the program, and the file in the system's source folder.
+#[derive(Clone, Copy, Debug)]
+pub struct SystemShader {
+    pub file: &'static str,
+    pub source: &'static str,
+    pub path: &'static str,
+}
+
+/// The shader `src/<file>` of the crate that names this macro, as a
+/// `SystemShader`. The source is built into the program, also with
+/// `disk-shaders`, and the path is the file's in that crate.
+#[macro_export]
+macro_rules! system_shader {
+    ($file:literal) => {
+        $crate::shader_checks::SystemShader {
+            file: $file,
+            source: ::core::include_str!(::core::concat!(
+                ::core::env!("CARGO_MANIFEST_DIR"),
+                "/src/",
+                $file
+            )),
+            path: ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), "/src/", $file),
+        }
+    };
+}
+
+impl SystemShader {
+    /// The shader, registered as `embedded://kjk/<file>` like the game's
+    /// own, so that another kjk shader imports it the same way. Its text
+    /// comes from the first of these that holds it: `KJK_SHADER_DIR`, then
+    /// the file in the system's own folder, then the copy built into the
+    /// program. A text read from a file is compiled again when the file
+    /// changes, while kjk runs.
+    pub fn shader(&self) -> Shader {
+        seed(self.file, self.source);
+        let source = self.read().unwrap_or_else(|| self.source.to_owned());
+        shader(source, self.file)
+    }
+
+    /// Puts the shader (`shader`) in `app`'s shaders under `handle`.
+    pub fn load(&self, app: &mut App, handle: &Handle<Shader>) {
+        app.world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .insert(handle.id(), self.shader())
+            .expect("an internal asset's handle is never removed");
+    }
+
+    /// The text of the shader's file, read and tracked, or `None` when no
+    /// file is to be read: kjk reads no shaders from disk, or the files
+    /// cannot be read.
+    fn read(&self) -> Option<String> {
+        let own = Path::new(self.path);
+        let from_dir = shader_dir().map(|dir| dir.join(self.file));
+        // Without `disk-shaders`, only `KJK_SHADER_DIR` asks for shaders
+        // from disk. The system's own folder then stands in for a file
+        // that folder lacks, on the machine the program was built on.
+        let file = from_dir
+            .filter(|file| file.is_file())
+            .or_else(|| (shader_dir().is_some() && own.is_file()).then(|| own.to_owned()));
+        let Some(file) = file else {
+            #[cfg(feature = "disk-shaders")]
+            warn!(
+                "{} cannot be read, so the copy built into the program is used and is not compiled again when it changes",
+                own.display()
+            );
+            return None;
+        };
+        let read = std::fs::read_to_string(&file).and_then(|source| Ok((source, stamp(&file)?)));
+        match read {
+            Ok((source, stamped)) => {
+                lock(&ON_DISK).push((self.file.to_owned(), file, stamped));
+                lock(&IN_USE).insert(self.file.to_owned(), source.clone());
+                Some(source)
+            }
+            Err(error) => {
+                warn!(
+                    "{} not read, the copy built into the program is used: {error}",
+                    file.display()
+                );
+                None
+            }
+        }
+    }
+}
+
 /// Records that the shader registered as `name` was read from `file`, so
 /// that it is compiled again when the file changes.
 #[cfg(feature = "disk-shaders")]

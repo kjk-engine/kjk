@@ -28,6 +28,9 @@ vfs.workspace = true
 # The grass's checks (`probes`, `culling_probes`), which the approved tests
 # run, with the game's (`game/probes`).
 probes = ["game/probes"]
+# The grass's shader read from its file and compiled again when it changes
+# (`game/disk-shaders`, `shader_checks::SystemShader`).
+disk-shaders = ["game/disk-shaders"]
 
 [lints]
 workspace = true
