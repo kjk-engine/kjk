@@ -79,6 +79,14 @@ fn film_path(path: &std::path::Path, frame: u32) -> PathBuf {
     path.with_file_name(format!("{stem}-f{frame:02}.png"))
 }
 
+/// What a picture of a settled view waits for: the warm-up, the pipelines
+/// being compiled, and the redos (`redo`).
+type Waits<'w> = (
+    Option<Res<'w, Warmup>>,
+    Option<Res<'w, Compiled>>,
+    Option<Res<'w, crate::redo::Redos>>,
+);
+
 /// Takes the next picture asked once the view has settled. A run without a
 /// window draws into an image (`CaptureTarget::Image`), which is first
 /// brought to the size asked for.
@@ -88,11 +96,7 @@ fn take(
     mut pictures: ResMut<Pictures>,
     target: Option<Res<CaptureTarget>>,
     window: Query<(), With<PrimaryWindow>>,
-    (warmup, compiled, redos): (
-        Option<Res<Warmup>>,
-        Option<Res<Compiled>>,
-        Option<Res<crate::redo::Redos>>,
-    ),
+    (warmup, compiled, redos): Waits<'_>,
     mut images: ResMut<Assets<Image>>,
     clock: Res<GameClock>,
     mut waiting: Local<Waiting>,
