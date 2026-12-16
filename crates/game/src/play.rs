@@ -1463,7 +1463,7 @@ fn load_ja(
     let named: Vec<&'static str> = crate::blade_fx::EFFECTS
         .iter()
         .copied()
-        .chain(crate::severing::EFFECTS)
+        .chain(crate::dismemberment::EFFECTS)
         .chain(crate::landing_fx::EFFECTS)
         .collect();
     let shaders: Vec<&str> = crate::blade_fx::SHADERS

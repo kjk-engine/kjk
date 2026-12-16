@@ -53,7 +53,7 @@ impl<M: ViewMaterial> Plugin for GoingViewPlugin<M> {
             fade::<M>
                 .run_if(resource_exists::<crate::play_view::View>)
                 .after(crate::play_view::Drawn)
-                .after(crate::severing::Severed),
+                .after(crate::dismemberment::Severed),
         );
     }
 }

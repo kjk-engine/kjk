@@ -28,8 +28,8 @@ use sim::{SimId, Snapshot};
 
 use crate::bolt_hits::BoltHit;
 use crate::cast::{self, Blended, BodyRig, Rest};
+use crate::dismemberment;
 use crate::settings::DismemberMode;
-use crate::severing;
 
 /// The level's faces are taken in around each falling island's root, in a
 /// box (metres). The box reaches 6 m below and 3 m above. To each side, it
@@ -792,7 +792,7 @@ struct PendingSlice {
     plane: SlicePlane,
     blade_axis: Vec3,
     swing_vel: Vec3,
-    edge: severing::Edge,
+    edge: dismemberment::Edge,
     part_mask: Option<Vec<bool>>,
     /// For deferred vibroblade cuts: `(target_part, local_point, local_normal)`
     /// in `places[target_part]`'s frame so the cut plane tracks the moving limb
@@ -871,7 +871,7 @@ pub struct Ragdolls {
     /// The last step's cost (ms).
     pub step_ms: f64,
     /// Cuts ready for `severing::apply` this frame.
-    pub severed: Vec<(SimId, severing::Sever)>,
+    pub severed: Vec<(SimId, dismemberment::Sever)>,
     /// Active dismemberment mode from settings (defaults to `Full`).
     pub dismember_mode: DismemberMode,
     /// The local player's `SimId` (for selective hit-stop and camera punch).
@@ -1356,7 +1356,7 @@ impl Ragdolls {
 
         // Execute all ready planar slices BEFORE stepping physics so pre-step poses
         // are snapshotted cleanly, then step physics once, then fill post-step frames!
-        let mut fired: Vec<(SimId, severing::Sever)> = Vec::new();
+        let mut fired: Vec<(SimId, dismemberment::Sever)> = Vec::new();
         for (victim, slice, cut_pose, ahead) in ready_slices {
             let Some(fall) = self.falls.get_mut(&victim) else {
                 continue;
@@ -1384,7 +1384,7 @@ impl Ragdolls {
             let hitstop_s = if slice.last_enemy { 0.095 } else { 0.055 };
             fired.push((
                 victim,
-                severing::Sever {
+                dismemberment::Sever {
                     victim,
                     doll: fall.doll.clone(),
                     plane: slice.plane,
@@ -1515,7 +1515,7 @@ impl Ragdolls {
         let sheet = striker.zip(newest).map(|(striker, newest)| {
             cast::sheet(striker, &sim::Instances::in_snapshot(level, newest))
         });
-        let Some(edge) = severing::edge(hit, sheet.as_ref()) else {
+        let Some(edge) = dismemberment::edge(hit, sheet.as_ref()) else {
             debug!(victim = d.id.0, weapon = ?hit.weapon, "cut skipped: no cutting edge");
             return StrikeCut::None;
         };
@@ -1537,17 +1537,18 @@ impl Ragdolls {
         let should_cut = match self.dismember_mode {
             DismemberMode::Off => false,
             DismemberMode::Full => match edge {
-                severing::Edge::Saber => true,
-                severing::Edge::Blade => {
-                    severing::roll_percent(d.id, hit.tick, 1) < BLADE_CHANCE_FULL + blade_bonus
+                dismemberment::Edge::Saber => true,
+                dismemberment::Edge::Blade => {
+                    dismemberment::roll_percent(d.id, hit.tick, 1) < BLADE_CHANCE_FULL + blade_bonus
                 }
             },
             DismemberMode::Classic => match edge {
-                severing::Edge::Saber => {
-                    dramatic || multi_kill || severing::roll_percent(d.id, hit.tick, 1) < 33
+                dismemberment::Edge::Saber => {
+                    dramatic || multi_kill || dismemberment::roll_percent(d.id, hit.tick, 1) < 33
                 }
-                severing::Edge::Blade => {
-                    severing::roll_percent(d.id, hit.tick, 1) < BLADE_CHANCE_CLASSIC + blade_bonus
+                dismemberment::Edge::Blade => {
+                    dismemberment::roll_percent(d.id, hit.tick, 1)
+                        < BLADE_CHANCE_CLASSIC + blade_bonus
                 }
             },
         };
@@ -1557,7 +1558,7 @@ impl Ragdolls {
         }
 
         let (pass, plane, blade_axis, swing_vel, part_mask, blade_local) = match edge {
-            severing::Edge::Saber => {
+            dismemberment::Edge::Saber => {
                 let pass = hit.by.and_then(|by| {
                     find_swing_pass(
                         history,
@@ -1579,7 +1580,7 @@ impl Ragdolls {
                 };
                 (pass, plane, blade_axis, swing_vel, None, None)
             }
-            severing::Edge::Blade => {
+            dismemberment::Edge::Blade => {
                 let severable = blade_severable_parts(template);
                 if !severable.iter().any(|&b| b) {
                     debug!(

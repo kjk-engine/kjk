@@ -974,11 +974,8 @@ impl Plugin for PlayViewPlugin {
             .init_resource::<crate::made::MineDomes>()
             .init_resource::<crate::going_view::Fading>()
             .init_resource::<Cues>()
-            .init_resource::<crate::severing::Cuts>()
-            .init_resource::<crate::severing::Smoulders>()
-            .init_resource::<crate::severing::ReboundWeapons>()
-            .init_resource::<crate::sever_fx::SeverFx>()
-            .init_resource::<crate::sever_fx::DismemberPunch>()
+            .init_resource::<crate::dismemberment::Cuts>()
+            .init_resource::<crate::dismemberment::DismemberPunch>()
             .init_resource::<OwnBody>()
             .init_resource::<ShotTaken>()
             .init_resource::<OwnRemote>()
@@ -1009,9 +1006,10 @@ impl Plugin for PlayViewPlugin {
             )
             .add_systems(
                 PostUpdate,
-                // Made creatures spawned before the view looks for them.
+                // Made creatures spawned before the view looks for them. The
+                // cuts are undone before and applied after
+                // (`severing::SeveringPlugin`).
                 (
-                    crate::severing::uncut,
                     crate::armory::arm,
                     crate::headgear::note_talks,
                     crate::made::track,
@@ -1019,14 +1017,11 @@ impl Plugin for PlayViewPlugin {
                     follow_keys,
                     view_keys,
                     draw.in_set(Drawn),
-                    crate::severing::apply.in_set(crate::severing::Severed),
                 )
                     .chain()
                     .run_if(resource_exists::<View>)
+                    .after(crate::dismemberment::CutsUndone)
                     .before(bevy::transform::TransformSystems::Propagate)
-                    // A cut's pieces drawn the frame its limb first flies:
-                    // their meshes known to the renderer this frame (the
-                    // whole mesh, stretched, shown meanwhile).
                     .before(bevy::asset::AssetEventSystems),
             )
             .add_systems(
@@ -1040,11 +1035,7 @@ impl Plugin for PlayViewPlugin {
                 crate::made::light_mines
                     .run_if(resource_exists::<View>)
                     .after(Drawn)
-                    .after(crate::severing::Severed),
-            )
-            .add_systems(
-                Update,
-                (crate::severing::cool, crate::sever_fx::ensure_audio_clips),
+                    .after(crate::dismemberment::Severed),
             )
             // A mine's blast, seen and heard as the sim tells of it.
             .add_systems(
@@ -1054,18 +1045,6 @@ impl Plugin for PlayViewPlugin {
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .run_if(resource_exists::<crate::made::Exploded>)
                     .run_if(resource_exists::<crate::ambience::HeardAt>),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    crate::severing::smoulder
-                        .run_if(resource_exists::<crate::sim_host::PresentedSnapshot>)
-                        .after(bevy::transform::TransformSystems::Propagate)
-                        .before(crate::fight_effects::FightDrawn),
-                    crate::sever_fx::step_and_draw
-                        .after(bevy::transform::TransformSystems::Propagate)
-                        .before(bevy::asset::AssetEventSystems),
-                ),
             )
             .add_systems(
                 PostUpdate,
@@ -2555,8 +2534,8 @@ fn draw(
         Res<DumpDue>,
         ResMut<Cues>,
         (
-            ResMut<crate::severing::Cuts>,
-            ResMut<crate::sever_fx::DismemberPunch>,
+            ResMut<crate::dismemberment::Cuts>,
+            ResMut<crate::dismemberment::DismemberPunch>,
             Option<Res<crate::settings::DuelOptions>>,
         ),
         Option<ResMut<crate::script_fx::HookVisuals>>,

@@ -29,7 +29,7 @@ impl Plugin for HoloViewPlugin {
             PostUpdate,
             draw.run_if(resource_exists::<crate::play_view::View>)
                 .after(crate::play_view::Drawn)
-                .after(crate::severing::Severed),
+                .after(crate::dismemberment::Severed),
         );
     }
 }

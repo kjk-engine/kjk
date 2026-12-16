@@ -9,7 +9,7 @@
 //! - Mono procedural cleave-thump clips registered into `sound::Added` (so the
 //!   spatial mixer pans them cleanly once without double-panning or hit-stop
 //!   clock stretching).
-//! - Real-time directional camera micro-punch (`DismemberPunch`).
+//! - Real-time directional camera micro-punch (`dismemberment::DismemberPunch`).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -104,57 +104,6 @@ pub struct DroidSparker {
     pub next_ms: f64,
     pub until_ms: f64,
     pub seed: u64,
-}
-
-/// Real-time directional camera micro-punch on player-delivered dismemberments.
-#[derive(Resource, Default)]
-pub struct DismemberPunch {
-    started_s: Option<f64>,
-    duration_s: f64,
-    /// Swing direction in Bevy world space (unit vector).
-    dir_bevy: Vec3,
-    /// Peak angular kick in radians (~0.014 rad ≈ 0.8°).
-    strength: f32,
-}
-
-impl DismemberPunch {
-    pub fn trigger(&mut self, swing_game: Vec3, heavy: bool, real_s: f64) {
-        let dir = (game_to_bevy() * swing_game).normalize_or_zero();
-        if dir == Vec3::ZERO {
-            return;
-        }
-        self.started_s = Some(real_s);
-        self.duration_s = if heavy { 0.145 } else { 0.115 };
-        self.dir_bevy = dir;
-        self.strength = if heavy { 0.016 } else { 0.011 };
-    }
-
-    /// Returns `(yaw_kick, pitch_kick)` in radians for the current real-time second.
-    pub fn angles(&mut self, camera_right: Vec3, camera_up: Vec3, real_s: f64) -> (f32, f32) {
-        let Some(started) = self.started_s else {
-            return (0.0, 0.0);
-        };
-        let elapsed = real_s - started;
-        if elapsed < 0.0 || elapsed >= self.duration_s {
-            self.started_s = None;
-            return (0.0, 0.0);
-        }
-        let t = (elapsed / self.duration_s) as f32;
-        // Fast attack over first 18%, smooth damped bounce-back over remainder.
-        let env = if t < 0.18 {
-            t / 0.18
-        } else {
-            let decay = ((t - 0.18) / 0.82).clamp(0.0, 1.0);
-            (1.0 - decay) * (1.0 - decay) * (decay * std::f32::consts::PI * 1.5).cos()
-        };
-        let yaw = self.dir_bevy.dot(camera_right) * self.strength * env;
-        let pitch = self.dir_bevy.dot(camera_up) * self.strength * env;
-        (yaw, pitch)
-    }
-
-    pub fn clear(&mut self) {
-        self.started_s = None;
-    }
 }
 
 /// Reusable scratch vertex/index buffers for zero-allocation per-frame FX batching.

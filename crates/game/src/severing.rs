@@ -13,7 +13,6 @@
 //! impact audio, selective hit-stop, and directional camera punch.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
@@ -23,20 +22,60 @@ use bevy::prelude::*;
 use ragdoll::slice::{CapMesh, CollarMesh, MeshData, Side, SliceArgs, SlicePlane, slice_mesh};
 use ragdoll::{Frame, Material, PartSplit, SliceResult};
 use sim::SimId;
-use sim::combat::fighter::Event;
-use sim::combat::sheet::damage_types;
-use sim::combat::{Delivery, Sheet};
 
 use crate::blaster_view::{BlasterShots, Pulse};
+use crate::dismemberment::{
+    Cuts, CutsUndone, DismemberPunch, Edge, SMOULDER, Sever, Severed, roll,
+};
 use crate::lights::{GpuLight, fight_kind};
 use crate::material::OdysseyMaterial;
 use crate::ragdolls::Doll;
 use crate::sever_fx::{
-    CLIP_BLADE_FLESH, CLIP_SABER_FLESH, CLIP_SABER_METAL, DismemberPunch, DroidSparker,
-    SEAR_SOUNDS, SeverFx, build_wound_noise_image,
+    CLIP_BLADE_FLESH, CLIP_SABER_FLESH, CLIP_SABER_METAL, DroidSparker, SEAR_SOUNDS, SeverFx,
+    build_wound_noise_image,
 };
 use crate::sim_host::DismemberSlowRequest;
 use crate::sound::{Cue, Cues};
+
+/// Carries out the cuts in play: parts the bodies, draws the wounds, their
+/// smoke, sparks and lights, and undoes every cut when the world starts
+/// over.
+pub struct SeveringPlugin;
+
+impl Plugin for SeveringPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Smoulders>()
+            .init_resource::<ReboundWeapons>()
+            .init_resource::<SeverFx>()
+            .add_systems(
+                PostUpdate,
+                (
+                    // Before the play view draws, which runs after this set.
+                    uncut.in_set(CutsUndone),
+                    // A cut's pieces drawn the frame its limb first flies:
+                    // their meshes known to the renderer this frame (the
+                    // whole mesh, stretched, shown meanwhile).
+                    apply.in_set(Severed).after(crate::play_view::Drawn),
+                )
+                    .run_if(resource_exists::<crate::play_view::View>)
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::asset::AssetEventSystems),
+            )
+            .add_systems(Update, (cool, crate::sever_fx::ensure_audio_clips))
+            .add_systems(
+                PostUpdate,
+                (
+                    smoulder
+                        .run_if(resource_exists::<crate::sim_host::PresentedSnapshot>)
+                        .after(bevy::transform::TransformSystems::Propagate)
+                        .before(crate::fight_effects::FightDrawn),
+                    crate::sever_fx::step_and_draw
+                        .after(bevy::transform::TransformSystems::Propagate)
+                        .before(bevy::asset::AssetEventSystems),
+                ),
+            );
+    }
+}
 
 /// Maximum planar cuts processed per frame (multi-kill spike guard).
 const MAX_CUTS_PER_FRAME: usize = 3;
@@ -53,12 +92,10 @@ const MAX_STUMP_LIGHTS: usize = 4;
 /// How long a severed stump casts warm localized amber bounce light (s).
 const STUMP_LIGHT_S: f32 = 12.0;
 
-/// JA particle effects requested by severing (`combat_fx`).
-const PUFF: &str = "saber/saber_cut";
-const SMOULDER: &str = "volumetric/black_smoke";
+/// A smouldering wound puffs a wisp every `WISP_MS` and stops after
+/// `SMOULDER_MS`.
 const WISP_MS: f64 = 380.0;
 const SMOULDER_MS: f64 = 1800.0;
-pub const EFFECTS: [&str; 2] = [PUFF, SMOULDER];
 
 /// A saber's wound smouldering: a point on a node (its own space),
 /// the next wisp and the last (the view's ms).
@@ -83,86 +120,6 @@ pub struct Smoulders {
     wisps: Vec<Smoulder>,
     lights: Vec<StumpLight>,
 }
-
-/// What cut: a lightsaber, seared and smoking, or a blade's edge (a sword,
-/// a vibroblade), raw.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Edge {
-    Saber,
-    Blade,
-}
-
-/// The edge a killing `hit` struck with, if one that cuts.
-pub fn edge(hit: &Event, striker: Option<&Sheet>) -> Option<Edge> {
-    let edged = damage_types::SLASHING | damage_types::PIERCING;
-    match hit.weapon? {
-        Delivery::Saber(_) => Some(Edge::Saber),
-        Delivery::Melee => striker?
-            .weapons
-            .iter()
-            .flatten()
-            .any(|w| w.delivery == Delivery::Melee && w.damage_types & edged != 0)
-            .then_some(Edge::Blade),
-        _ => None,
-    }
-}
-
-/// Deterministic roll in `0..100` from character id and hit tick.
-pub fn roll_percent(id: SimId, tick: u64, salt: u64) -> u64 {
-    roll(id, tick, salt) % 100
-}
-
-fn roll(id: SimId, tick: u64, salt: u64) -> u64 {
-    crate::view_rng::mix64(
-        u64::from(id.0)
-            .wrapping_mul(crate::view_rng::GOLDEN_64)
-            .wrapping_add(tick.wrapping_mul(0xD1B5_4A32_D192_ED03))
-            .wrapping_add(salt),
-    )
-}
-
-/// A planar dismemberment queued from `ragdolls::update` for `severing::apply`.
-pub struct Sever {
-    pub victim: SimId,
-    pub doll: Arc<Doll>,
-    pub plane: SlicePlane,
-    pub blade_axis: Vec3,
-    pub swing_vel: Vec3,
-    pub edge: Edge,
-    /// Pre-step Game Z-up body root and model-space node poses (exact pose at cut).
-    pub cut_root: Frame,
-    pub cut_pose: Vec<Frame>,
-    /// Dual-half ragdoll partition returned by `ragdoll::World::slice`.
-    pub slice_result: SliceResult,
-    /// Optional part allow-list for scoped cuts (e.g. vibroblade limb/head-only
-    /// dismemberment); `None` means full-body planar dismemberment (lightsabers).
-    pub part_mask: Option<Vec<bool>>,
-    /// Post-step world frames of all live bodies (`(orig_part, side, frame)`)
-    /// so `+`-side sibling bones initialize on frame 0 with zero snap.
-    pub post_body_frames: Vec<(usize, Side, Frame)>,
-    /// Post-step world frames of template riders (`(orig_part, side, frame)`).
-    pub post_rider_frames: Vec<(usize, Side, Frame)>,
-    pub floor_z: f32,
-    pub hit_tick: u64,
-    pub ms: f64,
-    pub own_player: bool,
-    pub wants_hitstop: bool,
-    pub hitstop_s: f64,
-    pub heavy_bisection: bool,
-}
-
-/// A cut the scene owes: `(body_root, body_nodes, sever)`.
-pub type Owed = (Entity, Vec<Entity>, Sever);
-
-/// The cuts the scene owes.
-#[derive(Resource, Default)]
-pub struct Cuts(pub Vec<Owed>);
-
-/// System set marking completion of `severing::apply` (ordered before
-/// `going_view::fade`, `stealth_view::cloaks`, `holo_view::draw`, and
-/// `TransformSystems::Propagate`).
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Severed;
 
 /// A wound's cap: a cut never parts one again.
 #[derive(Component)]

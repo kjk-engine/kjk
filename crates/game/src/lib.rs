@@ -87,6 +87,7 @@ pub mod dangly;
 pub mod debug_terminal;
 mod detail_normals;
 pub mod dialogue_view;
+mod dismemberment;
 pub mod display;
 #[cfg(dlss)]
 mod dlss_pass;

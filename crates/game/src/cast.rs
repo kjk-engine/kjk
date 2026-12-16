@@ -3770,7 +3770,7 @@ pub struct Cast {
     pub ragdolls: Ragdolls,
     /// Limbs cut off this frame, for the scene to part their bodies'
     /// meshes (`severing`): each body's nodes, its doll, the part.
-    pub cuts: Vec<crate::severing::Owed>,
+    pub cuts: Vec<crate::dismemberment::Owed>,
     /// The camera's player's eyes (game space, metres from its eye height
     /// over the origin) while it looks through them (`first_person`): its
     /// gun is held up before them.
