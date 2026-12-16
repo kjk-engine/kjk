@@ -529,8 +529,8 @@ const ANIMATED_SLOTS: u32 = 1024u;
 // spare values, one value for each spare switch, then the numbers of the
 // functions whose numbers are read from a table. Then the spare textures,
 // which `water_spectrum_sampler` samples. A shader reads the spare values and
-// textures through the module `kjk::lookdev` that `lookdev/spare.rs` makes,
-// and never names these bindings.
+// textures through the spare module that `lookdev/spare.rs` makes, and never
+// names these bindings.
 @if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(47) var<storage, read> lookdev_values: array<f32>;
 @if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(48) var lookdev_texture_0: texture_2d<f32>;
 @if(LOOKDEV) @group(constants::MATERIAL_BIND_GROUP) @binding(49) var lookdev_texture_1: texture_2d<f32>;
