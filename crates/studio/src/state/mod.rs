@@ -471,9 +471,11 @@ pub struct EditorState {
     /// shown read-only in Studio (decision D23).
     pub(crate) shipped_lights: (Vec<studio_core::Light>, Vec<studio_core::Lamp>),
     /// The pictures the agent link or `--shot` asked for since the last
-    /// frame, each with whether Studio quits once it is written
-    /// (`picture::hand_over`).
-    pub(crate) pictures_asked: Vec<(console::PictureRequest, bool)>,
+    /// frame (`picture::hand_over`).
+    pub(crate) pictures_asked: Vec<crate::picture::Asked>,
+    /// Where the panels stand with pictures of the view alone
+    /// (`picture::panels_hidden`).
+    pub(crate) panels: crate::picture::Panels,
     /// The ticket of the picture of `--shot`, once it is asked.
     pub(crate) quit_after_picture: Option<u64>,
     /// What became of the latest pictures, for `live.json`, and how many
@@ -653,6 +655,7 @@ impl EditorState {
             refusal: None,
             shipped_lights,
             pictures_asked: Vec::new(),
+            panels: Default::default(),
             quit_after_picture: None,
             pictures: Vec::new(),
             pictures_finished: 0,

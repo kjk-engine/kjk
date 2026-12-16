@@ -1631,7 +1631,9 @@ fn advance(
                 let path = dir.join(format!("{name}.png"));
                 let done = Arc::new(AtomicBool::new(false));
                 let flag = done.clone();
-                // Saved as the console's `screenshot` saves it.
+                // Saved by the console's writer, but at once and on this
+                // thread: the perf server takes its picture of the frame it
+                // timed, without the settle wait of `screenshot`.
                 let mut save = console::save_picture(path);
                 let shot = match target {
                     console::CaptureTarget::PrimaryWindow => Screenshot::primary_window(),

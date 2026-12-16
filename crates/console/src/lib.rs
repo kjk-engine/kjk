@@ -5,10 +5,9 @@
 //! written. A command that cannot keep its promise ends the run with an
 //! error instead of letting the next one start.
 //!
-//! A screenshot is taken once the view has settled (`picture`): shaders
-//! compile in the background, and a frame captured before they finish shows
-//! nothing of the scene. A film waits until the renderer has no pipelines
-//! left to compile.
+//! A screenshot or a film waits until the renderer has no pipelines left to
+//! compile: shaders compile in the background, and a frame captured before
+//! they finish shows nothing of the scene.
 
 mod gpu_times;
 mod path;
@@ -31,7 +30,7 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 pub use path::{CameraPath, PathKey};
-pub use picture::{Outcome, PictureRequest, Pictures, save_picture, write_picture};
+pub use picture::{Outcome, PictureRequest, Pictures, Settle, save_picture, write_picture};
 pub use rain::RainRamp;
 pub use script::{
     CameraPose, Command, Frames, ParseError, Video, WaitFor, parse, parse_with_edits,
@@ -39,16 +38,13 @@ pub use script::{
 pub use video::AUDIO;
 pub use vitals::{FrameEnd, FrameStart, RecentFrames, Spread, frames_spanning, recent_frames};
 
-/// Frames in a row with no pipeline waiting before a film starts.
+/// Frames in a row with no pipeline waiting before a screenshot is taken
+/// or a film starts.
 const SETTLED_FRAMES: u32 = 3;
-/// How long a film waits for pipelines, then for a captured frame.
+/// How long a screenshot or a film waits for pipelines, then for a
+/// captured frame.
 const PIPELINE_LIMIT: Duration = Duration::from_secs(60);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
-/// How long a screenshot waits to be taken. The game takes it after at
-/// most 120 s even when pipelines are still compiling
-/// (`kjk_game::picture`), so this limit is only met when no game takes
-/// pictures.
-const PICTURE_LIMIT: Duration = Duration::from_secs(150);
 
 /// Where a run writes its files (screenshots, dumps).
 #[derive(Resource, Clone, Debug)]
@@ -233,6 +229,7 @@ impl Plugin for ConsolePlugin {
             frame: 0,
             started: Instant::now(),
             settled: 0,
+            finished: None,
             clip: None,
         })
         .insert_resource(pipelines.clone())
@@ -336,6 +333,9 @@ struct Queue {
     started: Instant,
     /// Frames in a row with no pipeline waiting.
     settled: u32,
+    /// When the script ran out of commands, or reached `quit`, and began to
+    /// wait for the pictures being written.
+    finished: Option<Instant>,
     /// A clip being made: the game's time it started, and each screenshot's
     /// since.
     clip: Option<(f64, Vec<f64>)>,
@@ -346,7 +346,7 @@ struct Active {
     since: Instant,
     since_frame: u64,
     /// For a screenshot: its ticket (`Pictures::ask`), and when it was
-    /// taken.
+    /// asked, in the frame it is taken.
     picture: Option<u64>,
     taken_at: Option<Instant>,
     /// For a video: `ffmpeg` at work.
@@ -532,10 +532,19 @@ fn run_queue(
 
     if queue.active.is_none() {
         let Some(command) = queue.pending.pop_front() else {
-            // The pictures asked are all written before the run ends.
-            if queue.exit_when_done && !pictures.busy() {
-                info!(target: "console", "headless script finished; exiting");
-                exit.write(AppExit::Success);
+            // The pictures asked are all written before the run ends, for at
+            // most `CAPTURE_LIMIT` three times over: a frame that Bevy never
+            // captures would hold the end for ever.
+            if queue.exit_when_done {
+                let finished = *queue.finished.get_or_insert_with(Instant::now);
+                let late = finished.elapsed() > CAPTURE_LIMIT * 3;
+                if late && pictures.busy() {
+                    warn!(target: "console", "pictures still being written after 30 s; exiting all the same");
+                }
+                if late || !pictures.busy() {
+                    info!(target: "console", "headless script finished; exiting");
+                    exit.write(AppExit::Success);
+                }
             }
             return;
         };
@@ -581,6 +590,13 @@ fn run_queue(
                 }
             }
             Command::Quit => {
+                // As at the end of a script, the pictures being written are
+                // written first, for at most 30 s.
+                let waiting = *queue.finished.get_or_insert_with(Instant::now);
+                if pictures.busy() && waiting.elapsed() <= CAPTURE_LIMIT * 3 {
+                    queue.pending.push_front(command.clone());
+                    return;
+                }
                 info!(target: "console", "done: quit");
                 exit.write(AppExit::Success);
                 return;
@@ -692,57 +708,60 @@ fn run_queue(
     let finished = match &active.command {
         Command::Wait(WaitFor::Time(duration)) => active.since.elapsed() >= *duration,
         Command::Wait(WaitFor::Frames(frames)) => frame - active.since_frame >= u64::from(*frames),
-        Command::Screenshot(name) | Command::ScreenshotOf(name, _) => {
-            let ticket = *active.picture.get_or_insert_with(|| {
-                let of = match &active.command {
-                    Command::ScreenshotOf(_, of) => Some(captures.0[of].clone()),
-                    _ => None,
-                };
-                pictures.ask(PictureRequest {
-                    path: folder.0.join(format!("{name}.png")),
-                    of,
-                    size: None,
-                    bare: false,
-                })
-            });
-            // Whether the file is written, or why the screenshot failed.
-            let written: Result<bool, String> = if let Some(outcome) = pictures.outcome(ticket) {
-                match outcome.error {
-                    Some(why) => Err(why),
-                    None if !outcome.path.is_file() => {
-                        Err(format!("{} was not written", outcome.path.display()))
+        Command::Screenshot(name) | Command::ScreenshotOf(name, _) => match active.picture {
+            // As before the shared picture module: once no pipeline has
+            // waited for `SETTLED_FRAMES` frames, counted across commands,
+            // the picture is taken in this frame (`Settle::Now`), so a
+            // `clip` renders one frame for each frame it captures.
+            None => {
+                if settled >= SETTLED_FRAMES {
+                    if failed > 0 {
+                        warn!(target: "console", "{failed} render pipelines failed to compile");
                     }
-                    None => Ok(true),
+                    let of = match &active.command {
+                        Command::ScreenshotOf(_, of) => Some(captures.0[of].clone()),
+                        _ => None,
+                    };
+                    active.picture = Some(pictures.ask(PictureRequest {
+                        path: folder.0.join(format!("{name}.png")),
+                        of,
+                        size: None,
+                        settle: Settle::Now,
+                    }));
+                    active.taken_at = Some(Instant::now());
+                    clipped = clock.0;
+                } else if active.since.elapsed() > PIPELINE_LIMIT {
+                    let command = active.command.clone();
+                    fail(
+                        &mut exit,
+                        &command,
+                        &format!("{waiting} render pipelines still compiling after 60 s"),
+                    );
                 }
-            } else if let Some(shows) = pictures.taken(ticket) {
-                match active.taken_at {
-                    None => {
-                        active.taken_at = Some(Instant::now());
-                        clipped = shows;
-                        if failed > 0 {
-                            warn!(target: "console", "{failed} render pipelines failed to compile");
-                        }
-                        Ok(false)
-                    }
-                    Some(taken) if taken.elapsed() > CAPTURE_LIMIT => {
+                false
+            }
+            Some(ticket) => {
+                let asked = active.taken_at.expect("set with the ticket");
+                let written = match pictures.outcome(ticket) {
+                    None if asked.elapsed() > CAPTURE_LIMIT => {
                         Err("no frame was captured within 10 s".to_string())
                     }
-                    Some(_) => Ok(false),
-                }
-            } else if active.since.elapsed() > PICTURE_LIMIT {
-                Err(format!(
-                    "the picture was not taken within {} s",
-                    PICTURE_LIMIT.as_secs()
-                ))
-            } else {
-                Ok(false)
-            };
-            written.unwrap_or_else(|why| {
-                let command = active.command.clone();
-                fail(&mut exit, &command, &why);
-                false
-            })
-        }
+                    None => Ok(false),
+                    Some(outcome) => match outcome.error {
+                        Some(why) => Err(why),
+                        None if !outcome.path.is_file() => {
+                            Err(format!("{} was not written", outcome.path.display()))
+                        }
+                        None => Ok(true),
+                    },
+                };
+                written.unwrap_or_else(|why| {
+                    let command = active.command.clone();
+                    fail(&mut exit, &command, &why);
+                    false
+                })
+            }
+        },
         Command::Dump(_)
         | Command::Anim(_)
         | Command::Clip

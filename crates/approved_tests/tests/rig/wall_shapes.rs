@@ -426,6 +426,7 @@ fn a_bake_reads_back_as_it_was_written() {
         took_ms: 1234,
         corners: entry.positions.len() as u64,
         entries: [(mesh_key(&key, &mesh), entry)].into_iter().collect(),
+        code: None,
     };
     let read = Bake::decode(&bake.encode()).expect("the bake reads back");
     assert!(read.key == key);
