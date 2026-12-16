@@ -2627,7 +2627,7 @@ fn draw(
     (
         mut lives,
         (mut sim_blades, mut audit),
-        (mut aim, mut camera_aim, mut near, mut taken),
+        (mut aim, mut camera_aim, mut near, mut taken, mut low_ready),
         watching,
         (
             mut taken_shot,
@@ -2647,6 +2647,7 @@ fn draw(
             ResMut<crate::sim_host::CameraAim>,
             ResMut<crate::camera_tune::OwnNear>,
             ResMut<CameraTaken>,
+            Option<ResMut<crate::holster_view::LowReady>>,
         ),
         Option<ResMut<crate::dialogue_view::Watching>>,
         (
@@ -2783,6 +2784,16 @@ fn draw(
             .0
             .extend(view.cast.rearm(at, &rearm.sheet, rearm.arms, &mut commands));
         if let Some(id) = id.filter(|_| rearm.draws) {
+            view.cast.draws(id);
+        }
+    }
+    if let Some(low) = low_ready.as_deref_mut() {
+        if let Some(id) = low.cancel_flourish.take() {
+            view.cast.cancel_draw(id);
+        }
+        if let Some(id) = low.flourish.take()
+            && view.cast.anim_rig_mode() == crate::odyssey_anim::AnimationRigMode::OdysseyNative
+        {
             view.cast.draws(id);
         }
     }

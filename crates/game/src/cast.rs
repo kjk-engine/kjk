@@ -4475,8 +4475,9 @@ impl Cast {
         self.holdings.arrive(owner, arms, commands)
     }
 
-    /// Character `id`'s body plays its wield's draw from now
-    /// (`acting::Once`): its weapons changed in its hands.
+    /// Character `id`'s body plays its wield's draw/flourish from now
+    /// (`acting::Once`): its weapons changed in its hands or the player
+    /// flourished in Classic mode.
     pub fn draws(&mut self, id: SimId) {
         if let Some(Some(Member {
             body:
@@ -4488,6 +4489,22 @@ impl Cast {
         })) = self.members.get_mut(&id)
         {
             draw.begin();
+        }
+    }
+
+    /// Smoothly fades out any active draw/flourish clip on `id` (e.g. when
+    /// the player shuts off a lightsaber or holsters their weapon).
+    pub fn cancel_draw(&mut self, id: SimId) {
+        if let Some(Some(Member {
+            body:
+                Body {
+                    look: Look::Retargeted { draw, .. },
+                    ..
+                },
+            ..
+        })) = self.members.get_mut(&id)
+        {
+            draw.cancel();
         }
     }
 
@@ -6201,11 +6218,32 @@ fn odyssey_clips(
         .sheet
         .or_else(|| objects.of_entity(entity).and_then(|data| data.sheet))
         .unwrap_or_else(sim::combat::sheet::Sheet::commoner);
-    let state = OdysseyActorState {
+    let mut state = OdysseyActorState {
         injured_anim_off: member.body.injured_anim_off,
         free_look,
         ..OdysseyActorState::from_snapshot_entity(entity, &sheet, false, is_k1, newest.time_ms)
     };
+    if let Some(player) = entity.player {
+        match player.legs.anim {
+            sim::motion::Anim::BOTH_STAND1
+            | sim::motion::Anim::BOTH_STAND1IDLE1
+            | sim::motion::Anim::BOTH_STAND2
+                if state.speed_mps < crate::odyssey_anim::RUN_SPEED_THRESHOLD_MPS =>
+            {
+                // The sim has already entered standing while ground friction
+                // coasts velocity down to zero; blend straight into the idle
+                // or combat ready stance without flickering through a brief
+                // walk clip on the way down from a run.
+                state.speed_mps = 0.0;
+                state.running = false;
+            }
+            sim::motion::Anim::BOTH_RUN1 if state.moving() => {
+                // Skip a 1-frame walk clip while accelerating into a run.
+                state.running = true;
+            }
+            _ => {}
+        }
+    }
     let catalog =
         OdysseyClipCatalog::from_names(acted.iter().map(|(_, clip)| clip.clip().name.as_str()));
     let role = match state.gait_role() {
@@ -9419,6 +9457,9 @@ fn place<T: Transforms>(
                 && (shows_shown.iter())
                     .all(|(clip, _, _)| foot_plant::standing_clip(&clip.clip().name));
             let wield = figure.breath.wield;
+            if odyssey_native && (moving || !armed || paired.is_some()) {
+                draw.cancel();
+            }
             shows_shown.extend(
                 draw.shown(acted, ms, acting::draw_of(wield))
                     .into_iter()

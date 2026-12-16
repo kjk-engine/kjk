@@ -1551,7 +1551,7 @@ mod hud_model_tests {
         };
         assert_eq!((pow.row, pow.target), (21, 1));
 
-        // 5. Classic suppression suppresses JA LockOn & Orbit while preserving Use & Leader.
+        // 5. Classic suppression suppresses JA LockOn & Orbit while preserving Use, Leader, & Holster.
         assert!(kjk_game::pad::classic_mode_suppressed(
             kjk_game::settings::Action::LockOn
         ));
@@ -1564,5 +1564,67 @@ mod hud_model_tests {
         assert!(!kjk_game::pad::classic_mode_suppressed(
             kjk_game::settings::Action::Leader
         ));
+        assert!(!kjk_game::pad::classic_mode_suppressed(
+            kjk_game::settings::Action::Holster
+        ));
+
+        // 6. Classic walk-to-combat-stance stop uses smoothstep easing over the full
+        //    combat stance transition instead of snapping in one frame.
+        for (name, result) in kjk_game::gait_probes::combat_stop_probes() {
+            assert!(
+                result.is_ok(),
+                "combat stop probe failed ({name}): {result:?}"
+            );
+        }
+
+        // 7. Low-ready (`holds::LOWERED`) relaxes drawn weapons to `pause1` out of combat.
+        let mut sheet = sim::combat::sheet::Sheet::commoner();
+        sheet.weapons[0] = Some(sim::combat::sheet::Weapon::plain(
+            2,
+            1,
+            6,
+            (19, 2),
+            1,
+            [0; 3],
+        ));
+        let mut fighter = sim::combat::Fighter::of(&sheet);
+        fighter.sheath = sim::combat::Sheath::Drawn;
+        fighter.last_command.holds = sim::holds::LOWERED;
+        let mut entity = sim::EntityState {
+            id: sim::SimId(5),
+            kind: sim::Kind::Avatar(sim::Seat(0)),
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            player: None,
+            object: None,
+            fighter: Some(fighter),
+            sheet: Some(sheet),
+            retarget_ms: 0,
+            life_ms: None,
+            going: None,
+            missile: None,
+        };
+        let catalog = session::odyssey_anim::OdysseyClipCatalog::humanoid_supermodel(true);
+        let lowered_state = session::odyssey_anim::OdysseyActorState::from_snapshot_entity(
+            &entity, &sheet, false, true, 1000,
+        );
+        assert!(!lowered_state.weapon_drawn);
+        let lowered_clip =
+            session::odyssey_anim::select_base_clip(&lowered_state, &catalog).map(|c| c.clip);
+        assert!(
+            matches!(lowered_clip.as_deref(), Some("pause1" | "pause2")),
+            "lowered weapon should stand in relaxed pause idle, got {lowered_clip:?}"
+        );
+        if let Some(f) = entity.fighter.as_mut() {
+            f.last_command.holds = 0;
+        }
+        let raised_state = session::odyssey_anim::OdysseyActorState::from_snapshot_entity(
+            &entity, &sheet, false, true, 1000,
+        );
+        assert!(raised_state.weapon_drawn);
+        assert_eq!(
+            session::odyssey_anim::select_base_clip(&raised_state, &catalog).map(|c| c.clip),
+            Some("g2r1".to_string())
+        );
     }
 }

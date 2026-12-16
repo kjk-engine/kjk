@@ -74,6 +74,13 @@ pub struct LowReady {
     /// the shown world has the weapon out. Meanwhile the weapon still shows
     /// away, and the low ready is kept for the draw.
     drawing_s: f32,
+    /// Controlled actor whose weapon was just raised/activated by tapping the
+    /// holster key; consumed by `play_view` in `OdysseyNative` mode to play
+    /// the classic weapon flourish (`g#w1`).
+    pub flourish: Option<sim::SimId>,
+    /// Controlled actor whose weapon was just lowered or holstered; consumed
+    /// by `play_view` to smoothly fade out any active flourish clip.
+    pub cancel_flourish: Option<sim::SimId>,
 }
 
 /// How long (seconds) a draw into the low ready keeps the low ready while
@@ -206,18 +213,24 @@ fn holster(
                 .fighter
                 .as_ref()
                 .is_none_or(|fighter| fighter.weapon_away(current.time_ms));
-            Some((entity.id, away))
+            let in_combat = entity.fighter.as_ref().is_some_and(|fighter| {
+                fighter.in_combat(current.time_ms) || fighter.target.is_some()
+            });
+            Some((entity.id, away, in_combat))
         });
-    let owner = body.map(|(id, _)| id);
+    let owner = body.map(|(id, _, _)| id);
     if owner != low.owner {
         low.owner = owner;
         low.on = false;
         low.drawing_s = 0.0;
         low.key = Key::default();
+        low.flourish = None;
+        low.cancel_flourish = None;
         LOWERED_BY_ITSELF_MS.store(NEVER, Ordering::Relaxed);
         RAISED_MS.store(NEVER, Ordering::Relaxed);
     }
-    let away = body.is_none_or(|(_, away)| away);
+    let away = body.is_none_or(|(_, away, _)| away);
+    let in_combat = body.is_some_and(|(_, _, combat)| combat);
     // The shown world's time (sim ms).
     let now = presented
         .as_ref()
@@ -247,7 +260,7 @@ fn holster(
         } else {
             0.0
         };
-        if ends || (away && low.drawing_s <= 0.0) {
+        if ends || in_combat || (away && low.drawing_s <= 0.0) {
             low.on = false;
         }
         // A screen, a conversation or a movie takes the key for itself:
@@ -260,6 +273,8 @@ fn holster(
                 Some(Asked::Holster) => {
                     info!(target: "weapons", "holster");
                     low.on = false;
+                    low.flourish = None;
+                    low.cancel_flourish = owner;
                     if let Some(mut outgoing) = outgoing {
                         outgoing.0.push(Action::Holster);
                     }
@@ -268,6 +283,7 @@ fn holster(
                     info!(target: "weapons", "draw into the low ready");
                     low.on = true;
                     low.drawing_s = DRAW_GRACE_S;
+                    low.flourish = None;
                     if let Some(mut outgoing) = outgoing {
                         outgoing.0.push(Action::Holster);
                     }
@@ -280,6 +296,11 @@ fn holster(
                         // in the low ready rather than raising it again.
                         RAISED_MS.store(now, Ordering::Relaxed);
                         LOWERED_BY_ITSELF_MS.store(NEVER, Ordering::Relaxed);
+                        low.flourish = owner;
+                        low.cancel_flourish = None;
+                    } else {
+                        low.flourish = None;
+                        low.cancel_flourish = owner;
                     }
                     info!(target: "weapons", "low ready {}", low.on);
                 }

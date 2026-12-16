@@ -102,7 +102,7 @@
 <circle cx="1025" cy="335" r="10" fill="var(--y)" fill-opacity="0.22" stroke="var(--y)" stroke-width="1.6"/>
 <text x="1025" y="335" class="glyph">Y</text>
 <text x="1044" y="340" class="main" text-anchor="start">Switch party leader</text>
-<text x="1044" y="358" class="sub" text-anchor="start">Works in KOTOR 1 and KOTOR 2</text>
+<text x="1044" y="358" class="sub" text-anchor="start">LB+Y: unholster / flourish / off (hold: holster)</text>
 <polyline class="lead" points="992,270 825,305"/>
 <circle class="dot" cx="825" cy="305" r="3"/>
 <text x="1000" y="410" class="main" text-anchor="start"><tspan class="key">Right stick</tspan>  Orbit camera · Look (1st person)</text>
