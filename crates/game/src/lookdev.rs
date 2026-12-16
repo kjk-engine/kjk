@@ -150,6 +150,9 @@ pub(crate) fn install(app: &mut App) {
     }
     let spare = spare();
     bevy_shader::lookdev::set(Some(rewrites(wide())));
+    if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+        render_app.add_systems(bevy::render::RenderStartup, set_hook);
+    }
     rearm();
     let zeros = vec![0u8; VALUES_LEN * 4];
     let _ = app
@@ -183,6 +186,13 @@ pub(crate) fn install(app: &mut App) {
         )
             .chain(),
     );
+}
+
+/// Gives this app's shader cache the look-dev rewrites, before the
+/// shaders are extracted. The hook is the cache's own, so another app in
+/// the same process keeps its shaders as they are.
+fn set_hook(cache: Res<bevy::render::render_resource::PipelineCache>) {
+    cache.set_shader_source_hook(std::sync::Arc::new(bevy_shader::lookdev::Hook));
 }
 
 /// The module of the main shader that the file `file` holds, such as

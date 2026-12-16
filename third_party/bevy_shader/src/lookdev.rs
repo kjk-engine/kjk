@@ -111,14 +111,40 @@ pub fn get() -> Option<Arc<Lookdev>> {
     STATE.read().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+/// The hook that a shader cache sets to rewrite the links of the chosen
+/// shader (`ShaderCache::set_source_hook`).
+pub struct Hook;
+
+impl crate::SourceHook for Hook {
+    fn rewrite(
+        &self,
+        root: &ModulePath,
+        module: &ModulePath,
+        source: &str,
+        features: &Features,
+    ) -> Result<Option<Arc<str>>, String> {
+        rewrite(root, module, source, features)
+    }
+
+    fn compared(
+        &self,
+        module: &str,
+        source: &str,
+        node: &GlobalDeclarationNode,
+        earlier: usize,
+    ) -> Option<String> {
+        let GlobalDeclaration::Function(function) = node.node() else {
+            return None;
+        };
+        let key = format!("{}#{earlier}", function.ident.name());
+        compared(source, module, &key, node)
+    }
+}
+
 /// The source of `module`, rewritten for a link of `root` with `features`,
 /// or `None` when it is left as it is. An error says why a soft switch
 /// cannot become a run-time test, with the line.
-#[cfg_attr(
-    not(feature = "lookdev"),
-    expect(dead_code, reason = "the tests build the module without the feature")
-)]
-pub(crate) fn rewrite(
+fn rewrite(
     root: &ModulePath,
     module: &ModulePath,
     source: &str,
@@ -1661,15 +1687,6 @@ fn for_functions(
         }
     }
     walk(declarations, &mut HashMap::default(), visit);
-}
-
-/// The key a function has among the functions of `declarations` that come
-/// before it, as [`FunctionNumbers::key`] gives it.
-pub(crate) fn key_of(name: &str, earlier: &mut HashMap<String, usize>) -> String {
-    let count = earlier.entry(name.to_string()).or_default();
-    let key = format!("{name}#{count}");
-    *count += 1;
-    key
 }
 
 /// The function `node` of `source` printed with each of `numbers` as `0.0`.

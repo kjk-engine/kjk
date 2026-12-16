@@ -24,7 +24,7 @@ use wesl::syntax::{
 };
 use wgsl_parse::SyntaxNode;
 
-use crate::Shader;
+use crate::{Shader, SourceHook};
 
 /// The declarations of one module's source.
 pub(crate) struct ModuleDeclarations {
@@ -37,10 +37,14 @@ pub(crate) struct ModuleDeclarations {
 }
 
 impl ModuleDeclarations {
-    /// Parses the WESL source of the module `module`. In a look-dev build
-    /// the numbers of its armed functions are masked (`lookdev::arm`), so
-    /// that an edit of those numbers alone changes no declaration.
-    pub(crate) fn parse_in(source: &str, module: Option<&str>) -> Option<Self> {
+    /// Parses the WESL source of the module `module`. With a hook, each
+    /// function is compared by the text the hook gives for it
+    /// (`SourceHook::compared`).
+    pub(crate) fn parse_in(
+        source: &str,
+        module: Option<&str>,
+        hook: Option<&dyn SourceHook>,
+    ) -> Option<Self> {
         let unit: TranslationUnit = source.parse().ok()?;
         let mut declarations = Self {
             named: HashMap::default(),
@@ -55,6 +59,7 @@ impl ModuleDeclarations {
         let mut place = Place {
             source,
             module,
+            hook,
             functions: HashMap::default(),
         };
         for declaration in &unit.global_declarations {
@@ -126,42 +131,31 @@ impl ModuleDeclarations {
     }
 }
 
-/// Where a declaration of a module stands, for the look-dev masking of an
-/// armed function's numbers.
+/// Where a declaration of a module stands, for the text the hook compares
+/// a function by.
 struct Place<'a> {
-    #[cfg_attr(
-        not(any(feature = "lookdev", test)),
-        expect(dead_code, reason = "read by the look-dev masking")
-    )]
     source: &'a str,
-    #[cfg_attr(
-        not(any(feature = "lookdev", test)),
-        expect(dead_code, reason = "read by the look-dev masking")
-    )]
     module: Option<&'a str>,
-    /// How many functions of each name came before, for their keys.
-    #[cfg_attr(
-        not(any(feature = "lookdev", test)),
-        expect(dead_code, reason = "read by the look-dev masking")
-    )]
+    hook: Option<&'a dyn SourceHook>,
+    /// How many functions of each name came before.
     functions: HashMap<String, usize>,
 }
 
 impl Place<'_> {
-    /// The text a function is compared by when it is armed: its own, with
-    /// its numbers masked.
-    #[cfg(any(feature = "lookdev", test))]
+    /// The text the hook compares a function by, when it gives one.
     fn compared(&mut self, declaration: &GlobalDeclarationNode) -> Option<String> {
+        let hook = self.hook?;
+        let module = self.module?;
         let GlobalDeclaration::Function(function) = declaration.node() else {
             return None;
         };
-        let key = crate::lookdev::key_of(&function.ident.name(), &mut self.functions);
-        crate::lookdev::compared(self.source, self.module?, &key, declaration)
-    }
-
-    #[cfg(not(any(feature = "lookdev", test)))]
-    fn compared(&mut self, _declaration: &GlobalDeclarationNode) -> Option<String> {
-        None
+        let count = self
+            .functions
+            .entry(function.ident.name().to_string())
+            .or_default();
+        let earlier = *count;
+        *count += 1;
+        hook.compared(module, self.source, declaration, earlier)
     }
 }
 
@@ -269,10 +263,12 @@ mod tests {
     use bevy_asset::{AssetId, uuid::Uuid};
 
     fn cache() -> ShaderCache<String, ()> {
-        ShaderCache::new((), |_, source, _| match source {
+        let mut cache = ShaderCache::new((), |_, source, _| match source {
             ShaderCacheSource::Wgsl(wgsl) => Ok(wgsl),
             ShaderCacheSource::SpirV(_) => panic!("the test shaders are WESL"),
-        })
+        });
+        cache.set_source_hook(alloc::sync::Arc::new(crate::lookdev::Hook));
+        cache
     }
 
     fn id(n: u128) -> AssetId<Shader> {
