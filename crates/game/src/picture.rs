@@ -20,8 +20,7 @@ use bevy::window::PrimaryWindow;
 use console::{CaptureTarget, GameClock, Pictures};
 
 use crate::lifecycle_view::PictureWait;
-use crate::pipelines::Compiled;
-use crate::warmup::Warmup;
+use crate::pipelines::{Compiled, WarmingUp};
 
 /// Ready frames in a row before a picture is taken. On 402dxn at 1920x1080,
 /// in two headless Studios that each filmed the 60 frames after a camera
@@ -78,7 +77,7 @@ fn take(
     mut pictures: ResMut<Pictures>,
     target: Option<Res<CaptureTarget>>,
     window: Query<(), With<PrimaryWindow>>,
-    (warmup, compiled): (Option<Res<Warmup>>, Option<Res<Compiled>>),
+    (warmup, compiled): (Option<Res<WarmingUp>>, Option<Res<Compiled>>),
     mut images: ResMut<Assets<Image>>,
     clock: Res<GameClock>,
     mut waiting: Local<Waiting>,
