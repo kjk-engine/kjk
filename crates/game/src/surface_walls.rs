@@ -357,6 +357,7 @@ impl Materials {
 }
 
 /// The rock an area draws: its material and its pictures.
+#[derive(Clone)]
 pub struct AreaWalls {
     pub rock: Rock,
     /// Whether the rock has its large picture (the second surface).
@@ -365,7 +366,8 @@ pub struct AreaWalls {
     pub moss_layer: Option<u32>,
     /// Which surface the soil is, when the rock has it.
     pub soil_layer: Option<u32>,
-    pub surfaces: Surfaces,
+    /// Shared, so new shapes or numbers (`redo`) keep the pictures.
+    pub surfaces: Arc<Surfaces>,
     /// The walls' shapes from the area's bake (`wall_bake`), when the rock
     /// asks for shaping. The scene loader fills it in.
     pub shapes: Option<std::sync::Arc<crate::wall_bake::WallShapes>>,
@@ -452,13 +454,13 @@ impl AreaWalls {
             has_macro: macro_layer.is_some(),
             moss_layer,
             soil_layer,
-            surfaces: Surfaces {
+            surfaces: Arc::new(Surfaces {
                 size,
                 mips,
                 layers,
                 colour,
                 pbr,
-            },
+            }),
             shapes: None,
         }))
     }
@@ -518,13 +520,13 @@ fn update_walls(
     view: Res<GroundView>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
-    mut uploaded: Local<crate::ground::Uploaded<AreaWalls>>,
+    mut uploaded: Local<crate::ground::Uploaded<Surfaces>>,
 ) {
     if !(scene.is_changed() || view.is_changed()) {
         return;
     }
     let walls: Option<&Arc<AreaWalls>> = scene.0.walls.as_ref();
-    if scene.is_changed() && uploaded.renew(walls) {
+    if scene.is_changed() && uploaded.renew(walls.map(|w| &w.surfaces)) {
         let colour = walls.map_or_else(crate::ground::empty_surfaces, |w| {
             w.surfaces.image(&w.surfaces.colour)
         });

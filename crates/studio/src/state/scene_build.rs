@@ -1216,7 +1216,7 @@ pub(crate) fn forward_redos(
         redos.ask(kind);
     }
     if redos.is_changed() || state.redos.0.is_null() {
-        let counts = [kjk_game::redo::RedoKind::Scene]
+        let counts = kjk_game::redo::KINDS
             .into_iter()
             .map(|kind| (kind, redos.asked(kind)))
             .collect();
