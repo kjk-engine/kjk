@@ -24,7 +24,7 @@
 //! lamp = false
 //! ```
 //!
-//! The fields are those that `game::fitted_lights` reads.
+//! The fields are those that `game_render::fitted_lights` reads.
 
 use serde::{Deserialize, Serialize};
 

@@ -7,8 +7,8 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::probes::Probes;
 use crate::relay_peer::{
-    CandidateKind, PeerCrypto, RelayEngine, Role, RouteKind, decode_hex32, encode_hex32,
-    is_valid_candidate_addr,
+    CandidateKind, PeerCrypto, RelayEngine, Role, RouteKind, STUN_REFRESH_US, decode_hex32,
+    encode_hex32, is_valid_candidate_addr,
 };
 use crate::stun;
 use crate::{NetTime, Peer};
@@ -181,7 +181,7 @@ pub fn probes() -> Probes {
         0,
         [0x31u8; 32],
         [0x91u8; 32],
-        Some(stun_addr),
+        vec![stun_addr],
     );
     let mut guest = RelayEngine::new(
         Role::Guest,
@@ -189,7 +189,7 @@ pub fn probes() -> Probes {
         1,
         [0x42u8; 32],
         [0x92u8; 32],
-        Some(stun_addr),
+        vec![stun_addr],
     );
 
     let mut t = NetTime(0);
@@ -206,7 +206,7 @@ pub fn probes() -> Probes {
         host.on_udp(t, to, &real);
         probes.check(
             "relay: ignores spoofed STUN response from non-STUN IP",
-            "only accepts BINDING_SUCCESS from configured stun_server",
+            "only accepts BINDING_SUCCESS from a configured STUN server",
             ignored_spoof && host.status().srflx == Some(host_addr),
             format!(
                 "ignored_spoof={ignored_spoof} srflx={:?}",
@@ -357,5 +357,142 @@ pub fn probes() -> Probes {
         ),
     );
 
+    stun_servers_and_refresh(&mut probes);
+
     probes
+}
+
+/// Every control datagram the engine has queued.
+fn drain(engine: &mut RelayEngine) -> Vec<(SocketAddr, Vec<u8>)> {
+    std::iter::from_fn(|| engine.poll_udp_out()).collect()
+}
+
+/// Feeds `engine` a STUN answer from `from` to `request`, mapped to `mapped`.
+fn answer_stun(
+    engine: &mut RelayEngine,
+    now: NetTime,
+    from: SocketAddr,
+    request: &[u8],
+    mapped: SocketAddr,
+) {
+    let req = stun::decode_message(request).expect("stun request");
+    engine.on_udp(now, from, &stun::encode_binding_success(req.tx_id, mapped));
+}
+
+/// 6. Two STUN servers with a `tx_id` each, the host's 20 second refresh, a
+///    changed public address, and a failed refresh that keeps the old address.
+fn stun_servers_and_refresh(probes: &mut Probes) {
+    let server_a: SocketAddr = "198.51.100.99:3478".parse().expect("addr");
+    let server_b: SocketAddr = "192.0.2.53:19302".parse().expect("addr");
+    let first: SocketAddr = "203.0.113.10:50001".parse().expect("addr");
+    let rebound: SocketAddr = "203.0.113.10:50077".parse().expect("addr");
+    let engine = |role| {
+        RelayEngine::new(
+            role,
+            "K7P-4MX".into(),
+            1,
+            [0x51u8; 32],
+            [0x93u8; 32],
+            vec![server_a, server_b],
+        )
+    };
+    let mut host = engine(Role::Host);
+    let mut guest = engine(Role::Guest);
+    let t0 = NetTime(0);
+    host.start_gather(t0);
+    guest.start_gather(t0);
+
+    let gather = drain(&mut host);
+    let to = |requests: &[(SocketAddr, Vec<u8>)], server| {
+        requests
+            .iter()
+            .find(|(addr, _)| *addr == server)
+            .map(|(_, pkt)| pkt.clone())
+    };
+    let (Some(req_a), Some(req_b)) = (to(&gather, server_a), to(&gather, server_b)) else {
+        probes.check(
+            "relay: two STUN servers, each with its own tx_id",
+            "the gather sends one Binding request to each STUN server",
+            false,
+            format!(
+                "requests={:?}",
+                gather.iter().map(|(a, _)| a).collect::<Vec<_>>()
+            ),
+        );
+        return;
+    };
+    let tx_a = stun::decode_message(&req_a).map(|m| m.tx_id);
+    let tx_b = stun::decode_message(&req_b).map(|m| m.tx_id);
+    // Server B answering with the tx_id sent to server A is ignored.
+    answer_stun(&mut host, t0, server_b, &req_a, first);
+    let crossed_ignored = host.status().srflx.is_none();
+    answer_stun(&mut host, t0, server_b, &req_b, first);
+    let first_change = host.take_srflx_change();
+    let change_taken = !host.take_srflx_change();
+    probes.check(
+        "relay: two STUN servers, each with its own tx_id",
+        "one request per server with different tx_ids, a crossed answer ignored, the first answer ends the gather",
+        gather.len() == 2
+            && tx_a.is_ok()
+            && tx_a != tx_b
+            && crossed_ignored
+            && host.status().srflx == Some(first)
+            && first_change
+            && change_taken
+            && host.gather_ready(t0),
+        format!(
+            "requests={} crossed_ignored={crossed_ignored} srflx={:?} first_change={first_change}",
+            gather.len(),
+            host.status().srflx
+        ),
+    );
+
+    let guest_gather = drain(&mut guest);
+    if let Some((from, pkt)) = guest_gather.first() {
+        answer_stun(&mut guest, t0, *from, pkt, first);
+    }
+
+    // The refresh asks only server B, which answered last, and reports a new
+    // public address. A guest never refreshes.
+    let deadline_has_refresh = host.next_deadline() == Some(t0.plus(STUN_REFRESH_US));
+    let t1 = t0.plus(STUN_REFRESH_US);
+    host.poll_timers(t1);
+    guest.poll_timers(t1);
+    let refresh = drain(&mut host);
+    let guest_quiet = drain(&mut guest).is_empty() && guest.next_deadline().is_none();
+    if let Some((_, pkt)) = refresh.first() {
+        answer_stun(&mut host, t1, server_b, pkt, rebound);
+    }
+    let rebound_seen = host.status().srflx == Some(rebound) && host.take_srflx_change();
+
+    // A refresh that nobody answers keeps the old address. The refresh after
+    // it asks both servers again.
+    let t2 = t1.plus(STUN_REFRESH_US);
+    host.poll_timers(t2);
+    let mut unanswered = drain(&mut host).len();
+    for step in 1..=3 {
+        host.poll_timers(t2.plus(step * 300_000));
+        unanswered += drain(&mut host).len();
+    }
+    let kept = host.status().srflx == Some(rebound) && !host.take_srflx_change();
+    let round_over = host.next_deadline() == Some(t2.plus(STUN_REFRESH_US));
+    host.poll_timers(t2.plus(STUN_REFRESH_US));
+    let retry_all = drain(&mut host).len();
+    probes.check(
+        "relay: host refreshes its public address every 20 seconds",
+        "a refresh to the server that answered last, a new address reported, a lost refresh keeps the address, then every server is asked",
+        deadline_has_refresh
+            && refresh.len() == 1
+            && refresh.first().map(|(addr, _)| *addr) == Some(server_b)
+            && guest_quiet
+            && rebound_seen
+            && unanswered == 3
+            && kept
+            && round_over
+            && retry_all == 2,
+        format!(
+            "deadline_has_refresh={deadline_has_refresh} refresh={:?} guest_quiet={guest_quiet} rebound_seen={rebound_seen} unanswered={unanswered} kept={kept} round_over={round_over} retry_all={retry_all}",
+            refresh.iter().map(|(a, _)| a).collect::<Vec<_>>()
+        ),
+    );
 }

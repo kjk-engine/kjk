@@ -54,7 +54,7 @@ use crate::ui_input::{Held, gather};
 use crate::ui_material::{UiMaterial, UiMaterialPlugin, UiParams};
 
 /// The screens' render layer: nothing else is on it.
-pub(crate) const LAYER: usize = 9;
+pub const LAYER: usize = 9;
 
 /// The open screens, what they draw with and what they show.
 #[derive(Resource)]
@@ -567,22 +567,24 @@ const REDRAWN: u8 = 3;
 /// leaves for play (`ui::motion`). No screen of the stack has this name.
 const PAGE_FADING: &str = "page_fading";
 
-pub struct UiViewPlugin {
+pub struct UiViewPlugin<H> {
     assets: std::sync::Mutex<Option<GuiAssets>>,
     pending: std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>,
     start: Option<&'static str>,
+    hub: std::marker::PhantomData<fn() -> H>,
 }
 
 #[derive(Resource)]
 struct PendingScreens(std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>);
 
-impl UiViewPlugin {
+impl<H> UiViewPlugin<H> {
     /// Screens drawn from `assets`, opening `start` first.
-    pub fn new(assets: Option<GuiAssets>, start: Option<&'static str>) -> UiViewPlugin {
+    pub fn new(assets: Option<GuiAssets>, start: Option<&'static str>) -> UiViewPlugin<H> {
         UiViewPlugin {
             assets: std::sync::Mutex::new(assets),
             pending: std::sync::Mutex::new(None),
             start,
+            hub: std::marker::PhantomData,
         }
     }
 
@@ -591,11 +593,12 @@ impl UiViewPlugin {
     pub fn pending(
         handle: std::thread::JoinHandle<Result<GuiAssets, String>>,
         start: Option<&'static str>,
-    ) -> UiViewPlugin {
+    ) -> UiViewPlugin<H> {
         UiViewPlugin {
             assets: std::sync::Mutex::new(None),
             pending: std::sync::Mutex::new(Some(handle)),
             start,
+            hub: std::marker::PhantomData,
         }
     }
 }
@@ -686,7 +689,7 @@ fn poll_screens(
     }
 }
 
-impl Plugin for UiViewPlugin {
+impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
     fn build(&self, app: &mut App) {
         let mut assets = self.assets.lock().expect("the UI's assets lock").take();
         let pending = self.pending.lock().expect("the UI's pending lock").take();
@@ -744,7 +747,7 @@ impl Plugin for UiViewPlugin {
         app.add_plugins((
             UiMaterialPlugin,
             UiCompositePlugin,
-            crate::gui_scene::GuiScenePlugin,
+            crate::gui_scene::GuiScenePlugin::<H>::default(),
             crate::graphics_guard::GraphicsGuardPlugin,
         ))
         .insert_resource(ui)
@@ -833,8 +836,8 @@ fn host_composite(
         Option<&RenderTarget>,
         Option<&UiComposite>,
         Has<CompositeHost>,
-        Has<crate::warmup::PrewarmCamera>,
-        Has<crate::warmup::MenuPrewarmCamera>,
+        Has<crate::pipelines::PrewarmCamera>,
+        Has<crate::pipelines::MenuPrewarmCamera>,
     )>,
     shown: Query<(&RenderLayers, &InheritedVisibility), With<Mesh3d>>,
 ) {
@@ -1411,7 +1414,7 @@ fn step(
     }
     let ui = &mut *ui;
     if let Some(target) = switch.captured.take() {
-        crate::runtime::set_campaign(ui, target);
+        crate::screens::set_campaign(ui, target);
         switch.active = Some(Transition::for_campaign(target));
     } else if let Some(active) = &mut switch.active {
         // Clamp dt so first-switch texture/mipmap upload cannot eat the whole
@@ -1499,7 +1502,7 @@ fn step(
                     switch.waiting = None;
                     switch.captured = None;
                     switch.active = None;
-                    crate::runtime::set_campaign(ui, campaign);
+                    crate::screens::set_campaign(ui, campaign);
                 }
             }
             other => intents.0.push(other),
@@ -2122,7 +2125,7 @@ fn sync_switch(
     if let Some(target) = switch.waiting {
         if drawn.camera.is_none() {
             switch.waiting = None;
-            crate::runtime::set_campaign(&mut ui, target);
+            crate::screens::set_campaign(&mut ui, target);
         } else if scenes.main_menu_ready(target) {
             switch.waiting = None;
             switch.captured = Some(target);
@@ -2176,7 +2179,7 @@ fn sync_campaign_mod_inputs(
 fn rest_screens(
     mut drawn: ResMut<Drawn>,
     mut cameras: Query<&mut Camera, (With<ScreensCamera>, Without<UiCamera>)>,
-    warmup: Option<Res<crate::warmup::Warmup>>,
+    warmup: Option<Res<crate::pipelines::WarmingUp>>,
 ) {
     let draws = drawn.fresh > 0 || drawn.live || warmup.is_some();
     drawn.fresh = drawn.fresh.saturating_sub(1);
@@ -2505,7 +2508,7 @@ fn rest_scene(
         &mut Camera,
         (
             crate::lifecycle_view::SceneCamera,
-            Without<crate::warmup::MenuPrewarmCamera>,
+            Without<crate::pipelines::MenuPrewarmCamera>,
         ),
     >,
     mut composites: Query<&mut crate::ui_composite::UiComposite>,

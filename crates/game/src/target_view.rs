@@ -961,7 +961,7 @@ pub(crate) fn project(
     (mut targeted, mut look_turn, mut glow): (
         ResMut<Targeted>,
         ResMut<LookTurn>,
-        ResMut<crate::target_glow::GlowTarget>,
+        ResMut<GlowTarget>,
     ),
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
     (scene, made, roots): (
@@ -1367,10 +1367,22 @@ const SEEN_SHARE: f32 = 0.8;
 /// back and forth across the edge therefore does not make the arrow flicker.
 const ARROW_BUFFER_DEGREES: f32 = 2.0;
 
+/// How long the target's glow (`target_glow`) takes to fade in, and to fade
+/// out (seconds).
+pub const GLOW_FADE_SECONDS: f32 = 0.25;
+
+/// What the glow is drawn round this frame, which `project` works out: the
+/// entity whose descendants are the target's meshes, and whether the target
+/// is hostile. `None` while the target has no glow: there is no target, its
+/// reticle is off, or the reticle keeps the games' look. The target glow
+/// (`target_glow`) draws it.
+#[derive(Resource, Default, Clone, Copy, PartialEq)]
+pub struct GlowTarget(pub Option<(Entity, bool)>);
+
 /// How long an enemy's Vanilla reticle takes to fade in, and the reticle of
 /// the target before to fade out (ms), as the target glow does
-/// (`target_glow::FADE_SECONDS`).
-const RETICLE_FADE_MS: f32 = crate::target_glow::FADE_SECONDS * 1000.0;
+/// (`GLOW_FADE_SECONDS`).
+const RETICLE_FADE_MS: f32 = GLOW_FADE_SECONDS * 1000.0;
 
 /// A point of the world a reticle is centred on and its width (the game's
 /// space, metres), as `reticle_on_screen` takes it.
@@ -1381,7 +1393,7 @@ type ReticleBody = ([f32; 3], f32);
 /// world it was on, and the reticle of the target before fading out on that
 /// point, with how much of it is left.
 #[derive(Default)]
-pub(crate) struct ReticleFade {
+pub struct ReticleFade {
     object: Option<u32>,
     shown: f32,
     last: Option<(ui::vm::TargetReticle, ReticleBody)>,
@@ -1443,7 +1455,7 @@ impl ReticleFade {
 
 /// What the off-screen arrow kept from the frame before (`offscreen_arrow`).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct ArrowState {
+pub struct ArrowState {
     /// The target the rest is about. A new target starts afresh.
     object: Option<u32>,
     /// The arrow showed.

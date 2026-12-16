@@ -1,4 +1,4 @@
-//! The Debug Mode character page's probes (`screens::debug_character`):
+//! The Debug Mode character page's probes (`kjk_game::screens::debug_character`):
 //! each row shows its name and value with KOTOR 2's arrows; a click on a
 //! row's minus arrow steps it down and elsewhere up; Left and Right step the
 //! row last pointed at; a fixed row has no arrows and sends nothing;

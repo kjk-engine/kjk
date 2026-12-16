@@ -892,7 +892,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Status:     fixed (owner policy on net feel, 2026-10-01)
 - Ours:       `game::shots` (the own bolts from the predictions, their
   handover to the host's copy, their end on a body or wall), drawn by
-  `game::combat_fx`; the sim is unchanged.
+  `game_effects::combat_fx`; the sim is unchanged.
 - Evidence:   the same scene before and after at
   80, 150 and 250 ms round trip, and the joined player's counts (own bolts
   drawn, handed over, met, unfired).
@@ -907,7 +907,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   key; the hand comes up late with them.
 - Expected:   the effect at the key, as the cast's animation is.
 - Status:     fixed (owner policy on net feel, 2026-10-01)
-- Ours:       `game::force_view`, from the own character's predictions
+- Ours:       `game_effects::force_view`, from the own character's predictions
   (`shots::OwnFire::own`); its effect on others stays the authority's.
 - Evidence:   push and lightning from the joined
   player's own view at 80, 150 and 250 ms round trip, and on main (none
@@ -1047,7 +1047,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   fire sound) is left out. The one sound plays at gain 1.4
   (`combat_fx::FIRE_GAIN`), as loud as JA's stack at 60 frames a second,
   at any frame rate.
-- Ours:       `game::combat_fx` (`flash`, `place_flashes`); shots found
+- Ours:       `game_effects::combat_fx` (`flash`, `place_flashes`); shots found
   by `shots::shots` (`game::shot_fx` draws the ends and beams)
 - Evidence:   the player's Bryar fired five times on the course, recorded at 60 and 120
   frames a second: `sound.asked` 15 fire sounds for 5
@@ -1076,7 +1076,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   level's traces are already at hand in the view, cost about a microsecond,
   and need no render readback. Bodies are not collided with.
 - Ours:       `asset_ja::fx` (`Spawned::collide`, `Path`), called by
-  `game::combat_fx` (`draw`, its impacts)
+  `game_effects::combat_fx` (`draw`, its impacts)
 - Evidence:   a `kjk combat duel --only blocks` bout (saber defence 0) drawn back from
   a low camera, the same moment before and after (the sparks gone
   under the floor before, lying and hopping on it after). Cost, the bout's 4 hits each forced to the heaviest blood
@@ -1107,7 +1107,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   to that aim and kept upright, the other hand under it at the foregrip,
   each shot kicking as its blaster does; with it put away the torso
   plays the legs' part. Where bolts fly and hit is the sim's, unchanged.
-- Ours:       `game::combat_fx` (`Path::launch`), `cast::Guns`,
+- Ours:       `game_effects::combat_fx` (`Path::launch`), `cast::Guns`,
   `cast::gun_aim`, `weapons::GunShape`, `asset_ja::rig::Aim`
 - Evidence:   hold fire from the side, before
   and after, at quarter speed;
@@ -1858,7 +1858,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   the burn stays whole for ten seconds and then goes at once.
 - Expected:   the burn fading out over its last second, as the glow does.
 - Status:     reproduced
-- Ours:       `game::saber_marks::Marks::draw`
+- Ours:       `game_effects::saber_marks::Marks::draw`
 
 ### Q-0305 — a room the VIS leaves out is not drawn, even in plain sight
 

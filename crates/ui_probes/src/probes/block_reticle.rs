@@ -1,4 +1,4 @@
-//! The arcs of targeted blocks (`screens::hud::block_arcs`). The aim arc
+//! The arcs of targeted blocks (`kjk_game::screens::hud::block_arcs`). The aim arc
 //! is 40 degrees long and 3 pixels thick. It sits at the direction of the
 //! last camera turn, white, and dim while the turn points at no side. The
 //! swing arc is 2 pixels thick and covers the swing's side, red until the

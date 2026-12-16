@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asset_odyssey::texture::TextureIr;
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use fmt_odyssey::mdl;
@@ -38,8 +39,9 @@ use crate::fx_model::{self, Drawing, Model, Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
-use crate::material::{GpuLight, LIGHT_COMBAT, fight_kind};
-use crate::scene::{ModelAssets, SceneContent, SceneRoot, Spawner, game_to_bevy};
+use crate::lights::{GpuLight, LIGHT_COMBAT, fight_kind};
+use crate::model_spawn::Batch;
+use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
 use crate::script_fx::Loaded;
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use crate::transforms::Transforms;
@@ -56,7 +58,7 @@ const COPIES: usize = 48;
 const SPARE: usize = 4;
 /// A bolt's clip in flight, a flash's, a mine's blast (`made::exploded`).
 const TRAVEL: &str = "travel01";
-pub(crate) const IMPACT: &str = "impact";
+pub const IMPACT: &str = "impact";
 pub(crate) const ACTIVATE: &str = "activate";
 /// How long a flash without its clip is kept (ms).
 const FLASH_MS: f64 = 2000.0;
@@ -223,9 +225,9 @@ pub struct BlasterShots {
 }
 
 /// The bolts' lights shown, in Bevy's space, as of this frame: candidates
-/// beside the scene's (`scene::pick_lights`).
+/// beside the scene's (`game_render::spawn::pick_lights`).
 #[derive(Resource, Default, PartialEq)]
-pub(crate) struct ShotLights(pub Vec<GpuLight>);
+pub struct ShotLights(pub Vec<GpuLight>);
 
 /// A model read: the model, its textures, and its light's colour as its
 /// `travel01` keys it (seconds, colour).
@@ -314,26 +316,32 @@ pub(crate) fn uninstall(world: &mut World) {
     }
 }
 
-pub struct BlasterViewPlugin;
+pub struct BlasterViewPlugin<H>(std::marker::PhantomData<fn() -> H>);
 
-impl Plugin for BlasterViewPlugin {
+impl<H> Default for BlasterViewPlugin<H> {
+    fn default() -> Self {
+        BlasterViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<H: crate::model_spawn::RenderHub> Plugin for BlasterViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.init_resource::<BlasterShots>()
             .init_resource::<ShotLights>()
             .add_systems(
                 PostUpdate,
-                (spawn, draw)
+                (spawn::<H>, draw::<H>)
                     .chain()
                     .run_if(resource_exists::<BlasterView>)
                     .run_if(resource_exists::<PresentedSnapshot>)
-                    .after(crate::combat_fx::FightDrawn)
+                    .after(crate::fight_effects::FightDrawn)
                     .before(bevy::asset::AssetEventSystems),
             )
             .add_systems(
                 PostUpdate,
                 forget
                     .run_if(not(resource_exists::<BlasterView>))
-                    .after(crate::combat_fx::FightDrawn),
+                    .after(crate::fight_effects::FightDrawn),
             );
     }
 }
@@ -417,7 +425,34 @@ fn feat_models(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
 
 /// Reads the models asked for and makes each one's copies.
 #[allow(clippy::too_many_arguments)]
-fn spawn(
+fn spawn<H: crate::model_spawn::RenderHub>(
+    view: ResMut<BlasterView>,
+    swap: Res<SceneSwap>,
+    scene: Res<SceneContent>,
+    shots_kotor: (
+        Res<BlasterShots>,
+        Option<Res<crate::weapon_sounds::WeaponSounds>>,
+    ),
+    roots: Query<Entity, With<SceneRoot>>,
+    mut models: StaticSystemParam<H::Models>,
+    hazes: ResMut<Assets<HeatHazeMaterial>>,
+    commands: Commands,
+) {
+    let models = <H::Models as crate::model_spawn::ModelsParam>::models(&mut models);
+    spawn_with(
+        view,
+        swap,
+        scene,
+        shots_kotor,
+        roots,
+        models,
+        hazes,
+        commands,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_with(
     mut view: ResMut<BlasterView>,
     swap: Res<SceneSwap>,
     scene: Res<SceneContent>,
@@ -426,7 +461,7 @@ fn spawn(
         Option<Res<crate::weapon_sounds::WeaponSounds>>,
     ),
     roots: Query<Entity, With<SceneRoot>>,
-    mut assets: ModelAssets,
+    models: &mut dyn crate::model_spawn::SpawnModels,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut commands: Commands,
 ) {
@@ -489,18 +524,14 @@ fn spawn(
         if more == 0 {
             continue;
         }
-        let (images, stores) = assets.split();
         let mut spawning = Spawning {
-            spawner: Spawner::sharing(
-                &read.textures,
+            spawner: models.spawner(
+                (&read.textures, Some(&scene.0.images)),
                 scene.0.area_light(),
-                images,
-                &scene.0.images,
+                Batch::default(),
             ),
-            stores,
             hazes: &mut hazes,
             textures: &read.textures,
-            area: scene.0.area_light(),
             lit: scene.0.lit,
             root,
             // Each batch's emitters seeded on from the copies before it.
@@ -601,13 +632,40 @@ fn pick(copies: &[Pooled], taken: &[bool], key: u64) -> Option<usize> {
 /// Shows what was asked for in the models' copies and draws them; their
 /// lights join the scene's.
 #[allow(clippy::too_many_arguments)]
-fn draw(
+fn draw<H: crate::model_spawn::RenderHub>(
+    view: ResMut<BlasterView>,
+    shots: ResMut<BlasterShots>,
+    presented: Res<PresentedSnapshot>,
+    guns_places: (Res<Guns>, Query<&GlobalTransform>),
+    cameras: Query<Entity, SceneCamera>,
+    posing: ParamSet<(Query<&mut Transform>, Drawing)>,
+    mut looks: StaticSystemParam<H::Looks>,
+    lights_facts: (ResMut<ShotLights>, ResMut<console::DumpFacts>),
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
+) {
+    let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
+    draw_with(
+        view,
+        shots,
+        presented,
+        guns_places,
+        cameras,
+        posing,
+        looks,
+        lights_facts,
+        lighting,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_with(
     mut view: ResMut<BlasterView>,
     mut shots: ResMut<BlasterShots>,
     presented: Res<PresentedSnapshot>,
     (guns, places): (Res<Guns>, Query<&GlobalTransform>),
     cameras: Query<Entity, SceneCamera>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
+    looks: &mut dyn crate::model_fx::FxLooks,
     (mut lights, mut facts): (ResMut<ShotLights>, ResMut<console::DumpFacts>),
     lighting: Option<Res<crate::rolloff::LightingMode>>,
 ) {
@@ -933,7 +991,7 @@ fn draw(
         if let Ok(mut visible) = drawing.visibility.get_mut(copy.root) {
             *visible = Visibility::Inherited;
         }
-        drawing.effects(copy, None, (now, dt), facing);
+        drawing.effects(&mut *looks, copy, None, (now, dt), facing);
         if let Some(Loaded::Ready(Some(read))) = models.get(&model) {
             lit.extend(light(
                 read,

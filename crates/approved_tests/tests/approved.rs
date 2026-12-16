@@ -586,7 +586,7 @@ fn bolt_hits() {
     probed("bolt hits", &kjk_game::bolt_hits::probes(), 16);
 }
 
-/// The burns bolts leave on bodies (`kjk_game::body_marks::probes`). A mark
+/// The burns bolts leave on bodies (`game_effects::body_marks::probes`). A mark
 /// keeps a triangle that crosses its depth window and drops one wholly in
 /// front of it. A lightsaber's mark on a curved strip keeps no triangle
 /// farther than its reach from the hit across the blade, and keeps a
@@ -611,10 +611,10 @@ fn bolt_burns() {
     #[cfg(not(feature = "rig"))]
     println!("bolt_burns skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("bolt burns", &kjk_game::body_marks::probes(), 11);
+    probed("bolt burns", &game_effects::body_marks::probes(), 11);
 }
 
-/// A bolt burn on armour (`kjk_game::body_marks::armour_probes`). The Sith
+/// A bolt burn on armour (`game_effects::body_marks::armour_probes`). The Sith
 /// trooper (`g_sithtroop01`) is loaded as the scene loads it and posed at
 /// rest, and a pistol's bolt strikes its chest from the front. The burn is
 /// made on at least one drawn mesh of its body model, never of its head, and
@@ -629,7 +629,7 @@ fn armour_burns() {
     #[cfg(feature = "rig")]
     probed(
         "armour burns",
-        &kjk_game::body_marks::armour_probes::probes(),
+        &game_effects::body_marks::armour_probes::probes(),
         1,
     );
 }
@@ -892,7 +892,7 @@ fn pazaak_watch_view() {
     probed("pazaak view", &kjk::probes::pazaak_watch(), 6);
 }
 
-/// The grass a K1 module's scene is drawn with (`kjk::probes::grass`):
+/// The grass a K1 module's scene is drawn with (`game_grass::probes`):
 /// Dantooine's courtyard (`danm14aa`) has patches with tufts, placed the
 /// same on a second build; the Endar Spire (`end_m01aa`) has none; an area
 /// naming a texture the install lacks keeps its grass but no patches. The
@@ -907,7 +907,7 @@ fn grass_in_scenes() {
     #[cfg(not(feature = "rig"))]
     println!("grass_in_scenes skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("grass in scenes", &kjk::probes::grass(), 3);
+    probed("grass in scenes", &game_grass::probes(), 3);
 }
 
 /// A danglymesh's spring and the area's wind (`kjk::probes::dangly`), as
@@ -2987,7 +2987,7 @@ fn area_music_waits_its_delay() {
 }
 
 /// A weapon's texture with alpha and no TXI is drawn solid
-/// (`kjk_game::material::weapon_surface`, `weapons_in_hand.look.solid`; a
+/// (`kjk_game::surface::weapon_surface`, `weapons_in_hand.look.solid`; a
 /// kjk choice, issue 171: High Quality Blasters' guns showed the world
 /// through them). A mod's 32-bit TGA takes its facts from a loose TXI
 /// alone; with none its alpha blends on anything but a weapon, and a TXI
@@ -3004,7 +3004,7 @@ fn weapon_alpha_without_txi_solid() {
         use asset_odyssey::texture::TextureIr;
         use fmt_odyssey::texture::Texture;
         use fmt_odyssey::txi::Txi;
-        use kjk_game::material::{Surface, is_weapon_model, surface, weapon_surface};
+        use kjk_game::surface::{Surface, is_weapon_model, surface, weapon_surface};
 
         // A 2×2 uncompressed 32-bit TGA, alpha 8 bits, its texels' alpha low.
         let mut tga = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 8];
@@ -3044,7 +3044,7 @@ fn weapon_alpha_without_txi_solid() {
 }
 
 /// A creature's body or head whose texture has alpha and no TXI is drawn
-/// solid in an area with no env map (`kjk_game::material::worn_surface`,
+/// solid in an area with no env map (`kjk_game::surface::worn_surface`,
 /// `creatures.look.solid`; a kjk choice: under TAA the world showed
 /// through Bastila's shoulders in the Taris Sith base, which names no env
 /// map). Any other model keeps blending by its alpha, and so do a mesh with
@@ -3064,7 +3064,7 @@ fn creature_alpha_without_envmap_solid() {
         use fmt_odyssey::dxt;
         use fmt_odyssey::texture::Texture;
         use fmt_odyssey::txi::Txi;
-        use kjk_game::material::{Surface, surface, worn_surface};
+        use kjk_game::surface::{Surface, surface, worn_surface};
 
         // A 2×2 uncompressed 32-bit TGA, alpha 8 bits, its texels' alpha low.
         let mut tga = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 8];
@@ -3134,7 +3134,7 @@ fn creature_alpha_without_envmap_solid() {
 }
 
 /// A punch-through texture (TXI `blending punchthrough`) is cut out, not
-/// blended (`kjk_game::material::Surface::Cutout`): each texel is solid or,
+/// blended (`kjk_game::surface::Surface::Cutout`): each texel is solid or,
 /// at alpha 0, gone, as KOTOR's executable draws it with no blending and its
 /// alpha test `GL_GREATER 0`. The Kashyyyk Wookiees' fur is one, and
 /// blended, its faint edges hid parts of their bodies. A skinned mesh is cut
@@ -3151,7 +3151,7 @@ fn punch_through_cut_out() {
         use asset_odyssey::texture::TextureIr;
         use fmt_odyssey::texture::Texture;
         use fmt_odyssey::txi::Txi;
-        use kjk_game::material::{Surface, surface};
+        use kjk_game::surface::{Surface, surface};
 
         // A 2×2 uncompressed 32-bit TGA, alpha 8 bits, its texels' alpha low.
         let mut tga = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 8];
@@ -3180,7 +3180,7 @@ fn punch_through_cut_out() {
 }
 
 /// A room's mesh whose diffuse is `NULL` and that has no lightmap is drawn
-/// untextured (`kjk_game::material::mesh_drawn`), as KOTOR 2's executable
+/// untextured (`kjk_game::surface::mesh_drawn`), as KOTOR 2's executable
 /// draws it. The Ebon Hawk's rooms lie over such a plane. Without it, the
 /// hyperspace sky showed blue through the seams of the floor (issue 441).
 /// Such a mesh that casts shadows is not drawn: the Dantooine enclave's
@@ -3197,7 +3197,7 @@ fn untextured_mesh_drawn() {
     println!("untextured_mesh_drawn skipped: run with --features rig");
     #[cfg(feature = "rig")]
     {
-        use kjk_game::material::{Surface, mesh_drawn, surface};
+        use kjk_game::surface::{Surface, mesh_drawn, surface};
 
         // ((room, casts shadows), (diffuse named, loaded), (lightmap named,
         // loaded), drawn)
@@ -4012,7 +4012,7 @@ fn opaque_alpha_channel_is_no_alpha() {
     #[cfg(feature = "rig")]
     {
         use asset_odyssey::texture::TextureIr;
-        use kjk_game::material::{Surface, surface};
+        use kjk_game::surface::{Surface, surface};
         for (texture, drawn) in [
             (rgba(255), Surface::Opaque),
             (rgba(254), Surface::OpaqueAlpha),
@@ -4026,7 +4026,7 @@ fn opaque_alpha_channel_is_no_alpha() {
 }
 
 /// A lightmapped mesh is cut out by its diffuse's alpha, whatever its
-/// lightmap's (`kjk_game::material::surface`): High Quality Skyboxes II's
+/// lightmap's (`kjk_game::surface::surface`): High Quality Skyboxes II's
 /// Taris building cards (`m02aa_10b`, DXT5 over a lightmap with none) drew
 /// their hidden black field and the author's mark. A lightmap's own alpha
 /// counts only when no diffuse loaded, as before. Needs `--features rig`;
@@ -4039,7 +4039,7 @@ fn lightmapped_cut_out_by_diffuse() {
     #[cfg(feature = "rig")]
     {
         use asset_odyssey::texture::TextureFacts;
-        use kjk_game::material::{Surface, surface};
+        use kjk_game::surface::{Surface, surface};
 
         let with_alpha = TextureFacts {
             alpha: true,
@@ -4064,7 +4064,7 @@ fn lightmapped_cut_out_by_diffuse() {
 }
 
 /// A texture whose TXI says `wateralpha` below 1 and names a bump map and an
-/// env map is drawn as water (`kjk_game::material::water`), blended,
+/// env map is drawn as water (`kjk_game::surface::water`), blended,
 /// whatever its own alpha and the mesh's. The TXI of Dantooine's river
 /// (`dan_water03n`, a DXT1 without alpha) is the example. Without
 /// `wateralpha`, or with it at 1, the texture is drawn as before. Needs
@@ -4078,7 +4078,7 @@ fn water_textures_drawn_as_water() {
     {
         use asset_odyssey::texture::TextureFacts;
         use fmt_odyssey::txi::Txi;
-        use kjk_game::material::{Surface, surface, water};
+        use kjk_game::surface::{Surface, surface, water};
 
         let river = "wateralpha 0.75\nbumpyshinytexture CM_dskN\nbumpmaptexture DAN_water03Nb\n";
         for (txi, expected, drawn) in [
@@ -8643,6 +8643,13 @@ fn net_checks(probes: net::probes::Probes) -> Vec<(String, Result<String, String
 /// 2026-12-05 for https://github.com/kjk-engine/kjk/issues/1054 and
 /// approved by David on 2026-12-05. An action made after the host abandons
 /// an install, as it does when the module fails to load, reaches the host.
+/// Four checks were proposed on 2026-12-16 for joins by code, and wait on
+/// the owner's approval. "handshake: refusal timeout after a longer wait":
+/// a client told to wait 20 seconds gives up after 20 seconds.
+/// "handshake: an expired cookie is asked for again": a client whose Connects
+/// were lost asks for a new cookie after 5 seconds and is accepted with it.
+/// "relay: two STUN servers, each with its own tx_id" and "relay: host
+/// refreshes its public address every 20 seconds" cover the STUN changes.
 #[test]
 fn net_core() {
     approved_tests::init_stage_plugins();
@@ -10877,9 +10884,23 @@ fn prepass_readers_declared() {
             }
         }
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../game/src");
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut roots: Vec<std::path::PathBuf> = std::fs::read_dir(&crates)
+        .expect("the crates folder")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == "game" || name.starts_with("game_"))
+        })
+        .map(|path| path.join("src"))
+        .filter(|src| src.is_dir())
+        .collect();
+    roots.sort();
     let mut files = Vec::new();
-    walk(&root, &mut files);
+    for root in &roots {
+        walk(root, &mut files);
+    }
     let mut readers: Vec<String> = files
         .iter()
         .filter(|path| {
@@ -10889,7 +10910,10 @@ fn prepass_readers_declared() {
                 .any(|code| PREPASS_READS.iter().any(|read| code.contains(read)))
         })
         .map(|path| {
-            let relative = path.strip_prefix(&root).expect("under the sources");
+            let relative = roots
+                .iter()
+                .find_map(|root| path.strip_prefix(root).ok())
+                .expect("under the sources");
             relative.to_string_lossy().replace('\\', "/")
         })
         .collect();
@@ -10899,7 +10923,7 @@ fn prepass_readers_declared() {
         .map(|(file, _)| file.to_string())
         .collect();
     listed.sort();
-    assert!(files.len() > 100, "the game's sources found at {root:?}");
+    assert!(files.len() > 100, "the game's sources found at {roots:?}");
     assert_eq!(
         readers, listed,
         "the files reading a prepass's texture, against PREPASS_READERS"
@@ -14052,28 +14076,52 @@ fn saber_combat_overhaul() {
     );
 }
 
-/// Every `.wesl` file of the game is listed in `shader_checks::SHADERS`, so
-/// the shader bounds probes (`kjk sim probes`, "shader bounds") read it and
-/// its buffer reads can be listed in `CLAMPED`. The weather and fog shaders
-/// were once left out.
+/// Every `.wesl` file of the game is listed in `shader_checks::SHADERS`, and
+/// every `.wesl` file of the rendering hub is a `system_shader!` of one of
+/// its Rust files or a module of the main shader
+/// (`main_shader::MODULES`), so the shader bounds probes (`kjk sim probes`,
+/// "shader bounds" and "system shaders") read it and its buffer reads can be
+/// listed as clamped. The weather and fog shaders were once left out.
 ///
-/// Proposed 2026-12-13, awaiting approval.
+/// Proposed 2026-12-13, awaiting approval. The rendering hub's folder was
+/// added on 2026-12-16, when its shaders left the game crate.
 #[test]
 fn every_shader_listed_for_the_bounds_checks() {
     approved_tests::init_stage_plugins();
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../game/src");
-    let checks = std::fs::read_to_string(src.join("shader_checks.rs")).expect("shader_checks.rs");
-    let mut missing: Vec<String> = std::fs::read_dir(&src)
-        .expect("the game's sources")
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let shaders_in = |dir: &str| -> Vec<String> {
+        std::fs::read_dir(crates.join(dir))
+            .expect("a crate's sources")
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".wesl"))
+            .collect()
+    };
+    let checks = std::fs::read_to_string(crates.join("game/src/shader_checks.rs"))
+        .expect("shader_checks.rs");
+    // The hub's Rust files, without white space, as rustfmt may break a
+    // `system_shader!` call.
+    let hub: String = std::fs::read_dir(crates.join("game_render/src"))
+        .expect("game_render's sources")
         .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".wesl"))
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".rs"))
+        .map(|entry| std::fs::read_to_string(entry.path()).expect("a Rust file of game_render"))
+        .collect::<String>()
+        .split_whitespace()
+        .collect();
+    let mut missing: Vec<String> = shaders_in("game/src")
+        .into_iter()
         .filter(|name| !checks.contains(&format!("include_str!(\"{name}\")")))
+        .chain(shaders_in("game_render/src").into_iter().filter(|name| {
+            !hub.contains(&format!("system_shader!(checked_by_build_script\"{name}\""))
+                && !hub.contains(&format!("system_shader!(\"{name}\""))
+                && !main_shader::MODULES.contains(&name.as_str())
+        }))
         .collect();
     missing.sort();
     assert!(
         missing.is_empty(),
-        "not in shader_checks::SHADERS: {missing:?}"
+        "not in shader_checks::SHADERS or a system_shader! of game_render: {missing:?}"
     );
 }
 

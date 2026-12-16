@@ -82,7 +82,7 @@ const PIPELINE_LIMIT: Duration = Duration::from_secs(300);
 /// The fewest frames after start-up before the first job.
 const WARM_FRAMES: u32 = 240;
 
-pub(crate) struct PerfServerPlugin;
+pub struct PerfServerPlugin;
 
 impl Plugin for PerfServerPlugin {
     fn build(&self, app: &mut App) {
@@ -1004,7 +1004,7 @@ impl Reach<'_> {
     fn module(&self) -> Option<String> {
         self.scene
             .as_ref()
-            .map(|scene| crate::warmup::module_of(&scene.0.name))
+            .map(|scene| crate::pipelines::module_of(&scene.0.name))
     }
 
     fn graphics_options(&self) -> BTreeMap<String, String> {

@@ -43,7 +43,7 @@ fn table(open: bool, change: PartyChange) -> ViewModel {
     }
 }
 
-/// The talk-table lines of the screen's message boxes (`screens::party`):
+/// The talk-table lines of the screen's message boxes (`kjk_game::screens::party`):
 /// one forced in must stay, Back refused, and KOTOR 2's "You are unable to
 /// change your party at this time."
 const MUST_STAY: u32 = 42406;

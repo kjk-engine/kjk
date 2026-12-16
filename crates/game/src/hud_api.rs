@@ -173,10 +173,10 @@ pub use crate::cast::{
     BodyHeads, BodyHeights, BodyRoots, Guns, HEAD_M, me, sheet, weapon, worn_sheet,
 };
 pub use crate::character::described_row;
-pub use crate::combat_fx::{FightDrawn, gun_muzzle};
 pub use crate::dangly::SWAY;
 #[cfg(feature = "probes")]
 pub use crate::discover;
+pub use crate::fight_effects::{FightDrawn, gun_muzzle};
 pub use crate::first_person::{Eyes, FLASH_SCALE};
 pub use crate::fp_hands::{pistol_grip, set_pistol_grip};
 #[cfg(feature = "probes")]
@@ -199,10 +199,6 @@ pub use crate::scripted_input::ScriptedPlayInput;
 pub use crate::settings::KeyMap;
 pub use crate::settings::{
     Action as KeyAction, Applied as SettingsApplied, BAR, DuelOptions, MouseFeel, PAD_BAR,
-};
-pub use crate::shell::{
-    Bodies as ShellBodies, PUSH_M as SHELL_PUSH_M, ShellMaterial, ShellMeshes, ShellParams,
-    follow as follow_shells,
 };
 pub use crate::shots::{OwnFire, ReticleInput};
 #[cfg(feature = "probes")]

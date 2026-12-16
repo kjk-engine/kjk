@@ -48,9 +48,9 @@ use sim::combat::saber::{Kit, Move, blades};
 use sim::{EntityState, Instances, Level, Seat, SimId, Snapshot};
 
 use crate::cast;
-use crate::combat_fx::{Added, Burst, Bursts, FightDrawn};
+use crate::fight_effects::wall_marks::{Cut, Cuts};
+use crate::fight_effects::{Added, Burst, Bursts, FightDrawn};
 use crate::lifecycle_view::SceneCamera;
-use crate::saber_marks::{Cut, Cuts};
 use crate::scene::DrawnBlades;
 use crate::script_fx::Shake;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
@@ -380,7 +380,7 @@ fn sound(
     let eye = cameras
         .iter()
         .next()
-        .map(|(camera, _)| crate::scene_fx::eye_of(camera).eye);
+        .map(|(camera, _)| crate::scene_camera::eye_of(camera).eye);
     if let (Some((at, from, look)), Some((camera, projection))) =
         (blades.flash, cameras.iter().next())
     {
@@ -466,7 +466,7 @@ fn flare(
         return None;
     }
     let to_game = crate::scene::game_to_bevy().inverse();
-    let eye = crate::scene_fx::eye_of(camera).eye;
+    let eye = crate::scene_camera::eye_of(camera).eye;
     let forward = to_game * camera.forward().as_vec3();
     let away = at - eye;
     if away.dot(forward) < 0.2 {
@@ -684,7 +684,7 @@ fn changes(
 
 /// Each lit blade of `entity` (one of `objects`' snapshot) at `ms` (units):
 /// hilt and tip.
-pub(crate) fn blade_segments(
+pub fn blade_segments(
     entity: &EntityState,
     (objects, ms): (&Instances, u64),
     level: &Level,

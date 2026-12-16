@@ -149,6 +149,9 @@ pub struct ClientConfig {
     /// Client-only mod display IDs sent over the reliable stream after join
     /// so the host's lobby can display them without inflating `Connect`.
     pub client_mod_names: Vec<String>,
+    /// How long each handshake waits for the host before it gives up
+    /// (`handshake::GIVE_UP_US` by default). A join by code waits longer.
+    pub give_up_us: u64,
 }
 
 impl Default for ClientConfig {
@@ -166,6 +169,7 @@ impl Default for ClientConfig {
             rebuild_beside: false,
             rules: Arc::new(sim::RuleBook::defaults()),
             client_mod_names: Vec::new(),
+            give_up_us: handshake::GIVE_UP_US,
         }
     }
 }
@@ -680,18 +684,14 @@ impl Client {
         now: NetTime,
         config: ClientConfig,
     ) -> Result<Client, WireError> {
-        let key = config.key;
+        let mut handshake =
+            handshake::Client::new(now, server, nonce, credentials.clone(), config.key)?;
+        handshake.give_up_after(config.give_up_us);
         Ok(Client {
             config,
             server,
             token: credentials.reconnect,
-            state: State::Joining(Box::new(handshake::Client::new(
-                now,
-                server,
-                nonce,
-                credentials.clone(),
-                key,
-            )?)),
+            state: State::Joining(Box::new(handshake)),
             credentials,
             nonce,
             rejoin: None,
@@ -920,6 +920,9 @@ impl Client {
         };
         match handshake::Client::new(now, self.server, self.nonce, credentials, self.config.key) {
             Ok(mut handshake) => {
+                // A rejoin attempt never waits past the end of the rejoin
+                // time, even with the longer wait of a join by code.
+                handshake.give_up_after(self.config.give_up_us.min(until.since(now)));
                 if pause {
                     handshake.pause(now);
                 }

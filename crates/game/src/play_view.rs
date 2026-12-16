@@ -49,7 +49,7 @@ use crate::blade_fx::ClashShake;
 use crate::cast::{
     self, BodyHeads, BodyHeights, BodyRig, BodyRoots, Cast, Guns, Hitboxes, Own, Rig,
 };
-use crate::combat_fx::{Contact, Contacts};
+use crate::fight_effects::{Contact, Contacts};
 use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
 use crate::lifecycle_view::SceneCamera;
@@ -165,7 +165,13 @@ pub struct PlayViewSetup {
 }
 
 /// Its systems; a session comes in with `install`.
-pub struct PlayViewPlugin;
+pub struct PlayViewPlugin<H>(std::marker::PhantomData<fn() -> H>);
+
+impl<H> Default for PlayViewPlugin<H> {
+    fn default() -> Self {
+        PlayViewPlugin(std::marker::PhantomData)
+    }
+}
 
 /// JA's third-person camera (units, degrees). It keeps the aim point it
 /// chases and the place it chases (`location`). The camera is shown at that
@@ -676,7 +682,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 
 #[derive(Resource)]
 pub struct View {
-    pub(crate) cast: Cast,
+    pub cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
     /// Recent snapshots, oldest first, and the last one followed.
@@ -969,8 +975,14 @@ const TRACED: [&str; 11] = [
     "rforearm_g",
 ];
 
-impl Plugin for PlayViewPlugin {
+/// In an app that has the play view (`PlayViewPlugin`), whatever its
+/// rendering hub. A rendering system reads it to add its effects of play.
+#[derive(Resource)]
+pub struct PlayViewAdded;
+
+impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
     fn build(&self, app: &mut App) {
+        app.insert_resource(PlayViewAdded);
         app.add_plugins(crate::loose_parts::LoosePartsPlugin);
         // Empty until a session is installed; the sounds read them meanwhile.
         app.init_resource::<Guns>()
@@ -980,15 +992,10 @@ impl Plugin for PlayViewPlugin {
             .init_resource::<BodyHeights>()
             .init_resource::<BodyHeads>()
             .init_resource::<crate::made::MineDomes>()
-            .init_resource::<crate::stealth_view::Cloaks>()
-            .init_resource::<crate::holo_view::Holograms>()
             .init_resource::<crate::going_view::Fading>()
             .init_resource::<Cues>()
-            .init_resource::<crate::severing::Cuts>()
-            .init_resource::<crate::severing::Smoulders>()
-            .init_resource::<crate::severing::ReboundWeapons>()
-            .init_resource::<crate::sever_fx::SeverFx>()
-            .init_resource::<crate::sever_fx::DismemberPunch>()
+            .init_resource::<crate::dismemberment::Cuts>()
+            .init_resource::<crate::dismemberment::DismemberPunch>()
             .init_resource::<OwnBody>()
             .init_resource::<ShotTaken>()
             .init_resource::<OwnRemote>()
@@ -1000,15 +1007,9 @@ impl Plugin for PlayViewPlugin {
             .add_systems(Update, stance_picks.run_if(resource_exists::<View>))
             .add_systems(
                 PostUpdate,
-                (
-                    first_person::unseen_layers
-                        .after(Drawn)
-                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-                    first_person::near_cut_tags
-                        .after(Drawn)
-                        .before(crate::motion_proxy::ProxiesSynced)
-                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-                ),
+                first_person::unseen_layers
+                    .after(Drawn)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             )
             .add_systems(
                 PostUpdate,
@@ -1025,44 +1026,23 @@ impl Plugin for PlayViewPlugin {
             )
             .add_systems(
                 PostUpdate,
-                // Made creatures spawned before the view looks for them.
+                // Made creatures spawned before the view looks for them. The
+                // cuts are undone before and applied after
+                // (`severing::SeveringPlugin`).
                 (
-                    crate::severing::uncut,
-                    crate::armory::arm,
+                    crate::armory::arm::<H>,
                     crate::headgear::note_talks,
-                    crate::made::track,
-                    crate::wardrobe::dress,
+                    crate::made::track::<H>,
+                    crate::wardrobe::dress::<H>,
                     follow_keys,
                     view_keys,
                     draw.in_set(Drawn),
-                    crate::severing::apply.in_set(crate::severing::Severed),
                 )
                     .chain()
                     .run_if(resource_exists::<View>)
+                    .after(crate::dismemberment::CutsUndone)
                     .before(bevy::transform::TransformSystems::Propagate)
-                    // A cut's pieces drawn the frame its limb first flies:
-                    // their meshes known to the renderer this frame (the
-                    // whole mesh, stretched, shown meanwhile).
                     .before(bevy::asset::AssetEventSystems),
-            )
-            .add_systems(
-                PostUpdate,
-                // A mine's dome tinted, a stealthed character's look, a
-                // hologram's look and a body going faded once their meshes
-                // stand.
-                (
-                    crate::made::light_mines,
-                    crate::stealth_view::cloaks,
-                    crate::holo_view::draw,
-                    crate::going_view::fade,
-                )
-                    .run_if(resource_exists::<View>)
-                    .after(Drawn)
-                    .after(crate::severing::Severed),
-            )
-            .add_systems(
-                Update,
-                (crate::severing::cool, crate::sever_fx::ensure_audio_clips),
             )
             // A mine's blast, seen and heard as the sim tells of it.
             .add_systems(
@@ -1072,18 +1052,6 @@ impl Plugin for PlayViewPlugin {
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .run_if(resource_exists::<crate::made::Exploded>)
                     .run_if(resource_exists::<crate::ambience::HeardAt>),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    crate::severing::smoulder
-                        .run_if(resource_exists::<crate::sim_host::PresentedSnapshot>)
-                        .after(bevy::transform::TransformSystems::Propagate)
-                        .before(crate::combat_fx::FightDrawn),
-                    crate::sever_fx::step_and_draw
-                        .after(bevy::transform::TransformSystems::Propagate)
-                        .before(bevy::asset::AssetEventSystems),
-                ),
             )
             .add_systems(
                 PostUpdate,
@@ -1250,23 +1218,14 @@ pub(crate) fn uninstall(world: &mut World) {
     crate::blaster_view::uninstall(world);
     crate::video_effect::uninstall(world);
     crate::grenade_view::uninstall(world);
-    crate::sever_fx::uninstall(world);
+    crate::teardown::run(world, crate::teardown::Step::Cuts);
     crate::landing_fx::uninstall(world);
     crate::shot_fx::uninstall(world);
     crate::power_fx::uninstall(world);
     crate::blasts::Blasts::uninstall(world);
-    crate::remote_view::uninstall(world);
+    crate::teardown::run(world, crate::teardown::Step::Remote);
     crate::loose_parts::uninstall(world);
-
-    let pieces: Vec<Entity> = world
-        .query_filtered::<Entity, With<crate::severing::Piece>>()
-        .iter(world)
-        .collect();
-    for entity in pieces {
-        if let Ok(entity) = world.get_entity_mut(entity) {
-            entity.despawn();
-        }
-    }
+    crate::teardown::run(world, crate::teardown::Step::PlayEffects);
 
     if let Some(mut r) = world.get_resource_mut::<Guns>() {
         *r = Guns::default();
@@ -1286,22 +1245,7 @@ pub(crate) fn uninstall(world: &mut World) {
     if let Some(mut r) = world.get_resource_mut::<crate::made::MineDomes>() {
         *r = Default::default();
     }
-    if let Some(mut r) = world.get_resource_mut::<crate::stealth_view::Cloaks>() {
-        *r = Default::default();
-    }
-    if let Some(mut r) = world.get_resource_mut::<crate::holo_view::Holograms>() {
-        *r = Default::default();
-    }
     if let Some(mut r) = world.get_resource_mut::<crate::going_view::Fading>() {
-        *r = Default::default();
-    }
-    if let Some(mut r) = world.get_resource_mut::<crate::severing::Cuts>() {
-        *r = Default::default();
-    }
-    if let Some(mut r) = world.get_resource_mut::<crate::severing::Smoulders>() {
-        *r = Default::default();
-    }
-    if let Some(mut r) = world.get_resource_mut::<crate::severing::ReboundWeapons>() {
         *r = Default::default();
     }
     if let Some(mut r) = world.get_resource_mut::<OwnBody>() {
@@ -2677,14 +2621,14 @@ fn draw(
         Res<DumpDue>,
         ResMut<Cues>,
         (
-            ResMut<crate::severing::Cuts>,
-            ResMut<crate::sever_fx::DismemberPunch>,
+            ResMut<crate::dismemberment::Cuts>,
+            ResMut<crate::dismemberment::DismemberPunch>,
             Option<Res<crate::settings::DuelOptions>>,
         ),
         Option<ResMut<crate::script_fx::HookVisuals>>,
         (
-            Option<ResMut<crate::own_fx::BodyClips>>,
-            Option<ResMut<crate::own_fx::StagedModels>>,
+            Option<ResMut<crate::scene::BodyClips>>,
+            Option<ResMut<crate::scene::StagedModels>>,
             Option<ResMut<crate::ambience::PosedFeet>>,
             Option<ResMut<crate::ambience::ClipStepWalkers>>,
         ),
@@ -5620,7 +5564,7 @@ fn stage_stunts(
     ms: f64,
     scene: &crate::viewer::LoadedScene,
     transforms: &mut Query<&mut Transform>,
-    mut staged_models: Option<&mut crate::own_fx::StagedModels>,
+    mut staged_models: Option<&mut crate::scene::StagedModels>,
 ) -> Vec<(SimId, crate::clip_events::Heard)> {
     let mut heard = Vec::new();
     let Some(latest) = view.history.last() else {

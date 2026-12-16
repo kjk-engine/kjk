@@ -1,4 +1,4 @@
-//! The mark a landed blaster shot flashes (`screens::hud::hitmarker`):
+//! The mark a landed blaster shot flashes (`kjk_game::screens::hud::hitmarker`):
 //! four strokes, a kill's four more, shown for `MARK_SHOWN_MS`, fading.
 
 use super::{Check, check, expect};

@@ -30,7 +30,7 @@
 #   for an area whose sky shows two. An opening in a roof shines down with the
 #   light that falls on it from the sun and the sky. In a room under a roof
 #   it shines 8 times as strongly, and in a courtyard 4 times (`ROOF_GAIN`
-#   and `OPENING_GAIN` in `crates/launcher/src/detail_bake/gpu.rs`).
+#   and `OPENING_GAIN` in `crates/kjk/src/detail_bake/gpu.rs`).
 #   `skylights` names the meshes that send the
 #   sun's and the sky's light down into their room, by their node's name: a
 #   ceiling that the stored lightmaps treat as open. It sends the light

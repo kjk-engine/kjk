@@ -35,7 +35,7 @@
 //! - A humanoid with a gun out holds it up and aims it (`gun_aim`,
 //!   `asset_ja::rig::Aim`) while its torso plays the gun's ready or shot
 //!   animation: the barrel down its shots' way to where the bolt drawn from
-//!   the muzzle meets it (`combat_fx::CONVERGE`), upright, the other hand
+//!   the muzzle meets it (`fight_effects::CONVERGE`), upright, the other hand
 //!   under it, kicked by each shot. With its gun not readied (out of a
 //!   fight, `weapons::armed`) the torso plays the legs'
 //!   part instead of JA's ready pose, blending out quickly as it is drawn,
@@ -1029,7 +1029,7 @@ pub fn entity(snapshot: &Snapshot, id: SimId) -> Option<&EntityState> {
 /// (`Fighter::next_event`, which wraps). A count that went back gained
 /// none. That happens when a save is loaded in place: its fighters count
 /// on from the save's numbers, below what the view saw before the load.
-pub(crate) fn events_since(next_event: u16, seen: u16) -> u16 {
+pub fn events_since(next_event: u16, seen: u16) -> u16 {
     let fresh = next_event.wrapping_sub(seen);
     if fresh > u16::MAX / 2 { 0 } else { fresh }
 }
@@ -3780,7 +3780,7 @@ pub struct Cast {
     pub ragdolls: Ragdolls,
     /// Limbs cut off this frame, for the scene to part their bodies'
     /// meshes (`severing`): each body's nodes, its doll, the part.
-    pub cuts: Vec<crate::severing::Owed>,
+    pub cuts: Vec<crate::dismemberment::Owed>,
     /// The camera's player's eyes (game space, metres from its eye height
     /// over the origin) while it looks through them (`first_person`): its
     /// gun is held up before them.
@@ -3825,7 +3825,7 @@ pub struct Cast {
     talking_pinned: bool,
     /// The KOTOR clips each body posed plays this frame and how far into
     /// each (seconds), by its model: what keys its emitters and lights
-    /// (`own_fx::BodyClips`).
+    /// (`scene::BodyClips`).
     pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>,
     /// Posed `[left, right]` foot lifts (normalized by leg length) per living
     /// humanoid, used as fallback footsteps (`ambience::PosedFeet`) when a clip
@@ -7555,7 +7555,7 @@ fn gun_aim(
         });
         let target = sighted
             .filter(|_| eye.is_none() && blaster.is_some())
-            .unwrap_or(muzzle + forward * crate::combat_fx::CONVERGE);
+            .unwrap_or(muzzle + forward * crate::fight_effects::CONVERGE);
         // The way from the middle between a pair's two muzzles to the point
         // under a player's crosshair, seen from behind (`ease` below).
         let pair_way = sighted
@@ -7594,7 +7594,7 @@ fn gun_aim(
                 let [carry_ahead, carry_right, carry_up] = axes;
                 let hold =
                     eyes + fist + carry_ahead * ahead + carry_right * across - carry_up * down;
-                let target = hold + way * (crate::combat_fx::CONVERGE * UNIT);
+                let target = hold + way * (crate::fight_effects::CONVERGE * UNIT);
                 (target, Some(hold), to_model * stick, None)
             }
             (Some(eye), Some(kind)) => {
@@ -7653,7 +7653,7 @@ fn gun_aim(
                     ready,
                 );
                 let low = eyes + muzzle;
-                let far = crate::combat_fx::CONVERGE * UNIT;
+                let far = crate::fight_effects::CONVERGE * UNIT;
                 let low_at = low + (aim - muzzle).normalize_or(forward) * far;
                 let (sights, looked_at) = sights_held(
                     eyes,
@@ -8420,19 +8420,19 @@ fn before_eyes(
 /// - Each gun of a pair stands at `PAIR_SIGHTS`, to its own hand's side,
 ///   its rear end as far ahead of the eye as the table says.
 ///
-/// Every barrel aims at the point `combat_fx::CONVERGE` out along the view,
+/// Every barrel aims at the point `fight_effects::CONVERGE` out along the view,
 /// so a pair's two guns point in together at what the crosshair is on.
 /// Through the own eyes the sim fires a raised gun's bolt from the crosshair
 /// line (`sim::shot_muzzle`), which runs through the eye. The bolt drawn
 /// from the muzzle meets that line at the same point
-/// (`combat_fx::drawn_line`), so it flies along the barrel.
+/// (`fight_effects::drawn_line`), so it flies along the barrel.
 fn sights_held(
     eyes: Vec3,
     [forward, right, up]: [Vec3; 3],
     (side, pair, stocked): (Side, bool, bool),
     shape: &crate::weapons::GunShape,
 ) -> (Vec3, Vec3) {
-    let looked_at = eyes + forward * (crate::combat_fx::CONVERGE * UNIT);
+    let looked_at = eyes + forward * (crate::fight_effects::CONVERGE * UNIT);
     // How far the muzzle stands ahead of the gun's rear end.
     let rear = (shape.muzzle - shape.butt).dot(shape.barrel).max(0.0);
     if pair {
@@ -8508,11 +8508,11 @@ pub(crate) fn pistol_sights_out() -> Result<String, String> {
 /// - Its bolt leaves from where the sim fires a raised gun's shot through
 ///   the own eyes (`sim::shot_muzzle`), toward a point 30 m out on the
 ///   crosshair line. It is drawn leaving the gun's muzzle
-///   (`combat_fx::drawn_line`).
+///   (`fight_effects::drawn_line`).
 /// - As drawn, the bolt strays no more than 1 unit (2.5 cm) to either side
 ///   of the line the eye looks along. It never drops further below that
 ///   line than the muzzle stands, plus 1 unit. Out at twice
-///   `combat_fx::CONVERGE` it flies within 1 unit of the line.
+///   `fight_effects::CONVERGE` it flies within 1 unit of the line.
 /// - The same bolt fired from the hip's muzzle strays more than 2 units to
 ///   the right and drops 2 units further than the muzzle. So the probe can
 ///   tell the two apart.
@@ -8543,11 +8543,11 @@ pub(crate) fn bolt_along_sights() -> Result<String, String> {
         let base = Vec3::from_array(base);
         let velocity = (far - base).normalize_or(forward) * speed;
         let launch = muzzle - base;
-        let end_ms = 2.0 * crate::combat_fx::CONVERGE / speed * 1000.0;
+        let end_ms = 2.0 * crate::fight_effects::CONVERGE / speed * 1000.0;
         let (mut side, mut below, mut last) = (0.0f32, 0.0f32, 0.0f32);
         for step in 0..=400 {
             let t = end_ms * step as f32 / 400.0;
-            let (at, _) = crate::combat_fx::drawn_line((base, velocity, launch), t);
+            let (at, _) = crate::fight_effects::drawn_line((base, velocity, launch), t);
             let off = at - camera;
             let across = off - forward * off.dot(forward);
             side = side.max(across.dot(right).abs());
@@ -8729,7 +8729,7 @@ fn grenade_aim(
     // The hand points along the view, tilted up as the grenade is.
     let (tilt, roll) = (held.tilt.to_radians(), held.roll.to_radians());
     let (way, upright) = grenade_ways((forward, up), tilt);
-    let target = hold + way * (crate::combat_fx::CONVERGE * UNIT);
+    let target = hold + way * (crate::fight_effects::CONVERGE * UNIT);
     Some(Aim {
         side: Side::Right,
         target: to_model * (target - soles),

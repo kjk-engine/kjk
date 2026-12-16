@@ -106,7 +106,7 @@ pub fn alone() -> bool {
 }
 
 /// The clips the game may play on a placeable whose model is `ir`: the
-/// model's own and those of its looks (`own_fx::look_clips`) that its
+/// model's own and those of its looks (`sim::look::clips`) that its
 /// supermodel chain holds, read through `cache`.
 pub fn clips(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
@@ -129,7 +129,7 @@ pub(crate) fn clips_in(
     let mut clips: BTreeMap<String, Arc<AnimationIr>> = (ir.animations.iter())
         .map(|clip| (clip.name.to_ascii_lowercase(), Arc::new(clip.clone())))
         .collect();
-    for name in crate::own_fx::look_clips() {
+    for name in sim::look::clips() {
         if clips.contains_key(&name) {
             continue;
         }

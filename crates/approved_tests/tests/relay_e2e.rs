@@ -1,15 +1,17 @@
 //! End-to-end verification of `kjk`'s $0 STUN join-code UDP hole-punching stack
 //! (`crates/net/src/io/relay.rs`, `stun.rs`, `relay_peer.rs`):
 //! 1. Runs all deterministic sans-IO `net::relay_probes::probes()`.
-//! 2. Spins up an in-process HTTP signaling server (matching `services/relay-signal/`,
-//!    requiring `X-KJK-Relay: 1` and supporting long-polling) and a loopback UDP STUN
-//!    server, then runs full `io::Relay` host + guest sessions through `Socket` and
+//! 2. Spins up an in-process signaling server (matching `services/relay-signal/`,
+//!    requiring `X-KJK-Relay: 1`, with the host's WebSocket that receives each
+//!    guest the moment it is ready) and a loopback UDP STUN server, then runs
+//!    full `io::Relay` host + guest sessions through `Socket` and
 //!    `net::handshake` with E2E X25519 + ChaCha20-Poly1305 encryption.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -19,6 +21,8 @@ use net::io::{Clock, Relay, RelayConfig, Socket, Waker};
 use net::relay_peer::RouteKind;
 use net::stun;
 use net::{NetTime, Peer, Transport};
+use tungstenite::protocol::Role;
+use tungstenite::{Message, WebSocket};
 
 #[test]
 fn relay_sans_io_probes() {
@@ -94,18 +98,119 @@ impl Drop for LoopbackStun {
     }
 }
 
+const HOST_TOKEN_BYTE: &str = "aa";
+
+/// A guest that posted its addresses, and the message the host is sent.
+struct ReadyGuest {
+    ready_seq: u64,
+    message: String,
+}
+
+#[derive(Default)]
 struct MockRoom {
     host_pubkey: String,
     host_candidates: serde_json::Value,
     next_guest: u64,
-    guests: BTreeMap<u64, Option<(String, serde_json::Value)>>,
+    next_ready_seq: u64,
+    guests: BTreeMap<u64, Option<ReadyGuest>>,
+    /// The queue of the host's open WebSocket.
+    host: Option<Sender<String>>,
+}
+
+/// What the mock signaling server saw, for the tests to check.
+struct SignalLog {
+    deleted_rooms: AtomicU64,
+    header_checked: AtomicBool,
+    host_connections: AtomicU64,
+    /// The `after` cursor of the last host connection.
+    last_after: AtomicU64,
+    /// The highest `ready_seq` the host acknowledged.
+    acked: AtomicU64,
+    /// Set by a test: the server cuts the host's open connection.
+    drop_host: AtomicBool,
+}
+
+type Rooms = Arc<Mutex<BTreeMap<String, MockRoom>>>;
+
+/// One parsed HTTP request.
+struct Request {
+    method: String,
+    path: String,
+    query: String,
+    has_client_header: bool,
+    bearer: Option<String>,
+    websocket_key: Option<String>,
+    body: Vec<u8>,
+}
+
+fn read_request(stream: &TcpStream) -> Option<Request> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+        return None;
+    }
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let mut request = Request {
+        method,
+        path: path.to_string(),
+        query: query.to_string(),
+        has_client_header: false,
+        bearer: None,
+        websocket_key: None,
+        body: Vec::new(),
+    };
+    let mut content_len = 0usize;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let v = v.trim();
+            if k.eq_ignore_ascii_case("content-length") {
+                content_len = v.parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("x-kjk-relay") && v == "1" {
+                request.has_client_header = true;
+            } else if k.eq_ignore_ascii_case("authorization") {
+                request.bearer = v.strip_prefix("Bearer ").map(str::to_string);
+            } else if k.eq_ignore_ascii_case("sec-websocket-key") {
+                request.websocket_key = Some(v.to_string());
+            }
+        }
+    }
+    request.body = vec![0u8; content_len];
+    if content_len > 0 {
+        let _ = reader.read_exact(&mut request.body);
+    }
+    Some(request)
+}
+
+fn respond(mut stream: TcpStream, status: u16, body: serde_json::Value) {
+    let payload = body.to_string();
+    let header = format!(
+        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(payload.as_bytes());
+    let _ = stream.flush();
+}
+
+fn error(status: u16, text: &str) -> (u16, serde_json::Value) {
+    (status, serde_json::json!({ "error": text }))
 }
 
 struct LoopbackSignal {
     base_url: String,
     stop: Arc<AtomicBool>,
-    deleted_rooms: Arc<AtomicU64>,
-    header_checked: Arc<AtomicBool>,
+    log: Arc<SignalLog>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -115,20 +220,22 @@ impl LoopbackSignal {
         listener.set_nonblocking(true).expect("set_nonblocking");
         let addr = listener.local_addr().expect("local_addr");
         let stop = Arc::new(AtomicBool::new(false));
-        let deleted_rooms = Arc::new(AtomicU64::new(0));
-        let header_checked = Arc::new(AtomicBool::new(true));
-        let rooms: Arc<Mutex<BTreeMap<String, MockRoom>>> = Arc::new(Mutex::new(BTreeMap::new()));
+        let log = Arc::new(SignalLog {
+            deleted_rooms: AtomicU64::new(0),
+            header_checked: AtomicBool::new(true),
+            host_connections: AtomicU64::new(0),
+            last_after: AtomicU64::new(0),
+            acked: AtomicU64::new(0),
+            drop_host: AtomicBool::new(false),
+        });
+        let rooms: Rooms = Arc::new(Mutex::new(BTreeMap::new()));
+        let next_code = Arc::new(AtomicUsize::new(0));
 
         let stop_t = Arc::clone(&stop);
-        let del_t = Arc::clone(&deleted_rooms);
-        let hdr_t = Arc::clone(&header_checked);
-        let rooms_t = Arc::clone(&rooms);
-        let mut next_code = 0usize;
-        let codes = ["K7P-4MX", "M8N-2QR"];
-
+        let log_t = Arc::clone(&log);
         let handle = std::thread::spawn(move || {
             while !stop_t.load(Ordering::Relaxed) {
-                let (mut stream, _) = match listener.accept() {
+                let (stream, _) = match listener.accept() {
                     Ok(conn) => conn,
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(5));
@@ -136,184 +243,247 @@ impl LoopbackSignal {
                     }
                     Err(_) => break,
                 };
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
-                    continue;
-                }
-                let parts: Vec<&str> = req_line.split_whitespace().collect();
-                if parts.len() < 2 {
-                    continue;
-                }
-                let method = parts[0].to_string();
-                let target = parts[1].to_string();
-                let mut content_len = 0usize;
-                let mut has_client_header = false;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                        break;
-                    }
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        break;
-                    }
-                    if let Some((k, v)) = trimmed.split_once(':') {
-                        if k.eq_ignore_ascii_case("content-length") {
-                            content_len = v.trim().parse().unwrap_or(0);
-                        } else if k.eq_ignore_ascii_case("x-kjk-relay") && v.trim() == "1" {
-                            has_client_header = true;
-                        }
-                    }
-                }
-                let mut body = vec![0u8; content_len];
-                if content_len > 0 {
-                    let _ = reader.read_exact(&mut body);
-                }
-
-                let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-                if path.starts_with("/v1/") && !has_client_header {
-                    hdr_t.store(false, Ordering::Relaxed);
-                }
-
-                let ice = serde_json::json!({ "stun": stun_addr.to_string() });
-
-                let (status, resp_json) = if !has_client_header {
-                    (403, serde_json::json!({ "error": "missing header" }))
-                } else if method == "POST" && path == "/v1/rooms" {
-                    let code = codes[next_code % codes.len()].to_string();
-                    next_code += 1;
-                    let token = "aa".repeat(32);
-                    rooms_t.lock().unwrap().insert(
-                        code.clone(),
-                        MockRoom {
-                            host_pubkey: String::new(),
-                            host_candidates: serde_json::json!([]),
-                            next_guest: 1,
-                            guests: BTreeMap::new(),
-                        },
-                    );
-                    (
-                        201,
-                        serde_json::json!({
-                            "code": code,
-                            "host_token": token,
-                            "expires_in": 10800,
-                            "ice": ice
-                        }),
-                    )
-                } else if let Some(rest) = path.strip_prefix("/v1/rooms/") {
-                    let mut segs = rest.split('/');
-                    let code = segs.next().unwrap_or("");
-                    let action = segs.next().unwrap_or("");
-                    let mut map = rooms_t.lock().unwrap();
-                    match (method.as_str(), action) {
-                        ("PUT", "host") => {
-                            let val: serde_json::Value =
-                                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
-                            if let Some(room) = map.get_mut(code) {
-                                room.host_pubkey = val["pubkey"].as_str().unwrap_or("").to_string();
-                                room.host_candidates = val["candidates"].clone();
-                                (200, serde_json::json!({ "ok": true }))
-                            } else {
-                                (404, serde_json::json!({ "error": "not found" }))
-                            }
-                        }
-                        ("POST", "join") => {
-                            if let Some(room) = map.get_mut(code) {
-                                let gid = room.next_guest;
-                                room.next_guest += 1;
-                                let gtok = "bb".repeat(32);
-                                room.guests.insert(gid, None);
-                                (
-                                    200,
-                                    serde_json::json!({
-                                        "code": code,
-                                        "guest_id": gid,
-                                        "guest_token": gtok,
-                                        "host_pubkey": room.host_pubkey,
-                                        "host_candidates": room.host_candidates,
-                                        "ice": ice
-                                    }),
-                                )
-                            } else {
-                                (404, serde_json::json!({ "error": "not found" }))
-                            }
-                        }
-                        ("POST", "guests") => {
-                            let gid: u64 = segs.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                            let val: serde_json::Value =
-                                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
-                            if let Some(room) = map.get_mut(code)
-                                && let Some(slot) = room.guests.get_mut(&gid)
-                            {
-                                *slot = Some((
-                                    val["pubkey"].as_str().unwrap_or("").to_string(),
-                                    val["candidates"].clone(),
-                                ));
-                                (200, serde_json::json!({ "ok": true }))
-                            } else {
-                                (404, serde_json::json!({ "error": "not found" }))
-                            }
-                        }
-                        ("GET", "poll") => {
-                            let after: u64 = query
-                                .split('&')
-                                .find_map(|p| p.strip_prefix("after="))
-                                .and_then(|s| s.parse().ok())
-                                .unwrap_or(0);
-                            if let Some(room) = map.get(code) {
-                                let guests: Vec<serde_json::Value> = room
-                                    .guests
-                                    .iter()
-                                    .filter(|(gid, _)| **gid > after)
-                                    .filter_map(|(gid, info)| {
-                                        let (pk, cands) = info.as_ref()?;
-                                        Some(serde_json::json!({
-                                            "guest_id": gid,
-                                            "pubkey": pk,
-                                            "candidates": cands
-                                        }))
-                                    })
-                                    .collect();
-                                (
-                                    200,
-                                    serde_json::json!({ "guests": guests, "expires_in": 10800 }),
-                                )
-                            } else {
-                                (404, serde_json::json!({ "error": "not found" }))
-                            }
-                        }
-                        ("DELETE", "") => {
-                            map.remove(code);
-                            del_t.fetch_add(1, Ordering::Relaxed);
-                            (200, serde_json::json!({ "ok": true }))
-                        }
-                        _ => (404, serde_json::json!({ "error": "not found" })),
-                    }
-                } else {
-                    (404, serde_json::json!({ "error": "not found" }))
-                };
-
-                let payload = resp_json.to_string();
-                let header = format!(
-                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    payload.len()
+                // A thread per connection: the host's WebSocket stays open
+                // while guests make their requests.
+                let (stop, log, rooms, next_code) = (
+                    Arc::clone(&stop_t),
+                    Arc::clone(&log_t),
+                    Arc::clone(&rooms),
+                    Arc::clone(&next_code),
                 );
-                let _ = stream.write_all(header.as_bytes());
-                let _ = stream.write_all(payload.as_bytes());
-                let _ = stream.flush();
+                std::thread::spawn(move || {
+                    serve_connection(stream, stun_addr, &stop, &log, &rooms, &next_code);
+                });
             }
         });
 
         Self {
             base_url: format!("http://{addr}"),
             stop,
-            deleted_rooms,
-            header_checked,
+            log,
             handle: Some(handle),
+        }
+    }
+}
+
+fn serve_connection(
+    stream: TcpStream,
+    stun_addr: SocketAddr,
+    stop: &AtomicBool,
+    log: &SignalLog,
+    rooms: &Rooms,
+    next_code: &AtomicUsize,
+) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let Some(request) = read_request(&stream) else {
+        return;
+    };
+    if request.path.starts_with("/v1/") && !request.has_client_header {
+        log.header_checked.store(false, Ordering::Relaxed);
+    }
+    if request.has_client_header
+        && request.method == "GET"
+        && let Some(code) = request
+            .path
+            .strip_prefix("/v1/rooms/")
+            .and_then(|rest| rest.strip_suffix("/host/ws"))
+    {
+        return serve_host_socket(stream, &request, code, stop, log, rooms);
+    }
+    let ice = serde_json::json!({
+        "stun": stun_addr.to_string(),
+        "stun_servers": [stun_addr.to_string()],
+    });
+    let codes = ["K7P-4MX", "M8N-2QR"];
+
+    let (status, body) = if !request.has_client_header {
+        error(403, "missing header")
+    } else if request.method == "POST" && request.path == "/v1/rooms" {
+        let code = codes[next_code.fetch_add(1, Ordering::Relaxed) % codes.len()].to_string();
+        rooms.lock().unwrap().insert(
+            code.clone(),
+            MockRoom {
+                host_candidates: serde_json::json!([]),
+                next_guest: 1,
+                next_ready_seq: 1,
+                ..MockRoom::default()
+            },
+        );
+        (
+            201,
+            serde_json::json!({
+                "code": code,
+                "host_token": HOST_TOKEN_BYTE.repeat(32),
+                "ice": ice
+            }),
+        )
+    } else if let Some(rest) = request.path.strip_prefix("/v1/rooms/") {
+        let mut segs = rest.split('/');
+        let code = segs.next().unwrap_or("");
+        let action = segs.next().unwrap_or("");
+        let body: serde_json::Value =
+            serde_json::from_slice(&request.body).unwrap_or(serde_json::Value::Null);
+        let mut map = rooms.lock().unwrap();
+        if request.method == "DELETE" && action.is_empty() {
+            // Dropping the room drops the host's queue, which closes its
+            // WebSocket.
+            match map.remove(code) {
+                Some(_) => {
+                    log.deleted_rooms.fetch_add(1, Ordering::Relaxed);
+                    (200, serde_json::json!({ "ok": true }))
+                }
+                None => error(404, "not found"),
+            }
+        } else {
+            match (request.method.as_str(), action, map.get_mut(code)) {
+                (_, _, None) => error(404, "not found"),
+                ("PUT", "host", Some(room)) => {
+                    room.host_pubkey = body["pubkey"].as_str().unwrap_or("").to_string();
+                    room.host_candidates = body["candidates"].clone();
+                    (200, serde_json::json!({ "ok": true }))
+                }
+                ("POST", "join", Some(room)) => {
+                    let gid = room.next_guest;
+                    room.next_guest += 1;
+                    room.guests.insert(gid, None);
+                    (
+                        200,
+                        serde_json::json!({
+                            "code": code,
+                            "guest_id": gid,
+                            "guest_token": "bb".repeat(32),
+                            "host_pubkey": room.host_pubkey,
+                            "host_candidates": room.host_candidates,
+                            "ice": ice
+                        }),
+                    )
+                }
+                ("POST", "guests", Some(room)) => {
+                    let gid: u64 = segs.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let ready_seq = room.next_ready_seq;
+                    match room.guests.get_mut(&gid) {
+                        Some(slot) => {
+                            room.next_ready_seq += 1;
+                            let message = serde_json::json!({
+                                "type": "guest",
+                                "guest_id": gid,
+                                "ready_seq": ready_seq,
+                                "pubkey": body["pubkey"],
+                                "candidates": body["candidates"],
+                            })
+                            .to_string();
+                            if let Some(host) = &room.host {
+                                let _ = host.send(message.clone());
+                            }
+                            *slot = Some(ReadyGuest { ready_seq, message });
+                            (200, serde_json::json!({ "ok": true }))
+                        }
+                        None => error(404, "not found"),
+                    }
+                }
+                _ => error(404, "not found"),
+            }
+        }
+    } else {
+        error(404, "not found")
+    };
+    respond(stream, status, body);
+}
+
+/// The host's WebSocket: the backlog of ready guests after the cursor, then
+/// each new guest the moment it is ready. Reads the host's acks and address
+/// updates.
+fn serve_host_socket(
+    mut stream: TcpStream,
+    request: &Request,
+    code: &str,
+    stop: &AtomicBool,
+    log: &SignalLog,
+    rooms: &Rooms,
+) {
+    let after: u64 = request
+        .query
+        .split('&')
+        .find_map(|p| p.strip_prefix("after="))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let Some(key) = &request.websocket_key else {
+        return respond(
+            stream,
+            426,
+            serde_json::json!({ "error": "expected a websocket" }),
+        );
+    };
+    let (queue, backlog) = {
+        let mut map = rooms.lock().unwrap();
+        let Some(room) = map.get_mut(code) else {
+            return respond(stream, 404, serde_json::json!({ "error": "not found" }));
+        };
+        if request.bearer.as_deref() != Some(HOST_TOKEN_BYTE.repeat(32).as_str()) {
+            return respond(stream, 403, serde_json::json!({ "error": "invalid token" }));
+        }
+        let (tx, rx) = mpsc::channel();
+        room.host = Some(tx);
+        let mut backlog: Vec<(u64, String)> = room
+            .guests
+            .values()
+            .flatten()
+            .filter(|g| g.ready_seq > after)
+            .map(|g| (g.ready_seq, g.message.clone()))
+            .collect();
+        backlog.sort();
+        (rx, backlog)
+    };
+    let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+    let upgrade = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    if stream.write_all(upgrade.as_bytes()).is_err() {
+        return;
+    }
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(20)));
+    log.host_connections.fetch_add(1, Ordering::Relaxed);
+    log.last_after.store(after, Ordering::Relaxed);
+    let mut ws = WebSocket::from_raw_socket(stream, Role::Server, None);
+    for (_, message) in backlog {
+        if ws.send(Message::text(message)).is_err() {
+            return;
+        }
+    }
+    loop {
+        if stop.load(Ordering::Relaxed) || log.drop_host.swap(false, Ordering::Relaxed) {
+            // Dropping the socket cuts the TCP connection without a close frame.
+            return;
+        }
+        loop {
+            match queue.try_recv() {
+                Ok(message) => {
+                    if ws.send(Message::text(message)).is_err() {
+                        return;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        }
+        match ws.read() {
+            Ok(Message::Text(text)) => {
+                let value: serde_json::Value =
+                    serde_json::from_str(text.as_str()).unwrap_or(serde_json::Value::Null);
+                if value["type"] == "ack" {
+                    log.acked
+                        .fetch_max(value["seq"].as_u64().unwrap_or(0), Ordering::Relaxed);
+                } else if value["type"] == "candidates"
+                    && let Some(room) = rooms.lock().unwrap().get_mut(code)
+                {
+                    room.host_candidates = value["candidates"].clone();
+                }
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return,
         }
     }
 }
@@ -448,13 +618,84 @@ fn relay_live_direct_p2p_end_to_end() {
         );
     }
 
-    assert!(signal.header_checked.load(Ordering::Relaxed));
+    assert!(signal.log.header_checked.load(Ordering::Relaxed));
     // Give the detached Drop DELETE thread a brief moment to complete.
-    let dl = Instant::now() + Duration::from_secs(2);
-    while signal.deleted_rooms.load(Ordering::Relaxed) == 0 && Instant::now() < dl {
-        std::thread::sleep(Duration::from_millis(10));
+    assert!(wait_until(Duration::from_secs(2), || {
+        signal.log.deleted_rooms.load(Ordering::Relaxed) == 1
+    }));
+}
+
+/// Waits up to `limit` for `done`.
+fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < limit {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(signal.deleted_rooms.load(Ordering::Relaxed), 1);
+    done()
+}
+
+/// Pumps the host until its relay is punching to `guest_id`, for up to `limit`.
+fn host_hears(host_sock: &mut Socket, guest_id: u64, limit: Duration) -> bool {
+    wait_until(limit, || {
+        let _ = host_sock.recv();
+        host_sock
+            .relay_end()
+            .and_then(|relay| relay.peer_route(guest_id))
+            .is_some()
+    })
+}
+
+/// The host hears about each guest over its WebSocket within a second. After
+/// the server cuts the connection, the host reconnects and asks only for the
+/// guests after the last one it has.
+#[test]
+fn relay_host_hears_guests_at_once_and_reconnects() {
+    approved_tests::init_stage_plugins();
+    let stun = LoopbackStun::start();
+    let signal = LoopbackSignal::start(stun.addr);
+    let clock = wall_clock(Instant::now());
+    let cfg = RelayConfig::resolve(Some(&signal.base_url)).expect("resolve localhost url");
+    let connections = || signal.log.host_connections.load(Ordering::Relaxed);
+    {
+        let host_relay =
+            Relay::host(cfg.clone(), 4, Arc::clone(&clock), Waker::new()).expect("host relay");
+        let code = host_relay.code().to_string();
+        let mut host_sock = Socket::relay(host_relay);
+
+        let _first = Relay::join(&code, cfg.clone(), Arc::clone(&clock)).expect("first guest");
+        assert!(
+            host_hears(&mut host_sock, 1, Duration::from_secs(1)),
+            "the host should hear about the first guest within a second"
+        );
+
+        signal.log.drop_host.store(true, Ordering::Relaxed);
+        assert!(
+            wait_until(Duration::from_secs(5), || connections() == 2),
+            "the host should reconnect after its connection is cut, connections={}",
+            connections()
+        );
+        assert_eq!(
+            signal.log.last_after.load(Ordering::Relaxed),
+            1,
+            "the reconnect should ask only for the guests after the first"
+        );
+
+        let _second = Relay::join(&code, cfg.clone(), Arc::clone(&clock)).expect("second guest");
+        assert!(
+            host_hears(&mut host_sock, 2, Duration::from_secs(1)),
+            "the host should hear about the second guest within a second of the reconnect"
+        );
+        assert!(wait_until(Duration::from_secs(1), || {
+            signal.log.acked.load(Ordering::Relaxed) == 2
+        }));
+        assert!(host_sock.relay_end().expect("host relay").room_alive());
+    }
+    assert!(wait_until(Duration::from_secs(2), || {
+        signal.log.deleted_rooms.load(Ordering::Relaxed) == 1
+    }));
 }
 
 /// Live end-to-end smoke test against production `https://relay.kjkengine.com`

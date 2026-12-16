@@ -32,7 +32,7 @@ const TIMED_PASSES: u32 = 24;
 /// How many dispatches the mean wait for the FSR thread is taken over.
 const WAIT_WINDOW: u32 = 600;
 
-pub(crate) struct FsrPlugin;
+pub struct FsrPlugin;
 
 impl Plugin for FsrPlugin {
     fn build(&self, app: &mut App) {
@@ -451,7 +451,7 @@ fn upscale(
     status: Res<FsrStatus>,
     exposure: Option<Res<crate::exposure::ExposureFrame>>,
     exposure_caches: Option<Res<crate::exposure::ExposureCaches>>,
-    legacy_masks: Option<Res<crate::legacy_blend::LegacyTransparencyMasks>>,
+    legacy_masks: Option<Res<crate::passes::LegacyTransparencyMasks>>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut ctx: RenderContext,
 ) {

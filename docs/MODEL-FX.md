@@ -1,4 +1,4 @@
-# Models' own effects (`game::model_fx`, `game::own_fx`)
+# Models' own effects (`game::model_fx`, `game_render::own_fx`)
 
 What a model's clips key beyond places and turns, read from its own MDL
 (`ModelFx::read`): its meshes' alpha and self-illumination, and its

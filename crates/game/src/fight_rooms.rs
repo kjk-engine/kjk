@@ -1,5 +1,5 @@
 //! Which rooms a fight's light reaches. A fight's light is a bolt, a
-//! blade, a flash or a power (`material::LIGHT_COMBAT`). It lights only
+//! blade, a flash or a power (`crate::lights::LIGHT_COMBAT`). It lights only
 //! the rooms linked with the room it is in, so it does not light the far
 //! side of a wall. Room culling draws the rooms linked with the camera's
 //! room by the same rule (`linked`).
@@ -10,7 +10,7 @@
 
 use bevy::prelude::*;
 
-use crate::material::VIS_ROOMS;
+use crate::lights::VIS_ROOMS;
 use crate::viewer::RoomView;
 
 /// How far above a light a floor may lie (metres) and still count as the
@@ -27,7 +27,7 @@ const FLOOR_BELOW_LIGHT: f32 = 4.0;
 /// Whether a room is only seen. A room is only seen when the game ships
 /// it no walkable floor and its walkmesh read without error. Skies,
 /// backdrops and set pieces are such rooms. No VIS lists them.
-pub(crate) fn seen_only(room: &RoomView) -> bool {
+pub fn seen_only(room: &RoomView) -> bool {
     room.floor.is_empty() && room.floor_error.is_none()
 }
 
@@ -125,7 +125,7 @@ impl FloorGrid {
 
 /// What a scene's rooms give a fight's light, worked out once per scene.
 #[derive(Default)]
-pub(crate) struct FightRooms {
+pub struct FightRooms {
     /// For each room, the rooms a light in it does not reach, as
     /// `GpuLight::unseen`'s bits.
     unseen: Vec<UVec4>,
@@ -138,7 +138,7 @@ pub(crate) struct FightRooms {
 
 impl FightRooms {
     /// The masks and bounds of `rooms`, whose models span `bounds`.
-    pub(crate) fn new(rooms: &[RoomView], bounds: &[Option<(Vec3, Vec3)>]) -> FightRooms {
+    pub fn new(rooms: &[RoomView], bounds: &[Option<(Vec3, Vec3)>]) -> FightRooms {
         let unseen = (0..rooms.len())
             .map(|here| {
                 let mut bits = [0u32; 4];
@@ -174,7 +174,7 @@ impl FightRooms {
 
     /// The rooms a fight's light in room `room` does not reach. A room the
     /// scene does not have reaches everything.
-    pub(crate) fn unseen(&self, room: usize) -> UVec4 {
+    pub fn unseen(&self, room: usize) -> UVec4 {
         self.unseen.get(room).copied().unwrap_or(UVec4::ZERO)
     }
 
@@ -185,7 +185,7 @@ impl FightRooms {
     /// ledge off the walkmesh), it is the smallest room whose model's
     /// bounds hold the light. Outside every room it is in none, and then
     /// it reaches every room.
-    pub(crate) fn room_of(&self, rooms: &[RoomView], at: Vec3) -> Option<usize> {
+    pub fn room_of(&self, rooms: &[RoomView], at: Vec3) -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
         for (index, room) in rooms.iter().enumerate() {
             let Some(Some((low, high, grid))) = self.floors.get(index) else {

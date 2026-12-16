@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
+use game_effects::{bevy_mesh_odyssey, classify_bevy_mesh_side, classify_scoped_nodes};
 use glam::{Mat4, Quat, Vec3};
 use kjk_game::{
-    Doll, SwingPass, bevy_mesh_odyssey, blade_hit_part, blade_joint_clears, blade_part_frame,
-    blade_primary_part, blade_severable_parts, build_blade_slice_plane, classify_bevy_mesh_side,
-    classify_scoped_nodes, part_subtree_mask, resolve_blade_local_plane,
+    Doll, SwingPass, blade_hit_part, blade_joint_clears, blade_part_frame, blade_primary_part,
+    blade_severable_parts, build_blade_slice_plane, part_subtree_mask, resolve_blade_local_plane,
 };
 use ragdoll::slice::{MeshData, Side, SliceArgs, SlicePlane, slice_mesh};
 use ragdoll::{Frame, Group, Material, Template};

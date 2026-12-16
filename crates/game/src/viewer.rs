@@ -23,7 +23,7 @@ use fmt_odyssey::texture::texture_txi;
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
-use crate::material::{AreaLight, Fog};
+use crate::lights::{AreaLight, Fog};
 use crate::model_fx::{Chunk, ModelFx};
 use crate::weapons::{Arms, Owner};
 
@@ -70,7 +70,7 @@ pub struct Placed {
 /// The env map a creature's body and head ask for: the cube map they are
 /// drawn with where their meshes' textures name none, none where the area
 /// gives none. Their textures' alpha is that map's mask, never drawn
-/// see-through (`material::worn_surface`).
+/// see-through (`crate::surface::worn_surface`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WornEnvMap(pub Option<String>);
 
@@ -135,7 +135,7 @@ pub struct OwnFx {
 /// MDL as parsed and its IR (read by `resolver`, supermodels through
 /// `cache`): object `object` placed in look `placed` (`own_fx`); its model
 /// is the caller's to set. Its clips are its model's own and the clips its
-/// looks play (`own_fx::look_clips`) its supermodel chain has, as the
+/// looks play (`sim::look::clips`) its supermodel chain has, as the
 /// executable finds a placeable's animation by name through the chain: a
 /// "Sitting" placeable is a creature's model with no clip of its own.
 pub(crate) fn placeable_fx(
@@ -182,7 +182,7 @@ pub enum Plays {
         clips: BTreeMap<String, Arc<AnimationIr>>,
     },
     /// A creature's body: posed by the cast (`cast`), whose clips key its
-    /// emitters and pass their `detonate` events (`own_fx::BodyClips`), as
+    /// emitters and pass their `detonate` events (`scene::BodyClips`), as
     /// the executable draws a creature model's emitters (the welding
     /// droid's sparks, a broken war droid's).
     Body,
@@ -323,12 +323,12 @@ pub struct LoadedScene {
     /// the game's lighting follows it (`settings::follow_area`).
     pub lightmaps: bool,
     /// Whether the area is drawn under the baked trial
-    /// (`fitted_lights::baked_area` as it loaded). Under the options' Enhanced
+    /// (`crate::light_mode::baked_area` as it loaded). Under the options' Enhanced
     /// Lightmaps this is only an area with a bake the game accepted.
     pub baked: bool,
-    /// The resolved fitted-lights mode for this scene (`fitted_lights::Mode`),
+    /// The resolved fitted-lights mode for this scene (`crate::light_mode::Mode`),
     /// stored per scene so background loads never mutate a global (finding 9).
-    pub lighting_mode: crate::fitted_lights::Mode,
+    pub lighting_mode: crate::light_mode::Mode,
     /// Merged Studio level data of the install that built this scene.
     pub level_data: Arc<crate::level_data::LevelData>,
     /// Whether a used bake of the area asks for its rooms' surfaces with no
@@ -342,23 +342,18 @@ pub struct LoadedScene {
     pub stored_lightmaps: BTreeMap<String, TextureIr>,
     /// What a viewer draws over the first model to show its loose parts.
     pub loose: Option<crate::loose_view::Loose>,
-    /// The fitted lights GPU grid and volumetric lights prebuilt off the main thread.
-    pub fitted_lights: Option<crate::fitted_lights::Prebuilt>,
     /// The area water SDF texture and params prebuilt off the main thread.
     pub water_sdf: Option<(bevy::image::Image, crate::water_sdf::WaterSdfParams)>,
     /// The area's surroundings for missed reflections, read and blurred off
     /// the main thread, when a texture pack has a picture of them.
     pub surroundings: Option<crate::surroundings::Surroundings>,
-    /// The area's rain occlusion map, made off the main thread.
-    pub rain_map: Option<Arc<crate::rain::RainMap>>,
     /// The area's look file from the profile's mods (`look_file::Look`),
     /// read once on the loader thread.
     pub look: Option<Arc<crate::look_file::Look>>,
-    /// The drip points of the rain's runoff, made off the main thread.
-    pub runoff: Option<Arc<crate::rain_runoff::RunoffPoints>>,
-    /// The fog grid's beam maps (`fog_beams::prebuild`), drawn off the main
-    /// thread.
-    pub beams: Option<Arc<crate::fog_beams::Built>>,
+    /// What rendering made from the area off the main thread: the fitted
+    /// lights, the rain's map and runoff, the fog's beam maps
+    /// (`area_builds`).
+    pub builds: crate::area_builds::AreaBuilds,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -375,8 +370,8 @@ pub struct SceneWeather {
     /// of either.
     pub model: Option<Arc<WeatherModel>>,
     /// What the area's lightning plays, when it has a chance of it
-    /// (`weather::Lightning`).
-    pub lightning: Option<Arc<crate::weather::Lightning>>,
+    /// (`crate::weather_data::Lightning`).
+    pub lightning: Option<Arc<crate::weather_data::Lightning>>,
 }
 
 /// The model an area's rain or snow falls from, the fall it draws, and its
@@ -397,26 +392,26 @@ fn lent_weather() -> Option<Arc<crate::installs::Install>> {
         .ok()
 }
 
-/// What an area's lightning plays (`weather::lightning`): from the area's
+/// What an area's lightning plays (`crate::weather_data::lightning`): from the area's
 /// own game where it has the lightning's model, else from KOTOR 2's
 /// (`lent_weather`), with KOTOR 2's thunder.
 fn weather_lightning(
     resolver: &Resolver,
     game: Game,
     weather: &AreaWeather,
-) -> Option<crate::weather::Lightning> {
+) -> Option<crate::weather_data::Lightning> {
     if weather.lightning == 0 {
         return None;
     }
-    let own = parsed(resolver, crate::weather::LIGHTNING_MODEL)
+    let own = parsed(resolver, crate::weather_data::LIGHTNING_MODEL)
         .ok()
         .flatten()
         .is_some();
     if game == Game::Kotor2 || own {
-        return crate::weather::lightning(resolver, game, weather);
+        return crate::weather_data::lightning(resolver, game, weather);
     }
     let tsl = lent_weather()?;
-    crate::weather::lightning(tsl.base().ok()?, Game::Kotor2, weather)
+    crate::weather_data::lightning(tsl.base().ok()?, Game::Kotor2, weather)
 }
 
 /// The weather model of an area with `weather`: `fx_rain` while it has a
@@ -496,11 +491,11 @@ impl SceneGrass {
 
 impl LoadedScene {
     /// The area's light, with its fog as its look file sets it
-    /// (`weather_air::look_fog`).
+    /// (`look_file::look_fog`).
     pub fn area_light(&self) -> AreaLight {
         AreaLight {
             ambient: self.ambient,
-            fog: crate::weather_air::look_fog(
+            fog: crate::look_file::look_fog(
                 self.fog,
                 crate::look_file::Look::area(self.look.as_deref()),
             ),
@@ -508,7 +503,7 @@ impl LoadedScene {
             probed: self.lit,
             dark_unlit: self.baked && self.dark_unlit,
             baked: self.baked,
-            fitted: crate::fitted_lights::wanted_in_mode(self.lighting_mode),
+            fitted: crate::light_mode::wanted_in_mode(self.lighting_mode),
         }
     }
 }
@@ -1055,7 +1050,7 @@ impl LoadedScene {
     /// The lightmap the game's data stores under `name`: the one a baked
     /// lightmap is drawn in the place of (`stored_lightmaps`), or the one
     /// the area draws.
-    pub(crate) fn stored_lightmap(&self, name: &str) -> Option<&TextureIr> {
+    pub fn stored_lightmap(&self, name: &str) -> Option<&TextureIr> {
         stored_or_drawn(&self.stored_lightmaps, &self.textures, name)
     }
 }
@@ -1063,7 +1058,7 @@ impl LoadedScene {
 /// The lightmap the game's data stores under `name`: from `stored`, the
 /// stored lightmaps a baked one is drawn in the place of, by name in lower
 /// case, else from `drawn`, the area's textures.
-pub(crate) fn stored_or_drawn<'a>(
+pub fn stored_or_drawn<'a>(
     stored: &'a BTreeMap<String, TextureIr>,
     drawn: &'a BTreeMap<String, TextureIr>,
     name: &str,
@@ -1107,7 +1102,7 @@ struct BakeFolder {
     /// The least share of its stored linear light each texel of a baked
     /// lightmap shows: `floor.txt`. The bake writes it for a module with the
     /// stored fill, so a wall that no lamp reaches is not black (`FILL_FLOOR`
-    /// in `crates/launcher/src/detail_bake/gpu.rs`).
+    /// in `crates/kjk/src/detail_bake/gpu.rs`).
     floors: BTreeMap<String, f32>,
     /// Whether the bake asks for its rooms' surfaces with no lightmap to be
     /// dark (`unlit.txt`, `dark_unlit`).
@@ -1223,10 +1218,8 @@ fn candidate_bakes_for(
 ) -> Vec<Arc<BakeFolder>> {
     let mut out = Vec::new();
     let suppress_official = !classic && level_data.has_mod_lights(module);
-    let download = !classic
-        && !suppress_official
-        && lightmaps
-        && crate::fitted_lights::baked_anywhere(lightmaps);
+    let download =
+        !classic && !suppress_official && lightmaps && crate::light_mode::baked_anywhere(lightmaps);
     if download {
         for (index, path) in DOWNLOAD_PATHS.iter().enumerate() {
             let matches_area = path
@@ -2224,7 +2217,7 @@ fn add_stored_fill_klm(
 
 /// True when a decoded `.klm` lightmap has near-zero linear brightness while
 /// the vanilla stored lightmap it replaces has usable illumination.
-pub(crate) fn klm_is_dead(klm: &TextureIr, stored: &TextureIr) -> bool {
+pub fn klm_is_dead(klm: &TextureIr, stored: &TextureIr) -> bool {
     let Some(mip) = klm.mips.first() else {
         return false;
     };
@@ -2943,12 +2936,12 @@ pub(crate) fn textures<'m>(
         .chain(objects_envmaps)
         .collect();
     load_many(envmaps, &mut textures, Some(&mut missing));
-    // The bump maps water draws (`material::water_for_lighting`), including
+    // The bump maps water draws (`crate::surface::water_for_lighting`), including
     // `wateralpha >= 1.0` textures that use the classic bump-ripple path.
     let bumps: Vec<String> = textures
         .values()
         .filter_map(|texture: &TextureIr| {
-            crate::material::water_for_lighting(Some(&texture.facts), false)
+            crate::surface::water_for_lighting(Some(&texture.facts), false)
                 .map(|(_, bump)| bump.to_string())
         })
         .collect();
@@ -3323,7 +3316,7 @@ pub fn module_scene_with(
     let mut laps = crate::launch_times::Laps::new("kotor stage/scene");
     // The options' Enhanced Lightmaps and Classic lighting as the load begins.
     let lightmaps = crate::lighting_bakes::next_area();
-    let classic = crate::fitted_lights::classic();
+    let classic = crate::light_mode::classic();
     crate::lighting_bakes::note_played(game);
     let candidates = candidate_bakes_for(
         module,
@@ -3335,8 +3328,8 @@ pub fn module_scene_with(
     );
     let used = resolve_used_bakes(resolver, area, candidates);
     let has_accepted_bake = takes_bake(&used, &area.resref);
-    let (lighting_mode, area_baked) = crate::fitted_lights::resolve_mode(
-        crate::fitted_lights::chosen(),
+    let (lighting_mode, area_baked) = crate::light_mode::resolve_mode(
+        crate::light_mode::chosen(),
         classic,
         lightmaps,
         bake_override.is_some(),
@@ -3968,13 +3961,10 @@ pub fn module_scene_with(
         level_data: Arc::clone(&level_data),
         dark_unlit: dark,
         stored_lightmaps,
-        fitted_lights: None,
         water_sdf: None,
         surroundings: None,
-        rain_map: None,
         look: crate::look_file::Look::read(resolver, module),
-        runoff: None,
-        beams: None,
+        builds: Default::default(),
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -4056,20 +4046,7 @@ pub fn module_scene_with(
         scene.look.as_deref().map(|look| &look.table),
     );
     laps.lap("surroundings");
-    // Only an area whose look file has rain has a rain map (`rain::wanted`).
-    scene.rain_map = crate::rain::build(&scene);
-    laps.lap("rain map");
-    scene.runoff = crate::rain_runoff::prebuild(&scene);
-    laps.lap("rain runoff");
-    if crate::fitted_lights::wanted_in_rt_mode(scene.lighting_mode, scene.baked)
-        && std::env::var_os("KJK_FITTED_DUMP").is_none()
-    {
-        scene.fitted_lights = Some(crate::fitted_lights::build_for_scene(&scene, game.key()));
-        laps.lap("fitted lights");
-    }
-    // The fog grid's beam maps need the fitted lights.
-    scene.beams = crate::fog_beams::prebuild(&scene);
-    laps.lap("fog beams");
+    crate::area_builds::run(&mut scene, game, &mut laps);
     Ok(scene)
 }
 
@@ -4114,7 +4091,7 @@ pub(crate) fn aligned_of(game: Game, good_evil: Option<u8>) -> creature::Aligned
 /// still draws it. Dark side Bastila is one: her template is the Temple
 /// Summit's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Kept {
+pub struct Kept {
     /// Its `appearance.2da` row.
     pub appearance: u32,
     /// The items its template equips on its body and its head (UTI
@@ -4160,7 +4137,7 @@ impl Kept {
 /// name; `None` where the install lacks it), each template's look and each
 /// humanoid body's scripted clips, and what was placed, refused or missing.
 #[derive(Default)]
-pub(crate) struct CreatureLoad {
+pub struct CreatureLoad {
     pub models: BTreeMap<String, Option<ModelIr>>,
     looks: BTreeMap<String, Result<creature::CreatureLook, creature::CreatureRefusal>>,
     /// The tables the looks read, read once.
@@ -4833,7 +4810,7 @@ pub fn hang_headgear(
 
 /// Derives the default variation-1 model name (e.g. `w_hvyblstr_006` ->
 /// `w_hvyblstr_001`) when an equipped weapon model is missing or has no meshes.
-pub(crate) fn weapon_fallback_name(name: &str) -> Option<String> {
+pub fn weapon_fallback_name(name: &str) -> Option<String> {
     if name.len() <= 4 || name.to_ascii_lowercase().starts_with("g_w_null") {
         return None;
     }
@@ -4851,7 +4828,7 @@ pub(crate) fn weapon_fallback_name(name: &str) -> Option<String> {
 /// Loads a creature's equipped weapon model (`name`), falling back to variation
 /// `_001` when a variation model is missing or has zero meshes (such as K1's
 /// `w_hvyblstr_006` used by heavy blaster pistols).
-pub(crate) fn load_weapon_model(
+pub fn load_weapon_model(
     loaded: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
     name: &str,

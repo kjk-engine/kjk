@@ -251,13 +251,15 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   `K7P-4MX`) backed by the $0 Cloudflare STUN-only signaling Worker in
   `services/relay-signal/` (`https://relay.kjkengine.com`, running on
   Cloudflare Workers Free Plan). The Worker only swaps STUN/LAN UDP candidates
-  and ephemeral X25519 public keys via instant short-polls with adaptive
-  backoff (`1.5s -> 5s -> 15s`, and a 60s heartbeat while all guest seats are
-  active so room TTL extends and dropped guests can reconnect, zero SQLite
-  writes on polls, ~1 room TTL write per 90 minutes); zero gameplay
-  traffic touches it, and no TURN relay is used. Both peers discover their
-  public UDP endpoint via `stun.cloudflare.com:3478` (no port forwarding
-  required) and perform directional challenge-nonce UDP hole-punching (`KJKP`),
+  and ephemeral X25519 public keys. The host keeps a WebSocket open to its
+  room, and the room sends each guest over it the moment the guest is ready
+  (`services/relay-signal/README.md` explains the steps and the free plan's
+  limits). Zero gameplay traffic touches the Worker, and no TURN relay is
+  used. Both peers discover their public UDP endpoint through two STUN
+  servers, `stun.cloudflare.com:3478` and `stun.l.google.com:19302` (no port
+  forwarding required). The host asks again every 20 seconds, which keeps its
+  NAT mapping open, and publishes a changed address. A guest waits 20 seconds
+  for the host to answer. Both perform directional challenge-nonce UDP hole-punching (`KJKP`),
   with challenged address migration if a NAT mapping rebinds mid-session. Every
   `Peer::Relay` datagram (`KJKE`) is encrypted (`X25519` + full-transcript
   `BLAKE3` KDF + `ChaCha20-Poly1305` with a 64-packet anti-replay window).

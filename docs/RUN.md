@@ -17,16 +17,16 @@ KJK_AA=taa KJK_MOTION_DEBUG=1 kjk …   # the motion vectors TAA/DLSS read, draw
 KJK_DEPTH_PREPASS=none kjk …          # sets the depth prepass's coverage for the run (none or full) in place of the GPU load check. The old value rooms now gives full. TAA, the upscalers and ambient occlusion still get the full one (`game::prepasses`, docs/PREPASSES.md)
 KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: capsules and boxes only
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
-KJK_SHADER_DIR=src kjk …              # kjk's shaders read from this checkout's crates/game/src instead of the copies built in (or from any folder named), and compiled again while kjk runs when a file changes (`game::shader_checks`)
+KJK_SHADER_DIR=crates/game_render/src kjk …  # the shaders in that folder read from it instead of the copies built in, and compiled again while kjk runs when a file changes (`game::shader_checks`). The main shader and the rendering hub's shaders are in crates/game_render/src. `src` names this checkout's crates/game/src, which holds the game's own shaders; kjk warns when that folder is named, since it holds none of the hub's
 KJK_WEATHER=rain kjk …                # forces the weather of an area whose look file has a weather profile (rain, snow, clear; roll by default), for pictures and films (docs/WEATHER-AND-FOG.md)
 KJK_WEATHER_ROLL_S=30 kjk …           # rolls the weather of an area whose look file has a weather profile every 30 s instead of every 300, to watch it change
-KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game::fog_grid`)
-KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game::fog_beams`)
-KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game::sky_haze`)
+KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game_render::fog_grid`)
+KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game_render::fog_beams`)
+KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game_render::sky_haze`)
 KJK_FOG_GRID_DEBUG=1 kjk …            # the fog grid's light in the air drawn four times as bright in place of the frame
 KJK_FOG_BEAMS_DUMP=folder kjk …       # each beam's shadow map written to the folder as a grey picture when the area loads
-KJK_RAIN_DEBUG=2 kjk …                # the look file's raindrops show one light alone: 1 the ambient, 2 the area's lamps, 3 the light cones, 4 the frame round each drop (`game::rain_fall`)
-KJK_RAIN_RUNOFF_DEBUG=1 kjk …         # the drip edges of the rain's runoff drawn in place of the water, from blue for the odd drop to red for a stream (`game::rain_runoff`)
+KJK_RAIN_DEBUG=2 kjk …                # the look file's raindrops show one light alone: 1 the ambient, 2 the area's lamps, 3 the light cones, 4 the frame round each drop (`game_render::rain_fall`)
+KJK_RAIN_RUNOFF_DEBUG=1 kjk …         # the drip edges of the rain's runoff drawn in place of the water, from blue for the odd drop to red for a stream (`game_render::rain_runoff`)
 KJK_PASS_TIMES=1 kjk …                # each timed pass's GPU time logged as a mean over 100 frames; KJK_PASS_TIMES_WINDOW=30 takes the mean over 30 (`game::pass_times`)
 KJK_PERF_SERVE=folder kjk …           # kjk runs as the perf server, taking jobs from that folder; KJK_PERF_PASSES=128 times up to 128 passes a frame (96 by default), and KJK_PERF_DUMP=10 logs the raw timestamps of 10 frames. The client is perf-job (crates/perf_job/README.md)
 KJK_MERGE_ROOMS=off kjk …             # each room part drawn on its own: a room's still, opaque parts that share a material are otherwise drawn as one mesh (`game::scene`)
@@ -34,7 +34,7 @@ KJK_MERGE_CELL_M=8 kjk …              # a room's merged meshes split into squa
 KJK_MERGE_PROPS=off kjk …             # each placeable part drawn on its own: a placeable's still, opaque parts that share a material are otherwise drawn as one mesh
 KJK_SHARE_MESHES=off kjk …            # every model gets meshes of its own: identical meshes are otherwise shared, so copies of a placeable or a character draw together
 KJK_PRUNE_ROOM_NODES=off kjk …        # every room node gets an entity: a room with no clips, emitters or skins otherwise hangs its meshes from its root
-KJK_SKIN_ONCE=on kjk …                # a compute pass skins each character with shadow tiles once a frame (`game::skin_once`)
+KJK_SKIN_ONCE=on kjk …                # a compute pass skins each character with shadow tiles once a frame (`game_render::skin_once`)
 KJK_EXTRACT_GATES=off kjk …           # every one of Bevy's extract systems runs on every frame, even with nothing to copy (see "Three switches change how kjk runs")
 KJK_DANGLY=off kjk …                  # no danglymesh sways: hair, flaps and hoods stay at rest, to weigh the sway's cost in a bench (`game::dangly`)
 KJK_LOOSE=off kjk …                   # no robe and cape solver: robe skirts and capes play their clips' keys as before, to weigh the solver's cost in a bench (`game::loose_parts`)
@@ -48,7 +48,7 @@ KJK_STEP_BATCH=off kjk …              # each frame steps all but its last tick
 KJK_STEP_ASYNC=off kjk …              # each frame waits for the step thread to finish its ticks before it draws, as every frame did before 2026-11-29 (docs/SIM.md, "The step thread")
 KJK_STEALTH_SHELL=1 kjk …             # Stealth Mode drawn with KOTOR's fallback shell instead of its distortion (COMBAT.md)
 KJK_SHADOW_DEBUG=3 kjk …              # rooms show the shadow tiles' atlas: the characters' layer (4: the placeables')
-KJK_RAYS=on KJK_AA=taa kjk …          # Shadows at Ultra for the run, whatever the settings say, on a card with ray queries (`game::ray_structures`)
+KJK_RAYS=on KJK_AA=taa kjk …          # Shadows at Ultra for the run, whatever the settings say, on a card with ray queries (`game_render::ray_structures`)
 KJK_SOFTWARE_RENDERER=1 kjk …         # a run with a window draws on a software renderer (Windows' WARP, llvmpipe) instead of closing with a message (`game::crash::refuse_software_adapter`)
 KJK_RAYS=off kjk …                    # the render device is made without ray queries, as on a card that has none; Ultra draws as High
 KJK_RAYS=on KJK_AA=taa KJK_SHADOW_DEBUG=5 kjk …  # characters, placeables and doors show in colour where a ray from the camera meets their structures
@@ -68,7 +68,7 @@ KJK_ROOM_SHADOW=lamps_out kjk …       # that light's direction is found after 
 KJK_RESHADE_DEPTH=1 kjk …             # the cameras that draw over the world keep its depth in the window's depth texture, as they do when ReShade is loaded, for ReShade's depth effects (`0` turns it off even with ReShade; `game::reshade`)
 KJK_RESHADE_FAKE_OVERLAY=1 kjk …      # the run acts as if ReShade's overlay were open the whole time: the mouse is ignored and the cursor is free, to try this without ReShade
 KJK_HILT_SWAY=off kjk …               # a holstered lightsaber stays at its resting pose on the belt loop and does not swing, to compare the two (`game::hilt_stow`)
-KJK_SABER_BLADE=sprites kjk …         # lightsaber blades are drawn as JA draws them, camera-facing glow sprites and a core quad, instead of two round tubes, to compare (`game::saber_capsule`)
+KJK_SABER_BLADE=sprites kjk …         # lightsaber blades are drawn as JA draws them, camera-facing glow sprites and a core quad, instead of two round tubes, to compare (`game_render::saber_capsule`)
 KJK_HEAD_LOOK=off kjk …               # heads look at no one: no conversation look nor glance, to compare (`KJK_AUDIT_OFF=head_look` too; `game::head_look`)
 KJK_FOOT_PLANT=off kjk …              # a humanoid's feet are not planted on the floor under them, to compare (`collision` plants them on the sim's collision alone, not the rooms' drawn floor; `KJK_AUDIT_OFF=feet` also leaves them out; `game::foot_plant`)
 KJK_REPLAY_STAGE=arena@302nar kjk sim replay run.kjkr   # replays a recording made on an arena stage in the level that stage makes. The module alone does not make the stage's level
@@ -329,7 +329,7 @@ that lights it most at Low, where each traces 3 merged capsules. At
 Ultra every one of a fight's lights casts.
 At High the characters nearest the camera and the placeables also
 cast from shadow tiles, depth pictures drawn from their own meshes
-(`game::shadow_tiles`). `KJK_SHADOW_TILES=off` turns the tiles off, so
+(`game_render::shadow_tiles`). `KJK_SHADOW_TILES=off` turns the tiles off, so
 one build measures High with and without them. When tiles are drawn, a
 line under each scene gives their count, the meshes drawn into them, the
 draw calls a frame, and the microseconds each step of the tile pass took:
@@ -337,7 +337,7 @@ draw calls a frame, and the microseconds each step of the tile pass took:
 thread. The results file has them as `shadow_tiles`.
 With `KJK_SKIN_ONCE=on` a compute pass places each character's skinned
 vertices in the world once a frame, and the character's tiles draw them
-(`game::skin_once`). Without it, the tile pass skins each mesh once for
+(`game_render::skin_once`). Without it, the tile pass skins each mesh once for
 each tile. The switch lets one build measure both. The compute pass's
 work is inside `prepare` and `draw`. The results file's
 `shadow_tiles.skin_once` gives the meshes it places and their vertices.
@@ -345,7 +345,7 @@ work is inside `prepare` and `draw`. The results file's
 sets Shadows to High over TAA, so the two can be compared. At Ultra each
 light's shadow is one ray toward the light. The ray is traced against
 acceleration structures of the casting characters, the placeables and the
-doors (`game::ray_structures`). A fight's light is also traced against the
+doors (`game_render::ray_structures`). A fight's light is also traced against the
 rooms' structures, which are built once as an area loads, so a wall or a
 closed door stops it. No tile is drawn, and the skin-once pass
 places every casting character for the structures. Ultra needs a card

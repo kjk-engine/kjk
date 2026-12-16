@@ -1,8 +1,10 @@
-//! The commit stamp that the build scripts of kjk, kjk Studio and the save
-//! editor write into their program. `KJK_GIT_SHA` is the commit. It ends in
-//! `-dirty` when what the program is built from had changes at build time.
-//! `KJK_VERSION` is the release. `studio/build.rs` and `save_editor/build.rs`
-//! read this file by path.
+//! The commit stamp that the build scripts of the programs `kjk`,
+//! `kjk-studio` and the save editor write into their program. `KJK_GIT_SHA`
+//! is the commit. It ends in `-dirty` when what the program is built from
+//! had changes at build time. `KJK_VERSION` is the release. The programs'
+//! packages stamp themselves, not their libraries, so that the stamp covers
+//! every crate a program is built from. `studio/build.rs` and
+//! `save_editor/build.rs` read this file by path.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -17,8 +19,9 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("collision_odyssey", "data/clip"),
     ("game", "data/duel_stances.toml"),
     ("game", "data/lights"),
-    ("launcher", "data/lights"),
-    ("launcher", "tools/light-kinds/canon"),
+    ("game_render", "data/lights"),
+    ("kjk", "data/lights"),
+    ("kjk", "tools/light-kinds/canon"),
     ("loose_wear", "data/loose"),
     ("record", "data/trust_ring.toml"),
     ("rules", "data/rules"),
@@ -30,7 +33,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("sim", "data/ai_kept_scripts.txt"),
     ("sim_world", "data/duel_bosses.txt"),
     ("sim_world", "data/duel_skilled.txt"),
-    ("studio", "data/lights"),
+    ("kjk_studio", "data/lights"),
     ("ui", "data/ui"),
 ];
 
@@ -49,7 +52,8 @@ fn git(args: &[&str]) -> Option<String> {
 /// they live elsewhere), or when anything `package` is built from changes
 /// (`sources`). The `-dirty` check looks at those same paths, so a revert
 /// that makes them clean again also clears the mark. With `disk-shaders`,
-/// both leave out the game's shaders. `left_out` names crates the program's
+/// both leave out the shaders of the game and of the rendering systems in
+/// crates of their own (`crates/game_*`). `left_out` names crates the program's
 /// features leave out of the build: the walk never enters them.
 ///
 /// Only paths that exist are watched: cargo reruns a script on every build
@@ -60,10 +64,11 @@ pub fn git_sha(package: &str, left_out: &[&str]) {
     let sha = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     let mut status = vec!["status", "--porcelain", "--untracked-files=no", "--"];
     status.extend(sources.iter().filter_map(|source| source.to_str()));
-    // With `disk-shaders` the game's shaders are not part of the build. The
-    // check leaves them out with git's own exclusions, as `watched` leaves
-    // them out file by file: one path for each of the game's files would
-    // make the command too long for Windows.
+    // With `disk-shaders` the shaders of the game and of the rendering
+    // systems are not part of the build. The check leaves them out with
+    // git's own exclusions, as `watched` leaves them out file by file: one
+    // path for each of the game's files would make the command too long for
+    // Windows.
     let game = Path::new("../../crates/game");
     let disk_shaders = std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_some()
         && sources.iter().any(|source| source == game);
@@ -71,6 +76,8 @@ pub fn git_sha(package: &str, left_out: &[&str]) {
         status.extend([
             ":(exclude,glob)../../crates/game/**/*.wesl",
             ":(exclude,glob)../../crates/game/**/*.wgsl",
+            ":(exclude,glob)../../crates/game_*/**/*.wesl",
+            ":(exclude,glob)../../crates/game_*/**/*.wgsl",
         ]);
     }
     let dirty = git(&status).is_some_and(|out| !out.is_empty());
@@ -86,8 +93,8 @@ pub fn git_sha(package: &str, left_out: &[&str]) {
     println!("cargo:rustc-env=KJK_VERSION={version}");
     let mut watched = Vec::new();
     for source in sources {
-        if disk_shaders && source == game {
-            files_but_shaders(game, &mut watched);
+        if disk_shaders && reads_shaders(&source) {
+            files_but_shaders(&source, &mut watched);
         } else {
             watched.push(source);
         }
@@ -184,6 +191,18 @@ fn sources(package: &str, left_out: &[&str]) -> Vec<PathBuf> {
     sources.dedup();
     sources.retain(|path| path.exists());
     sources
+}
+
+/// Whether `source` is a crate whose shaders a `disk-shaders` build reads
+/// from disk: the game, or a rendering system in a crate of its own
+/// (`crates/game_<system>`, docs/SYSTEM-CRATES.md).
+fn reads_shaders(source: &Path) -> bool {
+    source == Path::new("../../crates/game")
+        || source
+            .strip_prefix("../../crates")
+            .ok()
+            .and_then(|crate_folder| crate_folder.to_str())
+            .is_some_and(|name| name.starts_with("game_") && !name.contains('/'))
 }
 
 /// Every file under `folder` but its shaders. With the `disk-shaders`

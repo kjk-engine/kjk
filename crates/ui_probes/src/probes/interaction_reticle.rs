@@ -1,4 +1,4 @@
-//! The reticle round the target (`screens::hud::interaction_reticle`): a
+//! The reticle round the target (`kjk_game::screens::hud::interaction_reticle`): a
 //! square centred on the target's middle, as wide as the target looks,
 //! kept between its smallest and largest side, and each game's own texture.
 
@@ -243,10 +243,10 @@ pub(super) fn all() -> Vec<Check> {
     ]
 }
 
-/// The off-screen arrow (`screens::hud::offscreen_arrow`): the chevron near
+/// The off-screen arrow (`kjk_game::screens::hud::offscreen_arrow`): the chevron near
 /// the side of the screen the target is on, pointing toward it, never at
 /// the edge, moving up and down only so far, tinted with the reticle's own
-/// strongest colour (`screens::hud::reticle_ink`), and drawn from kjk's
+/// strongest colour (`kjk_game::screens::hud::reticle_ink`), and drawn from kjk's
 /// smooth chevron texture (`icons::chevron_icon`).
 pub(super) fn arrow() -> Vec<Check> {
     use crate::icons::{CHEVRON, CHEVRON_SIDE, CHEVRON_TIP, chevron_icon};
@@ -383,7 +383,7 @@ pub(super) fn arrow() -> Vec<Check> {
     ]
 }
 
-/// The off-screen arrow keeps off the HUD (`screens::hud::arrow_clear_of`):
+/// The off-screen arrow keeps off the HUD (`kjk_game::screens::hud::arrow_clear_of`):
 /// a piece of the HUD counts as part of the screen's edge.
 pub(super) fn arrow_clear() -> Vec<Check> {
     use crate::screens::hud::{OFFSCREEN_ARROW_GAP, arrow_clear_of, hud_edges, offscreen_arrow};

@@ -2358,7 +2358,7 @@ pub(crate) fn step_view_mods(
     (mut hook_visuals, mut blaster_shots, mut combat_added): (
         Option<ResMut<crate::script_fx::HookVisuals>>,
         Option<ResMut<crate::blaster_view::BlasterShots>>,
-        Option<ResMut<crate::combat_fx::Added>>,
+        Option<ResMut<crate::fight_effects::Added>>,
     ),
     (mut sound_added, mut sound_now, mut sound_cues, mut sound_loops, mut sound_hush): (
         Option<ResMut<crate::sound::Added>>,

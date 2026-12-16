@@ -32,6 +32,17 @@ use crate::level_data::LevelData;
 use crate::scene::to_mat4;
 use crate::viewer::Placed;
 
+/// The built-in lights' table, which names the lamps of the areas that come
+/// with none of their own (`[[lamp]]`) as well as the fitted lights' placed
+/// lights (`fitted_lights`).
+pub const FITTINGS: &str = include_str!("../../../data/lights/fittings.toml");
+
+/// The built-in lamps of `FITTINGS`, read once.
+fn built_in() -> &'static BuiltInLamps {
+    static READ: std::sync::OnceLock<BuiltInLamps> = std::sync::OnceLock::new();
+    READ.get_or_init(|| BuiltInLamps::read(FITTINGS))
+}
+
 /// Built-in `[[lamp]]` tables read once from `data/lights/fittings.toml`,
 /// keyed by `(game_lower, module_lower)`.
 #[derive(Debug, Clone, Default)]
@@ -136,10 +147,7 @@ pub fn of_area(game: Game, module: &str, level_data: &LevelData, classic: bool) 
     let mut out = if own_lights {
         Vec::new()
     } else {
-        crate::fitted_lights::fittings()
-            .lamps
-            .of_area(game.key(), module)
-            .to_vec()
+        built_in().of_area(game.key(), module).to_vec()
     };
     if let Some(area) = area {
         out.extend(area.lamps.iter().cloned());

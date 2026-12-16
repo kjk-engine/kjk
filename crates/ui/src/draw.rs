@@ -586,7 +586,7 @@ pub const ENEMY_RETICLE: &str = "display.enemy_reticle";
 
 /// The setting of kjk's Reticle option "Enemy reticle style": `vanilla`
 /// (the games' combat reticle, also while unset), `glow` (Glow Outline: a thin red
-/// glow round the enemy's outline in the reticle's place, `game::target_glow`) or `dot` (the crosshair's dot on the enemy's chest,
+/// glow round the enemy's outline in the reticle's place, `game_effects::target_glow`) or `dot` (the crosshair's dot on the enemy's chest,
 /// with a thin white glow round the dot). It sets how the interaction
 /// reticle round a hostile target is drawn, whether "Interaction reticle on
 /// enemies" or lock-on shows it.
@@ -651,7 +651,7 @@ pub fn interaction_stepping(settings: &std::collections::BTreeMap<String, String
 /// The setting of kjk's Reticle option "Non-enemy reticle style": `vanilla`
 /// (the games' own reticle, also while unset) or `glow` (a thin glow in the
 /// interface colour round the outline of a target that is not hostile, in
-/// the reticle's place, `game::target_glow`).
+/// the reticle's place, `game_effects::target_glow`).
 pub const INTERACT_RETICLE_STYLE: &str = "display.interact_reticle_style";
 
 /// Whether "Non-enemy reticle style" is Vanilla in `settings`: it is
