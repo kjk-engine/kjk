@@ -436,7 +436,8 @@ struct MapParams {
 // ground is, w the height where it starts. wet x how wet the surface is, y the share of its colour a porous
 // surface keeps, z how bright the highlights on the water film are, w how
 // strongly water runs down in streaks. rain x the rain amount, 1 in heavy
-// rain and 2.5 in a downpour, y 1 where the look file has rain. sky xyz
+// rain and 2.5 in a downpour, y 1 where the look file has rain, z the least
+// wetness the surface keeps whatever the weather (the look file's `damp`). sky xyz
 // where the low fog thins over the far sky and the most fog it keeps there,
 // w how far from the floor's height puddles form.
 struct WeatherParams {

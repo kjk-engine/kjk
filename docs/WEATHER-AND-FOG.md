@@ -35,6 +35,7 @@ These keys sit at the top level of the file.
 | `puddle_band` | 0 | How far above or below `height_fog_floor_y` puddles still form, in metres. 0 lets them form at any height. |
 | `dry_floor_roughness` | 0 | The least roughness of a room's floor where no puddle lies, from 0 to 1, so the floor between the puddles asks for no reflection. 0 keeps every floor's own roughness. |
 | `wetness` | 1 with rain, 0 without | How wet the surfaces under open sky are, from 0 to 1. A look file has rain when its `[rain]` table has drops. |
+| `damp` | 0 | The least wetness of every surface, from 0 to 1, whatever the weather and under cover too. A damp cave sets it, so its rock and soil look wet even when it does not rain. The rain only makes a surface wetter than this. |
 | `wet_darken` | 0.40 | The share of its colour the most porous surface keeps when wet, from 0.1 to 1. |
 | `wet_highlight` | 4.0 | How bright the lights' highlights on the film of water are, from 0 to 16. |
 | `wet_streaks` | 1.0 | How strongly water runs down walls and hulls in streaks, from 0 to 2. |

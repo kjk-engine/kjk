@@ -899,16 +899,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 pbr.roughness = max(pbr.roughness, weather.area.y);
             }
         }
-        // Rain wets everything under it. The puddles keep their own look.
-        if weather.wet.x > 0.0 && (params.flags & LAMP_TEXELS) == 0u {
+        // Rain wets everything under it, and a damp area keeps every surface
+        // at least `damp` wet, under cover too. The puddles keep their own look.
+        let damp = weather.rain.z;
+        if (weather.wet.x > 0.0 || damp > 0.0) && (params.flags & LAMP_TEXELS) == 0u {
             let normal_px = length(fwidth(shade_normal));
             let wet_base = rain_map::wet_now(rain_map_params, weather.wet.x);
-            if wet_base >= 0.002 && puddle_mask < 0.999 {
+            if (wet_base >= 0.002 || damp >= 0.002) && puddle_mask < 0.999 {
                 var exp_rain = cached_rain_exp;
-                if exp_rain < 0.0 {
+                if exp_rain < 0.0 && wet_base >= 0.002 {
                     exp_rain = rain_exposure(in.world_position.xyz);
                 }
-                let wet = wet_base * exp_rain;
+                let wet = max(wet_base * max(exp_rain, 0.0), damp);
                 if wet >= 0.002 {
                     var paint_share = 0.0;
 @if(HAS_PAINT_COAT) {

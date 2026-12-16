@@ -46,7 +46,7 @@ pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut>
 /// The keys and tables of a look file that give its area air or weather.
 /// A file with none of them, such as one that tunes only texture maps
 /// (`docs/TEXTURE-MAPS.md`), leaves the area's air and weather alone.
-const WEATHER_KEYS: [&str; 18] = [
+const WEATHER_KEYS: [&str; 19] = [
     "fog_color",
     "fog_colour",
     "fog_near",
@@ -54,6 +54,7 @@ const WEATHER_KEYS: [&str; 18] = [
     "height_fog_density",
     "water_amount",
     "wetness",
+    "damp",
     "rain",
     "rain_zone",
     "rain_splashes",
@@ -325,6 +326,10 @@ pub struct AreaLook {
     /// water runs down walls and hulls in streaks. x is 1 when the look has
     /// rain and 0 otherwise, unless `wetness` sets it.
     pub wet: Vec4,
+    /// The least wetness of every surface, from 0 (dry) to 1, whatever the
+    /// weather and under cover too, such as in a damp cave (`damp`). The
+    /// rain only makes a surface wetter than this.
+    pub damp: f32,
     /// The rain the look file is tuned for (`[rain]`'s `rain_intensity`),
     /// from 0 (stopped) to 1 (a downpour). 1 when unset. The counts of the
     /// rain, `wet` and `water_amount` are made for it, and the weather
@@ -418,6 +423,7 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
             get("wet_highlight").unwrap_or(4.0).clamp(0.0, 16.0),
             get("wet_streaks").unwrap_or(1.0).clamp(0.0, 2.0),
         ),
+        damp: get("damp").unwrap_or(0.0).clamp(0.0, 1.0),
         rain_intensity: rain
             .as_ref()
             .and_then(|(rain, _)| number(rain, "rain_intensity"))

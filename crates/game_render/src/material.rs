@@ -965,7 +965,8 @@ pub struct WeatherParams {
     pub wet: Vec4,
     /// The rain falling on it: x how much, 1 in heavy rain and 2.5 in a
     /// downpour, which sets how many drops ring the puddles, y 1 where the
-    /// look file has rain.
+    /// look file has rain, z the least wetness the surface keeps whatever
+    /// the weather (`look_file::AreaLook::damp`).
     pub rain: Vec4,
     /// xyz: where the fog of low ground thins over the far sky, and the
     /// most fog that sky keeps (`look_file::AreaLook::sky_fog`). w: how far
@@ -976,7 +977,7 @@ pub struct WeatherParams {
 impl WeatherParams {
     /// Whether it wets the surface or fills puddles on it.
     fn wets(&self) -> bool {
-        self.wet.x > 0.0 || self.area.x > 0.0
+        self.wet.x > 0.0 || self.area.x > 0.0 || self.rain.z > 0.0
     }
 }
 
