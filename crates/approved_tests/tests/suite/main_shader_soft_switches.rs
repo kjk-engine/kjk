@@ -38,7 +38,6 @@ fn every_soft_switch_becomes_a_run_time_test() {
                 ),
             })
             .collect(),
-        ..Default::default()
     };
     let mut features = Features::default();
     for name in switches.iter().copied().chain([
