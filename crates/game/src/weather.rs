@@ -1071,7 +1071,7 @@ fn made_weather() -> crate::viewer::WeatherModel {
 /// 5.9 s on and gone at 6 s.
 #[cfg(feature = "probes")]
 fn held_probes() -> Checks {
-    let mut app = crate::probe_kit::scene_app();
+    let mut app = crate::render_hub::scene_app();
     app.init_resource::<WeatherNow>()
         .init_resource::<Held>()
         .init_resource::<ControlledRoom>()

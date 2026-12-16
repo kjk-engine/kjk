@@ -18,7 +18,7 @@ use bevy::prelude::*;
 
 use crate::lights::{AreaLight, Lighting};
 use crate::material::OdysseyMaterial;
-use crate::scene_fx::Batch;
+use crate::quad_batch::Batch;
 use crate::surface::Surface;
 
 /// One emitter being drawn: its kind, its numbers now, its particles and

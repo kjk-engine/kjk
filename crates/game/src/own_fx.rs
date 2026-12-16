@@ -1045,7 +1045,7 @@ fn script_room_clip_probe() -> Result<String, String> {
         snapshot.time_ms = ms;
         PresentedSnapshot(sim::Presented::new(snapshot), Vec::new())
     };
-    let mut app = crate::probe_kit::scene_app();
+    let mut app = crate::render_hub::scene_app();
     app.add_plugins(OwnFxPlugin)
         .init_resource::<Assets<crate::scene_fx::RefractionMaterial>>()
         .init_resource::<Culling>()

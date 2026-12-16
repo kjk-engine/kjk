@@ -232,6 +232,7 @@ pub mod probe_kit;
 pub mod profile;
 pub mod progress;
 pub mod project_props;
+mod quad_batch;
 mod quad_list;
 mod ragdolls;
 pub mod rain;

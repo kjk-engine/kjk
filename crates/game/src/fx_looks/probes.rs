@@ -111,7 +111,7 @@ fn door_clip_alpha() -> Result<String, String> {
         ..Surface::default()
     };
     fx.surfaces.insert(CLIP.into(), [(0, keys)].into());
-    let mut app = crate::probe_kit::scene_app();
+    let mut app = crate::render_hub::scene_app();
     let world = app.world_mut();
     let drawn = world
         .resource_mut::<Assets<OdysseyMaterial>>()
@@ -188,7 +188,7 @@ fn captive_clip_alpha() -> Result<String, String> {
         ..Surface::default()
     };
     fx.surfaces.insert(CLIP.into(), [(0, keys)].into());
-    let mut app = crate::probe_kit::scene_app();
+    let mut app = crate::render_hub::scene_app();
     let world = app.world_mut();
     let blended = made(crate::surface::Surface::Blend, 0.0).whole_as(&opaque());
     let drawn = world.resource_mut::<Assets<OdysseyMaterial>>().add(blended);

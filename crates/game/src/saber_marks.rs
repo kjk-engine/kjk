@@ -39,7 +39,8 @@ use asset_ja::fx::Rng;
 use bevy::prelude::*;
 
 use crate::fight_effects::wall_marks::{BURN, Cut, GLOW};
-use crate::scene_fx::{Batch, ShaderMeshes, vertex_colour};
+use crate::quad_batch::Batch;
+use crate::scene_fx::{ShaderMeshes, vertex_colour};
 
 /// How far a strip reaches either side of the blade's line and past its
 /// ends (units).

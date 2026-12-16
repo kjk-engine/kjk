@@ -5304,7 +5304,7 @@ fn mode_swap_restores_classic_cutout_probe() -> Result<String, String> {
     let mut textures = BTreeMap::new();
     textures.insert("fence".to_string(), fence_ir);
 
-    let mut app = crate::probe_kit::scene_app();
+    let mut app = crate::render_hub::scene_app();
     let mut prepasses = crate::prepasses::Prepasses::default();
     prepasses.depth = crate::prepasses::DepthCoverage::Full;
     prepasses.motion = true;

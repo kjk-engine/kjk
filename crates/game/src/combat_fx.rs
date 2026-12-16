@@ -87,10 +87,11 @@ use crate::fight_effects::{
     drawn_line_over, gun_muzzle, nearest_muzzle,
 };
 use crate::lifecycle_view::SceneCamera;
+use crate::quad_batch::Batch;
 use crate::quad_list::SprayStores;
 use crate::saber_marks::{self, DrawnLevel};
 use crate::scene::{SceneContent, game_to_bevy};
-use crate::scene_fx::{self, Batch, ShaderMeshes};
+use crate::scene_fx::{self, ShaderMeshes};
 use crate::script_fx::{HookVisual, HookVisuals, Place};
 use crate::shots::{self, Fate, Handover, OwnBolt, OwnFire, Shot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
