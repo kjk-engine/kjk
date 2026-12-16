@@ -366,7 +366,7 @@ static SPARE: Mutex<Option<Spare>> = Mutex::new(None);
 
 fn spare() -> Spare {
     lock(&SPARE)
-        .get_or_insert_with(|| read_spare_file().0)
+        .get_or_insert_with(|| read_spare_file().unwrap_or(Spare::default()))
         .clone()
 }
 
@@ -385,19 +385,37 @@ fn spare_file() -> Option<PathBuf> {
     crate::shader_checks::shader_dir().map(|dir| dir.join("lookdev.toml"))
 }
 
-/// The spare slots as the file names them, with when it was written. No
-/// file names none.
-fn read_spare_file() -> (Spare, Option<SystemTime>) {
+/// When the file was written, as it was last read.
+static READ_AT: Mutex<Option<SystemTime>> = Mutex::new(None);
+
+/// When the file was written, or `None` without a file.
+fn spare_written() -> Option<SystemTime> {
+    spare_file()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|meta| meta.modified().ok())
+}
+
+/// The spare slots as the file names them. No file names none. A file that
+/// is not TOML, such as one saved half written, gives `None`, and the spare
+/// slots stay as they were.
+fn read_spare_file() -> Option<Spare> {
+    *lock(&READ_AT) = spare_written();
     let Some(path) = spare_file() else {
-        return (Spare::default(), None);
+        return Some(Spare::default());
     };
-    let written = std::fs::metadata(&path)
-        .and_then(|meta| meta.modified())
-        .ok();
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return (Spare::default(), written);
+        return Some(Spare::default());
     };
-    let (mut spare, wrong) = read_spare(&text);
+    let (mut spare, wrong) = match read_spare(&text) {
+        Ok(read) => read,
+        Err(why) => {
+            warn!(
+                "look-dev: {}: {why}. The spare slots stay as the last file that read named them.",
+                path.display()
+            );
+            return None;
+        }
+    };
     for why in wrong {
         warn!("look-dev: {}: {why}", path.display());
     }
@@ -411,20 +429,16 @@ fn read_spare_file() -> (Spare, Option<SystemTime>) {
             *picture = folder.join(&*picture);
         }
     }
-    (spare, written)
+    Some(spare)
 }
 
-/// The spare slots as `text` names them, and what is wrong in it.
-fn read_spare(text: &str) -> (Spare, Vec<String>) {
+/// The spare slots as `text` names them, and what is wrong in it, or why
+/// it is not TOML.
+fn read_spare(text: &str) -> Result<(Spare, Vec<String>), String> {
     let mut spare = Spare::default();
     let mut wrong = Vec::new();
-    let document = match toml_edit::Document::parse(text) {
-        Ok(document) => document,
-        Err(error) => {
-            wrong.push(format!("it is not TOML: {error}"));
-            return (spare, wrong);
-        }
-    };
+    let document =
+        toml_edit::Document::parse(text).map_err(|error| format!("it is not TOML: {error}"))?;
     let is_name = |name: &str| {
         name.chars()
             .next()
@@ -484,7 +498,7 @@ fn read_spare(text: &str) -> (Spare, Vec<String>) {
     spare.values.truncate(SPARE_VALUES);
     spare.textures.truncate(SPARE_TEXTURES.len());
     spare.switches.truncate(SPARE_SWITCHES);
-    (spare, wrong)
+    Ok((spare, wrong))
 }
 
 /// The text of `kjk::lookdev`: a function for each spare value, and two for
@@ -594,24 +608,16 @@ fn spare_picture(name: &str, path: &Path) -> Option<Image> {
 /// changed, and compiles the main shader again when the spare switches'
 /// names changed.
 fn reload_spare(
-    mut written: Local<Option<SystemTime>>,
     mut shaders: ResMut<Assets<Shader>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<crate::material::OdysseyMaterial>>,
 ) {
-    let now = spare_file()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .and_then(|meta| meta.modified().ok());
-    if written.is_none() {
-        // The first look, after `install` read the file.
-        *written = Some(now.unwrap_or(SystemTime::UNIX_EPOCH));
+    if spare_written() == *lock(&READ_AT) {
         return;
     }
-    if now.unwrap_or(SystemTime::UNIX_EPOCH) == written.unwrap_or(SystemTime::UNIX_EPOCH) {
+    let Some(new) = read_spare_file() else {
         return;
-    }
-    *written = Some(now.unwrap_or(SystemTime::UNIX_EPOCH));
-    let (new, _) = read_spare_file();
+    };
     let old = spare();
     if new == old {
         return;
