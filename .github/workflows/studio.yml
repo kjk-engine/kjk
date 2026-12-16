@@ -16,6 +16,8 @@ on:
       - "crates/map_build/**"
       - "crates/fonts/**"
       - "crates/game/**"
+      # The rendering systems in crates of their own, which kjk-studio links.
+      - "crates/game_*/**"
       - "crates/launcher/stamp.rs"
       - "crates/vfs/**"
       - "crates/record/**"
@@ -43,6 +45,8 @@ on:
       - "crates/map_build/**"
       - "crates/fonts/**"
       - "crates/game/**"
+      # The rendering systems in crates of their own, which kjk-studio links.
+      - "crates/game_*/**"
       - "crates/launcher/stamp.rs"
       - "crates/vfs/**"
       - "crates/record/**"
