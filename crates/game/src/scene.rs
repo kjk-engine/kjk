@@ -5342,7 +5342,13 @@ fn pick_lights(
     area.0.enhanced = enhanced;
     area.0.visual_scales = visual_scales;
     area.0.sun_color.w = dark_room_light;
-    area.upload(&mut buffers);
+    // When tiled combat lights are active and combat lights are present,
+    // `update_tile_lights` (in PostUpdate, before asset extraction) projects
+    // them into `tile_masks` and uploads `area` once. Skip the redundant first
+    // upload here.
+    if !material::tiled_lights_enabled() || area.0.light_masks.x == 0 {
+        area.upload(&mut buffers);
+    }
     let round = |x: f32| (x * 100.0).round() / 100.0;
     let fights = fight_rooms.iter().map(|&(index, room)| {
         let light = all[index];
@@ -5435,13 +5441,22 @@ fn update_tile_lights(
         return;
     }
     let Ok((camera, transform, projection)) = cameras.single() else {
+        if area.is_changed() {
+            area.upload(&mut buffers);
+        }
         return;
     };
     let Some(rect) = camera.physical_viewport_rect() else {
+        if area.is_changed() {
+            area.upload(&mut buffers);
+        }
         return;
     };
     let size = rect.size();
     if size.x == 0 || size.y == 0 {
+        if area.is_changed() {
+            area.upload(&mut buffers);
+        }
         return;
     }
     let viewport = Vec4::new(

@@ -266,8 +266,9 @@ fn rt_ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
     }
     let n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(surf_n), dot(surf_n, surf_n) > 1e-8);
     // Pick a single cascade per reflection hit so SSR never double-samples and C1 never leaks
-    // into C0 wall gaps; fall back directly to C1 when RT GI is off (C1-only reflections mode).
-    if (flags & 64) == 0 {
+    // into C0 wall gaps; fall back directly to C1 when RT GI is off (bit 64) or when baked
+    // areas only update C0 for dynamic combat bounce (bit 128).
+    if (flags & (64 | 128)) == 0 {
         let spacing0 = max(ddgi.header.near_spacing_frame.xyz, vec3<f32>(0.1));
         let p_bias0 = world_pos + n * 0.14;
         let d_rel0 = abs(p_bias0 - ddgi.header.cam_center.xyz) / (vec3<f32>(5.75, 2.15, 5.75) * spacing0);

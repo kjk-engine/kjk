@@ -115,6 +115,7 @@ impl Live {
 
 pub(crate) fn spawn(
     device: wgpu::Device,
+    queue: wgpu::Queue,
     pipeline_cache: Option<std::sync::Arc<wgpu::PipelineCache>>,
     requests: Receiver<Request>,
     contexts: Sender<ContextReply>,
@@ -122,7 +123,16 @@ pub(crate) fn spawn(
 ) {
     let spawned = std::thread::Builder::new()
         .name("fsr_fg".into())
-        .spawn(move || run(&device, pipeline_cache, &requests, &contexts, &dispatches));
+        .spawn(move || {
+            run(
+                &device,
+                queue,
+                pipeline_cache,
+                &requests,
+                &contexts,
+                &dispatches,
+            )
+        });
     if let Err(error) = spawned {
         warn!("fsr_fg: worker thread could not start: {error}");
     }
@@ -130,12 +140,14 @@ pub(crate) fn spawn(
 
 fn run(
     device: &wgpu::Device,
+    queue: wgpu::Queue,
     pipeline_cache: Option<std::sync::Arc<wgpu::PipelineCache>>,
     requests: &Receiver<Request>,
     contexts: &Sender<ContextReply>,
     dispatches: &Sender<DispatchReply>,
 ) {
     let (backend, interface) = ffx_get_interface_wgpu(device);
+    backend.borrow_mut().set_queue(queue);
     if pipeline_cache.is_some() {
         backend.borrow_mut().set_pipeline_cache(pipeline_cache);
     }

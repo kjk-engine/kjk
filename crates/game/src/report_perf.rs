@@ -257,6 +257,7 @@ fn window_facts(world: &mut World) -> Option<WindowFacts> {
     let screen_open = world
         .get_resource::<crate::ui_view::UiOpen>()
         .is_some_and(|open| open.0);
+    let temporal = world.get_resource::<Temporal>().copied();
     let mut state = SystemState::<WindowQueries>::new(world);
     let (windows, monitors, cameras) = state.get(world).ok()?;
     let (window, on) = windows.single().ok()?;
@@ -264,9 +265,14 @@ fn window_facts(world: &mut World) -> Option<WindowFacts> {
         .iter()
         .find(|(camera, _)| camera.is_active)
         .and_then(|(camera, main_pass)| {
-            main_pass
-                .map(|main_pass| main_pass.0)
-                .or_else(|| camera.physical_target_size())
+            main_pass.map(|main_pass| main_pass.0).or_else(|| {
+                let target = camera.physical_target_size()?;
+                if let Some(Antialias::Upscale(_, scale)) = temporal.map(|t| t.used) {
+                    Some(crate::upscale::drawn(target, scale.share()))
+                } else {
+                    Some(target)
+                }
+            })
         });
     Some(WindowFacts {
         present: format!("{:?}", window.present_mode),

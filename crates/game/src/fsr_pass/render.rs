@@ -64,6 +64,10 @@ impl Plugin for FsrPlugin {
             .resource::<RenderDevice>()
             .wgpu_device()
             .clone();
+        let queue = (**render_app
+            .world()
+            .resource::<bevy::render::renderer::RenderQueue>())
+        .clone();
         let pipeline_cache = render_app
             .world()
             .get_resource::<crate::pipeline_disk_cache::SharedPipelineCache>()
@@ -74,6 +78,7 @@ impl Plugin for FsrPlugin {
         let (worker_dispatches, dispatches) = channel();
         worker::spawn(
             device,
+            queue,
             pipeline_cache,
             worker_requests,
             worker_contexts,

@@ -73,10 +73,23 @@ The copy is sp-fidelity-wgpu 0.3.4 from crates.io, under the MIT licence in
    - Raises `KEPT_GROUPS` from `2` to `16` so multi-mip optical-flow pyramid
      passes and triple-buffered frame-generation slots hit cached bind groups
      instead of recreating views and descriptor sets every frame.
+   - Tracks `TextureBufferSync` (`Clean` / `BufferDirty` / `TextureDirty`) and a
+     short epoch TTL on texture-buffer mirrors so external optical-flow
+     resources (`of_vector`, `of_scd`) stay cached across frames instead of
+     being pruned and rebuilt every frame. `restore_buffer_bindings` only
+     flushes when an observer is attached, zero clears on buffer-backed textures
+     fast-path to `encoder.clear_buffer`, and `destroy_backend_context` releases
+     dead backings immediately.
+   - Adds `set_queue` and a reusable bump-allocated `constant_staging` buffer in
+     `stage_constants` so FSR upscaling and frame generation reuse a single
+     upload buffer instead of allocating 3–4 transient CBV buffers per frame.
+3. `src/presentation/pacing.rs`: ramps `FramePacing::sample` smoothly from the
+   first valid interval after a reset instead of returning `0` for 10 frames and
+   clumping early frame-generated presents.
 
 The copy can be removed once upstream `sp-fidelity-wgpu` leaves backend
-selection to the caller, exposes pipeline cache wiring, and batches CB uploads /
-clear bind groups.
+selection to the caller, exposes pipeline cache and queue wiring, tracks
+texture-buffer dirty state across frames, and warm-starts frame pacing.
 
 ## bevy_render 0.20.1 & bevy_shader 0.20.1
 

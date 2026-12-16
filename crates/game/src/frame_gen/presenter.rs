@@ -79,6 +79,7 @@ struct PresentJob {
     gpu_done: Receiver<Instant>,
     surface: Arc<wgpu::Surface<'static>>,
     surface_copy_dst: bool,
+    vsync: bool,
     frames: Vec<PresentFrameOut>,
     reset: bool,
     generated: bool,
@@ -93,6 +94,7 @@ struct PresentOutcome {
 struct PacedJob {
     surface: Arc<wgpu::Surface<'static>>,
     surface_copy_dst: bool,
+    vsync: bool,
     frames: Vec<PresentFrameOut>,
     interval: Duration,
     reset: bool,
@@ -232,6 +234,7 @@ impl FgPresenterInner {
         let (worker_disp, fg_dispatches) = mpsc::channel();
         worker::spawn(
             device.clone(),
+            queue.clone(),
             pipeline_cache.clone(),
             worker_req,
             worker_ctx,
@@ -434,6 +437,26 @@ impl FgPresenterInner {
         needs_reconfig
     }
 
+    fn try_retire_slot(&mut self, idx: usize) -> Option<bool> {
+        let Some(slot) = self.slots.get_mut(idx) else {
+            return Some(false);
+        };
+        let Some(rx) = slot.pending.as_ref() else {
+            return Some(false);
+        };
+        match rx.try_recv() {
+            Ok(outcome) => {
+                slot.pending = None;
+                Some(outcome.needs_reconfigure)
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                slot.pending = None;
+                Some(false)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
+    }
+
     fn retire_all_slots(&mut self) -> bool {
         let mut needs_reconfig = false;
         for idx in 0..self.slots.len() {
@@ -588,9 +611,13 @@ impl FgPresenterInner {
             return false;
         }
         self.ensure_slots(device, display_size, surface_format);
-        let t0 = Instant::now();
-        let needs_reconfig = self.retire_slot(self.next_slot);
-        let retire_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        // Never block `RenderGraphSystems::Begin` if the presenter is still
+        // finishing the oldest slot; let `RenderGraph` execute immediately and
+        // retire the slot at frame end in `present`.
+        let Some(needs_reconfig) = self.try_retire_slot(self.next_slot) else {
+            return false;
+        };
+        let retire_ms = 0.0;
         let slot_idx = self.next_slot;
 
         if let Some(timer) = self.pass_timer.as_mut() {
@@ -1077,6 +1104,14 @@ impl FgPresenterInner {
         }
 
         let (done_tx, done_rx) = mpsc::channel();
+        // With VSync (`Fifo`/`FifoRelaxed`/`AutoVsync`), aim slightly early so
+        // paced presents below the refresh ceiling still make their VBlank,
+        // while `presenter_loop` automatically skips software waits whenever
+        // swapchain acquisition itself is already VSync-saturated at refresh.
+        let vsync = matches!(
+            ctx.surface_config.present_mode,
+            wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed | wgpu::PresentMode::AutoVsync
+        );
         let job = PresentJob {
             gpu_done: gpu_done_rx,
             surface: ctx.surface,
@@ -1084,11 +1119,12 @@ impl FgPresenterInner {
                 .surface_config
                 .usage
                 .contains(wgpu::TextureUsages::COPY_DST),
+            vsync,
             frames,
             reset: is_reset,
             generated: produce_interpolated,
             tuning: FramePacingTuning {
-                safety_margin_ms: 0.1,
+                safety_margin_ms: if vsync { 0.5 } else { 0.1 },
                 variance_factor: 0.1,
                 allow_hybrid_spin: true,
                 hybrid_spin_ms: 2,
@@ -1155,12 +1191,49 @@ fn wait_gpu_done(
     }
 }
 
+/// RAII guard requesting 1 ms Windows multimedia timer resolution so
+/// `thread::sleep(500us / 1ms)` in `fg_pacer` and `fg_presenter` does not
+/// oversleep to the 15.6 ms default OS tick and corrupt pacing intervals.
+#[cfg(target_os = "windows")]
+struct TimerResolutionGuard;
+
+#[cfg(target_os = "windows")]
+impl TimerResolutionGuard {
+    fn acquire() -> Self {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(u_period: u32) -> u32;
+        }
+        // SAFETY: paired with `timeEndPeriod(1)` in `Drop`.
+        unsafe {
+            timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for TimerResolutionGuard {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeEndPeriod(u_period: u32) -> u32;
+        }
+        // SAFETY: matches `timeBeginPeriod(1)` in `acquire`.
+        unsafe {
+            timeEndPeriod(1);
+        }
+    }
+}
+
 fn pacer_loop(
     device: wgpu::Device,
     rx: Receiver<PresentJob>,
     tx: SyncSender<PacedJob>,
     stop: Arc<AtomicBool>,
 ) {
+    #[cfg(target_os = "windows")]
+    let _timer_guard = TimerResolutionGuard::acquire();
     // 1 GHz synthetic counter matches Duration nanoseconds cleanly for AMD's
     // 10-sample estimator.
     let origin = Instant::now();
@@ -1189,6 +1262,7 @@ fn pacer_loop(
         let paced = PacedJob {
             surface: job.surface,
             surface_copy_dst: job.surface_copy_dst,
+            vsync: job.vsync,
             frames: job.frames,
             interval: Duration::from_nanos(interval_ns),
             reset: job.reset,
@@ -1210,7 +1284,12 @@ fn presenter_loop(
     stop: Arc<AtomicBool>,
     status: FrameGenStatus,
 ) {
+    #[cfg(target_os = "windows")]
+    let _timer_guard = TimerResolutionGuard::acquire();
     let mut last_present: Option<Instant> = None;
+    let mut vsync_saturated = false;
+    let mut saturated_streak: u8 = 0;
+    let mut free_streak: u8 = 0;
     while let Ok(job) = rx.recv() {
         if stop.load(Ordering::Acquire) {
             let _ = job.done.send(PresentOutcome {
@@ -1220,12 +1299,23 @@ fn presenter_loop(
         }
         if job.reset || !job.generated {
             last_present = None;
+            vsync_saturated = false;
+            saturated_streak = 0;
+            free_streak = 0;
+        }
+        if !job.vsync {
+            vsync_saturated = false;
+            saturated_streak = 0;
+            free_streak = 0;
         }
         let mut needs_reconfigure = false;
+        let mut pair_swapchain_wait = Duration::ZERO;
+        let mut presented_count = 0usize;
         for frame in job.frames {
             if stop.load(Ordering::Acquire) {
                 break;
             }
+            let acquire_start = Instant::now();
             let surface_tex = match job.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(tex)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
@@ -1244,6 +1334,7 @@ fn presenter_loop(
                     continue;
                 }
             };
+            pair_swapchain_wait += acquire_start.elapsed();
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(if frame.interpolated {
                     "fg_present_interp"
@@ -1276,9 +1367,14 @@ fn presenter_loop(
             // Submit the swapchain copy BEFORE waiting for the pacing deadline
             // (matching AMD's presentation loop) so the copy executes in
             // parallel with the wait and both interpolated and real frames are
-            // evenly spaced from `last_present`.
+            // evenly spaced from `last_present`. When VSync is already
+            // back-pressuring swapchain acquire/present at the monitor's
+            // refresh ceiling, skip the software sleep so presents never
+            // double-wait across VBlanks; below ceiling (including VRR
+            // G-Sync/FreeSync + VSync), keep `hybrid_wait_until` active.
             queue.submit([encoder.finish()]);
-            if let Some(prev) = last_present
+            if !(job.vsync && vsync_saturated)
+                && let Some(prev) = last_present
                 && !job.interval.is_zero()
             {
                 hybrid_wait_until(prev + job.interval, job.tuning, &stop);
@@ -1288,9 +1384,27 @@ fn presenter_loop(
                 status.record_present_interval_ms(now.duration_since(prev).as_secs_f64() * 1000.0);
             }
             last_present = Some(now);
+            let present_start = Instant::now();
             crate::latency::presenter_present_start(frame.latency_frame, frame.interpolated);
             queue.present(surface_tex);
             crate::latency::presenter_present_end(frame.latency_frame, frame.interpolated);
+            pair_swapchain_wait += present_start.elapsed();
+            presented_count += 1;
+        }
+        if job.vsync && presented_count > 0 {
+            if pair_swapchain_wait >= Duration::from_millis(2) {
+                saturated_streak = saturated_streak.saturating_add(1);
+                free_streak = 0;
+                if saturated_streak >= 2 {
+                    vsync_saturated = true;
+                }
+            } else {
+                free_streak = free_streak.saturating_add(1);
+                saturated_streak = 0;
+                if free_streak >= 3 {
+                    vsync_saturated = false;
+                }
+            }
         }
         let _ = job.done.send(PresentOutcome { needs_reconfigure });
     }
