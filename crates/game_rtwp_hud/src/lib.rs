@@ -224,7 +224,7 @@ impl Plugin for RtwpPlugin {
                 ),
             )
             .add_systems(
-                Last,
+                kjk_game::hud_api::SessionTransition,
                 teardown_on_session_end.after(kjk_game::hud_api::SessionLifecycle),
             )
             .add_systems(
