@@ -1028,7 +1028,7 @@ fn finish(
 /// The vertex attributes a remembered layout can name: those the scene's
 /// meshes are made of. A rendering system in a crate of its own names its
 /// own (`SystemCrate::vertex_attributes`).
-const ATTRIBUTES: [(&str, MeshVertexAttribute); 8] = [
+pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 8] = [
     ("position", Mesh::ATTRIBUTE_POSITION),
     ("normal", Mesh::ATTRIBUTE_NORMAL),
     ("uv0", Mesh::ATTRIBUTE_UV_0),
