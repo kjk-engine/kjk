@@ -524,6 +524,7 @@ const MAX_LIGHTS: u32 = 32u;
 const TILE_MASK_WORDS: u32 = 144u;
 const ANIMATED_SLOTS: u32 = 1024u;
 
+// Bindings 47 to 51 are the look-dev build's, so no system may take them.
 // In a look-dev build, the look-dev values (`lookdev.rs`): the spare values,
 // the spare switches' bits, then the numbers of the functions whose numbers
 // are read from a table. Then the spare textures, which `water_spectrum_sampler`

@@ -80,7 +80,7 @@ pub struct SoftSwitch {
     /// The switch's name, as `@if` names it.
     pub name: String,
     /// A WGSL expression of type `bool` that is true when the switch is on,
-    /// such as `(kjk::odyssey_bindings::params.lookdev.x & 4u) != 0u`.
+    /// such as `(kjk::odyssey_bindings::params.switches & 4u) != 0u`.
     pub test: String,
     /// A feature switch the variant must have on to read `test`. In a
     /// variant without it, the switch is off: its test is `false`.
@@ -1598,6 +1598,12 @@ pub fn numbers_of(source: &str) -> Option<Vec<FunctionNumbers>> {
     Some(out)
 }
 
+/// The masking assumes that every variant that links `module` reads the
+/// table, so that none of them needs linking again on a number edit. That
+/// holds while only the root of the look-dev settings imports the modules
+/// that have armed functions, and every variant of it has the switch
+/// `NumberTable::when`.
+///
 /// The text of the function `node` of `source`, as `declarations.rs`
 /// compares it: with its numbers masked when it is armed in `module` with
 /// as many numbers, after a line that says where they are in the table.
