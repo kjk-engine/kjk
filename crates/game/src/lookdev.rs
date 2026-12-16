@@ -157,7 +157,9 @@ pub(crate) fn shader_edited(file: &str, old: &str, new: &str) {
             _ if armed => {
                 // Its code changed: it compiles, and reads its new numbers
                 // from the table once it is ready.
-                if !bevy_shader::lookdev::arm(&module, &function.key, &function.values) {
+                let armed_again =
+                    bevy_shader::lookdev::arm(&module, &function.key, &function.values);
+                if !armed_again {
                     warn!(
                         "look-dev: {file}: {name} changed and the table of numbers is full, so it keeps its numbers in the text. A restart empties it."
                     );
@@ -176,7 +178,7 @@ pub(crate) fn shader_edited(file: &str, old: &str, new: &str) {
 fn armed_file() -> PathBuf {
     let dir = crate::shader_checks::shader_dir()
         .map(|dir| dir.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .unwrap_or(String::new());
     let hash = dir.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
@@ -252,8 +254,9 @@ fn upload_values(mut buffers: ResMut<Assets<ShaderBuffer>>) {
     };
     let mut values = vec![0.0f32; VALUES_LEN];
     if let Some(bytes) = crate::shader_data::bytes(&buffer) {
-        for (value, word) in values[..NUMBERS_AT].iter_mut().zip(bytes.chunks_exact(4)) {
-            *value = f32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        let (words, _) = bytes.as_chunks::<4>();
+        for (value, word) in values[..NUMBERS_AT].iter_mut().zip(words) {
+            *value = f32::from_le_bytes(*word);
         }
     }
     values[NUMBERS_AT..NUMBERS_AT + numbers.len()].copy_from_slice(&numbers);
