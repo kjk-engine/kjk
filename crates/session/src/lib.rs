@@ -59,7 +59,7 @@ pub use library::{
 };
 pub use objects::{lock as lock_facts, module_data};
 use parallel::Recent;
-pub use parallel::{load_map, par_map};
+pub use parallel::{load_map, par_map, par_slices};
 pub use sheets::{
     BulkRow, blade_probes, bulk_census, bulk_probes, force_cost_probes, placeable_facts,
     speed_probes, talents,

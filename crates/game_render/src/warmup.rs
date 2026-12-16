@@ -41,7 +41,10 @@ use bevy::mesh::{
 };
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bevy::render::RenderApp;
+use bevy::render::render_resource::{PipelineCache, SpecializedRenderPipelines};
+use bevy::render::view::ViewTarget;
+use bevy::render::view::screenshot::ScreenshotToScreenPipeline;
+use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::material::{OdysseyMaterial, WarmupSpec};
 use crate::mesh_shapes::{Shapes, jointed, shape, shape_of};
@@ -65,6 +68,7 @@ impl Plugin for WarmupPlugin {
         };
         let compiled = Compiled::default();
         kjk_game::pipelines::watch_render_world(render, compiled.clone());
+        render.add_systems(Render, warm_screenshots.in_set(RenderSystems::Queue));
         app.insert_resource(compiled)
             .init_resource::<WarmedSet>()
             .init_resource::<WarmupModule>()
@@ -100,6 +104,30 @@ impl Plugin for WarmupPlugin {
             .configure_sets(Update, Prewarm.run_if(resource_exists::<PrewarmInMenu>))
             .add_systems(PostStartup, prewarm.in_set(Prewarm))
             .add_systems(Update, prewarm.in_set(Prewarm));
+    }
+}
+
+/// While a warm-up runs, the pipeline that copies a view into a picture
+/// (Bevy's screenshot) is made for the format of every view's output, so
+/// the first picture does not wait for it.
+fn warm_screenshots(
+    compiled: Res<Compiled>,
+    views: Query<&ViewTarget>,
+    screenshot: Option<Res<ScreenshotToScreenPipeline>>,
+    pipelines: Option<ResMut<SpecializedRenderPipelines<ScreenshotToScreenPipeline>>>,
+    cache: Res<PipelineCache>,
+) {
+    let (Some(screenshot), Some(mut pipelines)) = (screenshot, pipelines) else {
+        return;
+    };
+    if !compiled.warming() {
+        return;
+    }
+    for format in views
+        .iter()
+        .filter_map(|view| view.out_texture_view_format())
+    {
+        pipelines.specialize(&cache, &screenshot, format);
     }
 }
 

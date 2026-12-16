@@ -79,6 +79,13 @@ When switching levels (`ui file level <module>`) or adding a new map (`ui file n
 
 `viewer on` (or F11, or Alt+V, because macOS takes F11 to show the desktop) shows only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline. `viewer off` brings the panels back, and `viewer toggle` switches between the two. Edits and agent link commands keep working while it is on.
 
+### Take a Picture
+
+- **From the running Studio.** Send `shot view <name>.png` through the agent link. It writes a picture of the view alone, without the panels, into the link folder. The picture is taken once every pipeline of the frame is compiled and the view has been drawn so for 10 frames in a row. `shot <name>.png` takes the whole window. `live.json`'s `pictures` lists the pictures written, so wait for the name there and not on a sleep.
+- **In one command, with no link.** `kjk-studio tsl <module> --headless --viewer --size 1920x1080 --camera X Y Z YAW PITCH --shot /path/<name>.png` opens the level at that camera, takes the picture of the view once it has settled, writes it and quits. The exit code says whether the picture was written. Two such pictures of an unchanged scene are nearly the same. They differ a little only where something moves with time, such as rain, plants in the wind or a flickering light.
+
+Use the same camera and the same size to compare a change.
+
 ### 3. Test Headlessly with `--profile`
 
 Write a clean-install profile (`override` and `workshop` disabled) pointing at your mod folder or packed `.kjkmod` archive:

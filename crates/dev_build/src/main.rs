@@ -21,6 +21,15 @@
 //! other program on the Mac that has no bundle identifier, and that folder
 //! missed often: a start paid up to 7 s of Metal compiles that a cache of
 //! its own reduces to nothing.
+//!
+//! On macOS each program is also signed again by `codesign` right after its
+//! link. macOS checks every program it has not run before, once per file,
+//! and every link makes a new file. In our measurements, a program signed
+//! again by `codesign` passed that check faster than one that kept the
+//! linker's own ad hoc signature (docs/BUILD.md, "The first launch of a new
+//! program"). `KJK_DEV_STRIP_SYMBOLS=1` also leaves the local symbols out of
+//! the programs, which makes them smaller, at the cost of function names in
+//! a panic's backtrace.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -30,6 +39,10 @@ use std::process::{Command, ExitCode};
 /// workspace wrapper. Its value is the folder that holds the programs'
 /// Info.plist files.
 const AS_WRAPPER: &str = "KJK_DEV_BUILD_WRAPPER";
+
+/// Set to 1 by a person or a script to leave the local symbols out of the
+/// programs (`-Wl,-x`). Its value is passed on to the wrapper.
+const STRIP_SYMBOLS: &str = "KJK_DEV_STRIP_SYMBOLS";
 
 /// The programs that get an Info.plist of their own: rustc's crate name of
 /// each and its bundle identifier.
@@ -56,7 +69,7 @@ fn main() -> ExitCode {
 /// path first. A `RUSTC_WRAPPER` such as sccache, which cargo puts in front
 /// of this program, may call it with rustc's arguments alone. On macOS the
 /// link of `kjk` and `kjk-studio` also writes the program's Info.plist from
-/// `plists` into it.
+/// `plists` into it, and the program is then signed again (`sign`).
 fn wrap_rustc(args: &[OsString], plists: &Path) -> ExitCode {
     let names_rustc = args.first().is_some_and(|first| {
         Path::new(first)
@@ -69,34 +82,120 @@ fn wrap_rustc(args: &[OsString], plists: &Path) -> ExitCode {
     };
     let mut rustc = Command::new(rustc);
     rustc.args(rest).args(["-C", "lto=off"]);
-    if cfg!(target_os = "macos")
-        && let Some(name) = program_crate(rest)
-    {
+    let parsed = RustcArgs::parse(rest);
+    let program = parsed.program().filter(|_| cfg!(target_os = "macos"));
+    if let Some(name) = program {
         let plist = plists.join(format!("{name}.plist"));
         rustc.arg("-C").arg(format!(
             "link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{}",
             plist.display()
         ));
+        if strip_symbols() {
+            rustc.args(["-C", "link-arg=-Wl,-x"]);
+        }
     }
-    exit_code(rustc.status())
+    let status = rustc.status();
+    if program.is_some() && status.as_ref().is_ok_and(std::process::ExitStatus::success) {
+        sign(&parsed);
+    }
+    exit_code(status)
 }
 
-/// The crate name when rustc's arguments build one of `BUNDLES`' programs.
-fn program_crate(args: &[OsString]) -> Option<&'static str> {
-    let value_of = |flag: &str| {
-        args.windows(2)
-            .filter(|pair| pair[0] == flag)
-            .map(|pair| pair[1].to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
+/// Whether `KJK_DEV_STRIP_SYMBOLS` asks for the programs without their
+/// local symbols.
+fn strip_symbols() -> bool {
+    std::env::var(STRIP_SYMBOLS).is_ok_and(|value| value == "1")
+}
+
+/// Signs the program that rustc, called with `rustc`, just linked with an
+/// ad hoc signature of `codesign`'s, in place of the linker's. Cargo then
+/// copies it to where it is run. A failure is said loudly and leaves the
+/// program as the linker signed it, which runs as well.
+fn sign(rustc: &RustcArgs) {
+    let Some(program) = rustc.output() else {
+        eprintln!(
+            "dev-build: WARNING: the program was not signed again, as rustc was not \
+             given --out-dir and --crate-name. It keeps the linker's signature and \
+             runs, but its first launch may take longer."
+        );
+        return;
     };
-    if !value_of("--crate-type").iter().any(|kind| kind == "bin") {
-        return None;
+    let signed = Command::new("codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&program)
+        .output();
+    let why = match signed {
+        Ok(out) if out.status.success() => return,
+        Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        Err(error) => error.to_string(),
+    };
+    eprintln!(
+        "dev-build: WARNING: codesign did not sign {} again ({why}). The program \
+         keeps the linker's signature and runs, but its first launch may take \
+         longer.",
+        program.display()
+    );
+}
+
+/// What the wrapper reads of rustc's arguments.
+struct RustcArgs {
+    /// Every value of `--crate-name`.
+    crate_names: Vec<String>,
+    /// Every value of `--crate-type`, a list split at its commas.
+    crate_types: Vec<String>,
+    /// The value of `--out-dir`.
+    out_dir: Option<String>,
+    /// The value of `-C extra-filename=`.
+    extra_filename: Option<String>,
+}
+
+impl RustcArgs {
+    fn parse(args: &[OsString]) -> Self {
+        let mut parsed = RustcArgs {
+            crate_names: Vec::new(),
+            crate_types: Vec::new(),
+            out_dir: None,
+            extra_filename: None,
+        };
+        for pair in args.windows(2) {
+            let value = pair[1].to_string_lossy();
+            match pair[0].to_str() {
+                Some("--crate-name") => parsed.crate_names.push(value.into_owned()),
+                Some("--crate-type") => {
+                    (parsed.crate_types).extend(value.split(',').map(str::to_string));
+                }
+                Some("--out-dir") if parsed.out_dir.is_none() => {
+                    parsed.out_dir = Some(value.into_owned());
+                }
+                Some("-C") if parsed.extra_filename.is_none() => {
+                    let extra = value.strip_prefix("extra-filename=");
+                    parsed.extra_filename = extra.map(str::to_string);
+                }
+                _ => {}
+            }
+        }
+        parsed
     }
-    let names = value_of("--crate-name");
-    BUNDLES
-        .iter()
-        .map(|(name, _)| *name)
-        .find(|name| names.iter().any(|given| given == name))
+
+    /// The crate name when rustc builds one of `BUNDLES`' programs.
+    fn program(&self) -> Option<&'static str> {
+        if !self.crate_types.iter().any(|kind| kind == "bin") {
+            return None;
+        }
+        BUNDLES
+            .iter()
+            .map(|(name, _)| *name)
+            .find(|name| self.crate_names.iter().any(|given| given == name))
+    }
+
+    /// The file rustc writes the program to: `<out-dir>/<crate
+    /// name><extra-filename>`.
+    fn output(&self) -> Option<PathBuf> {
+        let folder = self.out_dir.as_ref()?;
+        let name = self.crate_names.first()?;
+        let extra = self.extra_filename.as_deref().unwrap_or("");
+        Some(Path::new(folder).join(format!("{name}{extra}")))
+    }
 }
 
 /// Whether the program at `path` carries an Info.plist. A Mach-O file
@@ -169,6 +268,9 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
         "kjk"
     };
     let program_path = started.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if cfg!(target_os = "macos") {
+        relink_on_strip_change(&started, name)?;
+    }
     if cfg!(target_os = "macos") && program_path.is_file() && !has_plist(&program_path) {
         // Built before the programs carried an Info.plist: cargo does not
         // know the link changed, so it links the program again only if
@@ -198,15 +300,39 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
     Ok(code)
 }
 
+/// Makes cargo link the program `name` in `folder` again when
+/// `KJK_DEV_STRIP_SYMBOLS` asks for another choice than the one its last
+/// link made. The file `strip-symbols-<name>` beside the program holds that
+/// choice, one for each program, so deleting the folder takes the record
+/// with it. A program with no such file was linked with its symbols. Cargo
+/// does not see the choice, since only this program's wrapper passes it to
+/// the linker. The other program is left as it is, and its own choice is
+/// checked when it is built.
+fn relink_on_strip_change(folder: &Path, name: &str) -> Result<(), String> {
+    let record = folder.join(format!("strip-symbols-{name}"));
+    let wanted = if strip_symbols() { "on" } else { "off" };
+    let had = std::fs::read_to_string(&record).unwrap_or_else(|_| "off".into());
+    if had.trim() == wanted {
+        return Ok(());
+    }
+    remove_program(folder, name)?;
+    std::fs::write(&record, wanted)
+        .map_err(|error| format!("writing {}: {error}", record.display()))
+}
+
 /// Removes the program `name` from the build folder `folder`, and rustc's
 /// outputs of its crate in `deps` (`kjk-<hash>`, without an extension), so
-/// that cargo links it again.
+/// that cargo links it again. A file that is already gone counts as
+/// removed.
 fn remove_program(folder: &Path, name: &str) -> Result<(), String> {
     let crate_name = name.replace('-', "_");
     let mut doomed = vec![folder.join(name)];
     let deps = folder.join("deps");
-    let listed =
-        std::fs::read_dir(&deps).map_err(|error| format!("reading {}: {error}", deps.display()))?;
+    let listed = match std::fs::read_dir(&deps) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return remove_files(doomed),
+        Err(error) => return Err(format!("reading {}: {error}", deps.display())),
+    };
     for entry in listed.flatten() {
         let path = entry.path();
         let file = entry.file_name().to_string_lossy().into_owned();
@@ -218,9 +344,19 @@ fn remove_program(folder: &Path, name: &str) -> Result<(), String> {
             doomed.push(path);
         }
     }
-    for path in doomed {
-        std::fs::remove_file(&path)
-            .map_err(|error| format!("removing {}: {error}", path.display()))?;
+    remove_files(doomed)
+}
+
+/// Removes every file of `paths`. A file that is already gone counts as
+/// removed, as another build may have removed it first.
+fn remove_files(paths: Vec<PathBuf>) -> Result<(), String> {
+    for path in paths {
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("removing {}: {error}", path.display()));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
