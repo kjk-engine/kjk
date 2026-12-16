@@ -226,9 +226,8 @@ use kjk_game::{
 };
 #[cfg(feature = "probes")]
 use kjk_game::{
-    acting, alignment_look, character, dangly, fight_rooms, grass, light_probes, material,
-    model_fx, net_feel, own_fx, pazaak_view, script_fx, shadows, sim_host, skeleton, sound,
-    weapons, weather,
+    acting, alignment_look, character, dangly, fight_rooms, grass, light_probes, model_fx,
+    net_feel, own_fx, pazaak_view, script_fx, shadows, sim_host, skeleton, sound, weapons, weather,
 };
 #[cfg(feature = "checks")]
 use kjk_game::{cast, minigame_bot, stage, transcript};
