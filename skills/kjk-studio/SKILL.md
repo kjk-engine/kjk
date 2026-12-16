@@ -77,7 +77,7 @@ When switching levels (`ui file level <module>`) or adding a new map (`ui file n
 
 ### Look at the Level as the Game Draws It
 
-`viewer on` (or F11) shows only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline. `viewer off` brings the panels back, and `viewer toggle` switches between the two. Edits and agent link commands keep working while it is on.
+`viewer on` (or F11, or Alt+V, because macOS takes F11 to show the desktop) shows only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline. `viewer off` brings the panels back, and `viewer toggle` switches between the two. Edits and agent link commands keep working while it is on.
 
 ### 3. Test Headlessly with `--profile`
 

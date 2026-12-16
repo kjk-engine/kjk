@@ -310,15 +310,16 @@ pub fn run(systems: &'static [kjk_game::systems::System]) -> ExitCode {
         }
     };
     if let Some(path) = cli.shot {
-        state.pictures_asked.push((
-            console::PictureRequest {
+        state.pictures_asked.push(picture::Asked {
+            request: console::PictureRequest {
                 path,
                 of: None,
                 size: None,
-                bare: true,
+                settle: console::Settle::View,
             },
-            true,
-        ));
+            bare: true,
+            quit: true,
+        });
     }
     let camera = cli.camera.map(|numbers| console::CameraPose {
         position: [numbers[0], numbers[1], numbers[2]],

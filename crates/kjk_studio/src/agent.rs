@@ -475,19 +475,16 @@ impl Link {
                         match picture_words(rest) {
                             Ok((name, size)) => {
                                 let path = self.folder.join(&name);
-                                // The old picture goes first, so the file is
-                                // there again only once the new one is
-                                // written whole.
-                                let _ = std::fs::remove_file(&path);
-                                state.pictures_asked.push((
-                                    console::PictureRequest {
+                                state.pictures_asked.push(crate::picture::Asked {
+                                    request: console::PictureRequest {
                                         path,
                                         of: None,
                                         size,
-                                        bare,
+                                        settle: console::Settle::View,
                                     },
-                                    false,
-                                ));
+                                    bare,
+                                    quit: false,
+                                });
                                 format!(
                                     "ok: {name} is written once the view has settled{}",
                                     if bare { ", without the panels" } else { "" }
@@ -913,6 +910,7 @@ impl Link {
                 .map(|outcome| serde_json::json!({
                     "file": outcome.path.file_name().map(|name| name.to_string_lossy().into_owned()),
                     "error": outcome.error,
+                    "note": outcome.note,
                 }))
                 .collect::<Vec<_>>(),
             "answered": self.answered,

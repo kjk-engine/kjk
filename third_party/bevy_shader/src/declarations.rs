@@ -37,8 +37,10 @@ pub(crate) struct ModuleDeclarations {
 }
 
 impl ModuleDeclarations {
-    /// Parses a WESL source. `None` if it does not parse.
-    pub(crate) fn parse(source: &str) -> Option<Self> {
+    /// Parses the WESL source of the module `module`. In a look-dev build
+    /// the numbers of its armed functions are masked (`lookdev::arm`), so
+    /// that an edit of those numbers alone changes no declaration.
+    pub(crate) fn parse_in(source: &str, module: Option<&str>) -> Option<Self> {
         let unit: TranslationUnit = source.parse().ok()?;
         let mut declarations = Self {
             named: HashMap::default(),
@@ -50,8 +52,13 @@ impl ModuleDeclarations {
         for directive in &unit.global_directives {
             declarations.rest += &format!("{directive}\n");
         }
+        let mut place = Place {
+            source,
+            module,
+            functions: HashMap::default(),
+        };
         for declaration in &unit.global_declarations {
-            declarations.add(declaration, "");
+            declarations.add(declaration, "", &mut place);
         }
         Some(declarations)
     }
@@ -59,7 +66,7 @@ impl ModuleDeclarations {
     /// Adds `declaration`, which stands inside the `@if` blocks whose
     /// attributes are `outer`. The declarations of an `@if` block at module
     /// scope count one by one, each with the block's attributes.
-    fn add(&mut self, declaration: &GlobalDeclarationNode, outer: &str) {
+    fn add(&mut self, declaration: &GlobalDeclarationNode, outer: &str, place: &mut Place) {
         if let GlobalDeclaration::Compound(block) = declaration.node() {
             let mut inner = String::from(outer);
             for attribute in &block.attributes {
@@ -67,11 +74,14 @@ impl ModuleDeclarations {
                 inner.push(' ');
             }
             for declaration in &block.body {
-                self.add(declaration, &inner);
+                self.add(declaration, &inner, place);
             }
             return;
         }
-        let text = format!("{outer}{declaration}\n");
+        let text = place.compared(declaration).map_or_else(
+            || format!("{outer}{declaration}\n"),
+            |masked| format!("{outer}{masked}\n"),
+        );
         match declaration.ident() {
             Some(ident) => self
                 .named
@@ -113,6 +123,45 @@ impl ModuleDeclarations {
             }
         }
         Some(changed)
+    }
+}
+
+/// Where a declaration of a module stands, for the look-dev masking of an
+/// armed function's numbers.
+struct Place<'a> {
+    #[cfg_attr(
+        not(any(feature = "lookdev", test)),
+        expect(dead_code, reason = "read by the look-dev masking")
+    )]
+    source: &'a str,
+    #[cfg_attr(
+        not(any(feature = "lookdev", test)),
+        expect(dead_code, reason = "read by the look-dev masking")
+    )]
+    module: Option<&'a str>,
+    /// How many functions of each name came before, for their keys.
+    #[cfg_attr(
+        not(any(feature = "lookdev", test)),
+        expect(dead_code, reason = "read by the look-dev masking")
+    )]
+    functions: HashMap<String, usize>,
+}
+
+impl Place<'_> {
+    /// The text a function is compared by when it is armed: its own, with
+    /// its numbers masked.
+    #[cfg(any(feature = "lookdev", test))]
+    fn compared(&mut self, declaration: &GlobalDeclarationNode) -> Option<String> {
+        let GlobalDeclaration::Function(function) = declaration.node() else {
+            return None;
+        };
+        let key = crate::lookdev::key_of(&function.ident.name(), &mut self.functions);
+        crate::lookdev::compared(self.source, self.module?, &key, declaration)
+    }
+
+    #[cfg(not(any(feature = "lookdev", test)))]
+    fn compared(&mut self, _declaration: &GlobalDeclarationNode) -> Option<String> {
+        None
     }
 }
 
@@ -294,6 +343,42 @@ mod tests {
             edit(&mut cache, main, "return 0.5;", "return 0.6;"),
             vec![0, 1],
             "the two versions of surface share one name, so both variants count as users"
+        );
+    }
+
+    #[test]
+    fn an_armed_function_compiles_once_then_takes_its_numbers_from_the_table() {
+        // A path of its own, since the armed functions are the process's.
+        let path = "shaders/armed.wesl";
+        let module = "package::shaders::armed";
+        let mut cache = cache();
+        let main = id(1);
+        cache.set_shader(main, Shader::from_wesl(ONE_FILE, path));
+        cache.get(0, main, &edge(true)).unwrap();
+        cache.get(1, main, &edge(false)).unwrap();
+        let mut set = |text: String| {
+            let queued = queued(cache.set_shader(main, Shader::from_wesl(text, path)));
+            cache.get(0, main, &edge(true)).unwrap();
+            cache.get(1, main, &edge(false)).unwrap();
+            queued
+        };
+
+        // The first edit of a number arms the function and compiles it.
+        assert!(crate::lookdev::arm(module, "edge_light#0", &[0.3]));
+        assert_eq!(
+            set(ONE_FILE.replace("return 0.25;", "return 0.3;")),
+            vec![0]
+        );
+        // Later edits of its numbers alone compile nothing.
+        assert!(crate::lookdev::write(module, "edge_light#0", &[0.35]));
+        assert_eq!(
+            set(ONE_FILE.replace("return 0.25;", "return 0.35;")),
+            Vec::<usize>::new()
+        );
+        // An edit of its code compiles it again.
+        assert_eq!(
+            set(ONE_FILE.replace("return 0.25;", "return 0.35 * soft_shadow();")),
+            vec![0]
         );
     }
 
