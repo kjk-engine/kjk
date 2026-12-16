@@ -140,12 +140,6 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
     st.set(flags::MOVE_CANCELLED, false);
     match command {
         Command::Push(mut slot) => {
-            let had_nav = st.has(flags::NAV);
-            let dropped_auto = st.drop_auto();
-            if had_nav && (dropped_auto || st.queue_len == 0) {
-                cmd::stop(host, actor);
-                st.set(flags::NAV | flags::MOVED, false);
-            }
             if matches!(slot.kind, kind::ATTACK | kind::FEAT) {
                 if slot.target == NO_ID {
                     slot.target = st.target;
@@ -153,6 +147,14 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
                 if slot.target == NO_ID || slot.target == actor {
                     return;
                 }
+            }
+            let had_nav = st.has(flags::NAV);
+            let dropped_auto = st.drop_auto();
+            if had_nav && (dropped_auto || st.queue_len == 0) {
+                cmd::stop(host, actor);
+                st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+            }
+            if matches!(slot.kind, kind::ATTACK | kind::FEAT) {
                 choose_target(host, actor, slot.target, st);
             } else if !st.has(flags::IN_ROUND)
                 && st.target == NO_ID
@@ -165,7 +167,7 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
                 st.queue_len = 0;
                 if st.has(flags::NAV) {
                     cmd::stop(host, actor);
-                    st.set(flags::NAV | flags::MOVED, false);
+                    st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
                 }
             }
             st.push(slot);
@@ -186,7 +188,7 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
                         st.blows_len = 0;
                         if st.has(flags::NAV) {
                             cmd::stop(host, actor);
-                            st.set(flags::NAV | flags::MOVED, false);
+                            st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
                         }
                     }
                 } else {
@@ -197,7 +199,7 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
                 st.cancel(index);
                 if cancelled_front && st.has(flags::NAV) {
                     cmd::stop(host, actor);
-                    st.set(flags::NAV | flags::MOVED, false);
+                    st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
                 }
             }
         }
@@ -223,7 +225,7 @@ fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut A
                 let dropped_auto = st.drop_auto();
                 if had_nav && (dropped_auto || st.queue_len == 0) {
                     cmd::stop(host, actor);
-                    st.set(flags::NAV | flags::MOVED, false);
+                    st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
                 }
             }
             choose_target(host, actor, target, st);

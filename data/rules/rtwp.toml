@@ -101,6 +101,17 @@ detail = "Clearing a stalled navigation flag lets the round clock issue a fresh 
 source = "Classic combat navigation watchdog"
 see = "combat_rtwp::queue::follow_nav"
 
+[rounds.object_melee_standing_extra_m]
+name = "Standing Melee Reach Margin for Objects"
+type = "f32"
+value = 0.5
+unit = "m"
+range = [0.0, 2.0]
+summary = "A character standing still can make a melee attack against a door or placeable up to {rtwp.rounds.object_melee_standing_extra_m:bare} meters farther than its approach range."
+detail = "KOTOR checks MaxAttackRange as DesiredAttackRange plus 0.5 meters before ordering an approach walk, while an approaching character walks to DesiredAttackRange."
+source = "KOTOR 1 executable (CSWSCreature::MaxAttackRange and AIActionPhysicalAttacks)"
+see = "combat_rtwp::rounds::attack_round"
+
 [pauses]
 title = "Automatic Pauses and Targeting"
 summary = "Classic combat watches for nearby enemies within {rtwp.pauses.enemy_sighted_pause_m:bare} meters and re-acquires targets within {rtwp.pauses.enemy_sighted_m:bare} meters."

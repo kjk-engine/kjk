@@ -1007,7 +1007,7 @@ fn start_round(
                     st.pop();
                     if st.has(flags::NAV) {
                         cmd::stop(host, id);
-                        st.set(flags::NAV | flags::MOVED, false);
+                        st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
                     }
                     if slot.flags & slot_flags::SCRIPT != 0 {
                         ai_bridge::failed(host, id, slot.kind, slot.target);
@@ -1058,6 +1058,10 @@ fn start_round(
             // Never throw a queued offensive grenade at a dead corpse.
             if target != id && host.summary(target).is_none_or(|s| s.life != 0) {
                 st.pop();
+                if st.has(flags::NAV) {
+                    cmd::stop(host, id);
+                    st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+                }
                 if target == st.target {
                     st.target = NO_ID;
                     cmd::set_target(host, id, NO_ID);
@@ -1168,15 +1172,16 @@ fn attack_round(
     // regular ActionAttack, lightsaber, Force Jump feat), otherwise run to
     // the target first.
     let dist_cm = host.distance_cm(id, target).unwrap_or(i32::MAX);
+    // Melee attacks on doors and placeables follow KOTOR's `GetUseRange` rule:
+    // the attacker's personal space plus the 0.75 m object use range from the
+    // nearest action point. A standing attacker may swing up to 0.5 m farther
+    // (`MaxAttackRange = DesiredAttackRange + 0.5`).
+    let desired_object_m = me.personal_space_m.max(0.0) + host.rules().object_use_range_m;
     let reach_cm = if object_melee {
-        // Melee attacks on doors and placeables follow KOTOR's use range rules.
-        // An approaching attacker walks within actor radius plus 0.75 m of the
-        // action point, while a standing attacker may swing up to 0.5 m farther.
-        let desired_m = (me.personal_space_m + foe.personal_space_m).max(0.75);
         let limit_m = if st.has(flags::NAV) {
-            desired_m
+            desired_object_m
         } else {
-            desired_m + 0.5
+            desired_object_m + host.rules().object_melee_standing_extra_m
         };
         (limit_m * 100.0) as i32
     } else {
@@ -1208,7 +1213,7 @@ fn attack_round(
                 // and the character would stand still forever.
                 let range = if has_los {
                     if object_melee {
-                        (me.personal_space_m + foe.personal_space_m).clamp(0.5, 0.8)
+                        desired_object_m
                     } else {
                         (me.main_range_m * 0.9).max(0.5)
                     }

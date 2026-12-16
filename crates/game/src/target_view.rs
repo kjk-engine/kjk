@@ -2176,6 +2176,18 @@ fn target(
                 }
             };
 
+            // A detected hostile mine (`ObjectKind::Trigger` with the trap's
+            // hostile bit set). `sim::target::candidates` already filters
+            // triggers to active mines the party has detected.
+            let is_hostile_mine = |index: u32| -> bool {
+                sim::target::entity(snapshot, index).is_some_and(|entity| {
+                    matches!(entity.kind, sim::Kind::Object(ObjectKind::Trigger, _))
+                        && entity
+                            .object
+                            .is_some_and(|o| o.trap & sim::trap::HOSTILE != 0)
+                })
+            };
+
             let is_open_door = |index: u32| -> bool {
                 let Some(entity) = sim::target::entity(snapshot, index) else {
                     return false;
@@ -2254,8 +2266,10 @@ fn target(
                 .filter(|candidate| !is_open_door(candidate.index))
                 .filter_map(|candidate| {
                     let away = dist_of(candidate);
-                    let hostile = is_hostile_object(candidate.index);
-                    session::view_rig::in_selection_range(tsl, hostile, away).then_some(())?;
+                    let marked_hostile = is_hostile_object(candidate.index);
+                    let mine = is_hostile_mine(candidate.index);
+                    session::view_rig::in_selection_range(tsl, marked_hostile, away)
+                        .then_some(())?;
                     Some(session::view_rig::Selectable {
                         id: id_of(candidate.index)?,
                         angle_deg: session::view_rig::selection_angle(
@@ -2269,8 +2283,9 @@ fn target(
                             looker.facing,
                             candidate.feet,
                         ),
-                        hostile,
+                        hostile: marked_hostile || mine,
                         creature: candidate.kind == ObjectKind::Creature,
+                        mine,
                     })
                 })
                 .collect();
@@ -2319,7 +2334,15 @@ fn target(
         }
     };
     let now = time.elapsed().as_millis() as u64;
-    // A walk or a revive keeps its target, wherever the view turns.
+    // If Classic combat owns movement for the controlled character, drop any
+    // pending walk-to-use so the two walkers never compete.
+    if view_cursor_active && snapshot.mod_nav_goals.iter().any(|(id, _)| *id == me.id) {
+        targeted.walk = None;
+    }
+    // In Action mode, a walk or a revive keeps its target, wherever the view
+    // turns. In Classic mode, walking to use an object leaves the player's
+    // selection free so clicking another object, cycling with Q/E, or an
+    // enemy sighting can move the reticle without snapping back.
     let walking = targeted.walk.as_ref().map(|walk| walk.object);
     let reviving = targeted.reviving.as_ref().map(|hold| hold.object);
     // "Interaction Stepping" on the Reticle Settings page. Off (or under a
@@ -2333,41 +2356,34 @@ fn target(
     // What the view picks, unless an object stepped to overrides it while
     // the view still picks what it did then.
     let mut natural = None;
-    let mut object = match walking.or(reviving) {
-        Some(object) => {
-            if view_cursor_active
-                && let Some(id) = sim::target::entity(snapshot, object).map(|e| e.id.0)
-            {
-                selection.chosen = Some(id);
-                if let Some(ct) = classic_target.as_deref_mut() {
-                    ct.entity_id = Some(id);
+    let mut object = if view_cursor_active {
+        reviving.or(picked)
+    } else {
+        match walking.or(reviving) {
+            Some(object) => Some(object),
+            None => {
+                natural = targeted.hold.update(picked, now);
+                // While the view turns onto it, it stays, whatever the view
+                // sweeps past, and counts from what the view picks at the end.
+                if look_turn.0.is_some() {
+                    targeted.anchored_until = now + TURN_SETTLE_MS;
                 }
+                if now < targeted.anchored_until
+                    && let Some(stepped) = targeted.stepped.as_mut()
+                {
+                    stepped.from = natural;
+                }
+                targeted.stepped = targeted.stepped.filter(|stepped| {
+                    stepped.from == natural
+                        && candidates.iter().any(|candidate| {
+                            candidate.index == stepped.object
+                                && candidate.flat_distance(feet) <= sim::target::RANGE
+                        })
+                });
+                locked
+                    .or(targeted.stepped.map(|stepped| stepped.object))
+                    .or(natural)
             }
-            Some(object)
-        }
-        None if view_cursor_active => picked,
-        None => {
-            natural = targeted.hold.update(picked, now);
-            // While the view turns onto it, it stays, whatever the view
-            // sweeps past, and counts from what the view picks at the end.
-            if look_turn.0.is_some() {
-                targeted.anchored_until = now + TURN_SETTLE_MS;
-            }
-            if now < targeted.anchored_until
-                && let Some(stepped) = targeted.stepped.as_mut()
-            {
-                stepped.from = natural;
-            }
-            targeted.stepped = targeted.stepped.filter(|stepped| {
-                stepped.from == natural
-                    && candidates.iter().any(|candidate| {
-                        candidate.index == stepped.object
-                            && candidate.flat_distance(feet) <= sim::target::RANGE
-                    })
-            });
-            locked
-                .or(targeted.stepped.map(|stepped| stepped.object))
-                .or(natural)
         }
     };
     let instances = sim::Instances::in_snapshot(level, snapshot);
@@ -2536,20 +2552,181 @@ fn target(
         }
         (kind, name, hp, choices, hostile)
     });
-    // A fallen enemy that stays selected for a moment is no candidate, so
-    // its block stands where its body lies.
-    let at = object.and_then(|index| {
+    let feet_of = |idx: u32| {
         candidates
             .iter()
-            .find(|candidate| candidate.index == index)
+            .find(|candidate| candidate.index == idx)
             .map(|candidate| candidate.feet)
-            .or_else(|| entity_of(index).map(session::view_rig::soles_of))
-    });
+            .or_else(|| entity_of(idx).map(session::view_rig::soles_of))
+    };
+    let choices_of = |idx: u32| -> Option<(ObjectKind, Vec<Choice>, [f32; 3])> {
+        let entity = entity_of(idx)?;
+        let to = feet_of(idx)?;
+        if sim::target::revivable(entity) {
+            return Some((ObjectKind::Creature, sim::target::body_choices(entity), to));
+        }
+        let facts = instances.of_entity(entity)?;
+        let fighter = entity.fighter.as_ref();
+        let state = entity.object.unwrap_or(sim::ObjectState::default());
+        let standing = level.module().map(|module| snapshot.standings(module));
+        let hostile = hostile_to_player(snapshot, level, entity, facts)
+            || sim::target::hostile_placeable(facts, &state, standing);
+        let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));
+        let mut choices = sim::target::choices(
+            facts.kind,
+            facts,
+            state,
+            hostile,
+            stunned,
+            security,
+            demolitions.then(|| {
+                let row = facts
+                    .trap
+                    .as_ref()
+                    .and_then(|trap| level.module()?.traps.get(usize::from(trap.row)));
+                sim::target::Demolitions {
+                    recover: row.is_some_and(|row| !row.kit.is_empty()),
+                    lock_mine: mine,
+                }
+            }),
+        );
+        choices = sim::target::kits(choices, &kit_ids);
+        choices = sim::target::bash(choices, facts, &state, kotor_controls);
+        if hostile && facts.kind == ObjectKind::Creature {
+            choices.extend(worn.iter().map(|(choice, _)| *choice));
+        }
+        Some((facts.kind, choices, to))
+    };
+    // A fallen enemy that stays selected for a moment is no candidate, so
+    // its block stands where its body lies.
+    let at = object.and_then(feet_of);
+    let doors_fn = |number: u32| {
+        entity_of(number)
+            .and_then(|entity| entity.object)
+            .unwrap_or(sim::ObjectState::default())
+    };
+    let walled = sim::walk::Walled {
+        doors: &doors_fn,
+        walled: made.of_snapshot(level, snapshot),
+    };
+    let book: &rules::RuleBook = active_rules.as_deref().map_or(&rules::DEFAULTS, |r| &r.0);
+    let specs = level.sim_mode_specs();
+    let ground_nav =
+        sim::ActiveSimModes::new(snapshot.active_sim_modes.clone(), &specs).ground_nav();
+    let (link_caps, eff_run_mps) =
+        sim::target::body_link_caps(level, snapshot, me, ground_nav, book);
+    let with_links = sim::walk::WithLinks::new(&walled, link_caps, ground_nav, eff_run_mps);
+    let sim_ms = snapshot.time_ms;
+    let step_walk = |targeted: &mut Targeted,
+                     autopilot: &mut Autopilot,
+                     outgoing: &mut Outgoing,
+                     told: &mut Told,
+                     ui: &mut Ui,
+                     selected_lock: Option<(u32, usize)>| {
+        autopilot.breaks = sim::target::WALK_BREAKS;
+        let Some(mut walk) = targeted.walk else {
+            return;
+        };
+        let Some((walk_kind, walk_choices, walk_to)) = choices_of(walk.object) else {
+            targeted.walk = None;
+            return;
+        };
+        if !walk.wanted(&walk_choices) {
+            targeted.walk = None;
+            return;
+        }
+        let walk_state = sim::target::KeptIn::new(level, &with_links, snapshot, walk.object);
+        let walk_spot = sim::target::Spot::in_snapshot(
+            level,
+            snapshot,
+            (walk.object, walk_kind),
+            walk.choice,
+            walk_to,
+            &ps,
+        );
+        let server_crossing = snapshot
+            .link_crossings
+            .iter()
+            .any(|(id, c)| *id == me.id && c.phase == sim::walk::LinkPhase::InTransit);
+        match walk.stride_with_rules(
+            level,
+            &walk_state,
+            &ps,
+            walk_spot,
+            sim_ms,
+            book,
+            server_crossing,
+        ) {
+            Stride::Steer(command) => {
+                if ground_nav
+                    && !server_crossing
+                    && let Some((link_index, reverse)) = walk.take_pending_link_cross()
+                {
+                    outgoing.0.push(sim::action::Action::CrossLink {
+                        link_index,
+                        reverse,
+                    });
+                }
+                autopilot.command = Some(command);
+                targeted.walk = Some(walk);
+            }
+            Stride::Arrived => {
+                targeted.walk = None;
+                match walk.choice {
+                    Choice::Revive => {
+                        targeted.reviving = Some(Reviving::new(walk.object, sim_ms));
+                        outgoing.0.extend(
+                            entity_of(walk.object).map(|b| sim::action::Action::Revive(b.id)),
+                        );
+                    }
+                    Choice::Item { item, .. } => {
+                        outgoing.0.extend(entity_of(walk.object).map(|foe| {
+                            sim::action::Action::UseItem {
+                                who: me.id.0,
+                                item,
+                                target: foe.id.0,
+                            }
+                        }));
+                    }
+                    _ => {
+                        outgoing
+                            .0
+                            .extend(sim::target::ask(walk.choice, walk.object, walk_kind));
+                        if matches!(walk.choice, Choice::Open) {
+                            targeted.tried_lock = Some(walk.object);
+                            if let Some((sel_obj, lock_idx)) = selected_lock
+                                && sel_obj == walk.object
+                            {
+                                targeted.selected = lock_idx;
+                            }
+                        }
+                    }
+                }
+            }
+            Stride::Unreachable => {
+                told.0
+                    .push(words(&sim::notice::Notice::OutOfReach, Some(ui)));
+                targeted.walk = None;
+            }
+        }
+    };
     let (Some(index), Some((kind, name, hp, choices, hostile)), Some(to)) = (object, shown, at)
     else {
         classic_ctx.0 = ClassicTargetKind::Inactive;
         targeted.choices.clear();
-        targeted.stop();
+        if view_cursor_active && targeted.walk.is_some() {
+            targeted.reviving = None;
+            step_walk(
+                &mut targeted,
+                &mut autopilot,
+                &mut outgoing,
+                &mut told,
+                &mut ui,
+                None,
+            );
+        } else {
+            targeted.stop();
+        }
         ui.vm.target = None;
         note_aimed(None);
         if dump_due.0 {
@@ -2632,31 +2809,8 @@ fn target(
     }
     targeted.selected = targeted.selected.min(choices.len().saturating_sub(1));
     // The use key: the chosen action at once, or the walk there.
-    let doors = |number: u32| {
-        entity_of(number)
-            .and_then(|entity| entity.object)
-            .unwrap_or(sim::ObjectState::default())
-    };
-    // The walk keeps off the placeables play made, as the sim's do.
-    let walled = sim::walk::Walled {
-        doors: &doors,
-        walled: made.of_snapshot(level, snapshot),
-    };
-    let book: &rules::RuleBook = active_rules.as_deref().map_or(&rules::DEFAULTS, |r| &r.0);
-    let specs = level.sim_mode_specs();
-    let ground_nav =
-        sim::ActiveSimModes::new(snapshot.active_sim_modes.clone(), &specs).ground_nav();
-    let (link_caps, eff_run_mps) =
-        sim::target::body_link_caps(level, snapshot, me, ground_nav, book);
-    let with_links = sim::walk::WithLinks::new(&walled, link_caps, ground_nav, eff_run_mps);
     // Nor does it leave the area by a way out but its target.
     let state = sim::target::KeptIn::new(level, &with_links, snapshot, index);
-    // A walk is timed on the sim's clock, not the frame's.
-    let sim_ms = snapshot.time_ms;
-    // A target that no longer offers the walk's choice ends it.
-    if targeted.walk.is_some_and(|walk| !walk.wanted(&choices)) {
-        targeted.walk = None;
-    }
     // A choice done where the player stands: asked of the host, or a
     // revive of this body asked for and held.
     let mut act = |targeted: &mut Targeted, choice: Choice| match choice {
@@ -2683,9 +2837,13 @@ fn target(
             }
         }
     };
-    // E again while walking or reviving changes nothing, as a walk's
-    // ignores it: a second press does not undo the first.
-    let busy = targeted.walk.is_some() || targeted.reviving.is_some();
+    // E again while walking to the same object or reviving changes nothing: a
+    // second press does not undo the first. In Classic mode, acting on a
+    // different selected object replaces the previous walk.
+    let busy = targeted.reviving.is_some()
+        || targeted
+            .walk
+            .is_some_and(|walk| !view_cursor_active || walk.object == index);
     // Where the choice is done from: a door's action point on the player's
     // side, else the target's feet.
     let spot = |choice: Choice| {
@@ -2704,50 +2862,20 @@ fn target(
         shakes.write(crate::pad::USED);
         let spot = spot(choice);
         if Walk::near_on_level(level, &ps, spot, book) {
+            targeted.walk = None;
             act(&mut targeted, choice);
         } else {
             targeted.walk = Some(Walk::new(level, &state, &ps, index, spot, choice, sim_ms));
         }
     }
-    autopilot.breaks = sim::target::WALK_BREAKS;
-    if let Some(mut walk) = targeted.walk {
-        let server_crossing = snapshot
-            .link_crossings
-            .iter()
-            .any(|(id, c)| *id == me.id && c.phase == sim::walk::LinkPhase::InTransit);
-        match walk.stride_with_rules(
-            level,
-            &state,
-            &ps,
-            spot(walk.choice),
-            sim_ms,
-            book,
-            server_crossing,
-        ) {
-            Stride::Steer(command) => {
-                if ground_nav
-                    && !server_crossing
-                    && let Some((link_index, reverse)) = walk.take_pending_link_cross()
-                {
-                    outgoing.0.push(sim::action::Action::CrossLink {
-                        link_index,
-                        reverse,
-                    });
-                }
-                autopilot.command = Some(command);
-                targeted.walk = Some(walk);
-            }
-            Stride::Arrived => {
-                targeted.walk = None;
-                act(&mut targeted, walk.choice);
-            }
-            Stride::Unreachable => {
-                told.0
-                    .push(words(&sim::notice::Notice::OutOfReach, Some(&mut ui)));
-                targeted.walk = None;
-            }
-        }
-    }
+    step_walk(
+        &mut targeted,
+        &mut autopilot,
+        &mut outgoing,
+        &mut told,
+        &mut ui,
+        lock.map(|lock_idx| (index, lock_idx)),
+    );
     if let Some(hold) = targeted.reviving.as_mut() {
         match hold.keep(entity_of(index), me, sim_ms) {
             Some(command) => {

@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `62aaf4dce377b9b6`.
+Edition `640714fb61daec55`.
 
 ## Contents
 
@@ -14926,6 +14926,14 @@ A character waits up to 10 simulation ticks for an ordered walk to start moving 
 Clearing a stalled navigation flag lets the round clock issue a fresh movement order on the next tick.
 
 <sub>Source: Classic combat navigation watchdog. Code: `combat_rtwp::queue::follow_nav`.</sub>
+
+<a id="rtwp-rounds-object-melee-standing-extra-m"></a>**Standing Melee Reach Margin for Objects** = **0.5 m** · `rtwp.rounds.object_melee_standing_extra_m`
+
+A character standing still can make a melee attack against a door or placeable up to 0.5 meters farther than its approach range.
+
+KOTOR checks MaxAttackRange as DesiredAttackRange plus 0.5 meters before ordering an approach walk, while an approaching character walks to DesiredAttackRange.
+
+<sub>Source: KOTOR 1 executable (CSWSCreature::MaxAttackRange and AIActionPhysicalAttacks). Code: `combat_rtwp::rounds::attack_round`.</sub>
 
 ### <a id="rtwp-pauses"></a>Automatic Pauses and Targeting
 

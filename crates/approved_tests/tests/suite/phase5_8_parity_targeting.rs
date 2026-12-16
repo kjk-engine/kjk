@@ -67,6 +67,7 @@ fn near(id: u32, away_m: f32, in_cone: bool, hostile: bool) -> Selectable {
         in_cone,
         hostile,
         creature: true,
+        mine: false,
     }
 }
 

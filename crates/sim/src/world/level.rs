@@ -54,6 +54,9 @@ pub struct Level {
     /// (`with_stage_plugins`). When `None`, the world uses the process default
     /// set by `set_default_stage_plugins`.
     pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+    /// Whether module installs skip creature placements while preserving every
+    /// placement's original index (`without_creatures`).
+    pub(super) skip_creatures: bool,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -177,6 +180,7 @@ impl Level {
             mods: None,
             combat_modes: combat_api::CombatModeRegistry::new(),
             stage_plugins: None,
+            skip_creatures: false,
             digests: Arc::new(OnceLock::new()),
         }
     }
@@ -481,6 +485,24 @@ impl Level {
         }
     }
 
+    /// Whether module installs skip creature placements (`without_creatures`).
+    pub fn skips_creatures(&self) -> bool {
+        self.skip_creatures
+    }
+
+    /// This level with module creature placements skipped at install time.
+    ///
+    /// Keeping `ModuleData::placements` intact preserves every non-creature
+    /// placement's index so it still matches the collision level and scene
+    /// models.
+    pub fn without_creatures(self) -> Level {
+        Level {
+            skip_creatures: true,
+            digests: Arc::new(OnceLock::new()),
+            ..self
+        }
+    }
+
     /// Who in the party may hurt whom: off (JA's and KOTOR's default)
     /// unless the session chose otherwise (`with_friendly_fire`).
     pub fn friendly_fire(&self) -> FriendlyFire {
@@ -721,6 +743,9 @@ impl Level {
         if let Some(arena) = &self.arena {
             hasher.update(b"arena");
             arena.digest(&mut hasher);
+        }
+        if self.skip_creatures {
+            hasher.update(b"no creatures");
         }
         *hasher.finalize().as_bytes()
     }
