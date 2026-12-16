@@ -243,7 +243,10 @@ impl KotorHudModel {
                 actor: NO_ID,
             }),
             HudBarAction::Consumable { kind, item_id, .. } => {
-                let target = if kind == consumable_kind::GRENADE && self.target_active {
+                let target = if kind == consumable_kind::GRENADE {
+                    if !self.target_active || self.target_entity == NO_ID {
+                        return None;
+                    }
                     self.target_entity
                 } else {
                     own_entity

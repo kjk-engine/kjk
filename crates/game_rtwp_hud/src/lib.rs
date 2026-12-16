@@ -18,7 +18,7 @@ use kjk_game::hud_api::{
     ClassicTargetContext, ClassicTargetKind, CombatModeIds, DrawnTargets, FrameWorld,
     FrameWorldArgs, HudEvents, HudEventsDispatched, HudShown, IncomingModNotices, KeyAction,
     KotorHudLayouts, LastSceneCamera, ModActions, ModCursor, ModKeyMap, ModPadMap, ModeGeneration,
-    ModesPublished, MovieShowing, NativeKotorHudRegistered, Outgoing, OwnSeat, PadPresses,
+    ModesPublished, MovieShowing, NativeKotorHudRegistered, Outgoing, OwnSeat, PadMap, PadPresses,
     PhotoMode, PresentedSnapshot, ReplyInput, SceneSwap, ScriptedPointer, TargetViewProjected,
     TargetViewUpdated, Targeted, Ui, UiFloated, UiStepped, ViewInputTracker, ViewModRuntime,
     ViewModsBaseStepped, ViewModsStepped, body_sheet, build_frame_world, hud_installed,
@@ -519,6 +519,41 @@ pub(crate) fn step_classic_hud(
     }
 }
 
+/// Sets gamepad prompt badges on the Classic personal action bar when a
+/// controller is in use: the modifier badge (`LB`) rests on the selected slot
+/// until held, and switches to `A` (`South`) with the slot lit while held.
+fn apply_classic_bar_pad_prompts(
+    slots: &mut [ui::vm::BarSlot],
+    selected: usize,
+    nav_active: bool,
+    pad_playing: bool,
+    pad_kind: &str,
+    modifier: GamepadButton,
+) {
+    let kind = if pad_kind.is_empty() {
+        "xbox"
+    } else {
+        pad_kind
+    };
+    let button = if nav_active {
+        "South".to_string()
+    } else {
+        format!("{modifier:?}")
+    };
+    let badge = pad_playing.then(|| ui::icons::pad_texture(kind, &button));
+    for (i, slot) in slots.iter_mut().enumerate() {
+        slot.lit = nav_active && i == selected;
+        slot.key = if i == selected {
+            ui::vm::KeyLabel {
+                badge: badge.clone(),
+                words: Vec::new(),
+            }
+        } else {
+            ui::vm::KeyLabel::default()
+        };
+    }
+}
+
 /// Populates the Classic personal action bar on `ui.vm.hud` and publishes its
 /// selected icons onto the UI data bus right after `hud::show`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -526,7 +561,7 @@ fn sync_classic_bar(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
     swap: Option<Res<SceneSwap>>,
-    presses: Option<Res<PadPresses>>,
+    (presses, pad_map): (Option<Res<PadPresses>>, Option<Res<PadMap>>),
     (replies, showing, photo): (
         Option<Res<ReplyInput>>,
         Option<Res<MovieShowing>>,
@@ -569,12 +604,23 @@ fn sync_classic_bar(
         || kotor_hud_model::KotorHudModel::default_layout(tsl),
         |layouts| layouts.for_mod(hud_mod.as_deref(), tsl),
     );
-    let slots = hud_model.rebuild_bar(
+    let mut slots = hud_model.rebuild_bar(
         ui.assets.as_mut(),
         snapshot,
         (entity.id, &sheet, fighter),
         library,
         &layout,
+    );
+    let modifier = pad_map
+        .as_deref()
+        .map_or(GamepadButton::LeftTrigger, PadMap::modifier);
+    apply_classic_bar_pad_prompts(
+        &mut slots,
+        hud_model.selected_bar_slot,
+        hud_model.bar_nav_active,
+        ui.vm.pad_playing,
+        &ui.vm.pad_kind,
+        modifier,
     );
     if let Some(mod_id) = hud_mod.as_deref() {
         hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
@@ -819,7 +865,7 @@ fn handle_classic_hud_view_event(
 ///   queues it.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn navigate_kotor_hud(
-    presses: Option<Res<PadPresses>>,
+    (presses, pad_map): (Option<Res<PadPresses>>, Option<Res<PadMap>>),
     keys: Option<Res<ButtonInput<KeyCode>>>,
     (replies, showing, photo): (
         Option<Res<ReplyInput>>,
@@ -899,10 +945,20 @@ fn navigate_kotor_hud(
                 if let Some(mod_id) = hud_mod.as_deref() {
                     hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
                 }
+                let pad_playing = ui.vm.pad_playing;
+                let pad_kind = ui.vm.pad_kind.clone();
+                let modifier = pad_map
+                    .as_deref()
+                    .map_or(GamepadButton::LeftTrigger, PadMap::modifier);
                 if let Some(hud) = ui.vm.hud.as_mut() {
-                    for (i, slot) in hud.classic_bar.iter_mut().enumerate() {
-                        slot.lit = i == hud_model.selected_bar_slot;
-                    }
+                    apply_classic_bar_pad_prompts(
+                        &mut hud.classic_bar,
+                        hud_model.selected_bar_slot,
+                        true,
+                        pad_playing,
+                        &pad_kind,
+                        modifier,
+                    );
                 }
             }
         }

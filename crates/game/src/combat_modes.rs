@@ -1453,6 +1453,7 @@ fn cycle_classic_target(
     ),
     mut classic_target: ResMut<ClassicTarget>,
     mut targeted: Option<ResMut<crate::target_view::Targeted>>,
+    host_rig: Option<Res<HostCameraRig>>,
     (inputs, mut outgoing): (
         Option<Res<crate::settings::ActiveModInputs>>,
         Option<ResMut<Outgoing>>,
@@ -1507,7 +1508,18 @@ fn cycle_classic_target(
     let sight_states = sight.as_deref().or(door_states.as_deref());
     let feet = session::view_rig::soles_of(me);
     let eye_m = [feet[0], feet[1], feet[2] + 1.5];
-    let yaw = me.player.map_or(0.0, |p| p.view[1]).to_radians();
+    // Use the live camera yaw (third-person rig or paused first-person look)
+    // when available so target angles and front-cone checks track camera turns
+    // even while the snapshot is frozen during tactical pause.
+    let yaw_deg = host_rig
+        .as_deref()
+        .and_then(|rig| {
+            rig.paused_first_person_view()
+                .map(|v| v[1])
+                .or_else(|| rig.yaw_deg())
+        })
+        .unwrap_or_else(|| me.player.map_or(0.0, |p| p.view[1]));
+    let yaw = yaw_deg.to_radians();
     let facing = [yaw.cos(), yaw.sin()];
 
     let fighter_hostile = |e: &sim::EntityState,
@@ -1800,13 +1812,19 @@ fn read_rig_input(
     } else {
         [0.0; 2]
     };
-    let auto_follow = preset == session::view_rig::ControlsPreset::Classic
+    let key_forward_only = preset == session::view_rig::ControlsPreset::Classic
         && actions.as_deref().is_some_and(|a| {
             a.held(crate::settings::Action::Forward)
                 && !a.held(crate::settings::Action::Backward)
                 && !a.held(crate::settings::Action::Left)
                 && !a.held(crate::settings::Action::Right)
         });
+    let stick_follow = actions.as_deref().is_some_and(|a| {
+        let len = a.stick.length();
+        let backing_up = a.stick.y < -0.25 && a.stick.x.abs() < -a.stick.y * 0.6;
+        len > 0.25 && !backing_up
+    });
+    let auto_follow = key_forward_only || stick_follow;
     let style_rate = rig
         .rig
         .as_ref()

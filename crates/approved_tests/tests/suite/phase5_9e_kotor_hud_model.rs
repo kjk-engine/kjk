@@ -103,7 +103,7 @@ fn k1_and_tsl_bar_layouts_declared_in_manifests() {
             ModeHudSlot::Medpacs,
             ModeHudSlot::Stims,
             ModeHudSlot::Shields,
-            ModeHudSlot::GrenadesAndMines,
+            ModeHudSlot::Mines,
             ModeHudSlot::Forms,
         ]
     );
@@ -1165,7 +1165,11 @@ mod hud_model_tests {
             record::HudSlotKind::TSL_DEFAULT,
         );
         assert_eq!(tsl_slots.len(), 6);
-        assert_eq!(tsl_model.bar_slots[4].len(), 2);
+        assert_eq!(
+            tsl_model.bar_slots[4].len(),
+            1,
+            "TSL personal action bar slot 4 holds mines only (grenades stay in enemy target menu)"
+        );
     }
 
     #[test]
@@ -1384,6 +1388,64 @@ mod hud_model_tests {
         // Returning from first person syncs the third-person rig's yaw cleanly.
         rig.sync_yaw(125.0);
         assert!((rig.yaw_deg - 125.0).abs() < 1e-3);
+
+        // Standing still preserves manual pitch for character inspection; moving
+        // relaxes manual pitch gently back toward the area's default pitch.
+        let pitched = rig.pitch_deg;
+        for _ in 0..30 {
+            rig.step(
+                session::view_rig::RigInput {
+                    leader_moving: false,
+                    ..Default::default()
+                },
+                [0.0, 0.0, 0.0],
+                0.1,
+            );
+        }
+        assert!(
+            (rig.pitch_deg - pitched).abs() < 1e-3,
+            "standing still must hold manual pitch for character inspection"
+        );
+        for _ in 0..50 {
+            rig.step(
+                session::view_rig::RigInput {
+                    leader_moving: true,
+                    ..Default::default()
+                },
+                [0.0, 0.0, 0.0],
+                0.1,
+            );
+        }
+        assert!(
+            (rig.pitch_deg - session::view_rig::START_PITCH_DEG).abs() < 0.2,
+            "moving should relax manual pitch back toward default (got {})",
+            rig.pitch_deg
+        );
+
+        // A grenade bar entry refuses to throw at own_entity when no enemy is targeted.
+        let mut grenade_bar = KotorHudModel {
+            active: true,
+            target_active: false,
+            bar_slots: vec![vec![HudBarEntry {
+                icon: "iw_fraggren_001".into(),
+                count: Some(2),
+                dim: false,
+                action: HudBarAction::Consumable {
+                    kind: consumable_kind::GRENADE,
+                    item_id: 99,
+                    spell_row: 85,
+                },
+            }]],
+            bar_indices: vec![0],
+            ..Default::default()
+        };
+        assert!(
+            grenade_bar.confirm_bar_slot(0, 1).is_none(),
+            "bar grenade must never target own_entity without a hostile target"
+        );
+        grenade_bar.target_active = true;
+        grenade_bar.target_entity = 77;
+        assert!(grenade_bar.confirm_bar_slot(0, 1).is_some());
 
         // 2. HostCameraRig yields yaw control in first person and stores live paused angles.
         let mut host_rig = kjk_game::combat_modes::HostCameraRig::default();

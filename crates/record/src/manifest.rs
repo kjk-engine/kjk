@@ -1402,13 +1402,14 @@ impl HudSlotKind {
         Self::Mines,
     ];
 
-    /// KOTOR 2 (TSL)'s 6-slot action bar layout.
+    /// KOTOR 2 (TSL)'s 6-slot action bar layout (mines only; grenades belong in
+    /// the enemy target menu).
     pub const TSL_DEFAULT: &'static [Self] = &[
         Self::ForcePowers,
         Self::Medpacs,
         Self::Stims,
         Self::Shields,
-        Self::GrenadesAndMines,
+        Self::Mines,
         Self::Forms,
     ];
 

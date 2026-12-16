@@ -64,6 +64,13 @@ pub const SHOULDER_M: f32 = 0.6;
 /// How quickly the rig turns back behind a moving character, per second,
 /// while the player does not orbit it.
 pub const BEHIND_RATE: f32 = 2.0;
+/// Seconds of movement without vertical camera orbit before a manual pitch
+/// gently drifts back toward the area's default pitch. While standing still,
+/// manual pitch stays put so the player can inspect their character freely.
+pub const PITCH_RELAX_DELAY_SECS: f32 = 2.0;
+/// Rate per second at which manual pitch drifts back to the default pitch
+/// while moving after `PITCH_RELAX_DELAY_SECS`.
+pub const PITCH_RELAX_RATE: f32 = 2.5;
 
 /// One row of `camerastyle.2da` (`DEFAULT`, `EbonHawk`, `OutDoor`, `Combat`, ...).
 ///
@@ -260,8 +267,10 @@ pub struct CameraRig {
     pub focus_m: Option<[f32; 3]>,
     /// Player manually zoomed with mouse wheel since the last area load.
     manual_zoom: bool,
-    /// Player manually pitched with RMB orbit since the last area load.
+    /// Player manually pitched with RMB or right-stick orbit since the last area load.
     manual_pitch: bool,
+    /// Moving time elapsed since the last manual vertical pitch input.
+    pitch_idle_secs: f32,
 }
 
 impl Default for CameraRig {
@@ -310,6 +319,7 @@ impl CameraRig {
             focus_m: None,
             manual_zoom: false,
             manual_pitch: false,
+            pitch_idle_secs: 0.0,
         }
     }
 
@@ -328,6 +338,7 @@ impl CameraRig {
             self.fov_deg = style.fov_deg;
             self.manual_zoom = false;
             self.manual_pitch = false;
+            self.pitch_idle_secs = 0.0;
         } else if changed || !self.manual_zoom {
             self.target_distance_m = style.distance_m;
             if changed {
@@ -381,9 +392,26 @@ impl CameraRig {
                 || (pad_orbit && input.orbit_deg[1].abs() > 0.0)
             {
                 self.manual_pitch = true;
+                self.pitch_idle_secs = 0.0;
             }
         } else {
-            if !self.manual_pitch {
+            if self.manual_pitch {
+                if input.leader_moving {
+                    self.pitch_idle_secs += dt;
+                    if self.pitch_idle_secs >= PITCH_RELAX_DELAY_SECS {
+                        self.pitch_deg =
+                            approach(self.pitch_deg, self.style.pitch_deg, PITCH_RELAX_RATE, dt);
+                        if (self.pitch_deg - self.style.pitch_deg).abs() < 0.1 {
+                            self.pitch_deg = self.style.pitch_deg;
+                            self.manual_pitch = false;
+                            self.pitch_idle_secs = 0.0;
+                        }
+                    }
+                } else {
+                    // Standing still: keep the player's chosen pitch for character inspection.
+                    self.pitch_idle_secs = 0.0;
+                }
+            } else {
                 self.pitch_deg = approach(self.pitch_deg, self.style.pitch_deg, FOLLOW_RATE, dt);
             }
             if self.view == RigView::BehindLeader
