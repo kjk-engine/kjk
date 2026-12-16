@@ -19,6 +19,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("collision_odyssey", "data/clip"),
     ("game", "data/duel_stances.toml"),
     ("game", "data/lights"),
+    ("game_render", "data/lights"),
     ("kjk", "data/lights"),
     ("kjk", "tools/light-kinds/canon"),
     ("loose_wear", "data/loose"),
