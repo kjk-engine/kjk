@@ -1888,6 +1888,21 @@ pub struct OdysseyBound {
     #[cfg(feature = "disk-shaders")]
     #[storage(47, read_only, visibility(fragment))]
     lookdev_values: Handle<ShaderBuffer>,
+    /// In a look-dev build, the spare textures and their one sampler
+    /// (`lookdev::SPARE_TEXTURES`).
+    #[cfg(feature = "disk-shaders")]
+    #[texture(48, visibility(fragment))]
+    #[sampler(52, visibility(fragment))]
+    lookdev_texture_0: Handle<Image>,
+    #[cfg(feature = "disk-shaders")]
+    #[texture(49, visibility(fragment))]
+    lookdev_texture_1: Handle<Image>,
+    #[cfg(feature = "disk-shaders")]
+    #[texture(50, visibility(fragment))]
+    lookdev_texture_2: Handle<Image>,
+    #[cfg(feature = "disk-shaders")]
+    #[texture(51, visibility(fragment))]
+    lookdev_texture_3: Handle<Image>,
 }
 
 /// What a material with a glow map, a height map or a paint coat binds
@@ -2149,6 +2164,14 @@ impl OdysseyMaterial {
             water_sdf_params: crate::water_sdf::WATER_SDF_PARAMS,
             #[cfg(feature = "disk-shaders")]
             lookdev_values: crate::lookdev::VALUES,
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_0: crate::lookdev::SPARE_TEXTURES[0].clone(),
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_1: crate::lookdev::SPARE_TEXTURES[1].clone(),
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_2: crate::lookdev::SPARE_TEXTURES[2].clone(),
+            #[cfg(feature = "disk-shaders")]
+            lookdev_texture_3: crate::lookdev::SPARE_TEXTURES[3].clone(),
         }
     }
 }

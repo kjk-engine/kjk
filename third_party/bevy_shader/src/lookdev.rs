@@ -82,6 +82,9 @@ pub struct SoftSwitch {
     /// A WGSL expression of type `bool` that is true when the switch is on,
     /// such as `(kjk::odyssey_bindings::params.lookdev.x & 4u) != 0u`.
     pub test: String,
+    /// A feature switch the variant must have on to read `test`. In a
+    /// variant without it, the switch is off: its test is `false`.
+    pub when: Option<String>,
 }
 
 static STATE: RwLock<Option<Arc<Lookdev>>> = RwLock::new(None);
@@ -193,7 +196,14 @@ pub fn soften(
     let tests: HashMap<&str, String> = on
         .iter()
         .map(|switch| {
-            let test = if module == lookdev.home {
+            let readable = switch
+                .when
+                .as_ref()
+                .is_none_or(|when| features.flags.get(when) == Some(&Feature::Enable));
+            let test = if !readable {
+                // The variant cannot read the test, so the switch is off.
+                "false".to_owned()
+            } else if module == lookdev.home {
                 switch.test.replace(&home, "")
             } else {
                 switch.test.clone()
@@ -1587,10 +1597,12 @@ mod tests {
                 SoftSwitch {
                     name: "EDGE".into(),
                     test: "(kjk::bindings::params.bits & 1u) != 0u".into(),
+                    when: None,
                 },
                 SoftSwitch {
                     name: "TRIM".into(),
                     test: "(kjk::bindings::params.bits & 2u) != 0u".into(),
+                    when: None,
                 },
             ],
             numbers: None,
@@ -1623,6 +1635,21 @@ mod tests {
         assert_eq!(text.lines().count(), source.lines().count());
         // The result still parses.
         text.parse::<TranslationUnit>().unwrap();
+    }
+
+    #[test]
+    fn a_switch_whose_test_cannot_be_read_is_off() {
+        let mut gated = lookdev();
+        gated.soft[0].when = Some("LOOKDEV".into());
+        let source = "fn f() -> f32 {\n    var x = 1.0;\n    @if(EDGE) {\n        x = 2.0;\n    }\n    return x;\n}\n";
+        let text = soften(source, "kjk::main", &gated, &features(&["EDGE"]))
+            .unwrap()
+            .unwrap();
+        assert!(text.contains("(false)"), "{text}");
+        let text = soften(source, "kjk::main", &gated, &features(&["EDGE", "LOOKDEV"]))
+            .unwrap()
+            .unwrap();
+        assert!(text.contains("params.bits & 1u"), "{text}");
     }
 
     #[test]
