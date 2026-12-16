@@ -95,18 +95,22 @@ pub(crate) fn wide() -> bool {
 /// switches when `wide`, the spare switches, and the numbers of the armed
 /// functions.
 fn rewrites(wide: bool) -> Lookdev {
-    let spare = spare().switches.into_iter().enumerate().map(|(bit, (name, _))| SoftSwitch {
-        name,
-        test: format!(
-            "kjk::odyssey_bindings::lookdev_values[{}] != 0.0",
-            SWITCHES_AT + bit
-        ),
-        when: Some("LOOKDEV".into()),
-    });
+    let spare = spare()
+        .switches
+        .into_iter()
+        .enumerate()
+        .map(|(bit, (name, _))| SoftSwitch {
+            name,
+            test: format!(
+                "kjk::odyssey_bindings::lookdev_values[{}] != 0.0",
+                SWITCHES_AT + bit
+            ),
+            when: Some("LOOKDEV".into()),
+        });
     let soft: Vec<SoftSwitch> = SOFT_SWITCHES
         .iter()
         .enumerate()
-        .map(|(bit, name)| SoftSwitch {
+        .map(|(bit, (name, _))| SoftSwitch {
             name: (*name).into(),
             test: format!(
                 "(kjk::odyssey_bindings::params.switches & {}u) != 0u",
@@ -461,7 +465,9 @@ fn read_spare(text: &str) -> Result<(Spare, Vec<String>), String> {
                     .as_float()
                     .or_else(|| value.as_integer().map(|v| v as f64))
                 {
-                    Some(number) if lower(name) => spare.values.push((name.to_owned(), number as f32)),
+                    Some(number) if lower(name) => {
+                        spare.values.push((name.to_owned(), number as f32))
+                    }
                     Some(_) => wrong.push(format!("the value `{name}` needs a name in lower case")),
                     None => wrong.push(format!("the value `{name}` is not a number")),
                 },
