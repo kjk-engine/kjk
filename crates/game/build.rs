@@ -17,7 +17,6 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_none() {
         // The folder too, so that a new shader file runs the check again.
         println!("cargo:rerun-if-changed=src");
-        println!("cargo:rerun-if-changed=src/spare_slots.rs");
         let mut found = Vec::new();
         let mut files: Vec<_> = std::fs::read_dir("src")
             .expect("the game crate's src folder")
@@ -32,7 +31,7 @@ fn main() {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or(String::new());
             let text = std::fs::read_to_string(&path).expect("a shader of src");
-            let names = spare_slots_in(&file, &text);
+            let names = main_shader::spare_slots_in(&file, &text);
             if !names.is_empty() {
                 found.push(format!("{file} names {}", names.join(", ")));
             }
@@ -46,5 +45,3 @@ fn main() {
         );
     }
 }
-
-include!("src/spare_slots.rs");

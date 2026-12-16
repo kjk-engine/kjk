@@ -44,48 +44,9 @@ pub use wesl::syntax::{GlobalDeclarationNode, ModulePath};
 pub use wesl::{Feature, Features};
 use wgsl_parse::SyntaxNode;
 
-/// What the look-dev rewrites do.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Lookdev {
-    /// The module path of the shader whose links are rewritten, such as
-    /// `kjk::odyssey`.
-    pub root: String,
-    /// The module that holds what the run-time tests read, such as
-    /// `kjk::odyssey_bindings`. Inside it, a test reads its names without
-    /// the module's path.
-    pub home: String,
-    /// The soft switches.
-    pub soft: Vec<SoftSwitch>,
-    /// Where the armed functions read their numbers ([`Rewriter::arm`]), or `None`
-    /// to keep every number in the text.
-    pub numbers: Option<NumberTable>,
-}
-
-/// Where the shader reads the numbers of the armed functions.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NumberTable {
-    /// The WGSL array the numbers are read from, such as
-    /// `kjk::odyssey_bindings::lookdev_values`.
-    pub array: String,
-    /// The index in that array of the table's first number.
-    pub first: usize,
-    /// The feature switch a variant has on when it declares the array.
-    /// Variants without it keep their numbers in the text.
-    pub when: String,
-}
-
-/// A soft switch and its run-time test.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SoftSwitch {
-    /// The switch's name, as `@if` names it.
-    pub name: String,
-    /// A WGSL expression of type `bool` that is true when the switch is on,
-    /// such as `(kjk::odyssey_bindings::params.switches & 4u) != 0u`.
-    pub test: String,
-    /// A feature switch the variant must have on to read `test`. In a
-    /// variant without it, the switch is off: its test is `false`.
-    pub when: Option<String>,
-}
+/// The settings of the rewrite, which live with what the main shader is
+/// made of, so that a crate without WESL can build them.
+pub use main_shader::{Lookdev, NumberTable, SoftSwitch};
 
 /// The look-dev rewrite of one program's shader cache: its settings, the
 /// texts already rewritten and the table of the armed functions' numbers.
@@ -246,10 +207,16 @@ impl Rewriter {
     /// the order of its text, or writes them when it is armed with as many.
     /// The next link of a variant that uses it reads them from the table.
     /// A function armed before with more numbers keeps its place. Returns
-    /// `false` when the table has no room left. A function armed
+    /// `false` when the table has no room left (`NumberTable::len`), or when
+    /// the settings have no table. A function armed
     /// before with another count is then no longer armed, and keeps its numbers
     /// in its text.
     pub fn arm(&self, module: &str, function: &str, values: &[f32]) -> bool {
+        // The table holds as many numbers as the settings give it room for.
+        let room = self
+            .get()
+            .and_then(|lookdev| lookdev.numbers.as_ref().map(|numbers| numbers.len))
+            .unwrap_or(0);
         self.table(|table| {
             let key = (module.to_string(), function.to_string());
             if let Some(&(at, len)) = table.armed.get(&key)
@@ -270,7 +237,7 @@ impl Rewriter {
                 return true;
             }
             let at = table.values.len();
-            if at + values.len() > TABLE_LEN {
+            if at + values.len() > room {
                 if table.armed.remove(&key).is_some() {
                     table.generation += 1;
                 }
@@ -1674,9 +1641,6 @@ fn writes(text: &str, name: &str) -> bool {
                 .any(|op| rest.starts_with(op))
     })
 }
-
-/// The most numbers the table holds.
-pub const TABLE_LEN: usize = 16 * 1024;
 
 /// The armed functions and their numbers.
 #[derive(Default)]

@@ -4678,14 +4678,14 @@ impl OdysseyKey {
 /// split (`split_shaders_enabled`).
 type SoftSwitchOn = fn(&OdysseyKey, bool) -> bool;
 
-/// The main shader's soft switches: the feature switches that only guard
-/// statements, and that a look-dev build tests at run time
-/// (`lookdev::wide`). Each name stands beside the condition that turns it
-/// on, which players' builds push as a switch of the variant. Bit `i` of
-/// `OdysseyParams::switches` is switch `i`. `HAS_HEIGHT_MAP` is not one: it
-/// declares `uv` by a call of `parallax_uv` on a name it declares before,
-/// which a run-time test cannot hold.
-pub(crate) const SOFT_SWITCHES: [(&str, SoftSwitchOn); 12] = [
+/// The main shader's soft switches (`main_shader::SOFT_SWITCHES`): the
+/// feature switches that only guard statements, and that a look-dev build
+/// tests at run time (`lookdev::wide`). Each name stands beside the
+/// condition that turns it on, which players' builds push as a switch of
+/// the variant. Bit `i` of `OdysseyParams::switches` is switch `i`. The
+/// check below this table makes the game fail to compile when its names
+/// differ from the home crate's list, or come in another order.
+pub(crate) const SOFT_SWITCHES: [(&str, SoftSwitchOn); main_shader::SOFT_SWITCHES.len()] = [
     ("ALPHA_TEST", |key, _| key.alpha_test),
     ("HAS_LIGHTMAP_TEX", |key, split| {
         (!split || key.has_lightmap) && !key.particles
@@ -4711,6 +4711,17 @@ pub(crate) const SOFT_SWITCHES: [(&str, SoftSwitchOn); 12] = [
     ("HAS_PAINT_COAT", |key, _| key.paint_coat),
     ("WET_SURFACE", |key, _| key.weather && key.wet),
 ];
+
+const _: () = {
+    let mut bit = 0;
+    while bit < SOFT_SWITCHES.len() {
+        assert!(
+            main_shader::is_soft_switch(bit, SOFT_SWITCHES[bit].0),
+            "material::SOFT_SWITCHES must name main_shader::SOFT_SWITCHES in its order"
+        );
+        bit += 1;
+    }
+};
 
 /// The bits of `material`'s soft switches in its own variant
 /// (`OdysseyParams::switches`).
