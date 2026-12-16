@@ -70,8 +70,11 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
     // The foot of the wall: soil, mud and moss creep up the rock from the
     // floor, highest in its hollows, along a ragged line, so the floor runs
     // into the rock instead of stopping at a straight seam.
-    out.colour = mix(out.colour, soil.colour, foot);
-    out.roughness = mix(out.roughness, soil.roughness, foot);
+    // The pile itself is soil packed hard against the rock: darker and
+    // damper than the floor's loose soil.
+    let packed = 1.0 - smoothstep(0.3, 0.55, contact - 0.1 * ragged);
+    out.colour = mix(out.colour, soil.colour * mix(1.0, 0.4, packed), foot);
+    out.roughness = mix(out.roughness, mix(soil.roughness, 0.55, packed), foot);
     out.occlusion *= mix(1.0, 0.8, foot);
     // Soil up the wall: it gathers on the faces that look up, in clumps,
     // more in the hollows than on the bumps, and rain leaves faint stains

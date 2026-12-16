@@ -43,10 +43,15 @@ const DIP: [f32; 2] = [0.07, 0.035];
 /// The pile of soil at the foot of a wall: how far it stands out over the
 /// floor, and how high it rises against the rock on average (from about
 /// 0.45 to 1.55 times that along the wall).
-pub const SOIL_OUT_M: f32 = 0.3;
-pub const SOIL_HEIGHT_M: f32 = 0.35;
+pub const SOIL_OUT_M: f32 = 0.7;
+pub const SOIL_HEIGHT_M: f32 = 0.55;
 /// How far the pile sinks for each metre it stands out.
 pub const SOIL_SINK: f32 = 0.4;
+/// A rock wall face whose normal points up at least this much (a slope
+/// under about 40 degrees) is ground, not rock: the soil covers it, it is
+/// not pushed into the rock, and the pile of soil gathers where the steep
+/// rock rises from it.
+const GENTLE_UP: f32 = 0.77;
 /// The most times a triangle is halved, so a huge one cannot make
 /// millions of pieces.
 const MOST_SPLITS: u32 = 10;
@@ -290,6 +295,15 @@ impl AreaShape {
                     for q in p {
                         *normals.entry(weld_key(q)).or_default() += n;
                     }
+                    let up = n.normalize_or_zero();
+                    if up.z > GENTLE_UP {
+                        faces.push(Face {
+                            corners: p,
+                            up,
+                            lo: cell_key(p[0].min(p[1]).min(p[2])),
+                            floor: true,
+                        });
+                    }
                 } else {
                     let n = (p[1] - p[0]).cross(p[2] - p[0]);
                     faces.push(Face {
@@ -386,7 +400,9 @@ impl AreaShape {
             return 0.0;
         }
         let t = 1.0 - d / h;
-        SOIL_OUT_M * (h / SOIL_HEIGHT_M).min(1.0) * t * t
+        // A rounded bank, full from its foot almost to its top, where it
+        // meets the rock in a crease.
+        SOIL_OUT_M * (h / SOIL_HEIGHT_M).min(1.0) * t.powf(0.6)
     }
 
     /// How far `p` stands from the floor against twice its pile's height,
@@ -445,7 +461,7 @@ impl AreaShape {
         // lowest corners. Lying on the floor, they showed as a row of
         // teeth along the path's edge.
         let level = Vec3::new(n.x, n.y, 0.0).normalize_or(n);
-        let out_soil = self.soil_out(c.game, &here);
+        let out_soil = if n.z > GENTLE_UP { 0.0 } else { self.soil_out(c.game, &here) };
         let moved = c.game - n * d + level * out_soil - Vec3::Z * (SOIL_SINK * out_soil);
         // The moved surface leans towards where the push deepens.
         let net = |q: Vec3| {
