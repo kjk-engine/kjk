@@ -138,12 +138,13 @@ pub fn installed() -> &'static [&'static SystemCrate] {
     INSTALLED.get().map_or(&[], Vec::as_slice)
 }
 
-/// Each installed system's name, with the folder of its shaders' files.
-/// A system without shaders has none.
+/// Each installed system's name, with its shaders' folder in the workspace
+/// (`crates/<package>/src`, `SystemShader::folder`), in every build. A
+/// system without shaders has none.
 pub fn shader_folders() -> impl Iterator<Item = (&'static str, &'static Path)> {
     installed().iter().filter_map(|system| {
         let shader = system.shaders.first()?;
-        Some((system.name, Path::new(shader.path).parent()?))
+        Some((system.name, Path::new(shader.folder)))
     })
 }
 

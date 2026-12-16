@@ -207,6 +207,10 @@ pub struct SystemShader {
     /// the program. Empty in a players' build (without `disk-shaders` or
     /// `probes`), which never reads a path of the machine that built it.
     pub path: &'static str,
+    /// The system's shader folder in the workspace, `crates/<package>/src`.
+    /// It is the same in every build and holds no path of the machine that
+    /// built the program, so messages can name it.
+    pub folder: &'static str,
     /// The buffers whose reads must clamp their index with `min(`, as
     /// `CLAMPED` lists them for the game's shaders (`"zones["`).
     pub clamped: &'static [&'static str],
@@ -255,6 +259,7 @@ macro_rules! system_shader {
                 path: ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), "/src/", $file),
                 #[cfg(not(any(feature = "disk-shaders", feature = "probes")))]
                 path: "",
+                folder: ::core::concat!("crates/", ::core::env!("CARGO_PKG_NAME"), "/src"),
                 clamped: &[$($list),*],
             };
         const _: () = ::core::assert!(
@@ -288,6 +293,7 @@ macro_rules! system_shader {
             path: ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), "/src/", $file),
             #[cfg(not(any(feature = "disk-shaders", feature = "probes")))]
             path: "",
+            folder: ::core::concat!("crates/", ::core::env!("CARGO_PKG_NAME"), "/src"),
             clamped: &[$($list),*],
         }
     }};
@@ -1154,6 +1160,7 @@ fn perf_server_reads_back() -> Result<String, String> {
         file: "seed_probe.wesl",
         source: text,
         path: "",
+        folder: "",
         clamped: &[],
     };
     let (source, read) = built_in.source_in(Some(&dir), true);
@@ -1164,6 +1171,7 @@ fn perf_server_reads_back() -> Result<String, String> {
         file: "seed_probe.wesl",
         source: "",
         path: own_path,
+        folder: "",
         clamped: &[],
     };
     let (source, read) = from_own.source_in(Some(&dir), true);

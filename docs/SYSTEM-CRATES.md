@@ -25,7 +25,9 @@ kjk_studio` and `cargo tree -e normal -p game_render` show no system crate.
   `game_<system>`: `crates/game_grass`, package `game_grass`, library
   `game_grass`. Leave out the `[lib]` section, so that the library takes the
   package's name. The hot-patching tool finds a library by its package's
-  name, and the commit stamp finds a package by its folder's name.
+  name, and the commit stamp finds a package by its folder's name. The
+  messages about shader folders name a system's folder as
+  `crates/<package>/src` too.
 - **Its dependencies.** It depends on `game`, on `game_render` when it uses
   the hub's items (the main material, the particles' lists, the warm-up's
   registrations), and on whatever else it needs. Nothing in the workspace
