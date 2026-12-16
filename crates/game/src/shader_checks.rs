@@ -384,6 +384,27 @@ fn seed(file: &str, source: &str) {
     }
 }
 
+/// What a look-dev build of the main shader adds to the loading of shaders,
+/// set once by the main material's look-dev code (`lookdev::install`)
+/// before the main shader is first loaded.
+#[cfg(feature = "disk-shaders")]
+pub struct LookdevHooks {
+    /// The switches every variant of the main shader has on.
+    pub root_defs: fn() -> Vec<bevy::shader::ShaderDefVal>,
+    /// Called with the old and the new text of a shader file that changed
+    /// on disk, before the shader is replaced.
+    pub edited: fn(&str, &str, &str),
+}
+
+#[cfg(feature = "disk-shaders")]
+static LOOKDEV: std::sync::OnceLock<LookdevHooks> = std::sync::OnceLock::new();
+
+/// Sets the look-dev hooks (`LookdevHooks`). Only the first call counts.
+#[cfg(feature = "disk-shaders")]
+pub fn set_lookdev(hooks: LookdevHooks) {
+    let _ = LOOKDEV.set(hooks);
+}
+
 fn shader(source: impl Into<std::borrow::Cow<'static, str>>, name: &str) -> Shader {
     let mut shader = Shader::from_wesl(source, format!("embedded://kjk/{name}"));
     if checked() {
@@ -392,8 +413,10 @@ fn shader(source: impl Into<std::borrow::Cow<'static, str>>, name: &str) -> Shad
     // The spare switches are on in every variant of the main shader, which
     // tests them at run time (`lookdev`).
     #[cfg(feature = "disk-shaders")]
-    if name == "odyssey.wesl" {
-        shader.shader_defs = crate::lookdev::root_defs();
+    if name == "odyssey.wesl"
+        && let Some(hooks) = LOOKDEV.get()
+    {
+        shader.shader_defs = (hooks.root_defs)();
     }
     shader
 }
@@ -717,8 +740,8 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
         }
         bevy::render::render_resource::note_shader_file(name, now.written);
         #[cfg(feature = "disk-shaders")]
-        if let Some(old) = lock(&IN_USE).get(name.as_str()) {
-            crate::lookdev::shader_edited(name, old, &source);
+        if let (Some(old), Some(hooks)) = (lock(&IN_USE).get(name.as_str()), LOOKDEV.get()) {
+            (hooks.edited)(name, old, &source);
         }
         replace(&mut shaders, name, &source);
         lock(&IN_USE).insert(name.clone(), source);

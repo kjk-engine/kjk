@@ -129,6 +129,10 @@ fn rewrites(wide: bool) -> Lookdev {
 /// Sets up the main shader's look-dev rewrites, before any of its variants
 /// is linked, and the look-dev values with the functions armed before.
 pub(crate) fn install(app: &mut App) {
+    crate::shader_checks::set_lookdev(crate::shader_checks::LookdevHooks {
+        root_defs,
+        edited: shader_edited,
+    });
     if wide() {
         info!(
             "look-dev: the main shader draws with wide variants, which test {} switches at run \
@@ -190,7 +194,7 @@ fn module_of(file: &str) -> Option<String> {
 /// armed already. An armed function whose code changed is armed again with
 /// its new numbers. The replaced shader then compiles only what changed
 /// beyond the numbers of armed functions (`bevy_shader::lookdev`).
-pub(crate) fn shader_edited(file: &str, old: &str, new: &str) {
+fn shader_edited(file: &str, old: &str, new: &str) {
     let Some(module) = module_of(file) else {
         return;
     };
@@ -373,7 +377,7 @@ fn spare() -> Spare {
 
 /// The switches every variant of the main shader has on: the spare
 /// switches, which it tests at run time.
-pub(crate) fn root_defs() -> Vec<ShaderDefVal> {
+fn root_defs() -> Vec<ShaderDefVal> {
     spare()
         .switches
         .into_iter()
