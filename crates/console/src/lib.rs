@@ -46,7 +46,6 @@ const SETTLED_FRAMES: u32 = 3;
 const PIPELINE_LIMIT: Duration = Duration::from_secs(60);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
 
-
 /// Where a run writes its files (screenshots, dumps).
 #[derive(Resource, Clone, Debug)]
 pub struct RunFolder(pub PathBuf);
@@ -334,7 +333,8 @@ struct Queue {
     started: Instant,
     /// Frames in a row with no pipeline waiting.
     settled: u32,
-    /// When the script ran out of commands.
+    /// When the script ran out of commands, or reached `quit`, and began to
+    /// wait for the pictures being written.
     finished: Option<Instant>,
     /// A clip being made: the game's time it started, and each screenshot's
     /// since.
@@ -590,6 +590,13 @@ fn run_queue(
                 }
             }
             Command::Quit => {
+                // As at the end of a script, the pictures being written are
+                // written first, for at most 30 s.
+                let waiting = *queue.finished.get_or_insert_with(Instant::now);
+                if pictures.busy() && waiting.elapsed() <= CAPTURE_LIMIT * 3 {
+                    queue.pending.push_front(command.clone());
+                    return;
+                }
                 info!(target: "console", "done: quit");
                 exit.write(AppExit::Success);
                 return;
