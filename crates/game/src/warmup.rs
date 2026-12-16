@@ -47,7 +47,10 @@ use bevy::render::RenderApp;
 use crate::glow_shell::GlowMaterial;
 use crate::heat_haze::HeatHazeMaterial;
 use crate::material::{OdysseyMaterial, WarmupSpec};
-use crate::pipelines::{Compiled, LAYER, PrewarmCamera, WarmingUp, WarmupModule};
+use crate::pipelines::{
+    Compiled, LAYER, Prewarm, PrewarmAtLaunch, PrewarmCamera, PrewarmInMenu, WarmingUp,
+    WarmupModule,
+};
 use crate::rain_fall::RainMaterial;
 use crate::rain_runoff::RunoffMaterial;
 use crate::scene_fx::RefractionMaterial;
@@ -91,7 +94,14 @@ impl Plugin for WarmupPlugin {
                 ),
             )
             .add_systems(Last, note_shapes)
-            .add_systems(Last, crate::pipelines::facts);
+            .add_systems(Last, crate::pipelines::facts)
+            .configure_sets(
+                PostStartup,
+                Prewarm.run_if(resource_exists::<PrewarmAtLaunch>),
+            )
+            .configure_sets(Update, Prewarm.run_if(resource_exists::<PrewarmInMenu>))
+            .add_systems(PostStartup, prewarm.in_set(Prewarm))
+            .add_systems(Update, prewarm.in_set(Prewarm));
     }
 }
 
@@ -1426,8 +1436,9 @@ fn prewarm_more(
 /// While a session loads behind the loading screen: every exact
 /// `(MaterialSpec, MeshLayout)` pair remembered for the game (or `CORE_PAIRS`
 /// on a cold store) drawn through a camera matching the scene's features.
+/// Runs in `Prewarm`, and takes away the request it ran for.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn prewarm(
+fn prewarm(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
@@ -1437,6 +1448,8 @@ pub(crate) fn prewarm(
     features: crate::scene_camera::SceneCameraFeatures,
     module: Option<Res<WarmupModule>>,
 ) {
+    commands.remove_resource::<PrewarmAtLaunch>();
+    commands.remove_resource::<PrewarmInMenu>();
     let Some(compiled) = compiled else {
         return;
     };

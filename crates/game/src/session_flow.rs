@@ -285,22 +285,19 @@ impl Plugin for SessionFlowPlugin {
             .add_systems(Startup, move |mut ui: ResMut<Ui>| {
                 show_loading(&mut ui, module.as_ref().map(|module| format!("load_{module}")));
             })
-            // After the screen's camera is made, which it draws into.
-            .add_systems(PostStartup, crate::warmup::prewarm);
+            // The pre-warm runs after the screen's camera is made, which it
+            // draws into.
+            .insert_resource(crate::pipelines::PrewarmAtLaunch);
         } else {
             // Desktop launch into splash / main menu: wait until the main menu
             // has shown (so we never delay `hold_menu`), then silently prewarm
             // the last-played (or new-game) module's pipelines in the
             // background while the player is in the menu.
             app.insert_resource(crate::pipelines::WarmupModule(menu_prewarm_module()))
-                .insert_resource(MenuPrewarmPending)
-                .add_systems(
+                .insert_resource(crate::pipelines::PrewarmInMenu)
+                .configure_sets(
                     Update,
-                    (crate::warmup::prewarm, |mut commands: Commands| {
-                        commands.remove_resource::<MenuPrewarmPending>();
-                    })
-                        .chain()
-                        .run_if(resource_exists::<MenuPrewarmPending>)
+                    crate::pipelines::Prewarm
                         .run_if(|headless: Res<crate::scene::Headless>| !headless.0)
                         .run_if(|scenes: Option<Res<crate::gui_scene::GuiScenes>>| {
                             scenes.is_some_and(|scenes| scenes.menu_shown())
@@ -314,10 +311,6 @@ impl Plugin for SessionFlowPlugin {
         }
     }
 }
-
-/// Marker cleared once desktop main-menu background pipeline prewarming has started.
-#[derive(Resource)]
-struct MenuPrewarmPending;
 
 /// Module whose remembered pipeline pairs should be prewarmed during the
 /// desktop splash / main menu: the last played module if recorded, else the

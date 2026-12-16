@@ -224,6 +224,23 @@ pub struct PrewarmCamera;
 #[derive(Resource)]
 pub struct WarmingUp;
 
+/// Where the warm-up's pre-warm of a session's pipelines runs: once in
+/// `PostStartup` when `PrewarmAtLaunch` is present, and in `Update` while
+/// `PrewarmInMenu` is. The pre-warm removes the resource that asked for it.
+/// The session flow asks for it, and adds the conditions it waits for (the
+/// main menu shown, no session loading) to the set in `Update`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Prewarm;
+
+/// Asks for a pre-warm once the screen's camera is made, at launch (`Prewarm`).
+#[derive(Resource)]
+pub struct PrewarmAtLaunch;
+
+/// Asks for a pre-warm in `Update`, as soon as the conditions the session
+/// flow put on `Prewarm` hold.
+#[derive(Resource)]
+pub struct PrewarmInMenu;
+
 /// Where the warm-up of a new scene starts in `Update`, for the systems that
 /// must run before it or after it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
