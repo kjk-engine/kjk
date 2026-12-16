@@ -1407,7 +1407,7 @@ mod hud_model_tests {
         assert!(!host_rig.is_first_person());
         assert_eq!(host_rig.paused_first_person_view(), None);
         assert!(
-            (host_rig.yaw_deg().unwrap_or_default() - 180.0).abs() < 1e-3,
+            (host_rig.yaw_deg().expect("third-person rig yaw") - 180.0).abs() < 1e-3,
             "exiting first person resumes from synced yaw"
         );
 
