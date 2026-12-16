@@ -710,7 +710,6 @@ fn run_queue(
                     path: folder.0.join(format!("{name}.png")),
                     of,
                     size: None,
-                    bare: false,
                 })
             });
             // Whether the file is written, or why the screenshot failed.
