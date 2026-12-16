@@ -1019,7 +1019,6 @@ impl Soften<'_> {
         out
     }
 
-    /// The first function of the module's own that `expression` calls.
     /// A function of the module that `text` calls, if any: a name of
     /// `functions`, or a path, followed by `(`.
     fn calls_in(&self, text: &str) -> Option<String> {
@@ -1048,6 +1047,7 @@ impl Soften<'_> {
         None
     }
 
+    /// The first function of the module's own that `expression` calls.
     fn calls(&self, expression: &Expression) -> Option<String> {
         let mut found = None;
         visit_calls(expression, &mut |call| {

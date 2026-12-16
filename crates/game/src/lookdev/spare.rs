@@ -211,9 +211,10 @@ fn read_spare(text: &str) -> Result<(Spare, Vec<String>), String> {
 }
 
 /// The text of `kjk::lookdev`: a function for each spare value, and two for
-/// each spare texture. A variant without `LOOKDEV`, such as a depth
-/// prepass, has no look-dev bindings: there a value reads 0 and a texture
-/// reads white.
+/// each spare texture. A variant without `LOOKDEV` has no look-dev
+/// bindings: there a value reads 0 and a texture reads white. The main
+/// pass's variants all have it, so this is for any other link of a module
+/// that imports `kjk::lookdev`.
 pub(super) fn spare_module(spare: &Spare) -> String {
     let mut read = String::new();
     let mut fallback = String::new();

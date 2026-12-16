@@ -17,6 +17,10 @@
 //! Each app has its own look-dev state (`Lookdev`): the rewrite that its
 //! shader cache's hook calls, its table of numbers and its spare slots. The
 //! probes build many apps in one process, and none of them shares another's.
+//! Two things are still the process's: the watch of the shader files
+//! (`shader_checks::reload_changed`), whose first app to see an edit takes
+//! it, and the file of armed functions (`numbers::armed_file`), which every
+//! app writes.
 
 mod numbers;
 mod spare;
