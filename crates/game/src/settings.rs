@@ -3690,7 +3690,9 @@ impl Plugin for SettingsPlugin {
                 (
                     apply.after(crate::ui_view::Stepped).in_set(Applied),
                     sync_mod_inputs,
-                    follow_area.before(crate::scene::SceneSpawn),
+                    follow_area
+                        .in_set(AreaFollowed)
+                        .before(crate::scene::SceneSpawn),
                 ),
             );
     }
@@ -3826,11 +3828,14 @@ pub(crate) fn apply(
     }
 }
 
+/// The settings' system that follows a new area's lighting (`follow_area`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AreaFollowed;
+
 /// When a new area is drawn, makes the game's lighting the lighting that
-/// the area loaded with (`LoadedScene::lightmaps`). If that changes whether
-/// the shaders hold the fitted lights (`crate::light_mode::in_shaders`), every
-/// material is prepared again, so that each one takes the shaders that
-/// match.
+/// the area loaded with (`LoadedScene::lightmaps`). That may change whether
+/// the shaders hold the fitted lights (`crate::light_mode::in_shaders`). The
+/// renderer then prepares its materials again (`material::follow_lights`).
 fn follow_area(
     scene: Option<Res<crate::scene::SceneContent>>,
     settings: Res<Settings>,
@@ -3839,20 +3844,12 @@ fn follow_area(
         ResMut<crate::visual_settings::VisualSettings>,
         ResMut<crate::visual_settings::AreaVisual>,
     ),
-    materials: Option<ResMut<Assets<crate::material::OdysseyMaterial>>>,
 ) {
     let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
         return;
     };
-    let fitted = crate::light_mode::in_shaders();
     crate::lighting_bakes::note_shown(scene.0.lightmaps);
     crate::light_mode::note_scene_mode(scene.0.lighting_mode);
-    if crate::light_mode::in_shaders() != fitted
-        && let Some(mut materials) = materials
-    {
-        // Each material borrowed for change is prepared again.
-        for _ in materials.iter_mut() {}
-    }
     lighting.set_if_neq(settings.lighting());
     // The area's look file tunes the visual settings while it is drawn.
     let area = scene

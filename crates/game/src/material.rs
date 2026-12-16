@@ -412,8 +412,36 @@ const ROOM_GLOW: f32 = 2.0;
 
 pub struct OdysseyMaterialPlugin;
 
+/// Every material prepared again when a new area changes whether the
+/// shaders hold the fitted lights (`crate::light_mode::in_shaders`), so that
+/// each one takes the shaders that match. The settings follow the area's
+/// lighting first (`settings::AreaFollowed`). `fitted` is what the shaders
+/// held the frame before.
+fn follow_lights(
+    scene: Option<Res<crate::scene::SceneContent>>,
+    materials: Option<ResMut<Assets<OdysseyMaterial>>>,
+    mut fitted: Local<Option<bool>>,
+) {
+    let now = crate::light_mode::in_shaders();
+    let was = fitted.replace(now);
+    if scene.is_some_and(|scene| scene.is_changed())
+        && was.is_some_and(|was| was != now)
+        && let Some(mut materials) = materials
+    {
+        // Each material borrowed for change is prepared again.
+        for _ in materials.iter_mut() {}
+    }
+}
+
 impl Plugin for OdysseyMaterialPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            follow_lights
+                .run_if(resource_exists::<crate::settings::Settings>)
+                .after(crate::settings::AreaFollowed)
+                .before(crate::scene::SceneSpawn),
+        );
         load_internal_asset!(app, LIGHTING, "lighting.wesl", crate::shader_checks::wesl);
         load_internal_asset!(app, SHADER, "odyssey.wesl", crate::shader_checks::wesl);
         crate::shader_checks::load_odyssey_modules(app);
