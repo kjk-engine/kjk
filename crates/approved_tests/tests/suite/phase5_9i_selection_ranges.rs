@@ -81,8 +81,9 @@ fn build_near(
         angle_deg: if in_cone { 0.0 } else { 180.0 },
         away_m,
         in_cone,
-        hostile: kind.marked(),
+        hostile: kind.marked() || kind == ObjectKindRow::Mine,
         creature: kind.creature(),
+        mine: kind == ObjectKindRow::Mine,
     }]
 }
 
@@ -271,8 +272,9 @@ fn selection_ranges_table_k1_and_tsl() {
             angle_deg: 0.0,
             away_m: 3.0 + i as f32,
             in_cone: true,
-            hostile: kind.marked(),
+            hostile: kind.marked() || kind == ObjectKindRow::Mine,
             creature: kind.creature(),
+            mine: kind == ObjectKindRow::Mine,
         })
         .collect();
     assert_eq!(
@@ -311,6 +313,7 @@ fn tsl_clear_selection_while_moving() {
         in_cone: false,
         hostile: false,
         creature: false,
+        mine: false,
     };
     let ahead = Selectable {
         id: 2,
@@ -319,6 +322,7 @@ fn tsl_clear_selection_while_moving() {
         in_cone: true,
         hostile: false,
         creature: false,
+        mine: false,
     };
     let min_speed = rules::targeting::classic::MOVE_CLEAR_SPEED_TSL;
     let delay_ms = rules::targeting::classic::MOVE_CLEAR_MS_TSL;

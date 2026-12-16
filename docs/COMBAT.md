@@ -1378,11 +1378,19 @@ is instant.
   sweep is of `NOMINAL` (160 units) and half at least (`LEAST_SHARE`: a
   graze still tells), delivered as one hit when the blade leaves it. A
   move of several swings (the katas, butterflies, spins and two-bladed
-  jump attacks, `sweep::several_swings`) pays each pass at most 1.5
-  blows' worth (`PASS_BLOWS` of 750 ms of its cadence) and 1.5 rolls in
-  all (`SEVERAL_BUDGET`: landed in full it beats plain swinging, for the
-  commitment), so every swing that lands pays; a blade back within
-  150 ms is the same pass. Its
+  jump attacks, `Move::several_swings`) pays each pass at most 2.0
+  blows' worth (`PASS_BLOWS` of 750 ms of its cadence; 1.4 blows' worth
+  via `SPIN_PASS_BLOWS` for the rapid spins `SPINATTACK` and
+  `SPINATTACK_DUAL` so rapid whirls spread across both sides while still
+  flinching) and up to 2.8 rolls in all for katas (`KATA_BUDGET`) or 2.5
+  rolls for butterflies, spins and two-bladed jump attacks
+  (`SEVERAL_BUDGET`), so every swing that lands pays and beats plain
+  swinging for the commitment. A blade counts as having left after 24 ms
+  outside the body (`PASS_EXIT_MS`), and hits on the same target are
+  spaced by at least 100 ms (`PASS_GAP_MS`), delivering on clean exits
+  and periodically during continuous spinning or flailing, with a smooth
+  tail near the budget so extra swings still register damage without
+  exceeding the cap. Its
   cadence is the time since its holder's last attack began, its
   move's hold at least and 750 ms at most (a first attack's; KOTOR's round
   over P), 1200 ms at most in the strong style (`Kit::whole_ms`,

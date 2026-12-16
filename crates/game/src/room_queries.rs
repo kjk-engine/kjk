@@ -1,7 +1,7 @@
 //! Occlusion queries on the rooms the culling would draw, so a room hidden
 //! behind walls or a closed door is not drawn (issue 464).
 //!
-//! The culling (`game_render::spawn::cull_rooms`) picks the rooms the VIS and the fog
+//! The culling (`scene::cull_rooms`) picks the rooms the VIS and the fog
 //! show from the camera. Each frame, every one of them that is not exempt
 //! is tested on the GPU. Its bounding box, grown by `MARGIN`, is drawn
 //! against the depth the opaque pass left, without writing anything, inside
@@ -226,6 +226,22 @@ impl Answers {
             waiting.remove(0);
         }
         waiting.push(answer);
+    }
+}
+
+/// Resets room-occlusion queries and clears queued boxes/answers on return to
+/// the main menu.
+pub fn uninstall(world: &mut World) {
+    if let Some(mut queries) = world.get_resource_mut::<RoomQueries>() {
+        queries.reset(&[]);
+    }
+    if let Some(mut boxes) = world.get_resource_mut::<QueryBoxes>() {
+        boxes.boxes.clear();
+    }
+    if let Some(answers) = world.get_resource::<Answers>()
+        && let Ok(mut waiting) = answers.0.lock()
+    {
+        waiting.clear();
     }
 }
 
@@ -532,7 +548,7 @@ impl RoomQueries {
     }
 }
 
-/// The culling's use of the occlusion queries (`game_render::spawn::cull_rooms`).
+/// The culling's use of the occlusion queries (`scene::cull_rooms`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Occlusion<'w> {
     queries: ResMut<'w, RoomQueries>,

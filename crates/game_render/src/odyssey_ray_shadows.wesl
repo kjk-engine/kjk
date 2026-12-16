@@ -249,7 +249,7 @@ fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, fight: 
 // How much of a light along `direction`, `distance` away and `source`
 // radians across its half, reaches `position` past the casters `near`
 // it, using 2 opposed stratified rays and analytical distance fade.
-fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, distance: f32, source: f32, near: Near, lights: u32, fight: bool) -> f32 {
+fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, distance: f32, source: f32, near: Near, lights: u32, fight: bool, ray_samples: u32) -> f32 {
     // Declared here, not in the loop: naga's Metal output fails on a ray
     // query declared in a nested block.
     var query: ray_query;
@@ -267,8 +267,11 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     let side = normalize(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(direction.x) > 0.9));
     let across = normalize(cross(direction, side));
     let up = cross(across, direction);
+    // Ultra requires temporal AA (FSR/DLSS/TAA), which blends temporally jittered
+    // rays (`ray_noise`) across frames. Stationary sun/room shadows and the
+    // brightest combat light trace 2 opposed rays; secondary combat lights trace 1.
     var vis_sum = 0.0;
-    for (var s = 0u; s < 2u; s++) {
+    for (var s = 0u; s < ray_samples; s++) {
         let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
         let turn = 6.2831853 * r.y;
         let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan_s);
@@ -317,7 +320,7 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
         let hit = rayQueryGetCommittedIntersection(&query);
         vis_sum = vis_sum + select(1.0 - soft_block, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
     }
-    return vis_sum * 0.5;
+    return vis_sum / f32(ray_samples);
 }
 }
 

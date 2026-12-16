@@ -48,7 +48,7 @@ struct Fitted {
 
 // At most this many fitted lights cast shadows at one fragment: the ones
 // that give it the most.
-const FITTED_CAST: u32 = 4u;
+const FITTED_CAST: u32 = 3u;
 // At `Shadows = Low`, trace at most two fitted lights per fragment while keeping
 // the real capsule occlusion loops.
 const FITTED_CAST_LOW: u32 = 2u;
@@ -96,42 +96,36 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
         let mask = select(0u, RAY_CHARS, (cone_hits & 1u) != 0u)
             | select(0u, RAY_PROPS, (cone_hits & 2u) != 0u)
             | select(0u, RAY_ROOM_DOORS, block_rooms);
-        var vis_sum = 0.0;
-        for (var s = 0u; s < 2u; s++) {
-            let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
-            let turn = 6.2831853 * r.y;
-            let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan_s);
-            let way = direction + offset;
-            let length_of_way = max(length(way), 1e-6);
-            let toward = way / length_of_way;
-            let reach = min(trimmed * length_of_way, RAY_REACH);
-            if block_rooms && reach <= RAY_START {
-                vis_sum = vis_sum + 1.0;
-                continue;
-            }
-            if opaque_room_doors {
-                rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_ROOM_DOORS, RAY_START, reach, origin, toward));
-                _ = rayQueryProceed(&query);
-                let hit = rayQueryGetCommittedIntersection(&query);
-                vis_sum = vis_sum + select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
-                continue;
-            }
-            var soft_block = 0.0;
-            rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RAY_START, reach, origin, toward));
-            while rayQueryProceed(&query) {
-                let hit = rayQueryGetCandidateIntersection(&query);
-                let block = ray_blocks_fitted(ray_number(hit.instance_custom_data, hit.geometry_index), position, direction, distance, near, block_rooms);
-                if block >= 0.99 {
-                    soft_block = 1.0;
-                    rayQueryConfirmIntersection(&query);
-                } else {
-                    soft_block = max(soft_block, block);
-                }
-            }
-            let hit = rayQueryGetCommittedIntersection(&query);
-            vis_sum = vis_sum + select(1.0 - soft_block, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+        // Single temporally jittered ray per fitted light (resolved by FSR/DLSS/TAA).
+        let turn = 6.2831853 * noise.y;
+        let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(noise.x) * tan_s);
+        let way = direction + offset;
+        let length_of_way = max(length(way), 1e-6);
+        let toward = way / length_of_way;
+        let reach = min(trimmed * length_of_way, RAY_REACH);
+        if block_rooms && reach <= RAY_START {
+            return 1.0;
         }
-        return vis_sum * 0.5;
+        if opaque_room_doors {
+            rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_ROOM_DOORS, RAY_START, reach, origin, toward));
+            _ = rayQueryProceed(&query);
+            let hit = rayQueryGetCommittedIntersection(&query);
+            return select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+        }
+        var soft_block = 0.0;
+        rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RAY_START, reach, origin, toward));
+        while rayQueryProceed(&query) {
+            let hit = rayQueryGetCandidateIntersection(&query);
+            let block = ray_blocks_fitted(ray_number(hit.instance_custom_data, hit.geometry_index), position, direction, distance, near, block_rooms);
+            if block >= 0.99 {
+                soft_block = 1.0;
+                rayQueryConfirmIntersection(&query);
+            } else {
+                soft_block = max(soft_block, block);
+            }
+        }
+        let hit = rayQueryGetCommittedIntersection(&query);
+        return select(1.0 - soft_block, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
     }
 }
     let cos_s = cos(source);
@@ -237,8 +231,8 @@ fn fitted_lights(
     let cast_limit = select(FITTED_CAST, FITTED_CAST_LOW, shadows.low != 0u);
     // The lights that give the most: the way to each with how far it is,
     // and what it gives with how much that weighs.
-    var ways: array<vec4<f32>, 4>;
-    var gives: array<vec4<f32>, 4>;
+    var ways: array<vec4<f32>, 3>;
+    var gives: array<vec4<f32>, 3>;
     let first = head.z + 2u * (listed >> 12u);
     // The rooms whose lights reach this one. A mesh in no room takes all.
     var linked = vec4<u32>(0xffffffffu);

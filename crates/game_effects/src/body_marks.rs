@@ -255,6 +255,24 @@ impl Plugin for BodyMarksPlugin {
     }
 }
 
+/// Removes body-mark materials/state and despawns any stray mark entities
+/// when returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Looks>();
+    if let Some(mut state) = world.get_resource_mut::<State>() {
+        *state = State::default();
+    }
+    let marks: Vec<Entity> = world
+        .query_filtered::<Entity, With<Mark>>()
+        .iter(world)
+        .collect();
+    for entity in marks {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+}
+
 /// The marks' images, from the textures the combat effects loaded.
 pub fn install(
     commands: &mut Commands,
@@ -440,7 +458,9 @@ fn mark(
         state.severed_bodies.clear();
     }
     let now = view_ms(&presented.0) as f32;
-    looks.pulse(now / 1000.0, &mut materials);
+    if !state.laid.is_empty() {
+        looks.pulse(now / 1000.0, &mut materials);
+    }
     state.laid.retain(|laid| {
         let over = laid.until <= now;
         if over {
@@ -510,6 +530,18 @@ fn mark(
             .filter_map(|&(_, _, index)| *drawn.0.get(index)?)
             .collect::<Vec<_>>();
         if blades.is_empty() {
+            continue;
+        }
+        // Broad-phase sphere cull in game space before running full CPU vertex
+        // skinning: skip `posed_of` whenever every striker blade is farther
+        // than 4.5 m from the victim's root (covering even large creatures).
+        if let Some(root_bevy) = roots
+            .0
+            .get(&victim)
+            .and_then(|&root| places.get(root).ok())
+            .map(|gt| gt.translation())
+            && !blade_near_victim_root(&blades, root_bevy)
+        {
             continue;
         }
         let body = posed
@@ -1358,6 +1390,17 @@ fn picked(values: &VertexAttributeValues, order: &[usize]) -> Option<VertexAttri
         VertexAttributeValues::Uint16x4(all) => VertexAttributeValues::Uint16x4(pick(all, order)),
         VertexAttributeValues::Uint32(all) => VertexAttributeValues::Uint32(pick(all, order)),
         _ => return None,
+    })
+}
+
+/// Broad-phase sphere test comparing game-space saber blades against a victim's
+/// Bevy-space root transform before running full CPU vertex skinning.
+fn blade_near_victim_root(blades: &[[Vec3; 2]], root_bevy: Vec3) -> bool {
+    let root_game = game_to_bevy().inverse() * root_bevy;
+    blades.iter().any(|&[hilt, tip]| {
+        let mid = (hilt + tip) * 0.5;
+        let reach = (tip - hilt).length() * 0.5 + 4.5;
+        mid.distance_squared(root_game) <= reach * reach
     })
 }
 

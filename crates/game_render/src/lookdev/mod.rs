@@ -30,9 +30,9 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderDefVal};
 use bevy::time::common_conditions::on_real_timer;
-use shader_lookdev::Rewriter;
+use shader_lookdev::{Edits, Rewriter};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::material::SOFT_SWITCHES;
@@ -149,9 +149,17 @@ pub(crate) fn install(app: &mut App) {
     let rewriter = Arc::new(Rewriter::new());
     rewriter.set(Some(rewrites(wide(), &spare)));
     numbers::rearm(&rewriter);
-    let edits = rewriter.clone();
+    // The shader loader calls this with the old and the new text of a
+    // shader file that changed, before the shader is replaced. `edits` keeps
+    // the last text of each file that parsed, which the next edit of the
+    // file is compared with.
+    let edited = rewriter.clone();
+    let edits = Mutex::new(Edits::default());
     app.insert_resource(kjk_game::shader_checks::ShaderEdits(Box::new(
-        move |file, old, new| numbers::shader_edited(&edits, file, old, new),
+        move |file, old, new| {
+            let mut edits = edits.lock().unwrap_or_else(PoisonError::into_inner);
+            numbers::shader_edited(&edited, &mut edits, file, old, new);
+        },
     )));
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         render_app

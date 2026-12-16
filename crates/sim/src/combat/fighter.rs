@@ -248,7 +248,8 @@ impl FighterSimExt for Fighter {
         let pack = Pack::decode(input)?;
         let pose = Posed::decode(input)?;
         let trails = Trail::decode_pair(input)?;
-        let swing = Swing::decode(input)?;
+        let has_pass_times = input.since(crate::since::snapshot::FIX_KATA_HITS);
+        let swing = Swing::decode_versioned(input, has_pass_times)?;
         let effects = Effects::decode(input)?;
         let grace = grace::decode(input)?;
         let rest = Rest::decode(input)?;

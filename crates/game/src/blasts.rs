@@ -99,6 +99,12 @@ pub(crate) struct Blasts {
 }
 
 impl Blasts {
+    pub(crate) fn uninstall(world: &mut World) {
+        if let Some(mut blasts) = world.get_resource_mut::<Blasts>() {
+            *blasts = Blasts::default();
+        }
+    }
+
     pub(crate) fn forget_blades(&mut self) {
         self.blades.clear();
         self.blades_seen = (Vec::new(), None);

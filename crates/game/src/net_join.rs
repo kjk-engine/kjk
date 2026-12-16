@@ -588,6 +588,7 @@ pub(crate) struct Joined {
     provide: bool,
     rebuilt: Option<std::io::BufWriter<std::fs::File>>,
     ended: Option<String>,
+    left: bool,
     frames: u64,
     /// The last frame's report, written to `net.json` at the end with the
     /// net feel's samples.
@@ -680,6 +681,7 @@ pub fn install(
         provide: true,
         rebuilt,
         ended: None,
+        left: false,
         frames: 0,
         facts: serde_json::Value::Null,
         feel: crate::net_feel::Feel::default(),
@@ -799,7 +801,7 @@ pub(crate) fn advance(
             ui_open,
             camera_taken,
             watching,
-            host_rig,
+            mut host_rig,
         ),
         mut copies,
     ): (
@@ -814,7 +816,7 @@ pub(crate) fn advance(
             Option<Res<crate::ui_view::UiOpen>>,
             Option<Res<crate::play_view::CameraTaken>>,
             Option<Res<crate::dialogue_view::Watching>>,
-            Option<Res<crate::combat_modes::HostCameraRig>>,
+            Option<ResMut<crate::combat_modes::HostCameraRig>>,
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
@@ -1162,6 +1164,18 @@ pub(crate) fn advance(
             is_steer_protected,
         );
     }
+    if let Some(rig) = host_rig.as_deref_mut() {
+        let paused_fp = rig.is_first_person()
+            && own.presented.current().paused_by.is_some()
+            && !is_steer_protected
+            && matches!(joined.driver, Driver::Player(None));
+        rig.set_paused_first_person_view(paused_fp.then(|| {
+            crate::sim_host::look_view_angles(
+                joined.look,
+                crate::sim_host::view_offset_deg(own.presented.current(), joined.joining.seat),
+            )
+        }));
+    }
     // A scripted run's screens answer into the script's command, as the
     // host's do (`Controls::scripted`).
     let talk = authority.0.talk_for(joined.joining.seat);
@@ -1415,36 +1429,34 @@ pub(crate) fn advance(
 /// world (issue 261). Scripted and headless runs go on to their script's
 /// end, the session's end in their log and `net.json`.
 pub(crate) fn leave_ended(
-    joined: Res<Joined>,
+    mut joined: ResMut<Joined>,
     player: Option<Res<crate::crash::PlayerRun>>,
+    headless: Option<Res<crate::scene::Headless>>,
+    mut flow: Option<ResMut<crate::session_flow::Flow>>,
     mut exit: MessageWriter<AppExit>,
-    mut left: Local<bool>,
 ) {
-    let Some(why) = joined.ended.as_deref() else {
+    let Some(why) = joined.ended.clone() else {
         return;
     };
-    if *left || !player.is_some_and(|player| player.0) {
+    if joined.left || !player.is_some_and(|player| player.0) {
         return;
     }
-    *left = true;
+    joined.left = true;
     info!(target: "session", "back to the main menu: the session ended");
-    crate::session_flow::back_to_menu_saying(format!("The session ended: {why}."));
-    exit.write(AppExit::Success);
+    let notice = format!("The session ended: {why}.");
+    let headless = headless.is_some_and(|headless| headless.0);
+    if !headless
+        && let Some(flow) = flow.as_deref_mut()
+        && flow.can_return_to_menu()
+    {
+        flow.request_return_to_menu(Some(notice));
+    } else {
+        crate::session_flow::back_to_menu_saying(notice);
+        exit.write(AppExit::Success);
+    }
 }
 
-/// The run ends: the host is told this player left (straight through the
-/// socket: the network's conditions would hold the packets past the
-/// process's end), the rebuilt hashes are flushed, and the last report
-/// goes to `net.json`.
-pub(crate) fn flush(
-    mut exits: MessageReader<AppExit>,
-    mut joined: ResMut<Joined>,
-    folder: Res<RunFolder>,
-) {
-    if exits.read().next().is_none() {
-        return;
-    }
-    let joined = &mut *joined;
+fn flush_joined(joined: &mut Joined, folder: &std::path::Path) {
     let mut socket = joined.joining.net.take().and_then(NetThread::stop);
     let now = joined.joining.now();
     let mut client = joined.joining.client();
@@ -1460,5 +1472,35 @@ pub(crate) fn flush(
     }
     let mut report = joined.facts.clone();
     report["feel"] = joined.feel.report();
-    crate::solo::write_json(&folder.0.join("net.json"), &report);
+    crate::solo::write_json(&folder.join("net.json"), &report);
+}
+
+/// Flushes and removes the joined client state when returning to the main
+/// menu in-process.
+pub(crate) fn uninstall(world: &mut World) {
+    let folder = world
+        .get_resource::<RunFolder>()
+        .map(|folder| folder.0.clone());
+    if let (Some(folder), Some(mut joined)) =
+        (folder.as_deref(), world.get_resource_mut::<Joined>())
+    {
+        flush_joined(&mut joined, folder);
+    }
+    world.remove_resource::<Joined>();
+    world.remove_resource::<OwnView>();
+}
+
+/// The run ends: the host is told this player left (straight through the
+/// socket: the network's conditions would hold the packets past the
+/// process's end), the rebuilt hashes are flushed, and the last report
+/// goes to `net.json`.
+pub(crate) fn flush(
+    mut exits: MessageReader<AppExit>,
+    mut joined: ResMut<Joined>,
+    folder: Res<RunFolder>,
+) {
+    if exits.read().next().is_none() {
+        return;
+    }
+    flush_joined(&mut joined, &folder.0);
 }

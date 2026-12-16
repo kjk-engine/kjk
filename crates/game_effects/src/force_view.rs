@@ -71,6 +71,18 @@ fn glow_colour(texture: &TextureIr) -> Vec3 {
 /// Its systems; a session comes in with `install`.
 pub struct ForceViewPlugin;
 
+/// Tears down force power effects and despawns their persistent shader meshes
+/// when returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Pending>();
+    if let Some(drawn) = world.remove_resource::<Drawn>() {
+        drawn.shaders.despawn(world);
+    }
+    if let Some(mut lights) = world.get_resource_mut::<ForceLights>() {
+        *lights = ForceLights::default();
+    }
+}
+
 /// The effects and the meshes they are drawn into.
 #[derive(Resource)]
 struct Drawn {
@@ -84,6 +96,7 @@ struct Drawn {
 
 impl Plugin for ForceViewPlugin {
     fn build(&self, app: &mut App) {
+        kjk_game::teardown::add(app, kjk_game::teardown::Step::Fights, uninstall);
         app.init_resource::<ForceLights>()
             .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
             .add_systems(

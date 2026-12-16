@@ -219,6 +219,14 @@ pub fn module_of(scene: &str) -> String {
 #[derive(Component)]
 pub struct PrewarmCamera;
 
+/// The camera of a main-menu / launch pipeline pre-warm (`prewarm`). Kept
+/// among scene cameras so camera-feature sync keeps its features in step
+/// (avoiding ~35 extra pipelines on first scene), while `rest_scene` and
+/// `host_composite` ignore it so it stays active until its pairs actually
+/// compile.
+#[derive(Component)]
+pub struct MenuPrewarmCamera;
+
 /// Present while a warm-up draws its stand-ins: from the frame its stand-ins
 /// are spawned until they are gone (`warmup::start`, `warmup::prewarm`,
 /// `warmup::finish`). The views wait on it.

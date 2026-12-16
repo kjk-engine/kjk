@@ -239,6 +239,13 @@ fn guisound(assets: &mut ui::assets::GuiAssets, label: &str) -> Option<String> {
         .map(|resref| resref.to_ascii_lowercase())
 }
 
+/// Clears queued UI sounds when the sound bank is replaced or torn down.
+pub(crate) fn reset_bank(world: &mut World) {
+    if let Some(mut heard) = world.get_resource_mut::<Heard>() {
+        heard.0.clear();
+    }
+}
+
 /// A skill's sound where its user is, once as its animation begins.
 fn skills(
     presented: Option<Res<PresentedSnapshot>>,
@@ -246,6 +253,7 @@ fn skills(
     mut heard: Local<BTreeMap<SimId, u64>>,
 ) {
     let (Some(presented), Some(mut cues)) = (presented, cues) else {
+        heard.clear();
         return;
     };
     let current = presented.0.current();

@@ -49,6 +49,12 @@ const FLOOR_Z: f32 = 0.7;
 
 pub struct ShotFxPlugin;
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut shots) = world.get_resource_mut::<Shots>() {
+        *shots = Shots::default();
+    }
+}
+
 /// What the last snapshot showed: each bolt and when, each fighter's
 /// weapon timer; and the beams and ends seen.
 #[derive(Resource, Default)]

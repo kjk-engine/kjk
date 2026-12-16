@@ -1804,6 +1804,9 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
         visible_ids.insert(e.id.0);
 
         let mut eflags = 0u32;
+        if hostile {
+            eflags |= entity_flags::HOSTILE;
+        }
         if let Some(f) = e.fighter.as_ref() {
             eflags |= entity_flags::FIGHTER;
             if f.hp > 0 {
@@ -1811,9 +1814,6 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
             }
             if f.covert.stealth {
                 eflags |= entity_flags::STEALTH;
-            }
-            if hostile {
-                eflags |= entity_flags::HOSTILE;
             }
             let targetable = if !targetable_ids.is_empty() {
                 targetable_ids.contains(&e.id.0)
@@ -1823,6 +1823,8 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
             if targetable {
                 eflags |= entity_flags::TARGETABLE;
             }
+        } else if targetable_ids.contains(&e.id.0) {
+            eflags |= entity_flags::TARGETABLE;
         }
         if in_party {
             eflags |= entity_flags::PARTY;

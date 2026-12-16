@@ -54,6 +54,20 @@ struct NetGraphText;
 
 pub(crate) struct NetGraphPlugin;
 
+/// Resets transient network graph baselines when returning to the main menu
+/// while preserving the user's `enabled` toggle.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut host) = world.get_resource_mut::<HostGraph>() {
+        host.0 = None;
+    }
+    if let Some(mut graph) = world.get_resource_mut::<NetGraph>() {
+        graph.last_sample = None;
+        graph.prev = None;
+        graph.text.clear();
+        graph.warn = false;
+    }
+}
+
 impl Plugin for NetGraphPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<NetGraph>()

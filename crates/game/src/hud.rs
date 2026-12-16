@@ -133,6 +133,34 @@ pub fn install(app: &mut World, setup: HudSetup) {
     crate::dialogue_view::install(app, dialogue);
 }
 
+/// Removes the session HUD, its spawned quads, and its sub-view state.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Pending>();
+    if let Some(hud) = world.remove_resource::<Hud>() {
+        if hud.own {
+            if let Ok(entity) = world.get_entity_mut(hud.camera) {
+                entity.despawn();
+            }
+        } else if let Ok(mut entity) = world.get_entity_mut(hud.camera)
+            && let Some(mut layers) = entity.get_mut::<RenderLayers>()
+        {
+            *layers = RenderLayers::none();
+        }
+    }
+    let parts: Vec<Entity> = world
+        .query_filtered::<Entity, With<HudPart>>()
+        .iter(world)
+        .collect();
+    for entity in parts {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    crate::dialogue_view::uninstall(world);
+    crate::progress::uninstall(world);
+    crate::net_graph::uninstall(world);
+}
+
 impl<M: ViewMaterial> Plugin for HudPlugin<M> {
     fn build(&self, app: &mut App) {
         app.add_plugins((
@@ -141,6 +169,7 @@ impl<M: ViewMaterial> Plugin for HudPlugin<M> {
             crate::scripted_input::ScriptedInputPlugin,
         ));
         app.init_resource::<crate::progress::Told>()
+            .init_resource::<crate::progress::Seen>()
             .add_systems(PreUpdate, spawn::<M>.run_if(resource_exists::<Pending>))
             .add_systems(
                 Update,
@@ -157,6 +186,9 @@ impl<M: ViewMaterial> Plugin for HudPlugin<M> {
             );
     }
 }
+
+#[derive(Component)]
+struct HudPart;
 
 #[derive(Resource)]
 struct Pending(Option<BTreeMap<u16, TextureIr>>);
@@ -179,6 +211,7 @@ pub struct Hud {
     icons: BTreeMap<u16, UntypedHandle>,
     slots: [Part; KINDS],
     pips: [[Part; PIPS]; KINDS],
+    droid_kit: Kit,
 }
 
 /// A quad, and its own material (its tint changes).
@@ -237,6 +270,7 @@ fn spawn<M: ViewMaterial>(
         let material = materials.add(M::overlay(tint, None));
         let entity = commands
             .spawn((
+                HudPart,
                 Mesh3d(quad.clone()),
                 MeshMaterial3d(material.clone()),
                 gui_quad(rect, depth),
@@ -302,6 +336,7 @@ fn spawn<M: ViewMaterial>(
         .unwrap_or_else(|| materials.add(M::overlay(Vec4::ZERO, None)));
     let power = commands
         .spawn((
+            HudPart,
             Mesh3d(quad.clone()),
             MeshMaterial3d(first),
             place,
@@ -323,6 +358,7 @@ fn spawn<M: ViewMaterial>(
             .collect(),
         slots,
         pips,
+        droid_kit: Kit::default(),
     });
     commands.remove_resource::<Pending>();
 }
@@ -685,8 +721,7 @@ impl<M: ViewMaterial> HudLook for Look<'_, '_, '_, '_, M> {
 
 #[allow(clippy::too_many_arguments)]
 fn show<M: ViewMaterial>(
-    mut droid_kit: Local<Kit>,
-    hud: Option<Res<Hud>>,
+    hud: Option<ResMut<Hud>>,
     presented: Res<PresentedSnapshot>,
     own: Option<Res<OwnSeat>>,
     selected: Option<Res<SelectedPower>>,
@@ -703,7 +738,6 @@ fn show<M: ViewMaterial>(
         icon: &mut icon,
     };
     show_parts(
-        &mut droid_kit,
         (hud, presented, own, selected, swap),
         prompts,
         &mut look,
@@ -717,9 +751,8 @@ fn show<M: ViewMaterial>(
 /// `look`.
 #[allow(clippy::type_complexity)]
 fn show_parts(
-    droid_kit: &mut Kit,
     (hud, presented, own, selected, swap): (
-        Option<Res<Hud>>,
+        Option<ResMut<Hud>>,
         Res<PresentedSnapshot>,
         Option<Res<OwnSeat>>,
         Option<Res<SelectedPower>>,
@@ -731,7 +764,7 @@ fn show_parts(
     facts: &mut console::DumpFacts,
     (mut ui, made, kotor, (real, action_duel), mut cameras, scene): KotorSide,
 ) {
-    let (Some(hud), Some(own)) = (hud, own) else {
+    let (Some(mut hud), Some(own)) = (hud, own) else {
         return;
     };
     let snapshot = presented.0.current();
@@ -747,7 +780,7 @@ fn show_parts(
                 .remote(own.0)
                 .filter(|remote| !remote.hidden)
                 .map(|remote| {
-                    let label = droid_kit.note(remote, (now, snapshot.time_ms), asked);
+                    let label = hud.droid_kit.note(remote, (now, snapshot.time_ms), asked);
                     remote_view(ui, remote, snapshot.time_ms, &prompts, label)
                 });
             if !facts.wanted() {

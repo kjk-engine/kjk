@@ -42,7 +42,7 @@ const FIRST: f32 = -1.0e9;
 /// Whether the full-screen speed-blur quad is currently visible and sampling
 /// `ViewTransmissionTexture` during `main_transparent_pass_3d`.
 #[derive(Resource, Default, Clone, Copy, Debug)]
-pub(crate) struct SpeedBlurActive(pub bool);
+pub struct SpeedBlurActive(pub bool);
 
 pub struct SpeedBlurPlugin;
 

@@ -571,9 +571,22 @@ struct SwingRun {
 
 /// `keys` held 150 ms by a `style` swordsman (crouched first when
 /// `crouch`) facing `turn` from a dummy `distance` away, over 4 s.
-fn swing_run(level: &Level, style: Style, crouch: bool, keys: Keys, distance: f32, turn: f32) -> SwingRun {
-    let gap = combat_action::sabers::sweep::PASS_GAP_MS;
+#[allow(clippy::too_many_arguments)]
+fn swing_run(
+    level: &Level,
+    rules: sim::combat::saber::SaberRules,
+    style: Style,
+    crouch: bool,
+    keys: Keys,
+    hold_ms: u64,
+    distance: f32,
+    turn: f32,
+    flail_deg: f32,
+) -> SwingRun {
+    let exit_ms = combat_action::sabers::sweep::PASS_EXIT_MS;
+    let gap_ms = combat_action::sabers::sweep::PASS_GAP_MS;
     let mut bout = Bout::new(level, [swordsman(style), dummy([None, None])], distance, 1);
+    bout.under(rules);
     bout.light();
     bout.take_style(0, style);
     if crouch {
@@ -584,10 +597,19 @@ fn swing_run(level: &Level, style: Style, crouch: bool, keys: Keys, distance: f3
     }
     let start = bout.now();
     let mut run = SwingRun::default();
-    let mut touched = None::<u64>;
+    let mut last_touch = None::<u64>;
+    let mut pass_start = None::<u64>;
+    let mut last_pass = None::<u64>;
     while bout.now() < start + 4000 {
-        let held = if bout.now() < start + 150 { keys } else { Keys::default() };
-        bout.step([held.turned(turn), Keys::default()]);
+        let elapsed = bout.now() - start;
+        let held = if elapsed < hold_ms { keys } else { Keys::default() };
+        let yaw_offset = if flail_deg > 0.0 {
+            let phase = (elapsed as f32 / 1000.0) * std::f32::consts::TAU * 2.5;
+            phase.sin() * flail_deg
+        } else {
+            0.0
+        };
+        bout.step([held.turned(turn + yaw_offset), Keys::default()]);
         let swing = bout.fighter(0).swing;
         let now = bout.now();
         if run.special.is_none() && swing.saber_move.special() {
@@ -597,11 +619,23 @@ fn swing_run(level: &Level, style: Style, crouch: bool, keys: Keys, distance: f3
             (run.cadence, run.share, run.budget) = (swing.cadence_ms, swing.pass_share(), swing.budget());
             for contact in swing.contacts.iter().flatten() {
                 run.delivered = run.delivered.max(contact.delivered);
-                if contact.touched_ms == now && touched != Some(now) {
-                    if touched.is_none_or(|then| now - then > gap) {
+                if contact.touched_ms == now && last_touch != Some(now) {
+                    let new_after_exit = last_touch.is_none_or(|then| now - then > exit_ms);
+                    if new_after_exit {
+                        pass_start = Some(now);
+                        if last_pass.is_none_or(|then| now >= then + gap_ms) {
+                            run.passes += 1;
+                            last_pass = Some(now);
+                        }
+                    } else if let Some(began) = pass_start
+                        && now >= began + gap_ms
+                        && last_pass.is_none_or(|then| now >= then + gap_ms)
+                    {
                         run.passes += 1;
+                        last_pass = Some(now);
+                        pass_start = Some(now);
                     }
-                    touched = Some(now);
+                    last_touch = Some(now);
                 }
             }
         }
@@ -616,8 +650,9 @@ fn swing_run(level: &Level, style: Style, crouch: bool, keys: Keys, distance: f3
 
 /// Specials of several swings at a dummy that cannot block, each started
 /// once (crouched first for the spins) from where its blade passes through
-/// the dummy most (four distances, three facings): its passes, the cuts
-/// they land and the share of its budget they come to.
+/// the dummy most (four distances, three facings), plus Advanced-mode hold
+/// and camera-flailing checks: its passes, the cuts they land and the share
+/// of its budget they come to.
 fn multi_swings(level: &Level, report: &mut Report) -> serde_json::Value {
     outln!("multi-swing specials at a dummy that cannot block (fixed roll 10, AB 20)");
     let attack = Keys::press(ATTACK);
@@ -645,14 +680,29 @@ fn multi_swings(level: &Level, report: &mut Report) -> serde_json::Value {
         let (distance, run) = [24.0, 40.0, 64.0, 96.0]
             .into_iter()
             .flat_map(|d| [0.0, 90.0, -90.0].map(move |t| (d, t)))
-            .map(|(d, t)| (d, swing_run(level, style, crouch, keys, d, t)))
+            .map(|(d, t)| {
+                (
+                    d,
+                    swing_run(
+                        level,
+                        sim::combat::saber::SaberRules::Ja,
+                        style,
+                        crouch,
+                        keys,
+                        150,
+                        d,
+                        t,
+                        0.0,
+                    ),
+                )
+            })
             .reduce(|best, next| if next.1.passes > best.1.passes { next } else { best })
             .expect("a distance");
         let SwingRun { special, passes, cadence, share, budget, delivered, cuts } = run;
         let label = format!("{} {name}", style.name());
         let damage: i32 = cuts.iter().map(|(_, d)| d).sum();
         outln!(
-            "  {label:<24} {:<22} at {distance:>2}, paced {cadence} ms, {passes} passes, a pass {share}‰, {} cuts {:?} (ms, hundredths), {delivered}‰, {:.2} HP",
+            "  {label:<24} {:<22} at {distance:>2}, paced {cadence} ms, {passes} passes, a pass {share}‰, {} cuts {:?} (ms, hundredths), {delivered}‰/{budget}‰, {:.2} HP",
             special.map_or("not started", |m| m.name()),
             cuts.len(),
             cuts,
@@ -660,7 +710,9 @@ fn multi_swings(level: &Level, report: &mut Report) -> serde_json::Value {
         );
         report.check(
             format!("{label}: a blade passing again cuts again"),
-            special.is_some() && (passes < 2 || cuts.len() > 1),
+            special.is_some()
+                && (passes < 2 || cuts.len() >= 2)
+                && cuts.iter().all(|(_, dmg)| *dmg > 0),
             format!("{} cuts of {passes} passes", cuts.len()),
         );
         report.check(
@@ -670,9 +722,46 @@ fn multi_swings(level: &Level, report: &mut Report) -> serde_json::Value {
         );
         rows.push(serde_json::json!({
             "special": label, "move": special.map(|m| m.name()), "passes": passes,
-            "pass_share": share, "cuts": cuts, "delivered": delivered,
+            "pass_share": share, "cuts": cuts, "delivered": delivered, "budget": budget,
             "cadence_ms": cadence, "damage_hp": f64::from(damage) / 100.0,
         }));
+    }
+    // Advanced rules with attack held for 2 s (proves hit-confirm does not cut katas short)
+    // and camera flailing (±55° yaw sweep).
+    for (label, style, crouch, keys, distance, flail_deg) in [
+        ("advanced fast kata (held)", fast, false, kata, 24.0, 0.0),
+        ("advanced medium kata (held)", medium, false, kata, 24.0, 0.0),
+        ("advanced dual kata (flail)", dual, false, kata, 32.0, 55.0),
+        ("advanced staff kata (flail)", staff, false, kata, 24.0, 55.0),
+        ("advanced staff spin (flail)", staff, true, spin, 24.0, 35.0),
+        ("advanced dual spin (flail)", dual, true, spin, 32.0, 55.0),
+    ] {
+        let run = swing_run(
+            level,
+            sim::combat::saber::SaberRules::DuelAdvanced,
+            style,
+            crouch,
+            keys,
+            2000,
+            distance,
+            0.0,
+            flail_deg,
+        );
+        let damage: i32 = run.cuts.iter().map(|(_, d)| d).sum();
+        outln!(
+            "  {label:<28} {:<22} at {distance:>2}, {} passes, {} cuts, {}/{}‰, {:.2} HP",
+            run.special.map_or("not started", |m| m.name()),
+            run.passes,
+            run.cuts.len(),
+            run.delivered,
+            run.budget,
+            f64::from(damage) / 100.0
+        );
+        report.check(
+            format!("{label}: lands multiple cuts without cancelling"),
+            run.special.is_some() && run.cuts.len() >= 3 && run.delivered <= run.budget,
+            format!("{} cuts, {}/{}‰", run.cuts.len(), run.delivered, run.budget),
+        );
     }
     serde_json::json!(rows)
 }

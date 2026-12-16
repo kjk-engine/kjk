@@ -44,6 +44,12 @@ pub struct SeveringPlugin;
 
 impl Plugin for SeveringPlugin {
     fn build(&self, app: &mut App) {
+        kjk_game::teardown::add(
+            app,
+            kjk_game::teardown::Step::Cuts,
+            crate::sever_fx::uninstall,
+        );
+        kjk_game::teardown::add(app, kjk_game::teardown::Step::PlayEffects, uninstall);
         app.init_resource::<Smoulders>()
             .init_resource::<ReboundWeapons>()
             .init_resource::<SeverFx>()
@@ -2541,27 +2547,67 @@ pub fn cool(
         .as_deref()
         .map(|p| (kjk_game::sim_host::view_ms(&p.0) / 1000.0) as f32)
         .unwrap_or_else(|| kjk_game::scene::animation_seconds(&time, &held));
-    let mut updated: BTreeMap<AssetId<OdysseyMaterial>, f32> = BTreeMap::new();
+    let mut updated: BTreeMap<AssetId<OdysseyMaterial>, (f32, f32)> = BTreeMap::new();
     for (entity, mut searing, material) in &mut searing {
         let since = *searing.since.get_or_insert(now);
         let age_s = (now - since).clamp(0.0, searing.duration);
         updated
             .entry(material.0.id())
-            .and_modify(|a| *a = a.min(age_s))
-            .or_insert(age_s);
+            .and_modify(|(a, dur)| {
+                if age_s < *a {
+                    *a = age_s;
+                    *dur = searing.duration;
+                }
+            })
+            .or_insert((age_s, searing.duration));
         if age_s >= searing.duration {
             commands.entity(entity).remove::<Searing>();
         }
     }
-    for (id, age_s) in updated {
-        if let Some(mat) = caps.get(id)
-            && (mat.params.uv_offset.x - age_s).abs() <= 1.0e-4
+    for (id, (age_s, duration)) in updated {
+        // Keep full frame-rate smoothness during the steep initial exponential
+        // glow drop (`< 0.6 s`), then quantize updates during the slower char
+        // cooldown so Bevy does not re-extract every seared material at 150+ FPS.
+        let min_step = if age_s < 0.6 {
+            0.0
+        } else if age_s < 3.0 {
+            0.04
+        } else {
+            0.10
+        };
+        if min_step > 0.0
+            && let Some(mat) = caps.get(id)
+            && (mat.params.uv_offset.x - age_s).abs() < min_step
+            && age_s < duration - 0.01
         {
             continue;
         }
         if let Some(mut mat) = caps.get_mut(id) {
             mat.params.uv_offset.x = age_s;
         }
+    }
+}
+
+/// The cuts' part of the return to the main menu: every piece despawned,
+/// and the cuts, their smoke and the rebound weapons forgotten.
+pub(crate) fn uninstall(world: &mut World) {
+    let pieces: Vec<Entity> = world
+        .query_filtered::<Entity, With<Piece>>()
+        .iter(world)
+        .collect();
+    for entity in pieces {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    if let Some(mut r) = world.get_resource_mut::<Cuts>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Smoulders>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ReboundWeapons>() {
+        *r = Default::default();
     }
 }
 

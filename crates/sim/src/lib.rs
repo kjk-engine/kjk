@@ -92,6 +92,7 @@ pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WID
 #[cfg(feature = "probes")]
 pub use install::{origin_at, probe_party_place};
 pub use instance::Instances;
+pub use pack::{OLDEST as PACK_OLDEST, VERSION as PACK_FORMAT};
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
 pub use replay::{CheckpointPoint, Divergence, RecordedTick, Recorder, Recording};
 pub use rules::RuleBook;
@@ -107,7 +108,6 @@ pub use sim_core::cold_cx::{
 };
 pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
 pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
-pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
     Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
@@ -115,6 +115,7 @@ pub use snapshot::{
     Status, StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin,
     room_key, sound, trap,
 };
+pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
 pub use world::aim_probes;

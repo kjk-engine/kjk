@@ -10,6 +10,7 @@ include!(concat!(env!("OUT_DIR"), "/spare_slots_scanned.rs"));
 
 pub mod air_light;
 pub mod atmosphere;
+mod blade_debug;
 pub mod effects_quality;
 mod entity_cull;
 pub mod extract_gates;

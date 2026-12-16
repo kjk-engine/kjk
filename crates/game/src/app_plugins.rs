@@ -11,8 +11,8 @@ use bevy::prelude::*;
 use crate::model_spawn::RenderHub;
 
 /// The engine's plugins after Bevy's own: the window's icon (with a
-/// window), the pipelines' cache on disk, DLSS, FSR, frame generation and
-/// the passes' timings, where the launch's lap of the engine ends (`laps`),
+/// window), the pipelines' cache on disk, DLSS, FSR, frame generation, the
+/// latency's pacing and the passes' timings, where the launch's lap of the engine ends (`laps`),
 /// then ReShade, the hub's scene (`scene`), the schedules' executors and
 /// the hub's extract gates (`gates`).
 pub fn engine<S, G>(
@@ -38,6 +38,7 @@ pub fn engine<S, G>(
     #[cfg(feature = "fsr")]
     app.add_plugins(crate::fsr_pass::FsrPlugin);
     app.add_plugins(crate::frame_gen::FrameGenPlugin);
+    app.add_plugins(crate::latency::LatencyPlugin);
     app.add_plugins(crate::pass_times::PassTimesPlugin);
     laps.lap("engine (window, render device)");
     // After Bevy's render plugin, which makes the render device that loads
@@ -100,9 +101,11 @@ pub struct Play {
 }
 
 /// The hub's plugins that sit among the play's (`play`).
-pub struct PlayHub<N, M, R> {
+pub struct PlayHub<N, B, M, R> {
     /// After the play view: the hub's near cut.
     pub near_cut: N,
+    /// After the blades' effects: the hub's overlay of the sim's blades.
+    pub blade_debug: B,
     /// After the fades of the views: the hub's view of what is made.
     pub made_view: M,
     /// Among the views of play: the hub's remote view.
@@ -112,14 +115,14 @@ pub struct PlayHub<N, M, R> {
 /// The play, dormant until a session starts (`launch`, the run's own, or
 /// one the menu starts): the sim's host, the play view and its effects, the
 /// views, the HUD, the session's flow, the movies and the splash screen.
-pub fn play<H: RenderHub, N, M, R>(
+pub fn play<H: RenderHub, N, B, M, R>(
     app: &mut App,
     Play {
         launch,
         menu,
         headless,
     }: Play,
-    hub: PlayHub<impl Plugins<N>, impl Plugins<M>, impl Plugins<R>>,
+    hub: PlayHub<impl Plugins<N>, impl Plugins<B>, impl Plugins<M>, impl Plugins<R>>,
 ) {
     let flow = launch.map_or_else(
         crate::session_flow::SessionFlowPlugin::default,
@@ -135,6 +138,7 @@ pub fn play<H: RenderHub, N, M, R>(
         crate::sound::SoundPlugin,
         (
             crate::blade_fx::BladeFxPlugin,
+            hub.blade_debug,
             crate::landing_fx::LandingFxPlugin,
         ),
         crate::shot_fx::ShotFxPlugin,

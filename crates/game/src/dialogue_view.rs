@@ -101,7 +101,10 @@ pub(crate) fn reads(key: KeyCode) -> bool {
 /// (`sim_host::Controls` takes it); in a session of more than one seat,
 /// the reply last pointed at, the line last answered (a line is its
 /// conversation and when it was shown), which takes no more, and the
-/// line's replies this player only points at (`host_only`).
+/// line's replies this player only points at (`host_only`). The lines are
+/// forgotten when no conversation shows. A save loaded in place numbers
+/// its conversations and sets its clock back to the save's, so a line
+/// remembered from before the load could match a new one.
 #[derive(Resource, Default)]
 pub struct ReplyInput {
     pub active: bool,
@@ -186,6 +189,39 @@ pub fn install(app: &mut World, setup: Setup) {
     });
 }
 
+/// Removes dialogue session resources and resets dialogue state on return to
+/// the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Screen>();
+    if let Some(mut r) = world.get_resource_mut::<ReplyInput>() {
+        *r = ReplyInput::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Watching>() {
+        *r = Watching::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Called>() {
+        *r = Called::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<SendTalkOptions>() {
+        r.0 = true;
+    }
+    if let Some(mut r) = world.get_resource_mut::<TalkOptionsSent>() {
+        r.0 = None;
+    }
+    if let Some(mut r) = world.get_resource_mut::<DialogueLogState>() {
+        *r = DialogueLogState::default();
+    }
+}
+
+#[derive(Resource, Default)]
+struct TalkOptionsSent(Option<(bool, bool, u32)>);
+
+#[derive(Resource, Default)]
+struct DialogueLogState {
+    logged: Option<(u32, u32, bool)>,
+    logged_pick: LoggedPick,
+}
+
 impl Plugin for DialogueViewPlugin {
     fn build(&self, app: &mut App) {
         let in_play = resource_exists::<PresentedSnapshot>;
@@ -193,6 +229,8 @@ impl Plugin for DialogueViewPlugin {
             .init_resource::<Watching>()
             .init_resource::<Called>()
             .init_resource::<SendTalkOptions>()
+            .init_resource::<TalkOptionsSent>()
+            .init_resource::<DialogueLogState>()
             .add_systems(
                 Update,
                 // Photo mode takes the conversation's keys and pointer.
@@ -788,8 +826,9 @@ fn talk_options(
     swap: Option<Res<SceneSwap>>,
     mut again: ResMut<SendTalkOptions>,
     outgoing: Option<ResMut<crate::loot::Outgoing>>,
-    mut sent: Local<Option<(bool, bool, u32)>>,
+    mut sent_res: ResMut<TalkOptionsSent>,
 ) {
+    let sent = &mut sent_res.0;
     let Some(mut outgoing) = outgoing else {
         return;
     };
@@ -843,9 +882,12 @@ fn show(
     ),
     mut hush_all: ResMut<HushAll>,
     (input, watching, map): (Res<ReplyInput>, Res<Watching>, Prompts),
-    mut logged: Local<Option<(u32, u32, bool)>>,
-    mut logged_pick: Local<LoggedPick>,
+    mut log_state: ResMut<DialogueLogState>,
 ) {
+    let DialogueLogState {
+        logged,
+        logged_pick,
+    } = &mut *log_state;
     let (Some(mut screen), Some(own), Some(swap)) = (screen, own, swap) else {
         return;
     };
@@ -1317,6 +1359,9 @@ fn answer(
         if !active {
             input.line = None;
             input.skipped = None;
+            input.pointed = None;
+            input.answered = None;
+            input.host_only = None;
         }
         // A conversation that ends while ReShade's overlay is open leaves the
         // cursor free. `grab_cursor` takes it again once the overlay closes.

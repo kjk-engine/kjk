@@ -61,6 +61,7 @@ pub struct RemoteViewPlugin;
 
 impl Plugin for RemoteViewPlugin {
     fn build(&self, app: &mut App) {
+        kjk_game::teardown::add(app, kjk_game::teardown::Step::Remote, uninstall);
         app.init_resource::<RemoteView>().add_systems(
             PostUpdate,
             draw.run_if(resource_exists::<PresentedSnapshot>)
@@ -78,6 +79,14 @@ pub struct RemoteView {
     model: Option<Loaded<Read>>,
     live: BTreeMap<Seat, Spawned>,
     ready: BTreeMap<Seat, [u64; 3]>,
+}
+
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut view) = world.get_resource_mut::<RemoteView>() {
+        view.generation = 0;
+        view.live.clear();
+        view.ready.clear();
+    }
 }
 
 /// TSL's remote and its textures, from TSL's own data.

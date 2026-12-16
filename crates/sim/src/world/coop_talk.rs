@@ -53,7 +53,10 @@
 //!   whether a story pick asks the host or a seat takes the story's
 //!   replies, why the request keys wait;
 //! - one seat alone playing as before: its companion gathered, talking on
-//!   and shopping on when hurt, its match never paused nor watched.
+//!   and shopping on when hurt, its match never paused nor watched;
+//! - the party's fall and the host's Load of its save in place
+//!   (`fall_and_reload`): the story's reply taken again moves the host's
+//!   character's alignment from the save's and tells it again.
 
 use bevy_ecs::prelude::*;
 use collision::UNIT;
@@ -150,4 +153,4 @@ pub(super) fn gather(
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
-pub use probes::probes;
+pub use probes::{fall_and_reload, probes};

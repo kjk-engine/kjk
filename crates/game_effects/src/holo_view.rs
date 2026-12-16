@@ -23,6 +23,11 @@ pub struct HoloViewPlugin;
 
 impl Plugin for HoloViewPlugin {
     fn build(&self, app: &mut App) {
+        kjk_game::teardown::add(app, kjk_game::teardown::Step::PlayEffects, |world| {
+            if let Some(mut holograms) = world.get_resource_mut::<Holograms>() {
+                *holograms = Default::default();
+            }
+        });
         // A hologram's look once its meshes stand, as a mine's dome is tinted
         // and a stealthed character's look is drawn (`play_view`).
         app.init_resource::<Holograms>().add_systems(

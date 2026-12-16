@@ -129,6 +129,9 @@ struct ShaderData<ShaderModule> {
     usage: HashMap<Box<[ShaderDefVal]>, VariantUsage>,
     /// kjk: the pipelines that use each variant.
     variant_pipelines: HashMap<Box<[ShaderDefVal]>, HashSet<CachedPipelineId>>,
+    /// kjk: the pipelines whose last link of this shader failed. A change of
+    /// this shader or of a module it imports queues them again.
+    failed: HashSet<CachedPipelineId>,
     resolved_imports: HashMap<ShaderImport, AssetId<Shader>>,
     dependents: HashSet<AssetId<Shader>>,
     generation: u64,
@@ -141,6 +144,7 @@ impl<T> Default for ShaderData<T> {
             processed_shaders: Default::default(),
             usage: Default::default(),
             variant_pipelines: Default::default(),
+            failed: Default::default(),
             resolved_imports: Default::default(),
             dependents: Default::default(),
             generation: 0,
@@ -261,6 +265,26 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
     /// not result in cache hits, and thus require re-composing the module and
     /// calling `load_module` again.
     pub fn get(
+        &mut self,
+        pipeline: CachedPipelineId,
+        id: AssetId<Shader>,
+        shader_defs: &[ShaderDefVal],
+    ) -> Result<Arc<ShaderModule>, ShaderCacheError> {
+        let linked = self.link(pipeline, id, shader_defs);
+        if linked.is_err() {
+            self.link_failed(pipeline, id);
+        }
+        linked
+    }
+
+    /// kjk: notes that a link of `id` for `pipeline` failed, so that the next
+    /// change of `id` or of a module it imports queues the pipeline again.
+    /// A later link of `id` for it that succeeds takes the note away.
+    pub fn link_failed(&mut self, pipeline: CachedPipelineId, id: AssetId<Shader>) {
+        self.data.entry(id).or_default().failed.insert(pipeline);
+    }
+
+    fn link(
         &mut self,
         pipeline: CachedPipelineId,
         id: AssetId<Shader>,
@@ -425,6 +449,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             }
         };
         let module = module.clone();
+        data.failed.remove(&pipeline);
         data.variant_pipelines
             .entry_ref(shader_defs)
             .or_default()
@@ -670,6 +695,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
     ) {
         let data = self.data.entry(id).or_default();
         data.pipelines.insert(pipeline);
+        data.failed.remove(&pipeline);
         data.variant_pipelines
             .entry_ref(shader_defs)
             .or_default()
@@ -688,6 +714,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
     ) -> Arc<ShaderModule> {
         let data = self.data.entry(id).or_default();
         data.pipelines.insert(pipeline);
+        data.failed.remove(&pipeline);
         data.variant_pipelines
             .entry_ref(shader_defs)
             .or_default()
@@ -751,6 +778,11 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             // A link of this shader that started before the edit is refused
             // when it is stored, even a link of a variant not stored yet.
             data.generation = data.generation.wrapping_add(1);
+            // A pipeline whose last link of this shader failed is queued
+            // again, whatever changed. A variant that failed holds no usage,
+            // so the declarations it would use are not known. Another
+            // variant of the same pipeline may still be kept.
+            pipelines_to_queue.extend(data.failed.iter().copied());
             let Some(changed) = changed else {
                 data.processed_shaders.clear();
                 data.usage.clear();
@@ -778,16 +810,6 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                     pipelines_to_queue.extend(pipelines);
                 }
             }
-            // A pipeline that no kept variant holds is queued too: one whose
-            // last link failed.
-            let kept: HashSet<CachedPipelineId> =
-                data.variant_pipelines.values().flatten().copied().collect();
-            pipelines_to_queue.extend(
-                data.pipelines
-                    .iter()
-                    .copied()
-                    .filter(|pipeline| !kept.contains(pipeline)),
-            );
         }
 
         pipelines_to_queue

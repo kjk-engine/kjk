@@ -38,7 +38,7 @@ impl<M> Default for FadeViewPlugin<M> {
 
 impl<M: ViewMaterial> Plugin for FadeViewPlugin<M> {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<FadeLayer>().add_systems(
             Update,
             fade::<M>
                 .in_set(FadeSet)
@@ -47,16 +47,36 @@ impl<M: ViewMaterial> Plugin for FadeViewPlugin<M> {
     }
 }
 
+/// Holds the fade overlay's camera and quad so session teardown can despawn
+/// them when returning to the main menu mid-fade.
+#[derive(Resource, Default)]
+struct FadeLayer(Option<Layer>);
+
+/// Despawns the fade camera and quad on return to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    let layer = world
+        .get_resource_mut::<FadeLayer>()
+        .and_then(|mut res| res.0.take());
+    if let Some(layer) = layer {
+        for entity in [layer.quad, layer.camera] {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
+    }
+}
+
 /// The fade's system: what asks whether its camera draws comes after it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct FadeSet;
 
 /// The fade's camera and quad, once a fade has come; the scene camera its
-/// target was copied from.
-struct Layer<M: Asset> {
+/// target was copied from. The material is the fade plugin's own type
+/// (`FadeViewPlugin`), untyped so that `uninstall` needs no type.
+struct Layer {
     camera: Entity,
     quad: Entity,
-    material: Handle<M>,
+    material: UntypedHandle,
     copied: Option<Entity>,
 }
 
@@ -79,8 +99,9 @@ fn fade<M: ViewMaterial>(
     mut shown: Query<&mut Visibility>,
     mut cameras: Query<&mut Camera>,
     mut facts: ResMut<console::DumpFacts>,
-    mut layer: Local<Option<Layer<M>>>,
+    mut layer_res: ResMut<FadeLayer>,
 ) {
+    let layer = &mut layer_res.0;
     let fade = presented.0.current().fade;
     let now_ms = view_ms(&presented.0) as u64;
     let alpha = covered(&presented.0);
@@ -142,7 +163,7 @@ fn fade<M: ViewMaterial>(
         Layer {
             camera,
             quad,
-            material,
+            material: material.untyped(),
             copied: None,
         }
     });
@@ -157,10 +178,11 @@ fn fade<M: ViewMaterial>(
     // Changed only when it changes: a material touched is prepared again.
     let [r, g, b] = fade.colour;
     let tint = Vec4::new(r, g, b, alpha);
+    let material = layer.material.id().typed::<M>();
     if materials
-        .get(&layer.material)
+        .get(material)
         .is_some_and(|material| material.tint() != tint)
-        && let Some(mut material) = materials.get_mut(&layer.material)
+        && let Some(mut material) = materials.get_mut(material)
     {
         material.set_tint(tint);
     }

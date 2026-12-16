@@ -382,6 +382,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for LifecycleViewPlugin<H> {
             .init_resource::<GameScreen>()
             .init_resource::<Picture>()
             .init_resource::<SceneHold>()
+            .init_resource::<Doors>()
             .add_systems(
                 Update,
                 (
@@ -426,6 +427,42 @@ struct Overlay {
 /// A part of the loading screen.
 #[derive(Component)]
 struct OverlayPart;
+
+/// Despawns any loading overlay entities and resets lifecycle view state when
+/// returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    let mut to_despawn: Vec<Entity> = world
+        .query_filtered::<Entity, With<OverlayPart>>()
+        .iter(world)
+        .collect();
+    if let Some(mut overlay) = world.get_resource_mut::<Overlay>() {
+        if let Some(camera) = overlay.camera.take() {
+            to_despawn.push(camera);
+        }
+        to_despawn.append(&mut overlay.parts);
+        if let Some(fill) = overlay.fill.take() {
+            to_despawn.push(fill);
+        }
+        *overlay = Overlay::default();
+    }
+    for entity in to_despawn {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    if let Some(mut screen) = world.get_resource_mut::<GameScreen>() {
+        screen.0 = false;
+    }
+    if let Some(mut picture) = world.get_resource_mut::<Picture>() {
+        *picture = Picture::default();
+    }
+    if let Some(mut hold) = world.get_resource_mut::<SceneHold>() {
+        hold.0 = false;
+    }
+    if let Some(mut doors) = world.get_resource_mut::<Doors>() {
+        doors.0.clear();
+    }
+}
 
 /// A quad in the screen's 640 × 480 layout (GUI pixels, top left origin),
 /// `depth` over the ones below.
@@ -822,7 +859,7 @@ struct DoorAnim {
     lit: Option<Vec<crate::model_fx::Lit>>,
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 struct Doors(Vec<DoorAnim>);
 
 /// Open state `state`'s clip of a door's two (opening or closing): the
@@ -862,7 +899,7 @@ fn doors<H: crate::model_spawn::RenderHub>(
     models: Query<&SceneModel>,
     transforms: Query<&mut Transform>,
     mut looks: StaticSystemParam<H::Looks>,
-    doors: Local<Doors>,
+    doors: ResMut<Doors>,
 ) {
     let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
     doors_with(scene, swap, presented, models, transforms, looks, doors)
@@ -876,7 +913,7 @@ fn doors_with(
     models: Query<&SceneModel>,
     mut transforms: Query<&mut Transform>,
     looks: &mut dyn crate::model_fx::FxLooks,
-    mut doors: Local<Doors>,
+    mut doors: ResMut<Doors>,
 ) {
     let (Some(scene), Some(swap)) = (scene, swap) else {
         return;

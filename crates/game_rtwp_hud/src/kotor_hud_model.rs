@@ -120,6 +120,11 @@ pub struct KotorHudModel {
     pub target_indices: [usize; 3],
     /// Currently selected target column for gamepad navigation (`0..3`).
     pub selected_target_col: usize,
+    /// Currently selected personal action bar slot for `LB` gamepad navigation.
+    pub selected_bar_slot: usize,
+    /// True while the gamepad modifier (`LB`) is held so the personal action
+    /// bar shows which slot is highlighted for D-pad navigation and confirm.
+    pub bar_nav_active: bool,
 }
 
 impl KotorHudModel {
@@ -238,7 +243,10 @@ impl KotorHudModel {
                 actor: NO_ID,
             }),
             HudBarAction::Consumable { kind, item_id, .. } => {
-                let target = if kind == consumable_kind::GRENADE && self.target_active {
+                let target = if kind == consumable_kind::GRENADE {
+                    if !self.target_active || self.target_entity == NO_ID {
+                        return None;
+                    }
                     self.target_entity
                 } else {
                     own_entity
@@ -382,6 +390,54 @@ impl KotorHudModel {
         }
 
         false
+    }
+
+    /// Moves gamepad personal action bar selection left/right across the bar
+    /// slots (`0..bar_slots.len()`), wrapping cleanly at both ends.
+    pub fn select_bar_slot(&mut self, delta: i32) {
+        let len = self.bar_slots.len();
+        if len == 0 {
+            self.selected_bar_slot = 0;
+            return;
+        }
+        let cur = self.selected_bar_slot.min(len - 1);
+        self.selected_bar_slot = (cur as i32 + delta).rem_euclid(len as i32) as usize;
+    }
+
+    /// Unified gamepad personal action bar navigation handler (`LB` held).
+    ///
+    /// `LB` + D-pad Left/Right moves across the personal action bar slots
+    /// (Medpacs, Stims, Shields, Self Force Powers, Mines, TSL Forms).
+    /// `LB` + D-pad Up/Down cycles the highlighted slot's entries (sending
+    /// `menu_used` once when the entry actually changes). `LB` + A (`confirm`)
+    /// uses or queues the highlighted slot through [`Self::confirm_bar_slot`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_bar_gamepad_nav(
+        &mut self,
+        left: bool,
+        right: bool,
+        up: bool,
+        down: bool,
+        confirm: bool,
+        own_entity: u32,
+        mut send: impl FnMut(&str, Vec<u8>),
+    ) {
+        if !self.active || self.bar_slots.is_empty() {
+            return;
+        }
+        if left {
+            self.select_bar_slot(-1);
+        } else if right {
+            self.select_bar_slot(1);
+        }
+        let slot = self.selected_bar_slot.min(self.bar_slots.len() - 1);
+        self.selected_bar_slot = slot;
+        if (up && self.cycle_bar(slot, -1)) || (down && self.cycle_bar(slot, 1)) {
+            send(MENU_USED, Vec::new());
+        }
+        if confirm && let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity) {
+            send(name, payload);
+        }
     }
 
     /// Unified gamepad HUD navigation handler (`pad.rs`, Part 4.4).
@@ -600,20 +656,28 @@ impl KotorHudModel {
             }
         }
         self.bar_slots = slots;
+        if !self.bar_slots.is_empty() {
+            self.selected_bar_slot %= self.bar_slots.len();
+        } else {
+            self.selected_bar_slot = 0;
+        }
         self.active = true;
 
         (0..self.bar_slots.len())
             .map(|i| {
                 let kinds = self.bar_slots[i].len().min(usize::from(u8::MAX)) as u8;
+                let lit = self.bar_nav_active && i == self.selected_bar_slot;
                 match self.selected_bar(i) {
                     Some(entry) => BarSlot {
                         icon: Some(entry.icon.clone()),
                         count: entry.count,
                         dim: entry.dim,
+                        lit,
                         kinds,
                         ..BarSlot::default()
                     },
                     None => BarSlot {
+                        lit,
                         kinds: 0,
                         ..BarSlot::default()
                     },

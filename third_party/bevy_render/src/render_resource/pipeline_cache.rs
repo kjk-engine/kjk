@@ -239,6 +239,23 @@ fn resolve_shader(
     id: AssetId<Shader>,
     shader_defs: &[ShaderDefVal],
 ) -> Result<Arc<WgpuShaderModule>, ShaderCacheError> {
+    let linked = link_shader(shader_cache, in_flight, pipeline, id, shader_defs);
+    if linked.is_err() {
+        shader_cache
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .link_failed(pipeline, id);
+    }
+    linked
+}
+
+fn link_shader(
+    shader_cache: &RwLock<ShaderCache<WgpuShaderModule, RenderDevice>>,
+    in_flight: &InFlightShaders,
+    pipeline: CachedPipelineId,
+    id: AssetId<Shader>,
+    shader_defs: &[ShaderDefVal],
+) -> Result<Arc<WgpuShaderModule>, ShaderCacheError> {
     {
         let cache = shader_cache.read().unwrap_or_else(PoisonError::into_inner);
         if let Some(module) = cache.get_cached(id, shader_defs)? {

@@ -3,8 +3,9 @@
 //! `.mod` standing for its RIMs and `_dlg.erf`, `patch.erf` over a module,
 //! a module's `.rim` over its `_s.rim`, TSL's override subfolders, a
 //! texture held as both a TPC and a TGA,
-//! co-op's check covering just the override files the resolver reads, and
-//! the Steam Workshop items TSL loads, in its load order.
+//! co-op's check covering just the override files the resolver reads, the
+//! Steam Workshop items TSL loads, in its load order, and co-op's check
+//! leaving out a Jedi Academy archive that holds only menus.
 
 use std::path::{Path, PathBuf};
 
@@ -1328,6 +1329,62 @@ fn movie_duels_incomplete() -> Result<String, String> {
     Ok(told.join("; "))
 }
 
+/// Aspyr's Mac port of Jedi Academy has an archive that the Windows game
+/// does not have. That archive, `assets6.pk3`, holds only the Mac's menu
+/// screens and menu text. kjk reads no menus, so co-op leaves the archive
+/// out, and a Mac can join a Windows host (the owner's report of
+/// 2026-12-15). An archive with menus and any other file still counts, and
+/// the refusal names it.
+fn ja_mac_menus() -> Result<String, String> {
+    let world = |name: &str, files: &Files| -> Result<_, String> {
+        let root = folder(name, files)?;
+        let index = DirIndex::build(&root).map_err(|error| error.to_string())?;
+        let world = crate::fingerprint::fingerprint(Game::JediAcademy, &index, None)
+            .map_err(|error| error.to_string())?
+            .sim_world();
+        remove(&[root]);
+        Ok(world)
+    };
+    let windows = || {
+        vec![
+            ("base/assets0.pk3", pk3(&["ext_data/weapons.dat"])),
+            ("base/assets1.pk3", pk3(&["ext_data/sabers/single.sab"])),
+        ]
+    };
+    let with_assets6 = |names: &[&str]| {
+        let mut files = windows();
+        files.push(("base/assets6.pk3", pk3(names)));
+        files
+    };
+    let menus = [
+        "strings/",
+        "strings/english/menus.str",
+        "ui/",
+        "ui/main.menu",
+        "ui/jamp/controls.menu",
+    ];
+    let host = world("ja-windows", &windows())?;
+    if world("ja-mac", &with_assets6(&menus))? != host {
+        return Err("the Mac's menus archive makes another world".into());
+    }
+    let mixed = world(
+        "ja-menus-and-model",
+        &with_assets6(&["ui/main.menu", "models/players/kyle/model.glm"]),
+    )?;
+    let named: Vec<&str> = mixed
+        .groups
+        .iter()
+        .filter(|group| !host.groups.contains(group))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if named != ["base/assets6.pk3"] {
+        return Err(format!(
+            "an archive of menus and a model: the groups that differ are {named:?}"
+        ));
+    }
+    Ok("menus alone left out; menus and a model named as base/assets6.pk3".into())
+}
+
 /// `Resolver::sound` lets `override/` (WAV or MP3) win over `streamsounds/`,
 /// lets `streamsounds/` win over lower archive layers (so sound-replacer mods
 /// in `streamsounds/` override copies in `sounds.bif`), and keeps
@@ -1418,5 +1475,6 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         ("linux_tsl_steamassets", linux_tsl_steamassets()),
         ("ja_refuses_outcast", ja_refuses_outcast()),
         ("movie_duels_incomplete", movie_duels_incomplete()),
+        ("ja_mac_menus", ja_mac_menus()),
     ]
 }

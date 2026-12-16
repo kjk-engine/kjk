@@ -990,6 +990,16 @@ pub(super) fn think(
             fighting.0.mind.task = Task::Idle;
             fighting.0.target = None;
         }
+        // Drop a carried-over Classic target once that creature dies in
+        // real-time combat.
+        if !modes.replaced_now(crate::hooks::ModeCaps::COMBAT_ACTION, world_held)
+            && let Some(target_id) = fighting.0.target
+            && seen
+                .binary_search_by_key(&target_id, |entry| entry.id)
+                .is_ok_and(|idx| !seen[idx].alive)
+        {
+            fighting.0.target = None;
+        }
         let held_still = immobilized(&fighting.0, &player.0, now);
         let script_goal = scripts.state.goals.get(&id.0.0).copied();
         let mod_goal = if script_goal.is_none()

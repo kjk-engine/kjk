@@ -134,7 +134,7 @@ fn configure_vulkan_extra_exts(app: &mut App) {
     if exts.is_empty() {
         return;
     }
-    #[cfg(all(feature = "dlss", any(windows, target_os = "linux")))]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let leaked: Vec<&'static std::ffi::CStr> = exts
             .into_iter()
@@ -174,7 +174,7 @@ fn configure_vulkan_extra_exts(app: &mut App) {
             });
         }
     }
-    #[cfg(not(all(feature = "dlss", any(windows, target_os = "linux"))))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = app;
         bevy::log::info!(
@@ -304,6 +304,7 @@ pub fn run(options: RunOptions) -> AppExit {
     #[cfg(all(feature = "dlss", any(windows, target_os = "linux")))]
     app.insert_resource(kjk_game::temporal::dlss_project_id());
     configure_vulkan_extra_exts(&mut app);
+    kjk_game::latency::configure_device(&mut app);
     // Bevy caps `async_compute` at 4 threads by default, throttling parallel
     // shader & Vulkan pipeline compilation on multi-core CPUs while `compute`
     // threads sit idle (our schedules run single-threaded via `ExecutorsPlugin`).
@@ -400,7 +401,7 @@ pub fn run(options: RunOptions) -> AppExit {
     if black {
         // The play waits, dormant, for a session the menu starts (or the
         // run's own, loading meanwhile).
-        kjk_game::app_plugins::play::<crate::render_hub::Hub, _, _, _>(
+        kjk_game::app_plugins::play::<crate::render_hub::Hub, _, _, _, _>(
             &mut app,
             kjk_game::app_plugins::Play {
                 launch,
@@ -409,6 +410,7 @@ pub fn run(options: RunOptions) -> AppExit {
             },
             kjk_game::app_plugins::PlayHub {
                 near_cut: crate::near_cut::NearCutPlugin,
+                blade_debug: crate::blade_debug::BladeDebugPlugin,
                 made_view: crate::made_view::MadeViewPlugin,
                 remote_view: crate::remote_view::RemoteViewPlugin,
             },

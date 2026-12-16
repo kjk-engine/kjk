@@ -55,6 +55,7 @@ pub struct EffectsPlugin;
 
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
+        kjk_game::teardown::add(app, kjk_game::teardown::Step::SceneEffects, uninstall);
         app.add_plugins(MaterialPlugin::<RefractionMaterial>::default());
         game_render::extract_gates::gate_material::<RefractionMaterial>(app);
         game_render::warmup::register_stand_ins(app, "refraction", 0, refraction_stand_in);
@@ -291,6 +292,22 @@ impl ShaderMeshes {
                 self.empty.remove(name);
             }
         }
+    }
+
+    /// Despawns every shader mesh entity owned by this collection.
+    pub(crate) fn despawn(self, world: &mut World) {
+        for (_, (entity, ..)) in self.shaders {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
+    }
+}
+
+/// Removes the scene's `EffectMeshes` resource and despawns its entities.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(meshes) = world.remove_resource::<EffectMeshes>() {
+        meshes.shaders.despawn(world);
     }
 }
 

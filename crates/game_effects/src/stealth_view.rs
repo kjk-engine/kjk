@@ -56,6 +56,11 @@ pub struct StealthViewPlugin;
 
 impl Plugin for StealthViewPlugin {
     fn build(&self, app: &mut App) {
+        kjk_game::teardown::add(app, kjk_game::teardown::Step::PlayEffects, |world| {
+            if let Some(mut cloaks) = world.get_resource_mut::<Cloaks>() {
+                *cloaks = Default::default();
+            }
+        });
         // A stealthed character's look once its meshes stand, as a mine's
         // dome is tinted (`play_view`).
         app.init_resource::<Cloaks>().add_systems(
