@@ -932,19 +932,19 @@ pub struct WeatherBound {
 /// (`extended`).
 #[derive(AsBindGroup)]
 pub struct GroundBound {
-    #[texture(39)]
-    #[sampler(40)]
+    #[texture(52)]
+    #[sampler(53)]
     mask: Handle<Image>,
-    #[storage(41, read_only)]
+    #[storage(54, read_only)]
     params: Handle<ShaderBuffer>,
-    #[texture(42, dimension = "2d_array")]
-    #[sampler(43)]
+    #[texture(55, dimension = "2d_array")]
+    #[sampler(56)]
     surfaces: Handle<Image>,
-    #[texture(44, dimension = "2d_array")]
+    #[texture(57, dimension = "2d_array")]
     surfaces_pbr: Handle<Image>,
-    #[texture(45, dimension = "2d_array")]
+    #[texture(58, dimension = "2d_array")]
     cover: Handle<Image>,
-    #[texture(46, dimension = "2d_array")]
+    #[texture(59, dimension = "2d_array")]
     cover_data: Handle<Image>,
 }
 
@@ -1028,7 +1028,7 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
     };
     [
         BindGroupLayoutEntry {
-            binding: 39,
+            binding: 52,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
@@ -1038,13 +1038,13 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 40,
+            binding: 53,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 41,
+            binding: 54,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
@@ -1054,7 +1054,7 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 42,
+            binding: 55,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
@@ -1064,14 +1064,14 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 43,
+            binding: 56,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
-        array(44),
-        array(45),
-        array(46),
+        array(57),
+        array(58),
+        array(59),
     ]
 }
 
