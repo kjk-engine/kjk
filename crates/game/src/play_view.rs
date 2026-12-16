@@ -967,8 +967,14 @@ const TRACED: [&str; 11] = [
     "rforearm_g",
 ];
 
+/// In an app that has the play view (`PlayViewPlugin`), whatever its
+/// rendering hub. A rendering system reads it to add its effects of play.
+#[derive(Resource)]
+pub struct PlayViewAdded;
+
 impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
     fn build(&self, app: &mut App) {
+        app.insert_resource(PlayViewAdded);
         app.add_plugins(crate::loose_parts::LoosePartsPlugin);
         // Empty until a session is installed; the sounds read them meanwhile.
         app.init_resource::<Guns>()

@@ -41,7 +41,10 @@ fn plugin(app: &mut App) {
         crate::scene_fx::EffectsPlugin,
         crate::glow_shell::GlowShellPlugin,
     ));
-    if app.is_plugin_added::<kjk_game::play_view::PlayViewPlugin<game_render::render_hub::Hub>>() {
+    if app
+        .world()
+        .contains_resource::<kjk_game::play_view::PlayViewAdded>()
+    {
         app.add_plugins((
             crate::combat_fx::CombatFxPlugin,
             crate::body_marks::BodyMarksPlugin,
