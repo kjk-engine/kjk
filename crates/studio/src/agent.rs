@@ -475,10 +475,6 @@ impl Link {
                         match picture_words(rest) {
                             Ok((name, size)) => {
                                 let path = self.folder.join(&name);
-                                // The old picture goes first, so the file is
-                                // there again only once the new one is
-                                // written whole.
-                                let _ = std::fs::remove_file(&path);
                                 state.pictures_asked.push(crate::picture::Asked {
                                     request: console::PictureRequest {
                                         path,
