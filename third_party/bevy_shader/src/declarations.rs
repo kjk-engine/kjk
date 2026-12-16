@@ -501,6 +501,43 @@ mod tests {
     }
 
     #[test]
+    fn a_pipeline_with_two_variants_is_queued_again_when_its_failed_variant_is_fixed() {
+        let mut cache = cache();
+        let main = id(1);
+        cache.set_shader(main, Shader::from_wesl(ONE_FILE, "shaders/main.wesl"));
+        cache.get(5, main, &edge(true)).unwrap();
+        cache.get(5, main, &edge(false)).unwrap();
+        cache.get(6, main, &edge(false)).unwrap();
+        assert_eq!(
+            edit(&mut cache, main, "return 0.25;", "return no_such_light;"),
+            vec![5],
+            "only the variant with EDGE on calls edge_light"
+        );
+        cache.get(5, main, &edge(false)).unwrap();
+        assert!(
+            cache.get(5, main, &edge(true)).is_err(),
+            "edge_light names a value that does not exist"
+        );
+        assert_eq!(
+            queued(cache.set_shader(main, Shader::from_wesl(ONE_FILE, "shaders/main.wesl"))),
+            vec![5],
+            "the fix queues the pipeline whose variant with EDGE on failed, although its variant \
+             with EDGE off is kept, and leaves pipeline 6 alone"
+        );
+        cache.get(5, main, &edge(true)).unwrap();
+        assert_eq!(
+            edit(&mut cache, main, "return 1.0;", "return 0.9;"),
+            vec![5, 6],
+            "once its link succeeds, the pipeline is queued only for what it uses"
+        );
+        assert_eq!(
+            edit(&mut cache, main, "fn soft_shadow", "// A comment.\nfn soft_shadow"),
+            Vec::<usize>::new(),
+            "no pipeline is left noted as failed"
+        );
+    }
+
+    #[test]
     fn split_removed_declaration_queues_every_user_of_the_module() {
         let (mut cache, edge_id, _) = split();
         let edited = EDGE_MODULE.replace("fn edge_tint() -> f32 { return 0.75; }", "");
