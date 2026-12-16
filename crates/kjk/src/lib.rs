@@ -1247,7 +1247,9 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 
 /// Parses and dispatches a `kjk` command line through the same command match as
 /// [`run`], for tests verifying that
-/// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`.
+/// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`. It
+/// runs with no rendering system and no commit stamp, so
+/// `kjk_game::build_stamp` gives `dev` and `unknown`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
     sim::set_default_stage_plugins(builtin_stage_plugins());
     kjk_game::runtime::install(&[]);
