@@ -210,8 +210,7 @@ pub(crate) fn shader_edited(file: &str, old: &str, new: &str) {
                 if before.values == function.values {
                     continue;
                 }
-                if armed {
-                    bevy_shader::lookdev::write(&module, &function.key, &function.values);
+                if armed && bevy_shader::lookdev::write(&module, &function.key, &function.values) {
                     info!(
                         "look-dev: {file}: the numbers of {name} are written to its table, and nothing is compiled for them"
                     );
