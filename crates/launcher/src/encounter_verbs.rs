@@ -121,7 +121,7 @@ pub fn encounters(discovery: &Discovery, game: &str, module: &str, players: u8) 
     for failure in &failures {
         outln!("  FAIL {failure}");
     }
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "combat encounters", "game": game, "module": module,
         "before": before.iter().map(|(tag, hp, hostile)| serde_json::json!({"tag": tag, "hp": hp, "hostile": hostile})).collect::<Vec<_>>(),
         "after": afters.iter().map(|(players, list, applied)| serde_json::json!({

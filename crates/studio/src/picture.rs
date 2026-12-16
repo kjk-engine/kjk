@@ -140,7 +140,7 @@ pub(crate) fn take(
     mut state: ResMut<EditorState>,
     headless: Res<crate::file::Headless>,
     target: Option<Res<console::CaptureTarget>>,
-    compiled: Option<Res<kjk_game::warmup::Compiled>>,
+    compiled: Option<Res<kjk_game::pipelines::Compiled>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     state.picture_hide = state.picture_hide.saturating_sub(1);

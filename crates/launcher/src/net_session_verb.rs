@@ -116,7 +116,7 @@ pub fn session(discovery: &vfs::Discovery, only: Option<&str>, soak_minutes: u64
             "broken": mutations.broken,
         }));
     }
-    crate::runtime::write_facts(json!({
+    crate::run_files::write_facts(json!({
         "verb": "net session",
         "sessions": facts,
         "failed": failed,

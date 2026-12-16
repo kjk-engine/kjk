@@ -346,7 +346,7 @@ pub fn bandwidth(
             "by_group": by_group.iter().map(|(k, b)| (k.to_string(), rate(*b, sampled))).collect::<BTreeMap<_, _>>(),
         }));
     }
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "net bandwidth",
         "file": file.display().to_string(),
         "seconds": seconds,

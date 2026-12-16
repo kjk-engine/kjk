@@ -275,7 +275,7 @@ impl Plugin for SessionFlowPlugin {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(Launch { receiver, module }) = launch {
-            app.insert_resource(crate::warmup::WarmupModule(module.clone()))
+            app.insert_resource(crate::pipelines::WarmupModule(module.clone()))
                 .insert_resource(Flow {
                     job: Some(Mutex::new(receiver)),
                     launch: true,
@@ -292,7 +292,7 @@ impl Plugin for SessionFlowPlugin {
             // has shown (so we never delay `hold_menu`), then silently prewarm
             // the last-played (or new-game) module's pipelines in the
             // background while the player is in the menu.
-            app.insert_resource(crate::warmup::WarmupModule(menu_prewarm_module()))
+            app.insert_resource(crate::pipelines::WarmupModule(menu_prewarm_module()))
                 .insert_resource(MenuPrewarmPending)
                 .add_systems(
                     Update,
@@ -306,7 +306,7 @@ impl Plugin for SessionFlowPlugin {
                             scenes.is_some_and(|scenes| scenes.menu_shown())
                         })
                         .run_if(
-                            |flow: Res<Flow>, warmup: Option<Res<crate::warmup::Warmup>>| {
+                            |flow: Res<Flow>, warmup: Option<Res<crate::pipelines::WarmingUp>>| {
                                 flow.job.is_none() && warmup.is_none()
                             },
                         ),
@@ -1057,7 +1057,7 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     if let Some(module) = sim.level.module() {
         crate::menu_figure::note_played(&module.game, &module.name);
     }
-    crate::scene::replace_camera(world, &scene);
+    crate::spawn::replace_camera(world, &scene);
     world.insert_resource(SceneContent(Box::new(scene)));
     crate::sim_host::install(world, sim)?;
     crate::play_view::install(world, view);

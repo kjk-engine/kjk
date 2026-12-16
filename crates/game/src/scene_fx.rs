@@ -35,11 +35,13 @@ use console::AnimationTime;
 
 use asset_odyssey::texture::{FrameStrip, TextureIr};
 
-use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
+use crate::lights::{AreaLight, Lighting};
+use crate::material::OdysseyMaterial;
 use crate::model_fx::{SprayAssets, SprayStores};
 use crate::particle_light::{ParticleLight, SpriteLight};
 use crate::quad_list::{QuadList, Quads};
 use crate::scene::SceneEntity;
+use crate::surface::Surface;
 use crate::viewer::{Effect, EffectBlend, Effects};
 
 const SHADER: Handle<Shader> = uuid_handle!("8a2f6c1e-47b3-4f0e-b2d9-6c5e1a7d3f90");

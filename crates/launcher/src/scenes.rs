@@ -17,7 +17,7 @@ use sim::{
 use vfs::{Discovery, Game};
 
 use crate::lifecycle::Installer;
-pub use crate::runtime::Report;
+pub use crate::run_files::Report;
 
 /// An installer for `game` (`k1` or `tsl`), timing moves by JA's skeleton.
 pub fn installer(discovery: &Discovery, game: &str) -> Result<Installer, String> {

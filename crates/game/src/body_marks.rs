@@ -72,9 +72,9 @@ use crate::blade_fx::Wielders;
 use crate::bolt_hits::{self, BoltHits, BurnSize, MOST_BOLT_BURNS};
 use crate::cast::{BodyRoots, Hitboxes};
 use crate::glow_shell::{GlowMaterial, SceneMeshes};
-use crate::material::Surface;
 use crate::scene::{DrawnBlades, game_to_bevy};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
+use crate::surface::Surface;
 
 const UNIT: f32 = asset_ja::UNIT;
 

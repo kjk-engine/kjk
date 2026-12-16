@@ -213,7 +213,7 @@ pub(super) fn live_level_data(
     if let Some(map) = &state.editor.project.map {
         data.maps.insert(module.clone(), map.clone());
     }
-    if state.light_view != kjk_game::fitted_lights::Mode::Baked {
+    if state.light_view != kjk_game::light_mode::Mode::Baked {
         data.bakes.remove(&module);
     }
     (std::sync::Arc::new(data), lower_lamp_count)
@@ -225,7 +225,7 @@ pub(super) fn proving_ground_scene(
     module: &str,
     game: Game,
     level_data: std::sync::Arc<kjk_game::level_data::LevelData>,
-    lighting_mode: kjk_game::fitted_lights::Mode,
+    lighting_mode: kjk_game::light_mode::Mode,
 ) -> LoadedScene {
     let world = kjk_game::course::course();
     let (ir, course_textures) = kjk_game::course::model(&world);
@@ -251,13 +251,10 @@ pub(super) fn proving_ground_scene(
         level_data,
         dark_unlit: false,
         stored_lightmaps: BTreeMap::new(),
-        fitted_lights: None,
         water_sdf: None,
         surroundings: None,
-        rain_map: None,
         look: None,
-        runoff: None,
-        beams: None,
+        builds: Default::default(),
         entry: Some(([0.0, 0.0, 0.0], [0.0, 1.0])),
         missing_models: Vec::new(),
         rooms: Vec::new(),
@@ -434,7 +431,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     let started = std::time::Instant::now();
     let module = state.editor.project.module.clone();
     let (live_data, lower_lamp_count) = live_level_data(state);
-    let bake_override = (state.light_view == kjk_game::fitted_lights::Mode::Baked)
+    let bake_override = (state.light_view == kjk_game::light_mode::Mode::Baked)
         .then(|| state.bake.clone())
         .flatten();
     let entries = state.editor.entries();
@@ -463,18 +460,21 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             bake_override.as_deref(),
         )?;
         scene.lighting_mode = state.light_view;
-        scene.baked = state.light_view == kjk_game::fitted_lights::Mode::Baked
+        scene.baked = state.light_view == kjk_game::light_mode::Mode::Baked
             && (bake_override.is_some() || live_data.bake(&module).is_some());
-        kjk_game::fitted_lights::note_scene_mode(state.light_view);
-        if kjk_game::fitted_lights::wanted_in_rt_mode(scene.lighting_mode, scene.baked) {
-            if scene.fitted_lights.is_none() {
-                scene.fitted_lights = Some(kjk_game::fitted_lights::build_for_scene(
-                    &scene,
-                    state.setup.game.key(),
-                ));
+        kjk_game::light_mode::note_scene_mode(state.light_view);
+        if kjk_game::light_mode::wanted_in_rt_mode(scene.lighting_mode, scene.baked) {
+            if scene
+                .builds
+                .get::<kjk_game::fitted_lights::Prebuilt>()
+                .is_none()
+            {
+                let prebuilt =
+                    kjk_game::fitted_lights::build_for_scene(&scene, state.setup.game.key());
+                scene.builds.insert(std::sync::Arc::new(prebuilt));
             }
         } else {
-            scene.fitted_lights = None;
+            scene.builds.remove::<kjk_game::fitted_lights::Prebuilt>();
         }
         let instances = &ir.areas[area].instances;
         let mut models_of: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
@@ -721,7 +721,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     // Each room's level, measured once, from the stored lightmaps.
     if state.show_levels
         && state.room_measures.is_none()
-        && state.light_view != kjk_game::fitted_lights::Mode::Baked
+        && state.light_view != kjk_game::light_mode::Mode::Baked
     {
         state.room_measures = Some(measure_rooms(&scene));
     }
@@ -937,7 +937,7 @@ pub(crate) fn redraw(
                 state.setup.bakes.retain(|had| *had != bake);
                 state.setup.bakes.insert(0, bake.clone());
                 state.bake = Some(bake);
-                state.light_view = kjk_game::fitted_lights::Mode::Baked;
+                state.light_view = kjk_game::light_mode::Mode::Baked;
                 state.say(format!(
                     "Bake \"{}\" finished in {seconds} s ({}).",
                     job.label, job.status
@@ -1001,7 +1001,7 @@ pub(crate) fn redraw(
     // The Room levels window measures the rooms when a scene is drawn.
     let measure = state.show_levels
         && state.room_measures.is_none()
-        && state.light_view != kjk_game::fitted_lights::Mode::Baked;
+        && state.light_view != kjk_game::light_mode::Mode::Baked;
     let stale = measure
         || asked
         || state.built != state.editor.changes()

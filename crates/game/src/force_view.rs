@@ -53,9 +53,9 @@ const LIGHTNING_STRENGTH: f32 = 1.2;
 const LIGHTNING_FULL: f32 = 6.0;
 
 /// The powers' lights as of this frame (lightning's), in Bevy's space:
-/// candidates beside the scene's (`scene::pick_lights`).
+/// candidates beside the scene's (`crate::spawn::pick_lights`).
 #[derive(Resource, Default, PartialEq)]
-pub(crate) struct ForceLights(pub Vec<crate::material::GpuLight>);
+pub(crate) struct ForceLights(pub Vec<crate::lights::GpuLight>);
 
 /// What an added texture lights with: its colour where it shows, each
 /// texel weighted by how much it adds (its luma times its alpha), from its
@@ -202,8 +202,8 @@ impl Bolts {
 
     /// Their lights (`LIGHTNING_*`): at `hand` and where they end on
     /// average (units), in their colour on average; none with none.
-    fn lights(&self, hand: Vec3, to_bevy: impl Fn(Vec3) -> Vec3) -> Vec<crate::material::GpuLight> {
-        use crate::material::{GpuLight, fight_kind};
+    fn lights(&self, hand: Vec3, to_bevy: impl Fn(Vec3) -> Vec3) -> Vec<crate::lights::GpuLight> {
+        use crate::lights::{GpuLight, fight_kind};
         if self.count < 1.0 {
             return Vec::new();
         }

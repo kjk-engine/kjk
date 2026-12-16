@@ -3,7 +3,7 @@
 
 use std::process::ExitCode;
 
-use crate::{by_hand, discover, installs, launch, persona, play, play_view, runtime};
+use crate::{by_hand, discover, installs, launch, persona, play, play_view};
 
 #[derive(clap::Args)]
 pub(crate) struct PlayArgs {
@@ -567,7 +567,7 @@ pub(crate) fn run(
         bake,
         combat_modes: crate::builtin_combat_modes(),
     };
-    runtime::open_screens(installs::game_of_module_for(
+    kjk_game::screens::open_screens(installs::game_of_module_for(
         &discover(),
         options.stage,
         options.profile.as_deref(),

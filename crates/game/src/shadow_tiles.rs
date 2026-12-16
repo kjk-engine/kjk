@@ -112,10 +112,11 @@ use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use bevy::render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 
-use crate::material::{OdysseyMaterial, Surface};
+use crate::material::OdysseyMaterial;
 use crate::scene::to_mat4;
 use crate::shadows::{CasterSlots, KeptPlan, OWNER_TAG, PlannedTile, TilePlan};
 use crate::skin_once::{self, SkinOnce};
+use crate::surface::Surface;
 
 const SHADER: Handle<Shader> = uuid_handle!("6d2f8a41-c3b7-4e95-a0d1-58e7b9f2c346");
 
@@ -809,7 +810,7 @@ pub(crate) fn casts(material: &OdysseyMaterial) -> Option<Option<AssetId<Image>>
         Surface::Opaque | Surface::OpaqueAlpha | Surface::OpaqueEnvMasked
     ) && !material.motion_only
         && material.emitted.is_none()
-        && material.particles.id() == crate::material::NO_PARTICLES.id();
+        && material.particles.id() == crate::lights::NO_PARTICLES.id();
     solid.then(|| {
         material
             .base
@@ -830,7 +831,7 @@ fn casts_for_rays(material: &OdysseyMaterial) -> Option<Option<AssetId<Image>>> 
         (material.surface == Surface::Cutout
             && !material.motion_only
             && material.emitted.is_none()
-            && material.particles.id() == crate::material::NO_PARTICLES.id())
+            && material.particles.id() == crate::lights::NO_PARTICLES.id())
         .then_some(None)
     })
 }
@@ -853,7 +854,7 @@ fn gather(
     (plan, kept_plan, kept): (Res<TilePlan>, Res<KeptPlan>, Res<KeptJobs>),
     (slots, rays, cfg): (
         Res<CasterSlots>,
-        Option<Res<crate::ray_structures::RayQueries>>,
+        Option<Res<crate::render_options::RayQueries>>,
         Res<ShadowAtlasConfig>,
     ),
     sources: Sources,
@@ -1909,7 +1910,7 @@ fn prepare(
     mut pipelines: ResMut<Pipelines>,
     (mut ready, mut kept, mut skin): (ResMut<Ready>, ResMut<Kept>, ResMut<SkinOnce>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
-    rays: Option<Res<crate::ray_structures::RayQueries>>,
+    rays: Option<Res<crate::render_options::RayQueries>>,
     (lists, sway): (
         Res<RenderAssets<GpuShaderBuffer>>,
         Option<Res<crate::dangly::SwayWrites>>,

@@ -387,7 +387,7 @@ pub fn nav(
     for (from, to, off) in &legs.strays {
         outln!("    off the mesh: {from:?} -> {to:?}, first at {off:?}");
     }
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "collision nav", "game": game, "module": module,
         "walkable": walkable.len(), "faces": mesh.faces.len(), "portals": mesh.portals(),
         "shared": mesh.shared, "seams": mesh.seams, "islands": mesh.islands,
@@ -629,7 +629,7 @@ pub fn walk(
             outln!("    {line}");
         }
     }
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "collision walk", "game": game, "module": module,
         "routes": routes, "behind_locked_doors": behind, "arrived": arrived, "median_ratio": median, "worst_ratio": worst,
         "stuck": stuck.iter().map(|(from, goal, at, why)| serde_json::json!({"from": from, "goal": goal, "at": at, "why": why})).collect::<Vec<_>>(),

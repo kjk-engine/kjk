@@ -106,7 +106,7 @@ pub(super) fn lighting_args(state: &EditorState) -> Vec<&'static str> {
 /// Starts play's walk mode (`kjk play --walk`) on the project, lit as the
 /// view is: its mode, its bake (`--bake`), and ephemeral `--profile`.
 pub(crate) fn walk(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), String> {
-    use kjk_game::fitted_lights::Mode;
+    use kjk_game::light_mode::Mode;
     let project = state.editor.project.clone();
     let profile = crate::write_project_profile(&project)?;
     let mut walk = std::process::Command::new(&state.setup.program);

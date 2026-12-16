@@ -61,9 +61,9 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
 use crate::lifecycle_view::SceneCamera;
+use crate::passes::SsrPass;
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
 use crate::scene::SceneContent;
-use crate::ssr::SsrPass;
 
 const SHADER: Handle<Shader> = uuid_handle!("c4d1e8a2-5b7f-4e39-9a06-2f8b1d7c3e54");
 const SHEET: Handle<Image> = uuid_handle!("7a3f5c19-2e84-4b6d-9f01-c8d2e4a6b730");
@@ -565,7 +565,7 @@ fn pass(
     extra_splashes: Res<ExtraSplashes>,
     view_uniforms: Res<ViewUniforms>,
     clock: Res<SplashClock>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,

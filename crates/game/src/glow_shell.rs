@@ -40,8 +40,9 @@ use bevy::render::render_resource::{
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
-use crate::material::{self, OdysseyMaterial, Surface};
+use crate::material::{self, OdysseyMaterial};
 use crate::scene;
+use crate::surface::Surface;
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("8b2f4c61-0d7e-4a39-b5c8-1e6f3a9d7b24");
 

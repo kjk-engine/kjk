@@ -49,7 +49,7 @@ use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
-use crate::ssr::SsrEnabled;
+use crate::passes::SsrEnabled;
 
 pub(crate) const FORMAT: TextureFormat = TextureFormat::Rg16Float;
 

@@ -538,7 +538,7 @@ pub fn sweep(discovery: &vfs::Discovery, game: &str, modules: &[String]) -> std:
         } else {
             modules.to_vec()
         };
-        let folder = crate::runtime::create_run_folder()
+        let folder = crate::run_files::create_run_folder()
             .map_err(|error| format!("the run folder: {error}"))?;
         eprintln!("run folder: {}", folder.display());
         let (mut lines, mut per_module) = (Vec::new(), Vec::new());
@@ -580,7 +580,7 @@ pub fn sweep(discovery: &vfs::Discovery, game: &str, modules: &[String]) -> std:
         body.push('\n');
         std::fs::write(folder.join("motion.txt"), body)
             .map_err(|error| format!("motion.txt: {error}"))?;
-        crate::runtime::write_facts_in(
+        crate::run_files::write_facts_in(
             &folder,
             json!({
                 "game": game,

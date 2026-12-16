@@ -455,7 +455,7 @@ pub(crate) fn checkpoint(game: &str, name: &str) -> PathBuf {
     if name.ends_with(".kjkv") {
         PathBuf::from(name)
     } else {
-        crate::runtime::artifacts()
+        crate::run_files::artifacts()
             .join("checkpoints")
             .join(game)
             .join(format!("{name}.kjkv"))

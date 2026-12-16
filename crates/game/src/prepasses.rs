@@ -21,7 +21,7 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use console::DumpFacts;
 
 use crate::gpu_load::{GpuLoad, Lost, Measured};
-use crate::warmup::Compiled;
+use crate::pipelines::Compiled;
 
 const NEED_SHARE: f64 = 0.8;
 const DROP_SHARE: f64 = 0.7;

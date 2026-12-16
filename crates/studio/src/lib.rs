@@ -156,6 +156,9 @@ fn attach_console() {
 pub fn run() -> ExitCode {
     // Register the built-in stage plugins so sim worlds build without an unset plugin error.
     sim::set_default_stage_plugins(combat_builtin::stage_plugins());
+    // What rendering builds from an area while it loads, before Studio
+    // loads its first.
+    runtime::register_area_builders();
     // The game reads this stamp for crash reports and run manifests (`build.rs`).
     kjk_game::set_build_stamp(kjk_game::BuildStamp {
         version: env!("KJK_VERSION"),

@@ -31,10 +31,11 @@ use crate::blaster_view::{BlasterShots, Tracer};
 use crate::fx_model::{Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::play_view::OwnRemote;
-use crate::scene::{ModelAssets, SceneContent, SceneRoot, Spawner};
+use crate::scene::{SceneContent, SceneRoot};
 use crate::script_fx::{HookVisual, HookVisuals, Loaded, Place, Read};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
 use crate::sound::{Cue, Cues};
+use crate::spawn::{ModelAssets, Spawner};
 use crate::weapon_sounds::WeaponSounds;
 
 const UNIT: f32 = collision::UNIT;

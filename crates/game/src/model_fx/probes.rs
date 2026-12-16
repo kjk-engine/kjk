@@ -13,7 +13,8 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 
 use super::{Lit, ModelFx, Surface, own_materials};
-use crate::material::{self, AreaLight, Lighting, OdysseyMaterial};
+use crate::lights::{AreaLight, Lighting};
+use crate::material::{self, OdysseyMaterial};
 use crate::probe_kit::{Checks, check};
 
 /// The door's clip, its faded node and the clip's length (s).
@@ -67,11 +68,11 @@ fn field_model() -> ModelIr {
 
 /// An opaque material, as a door's mesh is spawned with.
 fn opaque() -> OdysseyMaterial {
-    made(material::Surface::Opaque, 1.0)
+    made(crate::surface::Surface::Opaque, 1.0)
 }
 
 /// A mesh's material of `surface`, its own alpha `alpha`.
-fn made(surface: material::Surface, alpha: f32) -> OdysseyMaterial {
+fn made(surface: crate::surface::Surface, alpha: f32) -> OdysseyMaterial {
     let lighting = Lighting {
         self_illum: [0.0; 3],
         ambient: [1.0; 3],
@@ -145,12 +146,13 @@ fn door_clip_alpha() -> Result<String, String> {
                     field.key(&fx, CLIP, at);
                     *shown = alpha(field, &mut materials)?;
                     if at == LENGTH / 2.0 {
-                        blended = surface(field, &materials) == Some(material::Surface::Blend);
+                        blended =
+                            surface(field, &materials) == Some(crate::surface::Surface::Blend);
                     }
                 }
                 field.reset(&ir);
                 let reset = alpha(field, &mut materials)?;
-                let opaque = surface(field, &materials) == Some(material::Surface::Opaque);
+                let opaque = surface(field, &materials) == Some(crate::surface::Surface::Opaque);
                 Some((keyed, reset, blended, opaque))
             },
         )
@@ -185,7 +187,7 @@ fn captive_clip_alpha() -> Result<String, String> {
     fx.surfaces.insert(CLIP.into(), [(0, keys)].into());
     let mut app = crate::probe_kit::scene_app();
     let world = app.world_mut();
-    let blended = made(material::Surface::Blend, 0.0).whole_as(&opaque());
+    let blended = made(crate::surface::Surface::Blend, 0.0).whole_as(&opaque());
     let drawn = world.resource_mut::<Assets<OdysseyMaterial>>().add(blended);
     let node = world.spawn_empty().id();
     world.spawn((MeshMaterial3d(drawn), ChildOf(node)));
@@ -194,7 +196,7 @@ fn captive_clip_alpha() -> Result<String, String> {
             move |children: Query<&Children>,
                   mut meshes: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
                   mut materials: ResMut<Assets<OdysseyMaterial>>|
-                  -> Option<[material::Surface; 3]> {
+                  -> Option<[crate::surface::Surface; 3]> {
                 let mut lit = own_materials(
                     (&fx, &ir, &[node]),
                     &[],
@@ -220,7 +222,7 @@ fn captive_clip_alpha() -> Result<String, String> {
     let Some(shown) = shown else {
         return Err("the body's mesh got no material of its own".into());
     };
-    use material::Surface::{Blend, Opaque};
+    use crate::surface::Surface::{Blend, Opaque};
     check(
         shown == [Blend, Opaque, Blend],
         format!("start, end and reset {shown:?}"),

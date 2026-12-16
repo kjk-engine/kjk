@@ -992,7 +992,7 @@ fn store_vm() -> ViewModel {
 }
 
 /// An item list at the top whose rows are 36 tall in the layout. The
-/// store draws them seven ninths as tall, 28 (`screens::fit_item_rows`).
+/// store draws them seven ninths as tall, 28 (`kjk_game::screens::fit_item_rows`).
 fn item_list(tag: &str) -> fmt_odyssey::gui::Control {
     let mut list = list(tag, 0);
     if let Some(proto) = list.proto.as_deref_mut() {
@@ -1301,7 +1301,7 @@ fn select_list_hover_tint() -> Check {
     use fmt_odyssey::gui::Border;
     let mut assets = Fake::new();
     // 36 tall in the layout, drawn 28 tall as the store's item rows are
-    // (`screens::fit_item_rows`).
+    // (`kjk_game::screens::fit_item_rows`).
     let mut proto = button("PROTOITEM", [0, 0, 200, 36], b"");
     proto.border = Some(Border {
         corner: "base_c".into(),

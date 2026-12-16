@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::json;
 use store::{Key, Store};
 
-use crate::runtime::Report;
+use crate::run_files::Report;
 
 /// The machine's store, or why there is none.
 pub(crate) fn opened() -> Result<Store, String> {

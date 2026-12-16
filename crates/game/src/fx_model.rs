@@ -18,9 +18,12 @@ use sim::minigame::Anim;
 use vfs::resolver::Resolver;
 
 use crate::heat_haze::HeatHazeMaterial;
-use crate::material::{AreaLight, OdysseyMaterial, Surface};
+use crate::lights::AreaLight;
+use crate::material::OdysseyMaterial;
 use crate::model_fx::{self, Chunk, Lit, ModelFx, Spray};
-use crate::scene::{SceneModel, Spawner, Stores};
+use crate::scene::SceneModel;
+use crate::spawn::{Spawner, Stores};
+use crate::surface::Surface;
 use crate::transforms::Transforms;
 use crate::viewer::{self, Placed};
 
@@ -574,7 +577,7 @@ pub struct Drawing<'w, 's> {
     mesh_materials: Query<'w, 's, &'static mut MeshMaterial3d<OdysseyMaterial>>,
     materials: ResMut<'w, Assets<OdysseyMaterial>>,
     animated: Option<ResMut<'w, crate::material::Animated>>,
-    moving: Option<ResMut<'w, crate::scene::AnimatedMaterials>>,
+    moving: Option<ResMut<'w, crate::spawn::AnimatedMaterials>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     buffers: ResMut<'w, Assets<ShaderBuffer>>,
     pub visibility: Query<'w, 's, &'static mut Visibility>,
@@ -605,7 +608,7 @@ impl Drawing<'_, '_> {
 
     /// `spawned`'s meshes drawn from both sides. Their front faces are
     /// drawn at `front` times their alpha, and their back faces at `back`
-    /// times theirs (`material::GpuAnimated::sides`). On the `first` call
+    /// times theirs (`crate::material::GpuAnimated::sides`). On the `first` call
     /// each mesh takes a material of its own, so the other copies of the
     /// model are drawn as before. A mesh whose clips key its alpha already
     /// has a material of its own (`Lit`), and it keeps it, so its clips

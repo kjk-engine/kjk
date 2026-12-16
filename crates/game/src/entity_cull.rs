@@ -1,7 +1,7 @@
 //! Objects that stand only in hidden rooms are not drawn by the scene
 //! camera.
 //!
-//! Room culling (`scene::cull_rooms`) hides a room's own model when the
+//! Room culling (`crate::spawn::cull_rooms`) hides a room's own model when the
 //! room's VIS, the fog or the occlusion queries (`room_queries`) leave it
 //! out. The placeables, doors, creatures and effects standing in that room
 //! are not children of the room's model, so without this module they still
@@ -76,7 +76,7 @@ fn mode() -> Mode {
     *MODE.get_or_init(
         || match std::env::var("KJK_ENTITY_CULL").as_deref().map(str::trim) {
             Ok("count") => Mode::Count,
-            Ok(_) if !crate::material::env_enabled("KJK_ENTITY_CULL") => Mode::Off,
+            Ok(_) if !crate::render_options::env_enabled("KJK_ENTITY_CULL") => Mode::Off,
             _ => Mode::Prune,
         },
     )

@@ -57,10 +57,11 @@ use fmt_odyssey::mdl::{
 use vfs::resolver::Resolver;
 
 use crate::heat_haze::HeatHazeMaterial;
-use crate::material::{self, AreaLight, Lighting, OdysseyMaterial, PARTICLE_BYTES};
+use crate::lights::{AreaLight, Lighting, PARTICLE_BYTES};
+use crate::material::{self, OdysseyMaterial};
 #[cfg(feature = "probes")]
 use crate::probe_kit::{Checks, check};
-use crate::scene::Stores;
+use crate::spawn::Stores;
 
 #[cfg(feature = "probes")]
 mod probes;
@@ -1343,7 +1344,7 @@ impl Particles {
     /// A weather emitter's particles `dt` seconds on (EXE-NOTES
     /// `WEATHER_HOLD`, `WEATHER_WIND`): pushed by the wind when the area's
     /// wind moves them, then each folded into the square round the camera
-    /// (`weather::wrapped`). Only those kept where they were born.
+    /// (`crate::weather_data::wrapped`). Only those kept where they were born.
     fn hold(&mut self, emitter: &Emitter, weather: WeatherSpray, dt: f32) {
         if !emitter.world {
             return;
@@ -1354,7 +1355,7 @@ impl Particles {
             Vec3::ZERO
         };
         for particle in &mut self.list {
-            particle.at = crate::weather::wrapped(particle.at + push, weather.centre);
+            particle.at = crate::weather_data::wrapped(particle.at + push, weather.centre);
         }
     }
 
@@ -1600,7 +1601,7 @@ impl Particles {
             emitter.facing,
             Facing::Camera | Facing::WorldZ | Facing::LocalZ | Facing::AlignedWorldZ
         );
-        let can_trim = trim_facing && crate::material::particle_trim_enabled();
+        let can_trim = trim_facing && crate::render_options::particle_trim_enabled();
         let has_size_y = [emit::SIZE_START_Y, emit::SIZE_MID_Y, emit::SIZE_END_Y]
             .into_iter()
             .any(|k| values.or(k, 0.0) > 0.0);
@@ -1861,12 +1862,12 @@ impl Lit {
     }
 
     /// Its material made to show its alpha and self-illumination: through
-    /// its slot (`material::Animated`), else (no slot left, or no slots
+    /// its slot (`crate::material::Animated`), else (no slot left, or no slots
     /// where no material plugin runs) the material itself.
     pub fn show(
         &self,
         materials: &mut Assets<OdysseyMaterial>,
-        animated: Option<&mut material::Animated>,
+        animated: Option<&mut crate::material::Animated>,
     ) {
         self.surface(materials);
         let illum = Vec3::from_array(self.illum);
@@ -1942,7 +1943,7 @@ pub(crate) fn own_materials(
     (mesh_materials, materials, mut moving): (
         &mut Query<&mut MeshMaterial3d<OdysseyMaterial>>,
         &mut Assets<OdysseyMaterial>,
-        Option<&mut crate::scene::AnimatedMaterials>,
+        Option<&mut crate::spawn::AnimatedMaterials>,
     ),
 ) -> Option<Vec<Lit>> {
     let mut keyed: BTreeMap<usize, bool> = BTreeMap::new();
@@ -1979,7 +1980,8 @@ pub(crate) fn own_materials(
             };
             let mut copy = materials.get(&handle.0).cloned()?;
             let mut looks = None;
-            if fades && (glows.contains(&node) || copy.surface == material::Surface::Additive) {
+            if fades && (glows.contains(&node) || copy.surface == crate::surface::Surface::Additive)
+            {
                 copy = copy.faded_additive();
             } else if fades && let Some(keyed) = copy.keyed_looks() {
                 // Blended only while the alpha is below 1 (`Lit::surface`).
@@ -2181,14 +2183,14 @@ pub(crate) fn sprays(
                     .insert(MeshMaterial3d(hazes.add(HeatHazeMaterial::new(art))));
             } else {
                 let (texture, surface) = match chunk {
-                    Some(chunk) => (chunk.texture.as_str(), material::Surface::BlendVertex),
+                    Some(chunk) => (chunk.texture.as_str(), crate::surface::Surface::BlendVertex),
                     // Added by the texture's alpha: KOTOR's flares and
                     // sparks are white, their shape in their alpha; one
                     // without alpha adds whole.
                     None if e.blend == Blend::Lighten => {
-                        (e.texture.as_str(), material::Surface::Lighten)
+                        (e.texture.as_str(), crate::surface::Surface::Lighten)
                     }
-                    None => (e.texture.as_str(), material::Surface::BlendVertex),
+                    None => (e.texture.as_str(), crate::surface::Surface::BlendVertex),
                 };
                 let lighting = Lighting {
                     self_illum: [0.0; 3],
@@ -2198,7 +2200,7 @@ pub(crate) fn sprays(
                     is_static: false,
                     is_room: false,
                     room_flat: false,
-                    fogged: surface == material::Surface::BlendVertex,
+                    fogged: surface == crate::surface::Surface::BlendVertex,
                 };
                 let made = OdysseyMaterial::new(
                     Vec4::ONE,

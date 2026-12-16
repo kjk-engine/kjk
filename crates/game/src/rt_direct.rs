@@ -39,7 +39,8 @@ use bevy::render::{RenderApp, RenderStartup};
 
 use crate::lifecycle_view::SceneCamera;
 use crate::light_probes::fallback_suns;
-use crate::ray_structures::{RayQueries, RayStructures};
+use crate::ray_structures::RayStructures;
+use crate::render_options::RayQueries;
 use crate::rolloff::{LightingMode, rt_direct_active_for};
 use crate::scene::{SceneContent, SceneLights};
 
@@ -125,7 +126,7 @@ impl Plugin for RtDirectPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        if !crate::ray_structures::available() {
+        if !crate::render_options::available() {
             return;
         }
         load_internal_asset!(app, SHADER, "rt_direct.wesl", crate::shader_checks::wesl);
@@ -415,7 +416,7 @@ fn pass(
     shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     view_uniforms: Res<ViewUniforms>,
     frame: Res<FrameCount>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,

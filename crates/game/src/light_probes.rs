@@ -63,7 +63,7 @@ use console::DumpFacts;
 use fmt_odyssey::dxt;
 use serde::{Deserialize, Serialize};
 
-use crate::material::{self, AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
+use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
 use crate::scene::{SceneContent, SceneModel};
 use crate::viewer::{Placed, RoomView};
 
@@ -770,7 +770,7 @@ impl Pixels {
 /// its lightmap and its texture (indices into the bake's `Pixels`) with
 /// their texture coordinates, and its self-illumination. A room mesh
 /// without a lightmap is drawn in the light of its self-illumination
-/// (`material::Lighting::room_flat`). The few lamps of dynamic type 1 that
+/// (`crate::lights::Lighting::room_flat`). The few lamps of dynamic type 1 that
 /// would add to it are left out here.
 #[derive(Clone, Copy, Debug)]
 pub struct Surface {
@@ -1194,7 +1194,7 @@ pub fn bake(
                 .flatten()
                 .map(|(_, texture)| &texture.facts)
                 .collect();
-            let drawn = material::surface(
+            let drawn = crate::surface::surface(
                 (mesh.transparency_hint, false),
                 mesh.alpha,
                 (diffuse.map(|(_, texture)| &texture.facts), &facts),
@@ -1802,7 +1802,7 @@ impl Plugin for LightProbesPlugin {
 pub(crate) struct Unowned;
 
 /// Each `Unowned` mesh carries the number of the body it hangs on in its
-/// tag (`scene::owner_tag`), so it takes the body's probe light and casts
+/// tag (`crate::spawn::owner_tag`), so it takes the body's probe light and casts
 /// no shadow of the body on itself. A weapon not yet hung keeps none.
 fn own_armed_meshes(
     meshes: Query<(Entity, Option<&MeshTag>), With<Unowned>>,
@@ -1955,7 +1955,7 @@ fn light_objects(
                 .unwrap_or(SAMPLE_HEIGHT);
             let sample = origin + Vec3::Y * height;
             let room = culling.fight.room_of(&loaded.rooms, to_game(origin));
-            entry.room = room.map_or(material::VIS_ROOMS as u32, |r| r as u32);
+            entry.room = room.map_or(crate::lights::VIS_ROOMS as u32, |r| r as u32);
             match loaded.probes.light_at(&loaded.rooms, room, to_game(sample)) {
                 Ok(probed) => {
                     if entry.hybrid != probed.hybrid {

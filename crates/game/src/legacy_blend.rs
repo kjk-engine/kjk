@@ -173,7 +173,7 @@ impl Plugin for LegacyBlendPlugin {
                 (
                     hold_back
                         .after(main_opaque_pass_3d)
-                        .after(crate::ssr::SsrPass)
+                        .after(crate::passes::SsrPass)
                         .before(main_transparent_pass_3d),
                     draw_legacy_blend.after(main_transparent_pass_3d),
                     give_back.after(draw_legacy_blend),
@@ -498,7 +498,7 @@ impl Variants {
     /// they are needed.
     fn half_passes(
         &mut self,
-        compiled: &crate::warmup::Compiled,
+        compiled: &crate::pipelines::Compiled,
         cache: &PipelineCache,
         fullscreen: &FullscreenShader,
         format: TextureFormat,
@@ -754,7 +754,7 @@ fn hold_back(
     mut variants: ResMut<Variants>,
     masks: Res<LegacyTransparencyMasks>,
     exposure: Option<Res<crate::exposure::ExposureFrame>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     fullscreen: Res<FullscreenShader>,
     mut textures: ResMut<TextureCache>,
@@ -763,7 +763,7 @@ fn hold_back(
     let (extracted, camera, target, resolution, metered_enabled, half_view) = view.into_inner();
     held.frame = None;
     masks.clear_view(extracted.retained_view_entity);
-    if crate::material::overdraw_debug() != 0 {
+    if crate::render_options::overdraw_debug() != 0 {
         return;
     }
     let Some(phase) = phases.get_mut(&extracted.retained_view_entity) else {

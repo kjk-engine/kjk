@@ -25,7 +25,7 @@ use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::camera::{ExtractedCamera, TemporalJitter};
 use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
     acceleration_structure, sampler, storage_buffer_read_only, storage_buffer_read_only_sized,
@@ -51,22 +51,15 @@ use bevy::shader::ShaderDefVal;
 
 use crate::detail_normals::{MainOpaquePass, ViewDetailNormals};
 use crate::lifecycle_view::SceneCamera;
-use crate::material::{AREA_LIGHTS, LightList};
+use crate::lights::{AREA_LIGHTS, LightList};
+use crate::passes::{SsrEnabled, SsrPass};
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
-use crate::ray_structures::{RayQueries, RayStructures};
+use crate::ray_structures::RayStructures;
+use crate::render_options::RayQueries;
 use crate::rolloff::LightingMode;
 use crate::rt_gi::RtGiResources;
 
 const SHADER: Handle<Shader> = uuid_handle!("3f8a1e62-7c4d-4b90-8a53-1d2e7c9f4b01");
-
-/// System set grouping `ssr::pass` between `main_opaque_pass_3d` and transparents.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct SsrPass;
-
-/// Marks a single-sample linear HDR scene camera eligible for Screen-Space Reflections.
-#[derive(Component, ExtractComponent, Clone, Copy)]
-#[extract_app(bevy::render::RenderApp)]
-pub(crate) struct SsrEnabled;
 
 #[derive(Clone, Copy, ShaderType)]
 struct SsrParams {
@@ -145,7 +138,7 @@ fn mark(
     let enabled = enhanced
         && visual
             .as_deref()
-            .map_or_else(crate::material::ssr_enabled, |v| {
+            .map_or_else(crate::render_options::ssr_enabled, |v| {
                 v.ssr_quality != crate::visual_settings::SsrQuality::Off
             });
     for (camera, hdr, msaa, has_ssr) in &cameras {
@@ -259,7 +252,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ),
         ),
     );
-    let rt_layout = crate::ray_structures::available().then(|| {
+    let rt_layout = crate::render_options::available().then(|| {
         BindGroupLayoutDescriptor::new(
             "ssr_rt",
             &BindGroupLayoutEntries::sequential(
@@ -517,7 +510,7 @@ fn pass(
     (shader_buffers, rain, rain_clock): SsrRainRes<'_>,
     (queries, structures, rt_gi): SsrRtRes<'_>,
     surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -526,7 +519,7 @@ fn pass(
 ) {
     let (extracted, camera, target, view_offset, prepass, resolution, id, detail_normals, jittered) =
         view.into_inner();
-    if crate::material::overdraw_debug() != 0 {
+    if crate::render_options::overdraw_debug() != 0 {
         return;
     }
     let visual = crate::visual_settings::active(visual.as_deref());

@@ -122,7 +122,7 @@ impl Plugin for ExposurePlugin {
             .configure_sets(
                 Core3d,
                 PreNeuralSlot
-                    .after(crate::volumetrics::VolumetricsPass)
+                    .after(crate::passes::VolumetricsPass)
                     .before(Core3dSystems::EarlyPostProcess),
             )
             .add_systems(Last, mark.after(crate::temporal::Applied));
@@ -136,7 +136,7 @@ impl Plugin for ExposurePlugin {
             .configure_sets(
                 Core3d,
                 PreNeuralSlot
-                    .after(crate::volumetrics::VolumetricsPass)
+                    .after(crate::passes::VolumetricsPass)
                     .before(Core3dSystems::EarlyPostProcess),
             )
             .add_systems(RenderStartup, init)
@@ -477,7 +477,7 @@ fn pass(
     >,
     frame: Res<ExposureFrame>,
     pipeline: Res<Pipeline>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -662,7 +662,7 @@ pub fn probes() -> sim::probe::Checks {
         && !crate::rolloff::classic_dlss_guard_active(LightingMode::Enhanced, true, true)
         && !crate::rolloff::classic_dlss_guard_active(LightingMode::Baked, true, true);
 
-    let parsed = crate::runtime::parse_vulkan_extra_exts(
+    let parsed = crate::render_options::parse_vulkan_extra_exts(
         " VK_NV_cooperative_matrix , , bad\0ext, VK_NV_cooperative_matrix, VK_KHR_foo , notascii_é ",
     );
     let exts_ok = parsed

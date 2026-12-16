@@ -1262,10 +1262,10 @@ fn run(discovery: &Discovery, options: &Options) -> Result<(), String> {
         "errors": errors,
         "table": lines,
     });
-    let mut folders: Vec<PathBuf> = crate::runtime::write_facts(facts.clone()).into_iter().collect();
+    let mut folders: Vec<PathBuf> = crate::run_files::write_facts(facts.clone()).into_iter().collect();
     if let Some(out) = &options.out {
         std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
-        crate::runtime::write_facts_in(out, facts);
+        crate::run_files::write_facts_in(out, facts);
         folders.push(out.clone());
     }
     for folder in &folders {

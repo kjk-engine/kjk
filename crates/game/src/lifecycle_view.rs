@@ -30,11 +30,13 @@ use bevy::prelude::*;
 use sim::Kind;
 use sim::module::ObjectKind;
 
-use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
+use crate::lights::{AreaLight, Lighting};
+use crate::material::OdysseyMaterial;
+use crate::pipelines::{Compiled, WarmingUp};
 use crate::scene::{self, Animator, SceneContent, SceneModel};
 use crate::sim_host::{Loading, PresentedSnapshot};
+use crate::surface::Surface;
 use crate::ui_view::Ui;
-use crate::warmup::{Compiled, Warmup};
 
 /// The loading screen's layer, how long an in-game transition waits before
 /// showing the full loading screen, and how long the fallback overlay fades.
@@ -186,7 +188,7 @@ impl Picture {
 
 /// What the picture waits for: the warm-up under way, and what the render
 /// world has compiled.
-type Drawing<'w> = (Option<Res<'w, Warmup>>, Option<Res<'w, Compiled>>);
+type Drawing<'w> = (Option<Res<'w, WarmingUp>>, Option<Res<'w, Compiled>>);
 
 /// Whether the render world is still compiling what a new scene draws
 /// with: a warm-up is under way (`warmup`), or a full-screen pass that the
@@ -202,7 +204,7 @@ fn watch_picture(loading: Res<Loading>, mut picture: ResMut<Picture>, drawing: D
     picture.observe(loading.committed, drawing.1.as_deref(), warming);
 }
 
-/// Whether the scene's cameras are currently held on `warmup::LAYER` while
+/// Whether the scene's cameras are currently held on `crate::pipelines::LAYER` while
 /// pipelines compile (`hold_scene`). Other systems (such as `ray_structures`)
 /// skip building per-frame acceleration structures while held.
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,7 +222,7 @@ fn holding_scene(warming: bool, committed: Option<Instant>, picture: &Picture) -
 /// While the loading screen waits for a new area and the area's pipeline
 /// warm-up is under way (`warmup`), or a full-screen pass's pipeline still
 /// compiles (`compiling`), the scene's cameras see only the warm-up's layer
-/// (`warmup::LAYER`). They draw only the stand-ins, so the warm-up still
+/// (`crate::pipelines::LAYER`). They draw only the stand-ins, so the warm-up still
 /// compiles every pipeline the area needs, and they draw nothing of the
 /// area itself. The passes still run on them and ask for their pipelines.
 /// On an RTX 4070 Ti SUPER under Vulkan, with an empty shader cache, the
@@ -252,7 +254,7 @@ fn hold_scene(
             }
             commands.entity(entity).insert((
                 Held(layers.cloned()),
-                RenderLayers::layer(crate::warmup::LAYER),
+                RenderLayers::layer(crate::pipelines::LAYER),
             ));
         }
         return;
@@ -382,7 +384,7 @@ impl Plugin for LifecycleViewPlugin {
                     count_assets,
                     hold_scene
                         .after(watch_picture)
-                        .after(crate::warmup::start)
+                        .after(crate::pipelines::WarmupStart)
                         .run_if(resource_exists::<Loading>),
                 ),
             )
@@ -422,7 +424,7 @@ pub struct OverlayCamera;
 pub type SceneCamera = (
     With<Camera3d>,
     Without<OverlayCamera>,
-    Without<crate::warmup::PrewarmCamera>,
+    Without<crate::pipelines::PrewarmCamera>,
 );
 
 /// Drawn as it is (the texture, or white, times `tint`), blended by the
@@ -868,7 +870,7 @@ type DoorMaterials<'w, 's> = (
     Query<'w, 's, &'static mut MeshMaterial3d<crate::material::OdysseyMaterial>>,
     ResMut<'w, Assets<crate::material::OdysseyMaterial>>,
     Option<ResMut<'w, crate::material::Animated>>,
-    Option<ResMut<'w, crate::scene::AnimatedMaterials>>,
+    Option<ResMut<'w, crate::spawn::AnimatedMaterials>>,
 );
 
 fn doors(

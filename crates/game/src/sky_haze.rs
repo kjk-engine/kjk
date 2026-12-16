@@ -57,9 +57,10 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
+use crate::passes::VolumetricsPass;
 use crate::rolloff::LightingMode;
 use crate::scene::SceneContent;
-use crate::volumetrics::{VolumetricsEnabled, VolumetricsPass};
+use crate::volumetrics::VolumetricsEnabled;
 
 const SHADER: Handle<Shader> = uuid_handle!("b3a1f6d2-4c8e-4e07-9a52-7d1e0c6f2b84");
 
@@ -77,86 +78,7 @@ pub(crate) struct SkyHazeViewOut {
 #[derive(Resource, Default)]
 pub(crate) struct SkyHazePending(pub HashMap<RetainedViewEntity, SkyHazeViewOut>);
 
-/// How the haze is tuned in an area: the look file's `[sky_haze]` table.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SkyHazeLook {
-    /// How far a pixel must be, in metres, for its light to feed the haze.
-    pub source: f32,
-    /// Over how many metres past `source` the light fades in.
-    pub source_fade: f32,
-    /// The distance given to empty sky, in metres.
-    pub sky_distance: f32,
-    /// How wide the light is blurred, as a share of the view's height.
-    pub blur: f32,
-    /// Where the haze starts, in metres from the camera.
-    pub start: f32,
-    /// How fast the haze thickens past `start`, per metre.
-    pub density: f32,
-    /// The most of a pixel the haze can cover, from 0 to 1.
-    pub most: f32,
-    /// How much of what lies behind the haze it hides, from 0 (none: the
-    /// haze only adds light) to 1.
-    pub dim: f32,
-    /// How bright the haze's light is against the far light it comes from.
-    /// The haze is a power mean of the far light (`sky_haze.wesl`), so the
-    /// gain acts raised to 1 / 2.2: a gain of 2 brightens it 1.37 times.
-    pub gain: f32,
-    /// The share of far pixels round a direction under which the unseen
-    /// rest count as dark, from 0 to 1. Higher keeps a lone sign seen
-    /// through a gap from colouring the haze round it.
-    pub fill: f32,
-    /// The brightest a far pixel counts as, in the frame's values (1 is
-    /// white). A few hot pixels, such as a speeder's streak, then do
-    /// not outweigh the many lit windows round them.
-    pub ceiling: f32,
-    /// How much of the previous frame's far light each frame keeps, from 0
-    /// to 0.98.
-    pub history: f32,
-}
-
-impl Default for SkyHazeLook {
-    fn default() -> Self {
-        Self {
-            source: 200.0,
-            source_fade: 60.0,
-            sky_distance: 1000.0,
-            blur: 0.06,
-            start: 30.0,
-            density: 0.0025,
-            most: 0.6,
-            dim: 0.6,
-            gain: 1.0,
-            fill: 0.5,
-            ceiling: 1.0,
-            history: 0.9,
-        }
-    }
-}
-
-use crate::look_file::number as get_f32;
-
-/// Reads a look file's `[sky_haze]` table.
-pub fn parse_look(table: &toml_edit::Table) -> Option<SkyHazeLook> {
-    let haze = table.get("sky_haze")?.as_table()?;
-    let base = SkyHazeLook::default();
-    let get = |key: &str, default: f32, lo: f32, hi: f32| {
-        get_f32(haze, key).unwrap_or(default).clamp(lo, hi)
-    };
-    Some(SkyHazeLook {
-        source: get("source", base.source, 0.0, 5000.0),
-        source_fade: get("source_fade", base.source_fade, 1.0, 5000.0),
-        sky_distance: get("sky_distance", base.sky_distance, 1.0, 10000.0),
-        blur: get("blur", base.blur, 0.0, 0.5),
-        start: get("start", base.start, 0.0, 5000.0),
-        density: get("density", base.density, 0.0, 1.0),
-        most: get("most", base.most, 0.0, 1.0),
-        dim: get("dim", base.dim, 0.0, 1.0),
-        gain: get("gain", base.gain, 0.0, 64.0),
-        fill: get("fill", base.fill, 0.001, 1.0),
-        ceiling: get("ceiling", base.ceiling, 0.05, 16.0),
-        history: get("history", base.history, 0.0, 0.98),
-    })
-}
+use crate::look_file::SkyHazeLook;
 
 /// Whether the haze may run: `KJK_SKY_HAZE=off` turns it off in every
 /// area, for a benchmark that measures what it costs. The perf server can
@@ -250,7 +172,7 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<SkyHazeArea>) {
     area.made_density = look
         .fog_grid
         .as_ref()
-        .map_or(crate::fog_grid::FogGridLook::default().density, |grid| {
+        .map_or(crate::look_file::FogGridLook::default().density, |grid| {
             grid.density
         });
     area.look = look.sky_haze.clone();
@@ -620,7 +542,7 @@ fn pass(
     fog_pipeline: Option<Res<crate::fog_grid::Pipeline>>,
     mut pending: ResMut<SkyHazePending>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -633,7 +555,7 @@ fn pass(
     let Some(look) = frame.look.as_ref() else {
         return;
     };
-    if crate::material::overdraw_debug() != 0 {
+    if crate::render_options::overdraw_debug() != 0 {
         return;
     }
     let Some(pipeline) = pipeline else { return };

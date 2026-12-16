@@ -55,7 +55,7 @@ use bevy::render::render_resource::{
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
-use crate::material::AREA_LIGHTS;
+use crate::lights::AREA_LIGHTS;
 use crate::rain::RainExposure;
 use crate::scene::{SceneContent, SceneEntity, game_to_bevy};
 use crate::viewer::LoadedScene;
@@ -439,15 +439,22 @@ fn in_zones(zones: &[(Vec3, Vec3)], p: Vec3) -> bool {
 /// (`prebuild`).
 pub struct RunoffPoints(Vec<Point>);
 
+/// The runoff's builder, run while an area loads, after the rain map's
+/// (`area_builds`).
+pub const AREA_BUILDER: crate::area_builds::AreaBuilder = crate::area_builds::AreaBuilder {
+    name: "rain runoff",
+    build: |scene, _| Some(prebuild(scene)?),
+};
+
 /// The drip points of `scene`'s runoff, made off the main thread when the
-/// area loads, after its rain map (`viewer::module_scene_with`). None in an
-/// area whose look file has no runoff.
+/// area loads, after its rain map (`area_builds`). None in an area whose
+/// look file has no runoff.
 pub fn prebuild(scene: &LoadedScene) -> Option<std::sync::Arc<RunoffPoints>> {
     if scene.rooms.is_empty() {
         return None;
     }
     let look = scene.look.as_deref().and_then(read_look)?;
-    let exposure = RainExposure::of(scene.rain_map.clone());
+    let exposure = RainExposure::of(scene.builds.shared::<crate::rain::RainMap>());
     Some(std::sync::Arc::new(RunoffPoints(build(
         scene, &exposure, &look,
     ))))
@@ -1268,7 +1275,7 @@ fn spawn_runoff(
         return;
     };
     // The loader walked the meshes (`prebuild`).
-    let Some(points) = scene.0.runoff.as_deref().map(|points| &points.0) else {
+    let Some(points) = scene.0.builds.get::<RunoffPoints>().map(|points| &points.0) else {
         return;
     };
     if points.is_empty() {
@@ -1430,7 +1437,7 @@ impl Plugin for RainRunoffPlugin {
                 Update,
                 spawn_runoff
                     .after(crate::rain::update_rain_map)
-                    .after(crate::scene::spawn_scene)
+                    .after(crate::spawn::spawn_scene)
                     .before(crate::warmup::start)
                     .run_if(resource_exists_and_changed::<SceneContent>),
             )

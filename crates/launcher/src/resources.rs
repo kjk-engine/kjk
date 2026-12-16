@@ -253,7 +253,7 @@ fn extract_ja(discovery: &Discovery, name: &str, out: Option<PathBuf>) -> ExitCo
         eprintln!("{name}: not found");
         return ExitCode::FAILURE;
     };
-    let out = out.unwrap_or_else(|| crate::runtime::artifacts().join("extract").join("ja"));
+    let out = out.unwrap_or_else(|| crate::run_files::artifacts().join("extract").join("ja"));
     if inside(&out, &install.root) {
         eprintln!("refusing to write into the game install: {}", out.display());
         return ExitCode::FAILURE;
@@ -312,7 +312,7 @@ pub fn extract(
         return ExitCode::FAILURE;
     };
     let out = out.unwrap_or_else(|| {
-        crate::runtime::artifacts()
+        crate::run_files::artifacts()
             .join("extract")
             .join(install.game.key())
     });

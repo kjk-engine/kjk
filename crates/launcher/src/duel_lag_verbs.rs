@@ -824,7 +824,7 @@ pub fn duel_lag(discovery: &Discovery, seconds: u64, seeds: u64) -> ExitCode {
             .map(|c| serde_json::json!({"name": c.name, "pass": c.pass, "seen": c.seen}))
             .collect::<Vec<_>>()
     );
-    crate::runtime::write_facts(facts);
+    crate::run_files::write_facts(facts);
     if failed == 0 {
         ExitCode::SUCCESS
     } else {

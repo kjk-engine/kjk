@@ -67,7 +67,7 @@ pub fn run(
         }
     };
     let out = out.unwrap_or_else(|| {
-        crate::runtime::artifacts()
+        crate::run_files::artifacts()
             .join("textures")
             .join(game.key())
     });

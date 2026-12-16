@@ -1,5 +1,5 @@
 //! Which rooms a fight's light reaches. A fight's light is a bolt, a
-//! blade, a flash or a power (`material::LIGHT_COMBAT`). It lights only
+//! blade, a flash or a power (`crate::lights::LIGHT_COMBAT`). It lights only
 //! the rooms linked with the room it is in, so it does not light the far
 //! side of a wall. Room culling draws the rooms linked with the camera's
 //! room by the same rule (`linked`).
@@ -10,7 +10,7 @@
 
 use bevy::prelude::*;
 
-use crate::material::VIS_ROOMS;
+use crate::lights::VIS_ROOMS;
 use crate::viewer::RoomView;
 
 /// How far above a light a floor may lie (metres) and still count as the

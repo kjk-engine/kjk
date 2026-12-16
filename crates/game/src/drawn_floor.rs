@@ -68,7 +68,7 @@ impl DrawnFloor {
                 .meshes
                 .iter()
                 // Opaque, and drawn: a room's untextured shadow mesh (a
-                // shadow box's lid) is not (`material::mesh_drawn`).
+                // shadow box's lid) is not (`crate::surface::mesh_drawn`).
                 .filter(|mesh| {
                     mesh.transparency_hint == 0
                         && !(mesh.shadow && mesh.texture.is_none() && mesh.lightmap.is_none())

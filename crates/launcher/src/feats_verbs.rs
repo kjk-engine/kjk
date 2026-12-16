@@ -19,7 +19,7 @@ use sim::combat::sheet::{Ability, Sheet, feats};
 use sim::levels::Choices;
 use vfs::Discovery;
 
-use crate::runtime::Report;
+use crate::run_files::Report;
 
 /// K1's party templates.
 const PARTY: [&str; 9] = [

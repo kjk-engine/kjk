@@ -131,7 +131,9 @@ impl Plugin for GrassPlugin {
                 // Before the warm-up, which reads the patches' meshes.
                 // It also runs when the lighting changes between Classic
                 // and Enhanced, and does nothing in other frames.
-                spawn.after(scene::spawn_scene).before(crate::warmup::start),
+                spawn
+                    .after(crate::spawn::spawn_scene)
+                    .before(crate::warmup::start),
             )
             .add_systems(
                 Update,
@@ -297,12 +299,12 @@ impl Material for GrassMaterial {
         if let Some(fragment) = descriptor.fragment.as_mut()
             && !prepass
         {
-            let overdraw = !hidden && crate::material::overdraw_debug() != 0;
+            let overdraw = !hidden && crate::render_options::overdraw_debug() != 0;
             let blend = if overdraw {
                 fragment.shader_defs.push("OVERDRAW_DEBUG".into());
                 fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
                     "OVERDRAW_SCALE".into(),
-                    crate::material::overdraw_scale(),
+                    crate::render_options::overdraw_scale(),
                 ));
                 BlendState {
                     color: BlendComponent {
@@ -544,7 +546,7 @@ fn chunk_side() -> Option<f32> {
     static SIDE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *SIDE.get_or_init(|| {
         let metres = std::env::var("KJK_GRASS_CHUNKS").ok();
-        crate::material::env_enabled("KJK_GRASS_CHUNKS").then(|| {
+        crate::render_options::env_enabled("KJK_GRASS_CHUNKS").then(|| {
             metres
                 .and_then(|metres| metres.trim().parse().ok())
                 .unwrap_or(CHUNK_M)
@@ -559,7 +561,7 @@ fn chunk_side() -> Option<f32> {
 /// turns it off.
 fn coverage_mips() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::material::env_enabled("KJK_GRASS_MIPS"))
+    *ON.get_or_init(|| crate::render_options::env_enabled("KJK_GRASS_MIPS"))
 }
 
 /// The grass texture as a lighting mode draws it. Classic lighting draws the
@@ -570,7 +572,7 @@ fn grass_art(art: &asset_odyssey::texture::TextureIr, enhanced: bool) -> Image {
     if !(enhanced && coverage_mips() && art.can_rescale_alpha_mips()) {
         return scene::image(art);
     }
-    scene::image(&scene::rescaled_cutout_ir(art, ALPHA_TEST))
+    scene::image(&crate::scene::rescaled_cutout_ir(art, ALPHA_TEST))
 }
 
 /// `tufts` cut into the squares of a grid `side` metres wide over the

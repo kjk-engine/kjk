@@ -905,32 +905,32 @@ pub fn mismatched_lengths() -> Vec<String> {
         (
             "MAX_LIGHTS",
             wgsl_const(source, "MAX_LIGHTS"),
-            crate::material::MAX_LIGHTS,
+            crate::lights::MAX_LIGHTS,
         ),
         (
             "TILE_MASK_WORDS",
             wgsl_const(source, "TILE_MASK_WORDS"),
-            crate::material::TILE_MASK_WORDS,
+            crate::lights::TILE_MASK_WORDS,
         ),
         (
             "ANIMATED_SLOTS",
             wgsl_const(source, "ANIMATED_SLOTS"),
-            crate::material::ANIMATED_SLOTS,
+            crate::lights::ANIMATED_SLOTS,
         ),
         (
             "prepass ANIMATED_SLOTS",
             wgsl_const(prepass, "ANIMATED_SLOTS"),
-            crate::material::ANIMATED_SLOTS,
+            crate::lights::ANIMATED_SLOTS,
         ),
         (
             "animated",
             wgsl_array(source, "animated"),
-            crate::material::ANIMATED_SLOTS,
+            crate::lights::ANIMATED_SLOTS,
         ),
         (
             "prepass animated",
             wgsl_array(prepass, "animated"),
-            crate::material::ANIMATED_SLOTS,
+            crate::lights::ANIMATED_SLOTS,
         ),
         (
             "PROBE_SLOTS",
@@ -952,12 +952,12 @@ pub fn mismatched_lengths() -> Vec<String> {
         (
             "lights",
             wgsl_array(source, "lights"),
-            crate::material::MAX_LIGHTS,
+            crate::lights::MAX_LIGHTS,
         ),
         (
             "tile_masks",
             wgsl_array(source, "tile_masks"),
-            crate::material::TILE_MASK_WORDS,
+            crate::lights::TILE_MASK_WORDS,
         ),
         (
             "entries",

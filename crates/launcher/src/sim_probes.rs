@@ -55,11 +55,11 @@ const GROUPS: &[Group] = &[
         kjk_game::catalogue_view::command_probes,
     ),
     ("cut-out surfaces", kjk_game::material::cutout_probes),
-    ("alpha mips", kjk_game::scene::alpha_mip_probes),
+    ("alpha mips", kjk_game::spawn::alpha_mip_probes),
     ("grass culling", kjk_game::grass::culling_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
     ("room objects", kjk_game::material::room_object_probes),
-    ("scene visuals", kjk_game::scene::visual_probes),
+    ("scene visuals", kjk_game::spawn::visual_probes),
     ("transparency hints", kjk_game::material::hint_probes),
     ("pbr material", kjk_game::material::pbr_probes),
     ("phase5 visuals", kjk_game::material::phase5_probes),
@@ -487,7 +487,7 @@ pub fn probes(only: Option<&str>) -> ExitCode {
         }
     }
     outln!("sim probes: {} checks, {failed} failed", facts.len());
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "sim probes", "checks": facts, "failed": failed,
     }));
     if failed == 0 && !facts.is_empty() {

@@ -48,16 +48,17 @@ use bevy_post_process::bloom::{Bloom, BloomCompositeMode, BloomPlugin, BloomPref
 
 use crate::legacy_blend::LinearLegacyBlend;
 use crate::lifecycle_view::SceneCamera;
-use crate::material::{
-    AreaLights, CONTACT_SHADOWS_BIT, ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT,
-    RT_DIRECT_BIT, RT_GI_BIT, RT_REFLECTIONS_BIT, SOFT_PARTICLES_BIT, SSR_BIT,
-};
+use crate::lights::AreaLights;
+use crate::pipelines::Compiled;
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
+use crate::render_options::{
+    CONTACT_SHADOWS_BIT, ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT, RT_DIRECT_BIT,
+    RT_GI_BIT, RT_REFLECTIONS_BIT, SOFT_PARTICLES_BIT, SSR_BIT,
+};
 use crate::scene::AreaFogColor;
 use crate::ui_composite::{
     Merge, Screens, cached_bind_group, merge_allowed, merge_choice, settings_buffer, write_words,
 };
-use crate::warmup::Compiled;
 
 const SHADER: Handle<Shader> = uuid_handle!("b47d0e92-5a1c-4f38-8e6b-91c3d2a7f054");
 
@@ -310,17 +311,17 @@ pub(crate) fn rt_direct_active_for(
     lighting: LightingMode,
     baked: bool,
     traced: bool,
-    mode: crate::material::RtDirectMode,
+    mode: crate::render_options::RtDirectMode,
 ) -> bool {
     if !traced {
         return false;
     }
     match mode {
-        crate::material::RtDirectMode::Off => false,
+        crate::render_options::RtDirectMode::Off => false,
         // Only synthesize live direct lighting for unbaked areas when Enhanced Lightmaps
         // (`LightingMode::Baked`) is selected; plain `Enhanced` keeps BioWare's lightmaps.
-        crate::material::RtDirectMode::Auto => lighting == LightingMode::Baked && !baked,
-        crate::material::RtDirectMode::All => true,
+        crate::render_options::RtDirectMode::Auto => lighting == LightingMode::Baked && !baked,
+        crate::render_options::RtDirectMode::All => true,
     }
 }
 
@@ -329,7 +330,7 @@ fn mark(
     lighting: Res<LightingMode>,
     temporal: Option<Res<crate::temporal::Temporal>>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
-    queries: Option<Res<crate::ray_structures::RayQueries>>,
+    queries: Option<Res<crate::render_options::RayQueries>>,
     scene: Option<Res<crate::scene::SceneContent>>,
     mut cameras: Query<MarkedCamera, SceneCamera>,
     mut needs: ResMut<PrepassNeeds>,
@@ -340,7 +341,7 @@ fn mark(
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
     let rt_needs = traced
         && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
-    let overdraw = crate::material::overdraw_debug() != 0;
+    let overdraw = crate::render_options::overdraw_debug() != 0;
     let bloom_wanted = !overdraw && visual.bloom_strength > 0.0;
     let linear_upscaler = temporal.is_some_and(|t| {
         matches!(
@@ -448,7 +449,7 @@ pub(crate) fn linear_main_active(
 fn tell_shader(
     lighting: Res<LightingMode>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
-    queries: Option<Res<crate::ray_structures::RayQueries>>,
+    queries: Option<Res<crate::render_options::RayQueries>>,
     scene: Option<Res<crate::scene::SceneContent>>,
     cameras: Query<&Msaa, SceneCamera>,
     area: Option<ResMut<AreaLights>>,
@@ -529,7 +530,7 @@ fn sync_clear_color(
     fog: Option<Res<AreaFogColor>>,
     mut clear: ResMut<ClearColor>,
 ) {
-    if crate::material::overdraw_debug() != 0 {
+    if crate::render_options::overdraw_debug() != 0 {
         if clear.0 != Color::BLACK {
             clear.0 = Color::BLACK;
         }
@@ -967,7 +968,7 @@ fn pass(
     if !camera.hdr {
         return;
     }
-    let overdraw = crate::material::overdraw_debug() != 0;
+    let overdraw = crate::render_options::overdraw_debug() != 0;
     // When sharpening runs, it comes after this pass and draws the screens
     // itself. Otherwise (Enhanced MSAA, or a sharpening strength of 0) this
     // pass draws them.
@@ -1315,32 +1316,32 @@ pub fn probes() -> sim::probe::Checks {
         LightingMode::Baked,
         false,
         true,
-        crate::material::RtDirectMode::Auto,
+        crate::render_options::RtDirectMode::Auto,
     ) && !rt_direct_active_for(
         LightingMode::Baked,
         true,
         true,
-        crate::material::RtDirectMode::Auto,
+        crate::render_options::RtDirectMode::Auto,
     ) && !rt_direct_active_for(
         LightingMode::Enhanced,
         false,
         true,
-        crate::material::RtDirectMode::Auto,
+        crate::render_options::RtDirectMode::Auto,
     ) && !rt_direct_active_for(
         LightingMode::Classic,
         false,
         true,
-        crate::material::RtDirectMode::Auto,
+        crate::render_options::RtDirectMode::Auto,
     ) && rt_direct_active_for(
         LightingMode::Enhanced,
         false,
         true,
-        crate::material::RtDirectMode::All,
+        crate::render_options::RtDirectMode::All,
     ) && !rt_direct_active_for(
         LightingMode::Baked,
         false,
         false,
-        crate::material::RtDirectMode::All,
+        crate::render_options::RtDirectMode::All,
     );
 
     vec![

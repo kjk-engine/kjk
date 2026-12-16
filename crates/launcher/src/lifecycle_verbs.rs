@@ -227,7 +227,7 @@ pub fn plan_verb(
         }
     );
     let refused_ok = matches!(refused, Some(Err(sim::Mismatch::Collision { .. })));
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "lifecycle plan",
         "game": game.key(),
         "module": request.module,
@@ -582,7 +582,7 @@ pub fn cycle_verb(
         started.elapsed().as_secs_f64(),
         if passed { "passed" } else { "FAILED" }
     );
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "lifecycle cycle",
         "game": game.key(),
         "modules": [a, b],

@@ -162,7 +162,7 @@ impl Plugin for HeatHazePlugin {
                 (
                     hold_back
                         .after(main_opaque_pass_3d)
-                        .after(crate::ssr::SsrPass)
+                        .after(crate::passes::SsrPass)
                         .before(main_transmissive_pass_3d),
                     give_back
                         .after(main_transparent_pass_3d)
@@ -305,7 +305,7 @@ fn hold_back(
     } else {
         held.0.remove(&extracted.retained_view_entity);
     }
-    let needs_copy = !crate::material::skip_idle_transmission_enabled()
+    let needs_copy = !crate::render_options::skip_idle_transmission_enabled()
         || need.is_none_or(|n| n.transparent_reads);
     if transmission.is_some() && needs_copy {
         copy_frame(&mut ctx, camera, target, transmission);

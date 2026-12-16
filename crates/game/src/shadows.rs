@@ -33,7 +33,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
 
-use crate::material::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_SOURCE_ROOM_ANIMATED};
+use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_SOURCE_ROOM_ANIMATED};
 
 /// The shadows' list, which every Odyssey material reads.
 pub const AREA_SHADOWS: Handle<ShaderBuffer> = uuid_handle!("3c8f1d27-94b6-4e0a-b5d3-6a2e7f90c41b");
@@ -108,7 +108,7 @@ const BOXY_FILL: f32 = 0.7;
 const FILL_GRID: usize = 16;
 
 /// A mesh's `MeshTag` with this bit set carries the model it is part of
-/// in the other bits (`scene::owner_tag`). A character's capsules and a
+/// in the other bits (`crate::spawn::owner_tag`). A character's capsules and a
 /// placeable's box cast no shadow on the meshes of their own model. A room
 /// mesh's tag is its room's index plus 1, without this bit.
 pub(crate) const OWNER_TAG: u32 = 1 << 31;
@@ -559,7 +559,7 @@ impl ShadowSettings {
     }
 
     /// What the frame draws. While the acceleration structures are traced
-    /// (`traced`, `ray_structures::RayQueries`), that is Ultra, also when
+    /// (`traced`, `crate::render_options::RayQueries`), that is Ultra, also when
     /// `KJK_RAYS=on` asks for Ultra over another setting. Otherwise Ultra
     /// draws as High does, on a card without ray queries or under MSAA.
     pub fn drawn(self, traced: bool) -> ShadowSettings {
@@ -778,9 +778,9 @@ fn tiles_wanted() -> (bool, bool) {
 /// the light kinds' trial instead: the rooms keep half of their baked
 /// light, so a light added by `KJK_FOUND_LIGHTS` shows how it shines. `8`
 /// is the fitted lights' trial with a bake of their light in the rooms'
-/// lightmaps (`fitted_lights::baked_area`). `None` when the variable is not
+/// lightmaps (`crate::light_mode::baked_area`). `None` when the variable is not
 /// set: the fitted lights' mode and the area being drawn decide
-/// (`fitted_lights::trial_of_area`).
+/// (`crate::light_mode::trial_of_area`).
 struct ShadowDebug(Option<u32>);
 
 impl Default for ShadowDebug {
@@ -1449,7 +1449,7 @@ fn place_boxes(
         Res<PlaceablePoseEpoch>,
         Res<crate::shadow_tiles::ShadowAtlasConfig>,
     ),
-    rays: Option<Res<crate::ray_structures::RayQueries>>,
+    rays: Option<Res<crate::render_options::RayQueries>>,
     (mut boxes, mut kept): (ResMut<Boxes>, ResMut<KeptPlan>),
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut planned_for: Local<Option<(usize, bool, ShadowSettings, u64, u64, u32)>>,
@@ -1718,7 +1718,7 @@ fn upload(
     area: Res<AreaLights>,
     (settings, rays): (
         Res<ShadowSettings>,
-        Option<Res<crate::ray_structures::RayQueries>>,
+        Option<Res<crate::render_options::RayQueries>>,
     ),
     cameras: Query<(&GlobalTransform, Option<&Frustum>), With<crate::scene::FlyCamera>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -1758,13 +1758,11 @@ fn upload(
         // Without `KJK_SHADOW_DEBUG`, the fitted lights' trial keeps half of
         // the baked light, and the fittings' own lights make up the rest.
         // `baked` is the same trial with the rooms' light baked, and `lamps`
-        // keeps none of it (`fitted_lights::trial_of_area`).
+        // keeps none of it (`crate::light_mode::trial_of_area`).
         debug: debug.0.unwrap_or_else(|| {
             scene
                 .as_ref()
-                .map_or(crate::fitted_lights::Mode::Off, |scene| {
-                    scene.0.lighting_mode
-                })
+                .map_or(crate::light_mode::Mode::Off, |scene| scene.0.lighting_mode)
                 .trial()
         }),
         low: u32::from(settings.low()),

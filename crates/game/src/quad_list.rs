@@ -5,7 +5,8 @@
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 
-use crate::material::{OdysseyMaterial, PARTICLE_BYTES};
+use crate::lights::PARTICLE_BYTES;
+use crate::material::OdysseyMaterial;
 use crate::model_fx::SprayAssets;
 
 const FIRST_QUADS: usize = 16;

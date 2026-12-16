@@ -1306,7 +1306,7 @@ pub(super) fn command_words(
             state.apply(Edit::Role(at, role));
         }
         ["light", "view", view, rest @ ..] => {
-            use kjk_game::fitted_lights::Mode;
+            use kjk_game::light_mode::Mode;
             let next_mode = match *view {
                 "game" => Mode::Off,
                 "live" => Mode::Live,
@@ -1493,7 +1493,7 @@ pub(super) fn command_words(
             if state.bake.as_ref() == Some(&kept) {
                 state.bake = state.setup.bakes.first().cloned();
                 if state.bake.is_none() {
-                    state.light_view = kjk_game::fitted_lights::Mode::Off;
+                    state.light_view = kjk_game::light_mode::Mode::Off;
                 }
             }
             state.say("Removed saved bake from project.");
@@ -1509,7 +1509,7 @@ pub(super) fn command_words(
             };
             state.say(format!("showing the bake {}", other.display()));
             state.bake = Some(other);
-            state.light_view = kjk_game::fitted_lights::Mode::Baked;
+            state.light_view = kjk_game::light_mode::Mode::Baked;
         }
         ["walk"] => {
             command(state, &["save"], cameras)?;

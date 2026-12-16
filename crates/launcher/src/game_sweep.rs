@@ -389,7 +389,7 @@ fn finish_render(
         )
     });
     // The child's folder holds only what was just taken from it.
-    if let Some(folder) = folder.filter(|folder| folder.starts_with(crate::runtime::runs())) {
+    if let Some(folder) = folder.filter(|folder| folder.starts_with(crate::run_files::runs())) {
         let _ = std::fs::remove_dir_all(folder);
     }
     let Some(status) = status else {
@@ -474,7 +474,7 @@ fn survey_module(
 
 /// `kjk sweep`.
 pub fn sweep(discovery: &Discovery, options: &Options) -> ExitCode {
-    let folder = match crate::runtime::create_run_folder() {
+    let folder = match crate::run_files::create_run_folder() {
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("cannot create the run folder: {error}");

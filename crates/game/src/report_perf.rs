@@ -7,7 +7,7 @@
 //! Every number comes from something the game already keeps: the console's
 //! vitals (`console::recent_frames`), the GPU load check's timestamps
 //! (`prepasses::LoadCheck`), wgpu's allocator, ReShade's add-on events
-//! (`reshade::effects_seen`), the pacer (`display::paced_rates`) and the
+//! (`reshade::effects_seen`), the pacer (`crate::display::paced_rates`) and the
 //! anti-aliasing in use (`temporal::Temporal`). They are read once, when F12
 //! is pressed, or when a report is made without F12. A frame that makes no
 //! report runs nothing here.
@@ -61,7 +61,7 @@ pub struct Facts {
     pub vsync: bool,
     pub frame_limit: Option<u32>,
     /// The most frames a second the pacer lets the game draw, in play and while resting
-    /// (`display::paced_rates`).
+    /// (`crate::display::paced_rates`).
     pub paced: (Option<u32>, Option<u32>),
     pub temporal: Option<Temporal>,
     pub prepasses: Option<PrepassFacts>,

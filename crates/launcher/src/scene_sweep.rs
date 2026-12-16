@@ -308,7 +308,7 @@ fn film(
     let shown_s = std::fs::read_to_string(child.join("transcript.txt"))
         .ok()
         .and_then(|transcript| shown_at(&transcript, scene));
-    if child.starts_with(crate::runtime::runs()) {
+    if child.starts_with(crate::run_files::runs()) {
         let _ = std::fs::remove_dir_all(&child);
     }
     if copied.is_ok() {
@@ -841,7 +841,7 @@ pub fn sweep(
         let hints = hints(game, module)?;
         let (anims, _) = crate::stage::anims(discovery);
         let installer = Installer::new(discovery, Game::Kotor1, Arc::new(anims))?;
-        let folder = crate::runtime::create_run_folder()
+        let folder = crate::run_files::create_run_folder()
             .map_err(|error| format!("the run folder: {error}"))?;
         eprintln!("run folder: {}", folder.display());
         let mut cards = Vec::new();
@@ -897,7 +897,7 @@ pub fn sweep(
                 cards.len(),
                 folder.join("index.html").display()
             );
-            crate::runtime::write_facts_in(&folder, json!({ "module": module, "scenes": cards }));
+            crate::run_files::write_facts_in(&folder, json!({ "module": module, "scenes": cards }));
             if films == cards.len() {
                 ExitCode::SUCCESS
             } else {

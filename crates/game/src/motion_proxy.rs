@@ -159,7 +159,9 @@ fn stand_in(
     let modern_water = lighting.is_some_and(|l| l.enhanced())
         && visual
             .as_deref()
-            .map_or_else(crate::material::modern_water_enabled, |v| v.modern_water);
+            .map_or_else(crate::render_options::modern_water_enabled, |v| {
+                v.modern_water
+            });
     if !prepasses.is_some_and(|prepasses| prepasses.motion) {
         for entity in &proxied {
             commands.entity(entity).remove::<Proxied>();

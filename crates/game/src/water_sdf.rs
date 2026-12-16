@@ -2,7 +2,7 @@
 //! startup-generated tileable 2D Worley/Voronoi cellular seafoam texture
 //! (`WATER_FOAM`).
 //!
-//! When a module scene loads (`scene::update_water_sdf`), `build_area_water_sdf`
+//! When a module scene loads (`crate::spawn::update_water_sdf`), `build_area_water_sdf`
 //! rasterizes the area's non-water room & obstacle geometry at the dominant
 //! opaque sea elevation into a `256×256` world-space `Rgba8Unorm` texture:
 //! - `R`: signed shoreline distance in `[-LAND_RANGE_M .. +MAX_SHORE_M]`
@@ -19,7 +19,6 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
 
-use crate::material;
 use crate::viewer::LoadedScene;
 
 pub const WATER_FOAM: Handle<Image> = uuid_handle!("8d5f1a32-4e9b-4c21-b7d3-6f9a2e1c4b05");
@@ -419,7 +418,9 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
             }
             let tex = mesh.texture.as_deref();
             let diffuse = diffuse_facts(scene, tex);
-            if material::water(diffuse).is_some() || !material::is_opaque_water(tex, diffuse) {
+            if crate::surface::water(diffuse).is_some()
+                || !crate::surface::is_opaque_water(tex, diffuse)
+            {
                 continue;
             }
             let node = frame * crate::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
@@ -512,9 +513,9 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
             }
             let tex = mesh.texture.as_deref();
             let diffuse = diffuse_facts(scene, tex);
-            if material::is_opaque_water(tex, diffuse)
-                || material::is_shore_water(tex, diffuse)
-                || material::water(diffuse).is_some()
+            if crate::surface::is_opaque_water(tex, diffuse)
+                || crate::surface::is_shore_water(tex, diffuse)
+                || crate::surface::water(diffuse).is_some()
             {
                 continue;
             }

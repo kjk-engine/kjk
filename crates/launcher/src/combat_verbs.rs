@@ -117,7 +117,7 @@ pub fn roster(discovery: &Discovery, game: &str, module: &str) -> ExitCode {
             "guards": guards, "versus": versus,
         }));
     }
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "combat roster", "game": game, "module": module, "creatures": rows,
     }));
     ExitCode::SUCCESS
@@ -199,7 +199,7 @@ pub fn bodies(discovery: &Discovery, game: &str) -> ExitCode {
         "combat bodies {game}: {} rows, {bulks} met by their model's box; under half drawn covered: {poor_before} with JA's box for all, {poor_after} now",
         rows.len()
     );
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "combat bodies", "game": game, "rows": facts,
     }));
     ExitCode::SUCCESS
@@ -423,7 +423,7 @@ pub fn fight(
         recording.ticks.len(),
         if same { "same" } else { "DIFFERENT" }
     );
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "combat fight", "game": game, "module": module, "arrive": arrive,
         "hostile": hostile, "allies": allies, "run": scripts,
         "seconds": seconds, "ticks": last.tick, "step_seconds": step_seconds,

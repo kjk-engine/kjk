@@ -27,8 +27,9 @@ use console::{DumpDue, DumpFacts};
 
 use crate::lifecycle::ModuleResolver;
 use crate::play::{Dressed, Redressed, Wear};
-use crate::scene::{ModelAssets, SceneContent, SceneRoot, Spawner};
+use crate::scene::{SceneContent, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
+use crate::spawn::{ModelAssets, Spawner};
 
 /// What the wardrobe dresses with.
 pub struct Setup {

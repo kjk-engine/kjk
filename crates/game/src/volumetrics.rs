@@ -41,8 +41,10 @@ use bevy::shader::ShaderDefVal;
 
 use crate::fitted_lights::GridLight;
 use crate::lifecycle_view::SceneCamera;
+use crate::passes::VolumetricsPass;
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
-use crate::ray_structures::{RayQueries, RayStructures};
+use crate::ray_structures::RayStructures;
+use crate::render_options::RayQueries;
 use crate::rolloff::LightingMode;
 use crate::scene::{BladeLights, SceneContent, SceneLights};
 
@@ -52,10 +54,6 @@ const MAX_DIST: f32 = 36.0;
 const LOCAL_DENSITY: f32 = 0.0065;
 const SUN_DENSITY: f32 = 0.009;
 const UNIFORM_BYTES: usize = 1648;
-
-/// System set grouping `volumetrics::pass` between `MainPass` and `EarlyPostProcess`.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct VolumetricsPass;
 
 /// Marks a single-sample linear HDR scene camera eligible for volumetric scattering.
 #[derive(Component, ExtractComponent, Clone, Copy)]
@@ -482,7 +480,7 @@ fn prepare(
     let debug = debug_mode() != 0;
     for (entity, view) in &views {
         if pipeline.march_rt_id.is_none()
-            && crate::ray_structures::available()
+            && crate::render_options::available()
             && crate::rolloff::enhanced_in_shaders()
         {
             let rt_layout = BindGroupLayoutDescriptor::new(
@@ -818,7 +816,7 @@ fn pass(
     structures: Option<Res<RayStructures>>,
     view_uniforms: Res<ViewUniforms>,
     frame: Res<FrameCount>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -827,7 +825,7 @@ fn pass(
     mut ctx: RenderContext,
 ) {
     let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
-    if crate::material::overdraw_debug() != 0 {
+    if crate::render_options::overdraw_debug() != 0 {
         return;
     }
     let march_rt_render = id.march_rt.and_then(|rid| compiled.render(&cache, rid));

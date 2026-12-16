@@ -309,7 +309,7 @@ pub fn lag(
         }));
     }
     outln!("  {}", if pass { "passed" } else { "FAILED" });
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "combat lag", "game": game, "module": module, "runner": runner_tag,
         "results": results, "pass": pass,
     }));

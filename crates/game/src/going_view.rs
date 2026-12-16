@@ -32,9 +32,10 @@ use sim::module::ObjectKind;
 
 use crate::cast::BodyRoots;
 use crate::made::Made;
-use crate::material::{OdysseyMaterial, Surface};
+use crate::material::OdysseyMaterial;
 use crate::scene::{SceneContent, SceneModel};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
+use crate::surface::Surface;
 
 /// How long a dead body lies drawn once the sim has taken it (sim ms), and
 /// how long it then fades.

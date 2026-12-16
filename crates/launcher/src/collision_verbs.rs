@@ -520,7 +520,7 @@ pub fn build(discovery: &Discovery, game: &str, module: &str, clip: ClipChoice) 
 
 /// Writes `facts` to `facts.json` in a new run folder, and says where.
 pub fn write_facts(facts: serde_json::Value) -> Option<std::path::PathBuf> {
-    let folder = match crate::runtime::create_run_folder() {
+    let folder = match crate::run_files::create_run_folder() {
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("cannot create the run folder: {error}");

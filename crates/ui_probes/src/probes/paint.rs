@@ -98,7 +98,7 @@ impl Textures for Fake {
     }
 
     fn font(&mut self, _: Source, name: &str) -> Option<(TextureId, Arc<Font>)> {
-        // The floating words' own font too (`screens::floaty`).
+        // The floating words' own font too (`kjk_game::screens::floaty`).
         (matches!(name, "grid" | "fnt_d16x16") || self.fonts.contains(name))
             .then(|| (TextureId(99), self.font.clone()))
     }

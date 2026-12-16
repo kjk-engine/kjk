@@ -245,7 +245,7 @@ impl Plugin for FogBeamsPlugin {
             .add_systems(
                 Update,
                 make_maps
-                    .after(crate::scene::spawn_scene)
+                    .after(crate::spawn::spawn_scene)
                     .after(crate::atmosphere::AtmosphereSpawned)
                     .run_if(crate::atmosphere::weather_on),
             );
@@ -308,9 +308,16 @@ fn scene_sun(scene: &LoadedScene) -> Option<Vec3> {
         .filter(|way| way.length_squared() > 0.5)
 }
 
+/// The beam maps' builder, run while an area loads, after the fitted
+/// lights' (`area_builds`).
+pub const AREA_BUILDER: crate::area_builds::AreaBuilder = crate::area_builds::AreaBuilder {
+    name: "fog beams",
+    build: |scene, _| Some(prebuild(scene)?),
+};
+
 /// Draws the beam maps of a loaded area on the loader thread, when its look
 /// file has a fog grid and its fitted lights were made there too
-/// (`viewer::LoadedScene::beams`). The main thread then only uploads them
+/// (`area_builds`). The main thread then only uploads them
 /// (`make_maps`).
 pub fn prebuild(scene: &LoadedScene) -> Option<std::sync::Arc<Built>> {
     if switched_off() || crate::fog_grid::switched_off() {
@@ -318,7 +325,7 @@ pub fn prebuild(scene: &LoadedScene) -> Option<std::sync::Arc<Built>> {
     }
     let look = scene.look.as_deref()?;
     let tuning = crate::look_file::Look::area(Some(look))?.fog_grid.clone()?;
-    let fitted = &scene.fitted_lights.as_ref()?.placed;
+    let fitted = &scene.builds.get::<crate::fitted_lights::Prebuilt>()?.placed;
     let marks = parse_marks(&look.table);
     let built = build(scene, fitted, &marks, &tuning);
     Some(std::sync::Arc::new(built))
@@ -329,7 +336,7 @@ fn build(
     scene: &LoadedScene,
     fitted: &[crate::fitted_lights::GridLight],
     marks: &[BeamMark],
-    tuning: &crate::fog_grid::FogGridLook,
+    tuning: &crate::look_file::FogGridLook,
 ) -> Built {
     let started = std::time::Instant::now();
     let sun = scene_sun(scene);
@@ -574,11 +581,11 @@ fn make_maps(
     }
     let built = match scene
         .0
-        .beams
-        .as_ref()
+        .builds
+        .shared::<Built>()
         .filter(|built| built.key == made_for.1)
     {
-        Some(built) => std::sync::Arc::clone(built),
+        Some(built) => built,
         None => std::sync::Arc::new(build(&scene.0, &fitted.0, &marks.1, &tuning)),
     };
     let image = if built.faces.is_empty() {

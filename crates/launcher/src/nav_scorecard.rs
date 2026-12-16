@@ -262,7 +262,7 @@ pub fn moves(discovery: &Discovery, game: &str, filter: &[String]) -> ExitCode {
         total_force,
         total_jump
     );
-    crate::runtime::write_facts(json!({
+    crate::run_files::write_facts(json!({
         "game": game,
         "modules": rows,
         "move_call_sites": total_move,

@@ -81,8 +81,9 @@ use vfs::Game;
 use vfs::resolver::Resolver;
 
 use crate::lifecycle::Installer;
-use crate::scene::{LiveBlades, ModelAssets, SceneContent, SceneRoot, Spawner};
+use crate::scene::{LiveBlades, SceneContent, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
+use crate::spawn::{ModelAssets, Spawner};
 use crate::viewer::{self, BladeSpec, CreatureLoad, CreatureView, LoadedScene, Placed};
 use crate::weapons::{self, Armed, Arms, Sabers};
 
@@ -711,7 +712,7 @@ impl Made {
         (assets, commands, animated): (
             &mut ModelAssets,
             &mut Commands,
-            &mut crate::scene::AnimatedMaterials,
+            &mut crate::spawn::AnimatedMaterials,
         ),
     ) -> (Entity, Range<usize>) {
         let first = scene.models.len();
@@ -761,7 +762,7 @@ impl Made {
             &mut LiveBlades,
             &mut ModelAssets,
             &mut Commands,
-            &mut crate::scene::AnimatedMaterials,
+            &mut crate::spawn::AnimatedMaterials,
         ),
     ) -> (Entity, Range<usize>) {
         self.notes.append(&mut ready.notes);
@@ -812,7 +813,7 @@ pub fn track(
     mut assets: ModelAssets,
     mut commands: Commands,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
-    (mut domes, mut animated): (ResMut<MineDomes>, ResMut<crate::scene::AnimatedMaterials>),
+    (mut domes, mut animated): (ResMut<MineDomes>, ResMut<crate::spawn::AnimatedMaterials>),
     (settings, talk): (
         Option<Res<crate::settings::Settings>>,
         Res<crate::headgear::TalkHides>,
@@ -1069,7 +1070,7 @@ fn spawned(
         &mut LiveBlades,
         &mut ModelAssets,
         &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
+        &mut crate::spawn::AnimatedMaterials,
     ),
 ) -> (CreatureView, [Option<Armed>; 2], Entity, Range<usize>) {
     let Ready {
@@ -1237,7 +1238,7 @@ fn track_disguises(
         &mut LiveBlades,
         &mut ModelAssets,
         &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
+        &mut crate::spawn::AnimatedMaterials,
     ),
 ) {
     // The alignment each creature's own body was dressed for.
@@ -1424,7 +1425,7 @@ fn track_props(
     (assets, commands, animated, transforms): (
         &mut ModelAssets,
         &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
+        &mut crate::spawn::AnimatedMaterials,
         &mut Query<&mut Transform>,
     ),
 ) {
@@ -1600,7 +1601,7 @@ fn track_mines(
     (assets, commands, animated): (
         &mut ModelAssets,
         &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
+        &mut crate::spawn::AnimatedMaterials,
     ),
     domes: &mut MineDomes,
 ) {
@@ -1753,7 +1754,7 @@ fn track_floor(
     (assets, commands, animated): (
         &mut ModelAssets,
         &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
+        &mut crate::spawn::AnimatedMaterials,
     ),
 ) {
     let goods = &snapshot.goods;

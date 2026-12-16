@@ -1,7 +1,7 @@
 //! Baked light for a room's meshes without a lightmap, in an area drawn
 //! with its bake (`LoadedScene::baked`, the options' Enhanced Lightmaps).
 //!
-//! Such a mesh (`material::Lighting::room_flat`) is static, so the shader
+//! Such a mesh (`crate::lights::Lighting::room_flat`) is static, so the shader
 //! gives it no ambient light, and the trial takes the game's lamps that lit
 //! it away. Only its own self-illumination was left. The Refugee Landing
 //! Pad (301nara) fills the hole in its floor under the Ebon Hawk with one,

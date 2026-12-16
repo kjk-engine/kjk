@@ -223,7 +223,7 @@ fn view_of(
 /// quads are in view. Each quad's corners are placed by `to_world` and
 /// counted with `emitter_view::covered`.
 fn list_pixels(list: &[u8], to_world: Mat4, clip_from_world: Mat4, size: Vec2) -> (f64, usize) {
-    let vertices = list.as_chunks::<{ crate::material::PARTICLE_BYTES }>().0;
+    let vertices = list.as_chunks::<{ crate::lights::PARTICLE_BYTES }>().0;
     let (mut quads, mut pixels) = (0usize, 0.0f64);
     for quad in vertices.as_chunks::<4>().0 {
         // Unused trailing slots past the live particle count are zeroed;
@@ -256,7 +256,7 @@ fn particle_list<'a>(
     materials
         .get(&material.0)
         .filter(|made| {
-            made.particles.id() != crate::material::NO_PARTICLES.id() && !made.listed_quads
+            made.particles.id() != crate::lights::NO_PARTICLES.id() && !made.listed_quads
         })
         .and_then(|made| buffers.get(&made.particles))
         .and_then(crate::shader_data::bytes)
@@ -860,7 +860,7 @@ fn hold_back(
 ) {
     let (extracted, camera, target, msaa, resolution) = view.into_inner();
     held.frame = None;
-    if crate::material::overdraw_debug() != 0 {
+    if crate::render_options::overdraw_debug() != 0 {
         return;
     }
     let Some(phase) = phases.get_mut(&extracted.retained_view_entity) else {

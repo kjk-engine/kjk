@@ -99,9 +99,10 @@ use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::material::OdysseyMaterial;
 use crate::model_fx;
-use crate::scene::{ModelAssets, SceneContent, SceneModel, SceneRoot, Spawner};
+use crate::scene::{SceneContent, SceneModel, SceneRoot};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
+use crate::spawn::{ModelAssets, Spawner};
 use asset_odyssey::sound::Group;
 
 #[cfg(feature = "probes")]
@@ -2199,9 +2200,9 @@ fn draw(
     // light the rooms' baked surfaces take.
     let kind = |ambient_only: bool, dynamic_type: u32| {
         if enhanced {
-            crate::material::fight_kind(ambient_only)
+            crate::lights::fight_kind(ambient_only)
         } else {
-            crate::material::lamp_kind(ambient_only, dynamic_type)
+            crate::lights::lamp_kind(ambient_only, dynamic_type)
         }
     };
     let lamps: Vec<Lamp> = view
@@ -2225,7 +2226,7 @@ fn draw(
         .into_iter()
         .map(|index| &view.live[index])
         .collect();
-    let lit: Vec<crate::material::GpuLight> = {
+    let lit: Vec<crate::lights::GpuLight> = {
         let transforms = posing.p0();
         lights
             .iter()
@@ -2237,7 +2238,7 @@ fn draw(
                     let local = crate::scene::to_mat4(&ir.nodes[light.node].world)
                         .transform_point3(Vec3::ZERO);
                     let position = crate::scene::game_to_bevy() * root.transform_point(local);
-                    crate::material::GpuLight {
+                    crate::lights::GpuLight {
                         position_radius: position.extend(light.radius),
                         color_multiplier: Vec3::from_array(light.color).extend(light.multiplier),
                         kind: kind(light.ambient_only, light.dynamic_type),
@@ -2499,7 +2500,7 @@ impl Shell {
 
     /// What its front faces' and its back faces' alpha are multiplied by
     /// with the camera `distance` metres from its centre
-    /// (`material::GpuAnimated::sides`).
+    /// (`crate::material::GpuAnimated::sides`).
     fn sides(self, distance: f32) -> (f32, f32) {
         let t = ((self.radius + SHELL_FADE_M - distance) / SHELL_FADE_M).clamp(0.0, 1.0);
         let inside = t * t * (3.0 - 2.0 * t);
@@ -2624,8 +2625,8 @@ fn lit_copies(lamps: &[Lamp]) -> Vec<usize> {
 
 /// A visual's glow (`fx_model::Spawned::glow`: its colour and how much of
 /// it there is) at `at` (Bevy's space) as a fight's light (`GLOW_*`).
-fn glow_light(at: Vec3, colour: Vec3, weight: f32) -> crate::material::GpuLight {
-    use crate::material::{GpuLight, fight_kind};
+fn glow_light(at: Vec3, colour: Vec3, weight: f32) -> crate::lights::GpuLight {
+    use crate::lights::{GpuLight, fight_kind};
     let share = (weight / GLOW_FULL).min(1.0);
     GpuLight {
         position_radius: at.extend(GLOW_RADIUS),

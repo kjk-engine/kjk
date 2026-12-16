@@ -4586,7 +4586,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         };
     match go() {
         Ok((facts, lines, (trace, moves, scenes), (earlier, recording), all_met)) => {
-            if let Some(folder) = crate::runtime::write_facts(facts) {
+            if let Some(folder) = crate::run_files::write_facts(facts) {
                 let mut body = lines.join("\n");
                 body.push('\n');
                 for (name, bytes) in [

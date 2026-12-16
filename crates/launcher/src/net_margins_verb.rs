@@ -301,7 +301,7 @@ pub fn margins(seconds: u64, rtts: &[u64], only: Option<&str>) -> ExitCode {
             "exact": row.report.exact(),
         }));
     }
-    crate::runtime::write_facts(json!({ "verb": "net margins", "sessions": facts }));
+    crate::run_files::write_facts(json!({ "verb": "net margins", "sessions": facts }));
     let inexact = rows.iter().filter(|row| !row.report.exact()).count();
     if inexact == 0 {
         ExitCode::SUCCESS

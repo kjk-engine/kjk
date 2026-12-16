@@ -51,9 +51,10 @@ use crate::fx_model::{self, Drawing, Model, Spawned, Spawning, animate, node_mat
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
-use crate::scene::{ModelAssets, SceneContent, SceneRoot, Spawner, game_to_bevy};
+use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
+use crate::spawn::{ModelAssets, Spawner};
 use crate::viewer;
 
 /// The rig node the camera stands at.

@@ -28,7 +28,8 @@ use sim::combat::sheet::damage_types;
 use sim::combat::{Delivery, Sheet};
 
 use crate::blaster_view::{BlasterShots, Pulse};
-use crate::material::{GpuLight, OdysseyMaterial, fight_kind};
+use crate::lights::{GpuLight, fight_kind};
+use crate::material::OdysseyMaterial;
 use crate::ragdolls::Doll;
 use crate::sever_fx::{
     CLIP_BLADE_FLESH, CLIP_SABER_FLESH, CLIP_SABER_METAL, DismemberPunch, DroidSparker,
@@ -1223,9 +1224,9 @@ pub fn apply(
             }
             let is_opaque_body = matches!(
                 odyssey_mat.surface,
-                crate::material::Surface::Opaque
-                    | crate::material::Surface::OpaqueEnvMasked
-                    | crate::material::Surface::Cutout
+                crate::surface::Surface::Opaque
+                    | crate::surface::Surface::OpaqueEnvMasked
+                    | crate::surface::Surface::Cutout
             );
             let base_mat_for_cap = (shared_cap_mat.is_none()
                 || (is_saber && shared_collar_mat.is_none()))

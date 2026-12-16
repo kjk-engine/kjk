@@ -1507,7 +1507,7 @@ pub fn saber_moves(discovery: &Discovery) -> ExitCode {
     for check in &failed {
         outln!("  FAIL {}: {}", check.name, check.seen);
     }
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "combat saber", "anims": note, "rig": rig.is_some(),
         "checks": report.checks.iter().map(|check| serde_json::json!({
             "name": check.name, "pass": check.pass, "seen": check.seen,

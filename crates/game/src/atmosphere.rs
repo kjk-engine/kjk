@@ -12,10 +12,12 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::lifecycle_view::SceneCamera;
+use crate::lights::{AreaLight, Lighting};
 use crate::look_file::LightCone;
-use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
+use crate::material::OdysseyMaterial;
 use crate::rain_fall::{RainMaterial, RainSetup};
 use crate::scene::{SceneContent, SceneEntity, game_to_bevy};
+use crate::surface::Surface;
 
 #[derive(Component)]
 struct AtmosphereEntity;
@@ -647,7 +649,7 @@ fn follow_weather_wanted(scene: Res<SceneContent>, mut wanted: ResMut<WeatherWan
     }
 }
 
-/// Where `WeatherWanted` follows a new area: after `scene::spawn_scene`,
+/// Where `WeatherWanted` follows a new area: after `crate::spawn::spawn_scene`,
 /// before the weather's `Update` systems.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WeatherFollowed;
@@ -699,7 +701,7 @@ impl Plugin for WeatherAndFogPlugin {
             .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
                 WeatherWanted,
             >::default())
-            .configure_sets(Update, WeatherFollowed.after(crate::scene::spawn_scene))
+            .configure_sets(Update, WeatherFollowed.after(crate::spawn::spawn_scene))
             .add_systems(
                 Update,
                 follow_weather_wanted

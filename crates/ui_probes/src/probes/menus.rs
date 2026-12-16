@@ -729,7 +729,7 @@ fn ctrl_click(at: [f32; 2]) -> UiInput {
 }
 
 /// The save screens' characters, bookmarks, renames and select mode with
-/// the mouse and the keys (`screens::save_groups`):
+/// the mouse and the keys (`kjk_game::screens::save_groups`):
 /// - on the main menu the list shows the saves of the latest save's
 ///   character, and in play the saves of the character played, also when it
 ///   has none yet;
@@ -1169,7 +1169,7 @@ pub(super) fn hint_colour() -> Vec<Check> {
     )]
 }
 
-/// The save screens' party boxes and bumpers (`screens::save_groups`):
+/// The save screens' party boxes and bumpers (`kjk_game::screens::save_groups`):
 /// - the three boxes under the save's picture show the portraits of the
 ///   save's party, the leader's in `LBL_PM1`, and a box with no member
 ///   stays empty and is not hidden;
@@ -1298,7 +1298,7 @@ pub(super) fn save_party() -> Vec<Check> {
     )]
 }
 
-/// The save screens with a pad (`screens::save_groups`):
+/// The save screens with a pad (`kjk_game::screens::save_groups`):
 /// - the row of buttons is left out, and the list keeps its whole height;
 /// - the row the pad's cursor is on shows as focused while the list has
 ///   the focus;
@@ -1552,7 +1552,7 @@ pub(super) fn save_cheats() -> Vec<Check> {
 }
 
 /// The bumpers switch the menu bar's tabs with the click that a press on
-/// the bar's tab makes (`screens::tabs::key`).
+/// the bar's tab makes (`kjk_game::screens::tabs::key`).
 pub(super) fn bar_bumper_click() -> Vec<Check> {
     let mut out = Vec::new();
     let taken = crate::screens::tabs::key(Key::NextTab, "inventory", &mut out);
@@ -1570,7 +1570,7 @@ pub(super) fn bar_bumper_click() -> Vec<Check> {
 
 /// A save is chosen as the cursor comes to it, so a pad's A on it loads.
 /// The pad's X bookmarks the save, and never loads it
-/// (`screens::save_groups`).
+/// (`kjk_game::screens::save_groups`).
 pub(super) fn pad_saves() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
@@ -3074,7 +3074,7 @@ pub(super) fn options() -> Vec<Check> {
 }
 
 /// The sound sliders step by a twentieth. The graphics menu
-/// (`screens::graphics`) has its three tabs, which the bumpers change too,
+/// (`kjk_game::screens::graphics`) has its three tabs, which the bumpers change too,
 /// with the rows of each. The anti-aliasing is two rows: each value of
 /// `display.msaa` is one method and one upscaling tier, and back again. A
 /// step of the method passes the methods this machine does not offer and
@@ -3656,7 +3656,7 @@ fn graphics_narrow_layout() -> Gui {
 }
 
 /// The flow of the graphics menu during play, as decided on 6 December
-/// 2026 (`screens::graphics`), on a 1920 by 1080 window:
+/// 2026 (`kjk_game::screens::graphics`), on a 1920 by 1080 window:
 /// - Graphics on the options page opens the datapad with its move: the
 ///   options page fades out over it, it slides in and its screen powers on.
 /// - Fullscreen shows the page at once, and Graphics then opens the page
@@ -4958,7 +4958,7 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
 }
 
 /// The rows of an item list made seven ninths as tall as the layout gives
-/// them (`screens::fit_item_rows`). The
+/// them (`kjk_game::screens::fit_item_rows`). The
 /// list may stand inside another control. A KOTOR 1 item row (`ProtoItem`)
 /// keeps its height, and so does a list that is not named.
 pub(super) fn item_rows_shorter() -> Vec<Check> {
@@ -6000,7 +6000,7 @@ pub(super) fn saber_options() -> Vec<Check> {
     vec![saber]
 }
 
-/// A page built as a list (`screens::options::sample_list`) with one row of
+/// A page built as a list (`kjk_game::screens::options::sample_list`) with one row of
 /// each kind. A check box row named by KOTOR 2's talk table has its box. A
 /// stepped row named by the talk table shows its value at its right end and
 /// has no box. A row that opens a page has no box. Activating the stepped

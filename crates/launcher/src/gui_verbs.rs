@@ -29,7 +29,7 @@ pub fn probes() -> ExitCode {
 }
 
 fn output(game: Game, out: Option<PathBuf>) -> Result<PathBuf, String> {
-    let folder = out.unwrap_or_else(|| crate::runtime::artifacts().join("gui").join(game.key()));
+    let folder = out.unwrap_or_else(|| crate::run_files::artifacts().join("gui").join(game.key()));
     std::fs::create_dir_all(&folder).map_err(|error| ui::catalogue::why(&folder, error))?;
     Ok(folder)
 }
@@ -55,7 +55,7 @@ pub fn render(
         let game = Game::from_key(game).ok_or(format!("{game}: use k1 or tsl"))?;
         let mut assets = GuiAssets::open(discovery, game)?;
         let (list, refusals) = if skinned {
-            assets = crate::runtime::skinned(assets, discovery)?;
+            assets = kjk_game::screens::skinned(assets, discovery)?;
             let (gui, source) = assets.screen_layout(name)?;
             outln!("{name}: {source:?}");
             let mut list = DrawList::default();

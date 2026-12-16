@@ -122,7 +122,7 @@ fn room_glow(scene: &LoadedScene, floor: Option<(usize, bevy::math::Vec3)>) -> O
                 .to_array(),
         );
     }
-    use crate::fitted_lights::Mode;
+    use crate::light_mode::Mode;
     let kept = match scene.lighting_mode {
         Mode::Off => 1.0,
         Mode::Baked => BAKED_GAIN,
@@ -901,7 +901,7 @@ pub fn add(
 ) -> (Vec<Option<usize>>, Vec<String>) {
     let mut indices = Vec::new();
     let mut notes = Vec::new();
-    let under_bake = scene.lighting_mode == crate::fitted_lights::Mode::Baked;
+    let under_bake = scene.lighting_mode == crate::light_mode::Mode::Baked;
     let bakes = if under_bake && !props.is_empty() {
         baked_props(bake_sources)
     } else {

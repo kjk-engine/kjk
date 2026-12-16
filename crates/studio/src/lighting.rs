@@ -451,7 +451,7 @@ pub(crate) fn play_lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
 }
 
 pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
-    use kjk_game::fitted_lights::Mode;
+    use kjk_game::light_mode::Mode;
     ui.menu_button("Lighting", |ui| {
         // Whether this mod adds to or replaces the level's built-in lights (D23).
         if state.editor.project.map.is_none() {

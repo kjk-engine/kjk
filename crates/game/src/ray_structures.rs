@@ -69,7 +69,7 @@
 //! numbers buffer at binding 18 (`material`).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use bevy::mesh::skinning::SkinnedMesh;
@@ -95,15 +95,9 @@ use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::{Extract, ExtractSchedule, MainWorld, RenderApp, RenderStartup};
 
 use crate::material::OdysseyMaterial;
+use crate::render_options::{RayQueries, asked};
 use crate::shadow_tiles::{ModelMeshes, RayPlaced, Ready};
 use crate::skin_once::{self, SkinOnce};
-
-/// The features a card without ray queries lacks. `KJK_RAYS=off` takes
-/// them away from the render device as it is made.
-pub const RAY_FEATURES: WgpuFeatures = WgpuFeatures::EXPERIMENTAL_RAY_QUERY
-    .union(WgpuFeatures::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)
-    .union(WgpuFeatures::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS)
-    .union(WgpuFeatures::ACCELERATION_STRUCTURE_BINDING_ARRAY);
 
 /// The most instances the top-level structure holds. A mesh past them is
 /// left out, and the dump counts it (`dropped`). The structure is made
@@ -203,69 +197,6 @@ const DOOR_MASK: u8 = 8;
 /// character-only rays (such as baked-room fitted light shadows) skip
 /// placeables and doors in hardware BVH traversal.
 const CHAR_MASK: u8 = 16;
-
-/// What `KJK_RAYS` asks for: Some(true) for `on`, Some(false) for `off`,
-/// and None when it is unset.
-pub fn asked() -> Option<bool> {
-    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    *ASKED.get_or_init(|| match std::env::var("KJK_RAYS").as_deref() {
-        Ok("on") => Some(true),
-        Ok("off") => Some(false),
-        _ => None,
-    })
-}
-
-/// Whether the structures can be built this run. It is set when the
-/// plugins finish (`RayStructuresPlugin::finish`). The material's static
-/// functions read it, as they cannot read a resource.
-static AVAILABLE: AtomicBool = AtomicBool::new(false);
-
-/// Whether ray-traced acceleration structures are actively traced this frame
-/// (`RayQueries::traced`). Material specialization reads it alongside `available()`.
-static TRACED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
-
-/// Whether the structures can be built this run (`RayQueries::available`).
-/// The Odyssey material's layout then has the top-level structure, and a
-/// build can read Bevy's buffers.
-pub fn available() -> bool {
-    AVAILABLE.load(Ordering::Relaxed)
-}
-
-/// Whether ray-traced structures are actively traced (`RayQueries::traced`).
-pub fn traced_in_shaders() -> bool {
-    TRACED_IN_SHADERS.load(Ordering::Relaxed)
-}
-
-/// Records whether ray-traced structures are actively traced for material
-/// key specialization.
-pub fn set_traced_in_shaders(traced: bool) {
-    TRACED_IN_SHADERS.store(traced, Ordering::Relaxed);
-}
-
-/// Whether the card offers ray queries, whether the structures can be
-/// built, and whether they are built and traced this frame. It is in the
-/// main world and the render world. The first two are set when the plugins
-/// finish, after Bevy has made the render device. `traced` is chosen each
-/// frame in the main world (`choose`) and copied to the render world.
-#[derive(Resource, Clone, Copy, Debug, Default)]
-pub struct RayQueries {
-    /// The render device has `WgpuFeatures::EXPERIMENTAL_RAY_QUERY`.
-    pub offered: bool,
-    /// The card offers ray queries and `KJK_RAYS` is not `off`. The options
-    /// then offer Shadows at Ultra.
-    pub available: bool,
-    /// The structures are built and traced this frame. They are available,
-    /// Shadows is at Ultra or `KJK_RAYS=on` asks for it, and the
-    /// anti-aliasing is TAA or DLSS.
-    pub traced: bool,
-    /// The scene cameras are currently held on the warm-up layer while
-    /// pipelines compile (`lifecycle_view::SceneHold`). Structures are kept
-    /// empty without rebuilding BLAS/TLAS until the hold lifts.
-    pub held: bool,
-    /// The backend is Metal. A merged structure's matrices are then written
-    /// as Metal reads them (`matrix_bytes`).
-    pub metal: bool,
-}
 
 /// On a door's model root. Its meshes get structures as a placeable's do.
 #[derive(Component, Clone, Copy, Debug)]
@@ -503,7 +434,7 @@ impl Plugin for RayStructuresPlugin {
             held: false,
             metal,
         };
-        AVAILABLE.store(queries.available, Ordering::Relaxed);
+        crate::render_options::set_available(queries.available);
         info!(
             offered = queries.offered,
             metal,
@@ -575,7 +506,7 @@ fn choose(
     let ultra = *settings == crate::shadows::ShadowSettings::Ultra || asked() == Some(true);
     let blended = temporal.is_some_and(|temporal| temporal.used.temporal());
     let traced = queries.available && ultra && blended;
-    TRACED_IN_SHADERS.store(traced, Ordering::Relaxed);
+    crate::render_options::set_traced_in_shaders(traced);
     if queries.traced != traced {
         info!(traced, "ray-traced shadows");
         queries.traced = traced;

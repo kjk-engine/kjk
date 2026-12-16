@@ -603,7 +603,7 @@ fn apply(
         let mut camera = commands.entity(entity);
         // A camera may be gone by the time this is applied. The menu's
         // camera is, in the frame a session's scene camera takes its place
-        // (`scene::replace_camera`).
+        // (`crate::spawn::replace_camera`).
         if hdr != has_hdr {
             if hdr {
                 camera.try_insert(Hdr);

@@ -1309,7 +1309,7 @@ fn step(
     }
     let ui = &mut *ui;
     if let Some(target) = switch.captured.take() {
-        crate::runtime::set_campaign(ui, target);
+        crate::screens::set_campaign(ui, target);
         switch.active = Some(Transition::for_campaign(target));
     } else if let Some(active) = &mut switch.active {
         // Clamp dt so first-switch texture/mipmap upload cannot eat the whole
@@ -1397,7 +1397,7 @@ fn step(
                     switch.waiting = None;
                     switch.captured = None;
                     switch.active = None;
-                    crate::runtime::set_campaign(ui, campaign);
+                    crate::screens::set_campaign(ui, campaign);
                 }
             }
             other => intents.0.push(other),
@@ -2020,7 +2020,7 @@ fn sync_switch(
     if let Some(target) = switch.waiting {
         if drawn.camera.is_none() {
             switch.waiting = None;
-            crate::runtime::set_campaign(&mut ui, target);
+            crate::screens::set_campaign(&mut ui, target);
         } else if scenes.main_menu_ready(target) {
             switch.waiting = None;
             switch.captured = Some(target);
@@ -2074,7 +2074,7 @@ fn sync_campaign_mod_inputs(
 fn rest_screens(
     mut drawn: ResMut<Drawn>,
     mut cameras: Query<&mut Camera, (With<ScreensCamera>, Without<UiCamera>)>,
-    warmup: Option<Res<crate::warmup::Warmup>>,
+    warmup: Option<Res<crate::pipelines::WarmingUp>>,
 ) {
     let draws = drawn.fresh > 0 || drawn.live || warmup.is_some();
     drawn.fresh = drawn.fresh.saturating_sub(1);

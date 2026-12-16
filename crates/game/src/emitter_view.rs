@@ -16,8 +16,10 @@ use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::prelude::*;
 
-use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
+use crate::lights::{AreaLight, Lighting};
+use crate::material::OdysseyMaterial;
 use crate::scene_fx::Batch;
+use crate::surface::Surface;
 
 /// One emitter being drawn: its kind, its numbers now, its particles and
 /// the mesh they go into.

@@ -144,7 +144,7 @@ pub fn brawls(discovery: &Discovery, game: &str, only: &[String], seconds: u64) 
             })
         })
         .collect();
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "combat brawls", "game": game, "seconds": seconds,
         "scenarios": rows,
         "refused": refused.iter().map(|(m, e)| serde_json::json!([m, e])).collect::<Vec<_>>(),

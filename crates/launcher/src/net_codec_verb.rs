@@ -130,7 +130,7 @@ pub fn codec(discovery: &vfs::Discovery) -> ExitCode {
         failed += report_mutations(name, mutations);
     }
 
-    crate::runtime::write_facts(serde_json::json!({
+    crate::run_files::write_facts(serde_json::json!({
         "verb": "net codec",
         "back": BACK,
         "synthetic": synthetic.0.iter().map(|probe| serde_json::json!({

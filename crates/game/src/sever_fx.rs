@@ -20,10 +20,11 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use ragdoll::Material as DollMaterial;
 
 use crate::lifecycle_view::SceneCamera;
-use crate::material::{OdysseyMaterial, Surface};
+use crate::material::OdysseyMaterial;
 use crate::scene::{SceneEntity, game_to_bevy};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use crate::sound::{Added, Cue, Cues};
+use crate::surface::Surface;
 
 /// Maximum simultaneous ballistic sparks and floor embers in the pooled mesh.
 const MAX_SPARKS: usize = 1024;
@@ -1150,7 +1151,7 @@ pub fn step_and_draw(
                 None,
                 None,
                 Surface::Lighten,
-                &crate::material::Lighting {
+                &crate::lights::Lighting {
                     self_illum: [0.0; 3],
                     ambient: [1.0; 3],
                     diffuse: [1.0; 3],
@@ -1160,7 +1161,7 @@ pub fn step_and_draw(
                     room_flat: false,
                     fogged: false,
                 },
-                &crate::material::AreaLight::ambient([1.0; 3]),
+                &crate::lights::AreaLight::ambient([1.0; 3]),
             )
             .glowing(2.5)
             .no_soft_fade();

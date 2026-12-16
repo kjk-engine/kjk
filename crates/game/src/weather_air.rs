@@ -247,34 +247,6 @@ fn colour_curve(table: &toml_edit::Table, key: &str) -> Option<Curve<Vec3>> {
     })
 }
 
-/// The fog an area's surfaces are made with: the area file's `fog`, under
-/// the look file's `fog_*` values (`viewer::LoadedScene::area_light`).
-pub fn look_fog(
-    mut fog: Option<crate::material::Fog>,
-    look: Option<&crate::look_file::AreaLook>,
-) -> Option<crate::material::Fog> {
-    if let Some(look) = look
-        && (look.fog_color.is_some() || look.fog_near.is_some() || look.fog_far.is_some())
-    {
-        let mut f = fog.unwrap_or(crate::material::Fog {
-            color: [0.06, 0.08, 0.09],
-            near: 25.0,
-            far: 200.0,
-        });
-        if let Some(c) = look.fog_color {
-            f.color = c;
-        }
-        if let Some(n) = look.fog_near {
-            f.near = n;
-        }
-        if let Some(v) = look.fog_far {
-            f.far = v;
-        }
-        fog = Some(f);
-    }
-    fog
-}
-
 /// The weather that `KJK_WEATHER` forces, if any.
 pub fn forced() -> Option<Fall> {
     match crate::live_env::var("KJK_WEATHER")
@@ -363,7 +335,7 @@ impl WeatherProfile {
         let fog = scene.area_light().fog;
         let grid_density = look
             .and_then(|look| look.fog_grid.as_ref())
-            .map_or(crate::fog_grid::FogGridLook::default().density, |g| {
+            .map_or(crate::look_file::FogGridLook::default().density, |g| {
                 g.density
             });
         // Without a profile of its own, an area that can rain gets denser
@@ -460,7 +432,7 @@ impl WeatherProfile {
 pub struct AreaProfile {
     pub profile: Option<WeatherProfile>,
     /// The fog the surfaces were made with.
-    made_fog: Option<crate::material::Fog>,
+    made_fog: Option<crate::lights::Fog>,
     made_height_fog: f32,
     /// Whether the look file draws its own rain.
     look_rain: bool,
@@ -518,7 +490,7 @@ impl Plugin for WeatherAirPlugin {
             .init_resource::<AirNow>()
             .add_systems(
                 Update,
-                load.after(crate::scene::spawn_scene)
+                load.after(crate::spawn::spawn_scene)
                     .run_if(resource_exists_and_changed::<SceneContent>),
             )
             .add_systems(
@@ -544,7 +516,7 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<AreaProfile>, mut now: ResMut
         *area = AreaProfile::default();
         return;
     };
-    let module = crate::warmup::module_of(&scene.0.name);
+    let module = crate::pipelines::module_of(&scene.0.name);
     let profile = WeatherProfile::new(&scene.0, look, &file.table);
     let sun = scene
         .0

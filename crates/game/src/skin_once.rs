@@ -19,7 +19,7 @@
 //! meshes lie in one of Bevy's buffers run in one dispatch.
 //!
 //! The pass is off unless `KJK_SKIN_ONCE=on` is set, or the acceleration
-//! structures are traced (`ray_structures::RayQueries::traced`, Shadows at
+//! structures are traced (`crate::render_options::RayQueries::traced`, Shadows at
 //! Ultra). Its pipeline is made when the structures are available, so it is
 //! ready when Ultra is chosen. While the structures are traced, its jobs are
 //! every casting character's meshes, and no tile is drawn. With the pass
@@ -79,7 +79,7 @@ fn asked() -> bool {
 /// pass, or the acceleration structures are available. It holds once the
 /// plugins have finished (`ray_structures::RayStructuresPlugin`).
 pub(crate) fn wanted() -> bool {
-    asked() || crate::ray_structures::available()
+    asked() || crate::render_options::available()
 }
 
 /// Loads the pass's shader. With the pass asked for, has Bevy make its
@@ -522,7 +522,7 @@ impl SkinOnce {
                 size: needed.next_power_of_two(),
                 // The characters' acceleration structures are built from
                 // it.
-                usage: if crate::ray_structures::available() {
+                usage: if crate::render_options::available() {
                     BufferUsages::STORAGE | BufferUsages::VERTEX | BufferUsages::BLAS_INPUT
                 } else {
                     BufferUsages::STORAGE | BufferUsages::VERTEX

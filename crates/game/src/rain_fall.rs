@@ -12,7 +12,7 @@
 //! the rain. The far layer is wide, faint streaks between 15 and 70 metres
 //! away that read as a haze of rain.
 //!
-//! A drop is lit by the area's lights (`material::AREA_LIGHTS`), by the
+//! A drop is lit by the area's lights (`crate::lights::AREA_LIGHTS`), by the
 //! lightning's flash, and by the look file's light cones (the floodlights).
 //! Each light is weighed by how much a drop scatters forward: a drop
 //! between the camera and a light shines, a drop lit from behind the camera
@@ -48,7 +48,8 @@ use bevy::render::render_resource::{
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
-use crate::material::AREA_LIGHTS;
+use crate::lights::AREA_LIGHTS;
+use crate::look_file::RainLit;
 use crate::rain::RainExposure;
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("4f1c8e27-9a3d-4b61-8d05-2e7a6c9b13f4");
@@ -121,67 +122,6 @@ pub struct RainSetup {
     /// metres. A far drop lit by the fog grid fades as much as a surface
     /// there. None leaves the drops unfogged.
     pub fog: Option<Vec2>,
-}
-
-/// How the drops take their light from what is round them (the look file's
-/// `[rain]`). A drop takes the frame round it where the surface it shows is
-/// close behind it, so rain shows under signs and lit walls and fades in the
-/// dark between them.
-#[derive(Clone, Copy, Debug)]
-pub struct RainLit {
-    /// How much of the frame round a drop it takes.
-    pub surround: f32,
-    /// How wide that round is, a share of the frame's height.
-    pub reach: f32,
-    /// The metres past which a surface behind a drop lights it less, as the
-    /// square of its distance.
-    pub behind_m: f32,
-    /// The most light one tap of the frame gives, so a few small bright
-    /// windows do not light the rain like a wall.
-    pub cap: f32,
-    /// The share of that light the near and far layers take.
-    pub near_share: f32,
-    pub far_share: f32,
-    /// How much a surface facing up (a floor the drops fall toward) lights
-    /// them against a wall.
-    pub floor_share: f32,
-    /// How sharply the area's lights fade with distance: a drop at a share
-    /// `d` of a light's radius takes `(1 - d)` to this power more.
-    pub light_falloff: f32,
-    /// The near layer's brightness and its drops' width against the middle
-    /// layer's.
-    pub near_gain: f32,
-    pub near_width: f32,
-    /// How bright the fog grid's light in the air makes a drop
-    /// (`air_light.rs`), against the area's lights' `light_gain`.
-    pub grid_gain: f32,
-    /// The share of the frame's light (`surround`) a drop keeps when the fog
-    /// grid lights it.
-    pub grid_surround: f32,
-    /// Whether the drops take the fog grid's light in the air, where the
-    /// grid runs (`[rain]`'s `light = "grid"`, the default), or only the
-    /// frame drawn round each drop (`light = "screen"`).
-    pub from_grid: bool,
-}
-
-impl Default for RainLit {
-    fn default() -> Self {
-        Self {
-            surround: 30.0,
-            reach: 0.03,
-            behind_m: 15.0,
-            cap: 1.0,
-            near_share: 1.0,
-            far_share: 0.1,
-            floor_share: 0.0,
-            light_falloff: 1.5,
-            near_gain: 0.6,
-            near_width: 1.2,
-            grid_gain: 1.0,
-            grid_surround: 0.0,
-            from_grid: true,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]

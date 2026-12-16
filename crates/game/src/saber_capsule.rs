@@ -1,6 +1,6 @@
 //! A lightsaber blade drawn as two tubes of glowing haze around the blade's
 //! line, a thin core and a wide glow (`saber_capsule.wesl`). They replace
-//! JA's camera-facing glow sprites and core quad (`scene::draw_blades`),
+//! JA's camera-facing glow sprites and core quad (`crate::spawn::draw_blades`),
 //! which reached back past the emitter over the hilt and the hand and looked
 //! flat seen down the blade. `KJK_SABER_BLADE=sprites` draws JA's sprites
 //! again, to compare.
@@ -50,8 +50,9 @@ use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::view::ViewDepthStencilTexture;
 use bevy::shader::ShaderRef;
 
-use crate::material::{self, Surface};
+use crate::material::{self};
 use crate::prepasses::DepthCoverage;
+use crate::surface::Surface;
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("3c9e1f42-7a58-4d06-9b2e-58d1c6a0e7f3");
 
@@ -221,7 +222,7 @@ pub struct Capsule {
     /// when they are (`BladeSpec::own`).
     pub tint: Vec4,
     /// How bright the part is drawn. Under Enhanced lighting this is
-    /// `scene::BLADE_CORE_GLOW` or `scene::BLADE_GLOW`, and 1 under Classic.
+    /// `crate::spawn::BLADE_CORE_GLOW` or `crate::spawn::BLADE_GLOW`, and 1 under Classic.
     pub brightness: f32,
     /// The `Part` this draw is.
     pub part: u32,

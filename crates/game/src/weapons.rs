@@ -166,7 +166,7 @@ impl Held {
 
     /// The weapon spawned later as `root` with its node entities, its
     /// blades `first_blade` on in `LiveBlades`
-    /// (`scene::Spawner::live_blades`).
+    /// (`crate::spawn::Spawner::live_blades`).
     pub fn spawned(&self, (root, nodes): (Entity, &[Entity]), first_blade: usize) -> Armed {
         Armed {
             root,
@@ -3242,7 +3242,7 @@ fn shipped_decal_core() -> Result<String, String> {
             alpha: true,
             ..Default::default()
         };
-        crate::scene::shipped_lighting(part, &facts).self_illum
+        crate::spawn::shipped_lighting(part, &facts).self_illum
     };
     let (decal, plain) = (glow(true), glow(false));
     sim::probe::check(
@@ -3351,18 +3351,18 @@ fn shipped_blade_unlit_unshadowed() -> Result<String, String> {
         .push(probe_node("blade", [0.0, 0.0, 0.1], Some(core)));
     let ir = ModelIr::from_model(&probe_model(root));
     let part = ir.meshes.first().ok_or("no core mesh")?;
-    let area = crate::material::AreaLight {
+    let area = crate::lights::AreaLight {
         shadowed: true,
         probed: true,
-        ..crate::material::AreaLight::ambient([0.2; 3])
+        ..crate::lights::AreaLight::ambient([0.2; 3])
     };
-    let opaque = crate::scene::shipped_odyssey_material(
+    let opaque = crate::spawn::shipped_odyssey_material(
         None,
         part,
         &asset_odyssey::texture::TextureFacts::default(),
         &area,
     );
-    let blended = crate::scene::shipped_odyssey_material(
+    let blended = crate::spawn::shipped_odyssey_material(
         None,
         part,
         &asset_odyssey::texture::TextureFacts {

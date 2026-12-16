@@ -221,8 +221,8 @@ probes!(
 use kjk_game::{
     ByHandParty, HostSpec, JoinSpec, by_hand, discover, fingerprint_cache, games_manifest,
     host_session, import_verbs, installs, join_session, launch_times, lifecycle, modules,
-    movie_verbs, net_join, netem_conditions, persona, play, play_view, rig_timeline, runtime,
-    save_view, scene, session_flow, setup, store_verbs, viewer, viewer_ja, viewer_rig,
+    movie_verbs, net_join, netem_conditions, persona, play, play_view, rig_timeline, run_files,
+    runtime, save_view, scene, session_flow, setup, store_verbs, viewer, viewer_ja, viewer_rig,
 };
 #[cfg(feature = "probes")]
 use kjk_game::{
@@ -1248,6 +1248,7 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
     init_build_stamp();
     sim::set_default_stage_plugins(builtin_stage_plugins());
+    kjk_game::runtime::register_area_builders();
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
         .map(String::from)
@@ -1269,6 +1270,7 @@ pub fn verify_profile_handlers(
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
     sim::set_default_stage_plugins(builtin_stage_plugins());
+    kjk_game::runtime::register_area_builders();
     let play_res = play::bodies("", "").and_then(|bodies| {
         let options = play::Options {
             aim: None,
@@ -1398,6 +1400,7 @@ fn init_build_stamp() {
 pub fn run() -> ExitCode {
     init_build_stamp();
     sim::set_default_stage_plugins(builtin_stage_plugins());
+    kjk_game::runtime::register_area_builders();
     launch_times::start();
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
@@ -1439,7 +1442,7 @@ pub fn run() -> ExitCode {
         installs::warm(&discover());
     }
     if cli.command.is_none() {
-        kjk_game::runtime::open_screens_default();
+        kjk_game::screens::open_screens_default();
     }
     if cli.back_to_menu {
         session_flow::came_back();

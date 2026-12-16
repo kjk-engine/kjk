@@ -38,10 +38,11 @@ use crate::fx_model::{self, Drawing, Model, Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
-use crate::material::{GpuLight, LIGHT_COMBAT, fight_kind};
-use crate::scene::{ModelAssets, SceneContent, SceneRoot, Spawner, game_to_bevy};
+use crate::lights::{GpuLight, LIGHT_COMBAT, fight_kind};
+use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
 use crate::script_fx::Loaded;
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
+use crate::spawn::{ModelAssets, Spawner};
 use crate::transforms::Transforms;
 
 /// How fast a tracer is drawn flying (metres a second): a disruptor's
@@ -223,7 +224,7 @@ pub struct BlasterShots {
 }
 
 /// The bolts' lights shown, in Bevy's space, as of this frame: candidates
-/// beside the scene's (`scene::pick_lights`).
+/// beside the scene's (`crate::spawn::pick_lights`).
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct ShotLights(pub Vec<GpuLight>);
 

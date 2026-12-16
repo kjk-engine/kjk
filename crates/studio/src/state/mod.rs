@@ -291,7 +291,7 @@ type DrawWanted = (
     u64,
     bool,
     bool,
-    (kjk_game::fitted_lights::Mode, Option<PathBuf>, bool),
+    (kjk_game::light_mode::Mode, Option<PathBuf>, bool),
     bool,
     bool,
 );
@@ -332,10 +332,10 @@ pub struct EditorState {
     pub(crate) viewer: bool,
     shown_viewer: bool,
     pub(crate) viewer_since: Option<std::time::Instant>,
-    /// How the view lights the rooms (`fitted_lights::Mode`), the bake the
+    /// How the view lights the rooms (`kjk_game::light_mode::Mode`), the bake the
     /// Baked view shows, and whether the lights are drawn; with what the
     /// scene was last drawn with.
-    pub(crate) light_view: kjk_game::fitted_lights::Mode,
+    pub(crate) light_view: kjk_game::light_mode::Mode,
     pub(crate) bake: Option<PathBuf>,
     pub(crate) show_lights: bool,
     /// The Lighting that Play starts kjk with (`play_lighting`): `classic`,
@@ -383,7 +383,7 @@ pub struct EditorState {
     /// the lights are shown. The selected light's reach is drawn over the
     /// view (`ui::reach_in_view`), so a selection never draws the scene
     /// again.
-    shown_lights: (kjk_game::fitted_lights::Mode, Option<PathBuf>, bool),
+    shown_lights: (kjk_game::light_mode::Mode, Option<PathBuf>, bool),
     /// Whether the navigation mesh is drawn, and what was found of it when
     /// it last was.
     pub(crate) show_nav: bool,
@@ -591,7 +591,7 @@ impl EditorState {
             show_nav: false,
             shown_nav: false,
             draw_failed: None,
-            light_view: kjk_game::fitted_lights::Mode::Off,
+            light_view: kjk_game::light_mode::Mode::Off,
             bake: None,
             show_lights: false,
             play_lighting: crate::play_lighting::load(),
@@ -611,7 +611,7 @@ impl EditorState {
             bake_request: None,
             bake_from: None,
             bake_renew: false,
-            shown_lights: (kjk_game::fitted_lights::Mode::Off, None, false),
+            shown_lights: (kjk_game::light_mode::Mode::Off, None, false),
             nav_facts: None,
             dragging: false,
             pending_pick: None,
@@ -913,7 +913,7 @@ impl EditorState {
     /// lightmaps. The collision and the navigation mesh, while shown, are
     /// drawn again after any move.
     fn follows(&self, edit: &Edit) -> bool {
-        use kjk_game::fitted_lights::Mode;
+        use kjk_game::light_mode::Mode;
         if draws_nothing(edit) {
             return true;
         }

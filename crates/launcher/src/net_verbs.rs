@@ -33,7 +33,7 @@ pub fn probes() -> ExitCode {
     }
     let failed = all.failed();
     outln!("{} checks, {failed} failed", all.list.len());
-    crate::runtime::write_facts(json!({
+    crate::run_files::write_facts(json!({
         "verb": "net probes",
         "checks": all.list.iter().map(|probe| json!({
             "name": probe.name,

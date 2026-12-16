@@ -71,7 +71,7 @@ fn capture_slots(
         return Err(format!("{tag:?}: a release's tag (v0.5.0, main-646e008)"));
     }
     let sources: Vec<(String, PathBuf)> = if from.is_empty() {
-        let folder = crate::runtime::artifacts().join("checkpoints").join(game);
+        let folder = crate::run_files::artifacts().join("checkpoints").join(game);
         let found = defaults(game);
         if found.is_empty() {
             return Err(format!("{game}: k1 or tsl"));
@@ -87,7 +87,7 @@ fn capture_slots(
             .map(|path| Ok((slot_name(path, tag)?, path.clone())))
             .collect::<Result<_, String>>()?
     };
-    let folder = crate::runtime::artifacts().join(corpus::FOLDER).join(tag);
+    let folder = crate::run_files::artifacts().join(corpus::FOLDER).join(tag);
     let mut installers = Installers::default();
     let mut lines = Vec::new();
     for (name, path) in sources {
@@ -242,7 +242,7 @@ fn level_of(
 /// when any save failed or there are none.
 pub(crate) fn check(discovery: &vfs::Discovery, corpus: Option<&Path>) -> ExitCode {
     let folder = corpus.map_or_else(
-        || crate::runtime::artifacts().join(corpus::FOLDER),
+        || crate::run_files::artifacts().join(corpus::FOLDER),
         Path::to_path_buf,
     );
     let slots = match corpus::slots(&folder) {

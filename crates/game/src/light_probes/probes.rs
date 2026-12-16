@@ -12,7 +12,7 @@ use super::{
     AreaProbes, Fallback, Pixels, Probe, ProbeSample, RoomProbes, Surface, bake_rooms,
     without_lamps,
 };
-use crate::material::{GpuLight, LIGHT_COMBAT};
+use crate::lights::{GpuLight, LIGHT_COMBAT};
 use crate::probe_kit::{Checks, check};
 use crate::viewer::RoomView;
 

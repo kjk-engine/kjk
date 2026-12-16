@@ -436,6 +436,12 @@ pub fn empty_image() -> Image {
     image
 }
 
+/// The rain map's builder, run while an area loads (`area_builds`).
+pub const AREA_BUILDER: crate::area_builds::AreaBuilder = crate::area_builds::AreaBuilder {
+    name: "rain map",
+    build: |scene, _| Some(build(scene)?),
+};
+
 /// Draws the area's rain occlusion map from its rooms', doors' and
 /// placeables' solid meshes. `None` for a scene with no walkable room.
 pub fn build(scene: &LoadedScene) -> Option<Arc<RainMap>> {
@@ -633,7 +639,7 @@ pub(crate) fn update_rain_map(
     let look =
         crate::look_file::Look::area(scene.0.look.as_deref()).filter(|look| look.rain.is_some());
     // The loader made the map off the main thread (`viewer::module_scene_with`).
-    let map = look.and_then(|_| scene.0.rain_map.clone());
+    let map = look.and_then(|_| scene.0.builds.shared::<RainMap>());
     let (image, puddles, params) = match &map {
         Some(map) => (map.image(), map.puddle_image(), map.params()),
         None => (

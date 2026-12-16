@@ -62,13 +62,15 @@ use vfs::Game;
 use vfs::resolver::Resolver;
 
 use crate::lifecycle_view::{OverlayCamera, PictureWait};
-use crate::material::{AreaLight, GpuLight, LightList, OdysseyMaterial};
-use crate::scene::{ModelAssets, SceneContent, SceneModel, Spawner, bounds_where, to_mat4};
+use crate::lights::{AreaLight, GpuLight, LightList};
+use crate::material::OdysseyMaterial;
+use crate::pipelines::{Compiled, WarmingUp};
+use crate::scene::{SceneContent, SceneModel, bounds_where, to_mat4};
 use crate::sim_host::{OwnSeat, PresentedSnapshot};
+use crate::spawn::{ModelAssets, Spawner};
 use crate::ui_composite::UiComposite;
 use crate::ui_view::Ui;
 use crate::viewer::{self, Placed};
-use crate::warmup::{Compiled, Warmup};
 use session::portraits::Portraits;
 
 /// The first render layer the views take. Each shown view takes one layer of
@@ -1525,7 +1527,7 @@ fn want_views(
 fn hold_menu(
     mut scenes: ResMut<GuiScenes>,
     ui: Option<Res<Ui>>,
-    (warmup, compiled): (Option<Res<Warmup>>, Option<Res<Compiled>>),
+    (warmup, compiled): (Option<Res<WarmingUp>>, Option<Res<Compiled>>),
     mut composites: Query<&mut UiComposite>,
 ) {
     let scenes = &mut *scenes;

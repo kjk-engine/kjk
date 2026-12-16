@@ -384,7 +384,7 @@ pub fn compose(
     let mut sun = None;
     let mut game = None;
     let mut ambient_effects = Vec::new();
-    let mut lighting_mode = crate::fitted_lights::Mode::Off;
+    let mut lighting_mode = crate::light_mode::Mode::Off;
     let mut level_data = Arc::new(crate::level_data::LevelData::default());
     let mut pull_backs = Vec::new();
     let mut map = None;
@@ -395,9 +395,8 @@ pub fn compose(
     let mut probes = Default::default();
     let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
-    let (mut fitted_lights, mut water_sdf, mut surroundings, mut rain_map, mut look, mut runoff) =
-        (None, None, None, None, None, None);
-    let mut beams = None;
+    let (mut water_sdf, mut surroundings, mut look) = (None, None, None);
+    let mut builds = crate::area_builds::AreaBuilds::default();
     let mut name = body.label.clone();
     // A module's scene comes first: its rooms and doors name their models
     // by index.
@@ -441,13 +440,10 @@ pub fn compose(
         baked = module.baked;
         dark_unlit = module.dark_unlit;
         stored_lightmaps = module.stored_lightmaps;
-        fitted_lights = module.fitted_lights;
         water_sdf = module.water_sdf;
         surroundings = module.surroundings;
-        rain_map = module.rain_map;
         look = module.look;
-        runoff = module.runoff;
-        beams = module.beams;
+        builds = module.builds;
     }
     let mut blades = Vec::new();
     let mut arms = BTreeMap::new();
@@ -501,13 +497,10 @@ pub fn compose(
         level_data,
         dark_unlit,
         stored_lightmaps,
-        fitted_lights,
         water_sdf,
         surroundings,
-        rain_map,
         look,
-        runoff,
-        beams,
+        builds,
         entry: None,
         missing_models,
         rooms,

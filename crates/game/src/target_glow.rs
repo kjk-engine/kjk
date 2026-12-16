@@ -41,7 +41,8 @@ use bevy::render::render_resource::{Extent3d, TextureFormat};
 
 use crate::glow_shell::{GlowMaterial, SceneMeshes};
 use crate::lifecycle_view::{OverlayCamera, SceneCamera};
-use crate::material::{OdysseyMaterial, Surface};
+use crate::material::OdysseyMaterial;
+use crate::surface::Surface;
 use crate::ui_composite::UiComposite;
 
 /// The layer the target's mesh copies are on: only the glow's camera draws

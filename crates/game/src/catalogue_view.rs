@@ -853,12 +853,12 @@ fn views(
     mut scenes: ResMut<crate::gui_scene::GuiScenes>,
     mut cameras: Query<&mut Camera, Without<crate::ui_composite::UiComposite>>,
     mut visibilities: Query<&mut Visibility>,
-    mut assets: crate::scene::ModelAssets,
+    mut assets: crate::spawn::ModelAssets,
     mut replaced: Local<u32>,
     (mut drawn, compiled, warmup, states): (
         Local<Option<crate::lifecycle_view::PictureWait>>,
-        Option<Res<crate::warmup::Compiled>>,
-        Option<Res<crate::warmup::Warmup>>,
+        Option<Res<crate::pipelines::Compiled>>,
+        Option<Res<crate::pipelines::WarmingUp>>,
         Option<ResMut<console::States>>,
     ),
 ) {

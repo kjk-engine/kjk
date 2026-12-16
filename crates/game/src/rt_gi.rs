@@ -43,8 +43,9 @@ use bevy::render::{RenderApp, RenderStartup};
 
 use crate::lifecycle_view::SceneCamera;
 use crate::light_probes::fallback_suns;
-use crate::material::{AREA_LIGHTS, AreaLights, LIGHT_COMBAT, LightList};
-use crate::ray_structures::{RayQueries, RayStructures};
+use crate::lights::{AREA_LIGHTS, AreaLights, LIGHT_COMBAT, LightList};
+use crate::ray_structures::RayStructures;
+use crate::render_options::RayQueries;
 use crate::rolloff::{LightingMode, linear_main_active};
 use crate::scene::{SceneContent, SceneLights};
 
@@ -217,7 +218,7 @@ impl Plugin for RtGiPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        if !crate::ray_structures::available() {
+        if !crate::render_options::available() {
             return;
         }
         load_internal_asset!(app, SHADER, "rt_gi.wesl", crate::shader_checks::wesl);
@@ -403,8 +404,9 @@ fn update_state(
     // DDGI irradiance is never read: rooms use `.klm` lightmaps and only sample
     // C0 dynamic combat bounce (`dyn_irrad`) while combat or its decay tail is
     // active. Skip C1 entirely and skip C0 out of combat.
-    let baked_dyn_only =
-        baked && !visual.rt_reflections && visual.rt_direct != crate::material::RtDirectMode::All;
+    let baked_dyn_only = baked
+        && !visual.rt_reflections
+        && visual.rt_direct != crate::render_options::RtDirectMode::All;
     let skip_far = baked_dyn_only;
     let skip_near = c1_only || (baked_dyn_only && !dyn_active);
 
@@ -611,7 +613,7 @@ fn update_pass(
     res: Option<ResMut<RtGiResources>>,
     structures: Option<Res<RayStructures>>,
     shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,

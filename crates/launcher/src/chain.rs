@@ -411,7 +411,7 @@ struct Cached {
 
 impl Cache {
     fn of(game: &str, inputs: &Inputs) -> Cache {
-        let folder = crate::runtime::artifacts()
+        let folder = crate::run_files::artifacts()
             .join("chain-cache")
             .join(game)
             .join(&inputs.binary[..16]);
@@ -596,7 +596,7 @@ struct Folder {
 
 impl Folder {
     fn new() -> Result<Folder, String> {
-        let root = crate::runtime::create_run_folder()
+        let root = crate::run_files::create_run_folder()
             .map_err(|error| format!("cannot create the run folder: {error}"))?;
         let exe = std::env::current_exe().map_err(|error| error.to_string())?;
         let binary = root.join(exe.file_name().unwrap_or(std::ffi::OsStr::new("kjk")));

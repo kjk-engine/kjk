@@ -33,53 +33,33 @@
 
 use std::sync::Arc;
 
-use asset_odyssey::module::AreaWeather;
 use asset_odyssey::msvc_rand::MsvcRand;
 use asset_odyssey::weather::{Fall, Weather, area_key, draw, weather};
-use audio::{Clip, Falloff};
+use audio::Falloff;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use console::{AnimationTime, DumpDue, DumpFacts};
-use fmt_odyssey::mdl::{
-    CONTROLLER_LIGHT_COLOR as LIGHT_COLOUR, CONTROLLER_LIGHT_MULTIPLIER as LIGHT_MULTIPLIER,
-    CONTROLLER_LIGHT_RADIUS as LIGHT_RADIUS, Controller, Node,
-};
-use vfs::Game;
-use vfs::resolver::Resolver;
 
 use crate::fx_model::{self, Drawing, Spawned, Spawning};
 use crate::grass::GrassMaterial;
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle_view::SceneCamera;
-use crate::material::AreaLights;
+use crate::lights::AreaLights;
 use crate::model_fx::WeatherSpray;
 #[cfg(feature = "probes")]
 use crate::probe_kit::{Checks, check, not_installed};
-use crate::scene::{
-    self, ControlledAt, ControlledRoom, ModelAssets, SceneContent, SceneRoot, Spawner, game_to_bevy,
-};
+use crate::scene::{self, ControlledAt, ControlledRoom, SceneContent, SceneRoot, game_to_bevy};
 use crate::sim_host::PresentedSnapshot;
 use crate::sound::{Added, Cue, Cues};
+use crate::spawn::{ModelAssets, Spawner};
 
 /// How far over the controlled character's feet the copies stand (the side four 5 m
 /// more, `rig_offsets`).
 const LIFT_M: f32 = 8.0;
-/// The side of the square the particles are folded into.
-const SQUARE_M: f32 = 10.0;
 /// How long the fall goes on after the weather stops.
 const STOP_MS: f64 = 6000.0;
-/// The model whose light a flash is, and that light's node.
-pub(crate) const LIGHTNING_MODEL: &str = "fx_lightning01";
-const LIGHTNING_LIGHT: &str = "auroralight01";
 /// How high over the controlled character's feet a flash's light stands.
 const FLASH_LIFT_M: f32 = 10.0;
-/// TSL's thunder by its pair: close (with a flash), then distant.
-const THUNDER: [&str; 4] = [
-    "as_wt_thundercl1",
-    "as_wt_thundercl2",
-    "as_wt_thunderds1",
-    "as_wt_thunderds2",
-];
 
 pub struct WeatherPlugin;
 
@@ -91,7 +71,7 @@ impl Plugin for WeatherPlugin {
             .add_systems(
                 Update,
                 forget
-                    .after(scene::spawn_scene)
+                    .after(crate::spawn::spawn_scene)
                     .run_if(resource_exists_and_changed::<SceneContent>),
             )
             .add_systems(
@@ -135,112 +115,6 @@ pub(crate) struct Flash {
     pub at: Vec3,
     pub radius: f32,
     pub colour: Vec3,
-}
-
-/// What an area's lightning plays: `fx_lightning01`'s light (its radius and
-/// multiplier), its flash clips (`flash01` to `flash03`) and TSL's thunder,
-/// decoded, by resref.
-pub struct Lightning {
-    pub radius: f32,
-    pub multiplier: f32,
-    pub flashes: Vec<FlashClip>,
-    pub thunder: Vec<(String, Clip)>,
-}
-
-/// A flash clip: its length (s) and the colour keys of its light (time,
-/// RGB).
-#[derive(Debug, Clone, PartialEq)]
-pub struct FlashClip {
-    pub length: f32,
-    pub colours: Vec<(f32, [f32; 3])>,
-}
-
-impl Lightning {
-    /// Flash clip `clip` (1 to 3).
-    fn clip(&self, clip: u8) -> Option<&FlashClip> {
-        self.flashes.get(usize::from(clip).checked_sub(1)?)
-    }
-}
-
-/// What an area with `weather` lightning plays; none without a chance of
-/// it. The light is `fx_lightning01`'s; the thunder TSL's alone.
-pub(crate) fn lightning(
-    resolver: &Resolver,
-    game: Game,
-    weather: &AreaWeather,
-) -> Option<Lightning> {
-    if weather.lightning == 0 {
-        return None;
-    }
-    let model = crate::viewer::parsed(resolver, LIGHTNING_MODEL)
-        .ok()
-        .flatten();
-    let light = model
-        .as_ref()
-        .and_then(|model| named(&model.root, LIGHTNING_LIGHT));
-    let rest = |kind: u32| {
-        light
-            .and_then(|light| controller(light, kind))
-            .and_then(|controller| {
-                crate::model_fx::rows(controller)
-                    .first()?
-                    .1
-                    .first()
-                    .copied()
-            })
-    };
-    let flashes = (1..=3)
-        .map_while(|clip| {
-            let name = format!("flash{clip:02}");
-            let animation = model
-                .as_ref()?
-                .animations
-                .iter()
-                .find(|animation| animation.name.eq_ignore_ascii_case(&name))?;
-            let colours = named(&animation.root, LIGHTNING_LIGHT)
-                .and_then(|light| controller(light, LIGHT_COLOUR))
-                .map_or_else(Vec::new, crate::model_fx::rows)
-                .into_iter()
-                .filter_map(|(time, rgb)| Some((time, <[f32; 3]>::try_from(rgb.get(..3)?).ok()?)))
-                .collect();
-            Some(FlashClip {
-                length: animation.length,
-                colours,
-            })
-        })
-        .collect();
-    let thunder = THUNDER
-        .iter()
-        .filter(|_| game == Game::Kotor2)
-        .filter_map(|resref| {
-            let clip = crate::sound::kotor_file(resolver, resref)
-                .ok_or_else(|| "not found".to_string())
-                .and_then(|bytes| Clip::kotor(&bytes))
-                .inspect_err(|why| warn!(target: "sound", "{resref}: {why}"))
-                .ok()?;
-            Some((resref.to_string(), clip))
-        })
-        .collect();
-    Some(Lightning {
-        radius: rest(LIGHT_RADIUS).unwrap_or(0.0),
-        multiplier: rest(LIGHT_MULTIPLIER).unwrap_or(1.0),
-        flashes,
-        thunder,
-    })
-}
-
-/// The node `name` at or under `node`.
-fn named<'a>(node: &'a Node, name: &str) -> Option<&'a Node> {
-    if node.name.eq_ignore_ascii_case(name) {
-        return Some(node);
-    }
-    node.children.iter().find_map(|child| named(child, name))
-}
-
-fn controller(node: &Node, kind: u32) -> Option<&Controller> {
-    node.controllers
-        .iter()
-        .find(|controller| controller.kind == kind)
 }
 
 /// The storm's clock: the next check, and the flash playing.
@@ -395,13 +269,6 @@ pub(crate) fn rig_offsets(yaw: f32) -> [Vec3; 6] {
         Vec3::new(-3.897, -2.25, 5.0),
     ]
     .map(|offset| turn * offset)
-}
-
-/// A weather particle's place folded into the 10 m square round `centre` (x and y).
-pub(crate) fn wrapped(at: Vec3, centre: Vec2) -> Vec3 {
-    let half = SQUARE_M / 2.0;
-    let fold = |v: f32, c: f32| (v - c + half).rem_euclid(SQUARE_M) - half + c;
-    Vec3::new(fold(at.x, centre.x), fold(at.y, centre.y), at.z)
 }
 
 /// The clock the weather goes by (ms): the presented sim's, else the
@@ -932,8 +799,8 @@ fn stepped(indoors: bool) -> Stepped {
         .world_mut()
         .resource_mut::<Assets<ShaderBuffer>>()
         .insert(
-            &crate::material::AREA_LIGHTS,
-            crate::shader_data::buffer_of(&crate::material::LightList::default()),
+            &crate::lights::AREA_LIGHTS,
+            crate::shader_data::buffer_of(&crate::lights::LightList::default()),
         );
     let mut frames = Vec::new();
     let mut cues = Vec::new();
@@ -946,7 +813,7 @@ fn stepped(indoors: bool) -> Stepped {
         let list = world.resource::<AreaLights>().0;
         let uploaded = world
             .resource::<Assets<ShaderBuffer>>()
-            .get(&crate::material::AREA_LIGHTS)
+            .get(&crate::lights::AREA_LIGHTS)
             .is_some_and(|buffer| {
                 crate::shader_data::bytes(buffer)
                     == Some(crate::shader_data::encoded(&list).as_slice())

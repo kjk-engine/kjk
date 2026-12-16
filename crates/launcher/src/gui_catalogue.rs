@@ -189,7 +189,7 @@ pub fn story(
     out: Option<PathBuf>,
     watch: bool,
 ) -> ExitCode {
-    let out = out.unwrap_or_else(|| crate::runtime::artifacts().join("gui").join("catalogue"));
+    let out = out.unwrap_or_else(|| crate::run_files::artifacts().join("gui").join("catalogue"));
     let mut kept = kjk_game::story_stage::Kept::default();
     if !watch {
         return finish(draw_stories(discovery, choice, &out, &mut kept));
@@ -292,7 +292,7 @@ pub fn layout_text(discovery: &Discovery, game: &str, name: &str) -> ExitCode {
     finish((|| {
         let game = Game::from_key(game).ok_or(format!("{game}: the game is k1 or tsl"))?;
         let assets = ui::assets::GuiAssets::open(discovery, game)?;
-        let assets = kjk_game::runtime::skinned(assets, discovery)?;
+        let assets = kjk_game::screens::skinned(assets, discovery)?;
         let (gui, _) = assets.screen_layout(name)?;
         print!("{}", ui::layout_files::export(&gui, name));
         Ok(())

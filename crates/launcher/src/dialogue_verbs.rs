@@ -185,7 +185,7 @@ pub fn show(discovery: &Discovery, game: &str, module: &str, dialog: Option<&str
     };
     match run() {
         Ok(facts) => {
-            crate::runtime::write_facts(facts);
+            crate::run_files::write_facts(facts);
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -243,7 +243,7 @@ pub fn run(discovery: &Discovery, game: &str, module: &str, run: &Run) -> ExitCo
             for line in &lines {
                 outln!("{line}");
             }
-            if let Some(folder) = crate::runtime::write_facts(facts) {
+            if let Some(folder) = crate::run_files::write_facts(facts) {
                 let path = folder.join("transcript.txt");
                 let mut body = lines.join("\n");
                 body.push('\n');

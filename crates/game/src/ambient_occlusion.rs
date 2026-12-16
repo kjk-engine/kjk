@@ -677,7 +677,7 @@ fn occlude(
         Option<&MainPassResolutionOverride>,
     )>,
     pipelines: Option<Res<Pipelines>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     ran: Res<Ran>,
     mut ctx: RenderContext,

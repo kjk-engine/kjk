@@ -540,7 +540,7 @@ pub fn trig() -> ExitCode {
 
 /// Writes `facts` to `facts.json` in a new run folder, and says where.
 fn write_facts(facts: serde_json::Value) {
-    let folder = match crate::runtime::create_run_folder() {
+    let folder = match crate::run_files::create_run_folder() {
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("cannot create the run folder: {error}");

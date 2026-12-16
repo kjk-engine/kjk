@@ -58,11 +58,9 @@ use crate::material::OdysseyMaterial;
 use crate::model_fx::{self, Lit, Spray};
 #[cfg(feature = "probes")]
 use crate::probe_kit::{Checks, check, not_installed};
-use crate::scene::{
-    Animator, ModelAssets, SceneContent, SceneModel, Spawner, animation_seconds, game_to_bevy,
-    unbound,
-};
+use crate::scene::{Animator, SceneContent, SceneModel, animation_seconds, game_to_bevy, unbound};
 use crate::sim_host::PresentedSnapshot;
+use crate::spawn::{ModelAssets, Spawner};
 use crate::viewer::Plays;
 
 /// The most a frame steps the particles: a long frame (a module loading)
@@ -504,7 +502,7 @@ fn look(
 type PoseMaterials<'w> = (
     ResMut<'w, Assets<OdysseyMaterial>>,
     Option<ResMut<'w, crate::material::Animated>>,
-    Option<ResMut<'w, crate::scene::AnimatedMaterials>>,
+    Option<ResMut<'w, crate::spawn::AnimatedMaterials>>,
 );
 
 /// Poses each model by the clips it plays this frame and keys its meshes'
@@ -679,7 +677,9 @@ fn draw(
 ) {
     let modern_water = visual
         .as_deref()
-        .map_or_else(crate::material::modern_water_enabled, |v| v.modern_water);
+        .map_or_else(crate::render_options::modern_water_enabled, |v| {
+            v.modern_water
+        });
     let suppress_wave_sprites = lighting.is_some_and(|mode| mode.enhanced()) && modern_water;
     let movers = &mut *movers;
     if movers.movers.is_empty() {
@@ -815,9 +815,11 @@ fn draw(
         });
         for (spray, &space) in mover.sprays.iter_mut().zip(&mover.spaces) {
             if suppress_wave_sprites
-                && own.fx.emitters.get(spray.emitter).is_some_and(|emitter| {
-                    crate::material::is_legacy_wave_emitter(&emitter.texture)
-                })
+                && own
+                    .fx
+                    .emitters
+                    .get(spray.emitter)
+                    .is_some_and(|emitter| crate::surface::is_legacy_wave_emitter(&emitter.texture))
             {
                 if let Ok((mut vis, ..)) = visibility.get_mut(spray.entity)
                     && *vis != Visibility::Hidden
@@ -1070,7 +1072,8 @@ fn loop_start_probe() -> Result<String, String> {
 /// have particles.
 #[cfg(feature = "probes")]
 fn script_room_clip_probe() -> Result<String, String> {
-    use crate::scene::{Culling, SceneContent, spawn_scene};
+    use crate::scene::{Culling, SceneContent};
+    use crate::spawn::spawn_scene;
     let (module, room, anim) = SCRIPTED_ROOM;
     let discovery = crate::discover();
     if discovery.get(vfs::Game::Kotor2).is_none() {
@@ -1154,7 +1157,7 @@ fn body_light(
     playing: &[(&str, f32)],
     at: Mat4,
     lit_rooms: bool,
-) -> crate::material::GpuLight {
+) -> crate::lights::GpuLight {
     use fmt_odyssey::mdl::{
         CONTROLLER_LIGHT_COLOR, CONTROLLER_LIGHT_MULTIPLIER, CONTROLLER_LIGHT_RADIUS,
     };
@@ -1168,11 +1171,11 @@ fn body_light(
     let first = |kind: u32, rest: f32| keyed(kind).and_then(|v| v.first().copied()).unwrap_or(rest);
     let position = game_to_bevy() * at.transform_point3(Vec3::ZERO);
     let kind = if lit_rooms {
-        crate::material::animated_lamp_kind(light.ambient_only, light.dynamic_type)
+        crate::lights::animated_lamp_kind(light.ambient_only, light.dynamic_type)
     } else {
-        crate::material::lamp_kind(light.ambient_only, light.dynamic_type)
+        crate::lights::lamp_kind(light.ambient_only, light.dynamic_type)
     };
-    crate::material::GpuLight {
+    crate::lights::GpuLight {
         position_radius: position.extend(first(CONTROLLER_LIGHT_RADIUS, light.radius)),
         color_multiplier: colour.extend(first(CONTROLLER_LIGHT_MULTIPLIER, light.multiplier)),
         kind,

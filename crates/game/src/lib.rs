@@ -57,6 +57,7 @@ pub mod ambience;
 pub mod ambient_fx;
 pub mod ambient_occlusion;
 pub mod anim_audit_log;
+pub mod area_builds;
 pub mod arena;
 mod armory;
 pub mod atmosphere;
@@ -164,8 +165,10 @@ mod legacy_blend;
 pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
+pub mod light_mode;
 pub mod light_probes;
 pub mod lighting_bakes;
+pub mod lights;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
@@ -183,6 +186,7 @@ pub mod material_maps;
 mod menu_figure;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;
+mod menu_offers;
 mod merchant;
 mod message_log;
 #[cfg(feature = "checks")]
@@ -203,11 +207,13 @@ pub mod odyssey_anim;
 pub mod own_fx;
 pub mod pad;
 mod party_calls;
+pub mod passes;
 pub mod pazaak_view;
 mod perf;
 pub mod persona;
 pub mod photo_mode;
 mod pipeline_disk_cache;
+pub mod pipelines;
 pub mod placeable_light;
 pub mod play;
 pub mod play_view;
@@ -231,11 +237,13 @@ mod room_flat_light;
 pub mod rt_direct;
 pub mod rt_gi;
 mod rulebook_text;
+pub mod screens;
 pub mod scripted_input;
 pub mod sky_haze;
 pub mod splash;
 pub mod ssr;
 pub mod sun;
+pub mod surface;
 pub mod surroundings;
 pub mod view_mods;
 pub mod volumetrics;
@@ -267,6 +275,7 @@ mod perf_server;
 pub mod ray_structures;
 mod remote_view;
 pub mod render_facts;
+pub mod render_options;
 pub mod reshade;
 mod rig_ground;
 pub mod rig_timeline;
@@ -276,6 +285,7 @@ pub mod rolloff;
 mod room_queries;
 #[cfg(feature = "probes")]
 pub use room_queries::probes as room_query_probes;
+pub mod run_files;
 pub mod runtime;
 pub mod saber_capsule;
 mod saber_flight;
@@ -290,8 +300,9 @@ pub mod seat_tokens;
 pub mod session_flow;
 pub mod settings;
 pub mod setup;
+pub mod spawn;
+pub use crate::pipelines::LATE_PIPELINE;
 pub use settings::{key_bindings, key_rows};
-pub use warmup::LATE_PIPELINE;
 mod sever_fx;
 mod severing;
 pub mod shader_checks;
@@ -355,6 +366,7 @@ mod weapon_sounds;
 pub mod weapons;
 pub mod weather;
 pub mod weather_air;
+pub mod weather_data;
 mod wind;
 mod window_icon;
 pub mod workbench_view;
@@ -967,7 +979,7 @@ pub fn fingerprint_cache(game: Game) -> std::path::PathBuf {
     let name = format!("{}.tsv", game.key());
     match store_verbs::opened() {
         Ok(store) => store.named("cache/fingerprint", &name),
-        Err(_) => crate::runtime::artifacts()
+        Err(_) => crate::run_files::artifacts()
             .join("cache/fingerprint")
             .join(name),
     }

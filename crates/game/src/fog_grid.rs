@@ -62,9 +62,10 @@ use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::lifecycle_view::SceneCamera;
+use crate::passes::VolumetricsPass;
 use crate::rolloff::LightingMode;
 use crate::scene::BladeLights;
-use crate::volumetrics::{FittedVolumeLights, VolumetricsEnabled, VolumetricsPass};
+use crate::volumetrics::{FittedVolumeLights, VolumetricsEnabled};
 
 const SHADER: Handle<Shader> = uuid_handle!("5d0b7c1e-93a4-4f62-b8e1-2c7a9f40d613");
 const AIR_LIGHT_SHADER: Handle<Shader> = uuid_handle!("7c2e5b10-3d6a-4f84-9e1b-0a8f4c6d2e37");
@@ -107,114 +108,7 @@ const CONE_CLEARANCE: f32 = 1.5;
 /// Cell size in metres for the CPU 2D spatial grid used by `drop_light` on steam puffs.
 const DROP_CELL_M: f32 = 8.0;
 
-/// How the grid is tuned in an area: the look file's `[fog_grid]` table.
-#[derive(Clone, Debug)]
-pub struct FogGridLook {
-    /// How much of the light the air scatters, per metre.
-    pub density: f32,
-    /// How bright the scattered light is, times the Volumetric Strength.
-    pub gain: f32,
-    /// How far a lamp lights the air, as a share of how far it lights surfaces.
-    pub reach: f32,
-    /// The radius of a lamp's bright core in the air, in metres. Past it the
-    /// lamp's light in the air falls off with the square of the distance.
-    pub core: f32,
-    /// The radius of the core of a lamp aimed one way, such as a floodlight,
-    /// as a share of its reach in the air. The wider core spreads the same
-    /// light along the beam instead of round the lamp.
-    pub beam: f32,
-    /// How bright an aimed lamp's beam is in the air, against a plain lamp's halo.
-    pub beam_gain: f32,
-    /// The narrowest an aimed lamp's beam is in the air, as the cosine of the
-    /// angle from its aim where the beam ends. A wide panel that lights the
-    /// floor round it then still shows a beam in the air.
-    pub beam_cone: f32,
-    /// How much more light the air scatters forward than to the side, from 0
-    /// (the same every way) to under 1.
-    pub anisotropy: f32,
-    /// How far the grid reaches, in metres.
-    pub far: f32,
-    /// How much of the previous frame's grid each frame keeps, from 0 to 0.98.
-    pub history: f32,
-    /// Whether the grid draws every hand-placed cone's lamp itself, and the
-    /// cones are hidden while it runs (`replace_cones = true`). A single cone
-    /// hands its lamp to the grid with `fog_grid = true`.
-    pub replace_cones: bool,
-    /// The radius of a lamp's core in the light it shines on rain and steam
-    /// (`air_light.rs`), in metres. A drop nearer the lamp than this is lit
-    /// about as much as one at this distance.
-    pub drop_core: f32,
-    /// How much the lamps' light brightens the look file's steam plumes:
-    /// a puff's colour is its tint times one plus this times the light.
-    pub steam_light: f32,
-    /// Whether the area's rain takes the grid's light, so the grid works
-    /// out the light of the drops in the air (`air_light.rs`). Set from the
-    /// look file's rain, not read as a key.
-    pub drops: bool,
-}
-
-impl Default for FogGridLook {
-    fn default() -> Self {
-        Self {
-            density: 0.012,
-            gain: 1.0,
-            reach: 1.5,
-            core: 0.4,
-            beam: 0.25,
-            beam_gain: 1.0,
-            beam_cone: 0.0,
-            anisotropy: 0.4,
-            far: 200.0,
-            history: 0.9,
-            replace_cones: false,
-            drop_core: 0.5,
-            steam_light: 0.0,
-            drops: false,
-        }
-    }
-}
-
-use crate::look_file::number as get_f32;
-
-/// Reads a look file's `[fog_grid]` table.
-pub fn parse_look(table: &toml_edit::Table) -> Option<FogGridLook> {
-    let grid = table.get("fog_grid")?.as_table()?;
-    let base = FogGridLook::default();
-    let look = FogGridLook {
-        density: get_f32(grid, "density").unwrap_or(base.density).max(0.0),
-        gain: get_f32(grid, "gain").unwrap_or(base.gain).max(0.0),
-        reach: get_f32(grid, "reach")
-            .unwrap_or(base.reach)
-            .clamp(0.25, 8.0),
-        core: get_f32(grid, "core").unwrap_or(base.core).clamp(0.05, 10.0),
-        beam: get_f32(grid, "beam").unwrap_or(base.beam).clamp(0.0, 1.0),
-        beam_gain: get_f32(grid, "beam_gain")
-            .unwrap_or(base.beam_gain)
-            .max(0.0),
-        beam_cone: get_f32(grid, "beam_cone")
-            .unwrap_or(base.beam_cone)
-            .clamp(0.0, 0.99),
-        anisotropy: get_f32(grid, "anisotropy")
-            .unwrap_or(base.anisotropy)
-            .clamp(-0.9, 0.9),
-        far: get_f32(grid, "far").unwrap_or(base.far).clamp(20.0, 1000.0),
-        history: get_f32(grid, "history")
-            .unwrap_or(base.history)
-            .clamp(0.0, 0.98),
-        replace_cones: grid
-            .get("replace_cones")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(base.replace_cones),
-        drop_core: get_f32(grid, "drop_core")
-            .unwrap_or(base.drop_core)
-            .clamp(0.05, 10.0),
-        steam_light: get_f32(grid, "steam_light")
-            .unwrap_or(base.steam_light)
-            .max(0.0),
-        drops: false,
-    };
-    Some(look)
-}
+use crate::look_file::FogGridLook;
 
 /// Whether `KJK_FOG_GRID=off` turns the grid off in every area, for a
 /// benchmark that measures what it costs. The perf server can change it
@@ -579,7 +473,7 @@ fn gather(
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     beam_maps: Res<crate::fog_beams::BeamMaps>,
-    rays: Option<Res<crate::ray_structures::RayQueries>>,
+    rays: Option<Res<crate::render_options::RayQueries>>,
     mut scored: Local<Vec<(f32, FogLight)>>,
     mut static_cache: Local<Option<StaticLightCache>>,
     mut beam_cache: Local<Option<(u64, crate::visual_settings::VolumetricsQuality, bool, bool)>>,
@@ -857,7 +751,7 @@ pub(crate) struct Pipeline {
 pub(crate) fn can_merge_sky_haze(
     frame: &FogGridFrame,
     pipeline: Option<&Pipeline>,
-    compiled: &crate::warmup::Compiled,
+    compiled: &crate::pipelines::Compiled,
     cache: &PipelineCache,
     images: &bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
     format: TextureFormat,
@@ -1125,7 +1019,7 @@ fn prepare(
     // traces rays (`fog_beams::frame`).
     if pipeline.inject_rays.is_none()
         && beam_frame.rays
-        && crate::ray_structures::available()
+        && crate::render_options::available()
         && crate::rolloff::enhanced_in_shaders()
     {
         let layout = BindGroupLayoutDescriptor::new(
@@ -1471,7 +1365,7 @@ fn pass(
     pipeline: Option<Res<Pipeline>>,
     frame_data: Res<FogGridFrame>,
     frame: Res<FrameCount>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -1481,7 +1375,7 @@ fn pass(
         Option<ResMut<crate::sky_haze::SkyHazePending>>,
     ),
     (queries, structures): (
-        Option<Res<crate::ray_structures::RayQueries>>,
+        Option<Res<crate::render_options::RayQueries>>,
         Option<Res<crate::ray_structures::RayStructures>>,
     ),
     images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
@@ -1498,7 +1392,7 @@ fn pass(
     let Some(tuning) = frame_data.tuning.as_ref() else {
         return;
     };
-    if crate::material::overdraw_debug() != 0 {
+    if crate::render_options::overdraw_debug() != 0 {
         return;
     }
     let Some(pipeline) = pipeline else { return };

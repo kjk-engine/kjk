@@ -5,11 +5,16 @@
 //! [`KEPT_RUNS`] of them: the logs a bug report wants, and nothing written
 //! where the program was started from.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
-use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::time::Duration;
 
+use crate::display::game_window;
+use crate::render_options::parse_vulkan_extra_exts;
+use crate::run_files::create_run_folder;
+use crate::scene::{FrameSize, Headless, SceneContent};
+use crate::screens::{add_games, back_saves_up, screen_assets, take_or_start_screens};
+use crate::spawn::ScenePlugin;
+use crate::viewer::LoadedScene;
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::log::{BoxedLayer, LogPlugin, tracing_subscriber};
 use bevy::prelude::*;
@@ -17,10 +22,17 @@ use bevy::render::renderer::RenderAdapterInfo;
 use bevy::window::{ExitCondition, WindowMode};
 use bevy::winit::WinitPlugin;
 use console::{CaptureTarget, Command, ConsolePlugin, DumpFacts, RunFolder};
-use ui::assets::GuiAssets;
 
-use crate::scene::{FrameSize, Headless, SceneContent, ScenePlugin};
-use crate::viewer::LoadedScene;
+/// Registers what rendering builds from an area while it loads
+/// (`area_builds`): the rain's map, its runoff, which reads the map, the
+/// fitted lights, and the fog's beam maps, which read the fitted lights. A program calls it
+/// before it loads its first area.
+pub fn register_area_builders() {
+    crate::area_builds::add(crate::rain::AREA_BUILDER);
+    crate::area_builds::add(crate::rain_runoff::AREA_BUILDER);
+    crate::area_builds::add(crate::fitted_lights::AREA_BUILDER);
+    crate::area_builds::add(crate::fog_beams::AREA_BUILDER);
+}
 
 pub struct RunOptions {
     pub commands: Vec<Command>,
@@ -91,22 +103,6 @@ struct TraceGuard(#[allow(dead_code)] std::sync::Mutex<tracing_chrome::FlushGuar
 
 #[derive(Resource)]
 struct Manifest(serde_json::Value);
-
-/// Parses `KJK_VULKAN_EXTRA_EXTS` (comma-separated Vulkan device extension names),
-/// filtering invalid entries and preserving first-seen order without duplicates.
-pub(crate) fn parse_vulkan_extra_exts(raw: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in raw.split(',') {
-        let trimmed = item.trim();
-        if trimmed.is_empty() || !trimmed.is_ascii() || trimmed.bytes().any(|b| b == 0) {
-            continue;
-        }
-        if !out.iter().any(|existing: &String| existing == trimmed) {
-            out.push(trimmed.to_string());
-        }
-    }
-    out
-}
 
 fn configure_vulkan_extra_exts(app: &mut App) {
     let Ok(raw) = std::env::var("KJK_VULKAN_EXTRA_EXTS") else {
@@ -267,9 +263,9 @@ pub fn run(options: RunOptions) -> AppExit {
     // `KJK_RAYS=off` makes the render device without ray queries, as on a
     // card that has none (`ray_structures`).
     let render = bevy::render::RenderPlugin {
-        render_creation: match crate::ray_structures::asked() {
+        render_creation: match crate::render_options::asked() {
             Some(false) => bevy::render::settings::WgpuSettings {
-                disabled_features: Some(crate::ray_structures::RAY_FEATURES),
+                disabled_features: Some(crate::render_options::RAY_FEATURES),
                 ..default()
             }
             .into(),
@@ -478,7 +474,10 @@ pub fn run(options: RunOptions) -> AppExit {
         }
         app.add_plugins((
             crate::settings::SettingsPlugin,
-            crate::display::DisplayPlugin,
+            (
+                crate::display::DisplayPlugin,
+                crate::menu_offers::MenuOffersPlugin,
+            ),
             crate::loot::LootPlugin,
             (
                 crate::lock_view::LockViewPlugin,
@@ -598,289 +597,6 @@ pub fn run(options: RunOptions) -> AppExit {
     exit
 }
 
-/// The game's screens' assets being opened on a thread (`open_screens`).
-static SCREENS: Mutex<Option<JoinHandle<Result<GuiAssets, String>>>> = Mutex::new(None);
-
-/// Starts opening the screens' assets of `campaign` (the game the run plays:
-/// its tables, talk table and items; on the install the run shares,
-/// `installs`) on a thread, so they open while a run loads.
-/// The game's window as it is first made. The player cannot drag it smaller
-/// than `display::SMALLEST_WINDOW`.
-pub(crate) fn game_window() -> Window {
-    Window {
-        title: "kjk".into(),
-        resize_constraints: crate::display::window_limits(),
-        ..default()
-    }
-}
-
-pub fn open_screens(campaign: vfs::Game) {
-    let opening = std::thread::spawn(move || campaign_screens(campaign));
-    *SCREENS.lock().unwrap_or_else(PoisonError::into_inner) = Some(opening);
-}
-
-fn spawn_default_screens() -> JoinHandle<Result<GuiAssets, String>> {
-    std::thread::spawn(move || {
-        let first = crate::menu_figure::newest_campaign().unwrap_or(vfs::Game::Kotor1);
-        let other = match first {
-            vfs::Game::Kotor2 => vfs::Game::Kotor1,
-            _ => vfs::Game::Kotor2,
-        };
-        campaign_screens(first).or_else(|_| campaign_screens(other))
-    })
-}
-
-/// Starts opening the default campaign's screens' assets (the newest save's
-/// game, else KOTOR 1, falling back to KOTOR 2) on a background thread so
-/// desktop launches warm them during startup.
-pub fn open_screens_default() {
-    let mut guard = SCREENS.lock().unwrap_or_else(PoisonError::into_inner);
-    if guard.is_none() {
-        *guard = Some(spawn_default_screens());
-    }
-}
-
-/// Returns either an already-finished `GuiAssets` result (`Ok`) or the
-/// in-flight background `JoinHandle` (`Err`) for non-blocking windowed startup.
-fn take_or_start_screens()
--> Result<Result<GuiAssets, String>, JoinHandle<Result<GuiAssets, String>>> {
-    let handle = SCREENS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(spawn_default_screens);
-    if handle.is_finished() {
-        Ok(handle
-            .join()
-            .unwrap_or_else(|_| Err("the game's screens thread panicked".into())))
-    } else {
-        Err(handle)
-    }
-}
-
-/// The screens' assets: those `open_screens` started, else opened now.
-fn screen_assets() -> Result<GuiAssets, String> {
-    let opening = SCREENS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(spawn_default_screens);
-    opening
-        .join()
-        .unwrap_or_else(|_| Err("the game's screens thread panicked".into()))
-}
-
-/// The screens moved to `campaign`'s data (`GuiAssets::set_campaign`, on
-/// its shared install): the menu's New Game of it, a session of it. What
-/// character creation chose from is read again; an install that does not
-/// open leaves them as they are. When no mod profile is active, this keeps
-/// cached textures and fonts through `GuiAssets::set_campaign`.
-pub fn set_campaign(ui: &mut crate::ui_view::Ui, campaign: vfs::Game) {
-    let Some(assets) = ui.assets.as_mut() else {
-        return;
-    };
-    if assets.has_active_profile() {
-        set_campaign_with_profile(ui, campaign, None);
-        return;
-    }
-    if assets.game == campaign {
-        return;
-    }
-    let discovery = crate::discover();
-    match crate::installs::open(&discovery, campaign)
-        .and_then(|install| Ok((install.index.clone(), install.base()?.clone())))
-    {
-        Ok((index, base)) => {
-            info!(target: "ui", campaign = campaign.key(), "the screens read its data");
-            assets.set_campaign(campaign, index, base);
-            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
-            ui.vm.chargen = None;
-            ui.vm.session.campaign = Some(campaign);
-            ui.vm.combat = crate::combat_modes::combat_options_view_with_modes(
-                None,
-                &ui.combat_modes,
-                discovery.get(vfs::Game::JediAcademy).is_none(),
-            );
-        }
-        Err(why) => warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay"),
-    }
-}
-
-/// Like [`set_campaign`], also wiring an active [`crate::profile::LoadedProfile`]
-/// into both the campaign install and KOTOR 2's skin install, and reloading
-/// runtime `UiTokens` and cached layouts even when the campaign game did not
-/// change (Phase 3.2).
-pub fn set_campaign_with_profile(
-    ui: &mut crate::ui_view::Ui,
-    campaign: vfs::Game,
-    profile: Option<&crate::profile::LoadedProfile>,
-) {
-    let Some(assets) = ui.assets.as_mut() else {
-        return;
-    };
-    if profile.is_none() && !assets.has_active_profile() {
-        set_campaign(ui, campaign);
-        return;
-    }
-    let discovery = crate::discover();
-    let matching = profile.filter(|loaded| loaded.profile.game == campaign);
-    let opened = match matching {
-        Some(loaded) => crate::installs::open_with_profile(&discovery, campaign, loaded, None),
-        None => crate::installs::open(&discovery, campaign),
-    }
-    .and_then(|install| {
-        let base = install.base()?.clone();
-        let digest = install.profile_digest();
-        let skin_base = skin_resolver_with_profile(&discovery, profile, &base.overlay_dirs)?;
-        Ok((install.index.clone(), base, skin_base, digest))
-    });
-    match opened {
-        Ok((index, base, skin_base, digest)) => {
-            info!(target: "ui", campaign = campaign.key(), "the screens read its data");
-            assets.set_profile(campaign, index, base, Some(skin_base), digest);
-            for surface in ui::assets::Surface::ALL {
-                let replacers: Vec<String> = profile
-                    .into_iter()
-                    .flat_map(|loaded| loaded.solved_mods.iter())
-                    .filter(|m| m.manifest.replaces.iter().any(|r| r == surface.as_str()))
-                    .map(|m| m.manifest.id.clone())
-                    .collect();
-                assets.set_surface_replacers(surface, &replacers);
-            }
-            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
-            ui.vm.chargen = None;
-            ui.vm.session.campaign = Some(campaign);
-            ui.vm.combat = crate::combat_modes::combat_options_view_with_modes(
-                profile,
-                &ui.combat_modes,
-                discovery.get(vfs::Game::JediAcademy).is_none(),
-            );
-        }
-        Err(why) => warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay"),
-    }
-}
-
-/// Explicit profile reload entry point for the currently active campaign.
-pub fn reload_profile(
-    ui: &mut crate::ui_view::Ui,
-    profile: Option<&crate::profile::LoadedProfile>,
-) {
-    let Some(campaign) = ui.assets.as_ref().map(|a| a.game) else {
-        return;
-    };
-    set_campaign_with_profile(ui, campaign, profile);
-}
-
-/// Opens KOTOR 2's skin resolver with any active profile overlays mounted so
-/// `Source::Skin` layouts and textures resolve mod assets in both K1 and TSL.
-/// In a KOTOR 1 campaign, only the mods' UI files, UI art, and fonts are
-/// layered onto KOTOR 2's base resolver so a K1 mod's `dialog.tlk` or other
-/// non-UI files never replace KOTOR 2 skin data.
-fn skin_resolver_with_profile(
-    discovery: &vfs::Discovery,
-    profile: Option<&crate::profile::LoadedProfile>,
-    campaign_overlays: &[(String, std::sync::Arc<vfs::DirIndex>)],
-) -> Result<vfs::resolver::Resolver, String> {
-    let base = match profile {
-        Some(loaded) if loaded.profile.game == vfs::Game::Kotor2 => {
-            crate::installs::open_with_profile(discovery, vfs::Game::Kotor2, loaded, None)
-                .and_then(|install| install.base().cloned())
-        }
-        Some(loaded) => {
-            let tsl = crate::installs::open(discovery, vfs::Game::Kotor2)?;
-            let tsl_base = tsl.base()?;
-            if !campaign_overlays.is_empty() {
-                Ok(tsl_base.with_ui_overlays(campaign_overlays))
-            } else {
-                let campaign = crate::installs::open_with_profile(
-                    discovery,
-                    loaded.profile.game,
-                    loaded,
-                    None,
-                )?;
-                let campaign_base = campaign.base()?;
-                Ok(tsl_base.with_ui_overlays(&campaign_base.overlay_dirs))
-            }
-        }
-        None => crate::installs::open(discovery, vfs::Game::Kotor2)
-            .and_then(|install| install.base().cloned()),
-    }
-    .map_err(|error| format!("the screens are KOTOR 2's, which is required: {error}"))?;
-    Ok(base)
-}
-
-/// The screens' assets on `campaign`'s shared install (its index, base
-/// resolver and talk table: the menu's is KOTOR 1's), skinned (`skinned`).
-fn campaign_screens(campaign: vfs::Game) -> Result<GuiAssets, String> {
-    let discovery = crate::discover();
-    let install = crate::installs::open(&discovery, campaign)?;
-    let base = install.base()?.clone();
-    skinned(
-        GuiAssets::with(install.game, install.index.clone(), base),
-        &discovery,
-    )
-}
-
-/// The campaign's screens in KOTOR 2's layouts and art: KOTOR 2 is
-/// required.
-pub fn skinned(assets: GuiAssets, discovery: &vfs::Discovery) -> Result<GuiAssets, String> {
-    skinned_with_profile(assets, discovery, None)
-}
-
-/// Like [`skinned`], mounting any active profile onto KOTOR 2's skin resolver.
-pub fn skinned_with_profile(
-    mut assets: GuiAssets,
-    discovery: &vfs::Discovery,
-    profile: Option<&crate::profile::LoadedProfile>,
-) -> Result<GuiAssets, String> {
-    let overlays = assets.resolver().overlay_dirs.clone();
-    let base = skin_resolver_with_profile(discovery, profile, &overlays)?;
-    for surface in ui::assets::Surface::ALL {
-        let replacers: Vec<String> = profile
-            .into_iter()
-            .flat_map(|loaded| loaded.solved_mods.iter())
-            .filter(|m| m.manifest.replaces.iter().any(|r| r == surface.as_str()))
-            .map(|m| m.manifest.id.clone())
-            .collect();
-        assets.set_surface_replacers(surface, &replacers);
-    }
-    Ok(assets.with_skin(vfs::Game::Kotor2, base))
-}
-
-/// Before a player's game first touches the saves with a new release, the
-/// whole saves' folder kept in `save-backups` beside it
-/// (`saves::backup_on_new_version`); not for saves elsewhere (`KJK_SAVES`).
-fn back_saves_up() -> Result<(), String> {
-    if std::env::var_os("KJK_SAVES").is_some() {
-        return Ok(());
-    }
-    let (Some(root), Some(folder)) = (crate::save_view::folder(), crate::settings::folder()) else {
-        return Ok(());
-    };
-    let backups = folder.join(saves::safety::BACKUPS);
-    let stamp = crate::build_stamp();
-    let made = saves::backup_on_new_version(&root, &backups, stamp.version, stamp.git_sha)?;
-    if let Some(made) = made {
-        eprintln!("the saves were kept in {}", made.display());
-    }
-    Ok(())
-}
-
-/// The games' facts into the manifest the run wrote.
-fn add_games(path: &std::path::Path, games: serde_json::Value) {
-    let Some(mut manifest) = std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-    else {
-        return;
-    };
-    manifest["games"] = games;
-    let text = serde_json::to_string_pretty(&manifest).expect("json values serialize");
-    if let Err(error) = std::fs::write(path, text) {
-        eprintln!("cannot write {}: {error}", path.display());
-    }
-}
-
 /// The engine's crates that open a span per system, per schedule, per
 /// render pass and per parallel query, every frame. Logged from warnings
 /// up, those spans are never made: at Bevy's `info`, the log's layers took
@@ -909,58 +625,6 @@ fn log_filter() -> String {
 
 fn perf_enabled() -> bool {
     std::env::var("KJK_PERF").is_ok_and(|value| value == "1")
-}
-
-/// Where what the runs write goes (run folders, checkpoints, extracts,
-/// caches), under the working folder.
-pub fn artifacts() -> &'static Path {
-    Path::new("kjk-artifacts")
-}
-
-/// How many of its runs' folders a player's build keeps.
-pub const KEPT_RUNS: usize = 10;
-
-/// Where every run's folder is made: under the working folder, or in a
-/// player's build the user's own folder's `logs`.
-pub fn runs() -> PathBuf {
-    if cfg!(feature = "checks") {
-        return artifacts().join("runs");
-    }
-    crate::settings::folder().map_or_else(|| artifacts().join("runs"), |folder| folder.join("logs"))
-}
-
-/// A player's build's oldest runs removed, so `keep` are left beside the
-/// one about to be made, and the recent crashes (`crash::kept`). Their
-/// names sort by their start.
-fn prune_runs(runs: &Path, keep: usize) {
-    let folders = crate::crash::run_folders(runs);
-    let kept = crate::crash::kept(folders.clone(), keep, SystemTime::now());
-    for folder in folders.iter().filter(|folder| !kept.contains(folder)) {
-        let _ = std::fs::remove_dir_all(folder);
-    }
-}
-
-/// A folder named after the start time (UTC) and the process id.
-pub fn create_run_folder() -> std::io::Result<PathBuf> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let (days, seconds) = (now / 86_400, now % 86_400);
-    let (year, month, day) = saves::civil_from_days(days as i64);
-    let name = format!(
-        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}-{}",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60,
-        std::process::id()
-    );
-    let runs = runs();
-    if !cfg!(feature = "checks") {
-        prune_runs(&runs, KEPT_RUNS - 1);
-    }
-    let folder = runs.join(name);
-    std::fs::create_dir_all(&folder)?;
-    Ok(folder)
 }
 
 /// The run's log file, and with `KJK_PERF=1` a Chrome/Perfetto trace, as
@@ -1016,83 +680,5 @@ fn write_manifest(manifest: Res<Manifest>, folder: Res<RunFolder>, facts: Res<Du
     let text = serde_json::to_string_pretty(&manifest).expect("json values serialize");
     if let Err(error) = std::fs::write(&path, text) {
         error!("cannot write {}: {error}", path.display());
-    }
-}
-
-/// Writes `facts` to `facts.json` in a new run folder, and says where;
-/// the folder.
-pub fn write_facts(facts: serde_json::Value) -> Option<std::path::PathBuf> {
-    let folder = match create_run_folder() {
-        Ok(folder) => folder,
-        Err(error) => {
-            eprintln!("cannot create the run folder: {error}");
-            return None;
-        }
-    };
-    write_facts_in(&folder, facts);
-    Some(folder)
-}
-
-/// Writes `facts` to `facts.json` in `folder`, and says where.
-pub fn write_facts_in(folder: &Path, mut facts: serde_json::Value) {
-    facts["git"] = crate::build_stamp().git_sha.into();
-    let path = folder.join("facts.json");
-    let text = serde_json::to_string_pretty(&facts).expect("json values serialize");
-    match std::fs::write(&path, text) {
-        Ok(()) => eprintln!("facts: {}", path.display()),
-        Err(error) => eprintln!("{}: {error}", path.display()),
-    }
-}
-
-/// A probe's checks, and its scenes' replays.
-#[derive(Default)]
-pub struct Report {
-    checks: Vec<(String, bool)>,
-    replays: Vec<(&'static str, bool)>,
-}
-
-impl Report {
-    /// A line of the report, and whether it holds.
-    pub fn check(&mut self, pass: bool, what: String) {
-        outln!("    [{}] {what}", if pass { "ok" } else { "FAIL" });
-        self.checks.push((what, pass));
-    }
-
-    /// Whether scene `name`'s recording replayed to its end.
-    #[cfg(feature = "probes")]
-    pub fn replayed(&mut self, name: &'static str, same: bool) {
-        self.replays.push((name, same));
-    }
-
-    /// The last check (every replay the same, when there were scenes), the
-    /// count, and `facts` with the checks written to `facts.json`.
-    pub fn finish(mut self, mut facts: serde_json::Value) -> std::process::ExitCode {
-        if !self.replays.is_empty() {
-            let replayed = self.replays.iter().all(|(_, same)| *same);
-            let each = self
-                .replays
-                .iter()
-                .map(|(name, same)| format!("{name}: {}", if *same { "same" } else { "DIFFERENT" }))
-                .collect::<Vec<_>>()
-                .join(", ");
-            self.check(
-                replayed,
-                format!("every scene's recording replays to its end ({each})"),
-            );
-        }
-        let failed = self.checks.iter().filter(|(_, pass)| !pass).count();
-        outln!("  {} checks, {failed} failed", self.checks.len());
-        facts["checks"] = self
-            .checks
-            .iter()
-            .map(|(what, pass)| serde_json::json!({"what": what, "pass": pass}))
-            .collect();
-        facts["failed"] = failed.into();
-        write_facts(facts);
-        if failed == 0 {
-            std::process::ExitCode::SUCCESS
-        } else {
-            std::process::ExitCode::FAILURE
-        }
     }
 }

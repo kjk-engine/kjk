@@ -2465,7 +2465,7 @@ pub fn duel(discovery: &Discovery, only: &[String]) -> ExitCode {
             .map(|c| serde_json::json!({"name": c.name, "pass": c.pass, "seen": c.seen}))
             .collect::<Vec<_>>()
     );
-    if let Some(folder) = crate::runtime::write_facts(facts) {
+    if let Some(folder) = crate::run_files::write_facts(facts) {
         write_bouts(&folder, &bouts);
     }
     if failed == 0 {

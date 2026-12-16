@@ -34,254 +34,10 @@ use fmt_odyssey::dxt;
 use crate::scene::{placement, to_mat4};
 use crate::viewer::LoadedScene;
 
-/// How the rooms are lit, where `KJK_FITTED_LIGHTS` chose it (`chosen`). Without a choice, each area is lit
-/// as the options' Lighting setting says (`baked_area`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Mode {
-    /// The game's stored lightmaps alone.
-    #[default]
-    Off,
-    /// The trial: the rooms keep half of their stored light, and the
-    /// fitted lights give the rest.
-    Live,
-    /// The rooms keep none of their stored light. Only the fitted lights
-    /// show, so the player can see what each one does.
-    LampsOnly,
-    /// The rooms show a bake of the fitted lights in place of their live
-    /// light. The rooms' lightmapped surfaces then show the baked lightmap
-    /// whole and take no fitted light. Doors, placeables and characters are
-    /// lit as under `Live`.
-    Baked,
-}
-
-impl Mode {
-    /// The shaders' trial for the mode (`shadows::ShadowDebug`): 0 for
-    /// `Off`, 7 for `Live`, 8 for `Baked` and 9 for `LampsOnly`.
-    pub fn trial(self) -> u32 {
-        match self {
-            Mode::Off => 0,
-            Mode::Live => 7,
-            Mode::Baked => 8,
-            Mode::LampsOnly => 9,
-        }
-    }
-}
-
-/// `KJK_FITTED_LIGHTS`, when it is set.
-fn variable() -> Option<&'static str> {
-    static VALUE: OnceLock<Option<String>> = OnceLock::new();
-    VALUE
-        .get_or_init(|| std::env::var("KJK_FITTED_LIGHTS").ok())
-        .as_deref()
-}
-
-/// The mode `KJK_FITTED_LIGHTS` names for every area: `off` is `Off`,
-/// `baked` is `Baked`, `lamps` is `LampsOnly`, and any other value is
-/// `Live`. `None` when the variable is not set.
-fn variable_mode() -> Option<Mode> {
-    variable().map(|value| match value {
-        "off" => Mode::Off,
-        "baked" => Mode::Baked,
-        "lamps" => Mode::LampsOnly,
-        _ => Mode::Live,
-    })
-}
-
-/// The mode chosen for every area: the one `KJK_FITTED_LIGHTS` names.
-/// `None` when the variable is not set. Each area is then lit as the
-/// options say (`baked_area`).
-pub fn chosen() -> Option<Mode> {
-    variable_mode()
-}
-
-/// The mode an area is drawn in, where `baked` says whether it is drawn
-/// under the bake (`LoadedScene::baked`): the chosen mode (`chosen`), else
-/// `Baked` for an area under the bake of Enhanced Lightmaps and `Off` for
-/// any other.
-pub fn mode_of_area(baked: bool) -> Mode {
-    chosen().unwrap_or(if baked { Mode::Baked } else { Mode::Off })
-}
-
-/// Whether the player's Lighting option is Classic (rather than Enhanced or
-/// Enhanced Lightmaps). Under Classic lighting (decision D23), mod lights,
-/// mod lamps, and mod bakes stay off.
-pub fn classic() -> bool {
-    let value = match crate::rolloff::forced() {
-        Some(forced) => Some(forced.to_string()),
-        None => crate::settings::stored().get("display.lighting").cloned(),
-    };
-    !crate::rolloff::LightingMode::named(value.as_deref().unwrap_or("classic")).enhanced()
-}
-
-/// Resolves the fitted-lights `Mode` and whether baked lightmaps are active
-/// (`LoadedScene::baked`) for a module under decision D23.
-///
-/// Priority when `override_mode` (`KJK_FITTED_LIGHTS`) is `None`:
-/// - Explicit `--bake <folder>` override with an accepted bake: `(Mode::Baked, true)`.
-/// - Classic lighting: `(Mode::Off, false)` (mod lights, lamps, and bakes stay off).
-/// - Mod bake present and accepted: `(Mode::Baked, true)`.
-/// - Mod adds `[[light]]` or `[[lamp]]` or sets `own_lights = true` with no
-///   accepted mod bake: `(Mode::Live, false)` (live lighting instead of the
-///   official bake).
-/// - Enhanced Lightmaps (`lightmaps`) with an accepted official bake:
-///   `(Mode::Baked, true)`.
-/// - Otherwise: `(Mode::Off, false)`.
-pub fn resolve_mode(
-    override_mode: Option<Mode>,
-    classic: bool,
-    lightmaps: bool,
-    has_bake_override: bool,
-    has_mod_bake: bool,
-    has_mod_lights: bool,
-    has_accepted_bake: bool,
-) -> (Mode, bool) {
-    if let Some(mode) = override_mode {
-        return (mode, mode == Mode::Baked);
-    }
-    if has_bake_override && has_accepted_bake {
-        return (Mode::Baked, true);
-    }
-    if classic {
-        return (Mode::Off, false);
-    }
-    if has_mod_bake && has_accepted_bake {
-        return (Mode::Baked, true);
-    }
-    if has_mod_lights {
-        return (Mode::Live, false);
-    }
-    if lightmaps && has_accepted_bake {
-        return (Mode::Baked, true);
-    }
-    (Mode::Off, false)
-}
-
-/// Whether an area is drawn under the baked trial, where `lightmaps` says
-/// whether it loads with Enhanced Lightmaps (`lighting_bakes::next_area`)
-/// and `has_bake` whether it has a bake the game shows
-/// (`viewer::takes_bake`). The rooms
-/// then show a bake of the fitted lights in place of their live light. The
-/// rooms' lightmapped surfaces show the baked lightmap whole and take no
-/// fitted light. Doors, placeables and characters are lit as under `on`.
-///
-/// A chosen mode (`chosen`) decides for every area. `Baked` puts each one
-/// under it, with the baked lightmaps from `--bake <folder>`
-/// (`kjk detail-bake --lights`). Without a chosen mode, an area is under it when it loads
-/// with Enhanced Lightmaps and has a bake the game shows. Any other area,
-/// one the download lacks, one of the other game, or one whose files differ
-/// from the bake's, is drawn as under Enhanced.
-pub fn baked_area(lightmaps: bool, has_bake: bool) -> bool {
-    match chosen() {
-        Some(mode) => mode == Mode::Baked,
-        None => lightmaps && has_bake,
-    }
-}
-
-/// Whether the fitted lights shine in an area whose resolved mode is `mode`.
-pub fn wanted_in_mode(mode: Mode) -> bool {
-    mode != Mode::Off
-}
-
-/// Whether the fitted lights grid should be built for an area whose resolved
-/// mode is `mode`, including unbaked areas running under Phase 6 HW RT
-/// (`RayStructures` available so live toggles work).
-pub fn wanted_in_rt_mode(mode: Mode, baked: bool) -> bool {
-    wanted_in_mode(mode) || (!baked && crate::ray_structures::available())
-}
-
-/// Whether the fitted lights shine in an area, where `baked` says whether
-/// the area is drawn under the baked trial (`LoadedScene::baked`). A
-/// chosen mode other than `Off` turns them on in every area. Without a
-/// chosen mode they shine only in an area under the bake.
-pub fn wanted_in(baked: bool) -> bool {
-    match chosen() {
-        Some(mode) => mode != Mode::Off,
-        None => baked,
-    }
-}
-
-/// Whether the fitted lights grid should be built for an area, including unbaked
-/// areas running under Phase 6 HW RT (`RayStructures` available so live toggles work).
-pub fn wanted_in_rt(baked: bool) -> bool {
-    wanted_in(baked) || (!baked && crate::ray_structures::available())
-}
-
-/// Whether an area may show a bake: under `KJK_FITTED_LIGHTS=baked`, or,
-/// without the variable, when the area loads with Enhanced Lightmaps
-/// (`lightmaps`). The download's folders are read then
-/// (`viewer::bake_folders_for`).
-pub fn baked_anywhere(lightmaps: bool) -> bool {
-    match variable() {
-        Some(value) => value == "baked",
-        None => lightmaps,
-    }
-}
-
-/// Whether the currently drawn scene uses fitted lights (`Mode != Mode::Off`).
-/// Updated on every scene swap (`settings::follow_area`, `scene::spawn_scene`)
-/// so `FITTED_LIGHTS` turns on for scenes with mod lighting and back off for
-/// areas without it (finding 10).
-static ACTIVE_SCENE_FITTED: AtomicBool = AtomicBool::new(false);
-
-/// Records the active scene's resolved lighting mode so `in_shaders()` follows
-/// it without latching `FITTED_LIGHTS` on for the rest of the process.
-pub fn note_scene_mode(mode: Mode) {
-    ACTIVE_SCENE_FITTED.store(mode != Mode::Off, Ordering::Relaxed);
-}
-
-/// Whether the shaders hold the fitted lights and the trials that use them
-/// (`odyssey.wesl`'s `FITTED_LIGHTS`). They do for the whole run when
-/// `KJK_FITTED_LIGHTS` is set to anything but `off`, under
-/// `KJK_SHADOW_DEBUG=7` (the light kinds' trial), under `KJK_FOUND_LIGHTS`
-/// (whose lights may shine in a cone), and under `KJK_MODEL_LIGHT`. Without
-/// any of these, they do while the area drawn loaded with Enhanced
-/// Lightmaps (`lighting_bakes::chosen`) or resolved to a live/baked fitted
-/// lighting mode (`note_scene_mode`). Otherwise the shaders leave that code
-/// out.
-///
-/// Left in, that code cost GPU time under Classic and Enhanced lighting,
-/// although none of it ran there. Under Classic on an RTX 4070 Ti SUPER, the
-/// Harbinger's medbay took 1.80 ms of GPU time against 1.41 ms without it.
-/// The crowd brawl's particles took 0.71 ms against 0.14 ms. The calls to
-/// `fitted_lights` and the trials' code each cost about as much alone.
-/// Each material asks this as it is prepared (`material::OdysseyKey`). When
-/// the answer changes, the game prepares every material again
-/// (`settings::follow_area`).
-pub fn in_shaders() -> bool {
-    static ALWAYS: OnceLock<bool> = OnceLock::new();
-    *ALWAYS.get_or_init(|| {
-        variable().is_some_and(|value| value != "off")
-            || std::env::var("KJK_SHADOW_DEBUG").is_ok_and(|value| value == "7")
-            || std::env::var_os("KJK_FOUND_LIGHTS").is_some()
-            || crate::light_probes::term_mode() != 0
-    }) || baked_anywhere(crate::lighting_bakes::chosen())
-        || ACTIVE_SCENE_FITTED.load(Ordering::Relaxed)
-}
-
-/// The shaders' trial for an area, where `baked` says whether it is drawn
-/// under the bake (`LoadedScene::baked`). A chosen mode decides for every
-/// area (`Mode::trial`). Without one it is 8 for an area under the bake of
-/// Enhanced Lightmaps, and 0 for any other (`shadows::ShadowDebug`).
-pub fn trial_of_area(baked: bool) -> u32 {
-    mode_of_area(baked).trial()
-}
-
-/// Whether the fitted lights' grid holds lights (`note_grid`).
-static GRID_FILLED: AtomicBool = AtomicBool::new(false);
-
-/// Notes whether the grid now holds lights, and says whether it held them
-/// before. An area with no fitted lights after one with them empties the
-/// grid again (`scene`).
-pub fn note_grid(filled: bool) -> bool {
-    GRID_FILLED.swap(filled, Ordering::Relaxed)
-}
-
 /// What `fittings.toml` places by hand (`fittings`).
 pub(crate) struct Fittings {
     /// The `[[placed]]` lights, by their area's name in lower case.
     placed: BTreeMap<String, Vec<Light>>,
-    /// The `[[lamp]]` tables built into `fittings.toml`.
-    pub(crate) lamps: crate::lamps::BuiltInLamps,
 }
 
 impl Fittings {
@@ -308,8 +64,7 @@ impl Fittings {
             })();
             (placed.entry(area.to_ascii_lowercase()).or_default()).extend(light);
         }
-        let lamps = crate::lamps::BuiltInLamps::read(text);
-        Fittings { placed, lamps }
+        Fittings { placed }
     }
 }
 
@@ -331,7 +86,7 @@ pub struct Light {
     /// light at one place.
     pub way: Vec3,
     pub half: f32,
-    /// The way it shines and how narrow (`material::GpuLight::aim`); zeros
+    /// The way it shines and how narrow (`crate::lights::GpuLight::aim`); zeros
     /// for a light that shines all ways.
     pub aim: Vec3,
     pub cone: f32,
@@ -375,7 +130,8 @@ const TABLES: [&str; 2] = [
     include_str!("../../../data/lights/k1.toml"),
     include_str!("../../../data/lights/tsl.toml"),
 ];
-const FITTINGS: &str = include_str!("../../../data/lights/fittings.toml");
+use crate::lamps::FITTINGS;
+use crate::light_mode::{Mode, classic, variable, wanted_in_mode, wanted_in_rt_mode};
 
 /// How far off its surface a fitting's light stands (metres).
 const OFF: f32 = 0.25;
@@ -2431,8 +2187,8 @@ pub const GRID_WORDS: usize = 1 << 21;
 const LINKS_AT: usize = 8;
 /// Where each room's set `b` direct-light receiving scale starts (words),
 /// one `f32` per room (`VIS_ROOMS` words = 32 `vec4`), followed by the cells.
-const SCALES_AT: usize = LINKS_AT + 4 * crate::material::VIS_ROOMS;
-const CELLS_AT: usize = SCALES_AT + crate::material::VIS_ROOMS;
+const SCALES_AT: usize = LINKS_AT + 4 * crate::lights::VIS_ROOMS;
+const CELLS_AT: usize = SCALES_AT + crate::lights::VIS_ROOMS;
 /// How many words a light takes in a cell's list: two `vec4`.
 const ENTRY_WORDS: usize = 8;
 /// The strongest colour a list can hold. A channel has 10 bits.
@@ -2449,7 +2205,7 @@ const NO_ROOM: u32 = 255;
 const FAINT: f32 = 0.002;
 
 /// A fitted light as the grid holds it, in Bevy world space
-/// (`material::GpuLight`'s fields of the same names).
+/// (`crate::lights::GpuLight`'s fields of the same names).
 #[derive(Clone, Copy)]
 pub struct GridLight {
     pub position_radius: bevy::math::Vec4,
@@ -2512,7 +2268,7 @@ pub(crate) fn prebuild_from_lights(
             room: fight.room_of(&loaded.rooms, light.at),
         })
         .collect();
-    let rooms = loaded.rooms.len().min(crate::material::VIS_ROOMS);
+    let rooms = loaded.rooms.len().min(crate::lights::VIS_ROOMS);
     let linked: Vec<bevy::math::UVec4> = (0..rooms)
         .map(|room| {
             let mut bits = [0u32; 4];
@@ -2556,7 +2312,7 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
         }
     };
 
-    let room_count = loaded.rooms.len().min(crate::material::VIS_ROOMS);
+    let room_count = loaded.rooms.len().min(crate::lights::VIS_ROOMS);
     let mut scales = vec![1.0f32; room_count];
     let mut from_probes = vec![false; room_count];
 
@@ -3016,6 +2772,18 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
     store::Key::of(GRID_CACHE_FORMAT, &[digest.as_bytes()])
 }
 
+/// The fitted lights' builder, run while an area loads (`area_builds`):
+/// when the area's lighting mode draws them, and unless `KJK_FITTED_DUMP`
+/// asks for them to be made on the main thread.
+pub const AREA_BUILDER: crate::area_builds::AreaBuilder = crate::area_builds::AreaBuilder {
+    name: "fitted lights",
+    build: |scene, game| {
+        (wanted_in_rt_mode(scene.lighting_mode, scene.baked)
+            && std::env::var_os("KJK_FITTED_DUMP").is_none())
+        .then(|| std::sync::Arc::new(build_for_scene(scene, game.key())) as _)
+    },
+};
+
 /// Computes (or loads from `store`) the fitted lights GPU grid buffer and
 /// colocated volumetric lights off the main thread.
 pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
@@ -3154,7 +2922,7 @@ fn apart(from: Vec2, to: Vec2, low: Vec2, high: Vec2) -> f32 {
 /// `CELLS_ACROSS` of them or with too many lights for the buffer.
 pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f32]) -> Vec<u8> {
     let mut words = vec![0u32; GRID_WORDS];
-    for room in 0..crate::material::VIS_ROOMS {
+    for room in 0..crate::lights::VIS_ROOMS {
         let scale = room_scales
             .get(room)
             .copied()
@@ -3260,7 +3028,7 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
         words[4] = low.x.to_bits();
         words[5] = low.y.to_bits();
         words[6] = (1.0 / cell).to_bits();
-        for (room, links) in linked.iter().take(crate::material::VIS_ROOMS).enumerate() {
+        for (room, links) in linked.iter().take(crate::lights::VIS_ROOMS).enumerate() {
             words[LINKS_AT + 4 * room..LINKS_AT + 4 * room + 4].copy_from_slice(&links.to_array());
         }
         let mut next = 0usize;

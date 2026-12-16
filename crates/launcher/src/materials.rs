@@ -12,7 +12,8 @@ use asset_odyssey::texture::TextureFacts;
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
-use crate::material::{self, Surface};
+use crate::material::{self};
+use kjk_game::surface::{Surface};
 use crate::modules::ResolverSource;
 use crate::viewer;
 
@@ -167,10 +168,10 @@ fn tally_mesh(
     let (diffuse_facts, lightmap_facts) = (facts_of(&diffuse), facts_of(&lightmap));
     let facts: Vec<&TextureFacts> = [diffuse_facts, lightmap_facts].into_iter().flatten().collect();
     let hint = (mesh.transparency_hint, mesh.skin.is_some());
-    let surface = material::surface(hint, mesh.alpha, (diffuse_facts, &facts));
+    let surface = kjk_game::surface::surface(hint, mesh.alpha, (diffuse_facts, &facts));
     tally.add(format!("surface {}", surface.name()), place);
     if lightmap_facts.is_some_and(|facts| !facts.alpha)
-        && surface != material::surface(hint, mesh.alpha, (lightmap_facts, &facts))
+        && surface != kjk_game::surface::surface(hint, mesh.alpha, (lightmap_facts, &facts))
     {
         tally.add("lightmapped, cut out by its diffuse's alpha", place);
     }
@@ -188,7 +189,7 @@ fn tally_mesh(
     };
     tally.add(path, place);
     // A room mesh without a lightmap is drawn about as bright as its
-    // self-illumination (`material::Lighting::room_flat`).
+    // self-illumination (`kjk_game::lights::Lighting::room_flat`).
     if room && !lit && diffuse_facts.is_some() {
         let glow = mesh.self_illum.iter().copied().fold(0.0f32, f32::max);
         let key = if glow <= 0.0 {
@@ -227,7 +228,7 @@ fn tally_mesh(
             format!("{module}: {texture_name} ({frames} frames)")
         });
     }
-    if material::water(diffuse_facts).is_some() {
+    if kjk_game::surface::water(diffuse_facts).is_some() {
         tally.add("water (env map alone, blended by wateralpha)", place);
     }
     if mesh.uv_scroll.is_some() {

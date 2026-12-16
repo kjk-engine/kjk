@@ -31,9 +31,10 @@ use crate::fx_model::{Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
-use crate::scene::{ModelAssets, SceneContent, SceneRoot, Spawner, game_to_bevy};
+use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
 use crate::script_fx::{Loaded, Read, ask_for, read};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
+use crate::spawn::{ModelAssets, Spawner};
 
 const UNIT: f32 = collision::UNIT;
 /// How long a grenade takes from the hand to its own way (ms).

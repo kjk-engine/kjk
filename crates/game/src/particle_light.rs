@@ -39,7 +39,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::light_probes::{self, AreaProbes, Mode};
-use crate::material::{AreaLights, GpuLight};
+use crate::lights::{AreaLights, GpuLight};
 use crate::model_fx::{ModelFx, RoomLightAt, Spray};
 use crate::scene::{Culling, SceneContent, SceneLights};
 use crate::viewer::LoadedScene;
@@ -170,7 +170,7 @@ const OLD_TINT_MIX: f32 = 0.45;
 /// made from the decoded ambient. A vertex colour is decoded by the power
 /// 2.2, so the factor goes into the vertex colour encoded by 1 / 2.2.
 pub(crate) fn old_tint(ambient: Vec3, bits: u32) -> Vec3 {
-    use crate::material::{LINEAR_MAIN_BIT, SOFT_PARTICLES_BIT};
+    use crate::render_options::{LINEAR_MAIN_BIT, SOFT_PARTICLES_BIT};
     if bits & SOFT_PARTICLES_BIT == 0 {
         return Vec3::ONE;
     }
@@ -393,8 +393,8 @@ pub fn probes() -> crate::probe_kit::Checks {
 /// of one batch in two rooms.
 #[cfg(feature = "probes")]
 fn sprite_probes() -> crate::probe_kit::Checks {
-    use crate::material::{ENHANCED_BIT, LINEAR_MAIN_BIT, SOFT_PARTICLES_BIT};
     use crate::probe_kit::check;
+    use crate::render_options::{ENHANCED_BIT, LINEAR_MAIN_BIT, SOFT_PARTICLES_BIT};
     use crate::scene_fx::sprite_takes_light;
     use crate::viewer::EffectBlend;
 

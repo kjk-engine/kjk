@@ -538,7 +538,7 @@ struct ViewVideoEffectCache {
 fn pass(
     view: ViewQuery<(&ExtractedView, &ViewTarget, &VideoGrade, &PipelineId)>,
     pipeline: Res<Pipeline>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,

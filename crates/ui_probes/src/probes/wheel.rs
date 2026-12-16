@@ -1,4 +1,4 @@
-//! The power wheel's drawing (`screens::wheel`).
+//! The power wheel's drawing (`kjk_game::screens::wheel`).
 
 use fmt_odyssey::gui::{Border, Control, Gui};
 

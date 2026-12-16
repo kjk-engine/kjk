@@ -219,7 +219,7 @@ const WINDOW_KEYS: [&str; 2] = ["display.mode", "display.size"];
 
 /// The graphics menu's rows that change how often frames are drawn, or
 /// nothing that costs a frame. While a menu is open, frames are held to at
-/// most 60 a second (`display::paced_rate`), so a limit of 30 doubles a
+/// most 60 a second (`crate::display::paced_rate`), so a limit of 30 doubles a
 /// frame's time without the world costing more to draw.
 const NOT_JUDGED: [&str; 4] = [
     "display.frame_limit",

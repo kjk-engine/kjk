@@ -286,7 +286,7 @@ pub fn run(discovery: &Discovery, file: &Path, size: (u32, u32), only: Option<&s
     let tour = file
         .file_stem()
         .map_or("tour".into(), |stem| stem.to_string_lossy().into_owned());
-    let base = crate::runtime::artifacts().join("tours").join(&tour);
+    let base = crate::run_files::artifacts().join("tours").join(&tour);
     let previous = std::fs::read_dir(&base).ok().and_then(|entries| {
         entries
             .filter_map(Result::ok)

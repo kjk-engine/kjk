@@ -1001,7 +1001,7 @@ impl Reach<'_> {
     fn module(&self) -> Option<String> {
         self.scene
             .as_ref()
-            .map(|scene| crate::warmup::module_of(&scene.0.name))
+            .map(|scene| crate::pipelines::module_of(&scene.0.name))
     }
 
     fn graphics_options(&self) -> BTreeMap<String, String> {
