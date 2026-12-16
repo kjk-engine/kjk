@@ -447,7 +447,7 @@ David chose the look of the video "Star Wars Knights of the Old Republic II: Dxu
 |---|---|---|---|
 | Base | Feet | Short grass carpet, ground cards, trampled grass and dead leaves on paths, moss and low leaves under ferns, small flowers | The grass carpet, ground cards, trampled grass and small flowers are built. Dead leaves and moss are missing. |
 | Short | Up to the hips | Ferns, broad leaves, purple leaves, lilac bushes, leafy weed, tall grass, reeds, bank plants | The kinds are built. They are too small and too loose. They need to reach the hip and stand close enough that no ground shows, and tall grass needs to form solid strips along paths. |
-| Mid | Hips to head | Tree ferns, monstera, elephant ears, grass up to the chest, shrubs | Missing. At this size these need real 3D models, with a flat version for far away. |
+| Mid | Hips to head | Tree ferns, monstera, elephant ears, grass up to the chest, shrubs | Started on 2026-12-16. Chest-high grass is built as a test file in the test bed (`401dxn.chestac.toml`, see "The mid layer, 2026-12-16" below), not yet in Dxun's main file. The shrubs, tree ferns, elephant ears and monstera are missing. They need real 3D models, with a flat version for far away. |
 | Top | Above the character | Vines, moss on branches, roots, fallen logs, young trees | Missing. It comes with the redo of the trees, as the section above describes. |
 
 Next to the layers, the fog needs to be set up for Dxun so that it separates the layers, and the lightsaber's light should tint the plants around the main character. Both belong to the later pass that tunes the look.
@@ -591,6 +591,16 @@ Eight settings tune it. They sit in a table named `sway` on the kind, for exampl
 - `flutter` (default 0.004, from 0 to 0.05) sets how far a leaflet's edge flutters in a full gust, as a share of the plant's height.
 - `flutter_speed` (default 1.6, from 0 to 12) sets how many times a second a leaflet flutters.
 - `swing` (default 0, from 0 to 0.5) sets how far a frond tilts from side to side at its tip, in radians. The tilt is about a level axis, mostly along the wind and a little off it by the frond's own dice, with the frond's own timing. `bend` turns a frond about the upright, which moves a fern's fronds because they arch out, but an upright grass blade only spins in place under it. `swing` is what moves upright blades. It was added on 2026-12-16 for the chest-high grass clumps, which barely moved, and it is 0.18 on them.
+
+### The mid layer, 2026-12-16
+
+Step 4 of the flora system's order of work started with chest-high grass. Three candidates were built as a new head-height layer named `mid` in test files of the test bed. Candidate A is the sheet's tall-grass card, made taller. Candidate B is blades made in the engine. Candidate C is Poly Haven's three tall clumps of `grass_medium_01` as real meshes, exported by `art6/export_tall_grass.py`. The model's other clumps are low and wide, so they are left out.
+
+The first two rounds could not be told apart from the flora without the layer. The new grass used the same picture as the hip-high tall grass, grew in the same strips beside the paths, and stood only 0.4 m taller. In round 3 the strips beside the paths, from 0.6 m to about 4.5 m out, became the mid layer's alone, and the hip-high tall grass grows only in its groups in the sun. The mid layer is twice as dense, covers its strips fully, grows in the jungle's shade as well (shade cuts it by 30%), and its grass's tips are 50% paler than its middle. Its size of 0.95 gives plants 1.42 m tall on average; 1.3 gave 1.95 m, the height of a head. It keeps 0.8 m clear of paths, doors and trigger zones, casts shadows, and fades between the camera and the main character.
+
+David found that A and B look the same, and that C is good for variety. The chosen mix is `401dxn.chestac.toml` (`KJK_FLORA_VARIANT=chestac`; 402dxn's `402dxn.chestac.toml` points to it). A's cards are the grass, and C's clumps take over in groups about 5 m across, on about a third of it. It grows about 17,400 plants in 402dxn and about 9,750 in 401dxn. Seen from the side, the strips hide the area's creatures up to their backs. Seen from above in the flat layer colours, they show as solid red strips along the paths.
+
+The next plants of the mid layer are Poly Haven's three shrubs (`shrub_02` to `shrub_04`, already in the test bed) as meshes, then tree ferns, elephant ears and monstera. Poly Haven has none of the last three. Since 2026-12-16, new meshes are modelled in Blender by an agy conversation on the Neon model, which is told to match Dxun's look.
 
 ### Cards and blades that sway on their own, 2026-12-16
 
