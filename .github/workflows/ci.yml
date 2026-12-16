@@ -81,22 +81,15 @@ jobs:
       - name: Linux packages
         run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
 
-      # The approved test of the main shader's soft switches links the main
-      # shader with Bevy's own shader modules, read from the packages that
-      # cargo unpacks (main_shader_soft_switches.rs). This job builds no
-      # Bevy rendering crate, so cargo has not unpacked them: this does,
-      # without building them.
-      - name: fetch the packages' sources
-        run: cargo fetch --locked
-
       # Determinism, collision probes, movement measures, the network, the
-      # sound device's stream; no Bevy.
+      # sound device's stream, and the main shader's links (bevy_shader, but
+      # no Bevy rendering crate).
       - name: approved tests
         run: cargo test --release -p approved_tests
 
       # The copied bevy_shader's own tests (third_party/README.md), which
-      # cover which pipelines a shader edit queues again. The approved tests
-      # do not depend on bevy_shader, so they never run its tests. The step
+      # cover which pipelines a shader edit queues again. `cargo test -p
+      # approved_tests` builds bevy_shader but does not run its tests. The step
       # builds with --release, so it reuses the crates that the approved
       # tests built, such as bevy_ecs.
       - name: bevy_shader tests
