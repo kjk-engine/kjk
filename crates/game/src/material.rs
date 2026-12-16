@@ -4648,7 +4648,6 @@ impl OdysseyKey {
         let split = split_shaders_enabled();
         let mapped = self.enhanced && !self.particles && material.maps.is_some();
         OdysseyKey {
-            alpha_test: true,
             has_lightmap: true,
             has_dir_lightmap: self.enhanced,
             has_pbr_rm: self.enhanced,
@@ -4686,7 +4685,6 @@ type SoftSwitchOn = fn(&OdysseyKey, bool) -> bool;
 /// check below this table makes the game fail to compile when its names
 /// differ from the home crate's list, or come in another order.
 pub(crate) const SOFT_SWITCHES: [(&str, SoftSwitchOn); main_shader::SOFT_SWITCHES.len()] = [
-    ("ALPHA_TEST", |key, _| key.alpha_test),
     ("HAS_LIGHTMAP_TEX", |key, split| {
         (!split || key.has_lightmap) && !key.particles
     }),
@@ -5157,6 +5155,9 @@ impl Material for OdysseyMaterial {
             }
             if key.height_map {
                 fragment.shader_defs.push("HAS_HEIGHT_MAP".into());
+            }
+            if key.alpha_test {
+                fragment.shader_defs.push("ALPHA_TEST".into());
             }
             for (name, on) in key.soft_switches(split) {
                 if on {
