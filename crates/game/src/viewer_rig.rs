@@ -756,10 +756,12 @@ fn load_with(
                 .enumerate()
                 .filter(|(i, _)| ja_models.contains(i))
                 .map(|(_, m)| m),
-            &blades,
         ),
     );
     textures.extend(ja_textures);
+    if !blades.is_empty() {
+        textures.extend(crate::weapons::procedural_blade_textures());
+    }
     missing.extend(ja_missing);
     let effect_shaders: Vec<String> = effects.blends.keys().cloned().collect();
     let (fx_textures, fx_missing) = viewer_ja::textures(&files, &effect_shaders);

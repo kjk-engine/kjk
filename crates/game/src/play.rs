@@ -896,7 +896,6 @@ pub fn load_for(
         rig,
         sabers,
         blade_textures,
-        lost_blade_textures,
         mut effects,
         powers,
         blades,
@@ -1107,7 +1106,7 @@ pub fn load_for(
             let ir = asset_ja::model(&glm, gla, &skin);
             let models = vec![Placed::at(ir, stage.spawn)];
             let (textures, missing) =
-                viewer_ja::textures(&own, &viewer_ja::scene_textures(&models, &[]));
+                viewer_ja::textures(&own, &viewer_ja::scene_textures(&models));
             (models, textures, missing, None)
         } else {
             let resolver = resolver.as_ref().map_err(Clone::clone)?;
@@ -1150,7 +1149,6 @@ pub fn load_for(
         return Err("--body: ja and KOTOR bodies do not mix".to_string());
     }
     textures.extend(blade_textures.clone());
-    missing.extend(lost_blade_textures);
     let resolver = resolver.ok();
     let weapon_sounds = crate::weapon_sounds::WeaponSounds::read(resolver.as_deref());
     timed("kotor sounds", || {
@@ -1424,7 +1422,6 @@ struct Ja {
     rig: Rig,
     sabers: weapons::Sabers,
     blade_textures: BTreeMap<String, TextureIr>,
-    lost_blade_textures: Vec<String>,
     effects: crate::fight_effects::Setup,
     powers: crate::force_fx::Setup,
     blades: crate::blade_fx::Setup,
@@ -1470,7 +1467,7 @@ fn load_ja(
             sabers: sabers.clone(),
             events: Arc::new(asset_ja::events::Events::default()),
         };
-        let blade_textures = weapons::stand_in_blade_textures();
+        let blade_textures = weapons::procedural_blade_textures();
         let mut fx_textures = BTreeMap::new();
         let mut fx_blends = BTreeMap::new();
         let flare_name = crate::blade_fx::FLARE.to_ascii_lowercase();
@@ -1485,7 +1482,6 @@ fn load_ja(
             rig,
             sabers,
             blade_textures,
-            lost_blade_textures: Vec::new(),
             effects: crate::fight_effects::Setup::stand_in(fx_textures, fx_blends),
             powers: crate::force_fx::Setup::default(),
             blades: crate::blade_fx::stand_in(),
@@ -1532,10 +1528,9 @@ fn load_ja(
         sabers: sabers.clone(),
         events: Arc::new(events),
     };
-    // Every saber colour's shaders for the blades.
-    let (mut blade_textures, lost_blade_textures) = timed("ja/blade textures", || {
-        viewer_ja::textures(files, &weapons::shaders())
-    });
+    // Unified procedural saber blade, core, and swing-trail textures so JA
+    // and JA-free sessions render the exact same artifact-free lightsabers.
+    let mut blade_textures = weapons::procedural_blade_textures();
     blade_textures.extend(hilt_textures);
     let named: Vec<&'static str> = crate::blade_fx::EFFECTS
         .iter()
@@ -1570,7 +1565,6 @@ fn load_ja(
         rig,
         sabers,
         blade_textures,
-        lost_blade_textures,
         effects,
         powers,
         blades,

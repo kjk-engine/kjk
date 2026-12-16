@@ -6101,6 +6101,11 @@ impl Cast {
                 } else {
                     acting::hides_weapons(fighter, ms)
                 };
+                let odyssey_trail_ms = if odyssey_native {
+                    odyssey_swing_trail_ms(exchanges, id, ms, snap_ms)
+                } else {
+                    0.0
+                };
                 let moment = weapons::Moment {
                     fighter,
                     alive: at.alive,
@@ -6124,6 +6129,7 @@ impl Cast {
                         0.0
                     },
                     hiding: hiding_weapons,
+                    odyssey_trail_ms,
                 };
                 let drawing = std::time::Instant::now();
                 wielded.draw(&moment, transforms, props);
@@ -6186,6 +6192,53 @@ struct Placing<'a> {
     /// (`odyssey_clips`).
     base: Option<BaseClip>,
     posed: Option<Posed>,
+}
+
+/// Swing-trail life (ms) for a character participating in an active Classic
+/// (`OdysseyNative`) melee or saber-deflect combat exchange. Classic keeps the
+/// sim's JA torso idle (`BOTH_STAND*`), so `asset_ja::saber_trail_ms` returns 0
+/// unless we derive the trail window from `Snapshot::combat_exchanges`.
+fn odyssey_swing_trail_ms(
+    exchanges: &[sim::CombatExchange],
+    id: SimId,
+    ms: f64,
+    snap_ms: u64,
+) -> f32 {
+    use sim::CombatExchangeKind;
+    let view_ms = ms.max(0.0) as u64;
+    let mut best = 0.0f32;
+    for ex in exchanges {
+        if !ex.is_active_at(view_ms) && !ex.is_active_at(snap_ms) {
+            continue;
+        }
+        let trail = if ex.attacker == id {
+            match ex.kind {
+                CombatExchangeKind::MeleeStrike
+                | CombatExchangeKind::SaberClash
+                | CombatExchangeKind::Flurry
+                | CombatExchangeKind::PowerAttack
+                | CombatExchangeKind::CriticalStrike
+                | CombatExchangeKind::ForceLeap => 45.0,
+                CombatExchangeKind::Parry | CombatExchangeKind::BlasterDeflect => 35.0,
+                _ => 0.0,
+            }
+        } else if ex.defender == Some(id) {
+            match ex.kind {
+                CombatExchangeKind::MeleeStrike
+                | CombatExchangeKind::SaberClash
+                | CombatExchangeKind::Flurry
+                | CombatExchangeKind::PowerAttack
+                | CombatExchangeKind::CriticalStrike
+                | CombatExchangeKind::Parry
+                | CombatExchangeKind::BlasterDeflect => 35.0,
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
+        best = best.max(trail);
+    }
+    best
 }
 
 /// The clip a character plays for its part in a paired combat exchange
