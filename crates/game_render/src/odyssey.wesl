@@ -10,7 +10,8 @@
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::mesh_functions::{get_world_from_local, get_tag};
-import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
+import kjk::lighting::{flash, fog};
+import kjk::tone::{decode, encode, decode_22, encode_22};
 @if(AO_DEBUG_NORMALS) import bevy_pbr::render::mesh_view_bindings::normal_prepass_texture;
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @if(MATERIAL_WEATHER) import kjk::rain_map;

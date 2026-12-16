@@ -18,7 +18,8 @@ import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
-@if(!PREPASS_PIPELINE) import kjk::lighting::{decode_22, flash, fog};
+@if(!PREPASS_PIPELINE) import kjk::lighting::{flash, fog};
+@if(!PREPASS_PIPELINE) import kjk::tone::decode_22;
 
 struct GrassParams {
     ambient: vec4<f32>,

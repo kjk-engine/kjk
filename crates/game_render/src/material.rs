@@ -458,6 +458,7 @@ impl Plugin for OdysseyMaterialPlugin {
         );
         #[cfg(feature = "disk-shaders")]
         crate::lookdev::install(app);
+        kjk_game::tone::load(app);
         crate::shaders::LIGHTING.load(app);
         crate::shaders::ODYSSEY.load(app);
         #[cfg(feature = "disk-shaders")]

@@ -3,7 +3,8 @@
 // which imports it.
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
-import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
+import kjk::lighting::{flash, fog};
+import kjk::tone::{decode, encode, decode_22, encode_22};
 @if(MATERIAL_WEATHER) import kjk::rain_map;
 @if(MATERIAL_WEATHER) import kjk::rain_ripples;
 import kjk::odyssey_bindings::{HAS_PBR_RM, LUMA, params};

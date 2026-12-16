@@ -1,7 +1,8 @@
 // Ambient occlusion and the dark room's lift. It is split out of the main
 // surface shader, `odyssey.wesl`, which imports it.
 
-import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
+import kjk::lighting::{flash, fog};
+import kjk::tone::{decode, encode, decode_22, encode_22};
 @if(OCCLUDED) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 @if(OCCLUDED) import bevy_pbr::ssao::utils::ssao_multibounce;
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;

@@ -2,7 +2,8 @@
 // split out of the main surface shader, `odyssey.wesl`, which imports it.
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
-import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
+import kjk::lighting::{flash, fog};
+import kjk::tone::{decode, encode, decode_22, encode_22};
 import kjk::odyssey_bindings::{
     COMBAT_WRAP, FAINT, FIGHT_CORE, GpuLight, HIGHLIGHT_GAIN, HIGHLIGHT_POWER, LIGHT_COMBAT,
     LIGHT_DYNAMIC_TYPE_ALL, TILE_MASK_WORDS, lights, params, shadows

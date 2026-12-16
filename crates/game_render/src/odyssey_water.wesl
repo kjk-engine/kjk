@@ -3,7 +3,8 @@
 
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
-import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
+import kjk::lighting::{flash, fog};
+import kjk::tone::{decode, encode, decode_22, encode_22};
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @if(MODERN_WATER && VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 import kjk::odyssey_bindings::{

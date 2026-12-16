@@ -214,6 +214,7 @@ pub mod sun;
 pub mod surface;
 pub mod surroundings;
 pub mod systems;
+pub mod tone;
 pub mod view_mods;
 pub mod water_sdf;
 pub mod water_spectrum;

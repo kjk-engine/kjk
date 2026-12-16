@@ -108,7 +108,7 @@ Its fields:
   fixed by the file's name. A material names its shader with that handle:
   `ShaderRef::Handle(SHADERS[0].handle())`. The shader is registered as
   `embedded://kjk/<file>`, as the game's own are, so it imports the game's
-  modules (`kjk::lighting`) the same way. Where its text comes from
+  modules (`kjk::tone`) the same way. Where its text comes from
   depends on the build:
   - **A players' build** (without the system's `disk-shaders`) builds the
     file into the program. It reads a file only from the folder that

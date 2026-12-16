@@ -2,7 +2,8 @@
 // split out of the main surface shader, `odyssey.wesl`, which imports it.
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
-import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
+import kjk::lighting::{flash, fog};
+import kjk::tone::{decode, encode, decode_22, encode_22};
 import kjk::odyssey_bindings::{
     BUMP_STRENGTH, ENVMAP, HAS_BUMPMAP, HAS_NORMAL_MAP, HAS_PBR_RM, ON_TOP, base_sampler,
     bump_normal_texture, params

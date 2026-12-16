@@ -237,6 +237,7 @@ pub struct RollOffPlugin;
 impl Plugin for RollOffPlugin {
     fn build(&self, app: &mut App) {
         crate::ui_composite::load_over_shader(app);
+        crate::tone::load(app);
         load_internal_asset!(app, SHADER, "rolloff.wesl", crate::shader_checks::wesl);
         app.init_resource::<LightingMode>()
             .add_plugins((
