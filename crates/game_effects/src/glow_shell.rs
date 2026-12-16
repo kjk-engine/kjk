@@ -722,15 +722,15 @@ const GLOW_KINDS: [&[&str]; Surface::ALL.len() + 3] = [
     &["glow 12"],
 ];
 
+/// A glow mesh that is new, or whose material changed.
+type NewGlowMeshes = Or<(Added<Mesh3d>, Changed<MeshMaterial3d<GlowMaterial>>)>;
+
 /// Marks each glow mesh with its warm-up kind (`GLOW_KINDS`), as its
 /// material says, so that the warm-up compiles its pipeline.
 fn mark_for_warmup(
     mut commands: Commands,
     glows: Res<Assets<GlowMaterial>>,
-    meshes: Query<
-        (Entity, &MeshMaterial3d<GlowMaterial>),
-        Or<(Added<Mesh3d>, Changed<MeshMaterial3d<GlowMaterial>>)>,
-    >,
+    meshes: Query<(Entity, &MeshMaterial3d<GlowMaterial>), NewGlowMeshes>,
 ) {
     for (entity, material) in &meshes {
         let kinds = glows
