@@ -17,8 +17,8 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("collision_odyssey", "data/clip"),
     ("game", "data/duel_stances.toml"),
     ("game", "data/lights"),
-    ("launcher", "data/lights"),
-    ("launcher", "tools/light-kinds/canon"),
+    ("kjk", "data/lights"),
+    ("kjk", "tools/light-kinds/canon"),
     ("loose_wear", "data/loose"),
     ("record", "data/trust_ring.toml"),
     ("rules", "data/rules"),
@@ -30,7 +30,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("sim", "data/ai_kept_scripts.txt"),
     ("sim_world", "data/duel_bosses.txt"),
     ("sim_world", "data/duel_skilled.txt"),
-    ("studio", "data/lights"),
+    ("kjk_studio", "data/lights"),
     ("ui", "data/ui"),
 ];
 

@@ -81,7 +81,7 @@ wasm-encoder = { version = "=0.263.0", optional = true }
 # The rig's timelines live in kjk's library and the weapon holdings in the
 # game's, both of which build Bevy: only with `--features rig`
 # (timeline_jolt_ceilings, weapon_holdings), never in CI.
-launcher = { path = "../launcher", optional = true }
+kjk = { path = "../kjk", optional = true }
 game = { workspace = true, optional = true }
 game_action_hud = { workspace = true, optional = true }
 game_rtwp_hud = { workspace = true, optional = true }
@@ -92,12 +92,12 @@ save_editor = { workspace = true, features = ["probes"], optional = true }
 
 [features]
 rig = [
-    "dep:launcher",
+    "dep:kjk",
     "dep:game",
     "dep:game_action_hud",
     "dep:game_rtwp_hud",
     "dep:console",
-    "launcher/probes",
+    "kjk/probes",
     "game/probes",
     "game_action_hud/probes",
     "game_rtwp_hud/probes",

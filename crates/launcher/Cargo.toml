@@ -6,75 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# The library is `kjk` too, so its logs keep their `kjk::…` targets (the
-# game's read `kjk_game::…`).
-[lib]
-name = "kjk"
-path = "src/lib.rs"
-
+# The program `kjk`: four lines that run its library (`crates/kjk`), and
+# the rendering systems in crates of their own, which only the programs
+# depend on. Its build script builds in the icon on Windows and puts
+# Steam's library beside the program. Each feature is the library's.
 [[bin]]
 name = "kjk"
 path = "src/kjk.rs"
 
 [dependencies]
-game.workspace = true
-game_action_hud = { workspace = true, optional = true }
-game_rtwp_hud = { workspace = true, optional = true }
-loose_wear.workspace = true
-bevy.workspace = true
-clap.workspace = true
-vfs.workspace = true
-fmt_odyssey.workspace = true
-script_ncs.workspace = true
-patcher.workspace = true
-record.workspace = true
-level_data.workspace = true
-map_build.workspace = true
-store.workspace = true
-reflink-copy.workspace = true
-# What `kjk original` needs to start a game with its library in it, without
-# the library itself or its x86 decoder.
-original_hook = { workspace = true, optional = true }
-ui.workspace = true
-# The screens' checks (`kjk gui probes`).
-ui_probes = { workspace = true, optional = true }
-fmt_ja.workspace = true
-asset_odyssey.workspace = true
-asset_ja.workspace = true
-blake3.workspace = true
-combat_action = { workspace = true, optional = true }
-combat_builtin.workspace = true
-combat_rtwp_types = { workspace = true, optional = true }
-lz4_flex.workspace = true
-commands.workspace = true
-console.workspace = true
-golden.workspace = true
-mod_abi.workspace = true
-movie.workspace = true
-sim.workspace = true
-collision.workspace = true
-collision_odyssey.workspace = true
-session.workspace = true
-rules.workspace = true
-net.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-saves.workspace = true
-image.workspace = true
-# `kjk detail-bake --gpu`: its own device with ray queries, the same wgpu
-# and features Bevy builds.
-wgpu = { version = "30", default-features = false, features = [
-    "wgsl",
-    "dx12",
-    "metal",
-    "vulkan",
-    "naga-ir",
-    "fragile-send-sync-non-atomic-wasm",
-] }
-# `kjk report`: a player's bug report opened.
-zip = { version = "9", default-features = false, features = ["deflate"] }
-# `kjk lighting pack`: the SHA256SUMS the launcher checks a download with.
-sha2 = { version = "0.10", optional = true }
+kjk = { path = "../kjk", default-features = false }
 
 [build-dependencies]
 # kjk.exe's icon (`kjk.rc`), through the toolchain's resource compiler.
@@ -82,50 +23,17 @@ embed-resource = "3.0.12"
 
 [features]
 default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
-# Headless playthrough and campaign chain verification (`kjk chain`,
-# `kjk playthrough`) without compiling the layers' probe code.
-checks = ["game/checks"]
-# Built-in real-time action combat (`combat_action`, `combat_builtin`, and `game_action_hud`).
-combat-action = ["dep:combat_action", "combat_builtin/combat-action", "dep:game_action_hud"]
-# Built-in Classic KOTOR combat mode (`combat_rtwp` and `game_rtwp_hud`).
-combat-rtwp = ["combat_builtin/combat-rtwp", "dep:combat_rtwp_types", "dep:game_rtwp_hud"]
-# The verbs that check and measure rather than play (`kjk sim`, `kjk
-# collision`, `kjk combat`, ...; `src/verbs.rs`) and the probes they run,
-# the game's and the layers' (`game/probes`). `--no-default-features`
-# builds the game alone.
-probes = [
-    "checks",
-    "combat-action",
-    "editor_tools",
-    "combat_builtin/probes",
-    "game/probes",
-    "game_action_hud?/probes",
-    "game_rtwp_hud?/probes",
-    "commands/probes",
-    "dep:original_hook",
-    "dep:sha2",
-    "dep:ui_probes",
-]
-# The four verbs the level editor runs: `detail-bake` (its Bake buttons),
-# `collision audit` (its Audit button), and `try-script` and
-# `try-conversation` (its Try buttons). The kjk in a release's SDK
-# package is built with it, `wasm-mods` and `fsr`, so that editor bakes,
-# audits and tries (`src/editor_tools.rs`). The player's kjk is built
-# without it.
-editor_tools = ["collision/audit"]
-# Hosting and joining through Steam (`game/steam`); off, by address only.
-steam = ["game/steam"]
-# Hosting and joining by short room code (`game/relay`: STUN UDP hole-punching).
-relay = ["game/relay"]
-# DLSS as an anti-aliasing choice (`game/dlss`); needs NVIDIA's SDK to build.
-dlss = ["game/dlss"]
-# WASM mods (`game/wasm-mods`, docs/WASM.md). The players' build has it
-# (`cargo xtask dist`). A build without it refuses a profile with a WASM mod.
-wasm-mods = ["game/wasm-mods"]
-# FSR 3.1 as an anti-aliasing choice (`game/fsr`).
-fsr = ["game/fsr"]
-# Shaders read from disk instead of built in (`game/disk-shaders`).
-disk-shaders = ["game/disk-shaders"]
+checks = ["kjk/checks"]
+combat-action = ["kjk/combat-action"]
+combat-rtwp = ["kjk/combat-rtwp"]
+probes = ["kjk/probes"]
+editor_tools = ["kjk/editor_tools"]
+steam = ["kjk/steam"]
+relay = ["kjk/relay"]
+dlss = ["kjk/dlss"]
+wasm-mods = ["kjk/wasm-mods"]
+fsr = ["kjk/fsr"]
+disk-shaders = ["kjk/disk-shaders"]
 
 [lints]
 workspace = true
