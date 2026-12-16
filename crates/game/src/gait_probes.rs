@@ -164,6 +164,54 @@ pub fn fade_speed_probes() -> Checks {
     )]
 }
 
+/// Walk-to-combat-stance stop (`walkss` -> `g2r1`): uses smoothstep easing
+/// over the full combat-stance stop blend (`>= 0.28 s`) instead of snapping in
+/// one frame.
+pub fn combat_stop_probes() -> Checks {
+    let (stance, walk) = (clip("g2r1", 1.467), clip("walkss", 1.067));
+    let mut body = plain_gait();
+    let walking = Wanted {
+        role: gait::WALK,
+        clip: Some(&walk),
+    };
+    let standing = Wanted {
+        role: gait::PAUSE,
+        clip: Some(&stance),
+    };
+    follow(&mut body, walking, 1.8, 0..30);
+    let mut first_visual = 0.0f32;
+    let mut mid_visual = 0.0f32;
+    for step in 0..22u32 {
+        follow(&mut body, standing, 0.0, (30 + step)..(31 + step));
+        let visual = body
+            .shown()
+            .into_iter()
+            .find(|(clip, _, _)| clip.name() == "g2r1")
+            .map_or(0.0, |(_, _, weight)| weight);
+        if step == 0 {
+            first_visual = visual;
+        }
+        if step == 8 {
+            mid_visual = visual;
+        }
+    }
+    let end_visual = body
+        .shown()
+        .into_iter()
+        .find(|(clip, _, _)| clip.name() == "g2r1")
+        .map_or(0.0, |(_, _, weight)| weight);
+    vec![(
+        "walking into combat ready stance eases smoothly without snapping",
+        check(
+            first_visual > 0.0
+                && first_visual < 0.02
+                && (0.35..=0.65).contains(&mid_visual)
+                && (end_visual - 1.0).abs() < 1e-4,
+            format!("first={first_visual:.4} mid={mid_visual:.4} end={end_visual:.4}"),
+        ),
+    )]
+}
+
 /// A character runs with `run`, then becomes injured and runs with
 /// `runinj`. 0.25 s later only `runinj` shows.
 fn run_into_injured_run() -> Result<String, String> {
