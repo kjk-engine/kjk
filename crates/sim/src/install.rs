@@ -1141,6 +1141,9 @@ pub(crate) fn anew(
         .iter()
         .filter_map(|&index| {
             let object = instances.get(index)?;
+            if level.skips_creatures() && object.kind == ObjectKind::Creature {
+                return None;
+            }
             let id = SimId(*next_id);
             *next_id += 1;
             Some(placed(id, index, object))

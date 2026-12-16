@@ -44,6 +44,10 @@ use crate::host::Host;
 use crate::rounds::Cx;
 use crate::state::{ActorState, flags};
 
+/// Extra reach added to an attacker's personal space for doors and placeables
+/// (`CSWSCreature::GetUseRange`, 0.75 m from `data/rules/interaction.toml`).
+pub const OBJECT_USE_RANGE_M: f32 = rules::interaction::using::DOOR_POINT_REACH_M;
+
 /// The Classic combat rule numbers, populated from `data/rules/rtwp.toml`.
 #[derive(Clone, Copy, Debug)]
 pub struct Rules {
@@ -58,6 +62,12 @@ pub struct Rules {
     pub apr_cap: [u8; 2],
     /// Arrival distance when chasing a target without line of sight (m).
     pub out_of_sight_chase_m: f32,
+    /// Extra reach added to an attacker's personal space when using or
+    /// melee-attacking a door or placeable (m, `GetUseRange`).
+    pub object_use_range_m: f32,
+    /// Extra reach allowed when standing still to make a melee attack on a
+    /// door or placeable (m, `MaxAttackRange = DesiredAttackRange + 0.5`).
+    pub object_melee_standing_extra_m: f32,
     /// Number of stationary ticks waited before clearing an ordered walk.
     pub nav_patience: u8,
     pub max_blow: i32,
@@ -180,6 +190,8 @@ impl Rules {
             sighted_cm: (pauses.enemy_sighted_m * 100.0) as i32,
             apr_cap: [rounds.apr_cap_k1, rounds.apr_cap_tsl],
             out_of_sight_chase_m: rounds.out_of_sight_chase_m,
+            object_use_range_m: book.interaction.using.door_point_reach_m,
+            object_melee_standing_extra_m: rounds.object_melee_standing_extra_m,
             nav_patience: rounds.nav_patience,
             max_blow: rolls.max_blow_damage,
             pause_sight_cm: (pauses.enemy_sighted_pause_m * 100.0) as i32,

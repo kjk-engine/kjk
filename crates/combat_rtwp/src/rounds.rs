@@ -1100,6 +1100,10 @@ fn start_round(
                     .is_some_and(|s| s.life == 0 || (is_revitalize && s.life == 2));
                 if !target_valid {
                     st.pop();
+                    if st.has(flags::NAV) {
+                        cmd::stop(host, id);
+                        st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+                    }
                     if slot.flags & slot_flags::SCRIPT != 0 {
                         ai_bridge::failed(host, id, slot.kind, slot.target);
                     }
@@ -1150,6 +1154,10 @@ fn start_round(
             // Never throw a queued offensive grenade at a dead corpse.
             if target != id && host.summary(target).is_none_or(|s| s.life != 0) {
                 st.pop();
+                if st.has(flags::NAV) {
+                    cmd::stop(host, id);
+                    st.set(flags::NAV | flags::MOVED | flags::FORCE_JUMP_PENDING, false);
+                }
                 if target == st.target {
                     st.target = NO_ID;
                     cmd::set_target(host, id, NO_ID);
@@ -1258,6 +1266,10 @@ fn attack_round(
     };
     if !valid_attack_target(host, id, target) {
         st.pop();
+        if st.has(flags::NAV) {
+            cmd::stop(host, id);
+            st.set(flags::NAV | flags::MOVED, false);
+        }
         if slot.flags & slot_flags::SCRIPT != 0 {
             ai_bridge::failed(host, id, slot.kind, slot.target);
         }
@@ -1274,11 +1286,26 @@ fn attack_round(
         return;
     };
     let object_target = foe.actor_flags & actor_flags::OBJECT_TARGET != 0;
+    let object_melee = object_target && !d20::wields_ranged(&my_sheet);
     // Out of reach or out of sight: Force Jump if eligible (`10..=25 m` LOS,
     // regular ActionAttack, lightsaber, Force Jump feat), otherwise run to
     // the target first.
     let dist_cm = host.distance_cm(id, target).unwrap_or(i32::MAX);
-    let reach_cm = (me.main_range_m * 100.0) as i32 + 25;
+    // Melee attacks on doors and placeables follow KOTOR's `GetUseRange` rule:
+    // the attacker's personal space plus the 0.75 m object use range from the
+    // nearest action point. A standing attacker may swing up to 0.5 m farther
+    // (`MaxAttackRange = DesiredAttackRange + 0.5`).
+    let desired_object_m = me.personal_space_m.max(0.0) + host.rules().object_use_range_m;
+    let reach_cm = if object_melee {
+        let limit_m = if st.has(flags::NAV) {
+            desired_object_m
+        } else {
+            desired_object_m + host.rules().object_melee_standing_extra_m
+        };
+        (limit_m * 100.0) as i32
+    } else {
+        (me.main_range_m * 100.0) as i32 + 25
+    };
     let has_los = host.los(id, target);
     if dist_cm > reach_cm || !has_los {
         if !st.has(flags::NAV) {
@@ -1304,7 +1331,11 @@ fn attack_round(
                 // for a blaster, whose reach is longer than the distance,
                 // and the character would stand still forever.
                 let range = if has_los {
-                    (me.main_range_m * 0.9).max(0.5)
+                    if object_melee {
+                        desired_object_m
+                    } else {
+                        (me.main_range_m * 0.9).max(0.5)
+                    }
                 } else {
                     host.rules().out_of_sight_chase_m
                 };

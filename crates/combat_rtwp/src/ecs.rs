@@ -1280,11 +1280,16 @@ impl<'a> EcsHost<'a> {
             return Some(math::length(math::sub(sb.pos_m, sa.pos_m)));
         }
         let obj = self.snap.objects.get(&b)?;
-        let d_center = math::length(math::sub(obj.pos_m, sa.pos_m));
+        let soles_m = [
+            sa.pos_m[0],
+            sa.pos_m[1],
+            sa.pos_m[2] + rules::movement::body::SOLE_Z * UNIT,
+        ];
+        let d_center = math::length(math::sub(obj.pos_m, soles_m));
         let d_use = obj
             .facts
-            .nearest_use_point(sa.pos_m)
-            .map_or(d_center, |pt| math::length(math::sub(pt, sa.pos_m)));
+            .nearest_use_point(soles_m)
+            .map_or(d_center, |pt| math::length(math::sub(pt, soles_m)));
         Some(d_center.min(d_use))
     }
 
@@ -2202,7 +2207,6 @@ fn exec_set_nav_goal(
     {
         return;
     }
-    let mut is_door_object = false;
     let mut is_object_target = false;
     let point = if c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID {
         if let Some(&tgt_ent) = actors.get(&c.target) {
@@ -2210,7 +2214,6 @@ fn exec_set_nav_goal(
                 p.0.origin
             } else if let Some(facts) = world.get::<Object>(tgt_ent).and_then(|o| o.facts.clone()) {
                 is_object_target = true;
-                is_door_object = facts.kind == ObjectKind::Door;
                 let att_pos_m = world
                     .get::<Player>(actor_ent)
                     .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
@@ -2228,14 +2231,11 @@ fn exec_set_nav_goal(
         }
         math::scale(c.point_m, 1.0 / UNIT)
     };
-    let mut range_m = if c.range_m.is_finite() {
+    let range_m = if c.range_m.is_finite() {
         c.range_m.clamp(0.1, 100.0)
     } else {
         1.5
     };
-    if is_door_object && range_m <= 2.5 {
-        range_m = range_m.min(0.8);
-    }
     let range = range_m / UNIT;
     let run = c.flags & nav_flags::RUN != 0;
     let target =

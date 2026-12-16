@@ -1450,7 +1450,7 @@ fn cycle_classic_target(
             if open_door {
                 continue;
             }
-            let (hostile, creature) = match e.fighter.as_ref() {
+            let (marked_hostile, creature, mine) = match e.fighter.as_ref() {
                 Some(f) => {
                     if !f.alive() {
                         continue;
@@ -1461,7 +1461,7 @@ fn cycle_classic_target(
                     if !fighter_visible(f, in_party, hostile) {
                         continue;
                     }
-                    (hostile, true)
+                    (hostile, true, false)
                 }
                 None => {
                     let hostile = facts.is_some_and(|fl| {
@@ -1471,11 +1471,13 @@ fn cycle_classic_target(
                             standing,
                         )
                     });
-                    (hostile, false)
+                    let mine = candidate.kind == sim::module::ObjectKind::Trigger
+                        && e.object.is_some_and(|o| o.trap & sim::trap::HOSTILE != 0);
+                    (hostile, false, mine)
                 }
             };
             let away_m = sim::math::length(sim::math::sub(candidate.feet, feet));
-            if !session::view_rig::in_selection_range(tsl, hostile, away_m) {
+            if !session::view_rig::in_selection_range(tsl, marked_hostile, away_m) {
                 continue;
             }
             let in_sight = [0.5, 1.0].into_iter().any(|share| {
@@ -1495,8 +1497,9 @@ fn cycle_classic_target(
                 angle_deg: session::view_rig::selection_angle(feet, facing, candidate.feet),
                 away_m,
                 in_cone: session::view_rig::in_selection_cone(feet, facing, candidate.feet),
-                hostile,
+                hostile: marked_hostile || mine,
                 creature,
+                mine,
             });
         }
         // Living avatars (e.g. PvP opponents or co-op allies) are not returned
@@ -1534,6 +1537,7 @@ fn cycle_classic_target(
                 in_cone: session::view_rig::in_selection_cone(feet, facing, target_feet),
                 hostile,
                 creature: true,
+                mine: false,
             });
         }
     } else {
@@ -1563,6 +1567,7 @@ fn cycle_classic_target(
                 in_cone: session::view_rig::in_selection_cone(feet, facing, target_feet),
                 hostile,
                 creature: true,
+                mine: false,
             });
         }
     }
