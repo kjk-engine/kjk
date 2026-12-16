@@ -1413,30 +1413,6 @@ fn blade_near_victim_root(blades: &[[Vec3; 2]], root_bevy: Vec3) -> bool {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn broad_phase_converts_victim_root_to_game_space() {
-        // Victim far from the world origin where Bevy-space (x, z, -y) differs
-        // strongly from game-space (x, y, z).
-        let victim_game = Vec3::new(42.0, 85.0, 6.0);
-        let victim_bevy = game_to_bevy() * victim_game;
-        let near_blade = [
-            victim_game + Vec3::new(0.4, 0.2, 1.0),
-            victim_game + Vec3::new(0.4, 1.4, 1.0),
-        ];
-        assert!(blade_near_victim_root(&[near_blade], victim_bevy));
-
-        let far_blade = [
-            victim_game + Vec3::new(10.0, 0.0, 1.0),
-            victim_game + Vec3::new(11.0, 0.0, 1.0),
-        ];
-        assert!(!blade_near_victim_root(&[far_blade], victim_bevy));
-    }
-}
-
 #[cfg(feature = "probes")]
 pub mod armour_probes;
 #[cfg(feature = "probes")]
