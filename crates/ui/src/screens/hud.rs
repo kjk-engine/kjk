@@ -151,10 +151,10 @@ pub fn classic(vm: &ViewModel) -> bool {
 }
 
 /// Whether the HUD shows `control` although `HIDDEN` names it: the layout
-/// says `unhide = true`, or a switchable combat mode is active and the tag
-/// is one of `CLASSIC_SHOWN`.
-fn unhidden(control: &Control, classic: bool) -> bool {
-    control.own.unhide
+/// says `unhide = true` (while its `when_mode_active` condition holds), or a
+/// switchable combat mode is active and the tag is one of `CLASSIC_SHOWN`.
+fn unhidden(control: &Control, vm: &ViewModel, classic: bool) -> bool {
+    (control.own.unhide && vm.bus.mode_condition(control))
         || classic && (CLASSIC_SHOWN.iter()).any(|prefix| control.tag.starts_with(prefix))
 }
 
@@ -3219,7 +3219,7 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     let tag = control.tag.as_str();
     let hidden = hidden();
     let classic = classic(vm);
-    let unhidden = unhidden(control, classic);
+    let unhidden = unhidden(control, vm, classic);
     let shown = |on: bool| {
         if on {
             ControlState::default()
@@ -3248,7 +3248,9 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     {
         return hidden;
     }
-    if classic && !control.own.unhide && CLASSIC_BANNER.iter().any(|prefix| tag.starts_with(prefix))
+    if classic
+        && !(control.own.unhide && vm.bus.mode_condition(control))
+        && CLASSIC_BANNER.iter().any(|prefix| tag.starts_with(prefix))
     {
         let bound = control.own.bind_visible.is_some()
             || control.own.bind_text.is_some()

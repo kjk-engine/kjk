@@ -472,9 +472,10 @@ fn when_mode_active_condition() {
     assert_eq!(flag(&mode_active_key("kotor")), Some(BusValue::Bool(false)));
 
     // Patched existing vanilla controls (e.g. `BTN_ACTION0..3`, `LBL_ACTION0..3`,
-    // `BTN_TARGET0..2`) keep their base visibility and ignore inactive mod
-    // bindings/events when `when_mode_active` is false; `unhide = true` and
-    // mod-added controls still hide.
+    // `BTN_TARGET0..2`, `TB_SOLO`, `TB_STEALTH`) keep their base visibility and
+    // ignore inactive mod bindings, `unhide`, and events when `when_mode_active`
+    // is false; classic-only controls stay hidden by `hud::state`, and mod-added
+    // controls hide via `apply_bindings`.
     let mut base = layout(
         r#"
 layout = "mipc28x6"
@@ -503,6 +504,22 @@ left = 60
 top = 10
 width = 40
 height = 40
+
+[[control]]
+tag = "TB_SOLO"
+kind = "button"
+left = 100
+top = 10
+width = 40
+height = 40
+
+[[control]]
+tag = "TB_STEALTH"
+kind = "button"
+left = 140
+top = 10
+width = 40
+height = 40
 "#,
     )
     .expect("base layout");
@@ -521,6 +538,18 @@ when_mode_active = "kotor"
 
 [[control]]
 tag = "LBL_QUEUE0"
+unhide = true
+when_mode_active = "kotor"
+
+[[control]]
+tag = "TB_SOLO"
+on_press = "@hud:solo"
+unhide = true
+when_mode_active = "kotor"
+
+[[control]]
+tag = "TB_STEALTH"
+on_press = "@hud:stealth"
 unhide = true
 when_mode_active = "kotor"
 
@@ -566,14 +595,34 @@ when_mode_active = "kotor"
         !lbl_state.hidden && lbl_state.fill.is_none(),
         "shared vanilla action bar icon stays visible without inactive mod bind_icon"
     );
-    let mut queue_state = ControlState::default();
-    off_vm
-        .bus
-        .apply_bindings(base.find("LBL_QUEUE0").unwrap(), &mut queue_state);
+    let queue_ctrl = base.find("LBL_QUEUE0").unwrap();
+    let mut queue_state = hud::state(queue_ctrl, &off_vm);
+    off_vm.bus.apply_bindings(queue_ctrl, &mut queue_state);
     assert!(
         queue_state.hidden,
         "unhidden classic-only control hides when mode is off"
     );
+    let mut off_active_vm = off_vm.clone();
+    off_active_vm.hud = Some(ui::vm::HudView {
+        solo: true,
+        stealth: true,
+        ..Default::default()
+    });
+    for tag in ["TB_SOLO", "TB_STEALTH"] {
+        let ctrl = base.find(tag).unwrap();
+        let mut idle = hud::state(ctrl, &off_vm);
+        off_vm.bus.apply_bindings(ctrl, &mut idle);
+        assert!(
+            idle.hidden,
+            "{tag} stays hidden in JA mode when inactive even if a mod sets unhide + when_mode_active"
+        );
+        let mut active = hud::state(ctrl, &off_active_vm);
+        off_active_vm.bus.apply_bindings(ctrl, &mut active);
+        assert!(
+            !active.hidden && active.selected,
+            "{tag} shows lit in JA mode when active even if a mod sets unhide + when_mode_active"
+        );
+    }
     let mut added_state = ControlState::default();
     off_vm
         .bus
