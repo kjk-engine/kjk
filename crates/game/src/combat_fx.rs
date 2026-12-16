@@ -716,6 +716,7 @@ fn draw(
         drawn.generation = swap.generation;
         drawn.impacts.clear();
         drawn.seen.clear();
+        drawn.seen_exchanges.clear();
         drawn.marks.clear();
         drawn.saber_marks.clear();
         cuts.0.clear();
@@ -1938,7 +1939,7 @@ fn hits(
         };
         // A character first seen has seen its ring already.
         let seen = *drawn.seen.entry(entity.id).or_insert(fighter.next_event);
-        let fresh = fighter.next_event.wrapping_sub(seen);
+        let fresh = cast::events_since(fighter.next_event, seen);
         drawn.seen.insert(entity.id, fighter.next_event);
         for event in fighter.events.iter().flatten() {
             if event.sequence.wrapping_sub(seen) >= fresh {

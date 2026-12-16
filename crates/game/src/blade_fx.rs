@@ -548,8 +548,10 @@ fn follow(blades: &mut Blades, met: Met, level: &Level, seat: Seat, out: &mut Ou
 }
 
 /// The fighters of `snapshot` whose last perfect block (`Duel::perfect_at`)
-/// is new since `seen`, and when they made it. None under Jedi Academy's
-/// rules, where no block is perfect.
+/// is new since `seen`, and when they made it. A block is new when it came
+/// later than the one seen, because a save loaded in place sets the clock
+/// and the blocks back to the save's. None under Jedi Academy's rules,
+/// where no block is perfect.
 fn perfect_blocks(seen: &BTreeMap<SimId, Seen>, snapshot: &Snapshot) -> Vec<(SimId, u64)> {
     if !snapshot.saber_rules.perfect_blocks() {
         return Vec::new();
@@ -558,7 +560,7 @@ fn perfect_blocks(seen: &BTreeMap<SimId, Seen>, snapshot: &Snapshot) -> Vec<(Sim
         .filter_map(|entity| {
             let at = entity.fighter?.saber.duel.perfect_at;
             let before = seen.get(&entity.id)?.perfect_at;
-            (at != 0 && at != before).then_some((entity.id, at))
+            (at != 0 && at > before).then_some((entity.id, at))
         })
         .collect()
 }
@@ -639,7 +641,7 @@ fn changes(
             ..Cue::at(name, at, ms)
         }));
     }
-    let fresh = now.next_event.wrapping_sub(before.next_event);
+    let fresh = cast::events_since(now.next_event, before.next_event);
     for event in f.events.iter().flatten() {
         if event.sequence.wrapping_sub(before.next_event) >= fresh
             || event.result != Outcome::Parried

@@ -1223,8 +1223,9 @@ pub(crate) struct Slowed {
 
 impl Slowed {
     /// Follows `seat`'s body in `snapshot` at `now` (real seconds): a
-    /// perfect block of its own new since the last look slows the world
-    /// from now, when `on`.
+    /// perfect block of its own later than the last one seen slows the
+    /// world from now, when `on`. A save loaded in place sets the block
+    /// back to the save's, which is no new block.
     fn follow(&mut self, snapshot: &Snapshot, seat: Seat, on: bool, now: f64) {
         let seen = snapshot
             .body(seat)
@@ -1233,7 +1234,7 @@ impl Slowed {
             at != 0
                 && self
                     .seen
-                    .is_some_and(|(was, before)| was == id && before != at)
+                    .is_some_and(|(was, before)| was == id && before < at)
         });
         if on && snapshot.saber_rules.perfect_blocks() && blocked {
             self.until = now + f64::from(slow_motion::MS) / 1000.0;
