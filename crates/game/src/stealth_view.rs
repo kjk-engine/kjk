@@ -51,6 +51,23 @@ impl Look {
     }
 }
 
+/// Draws the characters in stealth in play.
+pub struct StealthViewPlugin;
+
+impl Plugin for StealthViewPlugin {
+    fn build(&self, app: &mut App) {
+        // A stealthed character's look once its meshes stand, as a mine's
+        // dome is tinted (`play_view`).
+        app.init_resource::<Cloaks>().add_systems(
+            PostUpdate,
+            cloaks
+                .run_if(resource_exists::<crate::play_view::View>)
+                .after(crate::play_view::Drawn)
+                .after(crate::severing::Severed),
+        );
+    }
+}
+
 /// The look drawn on each character in stealth, by character, and when
 /// each began (seconds of game time, for the shell's flip-book).
 #[derive(Resource)]
@@ -71,7 +88,7 @@ impl Default for Cloaks {
 /// Each frame: the look on those newly in stealth, and on a weapon one of
 /// them has drawn since; none on those out of it.
 #[allow(clippy::too_many_arguments)]
-pub fn cloaks(
+fn cloaks(
     presented: Res<PresentedSnapshot>,
     roots: Res<BodyRoots>,
     made: Res<Made>,
