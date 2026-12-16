@@ -2250,6 +2250,10 @@ impl FieldMap {
     }
 }
 
+/// Tufts or track cells that one task of `on_all_cores` works on at a
+/// time.
+const FIELDS_A_TASK: usize = 1024;
+
 /// Each shaped tuft's `Fields`, from every room's walkmesh faces (game
 /// space, with their materials), as `FieldMap::new` reads them.
 pub fn place_fields(
@@ -2294,11 +2298,10 @@ pub fn place_fields(
         let Some(blades) = patch.blades.as_mut() else {
             continue;
         };
-        blades.fields = blades
-            .tufts
-            .iter()
-            .map(|tuft| map.fields_at(tuft.position, tuft.up, &track))
-            .collect();
+        let tufts = &blades.tufts;
+        blades.fields = crate::wall_shape::on_all_cores(tufts.len(), FIELDS_A_TASK, |i| {
+            map.fields_at(tufts[i].position, tufts[i].up, &track)
+        });
     }
     let submerged: usize = patches
         .iter()
@@ -2448,9 +2451,12 @@ pub fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> 
             (c.1 as f32 + 0.5) * TRACK_CELL_M,
         )
     };
-    let edge: std::collections::HashMap<(i32, i32), f32> = around
-        .iter()
-        .map(|&c| {
+    // Each cell's value depends on that cell alone, so the cells are worked
+    // on every core.
+    let around: Vec<(i32, i32)> = around.into_iter().collect();
+    let edge: std::collections::HashMap<(i32, i32), f32> =
+        crate::wall_shape::on_all_cores(around.len(), FIELDS_A_TASK, |i| {
+            let c = around[i];
             let p = middle(c);
             let e = if bare.inside(p) {
                 edges.nearest_within(p, TRACK_REACH_M + 0.5)
@@ -2459,30 +2465,32 @@ pub fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> 
             };
             (c, e)
         })
+        .into_iter()
         .collect();
-    let field = wanted
-        .iter()
-        .map(|&(x, y)| {
-            let own = edge.get(&(x, y)).copied().unwrap_or(0.0);
-            if own <= 0.0 {
-                return ((x, y), FIELD_REACH_M);
-            }
-            let mut peak = own;
-            for dx in -reach..=reach {
-                for dy in -reach..=reach {
-                    if ((dx * dx + dy * dy) as f32) * TRACK_CELL_M * TRACK_CELL_M
-                        > TRACK_REACH_M * TRACK_REACH_M
-                    {
-                        continue;
-                    }
-                    if let Some(e) = edge.get(&(x + dx, y + dy)) {
-                        peak = peak.max(*e);
-                    }
+    let wanted: Vec<(i32, i32)> = wanted.into_iter().collect();
+    let field = crate::wall_shape::on_all_cores(wanted.len(), FIELDS_A_TASK, |i| {
+        let (x, y) = wanted[i];
+        let own = edge.get(&(x, y)).copied().unwrap_or(0.0);
+        if own <= 0.0 {
+            return ((x, y), FIELD_REACH_M);
+        }
+        let mut peak = own;
+        for dx in -reach..=reach {
+            for dy in -reach..=reach {
+                if ((dx * dx + dy * dy) as f32) * TRACK_CELL_M * TRACK_CELL_M
+                    > TRACK_REACH_M * TRACK_REACH_M
+                {
+                    continue;
+                }
+                if let Some(e) = edge.get(&(x + dx, y + dy)) {
+                    peak = peak.max(*e);
                 }
             }
-            ((x, y), peak - own)
-        })
-        .collect();
+        }
+        ((x, y), peak - own)
+    })
+    .into_iter()
+    .collect();
     TrackField(field)
 }
 

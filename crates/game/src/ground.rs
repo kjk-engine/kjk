@@ -628,6 +628,9 @@ pub fn distance_to(points: &[Vec2], min: Vec2, cell: f32, width: usize, height: 
         .collect()
 }
 
+/// Cells of the mask that one task of `on_all_cores` works on at a time.
+const MASK_CELLS_A_TASK: usize = 4096;
+
 impl GroundMask {
     /// The mask of `ground` over every room's walkmesh faces (game space,
     /// with their materials) and the flora's `plants` (game space, seen
@@ -673,12 +676,10 @@ impl GroundMask {
             .collect();
         let track = map.track(&points);
         let near_plants = distance_to(plants, min, cell, width, height);
-        let mut weights = vec![[0.0f32; MAX_LAYERS]; width * height];
-        let mut known = vec![false; width * height];
-        for i in 0..covered.len() {
-            let Some((z, up)) = covered[i] else {
-                continue;
-            };
+        // Each cell's weights depend on that cell alone, so the cells are
+        // worked on every core.
+        let cells = crate::wall_shape::on_all_cores(covered.len(), MASK_CELLS_A_TASK, |i| {
+            let (z, up) = covered[i]?;
             let at = centre(i);
             let f = map.fields_at([at.x, at.y, z], up, &track);
             // The order of `MEASURES`, then `plants`; light is 1 (the
@@ -694,9 +695,12 @@ impl GroundMask {
                 f.track,
                 near_plants[i],
             ];
-            weights[i] = ground.weights(measures, at);
-            known[i] = true;
-        }
+            Some(ground.weights(measures, at))
+        });
+        let mut known: Vec<bool> = cells.iter().map(Option::is_some).collect();
+        let mut weights: Vec<[f32; MAX_LAYERS]> = (cells.into_iter())
+            .map(|cell| cell.unwrap_or([0.0; MAX_LAYERS]))
+            .collect();
         // The cells past the walkmesh's edge take their nearest known
         // neighbour's weights, so a floor that reaches past it is covered.
         for _ in 0..MARGIN_CELLS {
