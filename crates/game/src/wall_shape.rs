@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bevy::math::{Mat4, Vec3};
+use bevy::math::{Mat4, Vec3, Vec4};
 
 /// The size of the cells that sort the faces a wall stays on, in metres:
 /// no fade reaches farther.
@@ -69,6 +69,9 @@ pub struct AreaShape {
     /// The textures whose room faces are rock walls, in lower case.
     textures: Vec<String>,
     normals: HashMap<[i32; 3], Vec3>,
+    /// The direction the rock faces, smoothed over `FIELD_REACH_M`, on a
+    /// grid of `FIELD_CELL_M` (`direction_field`).
+    field: HashMap<[i32; 3], Vec4>,
     /// Every room face that is not a rock wall: the wall stays put where it
     /// meets one. Those of the floor (the ground system's textures) are
     /// marked: the foot of a wall blends into them.
@@ -273,6 +276,7 @@ impl AreaShape {
         let floor_textures: Vec<String> = floor.iter().map(|t| t.to_ascii_lowercase()).collect();
         let mut normals: HashMap<[i32; 3], Vec3> = HashMap::new();
         let mut faces: Vec<Face> = Vec::new();
+        let mut rock: Vec<[Vec3; 3]> = Vec::new();
         for room in rooms {
             let wall = is_wall(&textures, room.part);
             let is_floor = floor_textures.is_empty() || is_wall(&floor_textures, room.part);
@@ -290,6 +294,7 @@ impl AreaShape {
                     for q in p {
                         *normals.entry(weld_key(q)).or_default() += n;
                     }
+                    rock.push(p);
                 } else {
                     let n = (p[1] - p[0]).cross(p[2] - p[0]);
                     faces.push(Face {
@@ -336,10 +341,12 @@ impl AreaShape {
                 }
             });
         }
+        let field = direction_field(&rock);
         AreaShape {
             shape,
             textures,
             normals,
+            field,
             faces: Faces {
                 faces,
                 cells,
@@ -366,6 +373,39 @@ impl AreaShape {
             .get(&weld_key(p))
             .and_then(|n| n.try_normalize())
             .unwrap_or(fallback)
+    }
+
+    /// The direction the rock at `p` moves in: the smoothed direction of
+    /// every rock face around it (`direction_field`), so two meshes that
+    /// overlap or touch move alike and no crack opens between them. Where
+    /// the faces around disagree too much, as on a thin fin of rock, the
+    /// corner keeps `own`.
+    fn direction(&self, p: Vec3, own: Vec3) -> Vec3 {
+        let g = p / FIELD_CELL_M - Vec3::splat(0.5);
+        let base = g.floor();
+        let f = g - base;
+        let mut sum = Vec4::ZERO;
+        for corner in 0..8 {
+            let o = Vec3::new(
+                (corner & 1) as f32,
+                ((corner >> 1) & 1) as f32,
+                ((corner >> 2) & 1) as f32,
+            );
+            let w = (if o.x > 0.5 { f.x } else { 1.0 - f.x })
+                * (if o.y > 0.5 { f.y } else { 1.0 - f.y })
+                * (if o.z > 0.5 { f.z } else { 1.0 - f.z });
+            let key = (base + o).as_ivec3().to_array();
+            if let Some(v) = self.field.get(&key) {
+                sum += *v * w;
+            }
+        }
+        let dir = sum.truncate();
+        if sum.w <= 0.0 || dir.length() < FIELD_AGREE * sum.w {
+            return own;
+        }
+        let dir = dir.normalize();
+        // Never turn a corner's push more than a right angle from its face.
+        if dir.dot(own) <= 0.0 { own } else { dir }
     }
 
     /// How high the soil piles against the rock at `p`.
@@ -437,7 +477,7 @@ impl AreaShape {
     /// node's space, and its `contact`.
     fn corner(&self, c: &Corner, to_game: Mat4, to_local: Mat4) -> ([f32; 3], [f32; 3], f32) {
         let eps = 0.02;
-        let n = c.out;
+        let n = self.direction(c.game, c.out);
         let here = self.faces.near(c.game);
         let d = self.depth(c.game, here.pinned);
         // The soil pushes out level, and sinks a little as it goes out,
@@ -768,6 +808,62 @@ fn face_normal(
 
 /// The distance from `p` to triangle `t` (Ericson, Real-Time Collision
 /// Detection, 5.1.5).
+/// The size of the cells of the direction field, in metres.
+const FIELD_CELL_M: f32 = 0.5;
+/// How far a rock face reaches into the direction field, in metres.
+const FIELD_REACH_M: f32 = 1.0;
+/// The least share of the field's weight its summed direction must keep for
+/// the faces around to agree (`AreaShape::direction`).
+const FIELD_AGREE: f32 = 0.2;
+
+/// The direction the rock faces around each cell centre of `FIELD_CELL_M`:
+/// xyz the sum of the unit normals of the rock faces within
+/// `FIELD_REACH_M`, each weighted by its area and by how close it is, and w
+/// the sum of the weights.
+fn direction_field(rock: &[[Vec3; 3]]) -> HashMap<[i32; 3], Vec4> {
+    let parts: Vec<Vec<([i32; 3], Vec4)>> = on_all_cores(rock.len(), 64, |i| {
+        let t = &rock[i];
+        let cross = (t[1] - t[0]).cross(t[2] - t[0]);
+        let area = 0.5 * cross.length();
+        let Some(n) = cross.try_normalize() else {
+            return Vec::new();
+        };
+        let lo = ((t[0].min(t[1]).min(t[2]) - Vec3::splat(FIELD_REACH_M)) / FIELD_CELL_M)
+            .floor()
+            .as_ivec3();
+        let hi = ((t[0].max(t[1]).max(t[2]) + Vec3::splat(FIELD_REACH_M)) / FIELD_CELL_M)
+            .floor()
+            .as_ivec3();
+        let mut out = Vec::new();
+        for x in lo.x..=hi.x {
+            for y in lo.y..=hi.y {
+                for z in lo.z..=hi.z {
+                    let c =
+                        (Vec3::new(x as f32, y as f32, z as f32) + Vec3::splat(0.5)) * FIELD_CELL_M;
+                    if (c - t[0]).dot(n).abs() >= FIELD_REACH_M {
+                        continue;
+                    }
+                    let d = triangle_distance(c, t);
+                    if d >= FIELD_REACH_M {
+                        continue;
+                    }
+                    let k = 1.0 - d / FIELD_REACH_M;
+                    let w = area.min(4.0) * k * k;
+                    out.push(([x, y, z], n.extend(1.0) * w));
+                }
+            }
+        }
+        out
+    });
+    let mut field: HashMap<[i32; 3], Vec4> = HashMap::new();
+    for part in parts {
+        for (k, v) in part {
+            *field.entry(k).or_default() += v;
+        }
+    }
+    field
+}
+
 fn triangle_distance(p: Vec3, t: &[Vec3; 3]) -> f32 {
     let [a, b, c] = *t;
     let (ab, ac, ap) = (b - a, c - a, p - a);
