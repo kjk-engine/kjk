@@ -306,25 +306,38 @@ fn shader(source: impl Into<std::borrow::Cow<'static, str>>, name: &str) -> Shad
     if checked() {
         shader.validate_shader = ValidateShader::Enabled;
     }
-    // The spare switches are on in every variant of the main shader, which
-    // tests them at run time (`lookdev`).
-    #[cfg(feature = "disk-shaders")]
-    if name == "odyssey.wesl" {
-        shader.shader_defs = crate::lookdev::root_defs();
-    }
     shader
 }
 
-/// Replaces the shader `name` with its last source and its switches now,
-/// so that every variant of it is compiled again.
+/// Replaces the shader `name` with its last source and the switches
+/// `defs`, which every variant of it has on, so that every variant of it is
+/// compiled again.
 #[cfg(feature = "disk-shaders")]
-pub(crate) fn compile_again(shaders: &mut Assets<Shader>, name: &str) {
+pub(crate) fn compile_again(
+    shaders: &mut Assets<Shader>,
+    name: &str,
+    defs: Vec<bevy::shader::ShaderDefVal>,
+) {
     let source = lock(&IN_USE)
         .get(name)
         .cloned()
         .unwrap_or_else(|| listed_source(name).to_owned());
-    replace(shaders, name, &source);
+    replace_with(shaders, name, &source, Some(defs));
 }
+
+/// What a shader edit tells the app's look-dev state, so that an armed
+/// function takes its new numbers (`lookdev::Lookdev::shader_edited`).
+#[cfg(feature = "disk-shaders")]
+pub(crate) type Edits<'w> = Option<Res<'w, crate::lookdev::Lookdev>>;
+
+/// A build without look-dev has nothing to tell.
+#[cfg(not(feature = "disk-shaders"))]
+pub(crate) type Edits<'w> = Option<Res<'w, NoLookdev>>;
+
+/// The look-dev state that a build without look-dev never has.
+#[cfg(not(feature = "disk-shaders"))]
+#[derive(Resource)]
+pub(crate) struct NoLookdev;
 
 /// The folder that `KJK_SHADER_DIR` names, if it is set.
 pub fn shader_dir() -> Option<&'static Path> {
@@ -551,7 +564,10 @@ fn touched() -> bool {
 pub(crate) fn use_folder(
     dir: Option<&Path>,
     shaders: &mut Assets<Shader>,
+    edits: &Edits,
 ) -> Result<Vec<String>, String> {
+    #[cfg(not(feature = "disk-shaders"))]
+    let _ = edits;
     if shader_dir().is_none() {
         return match dir {
             Some(dir) => Err(no_shader_dir(dir)),
@@ -576,8 +592,8 @@ pub(crate) fn use_folder(
         }
         // As for an edit: the armed functions take the folder's numbers.
         #[cfg(feature = "disk-shaders")]
-        if let Some(old) = in_use.get(name) {
-            crate::lookdev::shader_edited(name, old, &source);
+        if let (Some(old), Some(lookdev)) = (in_use.get(name), edits) {
+            lookdev.shader_edited(name, old, &source);
         }
         replace(shaders, name, &source);
         in_use.insert(name.clone(), source);
@@ -607,6 +623,17 @@ static IN_USE: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Strin
     std::sync::LazyLock::new(Mutex::default);
 
 fn replace(shaders: &mut Assets<Shader>, name: &str, source: &str) {
+    replace_with(shaders, name, source, None);
+}
+
+/// Replaces the shader `name` with `source`, with the switches `defs` that
+/// every variant of it has on, or with those it had.
+fn replace_with(
+    shaders: &mut Assets<Shader>,
+    name: &str,
+    source: &str,
+    defs: Option<Vec<bevy::shader::ShaderDefVal>>,
+) {
     let path = format!("embedded://kjk/{name}");
     let ids: Vec<_> = shaders
         .iter()
@@ -615,12 +642,18 @@ fn replace(shaders: &mut Assets<Shader>, name: &str, source: &str) {
         .collect();
     for id in ids {
         if let Some(mut slot) = shaders.get_mut(id) {
+            // The switches that every variant has on stay, unless new ones
+            // are given (`lookdev::set_root_defs`).
+            let kept = std::mem::take(&mut slot.shader_defs);
             *slot = shader(source.to_owned(), name);
+            slot.shader_defs = defs.clone().unwrap_or(kept);
         }
     }
 }
 
-fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
+fn reload_changed(mut shaders: ResMut<Assets<Shader>>, edits: Edits) {
+    #[cfg(not(feature = "disk-shaders"))]
+    let _ = edits;
     let mut on_disk = lock(&ON_DISK);
     for (name, file, seen) in on_disk.iter_mut() {
         let Ok(now) = stamp(file) else {
@@ -639,8 +672,8 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
         }
         bevy::render::render_resource::note_shader_file(name, now.written);
         #[cfg(feature = "disk-shaders")]
-        if let Some(old) = lock(&IN_USE).get(name.as_str()) {
-            crate::lookdev::shader_edited(name, old, &source);
+        if let (Some(old), Some(lookdev)) = (lock(&IN_USE).get(name.as_str()), &edits) {
+            lookdev.shader_edited(name, old, &source);
         }
         replace(&mut shaders, name, &source);
         lock(&IN_USE).insert(name.clone(), source);

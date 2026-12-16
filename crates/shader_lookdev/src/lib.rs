@@ -1,9 +1,10 @@
 //! The rewrites of a WESL module's text in kjk's look-dev builds
 //! (docs/MAIN-SHADER.md, "In a look-dev build").
 //!
-//! The program sets what to rewrite with [`set`]. Each time a variant of
-//! the chosen shader is linked, the source of each of its modules passes
-//! through [`rewrite`] before WESL parses it: the game hands it to the
+//! A program keeps one [`Rewriter`] for each shader cache, and sets what it
+//! rewrites with [`Rewriter::set`]. Each time a variant of the chosen shader
+//! is linked, the source of each of its modules passes through
+//! [`Rewriter::rewrite`] before WESL parses it: the game hands it to the
 //! copied shader cache through its hook (`bevy_shader::SourceHook`). The
 //! other shaders' links keep their text. Players' builds do not contain
 //! this crate.
@@ -20,12 +21,14 @@
 //! struct members) is declared. It may therefore only appear without a
 //! negation there.
 //!
-//! **Numbers read from a table.** A function is armed with [`arm`] when one
+//! **Numbers read from a table.** A function is armed with
+//! [`Rewriter::arm`] when one
 //! of its numbers is first edited. From the next link on, each float number
 //! written in an armed function is read from a table on the graphics card
 //! ([`NumberTable`]), and a later edit that changes only its numbers writes
-//! the table ([`write`]) and compiles nothing: the shader cache compares an
-//! armed function's text with its numbers masked (`declarations.rs`).
+//! the table ([`Rewriter::write`]) and compiles nothing: the shader cache
+//! compares an armed function's text with its numbers masked
+//! ([`Rewriter::compared`]).
 //!
 //! The text is changed in place, span by span, so that every line keeps
 //! its number and an error still points at the line of the file.
@@ -53,7 +56,7 @@ pub struct Lookdev {
     pub home: String,
     /// The soft switches.
     pub soft: Vec<SoftSwitch>,
-    /// Where the armed functions read their numbers ([`arm`]), or `None`
+    /// Where the armed functions read their numbers ([`Rewriter::arm`]), or `None`
     /// to keep every number in the text.
     pub numbers: Option<NumberTable>,
 }
@@ -84,109 +87,321 @@ pub struct SoftSwitch {
     pub when: Option<String>,
 }
 
-static STATE: RwLock<Option<Arc<Lookdev>>> = RwLock::new(None);
-
-/// The texts already rewritten, by module, source and features.
-static REWRITTEN: Mutex<Option<HashMap<u64, Option<Arc<str>>>>> = Mutex::new(None);
-
-/// Sets what the look-dev rewrites do, or turns them off with `None`.
-/// Variants linked before keep their text: the program queues again what
-/// should change.
-pub fn set(lookdev: Option<Lookdev>) {
-    *STATE.write().unwrap_or_else(PoisonError::into_inner) = lookdev.map(Arc::new);
-    // A rewrite that started before keeps its old key, so it cannot leave
-    // its text in the cache for the new settings.
-    SETTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    *REWRITTEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+/// The look-dev rewrite of one program's shader cache: its settings, the
+/// texts already rewritten and the table of the armed functions' numbers.
+/// The program hands it to its shader cache's hook, so each app of a
+/// process has its own.
+#[derive(Default)]
+pub struct Rewriter {
+    settings: RwLock<Option<Arc<Lookdev>>>,
+    /// Counts the calls of [`Rewriter::set`].
+    settings_set: std::sync::atomic::AtomicU64,
+    /// The texts already rewritten, by module, source and features.
+    rewritten: Mutex<HashMap<u64, Option<Arc<str>>>>,
+    table: Mutex<Table>,
 }
 
-/// Counts the calls of [`set`].
-static SETTINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// The look-dev rewrites in force.
-pub fn get() -> Option<Arc<Lookdev>> {
-    STATE.read().unwrap_or_else(PoisonError::into_inner).clone()
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The source of `module`, rewritten for a link of `root` with `features`,
-/// or `None` when it is left as it is. An error says why a soft switch
-/// cannot become a run-time test, with the line.
-pub fn rewrite(
-    root: &ModulePath,
-    module: &ModulePath,
-    source: &str,
-    features: &Features,
-) -> Result<Option<Arc<str>>, String> {
-    let Some(lookdev) = get() else {
-        return Ok(None);
-    };
-    if root.to_string() != lookdev.root {
-        return Ok(None);
+impl Rewriter {
+    /// A rewrite that changes nothing until [`Rewriter::set`].
+    pub fn new() -> Self {
+        Self::default()
     }
-    let module = module.to_string();
-    let generation = table(|table| table.generation);
-    let key = {
+
+    /// Sets what the look-dev rewrites do, or turns them off with `None`.
+    /// Variants linked before keep their text: the program queues again
+    /// what should change.
+    pub fn set(&self, lookdev: Option<Lookdev>) {
+        *self
+            .settings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = lookdev.map(Arc::new);
+        // A rewrite that started before keeps its old key, so it cannot
+        // leave its text in the cache for the new settings.
+        self.settings_set
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        lock(&self.rewritten).clear();
+    }
+
+    /// The look-dev rewrites in force.
+    pub fn get(&self) -> Option<Arc<Lookdev>> {
+        self.settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn table<R>(&self, f: impl FnOnce(&mut Table) -> R) -> R {
+        f(&mut lock(&self.table))
+    }
+
+    /// A number that changes whenever a link of the same text with the
+    /// same features would give another text: when the settings change, or
+    /// when a function is armed or moves in the table. A cache of linked
+    /// texts keyed by sources and features must add it to its key.
+    pub fn fingerprint(&self) -> u64 {
         let mut hasher = std::hash::DefaultHasher::new();
-        module.hash(&mut hasher);
-        source.hash(&mut hasher);
-        generation.hash(&mut hasher);
-        SETTINGS
+        self.settings_set
             .load(std::sync::atomic::Ordering::Relaxed)
             .hash(&mut hasher);
-        // Only the switches the text names, and those the rewrite needs to
-        // read its tests, change what it gives: the variants of one edit
-        // that differ in other switches share a text.
-        let needed = |name: &str| {
-            mentions(source, name)
-                || lookdev
-                    .soft
-                    .iter()
-                    .any(|soft| soft.when.as_deref() == Some(name))
-                || lookdev
-                    .numbers
-                    .as_ref()
-                    .is_some_and(|numbers| numbers.when == name)
-        };
-        let mut flags: Vec<_> = features
-            .flags
-            .iter()
-            .filter(|(name, _)| needed(name))
-            .collect();
-        flags.sort_by(|a, b| a.0.cmp(b.0));
-        for (name, feature) in flags {
-            name.hash(&mut hasher);
-            std::mem::discriminant(feature).hash(&mut hasher);
-        }
+        self.table(|table| {
+            let mut armed: Vec<_> = table.armed.iter().collect();
+            armed.sort();
+            armed.hash(&mut hasher);
+        });
         hasher.finish()
-    };
-    if let Some(done) = REWRITTEN
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(HashMap::default)
-        .get(&key)
-    {
-        return Ok(done.clone());
     }
-    let read = lookdev
-        .numbers
-        .as_ref()
-        .filter(|numbers| features.flags.get(&numbers.when) == Some(&Feature::Enable))
-        .and_then(|numbers| read_numbers(source, &module, &lookdev.home, numbers));
-    let text = match &read {
-        Some(read) => {
-            Some(soften(read, &module, &lookdev, features)?.unwrap_or_else(|| read.clone()))
+
+    /// Where the numbers of the armed function `function` of `module` are
+    /// in the table, and how many it has, or `None` when it is not armed.
+    pub fn place(&self, module: &str, function: &str) -> Option<(usize, usize)> {
+        self.table(|table| {
+            table
+                .armed
+                .get(&(module.to_string(), function.to_string()))
+                .copied()
+        })
+    }
+
+    /// The source of `module`, rewritten for a link of `root` with `features`,
+    /// or `None` when it is left as it is. An error says why a soft switch
+    /// cannot become a run-time test, with the line.
+    pub fn rewrite(
+        &self,
+        root: &ModulePath,
+        module: &ModulePath,
+        source: &str,
+        features: &Features,
+    ) -> Result<Option<Arc<str>>, String> {
+        let Some(lookdev) = self.get() else {
+            return Ok(None);
+        };
+        if root.to_string() != lookdev.root {
+            return Ok(None);
         }
-        None => soften(source, &module, &lookdev, features)?,
+        let module = module.to_string();
+        let generation = self.table(|table| table.generation);
+        let key = {
+            let mut hasher = std::hash::DefaultHasher::new();
+            module.hash(&mut hasher);
+            source.hash(&mut hasher);
+            generation.hash(&mut hasher);
+            self.settings_set
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .hash(&mut hasher);
+            // Only the switches the text names, and those the rewrite needs to
+            // read its tests, change what it gives: the variants of one edit
+            // that differ in other switches share a text.
+            let needed = |name: &str| {
+                mentions(source, name)
+                    || lookdev
+                        .soft
+                        .iter()
+                        .any(|soft| soft.when.as_deref() == Some(name))
+                    || lookdev
+                        .numbers
+                        .as_ref()
+                        .is_some_and(|numbers| numbers.when == name)
+            };
+            let mut flags: Vec<_> = features
+                .flags
+                .iter()
+                .filter(|(name, _)| needed(name))
+                .collect();
+            flags.sort_by(|a, b| a.0.cmp(b.0));
+            for (name, feature) in flags {
+                name.hash(&mut hasher);
+                std::mem::discriminant(feature).hash(&mut hasher);
+            }
+            hasher.finish()
+        };
+        if let Some(done) = lock(&self.rewritten).get(&key) {
+            return Ok(done.clone());
+        }
+        let read = lookdev
+            .numbers
+            .as_ref()
+            .filter(|numbers| features.flags.get(&numbers.when) == Some(&Feature::Enable))
+            .and_then(|numbers| self.read_numbers(source, &module, &lookdev.home, numbers));
+        let text = match &read {
+            Some(read) => {
+                Some(soften(read, &module, &lookdev, features)?.unwrap_or_else(|| read.clone()))
+            }
+            None => soften(source, &module, &lookdev, features)?,
+        }
+        .map(Arc::from);
+        let mut done = lock(&self.rewritten);
+        // The cache holds the texts of the last edits only.
+        if done.len() > 4096 {
+            done.clear();
+        }
+        done.insert(key, text.clone());
+        Ok(text)
     }
-    .map(Arc::from);
-    let mut done = REWRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let done = done.get_or_insert_with(HashMap::default);
-    // The cache holds the texts of the last edits only.
-    if done.len() > 4096 {
-        done.clear();
+
+    /// Arms the function `function` of `module` with its numbers `values`, in
+    /// the order of its text, or writes them when it is armed with as many.
+    /// The next link of a variant that uses it reads them from the table.
+    /// A function armed before with more numbers keeps its place. Returns
+    /// `false` when the table has no room left. A function armed
+    /// before with another count is then no longer armed, and keeps its numbers
+    /// in its text.
+    pub fn arm(&self, module: &str, function: &str, values: &[f32]) -> bool {
+        self.table(|table| {
+            let key = (module.to_string(), function.to_string());
+            if let Some(&(at, len)) = table.armed.get(&key)
+                && len == values.len()
+            {
+                table.values[at..at + len].copy_from_slice(values);
+                table.changed = true;
+                return true;
+            }
+            // Fewer numbers than before fit in the function's old place.
+            if let Some(&(at, len)) = table.armed.get(&key)
+                && values.len() < len
+            {
+                table.values[at..at + values.len()].copy_from_slice(values);
+                table.armed.insert(key, (at, values.len()));
+                table.generation += 1;
+                table.changed = true;
+                return true;
+            }
+            let at = table.values.len();
+            if at + values.len() > TABLE_LEN {
+                if table.armed.remove(&key).is_some() {
+                    table.generation += 1;
+                }
+                return false;
+            }
+            table.values.extend_from_slice(values);
+            table.armed.insert(key, (at, values.len()));
+            table.generation += 1;
+            table.changed = true;
+            true
+        })
     }
-    done.insert(key, text.clone());
-    Ok(text)
+
+    /// Writes the numbers of an armed function that has as many. Returns
+    /// `false` when it is not armed, or is armed with another count.
+    pub fn write(&self, module: &str, function: &str, values: &[f32]) -> bool {
+        self.table(|table| {
+            let key = (module.to_string(), function.to_string());
+            match table.armed.get(&key) {
+                Some(&(at, len)) if len == values.len() => {
+                    table.values[at..at + len].copy_from_slice(values);
+                    table.changed = true;
+                    true
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// Whether the function `function` of `module` is armed.
+    pub fn is_armed(&self, module: &str, function: &str) -> bool {
+        self.table(|table| {
+            table
+                .armed
+                .contains_key(&(module.to_string(), function.to_string()))
+        })
+    }
+
+    /// The armed functions, by module and function key.
+    pub fn armed(&self) -> Vec<(String, String)> {
+        self.table(|table| table.armed.keys().cloned().collect())
+    }
+
+    /// The table's numbers, when they changed since the last call.
+    pub fn take_table(&self) -> Option<Vec<f32>> {
+        self.table(|table| std::mem::take(&mut table.changed).then(|| table.values.clone()))
+    }
+
+    /// The masking assumes that every variant that links `module` reads the
+    /// table, so that none of them needs linking again on a number edit. That
+    /// holds while only the root of the look-dev settings imports the modules
+    /// that have armed functions, and every variant of it has the switch
+    /// `NumberTable::when`.
+    ///
+    /// The text of the function `node` of `source`, as the shader cache
+    /// compares it (`bevy_shader::SourceHook::compared`): with its numbers
+    /// masked when it is armed in `module` with as many numbers, after a line
+    /// that says where they are in the table. That line makes the armed text
+    /// differ from the unarmed one even when every number of the function is
+    /// `0.0`, and makes a new place in the table count as a change. `earlier`
+    /// counts the functions of its name that come before it in the module
+    /// ([`FunctionNumbers::key`]).
+    pub fn compared(
+        &self,
+        source: &str,
+        module: &str,
+        node: &GlobalDeclarationNode,
+        earlier: usize,
+    ) -> Option<String> {
+        let GlobalDeclaration::Function(function) = node.node() else {
+            return None;
+        };
+        let key = format!("{}#{earlier}", function.ident.name());
+        let (at, len) = self.table(|table| table.armed.get(&(module.to_string(), key)).copied())?;
+        let numbers = numbers_in(function);
+        if numbers.len() != len {
+            return None;
+        }
+        Some(format!(
+            "// armed at {at}, {len} numbers\n{}",
+            masked(source, node, &numbers)
+        ))
+    }
+
+    /// `source` with the numbers of its armed functions read from the table,
+    /// or `None` when `module` has no armed function. A function whose count of
+    /// numbers is not the one it was armed with keeps its numbers: the program
+    /// arms it again before the next link.
+    fn read_numbers(
+        &self,
+        source: &str,
+        module: &str,
+        home: &str,
+        numbers: &NumberTable,
+    ) -> Option<String> {
+        let armed: HashMap<String, (usize, usize)> = self.table(|table| {
+            table
+                .armed
+                .iter()
+                .filter(|((armed_in, _), _)| armed_in == module)
+                .map(|((_, key), place)| (key.clone(), *place))
+                .collect()
+        });
+        if armed.is_empty() {
+            return None;
+        }
+        let unit: TranslationUnit = source.parse().ok()?;
+        let array = if module == home {
+            numbers.array.replace(&format!("{home}::"), "")
+        } else {
+            numbers.array.clone()
+        };
+        let mut edits = Vec::new();
+        for_functions(&unit.global_declarations, &mut |key, _, function| {
+            let Some(&(at, len)) = armed.get(&key) else {
+                return;
+            };
+            let spans = numbers_in(function);
+            if spans.len() != len {
+                return;
+            }
+            for (index, (span, _)) in spans.iter().enumerate() {
+                edits.push(Edit {
+                    start: span.start,
+                    end: span.end,
+                    text: format!("{array}[{}]", numbers.first + at + index),
+                });
+            }
+        });
+        (!edits.is_empty()).then(|| apply(source, edits))
+    }
 }
 
 /// `source` with its soft switches turned into run-time tests, or `None`
@@ -1358,7 +1573,7 @@ enum Use {
 }
 
 /// `text` without its `//` and `/* */` comments.
-fn without_comments(text: &str) -> String {
+pub fn without_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('/') {
@@ -1472,92 +1687,8 @@ struct Table {
     values: Vec<f32>,
     /// Counts the armings, which change the rewritten texts.
     generation: u64,
-    /// Whether `values` changed since [`take_table`].
+    /// Whether `values` changed since [`Rewriter::take_table`].
     changed: bool,
-}
-
-static TABLE: Mutex<Option<Table>> = Mutex::new(None);
-
-fn table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
-    let mut table = TABLE.lock().unwrap_or_else(PoisonError::into_inner);
-    f(table.get_or_insert_with(Table::default))
-}
-
-/// Arms the function `function` of `module` with its numbers `values`, in
-/// the order of its text, or writes them when it is armed with as many.
-/// The next link of a variant that uses it reads them from the table.
-/// A function armed before with more numbers keeps its place. Returns
-/// `false` when the table has no room left. A function armed
-/// before with another count is then no longer armed, and keeps its numbers
-/// in its text.
-pub fn arm(module: &str, function: &str, values: &[f32]) -> bool {
-    table(|table| {
-        let key = (module.to_string(), function.to_string());
-        if let Some(&(at, len)) = table.armed.get(&key)
-            && len == values.len()
-        {
-            table.values[at..at + len].copy_from_slice(values);
-            table.changed = true;
-            return true;
-        }
-        // Fewer numbers than before fit in the function's old place.
-        if let Some(&(at, len)) = table.armed.get(&key)
-            && values.len() < len
-        {
-            table.values[at..at + values.len()].copy_from_slice(values);
-            table.armed.insert(key, (at, values.len()));
-            table.generation += 1;
-            table.changed = true;
-            return true;
-        }
-        let at = table.values.len();
-        if at + values.len() > TABLE_LEN {
-            if table.armed.remove(&key).is_some() {
-                table.generation += 1;
-            }
-            return false;
-        }
-        table.values.extend_from_slice(values);
-        table.armed.insert(key, (at, values.len()));
-        table.generation += 1;
-        table.changed = true;
-        true
-    })
-}
-
-/// Writes the numbers of an armed function that has as many. Returns
-/// `false` when it is not armed, or is armed with another count.
-pub fn write(module: &str, function: &str, values: &[f32]) -> bool {
-    table(|table| {
-        let key = (module.to_string(), function.to_string());
-        match table.armed.get(&key) {
-            Some(&(at, len)) if len == values.len() => {
-                table.values[at..at + len].copy_from_slice(values);
-                table.changed = true;
-                true
-            }
-            _ => false,
-        }
-    })
-}
-
-/// Whether the function `function` of `module` is armed.
-pub fn is_armed(module: &str, function: &str) -> bool {
-    table(|table| {
-        table
-            .armed
-            .contains_key(&(module.to_string(), function.to_string()))
-    })
-}
-
-/// The armed functions, by module and function key.
-pub fn armed() -> Vec<(String, String)> {
-    table(|table| table.armed.keys().cloned().collect())
-}
-
-/// The table's numbers, when they changed since the last call.
-pub fn take_table() -> Option<Vec<f32>> {
-    table(|table| std::mem::take(&mut table.changed).then(|| table.values.clone()))
 }
 
 /// One function of a module, with its numbers.
@@ -1589,41 +1720,6 @@ pub fn numbers_of(source: &str) -> Option<Vec<FunctionNumbers>> {
         });
     });
     Some(out)
-}
-
-/// The masking assumes that every variant that links `module` reads the
-/// table, so that none of them needs linking again on a number edit. That
-/// holds while only the root of the look-dev settings imports the modules
-/// that have armed functions, and every variant of it has the switch
-/// `NumberTable::when`.
-///
-/// The text of the function `node` of `source`, as the shader cache
-/// compares it (`bevy_shader::SourceHook::compared`): with its numbers
-/// masked when it is armed in `module` with as many numbers, after a line
-/// that says where they are in the table. That line makes the armed text
-/// differ from the unarmed one even when every number of the function is
-/// `0.0`, and makes a new place in the table count as a change. `earlier`
-/// counts the functions of its name that come before it in the module
-/// ([`FunctionNumbers::key`]).
-pub fn compared(
-    source: &str,
-    module: &str,
-    node: &GlobalDeclarationNode,
-    earlier: usize,
-) -> Option<String> {
-    let GlobalDeclaration::Function(function) = node.node() else {
-        return None;
-    };
-    let key = format!("{}#{earlier}", function.ident.name());
-    let (at, len) = table(|table| table.armed.get(&(module.to_string(), key)).copied())?;
-    let numbers = numbers_in(function);
-    if numbers.len() != len {
-        return None;
-    }
-    Some(format!(
-        "// armed at {at}, {len} numbers\n{}",
-        masked(source, node, &numbers)
-    ))
 }
 
 /// Calls `visit` with each function of `declarations`, inside `@if` blocks
@@ -1795,46 +1891,4 @@ fn expression_numbers(
             }
         }
     }
-}
-
-/// `source` with the numbers of its armed functions read from the table,
-/// or `None` when `module` has no armed function. A function whose count of
-/// numbers is not the one it was armed with keeps its numbers: the program
-/// arms it again before the next link.
-fn read_numbers(source: &str, module: &str, home: &str, numbers: &NumberTable) -> Option<String> {
-    let armed: HashMap<String, (usize, usize)> = table(|table| {
-        table
-            .armed
-            .iter()
-            .filter(|((armed_in, _), _)| armed_in == module)
-            .map(|((_, key), place)| (key.clone(), *place))
-            .collect()
-    });
-    if armed.is_empty() {
-        return None;
-    }
-    let unit: TranslationUnit = source.parse().ok()?;
-    let array = if module == home {
-        numbers.array.replace(&format!("{home}::"), "")
-    } else {
-        numbers.array.clone()
-    };
-    let mut edits = Vec::new();
-    for_functions(&unit.global_declarations, &mut |key, _, function| {
-        let Some(&(at, len)) = armed.get(&key) else {
-            return;
-        };
-        let spans = numbers_in(function);
-        if spans.len() != len {
-            return;
-        }
-        for (index, (span, _)) in spans.iter().enumerate() {
-            edits.push(Edit {
-                start: span.start,
-                end: span.end,
-                text: format!("{array}[{}]", numbers.first + at + index),
-            });
-        }
-    });
-    (!edits.is_empty()).then(|| apply(source, edits))
 }
