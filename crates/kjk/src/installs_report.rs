@@ -30,23 +30,36 @@ pub(crate) fn report(
     let games: Vec<Value> = Game::ALL
         .into_iter()
         .map(|game| {
+            let optional = game == Game::JediAcademy;
             if let Some(install) = discovery.get(game) {
-                json!({
+                let mut entry = json!({
                     "game": game.key(),
                     "status": "found",
                     "path": install.root,
                     "source": source(&install.source),
-                })
+                });
+                if optional {
+                    entry["optional"] = json!(true);
+                }
+                entry
             } else if let Some(refusal) = discovery.refusals.iter().find(|r| r.game == game) {
-                json!({
+                let mut entry = json!({
                     "game": game.key(),
                     "status": "refused",
                     "path": refusal.path,
                     "source": source(&refusal.source),
                     "why": refusal.reason,
-                })
+                });
+                if optional {
+                    entry["optional"] = json!(true);
+                }
+                entry
             } else {
-                json!({"game": game.key(), "status": "missing"})
+                let mut entry = json!({"game": game.key(), "status": "missing"});
+                if optional {
+                    entry["optional"] = json!(true);
+                }
+                entry
             }
         })
         .collect();
@@ -57,7 +70,7 @@ pub(crate) fn report(
 /// `path` checked as an install of `game`, as `discover` checks a folder:
 /// one entry, found or refused, and no `ffmpeg`.
 pub(crate) fn check(game: Game, path: &Path) -> Value {
-    let entry = match vfs::install_at(game, path) {
+    let mut entry = match vfs::install_at(game, path) {
         Ok(install) => json!({
             "game": game.key(),
             "status": "found",
@@ -72,6 +85,9 @@ pub(crate) fn check(game: Game, path: &Path) -> Value {
             "why": why,
         }),
     };
+    if game == Game::JediAcademy {
+        entry["optional"] = json!(true);
+    }
     json!({"games": [entry]})
 }
 

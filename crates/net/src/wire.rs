@@ -77,7 +77,9 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// (`KEEP_OUT`, `LOWERED`, `EYES`) in bits 8..10.
 /// 21: built-in combat modes list (`Credentials::combat_modes`) and
 /// `Refusal::CombatModes` (code 18).
-pub const PROTOCOL_VERSION: u16 = 21;
+/// 22: optional Jedi Academy session policy (`Welcome::ja_assets`,
+/// `Lobby::ja_assets`, and per-slot `Slot::has_ja`).
+pub const PROTOCOL_VERSION: u16 = 22;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;

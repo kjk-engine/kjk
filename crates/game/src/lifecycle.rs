@@ -58,6 +58,9 @@ pub struct Installer {
     /// Explicit stage plugins attached to every level planned by this
     /// installer, when set.
     stage_plugins: Option<Arc<[Arc<dyn sim::StagePlugin>]>>,
+    /// Whether this session runs under a JA-free policy that locks
+    /// Odyssey-native combat modes non-switchable on every planned level.
+    odyssey_only: AtomicBool,
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -337,6 +340,7 @@ impl Installer {
             bake_folder: None,
             combat_modes: sim::CombatModeRegistry::new(),
             stage_plugins: None,
+            odyssey_only: AtomicBool::new(false),
         })
     }
 
@@ -363,6 +367,17 @@ impl Installer {
     /// Native combat modes attached to levels planned by this installer.
     pub fn combat_modes(&self) -> &sim::CombatModeRegistry {
         &self.combat_modes
+    }
+
+    /// Sets whether levels planned by this installer lock Odyssey-native
+    /// combat modes non-switchable (for JA-free sessions).
+    pub fn set_odyssey_only(&self, odyssey_only: bool) {
+        self.odyssey_only.store(odyssey_only, Ordering::Relaxed);
+    }
+
+    /// Whether levels planned by this installer run under a JA-free policy.
+    pub fn odyssey_only(&self) -> bool {
+        self.odyssey_only.load(Ordering::Relaxed)
     }
 
     /// Sets an explicit `--bake <folder>` override for scenes loaded by this
@@ -491,7 +506,8 @@ impl Installer {
             .level
             .clone()
             .with_mods(self.install.mods()?)
-            .with_combat_modes(self.combat_modes.clone());
+            .with_combat_modes(self.combat_modes.clone())
+            .with_odyssey_only(self.odyssey_only());
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
         }
@@ -544,7 +560,8 @@ impl Installer {
             .level
             .clone()
             .with_mods(self.install.mods()?)
-            .with_combat_modes(self.combat_modes.clone());
+            .with_combat_modes(self.combat_modes.clone())
+            .with_odyssey_only(self.odyssey_only());
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
         }

@@ -690,6 +690,9 @@ pub struct Server {
     /// Whether peers may use different client-only mods (`true` in co-op,
     /// `false` in PvP duels).
     allow_client_mods: bool,
+    /// Whether this session uses Jedi Academy assets (`true`) or runs strictly
+    /// JA-free on `AnimTable::stand_in()` (`false`).
+    ja_assets: bool,
 }
 
 impl Server {
@@ -730,6 +733,7 @@ impl Server {
             comp_warn_counts: std::collections::BTreeMap::new(),
             pending_mod_notices: std::collections::BTreeMap::new(),
             allow_client_mods: true,
+            ja_assets: true,
         }
     }
 
@@ -750,6 +754,18 @@ impl Server {
         self.allow_client_mods
     }
 
+    /// Sets whether this session uses Jedi Academy assets (`true`) or runs
+    /// strictly JA-free on `AnimTable::stand_in()` (`false`).
+    pub fn with_ja_assets(mut self, ja_assets: bool) -> Self {
+        self.ja_assets = ja_assets;
+        self
+    }
+
+    /// Updates whether this session uses Jedi Academy assets.
+    pub fn set_ja_assets(&mut self, ja_assets: bool) {
+        self.ja_assets = ja_assets;
+    }
+
     /// Returns the client-only mod list reported by the connection in `slot`
     /// over the reliable stream after join, if present.
     pub fn slot_client_mods(&self, slot: usize) -> Vec<String> {
@@ -757,6 +773,16 @@ impl Server {
             .get(slot)
             .and_then(Option::as_ref)
             .map_or_else(Vec::new, |s| s.conn.client_mods.clone())
+    }
+
+    /// Whether the lobby peer in `slot` advertised Jedi Academy in its join
+    /// credentials.
+    pub fn slot_has_ja(&self, slot: usize) -> bool {
+        self.connections
+            .get(slot)
+            .and_then(Option::as_ref)
+            .and_then(|s| s.conn.theirs.as_ref())
+            .is_some_and(|creds| creds.games.iter().any(|g| g.game == "ja"))
     }
 
     fn connection(&self, peer: Peer) -> Option<&Connection> {
@@ -974,6 +1000,7 @@ impl Server {
             stances: !self.config.stances.is_empty(),
             collision: self.config.collision,
             allow_client_mods: self.allow_client_mods,
+            ja_assets: self.ja_assets,
         })
         .to_bytes()
     }

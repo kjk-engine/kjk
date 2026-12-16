@@ -148,6 +148,19 @@ pub struct Setup {
     staff: SaberSounds,
 }
 
+/// KOTOR's own lightsaber ignition, idle hum, and shut-off resrefs (present in
+/// both K1 `rims/global.rim` and TSL `chitin.key`), used in JA-free sessions.
+pub const KOTOR_SABER_SOUNDS: [&str; 3] = ["cb_ls_powerup", "cb_ls_humgood", "cb_ls_powerdown"];
+
+/// KOTOR-native saber sounds for sessions running without Jedi Academy assets.
+pub fn stand_in() -> Setup {
+    let kotor = SaberSounds(KOTOR_SABER_SOUNDS.map(|resref| format!("k1/{resref}")));
+    Setup {
+        single: kotor.clone(),
+        staff: kotor,
+    }
+}
+
 /// Each saber's sounds from its file (JA's defaults where it names none).
 pub fn load(files: &Files, notes: &mut Vec<String>) -> Setup {
     let [single, staff] = blades::SABERS.map(|name| {

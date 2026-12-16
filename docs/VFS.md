@@ -19,6 +19,10 @@ An install's folder is named by `KJK_KOTOR1`, `KJK_KOTOR2` or `KJK_JA`, in
 the environment or in `.env` in the folder `kjk` runs from (the repo root;
 `.env.example`); a variable wins over Steam's libraries and GOG's default
 folders, and one that names something else is refused, never replaced.
+Jedi Academy (`KJK_JA`) is optional: without it (or with `KJK_NO_JA=1` /
+`--no-ja`), kjk runs strictly in Classic KOTOR mode on stand-ins without
+mounting JA archives, and `kjk installs --json` marks `"ja"` with
+`"optional": true`.
 `KJK_WORKSHOP` (`on`/`off`) plays TSL's Steam Workshop items or not; a build
 from source defaults to off and the player's build to on (below).
 

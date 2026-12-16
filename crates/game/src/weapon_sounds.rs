@@ -345,6 +345,13 @@ impl WeaponSounds {
         self.pick(row, column, 2, rng)
     }
 
+    /// One column of `weaponsounds.2da` row `row` as the bank names it
+    /// (`k1/<resref>`).
+    pub fn column(&self, row: usize, column: &str) -> Option<String> {
+        let resref = self.rows.get(row)?.get(column)?;
+        Some(format!("k1/{resref}"))
+    }
+
     /// One of `count` numbered columns `stem0`, `stem1`, … of `row`, as the
     /// bank names it.
     fn pick(&self, row: usize, stem: &str, count: i32, rng: &mut Rng) -> Option<String> {

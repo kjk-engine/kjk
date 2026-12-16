@@ -89,6 +89,8 @@ pub struct Slot {
     pub delay_ms: u16,
     /// Client-only mod IDs reported by this player at join (display metadata).
     pub client_mods: Vec<String>,
+    /// Whether this player has Jedi Academy installed (from join credentials).
+    pub has_ja: bool,
 }
 
 /// The whole lobby. `summary` is `None` while the host is choosing a save.
@@ -109,6 +111,10 @@ pub struct Lobby {
     /// Whether peers may use different client-only mods (`true` in co-op,
     /// `false` in PvP duels).
     pub allow_client_mods: bool,
+    /// Whether this session uses Jedi Academy assets (`true`: Real-Time +
+    /// Classic, requires JA on every peer; `false`: Classic KOTOR only,
+    /// strictly JA-free on every peer).
+    pub ja_assets: bool,
     pub companions: Vec<Companion>,
     pub with_party: Vec<u8>,
     pub slots: [Option<Slot>; SLOTS],
@@ -124,6 +130,7 @@ impl Lobby {
             show_replies: true,
             cheats: sim::cheats::Rule::Host,
             allow_client_mods: true,
+            ja_assets: true,
             companions: Vec::new(),
             with_party: Vec::new(),
             slots: [
@@ -133,6 +140,7 @@ impl Lobby {
                     ready: true,
                     delay_ms: 0,
                     client_mods: Vec::new(),
+                    has_ja: true,
                 }),
                 None,
                 None,
@@ -270,6 +278,18 @@ impl Lobby {
         name: String,
         client_mods: Vec<String>,
     ) -> bool {
+        self.join_at_with_peer(slot, name, client_mods, true)
+    }
+
+    /// Like [`Self::join_at_with_mods`], also recording whether the guest has
+    /// Jedi Academy installed.
+    pub fn join_at_with_peer(
+        &mut self,
+        slot: usize,
+        name: String,
+        client_mods: Vec<String>,
+        has_ja: bool,
+    ) -> bool {
         if slot == 0 || self.slots.get(slot).is_none_or(Option::is_some) {
             return false;
         }
@@ -280,8 +300,20 @@ impl Lobby {
             ready: false,
             delay_ms: 0,
             client_mods,
+            has_ja,
         });
         true
+    }
+
+    /// Names of occupied lobby slots whose player does not have Jedi Academy
+    /// installed.
+    pub fn missing_ja_players(&self) -> Vec<String> {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|slot| !slot.has_ja)
+            .map(|slot| slot.name.clone())
+            .collect()
     }
 
     /// Updates the client-only mod IDs displayed for `slot`.

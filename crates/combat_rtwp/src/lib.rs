@@ -287,7 +287,7 @@ impl Rules {
 /// Metadata describing Classic KOTOR combat (capabilities, HUD layout,
 /// component schemas, inputs, and settings).
 pub fn description() -> ModeDescription {
-    ModeDescription::new(MOD_ID, "0.2.0")
+    ModeDescription::new(MOD_ID, "0.2.1")
         .with_name("Classic KOTOR Combat (Real Time with Pause)")
         .with_title("Classic KOTOR (RTwP)")
         .with_caps(

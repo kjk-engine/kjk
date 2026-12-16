@@ -12,6 +12,7 @@ mod dialogue_voices;
 mod loose_cloth;
 mod main_shader_soft_switches;
 mod mod_ui_surfaces_radial_wheel;
+mod optional_ja;
 mod perf_job_areas;
 mod phase0_rulebook_staging;
 mod phase1_compiler_and_erf;

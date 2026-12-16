@@ -94,6 +94,19 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// Procedural stand-in setup used when Jedi Academy assets are not loaded.
+    pub fn stand_in(
+        textures: BTreeMap<String, TextureIr>,
+        blends: BTreeMap<String, EffectBlend>,
+    ) -> Setup {
+        Setup {
+            named: BTreeMap::new(),
+            runners: BTreeMap::new(),
+            textures,
+            blends,
+        }
+    }
+
     /// Merges another loaded effect set (such as mod ambient effects) into this one.
     pub fn extend(&mut self, other: Setup) {
         self.named.extend(other.named);

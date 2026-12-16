@@ -605,6 +605,20 @@ impl Stage {
         self
     }
 
+    /// Marks this stage (and its installer, for future area transitions) as
+    /// running under a JA-free session policy that locks Odyssey-native combat
+    /// modes non-switchable in the simulation.
+    pub fn with_odyssey_only(mut self, odyssey_only: bool) -> Stage {
+        self.level = self.level.with_odyssey_only(odyssey_only);
+        if let Some(plan) = &mut self.plan {
+            plan.level = self.level.clone();
+        }
+        if let Some(installer) = &self.installer {
+            installer.set_odyssey_only(odyssey_only);
+        }
+        self
+    }
+
     /// The stage with none of its module's own creatures: an empty floor
     /// to call foes onto (the sandbox; Malak waits in his hall otherwise).
     ///

@@ -1095,6 +1095,127 @@ pub fn shaders() -> Vec<String> {
         .collect()
 }
 
+/// Generates a 64×64 RGBA8 procedural texture with clamp addressing for
+/// JA-free additive blade/flare shaders.
+fn procedural_rgba8(size: u32, mut pixel: impl FnMut(f32, f32) -> [f32; 4]) -> TextureIr {
+    let mut data = Vec::with_capacity((size * size * 4) as usize);
+    let denom = (size.saturating_sub(1)).max(1) as f32;
+    for y in 0..size {
+        let v = y as f32 / denom;
+        for x in 0..size {
+            let u = x as f32 / denom;
+            let [r, g, b, a] = pixel(u, v);
+            data.push((r.clamp(0.0, 1.0) * 255.0).round() as u8);
+            data.push((g.clamp(0.0, 1.0) * 255.0).round() as u8);
+            data.push((b.clamp(0.0, 1.0) * 255.0).round() as u8);
+            data.push((a.clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
+    }
+    let facts = asset_odyssey::texture::TextureFacts {
+        blending: asset_odyssey::texture::Blending::Additive,
+        clamp: true,
+        ..Default::default()
+    };
+    TextureIr {
+        width: size,
+        height: size,
+        encoding: asset_odyssey::texture::Encoding::Rgba8,
+        mips: vec![data],
+        cube: false,
+        frames: 1,
+        facts,
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Procedural lightsaber glow, core, and swing-trail textures keyed under JA's
+/// own shader names so volumetric `saber_capsule` blades, sprite fallback,
+/// trails, recolouring, and grenade glows work identically without Jedi Academy.
+pub fn stand_in_blade_textures() -> BTreeMap<String, TextureIr> {
+    const SIZE: u32 = 64;
+    let mut map = BTreeMap::new();
+    for color in SaberColor::ALL {
+        let [cr, cg, cb] = color.trail();
+        let glow = procedural_rgba8(SIZE, |u, v| {
+            let dx = 2.0 * u - 1.0;
+            let dy = 2.0 * v - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            if r >= 1.0 {
+                return [0.0, 0.0, 0.0, 1.0];
+            }
+            let halo = (1.0 - r).powf(2.4);
+            let hot = (1.0 - smoothstep(0.0, 0.35, r)) * 0.45;
+            [
+                (cr * halo + hot).min(1.0),
+                (cg * halo + hot).min(1.0),
+                (cb * halo + hot).min(1.0),
+                1.0,
+            ]
+        });
+        let core = procedural_rgba8(SIZE, |u, v| {
+            let off = (2.0 * u - 1.0).abs();
+            if off >= 1.0 {
+                return [0.0, 0.0, 0.0, 1.0];
+            }
+            let tip = smoothstep(0.0, 0.08, v);
+            let white = 1.0 - smoothstep(0.18, 0.48, off);
+            let fringe = (1.0 - off).powf(2.2) * 0.8;
+            [
+                ((white + cr * fringe) * tip).min(1.0),
+                ((white + cg * fringe) * tip).min(1.0),
+                ((white + cb * fringe) * tip).min(1.0),
+                1.0,
+            ]
+        });
+        map.insert(color.glow(), glow);
+        map.insert(color.core(), core);
+    }
+    let trail = procedural_rgba8(SIZE, |u, v| {
+        let along = (1.0 - u).powf(1.6);
+        let across = smoothstep(0.0, 0.12, v) * smoothstep(0.0, 0.12, 1.0 - v);
+        let a = along * across * 0.85;
+        [a, a, a, 1.0]
+    });
+    let trail_core = procedural_rgba8(SIZE, |u, v| {
+        let along = (1.0 - u).powf(2.4);
+        let across = smoothstep(0.0, 0.25, v) * smoothstep(0.0, 0.25, 1.0 - v);
+        let a = along * across * 0.65;
+        [a, a, a, 1.0]
+    });
+    map.insert(SaberColor::TRAIL.to_string(), trail);
+    map.insert(
+        crate::viewer_ja::second_stage(SaberColor::TRAIL),
+        trail_core,
+    );
+    map
+}
+
+/// Procedural radial flare sprite for saber parry/clash flashes and mod FX
+/// when Jedi Academy's `gfx/effects/saberFlare` texture is absent.
+pub fn stand_in_flare_texture() -> TextureIr {
+    procedural_rgba8(64, |u, v| {
+        let dx = 2.0 * u - 1.0;
+        let dy = 2.0 * v - 1.0;
+        let r = (dx * dx + dy * dy).sqrt();
+        if r >= 1.0 {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
+        let halo = (1.0 - r).powf(2.8);
+        let cross = ((1.0 - dx.abs() * 5.0).max(0.0) * (1.0 - dy.abs()).max(0.0)
+            + (1.0 - dy.abs() * 5.0).max(0.0) * (1.0 - dx.abs()).max(0.0))
+            * 0.45
+            * (1.0 - r);
+        let s = (halo + cross).min(1.0);
+        [s, s * 0.96, s * 0.88, 1.0]
+    })
+}
+
 /// The colour of a KOTOR blade texture (a glow round a bright dot, which
 /// the game draws on crossed planes): its texels' colours weighted by their
 /// brightness, scaled so the strongest channel is full. `None` for a
@@ -3057,6 +3178,10 @@ pub fn view_probes() -> sim::probe::Checks {
         "thrown saber returning to belt stays on pelvis",
         thrown_saber_returning_to_belt_stays_on_pelvis(),
     ));
+    checks.push((
+        "stand-in blade textures cover every saber shader",
+        stand_in_blade_textures_cover_every_saber_shader(),
+    ));
     checks.extend(blade_probes());
     checks
 }
@@ -4112,4 +4237,29 @@ fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
             "flying={flying:?} (want {scene_root:?}), returned={returned:?} (want {pelvis:?}), healed={healed:?} (want {pelvis:?})"
         ),
     )
+}
+
+#[cfg(feature = "probes")]
+fn stand_in_blade_textures_cover_every_saber_shader() -> Result<String, String> {
+    let map = stand_in_blade_textures();
+    let expected = shaders();
+    for shader in &expected {
+        let Some(tex) = map.get(shader) else {
+            return Err(format!("missing stand-in blade texture for {shader}"));
+        };
+        if tex.width == 0 || tex.height == 0 {
+            return Err(format!("{shader} must be non-empty"));
+        }
+        if !tex.mips.first().is_some_and(|m| m.iter().any(|&b| b > 0)) {
+            return Err(format!("{shader} must have non-zero pixel data"));
+        }
+    }
+    let flare = stand_in_flare_texture();
+    if flare.width == 0
+        || flare.height == 0
+        || !flare.mips.first().is_some_and(|m| m.iter().any(|&b| b > 0))
+    {
+        return Err("stand-in saber flare texture must be non-empty".into());
+    }
+    Ok(format!("{} blade shaders + flare", expected.len()))
 }
