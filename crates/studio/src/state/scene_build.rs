@@ -1224,6 +1224,33 @@ pub(crate) fn forward_redos(
     }
 }
 
+/// In a development build (`disk-shaders`), the rock walls of a drawn area
+/// whose wall bake is stale or missing are shaped in the running Studio
+/// (`kjk_game::redo::RedoKind::Walls`). They draw unshaped until the
+/// shaping is done. A player's build never shapes as an area loads. Walls
+/// shaped by a redo count as baked, so the redo's own spawn asks nothing.
+pub(crate) fn shape_stale_walls(
+    mut state: ResMut<EditorState>,
+    scene: Option<Res<SceneContent>>,
+    mut redos: ResMut<kjk_game::redo::Redos>,
+) {
+    if !cfg!(feature = "disk-shaders") {
+        return;
+    }
+    let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
+        return;
+    };
+    let unbaked = (scene.0.walls.as_ref())
+        .and_then(|walls| walls.shapes.as_ref())
+        .is_some_and(|shapes| !shapes.baked());
+    if unbaked {
+        let number = redos.ask(kjk_game::redo::RedoKind::Walls);
+        state.say(format!(
+            "The wall bake is stale or missing, so Studio shapes the rock walls itself (redo {number} of the walls). They draw unshaped until it is done."
+        ));
+    }
+}
+
 /// The flora's placing in the background: the reload's area data, the
 /// number of redraws it started at, when it started, and the task.
 pub(crate) struct FloraTask {
