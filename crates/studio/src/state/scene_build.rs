@@ -1098,19 +1098,38 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
     };
     let mut data = (**held).clone();
     let changed = data.reload();
-    if changed.is_empty() {
-        return Ok("ok: nothing changed".into());
-    }
+    // Kept whatever changed, as it holds which broken files were reported.
     state.area_data = Some(std::sync::Arc::new(data));
-    let how = if changed.only_flora() {
+    let mut answer = if changed.is_empty() {
+        "ok: nothing changed".to_string()
+    } else if changed.only_flora() {
         state.flora_asked = true;
-        "its plants are placed again, and the area is not drawn again"
+        format!(
+            "ok: changed {}; its plants are placed again, and the area is not drawn again",
+            changed.names()
+        )
     } else {
         state.reload_asked = true;
         state.quiet = SETTLE_FRAMES;
-        "the area is drawn again"
+        format!("ok: changed {}; the area is drawn again", changed.names())
     };
-    Ok(format!("ok: changed {}; {how}", changed.names()))
+    let refused = state
+        .area_data
+        .as_deref()
+        .map(kjk_game::area_data::AreaData::refused);
+    for (system, why) in refused.iter().flatten() {
+        answer.push_str(&format!(
+            "; the {} files do not parse ({why}), so their last good state is kept",
+            system.name()
+        ));
+    }
+    for (system, why) in changed.refused() {
+        state.say(format!(
+            "The {} files do not parse, so their last good state is kept: {why}",
+            system.name()
+        ));
+    }
+    Ok(answer)
 }
 
 /// The flora's placing in the background: the reload's area data, the
