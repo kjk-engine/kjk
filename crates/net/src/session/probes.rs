@@ -1389,6 +1389,7 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
             stances: true,
             collision: 0,
             allow_client_mods: true,
+            ja_assets: true,
         }),
         Message::Level(LevelRequest::Stage(Level::arena().id())),
         Message::Snapshot(&payloads[0]),

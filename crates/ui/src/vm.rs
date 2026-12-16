@@ -1283,6 +1283,14 @@ pub struct LobbyView {
     pub save: Option<LobbySaveView>,
     /// The saber rules and the collision, by their settings values.
     pub saber_rules: String,
+    /// Whether this lobby's session requires Jedi Academy (`true`: Real-Time +
+    /// Classic; `false`: Classic KOTOR only, JA-free).
+    pub ja_assets: bool,
+    /// Whether the host has Jedi Academy installed (allows switching away from
+    /// Classic-only).
+    pub host_has_ja: bool,
+    /// Names of lobby players who do not have Jedi Academy installed.
+    pub missing_ja: Vec<String>,
     pub collision: String,
     /// Whether a reply a player takes is shown to the other players in a
     /// conversation before it runs ("Show chosen replies").

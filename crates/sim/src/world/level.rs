@@ -57,6 +57,10 @@ pub struct Level {
     /// Whether module installs skip creature placements while preserving every
     /// placement's original index (`without_creatures`).
     pub(super) skip_creatures: bool,
+    /// Session-scoped JA-free policy: when true, Odyssey-native combat modes
+    /// are locked non-switchable inside the simulation without altering
+    /// `combat_modes` registry versions.
+    pub(super) odyssey_only: bool,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -181,6 +185,7 @@ impl Level {
             combat_modes: combat_api::CombatModeRegistry::new(),
             stage_plugins: None,
             skip_creatures: false,
+            odyssey_only: false,
             digests: Arc::new(OnceLock::new()),
         }
     }
@@ -220,6 +225,22 @@ impl Level {
     /// Built-in and profile combat modes available to worlds built in this level.
     pub fn combat_modes(&self) -> &combat_api::CombatModeRegistry {
         &self.combat_modes
+    }
+
+    /// Locks Odyssey-native combat modes non-switchable in worlds built in this
+    /// level (`odyssey_only == true`), for sessions running without Jedi Academy
+    /// assets. Does not alter `combat_modes()` registry versions.
+    pub fn with_odyssey_only(self, odyssey_only: bool) -> Level {
+        Level {
+            odyssey_only,
+            ..self
+        }
+    }
+
+    /// Whether this level runs under a JA-free session policy that locks
+    /// Odyssey-native combat modes non-switchable.
+    pub fn odyssey_only(&self) -> bool {
+        self.odyssey_only
     }
 
     /// Attaches explicit stage plugins to this level, overriding the process

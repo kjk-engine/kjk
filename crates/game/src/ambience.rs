@@ -993,6 +993,7 @@ fn play(
     mut added: ResMut<Added>,
     sounding: Res<Sounding>,
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
+    mixing: Option<Res<crate::sound::Mixing>>,
     mut facts: ResMut<console::DumpFacts>,
     ui: Option<Res<crate::ui_view::Ui>>,
 ) {
@@ -1169,6 +1170,7 @@ fn play(
                 posed_feet: posed_feet.as_deref(),
                 clip_step_walkers: clip_step_walkers.as_deref(),
             },
+            mixing.as_deref(),
             (&mut loops, &mut cues),
         );
     }
@@ -1779,6 +1781,7 @@ fn footsteps(
     (level, instances): (&sim::Level, &Instances),
     current: &Snapshot,
     step_context: StepPoseContext<'_>,
+    mixing: Option<&crate::sound::Mixing>,
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
     let StepPoseContext {
@@ -1910,10 +1913,12 @@ fn footsteps(
         });
         let (falloff, gain) = step_sound(entity);
         // JA's step files keep JA's mix (`STEP`) and are heard as far as
-        // KOTOR's steps are.
+        // KOTOR's steps are; when JA footsteps are not loaded in the sound
+        // bank, fall through to KOTOR's `footstepsounds.2da` below.
         if humanoid
             && let Some(name) =
                 crate::ja_footsteps::step(floor.surface.ground, running, rng.roll_between(1, 4))
+            && mixing.as_ref().is_none_or(|m| m.has_clip(&name))
         {
             cues.0.push(Cue {
                 entity: Some(entity.id),

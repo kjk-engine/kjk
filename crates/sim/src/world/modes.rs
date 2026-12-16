@@ -457,6 +457,133 @@ pub(super) fn transition(
     true
 }
 
+/// Sweeps residual real-time / Jedi Academy combat state when a save made in
+/// real-time combat is loaded into a JA-free (`odyssey_only`) session where
+/// Classic KOTOR is fixed active from the start.
+pub(super) fn reconcile_odyssey_load(world: &mut World, now: u64) {
+    let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
+    for plugin in stage_plugins.iter() {
+        plugin.on_mode_switch_cleanup(world);
+    }
+
+    let (base_gravity, base_speed) = {
+        let book = &world.resource::<super::RuleBookRes>().0;
+        (book.movement.air.gravity, book.movement.ground.base_speed)
+    };
+    let mut grip_let_go: Vec<(ObjectId, u16, ObjectId)> = Vec::new();
+    {
+        let mut actors = world.query::<(&Id, &mut Player, &mut Fighting)>();
+        for (id, mut player, mut fighting) in actors.iter_mut(world) {
+            let fighter = &mut fighting.0;
+            if let Some(ch) = fighter.force.channel
+                && ch.power == crate::combat::force::Power::Grip
+                && let Some(target) = ch.target
+            {
+                grip_let_go.push((ObjectId(id.0.0), ch.row, ObjectId(target.0)));
+            }
+            let was_jumping = fighter.force.jumping;
+            let was_gripped = fighter.force.stop_realtime(now);
+            if was_gripped {
+                player.0.gravity = base_gravity;
+                player.0.run_speed = base_speed;
+            }
+            if was_jumping && player.0.velocity[2] > 0.0 {
+                player.0.velocity[2] = 0.0;
+            }
+            player.0.flags &= !crate::motion::motion_flags::CARRIED;
+        }
+    }
+    if !grip_let_go.is_empty() {
+        let mut scripts = world.resource_mut::<super::scripts::Scripts>();
+        scripts.state.delayed.retain(|delayed| {
+            !delayed
+                .spell
+                .as_ref()
+                .is_some_and(|cast| grip_let_go.contains(&(cast.caster, cast.row, cast.target)))
+        });
+    }
+
+    super::ground_nav::cancel_all_force_leaps(world);
+
+    let party_in_combat = world.resource::<super::InCombat>().0;
+    {
+        let mut fighters = world.query::<(&mut Fighting, Option<&PlayerSheet>, Option<&Object>)>();
+        for (mut fighting, sheet, object) in fighters.iter_mut(world) {
+            crate::combat::items::break_off(&mut fighting.0, now);
+            fighting.0.pack.queued = None;
+            if matches!(
+                fighting.0.sheath,
+                crate::combat::Sheath::Drawn
+                    | crate::combat::Sheath::Holstered
+                    | crate::combat::Sheath::Holstering
+            ) {
+                fighting.0.sheath = crate::combat::Sheath::Fight;
+            }
+            super::movement::stow_grenade(
+                &mut fighting.0,
+                crate::combat::items::Readied::Off,
+                false,
+            );
+            fighting.0.pack.charging_from = None;
+            fighting.0.pack.charge_off = false;
+            end_combat_moves(&mut fighting.0);
+            fighting.0.pain_until = 0;
+            fighting.0.saber.out_until = 0;
+            fighting.0.force.pending_cast = None;
+            if !party_in_combat && fighting.0.target.is_none() && !fighting.0.faking(now) {
+                fighting.0.combat_until = fighting.0.combat_until.min(now);
+            }
+            if fighting.0.alive() && fighting.0.sheath != crate::combat::Sheath::Lit {
+                if fighting.0.weapon_away(now) {
+                    fighting.0.saber.on = false;
+                } else if !fighting.0.covert.stealth && fighting.0.force.gripped_by.is_none() {
+                    let worn = super::sheet_of(sheet, object);
+                    let hand = usize::from(fighting.0.hand.min(1));
+                    let has_saber = matches!(
+                        worn.weapons[hand].as_ref().map(|w| w.delivery),
+                        Some(crate::combat::sheet::Delivery::Saber(_))
+                    );
+                    if has_saber {
+                        fighting.0.saber.on = true;
+                    }
+                }
+            }
+        }
+    }
+    world.resource_mut::<super::GrenadeHolsterKeys>().0.clear();
+    super::traps::cancel_laying(world);
+
+    world
+        .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
+        .clear();
+    let mut to_expire: Vec<Entity> = Vec::new();
+    {
+        let mut bolts = world.query::<(Entity, &mut Bolt, Option<&mut Lifetime>)>();
+        for (entity, mut bolt, life) in bolts.iter_mut(world) {
+            if bolt.0.lob.is_some() {
+                continue;
+            }
+            bolt.0.until_ms = bolt.0.until_ms.min(now);
+            if let Some(mut life) = life {
+                life.left_ms = life.left_ms.min(1);
+            } else {
+                to_expire.push(entity);
+            }
+        }
+    }
+    for entity in to_expire {
+        world.entity_mut(entity).insert(Lifetime {
+            left_ms: 1,
+            going: None,
+        });
+    }
+
+    super::ground_nav::on_locomotion_mode_switch(world, true);
+
+    let mut modes = world.resource_mut::<ActiveSimModes>();
+    modes.pending = None;
+}
+
 /// The switch between `[sim]` modes (`Stage::ModModeSwitch`, see the
 /// module documentation). It runs in every step that runs and in every
 /// zero-time step. A client's predicted step takes no switch: the host's

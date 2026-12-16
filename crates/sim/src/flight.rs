@@ -161,6 +161,7 @@ pub fn read(bytes: &[u8]) -> Result<Recording, DecodeError> {
         profile: None,
         profile_legacy_v1: false,
         combat_modes: None,
+        ja_free: false,
     };
     while let Some((TICKS, payload)) = next_chunk(&mut input) {
         let Ok((ticks, at)) = read_ticks(payload) else {

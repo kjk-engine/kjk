@@ -758,6 +758,17 @@ pub const LOBBY_SETTINGS_GUEST: &str =
     "The host controls combat rules, collision, shown replies, and cheat permissions.";
 pub const LOBBY_OTHER_GAME: &str =
     "Choose a save of the same game. To host the other game, leave the lobby and host again.";
+pub const LOBBY_COMBAT_CLASSIC_NO_JA: &str = "Classic KOTOR (No JA)";
+pub const LOBBY_COMBAT_LOCKED_NO_JA: &str =
+    "Classic KOTOR without Jedi Academy. Install Jedi Academy to host real-time combat.";
+pub const LOBBY_COMBAT_CLASSIC_HELP: &str = "Classic KOTOR without Jedi Academy. Players without Jedi Academy can join. Press to switch to real-time and Classic combat (requires Jedi Academy).";
+/// Shown on the host's Start button when real-time combat is selected and one
+/// or more joined guests do not have Jedi Academy installed.
+pub fn lobby_missing_ja(players: &str) -> String {
+    format!(
+        "{players} does not have Jedi Academy. Switch Combat Rules to Classic KOTOR (No JA) to start."
+    )
+}
 /// The word before a character's level in a lobby slot ("Soldier, level 4").
 pub const LOBBY_LEVEL: &str = "level";
 pub const GAME_KOTOR: &str = "Knights of the Old Republic";

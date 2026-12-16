@@ -73,6 +73,10 @@ pub struct Joining {
     pub epoch: u16,
     /// Whether the host allows client-only mods (`Welcome::allow_client_mods`).
     pub allow_client_mods: bool,
+    /// Whether the host's session uses Jedi Academy assets (`Welcome::ja_assets`).
+    /// When `false`, guests load `AnimTable::stand_in()` and lock Classic KOTOR
+    /// even if Jedi Academy is installed locally.
+    pub ja_assets: bool,
     /// Session rulebook verified against the host during handshake.
     pub rules: Arc<rules::RuleBook>,
     /// How much longer each module's plan takes here (`--plan-delay`).
@@ -442,8 +446,8 @@ fn attempt_through_lobby(
     )
     .map_err(|error| format!("the join request: {error}"))?;
     let mut socket = Netem::new(socket, conditions);
-    let (mut seat, mut seats, mut stances, mut epoch, mut allow_client_mods) =
-        (Seat(0), 1, false, 0, true);
+    let (mut seat, mut seats, mut stances, mut epoch, mut allow_client_mods, mut ja_assets) =
+        (Seat(0), 1, false, 0, true, true);
     // In a host's co-op lobby the join waits for the host to start the
     // game, for as long as the connection lasts: the timeout covers the
     // handshake only.
@@ -478,6 +482,7 @@ fn attempt_through_lobby(
                     stances = welcome.stances;
                     epoch = welcome.epoch;
                     allow_client_mods = welcome.allow_client_mods;
+                    ja_assets = welcome.ja_assets;
                     let collision =
                         session::Collision::from_code(welcome.collision).ok_or_else(|| {
                             "the host builds its levels with a collision this build does not know"
@@ -500,6 +505,7 @@ fn attempt_through_lobby(
                         stances,
                         epoch,
                         allow_client_mods,
+                        ja_assets,
                         rules: Arc::clone(&rules),
                         plan_delay: Duration::ZERO,
                         recv_buffer,

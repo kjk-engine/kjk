@@ -8,7 +8,6 @@ publish.workspace = true
 description = "Real-time action combat views and HUD plugins for kjk."
 
 [dependencies]
-asset_ja.workspace = true
 bevy.workspace = true
 collision.workspace = true
 console.workspace = true

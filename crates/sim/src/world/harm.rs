@@ -34,6 +34,7 @@ pub(super) fn hurt(
         mut progressed,
         hooks,
         mut mod_components,
+        sim_modes,
     ): (
         Res<scene::Held>,
         Res<Talking>,
@@ -43,6 +44,7 @@ pub(super) fn hurt(
         ResMut<super::Progressed>,
         Res<crate::hooks::Hooks>,
         ResMut<crate::components::ModComponentTables>,
+        Res<super::modes::ActiveSimModes>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
     // A benched character is out of the area in TSL (`Away`): found here too.
@@ -1582,6 +1584,8 @@ pub(super) fn hurt(
             fighting.0.acting = Some(death::dying(clock.time_ms));
         }
         // A fall plays a death; a downed body that dies already lies.
+        let skip_ja_flinch =
+            sim_modes.replaced_now(crate::hooks::ModeCaps::COMBAT_ACTION, scene_held.world);
         if resolved.downed || (resolved.died && !was_down) {
             ps.flags |= motion::motion_flags::DEAD;
             let equivalent = resolved.damage / i32::from(target_sheet.max_hp.max(1));
@@ -1596,6 +1600,7 @@ pub(super) fn hurt(
             motion::react(ps, &level.0.anims, anim, false);
         } else if !played
             && !staged
+            && !skip_ja_flinch
             && resolved.damage > 0
             && clock.time_ms >= fighting.0.pain_until + footing_ms
         {

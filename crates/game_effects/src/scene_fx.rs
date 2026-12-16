@@ -192,9 +192,10 @@ impl ShaderMeshes {
     ) -> ShaderMeshes {
         let mut shaders = BTreeMap::new();
         for (name, &blend) in blends {
-            let texture = textures.get(name);
-            let strip = texture.and_then(|texture| texture.facts.strip);
-            let texture = texture.map(|texture| images.add(kjk_game::scene::image(texture)));
+            let strip = textures.get(name).and_then(|texture| texture.facts.strip);
+            let texture = textures
+                .get(name)
+                .map(|texture| images.add(kjk_game::scene::image(texture)));
             let made = material(blend, texture, [1.0; 3]);
             let list = QuadList::new(made, true, (&mut *meshes, &mut *buffers, &mut *materials));
             let (mesh, material) = list.drawn();
@@ -342,7 +343,8 @@ pub fn spawn(
     }
     let mut shaders = BTreeMap::new();
     for (name, &blend) in &effects.blends {
-        let made = material(blend, textures.get(name.as_str()).cloned(), ambient);
+        let texture = textures.get(name.as_str()).cloned();
+        let made = material(blend, texture, ambient);
         let list = QuadList::new(made, true, (&mut *meshes, &mut *buffers, &mut *materials));
         let (mesh, material) = list.drawn();
         let entity = commands

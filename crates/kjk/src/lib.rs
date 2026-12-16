@@ -293,6 +293,10 @@ struct Cli {
     /// Skip the startup splash screen; `KJK_NO_SPLASH=1` does the same
     #[arg(long, global = true)]
     no_splash: bool,
+    /// Hide any local Jedi Academy install and run strictly in Classic KOTOR
+    /// mode; `KJK_NO_JA=1` does the same
+    #[arg(long, global = true)]
+    no_ja: bool,
     /// Light this run as classic, enhanced or baked (Enhanced Lightmaps),
     /// whatever the options' Lighting holds. The options are not changed.
     /// `KJK_LIGHTING` does the same
@@ -1312,6 +1316,7 @@ pub fn verify_profile_handlers(
             profile: Some(std::sync::Arc::clone(profile)),
             bake: None,
             combat_modes: builtin_combat_modes(),
+            force_stand_in: false,
         };
         play::load(discovery, &options).map(|_| ())
     });
@@ -1427,6 +1432,12 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     if cli.no_splash {
         // SAFETY: set before any thread is started.
         unsafe { std::env::set_var(kjk_game::splash::NO_SPLASH, "1") };
+    }
+    if cli.no_ja {
+        // An environment variable, so child processes (restarts, sweeps) run
+        // without Jedi Academy too.
+        // SAFETY: set before any thread is started.
+        unsafe { std::env::set_var(kjk_game::NO_JA_VAR, "1") };
     }
     if let Some(lighting) = &cli.lighting {
         // An environment variable, so a restart into the menu keeps it.

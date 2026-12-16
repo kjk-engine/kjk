@@ -147,7 +147,16 @@ pub struct Recording {
     /// `None` for older recordings made before `CMB1` and for flight-recorder
     /// segments, which are not checked.
     pub combat_modes: Option<Vec<(String, String)>>,
+    /// True when the recording was made under a JA-free (`odyssey_only`)
+    /// session policy (`NOJA` trailing tag), so a JA-owning machine replays it
+    /// on `AnimTable::stand_in()`.
+    pub ja_free: bool,
 }
+
+/// Optional trailing tag (`NOJA`) marking a recording captured in a JA-free
+/// (`odyssey_only`) session. Written only when `ja_free` is true so existing
+/// recordings stay byte-identical.
+const JA_FREE_TAG: &[u8; 4] = b"NOJA";
 
 /// Legacy pre-Phase-3 tag (`PROF`, v1) naming a recording's raw-folder mod
 /// profile digest.
@@ -203,6 +212,7 @@ impl Recorder {
                 // an empty list is kept as `None`, the value decoding gives.
                 combat_modes: Some(level.combat_modes().mode_versions())
                     .filter(|modes| !modes.is_empty()),
+                ja_free: level.odyssey_only(),
             },
             ticks: Writer::default(),
             count: 0,
@@ -714,6 +724,9 @@ impl Recording {
                 out.string(version);
             }
         }
+        if self.ja_free {
+            out.bytes(JA_FREE_TAG);
+        }
         out.0
     }
 
@@ -788,6 +801,7 @@ impl Recording {
         let mut profile_legacy_v1 = false;
         let mut seen_profile = false;
         let mut combat_modes: Option<Vec<(String, String)>> = None;
+        let mut ja_free = false;
         while input.at() < bytes.len() {
             let at = input.at();
             let tag = input.take(PROFILE_TAG.len())?;
@@ -818,6 +832,11 @@ impl Recording {
                     modes.push((id, version));
                 }
                 combat_modes = Some(modes);
+            } else if tag == JA_FREE_TAG {
+                if ja_free {
+                    return Err(input.invalid("duplicate recording JA-free tag", at));
+                }
+                ja_free = true;
             } else {
                 return Err(input.invalid("recording's trailing section tag", at));
             }
@@ -836,6 +855,7 @@ impl Recording {
             profile,
             profile_legacy_v1,
             combat_modes,
+            ja_free,
         })
     }
 }

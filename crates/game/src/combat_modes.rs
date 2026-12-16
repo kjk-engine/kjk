@@ -899,6 +899,7 @@ fn publish_modes(
     ids: Res<CombatModeIds>,
     (mut active, mut caps): (ResMut<ActiveCombatModes>, ResMut<ActiveModeCapabilities>),
     ui: Option<ResMut<Ui>>,
+    mut base_fixed: Local<Option<bool>>,
 ) {
     let (now, caps_now) = match (presented.as_deref(), inputs.as_deref()) {
         (Some(presented), Some(inputs)) => {
@@ -925,6 +926,19 @@ fn publish_modes(
         *caps = caps_now;
     }
     if let Some(mut ui) = ui {
+        let base = *base_fixed.get_or_insert(ui.vm.combat.combat_mode_fixed);
+        let session_fixed = inputs.as_deref().is_some_and(|inputs| {
+            inputs
+                .0
+                .sim_modes
+                .iter()
+                .any(|spec| !spec.switchable && spec.caps.contains(ModeCaps::COMBAT_ACTION))
+                && !inputs.0.sim_modes.iter().any(|spec| spec.switchable)
+        });
+        let fixed = base || session_fixed;
+        if ui.vm.combat.combat_mode_fixed != fixed {
+            ui.vm.combat.combat_mode_fixed = fixed;
+        }
         let known = ids.0.values().map(String::as_str);
         let bus = &mut ui.vm.bus;
         bus.populate_modes(known, active.0.iter().map(String::as_str));
@@ -1128,6 +1142,17 @@ fn send_mode_switches(
     }
 
     if ids.0.is_empty() || !inputs.0.sim_modes.iter().any(|spec| spec.switchable) {
+        if pressed
+            && !busy
+            && let Some(ui) = ui.as_deref_mut()
+        {
+            let message = if ui.vm.combat.ja_missing {
+                "Install Jedi Academy to switch to real-time combat."
+            } else {
+                "This session is locked to Classic KOTOR."
+            };
+            ui.vm.feedback.push(message.into());
+        }
         return;
     }
     // Only the host (seat 0) may switch the combat mode. A guest pressing F7
