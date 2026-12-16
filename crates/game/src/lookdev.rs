@@ -418,8 +418,8 @@ fn read_spare_file() -> (Spare, Option<SystemTime>) {
 fn read_spare(text: &str) -> (Spare, Vec<String>) {
     let mut spare = Spare::default();
     let mut wrong = Vec::new();
-    let table: toml::Table = match text.parse() {
-        Ok(table) => table,
+    let document = match toml_edit::Document::parse(text) {
+        Ok(document) => document,
         Err(error) => {
             wrong.push(format!("it is not TOML: {error}"));
             return (spare, wrong);
@@ -432,24 +432,24 @@ fn read_spare(text: &str) -> (Spare, Vec<String>) {
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
     let lower = |name: &str| is_name(name) && name.to_ascii_lowercase() == name;
-    for (section, entries) in &table {
-        let Some(entries) = entries.as_table() else {
+    for (section, entries) in document.as_table().iter() {
+        let Some(entries) = entries.as_table_like() else {
             wrong.push(format!("`{section}` is not a section"));
             continue;
         };
-        for (name, value) in entries {
-            match section.as_str() {
+        for (name, value) in entries.iter() {
+            match section {
                 "values" => match value
                     .as_float()
                     .or_else(|| value.as_integer().map(|v| v as f64))
                 {
-                    Some(number) if lower(name) => spare.values.push((name.clone(), number as f32)),
+                    Some(number) if lower(name) => spare.values.push((name.to_owned(), number as f32)),
                     Some(_) => wrong.push(format!("the value `{name}` needs a name in lower case")),
                     None => wrong.push(format!("the value `{name}` is not a number")),
                 },
                 "textures" => match value.as_str() {
                     Some(path) if lower(name) => {
-                        spare.textures.push((name.clone(), PathBuf::from(path)));
+                        spare.textures.push((name.to_owned(), PathBuf::from(path)));
                     }
                     Some(_) => {
                         wrong.push(format!("the texture `{name}` needs a name in lower case"))
@@ -458,7 +458,7 @@ fn read_spare(text: &str) -> (Spare, Vec<String>) {
                 },
                 "switches" => match value.as_bool() {
                     Some(on) if name.starts_with("LOOKDEV_") && is_name(name) => {
-                        spare.switches.push((name.clone(), on));
+                        spare.switches.push((name.to_owned(), on));
                     }
                     Some(_) => wrong.push(format!(
                         "the switch `{name}` needs a name that starts with LOOKDEV_"

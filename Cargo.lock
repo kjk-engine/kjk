@@ -3948,7 +3948,6 @@ dependencies = [
  "sp-fidelity-wgpu",
  "store",
  "sysinfo",
- "toml",
  "toml_edit",
  "tracing-chrome",
  "ui",
