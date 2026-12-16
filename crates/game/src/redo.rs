@@ -99,8 +99,9 @@ pub struct AreaUploads(pub u64);
 #[derive(Message, Clone, Copy, Debug)]
 pub struct Redo(pub RedoKind);
 
-/// How long a redo waits for the rooms' ray tracing structures before it
-/// is counted finished with a note.
+/// How long a redo waits for its spawn, and then for the rooms' ray
+/// tracing structures, before it is counted finished with a note. Each
+/// wait counts from the start of its own stage.
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// The scene a redo's work was made for: its light probes, which only a
@@ -172,6 +173,9 @@ struct Running {
     numbers: Vec<u32>,
     started: Instant,
     stage: Stage,
+    /// When its stage began. `WAIT_LIMIT` counts from it, so a long shaping
+    /// does not use up the wait for the spawn and the structures.
+    since: Instant,
     /// The rooms' ray tracing structures' build it waited for, by its
     /// number since the run started, and how many frames it waited after
     /// the spawn (`ray_structures::room_builds`). None when the rays are
@@ -313,6 +317,7 @@ fn start(
                     kind,
                     numbers: vec![number],
                     started: Instant::now(),
+                    since: Instant::now(),
                     waited: None,
                     stage: Stage::Spawn {
                         spawns: crate::scene::spawns(),
@@ -326,6 +331,7 @@ fn start(
                     kind,
                     numbers: vec![number],
                     started: Instant::now(),
+                    since: Instant::now(),
                     waited: None,
                     stage: Stage::Upload { frames: 0 },
                 };
@@ -349,6 +355,7 @@ fn start(
                     kind,
                     numbers: vec![number],
                     started: Instant::now(),
+                    since: Instant::now(),
                     waited: None,
                     stage: Stage::Upload { frames: 0 },
                 };
@@ -378,6 +385,7 @@ fn start(
         kind: RedoKind::Walls,
         numbers: walls,
         started: Instant::now(),
+        since: Instant::now(),
         stage: Stage::Spawn { spawns: 0 },
         waited: None,
     };
@@ -495,7 +503,7 @@ fn follow(
     let mut done = Vec::new();
     let mut spawn = Vec::new();
     for (at, running) in redos.running.iter_mut().enumerate() {
-        let late = running.started.elapsed() > WAIT_LIMIT;
+        let late = running.since.elapsed() > WAIT_LIMIT;
         match &mut running.stage {
             Stage::Remaking { task, scene: token } => {
                 let Some(made) = block_on(future::poll_once(task)) else {
@@ -523,6 +531,7 @@ fn follow(
                     Ok(()) => {
                         uploads.0 += 1;
                         running.stage = Stage::Upload { frames: 0 };
+                        running.since = Instant::now();
                     }
                     Err(why) => done.push((at, Some(why))),
                 }
@@ -558,6 +567,7 @@ fn follow(
                     Ok(false) => {
                         uploads.0 += 1;
                         running.stage = Stage::Upload { frames: 0 };
+                        running.since = Instant::now();
                     }
                     Err(why) => done.push((at, Some(why))),
                 }
@@ -580,6 +590,7 @@ fn follow(
             }
             Stage::Spawn { spawns } if crate::scene::spawns() > *spawns => {
                 running.stage = Stage::Rays { builds, frames: 0 };
+                running.since = Instant::now();
             }
             Stage::Spawn { .. } if late => done.push((
                 at,
@@ -619,6 +630,7 @@ fn follow(
         redos.running[at].stage = Stage::Spawn {
             spawns: crate::scene::spawns(),
         };
+        redos.running[at].since = Instant::now();
     }
     for (at, error) in done.into_iter().rev() {
         let running = redos.running.remove(at);
