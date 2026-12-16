@@ -198,6 +198,14 @@ new set in the game.
   hook, a set or a public item, and says why. Each such item is listed in
   the pull request that adds it. When the game names an item of the
   system, the system is not yet ready to leave the game.
+
+  Many items of the game are public only because the rendering hub, a
+  crate above the game, calls them: about 150 functions and 56 modules
+  that the hub's own move opened. Rust has no way to open an item to one
+  crate alone, so a system crate can name them too. They are not an
+  interface for system crates. A system crate that needs one of them asks
+  for a hook, as above, and does not call it. Such an item is also never
+  reported as unused when the hub stops calling it.
 - It must not change what the game draws or does when the program leaves
   the system out. The game runs without any system installed, in the
   approved tests and in tools.
