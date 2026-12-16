@@ -593,6 +593,9 @@ pub fn run(options: RunOptions) -> AppExit {
         )
             .chain(),
     );
+    // The rendering systems in crates of their own, which the program
+    // installed (`systems`), after every plugin and resource of the game.
+    crate::systems::add(&mut app);
     if let Some(plugins) = options.plugins {
         plugins(&mut app);
     }
