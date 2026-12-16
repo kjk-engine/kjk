@@ -794,15 +794,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 }
-@if(GROUND_LAYERS && ROCK_WALL) {
-    // The soil bank at a rock wall's foot is lit as the floor it rises
-    // from. Where KOTOR left that floor without baked light, the bank
-    // drops the wall's, in step with how much of it is soil
-    // (`AreaWalls::floor_unbaked`), and takes the light the floor takes.
-    let lightmap = lightmap_texel.rgb * (1.0 - wall_foot_share * wall.look.x);
-} @else {
     let lightmap = lightmap_texel.rgb;
-}
     let raw_has_normal = dot(in.world_normal, in.world_normal) > 1e-8;
     let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_normal);
     var shade_normal = geom_normal;
@@ -1078,6 +1070,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             baked = encode_22(min(lifted, vec3<f32>(1.0)));
         }
     }
+@if(GROUND_LAYERS && ROCK_WALL) {
+    // The soil bank at a rock wall's foot is lit as the floor it rises
+    // from. KOTOR left some floors without baked light while the walls
+    // around them have it, and lit such a floor by its own glow
+    // (`AreaWalls::floor_glow`). The bank drops the wall's baked light in
+    // step with how much of it is soil, and takes the floor's glow in the
+    // same step (below, where the glow is dulled).
+    baked *= 1.0 - wall_foot_share * wall.cover_look.w;
+    baked_linear_hdr *= 1.0 - wall_foot_share * wall.cover_look.w;
+}
 } @else {
     let baked_room = false;
     let is_linear_lm = false;
@@ -1103,6 +1105,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
     let dull_glow = self_lit * mix(dull, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
+@if(GROUND_LAYERS && ROCK_WALL && HAS_LIGHTMAP_TEX) {
+    // The soil bank's share of the floor's glow, dulled as the floor's is.
+    baked += (wall_foot_share * wall.cover_look.w) * wall.cover_look.rgb
+        * mix(dull, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
+}
     // A lightmapped surface starts from its baked light plus its own glow;
     // anything else from full light. An unlit surface keeps this as it is.
     var lighting = vec3<f32>(1.0);

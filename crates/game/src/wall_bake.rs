@@ -369,12 +369,14 @@ pub fn floor_textures(ground: Option<&crate::ground::AreaGround>) -> Vec<String>
     ground.map_or_else(Vec::new, |g| g.ground.textures.clone())
 }
 
-/// Whether most of the floors drawn with `floor` (the ground's textures),
-/// counted by their triangles, have no lightmap of their own. KOTOR left
-/// some floors unbaked, such as `402dxn`'s corridor, while the rock walls
-/// around them have one.
-pub fn floors_unbaked(floor: &[String], rooms: &[RoomView], models: &[Placed]) -> bool {
+/// The glow that lights the floors drawn with `floor` (the ground's
+/// textures), when most of them, counted by their triangles, have no
+/// lightmap of their own: their self-illumination, averaged by triangles.
+/// KOTOR left some floors unbaked, such as `402dxn`'s corridor, and lit
+/// them by that glow, while the rock walls around them have a lightmap.
+pub fn floor_glow(floor: &[String], rooms: &[RoomView], models: &[Placed]) -> Option<[f32; 3]> {
     let (mut baked, mut unbaked) = (0usize, 0usize);
+    let mut glow = [0.0f64; 3];
     for mesh in room_meshes(rooms, models) {
         let part = mesh.part;
         let is_floor = part
@@ -389,9 +391,12 @@ pub fn floors_unbaked(floor: &[String], rooms: &[RoomView], models: &[Placed]) -
             baked += triangles;
         } else {
             unbaked += triangles;
+            for (sum, c) in glow.iter_mut().zip(part.self_illum) {
+                *sum += f64::from(c) * triangles as f64;
+            }
         }
     }
-    unbaked > baked
+    (unbaked > baked).then(|| glow.map(|sum| (sum / unbaked as f64) as f32))
 }
 
 /// Shapes the rock walls of `area` (`wall_shape`) into a bake.

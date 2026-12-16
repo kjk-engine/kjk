@@ -523,7 +523,7 @@ fn follow(
                         // Kept from the scene, as a redo of the walls may have
                         // shaped them meanwhile.
                         fresh.shapes = held.shapes.clone();
-                        fresh.floor_unbaked = held.floor_unbaked;
+                        fresh.floor_glow = held.floor_glow;
                         Arc::new(fresh)
                     });
                     // Not a change of the scene: nothing is spawned again.
