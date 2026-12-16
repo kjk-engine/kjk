@@ -69,6 +69,7 @@ impl Plugin for ScenePlugin {
         kjk_game::teardown::add(app, kjk_game::teardown::Step::Warmup, crate::warmup::abort);
         kjk_game::teardown::add(app, kjk_game::teardown::Step::Scene, uninstall);
         app.add_plugins((
+            crate::mesh_shapes::MeshShapesPlugin,
             crate::warmup::WarmupPlugin,
             kjk_game::room_queries::RoomQueriesPlugin,
         ))
