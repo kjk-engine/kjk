@@ -411,6 +411,12 @@ pub fn gear(library: &sim::script::Library) -> Vec<(String, u16)> {
 /// The arena's keys and its panel.
 pub struct ArenaPlugin;
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut chosen) = world.get_resource_mut::<Chosen>() {
+        *chosen = Chosen::default();
+    }
+}
+
 /// The foe F3 calls in (`ROSTER`'s index).
 #[derive(Resource, Default)]
 struct Chosen {

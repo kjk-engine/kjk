@@ -463,13 +463,13 @@ fn own_body(
 /// (`ViewModel::stances`). Then the picks this player's game owes the host
 /// (`stance_sets::wishes`), sent as `Action::PickStance`.
 fn stance_picks(
-    view: Res<View>,
+    mut view: ResMut<View>,
     settings: Option<Res<crate::settings::Settings>>,
     ui: Option<ResMut<crate::ui_view::Ui>>,
     own: Option<Res<crate::sim_host::OwnSeat>>,
     outgoing: Option<ResMut<crate::loot::Outgoing>>,
-    mut sent: Local<std::collections::BTreeMap<sim::SimId, (u8, u64)>>,
 ) {
+    let view = &mut *view;
     let Some(snapshot) = view.history.last() else {
         return;
     };
@@ -497,7 +497,7 @@ fn stance_picks(
         &view.level,
         seat,
         &picks,
-        &mut sent,
+        &mut view.stance_sent,
     ));
 }
 
@@ -819,6 +819,8 @@ pub struct View {
     staged: Option<(String, u32, u64)>,
     /// The module's creatures gone from the world, their bodies hidden.
     departed: BTreeSet<u32>,
+    /// Stance picks already sent per body (`stance_picks`).
+    stance_sent: std::collections::BTreeMap<SimId, (u8, u64)>,
 }
 
 impl View {
@@ -902,6 +904,12 @@ fn own_contacts(
     }
     let sheet = cast::sheet(is, &Instances::in_snapshot(level, now));
     let cuts = sim::seen_cuts(level, doors, (ps, &sheet), old, f, now.time_ms, &bodies);
+    // Multi-swing moves (katas, spins, butterflies, two-bladed jumps) pass
+    // through a body several times in one swing: once a body is no longer
+    // cut this step, drop it from `cut` so the next pass sparks again.
+    if f.swing.saber_move.several_swings() {
+        cut.retain(|victim| cuts.iter().any(|(v, _, _)| v == victim));
+    }
     let mut contacts = Vec::new();
     for (victim, point, _) in cuts {
         if cut.contains(&victim) {
@@ -1199,6 +1207,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             stunts_heard: StuntsHeard::default(),
             staged: None,
             departed: BTreeSet::new(),
+            stance_sent: std::collections::BTreeMap::new(),
             dialog_shot: std::sync::Mutex::default(),
             sides: std::sync::Mutex::default(),
             head_drops: std::sync::Mutex::default(),
@@ -1223,6 +1232,104 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
                 Err(error) => eprintln!("--audit-log {}: {error}", path.display()),
             }
         }
+    }
+}
+
+/// Tears down play view and all play-side visual/FX/cloth sub-systems when
+/// returning to the main menu in-process.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<View>();
+    world.remove_resource::<Hitboxes>();
+    world.remove_resource::<crate::armory::Armory>();
+    world.remove_resource::<crate::made::Made>();
+    world.remove_resource::<crate::wardrobe::Wardrobe>();
+    world.remove_resource::<SimBlades>();
+    world.remove_resource::<AuditLog>();
+    crate::minigame_view::uninstall(world);
+    crate::script_fx::uninstall(world);
+    crate::blaster_view::uninstall(world);
+    crate::video_effect::uninstall(world);
+    crate::grenade_view::uninstall(world);
+    crate::sever_fx::uninstall(world);
+    crate::landing_fx::uninstall(world);
+    crate::shot_fx::uninstall(world);
+    crate::power_fx::uninstall(world);
+    crate::blasts::Blasts::uninstall(world);
+    crate::remote_view::uninstall(world);
+    crate::loose_parts::uninstall(world);
+
+    let pieces: Vec<Entity> = world
+        .query_filtered::<Entity, With<crate::severing::Piece>>()
+        .iter(world)
+        .collect();
+    for entity in pieces {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+
+    if let Some(mut r) = world.get_resource_mut::<Guns>() {
+        *r = Guns::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::headgear::TalkHides>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BodyRoots>() {
+        *r = BodyRoots::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BodyHeights>() {
+        *r = BodyHeights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BodyHeads>() {
+        *r = BodyHeads::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::made::MineDomes>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::stealth_view::Cloaks>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::holo_view::Holograms>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::going_view::Fading>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::severing::Cuts>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::severing::Smoulders>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::severing::ReboundWeapons>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<OwnBody>() {
+        *r = OwnBody::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ShotTaken>() {
+        *r = ShotTaken::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<OwnRemote>() {
+        *r = OwnRemote::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Aim>() {
+        *r = Aim::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<CameraTaken>() {
+        *r = CameraTaken::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::camera_tune::OwnNear>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::camera_tune::Orbit>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<first_person::Eyes>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Rearms>() {
+        *r = Default::default();
     }
 }
 
@@ -3257,10 +3364,12 @@ fn draw(
     // fade (`camera_tune::fade_near`), while that camera has the view.
     // While the player's options stand (a headless run keeps JA's camera,
     // its body whole).
+    let minigame = crate::minigame_view::takes_view(presented.0.current(), seat.0);
     let following = talk.is_none()
         && first.is_none()
         && !view.fixed
         && !watching
+        && !minigame
         && photo.is_none()
         && view.camera_mode == CameraMode::Third;
     view.following = following;
@@ -3277,7 +3386,7 @@ fn draw(
         let apart: [f32; 3] = std::array::from_fn(|i| shown[i] - eye[i]);
         (me, sim::math::dot(apart, apart).sqrt())
     });
-    taken.0 = talk.is_some() || view.fixed || watching || photo.is_some();
+    taken.0 = talk.is_some() || view.fixed || watching || minigame || photo.is_some();
     let mod_pose = mod_cam_cmd.as_deref().and_then(|c| c.0);
     let wall_trace = |from_m: [f32; 3], to_m: [f32; 3]| {
         stop_short(

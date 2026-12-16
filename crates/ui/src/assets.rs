@@ -543,9 +543,9 @@ fn overlay_stamp(resolver: &Resolver) -> OverlayStamp {
         })
         .collect()
 }
-/// A font as `font_fault` checks it: where from, its name and the sheets'
-/// letter.
-type FontFaultKey = (Source, String, Option<char>);
+/// A font as `font_fault` checks it: where from, the game owning that side,
+/// its name and the sheets' letter.
+type FontFaultKey = (Source, &'static str, String, Option<char>);
 
 /// A font as asked for: where it is read, the game that side's art comes
 /// from, whether it is recoloured, its name as written (lower case,
@@ -1112,7 +1112,13 @@ impl GuiAssets {
     /// from `source` at the sheets the sizing reads (`font_file`), or `None`
     /// when it draws.
     pub fn font_fault(&self, source: Source, name: &str) -> Option<String> {
-        let key = (source, name.to_ascii_lowercase(), self.sizing.suffix);
+        let side = self.font_side(source);
+        let key = (
+            side,
+            self.owner_key(side),
+            name.to_ascii_lowercase(),
+            self.sizing.suffix,
+        );
         let mut known =
             (self.font_faults.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(fault) = known.get(&key) {
@@ -1645,6 +1651,21 @@ impl GuiAssets {
             }
             Err(error) => self.module = Some(format!("{module}: {error}")),
         }
+    }
+
+    /// Leaves the currently entered module, returning the resolver to the
+    /// campaign's base archives and releasing module-only caches and art.
+    pub fn leave_module(&mut self) {
+        self.resolver = self.base.clone();
+        self.module = None;
+        self.items.clear();
+        self.item_owners = None;
+        self.creature_owners = None;
+        self.template_names.clear();
+        self.searched.clear();
+        self.portraits.clear();
+        self.release_module_art();
+        self.release_datapad();
     }
 
     /// A 2DA of the campaign, read once.

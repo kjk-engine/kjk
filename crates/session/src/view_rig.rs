@@ -843,6 +843,8 @@ pub struct Selectable {
     pub hostile: bool,
     /// The object is a creature.
     pub creature: bool,
+    /// The object is a detected hostile mine.
+    pub mine: bool,
 }
 
 /// What the Classic selection remembers from one frame to the next. The
@@ -858,8 +860,8 @@ pub struct SelectionMemory {
     down_since: Option<u64>,
     /// When the party last saw a hostile creature.
     creature_seen: Option<u64>,
-    /// When the party last saw a hostile object that is not a creature.
-    object_seen: Option<u64>,
+    /// When the party last saw a detected hostile mine.
+    mine_seen: Option<u64>,
     /// In KOTOR 2, when sustained direct movement out of combat began.
     moving_since: Option<u64>,
 }
@@ -956,8 +958,9 @@ pub struct SelectionFrame<'a> {
 ///   goes out of sight.
 /// - In combat, a selected creature that dies stays selected for
 ///   `SELECT_DEAD_HOLD_MS` while another hostile creature is in `near`.
-/// - When a hostile comes into sight and the party has seen none for
-///   `SELECT_SIGHTED_QUIET_MS`, that hostile is selected.
+/// - When a hostile creature or a detected hostile mine comes into sight and
+///   the party has seen none of that kind for `SELECT_SIGHTED_QUIET_MS`, that
+///   object is selected. Hostile placeables are not auto-selected by sighting.
 /// - When a new target is needed in combat, and a hostile creature is near,
 ///   the nearest hostile in sight in the cone is taken. If there is none,
 ///   any hostile in sight is taken. If there is none either, the nearest
@@ -1005,28 +1008,39 @@ fn choose(
     } else {
         memory.down_since = None;
     }
-    let first_seen = |creature: bool| {
-        all.iter()
-            .find(|n| n.hostile && n.creature == creature && visible(n.id))
-            .map(|n| n.id)
-    };
     let quiet = |seen: Option<u64>| seen.is_none_or(|at| since(at) >= SELECT_SIGHTED_QUIET_MS);
-    let seen_creature = first_seen(true);
-    let seen_object = first_seen(false);
-    let sighted = seen_creature
-        .filter(|_| quiet(memory.creature_seen))
-        .or(seen_object.filter(|_| quiet(memory.object_seen)));
-    if let Some(id) = sighted {
+    let mut saw_creature = false;
+    let mut saw_mine = false;
+    let mut picked_sighted = None;
+    for n in &all {
+        if !n.hostile || (!n.creature && !n.mine) || !visible(n.id) {
+            continue;
+        }
+        if n.mine {
+            saw_mine = true;
+            if quiet(memory.mine_seen) {
+                picked_sighted = Some(n.id);
+                break;
+            }
+        } else {
+            saw_creature = true;
+            if quiet(memory.creature_seen) {
+                picked_sighted = Some(n.id);
+                break;
+            }
+        }
+    }
+    if let Some(id) = picked_sighted {
         current = Some(id);
         found = true;
         memory.lost_since = None;
         memory.down_since = None;
     }
-    if seen_creature.is_some() {
+    if saw_creature {
         memory.creature_seen = Some(now_ms);
     }
-    if seen_object.is_some() {
-        memory.object_seen = Some(now_ms);
+    if saw_mine {
+        memory.mine_seen = Some(now_ms);
     }
     if let (true, Some(id)) = (found, current) {
         if visible(id) {

@@ -781,6 +781,29 @@ fn reload_while_held() {
     probed("solo reload", &kjk_game::solo_reload_probes(), 1);
 }
 
+/// The status summary after a co-op party's fall and the host's Load in
+/// place (`kjk_game::progress::reload_probes`, also `kjk sim probes --only
+/// "status summary after a load"`). The host's character takes a story
+/// reply that moves its alignment, the party falls, and the host loads its
+/// save in place. The reloaded world's ticks go on while its clock goes
+/// back to the save's. The same reply taken again tells "Dark Side Points
+/// Gained" again. Needs `--features rig`; no installs (proposed
+/// 2026-12-15 from a player's report, not yet approved).
+#[test]
+fn statuses_after_reload_in_place() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!(
+        "statuses_after_reload_in_place skipped: run with --features rig (builds the game's library)"
+    );
+    #[cfg(feature = "rig")]
+    probed(
+        "status summary after a load",
+        &kjk_game::progress::reload_probes(),
+        1,
+    );
+}
+
 /// Persistent async step queue (`kjk_game::sim_worker::queue_probes`,
 /// also `kjk sim probes --only "sim worker queue"`). Bit-exact async vs
 /// sync parity, break and proving-ground transition cuts returning
@@ -4098,7 +4121,10 @@ fn water_textures_drawn_as_water() {
 /// 2026-11-24, not yet approved). The conversations in the override
 /// folders are listed, the game's and the Workshop items', and none of a
 /// module's own (`override_conversations`, proposed 2026-11-27, not yet
-/// approved).
+/// approved). Co-op's check leaves out a Jedi Academy archive that holds
+/// only menu screens and menu text, such as the Mac port's `assets6.pk3`,
+/// and still names an archive that holds menus and any other file
+/// (`ja_mac_menus`, proposed 2026-12-15, not yet approved).
 #[test]
 fn mod_precedence() {
     approved_tests::init_stage_plugins();
@@ -5498,7 +5524,11 @@ fn companion_talents() {
 
 /// The talents an enemy's combat scripts queue (`kjk sim probes --only
 /// "enemy talents"`). A Force power and a medpac that an enemy's generic
-/// combat script queues are dropped, because the engine chooses them. The
+/// combat script queues are dropped, because the engine chooses them. When
+/// a dropped power targeted an enemy, the creature queues an attack on that
+/// enemy so it enters combat even without a prior fight target; when it
+/// targeted an ally, it does not attack the ally (added 2026-12-15,
+/// awaiting approval). The
 /// medpac case's enemy fights the player. A hurt enemy that fights no one
 /// keeps the medpac it uses on itself and uses it, because the engine
 /// chooses only for an enemy that fights someone (changed 2026-12-13,
@@ -5520,7 +5550,7 @@ fn enemy_talents() {
     probed(
         "enemy talents",
         &sim::companion_talent_probes::enemy_probes(),
-        15,
+        17,
     );
 }
 
@@ -6544,10 +6574,14 @@ fn guests_drive_companions() {
 /// near the main character's player joining its conversations, and the
 /// reply a player takes shown to the others before it runs; issues 636 and
 /// 637) await approval.
+/// The two checks of the party's fall and the host's Load in place
+/// (`reload_after_fall_*`: the story's reply taken again moves the host's
+/// character's alignment and tells it again; a player's report of
+/// 2026-12-15) await approval.
 #[test]
 fn dialogue_coop() {
     approved_tests::init_stage_plugins();
-    probed("coop talk", &sim::coop_talk::probes(), 167);
+    probed("coop talk", &sim::coop_talk::probes(), 175);
 }
 
 /// Scene mode (`docs/DIALOGUE.md`): the scene probe group,

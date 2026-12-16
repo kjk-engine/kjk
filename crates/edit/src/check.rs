@@ -134,7 +134,7 @@ pub(crate) fn planned(
     let anims = Arc::new(sim::motion::AnimTable::stand_in());
     let request = session::Request::new(game.key(), module, None, seats).with_players(players);
     session::plan(&source, &request, anims)
-        .map(|plan| plan.level)
+        .map(|plan| plan.level.with_combat_modes(combat_builtin::combat_modes()))
         .map_err(|error| format!("{module}: {error}"))
 }
 

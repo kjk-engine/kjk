@@ -999,6 +999,120 @@ pub(crate) fn replace_camera(world: &mut World, scene: &LoadedScene) {
     attach_camera_features_world(world, entity);
 }
 
+/// The scene's 3D camera given way back to the main menu's `Camera2d` (mirror
+/// of `replace_camera`), preserving any headless render target.
+pub(crate) fn restore_menu_camera(world: &mut World) {
+    let old: Vec<(Entity, Option<RenderTarget>)> = world
+        .query_filtered::<(Entity, Option<&RenderTarget>), Or<(
+            With<FlyCamera>,
+            With<crate::warmup::PrewarmCamera>,
+            With<crate::warmup::MenuPrewarmCamera>,
+        )>>()
+        .iter(world)
+        .map(|(entity, target)| (entity, target.cloned()))
+        .collect();
+    let target = old.first().and_then(|(_, target)| target.clone());
+    for (entity, _) in old {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    let has_menu_camera = world
+        .query_filtered::<Entity, With<Camera2d>>()
+        .iter(world)
+        .next()
+        .is_some();
+    if !has_menu_camera {
+        let mut camera = world.spawn((Camera2d, CompositingSpace::Srgb));
+        if let Some(target) = target {
+            camera.insert(target);
+        }
+    }
+}
+
+/// Tears down the loaded 3D scene, despawns all `SceneEntity`s, restores the
+/// menu camera, and resets scene/lighting/rendering caches on return to menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<SceneContent>();
+    let entities: Vec<Entity> = world
+        .query_filtered::<Entity, With<SceneEntity>>()
+        .iter(world)
+        .collect();
+    for entity in entities {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    restore_menu_camera(world);
+    crate::scene_fx::uninstall(world);
+    crate::room_queries::uninstall(world);
+    world.insert_resource(ClearColor(Color::BLACK));
+    world.insert_resource(AreaFogColor([0.0; 3]));
+    if let Some(mut r) = world.get_resource_mut::<Culling>() {
+        *r = Culling::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ControlledRoom>() {
+        *r = ControlledRoom::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ControlledAt>() {
+        *r = ControlledAt::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<SceneLights>() {
+        *r = SceneLights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<CarriedLights>() {
+        *r = CarriedLights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BodyLights>() {
+        *r = BodyLights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<BladeLights>() {
+        *r = BladeLights::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<AnimatedMaterials>() {
+        *r = AnimatedMaterials::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<LiveBlades>() {
+        *r = LiveBlades::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<DrawnBlades>() {
+        *r = DrawnBlades::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<RetiredBlades>() {
+        *r = RetiredBlades::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::shadows::RoomSurfaces>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::shadows::Casters>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::volumetrics::FittedVolumeLights>() {
+        *r = Default::default();
+    }
+    if crate::fitted_lights::note_grid(false)
+        && let Some(mut buffers) =
+            world.get_resource_mut::<Assets<bevy::render::storage::ShaderBuffer>>()
+        && let Some(mut buffer) = buffers.get_mut(&crate::fitted_lights::GRID)
+    {
+        let _ = crate::shader_data::replace_bytes(&mut buffer, crate::fitted_lights::no_grid());
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::material::Animated>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::temporal::TemporalCut>() {
+        r.0 = true;
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::speed_blur::SpeedBlurActive>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::exposure::ExposureFrame>() {
+        *r = Default::default();
+    }
+    world.remove_resource::<crate::loose_view::Slow>();
+    world.remove_resource::<crate::loose_view::Orbit>();
+}
+
 /// A scene's camera, at its entry (or framing it all).
 fn scene_camera(scene: &LoadedScene) -> impl Bundle {
     let pose = match scene.entry {
@@ -5228,7 +5342,13 @@ fn pick_lights(
     area.0.enhanced = enhanced;
     area.0.visual_scales = visual_scales;
     area.0.sun_color.w = dark_room_light;
-    area.upload(&mut buffers);
+    // When tiled combat lights are active and combat lights are present,
+    // `update_tile_lights` (in PostUpdate, before asset extraction) projects
+    // them into `tile_masks` and uploads `area` once. Skip the redundant first
+    // upload here.
+    if !material::tiled_lights_enabled() || area.0.light_masks.x == 0 {
+        area.upload(&mut buffers);
+    }
     let round = |x: f32| (x * 100.0).round() / 100.0;
     let fights = fight_rooms.iter().map(|&(index, room)| {
         let light = all[index];
@@ -5321,13 +5441,22 @@ fn update_tile_lights(
         return;
     }
     let Ok((camera, transform, projection)) = cameras.single() else {
+        if area.is_changed() {
+            area.upload(&mut buffers);
+        }
         return;
     };
     let Some(rect) = camera.physical_viewport_rect() else {
+        if area.is_changed() {
+            area.upload(&mut buffers);
+        }
         return;
     };
     let size = rect.size();
     if size.x == 0 || size.y == 0 {
+        if area.is_changed() {
+            area.upload(&mut buffers);
+        }
         return;
     }
     let viewport = Vec4::new(

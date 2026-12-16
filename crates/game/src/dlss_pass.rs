@@ -7,6 +7,7 @@
 //! textures computed in [`crate::exposure::PreNeuralSlot`] directly to NGX /
 //! OptiScaler.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::anti_alias::dlss::{
@@ -39,6 +40,32 @@ type SharedDlssSdk = Arc<OnceLock<Option<Arc<Mutex<dlss_wgpu::DlssSdk>>>>>;
 
 #[derive(Resource)]
 struct DlssSdk(SharedDlssSdk);
+
+/// Shared health state for DLSS super-resolution: if NGX context creation or
+/// rendering fails at runtime (e.g. driver fault, low VRAM, or rapid window
+/// state changes), `DlssStatus::fail` records the failure so `temporal::choose`
+/// falls back to TAA / kjk's own upscaler instead of panicking.
+#[derive(Resource, Clone, Default)]
+pub(crate) struct DlssStatus(Arc<AtomicBool>);
+
+impl DlssStatus {
+    pub(crate) fn failed(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn fail(&self, reason: impl std::fmt::Display) {
+        if !self.0.swap(true, Ordering::AcqRel) {
+            warn!(
+                target: "display",
+                "DLSS super resolution failed ({reason}); falling back to TAA"
+            );
+        }
+    }
+
+    pub(crate) fn retry(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Resource)]
 struct PendingDlssInit {
@@ -75,7 +102,8 @@ pub(crate) struct KjkDlssPlugin;
 
 impl Plugin for KjkDlssPlugin {
     fn build(&self, app: &mut App) {
-        app.register_type::<Dlss<DlssSuperResolutionFeature>>()
+        app.init_resource::<DlssStatus>()
+            .register_type::<Dlss<DlssSuperResolutionFeature>>()
             .register_type::<Dlss<DlssRayReconstructionFeature>>();
     }
 
@@ -144,8 +172,10 @@ impl Plugin for KjkDlssPlugin {
             );
         }
 
+        let status = app.world().resource::<DlssStatus>().clone();
         app.sub_app_mut(RenderApp)
             .insert_resource(DlssSdk(slot))
+            .insert_resource(status)
             .add_systems(ExtractSchedule, extract_dlss)
             .add_systems(
                 Render,
@@ -187,9 +217,9 @@ fn extract_dlss(
     ), With<Hdr>>();
 
     for (entity, camera, camera_projection, dlss) in cameras_3d.iter_mut(&mut main_world) {
-        let mut entity_commands = commands
-            .get_entity(entity)
-            .expect("Camera entity wasn't synced.");
+        let Ok(mut entity_commands) = commands.get_entity(entity) else {
+            continue;
+        };
         if let Some(mut dlss) = dlss
             && camera_projection.is_perspective()
         {
@@ -233,12 +263,21 @@ fn prepare_dlss(
         ),
     >,
     dlss_sdk: Res<DlssSdk>,
+    dlss_status: Res<DlssStatus>,
     exposure_frame: Option<Res<ExposureFrame>>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     frame_count: Res<FrameCount>,
     mut commands: Commands,
 ) {
+    if dlss_status.failed() {
+        for (entity, .., dlss_context) in &query {
+            if dlss_context.is_some() {
+                commands.entity(entity).remove::<KjkDlssRenderContext>();
+            }
+        }
+        return;
+    }
     let Some(sdk) = dlss_sdk.0.get().and_then(Option::as_ref) else {
         return;
     };
@@ -268,12 +307,18 @@ fn prepare_dlss(
             Some(dlss_context)
                 if upscaled_resolution
                     == DlssSuperResolutionFeature::upscaled_resolution(
-                        &dlss_context.context.lock().unwrap(),
+                        &dlss_context
+                            .context
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
                     )
                     && dlss.perf_quality_mode == dlss_context.perf_quality_mode
                     && dlss_feature_flags == dlss_context.feature_flags =>
             {
-                let dlss_context = dlss_context.context.lock().unwrap();
+                let dlss_context = dlss_context
+                    .context
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let render_resolution =
                     DlssSuperResolutionFeature::render_resolution(&dlss_context);
                 temporal_jitter.offset = DlssSuperResolutionFeature::suggested_jitter(
@@ -283,15 +328,21 @@ fn prepare_dlss(
                 );
             }
             _ => {
-                let dlss_context = DlssSuperResolutionFeature::new_context(
+                let dlss_context = match DlssSuperResolutionFeature::new_context(
                     upscaled_resolution,
                     dlss.perf_quality_mode,
                     dlss_feature_flags,
                     Arc::clone(sdk),
                     &render_device,
                     &render_queue,
-                )
-                .expect("Failed to create KjkDlssRenderContext");
+                ) {
+                    Ok(context) => context,
+                    Err(error) => {
+                        dlss_status.fail(error);
+                        commands.entity(entity).remove::<KjkDlssRenderContext>();
+                        continue;
+                    }
+                };
 
                 // The frame NVIDIA recommends for the mode. Versions of
                 // `dlss_wgpu` before 6.0.1 returned the smallest frame the
@@ -339,10 +390,14 @@ type DlssViewItems<'a> = (
 fn dlss_super_resolution(
     view: ViewQuery<DlssViewItems<'_>>,
     adapter: Res<RenderAdapter>,
+    dlss_status: Res<DlssStatus>,
     exposure_frame: Option<Res<ExposureFrame>>,
     exposure_caches: Option<Res<ExposureCaches>>,
     mut ctx: RenderContext,
 ) {
+    if dlss_status.failed() {
+        return;
+    }
     let (
         extracted,
         dlss,
@@ -403,10 +458,19 @@ fn dlss_super_resolution(
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "dlss_super_resolution");
 
-    let mut dlss_context = dlss_context.context.lock().unwrap();
-    let dlss_command_buffer = dlss_context
-        .render(render_parameters, ctx.command_encoder(), &adapter)
-        .expect("Failed to render DLSS Super Resolution");
+    let mut dlss_context = dlss_context
+        .context
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dlss_command_buffer =
+        match dlss_context.render(render_parameters, ctx.command_encoder(), &adapter) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                dlss_status.fail(error);
+                time_span.end(ctx.command_encoder());
+                return;
+            }
+        };
 
     ctx.add_command_buffer(dlss_command_buffer);
     time_span.end(ctx.command_encoder());

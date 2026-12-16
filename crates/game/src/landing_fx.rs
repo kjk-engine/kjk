@@ -71,6 +71,12 @@ pub fn sounds() -> impl Iterator<Item = String> {
 
 pub struct LandingFxPlugin;
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut falls) = world.get_resource_mut::<Falls>() {
+        *falls = Falls::default();
+    }
+}
+
 /// Each character's fall as last seen: its vertical speed and the height
 /// its jump left from (0: none).
 #[derive(Resource, Default)]

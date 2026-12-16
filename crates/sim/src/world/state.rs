@@ -1592,9 +1592,6 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
     ] {
         schedule.configure_sets(StageSet(stage).in_set(ActionCombatStages));
     }
-    if has_action_combat {
-        schedule.configure_sets(StageSet(Stage::CombatBolts).in_set(ActionCombatStages));
-    }
 
     schedule.add_systems((
         staged(party::breaks, Stage::SessionBreaks),

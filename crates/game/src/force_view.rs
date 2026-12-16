@@ -126,6 +126,18 @@ pub fn install(app: &mut World, setup: Setup) {
     app.insert_resource(Pending(Some(setup)));
 }
 
+/// Tears down force power effects and despawns their persistent shader meshes
+/// when returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Pending>();
+    if let Some(drawn) = world.remove_resource::<Drawn>() {
+        drawn.shaders.despawn(world);
+    }
+    if let Some(mut lights) = world.get_resource_mut::<ForceLights>() {
+        *lights = ForceLights::default();
+    }
+}
+
 /// The setup until the first frame builds the meshes.
 #[derive(Resource)]
 struct Pending(Option<Setup>);

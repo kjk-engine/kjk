@@ -31,8 +31,14 @@ fn show(
     presented: Res<PresentedSnapshot>,
     (swap, seat): (Option<Res<SceneSwap>>, Option<Res<OwnSeat>>),
     mut ui: ResMut<Ui>,
-    mut marks: Local<Marks>,
+    session_gen: Option<Res<kjk_game::hud_api::SessionGen>>,
+    (mut marks, mut seen_session): (Local<Marks>, Local<u64>),
 ) {
+    let current_session = session_gen.as_deref().map_or(0, |g| g.0);
+    if *seen_session != current_session {
+        *seen_session = current_session;
+        *marks = Marks::default();
+    }
     let snapshot = presented.0.current();
     let generation = swap.map(|swap| swap.generation);
     if marks.generation != generation {

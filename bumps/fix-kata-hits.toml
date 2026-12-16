@@ -1,0 +1,21 @@
+# Multi-hit registration and balance for katas, butterflies, spins, and
+# two-bladed jump attacks:
+# - Contact tracks pass start (`started_ms`) and last delivery (`delivered_ms`)
+#   so fast/continuous swings and flailing register cleanly without collapsing
+#   into a single hit.
+# - `confirmed()` no longer halves `weapon_wait_ms` during special moves,
+#   preventing katas from cancelling mid-combo when Attack is held under
+#   Advanced rules.
+# - JA clash `turned` verdicts reset per pass on multi-swing moves once the
+#   blades separate past `pass_exit_ms`.
+# - Duel flinch threshold scales multi-swing `share` by `pace(cadence_ms)` so
+#   kata and spin passes flinch instead of counting as grazes.
+# - Buffed multi-swing pass shares (`pass_blows`, `spin_pass_blows`) and
+#   budgets (`several_budget`, `kata_budget`).
+sim = "Fix multi-hit registration and balance for katas, butterflies, spins, and two-bladed jump attacks"
+
+[formats]
+snapshot = "Swing contacts store `started_ms` and `delivered_ms` (two u64 fields) for per-pass cadence and continuous-contact delivery."
+
+[migrations]
+snapshot = "old saves read `started_ms = touched_ms` and `delivered_ms = 0` for each contact"

@@ -481,14 +481,25 @@ pub(crate) fn use_bar(
     ),
     mut outgoing: Option<ResMut<Outgoing>>,
     mut bar_use: ResMut<BarUse>,
-    (mut was, mut kept, mut watched, mut queued, mut queued_mod): (
+    session_gen: Option<Res<kjk_game::hud_api::SessionGen>>,
+    (mut was, mut kept, mut watched, mut queued, mut queued_mod, mut seen_session): (
         Local<Option<usize>>,
         Local<Bits>,
         Local<bool>,
         Local<Option<usize>>,
         Local<Option<usize>>,
+        Local<u64>,
     ),
 ) {
+    let current_session = session_gen.as_deref().map_or(0, |g| g.0);
+    if *seen_session != current_session {
+        *seen_session = current_session;
+        *was = None;
+        *kept = 0;
+        *watched = false;
+        *queued = None;
+        *queued_mod = None;
+    }
     // A mine's lay keeps the character still until the movement keys are
     // let go.
     let moving = actions

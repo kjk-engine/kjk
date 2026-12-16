@@ -129,6 +129,10 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     });
 }
 
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<MinigameView>();
+}
+
 /// A minigame sound's name in the bank.
 fn sound_name(resref: &str) -> String {
     format!("minigame/{resref}")

@@ -748,6 +748,26 @@ fn synth_cleave_clip(kind: CleaveKind) -> audio::Clip {
     audio::Clip::from_stereo(RATE, frames)
 }
 
+/// Despawns the persistent sever-FX mesh entity and resets FX + registered-clip
+/// state when returning to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    let entities: Vec<Entity> = world
+        .query_filtered::<Entity, With<SeverFxMesh>>()
+        .iter(world)
+        .collect();
+    for entity in entities {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    if let Some(mut fx) = world.get_resource_mut::<SeverFx>() {
+        *fx = SeverFx::default();
+    }
+    if let Some(mut punch) = world.get_resource_mut::<DismemberPunch>() {
+        *punch = DismemberPunch::default();
+    }
+}
+
 /// Steps active ballistic sparks, droid stump sparkers, and cut-seam flashes,
 /// rebuilding the single batched additive HDR `OdysseyMaterial` mesh.
 #[allow(clippy::too_many_arguments)]

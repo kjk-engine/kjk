@@ -14,7 +14,7 @@ use crate::pazaak::{Match, Move, Phase as Stage};
 use crate::probe::check;
 use crate::script::dialogue::{Conversation, Line, Pick, Start, answer};
 use crate::script::dialogue_probes::talking;
-use crate::snapshot::{Busy, Kind, RequestWait, SimId, Snapshot, SnapshotHash};
+use crate::snapshot::{Busy, Kind, RequestWait, SimId, Snapshot, SnapshotHash, StatusKind};
 use crate::world::{StepReason, WorldConfig};
 use collision::UNIT;
 use fmt_odyssey::dlg::Dlg;
@@ -216,6 +216,9 @@ pub fn probes() -> Vec<Case> {
             .unwrap_or_else(|why| vec![("fight_near_not_pulled_in", Err(why))]),
     );
     cases.extend(use_while_paused().unwrap_or_else(|why| vec![("use_while_paused", Err(why))]));
+    cases.extend(
+        alignment_after_reload().unwrap_or_else(|why| vec![("alignment_after_reload", Err(why))]),
+    );
     cases.extend(
         trigger_call_gathers_there()
             .unwrap_or_else(|why| vec![("trigger_call_gathers_there", Err(why))]),
@@ -922,12 +925,11 @@ impl Run {
         }
     }
 
-    /// The run as a save of it now loads (`Save`, through its bytes).
-    fn reloaded(&self) -> Result<Run, String> {
-        let level = self.world.level();
+    /// A save of the run now, through its bytes.
+    fn saved(&self) -> Result<crate::Save, String> {
         let save = crate::Save {
             hz: crate::TICK_HZ,
-            level: level.id(),
+            level: self.world.level().id(),
             snapshot: self.last.clone(),
             script: self.world.script_state().clone(),
             stances: self.world.stance_ids(),
@@ -935,18 +937,40 @@ impl Run {
             feat_labels: self.world.feat_labels(),
             mods: self.world.saved_mods(),
         };
-        let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
-        Ok(Run {
-            world: save.world(level, self.seats, None)?,
+        crate::Save::decode(&save.encode()).map_err(|why| why.to_string())
+    }
+
+    /// The run as a save of it now loads (`Save`, through its bytes).
+    fn reloaded(&self) -> Result<Run, String> {
+        let save = self.saved()?;
+        let world = save.world(self.world.level(), self.seats, None)?;
+        Ok(self.going_on(world, save.snapshot))
+    }
+
+    /// The run as the host's Load after the party fell leaves it (I30
+    /// P13): `save` loaded in place, its ticks numbered on from this run's
+    /// while its clock is the save's.
+    fn loaded_in_place(&self, save: &crate::Save) -> Result<Run, String> {
+        let mut world = save.world(self.world.level(), self.seats, Some(self.tick))?;
+        let last = world.snapshot();
+        Ok(self.going_on(world, last))
+    }
+
+    /// The run going on in `world`, whose last snapshot is `last`, from
+    /// this run's tick, its seats holding their answer bytes as a client
+    /// holds them.
+    fn going_on(&self, world: super::super::SimWorld, last: Snapshot) -> Run {
+        Run {
+            world,
             tick: self.tick,
             entry: self.entry,
             seats: self.seats,
             replies: self.replies.clone(),
             silent: self.silent.clone(),
-            last: save.snapshot,
+            last,
             notices: Vec::new(),
             reason: StepReason::Authority,
-        })
+        }
     }
 
     /// The run as a client predicts it from its last snapshot: no scripts'
@@ -4611,6 +4635,109 @@ fn first_seat_away_in_talk() -> Result<String, String> {
             "picks and entry before {before:?}, after 20 s away {waited:?}, after the host's first command {first:?}; picks after its answer {answered}"
         ),
     )
+}
+
+/// How long the run plays before its save is made, and after it before the
+/// host's character takes the story's reply (ms).
+const BEFORE_SAVE_MS: u64 = 1_000;
+const AFTER_SAVE_MS: u64 = 10_000;
+
+/// A co-op party's fall and the host's Load after it, as a player reported
+/// them: the host's snapshots as its view sees them. The run plays a while,
+/// the host saves, and the run plays on. The host's character takes "Join
+/// me." (its alignment moves to the dark side, told in the status summary),
+/// then the host's character and the guest's companion fall, and the party
+/// is lost. The host loads the save in place (I30 P13), and its character
+/// takes "Join me." again. The snapshots are: the step of the first "Join
+/// me.", the step the party is lost, the first of the reloaded world, and
+/// the step of the second "Join me.".
+pub fn fall_and_reload() -> Result<[Snapshot; 4], String> {
+    // The host's character talks to the one who talks and takes "Join
+    // me.", which ends the conversation.
+    let join = |run: &mut Run| {
+        run.click(0, TALK_FROM, 0.0)?;
+        run.answers(&[(0, Pick::Reply(JOIN))]);
+        match run.last.talk.conversations.is_empty() {
+            true => Ok(()),
+            false => Err("\"Join me.\" did not end the conversation".to_string()),
+        }
+    };
+    let mut run = Run::new(2, Some(Seat(1)))?;
+    run.idle(steps(BEFORE_SAVE_MS));
+    let save = run.saved()?;
+    run.idle(steps(AFTER_SAVE_MS));
+    join(&mut run)?;
+    let joined = run.last.clone();
+    for seat in 0..run.seats {
+        let (who, now) = (run.body(seat)?, run.now());
+        run.fighter(who, |fighter| fighter.fall(now));
+    }
+    run.idle(2);
+    let lost = run.last.clone();
+    let mut loaded = run.loaded_in_place(&save)?;
+    let reloaded = loaded.last.clone();
+    join(&mut loaded)?;
+    Ok([joined, lost, reloaded, loaded.last])
+}
+
+/// `fall_and_reload`'s cases: after the Load, "Join me." moves the host's
+/// character's alignment from the save's as it did before the fall, and
+/// the summary is told of it. The reloaded world's ticks go on from the
+/// lost world's, while its clock goes back to the save's, so the second
+/// alignment status comes earlier on the clock than the first. The view
+/// reads that as a new world (`kjk_game::progress`).
+fn alignment_after_reload() -> Result<Vec<Case>, String> {
+    let snapshots = fall_and_reload()?;
+    let [joined, lost, reloaded, again] = &snapshots;
+    let good_evil = |snapshot: &Snapshot| {
+        snapshot
+            .body(Seat(0))
+            .and_then(|body| body.sheet)
+            .map(|sheet| sheet.good_evil)
+    };
+    let dark_at = |snapshot: &Snapshot| {
+        snapshot
+            .progress
+            .statuses
+            .iter()
+            .filter(|status| status.kind == StatusKind::Alignment { light: false })
+            .map(|status| status.at_ms)
+            .max()
+    };
+    let moved = snapshots.each_ref().map(good_evil);
+    let told = [joined, again].map(dark_at);
+    let clocks = snapshots
+        .each_ref()
+        .map(|snapshot| (snapshot.tick, snapshot.time_ms));
+    Ok(vec![
+        (
+            "reload_after_fall_moves_alignment",
+            check(
+                lost.lost.is_some()
+                    && moved[0] < moved[2]
+                    && moved[3] == moved[0]
+                    && moved[1] == moved[0],
+                format!(
+                    "lost {:?}; the host's alignment after the first Join, at the fall, as loaded and after the second Join {moved:?}",
+                    lost.lost
+                ),
+            ),
+        ),
+        (
+            "reload_after_fall_tells_alignment",
+            check(
+                told[1].is_some_and(|at| at > reloaded.time_ms)
+                    && told[0]
+                        .zip(told[1])
+                        .is_some_and(|(first, second)| second < first)
+                    && reloaded.tick >= lost.tick
+                    && reloaded.time_ms < lost.time_ms,
+                format!(
+                    "dark side told at {told:?} ms; (tick, clock) at the first Join, the fall, the load and the second Join {clocks:?}"
+                ),
+            ),
+        ),
+    ])
 }
 
 fn one_seat_as_before() -> Result<Vec<Case>, String> {

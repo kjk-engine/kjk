@@ -3092,11 +3092,14 @@ impl Engine<'_> {
                     // A talent of a creature's own AI is not queued when
                     // `leaves_talent_to_chooser` says so. While a
                     // conversation holds the world, every talent is kept,
-                    // because the chooser chooses nothing then. The
-                    // script chose whom a feat is used on, so it attacks
-                    // that target with the line the engine chose. A feat
-                    // used at a location, or on the character itself, is
-                    // used on whom it fights, so it attacks that one.
+                    // because the chooser chooses nothing then. The script
+                    // still chose whom to fight (a feat's target, or an
+                    // enemy a dropped power targeted), so the creature
+                    // queues an attack on that target — or on whom it
+                    // already fights when the talent targeted itself, a
+                    // location, or a non-enemy — so dropping the talent
+                    // after `ClearAllActions` does not leave the creature
+                    // with no fight target and idle out of combat.
                     Some(talent)
                         if self.leaves_talent_to_chooser(
                             caller,
@@ -3106,15 +3109,17 @@ impl Engine<'_> {
                     {
                         self.log_own_talent(caller, talent, false);
                         let fought = || self.character(caller).and_then(|c| c.target);
+                        let enemy = |on: &ObjectId| self.regard(caller, *on) == Some(Regard::Enemy);
                         let on = Some(target)
                             .filter(|on| *on != ObjectId::INVALID && *on != caller)
+                            .filter(|on| matches!(talent, Use::Feat(_)) || enemy(on))
                             .or_else(fought);
-                        match (talent, on) {
-                            (Use::Feat(_), Some(target)) => {
+                        match on {
+                            Some(target) => {
                                 let passive = false;
                                 self.queue(caller, Action::Attack { target, passive })
                             }
-                            _ => Value::Int(0),
+                            None => Value::Int(0),
                         }
                     }
                     Some(talent) if target != ObjectId::INVALID => {

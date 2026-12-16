@@ -93,6 +93,10 @@ const GROUPS: &[Group] = &[
         "status summary option",
         kjk_game::progress::summary_option_probes,
     ),
+    (
+        "status summary after a load",
+        kjk_game::progress::reload_probes,
+    ),
     ("screen shake", kjk_game::script_fx::shake_probes),
     ("effect head node", kjk_game::script_fx::head_node_probes),
     ("effect aim", kjk_game::script_fx::aim_probes),
