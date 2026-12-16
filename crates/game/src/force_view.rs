@@ -26,6 +26,7 @@ use crate::cast::Hitboxes;
 use crate::force_fx::Pending;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx::SprayStores;
+use crate::scene::ForceLights;
 use crate::scene::game_to_bevy;
 use crate::scene_fx::{self, ShaderMeshes, View};
 use crate::shots::OwnFire;
@@ -44,11 +45,6 @@ const LIGHTNING_BACK_MS: f32 = 250.0;
 const LIGHTNING_RADIUS: f32 = 4.5;
 const LIGHTNING_STRENGTH: f32 = 1.2;
 const LIGHTNING_FULL: f32 = 6.0;
-
-/// The powers' lights as of this frame (lightning's), in Bevy's space:
-/// candidates beside the scene's (`crate::spawn::pick_lights`).
-#[derive(Resource, Default, PartialEq)]
-pub(crate) struct ForceLights(pub Vec<crate::lights::GpuLight>);
 
 /// What an added texture lights with: its colour where it shows, each
 /// texel weighted by how much it adds (its luma times its alpha), from its

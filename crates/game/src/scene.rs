@@ -982,6 +982,12 @@ pub struct StagedModels(pub BTreeSet<usize>);
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct BladeLights(pub Vec<GpuLight>);
 
+/// The powers' lights as of this frame (lightning's), in Bevy's space:
+/// candidates beside the scene's (`spawn::pick_lights`), written by the
+/// Force effects' drawing (`force_view`).
+#[derive(Resource, Default, PartialEq)]
+pub(crate) struct ForceLights(pub Vec<GpuLight>);
+
 /// The images an area's textures were uploaded as, by texture name. Every
 /// creature, placeable, weapon, change of clothes, visual effect and
 /// blaster bolt spawned in the area takes an image that is still loaded

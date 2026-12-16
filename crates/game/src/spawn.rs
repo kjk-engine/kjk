@@ -3261,7 +3261,7 @@ type MovingLights<'w> = (
     Res<'w, BodyLights>,
     Res<'w, crate::blaster_view::ShotLights>,
     Res<'w, BladeLights>,
-    Option<Res<'w, crate::force_view::ForceLights>>,
+    Option<Res<'w, crate::scene::ForceLights>>,
 );
 
 /// Chooses the lights as reone does: up to `MAX_LIGHTS` lights nearest
