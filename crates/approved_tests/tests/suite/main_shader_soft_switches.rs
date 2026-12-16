@@ -291,7 +291,13 @@ fn package_src(name: &str) -> PathBuf {
         .flatten()
         .map(|index| index.path().join(format!("{name}-{version}/src")))
         .find(|src| src.is_dir())
-        .unwrap_or_else(|| panic!("{name} {version} is not in {}", registry.display()))
+        .unwrap_or_else(|| {
+            panic!(
+                "{name} {version} is not unpacked in {}: `cargo fetch` unpacks every package of \
+                 Cargo.lock without building it",
+                registry.display()
+            )
+        })
 }
 
 /// The WESL files under `root`.
