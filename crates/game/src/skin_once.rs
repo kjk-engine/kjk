@@ -51,7 +51,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 
-use crate::shadow_tiles::{PLACE_1, PLACE_2, PLACE_3};
+use crate::shadows::{PLACE_1, PLACE_2, PLACE_3};
 
 const SHADER: Handle<Shader> = uuid_handle!("b7c41e59-8a2d-4d36-9f05-2e61c8a7d413");
 

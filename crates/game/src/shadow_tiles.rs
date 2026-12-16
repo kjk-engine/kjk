@@ -9,9 +9,9 @@
 //! leaves.
 //!
 //! All tiles sit in one atlas, a depth texture of two layers of
-//! `ATLAS_SIZE` texels a side. Layer 0 holds the characters' tiles, each in
-//! a slot of `TILE_SIZE` texels a side, and is drawn anew every frame,
-//! before the cameras draw. Layer 1 holds the placeables' kept tiles, sized
+//! `shadows::ATLAS_SIZE` texels a side. Layer 0 holds the characters'
+//! tiles, each in a slot of `shadows::TILE_SIZE` texels a side, and is
+//! drawn anew every frame, before the cameras draw. Layer 1 holds the placeables' kept tiles, sized
 //! by the placeable. A placeable and a lamp do not move, so layer 1 is drawn
 //! only when its plan changes: when a placeable appears, moves or goes.
 //! The pass is its own, not a Bevy view, so it adds no view's work on the
@@ -80,15 +80,15 @@ use bevy::image::{
 };
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{
-    Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology,
-    VertexAttributeValues, VertexBufferLayout,
+    Indices, MeshTag, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues,
+    VertexBufferLayout,
 };
 use bevy::pbr::MeshMaterial3d;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::MainWorld;
 use bevy::render::diagnostic::RecordDiagnostics;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
 use bevy::render::render_asset::RenderAssets;
@@ -114,7 +114,10 @@ use bevy::render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSyst
 
 use crate::material::OdysseyMaterial;
 use crate::scene::to_mat4;
-use crate::shadows::{CasterSlots, KeptPlan, OWNER_TAG, PlannedTile, TilePlan};
+use crate::shadows::{
+    CHARACTERS_LAYER, CasterSlots, HeldReach, KEPT_LAYER, KeptPlan, OWNER_TAG, PLACE_1, PLACE_2,
+    PLACE_3, PlannedTile, ShadowAtlasConfig, TilePlan, slot_rect_for,
+};
 use crate::skin_once::{self, SkinOnce};
 use crate::surface::Surface;
 
@@ -123,74 +126,12 @@ const SHADER: Handle<Shader> = uuid_handle!("6d2f8a41-c3b7-4e95-a0d1-58e7b9f2c34
 /// The tiles' atlas, which every Odyssey material reads.
 pub const ATLAS: Handle<Image> = uuid_handle!("e4a19c73-2b85-4f0d-9c6e-17d3a8b5f902");
 
-/// How many texels a side each layer of the default atlas has.
-pub const ATLAS_SIZE: u32 = 2048;
-
-/// How many texels a side a character's tile has in the default atlas.
-pub const TILE_SIZE: u32 = 256;
-
-/// VRAM-tiered configuration for the shadow tile atlas (`ATLAS`).
-#[derive(Resource, ExtractResource, Clone, Copy, Debug, PartialEq, Eq)]
-#[extract_app(bevy::render::RenderApp)]
-pub struct ShadowAtlasConfig {
-    pub atlas_size: u32,
-    pub tile_size: u32,
-    pub least_kept: u32,
-    pub most_kept: u32,
-}
-
-impl Default for ShadowAtlasConfig {
-    fn default() -> Self {
-        Self::from_env()
-    }
-}
-
-impl ShadowAtlasConfig {
-    pub fn high_tier() -> Self {
-        Self {
-            atlas_size: 2048,
-            tile_size: 256,
-            least_kept: 64,
-            most_kept: 256,
-        }
-    }
-
-    pub fn low_vram_tier() -> Self {
-        Self {
-            atlas_size: 1024,
-            tile_size: 128,
-            least_kept: 32,
-            most_kept: 128,
-        }
-    }
-
-    pub fn from_env() -> Self {
-        let low_vram = std::env::var("KJK_LOW_VRAM").as_deref() == Ok("1")
-            || std::env::var("KJK_SHADOW_ATLAS_SIZE").as_deref() == Ok("1024");
-        if low_vram {
-            Self::low_vram_tier()
-        } else {
-            Self::high_tier()
-        }
-    }
-
-    pub fn atlas_bytes(self) -> u64 {
-        // Depth16Unorm (2 bytes/texel) * 2 array layers.
-        u64::from(self.atlas_size) * u64::from(self.atlas_size) * 4
-    }
-}
-
 pub(crate) fn dirty_cache_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("KJK_TILE_DIRTY_CACHE").as_deref() != Ok("off"))
 }
 
 const CLEAR_SHADER: &str = "@vertex fn main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { let x = f32(i32(i) & 1) * 4.0 - 1.0; let y = f32(i32(i) & 2) * 2.0 - 1.0; return vec4<f32>(x, y, 1.0, 1.0); }";
-
-/// The atlas's layer of the characters' tiles, drawn every frame.
-pub const CHARACTERS_LAYER: u32 = 0;
-/// The atlas's layer of the placeables' kept tiles.
-pub const KEPT_LAYER: u32 = 1;
 
 /// The format of the atlas. Each tile's depth range just holds its caster,
 /// so 16 bits are enough.
@@ -200,19 +141,6 @@ const DEPTH: TextureFormat = TextureFormat::Depth16Unorm;
 /// ready before it is drawn with what is ready. A pipeline is compiled a
 /// few frames after it is first asked for.
 const KEPT_WAIT: u32 = 120;
-
-/// Where character tile `slot` lies in the atlas for `cfg`: x and y its
-/// corner, z and w its size, in texels. The slots fill the layer row by row.
-pub fn slot_rect_for(slot: usize, cfg: ShadowAtlasConfig) -> UVec4 {
-    let across = (cfg.atlas_size / cfg.tile_size).max(1) as usize;
-    let (column, row) = ((slot % across) as u32, (slot / across) as u32);
-    UVec4::new(
-        column * cfg.tile_size,
-        row * cfg.tile_size,
-        cfg.tile_size,
-        cfg.tile_size,
-    )
-}
 
 /// Where character tile `slot` lies in the default 2048 atlas.
 pub fn slot_rect(slot: usize) -> UVec4 {
@@ -395,17 +323,6 @@ impl ModelMeshes {
     }
 }
 
-/// Each character's meshes with no skin, by its model, as one sphere in
-/// Bevy world space (xyz its centre, w its radius). Those are what it holds
-/// and wears on its bones: a rifle, a hilt, a helmet. Its capsules hold its
-/// body, but not these, so its tiles are fitted to both
-/// (`shadows::upload`). A robe is skinned, and `HEM` holds its hem.
-#[derive(Resource, Default)]
-pub struct HeldReach(pub HashMap<usize, Vec4>);
-
-/// How far a skinned robe's hem reaches past the capsules (metres).
-pub const HEM: f32 = 0.15;
-
 /// The meshes `gather` reads.
 type TileMeshes<'w, 's> = Query<
     'w,
@@ -419,15 +336,6 @@ type TileMeshes<'w, 's> = Query<
         Option<&'static Baked>,
     ),
 >;
-
-/// A shadow mesh's vertex as its second, third and fourth joints place it.
-/// `Mesh::ATTRIBUTE_POSITION` holds it as its first joint places it.
-pub(crate) const PLACE_1: MeshVertexAttribute =
-    MeshVertexAttribute::new("ShadowPlace1", 988_540_931, VertexFormat::Float32x3);
-pub(crate) const PLACE_2: MeshVertexAttribute =
-    MeshVertexAttribute::new("ShadowPlace2", 988_540_932, VertexFormat::Float32x3);
-pub(crate) const PLACE_3: MeshVertexAttribute =
-    MeshVertexAttribute::new("ShadowPlace3", 988_540_933, VertexFormat::Float32x3);
 
 /// The fewest meshes a shadow mesh is made of. One mesh alone is one draw
 /// call either way.

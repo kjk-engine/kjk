@@ -17,7 +17,7 @@ use super::{
 };
 use crate::lights::{GpuLight, LIGHT_COMBAT};
 use crate::probe_kit::{Checks, check};
-use crate::shadow_tiles::{ShadowAtlasConfig, slot_rect_for};
+use crate::shadows::{ShadowAtlasConfig, slot_rect_for};
 
 /// The checks, for `capsule_shadows` in the approved tests.
 pub fn probes() -> Checks {
