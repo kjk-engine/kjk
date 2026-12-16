@@ -727,8 +727,10 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             }
             let data = self.data.entry(handle).or_default();
             shaders_to_clear.extend(data.dependents.iter().copied());
+            // A link of this shader that started before the edit is refused
+            // when it is stored, even a link of a variant not stored yet.
+            data.generation = data.generation.wrapping_add(1);
             let Some(changed) = changed else {
-                data.generation = data.generation.wrapping_add(1);
                 data.processed_shaders.clear();
                 data.usage.clear();
                 data.variant_pipelines.clear();
@@ -745,16 +747,18 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                 })
                 .cloned()
                 .collect();
-            if handle == id || !stale.is_empty() {
-                data.generation = data.generation.wrapping_add(1);
-            }
+            // A pipeline of a dropped variant is queued even when a kept
+            // variant also holds it, as one pipeline does when its two
+            // stages use one shader with different defs.
             for defs in &stale {
                 data.processed_shaders.remove(defs);
                 data.usage.remove(defs);
-                data.variant_pipelines.remove(defs);
+                if let Some(pipelines) = data.variant_pipelines.remove(defs) {
+                    pipelines_to_queue.extend(pipelines);
+                }
             }
-            // A pipeline that no kept variant holds is queued: one of a
-            // dropped variant, or one whose last link failed.
+            // A pipeline that no kept variant holds is queued too: one whose
+            // last link failed.
             let kept: HashSet<CachedPipelineId> =
                 data.variant_pipelines.values().flatten().copied().collect();
             pipelines_to_queue.extend(

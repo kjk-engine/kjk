@@ -16,9 +16,11 @@
 //! `KJK_SHADER_DIR` makes kjk read its shaders from a folder instead of the
 //! copies built into the program, so that a change to a shader needs no
 //! build. `KJK_SHADER_DIR=src` names this crate's source folder in the
-//! checkout the program was built from. kjk then also watches those files
+//! checkout the program was built from. kjk then also checks those files
 //! while it runs, and a shader that changes is compiled again at once,
-//! with every pipeline that uses it.
+//! with every pipeline that uses it. A build with the `disk-shaders`
+//! feature watches the files. Other builds check them every 250 ms, so
+//! that a player's program holds no file watcher.
 //!
 //! With the `disk-shaders` feature, no shader is built into the program.
 //! Every shader is read when it is first needed, from `KJK_SHADER_DIR` if
@@ -29,6 +31,7 @@ use bevy::prelude::*;
 use bevy::shader::{Shader, ValidateShader};
 use bevy::time::common_conditions::on_real_timer;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "disk-shaders")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -375,6 +378,9 @@ impl Plugin for ShaderDiskPlugin {
     fn build(&self, app: &mut App) {
         if let Some(dir) = shader_dir() {
             info!("KJK_SHADER_DIR: shaders are read from {}", dir.display());
+            // A faulty edit leaves its pipelines without a new version
+            // instead of quitting the program.
+            bevy::render::render_resource::catch_refused_pipelines(true);
             // The perf server switches shader folders itself (`use_folder`).
             // Watching the files would cost its main thread a few tenths of
             // a millisecond a frame that a player does not pay.
@@ -388,6 +394,7 @@ impl Plugin for ShaderDiskPlugin {
             let on_render_thread =
                 std::env::var("KJK_RELOAD_ON_RENDER_THREAD").is_ok_and(|value| value == "1");
             bevy::render::render_resource::compile_reloads_off_thread(!on_render_thread);
+            #[cfg(feature = "disk-shaders")]
             match Watch::start() {
                 Ok(watch) => {
                     app.insert_resource(watch);
@@ -395,25 +402,27 @@ impl Plugin for ShaderDiskPlugin {
                         Update,
                         (watch_folders, reload_changed.run_if(touched)).chain(),
                     );
+                    return;
                 }
-                Err(why) => {
-                    warn!(
-                        "KJK_SHADER_DIR: the shader files are polled, as their changes cannot be watched: {why}"
-                    );
-                    app.add_systems(
-                        Update,
-                        reload_changed.run_if(on_real_timer(Duration::from_millis(250))),
-                    );
-                }
+                Err(why) => warn!(
+                    "KJK_SHADER_DIR: the shader files are polled, as their changes cannot be watched: {why}"
+                ),
             }
+            // A build without `disk-shaders` has no file watcher.
+            app.add_systems(
+                Update,
+                reload_changed.run_if(on_real_timer(Duration::from_millis(250))),
+            );
         }
     }
 }
 
+#[cfg(feature = "disk-shaders")]
 /// Set by the file watcher when a file of a watched folder changed, and
 /// cleared when the shader files are checked again.
 static TOUCHED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "disk-shaders")]
 /// The file watcher of the folders the shaders were read from. Each change
 /// in them sets `TOUCHED`, and the next frame checks the shader files.
 #[derive(Resource)]
@@ -423,6 +432,7 @@ struct Watch {
     files: usize,
 }
 
+#[cfg(feature = "disk-shaders")]
 impl Watch {
     fn start() -> notify::Result<Watch> {
         let watcher = notify::recommended_watcher(|event: notify::Result<notify::Event>| {
@@ -438,6 +448,7 @@ impl Watch {
     }
 }
 
+#[cfg(feature = "disk-shaders")]
 /// Watches the folder of every shader file read since the last frame. A
 /// shader is read when it is first needed, so new files come in while the
 /// program runs.
@@ -473,6 +484,7 @@ fn watch_folders(mut watch: ResMut<Watch>) {
     TOUCHED.store(true, Ordering::Release);
 }
 
+#[cfg(feature = "disk-shaders")]
 fn touched() -> bool {
     TOUCHED.swap(false, Ordering::AcqRel)
 }
