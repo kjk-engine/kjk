@@ -26,6 +26,15 @@ impl Plugin for NearCutPlugin {
     }
 }
 
+/// On a near-cut mesh whose material was swapped for a copy that is cut near
+/// the eye: the original material and the copy, so that the original goes
+/// back once the mesh is no longer cut.
+#[derive(Component)]
+struct Swapped {
+    original: Handle<OdysseyMaterial>,
+    cloned: AssetId<OdysseyMaterial>,
+}
+
 /// Gives `NEAR_CUT_TAG` and a `near_cut = true` material specialization to
 /// every mesh under a `NearCutRoot` but the weapons it lists, a mesh spawned
 /// there later too (a new suit of armour), and takes the bit and original
@@ -40,7 +49,8 @@ fn near_cut_tags(
         (
             Option<&mut MeshTag>,
             Option<&mut MeshMaterial3d<OdysseyMaterial>>,
-            Option<&mut NearCutMesh>,
+            Has<NearCutMesh>,
+            Option<&mut Swapped>,
         ),
         With<Mesh3d>,
     >,
@@ -65,7 +75,7 @@ fn near_cut_tags(
             if kept.contains(&entity) {
                 continue;
             }
-            let Ok((tag, mat, existing)) = meshes.get_mut(entity) else {
+            let Ok((tag, mat, cut, existing)) = meshes.get_mut(entity) else {
                 continue;
             };
             under.insert(entity);
@@ -100,24 +110,19 @@ fn near_cut_tags(
                     swapped = Some((original, clone_handle.id()));
                 }
             }
+            if !cut {
+                commands.entity(entity).try_insert(NearCutMesh);
+            }
             match (existing, swapped) {
-                (Some(mut mark), Some((original, cloned))) => {
-                    mark.original = Some(original.untyped());
-                    mark.cloned = Some(cloned.untyped());
+                (Some(mut swap), Some((original, cloned))) => {
+                    *swap = Swapped { original, cloned };
                 }
                 (None, Some((original, cloned))) => {
-                    commands.entity(entity).try_insert(NearCutMesh {
-                        original: Some(original.untyped()),
-                        cloned: Some(cloned.untyped()),
-                    });
+                    commands
+                        .entity(entity)
+                        .try_insert(Swapped { original, cloned });
                 }
-                (None, None) => {
-                    commands.entity(entity).try_insert(NearCutMesh {
-                        original: None,
-                        cloned: None,
-                    });
-                }
-                (Some(_), None) => {}
+                (_, None) => {}
             }
         }
     }
@@ -125,7 +130,7 @@ fn near_cut_tags(
         if under.contains(&entity) {
             continue;
         }
-        if let Ok((tag, mat, existing)) = meshes.get_mut(entity) {
+        if let Ok((tag, mat, _, existing)) = meshes.get_mut(entity) {
             if let Some(mut tag) = tag
                 && tag.value & NEAR_CUT_TAG != 0
             {
@@ -135,14 +140,15 @@ fn near_cut_tags(
                     tag.value &= !NEAR_CUT_TAG;
                 }
             }
-            if let (Some(mut mat), Some(mark)) = (mat, existing)
-                && let (Some(original), Some(cloned)) = (&mark.original, mark.cloned)
-                && mat.0.id().untyped() == cloned
+            if let (Some(mut mat), Some(swap)) = (mat, existing)
+                && mat.0.id() == swap.cloned
             {
-                mat.0 = original.clone().typed::<OdysseyMaterial>();
+                mat.0 = swap.original.clone();
             }
         }
-        commands.entity(entity).try_remove::<NearCutMesh>();
+        commands
+            .entity(entity)
+            .try_remove::<(NearCutMesh, Swapped)>();
     }
     if roots.is_empty() {
         cut_materials.clear();
