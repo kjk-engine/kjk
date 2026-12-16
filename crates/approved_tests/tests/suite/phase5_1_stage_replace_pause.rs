@@ -747,6 +747,9 @@ impl Pair {
             games: Vec::new(),
             name: name.into(),
             reconnect: None,
+            player: name.bytes().fold(1u64, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(u64::from(b))
+            }),
             client_mods: net::handshake::ClientModsSummary::default(),
         };
         let link = LinkConfig::default();

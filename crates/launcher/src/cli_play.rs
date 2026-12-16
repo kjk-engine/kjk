@@ -566,6 +566,7 @@ pub(crate) fn run(
         profile,
         bake,
         combat_modes: crate::builtin_combat_modes(),
+        pcs: None,
     };
     runtime::open_screens(installs::game_of_module_for(
         &discover(),

@@ -90,6 +90,11 @@ pub struct Hosted {
     /// paused sim when an inventory `Action::UseItem` arrives while `items.combat`
     /// is replaced.
     items_combat_active: bool,
+    /// The game's player portraits, which a guest's new character is checked
+    /// against before the world gets it (`co_pcs::check`).
+    portraits: Option<session::portraits::Portraits>,
+    /// The host's own orders (`Action::Host`), for the next tick it steps.
+    orders: Vec<Action>,
 }
 
 /// The break as the last snapshot has it, for the host's commands
@@ -115,6 +120,21 @@ impl Break {
 }
 
 impl Hosted {
+    fn new(server: Server, host_end: Loopback) -> Hosted {
+        Hosted {
+            server,
+            host_end,
+            waiting: VecDeque::new(),
+            after_break: Vec::new(),
+            pause_actions: Vec::new(),
+            items_combat_switchable: Vec::new(),
+            items_combat_always: false,
+            items_combat_active: false,
+            portraits: None,
+            orders: Vec::new(),
+        }
+    }
+
     fn items_combat_active(&self, break_: &Break) -> bool {
         self.items_combat_always
             || self
@@ -132,6 +152,20 @@ impl Hosted {
             Action::Mod { mod_index, tag, .. } => self.pause_actions.contains(&(*mod_index, *tag)),
             Action::UseItem { .. } => items_combat,
             _ => sim::party::passes_break(seat, action),
+        }
+    }
+
+    /// Why the host refuses `action` before the world sees it: a new
+    /// character whose portrait or body the game's tables do not allow,
+    /// or any new character when the portrait table did not read, as the
+    /// lobby's plan refuses it (`co_pcs::Plan::apply`).
+    fn refusal(&self, action: &Action) -> Option<&'static str> {
+        let Action::CreateCharacter { creation } = action else {
+            return None;
+        };
+        match &self.portraits {
+            Some(portraits) => crate::co_pcs::check(portraits, creation).err(),
+            None => Some(crate::co_pcs::NO_PORTRAITS),
         }
     }
     /// Moves what the server has to send; whether it had any.
@@ -172,6 +206,11 @@ impl Hosted {
         let items_combat = self.items_combat_active(break_);
         self.items_combat_active = items_combat;
         let mut input = self.server.commands_for(tick);
+        // The host's orders go in first and never wait for a break: they
+        // say who sits where, which a break does not stop.
+        for order in std::mem::take(&mut self.orders) {
+            input.act(Seat(0), order);
+        }
         let mut actions = std::mem::take(&mut self.after_break);
         actions.extend(self.server.actions());
         // The tick ends the break when the sim's own rule would end it with
@@ -179,7 +218,13 @@ impl Hosted {
         let ends = break_.paused_by.is_none()
             || sim::party::take_calls(break_.paused_by, &actions).is_none();
         for (seat, action) in actions {
+            if let Some(why) = self.refusal(&action) {
+                self.server.notice(seat, why);
+                continue;
+            }
+            let host_order = matches!(action, Action::Host(_));
             if ends
+                || host_order
                 || action == Action::Resume
                 || self.passes_break_with(seat, &action, items_combat)
             {
@@ -252,6 +297,9 @@ pub struct Solo {
     /// the world resumed without a player still loading.
     feel: Feel,
     late_resumes: u64,
+    /// A player joined, left or moved seat since the host last seated the
+    /// players in its world (`take_seats_changed`).
+    seats_changed: bool,
     /// What the host told this player of its actions, not yet shown.
     notices: Vec<String>,
     screens: Vec<sim::notice::Screen>,
@@ -334,16 +382,7 @@ impl OpenNet {
         let steam = socket.inner().steam_id();
         let relay_code = socket.inner().relay_code().map(str::to_string);
         let relay_room_alive = socket.inner().relay_room_alive();
-        let hosted = Arc::new(Mutex::new(Hosted {
-            server,
-            host_end,
-            waiting: VecDeque::new(),
-            after_break: Vec::new(),
-            pause_actions: Vec::new(),
-            items_combat_switchable: Vec::new(),
-            items_combat_always: false,
-            items_combat_active: false,
-        }));
+        let hosted = Arc::new(Mutex::new(Hosted::new(server, host_end)));
         let net = NetThread::spawn(socket, hosted.clone(), clock())
             .map_err(|error| format!("the net thread: {error}"))?;
         Ok(OpenNet {
@@ -483,6 +522,7 @@ pub fn credentials_with_rules_and_client_mods(
         name: name.to_string(),
         reconnect: None,
         client_mods: ClientModsSummary::from_ids(client_mods),
+        player: crate::co_pcs::own_secret(),
     }
 }
 
@@ -650,14 +690,11 @@ impl Solo {
                     (socket.as_ref()).and_then(|socket| socket.inner().udp_end()?.address());
                 let recv_buffer = (socket.as_ref()).and_then(|socket| socket.inner().recv_buffer());
                 let hosted = Arc::new(Mutex::new(Hosted {
-                    server,
-                    host_end,
-                    waiting: VecDeque::new(),
-                    after_break: Vec::new(),
                     pause_actions,
                     items_combat_switchable,
                     items_combat_always,
                     items_combat_active: initial_items_combat,
+                    ..Hosted::new(server, host_end)
                 }));
                 let net = socket
                     .map(|socket| NetThread::spawn(socket, hosted.clone(), clock()))
@@ -718,6 +755,7 @@ impl Solo {
             players: BTreeMap::new(),
             feel: Feel::default(),
             late_resumes: 0,
+            seats_changed: false,
             notices: Vec::new(),
             screens: Vec::new(),
             sounds: Vec::new(),
@@ -798,6 +836,13 @@ impl Solo {
                         {
                             bevy::log::info!(target: "net", ?from, ?to, "the host plays the main character");
                             reseat_to = Some(to);
+                            self.seats_changed = true;
+                        }
+                        event @ (ServerEvent::Joined { .. }
+                        | ServerEvent::Left { .. }
+                        | ServerEvent::Moved { .. }) => {
+                            bevy::log::info!(target: "net", "{event:?}");
+                            self.seats_changed = true;
                         }
                         ServerEvent::Resumed { tick, late } if !late.is_empty() => {
                             self.late_resumes += 1;
@@ -1099,6 +1144,39 @@ impl Solo {
     /// Whether a client occupies `seat` (the rest are the host's to drive).
     pub fn occupied(&self, seat: Seat) -> bool {
         lock(&self.hosted).server.occupied(seat)
+    }
+
+    /// Whether a player joined, left or moved seat since this was last
+    /// asked: the host then seats the players in its world again
+    /// (`co_pcs::reseat`).
+    pub(crate) fn take_seats_changed(&mut self) -> bool {
+        std::mem::take(&mut self.seats_changed)
+    }
+
+    /// The host gives `order` (`Action::Host`) in the next tick it steps,
+    /// from the first seat, so the world and a recording of it both take
+    /// it there.
+    pub(crate) fn order(&mut self, order: Action) {
+        lock(&self.hosted).orders.push(order);
+    }
+
+    /// Whether an order of the host's has not been stepped yet: queued,
+    /// or put back with the actions of a tick that was not stepped.
+    pub(crate) fn orders_pending(&self) -> bool {
+        let hosted = lock(&self.hosted);
+        !hosted.orders.is_empty()
+            || (hosted.server.waiting().iter()).any(|(_, action)| matches!(action, Action::Host(_)))
+    }
+
+    /// The players in their seats now (`net::session::Server::players`).
+    pub(crate) fn players(&self) -> Vec<crate::co_pcs::Seated> {
+        crate::co_pcs::seated(lock(&self.hosted).server.players())
+    }
+
+    /// The game's player portraits, which every new character a guest
+    /// sends is checked against (`co_pcs::check`).
+    pub(crate) fn set_portraits(&self, portraits: Option<session::portraits::Portraits>) {
+        lock(&self.hosted).portraits = portraits;
     }
 
     /// The host stepped `snapshot` with `input`: the server keeps it, and

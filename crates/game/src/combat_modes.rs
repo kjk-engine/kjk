@@ -2036,6 +2036,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                     pc: script_ncs::vm::ObjectId(2),
                     asker: script_ncs::vm::ObjectId(2),
                     partner: script_ncs::vm::ObjectId::INVALID,
+                    initiator: script_ncs::vm::ObjectId(2),
                     entry: 0,
                     speaker: script_ncs::vm::ObjectId(1),
                     replies: Vec::new(),

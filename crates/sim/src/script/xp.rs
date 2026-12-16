@@ -113,7 +113,8 @@ impl Experience {
         let (general, per_npc) = self.percent.unwrap_or((100, 0));
         let mut xp = base * general as f32 / 100.0;
         if per_npc > 0 {
-            xp *= per_npc as f32 / 100.0 * members as f32 + 1.0;
+            let scaled_members = members.min(3);
+            xp *= per_npc as f32 / 100.0 * scaled_members as f32 + 1.0;
         }
         xp.ceil() as i32
     }

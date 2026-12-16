@@ -242,6 +242,8 @@ fn run_cast_global(
         held: false,
         combat_ai_replaced: false,
         has_nav_links: false,
+        multi_pc: false,
+        co_pcs: &[],
     };
     let mut state = State::default();
     let mut report = Report::default();

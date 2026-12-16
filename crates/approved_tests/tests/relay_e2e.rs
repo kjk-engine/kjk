@@ -346,6 +346,7 @@ fn run_handshake_and_exchange(
         games: Vec::new(),
         name: "player".into(),
         reconnect: None,
+        player: 0,
         client_mods: handshake::ClientModsSummary::default(),
     };
     let mut server = handshake::Server::new([0x5Au8; 32], None);

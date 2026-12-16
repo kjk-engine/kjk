@@ -56,6 +56,21 @@ impl super::engine::Engine<'_> {
             self.report
                 .line(format!("#{} takes up class {class} ({career:?})", who.0));
             self.state.careers.insert(who.0, career);
+            if self.mirrors_to_guests(who) {
+                if !self.state.pc_jedi_unlocked {
+                    self.state.pc_jedi_unlocked = true;
+                } else {
+                    self.state.pc_prestige_unlocked = true;
+                }
+                self.out.changes.push(Change::PcTierUnlock);
+                if !tsl && !self.state.pc_saber_mirrored {
+                    self.state.pc_saber_mirrored = true;
+                    self.out.changes.push(Change::MirrorPcGear {
+                        saber: true,
+                        robe: false,
+                    });
+                }
+            }
             let holder = super::xp::holder(self.view, self.state, who);
             let needed = classes.next(sheet.level).unwrap_or(0) - self.state.xp(holder);
             if needed > 0 {

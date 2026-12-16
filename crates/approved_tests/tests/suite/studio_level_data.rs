@@ -1232,6 +1232,7 @@ assets = true
                 }],
                 name: tag.into(),
                 reconnect: None,
+                player: 0,
                 client_mods: ClientModsSummary::default(),
             }
         };
@@ -1329,6 +1330,7 @@ assets = true
                     }],
                     name: peer.into(),
                     reconnect: None,
+                    player: 0,
                     client_mods: ClientModsSummary::default(),
                 }
             };
@@ -2494,6 +2496,7 @@ assets = true
             profile: Some(loaded),
             bake: None,
             combat_modes: sim::CombatModeRegistry::new(),
+            pcs: None,
         };
         let err = match kjk_game::play::load(&discovery, &options) {
             Ok(_) => {

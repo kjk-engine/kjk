@@ -1457,6 +1457,74 @@ pub fn quiet_probes() -> sim::probe::Checks {
         (name, if coming == want { Ok(detail) } else { Err(detail) })
     })
     .chain(nearer_probes())
+    .chain(charge_probes())
+    .chain(mover_probes())
+    .collect()
+}
+
+/// In co-op, a heal, a power, equipping and using an item leave the body
+/// where it stands. They keep the seat of the walk before them, so a
+/// `disarm` after them goes to the guest beside the mine
+/// (`TurnTracker::finish_goal`). A new walk takes the seat that did it.
+fn mover_probes() -> sim::probe::Checks {
+    let walk = Goal::To(Target::Place([0.0, 0.0]));
+    [
+        ("mover_kept_across_a_heal", Goal::Heal(8), Seat(2)),
+        ("mover_kept_across_a_power", Goal::Cast(8), Seat(2)),
+        ("mover_kept_across_an_equip", Goal::Equip(None), Seat(2)),
+        ("mover_kept_across_an_item", Goal::UseItem(String::new()), Seat(2)),
+        ("mover_taken_by_a_new_walk", walk.clone(), Seat(0)),
+    ]
+    .into_iter()
+    .map(|(name, between, want)| {
+        let mut turns = super::coop::TurnTracker::new(4);
+        turns.switch_to(Seat(2));
+        turns.finish_goal(&walk, true);
+        turns.switch_to(Seat(0));
+        turns.finish_goal(&between, true);
+        let mover = turns.last_mover();
+        let detail = format!("the last mover {mover:?}");
+        (name, if mover == Some(want) { Ok(detail) } else { Err(detail) })
+    })
+    .collect()
+}
+
+/// A fight in multi-PC co-op keeps as a foe a hostile creature with an attack
+/// on a party body queued (`charging`). A creature attacking someone else, a
+/// passive attack, a creature that is not hostile, and a plot creature are
+/// not taken.
+fn charge_probes() -> sim::probe::Checks {
+    use sim::script::actions::{Action, Queued};
+    let creature = |hostile: bool, plot: bool| Creature {
+        id: sim::SimId(7),
+        index: 7,
+        at: [0.0; 3],
+        hostile,
+        plot,
+        target: None,
+    };
+    let attack = |target: u32, passive: bool| {
+        BTreeMap::from([(
+            7,
+            vec![Queued {
+                action: Action::Attack { target: ObjectId(target), passive },
+                started_ms: None,
+            }],
+        )])
+    };
+    [
+        ("fight_takes_a_charger", creature(true, false), attack(1, false), true),
+        ("fight_skips_an_attack_on_others", creature(true, false), attack(9, false), false),
+        ("fight_skips_a_passive_attack", creature(true, false), attack(1, true), false),
+        ("fight_skips_a_friendly_charger", creature(false, false), attack(1, false), false),
+        ("fight_skips_a_plot_charger", creature(true, true), attack(1, false), false),
+    ]
+    .into_iter()
+    .map(|(name, creature, actions, want)| {
+        let taken = !charging(&[creature], &actions, &[0, 1]).is_empty();
+        let detail = format!("a charger taken {taken}");
+        (name, if taken == want { Ok(detail) } else { Err(detail) })
+    })
     .collect()
 }
 

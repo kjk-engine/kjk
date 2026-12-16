@@ -1,0 +1,10 @@
+sim = "multi-PC co-op: the guests' own characters in a roster bound to players by id, the story hiding them only for SwitchPlayerCharacter and minigames, shared alignment, second-class picks, conversations a guest's character starts, the host's seat orders carried in the ticks, and a formal duel sparing every effect a guest's character applies to the duelist"
+
+[formats]
+snapshot = "a snapshot carries whether the session is a multi-PC one (`Snapshot::multi_pc`, the save's own flag, never guessed from the roster), the guests' characters (`pc_roster`, a `PcEntry` per slot: player id, name, seat, what it does, hidden, second classes left; no two bound to one seat and no two of one player) and which player sits in which seat (`seat_players`), and each conversation carries `Conversation::initiator`. A player id is a hash of the secret or Steam ID the player's game proved (`PlayerId::of_install`, `PlayerId::of_steam`)."
+save = "a save's script state carries `pc_jedi_unlocked`, `pc_prestige_unlocked`, `pc_saber_mirrored`, `pc_robe_mirrored`, and `Conversation::initiator`."
+replay = "actions include `CreateCharacter`, `ClaimPc`, `PickMulticlass`, and `WarpToLeader` (codes 76 to 79), and the host's orders (`Action::Host`, code 80: `HostOrder::SeatPlayer`, which seats a player in the ticks so a recording replays it)."
+
+[migrations]
+snapshot = "old snapshots are of no multi-PC session: `multi_pc` false, an empty `pc_roster` and `seat_players`, and `Conversation::initiator` the listener"
+save = "old saves read `pc_jedi_unlocked`, `pc_prestige_unlocked`, `pc_saber_mirrored`, `pc_robe_mirrored` as `false` and `Conversation::initiator` as `listener`"
