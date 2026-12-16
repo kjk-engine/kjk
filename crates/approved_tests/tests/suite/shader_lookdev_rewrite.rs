@@ -3,9 +3,10 @@
 //! text rewriter: each gives it a small piece of WESL and checks the text it
 //! gives back, or the reason it refuses. They moved here from the rewrite's
 //! own file when it left the copied `bevy_shader`, since a test of a crate
-//! in `crates/` lives only in this crate. The last three run the rewrite
+//! in `crates/` lives only in this crate. Three of them run the rewrite
 //! behind the copied shader cache's hook, as the game sets it, and check
-//! which pipelines an edit queues.
+//! which pipelines an edit queues. The last two check that an edit after a
+//! save that does not parse is compared with the last save that parsed.
 //!
 //! Proposed 2026-12-16, awaiting approval. The maintainer may approve each
 //! test, or ask for the rewrite to be tested another way.
@@ -13,8 +14,8 @@
 use bevy_asset::{AssetId, uuid::Uuid};
 use bevy_shader::{Shader, ShaderCache, ShaderCacheSource, ShaderDefVal, SourceHook};
 use shader_lookdev::{
-    Feature, Features, GlobalDeclarationNode, Lookdev, ModulePath, NumberTable, Rewriter,
-    SoftSwitch, numbers_of, soften, without_comments,
+    Edited, Edits, Feature, Features, GlobalDeclarationNode, Lookdev, ModulePath, NumberTable,
+    Rewriter, SoftSwitch, numbers_of, soften, without_comments,
 };
 use std::sync::Arc;
 use wesl::syntax::TranslationUnit;
@@ -557,4 +558,70 @@ fn two_apps_keep_their_armed_functions_apart() {
         queued(second.set_shader(main, Shader::from_wesl(again, path))),
         vec![0]
     );
+}
+
+/// The numbers of an armed function in the table, as the last edit left them.
+fn table_numbers(rewriter: &Rewriter, module: &str, function: &str) -> Vec<f32> {
+    let (at, len) = rewriter.place(module, function).expect("an armed function");
+    let values = rewriter.take_table().expect("a table that changed");
+    values[at..at + len].to_vec()
+}
+
+const EDGE: &str = "fn edge(x: f32) -> f32 {\n    return x * 0.25;\n}\n";
+
+/// `edge` armed by a first edit of its number, from 0.25 to 0.5.
+fn armed_edge(module: &str) -> (Rewriter, Edits) {
+    let rewriter = numbered();
+    let mut edits = Edits::default();
+    let armed = EDGE.replace("0.25", "0.5");
+    assert_eq!(
+        edits.edited(&rewriter, module, "edge.wesl", EDGE, &armed),
+        vec![Edited::Armed {
+            function: "edge#0".into(),
+            count: 1
+        }]
+    );
+    let broken = EDGE.replace("x * 0.25;", "x * 0.5 +;");
+    assert!(
+        numbers_of(&broken).is_none(),
+        "the broken save does not parse"
+    );
+    assert_eq!(
+        edits.edited(&rewriter, module, "edge.wesl", &armed, &broken),
+        vec![],
+        "a save that does not parse changes nothing"
+    );
+    (rewriter, edits)
+}
+
+#[test]
+fn a_number_edit_after_a_save_that_does_not_parse_is_written() {
+    let module = "kjk::numbers_broken_write";
+    let (rewriter, mut edits) = armed_edge(module);
+    let broken = EDGE.replace("x * 0.25;", "x * 0.5 +;");
+    let fixed = EDGE.replace("0.25", "0.75");
+    assert_eq!(
+        edits.edited(&rewriter, module, "edge.wesl", &broken, &fixed),
+        vec![Edited::Written {
+            function: "edge#0".into()
+        }],
+        "the fixed save is compared with the last save that parsed"
+    );
+    assert_eq!(table_numbers(&rewriter, module, "edge#0"), vec![0.75]);
+}
+
+#[test]
+fn a_number_added_after_a_save_that_does_not_parse_arms_the_function_again() {
+    let module = "kjk::numbers_broken_added";
+    let (rewriter, mut edits) = armed_edge(module);
+    let broken = EDGE.replace("x * 0.25;", "x * 0.5 +;");
+    let fixed = EDGE.replace("x * 0.25;", "x * 0.75 + 0.1;");
+    assert_eq!(
+        edits.edited(&rewriter, module, "edge.wesl", &broken, &fixed),
+        vec![Edited::ArmedAgain {
+            function: "edge#0".into()
+        }],
+        "its code changed, so it is armed again with its two numbers"
+    );
+    assert_eq!(table_numbers(&rewriter, module, "edge#0"), vec![0.75, 0.1]);
 }
