@@ -21,7 +21,6 @@
 use std::num::NonZero;
 use std::sync::OnceLock;
 
-use bevy::asset::uuid_handle;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -40,7 +39,6 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::{RenderApp, RenderStartup};
 use kjk_game::passes::RtGiEnabled;
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::ray_structures::RayStructures;
 use kjk_game::lifecycle_view::SceneCamera;
@@ -50,7 +48,7 @@ use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
 use kjk_game::scene::{SceneContent, SceneLights};
 
-const SHADER: Handle<Shader> = uuid_handle!("9f4c2a18-7d3e-4b02-9a61-3e8d7f5b2c19");
+const SHADER: Handle<Shader> = crate::shaders::RT_GI.handle();
 
 pub const DDGI_NEAR_DIM_X: u32 = 16;
 pub const DDGI_NEAR_DIM_Y: u32 = 8;
@@ -216,7 +214,7 @@ impl Plugin for RtGiPlugin {
         if !kjk_game::render_options::available() {
             return;
         }
-        load_internal_asset!(app, SHADER, "rt_gi.wesl", kjk_game::shader_checks::wesl);
+        crate::shaders::RT_GI.load(app);
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

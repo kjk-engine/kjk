@@ -110,7 +110,6 @@ use bevy::render::renderer::{
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use bevy::render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::material::OdysseyMaterial;
 use crate::skin_once::{self, SkinOnce};
@@ -121,7 +120,7 @@ use kjk_game::shadows::{
 };
 use kjk_game::surface::Surface;
 
-const SHADER: Handle<Shader> = uuid_handle!("6d2f8a41-c3b7-4e95-a0d1-58e7b9f2c346");
+const SHADER: Handle<Shader> = crate::shaders::SHADOW_TILES.handle();
 
 /// The tiles' atlas, which every Odyssey material reads.
 pub const ATLAS: Handle<Image> = uuid_handle!("e4a19c73-2b85-4f0d-9c6e-17d3a8b5f902");
@@ -627,12 +626,7 @@ pub struct ShadowTilesPlugin;
 
 impl Plugin for ShadowTilesPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(
-            app,
-            SHADER,
-            "shadow_tiles.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::SHADOW_TILES.load(app);
         skin_once::build(app);
         let cfg = ShadowAtlasConfig::from_env();
         let _ = app

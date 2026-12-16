@@ -25,7 +25,6 @@
 //!   colour is added, and what is behind is dimmed by the filter's alpha.
 
 use asset_odyssey::texture::{Blending, TextureIr};
-use bevy::asset::uuid_handle;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{DynamicSkinnedMeshBounds, NoAutoAabb, NoFrustumCulling};
 use bevy::mesh::MeshVertexBufferLayoutRef;
@@ -38,13 +37,12 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::material::{self, OdysseyMaterial};
 use kjk_game::scene;
 use kjk_game::surface::Surface;
 
-pub(crate) const SHADER: Handle<Shader> = uuid_handle!("8b2f4c61-0d7e-4a39-b5c8-1e6f3a9d7b24");
+pub(crate) const SHADER: Handle<Shader> = crate::shaders::GLOW_SHELL.handle();
 
 /// How far a glow's shell stands out of its mesh (metres): the game's
 /// vertex program's `program.env[12].x`.
@@ -54,12 +52,7 @@ pub struct GlowShellPlugin;
 
 impl Plugin for GlowShellPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(
-            app,
-            SHADER,
-            "glow_shell.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::GLOW_SHELL.load(app);
         app.add_plugins(MaterialPlugin::<GlowMaterial>::default());
     }
 }

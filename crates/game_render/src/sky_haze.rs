@@ -29,7 +29,6 @@
 
 use std::collections::HashMap;
 
-use bevy::asset::uuid_handle;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
@@ -55,13 +54,12 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery
 use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderSystems};
-use kjk_game::shader_checks::load_internal_asset;
 
 use kjk_game::passes::{VolumetricsEnabled, VolumetricsPass};
 use kjk_game::rolloff::LightingMode;
 use kjk_game::scene::SceneContent;
 
-const SHADER: Handle<Shader> = uuid_handle!("b3a1f6d2-4c8e-4e07-9a52-7d1e0c6f2b84");
+const SHADER: Handle<Shader> = crate::shaders::SKY_HAZE.handle();
 
 /// How many pixels one texel of the small image covers, each way.
 const STEP: u32 = 8;
@@ -117,7 +115,7 @@ pub struct SkyHazePlugin;
 
 impl Plugin for SkyHazePlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "sky_haze.wesl", kjk_game::shader_checks::wesl);
+        crate::shaders::SKY_HAZE.load(app);
         app.init_resource::<SkyHazeArea>()
             .init_resource::<SkyHazeFrame>()
             .add_plugins(ExtractResourcePlugin::<SkyHazeFrame>::default())

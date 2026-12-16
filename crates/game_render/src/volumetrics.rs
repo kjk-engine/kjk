@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use bevy::asset::uuid_handle;
 use bevy::camera::{Hdr, MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
@@ -37,7 +36,6 @@ use bevy::render::view::{
 };
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::fitted_lights::GridLight;
 use crate::ray_structures::RayStructures;
@@ -50,7 +48,7 @@ use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::LightingMode;
 use kjk_game::scene::{BladeLights, SceneContent, SceneLights};
 
-const SHADER: Handle<Shader> = uuid_handle!("8c3f1d90-4a2b-4e78-9d12-6f0e3a5b8c74");
+const SHADER: Handle<Shader> = crate::shaders::VOLUMETRICS.handle();
 const MAX_LIGHTS: usize = 32;
 const MAX_DIST: f32 = 36.0;
 const LOCAL_DENSITY: f32 = 0.0065;
@@ -107,12 +105,7 @@ pub struct VolumetricsPlugin;
 
 impl Plugin for VolumetricsPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(
-            app,
-            SHADER,
-            "volumetrics.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::VOLUMETRICS.load(app);
         app.init_resource::<FittedVolumeLights>()
             .init_resource::<VolumetricState>()
             .add_plugins((

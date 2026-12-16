@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::num::NonZero;
 use std::sync::OnceLock;
 
-use bevy::asset::uuid_handle;
 use bevy::camera::{Hdr, MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
@@ -47,7 +46,6 @@ use bevy::render::view::{
 };
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::ray_structures::RayStructures;
 use crate::rt_gi::RtGiResources;
@@ -61,7 +59,7 @@ use kjk_game::prepasses::{
 use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::LightingMode;
 
-const SHADER: Handle<Shader> = uuid_handle!("3f8a1e62-7c4d-4b90-8a53-1d2e7c9f4b01");
+const SHADER: Handle<Shader> = crate::shaders::SSR.handle();
 
 #[derive(Clone, Copy, ShaderType)]
 struct SsrParams {
@@ -101,7 +99,7 @@ pub struct SsrPlugin;
 
 impl Plugin for SsrPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "ssr.wesl", kjk_game::shader_checks::wesl);
+        crate::shaders::SSR.load(app);
         app.add_plugins(ExtractComponentPlugin::<SsrEnabled>::default())
             .add_systems(
                 Last,

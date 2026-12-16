@@ -44,6 +44,10 @@ tracing-chrome.workspace = true
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"], optional = true }
 
+# The main shader's modules, which `build.rs` writes as the hub's shaders.
+[build-dependencies]
+main_shader.workspace = true
+
 [features]
 probes = ["game/probes"]
 disk-shaders = ["game/disk-shaders", "dep:shader_lookdev"]

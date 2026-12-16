@@ -44,7 +44,6 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::shader::{ShaderDefVal, ShaderRef};
-use kjk_game::shader_checks::load_internal_asset;
 
 #[cfg(feature = "probes")]
 use asset_odyssey::texture::TextureFacts;
@@ -281,24 +280,20 @@ pub fn upload_animated(mut animated: ResMut<Animated>, mut buffers: ResMut<Asset
     }
 }
 
-pub(crate) const SHADER: Handle<Shader> = uuid_handle!("5d0f3b8e-3f7c-4d8e-9a51-0b7c2e61d4a3");
-const PREPASS_SHADER: Handle<Shader> = uuid_handle!("e2a7c5d1-0b84-4f3e-9c26-7d1f8a3b5e90");
-const DANGLY_SHADER: Handle<Shader> = uuid_handle!("41c8e6b2-9d37-4a05-b8f1-6e2a0c7d93b4");
-const CLOTH_SHADER: Handle<Shader> = uuid_handle!("24c5c236-8992-4e3c-81e6-6c38b1cd624b");
+pub(crate) const SHADER: Handle<Shader> = crate::shaders::ODYSSEY.handle();
+const PREPASS_SHADER: Handle<Shader> = crate::shaders::ODYSSEY_PREPASS.handle();
+const DANGLY_SHADER: Handle<Shader> = crate::shaders::DANGLY.handle();
+const CLOTH_SHADER: Handle<Shader> = crate::shaders::CLOTH.handle();
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
-const NOWHERE_SHADER: Handle<Shader> = uuid_handle!("d93a0f57-2b6e-4c18-a7d4-85e1b3c6f209");
-const NOWHERE_FRAGMENT_SHADER: Handle<Shader> =
-    uuid_handle!("e47b2c91-6f3a-4d8e-b1c5-9a2d7e4f8013");
+const NOWHERE_SHADER: Handle<Shader> = crate::shaders::NOWHERE.handle();
+const NOWHERE_FRAGMENT_SHADER: Handle<Shader> = crate::shaders::NOWHERE_FRAGMENT.handle();
 /// An emitter's particles' vertex stage: their places, texture coordinates
 /// and colours read from its own list (`OdysseyMaterial::particles`).
-pub(crate) const PARTICLES_SHADER: Handle<Shader> =
-    uuid_handle!("a4d81f37-6c2e-4b95-8f03-1e7b9c5d2a68");
+pub(crate) const PARTICLES_SHADER: Handle<Shader> = crate::shaders::PARTICLES.handle();
 /// It has a handle of its own so that Effects Quality does not take these
 /// quads for particles.
 const LISTED_QUADS_SHADER: Handle<Shader> = uuid_handle!("5b0e3f92-7a41-4c6d-9e18-c2d4a7f60b35");
-/// `kjk::lighting`, the flash and the fog this material and the grass share.
-const LIGHTING: Handle<Shader> = uuid_handle!("c3a7e215-8d4b-4f6e-b0d2-5e91f7a4c836");
 
 /// Where a motion proxy (`motion_proxy`) writes depth and motion: where the
 /// surface it stands for is this opaque or more. Its surface blends by its
@@ -463,63 +458,26 @@ impl Plugin for OdysseyMaterialPlugin {
         );
         #[cfg(feature = "disk-shaders")]
         crate::lookdev::install(app);
-        load_internal_asset!(
-            app,
-            LIGHTING,
-            "lighting.wesl",
-            kjk_game::shader_checks::wesl
-        );
-        load_internal_asset!(app, SHADER, "odyssey.wesl", kjk_game::shader_checks::wesl);
+        crate::shaders::LIGHTING.load(app);
+        crate::shaders::ODYSSEY.load(app);
         #[cfg(feature = "disk-shaders")]
         crate::lookdev::set_root_defs(app);
-        kjk_game::shader_checks::load_odyssey_modules(app);
-        load_internal_asset!(
-            app,
-            PARTICLES_SHADER,
-            "particles.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        for module in crate::shaders::MAIN_MODULES {
+            module.load(app);
+        }
+        crate::shaders::PARTICLES.load(app);
         // The same source under a second name. A shader registered under
         // the first name would replace the particles' own.
-        let listed_quads = kjk_game::shader_checks::wesl_from(
-            kjk_game::shader_checks::shader_source!("particles.wesl"),
-            "particles.wesl",
-            "particles_listed_quads.wesl",
-        );
+        let listed_quads = crate::shaders::PARTICLES.shader_as("particles_listed_quads.wesl");
         let _ = app
             .world_mut()
             .resource_mut::<Assets<Shader>>()
             .insert(&LISTED_QUADS_SHADER, listed_quads);
-        load_internal_asset!(
-            app,
-            PREPASS_SHADER,
-            "odyssey_prepass.wesl",
-            kjk_game::shader_checks::wesl
-        );
-        load_internal_asset!(
-            app,
-            DANGLY_SHADER,
-            "dangly.wesl",
-            kjk_game::shader_checks::wesl
-        );
-        load_internal_asset!(
-            app,
-            CLOTH_SHADER,
-            "cloth.wesl",
-            kjk_game::shader_checks::wesl
-        );
-        load_internal_asset!(
-            app,
-            NOWHERE_SHADER,
-            "nowhere.wesl",
-            kjk_game::shader_checks::wesl
-        );
-        load_internal_asset!(
-            app,
-            NOWHERE_FRAGMENT_SHADER,
-            "nowhere_fragment.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::ODYSSEY_PREPASS.load(app);
+        crate::shaders::DANGLY.load(app);
+        crate::shaders::CLOTH.load(app);
+        crate::shaders::NOWHERE.load(app);
+        crate::shaders::NOWHERE_FRAGMENT.load(app);
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()

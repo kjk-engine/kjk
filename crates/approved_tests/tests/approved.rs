@@ -14024,28 +14024,46 @@ fn saber_combat_overhaul() {
     );
 }
 
-/// Every `.wesl` file of the game is listed in `shader_checks::SHADERS`, so
-/// the shader bounds probes (`kjk sim probes`, "shader bounds") read it and
-/// its buffer reads can be listed in `CLAMPED`. The weather and fog shaders
-/// were once left out.
+/// Every `.wesl` file of the game is listed in `shader_checks::SHADERS`, and
+/// every `.wesl` file of the rendering hub is a `system_shader!` of
+/// `game_render::shaders` or a module of the main shader
+/// (`main_shader::MODULES`), so the shader bounds probes (`kjk sim probes`,
+/// "shader bounds" and "system shaders") read it and its buffer reads can be
+/// listed as clamped. The weather and fog shaders were once left out.
 ///
-/// Proposed 2026-12-13, awaiting approval.
+/// Proposed 2026-12-13, awaiting approval. The rendering hub's folder was
+/// added on 2026-12-16, when its shaders left the game crate.
 #[test]
 fn every_shader_listed_for_the_bounds_checks() {
     approved_tests::init_stage_plugins();
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../game/src");
-    let checks = std::fs::read_to_string(src.join("shader_checks.rs")).expect("shader_checks.rs");
-    let mut missing: Vec<String> = std::fs::read_dir(&src)
-        .expect("the game's sources")
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".wesl"))
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let shaders_in = |dir: &str| -> Vec<String> {
+        std::fs::read_dir(crates.join(dir))
+            .expect("a crate's sources")
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".wesl"))
+            .collect()
+    };
+    let checks = std::fs::read_to_string(crates.join("game/src/shader_checks.rs"))
+        .expect("shader_checks.rs");
+    // Without white space, as rustfmt may break a `system_shader!` call.
+    let hub: String = std::fs::read_to_string(crates.join("game_render/src/shaders.rs"))
+        .expect("game_render's shaders.rs")
+        .split_whitespace()
+        .collect();
+    let mut missing: Vec<String> = shaders_in("game/src")
+        .into_iter()
         .filter(|name| !checks.contains(&format!("include_str!(\"{name}\")")))
+        .chain(shaders_in("game_render/src").into_iter().filter(|name| {
+            !hub.contains(&format!("system_shader!(checked_by_build_script\"{name}\""))
+                && !main_shader::MODULES.contains(&name.as_str())
+        }))
         .collect();
     missing.sort();
     assert!(
         missing.is_empty(),
-        "not in shader_checks::SHADERS: {missing:?}"
+        "not in shader_checks::SHADERS or game_render::shaders: {missing:?}"
     );
 }
 

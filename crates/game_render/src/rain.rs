@@ -24,12 +24,8 @@ use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
-use kjk_game::shader_checks::load_internal_asset;
 
 use kjk_game::viewer::LoadedScene;
-
-const SHADER: Handle<Shader> = uuid_handle!("5e3a1c79-2d4f-4b8a-96e3-7f0a1b2c3d4e");
-const RIPPLES_SHADER: Handle<Shader> = uuid_handle!("6f4b2d8a-3e5a-4c9b-a7f4-8a1b2c3d4e5f");
 
 pub const RAIN_MAP: Handle<Image> = uuid_handle!("3c1e9a57-0b2d-4f68-a4c1-5d7e8f90a1b2");
 /// The puddles' field over the rain map's cells (`PuddleField`), which the
@@ -663,13 +659,8 @@ pub(crate) fn update_rain_map(
 /// Loads the rain map's and the ripples' shaders, which `odyssey.wesl`
 /// imports under `MATERIAL_WEATHER`, and `ssr.wesl` under `RAIN_RINGS`.
 pub(crate) fn load_shaders(app: &mut App) {
-    load_internal_asset!(app, SHADER, "rain_map.wesl", kjk_game::shader_checks::wesl);
-    load_internal_asset!(
-        app,
-        RIPPLES_SHADER,
-        "rain_ripples.wesl",
-        kjk_game::shader_checks::wesl
-    );
+    crate::shaders::RAIN_MAP.load(app);
+    crate::shaders::RAIN_RIPPLES.load(app);
 }
 
 /// The rain map and the rain's intensity, added by

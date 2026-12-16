@@ -11,7 +11,6 @@
 use std::num::NonZero;
 use std::sync::OnceLock;
 
-use bevy::asset::uuid_handle;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
@@ -36,7 +35,6 @@ use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::view::{ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{RenderApp, RenderStartup};
 use kjk_game::passes::RtDirectEnabled;
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::ray_structures::RayStructures;
 use kjk_game::lifecycle_view::SceneCamera;
@@ -45,7 +43,7 @@ use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::{LightingMode, rt_direct_active_for};
 use kjk_game::scene::{SceneContent, SceneLights};
 
-const SHADER: Handle<Shader> = uuid_handle!("4a1e8b92-6c0f-4d37-8b25-9c1d3e7f4a08");
+const SHADER: Handle<Shader> = crate::shaders::RT_DIRECT.handle();
 
 pub const RT_DI_W: u32 = 960;
 pub const RT_DI_H: u32 = 540;
@@ -126,7 +124,7 @@ impl Plugin for RtDirectPlugin {
         if !kjk_game::render_options::available() {
             return;
         }
-        load_internal_asset!(app, SHADER, "rt_direct.wesl", kjk_game::shader_checks::wesl);
+        crate::shaders::RT_DIRECT.load(app);
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

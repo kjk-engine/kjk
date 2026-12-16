@@ -54,11 +54,22 @@ static INSTALLED: OnceLock<&'static [SystemCrate]> = OnceLock::new();
 static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What the game itself has that a system may not take the name of: its
-/// area builders, its vertex attributes and its shaders' file names.
+/// area builders, its vertex attributes, its shaders' file names, and the
+/// rendering hub's shaders, which the hub loads itself.
 pub struct GameNames<'a> {
     pub builders: &'a [AreaBuilder],
     pub attributes: &'a [(&'static str, MeshVertexAttribute)],
     pub shaders: &'a [&'static str],
+    pub hub_shaders: &'static [SystemShader],
+}
+
+static HUB_SHADERS: OnceLock<&'static [SystemShader]> = OnceLock::new();
+
+/// The rendering hub's shaders (`crates/game_render`), as the program
+/// installed them (`install`): none in a program or a test that installed
+/// nothing. The checks of the shaders read them (`shader_checks`).
+pub fn hub_shaders() -> &'static [SystemShader] {
+    HUB_SHADERS.get().copied().unwrap_or(&[])
 }
 
 /// Installs the program's rendering systems (`runtime::install`, which
@@ -96,6 +107,7 @@ pub fn install(systems: &'static [SystemCrate], game: &GameNames) {
         Ok(order) => crate::area_builds::install(order),
         Err(why) => panic!("the area builders cannot be ordered: {why}"),
     }
+    let _ = HUB_SHADERS.set(game.hub_shaders);
     let _ = INSTALLED.set(systems);
 }
 
@@ -108,6 +120,11 @@ fn clashes(systems: &[SystemCrate], game: &GameNames) -> Result<(), String> {
         .shaders
         .iter()
         .map(|file| ("the game", *file))
+        .chain(
+            game.hub_shaders
+                .iter()
+                .map(|shader| ("the rendering hub", shader.file)),
+        )
         .collect();
     let mut attributes: Vec<(&str, &str, MeshVertexAttributeId)> = game
         .attributes

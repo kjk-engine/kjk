@@ -58,7 +58,6 @@ use bevy::render::view::{
 };
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderDefVal;
-use kjk_game::shader_checks::load_internal_asset;
 
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::passes::SsrPass;
@@ -67,7 +66,7 @@ use kjk_game::prepasses::{
 };
 use kjk_game::scene::SceneContent;
 
-const SHADER: Handle<Shader> = uuid_handle!("c4d1e8a2-5b7f-4e39-9a06-2f8b1d7c3e54");
+const SHADER: Handle<Shader> = crate::shaders::RAIN_SPLASHES.handle();
 const SHEET: Handle<Image> = uuid_handle!("7a3f5c19-2e84-4b6d-9f01-c8d2e4a6b730");
 const SHEET_PNG: &[u8] = include_bytes!("../textures/rain_splash_sheet.png");
 /// Halvings of the sheet. Its smallest tiles are 4 by 2 texels.
@@ -345,12 +344,7 @@ pub struct RainSplashesPlugin;
 
 impl Plugin for RainSplashesPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(
-            app,
-            SHADER,
-            "rain_splashes.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::RAIN_SPLASHES.load(app);
         app.init_resource::<SplashLook>()
             .init_resource::<ExtraSplashes>()
             .init_resource::<SplashClock>()

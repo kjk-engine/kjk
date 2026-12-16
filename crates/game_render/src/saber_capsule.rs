@@ -33,7 +33,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use bevy::asset::uuid_handle;
 use bevy::core_pipeline::core_3d::main_transparent_pass_3d;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
@@ -48,13 +47,12 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::view::ViewDepthStencilTexture;
 use bevy::shader::ShaderRef;
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::material::{self};
 use kjk_game::prepasses::DepthCoverage;
 use kjk_game::surface::Surface;
 
-pub(crate) const SHADER: Handle<Shader> = uuid_handle!("3c9e1f42-7a58-4d06-9b2e-58d1c6a0e7f3");
+pub(crate) const SHADER: Handle<Shader> = crate::shaders::SABER_CAPSULE.handle();
 
 /// The two draws of a blade. A pixel holds one depth, and the core and the
 /// glow each need their own, where the ray enters its tube. The blade's
@@ -84,12 +82,7 @@ pub struct SaberCapsulePlugin;
 
 impl Plugin for SaberCapsulePlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(
-            app,
-            SHADER,
-            "saber_capsule.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::SABER_CAPSULE.load(app);
         app.add_plugins((
             MaterialPlugin::<CapsuleMaterial>::default(),
             ExtractResourcePlugin::<Lit>::default(),

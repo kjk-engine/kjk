@@ -48,6 +48,7 @@ pub fn install(systems: &'static [kjk_game::systems::SystemCrate]) {
             ],
             attributes: &crate::warmup::ATTRIBUTES,
             shaders: &shaders,
+            hub_shaders: &crate::shaders::SHADERS,
         },
     );
 }

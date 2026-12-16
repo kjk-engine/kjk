@@ -41,7 +41,6 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use bevy::asset::uuid_handle;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoFrustumCulling, ViewVisibility};
 use bevy::camera::{MainPassResolutionOverride, Viewport};
@@ -73,11 +72,10 @@ use bevy::shader::ShaderDefVal;
 use kjk_game::passes::{
     DynamicLegacyBounds, LegacyBlendDrawn, LegacyTransparencyMasks, LinearLegacyBlend,
 };
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::effects_quality::HalfFrame;
 
-const SHADER: Handle<Shader> = uuid_handle!("9d4e71a2-6c38-4b09-a2f5-8e1c4d7b3a91");
+const SHADER: Handle<Shader> = crate::shaders::LEGACY_BLEND.handle();
 const TARGET_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// The most half runs (see the module docs) a frame draws.
@@ -87,12 +85,7 @@ pub(crate) struct LegacyBlendPlugin;
 
 impl Plugin for LegacyBlendPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(
-            app,
-            SHADER,
-            "legacy_blend.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::LEGACY_BLEND.load(app);
         app.add_plugins(ExtractComponentPlugin::<LinearLegacyBlend>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

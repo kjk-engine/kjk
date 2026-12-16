@@ -33,7 +33,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use bevy::asset::uuid_handle;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
@@ -59,7 +58,6 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderSystems};
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::volumetrics::FittedVolumeLights;
 use kjk_game::lifecycle_view::SceneCamera;
@@ -68,8 +66,7 @@ use kjk_game::passes::VolumetricsPass;
 use kjk_game::rolloff::LightingMode;
 use kjk_game::scene::BladeLights;
 
-const SHADER: Handle<Shader> = uuid_handle!("5d0b7c1e-93a4-4f62-b8e1-2c7a9f40d613");
-const AIR_LIGHT_SHADER: Handle<Shader> = uuid_handle!("7c2e5b10-3d6a-4f84-9e1b-0a8f4c6d2e37");
+const SHADER: Handle<Shader> = crate::shaders::FOG_GRID.handle();
 
 /// System set grouping `fog_grid::pass` between `sky_haze::pass` and `VolumetricsPass`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -332,13 +329,8 @@ pub struct FogGridPlugin;
 
 impl Plugin for FogGridPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "fog_grid.wesl", kjk_game::shader_checks::wesl);
-        load_internal_asset!(
-            app,
-            AIR_LIGHT_SHADER,
-            "air_light.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::FOG_GRID.load(app);
+        crate::shaders::AIR_LIGHT.load(app);
         // One texel until an area with a grid loads (`size_air_light`).
         crate::air_light::init(app, UVec3::ONE);
         app.add_plugins(crate::fog_beams::FogBeamsPlugin)

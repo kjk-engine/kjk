@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use bevy::asset::uuid_handle;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
@@ -17,13 +16,12 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
-use kjk_game::shader_checks::load_internal_asset;
 use sim::SimId;
 
 use crate::material::OdysseyMaterial;
 use kjk_game::cast::BodyRoots;
 
-pub(crate) const SHADER: Handle<Shader> = uuid_handle!("8f3c2a71-5d64-4b0e-9e1f-7a2b6c4d9e05");
+pub(crate) const SHADER: Handle<Shader> = crate::shaders::SHELL.handle();
 
 /// How far a shell stands off its model (metres: KOTOR's 0.02).
 pub const PUSH_M: f32 = 0.02;
@@ -91,7 +89,7 @@ pub struct ShellPlugin;
 
 impl Plugin for ShellPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "shell.wesl", kjk_game::shader_checks::wesl);
+        crate::shaders::SHELL.load(app);
         app.add_plugins(MaterialPlugin::<ShellMaterial>::default());
     }
 }

@@ -40,27 +40,21 @@ use std::time::{Duration, SystemTime};
 /// built into the program, or read from disk with `disk-shaders`
 /// (`disk_source`).
 #[cfg(not(feature = "disk-shaders"))]
-#[doc(hidden)]
-#[macro_export]
 macro_rules! shader_source {
     ($file:literal) => {
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/", $file))
     };
 }
 #[cfg(feature = "disk-shaders")]
-#[doc(hidden)]
-#[macro_export]
 macro_rules! shader_source {
     ($file:literal) => {
         $crate::shader_checks::disk_source($file)
     };
 }
-pub use crate::shader_source;
+pub(crate) use shader_source;
 
 /// Bevy's `load_internal_asset!` for a kjk shader, which takes its source
 /// from `shader_source!`.
-#[doc(hidden)]
-#[macro_export]
 macro_rules! load_internal_asset {
     ($app:ident, $handle:expr, $file:literal, $loader:expr) => {{
         let mut assets = $app.world_mut().resource_mut::<bevy::asset::Assets<_>>();
@@ -72,7 +66,7 @@ macro_rules! load_internal_asset {
             .expect("an internal asset's handle is never removed");
     }};
 }
-pub use crate::load_internal_asset;
+pub(crate) use load_internal_asset;
 
 /// With `disk-shaders`, `include_str!` in this file gives an empty text.
 /// `SHADERS` then names the same files without building them in, and
@@ -132,15 +126,19 @@ fn disk_path(file: &str) -> PathBuf {
     src.join(file)
 }
 
-/// The source of the shader `file` of `SHADERS`, or an empty text when
-/// `SHADERS` does not list it, which the checks that read it then report.
+/// The source of the shader `file` of `SHADERS` or of the rendering hub's
+/// shaders (`systems::hub_shaders`), or an empty text when neither lists it,
+/// which the checks that read it then report.
 pub fn listed_source(file: &str) -> &'static str {
     match SHADERS.iter().find(|&&(name, _)| name == file) {
         #[cfg(feature = "disk-shaders")]
         Some(&(name, _)) => disk_source(name),
         #[cfg(not(feature = "disk-shaders"))]
         Some(&(_, source)) => source,
-        None => "",
+        None => crate::systems::hub_shaders()
+            .iter()
+            .find(|shader| shader.file == file)
+            .map_or("", SystemShader::listed_text),
     }
 }
 
@@ -164,30 +162,20 @@ pub fn odyssey_source() -> &'static str {
     })
 }
 
-/// Registers every module of the main surface shader (`odyssey_modules`),
-/// each under a handle made from its file name.
-pub fn load_odyssey_modules(app: &mut App) {
-    let mut assets = app.world_mut().resource_mut::<Assets<Shader>>();
-    for file in odyssey_modules() {
-        let id = bevy::asset::AssetId::Uuid {
-            uuid: module_uuid(file),
-        };
-        assets
-            .insert(id, wesl(listed_source(file), file))
-            .expect("an internal asset's handle is never removed");
+/// A fixed id for the shader file `file`: two FNV-1a hashes of its name.
+const fn module_uuid(file: &str) -> bevy::asset::uuid::Uuid {
+    const fn fnv(bytes: &[u8], seed: u64) -> u64 {
+        let mut hash = seed;
+        let mut at = 0;
+        while at < bytes.len() {
+            hash = (hash ^ bytes[at] as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            at += 1;
+        }
+        hash
     }
-}
-
-/// A fixed id for the module `file`: two FNV-1a hashes of its name.
-fn module_uuid(file: &str) -> bevy::asset::uuid::Uuid {
-    let fnv = |seed: u64| {
-        file.bytes().fold(seed, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-    };
-    let high = fnv(0xcbf2_9ce4_8422_2325);
-    let low = fnv(0x6c62_272e_07bb_0142);
-    bevy::asset::uuid::Uuid::from_u128((u128::from(high) << 64) | u128::from(low))
+    let high = fnv(file.as_bytes(), 0xcbf2_9ce4_8422_2325);
+    let low = fnv(file.as_bytes(), 0x6c62_272e_07bb_0142);
+    bevy::asset::uuid::Uuid::from_u128(((high as u128) << 64) | low as u128)
 }
 
 /// `SHADERS` with the source of each shader.
@@ -228,23 +216,13 @@ pub fn wesl(source: impl Into<std::borrow::Cow<'static, str>>, path: impl AsRef<
     let name = std::path::Path::new(path)
         .file_name()
         .map_or_else(|| path.into(), |name| name.to_string_lossy());
-    wesl_from(source, &name, &name)
-}
-
-/// A kjk shader registered as `name` whose source is the file `file`, for a
-/// source registered a second time under another name.
-pub fn wesl_from(
-    source: impl Into<std::borrow::Cow<'static, str>>,
-    file: &str,
-    name: &str,
-) -> Shader {
     let source = source.into();
-    seed(file, &source);
+    seed(&name, &source);
     #[cfg(not(feature = "disk-shaders"))]
-    let source = from_disk(file, name).map_or(source, std::borrow::Cow::Owned);
+    let source = from_disk(&name, &name).map_or(source, std::borrow::Cow::Owned);
     #[cfg(feature = "disk-shaders")]
-    track(name, disk_path(file), &source);
-    shader(source, name)
+    track(&name, disk_path(&name), &source);
+    shader(source, &name)
 }
 
 /// Re-exported for `system_shader!`, whose callers cannot name
@@ -280,32 +258,44 @@ pub struct SystemShader {
 /// with that feature does not build the file in, so an edit to it compiles
 /// nothing, and the file is read while kjk runs. Only a build with
 /// `disk-shaders` or `probes` keeps the file's path.
+///
+/// The rendering hub names its shaders with
+/// `system_shader!(checked_by_build_script "odyssey.wesl", ..)`, which is
+/// the same without the check of spare slots: its build script makes that
+/// check (`main_shader::spare_slots_in`), because the main shader's own
+/// module declares the look-dev bindings, and because a check of the main
+/// shader's text while the crate compiles takes too long.
 #[macro_export]
 macro_rules! system_shader {
     ($file:literal) => {
         $crate::system_shader!($file, clamped = [])
     };
-    ($file:literal, clamped = [$($list:literal),* $(,)?]) => {
+    ($file:literal, clamped = [$($list:literal),* $(,)?]) => {{
+        const SHADER: $crate::shader_checks::SystemShader =
+            $crate::system_shader!(checked_by_build_script $file, clamped = [$($list),*]);
+        const _: () = ::core::assert!(
+            !$crate::shader_checks::names_spare_slot(SHADER.source),
+            ::core::concat!(
+                $file,
+                " names a spare slot of the look-dev build (kjk::lookdev, LOOKDEV_ or a \
+                 lookdev binding), which a players' build may not ship: move it into a \
+                 real field, binding or switch first (docs/MAIN-SHADER.md)"
+            )
+        );
+        SHADER
+    }};
+    (checked_by_build_script $file:literal) => {
+        $crate::system_shader!(checked_by_build_script $file, clamped = [])
+    };
+    (checked_by_build_script $file:literal, clamped = [$($list:literal),* $(,)?]) => {
         $crate::shader_checks::SystemShader {
             file: $file,
             #[cfg(not(feature = "disk-shaders"))]
-            source: {
-                const SOURCE: &str = ::core::include_str!(::core::concat!(
-                    ::core::env!("CARGO_MANIFEST_DIR"),
-                    "/src/",
-                    $file
-                ));
-                const _: () = ::core::assert!(
-                    !$crate::shader_checks::names_spare_slot(SOURCE),
-                    ::core::concat!(
-                        $file,
-                        " names a spare slot of the look-dev build (kjk::lookdev, LOOKDEV_ or a \
-                         lookdev binding), which a players' build may not ship: move it into a \
-                         real field, binding or switch first (docs/MAIN-SHADER.md)"
-                    )
-                );
-                SOURCE
-            },
+            source: ::core::include_str!(::core::concat!(
+                ::core::env!("CARGO_MANIFEST_DIR"),
+                "/src/",
+                $file
+            )),
             #[cfg(feature = "disk-shaders")]
             source: "",
             #[cfg(any(feature = "disk-shaders", feature = "probes"))]
@@ -329,7 +319,14 @@ impl SystemShader {
     /// Panics in a build with the system's `disk-shaders` feature when no
     /// file can be read, as the program then holds no copy of the shader.
     pub fn shader(&self) -> Shader {
-        let source = self.read().unwrap_or_else(|| {
+        self.shader_as(self.file)
+    }
+
+    /// The shader registered as `name`, with this shader's text, for a text
+    /// that is registered a second time under another name. A change to
+    /// the file replaces both.
+    pub fn shader_as(&self, name: &str) -> Shader {
+        let source = self.read(name).unwrap_or_else(|| {
             assert!(
                 !self.source.is_empty(),
                 "{} was built with the disk-shaders feature and reads its shaders from \
@@ -340,7 +337,7 @@ impl SystemShader {
             self.source.to_owned()
         });
         seed(self.file, &source);
-        shader(source, self.file)
+        shader(source, name)
     }
 
     /// The shader's text, for the checks: the copy built into the program,
@@ -356,7 +353,7 @@ impl SystemShader {
 
     /// The shader's handle, fixed by its file name. A material of the
     /// system names its shader with it (`ShaderRef::Handle`).
-    pub fn handle(&self) -> Handle<Shader> {
+    pub const fn handle(&self) -> Handle<Shader> {
         Handle::Uuid(module_uuid(self.file), std::marker::PhantomData)
     }
 
@@ -369,10 +366,26 @@ impl SystemShader {
             .expect("an internal asset's handle is never removed");
     }
 
-    /// The text of the shader's file, read and tracked, or `None` when no
-    /// file is to be read: kjk reads no shaders from disk, or the files
-    /// cannot be read.
-    fn read(&self) -> Option<String> {
+    /// The shader's text for the checks that read the hub's shaders by
+    /// name (`listed_source`), read once and kept for the rest of the run.
+    fn listed_text(&self) -> &'static str {
+        if !self.source.is_empty() {
+            return self.source;
+        }
+        static READ: Mutex<Vec<(&str, &str)>> = Mutex::new(Vec::new());
+        let mut read = lock(&READ);
+        if let Some((_, text)) = read.iter().find(|(file, _)| *file == self.file) {
+            return text;
+        }
+        let text: &'static str = Box::leak(self.text().into_owned().into_boxed_str());
+        read.push((self.file, text));
+        text
+    }
+
+    /// The text of the shader's file, read and tracked for the shader
+    /// registered as `name`, or `None` when no file is to be read: kjk
+    /// reads no shaders from disk, or the files cannot be read.
+    fn read(&self, name: &str) -> Option<String> {
         let own = Path::new(self.path);
         // `KJK_SHADER_DIR` when a person set it. A development build's own
         // default folder is the game's, which holds no system's shader.
@@ -381,6 +394,9 @@ impl SystemShader {
             .filter(|_| asked)
             .map(|dir| dir.join(self.file))
             .filter(|file| file.is_file());
+        if asked && from_dir.is_none() {
+            old_folder_named();
+        }
         // The system's own folder in a development build, which holds no
         // copy of the shader. Any other build uses its copy instead.
         let from_own = self
@@ -405,8 +421,8 @@ impl SystemShader {
         let read = std::fs::read_to_string(&file).and_then(|source| Ok((source, stamp(&file)?)));
         match read {
             Ok((source, stamped)) => {
-                lock(&ON_DISK).push((self.file.to_owned(), file, stamped));
-                lock(&IN_USE).insert(self.file.to_owned(), source.clone());
+                lock(&ON_DISK).push((name.to_owned(), file, stamped));
+                lock(&IN_USE).insert(name.to_owned(), source.clone());
                 Some(source)
             }
             Err(error) => {
@@ -418,6 +434,30 @@ impl SystemShader {
             }
         }
     }
+}
+
+/// Warns once when `KJK_SHADER_DIR` names the game crate's source folder,
+/// which held the main shader and the rendering hub's shaders until they
+/// moved to `crates/game_render/src` (docs/MAIN-SHADER.md). Without it, a
+/// person's old setting would draw with the hub's shaders from elsewhere
+/// (the program's copies, or their own folder in a development build) and
+/// say so at most in an info line.
+fn old_folder_named() {
+    let Some(dir) = shader_dir() else {
+        return;
+    };
+    if !dir.join("shader_checks.rs").is_file() {
+        return;
+    }
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        warn!(
+            "KJK_SHADER_DIR names {}, the game crate's source folder. The main shader and the \
+             rendering hub's shaders are in crates/game_render/src: set KJK_SHADER_DIR to that \
+             folder to edit them. kjk reads none of them from this folder.",
+            dir.display()
+        );
+    });
 }
 
 /// Records that the shader registered as `name` was read from `file`, so
@@ -570,6 +610,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn from_disk(file: &str, name: &str) -> Option<String> {
     let dir = shader_dir()?;
     let file = dir.join(file);
+    // A folder with only the shaders a person edits, such as the rendering
+    // hub's, leaves the others to the program's own copies.
+    if !file.exists() {
+        debug!(
+            "KJK_SHADER_DIR: {} not there, the built-in copy is used",
+            file.display()
+        );
+        return None;
+    }
     let read = std::fs::read_to_string(&file).and_then(|source| Ok((source, stamp(&file)?)));
     match read {
         Ok((source, stamped)) => {
@@ -851,172 +900,12 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>, edits: Edits) {
 /// Every kjk shader, by its file name.
 pub const SHADERS: &[(&str, &str)] = &[
     (
-        "air_light.wesl",
-        include_str!("../../game_render/src/air_light.wesl"),
-    ),
-    (
         "ambient_occlusion.wesl",
         include_str!("ambient_occlusion.wesl"),
     ),
-    (
-        "cloth.wesl",
-        include_str!("../../game_render/src/cloth.wesl"),
-    ),
-    (
-        "dangly.wesl",
-        include_str!("../../game_render/src/dangly.wesl"),
-    ),
-    (
-        "effects_quality.wesl",
-        include_str!("../../game_render/src/effects_quality.wesl"),
-    ),
     ("exposure.wesl", include_str!("exposure.wesl")),
-    (
-        "fog_grid.wesl",
-        include_str!("../../game_render/src/fog_grid.wesl"),
-    ),
-    (
-        "glow_shell.wesl",
-        include_str!("../../game_render/src/glow_shell.wesl"),
-    ),
     ("heat_haze.wesl", include_str!("heat_haze.wesl")),
-    (
-        "legacy_blend.wesl",
-        include_str!("../../game_render/src/legacy_blend.wesl"),
-    ),
-    (
-        "lighting.wesl",
-        include_str!("../../game_render/src/lighting.wesl"),
-    ),
     ("motion_debug.wesl", include_str!("motion_debug.wesl")),
-    (
-        "nowhere.wesl",
-        include_str!("../../game_render/src/nowhere.wesl"),
-    ),
-    (
-        "nowhere_fragment.wesl",
-        include_str!("../../game_render/src/nowhere_fragment.wesl"),
-    ),
-    (
-        "odyssey.wesl",
-        include_str!("../../game_render/src/odyssey.wesl"),
-    ),
-    (
-        "odyssey_ambient.wesl",
-        include_str!("../../game_render/src/odyssey_ambient.wesl"),
-    ),
-    (
-        "odyssey_bindings.wesl",
-        include_str!("../../game_render/src/odyssey_bindings.wesl"),
-    ),
-    (
-        "odyssey_brdf.wesl",
-        include_str!("../../game_render/src/odyssey_brdf.wesl"),
-    ),
-    (
-        "odyssey_casters.wesl",
-        include_str!("../../game_render/src/odyssey_casters.wesl"),
-    ),
-    (
-        "odyssey_contact_shadow.wesl",
-        include_str!("../../game_render/src/odyssey_contact_shadow.wesl"),
-    ),
-    (
-        "odyssey_fight_lights.wesl",
-        include_str!("../../game_render/src/odyssey_fight_lights.wesl"),
-    ),
-    (
-        "odyssey_fitted_lights.wesl",
-        include_str!("../../game_render/src/odyssey_fitted_lights.wesl"),
-    ),
-    (
-        "odyssey_helpers.wesl",
-        include_str!("../../game_render/src/odyssey_helpers.wesl"),
-    ),
-    (
-        "odyssey_light_list.wesl",
-        include_str!("../../game_render/src/odyssey_light_list.wesl"),
-    ),
-    (
-        "odyssey_lightmap.wesl",
-        include_str!("../../game_render/src/odyssey_lightmap.wesl"),
-    ),
-    (
-        "odyssey_material_maps.wesl",
-        include_str!("../../game_render/src/odyssey_material_maps.wesl"),
-    ),
-    (
-        "odyssey_overdraw.wesl",
-        include_str!("../../game_render/src/odyssey_overdraw.wesl"),
-    ),
-    (
-        "odyssey_parallax.wesl",
-        include_str!("../../game_render/src/odyssey_parallax.wesl"),
-    ),
-    (
-        "odyssey_prepass.wesl",
-        include_str!("../../game_render/src/odyssey_prepass.wesl"),
-    ),
-    (
-        "odyssey_probes.wesl",
-        include_str!("../../game_render/src/odyssey_probes.wesl"),
-    ),
-    (
-        "odyssey_ray_gi.wesl",
-        include_str!("../../game_render/src/odyssey_ray_gi.wesl"),
-    ),
-    (
-        "odyssey_ray_shadows.wesl",
-        include_str!("../../game_render/src/odyssey_ray_shadows.wesl"),
-    ),
-    (
-        "odyssey_room_shadow.wesl",
-        include_str!("../../game_render/src/odyssey_room_shadow.wesl"),
-    ),
-    (
-        "odyssey_shadows.wesl",
-        include_str!("../../game_render/src/odyssey_shadows.wesl"),
-    ),
-    (
-        "odyssey_water.wesl",
-        include_str!("../../game_render/src/odyssey_water.wesl"),
-    ),
-    (
-        "odyssey_weather.wesl",
-        include_str!("../../game_render/src/odyssey_weather.wesl"),
-    ),
-    (
-        "odyssey_wound.wesl",
-        include_str!("../../game_render/src/odyssey_wound.wesl"),
-    ),
-    (
-        "particles.wesl",
-        include_str!("../../game_render/src/particles.wesl"),
-    ),
-    (
-        "rain_fall.wesl",
-        include_str!("../../game_render/src/rain_fall.wesl"),
-    ),
-    (
-        "rain_map.wesl",
-        include_str!("../../game_render/src/rain_map.wesl"),
-    ),
-    (
-        "rain_ripples.wesl",
-        include_str!("../../game_render/src/rain_ripples.wesl"),
-    ),
-    (
-        "rain_runoff.wesl",
-        include_str!("../../game_render/src/rain_runoff.wesl"),
-    ),
-    (
-        "rain_splashes.wesl",
-        include_str!("../../game_render/src/rain_splashes.wesl"),
-    ),
-    (
-        "refraction.wesl",
-        include_str!("../../game_render/src/refraction.wesl"),
-    ),
     ("reshade_depth.wesl", include_str!("reshade_depth.wesl")),
     (
         "reshade_depth_debug.wesl",
@@ -1024,37 +913,8 @@ pub const SHADERS: &[(&str, &str)] = &[
     ),
     ("ring_distort.wesl", include_str!("ring_distort.wesl")),
     ("rolloff.wesl", include_str!("rolloff.wesl")),
-    (
-        "rt_direct.wesl",
-        include_str!("../../game_render/src/rt_direct.wesl"),
-    ),
-    (
-        "rt_gi.wesl",
-        include_str!("../../game_render/src/rt_gi.wesl"),
-    ),
-    (
-        "saber_capsule.wesl",
-        include_str!("../../game_render/src/saber_capsule.wesl"),
-    ),
     ("screen_copy.wesl", include_str!("screen_copy.wesl")),
-    (
-        "shadow_tiles.wesl",
-        include_str!("../../game_render/src/shadow_tiles.wesl"),
-    ),
-    (
-        "shell.wesl",
-        include_str!("../../game_render/src/shell.wesl"),
-    ),
-    (
-        "sky_haze.wesl",
-        include_str!("../../game_render/src/sky_haze.wesl"),
-    ),
-    (
-        "skin_once.wesl",
-        include_str!("../../game_render/src/skin_once.wesl"),
-    ),
     ("speed_blur.wesl", include_str!("speed_blur.wesl")),
-    ("ssr.wesl", include_str!("../../game_render/src/ssr.wesl")),
     ("sway.wesl", include_str!("sway.wesl")),
     ("ui.wesl", include_str!("ui.wesl")),
     ("ui_composite.wesl", include_str!("ui_composite.wesl")),
@@ -1062,112 +922,25 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("upscale.wesl", include_str!("upscale.wesl")),
     ("sharpen.wesl", include_str!("sharpen.wesl")),
     ("video_effect.wesl", include_str!("video_effect.wesl")),
-    (
-        "volumetrics.wesl",
-        include_str!("../../game_render/src/volumetrics.wesl"),
-    ),
 ];
 
-/// The lists in buffers that a shader reads at an index it got from a
-/// buffer or from the draw. Each read must clamp its index with `min(`.
-const CLAMPED: &[(&str, &[&str])] = &[
-    (
-        "odyssey.wesl",
-        &[
-            "shadows.casters[",
-            "shadows.capsules[",
-            "shadows.tiles[",
-            "shadows.near_boxes[",
-            "boxes.boxes[",
-            "boxes.tiles[",
-            "lights.lights[",
-            "lights.tile_masks[",
-            "animated[",
-            "ray_numbers[",
-            "probe_list.entries[",
-            "probe_list.room_lights[",
-            "ddgi.probes[",
-            "rt_direct.texels[",
-        ],
-    ),
-    ("odyssey_prepass.wesl", &["animated["]),
-    ("shadow_tiles.wesl", &["joints[", "draws[", "sway["]),
-    ("particles.wesl", &["particles["]),
-    ("dangly.wesl", &["sway["]),
-    ("shell.wesl", &["sway["]),
-    ("glow_shell.wesl", &["sway["]),
-    ("volumetrics.wesl", &["vol.lights["]),
-    ("ssr.wesl", &["ddgi.probes[", "lights.lights["]),
-    (
-        "rt_gi.wesl",
-        &[
-            "ddgi.probes[",
-            "lights.lights[",
-            "fitted[",
-            "ray_geoms[",
-            "ray_tris[",
-        ],
-    ),
-    (
-        "rt_direct.wesl",
-        &[
-            "res_prev[",
-            "res_temp[",
-            "res_next[",
-            "irrad_prev[",
-            "irrad_next[",
-            "out_grid.texels[",
-            "fitted[",
-        ],
-    ),
-    ("skin_once.wesl", &["sway["]),
-    ("cloth.wesl", &["sway["]),
-    (
-        "fog_grid.wesl",
-        &[
-            "cull_lights[",
-            "lights[",
-            "fog.pockets[",
-            "beams.faces[",
-            "beams.slots[",
-        ],
-    ),
-    (
-        "rain_fall.wesl",
-        &[
-            "lights.lights[",
-            "rain.cones[",
-            "rain.zone_min[",
-            "rain.zone_max[",
-        ],
-    ),
-    (
-        "rain_runoff.wesl",
-        &["lights.lights[", "runoff.cones[", "points["],
-    ),
-    (
-        "rain_splashes.wesl",
-        &["splashes[", "extra[", "params.zones["],
-    ),
-];
+/// The lists in buffers that one of the game's own shaders reads at an index
+/// it got from a buffer or from the draw. Each read must clamp its index with
+/// `min(`. None of the game's own shaders reads one. The shaders of the
+/// rendering hub and of the systems in crates of their own name theirs in
+/// their `system_shader!` (`SystemShader::clamped`).
+const CLAMPED: &[(&str, &[&str])] = &[];
 
 /// The reads of `CLAMPED` whose index does not start with `min(`, as
-/// "file:line: text". The lists of `odyssey.wesl` are looked for in its
-/// modules too.
+/// "file:line: text".
 pub fn unclamped_reads() -> Vec<String> {
     let mut found = Vec::new();
     for &(listed, lists) in CLAMPED {
-        let modules = (listed == "odyssey.wesl")
-            .then(odyssey_modules)
-            .into_iter()
-            .flatten();
-        for file in std::iter::once(listed).chain(modules) {
-            let Some((_, source)) = sources().find(|&(name, _)| name == file) else {
-                found.push(format!("{file}: not among the shaders"));
-                continue;
-            };
-            unclamped_in(file, source, lists, &mut found);
-        }
+        let Some((_, source)) = sources().find(|&(name, _)| name == listed) else {
+            found.push(format!("{listed}: not among the shaders"));
+            continue;
+        };
+        unclamped_in(listed, source, lists, &mut found);
     }
     found
 }
@@ -1405,9 +1178,8 @@ pub fn spare_slots_named() -> Vec<String> {
 #[cfg(feature = "probes")]
 fn unlisted_system_shaders() -> Vec<String> {
     let mut found = Vec::new();
-    for system in crate::systems::installed() {
-        let folders: std::collections::BTreeSet<&Path> = system
-            .shaders
+    for (owner, shaders) in system_shaders() {
+        let folders: std::collections::BTreeSet<&Path> = shaders
             .iter()
             .filter_map(|shader| Path::new(shader.path).parent())
             .collect();
@@ -1420,11 +1192,11 @@ fn unlisted_system_shaders() -> Vec<String> {
                 .filter_map(|entry| entry.file_name().into_string().ok())
             {
                 if name.ends_with(".wgsl") {
-                    found.push(format!("{}: {name} still WGSL", system.name));
+                    found.push(format!("{owner}: {name} still WGSL"));
                 } else if name.ends_with(".wesl")
-                    && system.shaders.iter().all(|shader| shader.file != name)
+                    && shaders.iter().all(|shader| shader.file != name)
                 {
-                    found.push(format!("{}: {name} not in its shaders", system.name));
+                    found.push(format!("{owner}: {name} not in its shaders"));
                 }
             }
         }
@@ -1433,18 +1205,28 @@ fn unlisted_system_shaders() -> Vec<String> {
     found
 }
 
-/// The probes of the shaders of the installed rendering systems in crates
-/// of their own (`kjk sim probes`, group "system shaders"): the checks of
-/// "shader bounds" that apply to a shader outside this crate.
+/// The shaders outside this crate, each list with its owner's name: the
+/// rendering hub's (`systems::hub_shaders`), then each installed system's.
+#[cfg(feature = "probes")]
+fn system_shaders() -> impl Iterator<Item = (&'static str, &'static [SystemShader])> {
+    std::iter::once(("the rendering hub", crate::systems::hub_shaders())).chain(
+        crate::systems::installed()
+            .iter()
+            .map(|system| (system.name, system.shaders)),
+    )
+}
+
+/// The probes of the shaders outside this crate, the rendering hub's and
+/// those of the installed rendering systems in crates of their own
+/// (`kjk sim probes`, group "system shaders"): the checks of "shader
+/// bounds" that apply to a shader outside this crate.
 #[cfg(feature = "probes")]
 pub fn system_probes() -> sim::probe::Checks {
     use sim::probe::check;
-    let installed: Vec<(SystemShader, std::borrow::Cow<'static, str>)> =
-        crate::systems::installed()
-            .iter()
-            .flat_map(|system| system.shaders)
-            .map(|shader| (*shader, shader.text()))
-            .collect();
+    let installed: Vec<(SystemShader, std::borrow::Cow<'static, str>)> = system_shaders()
+        .flat_map(|(_, shaders)| shaders)
+        .map(|shader| (*shader, shader.text()))
+        .collect();
     let shaders: Vec<(&str, &str)> = installed
         .iter()
         .map(|(shader, text)| (shader.file, &**text))

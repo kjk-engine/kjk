@@ -19,7 +19,6 @@
 use std::collections::BTreeMap;
 
 use asset_ja::fx::{self, Kind, Rng};
-use bevy::asset::uuid_handle;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::mesh::MeshVertexBufferLayoutRef;
@@ -31,7 +30,6 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 use console::AnimationTime;
-use kjk_game::shader_checks::load_internal_asset;
 
 use asset_odyssey::texture::{FrameStrip, TextureIr};
 
@@ -47,19 +45,14 @@ use kjk_game::scene_camera::{Eye, eye_of};
 use kjk_game::surface::Surface;
 use kjk_game::viewer::{Effect, EffectBlend, Effects};
 
-const SHADER: Handle<Shader> = uuid_handle!("8a2f6c1e-47b3-4f0e-b2d9-6c5e1a7d3f90");
+const SHADER: Handle<Shader> = crate::shaders::REFRACTION.handle();
 const UNIT: f32 = asset_ja::UNIT;
 
 pub struct EffectsPlugin;
 
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(
-            app,
-            SHADER,
-            "refraction.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::REFRACTION.load(app);
         app.add_plugins(MaterialPlugin::<RefractionMaterial>::default())
             .add_systems(
                 PostUpdate,

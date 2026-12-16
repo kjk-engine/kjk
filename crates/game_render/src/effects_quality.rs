@@ -40,7 +40,6 @@
 
 use std::collections::HashMap;
 
-use bevy::asset::uuid_handle;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::core_3d::{
     CORE_3D_DEPTH_FORMAT, Transparent3d, main_opaque_pass_3d, main_transparent_pass_3d,
@@ -67,13 +66,12 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget};
 use bevy::shader::ShaderDefVal;
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::material::EMITTERS_LAST;
 use kjk_game::passes::ParticlesDrawn;
 use kjk_game::visual_settings::EffectsQuality;
 
-const SHADER: Handle<Shader> = uuid_handle!("6f2c9a41-d83e-4b17-a5c0-3e8d1f7b9264");
+const SHADER: Handle<Shader> = crate::shaders::EFFECTS_QUALITY.handle();
 
 /// On a 3D camera whose particles are drawn at half size.
 #[derive(Component, ExtractComponent, Clone, Copy)]
@@ -84,12 +82,7 @@ pub struct EffectsQualityPlugin;
 
 impl Plugin for EffectsQualityPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(
-            app,
-            SHADER,
-            "effects_quality.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::EFFECTS_QUALITY.load(app);
         app.init_resource::<EffectsQuality>()
             .add_plugins(ExtractComponentPlugin::<HalfSizeParticles>::default())
             // The facts read the particle lists after every spray wrote its

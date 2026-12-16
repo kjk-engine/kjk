@@ -46,13 +46,12 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::rain::RainExposure;
 use kjk_game::lights::AREA_LIGHTS;
 use kjk_game::look_file::RainLit;
 
-pub(crate) const SHADER: Handle<Shader> = uuid_handle!("4f1c8e27-9a3d-4b61-8d05-2e7a6c9b13f4");
+pub(crate) const SHADER: Handle<Shader> = crate::shaders::RAIN_FALL.handle();
 
 /// How many `rain_zone` boxes and light cones the shader takes.
 pub const MAX_ZONES: usize = 8;
@@ -295,7 +294,7 @@ pub struct RainFallPlugin;
 
 impl Plugin for RainFallPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "rain_fall.wesl", kjk_game::shader_checks::wesl);
+        crate::shaders::RAIN_FALL.load(app);
         if let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() {
             let _ = images.insert(&STAND_IN_COVER, open_sky());
         }

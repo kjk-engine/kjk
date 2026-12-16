@@ -53,14 +53,13 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
-use kjk_game::shader_checks::load_internal_asset;
 
 use crate::rain::RainExposure;
 use kjk_game::lights::AREA_LIGHTS;
 use kjk_game::scene::{SceneContent, SceneEntity, game_to_bevy};
 use kjk_game::viewer::LoadedScene;
 
-const SHADER: Handle<Shader> = uuid_handle!("8a2d6f13-4c7e-4b95-a1e8-9f3b5c7d2e61");
+const SHADER: Handle<Shader> = crate::shaders::RAIN_RUNOFF.handle();
 
 /// The weather's clock, which the runoff's drops and sheets and the falling
 /// rain (`rain_fall`) bind (`tick_clock`): x the seconds of the animation
@@ -1411,12 +1410,7 @@ pub struct RainRunoffPlugin;
 
 impl Plugin for RainRunoffPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(
-            app,
-            SHADER,
-            "rain_runoff.wesl",
-            kjk_game::shader_checks::wesl
-        );
+        crate::shaders::RAIN_RUNOFF.load(app);
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()

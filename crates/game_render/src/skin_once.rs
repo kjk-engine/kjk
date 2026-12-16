@@ -32,7 +32,6 @@
 use std::num::NonZero;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bevy::asset::uuid_handle;
 use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -49,11 +48,10 @@ use bevy::render::render_resource::{
     ComputePipelineDescriptor, PipelineCache, RawBufferVec, ShaderStages, VertexFormat,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
-use kjk_game::shader_checks::load_internal_asset;
 
 use kjk_game::shadows::{PLACE_1, PLACE_2, PLACE_3};
 
-const SHADER: Handle<Shader> = uuid_handle!("b7c41e59-8a2d-4d36-9f05-2e61c8a7d413");
+const SHADER: Handle<Shader> = crate::shaders::SKIN_ONCE.handle();
 
 /// How many vertices one workgroup places (`skin_once.wesl`'s `GROUP`).
 const GROUP: u32 = 64;
@@ -87,7 +85,7 @@ pub(crate) fn wanted() -> bool {
 /// run before Bevy makes its mesh allocator, which is when the plugins
 /// finish. With the structures available, their plugin adds the usage.
 pub(crate) fn build(app: &mut App) {
-    load_internal_asset!(app, SHADER, "skin_once.wesl", kjk_game::shader_checks::wesl);
+    crate::shaders::SKIN_ONCE.load(app);
     if !asked() {
         return;
     }

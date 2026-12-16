@@ -59,6 +59,7 @@ mod scene_fx;
 mod script_glow_view;
 mod sever_fx;
 mod severing;
+pub mod shaders;
 pub mod shadow_tiles;
 pub mod shell;
 mod skin_once;
