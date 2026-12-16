@@ -32,7 +32,7 @@ pub(crate) const WARM: u8 = 2;
 
 /// What the render world has compiled, shared with the main world.
 #[derive(Resource, Clone, Default)]
-pub struct Compiled(Arc<Counts>);
+pub(crate) struct Compiled(Arc<Counts>);
 
 #[derive(Default)]
 struct Counts {
@@ -67,7 +67,7 @@ impl Compiled {
     /// failed: in the last two render frames no pass found one still
     /// compiling. On macOS a pipeline is compiled the frame it is asked
     /// for, so this is true at once there.
-    pub fn passes_ready(&self) -> bool {
+    pub(crate) fn passes_ready(&self) -> bool {
         self.0.passes_ready.load(Ordering::Relaxed) >= 2
     }
 
@@ -180,7 +180,7 @@ impl Compiled {
     /// Whether the render world has compiled every pipeline it was given:
     /// the last two render frames compiled nothing and left nothing
     /// waiting.
-    pub fn quiet(&self) -> bool {
+    pub(crate) fn quiet(&self) -> bool {
         self.0.quiet.load(Ordering::Relaxed) >= 2
     }
 

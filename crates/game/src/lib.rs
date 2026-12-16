@@ -180,6 +180,8 @@ pub mod loose_view;
 mod loot;
 #[cfg(feature = "probes")]
 pub use loot::pointer_probes as loot_pointer_probes;
+#[cfg(feature = "disk-shaders")]
+pub(crate) mod lookdev;
 mod made;
 mod map_view;
 pub mod material;
@@ -214,6 +216,7 @@ pub mod pazaak_view;
 mod perf;
 pub mod persona;
 pub mod photo_mode;
+mod picture;
 mod pipeline_disk_cache;
 pub mod pipelines;
 pub mod placeable_light;
@@ -365,7 +368,7 @@ pub mod viewer_rig;
 pub mod visual_settings;
 pub mod walk;
 mod wardrobe;
-pub mod warmup;
+mod warmup;
 mod weapon_set_view;
 mod weapon_sounds;
 pub mod weapons;

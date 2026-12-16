@@ -10,6 +10,7 @@ mod vanilla_gff;
 mod companion_maps;
 mod dialogue_voices;
 mod loose_cloth;
+mod main_shader_soft_switches;
 mod mod_ui_surfaces_radial_wheel;
 mod perf_job_areas;
 mod phase0_rulebook_staging;

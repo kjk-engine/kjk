@@ -83,9 +83,11 @@ impl ModuleDeclarations {
     }
 
     /// The names of the declarations that differ between `self`, the old
-    /// source, and `new`, including the ones added or removed. `None` when
-    /// the change may alter what an unchanged declaration means: a change to
-    /// the imports, the directives or a `const_assert`, or a new declaration
+    /// source, and `new`, including the ones added. `None` when the change
+    /// may alter what an unchanged declaration means, or whether a variant
+    /// still links: a change to the imports, the directives or a
+    /// `const_assert`, a removed declaration (a module that imports it by
+    /// name, without using it, would no longer link), or a new declaration
     /// whose name an old declaration mentions (it may now resolve to the new
     /// one in place of an import or a built-in function).
     pub(crate) fn changed(&self, new: &Self) -> Option<HashSet<String>> {
@@ -94,8 +96,12 @@ impl ModuleDeclarations {
         }
         let mut changed = HashSet::default();
         for (name, text) in &self.named {
-            if new.named.get(name) != Some(text) {
-                changed.insert(name.clone());
+            match new.named.get(name) {
+                None => return None,
+                Some(new_text) if new_text != text => {
+                    changed.insert(name.clone());
+                }
+                Some(_) => {}
             }
         }
         for name in new.named.keys() {
@@ -125,10 +131,11 @@ struct UsedNames {
     /// The module's path as WESL knew it while linking, or `None` for the
     /// variant's own root module, whose names WESL does not mangle.
     mangled_under: Option<ModulePath>,
-    /// The names as they are after the link: mangled with WESL's escape
-    /// mangler, the default of the options `ShaderCache` links with, except
-    /// in the root.
+    /// The names as they are after the link: mangled with `mangler`,
+    /// except in the root.
     names: HashSet<String>,
+    /// The mangler of the options the variant was linked with.
+    mangler: wesl::ManglerKind,
 }
 
 /// The declarations a linked variant used, per module.
@@ -139,12 +146,14 @@ impl VariantUsage {
     /// Reads `compiled`, the link of the root module `root` at `root_path`.
     /// `ids` gives each module's shader; a module that has none, such as the
     /// virtual `constants` module, is left out. Returns the variant's
-    /// dependencies apart from `root`, and its usage.
+    /// dependencies apart from `root`, and its usage. `mangler` is the one
+    /// the link's options named.
     pub(crate) fn read(
         compiled: &wesl::CompileResult,
         root: AssetId<Shader>,
         root_path: &ModulePath,
         ids: &HashMap<ModulePath, AssetId<Shader>>,
+        mangler: wesl::ManglerKind,
     ) -> (Vec<AssetId<Shader>>, Self) {
         let mut dependencies = Vec::new();
         for module in &compiled.modules {
@@ -166,6 +175,7 @@ impl VariantUsage {
                 UsedNames {
                     mangled_under,
                     names,
+                    mangler,
                 },
             );
         }
@@ -178,12 +188,13 @@ impl VariantUsage {
         let Some(used) = self.0.get(&id) else {
             return false;
         };
-        changed.iter().any(|name| match &used.mangled_under {
-            None => used.names.contains(name),
-            Some(path) => used
-                .names
-                .contains(&wesl::mangler::EscapeMangler.mangle(path, name)),
-        })
+        let Some(path) = &used.mangled_under else {
+            return changed.iter().any(|name| used.names.contains(name));
+        };
+        let mangler = Box::<dyn Mangler>::from(used.mangler);
+        changed
+            .iter()
+            .any(|name| used.names.contains(&mangler.mangle(path, name)))
     }
 }
 
@@ -486,6 +497,20 @@ mod tests {
             edit(&mut cache, main, "return 0.25;", "return 0.3;"),
             vec![5],
             "the variant with EDGE on calls edge_light, and the one with EDGE off is kept"
+        );
+    }
+
+    #[test]
+    fn split_removed_declaration_queues_every_user_of_the_module() {
+        let (mut cache, edge_id, _) = split();
+        let edited = EDGE_MODULE.replace("fn edge_tint() -> f32 { return 0.75; }", "");
+        assert_eq!(
+            queued(cache.set_shader(
+                edge_id,
+                Shader::from_wesl(edited, "embedded://test_pkg/edge.wesl")
+            )),
+            vec![0, 1, 2, 3],
+            "edge_tint is imported by name, so every importer links again"
         );
     }
 
