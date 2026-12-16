@@ -75,8 +75,8 @@ impl Plugin for MinigameViewPlugin {
                 .run_if(resource_exists::<MinigameView>)
                 .run_if(resource_exists::<PresentedSnapshot>)
                 .after(crate::play_view::Drawn)
-                .after(crate::own_fx::Posed)
-                .before(crate::own_fx::Drawn)
+                .after(crate::scene::OwnFxPosed)
+                .before(crate::scene::OwnFxDrawn)
                 .before(bevy::transform::TransformSystems::Propagate),
         );
     }

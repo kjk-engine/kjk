@@ -28,7 +28,7 @@
 //!   executable finds them: a "Sitting" placeable (a creature's model, in
 //!   `AnimationState` 3) loops its chain's `dead`, the seated pose.
 //! - A creature's body (`Plays::Body`) is posed by the cast; the clips the
-//!   cast plays on it (`BodyClips`) key its emitters and pass their
+//!   cast plays on it (`scene::BodyClips`) key its emitters and pass their
 //!   `detonate` events from where the frame before left them: the welding
 //!   droid's sparks under its `weld`, a war droid's under its `cdie` and
 //!   `cdead`.
@@ -58,7 +58,10 @@ use crate::material::OdysseyMaterial;
 use crate::model_fx::{self, Lit, Spray};
 #[cfg(feature = "probes")]
 use crate::probe_kit::{Checks, check, not_installed};
-use crate::scene::{Animator, SceneContent, SceneModel, animation_seconds, game_to_bevy, unbound};
+use crate::scene::{
+    Animator, BodyClips, OwnFxDrawn, OwnFxPosed, SceneContent, SceneModel, StagedModels,
+    animation_seconds, game_to_bevy, unbound,
+};
 use crate::sim_host::PresentedSnapshot;
 use crate::spawn::{ModelAssets, Spawner};
 use crate::viewer::Plays;
@@ -72,28 +75,6 @@ const CULL_MARGIN: f32 = 0.25;
 
 pub struct OwnFxPlugin;
 
-/// Where the rooms and placeables are posed by their clips: after the play
-/// view, before the minigame's view.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Posed;
-
-/// Where their particles are drawn: after the minigame's camera is placed,
-/// before the transforms are propagated.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Drawn;
-
-/// The clips each creature body plays this frame and how far into each
-/// (seconds), by its model's index: written by the cast for the bodies it
-/// poses, read for their emitters (`Plays::Body`).
-#[derive(Resource, Default)]
-pub struct BodyClips(pub BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>);
-
-/// Scene model indices posed by a staged cutscene's stunt clips this frame
-/// (`play_view::stage_stunts`), so `own_fx::pose` does not overwrite their
-/// nodes with their default placeable clips.
-#[derive(Resource, Default)]
-pub struct StagedModels(pub BTreeSet<usize>);
-
 impl Plugin for OwnFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movers>()
@@ -102,7 +83,7 @@ impl Plugin for OwnFxPlugin {
             .init_resource::<crate::scene::BodyLights>()
             .configure_sets(
                 PostUpdate,
-                (Posed, Drawn)
+                (OwnFxPosed, OwnFxDrawn)
                     .chain()
                     .run_if(resource_exists::<SceneContent>)
                     .after(crate::play_view::Drawn)
@@ -110,7 +91,10 @@ impl Plugin for OwnFxPlugin {
             )
             .add_systems(
                 PostUpdate,
-                ((bind, look, pose).chain().in_set(Posed), draw.in_set(Drawn)),
+                (
+                    (bind, look, pose).chain().in_set(OwnFxPosed),
+                    draw.in_set(OwnFxDrawn),
+                ),
             );
     }
 }
@@ -227,44 +211,6 @@ struct Look {
     hit: Option<f64>,
 }
 
-/// The clip a placeable plays from look `from` on its way to `to`, as the
-/// executable picks it: to open always `close2open`, to closed only from
-/// open, back to its default the way it came, none to a loop.
-fn way(from: u8, to: u8) -> Option<&'static str> {
-    match (from, to) {
-        (_, look::ON) => Some("off2on"),
-        (_, look::OFF) => Some("on2off"),
-        (_, look::OPEN) => Some("close2open"),
-        (look::OPEN, look::CLOSED) => Some("open2close"),
-        (_, look::DEAD) => Some("die"),
-        (look::OPEN, look::DEFAULT) => Some("open2close"),
-        (look::ON, look::DEFAULT) => Some("on2off"),
-        (look::OFF, look::DEFAULT) => Some("off2on"),
-        _ => None,
-    }
-}
-
-/// Every clip a placeable's looks play: each look's loop, the ways between
-/// them, and a blow's `damage`.
-pub(crate) fn look_clips() -> impl Iterator<Item = String> {
-    let looks: Vec<u8> = [
-        look::DEFAULT,
-        look::OPEN,
-        look::CLOSED,
-        look::DEAD,
-        look::ON,
-        look::OFF,
-    ]
-    .into_iter()
-    .chain((0..10).map(|n| look::ANIMLOOP + n))
-    .collect();
-    let ways: BTreeSet<&str> = (looks.iter())
-        .flat_map(|&from| looks.iter().filter_map(move |&to| way(from, to)))
-        .chain(["damage"])
-        .collect();
-    (looks.into_iter().map(look::clip_name)).chain(ways.into_iter().map(String::from))
-}
-
 impl Look {
     /// The look it is placed with where no sim runs (`kjk module`). Its
     /// loop keeps the animations' clock.
@@ -296,7 +242,7 @@ impl Look {
         } else if state != self.state
             && let Some(held) = clips.get(&look::clip_name(state))
         {
-            self.way = way(self.state, state)
+            self.way = look::way(self.state, state)
                 .and_then(|name| clips.get(name))
                 .cloned();
             self.since = Some(at);

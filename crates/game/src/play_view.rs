@@ -2564,8 +2564,8 @@ fn draw(
         ),
         Option<ResMut<crate::script_fx::HookVisuals>>,
         (
-            Option<ResMut<crate::own_fx::BodyClips>>,
-            Option<ResMut<crate::own_fx::StagedModels>>,
+            Option<ResMut<crate::scene::BodyClips>>,
+            Option<ResMut<crate::scene::StagedModels>>,
             Option<ResMut<crate::ambience::PosedFeet>>,
             Option<ResMut<crate::ambience::ClipStepWalkers>>,
         ),
@@ -5478,7 +5478,7 @@ fn stage_stunts(
     ms: f64,
     scene: &crate::viewer::LoadedScene,
     transforms: &mut Query<&mut Transform>,
-    mut staged_models: Option<&mut crate::own_fx::StagedModels>,
+    mut staged_models: Option<&mut crate::scene::StagedModels>,
 ) -> Vec<(SimId, crate::clip_events::Heard)> {
     let mut heard = Vec::new();
     let Some(latest) = view.history.last() else {

@@ -997,7 +997,7 @@ impl Plugin for LoosePartsPlugin {
             )
             .configure_sets(
                 PostUpdate,
-                (crate::play_view::Drawn, crate::own_fx::Drawn).in_set(PosesBones),
+                (crate::play_view::Drawn, crate::scene::OwnFxDrawn).in_set(PosesBones),
             )
             .add_systems(
                 PostUpdate,

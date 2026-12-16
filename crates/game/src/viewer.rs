@@ -135,7 +135,7 @@ pub struct OwnFx {
 /// MDL as parsed and its IR (read by `resolver`, supermodels through
 /// `cache`): object `object` placed in look `placed` (`own_fx`); its model
 /// is the caller's to set. Its clips are its model's own and the clips its
-/// looks play (`own_fx::look_clips`) its supermodel chain has, as the
+/// looks play (`sim::look::clips`) its supermodel chain has, as the
 /// executable finds a placeable's animation by name through the chain: a
 /// "Sitting" placeable is a creature's model with no clip of its own.
 pub(crate) fn placeable_fx(
@@ -182,7 +182,7 @@ pub enum Plays {
         clips: BTreeMap<String, Arc<AnimationIr>>,
     },
     /// A creature's body: posed by the cast (`cast`), whose clips key its
-    /// emitters and pass their `detonate` events (`own_fx::BodyClips`), as
+    /// emitters and pass their `detonate` events (`scene::BodyClips`), as
     /// the executable draws a creature model's emitters (the welding
     /// droid's sparks, a broken war droid's).
     Body,

@@ -3815,7 +3815,7 @@ pub struct Cast {
     talking_pinned: bool,
     /// The KOTOR clips each body posed plays this frame and how far into
     /// each (seconds), by its model: what keys its emitters and lights
-    /// (`own_fx::BodyClips`).
+    /// (`scene::BodyClips`).
     pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>,
     /// Posed `[left, right]` foot lifts (normalized by leg length) per living
     /// humanoid, used as fallback footsteps (`ambience::PosedFeet`) when a clip

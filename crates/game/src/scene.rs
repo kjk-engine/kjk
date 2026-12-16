@@ -944,6 +944,28 @@ pub(crate) struct CarriedLights(pub Vec<GpuLight>);
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct BodyLights(pub Vec<GpuLight>);
 
+/// Where the rooms and placeables are posed by their clips (`own_fx`): after
+/// the play view, before the minigame's view.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OwnFxPosed;
+
+/// Where the rooms' and placeables' particles are drawn (`own_fx`): after the
+/// minigame's camera is placed, before the transforms are propagated.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OwnFxDrawn;
+
+/// The clips each creature body plays this frame and how far into each
+/// (seconds), by its model's index: written by the cast for the bodies it
+/// poses, read for their emitters (`viewer::Plays::Body`, `own_fx`).
+#[derive(Resource, Default)]
+pub struct BodyClips(pub BTreeMap<usize, Vec<(Arc<asset_odyssey::anim::AnimationIr>, f32)>>);
+
+/// Scene model indices posed by a staged cutscene's stunt clips this frame
+/// (`play_view::stage_stunts`), so `own_fx::pose` does not overwrite their
+/// nodes with their default placeable clips.
+#[derive(Resource, Default)]
+pub struct StagedModels(pub BTreeSet<usize>);
+
 /// The lit blades' lights (`draw_blades`), in Bevy world space, as of the
 /// last frame drawn: a fight's lights (`LIGHT_COMBAT`), so a saber tints
 /// the walls and floor about it in its colour.
