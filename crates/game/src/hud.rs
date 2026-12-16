@@ -643,6 +643,46 @@ type KotorSide<'w, 's> = (
 const KIT_SHOWN: f32 = 2.0;
 const KIT_FADE: f32 = 0.5;
 
+/// What `show_parts` changes of the HUD's materials, which are of the
+/// material the plugin was given. Only this is generic, so that the HUD's
+/// long system is compiled once, whatever the material.
+trait HudLook {
+    /// Gives the part `entity` the icon `icon`, if it has another.
+    fn set_icon(&mut self, entity: Entity, icon: &UntypedHandle);
+    /// Tints `material`, if its tint is another.
+    fn set_tint(&mut self, material: bevy::asset::UntypedAssetId, tint: Vec4);
+}
+
+struct Look<'a, 'w, 's, M: ViewMaterial> {
+    materials: &'a mut ResMut<'w, Assets<M>>,
+    icon: &'a mut Query<'w, 's, &'static mut MeshMaterial3d<M>>,
+}
+
+impl<M: ViewMaterial> HudLook for Look<'_, '_, '_, M> {
+    fn set_icon(&mut self, entity: Entity, icon: &UntypedHandle) {
+        let icon = icon.clone().typed::<M>();
+        if let Ok(mut handle) = self.icon.get_mut(entity)
+            && handle.0 != icon
+        {
+            handle.0 = icon;
+        }
+    }
+
+    // Set only when changed, so an unchanged material is not marked
+    // changed.
+    fn set_tint(&mut self, material: bevy::asset::UntypedAssetId, tint: Vec4) {
+        let material = material.typed::<M>();
+        if self
+            .materials
+            .get(material)
+            .is_some_and(|material| material.tint() != tint)
+            && let Some(mut material) = self.materials.get_mut(material)
+        {
+            material.set_tint(tint);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show<M: ViewMaterial>(
     mut droid_kit: Local<Kit>,
@@ -653,9 +693,42 @@ fn show<M: ViewMaterial>(
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     prompts: Prompts,
     mut materials: ResMut<Assets<M>>,
-    mut parts: Query<(&mut Transform, &mut Visibility)>,
-    mut icon: Query<&mut MeshMaterial3d<M>>,
+    parts: Query<(&mut Transform, &mut Visibility)>,
+    mut icon: Query<&'static mut MeshMaterial3d<M>>,
     mut facts: ResMut<console::DumpFacts>,
+    side: KotorSide,
+) {
+    let mut look = Look {
+        materials: &mut materials,
+        icon: &mut icon,
+    };
+    show_parts(
+        &mut droid_kit,
+        (hud, presented, own, selected, swap),
+        prompts,
+        &mut look,
+        parts,
+        &mut facts,
+        side,
+    );
+}
+
+/// The HUD's parts for the frame (`show`), with its materials through
+/// `look`.
+#[allow(clippy::type_complexity)]
+fn show_parts(
+    droid_kit: &mut Kit,
+    (hud, presented, own, selected, swap): (
+        Option<Res<Hud>>,
+        Res<PresentedSnapshot>,
+        Option<Res<OwnSeat>>,
+        Option<Res<SelectedPower>>,
+        Option<Res<crate::sim_host::SceneSwap>>,
+    ),
+    prompts: Prompts,
+    look: &mut dyn HudLook,
+    mut parts: Query<(&mut Transform, &mut Visibility)>,
+    facts: &mut console::DumpFacts,
     (mut ui, made, kotor, (real, action_duel), mut cameras, scene): KotorSide,
 ) {
     let (Some(hud), Some(own)) = (hud, own) else {
@@ -704,7 +777,6 @@ fn show<M: ViewMaterial>(
         .filter(|row| choices.contains(row))
         .or_else(|| choices.first().copied());
     let material = power.and_then(|row| hud.icons.get(&row));
-    let material = material.map(|icon| icon.clone().typed::<M>());
     // Set only when changed, so an unchanged part is not marked changed.
     if let Ok((_, mut visibility)) = parts.get_mut(hud.power) {
         visibility.set_if_neq(if material.is_some() {
@@ -713,10 +785,8 @@ fn show<M: ViewMaterial>(
             Visibility::Hidden
         });
     }
-    if let (Some(material), Ok(mut handle)) = (material, icon.get_mut(hud.power))
-        && handle.0 != material
-    {
-        handle.0 = material;
+    if let Some(material) = material {
+        look.set_icon(hud.power, material);
     }
     let mut set = |part: Part, place: Option<Transform>, tint: Option<Vec4>, shown: bool| {
         if let Ok((mut transform, mut visibility)) = parts.get_mut(part.entity) {
@@ -729,13 +799,8 @@ fn show<M: ViewMaterial>(
                 Visibility::Hidden
             });
         }
-        if let Some(tint) = tint
-            && materials
-                .get(part.material.typed::<M>())
-                .is_some_and(|material| material.tint() != tint)
-            && let Some(mut material) = materials.get_mut(part.material.typed::<M>())
-        {
-            material.set_tint(tint);
+        if let Some(tint) = tint {
+            look.set_tint(part.material, tint);
         }
     };
     // The bars count the most as effects and worn items leave it, as the
