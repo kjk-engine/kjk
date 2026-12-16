@@ -973,6 +973,7 @@ struct Reach<'w> {
     area_visual: Option<Res<'w, crate::visual_settings::AreaVisual>>,
     intents: ResMut<'w, crate::ui_view::UiIntents>,
     shaders: ResMut<'w, Assets<Shader>>,
+    shader_edits: crate::shader_checks::Edits<'w>,
     step_time: ResMut<'w, bevy::time::TimeUpdateStrategy>,
     target: Option<Res<'w, console::CaptureTarget>>,
     scene: Option<Res<'w, crate::scene::SceneContent>>,
@@ -1334,7 +1335,7 @@ fn put_in_place(
     run.failed_before = world.failed();
     let chosen = variant.map(|index| &run.job.variants[index]);
     let dir = chosen.and_then(|variant| variant.shaders.as_deref());
-    let changed = crate::shader_checks::use_folder(dir, &mut world.shaders)?;
+    let changed = crate::shader_checks::use_folder(dir, &mut world.shaders, &world.shader_edits)?;
     if !changed.is_empty() {
         info!("perf server: compiling {}", changed.join(", "));
     }

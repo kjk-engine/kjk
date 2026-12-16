@@ -1119,6 +1119,8 @@ impl Plugin for OdysseyMaterialPlugin {
         crate::lookdev::install(app);
         load_internal_asset!(app, LIGHTING, "lighting.wesl", crate::shader_checks::wesl);
         load_internal_asset!(app, SHADER, "odyssey.wesl", crate::shader_checks::wesl);
+        #[cfg(feature = "disk-shaders")]
+        crate::lookdev::set_root_defs(app);
         crate::shader_checks::load_odyssey_modules(app);
         load_internal_asset!(
             app,
