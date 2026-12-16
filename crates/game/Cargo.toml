@@ -24,8 +24,6 @@ bevy_post_process.workspace = true
 # What the main shader is made of: its modules, its soft switches and its
 # spare slots (docs/MAIN-SHADER.md).
 main_shader.workspace = true
-# The look-dev rewrites of the main shader (`disk-shaders`, `lookdev`).
-shader_lookdev = { workspace = true, optional = true }
 vfs.workspace = true
 fmt_odyssey.workspace = true
 script_ncs.workspace = true
@@ -74,7 +72,6 @@ glam.workspace = true
 lz4_flex.workspace = true
 # The window's icon (`src/window_icon.rs`), on bevy's own winit.
 winit = { version = "0.30", default-features = false }
-tracing-chrome.workspace = true
 rfd.workspace = true
 # AMD FSR 3.1 upscaling and frame generation (`src/fsr_pass.rs`,
 # `src/frame_gen`), a Rust and WGSL port of the FidelityFX SDK and its wgpu
@@ -147,7 +144,7 @@ checks = []
 # binary would read the checkout's shaders as they are now, not its own.
 # It also watches the shader files (`notify`). Without it, a program run
 # with KJK_SHADER_DIR checks the files every 250 ms.
-disk-shaders = ["dep:notify", "dep:shader_lookdev"]
+disk-shaders = ["dep:notify"]
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on. It also turns on
