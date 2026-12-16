@@ -16,7 +16,7 @@ blake3.workspace = true
 # `phase2a1_stages` pins.
 bevy_ecs = { workspace = true, features = ["debug"] }
 # The look-dev rewrites of the main shader (`main_shader_soft_switches`).
-bevy_shader = { version = "0.20.1", default-features = false, features = ["lookdev"] }
+shader_lookdev.workspace = true
 audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true

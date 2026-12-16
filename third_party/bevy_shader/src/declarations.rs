@@ -263,12 +263,10 @@ mod tests {
     use bevy_asset::{AssetId, uuid::Uuid};
 
     fn cache() -> ShaderCache<String, ()> {
-        let mut cache = ShaderCache::new((), |_, source, _| match source {
+        ShaderCache::new((), |_, source, _| match source {
             ShaderCacheSource::Wgsl(wgsl) => Ok(wgsl),
             ShaderCacheSource::SpirV(_) => panic!("the test shaders are WESL"),
-        });
-        cache.set_source_hook(alloc::sync::Arc::new(crate::lookdev::Hook));
-        cache
+        })
     }
 
     fn id(n: u128) -> AssetId<Shader> {
@@ -342,61 +340,58 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_armed_function_compiles_once_then_takes_its_numbers_from_the_table() {
-        // A path of its own, since the armed functions are the process's.
-        let path = "shaders/armed.wesl";
-        let module = "package::shaders::armed";
-        let mut cache = cache();
-        let main = id(1);
-        cache.set_shader(main, Shader::from_wesl(ONE_FILE, path));
-        cache.get(0, main, &edge(true)).unwrap();
-        cache.get(1, main, &edge(false)).unwrap();
-        let mut set = |text: String| {
-            let queued = queued(cache.set_shader(main, Shader::from_wesl(text, path)));
-            cache.get(0, main, &edge(true)).unwrap();
-            cache.get(1, main, &edge(false)).unwrap();
-            queued
-        };
+    /// A hook that links `edge_light` with 0.75 in place of its 0.25, and
+    /// compares it by its name alone, as if each edit of it changed only
+    /// what the hook keeps out of the comparison.
+    struct SameEdgeLight;
 
-        // The first edit of a number arms the function and compiles it.
-        assert!(crate::lookdev::arm(module, "edge_light#0", &[0.3]));
-        assert_eq!(
-            set(ONE_FILE.replace("return 0.25;", "return 0.3;")),
-            vec![0]
-        );
-        // Later edits of its numbers alone compile nothing.
-        assert!(crate::lookdev::write(module, "edge_light#0", &[0.35]));
-        assert_eq!(
-            set(ONE_FILE.replace("return 0.25;", "return 0.35;")),
-            Vec::<usize>::new()
-        );
-        // An edit of its code compiles it again.
-        assert_eq!(
-            set(ONE_FILE.replace("return 0.25;", "return 0.35 * soft_shadow();")),
-            vec![0]
-        );
+    impl crate::SourceHook for SameEdgeLight {
+        fn rewrite(
+            &self,
+            _root: &wesl::syntax::ModulePath,
+            _module: &wesl::syntax::ModulePath,
+            source: &str,
+            _features: &wesl::Features,
+        ) -> Result<Option<alloc::sync::Arc<str>>, String> {
+            Ok(source
+                .contains("return 0.25;")
+                .then(|| source.replace("return 0.25;", "return 0.75;").into()))
+        }
+
+        fn compared(
+            &self,
+            _module: &str,
+            _source: &str,
+            node: &wesl::syntax::GlobalDeclarationNode,
+            earlier: usize,
+        ) -> Option<String> {
+            let wesl::syntax::GlobalDeclaration::Function(function) = node.node() else {
+                return None;
+            };
+            (function.ident.name().to_string() == "edge_light")
+                .then(|| format!("edge_light {earlier}"))
+        }
     }
 
     #[test]
-    fn an_armed_function_whose_numbers_were_all_zero_compiles_once() {
-        let path = "shaders/zero.wesl";
-        let module = "package::shaders::zero";
-        let zero = ONE_FILE.replace("return 0.25;", "return 0.0;");
+    fn a_hook_changes_the_link_and_what_an_edit_compares() {
         let mut cache = cache();
+        cache.set_source_hook(alloc::sync::Arc::new(SameEdgeLight));
         let main = id(1);
-        cache.set_shader(main, Shader::from_wesl(zero.clone(), path));
-        cache.get(0, main, &edge(true)).unwrap();
+        cache.set_shader(main, Shader::from_wesl(ONE_FILE, "shaders/main.wesl"));
+        let linked = cache.get(0, main, &edge(true)).unwrap();
+        assert!(linked.contains("0.75"), "the link takes the hook's text: {linked}");
         cache.get(1, main, &edge(false)).unwrap();
-
-        // Masked, the armed text is the unarmed one, yet the arming edit
-        // must compile the function so that it reads the table.
-        assert!(crate::lookdev::arm(module, "edge_light#0", &[0.5]));
-        let queued = queued(cache.set_shader(
-            main,
-            Shader::from_wesl(zero.replace("return 0.0;", "return 0.5;"), path),
-        ));
-        assert_eq!(queued, vec![0]);
+        assert_eq!(
+            edit(&mut cache, main, "return 0.25;", "return 0.3;"),
+            Vec::<usize>::new(),
+            "the hook compares edge_light by its name, so the edit changes nothing"
+        );
+        assert_eq!(
+            edit(&mut cache, main, "return 1.0;", "return 0.9;"),
+            vec![0, 1],
+            "soft_shadow is compared by its own text"
+        );
     }
 
     #[test]
