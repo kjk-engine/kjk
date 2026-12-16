@@ -435,6 +435,12 @@ fn follow_lights(
 
 impl Plugin for OdysseyMaterialPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<WaterMaterials>()
+            .init_resource::<crate::heat_haze::AnyWater>()
+            .add_systems(
+                Last,
+                track_water_materials.before(crate::heat_haze::TransmissionDecided),
+            );
         app.add_systems(
             Update,
             follow_lights
@@ -584,6 +590,38 @@ impl Plugin for OdysseyMaterialPlugin {
             );
         }
     }
+}
+
+/// Every water material that exists (`OdysseyMaterial::is_water`), whoever
+/// made it, for the heat haze's `AnyWater`.
+#[derive(Resource, Default)]
+struct WaterMaterials(std::collections::HashSet<AssetId<OdysseyMaterial>>);
+
+/// Keeps `WaterMaterials` and the heat haze's `AnyWater` up to date as
+/// materials are added, changed (a switch of the Lighting swaps a water
+/// material's contents) and removed.
+fn track_water_materials(
+    mut events: MessageReader<AssetEvent<OdysseyMaterial>>,
+    materials: Res<Assets<OdysseyMaterial>>,
+    mut water: ResMut<WaterMaterials>,
+    mut any: ResMut<crate::heat_haze::AnyWater>,
+) {
+    for event in events.read() {
+        match *event {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => {
+                if materials.get(id).is_some_and(OdysseyMaterial::is_water) {
+                    water.0.insert(id);
+                } else {
+                    water.0.remove(&id);
+                }
+            }
+            AssetEvent::Removed { id } => {
+                water.0.remove(&id);
+            }
+            _ => {}
+        }
+    }
+    any.set_if_neq(crate::heat_haze::AnyWater(!water.0.is_empty()));
 }
 
 /// Frees the bind group of each material about to be prepared again.
