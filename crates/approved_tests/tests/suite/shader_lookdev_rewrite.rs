@@ -416,7 +416,7 @@ impl SourceHook for Hook {
         node: &GlobalDeclarationNode,
         earlier: usize,
     ) -> Option<String> {
-        self.0.compared(source, module, node, earlier)
+        self.0.compared(module, source, node, earlier)
     }
 }
 

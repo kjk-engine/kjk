@@ -302,8 +302,8 @@ impl Rewriter {
     /// ([`FunctionNumbers::key`]).
     pub fn compared(
         &self,
-        source: &str,
         module: &str,
+        source: &str,
         node: &GlobalDeclarationNode,
         earlier: usize,
     ) -> Option<String> {

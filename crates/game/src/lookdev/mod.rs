@@ -231,7 +231,11 @@ impl bevy::shader::SourceHook for Hook {
         node: &shader_lookdev::GlobalDeclarationNode,
         earlier: usize,
     ) -> Option<String> {
-        self.0.compared(source, module, node, earlier)
+        self.0.compared(module, source, node, earlier)
+    }
+
+    fn compares(&self, module: &str) -> bool {
+        main_shader::is_main_shader_module(module)
     }
 }
 
