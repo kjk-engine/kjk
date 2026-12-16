@@ -1697,7 +1697,8 @@ impl<'t> Spawner<'t> {
             (is_room, part.shadow),
             (part.texture.is_some(), texture.is_some()),
             (part.lightmap.is_some(), lightmap_loaded),
-        ) {
+        ) || part.texture.as_deref().is_some_and(hidden_for_test)
+        {
             tally.hidden += 1;
             return Vec::new();
         }
@@ -6366,4 +6367,22 @@ fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> 
         return vec![indices.to_vec()];
     }
     pieces.into_values().collect()
+}
+
+/// `KJK_HIDE_TEXTURES`, a comma-separated list of texture names, leaves out
+/// every mesh drawn with one of them. A test switch for look work, such as
+/// judging rock walls with an area's own plants gone.
+fn hidden_for_test(texture: &str) -> bool {
+    static HIDDEN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    HIDDEN
+        .get_or_init(|| {
+            std::env::var("KJK_HIDE_TEXTURES")
+                .unwrap_or_default()
+                .split(',')
+                .map(|name| name.trim().to_ascii_lowercase())
+                .filter(|name| !name.is_empty())
+                .collect()
+        })
+        .iter()
+        .any(|name| texture.eq_ignore_ascii_case(name))
 }
