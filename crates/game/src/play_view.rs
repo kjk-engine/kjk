@@ -165,7 +165,13 @@ pub struct PlayViewSetup {
 }
 
 /// Its systems; a session comes in with `install`.
-pub struct PlayViewPlugin;
+pub struct PlayViewPlugin<H>(std::marker::PhantomData<fn() -> H>);
+
+impl<H> Default for PlayViewPlugin<H> {
+    fn default() -> Self {
+        PlayViewPlugin(std::marker::PhantomData)
+    }
+}
 
 /// JA's third-person camera (units, degrees). It keeps the aim point it
 /// chases and the place it chases (`location`). The camera is shown at that
@@ -961,7 +967,7 @@ const TRACED: [&str; 11] = [
     "rforearm_g",
 ];
 
-impl Plugin for PlayViewPlugin {
+impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::loose_parts::LoosePartsPlugin);
         // Empty until a session is installed; the sounds read them meanwhile.
@@ -1013,7 +1019,7 @@ impl Plugin for PlayViewPlugin {
                     crate::armory::arm,
                     crate::headgear::note_talks,
                     crate::made::track,
-                    crate::wardrobe::dress,
+                    crate::wardrobe::dress::<H>,
                     follow_keys,
                     view_keys,
                     draw.in_set(Drawn),
