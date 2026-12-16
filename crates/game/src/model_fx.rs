@@ -1898,6 +1898,15 @@ impl Lit {
     }
 }
 
+/// What a spray is drawn into: its mesh, its particle list and how many
+/// quads that holds (for a spray whose particles are pulled), and its
+/// material (none for a heat haze's).
+pub type SprayDrawn = (
+    Handle<Mesh>,
+    Option<(Handle<ShaderBuffer>, usize)>,
+    Option<EffectMaterial>,
+);
+
 /// What a spray's material must be told after its particles were laid
 /// (`Spray::put`): whether they took the room's light, and the list it
 /// reads when the list grew.
@@ -2102,11 +2111,7 @@ impl Spray {
         (fx, k, ir): (&ModelFx, usize, &ModelIr),
         (texture_irs, chunked): (&BTreeMap<String, TextureIr>, bool),
         seed: u32,
-        (mesh, list, material): (
-            Handle<Mesh>,
-            Option<(Handle<ShaderBuffer>, usize)>,
-            Option<EffectMaterial>,
-        ),
+        (mesh, list, material): SprayDrawn,
         (entity, parent): (Entity, Entity),
     ) -> Spray {
         let e = &fx.emitters[k];

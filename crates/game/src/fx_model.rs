@@ -712,12 +712,11 @@ impl Drawing<'_, '_> {
     pub fn finish_effects(&mut self, looks: &mut dyn FxLooks, Begun { spawned }: Begun) {
         spawned.glowing.clear();
         for (spray, step) in spawned.sprays.iter_mut().zip(&mut spawned.steps) {
-            if let Some(laid) = step.laid.take() {
-                if let Some((material, change)) =
+            if let Some(laid) = step.laid.take()
+                && let Some((material, change)) =
                     spray.put(laid, (&mut self.meshes, &mut self.buffers))
-                {
-                    looks.change_spray(material, change);
-                }
+            {
+                looks.change_spray(material, change);
             }
             spawned.glowing.extend(step.glow.take());
             let drawn = if step.runs && !spray.is_empty() {
