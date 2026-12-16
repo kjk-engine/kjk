@@ -266,29 +266,67 @@ pub fn wesl_from(
 }
 
 /// A shader of a rendering system in a crate of its own (`systems`), made
-/// by `system_shader!` in that crate: its file name, its source as built
-/// into the program, and the file in the system's source folder.
+/// by `system_shader!` in that crate.
 #[derive(Clone, Copy, Debug)]
 pub struct SystemShader {
+    /// Its file name, which is also its name among kjk's shaders
+    /// (`embedded://kjk/<file>`).
     pub file: &'static str,
+    /// Its text as built into the program. Empty in a build with
+    /// `disk-shaders`, which reads the file instead (`text`).
     pub source: &'static str,
+    /// The file in the system's source folder, on the machine that built
+    /// the program. Empty in a players' build (without `disk-shaders` or
+    /// `probes`), which never reads a path of the machine that built it.
     pub path: &'static str,
+    /// The buffers whose reads must clamp their index with `min(`, as
+    /// `CLAMPED` lists them for the game's shaders (`"zones["`).
+    pub clamped: &'static [&'static str],
 }
 
 /// The shader `src/<file>` of the crate that names this macro, as a
-/// `SystemShader`. The source is built into the program, also with
-/// `disk-shaders`, and the path is the file's in that crate.
+/// `SystemShader`, with the buffers whose reads it clamps:
+/// `system_shader!("rain_fall.wesl", clamped = ["drops["])`.
+///
+/// A build without the system's `disk-shaders` feature builds the file into
+/// the program, and fails to compile when the file names a spare slot of
+/// the look-dev build (`names_spare_slot`, docs/MAIN-SHADER.md). A build
+/// with that feature does not build the file in, so an edit to it compiles
+/// nothing, and the file is read while kjk runs. Only a build with
+/// `disk-shaders` or `probes` keeps the file's path.
 #[macro_export]
 macro_rules! system_shader {
     ($file:literal) => {
+        $crate::system_shader!($file, clamped = [])
+    };
+    ($file:literal, clamped = [$($list:literal),* $(,)?]) => {
         $crate::shader_checks::SystemShader {
             file: $file,
-            source: ::core::include_str!(::core::concat!(
-                ::core::env!("CARGO_MANIFEST_DIR"),
-                "/src/",
-                $file
-            )),
+            #[cfg(not(feature = "disk-shaders"))]
+            source: {
+                const SOURCE: &str = ::core::include_str!(::core::concat!(
+                    ::core::env!("CARGO_MANIFEST_DIR"),
+                    "/src/",
+                    $file
+                ));
+                const _: () = ::core::assert!(
+                    !$crate::shader_checks::names_spare_slot(SOURCE),
+                    ::core::concat!(
+                        $file,
+                        " names a spare slot of the look-dev build (kjk::lookdev, LOOKDEV_ or a \
+                         lookdev binding), which a players' build may not ship: move it into a \
+                         real field, binding or switch first (docs/MAIN-SHADER.md)"
+                    )
+                );
+                SOURCE
+            },
+            #[cfg(feature = "disk-shaders")]
+            source: "",
+            #[cfg(any(feature = "disk-shaders", feature = "probes"))]
             path: ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), "/src/", $file),
+            #[cfg(not(any(feature = "disk-shaders", feature = "probes")))]
+            path: "",
+            clamped: &[$($list),*],
         }
     };
 }
@@ -296,14 +334,38 @@ macro_rules! system_shader {
 impl SystemShader {
     /// The shader, registered as `embedded://kjk/<file>` like the game's
     /// own, so that another kjk shader imports it the same way. Its text
-    /// comes from the first of these that holds it: `KJK_SHADER_DIR`, then
-    /// the file in the system's own folder, then the copy built into the
-    /// program. A text read from a file is compiled again when the file
-    /// changes, while kjk runs.
+    /// comes from the first of these that holds it: the folder
+    /// `KJK_SHADER_DIR` names, when it is set; in a build with
+    /// `disk-shaders`, the file in the system's own folder; in any other
+    /// build, the copy built into the program. A text read from a file is
+    /// compiled again when the file changes, while kjk runs.
+    ///
+    /// Panics in a build with the system's `disk-shaders` feature when no
+    /// file can be read, as the program then holds no copy of the shader.
     pub fn shader(&self) -> Shader {
-        seed(self.file, self.source);
-        let source = self.read().unwrap_or_else(|| self.source.to_owned());
+        let source = self.read().unwrap_or_else(|| {
+            assert!(
+                !self.source.is_empty(),
+                "{} was built with the disk-shaders feature and reads its shaders from \
+                 disk, but {} cannot be read",
+                self.file,
+                self.path
+            );
+            self.source.to_owned()
+        });
+        seed(self.file, &source);
         shader(source, self.file)
+    }
+
+    /// The shader's text, for the checks: the copy built into the program,
+    /// or the file in the system's folder in a build with `disk-shaders`.
+    pub fn text(&self) -> std::borrow::Cow<'static, str> {
+        if self.source.is_empty() {
+            std::fs::read_to_string(self.path)
+                .map_or(std::borrow::Cow::Borrowed(""), std::borrow::Cow::Owned)
+        } else {
+            std::borrow::Cow::Borrowed(self.source)
+        }
     }
 
     /// The shader's handle, fixed by its file name. A material of the
@@ -326,19 +388,32 @@ impl SystemShader {
     /// cannot be read.
     fn read(&self) -> Option<String> {
         let own = Path::new(self.path);
-        let from_dir = shader_dir().map(|dir| dir.join(self.file));
-        // Without `disk-shaders`, only `KJK_SHADER_DIR` asks for shaders
-        // from disk. The system's own folder then stands in for a file
-        // that folder lacks, on the machine the program was built on.
-        let file = from_dir
-            .filter(|file| file.is_file())
-            .or_else(|| (shader_dir().is_some() && own.is_file()).then(|| own.to_owned()));
-        let Some(file) = file else {
-            #[cfg(feature = "disk-shaders")]
-            warn!(
-                "{} cannot be read, so the copy built into the program is used and is not compiled again when it changes",
-                own.display()
-            );
+        // `KJK_SHADER_DIR` when a person set it. A development build's own
+        // default folder is the game's, which holds no system's shader.
+        let asked = std::env::var_os("KJK_SHADER_DIR").is_some();
+        let from_dir = shader_dir()
+            .filter(|_| asked)
+            .map(|dir| dir.join(self.file))
+            .filter(|file| file.is_file());
+        // The system's own folder in a development build, which holds no
+        // copy of the shader. Any other build uses its copy instead.
+        let from_own = self
+            .source
+            .is_empty()
+            .then(|| own.to_owned())
+            .filter(|file| file.is_file());
+        let Some(file) = from_dir.or(from_own) else {
+            if asked {
+                info!(
+                    "KJK_SHADER_DIR: it has no {}, so {} is used",
+                    self.file,
+                    if self.source.is_empty() {
+                        "no copy"
+                    } else {
+                        "the copy built into the program"
+                    }
+                );
+            }
             return None;
         };
         let read = std::fs::read_to_string(&file).and_then(|source| Ok((source, stamp(&file)?)));
@@ -1218,11 +1293,20 @@ fn unlisted_system_shaders() -> Vec<String> {
 #[cfg(feature = "probes")]
 pub fn system_probes() -> sim::probe::Checks {
     use sim::probe::check;
-    let shaders: Vec<(&str, &str)> = crate::systems::installed()
+    let installed: Vec<(SystemShader, std::borrow::Cow<'static, str>)> =
+        crate::systems::installed()
+            .iter()
+            .flat_map(|system| system.shaders)
+            .map(|shader| (*shader, shader.text()))
+            .collect();
+    let shaders: Vec<(&str, &str)> = installed
         .iter()
-        .flat_map(|system| system.shaders)
-        .map(|shader| (shader.file, shader.source))
+        .map(|(shader, text)| (shader.file, &**text))
         .collect();
+    let mut unclamped = Vec::new();
+    for (shader, text) in &installed {
+        unclamped_in(shader.file, text, shader.clamped, &mut unclamped);
+    }
     let listed = |found: Vec<String>| {
         let detail = if found.is_empty() {
             format!("none in {} shaders", shaders.len())
@@ -1240,6 +1324,10 @@ pub fn system_probes() -> sim::probe::Checks {
         .collect();
     vec![
         (
+            "every index read from a buffer is clamped to its list",
+            listed(unclamped),
+        ),
+        (
             "every loop whose count is read from a buffer is clamped",
             listed(unclamped_loops_in(shaders.iter().copied())),
         ),
@@ -1250,6 +1338,17 @@ pub fn system_probes() -> sim::probe::Checks {
         (
             "no shader names a spare slot of the look-dev build",
             listed(spare),
+        ),
+        (
+            "the check at compile time finds a spare slot, and only there",
+            check(
+                names_spare_slot("import kjk::lookdev;")
+                    && names_spare_slot("@if(LOOKDEV_WET)")
+                    && names_spare_slot("lookdev_values.x")
+                    && !names_spare_slot("let wet = params.wet;")
+                    && !names_spare_slot(""),
+                "kjk::lookdev, LOOKDEV_ and lookdev_values found, a plain text and an empty one not".into(),
+            ),
         ),
     ]
 }
