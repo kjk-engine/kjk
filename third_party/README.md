@@ -241,9 +241,13 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     starts, and the cache waits for the ones that are running, for at most
     5 s in all. A headless run that quits soon after it starts, such as CI's
     short demo of kjk Studio on llvmpipe, otherwise ended the process while
-    the driver still compiled on those threads, and crashed at exit. On
-    macOS a new pipeline is created on the render thread, so there is
-    nothing to wait for.
+    the driver still compiled on those threads, and crashed at exit. The
+    cache cancels every pipeline first and then waits for them together,
+    so a queued pipeline cannot start while the cache waits for another.
+    It logs a warning when it stops waiting at the 5 s limit. On macOS a
+    new pipeline is created on the render thread. The cache waits there
+    only for pipelines that a shader reload is creating again on a worker
+    thread.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
