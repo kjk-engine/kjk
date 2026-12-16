@@ -783,9 +783,12 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             // kjk: in a look-dev build a module's declarations are read as
             // it loads, while its armed functions are those of that time.
             // Read later, at its first edit, a function armed by that edit
-            // would look unchanged (`lookdev::arm`).
+            // would look unchanged (`lookdev::arm`). Only a program that
+            // set look-dev rewrites pays for it.
             #[cfg(any(feature = "lookdev", test))]
-            if let Source::Wesl(source) = &new.source {
+            if (cfg!(test) || crate::lookdev::get().is_some())
+                && let Source::Wesl(source) = &new.source
+            {
                 let module = wesl_module_path(&new.import_path).map(|path| path.to_string());
                 if let Some(declarations) = ModuleDeclarations::parse_in(source, module.as_deref())
                 {
