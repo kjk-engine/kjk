@@ -23,6 +23,9 @@ main_shader.workspace = true
 bevy_shader = { version = "0.20.1", default-features = false }
 bevy_asset = "0.20.1"
 wesl = "0.6.0"
+# Validates the linked text of the main shader's variants
+# (`main_shader_soft_switches`), as wgpu does.
+naga = { version = "30.0.1", features = ["wgsl-in"] }
 audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true
