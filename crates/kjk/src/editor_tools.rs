@@ -164,6 +164,15 @@ pub(crate) struct DetailBakeArgs {
     /// the standard overcast sky; over 1 the low sky is the brightest)
     #[arg(long, default_value_t = 1.0)]
     pub(crate) sky_horizon: f32,
+    /// With --sun, the reach of the lit mist in metres (0 when left out,
+    /// none): a sky ray that meets a surface far away still brings the
+    /// light of the mist on its way
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) sky_mist: f32,
+    /// With --sun, the least share of the sky's light a sky ray brings
+    /// when it meets a surface (0 when left out, none)
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) sky_least: f32,
     /// With --sun, no room counts as under a roof: a floor that sees
     /// little sky takes only that sky and the light that bounces in
     #[arg(long)]
@@ -176,6 +185,10 @@ pub(crate) struct DetailBakeArgs {
     /// bounces (3 when left out)
     #[arg(long)]
     pub(crate) sky_bounces: Option<usize>,
+    /// With --sun, what each bounce of the sun's and the sky's light
+    /// keeps over what the surfaces' colours keep (1 when left out)
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) sky_bounce_gain: f32,
     /// Bake nothing. Print the fingerprint of each of the module's
     /// areas in the game files as they are now: the format, and the
     /// digests of the rooms and of the placeables. The game compares it
@@ -221,9 +234,12 @@ pub(crate) fn detail_bake(
         placeable_light,
         ambient_floor,
         sky_horizon,
+        sky_mist,
+        sky_least,
         open_sky,
         sky_rooms,
         sky_bounces,
+        sky_bounce_gain,
         fingerprint,
         stamp,
         out,
@@ -263,6 +279,8 @@ pub(crate) fn detail_bake(
                 second: (v.len() == 15).then(|| (three(9).normalize_or_zero(), three(12))),
                 width,
                 horizon: sky_horizon,
+                mist: sky_mist.max(0.0),
+                least: sky_least.clamp(0.0, 1.0),
             })
         }
         Some(_) => {
@@ -301,6 +319,7 @@ pub(crate) fn detail_bake(
             .map(str::to_ascii_lowercase)
             .collect(),
         sky_bounces,
+        sky_bounce_gain,
     };
     detail_bake::run(
         &discover(),
