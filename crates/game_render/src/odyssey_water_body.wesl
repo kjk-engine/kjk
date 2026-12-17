@@ -1,0 +1,321 @@
+// The body of the water for the water system (`kjk_game::water_field`):
+// the swell that feels the depth, the surf and its foam, and the colour of
+// the water from its liquid, its depth and the floor under it. It draws an
+// opaque sea in an area with water files. The shore strip's swash is in
+// odyssey_water_shore.wesl, which uses the same parts.
+//
+// The colour that rises out of the water is the liquid's deep colour where
+// the water is deep, and the floor seen through it where it is shallow: the
+// floor's light comes back through twice the depth, absorbed by the
+// liquid's absorption per metre. The surface adds the original cube map's
+// reflection by water's Fresnel (F0 0.02), the sun's glitter on the live
+// waves, the light under the crests and the foam.
+
+import bevy_pbr::render::forward_io::VertexOutput;
+import bevy_pbr::render::mesh_view_bindings::{view};
+import kjk::tone::{decode_22, encode_22};
+import kjk::odyssey_bindings::{
+    ENVMAP, HAS_BUMPMAP, LUMA, WATER_BUMP, base_sampler, bump_normal_texture, envmap_sampler,
+    envmap_texture, lights, params, probe_list, water_spectrum_sampler, water_spectrum_texture
+};
+import kjk::odyssey_helpers::{safe_normalize};
+import kjk::odyssey_brdf::{ggx_spec};
+import kjk::odyssey_water::{WaterShade, sample_cellular_foam, water_caustics};
+import kjk::odyssey_water_field::{
+    WaterLiquid, WaterPoint, WaveSample, water_body, water_clock, water_liquid_of, water_params,
+    water_point, water_waves
+};
+
+const TAU_W: f32 = 6.2831853;
+
+// The normal of the sea's surface that `water_sea` drew last, which the
+// main shader writes where the reflections read the shaded normals.
+var<private> water_sea_normal: vec3<f32>;
+
+struct WaterLight {
+    sun_dir: vec3<f32>,
+    sun: vec3<f32>,
+    // How lit the water is overall: about 1 in daylight, low in a dark
+    // room. It has no floor, so dark water stays dark.
+    level: f32,
+}
+
+fn water_light(world: vec3<f32>) -> WaterLight {
+    let level = clamp(
+        dot(decode_22(params.world_ambient.rgb), LUMA) * 1.8 + select(0.0, 0.65, probe_list.sun_way.w > 0.5),
+        0.0,
+        1.15,
+    );
+    var dir = normalize(vec3<f32>(-0.32, 0.52, 0.79));
+    var col = vec3<f32>(1.0, 0.97, 0.9) * level;
+    if probe_list.sun_way.w > 0.5 {
+        dir = probe_list.sun_way.xyz;
+        col = probe_list.sun_colour.rgb;
+    } else if lights.sun_pos_valid.w > 0.5 {
+        let to_l = lights.sun_pos_valid.xyz - world;
+        let dist = length(to_l);
+        if dist > 1.0 && to_l.y > 0.0 {
+            dir = to_l / dist;
+            col = lights.sun_color.rgb;
+        }
+    }
+    return WaterLight(dir, col, level);
+}
+
+struct Swell {
+    slope: vec2<f32>,
+    // The height above the still water, in metres.
+    height: f32,
+    // From 0 where the waves run whole to 1 where every crest has broken.
+    broken: f32,
+    // The seconds since the last crest passed this point.
+    age: f32,
+    // The swell's period, rounded so a whole number of periods fills the
+    // clock's hour.
+    period: f32,
+    // How high the wave is here, crest to trough.
+    wave_m: f32,
+}
+
+// The swell at `p`: crests that arrive from deep water by the field's
+// arrival times, grow as the water gets shallow (Green's law), and break
+// when their height reaches the shore's break ratio of the depth.
+fn water_swell(xz: vec2<f32>, p: WaterPoint, depth: f32) -> Swell {
+    let t = water_clock();
+    let period = 3600.0 / max(round(3600.0 / max(water_params.swell.y, 1.0)), 1.0);
+    let deep_m = max(water_params.shore_c.w, 1.0);
+    let d = max(depth, 0.03);
+    // Slow groups of higher and lower waves, and crests that wander a
+    // little along their length.
+    let groups = textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, xz / 151.0 + vec2<f32>(0.0011, -0.0007) * t, 4.0).b;
+    // Two scales of wander, 67 m and 17 m, so the crests arrive as staggered
+    // arcs and never as rails that trace the depth's contour lines.
+    let wander = textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, xz / 67.0, 3.0).a
+        + 0.6 * (textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, xz / 17.0 + vec2<f32>(0.31, 0.77), 2.0).b - 0.5);
+    let group_gain = mix(0.55, 1.35, smoothstep(0.2, 0.8, groups));
+    let deep_wave = water_params.swell.x * group_gain;
+    let shoaled = deep_wave * pow(clamp(deep_m / d, 1.0, 6.0), 0.25);
+    let ratio = max(water_params.shore_a.x, 0.1);
+    let limit = ratio * d;
+    let broken = smoothstep(0.85, 1.1, shoaled / max(limit, 1e-3));
+    // A broken wave runs on as a bore about as high as the depth allows.
+    let wave_m = min(shoaled, limit * mix(1.0, 0.75, broken));
+    let phase = (t - p.arrival - (wander - 0.5) * 1.6) / period;
+    let s = fract(phase);
+    // A crest sharper than a sine, more so as the wave nears breaking.
+    let steep = clamp(shoaled / max(limit, 1e-3), 0.0, 1.0);
+    let k = mix(1.0, 3.5, steep);
+    let c = 0.5 + 0.5 * cos(TAU_W * s);
+    let height = wave_m * (pow(c, k) - 0.5);
+    let dh_ds = wave_m * k * pow(max(c, 1e-4), k - 1.0) * (-0.5 * TAU_W * sin(TAU_W * s));
+    // The phase falls by the field's slowness over the period per metre
+    // along the swell's travel.
+    let slope = -dh_ds * (p.slowness / period) * p.travel;
+    return Swell(slope, height, broken * smoothstep(0.0, 0.05, depth), s * period, period, wave_m);
+}
+
+// How much foam the surf holds at a point the swell's crests last passed
+// `age` seconds ago: each broken crest leaves foam that fades with the
+// shore's linger time, so a little stays between the waves.
+fn surf_foam(swell: Swell) -> vec2<f32> {
+    let linger = max(water_params.shore_a.w, 0.2);
+    let keep = exp(-swell.period / linger);
+    let fresh = exp(-swell.age / linger) / (1.0 - keep);
+    // The white roller on the crest's front, just as it passes.
+    let to_crest = min(swell.age, swell.period - swell.age);
+    let roller = exp(-pow(to_crest / 0.3, 2.0));
+    return vec2<f32>(clamp(fresh * 0.75, 0.0, 1.2), roller) * swell.broken;
+}
+
+// The floor's colour under the water at `p`, linear: the field's, from the
+// floor's own texture, or the liquid's.
+fn water_bed(p: WaterPoint, liquid: WaterLiquid) -> vec3<f32> {
+    return select(liquid.bed.rgb, p.bed, p.bed.r >= 0.0);
+}
+
+// How much darker sand or rock is under water than dry, as wet sand is.
+const UNDER_WATER_DARK: f32 = 0.55;
+
+// The colour that rises out of water `depth` metres deep of `liquid`, over
+// a floor of colour `bed` lit by `light`.
+fn water_rising(depth: f32, liquid: WaterLiquid, bed: vec3<f32>, light: f32, caustic: f32) -> vec3<f32> {
+    let through = exp(-2.0 * max(depth, 0.0) * liquid.absorption.rgb);
+    let floor_light = bed * UNDER_WATER_DARK * light * (1.0 + caustic);
+    return mix(liquid.deep.rgb * light, floor_light, through);
+}
+
+// The original's flip-book ripples, as a push on the normal, so the water
+// keeps the fine life of its bump map under the new waves.
+fn original_ripples(uv: vec2<f32>, normal: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
+    if (params.flags & HAS_BUMPMAP) == 0u {
+        return vec3<f32>(0.0);
+    }
+    let step = 1.0 / max(vec2<f32>(textureDimensions(bump_normal_texture, 0)), vec2<f32>(1.0));
+    let h = textureSampleLevel(bump_normal_texture, base_sampler, uv, 0.0).r;
+    let hu = textureSampleLevel(bump_normal_texture, base_sampler, uv + vec2<f32>(step.x, 0.0), 0.0).r - h;
+    let hv = textureSampleLevel(bump_normal_texture, base_sampler, uv + vec2<f32>(0.0, step.y), 0.0).r - h;
+    let dp2perp = cross(normal, dp2);
+    let dp1perp = cross(dp1, normal);
+    let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
+    let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
+    let scale = inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
+    return WATER_BUMP * (hu * tangent + hv * bitangent) * scale;
+}
+
+// The reflection of the area's sky in direction `dir`: the original cube
+// map; where the mesh has none (Lehon's painted sea, the shore strips), the
+// liquid's cube map's mean colour; else a sky from the fog's colour.
+fn water_sky(dir: vec3<f32>, lod: f32, liquid: WaterLiquid) -> vec3<f32> {
+    if (params.flags & ENVMAP) != 0u {
+        let lookup = vec3<f32>(dir.x, -dir.z, dir.y);
+        return decode_22(textureSampleLevel(envmap_texture, envmap_sampler, lookup, lod).rgb);
+    }
+    if liquid.sky.a > 0.5 {
+        return liquid.sky.rgb;
+    }
+    let fog_lin = decode_22(params.fog_color.rgb);
+    let up = pow(clamp(max(dir.y, 0.0), 0.0, 1.0), 0.55);
+    return mix(fog_lin, fog_lin * vec3<f32>(0.55, 0.7, 1.0), up);
+}
+
+struct SeaSurface {
+    normal: vec3<f32>,
+    rough: f32,
+    swell: Swell,
+    waves: WaveSample,
+    foam: f32,
+    depth: f32,
+}
+
+// The sea's surface at the pixel: its normal from the live waves, the
+// swell, the collars at cliffs and pylons and the original ripples, and its
+// foam.
+fn sea_surface(
+    in: VertexOutput,
+    uv: vec2<f32>,
+    dp1: vec3<f32>,
+    dp2: vec3<f32>,
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
+    p: WaterPoint,
+    depth: f32,
+    liquid: WaterLiquid,
+) -> SeaSurface {
+    let xz = in.world_position.xz;
+    let t = water_clock();
+    let cam_dist = length(view.world_position - in.world_position.xyz);
+    let swell = water_swell(xz, p, depth);
+    // The wind waves calm down where the surf has broken them up.
+    let waves = water_waves(xz, dp1.xz, dp2.xz, depth * mix(1.0, 0.5, swell.broken));
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    var slope = waves.slope + swell.slope;
+    // At the foot of a cliff or a pylon the water laps against it.
+    let collar_m = max(water_params.shore_c.y, 0.2);
+    let near_wall = 1.0 - smoothstep(0.0, collar_m * 1.6, p.contact);
+    if near_wall > 0.001 {
+        let lap = cos(p.contact * 2.4 - t * 1.1 + swell.age * 0.6);
+        let away = normalize(vec2<f32>(0.001, 0.001) + p.travel);
+        slope = slope + away * (lap * 0.18 * near_wall * water_params.shore_c.x);
+    }
+    let ripples = original_ripples(uv, up, dp1, dp2, duv1, duv2) * liquid.bed.a;
+    let n = safe_normalize(vec3<f32>(-slope.x, 1.0, -slope.y) - ripples, up);
+
+    // The foam: the surf's, the whitecaps', and the collars'.
+    let surf = surf_foam(swell);
+    var foam = 0.0;
+    if max(surf.x, surf.y) > 0.002 || near_wall > 0.002 || waves.squeeze > 0.3 {
+        let cf = sample_cellular_foam(xz, p.travel, 1.0 / max(p.slowness, 0.15) * 0.25, t, cam_dist);
+        let lace = smoothstep(0.22, 0.7, cf.x * 0.6 + cf.y * 0.5);
+        let clumps = smoothstep(0.25, 0.75, cf.z + 0.15);
+        let amount = water_params.shore_b.x;
+        // The roller is white only on its lace, and what it leaves behind
+        // is thin lace that fades.
+        foam = max(foam, surf.y * (0.25 + 0.65 * lace * clumps) * amount);
+        foam = max(foam, surf.x * lace * (0.3 + 0.4 * clumps) * amount * 0.6);
+        // Whitecaps where the waves are squeezed, by the wind's share.
+        let wind = water_params.wind.x;
+        let coverage = 3.84e-6 * pow(max(wind, 0.0), 3.41) * water_params.wind.w;
+        let cap = smoothstep(0.62 - 18.0 * coverage, 0.95 - 18.0 * coverage, waves.squeeze);
+        foam = max(foam, cap * lace * min(coverage * 220.0, 1.0));
+        let collar = (1.0 - smoothstep(0.0, collar_m, p.contact))
+            * (0.55 + 0.45 * cos(t * 0.9 - p.contact * 1.3 + swell.age))
+            * water_params.shore_c.x;
+        foam = max(foam, collar * mix(lace, clumps, 0.5));
+    }
+    let rough = clamp(liquid.absorption.a + waves.rough + swell.broken * 0.05, 0.01, 0.6);
+    return SeaSurface(n, rough, swell, waves, clamp(foam, 0.0, 1.0), depth);
+}
+
+// The colour of the sea's surface `surface` at the pixel, linear, and its
+// foam colour. `shade` is how lit the mesh is at the pixel against the
+// area's daylight: from its lightmap, so the shallows darken in a cliff's
+// shadow as the sand beside them does.
+fn sea_colour(in: VertexOutput, p: WaterPoint, surface: SeaSurface, liquid: WaterLiquid, shade: f32) -> WaterShade {
+    var light = water_light(in.world_position.xyz);
+    light.level = light.level * shade;
+    light.sun = light.sun * shade;
+    let view_vec = view.world_position - in.world_position.xyz;
+    let cam_dist = length(view_vec);
+    let v = view_vec / max(cam_dist, 1e-4);
+    let n = surface.normal;
+    let ndotv = max(dot(n, v), 0.0);
+    // Water's Fresnel, softened as the surface roughens.
+    let f0 = 0.02;
+    let physical = (f0 + (1.0 - f0) * pow(1.0 - ndotv, 5.0) / (1.0 + 2.5 * surface.rough)) * liquid.deep.a;
+    let fresnel = mix(physical, 1.0, liquid.look.x);
+    // A ray that a tilted wave reflects downward would meet the next wave,
+    // which shows the sky near the horizon, never the cube map's dark floor.
+    let bounced = reflect(-v, n);
+    let mirrored = normalize(vec3<f32>(bounced.x, max(bounced.y, 0.03), bounced.z));
+    // The cube map read nearly as sharp as the original reads it, so the
+    // waves catch its light and dark.
+    let sky = water_sky(mirrored, surface.rough * 1.5, liquid) * max(light.level, 0.05);
+
+    var caustic = 0.0;
+    if surface.depth < 3.0 && cam_dist < 60.0 {
+        // Soft and faint, fading out in the thinnest water and past 3 m.
+        caustic = water_caustics(in.world_position.xz + surface.waves.slope * 0.4, water_clock())
+            * liquid.crest.a * smoothstep(0.05, 0.4, surface.depth) * (1.0 - smoothstep(1.0, 3.0, surface.depth))
+            * (1.0 - surface.foam);
+    }
+    let bed = water_bed(p, liquid);
+    var rising = water_rising(surface.depth, liquid, bed, light.level, caustic);
+    // Light through the crests when the sun is behind them.
+    let behind = pow(clamp(dot(v, safe_normalize(-light.sun_dir + n * 0.4, n)), 0.0, 1.0), 3.0);
+    let crest_up = smoothstep(0.1, 0.6, surface.swell.height / max(surface.swell.wave_m, 0.05) + 0.5)
+        * smoothstep(0.05, 0.6, surface.swell.wave_m);
+    rising = rising + liquid.crest.rgb * (liquid.foam.a * crest_up * (0.25 + 0.75 * behind) * light.level);
+
+    let glitter = ggx_spec(n, v, light.sun_dir, max(surface.rough, 0.02), vec3<f32>(f0)) * light.sun * 3.0 * liquid.look.y;
+    let foam_lit = liquid.foam.rgb * (light.level * 0.55 + light.sun * (0.45 * max(dot(n, light.sun_dir), 0.0)) + sky * 0.25);
+    let surf = mix(rising * (1.0 - fresnel) + sky * fresnel, foam_lit, surface.foam)
+        + min(glitter, vec3<f32>(8.0)) * (1.0 - surface.foam);
+    return WaterShade(surf, 1.0, surface.foam, foam_lit);
+}
+
+// The opaque sea of an area with water files.
+fn water_sea(
+    in: VertexOutput,
+    uv: vec2<f32>,
+    dp1: vec3<f32>,
+    dp2: vec3<f32>,
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
+    linear_output: bool,
+    lighting: vec3<f32>,
+    lightmapped: bool,
+) -> WaterShade {
+    // The mesh's own light, encoded, against daylight.
+    let shade = select(1.0, clamp(dot(decode_22(max(lighting, vec3<f32>(0.0))), LUMA) / 0.6, 0.15, 1.4), lightmapped);
+    let p = water_point(in.world_position.xz);
+    let body = water_body(p.body);
+    let liquid = water_liquid_of(body);
+    let depth = max(p.depth, 0.0);
+    let surface = sea_surface(in, uv, dp1, dp2, duv1, duv2, p, depth, liquid);
+    water_sea_normal = surface.normal;
+    var drawn = sea_colour(in, p, surface, liquid, shade);
+    if !linear_output {
+        drawn.rgb = encode_22(clamp(drawn.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
+    return drawn;
+}

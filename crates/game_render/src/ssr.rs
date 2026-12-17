@@ -509,7 +509,10 @@ fn pass(
     gpu_images: Res<RenderAssets<GpuImage>>,
     (shader_buffers, rain, rain_clock): SsrRainRes<'_>,
     (queries, structures, rt_gi): SsrRtRes<'_>,
-    surroundings: Option<Res<kjk_game::surroundings::AreaSurroundings>>,
+    (surroundings, water_live): (
+        Option<Res<kjk_game::surroundings::AreaSurroundings>>,
+        Option<Res<kjk_game::water_field::WaterLive>>,
+    ),
     compiled: Res<kjk_game::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
@@ -601,7 +604,14 @@ fn pass(
             if jittered { 1.0 } else { 0.0 },
             rain.map_or(0.0, |rain| rain.0),
         ),
-        surroundings: Vec4::new(surroundings_strength, 0.0, 0.0, 0.0),
+        // y: whether the water system's sea writes its live waves' normal
+        // where the shaded normals are (`ssr.wesl`).
+        surroundings: Vec4::new(
+            surroundings_strength,
+            if water_live.is_some_and(|live| live.0) { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+        ),
         surroundings_sphere,
     };
     let mut param_bytes = [0u8; PARAMS_BYTES];

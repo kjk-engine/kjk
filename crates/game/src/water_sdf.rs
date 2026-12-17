@@ -299,7 +299,7 @@ fn edt_1d(f: &[f32], out: &mut [f32], n: usize, step_m: f32) {
 }
 
 /// Exact 2D Euclidean distance (in metres) from any `true` pixel in `mask`.
-pub(crate) fn euclidean_distance_transform(
+pub fn euclidean_distance_transform(
     mask: &[bool],
     w: usize,
     h: usize,

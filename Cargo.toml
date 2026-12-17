@@ -60,6 +60,7 @@ save_import = { path = "crates/save_import" }
 game = { path = "crates/game" }
 game_render = { path = "crates/game_render" }
 game_effects = { path = "crates/game_effects" }
+game_water = { path = "crates/game_water" }
 main_shader = { path = "crates/main_shader" }
 shader_lookdev = { path = "crates/shader_lookdev" }
 game_action_hud = { path = "crates/game_action_hud" }

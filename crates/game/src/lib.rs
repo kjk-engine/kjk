@@ -233,6 +233,8 @@ pub mod systems;
 pub mod teardown;
 pub mod tone;
 pub mod view_mods;
+pub mod water_field;
+pub mod water_files;
 pub mod water_sdf;
 pub mod water_spectrum;
 pub use minigame_view::takes_view;

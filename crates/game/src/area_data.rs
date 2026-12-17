@@ -6,7 +6,8 @@
 //! surroundings, `env/<area>.png`), the light file (`lights/<area>.toml`)
 //! the replacements of rooms and models (`rooms/<room>.glb` and
 //! `models/<model>.glb`), and the rock walls with their baked shapes
-//! (`surface/materials.toml`, `surface/shapes/<area>.bin`). For each file the latest mod in the load order
+//! (`surface/materials.toml`, `surface/shapes/<area>.bin`), and the water
+//! (`water/materials.toml` and `water/<area>.toml`). For each file the latest mod in the load order
 //! that has one wins. An area without any of them is drawn as kjk main
 //! draws it.
 //!
@@ -47,6 +48,7 @@ pub enum System {
     Replacements,
     Ground,
     Walls,
+    Water,
 }
 
 impl System {
@@ -59,6 +61,7 @@ impl System {
             System::Replacements => "replacements",
             System::Ground => "ground",
             System::Walls => "walls",
+            System::Water => "water",
         }
     }
 }
@@ -123,6 +126,7 @@ pub struct AreaData {
     replacements: ReplacementsPart,
     ground: GroundPart,
     walls: WallsPart,
+    water: WaterPart,
     /// The systems whose fresh files a reload refused, by system: the print
     /// of the refused files and why. The last good state of each is kept.
     refused: BTreeMap<System, (u64, String)>,
@@ -141,6 +145,7 @@ impl AreaData {
             replacements: ReplacementsPart::read(&mods, &area),
             ground: GroundPart::read(&mods, &area),
             walls: WallsPart::read(&mods, &area),
+            water: WaterPart::read(&mods, &area),
             area,
             mods,
             refused: BTreeMap::new(),
@@ -150,20 +155,22 @@ impl AreaData {
         for (system, why) in [
             (System::Look, data.look.problem()),
             (System::Lights, data.lights.problem()),
+            (System::Water, data.water.problem()),
         ] {
             if let Some(why) = why {
                 bevy::log::warn!("area data: {} {}: {why}", data.area, system.name());
             }
         }
         bevy::log::info!(
-            "area data: {} from {} mods: flora {}, look {}, lights {}, {} replacements, ground {}",
+            "area data: {} from {} mods: flora {}, look {}, lights {}, {} replacements, ground {}, water {}",
             data.area,
             data.mods.len(),
             data.flora.file.is_some(),
             data.look.look.is_some(),
             data.lights.text.is_some(),
             data.replacements.files.len(),
-            data.ground.file.is_some()
+            data.ground.file.is_some(),
+            data.water.files.is_some()
         );
         data
     }
@@ -182,6 +189,7 @@ impl AreaData {
         renew(&mut self.replacements, (mods, area), refused, &mut changed);
         renew(&mut self.ground, (mods, area), refused, &mut changed);
         renew(&mut self.walls, (mods, area), refused, &mut changed);
+        renew(&mut self.water, (mods, area), refused, &mut changed);
         changed.systems.sort();
         for (system, why) in &changed.refused {
             bevy::log::warn!(
@@ -309,6 +317,12 @@ impl AreaData {
         let materials = crate::surface_walls::Materials::read(file)
             .map_err(|why| format!("{}: {why}", file.display()))?;
         Ok(materials.rocks.first().cloned())
+    }
+
+    /// The water map and the area's water file (`water_files`), when a mod
+    /// has either and they parse.
+    pub fn water(&self) -> Option<Arc<crate::water_files::WaterFiles>> {
+        self.water.files.clone()
     }
 
     /// The area's bake of its rock walls' shapes (`wall_bake`), in the latest
@@ -731,5 +745,56 @@ impl Part for ReplacementsPart {
 
     fn print(&self) -> u64 {
         self.print
+    }
+}
+
+/// The water map (`water/materials.toml`, game-wide) and the area's water
+/// file (`water/<area>.toml`), `water_files`. Each comes from the latest mod
+/// that has it.
+#[derive(Clone, Default)]
+struct WaterPart {
+    files: Option<Arc<crate::water_files::WaterFiles>>,
+    print: u64,
+    problem: Option<String>,
+}
+
+impl Part for WaterPart {
+    const SYSTEM: System = System::Water;
+
+    fn read(mods: &[ModSource], area: &str) -> WaterPart {
+        let mut hasher = DefaultHasher::new();
+        let mut problem = None;
+        let mut text = |file: Option<ModFileRef>| -> Option<String> {
+            let file = file?;
+            let text = text_of(&file)
+                .inspect_err(|why| problem = Some(format!("water file {}: {why}", file.label())))
+                .ok()?;
+            file.label().hash(&mut hasher);
+            text.hash(&mut hasher);
+            Some(text)
+        };
+        let map = text(latest_file(mods, "water", "materials", "toml"));
+        let own = text(latest_file(mods, "water", area, "toml"));
+        let files = if problem.is_none() && (map.is_some() || own.is_some()) {
+            crate::water_files::WaterFiles::parse(map.as_deref(), own.as_deref())
+                .inspect_err(|why| problem = Some(why.clone()))
+                .ok()
+                .map(Arc::new)
+        } else {
+            None
+        };
+        WaterPart {
+            files,
+            print: hasher.finish(),
+            problem,
+        }
+    }
+
+    fn print(&self) -> u64 {
+        self.print
+    }
+
+    fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 }

@@ -1,0 +1,258 @@
+//! The water field: an area's bodies of water and the measures the water
+//! system writes, as plain data that the rendering hub binds.
+//!
+//! The water crate (`game_water`) makes it while an area loads, from the
+//! area's water files (`water_files`), and keeps it in the scene's builds
+//! (`LoadedScene::builds`). It also fills the images and the buffer below,
+//! which every material of the main shader binds. Without water files the
+//! images stay one texel each and `WaterParams::info.x` stays 0, and the
+//! main shader draws water as before.
+//!
+//! The field has two levels of detail over the area, seen from above: a
+//! fine grid over the ground the characters walk on and a margin around
+//! it, and a coarse grid over every body. Each is an array image of two
+//! layers, in Bevy's world (y up), in metres:
+//!
+//! - Layer 0. `r` the depth of the water: the body's surface height less
+//!   the floor's height under it, negative on land. `g` the signed distance
+//!   to the water's edge, positive in the water. `b` the distance to the
+//!   nearest cliff, rock, pylon or wall that stands in the water at its
+//!   surface. `a` the body's number, or -1 where there is none.
+//! - Layer 1. `r` the time a swell crest takes to arrive from deep water,
+//!   in seconds. `g` and `b` the direction the swell travels, along x and
+//!   z. `a` how many seconds the crest takes to cross one metre there, which
+//!   is one over the speed of the waves.
+//! - Layer 2. `r` the wetness that lasts, such as the spray round a fall,
+//!   from 0 to 1. `gba` the linear colour of the floor under the cell,
+//!   from its texture, or below 0 where no textured floor lies there.
+//!
+//! The waves (`WATER_WAVES`) are an array image of one layer per band of
+//! the live wave field: `r` and `g` the slopes along x and z, `b` the
+//! height, `a` how much the surface is squeezed (from 0, not at all, to 1,
+//! folding), where foam forms.
+
+use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
+use bevy::render::storage::ShaderBuffer;
+
+use crate::water_files::Role;
+
+/// The fine level of the field.
+pub const WATER_FIELD: Handle<Image> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a401");
+/// The coarse level of the field.
+pub const WATER_FIELD_COARSE: Handle<Image> =
+    uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a402");
+/// The live wave field's bands.
+pub const WATER_WAVES: Handle<Image> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a403");
+/// The numbers of the field, its bodies and its liquids (`WaterParams`).
+pub const WATER_PARAMS: Handle<ShaderBuffer> =
+    uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a404");
+
+/// How many layers each level of the field has.
+pub const FIELD_LAYERS: u32 = 3;
+/// How many bodies and liquids the shader holds.
+pub const MAX_BODIES: usize = 16;
+pub const MAX_LIQUIDS: usize = 16;
+/// How many bands the live wave field has.
+pub const WAVE_BANDS: usize = 3;
+/// The side of each band, in texels.
+pub const WAVE_SIZE: u32 = 256;
+
+/// Whether the water system draws the drawn area's sea this frame, so the
+/// sea writes the normal of its live waves where the reflections read the
+/// shaded normals (`ssr.wesl`). The water crate sets it.
+#[derive(Resource, Clone, Copy, Debug, Default, bevy::render::extract_resource::ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct WaterLive(pub bool);
+
+/// A body as the shader reads it.
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct GpuBody {
+    /// `x` the surface's height, `y` the liquid's number, `z` the role (0
+    /// sea, 1 shore, 2 river, 3 pool, 4 liquid), `w` 1 when the body's deep
+    /// water stays opaque.
+    pub info: Vec4,
+}
+
+/// A liquid as the shader reads it, its colours linear.
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct GpuLiquid {
+    /// `rgb` the absorption per metre, `a` the roughness.
+    pub absorption: Vec4,
+    /// `rgb` the colour of deep water, `a` how strongly it reflects.
+    pub deep: Vec4,
+    /// `rgb` the colour of the floor under shallow water, `a` how strongly
+    /// the original ripples stay.
+    pub bed: Vec4,
+    /// `rgb` the foam's colour, `a` how bright the light under the crests
+    /// is.
+    pub foam: Vec4,
+    /// `rgb` the colour of the light under the crests, `a` how bright the
+    /// caustics are.
+    pub crest: Vec4,
+    /// `x` the share of the cube map the surface reflects even seen from
+    /// straight above, `y` how bright the sun's glints are; `zw` unused.
+    pub look: Vec4,
+    /// `rgb` the mean colour of the liquid's cube map in the directions a
+    /// surface reflects, for its meshes that have no cube map; `a` 1 when
+    /// it has one.
+    pub sky: Vec4,
+}
+
+/// The numbers of the field, as the shader reads them.
+#[derive(Clone, Copy, Debug, ShaderType)]
+pub struct WaterParams {
+    /// `x` 1 when the area has water files, `y` how many bodies, `z` how
+    /// many liquids, `w` the wave field's clock, in seconds, wrapped.
+    pub info: Vec4,
+    /// The fine level: `(min_x, min_z, 1 / span_x, 1 / span_z)`.
+    pub fine: Vec4,
+    /// The coarse level, in the same form.
+    pub coarse: Vec4,
+    /// The wind: `x` its speed in m/s, `yz` the direction it blows toward,
+    /// `w` the share of whitecaps.
+    pub wind: Vec4,
+    /// The swell: `x` its height in deep water, `y` its period, `zw` the
+    /// direction it travels toward when the field gives none.
+    pub swell: Vec4,
+    /// The bands' tiles in metres (`xyz`), `w` how large the waves are.
+    pub tiles: Vec4,
+    /// The shore: `x` the break ratio, `y` the run-up's height, `z` the
+    /// run-up's longest reach, `w` how long the foam lingers.
+    pub shore_a: Vec4,
+    /// `x` how much foam, `y` how long wet sand takes to dry, `z` how wet
+    /// it gets, `w` the wet band's width.
+    pub shore_b: Vec4,
+    /// `x` the collars' strength, `y` their reach, `z` the spray, `w` the
+    /// depth at which the waves stop feeling the shore.
+    pub shore_c: Vec4,
+    pub bodies: [GpuBody; MAX_BODIES],
+    pub liquids: [GpuLiquid; MAX_LIQUIDS],
+}
+
+impl Default for WaterParams {
+    fn default() -> WaterParams {
+        WaterParams {
+            info: Vec4::ZERO,
+            fine: Vec4::ZERO,
+            coarse: Vec4::ZERO,
+            wind: Vec4::ZERO,
+            swell: Vec4::ZERO,
+            tiles: Vec4::ONE,
+            shore_a: Vec4::ZERO,
+            shore_b: Vec4::ZERO,
+            shore_c: Vec4::ZERO,
+            bodies: [GpuBody::default(); MAX_BODIES],
+            liquids: [GpuLiquid::default(); MAX_LIQUIDS],
+        }
+    }
+}
+
+/// One body of water: connected meshes with one role, one liquid and one
+/// surface height.
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub role: Role,
+    /// The liquid's name in the water map.
+    pub liquid: Option<String>,
+    /// The surface's height, in Bevy's world (y up).
+    pub height: f32,
+    /// The body's extent seen from above: `(min_x, min_z, max_x, max_z)`.
+    pub bounds: Vec4,
+    /// The textures of its meshes, in lower case.
+    pub textures: Vec<String>,
+}
+
+/// An area's water field, as the water crate made it while the area loaded.
+#[derive(Clone)]
+pub struct WaterField {
+    pub bodies: Vec<Body>,
+    pub fine: Image,
+    pub coarse: Image,
+    pub params: WaterParams,
+}
+
+/// A field image of `side` by `side` texels, `FIELD_LAYERS` layers of
+/// RGBA16Float, from `data` (four halves per texel, layer by layer).
+pub fn field_image(side: u32, data: Vec<u8>) -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: FIELD_LAYERS,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(data);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
+}
+
+/// The field of an area without water files: one texel, no body.
+pub fn empty_field_image() -> Image {
+    let texel = |values: [f32; 4]| -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|v| asset_odyssey::lightmap::f32_to_f16(*v).to_le_bytes())
+            .collect()
+    };
+    let mut data = texel([-50.0, -100.0, 100.0, -1.0]);
+    data.extend(texel([0.0, 0.0, 1.0, 0.0]));
+    data.extend(texel([0.0, 0.4, 0.4, 0.4]));
+    field_image(1, data)
+}
+
+/// The waves of an area without water files: one texel per band, flat.
+pub fn empty_waves_image() -> Image {
+    let flat = asset_odyssey::lightmap::f32_to_f16(0.0).to_le_bytes();
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: WAVE_BANDS as u32,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(flat.repeat(4 * WAVE_BANDS));
+    image.sampler = waves_sampler();
+    image
+}
+
+/// The waves' sampler: they tile, and their mips keep far water smooth.
+pub fn waves_sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    })
+}
+
+/// Puts the empty field, waves and numbers in place, for an app that has no
+/// water crate or an area without water files.
+pub fn insert_empty(images: &mut Assets<Image>, buffers: &mut Assets<ShaderBuffer>) {
+    let _ = images.insert(&WATER_FIELD, empty_field_image());
+    let _ = images.insert(&WATER_FIELD_COARSE, empty_field_image());
+    let _ = buffers.insert(
+        &WATER_PARAMS,
+        crate::shader_data::buffer_of(&WaterParams::default()),
+    );
+}

@@ -1038,6 +1038,10 @@ pub(crate) struct Spawner<'t> {
     /// The rock walls' real relief, from the area's bake (`wall_bake`),
     /// when the rock asks for it.
     pub(crate) wall_shapes: Option<std::sync::Arc<kjk_game::wall_bake::WallShapes>>,
+    /// The area's water files, when the water system draws its water
+    /// (`kjk_game::water_field`): a texture's role there decides whether its
+    /// mesh is a sea, a shore or no water at all.
+    pub(crate) water: Option<Arc<kjk_game::water_files::WaterFiles>>,
 }
 
 /// Builds the cut-out images that spawns of this frame reserved and use
@@ -1256,6 +1260,7 @@ impl<'t> Spawner<'t> {
             ground: Vec::new(),
             walls: Vec::new(),
             falls: Vec::new(),
+            water: None,
             wall_shapes: None,
         };
         spawner.prepare_enhanced(enhanced, images);
@@ -1734,7 +1739,13 @@ impl<'t> Spawner<'t> {
             .into_iter()
             .flatten()
             .collect();
-        let shore_water = kjk_game::surface::is_shore_water(part.texture.as_deref(), diffuse);
+        let water_role = |texture: Option<&str>| {
+            (self.water.as_deref()).and_then(|files| files.role_of(texture?))
+        };
+        let shore_water = kjk_game::water_files::is_shore(
+            water_role(part.texture.as_deref()),
+            kjk_game::surface::is_shore_water(part.texture.as_deref(), diffuse),
+        );
         let surface_at = |alpha: f32, enhanced: bool, fading: bool| {
             let base = kjk_game::surface::weapon_surface(
                 kjk_game::surface::surface_for_lighting(
@@ -2019,9 +2030,15 @@ impl<'t> Spawner<'t> {
                     // shifts it. A mesh that fades and whose animation
                     // brings its alpha back to 1 is drawn whole with the
                     // same maps, so its whole surface counts too.
-                    let any_water = water_opt.is_some()
-                        || kjk_game::surface::is_opaque_water(texture, diffuse)
-                        || kjk_game::surface::is_shore_water(texture, diffuse);
+                    let opaque_water = kjk_game::water_files::is_opaque_sea(
+                        water_role(texture),
+                        kjk_game::surface::is_opaque_water(texture, diffuse),
+                    );
+                    let shore_water = kjk_game::water_files::is_shore(
+                        water_role(texture),
+                        kjk_game::surface::is_shore_water(texture, diffuse),
+                    );
+                    let any_water = water_opt.is_some() || opaque_water || shore_water;
                     let keyed_whole = (part.alpha < 1.0).then(|| surface_at(1.0, enhanced, true));
                     let holes = !opaque
                         && [Some(surface), whole, keyed_whole]
@@ -2080,12 +2097,8 @@ impl<'t> Spawner<'t> {
                     .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
-                    .opaque_water(
-                        water_opt.is_none() && kjk_game::surface::is_opaque_water(texture, diffuse),
-                    )
-                    .shore_water(
-                        water_opt.is_none() && kjk_game::surface::is_shore_water(texture, diffuse),
-                    )
+                    .opaque_water(water_opt.is_none() && opaque_water)
+                    .shore_water(water_opt.is_none() && shore_water)
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
                     .room_glow(placed.room_glow)
@@ -2930,6 +2943,10 @@ pub(crate) fn spawn_scene(
             .map(|(rank, layer)| (layer.texture.clone(), rank))
             .collect();
     }
+    spawner.water = loaded
+        .builds
+        .get::<kjk_game::water_field::WaterField>()
+        .and_then(|_| loaded.area_data.water());
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
         spawner.wall_shapes = walls.shapes.clone();
