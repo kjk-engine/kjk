@@ -262,17 +262,27 @@ fn find(
     Ok(())
 }
 
+/// An edge whose two ends are welded to the millimetre, the lower end first.
+pub(crate) type WeldedEdge = ([i32; 3], [i32; 3]);
+
+/// An open edge: its two ends and the normal of its triangle.
+type OpenEdge = (Vec3, Vec3, Vec3);
+
+/// How many faces share an edge, then the edge's two ends and the normal of
+/// the first face's triangle.
+type SharedEdge = (u32, Vec3, Vec3, Vec3);
+
 /// A mesh's triangles in the game's space, and its open edges, each with
 /// the normal of its triangle.
 pub(crate) fn triangles_and_open_edges(
     part: &asset_odyssey::model::MeshIr,
     to_game: Mat4,
-) -> (Vec<[Vec3; 3]>, Vec<(Vec3, Vec3, Vec3)>) {
+) -> (Vec<[Vec3; 3]>, Vec<OpenEdge>) {
     let count = part.positions.len();
     let at = |i: u32| to_game.transform_point3(Vec3::from_array(part.positions[i as usize]));
     let weld = |p: Vec3| (p * 1000.0).round().as_ivec3().to_array();
     let mut tris = Vec::new();
-    let mut edges: HashMap<([i32; 3], [i32; 3]), (u32, Vec3, Vec3, Vec3)> = HashMap::new();
+    let mut edges: HashMap<WeldedEdge, SharedEdge> = HashMap::new();
     for t in part.indices.as_chunks::<3>().0 {
         if t.iter().any(|&i| i as usize >= count) {
             continue;
