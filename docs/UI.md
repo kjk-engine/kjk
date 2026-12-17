@@ -831,12 +831,12 @@ Running and checking:
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
   reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
-  with its sliders hidden and eight copies of its Advanced button in their
-  place, `screens::stack_under` and `screens::raise_to`). The eight buttons
+  with its sliders hidden and nine copies of its Advanced button in their
+  place, `screens::stack_under` and `screens::raise_to`). The nine buttons
   open the Default Camera, Melee Camera and Guns Camera pages and the
-  Reticle Settings page (below), set whether the camera glides between
-  the cameras, how closely the camera follows and the body's fade
-  (`MOVEMENT.md`), and turn the Low Health Vignette on or off
+  Reticle Settings page (below), set how the camera glides between
+  the cameras (On, Steady or Off), how closely the camera follows, whether
+  it sways after a turn and the body's fade (`MOVEMENT.md`), and turn the Low Health Vignette on or off
   (`display.low_health_vignette`, on by default). While it is on, no menu,
   conversation or photo mode is open, and the HUD shows the player alive with
   health at a quarter of its most or less, a red vignette comes in from the
@@ -1013,12 +1013,14 @@ Running and checking:
   interaction reticle, its look and the off-screen arrow follow. Each row after
   them says whether the crosshair shows for what the player's character
   uses (`play_view::Hands`, `ui::draw::RETICLES`):
-  - Interaction Stepping (`display.interaction_stepping`): it starts on,
-    and an unset setting counts as on (`draw::interaction_stepping`). On,
+  - Interaction Stepping (`display.interaction_stepping`): it starts off,
+    and an unset setting counts as off (`draw::interaction_stepping`). On,
     Swap to previous and next interaction and the mouse wheel step past the
     target's interactions to other objects ("Targeting and use", "The
     block"). Off, they only move through the target's own interactions
-    and go round again, as on `main`. With no target, they do nothing.
+    and go round again, as in v0.25.0. With no target, they do nothing.
+    A v0.26.0 release candidate saved it on, and its first load drops that
+    value (`camera_tune::retire_overhaul_defaults`, `MOVEMENT.md`).
   - Interaction reticle on non-enemies (`display.interact_reticle`): the
     reticle round a target that is not hostile ("Targeting and use",
     "The reticle"). It starts on, and an unset setting counts as on

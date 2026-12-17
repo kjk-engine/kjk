@@ -59,17 +59,19 @@ Every player in a co-op game needs `kjk v0.26.0-rc.1`. The network protocol and 
 
 ## Camera (@Mohow123)
 
+- Every camera default is the same as in v0.25.0. The new camera behaviours below are options that the player turns on. A player who used a release candidate of v0.26.0 and kept its camera defaults gets v0.25.0's camera back on the first start.
 - The Camera options page now sets three separate cameras. The Default Camera is used while the character's weapons are put away. The Melee Camera is used while a lightsaber, a vibroblade, a stun baton or the fists are ready. The Guns Camera is used while a blaster is ready.
 - Each camera has its own distance, height, shoulder and field of view sliders, and its own preset. The Melee Camera and the Guns Camera each have a "Use Default Camera Settings" button. By default, the Melee Camera uses the Default Camera's settings. The Guns Camera keeps its own Over the Shoulder settings, as before.
-- With Camera Glide on, the camera glides from one camera to the next. When the character readies a weapon, the camera glides to that weapon's camera over 0.5 seconds. When the character puts the weapon away, the camera glides back over the length of a single-bladed lightsaber's put-away animation. With Camera Glide off, the camera jumps to the new view at once. Camera Glide is on by default.
-- The Default Camera page has a new button, Always Face Forward. It is off by default. With it off and the weapons put away, the character turns and runs the way the movement keys point from the camera's view, as in the original KOTOR. While the character stands still, the mouse or the right stick turns the camera around the character. With Always Face Forward on, the character always turns to face where the camera looks, as in v0.25.0.
-- The camera no longer sways after a turn. It now turns with the view at once and stops where the view stops.
-- Camera Follow now only sets how closely the camera trails the character as the character moves. Loose trails slightly behind, Tight trails less, and Locked does not trail at all. Tight is the new default. Settings that are still on Loose, the old default, are moved to Tight once. A player who chooses Loose again keeps it.
-- A new option, Camera Sway, brings back the old sway after a turn. It is off by default.
-- When the character readies a grenade while a weapon is drawn, the camera stays on that weapon's camera through the throw. When the character readies a grenade with the weapons put away, the game uses the Melee Camera.
-- Using a medpac, a stim or an energy shield no longer moves the camera. Picking a lock or setting, disarming or recovering a mine with a weapon drawn keeps that weapon's camera. Before, picking a lock dropped the camera to the default camera for about a second.
+- Camera Glide has three choices. On is the default, and the camera glides as in v0.25.0. When the character readies a weapon whose camera has its own settings, such as a blaster, the camera glides to that camera over 0.3 seconds. When the character puts the weapon away, the camera glides back over 1.2 seconds.
+- Steady is the new glide. When the character readies a weapon, the camera glides to that weapon's camera over 0.5 seconds. When the character puts the weapon away, the camera glides back over the length of a single-bladed lightsaber's put-away animation. A swap between a melee weapon and a blaster glides straight from one camera to the other.
+- With Camera Glide Off, the camera jumps to the new view at once.
+- The Default Camera page has a new button, Always Face Forward. It is on by default, and the character always turns to face where the camera looks, as in v0.25.0. With it off and the weapons put away, the character turns and runs the way the movement keys point from the camera's view, as in the original KOTOR. While the character stands still, the mouse or the right stick turns the camera around the character.
+- A new option, Camera Sway, sets whether the camera sways after a turn. It is on by default, and the camera sways as in v0.25.0. With Camera Sway off, the camera turns with the view at once and stops where the view stops.
+- Camera Follow sets how closely the camera trails the character. Loose trails slightly behind, Tight trails less, and Locked does not trail at all. Loose is the default, as in v0.25.0. While Camera Sway is off, Camera Follow only sets how the camera trails the character's movement, not its turns.
+- With Camera Glide on Steady, a grenade readied while a weapon is drawn keeps the camera on that weapon's camera through the throw. A grenade readied with the weapons put away takes the Melee Camera.
+- With Camera Glide on Steady, using a medpac, a stim or an energy shield does not move the camera. Picking a lock or setting, disarming or recovering a mine with a weapon drawn keeps that weapon's camera. With Camera Glide On, picking a lock moves the camera back to the default camera, as in v0.25.0.
 - In a conversation, a party member now puts away a weapon that is still out from a fight in the last 8 seconds. The conversation's camera then shows the character in the talking pose instead of with a blaster raised.
-- Next to a wall or a table, the camera no longer jumps toward the character and back for a single frame. This applies to every camera.
+- With Camera Sway off, or while the camera is locked on, the camera no longer jumps toward the character and back for a single frame next to a wall or a table. With Camera Sway on, the camera moves back out at once, as in v0.25.0.
 
 ## Lock-on (@Mohow123)
 
@@ -91,9 +93,9 @@ Every player in a co-op game needs `kjk v0.26.0-rc.1`. The network protocol and 
 - Doors, containers, corpses and characters to talk to have one style. Enemies have a second style, and the enemy the camera is locked onto has a third. The first two styles are Vanilla by default, and the lock-on style is Dot by default.
 - Enemies are not marked by default, unless the camera is locked onto them. The option "Reticle on enemies" turns their mark on.
 - A marked target that is off the screen has a small arrow at the side of the screen that points to it.
-- Swap to previous interaction and Swap to next interaction are on the comma and the period, and on the D-pad's left and right on a controller. The mouse wheel works too. These keys first step through the target's own actions. After the last action, they step to the next object within 10 meters that the character can use, in any direction. While an enemy is within reach, they step only between enemies.
-- While the player stands still, the camera turns quickly onto an object off the screen that these keys step to. The camera never turns onto an enemy this way.
-- Interaction Stepping, on the Reticle Settings page, turns off the stepping to other objects. The two keys then only step through the target's actions, as in v0.25.0.
+- Swap to previous interaction and Swap to next interaction are on the comma and the period, and on the D-pad's left and right on a controller. The mouse wheel works too. These keys step through the target's own actions, as in v0.25.0.
+- Interaction Stepping, a new row on the Reticle Settings page, is off by default. With it on, these keys step on after the target's last action to the next object within 10 meters that the character can use, in any direction. While an enemy is within reach, they step only between enemies.
+- With Interaction Stepping on, the camera turns quickly onto an object off the screen that these keys step to, while the player stands still. The camera never turns onto an enemy this way.
 
 ## Health screen effects (@Mohow123)
 

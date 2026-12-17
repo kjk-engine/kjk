@@ -38,6 +38,85 @@ pub(super) fn checks() -> sim::probe::Checks {
     ]
 }
 
+/// The camera's defaults are v0.25.0's (`camera_tune::retire_overhaul_defaults`):
+/// Camera Follow Loose, Camera Sway on, Always Face Forward on, Camera Glide
+/// On and Interaction Stepping off. A file that a v0.26.0 release candidate
+/// saved names Camera Sway and holds the camera overhaul's defaults. It loads
+/// with v0.25.0's camera and is saved with the camera's revision. A value in
+/// it that differs from the overhaul's default, such as Camera Follow
+/// Locked, is the player's and is kept. A file of v0.25.0 has no Camera Sway
+/// and keeps its Camera Follow, Loose or Tight. A file saved with the
+/// revision keeps every value, Camera Sway off and Camera Follow Tight too.
+fn camera_v0_25_defaults() -> Result<String, String> {
+    use crate::camera_tune::{Glide, REVISION, Tracking};
+    use ui::draw::INTERACTION_STEPPING;
+    let shown = |settings: &Settings| {
+        let camera = settings.camera();
+        let stepping = settings.value(INTERACTION_STEPPING) == Some("true");
+        (
+            camera.tracking,
+            camera.sway,
+            camera.face_forward,
+            camera.glide,
+            stepping,
+        )
+    };
+    let candidate = |tracking| {
+        [
+            ("keys.layout", "15"),
+            ("camera.glide", "true"),
+            ("camera.tracking", tracking),
+            ("camera.sway", "false"),
+            ("camera.face_forward", "false"),
+            (INTERACTION_STEPPING, "true"),
+        ]
+    };
+    // Each file, and the Camera Follow and Camera Sway it loads with.
+    type File<'a> = &'a [(&'a str, &'a str)];
+    let files: [(File<'_>, Tracking, bool); 5] = [
+        (&candidate("tight"), Tracking::Ja, true),
+        (&candidate("off"), Tracking::Off, true),
+        (
+            &[("keys.layout", "8"), ("camera.tracking", "ja")],
+            Tracking::Ja,
+            true,
+        ),
+        (
+            &[("keys.layout", "8"), ("camera.tracking", "tight")],
+            Tracking::Tight,
+            true,
+        ),
+        (
+            &[
+                ("keys.layout", "15"),
+                (REVISION.0, REVISION.1),
+                ("camera.tracking", "tight"),
+                ("camera.sway", "false"),
+            ],
+            Tracking::Tight,
+            false,
+        ),
+    ];
+    let wrong: Vec<String> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (file, tracking, sway))| {
+            let (settings, saved) = loaded(&format!("camera-v0-25-{at}"), file);
+            let got = (shown(&settings), saved.get(REVISION.0).cloned());
+            let wanted = (
+                (*tracking, *sway, true, Glide::On, false),
+                Some(REVISION.1.to_string()),
+            );
+            (got != wanted).then(|| format!("file {at}: {got:?}, not {wanted:?}"))
+        })
+        .collect();
+    let defaults = shown(&Settings::defaults());
+    check(
+        wrong.is_empty() && defaults == (Tracking::Ja, true, true, Glide::On, false),
+        format!("defaults {defaults:?}; {wrong:?}"),
+    )
+}
+
 /// The "Automatic low ready" option's waits (`Settings::low_ready_after_ms`):
 /// 4 seconds by default, each value of the row as its seconds, `off` as no
 /// wait, and a value that the row does not have as 4 seconds.
@@ -883,6 +962,7 @@ pub(super) fn file_checks() -> sim::probe::Checks {
         ("old_mda_setting_retired", old_mda_retired()),
         ("stance_sets_setting", stance_sets_setting()),
         ("targeted_blocks_setting_ignored", targeted_blocks_ignored()),
+        ("camera_defaults_of_v0_25_0", camera_v0_25_defaults()),
     ]);
     checks
 }
