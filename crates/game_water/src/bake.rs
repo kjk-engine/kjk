@@ -232,14 +232,15 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
             coarse.min + Vec2::splat(coarse.cell * coarse.n as f32),
         ],
     };
-    let (fine_data, swell_dir, fine_floor) = layers.bake(&fine, swell_dir);
-    let (coarse_data, _, coarse_floor) = layers.bake(&coarse, Some(swell_dir));
+    let (fine_data, swell_dir, fine_floor, fine_offset) = layers.bake(&fine, swell_dir);
+    let (coarse_data, _, coarse_floor, coarse_offset) = layers.bake(&coarse, Some(swell_dir));
     let deep_floor = coarse_floor.or(fine_floor);
 
     let mut params = WaterParams {
         info: Vec4::new(1.0, bodies.len() as f32, liquid_names.len() as f32, 0.0),
         fine: Vec4::new(fine_min.x, fine_min.y, 1.0 / fine_span, 1.0 / fine_span),
         coarse: Vec4::new(coarse_min.x, coarse_min.y, 1.0 / coarse_span, 1.0 / coarse_span),
+        origins: Vec4::new(fine_offset, coarse_offset, 0.0, 0.0),
         ..WaterParams::default()
     };
     let wind_dir = sea.wind_dir.to_radians();
@@ -608,7 +609,7 @@ impl Layers<'_> {
     /// direction (`swell_dir`, or the way the sea floor rises toward the
     /// shore when it is none), and the mean colour of the textured floor
     /// under the deep water, when some lies there.
-    fn bake(&self, grid: &Grid, swell_dir: Option<Vec2>) -> (Vec<u8>, Vec2, Option<Vec3>) {
+    fn bake(&self, grid: &Grid, swell_dir: Option<Vec2>) -> (Vec<u8>, Vec2, Option<Vec3>, f32) {
         let n = grid.n;
         let cells = n * n;
         // The body over each cell, and its surface.
@@ -765,6 +766,11 @@ impl Layers<'_> {
         let swell_dir = swell_dir.unwrap_or_else(|| shoreward(&depth, n, self.deep_m));
         let arrival = self.arrival(grid, &depth, &edge, swell_dir);
         let (dir, slowness) = gradient(&arrival, n, grid.cell, swell_dir);
+        // The f16 the shader reads keeps 11 bits, so each grid stores its
+        // times from its own earliest, which the shader adds back before the
+        // two grids blend: a few hundred seconds kept only a quarter of a
+        // second, which drew the swash's front in steps.
+        let offset = arrival.iter().copied().fold(f32::MAX, f32::min).max(0.0);
 
         let mut out = Vec::with_capacity(cells * 4 * 2 * 3);
         let mut push = |v: [f32; 4]| {
@@ -782,7 +788,7 @@ impl Layers<'_> {
             ]);
         }
         for cell in 0..cells {
-            push([arrival[cell], dir[cell].x, dir[cell].y, slowness[cell]]);
+            push([arrival[cell] - offset, dir[cell].x, dir[cell].y, slowness[cell]]);
         }
         for cell in 0..cells {
             let c = colour[cell];
@@ -798,7 +804,7 @@ impl Layers<'_> {
         // Only a floor under at least a twentieth of the deep water counts.
         let deep_cells = depth.iter().filter(|d| **d > 0.5 * self.deep_m).count();
         let deep_floor = (floor_n > 0 && floor_n * 20 >= deep_cells).then(|| floor_sum / floor_n as f32);
-        (out, swell_dir, deep_floor)
+        (out, swell_dir, deep_floor, offset)
     }
 
     fn mark_contact(

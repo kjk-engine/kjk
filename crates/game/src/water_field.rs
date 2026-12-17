@@ -99,8 +99,10 @@ pub struct GpuLiquid {
     /// place of its cube map.
     pub look: Vec4,
     /// `rgb` the mean colour of the liquid's cube map in the directions a
-    /// surface reflects, for its meshes that have no cube map; `a` 1 when
-    /// it has one.
+    /// surface reflects, for its meshes that have no cube map, and `a` 1
+    /// when it has one. For a liquid that names its sky's colour, `rgb` is
+    /// that colour and `a` the cube map's mean brightness, by which the
+    /// cube map's own light and dark vary it.
     pub sky: Vec4,
     /// `rgb` the colour of thin water, `a` the depth over which it turns to
     /// the deep colour, 0 when the liquid has no shallow colour.
@@ -134,6 +136,9 @@ pub struct WaterParams {
     /// `x` the collars' strength, `y` their reach, `z` the spray, `w` the
     /// depth at which the waves stop feeling the shore.
     pub shore_c: Vec4,
+    /// `x` and `y` the times the fine and the coarse grid's arrival times
+    /// count from, in seconds; `zw` unused.
+    pub origins: Vec4,
     pub bodies: [GpuBody; MAX_BODIES],
     pub liquids: [GpuLiquid; MAX_LIQUIDS],
 }
@@ -150,6 +155,7 @@ impl Default for WaterParams {
             shore_a: Vec4::ZERO,
             shore_b: Vec4::ZERO,
             shore_c: Vec4::ZERO,
+            origins: Vec4::ZERO,
             bodies: [GpuBody::default(); MAX_BODIES],
             liquids: [GpuLiquid::default(); MAX_LIQUIDS],
         }

@@ -34,6 +34,7 @@ struct WaterParams {
     shore_a: vec4<f32>,
     shore_b: vec4<f32>,
     shore_c: vec4<f32>,
+    origins: vec4<f32>,
     bodies: array<WaterBody, 16>,
     liquids: array<WaterLiquid, 16>,
 }
@@ -86,11 +87,13 @@ fn water_point(xz: vec2<f32>) -> WaterPoint {
     if in_coarse {
         a = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 0, 0.0);
         b = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 1, 0.0);
+        b.x = b.x + water_params.origins.y;
         c = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 2, 0.0);
     }
     if w_fine > 0.0 {
         let fa = textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 0, 0.0);
-        let fb = textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 1, 0.0);
+        var fb = textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 1, 0.0);
+        fb.x = fb.x + water_params.origins.x;
         let fc = textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 2, 0.0);
         let body_a = select(a.w, fa.w, w_fine > 0.5);
         a = mix(a, fa, w_fine);

@@ -65,6 +65,7 @@ pub fn gpu_liquid(
             let cube = ir_of(scene, ir_of(scene, t)?.facts.envmap.as_deref()?)?;
             cube_colour(cube).map(|(rgb, _)| rgb)
         });
+    let cube_mean = sky;
     let mut packed = pack(&liquid, deep);
     let painted = bodies
         .iter()
@@ -73,7 +74,8 @@ pub fn gpu_liquid(
         .any(|t| files.texture(t).is_some_and(|e| e.paint_depth.is_some()));
     packed.look.z = if painted { 1.0 } else { 0.0 };
     if let Some(c) = liquid.sky_colour {
-        packed.sky = srgb(c).extend(1.0);
+        let brightness = cube_mean.map_or(0.0, |m| m.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
+        packed.sky = srgb(c).extend(brightness);
         packed.look.w = 1.0;
     }
     if let Some(sky) = sky {
