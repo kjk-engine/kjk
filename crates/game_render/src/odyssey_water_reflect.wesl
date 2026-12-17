@@ -5,17 +5,19 @@
 // copy of the frame that it already reads for what it shows through. That
 // copy holds the opaque surfaces with their own reflections, and none of
 // the transparent pass: not the water itself, its foam, its particles or
-// the falls' sheets.
+// the falls' sheets. With MSAA the depth prepass is multisampled, and the
+// reflection pass, which makes the depth pyramid, does not run, so the water
+// keeps its cube map.
 
-@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{
+@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::{
     depth_prepass_texture, view, view_transmission_sampler, view_transmission_texture
 };
-@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE) import kjk::odyssey_bindings::{SSR_BIT, lights};
-@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE) import kjk::ssr_march::{
+@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_bindings::{SSR_BIT, lights};
+@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::ssr_march::{
     MARCH_HIDDEN, MARCH_HIT, MarchThickness, MarchView, march
 };
 
-@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE) {
+@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) {
 
 // The depth pyramid (`hiz.rs`). Every material binds it, and only
 // see-through water in an area with water files reads it.
