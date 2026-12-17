@@ -21,6 +21,8 @@ import kjk::odyssey_fight_lights::{fight_highlights_pbr};
 import kjk::odyssey_brdf::{ggx_spec};
 @if(FALL_FEET) import kjk::odyssey_water_fall::{foot_foam};
 import kjk::odyssey_water_river::{river_taps};
+@if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_reflect::{water_mirror, water_mirror_on};
+@if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_field::{water_field_on};
 
 // Water's colour and alpha (`WATER`): the env map reflected about the
 // surface as the bump map's heights turn it, at full light. The bump's
@@ -586,6 +588,17 @@ fn water_modern_core(
 }
     }
 
+    // What the water mirrors: the cube map, and on see-through water in an
+    // area with water files, what the screen holds along the reflected ray
+    // (`odyssey_water_reflect.wesl`). A sheet of a fall keeps the cube map.
+    var refl_lin = env_lin;
+@if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) {
+    if !is_opaque_water && linear_output && waterfall_t < 0.5 && water_field_on() && water_mirror_on() {
+        let mirror = water_mirror(in.world_position.xyz, w_normal, v_dir, cam_dist);
+        refl_lin = mix(env_lin, mirror.colour, mirror.weight * (1.0 - waterfall_t * 2.0));
+    }
+}
+
     let wind_t = clamp(ws.wind - 0.35, 0.0, 1.0);
     let rough1 = mix(0.018, 0.042, wind_t);
     let rough2 = mix(0.10, 0.19, wind_t);
@@ -666,7 +679,7 @@ fn water_modern_core(
     let foam_albedo = mix(vec3<f32>(0.62, 0.89, 0.93), vec3<f32>(1.00, 0.99, 0.96), smoothstep(0.18, 0.65, foam));
     let foam_lit = clamp(foam_albedo * (foam_sun + foam_fill), vec3<f32>(0.0), vec3<f32>(1.75));
 
-    let surf_lin = mix(body_tint, env_lin, env_mix) + spec * (1.0 - foam * 0.78);
+    let surf_lin = mix(body_tint, refl_lin, env_mix) + spec * (1.0 - foam * 0.78);
     var out_lin = mix(surf_lin, foam_lit, foam);
     if !linear_output {
         out_lin = encode_22(clamp(out_lin, vec3<f32>(0.0), vec3<f32>(1.0)));

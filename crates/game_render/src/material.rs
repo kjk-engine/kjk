@@ -552,6 +552,12 @@ impl Plugin for OdysseyMaterialPlugin {
                 );
             });
         }
+        // The depth pyramid that the reflections march through, made each
+        // frame on the card (`hiz`).
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&crate::hiz::HIZ, crate::hiz::image());
         // The rain map a material of an area with weather binds
         // (`WeatherBound`), empty until such an area loads.
         let _ = app
@@ -919,6 +925,10 @@ pub struct OdysseyBound {
     water_waves: Handle<Image>,
     #[storage(69, read_only, visibility(fragment))]
     water_params: Handle<ShaderBuffer>,
+    /// The depth pyramid (`hiz::HIZ`), which see-through water marches its
+    /// reflections through (`odyssey_water_reflect.wesl`).
+    #[texture(70, filterable = false, visibility(fragment))]
+    hiz: Handle<Image>,
     /// In a look-dev build, the look-dev values: the spare values, then the
     /// numbers of the armed functions (`lookdev::VALUES`).
     #[cfg(feature = "disk-shaders")]
@@ -1407,6 +1417,7 @@ impl OdysseyMaterial {
             water_field_coarse: kjk_game::water_field::WATER_FIELD_COARSE,
             water_waves: kjk_game::water_field::WATER_WAVES,
             water_params: kjk_game::water_field::WATER_PARAMS,
+            hiz: crate::hiz::HIZ,
             #[cfg(feature = "disk-shaders")]
             lookdev_values: crate::lookdev::VALUES,
             #[cfg(feature = "disk-shaders")]
