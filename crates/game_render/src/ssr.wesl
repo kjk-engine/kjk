@@ -364,7 +364,7 @@ fn rt_reflection_fallback(
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let weight = clamp(
         fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65 * select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0)
-            * select(1.0, 0.25, is_water_ssr && ssr.surroundings.y > 0.5),
+            * 1.0,
         0.0,
         0.85,
     ) * lit_conf;
@@ -695,10 +695,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
-    // The water system's water keeps the original cube map as its look, so
-    // the screen's reflections only add to it, at 25 %.
-    let live_share = select(1.0, 0.25, is_water_ssr && ssr.surroundings.y > 0.5);
-    let max_weight = fresnel * refl_str * rough_fade * cam_fade * str_scale * live_share;
+    let max_weight = fresnel * refl_str * rough_fade * cam_fade * str_scale;
     let weight_fade = select(smoothstep(0.010, 0.025, max_weight), 1.0, is_water_ssr);
     if !is_water_ssr && max_weight < 0.010 {
         return ssr_miss(src, half_mode);
@@ -712,6 +709,14 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         is_water_ssr,
     );
     let jitter = ign_noise(ign_xy, f32(ssr.frame_debug.x & 63u));
+    // Live water takes no hit from the screen where rays can be traced:
+    // its waves send rays under slabs and walkways, which the screen only
+    // holds from above, so the march would read their top faces. The traced
+    // ray below finds the faces the water sees.
+    var rays_for_water = false;
+@if(RAY_QUERIES) {
+    rays_for_water = is_water_ssr && ssr.surroundings.y > 0.5 && ssr.frame_debug.z != 0u;
+}
     var cur_step = select(0.10, 0.24, is_water_ssr);
     var ray_t = cur_step * (0.35 + 0.65 * jitter);
     var prev_t = 0.0;
@@ -756,9 +761,13 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
             let ray_dist = view_distance(ray_depth);
             let occ_dist = view_distance(tap_depth);
             let delta = ray_dist - occ_dist;
+            // Live water's waves send rays at steep angles past near
+            // surfaces, such as the walkway a camera stands on, so a hit
+            // counts only within 1.2 m behind the surface the depth picture
+            // holds; further behind, the ray passed under it.
             let thickness = select(
                 clamp(0.18 + cur_step * 0.85, 0.18, 1.35),
-                clamp(0.32 + cur_step * 1.15, 0.32, 4.0),
+                select(clamp(0.32 + cur_step * 1.15, 0.32, 4.0), clamp(0.25 + cur_step * 0.5, 0.25, 1.2), ssr.surroundings.y > 0.5),
                 is_water_ssr,
             );
 @if(SSR_SURROUNDINGS) {
@@ -766,7 +775,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
                 blocked = true;
             }
 }
-            if delta > 0.015 && delta < thickness && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
+            if delta > 0.015 && delta < thickness && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6)
+                && !rays_for_water
+            {
                 found = true;
                 hit_uv = uv;
                 hit_t = ray_t;

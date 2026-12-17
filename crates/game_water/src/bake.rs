@@ -344,6 +344,9 @@ fn kind_of(
         // A see-through pool the files leave out keeps the old drawing, so
         // it stays out of the field, and only the floor seen through it
         // counts.
+        if water_alpha < 1.0 {
+            bevy::log::debug!("water field: {name} is see-through water the map does not name, so it keeps the old drawing");
+        }
         return if water_alpha >= 1.0 { Kind::Water(Role::Sea, None) } else { Kind::Skip };
     }
     let see_through = alpha < 0.99
