@@ -100,7 +100,11 @@ pub struct SsrPlugin;
 impl Plugin for SsrPlugin {
     fn build(&self, app: &mut App) {
         crate::shaders::SSR.load(app);
-        app.add_plugins(ExtractComponentPlugin::<SsrEnabled>::default())
+        crate::shaders::SSR_MARCH.load(app);
+        app.add_plugins((
+            ExtractComponentPlugin::<SsrEnabled>::default(),
+            crate::hiz::HizPlugin,
+        ))
             .add_systems(
                 Last,
                 mark.in_set(DeclarePrepassNeeds)
@@ -168,10 +172,12 @@ struct Pipeline {
     rt_layout: Option<BindGroupLayoutDescriptor>,
     composite_layout: BindGroupLayoutDescriptor,
     /// Group 1 of the trace: what the main pass knows of each pixel's
-    /// surface, its shading normal (`detail_normals`).
+    /// surface, its shading normal (`detail_normals`), and at binding 2 the
+    /// depth pyramid (`hiz`).
     surface_layout: BindGroupLayoutDescriptor,
     /// Group 1 of the trace in an area with surroundings: the shading
-    /// normal, then the picture of the surroundings (`surroundings`).
+    /// normal, the picture of the surroundings (`surroundings`) and the
+    /// depth pyramid.
     surroundings_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
@@ -204,8 +210,9 @@ struct PipelineId {
 
 type SsrTraceBindKey = ([TextureViewId; 4], BufferId, Option<BufferId>, bool);
 type SsrCompBindKey = [TextureViewId; 2];
-/// The shading normal's view and the surroundings' view, if any.
-type SsrSurfaceBindKey = (TextureViewId, Option<TextureViewId>);
+/// The shading normal's view, the surroundings' view, if any, and the
+/// depth pyramid's view.
+type SsrSurfaceBindKey = (TextureViewId, Option<TextureViewId>, TextureViewId);
 
 struct ViewSsrCache {
     param_buf: Buffer,
@@ -287,9 +294,12 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
     );
     let surface_layout = BindGroupLayoutDescriptor::new(
         "ssr_surface",
-        &BindGroupLayoutEntries::single(
+        &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
-            texture_2d(TextureSampleType::Float { filterable: false }),
+            (
+                (0, texture_2d(TextureSampleType::Float { filterable: false })),
+                (2, texture_2d(TextureSampleType::Float { filterable: false })),
+            ),
         ),
     );
     let surroundings_layout = BindGroupLayoutDescriptor::new(
@@ -299,6 +309,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             (
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 texture_2d(TextureSampleType::Float { filterable: true }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
     );
@@ -549,6 +560,7 @@ fn pass(
         Some(depth),
         Some(normal),
         Some(spectrum),
+        Some(pyramid),
     ) = (
         pipeline,
         view_uniforms.uniforms.binding(),
@@ -556,6 +568,7 @@ fn pass(
         &prepass.depth,
         &prepass.normal,
         gpu_images.get(&kjk_game::water_spectrum::WATER_SPECTRUM),
+        gpu_images.get(&crate::hiz::HIZ),
     )
     else {
         return;
@@ -727,7 +740,12 @@ fn pass(
         entry.trace_bind_groups.push((trace_key, bg));
     }
     let normals_view = &detail_normals.0.default_view;
-    let surface_key = (normals_view.id(), surroundings_view.map(|view| view.id()));
+    let pyramid_view = &pyramid.texture_view;
+    let surface_key = (
+        normals_view.id(),
+        surroundings_view.map(|view| view.id()),
+        pyramid_view.id(),
+    );
     if entry
         .surface_bind_group
         .as_ref()
@@ -737,12 +755,12 @@ fn pass(
             Some(picture) => device.create_bind_group(
                 "ssr_surface_surroundings",
                 &cache.get_bind_group_layout(&pipeline.surroundings_layout),
-                &BindGroupEntries::sequential((normals_view, picture)),
+                &BindGroupEntries::sequential((normals_view, picture, pyramid_view)),
             ),
             None => device.create_bind_group(
                 "ssr_surface",
                 &cache.get_bind_group_layout(&pipeline.surface_layout),
-                &BindGroupEntries::single(normals_view),
+                &BindGroupEntries::with_indices(((0, normals_view), (2, pyramid_view))),
             ),
         };
         entry.surface_bind_group = Some((surface_key, group));

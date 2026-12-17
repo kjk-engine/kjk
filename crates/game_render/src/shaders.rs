@@ -70,6 +70,11 @@ pub const EFFECTS_QUALITY: SystemShader =
 pub const SHELL: SystemShader =
     system_shader!(checked_by_build_script "shell.wesl", clamped = ["sway["]);
 pub const SSR: SystemShader = system_shader!(checked_by_build_script "ssr.wesl", clamped = ["ddgi.probes[", "lights.lights["]);
+/// `kjk::ssr_march`, the reflections' march through the depth pyramid, which
+/// the reflection pass and see-through water share.
+pub const SSR_MARCH: SystemShader = system_shader!(checked_by_build_script "ssr_march.wesl");
+/// The depth pyramid the march skips through (`hiz.rs`).
+pub const HIZ: SystemShader = system_shader!(checked_by_build_script "hiz.wesl");
 pub const RT_DIRECT: SystemShader = system_shader!(checked_by_build_script
     "rt_direct.wesl",
     clamped = [
@@ -129,7 +134,7 @@ pub const RAIN_SPLASHES: SystemShader = system_shader!(checked_by_build_script
 );
 
 /// The hub's shaders but the main shader's modules.
-const OWN: [SystemShader; 28] = [
+const OWN: [SystemShader; 30] = [
     ODYSSEY,
     ODYSSEY_PREPASS,
     LIGHTING,
@@ -146,6 +151,8 @@ const OWN: [SystemShader; 28] = [
     EFFECTS_QUALITY,
     SHELL,
     SSR,
+    SSR_MARCH,
+    HIZ,
     RT_DIRECT,
     RT_GI,
     VOLUMETRICS,

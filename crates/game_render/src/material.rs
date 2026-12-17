@@ -552,6 +552,12 @@ impl Plugin for OdysseyMaterialPlugin {
                 );
             });
         }
+        // The depth pyramid that the reflections march through, made each
+        // frame on the card (`hiz`).
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&crate::hiz::HIZ, crate::hiz::image());
         // The rain map a material of an area with weather binds
         // (`WeatherBound`), empty until such an area loads.
         let _ = app

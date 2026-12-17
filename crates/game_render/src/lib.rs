@@ -55,6 +55,7 @@ mod skin_once;
 mod sky_box;
 pub mod sky_haze;
 pub mod spawn;
+pub mod hiz;
 pub mod ssr;
 mod view_materials;
 pub mod volumetrics;
