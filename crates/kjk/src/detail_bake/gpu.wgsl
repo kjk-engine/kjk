@@ -49,7 +49,9 @@ struct Params {
     // The sky's shape, for `MODE_SKY` (`Sky` in `gpu.rs`): x its brightness
     // at the horizon over its brightness straight up, y what a level
     // surface under the whole sky sees of that shape, which the light is
-    // divided by. A sky of one brightness has 1 and 1.
+    // divided by. A sky of one brightness has 1 and 1. z is the mist's
+    // reach in metres (`sky_seen`), 0 for none, and w the least share of
+    // the sky a blocked ray brings, 0 for none.
     sky: vec4<f32>,
 }
 
@@ -179,6 +181,32 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
     _ = rayQueryProceed(&query);
     let hit = rayQueryGetCommittedIntersection(&query);
     return hit.kind != RAY_QUERY_INTERSECTION_NONE;
+}
+
+// The share of the sky's light a ray toward it brings: 1 when it meets
+// nothing within `SKY_REACH`. Without mist (`params.sky.z` 0), a ray that
+// meets anything brings none. With mist, a ray that meets a surface `t`
+// metres away brings the light of the lit mist on its way,
+// `1 - exp(-t / mist)`: a cave's mouth or a canyon's opening, which looks
+// out a long way, glows, and the light falls off inside, where every ray
+// meets rock within a few metres.
+//
+// A ray that meets a surface brings at least `params.sky.w` of the sky's
+// light (`--sky-least`): a fill in the sky's colour that a floor takes
+// from every ray of its upper half, a wall from half of them and a roof,
+// which faces down, from almost none.
+fn sky_seen(origin: vec3<f32>, toward: vec3<f32>) -> f32 {
+    if params.sky.z <= 0.0 {
+        return select(1.0, params.sky.w, hit_any(origin, toward, SKY_REACH, BLOCKERS));
+    }
+    var query: ray_query;
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, BLOCKERS, 0.0, SKY_REACH, origin, toward));
+    _ = rayQueryProceed(&query);
+    let hit = rayQueryGetCommittedIntersection(&query);
+    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+        return 1.0;
+    }
+    return max(1.0 - exp(-hit.t / params.sky.z), params.sky.w);
 }
 
 // The first triangle a ray meets within `reach`. The query lives in its own
@@ -408,8 +436,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let phi = TAU * u2;
                 let d = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(1.0 - u1));
                 let direction = sky_side * d.x + sky_up * d.y + normal * d.z;
-                if direction.z > 0.0 && !hit_any(at, direction, SKY_REACH, BLOCKERS) {
-                    let shine = mix(params.sky.x, 1.0, direction.z) / params.sky.y;
+                if direction.z > 0.0 {
+                    let shine = mix(params.sky.x, 1.0, direction.z) / params.sky.y * sky_seen(at, direction);
                     free += shine;
                     sky_dir += direction * shine;
                 }

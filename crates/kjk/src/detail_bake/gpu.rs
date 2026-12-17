@@ -231,6 +231,13 @@ pub(crate) struct GpuOptions {
     /// carries it a few metres further in. With more bounces the light
     /// fades with the depth instead of stopping near the mouth.
     pub sky_bounces: Option<usize>,
+    /// What each bounce of the sun's and the sky's light keeps, over what
+    /// the surfaces' colours keep (1 is the surfaces' own). KOTOR's
+    /// jungle textures are dark, and each bounce kept a tenth or so of the
+    /// light, so the light that came in at a cave's mouth died within a
+    /// few metres. Over 1, each bounce keeps more, as wet rock would, and
+    /// the light reaches further in, fading with the depth.
+    pub sky_bounce_gain: f32,
     /// No room counts as under a roof. A room whose floor sees little sky
     /// is otherwise lit as if a skylight sent the light of the open sky
     /// down into it (`ROOF_GAIN`), which suits a hall with a ceiling and
@@ -279,6 +286,22 @@ pub(crate) struct Sun {
     /// through a canyon's openings is the brightest. `sky` stays what a
     /// level surface under the whole sky sees, whatever the shape.
     pub horizon: f32,
+    /// The reach of the lit mist in metres, 0 for none. A ray toward the
+    /// sky that meets a surface `t` metres away still brings the share
+    /// `1 - exp(-t / mist)` of the sky's light, the light of the mist on
+    /// its way. Dxun's canyon corridor is a roofed cave whose floor sees
+    /// almost no sky. With mist its mouths and the canyon's openings glow,
+    /// and the light falls off into shade inside, where every ray meets
+    /// rock within a few metres.
+    pub mist: f32,
+    /// The least share of the sky's light a ray toward the sky brings when
+    /// it meets a surface, 0 for none. It is a fill in the sky's colour
+    /// that keeps its direction: a floor takes it from every ray of its
+    /// upper half, a wall from half of them, and a roof, which faces down,
+    /// from almost none. The references of Dxun's canyon corridor light
+    /// its floor nearly as brightly as the open bank outside, with a dark
+    /// roof.
+    pub least: f32,
 }
 
 impl Sun {
@@ -288,7 +311,7 @@ impl Sun {
     /// weighted by `2 z`: `h + (1 - h) 2/3`.
     fn sky_shape(&self) -> [f32; 4] {
         let h = self.horizon;
-        [h, h + (1.0 - h) * 2.0 / 3.0, 0.0, 0.0]
+        [h, h + (1.0 - h) * 2.0 / 3.0, self.mist, self.least]
     }
 
     /// The light that falls on a level surface under the open sky, linear.
@@ -1480,11 +1503,12 @@ pub(super) fn bake_lights(
         for pass in 0..sky_bounces {
             let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
             let gathered = gather(&from, &from, MODE_BOUNCE_NEW, 30 + pass as u32)?;
+            let gain = options.sky_bounce_gain;
             bounced = smooth_values(
                 &maps,
                 &points,
                 &counts,
-                &gathered.iter().map(|[_, b, _, _]| *b).collect::<Vec<_>>(),
+                &gathered.iter().map(|[_, b, _, _]| *b * gain).collect::<Vec<_>>(),
             );
             if pass + 1 == sky_bounces {
                 sun_bounce_dir = gathered.iter().map(|[_, _, _, dir]| *dir).collect();
