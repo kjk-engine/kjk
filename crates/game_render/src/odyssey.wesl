@@ -83,13 +83,15 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 import kjk::odyssey_contact_shadow::{screen_contact_shadow};
 import kjk::odyssey_water::{water_shine};
 @if(FALL_SHEET) import kjk::odyssey_water_fall::{fall_flow_texel, fall_sheet};
+@if(WATER_SURFACE && RIVER_SURFACE && FALL_FEET) import kjk::odyssey_water_fall::{foot_foam};
 @if(WATER_SURFACE) import kjk::odyssey_water_field::{water_body, water_field_on, water_point};
 @if(WATER_SURFACE) import kjk::odyssey_water_river::{river_ripples, river_set_at};
+@if(WATER_SURFACE && RIVER_SURFACE) import kjk::odyssey_water_river::{water_river};
 @if(WATER_SURFACE) import kjk::odyssey_water_body::{water_sea, water_sea_normal};
 @if(WATER_SURFACE) import kjk::odyssey_water_shore::{water_shore};
 @if(WATER_WET) import kjk::odyssey_water_wet::{
-    water_liquid_bank_wet, water_liquid_glow, water_waterline, water_wet_colour,
-    water_wet_roughness, water_wetness
+    water_liquid_bank_wet, water_liquid_glow, water_river_bank_wet, water_waterline,
+    water_wet_colour, water_wet_roughness, water_wetness
 };
 @if(LIQUID_SURFACE) import kjk::odyssey_water_liquid::{liquid_mirror, water_liquid};
 @if(LIQUID_SOLID) import kjk::odyssey_water_liquid::{water_liquid_solid};
@@ -970,7 +972,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let waterline = water_waterline(in.world_position.xyz, geom_normal);
         var bank_wet = 0.0;
 @if(!TRANSPARENT_SURFACE) {
-        bank_wet = water_liquid_bank_wet(in.world_position.xyz, geom_normal);
+        bank_wet = max(
+            water_liquid_bank_wet(in.world_position.xyz, geom_normal),
+            water_river_bank_wet(in.world_position.xyz, geom_normal),
+        );
 }
         let field_wet = max(max(water_wetness(in.world_position.xyz), waterline.x), bank_wet);
         if field_wet > 0.002 {
@@ -1916,6 +1921,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if water && !opaque_water && water_field_on() {
                     river_set_at(in, dp1, dp2, duv1, duv2);
                 }
+@if(RIVER_SURFACE) {
+                if water && !opaque_water && water_field_on() {
+                    var river_feet = vec4<f32>(0.0);
+@if(FALL_FEET) {
+                    river_feet = foot_foam(in.world_position.xyz);
+}
+                    let r_res = water_river(in, uv, dp1, dp2, duv1, duv2, linear_output, lighting, river_feet);
+                    w_res = WaterShade(r_res.rgb, r_res.alpha, r_res.foam, r_res.foam_col);
+                } else {
+                    w_res = water_modern(in, uv, dp1, dp2, duv1, duv2, linear_output, lit_base, opaque_water);
+                }
+} @else {
                 w_res = water_modern(in, uv, dp1, dp2, duv1, duv2, linear_output, lit_base, opaque_water);
                 // A river's current shows the original's ripples running
                 // downstream (`odyssey_water_river.wesl`).
@@ -1947,6 +1964,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         w_res.foam = w_res.foam * under;
                     }
                 }
+}
             }
             colour = w_res.rgb;
             water_alpha = w_res.alpha;
