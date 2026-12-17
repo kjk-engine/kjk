@@ -442,8 +442,8 @@ pub struct Wind {
     pub own_fade_m: (f32, f32),
     /// How strongly the plants past `own_fade_m` lean with the gusts, as a
     /// share of the lean that near plants have: 1 the same, 0 still.
-    /// Between the two distances it changes evenly from the near plants'
-    /// lean to this.
+    /// Between the two distances it changes from the near plants' lean to
+    /// this as the own motion fades, slowly at both ends.
     pub far_lean: f32,
 }
 
@@ -471,10 +471,14 @@ impl WindToml {
         let [near, far] = self
             .own_fade_m
             .unwrap_or([base.own_fade_m.0, base.own_fade_m.1]);
-        let near = near.clamp(0.0, 200.0);
+        // A value that is not a number takes the default's.
+        let or = |value: f32, default: f32| if value.is_finite() { value } else { default };
+        let near = or(near, base.own_fade_m.0).clamp(0.0, 199.9);
+        let far = or(far, base.own_fade_m.1).max(near + 0.1).min(200.0);
+        let far_lean = or(self.far_lean.unwrap_or(base.far_lean), base.far_lean);
         Wind {
-            own_fade_m: (near, far.clamp(near + 0.1, 200.0)),
-            far_lean: self.far_lean.unwrap_or(base.far_lean).clamp(0.0, 2.0),
+            own_fade_m: (near, far),
+            far_lean: far_lean.clamp(0.0, 2.0),
         }
     }
 }

@@ -166,3 +166,38 @@ fn mistakes_in_a_file_are_named() {
     let err = Flora::parse(Path::new("/r"), PathBuf::new(), &bad, 1.0).unwrap_err();
     assert!(err.contains("palm"), "{err}");
 }
+
+/// A flora file's `[wind]` table (`flora::Wind`): left out, each plant's
+/// own motion fades from 10 m to 20 m and the far plants lean fully. Set,
+/// its values are kept. Values out of range are brought into it: the fade
+/// ends at most 200 m away and at least 0.1 m past its start, and the far
+/// lean is between 0 and 2. A value that is not a number takes the
+/// default's, and no value makes the file fail to load.
+/// (proposed 2026-12-17)
+#[test]
+fn the_wind_table_is_read_and_kept_in_range() {
+    let with = |wind: &str| {
+        Flora::parse(
+            Path::new("/r"),
+            PathBuf::from("/r/flora/x.toml"),
+            &format!("{FILE}\n[wind]\n{wind}\n"),
+            1.0,
+        )
+        .unwrap()
+        .wind
+    };
+    assert_eq!(flora(1.0).wind.own_fade_m, (10.0, 20.0));
+    assert_eq!(flora(1.0).wind.far_lean, 1.0);
+    let set = with("own_fade_m = [8, 30]\nfar_lean = 0.5");
+    assert_eq!(set.own_fade_m, (8.0, 30.0));
+    assert_eq!(set.far_lean, 0.5);
+    let far = with("own_fade_m = [250, 300]\nfar_lean = 9");
+    assert_eq!(far.own_fade_m, (199.9, 200.0));
+    assert_eq!(far.far_lean, 2.0);
+    let reversed = with("own_fade_m = [20, 10]");
+    assert_eq!(reversed.own_fade_m.0, 20.0);
+    assert!((reversed.own_fade_m.1 - 20.1).abs() < 1e-4);
+    let not_numbers = with("own_fade_m = [nan, inf]\nfar_lean = nan");
+    assert_eq!(not_numbers.own_fade_m, (10.0, 20.0));
+    assert_eq!(not_numbers.far_lean, 1.0);
+}
