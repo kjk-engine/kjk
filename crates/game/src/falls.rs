@@ -722,10 +722,15 @@ pub fn body_mesh(
     for j in 0..TONGUE_ROWS {
         let back = tongue * (1.0 - j as f32 / TONGUE_ROWS as f32);
         let t_lip = j as f32 / TONGUE_ROWS as f32;
-        let centre = top + fall.across * a0 + fall.out * (o0 + d0 - back) + Vec3::Y * rise;
+        // Slope the upstream tongue gently downward behind the weir crest so
+        // the rounded crest is always the highest silhouette from below and
+        // the back edge never peeks above the lip against the sky.
+        let back_drop = 0.22 * (1.0 - t_lip).powi(2);
+        let centre =
+            top + fall.across * a0 + fall.out * (o0 + d0 - back) + Vec3::Y * (rise - back_drop);
         rows.push((
             centre,
-            w0 * width_k * (0.74 + 0.26 * t_lip),
+            w0 * width_k * (0.90 + 0.10 * t_lip),
             d0 * (0.65 + 0.35 * t_lip),
             0.0,
             0.0,
@@ -791,8 +796,13 @@ pub fn body_mesh(
         if fall.pool_y.is_some() { 2.25 } else { 1.20 } * (fall.half_width / 4.5).clamp(0.75, 1.25);
     let mut world_points: Vec<Vec3> = Vec::with_capacity(rows.len() * (SIDES + 1));
     let mut u_coords: Vec<f32> = Vec::with_capacity(rows.len() * (SIDES + 1));
-    for &(centre, w, d, below, apron_t) in &rows {
+    for (r, &(centre, w, d, below, apron_t)) in rows.iter().enumerate() {
         let share = (below / height.max(0.1)).clamp(0.0, 1.0);
+        let tongue_t = if r < TONGUE_ROWS {
+            r as f32 / TONGUE_ROWS as f32
+        } else {
+            1.0
+        };
         for k in 0..=SIDES {
             let theta = k as f32 / SIDES as f32 * std::f32::consts::TAU;
             let (sin, cos) = theta.sin_cos();
@@ -810,7 +820,24 @@ pub fn body_mesh(
                         + 0.14
                             * (u * 5.0 * std::f32::consts::TAU - 0.4 + rank as f32 * 2.7).cos()
                             * share);
-            let mut p = centre + fall.across * (w * cos) + fall.out * (d * bulge * rib);
+            // Natural uneven weir crest contour across the full width (using
+            // linear `cos` so undulations stay even across both left and right
+            // halves) and gently dipping into the rocky banks at both ends.
+            let lip_t = (1.0 - (below / 2.2).clamp(0.0, 1.0)).powi(2) * (0.35 + 0.65 * tongue_t);
+            let bank_taper = (1.0 - cos.powi(4)).clamp(0.0, 1.0);
+            let weir_wave = 0.16 * (cos * 3.8 + 0.6).sin()
+                + 0.11 * (cos * 8.2 - 1.1).cos()
+                + 0.06 * (cos * 14.5 + 0.5).sin();
+            let lip_y =
+                lip_t * (weir_wave * (0.30 + 0.70 * bank_taper) - 0.28 * (1.0 - bank_taper));
+            let lip_out = lip_t
+                * front
+                * bank_taper
+                * (0.10 * (cos * 4.5 - 0.6).cos() + 0.06 * (cos * 10.5 + 1.2).sin());
+            let mut p = centre
+                + fall.across * (w * cos)
+                + fall.out * (d * bulge * rib + lip_out)
+                + Vec3::Y * lip_y;
             if apron_t > 0.0 {
                 // Organic lobed reach across the foot so the surge collar is
                 // never a straight horizontal bar.

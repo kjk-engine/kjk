@@ -824,6 +824,33 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             own_light: look.mist_own_light,
             streak_s: 0.0,
         });
+        // Billowing side-bank mist clouds where wide falls churn against the
+        // canyon corners (e.g. Dantooine Grove's foot mist clouds).
+        if look.mist_opacity >= 0.06 && look.mist_per_m > 0.0 {
+            for side in [-1.0f32, 1.0] {
+                let bank = at + fall.across * (side * fall.half_width * 0.86) + fall.out * 0.9 + Vec3::Y * 0.5;
+                out.push(Emitter {
+                    kind: Kind::Mist,
+                    from: bank - fall.across * (side * 1.3),
+                    to: bank + fall.across * (side * 0.35),
+                    radius: 1.6,
+                    count: (look.mist_per_m * 3.8).round().max(1.0) as u32,
+                    life_s: look.mist_life_s * 0.9,
+                    velocity: fall.out * 0.75 + fall.across * (side * 0.25) + Vec3::Y * (look.mist_rise * 1.2),
+                    spread: Vec3::new(0.45, 0.22, 0.45),
+                    gravity: 0.0,
+                    drag: 0.28,
+                    wind: 0.6,
+                    size_m: [look.mist_size_m[0] * 1.15, look.mist_size_m[1] * 1.15],
+                    opacity: look.mist_opacity * 1.15,
+                    fade: [0.18, 0.45],
+                    colour: look.mist_colour,
+                    forward: 0.55,
+                    own_light: look.mist_own_light,
+                    streak_s: 0.0,
+                });
+            }
+        }
         if look.haze_per_m > 0.0 {
             let [near, far] = look.haze_out_m;
             let middle = at + fall.out * ((near + far) * 0.5) + Vec3::Y * 1.5;
@@ -1091,10 +1118,14 @@ fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter
             (fall_s * 0.34).max(0.26),
         ));
     }
-    // Breaking droplets and fine aerated streaks detaching from the front face
-    // across the lower half of the fall as water ropes thin and shatter.
+    // Breaking droplets and fine spray bursts detaching from the front face
+    // across the lower half as falling water fronts shatter near the foot.
     let speed_low = (v0 * v0 + 2.0 * g * height * 0.62).sqrt();
-    for (share_y, count_k, life_k) in [(0.48f32, 1.1f32, 0.52f32), (0.72, 1.4, 0.34)] {
+    for (share_y, count_k, life_k, streak_k) in [
+        (0.48f32, 1.1f32, 0.52f32, 0.85f32),
+        (0.70, 1.45, 0.34, 0.72),
+        (0.84, 1.65, 0.24, 0.58),
+    ] {
         let row_mid = middle_at(share_y) + fall.out * (look.body_depth_m[1] * 0.42 * share_y);
         let row_half = fall.across * (fall.half_width * 0.76);
         out.push(Emitter {
@@ -1103,9 +1134,9 @@ fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter
             to: row_mid + row_half,
             radius: 0.45,
             count: (look.peel_per_m * width * count_k).round().max(1.0) as u32,
-            life_s: (fall_s * life_k).max(0.28),
-            velocity: Vec3::Y * -(speed_low * 0.85) + fall.out * (look.peel_out * 1.15),
-            spread: Vec3::new(0.9, 1.4, 0.9) * look.peel_out,
+            life_s: (fall_s * life_k).max(0.22),
+            velocity: Vec3::Y * -(speed_low * 0.85) + fall.out * (look.peel_out * 1.18),
+            spread: Vec3::new(0.95, 1.4, 0.95) * look.peel_out,
             gravity: g * 1.35,
             drag: 0.25,
             wind: 0.22,
@@ -1115,7 +1146,7 @@ fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter
             colour: look.churn_colour * 1.15,
             forward: 0.7,
             own_light: look.churn_own_light,
-            streak_s: look.peel_streak_s * 0.85,
+            streak_s: look.peel_streak_s * streak_k,
         });
     }
     out
