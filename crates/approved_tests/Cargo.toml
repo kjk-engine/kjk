@@ -42,6 +42,8 @@ commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true
+odyssey_mdl.workspace = true
+image.workspace = true
 glam.workspace = true
 level_data.workspace = true
 loose = { workspace = true, features = ["probes"] }
