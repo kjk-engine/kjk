@@ -1632,6 +1632,10 @@ impl Step<'_, '_> {
         // winds it up and the attack itself (`hooks::MoveSite`). A move at
         // speed `s` is held for `2 - s` of its frames (`move_hold_ms`), so
         // the speed that holds it `k` times as long is `2 - k * (2 - s)`.
+        // Its clip plays at `s / k`, so the stretched swing is the
+        // unstretched one played `k` times as slowly, and shows as much of
+        // its clip. At `2 - k * (2 - s)` the clip would cover only part of
+        // its arc (about half at `k` 1.5 and `s` 0.85) and miss.
         let stretched = (next.attack() || next.start())
             .then(|| {
                 arms.moves.eval_for_kit(
@@ -1644,11 +1648,16 @@ impl Step<'_, '_> {
                 )
             })
             .flatten();
-        let speed = match stretched {
-            Some(moves) => 2.0 - moves.swing_time_permille as f32 / 1000.0 * (2.0 - speed),
-            None => speed,
+        let (held_speed, clip_speed) = match stretched {
+            Some(moves) => {
+                let k = moves.swing_time_permille as f32 / 1000.0;
+                (2.0 - k * (2.0 - speed), speed / k)
+            }
+            None => (speed, speed),
         };
-        self.0.animator.play_at(self.0.ps, parts, anim, set, speed);
+        self.0
+            .animator
+            .play_paced(self.0.ps, parts, anim, set, held_speed, clip_speed);
         if parts != Parts::LOWER
             && matches!(self.ps.legs.anim, BOTH_ARIAL_LEFT | BOTH_ARIAL_RIGHT)
             && self.ps.legs.timer > self.ps.torso.timer

@@ -1,0 +1,12 @@
+# The legs and the torso play a saber move's clip at the speed the move's
+# timer was set from, so the blade's path changes for sped-up and slowed
+# moves (fast-style spins, the Advanced rules' swing speeds, Flurry with two
+# blades, mod swing speeds). A hit cuts only the last quarter of the
+# striker's swing, and a swing that hits several enemies cuts it only once.
+sim = "each body part plays its saber move's clip at the speed the move's timer was set from (a mod style's longer or shorter swing at its base speed divided by the mod's factor), and a hit cuts only the last part of a swing (`duel.hits.confirm_tail`), once for each swing"
+
+[formats]
+snapshot = "each body part keeps the speed it plays its animation at (`Part::speed`)."
+
+[migrations]
+snapshot = "old saves read `speed = 1.0`: a clip under way in the save plays on as the pose saved it, and the next clip starts at its own speed"

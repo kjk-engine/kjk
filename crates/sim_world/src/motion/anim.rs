@@ -1222,7 +1222,7 @@ pub mod play_flags {
 }
 
 /// What one part of the body plays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Part {
     pub anim: Anim,
     /// Milliseconds before another animation may take the part; −1 holds it
@@ -1231,16 +1231,36 @@ pub struct Part {
     /// Toggled at every start of the animation the part already plays (or
     /// last sent), so a client sees it start over.
     pub flip: bool,
+    /// How fast the part plays its animation, 1 being the clip's own rate.
+    /// A saber move whose speed set the part's timer (`play_flags::HOLD_MOVE`)
+    /// plays at that speed, or at the clip speed `Animator::play_paced` was
+    /// given for a mod style's stretched swing; anything else at 1. The
+    /// blades' pose plays the
+    /// clip at this speed (`sabers::Step::pose`), so the body and the blade
+    /// move as the timer counts.
+    pub speed: f32,
+}
+
+impl Default for Part {
+    fn default() -> Part {
+        Part {
+            anim: Anim::default(),
+            timer: 0,
+            flip: false,
+            speed: 1.0,
+        }
+    }
 }
 
 impl Part {
-    /// The part starts `anim`; `sent` is what the last snapshot showed it
-    /// playing. The timer is left alone.
+    /// The part starts `anim` at the clip's own rate; `sent` is what the
+    /// last snapshot showed it playing. The timer is left alone.
     fn start(&mut self, anim: Anim, sent: Anim) {
         if self.anim == anim || sent == anim {
             self.flip = !self.flip;
         }
         self.anim = anim;
+        self.speed = 1.0;
     }
 }
 
@@ -1276,9 +1296,27 @@ impl Animator<'_> {
         self.play_at(ps, parts, anim, set, 1.0);
     }
 
-    /// Sets `anim` on `parts` with the flags `set`; `speed` only shortens a
-    /// saber move's held time (`play_flags::HOLD_MOVE`).
+    /// Sets `anim` on `parts` with the flags `set`; `speed` only changes a
+    /// saber move's held time (`play_flags::HOLD_MOVE`) and the rate its
+    /// clip plays at.
     pub fn play_at(&self, ps: &mut MotionState, parts: Parts, anim: Anim, set: u8, speed: f32) {
+        self.play_paced(ps, parts, anim, set, speed, speed);
+    }
+
+    /// [`Self::play_at`] with a saber move's clip played at `clip_speed`
+    /// instead of the `speed` its held time comes from. A mod style that
+    /// makes a swing take longer or shorter (`hooks::MoveSite`) changes the
+    /// held time and the clip's rate by the same factor, so the swing shows
+    /// as much of its clip as the unchanged swing does.
+    pub fn play_paced(
+        &self,
+        ps: &mut MotionState,
+        parts: Parts,
+        anim: Anim,
+        set: u8,
+        speed: f32,
+        clip_speed: f32,
+    ) {
         let has = |flag: u8| set & flag != 0;
 
         // A skeleton without the backward walk and runs or the plain run
@@ -1305,10 +1343,13 @@ impl Animator<'_> {
             }
         }
 
-        let held = if has(play_flags::HOLD_MOVE) {
-            info.move_hold_ms(speed)
+        // A move held for its sped-up hold plays at its clip speed. One held
+        // for the clip's whole length plays at the clip's own rate, so it
+        // ends as its timer runs out.
+        let (held, played) = if has(play_flags::HOLD_MOVE) {
+            (info.move_hold_ms(speed), clip_speed)
         } else {
-            info.length_ms()
+            (info.length_ms(), 1.0)
         };
         // A part takes the animation when it is new to it (or restarted)
         // and either the set overrides or the part's own timer has run out
@@ -1320,12 +1361,14 @@ impl Animator<'_> {
 
         if torso && takes(&ps.torso) {
             ps.begin_torso(anim, self.sent_torso);
+            ps.torso.speed = played;
             if has(play_flags::HOLD_FULL) {
                 ps.torso.timer = held;
             }
         }
         if legs && takes(&ps.legs) {
             ps.begin_legs(anim, self.sent_legs);
+            ps.legs.speed = played;
             if has(play_flags::HOLD_FULL) {
                 ps.legs.timer = held;
             }
