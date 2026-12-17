@@ -1,0 +1,960 @@
+//! The water field's bake (`kjk_game::water_field`): an area's bodies of
+//! water, and its measures on two grids seen from above.
+//!
+//! 1. **Roles.** Each mesh of the area takes its role and its liquid from
+//!    the water files (`water_files`). A texture they leave out takes a
+//!    role from its TXI: a cube map, a bump map and `wateralpha` make it
+//!    a sea when its `wateralpha` is 1. A see-through one (a `wateralpha`
+//!    below 1), such as Telos's puddles of `dxn_water03`, is left out: it
+//!    keeps the old drawing until the files name it. A texture without
+//!    those fields is never water here.
+//! 2. **Bodies.** The flat triangles of the meshes of each role and liquid
+//!    are put in buckets by height, 0.1 m apart. Each bucket is a body,
+//!    and its height is the mean of its triangles, weighted by their area.
+//! 3. **The floor.** Every solid triangle of the rooms, seen from above,
+//!    gives the floor's height under each cell: the highest one that lies
+//!    under the body's surface plus 1.5 m, so a walkway above the water is
+//!    not taken for the sea floor. Where two bodies cover a cell, the higher
+//!    one is its surface.
+//!    Where nothing lies under the water, the floor is the shore's `deep_m`
+//!    below the surface.
+//! 4. **Contacts.** The steep triangles that cross the surface (cliffs,
+//!    rocks, pylons, hulls) mark the cells where the water meets a wall.
+//! 5. **Distances.** The signed distance to the water's edge, and the
+//!    distance to the nearest contact, come from exact distance transforms.
+//! 6. **Arrival.** A swell crest starts in deep water as a straight front,
+//!    and each cell gets the time the front takes to reach it. It slows in
+//!    shallow water by the dispersion of water waves at the swell's period,
+//!    so the fronts bend toward the shore and crowd together as the sea
+//!    gets shallow. The time comes from a shortest-path search over the
+//!    grid, with 16 neighbours a cell so the fronts stay round.
+
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
+use bevy::math::{Mat4, Vec2, Vec3, Vec4};
+
+use kjk_game::viewer::LoadedScene;
+use kjk_game::water_field::{
+    Body, GpuBody, GpuLiquid, MAX_BODIES, MAX_LIQUIDS, WaterField, WaterParams, field_image,
+};
+use kjk_game::water_files::{Role, WaterFiles};
+
+/// The side of the fine grid and of the coarse grid, in cells.
+const FINE_N: usize = 1024;
+const COARSE_N: usize = 512;
+/// How far past the walkable ground the fine grid reaches, in metres.
+const FINE_MARGIN_M: f32 = 40.0;
+/// The coarse grid's largest half width around the walkable ground, in
+/// metres.
+const COARSE_REACH_M: f32 = 1500.0;
+/// How far above a body's surface a solid triangle still counts as its floor.
+const FLOOR_ABOVE_M: f32 = 1.5;
+/// The band around the surface in which a steep triangle is a contact.
+const CONTACT_BELOW_M: f32 = 0.6;
+const CONTACT_ABOVE_M: f32 = 2.0;
+/// The earth's gravity, in m/s².
+const G: f32 = 9.81;
+
+/// One triangle of the area in Bevy's world.
+struct Tri {
+    v: [Vec3; 3],
+    uv: [Vec2; 3],
+    /// The index of its texture in `Baked::textures`, or none.
+    texture: Option<usize>,
+}
+
+/// What a mesh is to the field.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// A water surface of a body, with its role and its liquid's number.
+    Water(Role, Option<usize>),
+    /// The shore strip, which lies over the floor and is part of no body.
+    Shore,
+    /// Anything that stands in the area: rooms, rocks, hulls.
+    Solid,
+    /// Not drawn as a surface here: see-through or decals.
+    Skip,
+}
+
+/// Bakes the water field of `scene` from `files`.
+pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
+    let to_bevy = kjk_game::scene::game_to_bevy();
+    let liquid_names: Vec<String> = files.liquids.keys().take(MAX_LIQUIDS).cloned().collect();
+    let liquid_index = |name: &str| liquid_names.iter().position(|n| n == name);
+
+    let mut water: Vec<(Tri, Role, Option<usize>, String)> = Vec::new();
+    let mut solids: Vec<Tri> = Vec::new();
+    let mut walk_min = Vec2::splat(f32::MAX);
+    let mut walk_max = Vec2::splat(f32::MIN);
+    for room in &scene.rooms {
+        for tri in &room.floor {
+            for p in tri {
+                let v = to_bevy * Vec3::from_array(*p);
+                walk_min = walk_min.min(Vec2::new(v.x, v.z));
+                walk_max = walk_max.max(Vec2::new(v.x, v.z));
+            }
+        }
+    }
+    let mut floor_textures: Vec<String> = Vec::new();
+    for placed in &scene.models {
+        let frame = kjk_game::scene::placement(placed);
+        for mesh in &placed.ir.meshes {
+            if mesh.skin.is_some() || mesh.dangly.is_some() {
+                continue;
+            }
+            let name = mesh.texture.as_deref().unwrap_or("");
+            let facts = facts(scene, mesh.texture.as_deref());
+            let kind = kind_of(files, name, facts, mesh.alpha, &liquid_index);
+            if kind == Kind::Skip {
+                continue;
+            }
+            let node: Mat4 =
+                frame * kjk_game::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
+            let texture = match kind {
+                Kind::Solid if !name.is_empty() => {
+                    let lower = name.to_ascii_lowercase();
+                    Some(match floor_textures.iter().position(|t| *t == lower) {
+                        Some(at) => at,
+                        None => {
+                            floor_textures.push(lower);
+                            floor_textures.len() - 1
+                        }
+                    })
+                }
+                _ => None,
+            };
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                let get = |i: u32| mesh.positions.get(i as usize).copied();
+                let (Some(a), Some(b), Some(c)) = (get(tri[0]), get(tri[1]), get(tri[2])) else {
+                    continue;
+                };
+                let uv = |i: u32| Vec2::from_array(mesh.uv1.get(i as usize).copied().unwrap_or([0.0; 2]));
+                let world = |p: [f32; 3]| to_bevy * node.transform_point3(Vec3::from_array(p));
+                let t = Tri {
+                    v: [world(a), world(b), world(c)],
+                    uv: [uv(tri[0]), uv(tri[1]), uv(tri[2])],
+                    texture,
+                };
+                match kind {
+                    Kind::Water(role, liquid) => {
+                        water.push((t, role, liquid, name.to_ascii_lowercase()))
+                    }
+                    Kind::Solid => solids.push(t),
+                    Kind::Shore | Kind::Skip => {}
+                }
+            }
+        }
+    }
+    // The height range of every mesh the files name, for the log.
+    let mut named: std::collections::BTreeMap<String, (f32, f32, usize)> = Default::default();
+    for placed in &scene.models {
+        let frame = kjk_game::scene::placement(placed);
+        for mesh in &placed.ir.meshes {
+            let Some(name) = mesh.texture.as_deref().filter(|t| files.texture(t).is_some()) else {
+                continue;
+            };
+            let node: Mat4 = frame * kjk_game::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
+            let entry = named.entry(name.to_ascii_lowercase()).or_insert((f32::MAX, f32::MIN, 0));
+            for p in &mesh.positions {
+                let y = (to_bevy * node.transform_point3(Vec3::from_array(*p))).y;
+                entry.0 = entry.0.min(y);
+                entry.1 = entry.1.max(y);
+            }
+            entry.2 += 1;
+        }
+    }
+    bevy::log::debug!("water field: the named meshes' heights (low, high, meshes): {named:?}");
+    let bodies = bodies_of(&water, &liquid_names);
+    if bodies.is_empty() {
+        return None;
+    }
+    if walk_min.x > walk_max.x {
+        walk_min = Vec2::new(bodies[0].bounds.x, bodies[0].bounds.y);
+        walk_max = Vec2::new(bodies[0].bounds.z, bodies[0].bounds.w);
+    }
+    let fine_min = walk_min - Vec2::splat(FINE_MARGIN_M);
+    let fine_max = walk_max + Vec2::splat(FINE_MARGIN_M);
+    let (fine_min, fine_span) = square(fine_min, fine_max);
+    let mut coarse_min = Vec2::splat(f32::MAX);
+    let mut coarse_max = Vec2::splat(f32::MIN);
+    for body in &bodies {
+        coarse_min = coarse_min.min(Vec2::new(body.bounds.x, body.bounds.y));
+        coarse_max = coarse_max.max(Vec2::new(body.bounds.z, body.bounds.w));
+    }
+    let centre = 0.5 * (walk_min + walk_max);
+    coarse_min = coarse_min.max(centre - Vec2::splat(COARSE_REACH_M)).min(fine_min);
+    coarse_max = coarse_max
+        .min(centre + Vec2::splat(COARSE_REACH_M))
+        .max(fine_min + Vec2::splat(fine_span));
+    let (coarse_min, coarse_span) = square(coarse_min, coarse_max);
+
+    let textures = floor_colours(scene, &floor_textures);
+    let shore = &files.shore;
+    let sea = &files.sea;
+    let swell_dir = swell_direction(files);
+    let grid = |min: Vec2, span: f32, n: usize| Grid {
+        min,
+        cell: span / n as f32,
+        n,
+    };
+    let fine = grid(fine_min, fine_span, FINE_N);
+    let coarse = grid(coarse_min, coarse_span, COARSE_N);
+    let layers = Layers {
+        bodies: &bodies,
+        water: &water,
+        solids: &solids,
+        textures: &textures,
+        liquid_names: &liquid_names,
+        deep_m: shore.deep_m.max(1.0),
+        shelf: shore.shelf.max(0.005),
+        swell_period: sea.swell_period.max(1.0),
+        corners: [
+            fine.min,
+            fine.min + Vec2::splat(fine.cell * fine.n as f32),
+            coarse.min,
+            coarse.min + Vec2::splat(coarse.cell * coarse.n as f32),
+        ],
+    };
+    let (fine_data, swell_dir, fine_floor) = layers.bake(&fine, swell_dir);
+    let (coarse_data, _, coarse_floor) = layers.bake(&coarse, Some(swell_dir));
+    let deep_floor = coarse_floor.or(fine_floor);
+
+    let mut params = WaterParams {
+        info: Vec4::new(1.0, bodies.len() as f32, liquid_names.len() as f32, 0.0),
+        fine: Vec4::new(fine_min.x, fine_min.y, 1.0 / fine_span, 1.0 / fine_span),
+        coarse: Vec4::new(coarse_min.x, coarse_min.y, 1.0 / coarse_span, 1.0 / coarse_span),
+        ..WaterParams::default()
+    };
+    let wind_dir = sea.wind_dir.to_radians();
+    // The game's angle is about its z axis, from +x toward +y. Bevy's z is
+    // the game's -y.
+    params.wind = Vec4::new(
+        sea.wind_speed,
+        wind_dir.cos(),
+        -wind_dir.sin(),
+        sea.whitecaps,
+    );
+    params.swell = Vec4::new(sea.swell_height, sea.swell_period, swell_dir.x, swell_dir.y);
+    let tiles = crate::waves::TILES_M;
+    params.tiles = Vec4::new(tiles[0], tiles[1], tiles[2], sea.wave_scale);
+    params.shore_a = Vec4::new(
+        shore.break_ratio,
+        shore.run_up_m,
+        shore.run_up_max_m,
+        shore.foam_linger_s,
+    );
+    params.shore_b = Vec4::new(shore.foam, shore.dry_s, shore.wet, shore.wet_band_m);
+    params.shore_c = Vec4::new(shore.collar, shore.collar_m, shore.spray, shore.deep_m);
+    for (slot, body) in params.bodies.iter_mut().zip(&bodies) {
+        let liquid = body
+            .liquid
+            .as_deref()
+            .and_then(&liquid_index)
+            .map_or(-1.0, |i| i as f32);
+        *slot = GpuBody {
+            info: Vec4::new(body.height, liquid, role_number(body.role), 1.0),
+        };
+    }
+    for (slot, name) in params.liquids.iter_mut().zip(&liquid_names) {
+        *slot = crate::colour::gpu_liquid(scene, files, name, &bodies, deep_floor);
+    }
+    let _: &[GpuLiquid] = &params.liquids;
+    bevy::log::info!(
+        "water field: {} bodies {:?}, fine {:.0} m at {:.2} m, coarse {:.0} m at {:.2} m, swell toward ({:.2}, {:.2})",
+        bodies.len(),
+        bodies
+            .iter()
+            .map(|b| (b.role, b.height, b.liquid.clone(), b.textures.clone()))
+            .collect::<Vec<_>>(),
+        fine_span,
+        fine.cell,
+        coarse_span,
+        coarse.cell,
+        swell_dir.x,
+        swell_dir.y
+    );
+    Some(WaterField {
+        bodies,
+        fine: field_image(FINE_N as u32, fine_data),
+        coarse: field_image(COARSE_N as u32, coarse_data),
+        params,
+    })
+}
+
+fn role_number(role: Role) -> f32 {
+    match role {
+        Role::Sea => 0.0,
+        Role::Shore => 1.0,
+        Role::River => 2.0,
+        Role::Pool => 3.0,
+        _ => 4.0,
+    }
+}
+
+fn facts<'a>(
+    scene: &'a LoadedScene,
+    texture: Option<&str>,
+) -> Option<&'a asset_odyssey::texture::TextureFacts> {
+    let name = texture?;
+    scene
+        .textures
+        .get(name)
+        .or_else(|| scene.textures.get(&name.to_ascii_lowercase()))
+        .map(|ir| &ir.facts)
+}
+
+fn kind_of(
+    files: &WaterFiles,
+    name: &str,
+    facts: Option<&asset_odyssey::texture::TextureFacts>,
+    alpha: f32,
+    liquid_index: &impl Fn(&str) -> Option<usize>,
+) -> Kind {
+    if let Some(entry) = files.texture(name) {
+        let liquid = entry.liquid.as_deref().and_then(liquid_index);
+        return match entry.role {
+            Role::Shore => Kind::Shore,
+            Role::NotWater => Kind::Solid,
+            role if role.is_body() => Kind::Water(role, liquid),
+            _ => Kind::Skip,
+        };
+    }
+    if let Some(facts) = facts
+        && facts.envmap.is_some()
+        && facts.bumpmap.is_some()
+        && let Some(water_alpha) = facts.water_alpha
+    {
+        // A see-through pool the files leave out keeps the old drawing, so
+        // it stays out of the field, and only the floor seen through it
+        // counts.
+        return if water_alpha >= 1.0 { Kind::Water(Role::Sea, None) } else { Kind::Skip };
+    }
+    let see_through = alpha < 0.99
+        || facts.is_some_and(|f| {
+            f.decal || f.blending != asset_odyssey::texture::Blending::Default
+        });
+    if see_through { Kind::Skip } else { Kind::Solid }
+}
+
+/// The bodies of the water triangles: buckets by role, liquid and height.
+fn bodies_of(water: &[(Tri, Role, Option<usize>, String)], liquids: &[String]) -> Vec<Body> {
+    struct Bucket {
+        role: Role,
+        liquid: Option<usize>,
+        height: f32,
+        weight: f32,
+        min: Vec2,
+        max: Vec2,
+        textures: Vec<String>,
+    }
+    let mut buckets: Vec<Bucket> = Vec::new();
+    for (tri, role, liquid, texture) in water {
+        let n = (tri.v[1] - tri.v[0]).cross(tri.v[2] - tri.v[0]);
+        let len = n.length();
+        if len < 1e-6 || (n.y / len).abs() < 0.9 {
+            continue;
+        }
+        let area = 0.5 * len;
+        let y = (tri.v[0].y + tri.v[1].y + tri.v[2].y) / 3.0;
+        let lo = tri.v.iter().fold(Vec2::splat(f32::MAX), |m, v| m.min(Vec2::new(v.x, v.z)));
+        let hi = tri.v.iter().fold(Vec2::splat(f32::MIN), |m, v| m.max(Vec2::new(v.x, v.z)));
+        let found = buckets.iter_mut().find(|b| {
+            b.role == *role && b.liquid == *liquid && (b.height / b.weight - y).abs() < 0.1
+        });
+        let bucket = match found {
+            Some(bucket) => bucket,
+            None => {
+                buckets.push(Bucket {
+                    role: *role,
+                    liquid: *liquid,
+                    height: 0.0,
+                    weight: 0.0,
+                    min: lo,
+                    max: hi,
+                    textures: Vec::new(),
+                });
+                buckets.last_mut().expect("just pushed")
+            }
+        };
+        bucket.height += y * area;
+        bucket.weight += area;
+        bucket.min = bucket.min.min(lo);
+        bucket.max = bucket.max.max(hi);
+        if !bucket.textures.contains(texture) {
+            bucket.textures.push(texture.clone());
+        }
+    }
+    buckets.sort_by(|a, b| b.weight.partial_cmp(&a.weight).unwrap_or(Ordering::Equal));
+    buckets
+        .into_iter()
+        .take(MAX_BODIES)
+        .map(|b| Body {
+            role: b.role,
+            liquid: b.liquid.map(|i| liquids[i].clone()),
+            height: b.height / b.weight,
+            bounds: Vec4::new(b.min.x, b.min.y, b.max.x, b.max.y),
+            textures: b.textures,
+        })
+        .collect()
+}
+
+/// A square around `min` and `max`, as its corner and its side.
+fn square(min: Vec2, max: Vec2) -> (Vec2, f32) {
+    let span = (max - min).max_element().max(32.0);
+    let centre = 0.5 * (min + max);
+    (centre - Vec2::splat(0.5 * span), span)
+}
+
+/// The swell's direction of travel in Bevy's xz, when the sea file gives
+/// one.
+fn swell_direction(files: &WaterFiles) -> Option<Vec2> {
+    let deg = files.sea.swell_dir?;
+    let r = deg.to_radians();
+    Some(Vec2::new(r.cos(), -r.sin()))
+}
+
+/// The mean linear colour of each floor texture, from its smallest mips.
+fn floor_colours(scene: &LoadedScene, names: &[String]) -> Vec<FloorTexture> {
+    names
+        .iter()
+        .map(|name| {
+            let ir = scene
+                .textures
+                .get(name)
+                .or_else(|| scene.textures.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v));
+            FloorTexture::of(ir)
+        })
+        .collect()
+}
+
+/// A floor texture, kept at a small size to look up its colour.
+pub(crate) struct FloorTexture {
+    side: (usize, usize),
+    rgb: Vec<Vec3>,
+}
+
+impl FloorTexture {
+    fn of(ir: Option<&asset_odyssey::texture::TextureIr>) -> FloorTexture {
+        let grey = FloorTexture {
+            side: (1, 1),
+            rgb: vec![Vec3::splat(0.4)],
+        };
+        let Some(ir) = ir else { return grey };
+        if ir.cube || ir.mips.is_empty() {
+            return grey;
+        }
+        let decoded = ir.decoded();
+        // The level of at most 64 texels a side.
+        let mut level = 0;
+        while level + 1 < decoded.mips.len()
+            && ((decoded.width as usize >> level) > 64 || (decoded.height as usize >> level) > 64)
+        {
+            level += 1;
+        }
+        let w = (decoded.width as usize >> level).max(1);
+        let h = (decoded.height as usize >> level).max(1);
+        let data = &decoded.mips[level];
+        if data.len() < w * h * 4 {
+            return grey;
+        }
+        let rgb = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| Vec3::new(lin(p[0]), lin(p[1]), lin(p[2])))
+            .collect();
+        FloorTexture { side: (w, h), rgb }
+    }
+
+    fn at(&self, uv: Vec2) -> Vec3 {
+        let (w, h) = self.side;
+        let x = ((uv.x.rem_euclid(1.0) * w as f32) as usize).min(w - 1);
+        let y = ((uv.y.rem_euclid(1.0) * h as f32) as usize).min(h - 1);
+        self.rgb[y * w + x]
+    }
+}
+
+/// An sRGB byte as linear light.
+pub(crate) fn lin(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+struct Grid {
+    min: Vec2,
+    cell: f32,
+    n: usize,
+}
+
+impl Grid {
+    fn centre(&self, x: usize, z: usize) -> Vec2 {
+        self.min + Vec2::new(x as f32 + 0.5, z as f32 + 0.5) * self.cell
+    }
+
+    /// The cells whose centres a triangle's extent covers.
+    fn cover(&self, v: &[Vec3; 3]) -> Option<(usize, usize, usize, usize)> {
+        let lo = v.iter().fold(Vec2::splat(f32::MAX), |m, p| m.min(Vec2::new(p.x, p.z)));
+        let hi = v.iter().fold(Vec2::splat(f32::MIN), |m, p| m.max(Vec2::new(p.x, p.z)));
+        let a = ((lo - self.min) / self.cell - 0.5).ceil();
+        let b = ((hi - self.min) / self.cell - 0.5).floor();
+        let n = self.n as f32 - 1.0;
+        if b.x < 0.0 || b.y < 0.0 || a.x > n || a.y > n {
+            return None;
+        }
+        let a = a.max(Vec2::ZERO);
+        let b = b.min(Vec2::splat(n));
+        if a.x > b.x || a.y > b.y {
+            return None;
+        }
+        Some((a.x as usize, a.y as usize, b.x as usize, b.y as usize))
+    }
+}
+
+/// The barycentric weights of `p` in the triangle's xz, when it is inside.
+fn inside(v: &[Vec3; 3], p: Vec2) -> Option<[f32; 3]> {
+    let d = (v[1].z - v[2].z) * (v[0].x - v[2].x) + (v[2].x - v[1].x) * (v[0].z - v[2].z);
+    if d.abs() < 1e-8 {
+        return None;
+    }
+    let w0 = ((v[1].z - v[2].z) * (p.x - v[2].x) + (v[2].x - v[1].x) * (p.y - v[2].z)) / d;
+    let w1 = ((v[2].z - v[0].z) * (p.x - v[2].x) + (v[0].x - v[2].x) * (p.y - v[2].z)) / d;
+    let w2 = 1.0 - w0 - w1;
+    (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4).then_some([w0, w1, w2])
+}
+
+struct Layers<'a> {
+    bodies: &'a [Body],
+    water: &'a [(Tri, Role, Option<usize>, String)],
+    solids: &'a [Tri],
+    textures: &'a [FloorTexture],
+    liquid_names: &'a [String],
+    deep_m: f32,
+    shelf: f32,
+    swell_period: f32,
+    /// The corners of both grids, so their arrival times share one origin.
+    corners: [Vec2; 4],
+}
+
+impl Layers<'_> {
+    /// Water with no floor under it (`depth` infinite) takes the depth of
+    /// the nearest water that has one, plus the shore's shelf grade times
+    /// the distance to it, at most the deep depth (and at least 30 m), so
+    /// the sea does not turn deep in one step where the rooms' floor ends.
+    fn shelve(&self, grid: &Grid, depth: &mut [f32]) {
+        let n = grid.n;
+        let deepest = self.deep_m.max(30.0);
+        let mut heap = BinaryHeap::new();
+        for (cell, d) in depth.iter().enumerate() {
+            if d.is_finite() && *d > 0.0 {
+                heap.push(Visit(*d, cell));
+            }
+        }
+        let step = [grid.cell * self.shelf, grid.cell * std::f32::consts::SQRT_2 * self.shelf];
+        while let Some(Visit(d, cell)) = heap.pop() {
+            if d > depth[cell] {
+                continue;
+            }
+            let (x, z) = ((cell % n) as i32, (cell / n) as i32);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                let (nx, nz) = (x + dx, z + dz);
+                if nx < 0 || nz < 0 || nx >= n as i32 || nz >= n as i32 {
+                    continue;
+                }
+                let next = nz as usize * n + nx as usize;
+                let nd = (d + step[usize::from(dx != 0 && dz != 0)]).min(deepest);
+                if nd < depth[next] {
+                    depth[next] = nd;
+                    heap.push(Visit(nd, next));
+                }
+            }
+        }
+        for d in depth.iter_mut() {
+            if !d.is_finite() {
+                *d = deepest;
+            }
+        }
+    }
+
+    /// The three layers of `grid`, as RGBA16Float halves, the swell's
+    /// direction (`swell_dir`, or the way the sea floor rises toward the
+    /// shore when it is none), and the mean colour of the textured floor
+    /// under the deep water, when some lies there.
+    fn bake(&self, grid: &Grid, swell_dir: Option<Vec2>) -> (Vec<u8>, Vec2, Option<Vec3>) {
+        let n = grid.n;
+        let cells = n * n;
+        // The body over each cell, and its surface.
+        let mut body = vec![-1i32; cells];
+        for (tri, role, liquid, _) in self.water {
+            let Some(index) = self.bodies.iter().position(|b| {
+                b.role == *role
+                    && b.liquid.as_deref() == liquid.map(|i| self.liquid_names[i].as_str())
+                    && (b.height - tri.v[0].y).abs() < 0.08
+            }) else {
+                continue;
+            };
+            let Some((x0, z0, x1, z1)) = grid.cover(&tri.v) else {
+                continue;
+            };
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    if inside(&tri.v, grid.centre(x, z)).is_some() {
+                        let cell = &mut body[z * n + x];
+                        // The higher body wins: it is the surface seen from
+                        // above, as a raised pool over a sea, or Lehon's
+                        // painted sea 0.2 m over its far ocean's plane.
+                        if *cell < 0 || self.bodies[*cell as usize].height < self.bodies[index].height {
+                            *cell = index as i32;
+                        }
+                    }
+                }
+            }
+        }
+        // A cell outside every body's mesh takes the nearest body.
+        fill_nearest(&mut body, n);
+        let surface = |cell: usize| {
+            let b = body[cell];
+            if b < 0 { f32::NAN } else { self.bodies[b as usize].height }
+        };
+        // The floor, its colour, and the contacts.
+        let mut floor = vec![f32::NEG_INFINITY; cells];
+        let mut colour = vec![Vec3::splat(-1.0); cells];
+        let mut contact = vec![false; cells];
+        for tri in self.solids {
+            let Some((x0, z0, x1, z1)) = grid.cover(&tri.v) else {
+                // A small steep triangle may cover no centre: its points
+                // still mark contacts below.
+                self.mark_contact(grid, tri, &surface, &mut contact);
+                continue;
+            };
+            let nrm = (tri.v[1] - tri.v[0]).cross(tri.v[2] - tri.v[0]);
+            let ny = (nrm.y / nrm.length().max(1e-9)).abs();
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    let cell = z * n + x;
+                    let Some(w) = inside(&tri.v, grid.centre(x, z)) else {
+                        continue;
+                    };
+                    let y = w[0] * tri.v[0].y + w[1] * tri.v[1].y + w[2] * tri.v[2].y;
+                    let top = surface(cell);
+                    if !top.is_nan() && y <= top + FLOOR_ABOVE_M && y > floor[cell] {
+                        floor[cell] = y;
+                        if let Some(t) = tri.texture {
+                            let uv = tri.uv[0] * w[0] + tri.uv[1] * w[1] + tri.uv[2] * w[2];
+                            colour[cell] = self.textures[t].at(uv);
+                        }
+                    }
+                    if ny < 0.72 && !top.is_nan() && y > top - CONTACT_BELOW_M && y < top + CONTACT_ABOVE_M {
+                        contact[cell] = true;
+                    }
+                }
+            }
+            if ny < 0.72 {
+                self.mark_contact(grid, tri, &surface, &mut contact);
+            }
+        }
+        let mut depth = vec![0.0f32; cells];
+        for cell in 0..cells {
+            let top = surface(cell);
+            depth[cell] = if top.is_nan() {
+                -50.0
+            } else if floor[cell].is_finite() {
+                top - floor[cell]
+            } else {
+                f32::INFINITY
+            };
+        }
+        self.shelve(grid, &mut depth);
+        // Where the floor drops steeply from land into deep water in one
+        // or two cells, the water meets a wall too.
+        for z in 1..n - 1 {
+            for x in 1..n - 1 {
+                let cell = z * n + x;
+                if depth[cell] <= 0.0 {
+                    continue;
+                }
+                let around = [cell - 1, cell + 1, cell - n, cell + n];
+                if around.iter().any(|&o| depth[o] < -0.4)
+                    && depth[cell] > 1.2 + 1.5 * grid.cell
+                {
+                    contact[cell] = true;
+                }
+            }
+        }
+        let wet: Vec<bool> = depth.iter().map(|d| *d > 0.0).collect();
+        let dry: Vec<bool> = wet.iter().map(|w| !w).collect();
+        let to_dry = distance(&dry, n, grid.cell);
+        let to_wet = distance(&wet, n, grid.cell);
+        let edge: Vec<f32> = (0..cells)
+            .map(|c| if wet[c] { to_dry[c] } else { -to_wet[c] })
+            .collect();
+        let to_contact = distance(&contact, n, grid.cell);
+        let swell_dir = swell_dir.unwrap_or_else(|| shoreward(&depth, n, self.deep_m));
+        let arrival = self.arrival(grid, &depth, &edge, swell_dir);
+        let (dir, slowness) = gradient(&arrival, n, grid.cell, swell_dir);
+
+        let mut out = Vec::with_capacity(cells * 4 * 2 * 3);
+        let mut push = |v: [f32; 4]| {
+            for c in v {
+                let c = if c.is_finite() { c.clamp(-60000.0, 60000.0) } else { 0.0 };
+                out.extend_from_slice(&asset_odyssey::lightmap::f32_to_f16(c).to_le_bytes());
+            }
+        };
+        for cell in 0..cells {
+            push([
+                depth[cell].clamp(-50.0, 500.0),
+                edge[cell].clamp(-200.0, 2000.0),
+                to_contact[cell].min(500.0),
+                body[cell] as f32,
+            ]);
+        }
+        for cell in 0..cells {
+            push([arrival[cell], dir[cell].x, dir[cell].y, slowness[cell]]);
+        }
+        for cell in 0..cells {
+            let c = colour[cell];
+            push([0.0, c.x, c.y, c.z]);
+        }
+        let (mut floor_sum, mut floor_n) = (Vec3::ZERO, 0usize);
+        for cell in 0..cells {
+            if depth[cell] > 0.5 * self.deep_m && colour[cell].x >= 0.0 {
+                floor_sum += colour[cell];
+                floor_n += 1;
+            }
+        }
+        // Only a floor under at least a twentieth of the deep water counts.
+        let deep_cells = depth.iter().filter(|d| **d > 0.5 * self.deep_m).count();
+        let deep_floor = (floor_n > 0 && floor_n * 20 >= deep_cells).then(|| floor_sum / floor_n as f32);
+        (out, swell_dir, deep_floor)
+    }
+
+    fn mark_contact(
+        &self,
+        grid: &Grid,
+        tri: &Tri,
+        surface: &impl Fn(usize) -> f32,
+        contact: &mut [bool],
+    ) {
+        let n = grid.n;
+        let step = 0.45 * grid.cell;
+        for (a, b) in [(tri.v[0], tri.v[1]), (tri.v[1], tri.v[2]), (tri.v[2], tri.v[0])] {
+            let steps = ((b - a).length() / step).ceil().max(1.0) as usize;
+            for s in 0..=steps {
+                let p = a.lerp(b, s as f32 / steps as f32);
+                let g = (Vec2::new(p.x, p.z) - grid.min) / grid.cell;
+                if g.x < 0.0 || g.y < 0.0 || g.x >= n as f32 || g.y >= n as f32 {
+                    continue;
+                }
+                let cell = g.y as usize * n + g.x as usize;
+                let top = surface(cell);
+                if !top.is_nan() && p.y > top - CONTACT_BELOW_M && p.y < top + CONTACT_ABOVE_M {
+                    contact[cell] = true;
+                }
+            }
+        }
+    }
+
+    /// The time a swell crest takes to reach each cell from deep water.
+    fn arrival(&self, grid: &Grid, depth: &[f32], edge: &[f32], swell_dir: Vec2) -> Vec<f32> {
+        let n = grid.n;
+        let omega = std::f32::consts::TAU / self.swell_period;
+        let deep_speed = G / omega;
+        let speed = |d: f32| phase_speed(omega, d.max(0.08));
+        let mut time = vec![f32::INFINITY; n * n];
+        let mut heap = BinaryHeap::new();
+        for z in 0..n {
+            for x in 0..n {
+                let cell = z * n + x;
+                if depth[cell] >= self.deep_m {
+                    // A straight front in deep water.
+                    let p = grid.centre(x, z);
+                    let t = p.dot(swell_dir) / deep_speed;
+                    time[cell] = t;
+                    heap.push(Visit(t, cell));
+                }
+            }
+        }
+        if heap.is_empty() {
+            // No deep water in the grid: start from its wettest cells.
+            let most = depth.iter().copied().fold(f32::MIN, f32::max);
+            for (cell, d) in depth.iter().enumerate() {
+                if *d >= most * 0.8 && *d > 0.0 {
+                    let p = grid.centre(cell % n, cell / n);
+                    let t = p.dot(swell_dir) / deep_speed;
+                    time[cell] = t;
+                    heap.push(Visit(t, cell));
+                }
+            }
+        }
+        const STEPS: [(i32, i32); 16] = [
+            (1, 0), (-1, 0), (0, 1), (0, -1),
+            (1, 1), (1, -1), (-1, 1), (-1, -1),
+            (2, 1), (2, -1), (-2, 1), (-2, -1),
+            (1, 2), (1, -2), (-1, 2), (-1, -2),
+        ];
+        let lengths: Vec<f32> = STEPS
+            .iter()
+            .map(|(dx, dz)| ((dx * dx + dz * dz) as f32).sqrt() * grid.cell)
+            .collect();
+        // The swash runs up the beach, so the fronts go on a few metres onto
+        // the land at the speed of the thinnest water.
+        let land = 6.0f32;
+        while let Some(Visit(t, cell)) = heap.pop() {
+            if t > time[cell] {
+                continue;
+            }
+            let (x, z) = ((cell % n) as i32, (cell / n) as i32);
+            for (k, (dx, dz)) in STEPS.iter().enumerate() {
+                let (nx, nz) = (x + dx, z + dz);
+                if nx < 0 || nz < 0 || nx >= n as i32 || nz >= n as i32 {
+                    continue;
+                }
+                let next = nz as usize * n + nx as usize;
+                if edge[next] < -land {
+                    continue;
+                }
+                let d = 0.5 * (depth[cell] + depth[next]);
+                let nt = t + lengths[k] / speed(d);
+                if nt < time[next] {
+                    time[next] = nt;
+                    heap.push(Visit(nt, next));
+                }
+            }
+        }
+        // Cells it never reached take the latest time near them.
+        let latest = time.iter().copied().filter(|t| t.is_finite()).fold(0.0f32, f32::max);
+        for t in &mut time {
+            if !t.is_finite() {
+                *t = latest;
+            }
+        }
+        // The f16 the shader reads keeps 11 bits, so the times start near 0:
+        // at the earliest a straight deep front would reach the grids'
+        // corners. Both grids take that same origin, so the waves keep their
+        // phase where the fine grid gives way to the coarse.
+        let (lo, hi) = (
+            self.corners.iter().copied().reduce(Vec2::min).unwrap_or(Vec2::ZERO),
+            self.corners.iter().copied().reduce(Vec2::max).unwrap_or(Vec2::ZERO),
+        );
+        let origin = [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)]
+            .iter()
+            .map(|p| p.dot(swell_dir) / deep_speed)
+            .fold(f32::MAX, f32::min);
+        for t in &mut time {
+            *t = (*t - origin).max(0.0);
+        }
+        time
+    }
+}
+
+#[derive(PartialEq)]
+struct Visit(f32, usize);
+impl Eq for Visit {}
+impl PartialOrd for Visit {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Visit {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.0.partial_cmp(&self.0).unwrap_or(Ordering::Equal)
+    }
+}
+
+/// The phase speed of water waves of angular frequency `omega` at depth
+/// `d`: the root of the dispersion relation `omega² = g k tanh(k d)`.
+pub(crate) fn phase_speed(omega: f32, d: f32) -> f32 {
+    // Newton on k from the deep or the shallow guess, whichever is larger.
+    let mut k = (omega * omega / G).max(omega / (G * d).sqrt());
+    for _ in 0..8 {
+        let t = (k * d).tanh();
+        let f = G * k * t - omega * omega;
+        let df = G * t + G * k * d * (1.0 - t * t);
+        k -= f / df.max(1e-6);
+        k = k.max(1e-4);
+    }
+    omega / k
+}
+
+/// Gives each cell of `body` that has none the body of its nearest cell
+/// that has one, by a breadth-first fill.
+fn fill_nearest(body: &mut [i32], n: usize) {
+    let mut queue: std::collections::VecDeque<usize> =
+        (0..n * n).filter(|&c| body[c] >= 0).collect();
+    if queue.is_empty() {
+        return;
+    }
+    while let Some(cell) = queue.pop_front() {
+        let (x, z) = (cell % n, cell / n);
+        let mut visit = |next: usize| {
+            if body[next] < 0 {
+                body[next] = body[cell];
+                queue.push_back(next);
+            }
+        };
+        if x > 0 {
+            visit(cell - 1);
+        }
+        if x + 1 < n {
+            visit(cell + 1);
+        }
+        if z > 0 {
+            visit(cell - n);
+        }
+        if z + 1 < n {
+            visit(cell + n);
+        }
+    }
+}
+
+/// The distance in metres from each cell to the nearest set cell of `mask`.
+fn distance(mask: &[bool], n: usize, cell: f32) -> Vec<f32> {
+    kjk_game::water_sdf::euclidean_distance_transform(mask, n, n, cell, cell)
+}
+
+/// The direction of travel of the fronts (`time` grows along it) and how
+/// many seconds they take per metre, smoothed over three cells.
+fn gradient(time: &[f32], n: usize, cell: f32, fallback: Vec2) -> (Vec<Vec2>, Vec<f32>) {
+    let mut dir = vec![fallback; n * n];
+    let mut slow = vec![0.0f32; n * n];
+    let at = |x: usize, z: usize| time[z * n + x];
+    for z in 0..n {
+        for x in 0..n {
+            let (x0, x1) = (x.saturating_sub(2), (x + 2).min(n - 1));
+            let (z0, z1) = (z.saturating_sub(2), (z + 2).min(n - 1));
+            let g = Vec2::new(
+                (at(x1, z) - at(x0, z)) / ((x1 - x0).max(1) as f32 * cell),
+                (at(x, z1) - at(x, z0)) / ((z1 - z0).max(1) as f32 * cell),
+            );
+            let len = g.length();
+            if len > 1e-5 {
+                dir[z * n + x] = g / len;
+            }
+            slow[z * n + x] = len;
+        }
+    }
+    (dir, slow)
+}
+
+/// The direction in which the sea floor rises, averaged over the water that
+/// is shallower than `deep_m`: the way a swell runs toward the shore.
+fn shoreward(depth: &[f32], n: usize, deep_m: f32) -> Vec2 {
+    let mut sum = Vec2::ZERO;
+    for z in 1..n - 1 {
+        for x in 1..n - 1 {
+            let c = z * n + x;
+            if depth[c] <= 0.0 || depth[c] >= deep_m {
+                continue;
+            }
+            let g = Vec2::new(depth[c + 1] - depth[c - 1], depth[c + n] - depth[c - n]);
+            if let Some(g) = g.try_normalize() {
+                sum -= g;
+            }
+        }
+    }
+    sum.try_normalize().unwrap_or(Vec2::Y)
+}

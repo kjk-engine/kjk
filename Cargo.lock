@@ -4140,6 +4140,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_water"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "bevy",
+ "game",
+ "vfs",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5098,6 +5108,7 @@ dependencies = [
  "embed-resource",
  "game_effects",
  "game_grass",
+ "game_water",
  "kjk",
 ]
 
@@ -7880,6 +7891,7 @@ version = "0.0.0"
 dependencies = [
  "game_effects",
  "game_grass",
+ "game_water",
  "kjk_studio",
 ]
 
