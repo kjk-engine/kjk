@@ -776,14 +776,16 @@ fn draw(
             // (`water_falls`) is hidden too.
             if (suppress_wave_sprites
                 && water_map.is_none()
-                && emitter
-                    .is_some_and(|emitter| kjk_game::surface::is_legacy_wave_emitter(&emitter.texture)))
+                && emitter.is_some_and(|emitter| {
+                    kjk_game::surface::is_legacy_wave_emitter(&emitter.texture)
+                }))
                 || replaced.as_deref().is_some_and(|replaced| {
                     emitter.is_some_and(|emitter| replaced.hides(own.model, &emitter.node))
                 })
                 || water_map.as_deref().is_some_and(|map| {
                     emitter.is_some_and(|emitter| {
-                        map.emitter(&emitter.texture).is_some_and(|entry| entry.replace)
+                        map.emitter(&emitter.texture)
+                            .is_some_and(|entry| entry.replace)
                     })
                 })
             {

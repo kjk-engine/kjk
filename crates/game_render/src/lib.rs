@@ -12,7 +12,6 @@ pub mod air_light;
 pub mod atmosphere;
 mod blade_debug;
 pub mod effects_quality;
-pub mod shader_clock;
 mod entity_cull;
 pub mod extract_gates;
 pub mod fitted_lights;
@@ -21,6 +20,7 @@ pub mod fog_grid;
 pub mod fx_looks;
 mod gui_scene_view;
 pub mod legacy_blend;
+pub mod shader_clock;
 #[cfg(feature = "probes")]
 pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]

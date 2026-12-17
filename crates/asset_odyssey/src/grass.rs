@@ -166,7 +166,10 @@ const FALL_UP: f32 = 0.6;
 /// drawn. `is_water` decides from a mesh's texture (in lower case) and from
 /// whether the mesh has a fall's shape: it stands steep, and its texture
 /// scrolls along V.
-pub fn water_faces(model: &Model, is_water: &(dyn Fn(&str, bool) -> bool + Sync)) -> Vec<[[f32; 3]; 3]> {
+pub fn water_faces(
+    model: &Model,
+    is_water: &(dyn Fn(&str, bool) -> bool + Sync),
+) -> Vec<[[f32; 3]; 3]> {
     fn walk(
         node: &Node,
         parent: &Placement,

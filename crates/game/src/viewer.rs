@@ -3706,7 +3706,11 @@ impl<'a> DrawnWater<'a> {
         if texture.is_empty() || texture == "null" {
             return false;
         }
-        if let Some(role) = self.files.as_deref().and_then(|files| files.role_of(texture)) {
+        if let Some(role) = self
+            .files
+            .as_deref()
+            .and_then(|files| files.role_of(texture))
+        {
             return matches!(
                 role,
                 Role::Sea
@@ -3727,7 +3731,9 @@ impl<'a> DrawnWater<'a> {
                 .entry(texture.to_string())
                 .or_insert_with(|| {
                     let parsed = self.resolver.texture(texture)?;
-                    let txi = texture_txi(Some(&parsed), |restype| self.resolver.read(texture, restype));
+                    let txi = texture_txi(Some(&parsed), |restype| {
+                        self.resolver.read(texture, restype)
+                    });
                     Some(asset_odyssey::texture::TextureFacts::from_txi(
                         txi.as_ref().unwrap_or(&parsed.txi),
                         parsed.has_alpha(),
@@ -3735,12 +3741,12 @@ impl<'a> DrawnWater<'a> {
                 })
                 .clone()
         };
-        let fields = facts.as_ref().is_some_and(|f| {
-            f.envmap.is_some() && f.bumpmap.is_some() && f.water_alpha.is_some()
-        });
-        let plain = facts.as_ref().is_none_or(|f| {
-            f.blending == asset_odyssey::texture::Blending::Default && !f.decal
-        });
+        let fields = facts
+            .as_ref()
+            .is_some_and(|f| f.envmap.is_some() && f.bumpmap.is_some() && f.water_alpha.is_some());
+        let plain = facts
+            .as_ref()
+            .is_none_or(|f| f.blending == asset_odyssey::texture::Blending::Default && !f.decal);
         fields || (falls && plain)
     }
 }
@@ -3756,9 +3762,11 @@ fn room_walk(
     asset_odyssey::grass::walk_faces(parsed)
         .into_iter()
         .chain(
-            asset_odyssey::grass::water_faces(parsed, &|texture, falls| water.is_water(texture, falls))
-                .into_iter()
-                .map(|corners| (crate::grass_blades::DRAWN_WATER, corners)),
+            asset_odyssey::grass::water_faces(parsed, &|texture, falls| {
+                water.is_water(texture, falls)
+            })
+            .into_iter()
+            .map(|corners| (crate::grass_blades::DRAWN_WATER, corners)),
         )
         .map(|(material, corners)| {
             (
