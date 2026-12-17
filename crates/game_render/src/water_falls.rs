@@ -1071,23 +1071,24 @@ fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter
         Vec3::new(0.25, 0.2, 0.25) * look.peel_out,
         fall_s * 1.05,
     )];
-    // Off the sides, tucked inside the body so droplets never float over rock.
+    // Fine sparkling droplets peeling off the outer breaking water ropes along
+    // both sides, curving gently outward and falling under gravity.
     let reach = landing_out(fall, look);
     let middle_at = |share: f32| {
         fall.top + (fall.landing() - fall.top) * share + fall.out * (reach * share.sqrt())
     };
     let speed_mid = (v0 * v0 + 2.0 * g * height * 0.45).sqrt();
     for side in [-1.0f32, 1.0] {
-        let edge = fall.across * (side * fall.half_width * 0.78);
+        let edge = fall.across * (side * fall.half_width * 0.74);
         out.push(streak(
-            middle_at(0.25) + edge,
-            middle_at(0.70) + edge,
-            look.peel_per_m * height * 0.22,
+            middle_at(0.18) + edge,
+            middle_at(0.76) + edge,
+            look.peel_per_m * height * 0.34,
             Vec3::Y * -speed_mid
-                + fall.across * (side * look.peel_out * 0.12)
-                + fall.out * (look.peel_out * 0.35),
-            Vec3::new(0.22, 0.55, 0.22) * look.peel_out,
-            (fall_s * 0.42).max(0.3),
+                + fall.across * (side * look.peel_out * 0.20)
+                + fall.out * (look.peel_out * 0.45),
+            Vec3::new(0.24, 0.55, 0.24) * look.peel_out,
+            (fall_s * 0.34).max(0.26),
         ));
     }
     // Breaking droplets and fine aerated streaks detaching from the front face

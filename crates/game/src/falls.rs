@@ -697,18 +697,20 @@ pub fn body_mesh(
         }
         sections.push((below, last));
     }
-    // Smoothed over three rows, so the body bends where the original bends
-    // but shows none of its facets.
-    let smooth: Vec<(f32, f32, f32)> = (0..sections.len())
-        .map(|i| {
-            let range = i.saturating_sub(1)..(i + 2).min(sections.len());
-            let count = range.len() as f32;
-            let sum = sections[range].iter().fold((0.0, 0.0, 0.0), |a, (_, b)| {
-                (a.0 + b.0, a.1 + b.1, a.2 + b.2)
-            });
-            (sum.0 / count, sum.1 / count, sum.2 / count)
-        })
-        .collect();
+    // Smoothed cleanly along the spine so the body follows the original's
+    // macro curve with no 2004 polygon crease or horizontal normal kink,
+    // without pulling back into the cliff rock behind it.
+    let mut smooth: Vec<(f32, f32, f32)> = sections.iter().map(|&(_, b)| b).collect();
+    let orig_o: Vec<f32> = smooth.iter().map(|b| b.2).collect();
+    for _ in 0..8 {
+        let prev = smooth.clone();
+        for i in 1..smooth.len().saturating_sub(1) {
+            let a = prev[i - 1].0 * 0.25 + prev[i].0 * 0.5 + prev[i + 1].0 * 0.25;
+            let w = prev[i - 1].1 * 0.25 + prev[i].1 * 0.5 + prev[i + 1].1 * 0.25;
+            let o = (prev[i - 1].2 * 0.25 + prev[i].2 * 0.5 + prev[i + 1].2 * 0.25).max(orig_o[i]);
+            smooth[i] = (a, w, o);
+        }
+    }
     let mut rows: Vec<(Vec3, f32, f32, f32, f32)> = Vec::new(); // centre, half width, half depth, below, apron_t
     let (a0, w0, o0) = smooth[0];
     let d0 = shape.depth_m[0] * depth_k * 0.5;

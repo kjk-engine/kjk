@@ -353,11 +353,25 @@ fn fall_bend(p: vec3<f32>, n: vec3<f32>, uv_y: f32) -> FallBend {
     return FallBend(p + way * h, select(bent, -bent, dot(bent, way) < 0.0));
 }
 
-// A fall's unified 3D water body: colour (linear when `linear_output`) and
-// alpha from one shared evolving 3D flow/density field. Water colour, 3D
-// relief, and aerated white foam all come from the same moving pattern and
-// are strictly bounded by the body's own coverage so no layer slides apart
-// and no bright detail draws where water is absent.
+@if(VIEW_TRANSMISSION_TEXTURE) {
+fn fall_frame_uv(pixel_xy: vec2<f32>) -> vec2<f32> {
+    return (pixel_xy - view.main_pass_viewport.xy) / max(view.main_pass_viewport.zw, vec2<f32>(1.0));
+}
+
+fn fall_screen_at(at: vec2<f32>) -> vec3<f32> {
+    let corner = view.main_pass_viewport.xy;
+    let size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
+    let texel = clamp(corner + at * size, corner + 0.5, corner + size - 0.5);
+    let whole = max(vec2<f32>(textureDimensions(view_transmission_texture)), vec2<f32>(1.0));
+    return textureSampleLevel(view_transmission_texture, view_transmission_sampler, texel / whole, 0.0).rgb;
+}
+}
+
+// A fall's unified 3D water body: optical thickness, Beer-Lambert transparency
+// with depth-safe screen-space refraction, backlit translucency, braided
+// high-frequency filaments, and crisp light-catching edge ropes with wet rock
+// showing between them — all driven by one shared evolving 3D flow field so no
+// layer slides apart and no detail ever draws where water is absent.
 fn fall_sheet(
     in: VertexOutput,
     texel: vec4<f32>,
@@ -375,8 +389,8 @@ fn fall_sheet(
     let layer = min(u32(constants::FALL_LAYER), 3u);
     let layers = max(layers_of(f), 1u);
     let is_core = layers > 1u && layer + 1u >= layers;
-    // Draw the fall as one solid unified 3D water body (layer 0) under
-    // Enhanced so no slower second mesh sits behind it as a still teal slab.
+    // Draw the fall as one unified 3D water body (layer 0) under Enhanced so
+    // no slower second mesh sits behind it as a still slab.
     if is_core {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
@@ -389,6 +403,7 @@ fn fall_sheet(
     let share = clamp(s / height, 0.0, 1.0);
     let across_m = dot(p - sheet_middle(f, p.y), f.across.xyz);
     let side = clamp(across_m / max(f.across.w, 0.1), -1.35, 1.35);
+    let abs_side = abs(side);
 
     // Continuous time-of-flight coordinates, local speed and parcel age.
     let v_ref = parcel_v_ref(f, 0u);
@@ -398,12 +413,10 @@ fn fall_sheet(
     let flight_t = p_state.y;
     let age_t = max(flight_t, 0.0);
     let speed_ratio = local_speed / max(f.lips[0], 0.3);
-    // One primary accelerating flow carrying both the teal water body and its
-    // aerated whitewater together, plus a gentle internal shear so features
-    // stretch, split and merge without detaching into separate sliding layers.
+    // One primary accelerating flow carrying water thickness, refraction,
+    // braided filaments, edge ropes and whitewater together with zero layer drift.
     let label_a = (flight_t - globals.time - col_shift) * v_ref;
-    let label_sub = (flight_t - globals.time * 1.07 - col_shift * 1.15) * v_ref;
-    let label_fine = (flight_t - globals.time * 1.12 - col_shift * 1.25) * v_ref;
+    let v_stretch = 1.0 + 0.35 * max(speed_ratio - 1.0, 0.0);
 
     // Detect the flared horizontal white-water surge collar at the foot.
     let landing = f.foot.xyz + f.out.xyz * f.out.w;
@@ -417,70 +430,90 @@ fn fall_sheet(
     let width = max(falls.sheet.y, 0.02);
     let seed = f32(index) * 31.1;
 
-    // --- Shared 3D Evolving Flow & Density Field ---
+    // --- Shared 3D Evolving Silky Flow, Braided Streams & Plunging Columns ---
+    // High vertical-to-horizontal elongation keeps every feature reading as
+    // continuous rushing liquid streams rather than cellular noise spots.
     let split_amp = smoothstep(0.04, 0.72, share);
     let warp_coord = vec3<f32>(
-        across_m / max(width * 2.3, 0.25) + seed * 0.3,
-        label_a / max(width * 9.0, 0.6),
-        age_t * 1.20,
+        across_m / max(width * 2.6, 0.30) + seed * 0.3,
+        label_a / max(width * 18.0, 1.8),
+        age_t * 0.85,
     );
-    let swirl_x = (fall_noise3(warp_coord) - 0.5) * width * 2.5 * split_amp;
-    let swirl_y = (fall_noise3(warp_coord + vec3<f32>(9.3, 4.1, 7.7)) - 0.5) * width * 4.4 * split_amp;
+    let swirl_x = (fall_noise3(warp_coord) - 0.5) * width * 1.15 * split_amp;
+    let swirl_y = (fall_noise3(warp_coord + vec3<f32>(9.3, 4.1, 7.7)) - 0.5) * width * 3.8 * split_amp;
 
-    // Primary plunging 3D water columns (shared across colour, normals, foam).
-    let across_scale = width * mix(1.05, 0.56, share);
-    let q_a = vec3<f32>(
+    // 1. Macro plunging water columns (coherent chutes from lip to foot).
+    let across_scale = width * mix(1.10, 0.66, share);
+    let q_macro = vec3<f32>(
         (across_m + swirl_x) / across_scale + seed,
-        (label_a + swirl_y) / (width * 7.8),
-        age_t * 1.18,
+        (label_a + swirl_y) / max(width * 17.5, 2.2),
+        age_t * 0.90,
     );
-    let plume = fall_fbm3(q_a);
+    let plume = fall_fbm3(q_macro);
 
-    // Coupled internal sub-streams that shear gently inside the same body.
-    let q_b = vec3<f32>(
-        (across_m + swirl_x * 0.55) / (width * 0.50) + seed * 2.1 + 11.3,
-        (label_sub + swirl_y * 0.65) / (width * 6.4),
-        age_t * 1.55 + 3.7,
+    // Gravity chevron sag: heavy plume heads plunge slightly ahead of flanks.
+    let chevron_y = (plume - 0.5) * width * 4.5 * smoothstep(0.05, 0.70, share);
+
+    // 2. Meso braided liquid ribbons (long silky chutes & clear glassy channels).
+    let q_ribbon = vec3<f32>(
+        (across_m + swirl_x * 0.55) / max(width * 0.46, 0.085) + seed * 1.9 + 11.3,
+        (label_a + swirl_y * 0.60 + chevron_y) / max(width * (13.5 * v_stretch), 1.8),
+        age_t * 1.15 + 3.7,
     );
-    let sub_stream = fall_fbm3(q_b);
+    let ribbon = fall_fbm3(q_ribbon);
 
-    // Elongated speed-stretched filaments in the accelerated lower half so the
-    // eye reads 16 m/s / 12 m/s clearly as part of the same body.
-    let breakup = smoothstep(0.18, 0.90, share) * (1.0 - collar_t);
-    let speed_fine = fall_noise3(vec3<f32>(
-        (across_m + swirl_x * 0.45) / max(width * 0.24, 0.05) + seed * 1.7,
-        label_fine / max(width * (5.8 + 1.4 * speed_ratio), 0.72),
-        age_t * 1.75 + 6.1,
-    ));
+    // 3. Fine speed-stretched water fibers (silky threads at 12-16 m/s).
+    let breakup = smoothstep(0.14, 0.88, share) * (1.0 - collar_t);
+    let q_fiber = vec3<f32>(
+        (across_m + swirl_x * 0.32) / max(width * 0.21, 0.045) + seed * 2.7 + 23.1,
+        (label_a + chevron_y * 0.45) / max(width * (10.5 * v_stretch), 1.5),
+        age_t * 1.45 + 6.1,
+    );
+    let fiber = fall_fbm3(q_fiber);
 
-    // Glossy flow lines on the upstream river tongue accelerating into the lip.
-    let lip_flow_lines = fall_noise3(vec3<f32>(
+    // 4. Smooth glassy longitudinal flow ripples on the accelerating upstream tongue & lip.
+    let q_lip = vec3<f32>(
         across_m / max(width * 0.72, 0.14) + seed * 0.9,
-        label_a / max(width * 3.8, 0.55),
-        age_t * 0.65 + 2.3,
-    ));
+        label_a / max(width * 9.5, 1.4),
+        age_t * 0.55 + 2.3,
+    );
+    let lip_flow_lines = fall_noise3(q_lip);
 
-    // Unified 3D surface normals computed from the exact same density field.
-    let e = 0.28;
-    let dn_across = (fall_fbm3(q_a + vec3<f32>(e, 0.0, 0.0)) - plume) / e * 0.68
-        + (fall_noise3(q_b + vec3<f32>(e, 0.0, 0.0)) - fall_noise3(q_b)) / e * 0.32;
-    let dn_down = (fall_fbm3(q_a + vec3<f32>(0.0, e, 0.0)) - plume) / e * 0.68
-        + (fall_noise3(q_b + vec3<f32>(0.0, e, 0.0)) - fall_noise3(q_b)) / e * 0.32;
-    let d_lip = (fall_noise3(vec3<f32>((across_m + 0.14) / max(width * 0.72, 0.14) + seed * 0.9, label_a / max(width * 3.8, 0.55), age_t * 0.65 + 2.3)) - lip_flow_lines) / 0.14;
-    var t_across = f.across.xyz - normal * dot(f.across.xyz, normal);
-    if dot(t_across, t_across) < 1e-4 {
-        t_across = vec3<f32>(1.0, 0.0, 0.0);
-    }
-    t_across = normalize(t_across);
-    var t_down = normalize(cross(t_across, normal));
-    if t_down.y > 0.0 && collar_t < 0.5 {
-        t_down = -t_down;
-    }
-    let streaks = falls.sheet.x;
-    let crest = 1.0 - smoothstep(-0.3, 2.4, s);
-    let fall_n = normalize(normal - (t_across * dn_across + t_down * dn_down * 0.45) * streaks * 0.95);
-    let lip_n = normalize(normal - t_across * d_lip * 0.38 + vec3<f32>(0.0, 0.16, 0.0));
-    let n_sheet = normalize(mix(fall_n, lip_n, crest * 0.72));
+    // --- Continuous Edge Ropes, Thinning Strands & Wet-Rock Gaps ---
+    // Below the solid weir lip, the thinning outer margins separate into long,
+    // continuous falling ropes and glistening fine strands with clean dark wet
+    // rock visible in the vertical channels between them.
+    let edge_drop = smoothstep(0.20, clamp(height * 0.28, 1.8, 4.2), s);
+    let out_peel = sign(side) * share * share * 0.30;
+    let q_rope = vec3<f32>(
+        (across_m - out_peel + swirl_x * 0.38) / max(width * 0.78, 0.17) + seed * 1.3 + 19.3,
+        (label_a + swirl_y * 0.40 + chevron_y * 0.35) / max(width * (24.0 * v_stretch), 3.6),
+        age_t * 0.55 + 2.1,
+    );
+    let rope_main = fall_fbm3(q_rope);
+    let q_tendril = vec3<f32>(
+        (across_m - out_peel * 1.30 + swirl_x * 0.22) / max(width * 0.34, 0.08) + seed * 2.3 + 41.7,
+        (label_a + chevron_y * 0.25) / max(width * (17.5 * v_stretch), 2.8),
+        age_t * 0.75 + 8.4,
+    );
+    let rope_tendril = fall_fbm3(q_tendril);
+
+    let strand_energy = saturate(rope_main * 0.68 + rope_tendril * 0.32 + (plume - 0.5) * 0.22);
+    // Stretch strand energy across [0, 1] inside the edge zone so deep channels
+    // between outer ropes open cleanly to the wet rock while keeping the central
+    // body 100% solid with zero interior pinholes.
+    let strand_n = smoothstep(0.24, 0.78, strand_energy);
+    let torn = clamp(falls.sheet.w, 0.04, 0.35);
+    let edge_start = mix(0.72, 0.48 - torn * 0.25, edge_drop);
+    let edge_end = 0.85;
+    let edge_zone = smoothstep(edge_start, edge_end, abs_side);
+    let edge_strand = mix(1.0, strand_n, smoothstep(0.0, 0.28, edge_zone));
+    let rope_cut = edge_strand - edge_zone * mix(0.38, 1.04, edge_drop);
+    // Crisp liquid meniscus (NOT a blurry soft fade) so individual ropes separate cleanly.
+    let meniscus = mix(0.14, 0.09, edge_drop);
+    var sil_cov = smoothstep(0.0, meniscus, rope_cut);
+    sil_cov *= smoothstep(0.86, 0.79, abs_side);
+    let edge_thick = mix(1.0, smoothstep(0.0, 0.36, rope_cut), smoothstep(0.44, 0.78, abs_side));
 
     // Churning frothy white water on the foot surge collar.
     let collar_cell = max(falls.feet.z * 1.05, 0.26);
@@ -495,17 +528,9 @@ fn fall_sheet(
     let csoft_web = smoothstep(0.35, 0.95, foam_web(warped * 0.85).x);
     let collar_density = saturate(0.32 + 0.44 * cchurn + 0.30 * cfroth + 0.14 * csoft_web);
 
-    // --- Unified Body Silhouette (Strict Coverage Bound) ---
-    // One solid, cohesive 3D water body tucked cleanly inside the canyon walls.
-    // Every bright detail below is bounded by `sil_cov` so no foam or noise
-    // can ever draw outside the water body, while `rock_fade` (depth prepass)
-    // softens rock intersections without darkening them into a black halo.
-    let torn = max(falls.sheet.w, 0.01);
-    let outline = fall_fbm3(vec3<f32>(sign(side) * 7.0 + seed + 3.0, label_a / 3.2, age_t * 1.05));
-    let edge = 0.85 - abs(side);
-    let cut = edge - (1.0 - outline) * torn * (0.28 + 0.28 * share);
-    var sil_cov = smoothstep(0.0, torn * 0.90, cut);
-    sil_cov *= smoothstep(0.86, 0.68, abs(side));
+    // Keep foot surge collar cohesive across the impact line before frothy tongue breakup.
+    let collar_side_cov = smoothstep(0.88, 0.74, abs_side);
+    sil_cov = mix(sil_cov, max(sil_cov, collar_side_cov), collar_t * 0.85);
 
     // Upstream river tongue fades cleanly along signed arc length (-s).
     let up_max = mix(0.55, 2.05, smoothstep(10.5, 16.0, height));
@@ -518,121 +543,235 @@ fn fall_sheet(
         sil_cov *= smoothstep(threshold - 0.18, threshold + 0.18, froth_mask) * (1.0 - smoothstep(0.80, 1.0, collar_edge));
     }
 
-    // Soft intersection fade where the solid body meets rock, cliffs or pillars.
+    // Soft intersection fade and physical distance to opaque cliff rock behind water.
+    var scene_gap = 4.0;
     var rock_fade = 1.0;
+    let surf_dist = view_distance(in.position.z);
 @if(DEPTH_PREPASS) {
     let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
-    let behind = textureLoad(depth_prepass_texture, clamp(vec2<i32>(in.position.xy), vec2<i32>(0), tex_max), 0i);
-    if behind > 1e-6 {
-        let fade_m = mix(0.22, 0.34, collar_t);
-        rock_fade = smoothstep(0.0, fade_m, view_distance(behind) - view_distance(in.position.z));
+    let tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), tex_max);
+    let behind_d = textureLoad(depth_prepass_texture, tap, 0i);
+    if behind_d > 1e-6 {
+        scene_gap = max(view_distance(behind_d) - surf_dist, 0.0);
+        let fade_m = mix(0.16, 0.30, collar_t);
+        rock_fade = smoothstep(0.0, fade_m, scene_gap);
     }
 }
 
-    // --- Single Shared Density Pattern Driving Both Water Colour and Foam ---
+    // --- Crisp Multi-Scale Liquid Normals (Including Cylindrical Edge Strands) ---
+    let e_m = 0.18;
+    let dn_across_macro = (fall_fbm3(q_macro + vec3<f32>(e_m, 0.0, 0.0)) - plume) / e_m;
+    let dn_down_macro = (fall_fbm3(q_macro + vec3<f32>(0.0, e_m, 0.0)) - plume) / e_m;
+    let e_r = 0.18;
+    let dn_across_rib = (fall_fbm3(q_ribbon + vec3<f32>(e_r, 0.0, 0.0)) - ribbon) / e_r;
+    let dn_down_rib = (fall_fbm3(q_ribbon + vec3<f32>(0.0, e_r, 0.0)) - ribbon) / e_r;
+    // Smooth cylindrical curvature on each side rope so strands catch sky & sun light.
+    let dn_rope = ((fall_fbm3(q_rope + vec3<f32>(0.18, 0.0, 0.0)) - rope_main) * 0.68
+        + (fall_fbm3(q_tendril + vec3<f32>(0.18, 0.0, 0.0)) - rope_tendril) * 0.32)
+        / 0.18 * edge_zone * 0.85;
+
+    let dn_across = dn_across_macro * 0.56 + dn_across_rib * 0.34 + dn_rope;
+    let dn_down = dn_down_macro * 0.62 + dn_down_rib * 0.28;
+    let d_lip = (fall_noise3(q_lip + vec3<f32>(0.16, 0.0, 0.0)) - lip_flow_lines) / 0.16;
+    var t_across = f.across.xyz - normal * dot(f.across.xyz, normal);
+    if dot(t_across, t_across) < 1e-4 {
+        t_across = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    t_across = normalize(t_across);
+    var t_down = normalize(cross(t_across, normal));
+    if t_down.y > 0.0 && collar_t < 0.5 {
+        t_down = -t_down;
+    }
+    let streaks = falls.sheet.x;
+    let crest = 1.0 - smoothstep(-0.3, 2.4, s);
+    let fall_n = normalize(normal - (t_across * dn_across + t_down * dn_down * 0.42) * streaks * 0.90);
+    let lip_n = normalize(normal - t_across * d_lip * 0.30 + vec3<f32>(0.0, 0.18, 0.0));
+    let n_sheet = normalize(mix(fall_n, lip_n, crest * 0.78));
+
+    // --- Single Shared Density Pattern Driving Thickness, Colour & Foam ---
     let raw_lum = dot(texel.rgb, LUMA) * f.gains[layer];
-    let lum = clamp(mix(raw_lum, 0.52, 0.35), 0.15, 0.95);
+    let tex_detail = clamp((raw_lum - 0.50) * (1.0 + falls.crest.z * 0.75), -0.42, 0.42);
     let body_density = saturate(
-        plume * 0.54
-            + sub_stream * 0.28
-            + mix(lip_flow_lines, speed_fine, smoothstep(0.05, 0.45, share)) * (0.10 + 0.12 * breakup)
-            + (lum - 0.5) * 0.22,
+        plume * 0.48
+            + ribbon * 0.30
+            + mix(lip_flow_lines, fiber, smoothstep(0.08, 0.45, share)) * 0.22
+            + tex_detail * 0.22,
     );
-    // Gradual organic aeration from the accelerating glassy lip into the sheet.
-    let aerate_m = clamp(height * 0.20, 1.7, 3.8);
+
+    // Physical glassy-to-aerated progression:
+    // - Upstream tongue (s <= 0): clear dark glassy accelerating water
+    // - Lip bend (0..1.5 m): smooth glassy crest with first thin white streaks
+    // - Mid & lower drop: rich interplay of dark translucent water troughs and
+    //   crisp aerated silky whitewater plumes intensifying toward the foot.
+    let aerate_m = clamp(height * 0.32, 2.6, 5.4);
     let lip_aeration = smoothstep(
-        0.15,
+        0.55,
         aerate_m,
-        s + (plume - 0.5) * aerate_m * 0.62 + (sub_stream - 0.5) * aerate_m * 0.26,
-    );
-    let flow_density = mix(body_density, collar_density, collar_t * 0.88);
-    let ridge = smoothstep(0.24, 0.78, flow_density);
+        s + (plume - 0.50) * aerate_m * 0.52 + (ribbon - 0.50) * aerate_m * 0.28,
+    ) * smoothstep(-0.05, 0.55, s);
+    let fall_entrain = smoothstep(0.32, 0.96, share) * 0.16;
+    let flow_density = mix(body_density, collar_density, collar_t * 0.90);
+    let ridge = smoothstep(0.24, 0.80, flow_density);
 
-    // Foam comes strictly from the aerated upper end of the SAME density field
-    // and is strictly bounded by the body's silhouette coverage (`sil_cov`) so
-    // no bright noise or foam can ever appear without water body underneath.
-    let raw_foam = smoothstep(0.36, 0.80, flow_density + breakup * 0.08 * (speed_fine - 0.35))
-        * mix(lip_aeration, 1.0, collar_t)
-        + smoothstep(0.68, 0.92, lip_flow_lines) * smoothstep(-1.2, 0.6, s) * (1.0 - lip_aeration) * 0.12;
-    let body_bound = smoothstep(0.12, 0.62, sil_cov) * smoothstep(0.83, 0.62, abs(side));
+    // Crisp silky whitewater foam strictly bounded by real water coverage.
+    let aerate_drive = flow_density * 0.90 + (fiber - 0.48) * 0.22 * breakup + fall_entrain;
+    let sheet_foam = smoothstep(0.50, 0.83, aerate_drive) * lip_aeration
+        + smoothstep(0.77, 0.93, ribbon * 0.55 + fiber * 0.45) * smoothstep(0.45, 2.5, s) * 0.20;
+    let tongue_glint_foam = smoothstep(0.88, 0.99, lip_flow_lines) * smoothstep(-1.0, 0.4, s) * (1.0 - lip_aeration) * 0.03;
+    let collar_foam = smoothstep(0.32, 0.74, collar_density);
+    let raw_foam = mix(saturate(sheet_foam + tongue_glint_foam), collar_foam, collar_t);
+
+    let rope_foam_bound = smoothstep(0.16, 0.62, sil_cov) * mix(1.0, smoothstep(0.06, 0.44, edge_thick), edge_zone);
     let collar_bound = smoothstep(0.10, 0.52, sil_cov);
-    let foam = clamp(raw_foam, 0.0, 1.0) * mix(body_bound, collar_bound, collar_t);
+    let foam = clamp(raw_foam, 0.0, 1.0) * mix(rope_foam_bound, collar_bound, collar_t);
 
-    // --- True 3D Volumetric Lighting on One Cohesive Body ---
+    // --- Depth-Safe Screen-Space Refraction of Wet Rock Behind the Fall ---
+    var has_behind = false;
+    var behind_lin = vec3<f32>(0.0);
+@if(VIEW_TRANSMISSION_TEXTURE) {
+    let base_uv = fall_frame_uv(in.position.xy);
+    let cam_dist = length(view.world_position - p);
+    let refr_scale = falls.body.x * smoothstep(0.0, 0.35, scene_gap) / max(cam_dist * 0.10, 1.0);
+    let bend = vec2<f32>(dn_across, dn_down * 0.55) * streaks * refr_scale;
+    let refr_uv = clamp(base_uv + bend, vec2<f32>(0.002), vec2<f32>(0.998));
+    var use_uv = refr_uv;
+@if(DEPTH_PREPASS) {
+    let refr_tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
+    let vp_origin = view.main_pass_viewport.xy;
+    let vp_size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
+    let vp_min_i = clamp(vec2<i32>(vp_origin), vec2<i32>(0), refr_tex_max);
+    let vp_max_i = clamp(vec2<i32>(vp_origin + vp_size) - vec2<i32>(1), vp_min_i, refr_tex_max);
+    let refr_tap = clamp(vec2<i32>(vp_origin + refr_uv * vp_size), vp_min_i, vp_max_i);
+    let refr_d = textureLoad(depth_prepass_texture, refr_tap, 0i);
+    if refr_d > 1e-6 && view_distance(refr_d) <= surf_dist + 0.03 {
+        use_uv = base_uv;
+    }
+}
+    let raw_behind = fall_screen_at(use_uv);
+    behind_lin = select(decode_22(max(raw_behind, vec3<f32>(0.0))), raw_behind, linear_output);
+    has_behind = true;
+}
+
+    // --- Optical Thickness & Beer-Lambert Transparency ---
+    let round_body = sqrt(saturate(1.0 - min(abs_side, 1.0) * min(abs_side, 1.0)));
+    let lip_thin = mix(0.46, 1.0, smoothstep(-0.8, 2.2, s));
+    let trough_thick = mix(0.24, 1.15, smoothstep(0.14, 0.84, flow_density));
+    var optical_thick = mix(0.32, 1.0, round_body) * trough_thick * lip_thin * edge_thick;
+    // Keep a gentle physical floor on the weir sheet so clear water over warm rock
+    // still tints and darkens it naturally, while thinning cleanly at edge rims & rock seams.
+    let min_weir_thick = mix(0.16, 0.04, edge_zone);
+    optical_thick = min(optical_thick, max(scene_gap * 1.15, min_weir_thick));
+    optical_thick = mix(optical_thick, max(optical_thick, 0.85), collar_t);
+
+    let core_max = max(max(falls.core.r, max(falls.core.g, falls.core.b)), 0.01);
+    let norm_core = falls.core.rgb / core_max;
+    // Stronger red absorption relative to green/blue gives genuine cool river-water clarity.
+    let absorb = (vec3<f32>(1.85, 1.45, 1.38) - norm_core * 0.72) * 2.15;
+    let transmittance = exp(-absorb * optical_thick);
+    // Wet rock behind flowing water is darkened and subtly cooled.
+    let wet_behind = behind_lin * vec3<f32>(0.54, 0.68, 0.72);
+
+    // --- Volumetric 3D Lighting, In-Scatter & Backlit Translucency ---
     var lit_lin = lit;
     if !linear_output {
         lit_lin = decode_22(lit);
     }
     let texel_lin = decode_22(max(texel.rgb, vec3<f32>(0.02)));
-    let light_level = dot(lit_lin, LUMA) / max(dot(texel_lin, LUMA), 0.02);
+    let tex_luma = max(dot(texel_lin, LUMA), 0.04);
+    let raw_light = clamp(dot(lit_lin, LUMA) / tex_luma, 0.08, 3.0);
+    // Softly compress coarse room-lightmap quad seams while keeping true area illumination.
+    let light_level = mix(raw_light, pow(raw_light, 0.48) * 0.94, 0.68);
+    let light_rgb = mix(vec3<f32>(light_level), lit_lin / tex_luma * (light_level / max(raw_light, 0.05)), 0.32);
 
     let has_sun = lights.sun_pos_valid.w > 0.5;
-    let overcast_key = normalize(f.out.xyz * 0.46 + vec3<f32>(0.0, 0.88, 0.0) + f.across.xyz * 0.08);
+    let overcast_key = normalize(f.out.xyz * 0.42 + vec3<f32>(0.0, 0.90, 0.0) + f.across.xyz * 0.08);
     let key_dir = select(
         overcast_key,
         normalize(lights.sun_pos_valid.xyz - p),
         has_sun,
     );
     let sky_wrap = 0.5 + 0.5 * n_sheet.y;
-    let key_wrap = saturate((dot(n_sheet, key_dir) + 0.48) / 1.48);
-    let trough_ao = mix(0.74, 1.14, ridge);
-    let relief = clamp((sky_wrap * 0.50 + key_wrap * 0.50) * trough_ao, 0.0, 1.0);
-    let cool_shadow = mix(normalize(falls.core.rgb + vec3<f32>(0.08, 0.13, 0.14)) * 0.66, vec3<f32>(0.54, 0.64, 0.66), 0.50);
-    let volume_light = mix(cool_shadow, vec3<f32>(1.16, 1.17, 1.15), smoothstep(0.06, 0.90, relief));
+    let key_wrap = saturate((dot(n_sheet, key_dir) + 0.42) / 1.42);
+    let trough_ao = mix(0.64, 1.18, ridge);
+    let relief = clamp((sky_wrap * 0.48 + key_wrap * 0.52) * trough_ao, 0.0, 1.0);
+    // Overhead sky reflection is cool zenith sky rather than warm sunset horizon fog.
+    let fog_lin = decode_22(params.fog_color.rgb);
+    let fog_luma = max(dot(fog_lin, LUMA), 0.03);
+    let cool_zenith = vec3<f32>(0.62, 0.80, 0.96) * fog_luma * 1.10;
+    let sky = mix(fog_lin, cool_zenith, 0.68) + vec3<f32>(0.018, 0.024, 0.028);
 
-    // Moving water colour ramp driven by the exact same `flow_density` field:
-    // dark glassy teal in thin troughs -> rich surging jade-teal -> luminous
-    // aerated aqua -> sunlit whitewater foam crests, so the teal water itself
-    // moves, stretches and accelerates as one solid 3D liquid body.
-    let deep_water = falls.core.rgb * 0.44 * light_level * volume_light;
-    let mid_water = (falls.core.rgb * 1.28 + vec3<f32>(0.012, 0.036, 0.038)) * light_level * volume_light;
-    let aqua_water = mix(mid_water * 1.22, lit_lin * falls.body.z * volume_light * 0.72, 0.34);
-    var water_colour = mix(deep_water, mid_water, smoothstep(0.14, 0.46, flow_density));
-    water_colour = mix(water_colour, aqua_water, smoothstep(0.42, 0.72, flow_density) * (0.35 + 0.65 * lip_aeration));
+    let cool_shadow = mix(norm_core * 0.48, vec3<f32>(0.42, 0.48, 0.50), 0.55);
+    let volume_light = mix(cool_shadow, vec3<f32>(1.18, 1.19, 1.17), smoothstep(0.05, 0.90, relief));
 
-    // Subtle refraction inside thin glassy water regions, strictly inside body.
-@if(VIEW_TRANSMISSION_TEXTURE) {
-    let size = vec2<f32>(textureDimensions(view_transmission_texture));
-    let at = (in.position.xy - view.viewport.xy) / view.viewport.zw;
-    let bend = vec2<f32>(dn_across, dn_down) * streaks * falls.body.x * body_bound;
-    let uv = clamp(at + bend, vec2<f32>(0.002), vec2<f32>(0.998)) * view.viewport.zw / size;
-    let behind_col = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
-    let refract_k = (1.0 - smoothstep(0.25, 0.68, flow_density)) * 0.16 * body_bound;
-    water_colour = mix(water_colour, behind_col * 0.65 + deep_water * 0.55, refract_k);
-}
+    // Deep water volume colour without artificial cyan offset so thick water
+    // stays moody and natural while thin water reveals darkened wet rock behind.
+    let deep_inscatter = falls.core.rgb * mix(0.58, 1.20, smoothstep(0.18, 0.78, flow_density)) * light_level * volume_light;
+    let milky_scatter = mix(deep_inscatter * 1.25, light_rgb * 0.22 * falls.body.z * volume_light, 0.30);
+    let inscatter = mix(deep_inscatter, milky_scatter, smoothstep(0.40, 0.74, flow_density) * lip_aeration);
 
-    // Glossy Fresnel reflections and subsurface glow bounded by body coverage.
-    let ndv = clamp(dot(n_sheet, view_dir), 0.0, 1.0);
-    let side_rim_damp = smoothstep(0.88, 0.50, abs(side)) * body_bound;
-    let ndv_soft = max(ndv, 0.26);
-    let fresnel = (0.02 + 0.98 * pow(1.0 - ndv_soft, 4.5)) * side_rim_damp;
-    let sky = decode_22(params.fog_color.rgb) * 0.95 + vec3<f32>(0.025);
-    let gloss = falls.body.w;
-    var spec = sky * fresnel * gloss * (1.0 - foam * 0.65);
-    let up_mirror = pow(saturate(reflect(-view_dir, n_sheet).y), 1.6);
-    spec += sky * (crest * 0.50 + 0.10) * gloss * (0.18 + 0.82 * fresnel) * up_mirror * 0.30 * side_rim_damp;
+    var water_colour = inscatter;
+    if has_behind {
+        water_colour = wet_behind * transmittance + inscatter * (vec3<f32>(1.0) - transmittance);
+    }
+
+    // Backlit subsurface translucency: peaks right where water arches free over
+    // the lip (`crest_glow`) and along thinning edge ropes/curtains, while the
+    // flat riverbed upstream tongue (`s < 0`) stays dark mirror-like clear water.
+    let crest_glow = smoothstep(-0.20, 0.55, s) * (1.0 - smoothstep(0.85, 3.2, s));
+    let thin_glow = exp(-optical_thick * 1.75) * smoothstep(0.03, 0.22, optical_thick) * (1.0 - foam * 0.78);
+    let back_dot = pow(saturate(dot(-view_dir, normalize(key_dir + n_sheet * 0.35)) * 0.5 + 0.5), 3.0);
+    let trans_tint = mix(norm_core, vec3<f32>(0.76, 0.90, 0.94), 0.42 + 0.28 * lip_aeration);
+    let sky_trans = sky * trans_tint * thin_glow * (0.20 + 0.52 * crest_glow + 0.48 * edge_zone) * (0.40 + 0.60 * sky_wrap);
+    var sun_trans = vec3<f32>(0.0);
     if has_sun {
-        let sun_col = lights.sun_color.rgb;
-        let rough = mix(0.36, 0.10, gloss * (1.0 - foam * 0.6));
-        spec += sun_col * ggx_spec(n_sheet, view_dir, key_dir, rough, vec3<f32>(0.03)) * (0.45 + 0.55 * crest) * 0.36 * body_bound;
+        let cool_sun = mix(lights.sun_color.rgb, vec3<f32>(0.78, 0.92, 0.98) * max(dot(lights.sun_color.rgb, LUMA), 0.1), 0.50);
+        sun_trans = cool_sun * trans_tint * thin_glow * back_dot * (0.18 + 0.38 * crest_glow + 0.30 * edge_zone);
+    }
+    let translucency = (sky_trans + sun_trans) * smoothstep(0.08, 0.55, sil_cov);
+
+    // --- Two-Lobe Glossy Reflections & Sparkling Strand Catch-Lights ---
+    let ndv = clamp(dot(n_sheet, view_dir), 0.0, 1.0);
+    let tube_guard = smoothstep(0.87, 0.74, abs_side) * smoothstep(0.08, 0.40, sil_cov);
+    let ndv_soft = max(ndv, 0.26);
+    let fresnel = (0.025 + 0.975 * pow(1.0 - ndv_soft, 4.5)) * tube_guard;
+    let gloss = falls.body.w;
+    let glassy = 1.0 - foam * 0.78;
+    var spec = sky * fresnel * gloss * glassy * 1.10;
+    let refl = reflect(-view_dir, n_sheet);
+    let up_mirror = pow(saturate(refl.y), 1.8);
+    let sharp_mirror = pow(saturate(refl.y), 6.0);
+    spec += sky * (crest * 0.68 + 0.14 + edge_zone * 0.32) * gloss * glassy
+        * ((0.22 + 0.78 * fresnel) * up_mirror * 0.34 + sharp_mirror * 0.26) * tube_guard;
+    // Catch-lights on curved edge strands catching overhead sky & key light.
+    let strand_glint = pow(saturate(dot(n_sheet, key_dir)), 5.0) * edge_zone * (1.0 - foam * 0.5) * smoothstep(0.12, 0.55, sil_cov);
+    spec += (sky * 0.75 + vec3<f32>(0.14, 0.17, 0.18)) * strand_glint * gloss * 0.45;
+    if has_sun {
+        let sun_col = mix(lights.sun_color.rgb, vec3<f32>(0.90, 0.95, 1.0) * max(dot(lights.sun_color.rgb, LUMA), 0.1), 0.35);
+        let rough_sharp = mix(0.14, 0.055, gloss * glassy);
+        let rough_broad = mix(0.36, 0.18, gloss * glassy);
+        let sun_spec = ggx_spec(n_sheet, view_dir, key_dir, rough_sharp, vec3<f32>(0.03)) * (0.45 + 0.65 * crest + 0.45 * edge_zone) * 0.32
+            + ggx_spec(n_sheet, view_dir, key_dir, rough_broad, vec3<f32>(0.03)) * 0.24;
+        spec += sun_col * sun_spec * tube_guard;
     }
     if lights.flash_at.w > 0.0 {
         let to_flash = lights.flash_at.xyz - p;
         let d = length(to_flash);
         let falloff = saturate(1.0 - d / lights.flash_at.w);
         let flash_col = decode_22(lights.flash_colour.rgb) * falloff * falloff;
-        spec += flash_col * ggx_spec(n_sheet, view_dir, to_flash / max(d, 1e-3), mix(0.42, 0.12, gloss), vec3<f32>(0.02)) * 0.6 * body_bound;
+        spec += flash_col * ggx_spec(n_sheet, view_dir, to_flash / max(d, 1e-3), mix(0.38, 0.10, gloss), vec3<f32>(0.02)) * 0.6 * tube_guard;
         spec += flash_col * foam * 0.35;
     }
-    let sss = falls.core.rgb * light_level * (0.45 + 0.65 * key_wrap) * (1.0 - foam * 0.72) * (0.25 + 0.55 * ridge + 0.35 * crest) * side_rim_damp;
 
-    let contrast = clamp(0.84 + 0.34 * ridge, 0.72, 1.24);
-    let foam_col = lit_lin * falls.body.z * volume_light * contrast;
+    // Crisp aerated whitewater foam grounded in the scene's lightmap irradiance.
+    let foam_base = light_rgb * (0.28 + 0.14 * clamp(raw_lum, 0.0, 1.2));
+    let foam_contrast = clamp(0.80 + 0.42 * ridge, 0.68, 1.28);
+    let foam_col = foam_base * falls.body.z * volume_light * foam_contrast;
 
-    var colour = mix(water_colour + sss + spec, foam_col + spec * 0.35, foam);
-    // Alpha is strictly the unified water body's coverage times rock-edge fade
-    // so foam never appears outside the body and rock edges stay clean.
-    let alpha = clamp(sil_cov * rock_fade * mix(0.92, 1.0, foam), 0.0, 1.0);
+    var colour = mix(water_colour + translucency + spec, foam_col + spec * 0.30, foam);
+    // Under transmission texture, refracted background lives in `colour` so alpha
+    // is the pure silhouette coverage (1 inside ropes/body, 0 in gaps between ropes).
+    let fallback_opacity = mix(1.0 - dot(transmittance, LUMA) * 0.85, 1.0, foam);
+    let alpha = clamp(sil_cov * rock_fade * select(fallback_opacity, 1.0, has_behind), 0.0, 1.0);
     if !linear_output {
         colour = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     }
