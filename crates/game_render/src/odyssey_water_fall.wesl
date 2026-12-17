@@ -30,6 +30,8 @@ struct FallGpu {
     out: vec4<f32>,
     // Each layer's speed down the sheet (metres a second).
     speeds: vec4<f32>,
+    // What each layer's texture brightness is multiplied by for its foam.
+    gains: vec4<f32>,
 }
 
 struct FallList {
@@ -159,7 +161,7 @@ fn fall_sheet(
 
     // White water: the original texture's streaks, broken by the running
     // pattern, and more aerated the lower the water is.
-    let lum = dot(texel.rgb, LUMA);
+    let lum = dot(texel.rgb, LUMA) * f.gains[layer];
     let fine = fall_fbm(q * vec2<f32>(2.3, 0.9) + vec2<f32>(5.0, 2.0));
     let aerated = smoothstep(0.45, 0.85, fine) * mix(0.15, 0.6, share);
     let foam = clamp(smoothstep(0.18, 0.8, lum) * mix(0.7, 1.3, n) + aerated, 0.0, 1.0) * (1.0 - crest * 0.3);
@@ -265,6 +267,30 @@ fn foam_web(p: vec2<f32>) -> vec2<f32> {
 // The foam where the falls land on the water at `p`: x the foam from 0 to
 // 1, y how much the impact roughens the water, zw the slope the rings give
 // the surface along X and Z.
+// How long (seconds) one copy of the foot's foam rides the flow outward
+// before it starts again (`foot_foam`).
+const FLOW_S: f32 = 1.6;
+
+// The foot's foam at `q` (metres, already carried by the flow): x the
+// dense white water near the landing line, y the lace further out. It is a
+// web of bubbles `cell` metres across with finer bubbles in it, warped by
+// a slow noise so its cells stretch, bend and vary in size, and gathered
+// in clumps a few cells wide.
+fn foam_pattern(q: vec2<f32>, t: f32, cell: f32, near: f32, dense: f32) -> vec2<f32> {
+    let warp = vec2<f32>(
+        fall_fbm(q / (cell * 2.5) + vec2<f32>(t * 0.15, 3.1)),
+        fall_fbm(q / (cell * 2.5) + vec2<f32>(7.3, -t * 0.12)),
+    ) - 0.5;
+    let carried = q + warp * cell * 3.0;
+    let web = foam_web(carried / (cell * (0.8 + 0.5 * fall_noise(carried / (cell * 6.0)))));
+    let fine = foam_web(carried / (cell * 0.3) + vec2<f32>(t * 0.3, -t * 0.2));
+    let churn = fall_fbm(carried / (cell * 4.0) + vec2<f32>(t * 0.2, 0.0));
+    let clump = smoothstep(0.3, 0.7, fall_fbm(carried / (cell * 5.0) + 2.0));
+    let filled = saturate(dense * (0.75 + 0.25 * churn) + web.x * 0.8 + fine.x * 0.35 * near);
+    let lace = (web.x * smoothstep(0.35, 0.7, churn + web.y * 0.3) * 0.85 + fine.x * 0.25) * mix(0.25, 1.0, clump);
+    return vec2<f32>(filled, lace);
+}
+
 fn foot_foam(p: vec3<f32>) -> vec4<f32> {
     let count = min(falls.counts.x, MAX_FALLS);
     var foam = 0.0;
@@ -287,25 +313,25 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         let away = vec2<f32>(p.x - nearest.x, p.z - nearest.z);
         let r = length(away);
         let way = select(vec2<f32>(f.out.x, f.out.z), away / r, r > 1e-3);
-        // Boiling foam, carried outward from the impact: a web of bubbles
-        // `cell` metres across with finer bubbles in it, whose cells fill
-        // in near the landing line and open into lace further out.
-        // The web is warped by a slow noise so its cells stretch, bend and
-        // vary in size, and it gathers in clumps a few cells wide.
-        var carried = p.xz - way * t * 1.4;
-        let warp = vec2<f32>(
-            fall_fbm(carried / (cell * 2.5) + vec2<f32>(t * 0.15, 3.1)),
-            fall_fbm(carried / (cell * 2.5) + vec2<f32>(7.3, -t * 0.12)),
-        ) - 0.5;
-        carried += warp * cell * 3.0;
-        let web = foam_web(carried / (cell * (0.8 + 0.5 * fall_noise(carried / (cell * 6.0)))));
-        let fine = foam_web(carried / (cell * 0.3) + vec2<f32>(t * 0.3, -t * 0.2));
-        let churn = fall_fbm(carried / (cell * 4.0) + vec2<f32>(t * 0.2, 0.0));
-        let clump = smoothstep(0.3, 0.7, fall_fbm(carried / (cell * 5.0) + 2.0));
+        // Boiling foam, carried outward from the impact at 1.4 m/s. Two
+        // copies of the pattern each ride the flow for one cycle of
+        // `FLOW_S` seconds and start again, half a cycle apart, and the one
+        // nearer the end of its ride fades out. Carried further, the
+        // pattern would tear into rays where the way out turns, round the
+        // ends of the landing line.
         let near = exp(-(r * r) / (reach * reach));
         let dense = 1.0 - smoothstep(0.3, 1.0, r / max(reach * 0.4, 0.1));
-        let filled = saturate(dense * (0.75 + 0.25 * churn) + web.x * 0.8 + fine.x * 0.35 * near);
-        let lace = (web.x * smoothstep(0.35, 0.7, churn + web.y * 0.3) * 0.85 + fine.x * 0.25) * mix(0.25, 1.0, clump);
+        var filled = 0.0;
+        var lace = 0.0;
+        for (var k = 0u; k < 2u; k++) {
+            let cycle = t / FLOW_S + f32(k) * 0.5;
+            let ride = fract(cycle);
+            let weight = 1.0 - abs(2.0 * ride - 1.0);
+            let seed = vec2<f32>(floor(cycle) * 7.31, floor(cycle) * 3.17) + f32(k) * 11.0;
+            let part = foam_pattern(p.xz - way * ride * FLOW_S * 1.4 + seed, t, cell, near, dense);
+            filled += part.x * weight;
+            lace += part.y * weight;
+        }
         foam = max(foam, falls.feet.y * near * mix(lace, filled, dense));
         rough = max(rough, near);
         // Rings running outward from the impact.
@@ -314,7 +340,14 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         // wavelengths across, and they come in patches that drift outward.
         let bend = fall_fbm(p.xz * 0.35 + vec2<f32>(t * 0.05, 0.0)) * 9.0 + fall_noise(p.xz * 1.3) * 1.5;
         let phase = k * (r - falls.rings.x * t) + bend;
-        let patches = smoothstep(0.2, 0.6, fall_fbm((p.xz - way * t * falls.rings.x) * 0.25));
+        var patches = 0.0;
+        for (var j = 0u; j < 2u; j++) {
+            let cycle = t / (FLOW_S * 2.0) + f32(j) * 0.5;
+            let ride = fract(cycle);
+            let seed = vec2<f32>(floor(cycle) * 5.3, floor(cycle) * 2.9) + f32(j) * 17.0;
+            let carried = p.xz - way * ride * FLOW_S * 2.0 * falls.rings.x + seed;
+            patches += smoothstep(0.2, 0.6, fall_fbm(carried * 0.25)) * (1.0 - abs(2.0 * ride - 1.0));
+        }
         let fade = exp(-r / max(falls.rings.z, 0.1)) * smoothstep(1.0, 3.5, r) * patches;
         slope += way * cos(phase) * falls.rings.w * fade;
         // Broken threads of foam ride the strongest crests.

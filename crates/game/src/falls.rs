@@ -51,6 +51,9 @@ pub struct Layer {
     pub speed: f32,
     /// How many texture lengths (V) one metre down the sheet is.
     pub v_per_m: f32,
+    /// The mean brightness of its texture, from 0 to 1 (sRGB), or `None`
+    /// when the texture's blocks cannot be read.
+    pub brightness: Option<f32>,
 }
 
 /// One fall.
@@ -238,6 +241,36 @@ fn shape_of(mesh: &Placed3) -> Option<Shape> {
 
 /// Whether a texture carries the water fields of a TXI, which the rest of
 /// the water draws.
+/// The mean brightness (Rec. 709 luma of its sRGB values, from 0 to 1) of
+/// a texture's first level. A block-compressed texture is read from its
+/// blocks' two end colours, which hold the block's range.
+fn mean_brightness(ir: &asset_odyssey::texture::TextureIr) -> Option<f32> {
+    use asset_odyssey::texture::Encoding;
+    let data = ir.mips.first()?;
+    let luma = |r: f32, g: f32, b: f32| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let rgb565 = |c: u16| {
+        let r = f32::from((c >> 11) & 31) / 31.0;
+        let g = f32::from((c >> 5) & 63) / 63.0;
+        let b = f32::from(c & 31) / 31.0;
+        luma(r, g, b)
+    };
+    let (sum, count) = match ir.encoding {
+        Encoding::Rgba8 => data.as_chunks::<4>().0.iter().fold((0.0, 0usize), |(s, n), px| {
+            (s + luma(f32::from(px[0]) / 255.0, f32::from(px[1]) / 255.0, f32::from(px[2]) / 255.0), n + 1)
+        }),
+        Encoding::Bc1 | Encoding::Bc1Holes | Encoding::Bc3 => {
+            let (size, colour_at) = if ir.encoding == Encoding::Bc3 { (16, 8) } else { (8, 0) };
+            data.chunks_exact(size).fold((0.0, 0usize), |(s, n), block| {
+                let c0 = u16::from_le_bytes([block[colour_at], block[colour_at + 1]]);
+                let c1 = u16::from_le_bytes([block[colour_at + 2], block[colour_at + 3]]);
+                (s + 0.5 * (rgb565(c0) + rgb565(c1)), n + 1)
+            })
+        }
+        _ => return None,
+    };
+    (count > 0).then(|| sum / count as f32)
+}
+
 fn has_water_fields(scene: &LoadedScene, texture: &str) -> bool {
     scene
         .textures
@@ -291,6 +324,7 @@ pub fn find(scene: &LoadedScene, role: impl Fn(&str) -> Option<bool>) -> Falls {
                 texture: texture.to_ascii_lowercase(),
                 speed: speed_v.abs() / shape.v_per_m.max(1e-4),
                 v_per_m: shape.v_per_m,
+                brightness: scene.textures.get(texture).and_then(mean_brightness),
             };
             candidates.push((layer, shape, world));
         }

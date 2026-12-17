@@ -48,6 +48,11 @@ pub struct FallLook {
     pub core_opacity: f32,
     /// How bright the white water is against the original texture's.
     pub foam_gain: f32,
+    /// The brightness (from 0 to 1) the sheet's foam takes each layer's
+    /// texture to have: a layer's texture brightness counts as this times
+    /// its own over its texture's mean, so a dark texture foams as much as a
+    /// bright one. 0 takes the texture as it is.
+    pub foam_brightness: f32,
     /// How glossy the water is, from 0 (matte) to 1.
     pub gloss: f32,
     /// The boiling foam round each foot: its reach (metres), its strength,
@@ -141,6 +146,7 @@ impl Default for FallLook {
             refraction: 0.02,
             core_colour: Vec3::new(0.035, 0.075, 0.07),
             core_opacity: 0.6,
+            foam_brightness: 0.0,
             foam_gain: 1.0,
             gloss: 0.6,
             foot_foam_m: 4.0,
@@ -207,6 +213,7 @@ impl FallLook {
         v3("core_colour", &mut self.core_colour);
         n("core_opacity", &mut self.core_opacity);
         n("foam_gain", &mut self.foam_gain);
+        n("foam_brightness", &mut self.foam_brightness);
         n("gloss", &mut self.gloss);
         n("foot_foam_m", &mut self.foot_foam_m);
         n("foot_foam", &mut self.foot_foam);
@@ -459,7 +466,7 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
             fall.half_width * 2.0,
             fall.layers
                 .iter()
-                .map(|l| format!("{} {:.1} m/s", l.texture, l.speed))
+                .map(|l| format!("{} {:.1} m/s, brightness {:?}", l.texture, l.speed, l.brightness))
                 .collect::<Vec<_>>()
         );
     }
@@ -501,6 +508,9 @@ struct GpuFall {
     out: Vec4,
     /// Each layer's speed down the sheet (metres a second).
     speeds: Vec4,
+    /// What each layer's texture brightness is multiplied by for its foam
+    /// (`FallLook::foam_brightness`).
+    gains: Vec4,
 }
 
 #[derive(Clone, Debug, Default, ShaderType)]
@@ -549,8 +559,14 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
     );
     for (gpu, fall) in list.falls.iter_mut().zip(&area.falls.falls) {
         let mut speeds = [0.0; 4];
-        for (s, layer) in speeds.iter_mut().zip(&fall.layers) {
+        let mut gains = [1.0; 4];
+        for ((s, gain), layer) in speeds.iter_mut().zip(gains.iter_mut()).zip(&fall.layers) {
             *s = layer.speed;
+            if look.foam_brightness > 0.0 {
+                *gain = layer
+                    .brightness
+                    .map_or(1.0, |b| (look.foam_brightness / b.max(0.05)).clamp(0.25, 4.0));
+            }
         }
         *gpu = GpuFall {
             top: fall.top.extend(fall.height()),
@@ -558,6 +574,7 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
             across: fall.across.extend(fall.half_width),
             out: fall.out.extend(1.0),
             speeds: Vec4::from_array(speeds),
+            gains: Vec4::from_array(gains),
         };
     }
     list
