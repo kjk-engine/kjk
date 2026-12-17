@@ -279,7 +279,9 @@ fn write_frame(
     if let Some(air) = air.as_deref().and_then(|now| now.air.as_ref()) {
         // The area's own ambient light, which the air's adds to.
         params.ambient = (params.ambient.truncate() + air.ambient).extend(1.0);
-        params.sun_way = air.sun_way.extend(f32::from(u8::from(air.sun.max_element() > 0.0)));
+        params.sun_way = air
+            .sun_way
+            .extend(f32::from(u8::from(air.sun.max_element() > 0.0)));
         params.sun = air.sun.extend(1.0);
         params.wind = air.wind.extend(0.0);
     }

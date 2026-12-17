@@ -4313,9 +4313,10 @@ impl Material for OdysseyMaterial {
             }
             if key.fall != 0 {
                 fragment.shader_defs.push("FALL_SHEET".into());
-                fragment
-                    .shader_defs
-                    .push(ShaderDefVal::UInt("FALL_LAYER".into(), u32::from(key.fall - 1)));
+                fragment.shader_defs.push(ShaderDefVal::UInt(
+                    "FALL_LAYER".into(),
+                    u32::from(key.fall - 1),
+                ));
             }
             if key.fall_feet {
                 fragment.shader_defs.push("FALL_FEET".into());
