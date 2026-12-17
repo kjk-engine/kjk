@@ -109,7 +109,11 @@ fn water_shore(
     // Where the paint is opaque the strip meets the sea, so its water takes
     // the field's real depth there, as the sea's does, with no seam.
     let field_m = min(max(p.depth, 0.0), 3.0);
-    let real = field_m * smoothstep(line, 0.95, painted);
+    let near_surface = 1.0 - smoothstep(0.0, 0.25, in.world_position.y - body.info.x);
+    // The field's depth counts only where the strip meets the sea's own
+    // surface. A strip that lies above its lake, as Telos's does, is drawn
+    // by its paint alone, as the field's grid there is coarse.
+    let real = field_m * smoothstep(line, 0.95, painted) * near_surface;
     // The paint's own depth is drawn 2.5 times deeper, so opaque paint
     // reads as the lake's colour, as the original's painted water does.
     // Within 0.25 m of the sea's own surface the strip takes the field's

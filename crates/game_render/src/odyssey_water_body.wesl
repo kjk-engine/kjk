@@ -109,9 +109,13 @@ fn water_swell(xz: vec2<f32>, p: WaterPoint, depth: f32) -> Swell {
     let height = wave_m * (pow(c, k) - 0.5);
     let dh_ds = wave_m * k * pow(max(c, 1e-4), k - 1.0) * (-0.5 * TAU_W * sin(TAU_W * s));
     // The phase falls by the field's slowness over the period per metre
-    // along the swell's travel.
-    let slope = -dh_ds * (p.slowness / period) * p.travel;
-    return Swell(slope, height, broken * smoothstep(0.0, 0.05, depth), s * period, period, wave_m);
+    // along the swell's travel. The swell is gone over dry cells of the
+    // field, whose arrival times the search never reached, as under a strip
+    // that lies above its lake; and its slope is at most 0.4.
+    let wet = smoothstep(-1.0, 1.0, p.edge);
+    let raw_slope = -dh_ds * (p.slowness / period) * p.travel * wet;
+    let slope = raw_slope * min(1.0, 0.4 / max(length(raw_slope), 1e-4));
+    return Swell(slope, height * wet, broken * smoothstep(0.0, 0.05, depth) * wet, s * period, period, wave_m * wet);
 }
 
 // How much foam the surf holds at a point the swell's crests last passed
@@ -187,6 +191,12 @@ fn original_ripples(uv: vec2<f32>, normal: vec3<f32>, dp1: vec3<f32>, dp2: vec3<
 // map; where the mesh has none (Lehon's painted sea, the shore strips), the
 // liquid's cube map's mean colour; else a sky from the fog's colour.
 fn water_sky(dir: vec3<f32>, lod: f32, liquid: WaterLiquid) -> vec3<f32> {
+    // A liquid that names its sky's colour reflects that, brightening toward
+    // the horizon as a hazy sky does, in place of its cube map.
+    if liquid.look.w > 0.5 {
+        let up = pow(clamp(dir.y, 0.0, 1.0), 0.6);
+        return liquid.sky.rgb * mix(1.15, 0.8, up);
+    }
     if (params.flags & ENVMAP) != 0u {
         let lookup = vec3<f32>(dir.x, -dir.z, dir.y);
         return decode_22(textureSampleLevel(envmap_texture, envmap_sampler, lookup, lod).rgb);
@@ -251,8 +261,15 @@ fn sea_surface(
         let amount = water_params.shore_b.x;
         // The roller is white only on its lace, and what it leaves behind
         // is thin lace that fades.
-        foam = max(foam, surf.y * (0.25 + 0.65 * lace * clumps) * amount);
-        foam = max(foam, surf.x * lace * (0.3 + 0.4 * clumps) * amount * 0.6);
+        // The crests break in patches along the shore, about 13 m apart,
+        // with clear water between them, never as one unbroken line.
+        let patches = smoothstep(
+            0.35,
+            0.7,
+            textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, xz / 13.0 + vec2<f32>(t * 0.011, 0.37), 3.0).a,
+        );
+        foam = max(foam, surf.y * (0.25 + 0.65 * lace * clumps) * amount * patches);
+        foam = max(foam, surf.x * lace * (0.3 + 0.4 * clumps) * amount * 0.6 * (0.35 + 0.65 * patches));
         // Whitecaps where the waves are squeezed, by the wind's share.
         let wind = water_params.wind.x;
         let coverage = 3.84e-6 * pow(max(wind, 0.0), 3.41) * water_params.wind.w;
