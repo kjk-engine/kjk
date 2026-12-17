@@ -168,6 +168,14 @@ pub(crate) struct DetailBakeArgs {
     /// little sky takes only that sky and the light that bounces in
     #[arg(long)]
     pub(crate) open_sky: bool,
+    /// The rooms that are the area's sky, by their model's name, with
+    /// commas or spaces between. They are not baked and block no ray
+    #[arg(long)]
+    pub(crate) sky_rooms: Option<String>,
+    /// With --sun, how many times the sun's and the sky's light
+    /// bounces (3 when left out)
+    #[arg(long)]
+    pub(crate) sky_bounces: Option<usize>,
     /// Bake nothing. Print the fingerprint of each of the module's
     /// areas in the game files as they are now: the format, and the
     /// digests of the rooms and of the placeables. The game compares it
@@ -214,6 +222,8 @@ pub(crate) fn detail_bake(
         ambient_floor,
         sky_horizon,
         open_sky,
+        sky_rooms,
+        sky_bounces,
         fingerprint,
         stamp,
         out,
@@ -285,6 +295,12 @@ pub(crate) fn detail_bake(
         placeable_light,
         ambient_floor,
         open_sky,
+        sky_rooms: (sky_rooms.iter())
+            .flat_map(|names| names.split(|c: char| c == ',' || c.is_whitespace()))
+            .filter(|name| !name.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect(),
+        sky_bounces,
     };
     detail_bake::run(
         &discover(),
