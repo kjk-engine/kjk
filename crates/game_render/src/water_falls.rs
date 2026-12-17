@@ -53,6 +53,10 @@ pub struct FallLook {
     /// its own over its texture's mean, so a dark texture foams as much as a
     /// bright one. 0 takes the texture as it is.
     pub foam_brightness: f32,
+    /// How much of a sheet's texture shows as clear tinted water where it
+    /// has no foam, as a share of the texture's own opacity. At 0 those
+    /// parts of the outer layers are fully clear.
+    pub sheet_body: f32,
     /// How glossy the water is, from 0 (matte) to 1.
     pub gloss: f32,
     /// The boiling foam round each foot: its reach (metres), its strength,
@@ -147,6 +151,7 @@ impl Default for FallLook {
             core_colour: Vec3::new(0.035, 0.075, 0.07),
             core_opacity: 0.6,
             foam_brightness: 0.0,
+            sheet_body: 0.0,
             foam_gain: 1.0,
             gloss: 0.6,
             foot_foam_m: 4.0,
@@ -214,6 +219,7 @@ impl FallLook {
         n("core_opacity", &mut self.core_opacity);
         n("foam_gain", &mut self.foam_gain);
         n("foam_brightness", &mut self.foam_brightness);
+        n("sheet_body", &mut self.sheet_body);
         n("gloss", &mut self.gloss);
         n("foot_foam_m", &mut self.foot_foam_m);
         n("foot_foam", &mut self.foot_foam);
@@ -554,7 +560,7 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
         look.foam_gain,
         look.gloss,
     );
-    list.core = look.core_colour.extend(1.0);
+    list.core = look.core_colour.extend(look.sheet_body);
     list.feet = Vec4::new(look.foot_foam_m, look.foot_foam, look.boil_m, 0.0);
     list.rings = Vec4::new(
         look.ring_speed,

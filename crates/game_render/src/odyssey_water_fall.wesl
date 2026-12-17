@@ -40,7 +40,8 @@ struct FallList {
     sheet: vec4<f32>,
     // x refraction, y core opacity, z foam gain, w gloss.
     body: vec4<f32>,
-    // rgb the core's colour (linear).
+    // rgb the core's colour (linear), w the share of the texture's opacity
+    // that shows as tinted water where the sheet has no foam.
     core: vec4<f32>,
     // x the foam's reach (m), y its strength, z the boil's cells (m).
     feet: vec4<f32>,
@@ -190,11 +191,11 @@ fn fall_sheet(
     var shape = smoothstep(0.0, torn * 0.6, cut);
     shape *= mix(smoothstep(0.25, 0.6, strand), 1.0, smoothstep(0.0, torn, cut));
     shape *= smoothstep(-0.2, 0.9, below + (strand - 0.5) * 0.8);
-    // The sheet fades out over its last 0.6 m above the water it lands in,
-    // where the foam on the pool takes over. A face of it that lies nearly
-    // flat, such as an apron on the pool, is no falling water.
-    shape *= smoothstep(0.0, 0.6, p.y - f.foot.w);
-    shape *= 1.0 - smoothstep(0.6, 0.85, abs(normal.y));
+    // The sheet fades out over its last 0.25 m above the water it lands in,
+    // where the foam on the pool takes over. A face of it that lies flat,
+    // such as an apron on the pool, is no falling water.
+    shape *= smoothstep(0.0, 0.25, p.y - f.foot.w);
+    shape *= 1.0 - smoothstep(0.88, 0.96, abs(normal.y));
 
     var lit_lin = lit;
     if !linear_output {
@@ -224,8 +225,12 @@ fn fall_sheet(
         spec += flash_col * foam * 0.35;
     }
 
-    var colour = foam_col + spec;
-    var alpha = clamp(foam * texel.a * 1.4, 0.0, 1.0) * shape;
+    // Where the sheet has little foam it shows as clear water tinted by the
+    // core's colour, as opaque as `core.w` times its texture.
+    let body = falls.core.w * texel.a * (1.0 - foam);
+    let foam_alpha = clamp(foam * texel.a * 1.4, 0.0, 1.0);
+    var colour = mix(falls.core.rgb * light_level + spec, foam_col + spec, foam_alpha / max(foam_alpha + body, 1e-4));
+    var alpha = clamp(foam_alpha + body, 0.0, 1.0) * shape;
     if is_core {
         // The clear core: what is behind, bent by the streaks and tinted by
         // the water, under the white water.
@@ -299,7 +304,7 @@ fn foam_pattern(q: vec2<f32>, t: f32, cell: f32, near: f32, dense: f32) -> vec2<
     let clump = smoothstep(0.3, 0.7, fall_fbm(carried / (cell * 5.0) + 2.0));
     // The dense white water keeps the web's bubbles and the churn's swirls
     // in it, so it never fills in to a plain sheet of white.
-    let filled = saturate(dense * (0.42 + 0.33 * churn) + web.x * 0.55 + fine.x * 0.3 * near);
+    let filled = saturate(dense * (0.2 + 0.45 * churn) + web.x * 0.6 + fine.x * 0.3 * near);
     let lace = (web.x * smoothstep(0.35, 0.7, churn + web.y * 0.3) * 0.85 + fine.x * 0.25) * mix(0.25, 1.0, clump);
     return vec2<f32>(filled, lace);
 }
@@ -333,9 +338,10 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         // pattern would tear into rays where the way out turns, round the
         // ends of the landing line.
         let near = exp(-(r * r) / (reach * reach));
-        // The dense water's edge wanders, so it is no straight bar along
-        // the landing line.
-        let ragged = r + (fall_fbm(p.xz * 0.9 + vec2<f32>(t * 0.1, 1.7)) - 0.5) * reach * 0.5;
+        // The dense water's edge wanders by up to 1.35 m, at two scales, so
+        // it is no straight bar along the landing line.
+        let ragged = r + (fall_fbm(p.xz * 0.45 + vec2<f32>(t * 0.08, 1.7)) - 0.5) * 2.0
+            + (fall_fbm(p.xz * 1.7 + vec2<f32>(-t * 0.15, 5.3)) - 0.5) * 0.7;
         let dense = 1.0 - smoothstep(0.3, 1.0, max(ragged, 0.0) / max(reach * 0.4, 0.1));
         var filled = 0.0;
         var lace = 0.0;
@@ -367,7 +373,10 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         let fade = exp(-r / max(falls.rings.z, 0.1)) * smoothstep(1.0, 3.5, r) * patches;
         slope += way * cos(phase) * falls.rings.w * fade;
         // Broken threads of foam ride the strongest crests.
-        let crest = pow(max(sin(phase), 0.0), 6.0) * fade * smoothstep(0.5, 2.0, r);
+        // They stay within the foam's reach: further out, seen from low
+        // over the water, each thread stretches into a long bright bar.
+        let crest = pow(max(sin(phase), 0.0), 10.0) * fade * smoothstep(0.5, 2.0, r)
+            * (1.0 - smoothstep(reach * 0.6, reach * 1.2, r));
         let threads = smoothstep(0.45, 0.75, fall_fbm(p.xz * 1.1 + vec2<f32>(-t * 0.1, t * 0.07)));
         foam = max(foam, crest * threads * saturate(falls.rings.w) * 0.5);
     }
