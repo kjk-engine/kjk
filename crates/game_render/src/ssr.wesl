@@ -23,7 +23,9 @@ struct SsrParams {
     // reflections under `RAIN_RINGS`.
     wave_time: vec4<f32>,
     // x: the share of the area's surroundings a missed reflection takes
-    // (`surroundings.rs`). yzw: unused.
+    // (`surroundings.rs`). y: 1 when the water system draws the area's sea,
+    // which then writes its own normal from the live waves where the
+    // shaded normals are (`kjk_game::water_field::WaterLive`). zw: unused.
     surroundings: vec4<f32>,
     // xyz: where the surroundings were shot, w: the radius of the sphere a
     // missed reflection is read on (0 for infinitely far).
@@ -590,14 +592,17 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     // it with, and the prepass only where none was written. Water is told
     // apart by its tag and its prepass normal.
     let maybe_water = r_bin == 0u && s_bin == 15u;
+    let live_water = maybe_water && ssr.surroundings.y > 0.5;
     var shaded = vec2<f32>(4.0);
-    if !maybe_water {
+    if !maybe_water || live_water {
         shaded = textureLoad(detail_normal_tex, pixel_i, 0i).rg;
     }
     var surf_n = vec3<f32>(0.0, 1.0, 0.0);
     var is_water_ssr = false;
     if detail_normal_written(shaded) {
         surf_n = decode_detail_normal(shaded);
+        // The water system's sea wrote the normal of its live waves.
+        is_water_ssr = live_water && surf_n.y > 0.5;
     } else {
         let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
         let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
@@ -617,7 +622,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let view_vec = view.world_position - world_pos;
     let cam_dist = length(view_vec);
     let view_dir = view_vec / max(cam_dist, 1e-4);
-    if is_water_ssr {
+    if is_water_ssr && !live_water {
         if cam_dist > 145.0 {
             if half_mode {
                 return vec4<f32>(0.0);
