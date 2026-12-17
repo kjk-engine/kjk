@@ -147,8 +147,8 @@ const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
 /// motion vectors, then the mesh's shape.
 const WARMUP_KIND: &str = "grass";
 
-/// Both of the grass's pipelines warmed for a patch's mesh.
-const WARMUP_PAIRS: &[&str] = &["grass 0", "grass 1"];
+/// All four grass pipelines warmed for a patch's mesh: `(motion, vertex_lit)`.
+const WARMUP_PAIRS: &[&str] = &["grass 0 0", "grass 1 0", "grass 0 1", "grass 1 1"];
 
 /// The lightning's flash (`weather::Flash`) into the grass's few
 /// materials, when it changes, as the weather puts it into the area's
@@ -176,32 +176,38 @@ fn count(grass: Res<Assets<GrassMaterial>>, facts: Option<ResMut<DumpFacts>>) {
     }
 }
 
-/// The material of a warm-up's stand-in for the pair `grass <motion>`: one
-/// for each value of `motion`, made once.
+/// The material of a warm-up's stand-in for the pair `grass <motion> <vertex_lit>`
+/// (or legacy `grass <motion>`): one for each combination, made once.
 fn stand_in(words: &[&str], entity: Entity, world: &mut World) {
-    let motion = match words {
-        ["0"] => false,
-        ["1"] => true,
+    let (motion, vertex_lit) = match words {
+        ["0"] | ["0", "0"] => (false, false),
+        ["1"] | ["1", "0"] => (true, false),
+        ["0", "1"] => (false, true),
+        ["1", "1"] => (true, true),
         _ => return,
     };
+    let idx = usize::from(motion) + usize::from(vertex_lit) * 2;
     let material = {
         let made = world.get_resource_or_init::<StandInMaterials>();
-        made.0[usize::from(motion)].clone()
+        made.0[idx].clone()
     };
     let material = match material {
         Some(material) => material,
         None => {
+            let mut params = GrassParams::default();
+            if vertex_lit {
+                params.shape.w = VERTEX_LIT as f32;
+            }
             let material = world
                 .resource_mut::<Assets<GrassMaterial>>()
                 .add(GrassMaterial {
-                    params: GrassParams::default(),
+                    params,
                     art: None,
                     lightmap: None,
                     clock: CLOCK,
                     motion,
                 });
-            world.resource_mut::<StandInMaterials>().0[usize::from(motion)] =
-                Some(material.clone());
+            world.resource_mut::<StandInMaterials>().0[idx] = Some(material.clone());
             material
         }
     };
@@ -210,10 +216,9 @@ fn stand_in(words: &[&str], entity: Entity, world: &mut World) {
     }
 }
 
-/// The warm-up's stand-ins' materials, without and with the motion
-/// vectors.
+/// The warm-up's stand-ins' materials, across `(motion, vertex_lit)`.
 #[derive(Resource, Default)]
-struct StandInMaterials([Option<Handle<GrassMaterial>>; 2]);
+struct StandInMaterials([Option<Handle<GrassMaterial>>; 4]);
 
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
@@ -221,7 +226,7 @@ impl Plugin for GrassPlugin {
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(&CLOCK, kjk_game::shader_data::buffer_of(&Vec4::ZERO));
-        game_render::warmup::register_stand_ins(app, WARMUP_KIND, 1, stand_in);
+        game_render::warmup::register_stand_ins(app, WARMUP_KIND, 2, stand_in);
         game_render::extract_gates::gate_material::<GrassMaterial>(app);
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
             .add_systems(

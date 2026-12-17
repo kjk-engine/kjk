@@ -130,6 +130,11 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      dual-frame presentation (non-sRGB view alias, `COPY_DST` when supported,
      at least 2 frames of swapchain latency, banning `PresentMode::Mailbox`), and
      drain presentation threads cleanly across resizes and surface rebuilds.
+   - Adds `WindowPresenter::owns_swapchain` and passes the device, surface, and
+     configuration to `on_surface_configured`. When the presenter owns the
+     primary swapchain on Vulkan, `create_surfaces` unconfigures wgpu's native
+     swapchain and leaves swapchain ownership to the presenter's dedicated
+     present queue.
    - Keeps Wayland's `needs_initial_present` commit and `Screenshot` captures
      working, and leaves Bevy's normal direct swapchain path untouched when no
      presenter is active.
@@ -325,6 +330,13 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    members. The entries of resources that are not members keep the value
    that `set_size` gives new entries, as before, so trackers behave as new
    ones.
+5. `src/command/ray_tracing.rs`: implements in-place BLAS refit for
+   `AccelerationStructureUpdateMode::PreferUpdate` when the BLAS carries
+   `ALLOW_UPDATE` and has already been built (`built_index` is set). The scratch
+   allocation reserves `max(build_scratch_size, update_scratch_size)`, `map_blas`
+   passes `AccelerationStructureBuildMode::Update` with
+   `source_acceleration_structure: Some(raw)`, and the pre-build barrier covers
+   prior `BUILD_OUTPUT` and `SHADER_INPUT` accesses.
 
 The first change can be removed once upstream `wgpu-core` deduplicates
 repeated `AsAction::UseTlas` tracking within a command encoder. The second
@@ -333,7 +345,8 @@ transit command buffers on Metal. The third has no upstream equivalent. It
 must be carried again with every wgpu upgrade for as long as kjk keeps its
 perf server.
 The fourth can be removed once upstream `wgpu-core` stops allocating and
-walking a full tracker for every command buffer.
+walking a full tracker for every command buffer. The fifth can be removed once
+upstream `wgpu-core` implements `PreferUpdate` in `map_blas`.
 
 ## wgpu-hal 30.0.1
 
@@ -341,17 +354,27 @@ The copy is `wgpu-hal` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
 `LICENSE.APACHE` and `LICENSE.MIT` from upstream). Its `[[example]]`
 sections are removed from `Cargo.toml`, because the examples are not copied.
 
-1. `src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`: a Vulkan surface
-   can ask for NVIDIA's low latency mode. `Surface::set_latency_mode(true)`
-   makes every later swapchain of that surface carry a
-   `VkSwapchainLatencyCreateInfoNV` with `latencyModeEnable` set. The
-   `VK_NV_low_latency2` extension needs this at swapchain creation, and
-   upstream wgpu-hal offers no way to add it. kjk calls the function only
-   when the device has the extension. A surface made through DXGI returns
-   `false` and is not changed.
+1. `src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`:
+   - `Surface::set_latency_mode(true)` makes every later swapchain of that
+     surface carry a `VkSwapchainLatencyCreateInfoNV` with `latencyModeEnable`
+     set. The `VK_NV_low_latency2` extension needs this at swapchain creation,
+     and upstream wgpu-hal offers no way to add it. kjk calls the function only
+     when the device has the extension. A surface made through DXGI returns
+     `false` and is not changed.
+   - `Surface::set_next_present_id(u64)` chains a `VkPresentIdKHR` onto the
+     next `vkQueuePresentKHR` on native Vulkan swapchains, and
+     `set_next_submission_present_id(Option<u64>)` chains a
+     `VkLatencySubmissionPresentIdNV` onto the next `vkQueueSubmit` on the
+     calling thread. Together they bind NVIDIA low-latency markers to the
+     matching GPU submission and present call.
+   - `Surface::raw_native_surface()` exposes the raw `VkSurfaceKHR`, and
+     `Surface::unconfigure_native(&Device)` tears down wgpu's native swapchain
+     when kjk's dedicated present queue takes direct ownership of the surface's
+     swapchain for Frame Generation.
 
-The change can be removed once upstream `wgpu-hal` lets an application
-extend the swapchain's create info.
+The changes can be removed once upstream `wgpu-hal` lets an application extend
+swapchain creation, queue submits, and presents, or exposes dedicated present
+queue ownership.
 
 kjk also works around a fault of `wgpu-hal` 30, which kjk does not change.
 Its Metal backend hands a merged acceleration structure's transform buffer
