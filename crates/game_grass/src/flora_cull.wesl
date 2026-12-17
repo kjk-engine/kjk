@@ -3,17 +3,28 @@
 // it, the scene camera and each of the sun's shadow cascades. A plant is
 // kept when its patch is shown, its 16 m square's box is in the view, it is
 // nearer the camera than the distance where it has faded out, and its
-// sphere is in the view. A kept plant goes into the list of its shape, or
+// sphere is in the view. A cascade also leaves out a plant whose shadow is
+// not drawn, past the distance where it has half faded, and one whose
+// shadow cannot fall where a pixel reads that cascade. A kept plant goes into the list of its shape, or
 // into its patch's list of far flat cards when its kind turns flat at its
 // distance (`grass.wesl`'s `KIND_FLAT_FAR`). Each list is drawn by one
 // indirect draw, whose plant count this pass writes.
 
 // One view: its frustum's six planes (a point p is inside a plane when
 // dot(xyz, p) + w > 0), and the place the plants' distance is judged from,
-// with w 1 for a shadow cascade.
+// with w 1 for a shadow cascade. A cascade's shadow is read only by the
+// pixels whose depth from the scene camera lies in its band: `depth.xyz`
+// is the camera's forward way and `depth.w` its depth at the origin, so a
+// point p lies at depth dot(depth.xyz, p) - depth.w; `band` x and y are
+// the band's nearest and farthest depths, z how much a shadow's depth
+// changes for each metre it falls along the sun's way, and w how far
+// below a plant (metres) its shadow can fall, 0 when every depth reads
+// the view.
 struct View {
     planes: array<vec4<f32>, 6>,
     eye: vec4<f32>,
+    depth: vec4<f32>,
+    band: vec4<f32>,
 }
 
 struct Frame {
@@ -44,12 +55,15 @@ struct Square {
 // card (0: never), and `lists` its full list and its far list within its
 // patch's lists (the far list in the high 16 bits, 0xffff for none). The
 // lists are read as an integer, since their bits can make a float's NaN.
+// `shadow.x` is the distance² from which its shadow is not drawn, because
+// its fade there is one half or less (`grass.wesl`'s `kept`).
 struct Plant {
     base: vec4<f32>,
     lift: f32,
     radius: f32,
     flat2: f32,
     lists: u32,
+    shadow: vec4<f32>,
 }
 
 // `wgpu::util::DrawIndexedIndirectArgs`, its plant count written here. A
@@ -87,6 +101,18 @@ fn in_view(view: View, middle: vec3<f32>, reach: vec3<f32>) -> bool {
         }
     }
     return true;
+}
+
+// Whether a cascade's shadow of something whose depths reach from `low`
+// to `high`, and whose top stands `tall` metres above its lowest point, can
+// be read: its shadow, which falls along the sun's way to `band.w` below
+// it, reaches a depth of the view's band.
+fn shadow_read(view: View, low: f32, high: f32, tall: f32) -> bool {
+    if view.band.w <= 0.0 {
+        return true;
+    }
+    let moved = view.band.z * (tall + view.band.w);
+    return high + max(moved, 0.0) >= view.band.x && low + min(moved, 0.0) < view.band.y;
 }
 
 fn in_view_sphere(view: View, middle: vec3<f32>, radius: f32) -> bool {
@@ -130,6 +156,12 @@ fn cull(
             return;
         }
     }
+    let depth = dot(view.depth.xyz, middle) - view.depth.w;
+    let deep = dot(abs(view.depth.xyz), reach);
+    if !shadow_read(view, depth - deep, depth + deep, 2.0 * reach.y) {
+        return;
+    }
+    let shadow = view.eye.w > 0.5;
     let patch_first = square.patch_first;
     let lists = frame.counts.x;
     let region = frame.counts.y;
@@ -139,11 +171,15 @@ fn cull(
         let base = (m * vec4<f32>(plant.base.xyz, 1.0)).xyz;
         let to_eye = view.eye.xyz - base;
         let distance2 = dot(to_eye, to_eye);
-        if !flat && distance2 >= plant.base.w {
+        if !flat && (distance2 >= plant.base.w || (shadow && distance2 >= plant.shadow.x)) {
             continue;
         }
         let centre = (m * vec4<f32>(plant.base.xyz + vec3<f32>(0.0, 0.0, plant.lift), 1.0)).xyz;
         if !in_view_sphere(view, centre, plant.radius) {
+            continue;
+        }
+        let plant_depth = dot(view.depth.xyz, centre) - view.depth.w;
+        if !shadow_read(view, plant_depth - plant.radius, plant_depth + plant.radius, plant.lift + plant.radius) {
             continue;
         }
         let bits = plant.lists;

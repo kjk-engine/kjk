@@ -48,7 +48,7 @@ use bevy::pbr::{
     LightEntity, MainPassAlphaMaskDrawFunction, MeshMaterial3d, PreparedMaterial,
     PrepassAlphaMaskDrawFunction, SetMaterialBindGroup, SetMeshBindGroup, SetMeshViewBindGroup,
     SetMeshViewBindingArrayBindGroup, SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup,
-    Shadow, ShadowsDrawFunction, ViewLightEntities,
+    ExtractedDirectionalLight, Shadow, ShadowsDrawFunction, ViewLightEntities,
 };
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -98,8 +98,19 @@ pub(crate) const ARGS_BYTES: u64 = 20;
 /// A list's `first` when it is drawn without an index.
 const NO_INDEX: u32 = u32::MAX;
 
-/// The bytes of one `View` (`flora_cull.wesl`): six planes and the eye.
-const VIEW_BYTES: usize = 7 * 16;
+/// The bytes of one `View` (`flora_cull.wesl`): six planes, the eye, the
+/// camera's depth and a cascade's band of depths.
+const VIEW_BYTES: usize = 9 * 16;
+/// A plant's shadow is drawn while its fade (`grass.wesl`'s `fade_at`)
+/// is above one half (`kept`). The cull keeps it to a fade a little
+/// below, so no plant whose shadow is drawn is left out.
+const SHADOW_FADE_KEPT: f32 = 0.499;
+/// A plant's shadow may fall on ground at most this many metres below its
+/// point, for the cull's test of where the shadow can be seen.
+const SHADOW_DROP_M: f32 = 8.0;
+/// Below this height of the sun over the horizon (the sine of its angle)
+/// a shadow is taken to reach anywhere.
+const SHADOW_LOWEST_SUN: f32 = 0.05;
 /// The bytes of `Frame` (`flora_cull.wesl`): the transform, the counts and
 /// `MOST_VIEWS` views.
 const FRAME_BYTES: usize = 64 + 16 + MOST_VIEWS * VIEW_BYTES;
@@ -108,7 +119,7 @@ const FRAME_BYTES: usize = 64 + 16 + MOST_VIEWS * VIEW_BYTES;
 /// tuft list, which is sorted by 16 m square (`order`).
 pub struct CullBlock {
     /// Per plant, as `flora_cull.wesl`'s `Plant`.
-    plants: Vec<[f32; 8]>,
+    plants: Vec<[f32; 12]>,
     squares: Vec<Square>,
     lists: Vec<List>,
     /// The longest shape's vertices, which every shape was padded to
@@ -241,6 +252,11 @@ impl CullBlock {
             };
             let lists = shape as u32 | (far << 16);
             let [x, y, z] = tuft.position;
+            let shadow2 = if cull.far2 > cull.near2 {
+                cull.near2 + (cull.far2 - cull.near2) * (1.0 - SHADOW_FADE_KEPT)
+            } else {
+                cull.far2
+            };
             plants.push([
                 x,
                 y,
@@ -250,6 +266,10 @@ impl CullBlock {
                 radius,
                 cull.flat2,
                 f32::from_bits(lists),
+                shadow2,
+                0.0,
+                0.0,
+                0.0,
             ]);
         }
         let longest = shapes.vertices as u32;
@@ -704,9 +724,58 @@ fn clone_properties(
     }
 }
 
+/// Where a shadow cascade's shadow is seen (`flora_cull.wesl`'s `View`):
+/// the scene camera's forward way and its depth at the world's origin, the
+/// band of depths whose pixels read the cascade, and how much a shadow's
+/// depth changes per metre it falls (0 with `reach_all`, when the sun is
+/// so low that a shadow may reach anywhere).
+#[derive(Clone, Copy)]
+struct Band {
+    forward: Vec3,
+    origin_depth: f32,
+    near: f32,
+    far: f32,
+    per_metre: f32,
+    reach_all: bool,
+}
+
+/// The band of a cascade `index` of the light `light` for the scene camera
+/// at `world_from_view`. Bevy's shaders read cascade 0 for every pixel
+/// nearer than its far bound, and each later cascade from the overlap
+/// before its near neighbour's far bound to its own far bound
+/// (`fetch_directional_shadow`).
+fn band_of(
+    light: &ExtractedDirectionalLight,
+    index: usize,
+    world_from_view: &GlobalTransform,
+) -> Option<Band> {
+    let config = &light.cascade_shadow_config;
+    let far = *config.bounds.get(index)?;
+    let near = match index {
+        0 => f32::MIN,
+        _ => (1.0 - config.overlap_proportion) * config.bounds[index - 1],
+    };
+    let forward = world_from_view.forward().as_vec3();
+    // The light shines along its own forward way.
+    let shine = light.transform.forward().as_vec3();
+    let down = -shine.y;
+    Some(Band {
+        forward,
+        origin_depth: forward.dot(world_from_view.translation()),
+        near,
+        far,
+        per_metre: if down > SHADOW_LOWEST_SUN {
+            shine.dot(forward) / down
+        } else {
+            0.0
+        },
+        reach_all: down <= SHADOW_LOWEST_SUN,
+    })
+}
+
 /// A view's frustum planes and eye as `flora_cull.wesl`'s `View`, the eye's
-/// w 1 for a shadow cascade.
-fn view_bytes(frustum: &Frustum, eye: Vec3, shadow: bool, out: &mut Vec<u8>) {
+/// w 1 for a shadow cascade, and a cascade's `band`.
+fn view_bytes(frustum: &Frustum, eye: Vec3, shadow: bool, band: Option<Band>, out: &mut Vec<u8>) {
     for half in &frustum.half_spaces {
         let plane = half.normal_d();
         let d = if plane.w.is_finite() {
@@ -719,6 +788,17 @@ fn view_bytes(frustum: &Frustum, eye: Vec3, shadow: bool, out: &mut Vec<u8>) {
         }
     }
     for value in [eye.x, eye.y, eye.z, if shadow { 1.0 } else { 0.0 }] {
+        out.extend(value.to_le_bytes());
+    }
+    // No band: every depth reads the view.
+    let band = band.filter(|band| !band.reach_all);
+    let (forward, depth) = band.map_or((Vec3::ZERO, 0.0), |b| (b.forward, b.origin_depth));
+    let (near, far, per_metre, on) =
+        band.map_or((0.0, 0.0, 0.0, 0.0), |b| (b.near.max(-FAR_PLANE), b.far, b.per_metre, 1.0));
+    for value in [forward.x, forward.y, forward.z, depth] {
+        out.extend(value.to_le_bytes());
+    }
+    for value in [near, far, per_metre, SHADOW_DROP_M * on] {
         out.extend(value.to_le_bytes());
     }
 }
@@ -736,6 +816,7 @@ fn prepare(
     views: Query<(&ExtractedView, &Frustum)>,
     lights: Query<&ViewLightEntities>,
     light_kinds: Query<&LightEntity>,
+    suns: Query<&ExtractedDirectionalLight>,
 ) {
     let Some(pipeline) = pipeline else { return };
     let gpu = &mut *gpu;
@@ -758,19 +839,26 @@ fn prepare(
             frustum,
             view.world_from_view.translation(),
             false,
+            None,
             &mut bytes,
         );
+        let world_from_view = view.world_from_view;
         placed.push((camera, bytes, "camera"));
         let Ok(cascades) = lights.get(camera) else {
             continue;
         };
         for &cascade in &cascades.lights {
-            if !matches!(
-                light_kinds.get(cascade),
-                Ok(LightEntity::Directional { .. })
-            ) {
+            let Ok(&LightEntity::Directional {
+                light_entity,
+                cascade_index,
+            }) = light_kinds.get(cascade)
+            else {
                 continue;
-            }
+            };
+            let band = suns
+                .get(light_entity)
+                .ok()
+                .and_then(|light| band_of(light, cascade_index, &world_from_view));
             let Ok((view, frustum)) = views.get(cascade) else {
                 continue;
             };
@@ -781,7 +869,7 @@ fn prepare(
                 .eye
                 .unwrap_or_else(|| view.world_from_view.translation());
             let mut bytes = Vec::with_capacity(VIEW_BYTES);
-            view_bytes(frustum, eye, true, &mut bytes);
+            view_bytes(frustum, eye, true, band, &mut bytes);
             placed.push((cascade, bytes, "cascade"));
         }
     }

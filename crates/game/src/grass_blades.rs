@@ -320,6 +320,9 @@ pub struct KindCull {
     pub lies: bool,
     /// Gone from this distance² from the camera.
     pub far2: f32,
+    /// Whole to this distance² from the camera, fading out from there to
+    /// `far2`.
+    pub near2: f32,
     /// One flat card from this distance² from the camera, 0 when the kind
     /// never turns flat.
     pub flat2: f32,
@@ -1942,6 +1945,7 @@ impl Shapes {
             mesh: (k.flags & KIND_MESH) != 0,
             lies: (k.flags & KIND_LIE) != 0,
             far2: k.far_m * k.far_m,
+            near2: k.near_m * k.near_m,
             flat2: if flat { k.flat_m * k.flat_m } else { 0.0 },
             turns: if fronds {
                 (sway.bend.abs() * 1.2
