@@ -2,8 +2,14 @@
 // quad of the mesh is one particle, numbered in its vertices' z. The vertex
 // shader works out where the particle is in its life from its number and
 // the clock, places and lights it. The fragment shader draws a soft puff of
-// mist or a stretched drop of spray, faded where it meets the scene behind
-// it, and blends it over the scene with premultiplied alpha.
+// mist, a stretched drop of spray or a billow of white water, faded where
+// it meets the scene behind it, and blends it over the scene with
+// premultiplied alpha.
+//
+// A billow of white water (`CHURN`) is no soft puff. It is nearly opaque,
+// with a crisp edge broken into lumps, shaded like a heap of foam lit from
+// above, and its edge eats into it as it ages, so it breaks apart rather
+// than fading like steam.
 
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
@@ -28,7 +34,8 @@ struct Emitter {
     // starts, z the forward scattering, w a number that makes this emitter's
     // particles differ from another's.
     look: vec4<f32>,
-    // x the share of its colour a particle shows whatever the light.
+    // x the share of its colour a particle shows whatever the light, y a
+    // drop's streak time in seconds (0 for `STREAK_S`).
     extra: vec4<f32>,
 }
 
@@ -59,6 +66,7 @@ struct Frame {
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<storage, read> air_params: air_light::AirLightParams;
 
 const SPRAY: f32 = 1.0;
+const CHURN: f32 = 2.0;
 // How long a drop's streak lasts on the screen, in seconds.
 const STREAK_S: f32 = 0.025;
 // The narrowest a drop is drawn, in pixels.
@@ -70,7 +78,8 @@ struct Vertex {
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
-    // xy the place on the quad (-1 to 1), z the particle's turn, w a seed.
+    // xy the place on the quad (-1 to 1), z the share of its life it has
+    // lived, w a seed.
     @location(0) at: vec4<f32>,
     // rgb the particle's light, a its opacity now.
     @location(1) light: vec4<f32>,
@@ -192,7 +201,8 @@ fn vertex(vertex: Vertex) -> Out {
     var opacity = emitter.colour.w * fade;
     var world = at;
     var shade = 1.0;
-    if emitter.to_kind.w > 0.5 * SPRAY {
+    let kind = emitter.to_kind.w;
+    if kind > 0.5 * SPRAY && kind < 1.5 {
         // A drop: stretched along the way it flies in the streak's time.
         let v = velocity_at(v0, age, drag, gravity, wind);
         let speed = length(v);
@@ -203,7 +213,8 @@ fn vertex(vertex: Vertex) -> Out {
         }
         side = normalize(side);
         let width = max(size, MIN_PIXELS * pixel);
-        let streak = max(speed * STREAK_S, width * 2.0);
+        let streak_s = select(STREAK_S, emitter.extra.y, emitter.extra.y > 0.0);
+        let streak = max(speed * streak_s, width * 2.0);
         // A drop drawn wider or longer than it is spreads its light thinner.
         opacity *= min(size / width, 1.0) * sqrt(min(size * 2.0 / streak, 1.0));
         // Drops differ: some catch the light, some are barely there.
@@ -220,7 +231,10 @@ fn vertex(vertex: Vertex) -> Out {
         let q = vec2<f32>(c * corner.x - s * corner.y, s * corner.x + c * corner.y) * 0.5 * size;
         world = at + right * q.x + up * q.y;
         // The sky lights a puff's top, and the puff shades its own underside.
-        shade = mix(0.72, 1.12, saturate(0.5 + (world.y - at.y) / max(size, 1e-3)));
+        // A billow of white water is a heap of foam, darker under its own
+        // weight.
+        let lit_top = saturate(0.5 + (world.y - at.y) / max(size, 1e-3));
+        shade = select(mix(0.72, 1.12, lit_top), mix(0.55, 1.2, lit_top), kind > 1.5);
         // A puff by the lens fades, so the camera never stands inside a wall of it.
         opacity *= smoothstep(0.3 * size, 1.2 * size, distance);
         out.depth = vec3<f32>(centre.w, size, 0.0);
@@ -235,7 +249,7 @@ fn vertex(vertex: Vertex) -> Out {
     out.depth.z = fog;
     out.clip = position_world_to_clip(world);
     out.cloud = world - (emitter.velocity_life.xyz * 0.6 + frame.wind.xyz * emitter.motion.y) * frame.clock.x;
-    out.at = vec4<f32>(corner, r2.z * 6.2831853, r.w * 37.0 + f32(id % 97u));
+    out.at = vec4<f32>(corner, share, r.w * 37.0 + f32(id % 97u));
     out.light = vec4<f32>(particle_light(at, to_eye) * shade, opacity);
     return out;
 }
@@ -291,7 +305,28 @@ fn soft(clip: vec4<f32>, front: f32, thick: f32) -> f32 {
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
     var shape = 0.0;
-    if emitter.to_kind.w > 0.5 * SPRAY {
+    var shade = 1.0;
+    let kind = emitter.to_kind.w;
+    if kind > 1.5 {
+        // A billow of white water: a lumpy edge, crisp to a few hundredths
+        // of its size, broken at three scales so it reads as froth and not
+        // as one rounded cloud. As it ages its edge and holes in it eat
+        // inward, so it breaks apart into bits.
+        let r2 = dot(in.at.xy, in.at.xy);
+        let seed = vec2<f32>(in.at.w, in.at.w * 0.37);
+        let lumps = value_noise(in.at.xy * 2.1 + seed) * 0.5
+            + value_noise(in.at.xy * 4.7 + seed * 1.7) * 0.3
+            + value_noise(in.at.xy * 10.3 + seed * 2.9) * 0.2;
+        let age = in.at.z;
+        let eaten = 0.15 + 0.6 * age * age;
+        let edge = 1.0 - r2 - (lumps - 0.5) * 1.3 - eaten;
+        let holes = value_noise(in.at.xy * 6.3 + seed * 3.1 + vec2<f32>(age * 1.7, 0.0));
+        shape = smoothstep(0.0, 0.05, edge) * smoothstep(0.0, 0.06, holes - mix(0.05, 0.55, age));
+        // A heap of foam: brighter toward its top, darker under its own
+        // weight, with darker gaps between its bubbles.
+        let cells = value_noise(in.at.xy * 9.0 + seed * 2.3);
+        shade = mix(0.65, 1.08, saturate(0.5 + in.at.y * 0.55)) * mix(0.78, 1.05, smoothstep(0.25, 0.6, cells));
+    } else if kind > 0.5 * SPRAY {
         let across = exp(-in.at.x * in.at.x * 2.5);
         let along = 1.0 - smoothstep(0.4, 1.0, abs(in.at.y));
         shape = across * along;
@@ -303,13 +338,13 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     }
     var front = in.depth.x;
     var thick = 0.35 * in.depth.y;
-    if emitter.to_kind.w <= 0.5 * SPRAY {
+    if kind <= 0.5 * SPRAY || kind > 1.5 {
         // A puff is a ball of mist: its near side and its depth at this pixel.
         let ball = sqrt(saturate(1.0 - dot(in.at.xy, in.at.xy)));
         front = in.depth.x - 0.5 * in.depth.y * ball;
         thick = max(in.depth.y * ball, 0.35 * in.depth.y * 0.3);
     }
     let alpha = saturate(in.light.a * shape * soft(in.clip, front, thick));
-    let colour = mix(in.light.rgb, frame.fog_colour.rgb, in.depth.z);
+    let colour = mix(in.light.rgb * shade, frame.fog_colour.rgb, in.depth.z);
     return vec4<f32>(colour * alpha, alpha);
 }

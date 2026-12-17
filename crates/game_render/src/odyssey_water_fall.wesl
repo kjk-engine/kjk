@@ -4,18 +4,27 @@
 // (`FALL_SHEET`), and `odyssey_water.wesl`, which imports `foot_foam` for
 // the water the falls land in (`FALL_FEET`).
 //
-// A layer keeps its original texture, which the engine scrolls at the
-// original speed. Over it the sheet gets streaks that run down at the
-// speed of falling water, faster the lower they are, normals bent by those
-// streaks and rounded like a thick sheet, torn sides, and for the
-// innermost layer a clear core that bends the rock seen through it.
+// A layer keeps its original texture, but it runs down at the speed of
+// falling water (`fall_flow_uv`): slow at the lip and faster the lower it
+// is, as gravity pulls it, so the texture stretches into streaks as it
+// falls. Over it the sheet gets streaks that run at the same speed, normals
+// bent by those streaks and rounded like a thick sheet, torn sides, ropes
+// that tear apart in the outer layers, and for the innermost layer a clear
+// core that bends the rock seen through it.
+//
+// The sheet's mesh is split fine under Enhanced lighting, and its vertices
+// move (`fall_body.wesl`, `fall_bend`): the outer layers stand out from the
+// core more the lower they are, the crest bulges over the lip, and lumps of
+// water ride down with the flow. The water round a fall's foot heaves
+// (`foot_bend`) with domes that boil up and with rings that run outward.
 
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 @if(FALL_SHEET && VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 import kjk::tone::{decode_22};
-import kjk::odyssey_bindings::{LUMA, lights, params};
+import kjk::odyssey_bindings::{LUMA, base_sampler, base_texture, lights, params};
 import kjk::odyssey_brdf::{ggx_spec};
+@if(FALL_FEET) import kjk::odyssey_water_river::{river_now};
 
 const MAX_FALLS: u32 = 8u;
 
@@ -32,6 +41,11 @@ struct FallGpu {
     speeds: vec4<f32>,
     // What each layer's texture brightness is multiplied by for its foam.
     gains: vec4<f32>,
+    // Each layer's texture lengths (V) per metre down the sheet, signed by
+    // the way its scroll runs: V falls by this for each metre down.
+    flow: vec4<f32>,
+    // Each layer's speed at the lip (metres a second).
+    lips: vec4<f32>,
 }
 
 struct FallList {
@@ -47,6 +61,17 @@ struct FallList {
     feet: vec4<f32>,
     // x the rings' speed (m/s), y wavelength (m), z reach (m), w strength.
     rings: vec4<f32>,
+    // How the sheet's outer layers stand out from the core (metres): x at
+    // the lip, y at the foot. z how far its lumps move it (m), w their size.
+    bend: vec4<f32>,
+    // x how far the crest bulges over the lip (m), y the share of the outer
+    // layers' width that tears into ropes at the foot, z how much the
+    // texture's light and dark are stretched about its mean.
+    crest: vec4<f32>,
+    // The water round the foot: x how high its domes heave (m), y their
+    // reach from the landing line (m), z their size (m), w how high the
+    // rings lift it (m).
+    heave: vec4<f32>,
     falls: array<FallGpu, 8>,
 }
 
@@ -110,6 +135,116 @@ fn layers_of(f: FallGpu) -> u32 {
     return u32(f.speeds.x > 0.0) + u32(f.speeds.y > 0.0) + u32(f.speeds.z > 0.0) + u32(f.speeds.w > 0.0);
 }
 
+// A parcel of layer `layer`'s water that has fallen `below` metres from
+// the lip: x its speed (metres a second), y the seconds it took. It leaves
+// the lip at the layer's lip speed and speeds up as gravity pulls it.
+fn parcel(f: FallGpu, layer: u32, below: f32) -> vec2<f32> {
+    let v0 = max(f.lips[layer], 0.3);
+    let g = 9.81 * falls.sheet.z;
+    let speed = sqrt(v0 * v0 + 2.0 * g * max(below, 0.0));
+    return vec2<f32>(speed, select(below / v0, (speed - v0) / g, g > 1e-3));
+}
+
+// How long (seconds) one copy of a sheet's texture rides the flow before it
+// starts again (`fall_flow_texel`).
+const SHEET_RIDE_S: f32 = 0.8;
+
+// Layer `FALL_LAYER`'s texel at `p`, given its UV without the scroll
+// (`fixed`) and the texel the original's scroll gives (`scrolled`, kept on
+// no fall). The texture runs down at the speed a parcel of water has at
+// `p` (`parcel`): slow at the lip and faster the lower it is. A texture
+// moved at a speed that grows down the sheet would stretch into streaks,
+// and a streak that runs along its own length looks still. So, as a flow
+// map does, three copies of the texture each ride the local speed for
+// `SHEET_RIDE_S` and start again further along, a third of a ride apart,
+// and each fades in and out over its ride. Their blend is scaled about the
+// texture's mean so it keeps the original's contrast.
+fn fall_flow_texel(p: vec3<f32>, fixed: vec2<f32>, scrolled: vec4<f32>) -> vec4<f32> {
+    let index = fall_at(p);
+    if index >= MAX_FALLS {
+        return scrolled;
+    }
+    let f = falls.falls[min(index, MAX_FALLS - 1u)];
+    let layer = min(u32(constants::FALL_LAYER), 3u);
+    let per_m = f.flow[layer];
+    if per_m == 0.0 {
+        return scrolled;
+    }
+    let below = clamp(f.top.y - p.y, 0.0, max(f.top.w, 0.1) + 2.0);
+    let speed = parcel(f, layer, below).x;
+    let t = globals.time / SHEET_RIDE_S + f32(layer) * 0.17;
+    var sum = vec4<f32>(0.0);
+    var weights = vec3<f32>(0.0);
+    for (var k = 0u; k < 3u; k++) {
+        let cycle = t + f32(k) / 3.0;
+        let ride = fract(cycle);
+        let weight = 1.0 - abs(2.0 * ride - 1.0);
+        // Each new ride starts at another place along the flow. It keeps
+        // its place across, where a sheet's texture often fades out at its
+        // sides.
+        let jump = fract(0.61 * floor(cycle) + f32(k) * 0.29);
+        let uv = vec2<f32>(fixed.x, fixed.y + jump + per_m * speed * ride * SHEET_RIDE_S);
+        sum += textureSampleBias(base_texture, base_sampler, uv, view.mip_bias) * weight;
+        weights[k] = weight;
+    }
+    let total = max(weights.x + weights.y + weights.z, 1e-3);
+    let mean = textureSampleLevel(base_texture, base_sampler, fixed, 12.0);
+    let keep = total / max(sqrt(dot(weights, weights)), 0.3);
+    return clamp(mean + (sum / total - mean) * keep, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+// How far (metres) layer `layer` of fall `f` (number `index`) stands out
+// from where its mesh puts it at `p`.
+fn fall_push(f: FallGpu, index: u32, layer: u32, p: vec3<f32>) -> f32 {
+    let layers = max(layers_of(f), 1u);
+    let height = max(f.top.w, 0.1);
+    let below = clamp(f.top.y - p.y, 0.0, height + 2.0);
+    let share = clamp(below / height, 0.0, 1.0);
+    let across_m = dot(p - sheet_middle(f, p.y), f.across.xyz);
+    let side = clamp(across_m / max(f.across.w, 0.1), -1.0, 1.0);
+    let round = sqrt(saturate(1.0 - side * side));
+    // 1 for the outermost layer, 0 for the core.
+    let outer = f32(layers - 1u - min(layer, layers - 1u)) / f32(max(layers - 1u, 1u));
+    let v0 = max(f.lips[layer], 0.3);
+    let label = (parcel(f, layer, below).y - globals.time) * v0;
+    let seed = f32(index) * 31.1 + f32(layer) * 5.3;
+    // The sheet thickens as it falls: its outer layers stand out more.
+    let stand = mix(falls.bend.x, falls.bend.y, share) * outer * round;
+    // The crest bulges over the lip before it drops.
+    let crest = falls.crest.x * exp(-pow((below - 0.8) / 0.7, 2.0)) * round;
+    // Lumps of water ride down with the flow, stretched as it speeds up,
+    // and grow as the sheet breaks up lower down.
+    let size = max(falls.bend.w, 0.2);
+    let lumps = (fall_fbm(vec2<f32>(across_m / size + seed, label / (size * 1.8))) - 0.5) * 2.0
+        * falls.bend.z * mix(0.2, 1.0, share) * mix(0.5, 1.0, outer);
+    return stand + crest + lumps;
+}
+
+struct FallBend {
+    at: vec3<f32>,
+    normal: vec3<f32>,
+}
+
+// Where a vertex of layer `FALL_LAYER` at `p` with normal `n` (both in the
+// world) is drawn, and its normal there.
+fn fall_bend(p: vec3<f32>, n: vec3<f32>) -> FallBend {
+    let index = fall_at(p);
+    if index >= MAX_FALLS {
+        return FallBend(p, n);
+    }
+    let f = falls.falls[min(index, MAX_FALLS - 1u)];
+    let layer = min(u32(constants::FALL_LAYER), 3u);
+    let h = fall_push(f, index, layer, p);
+    let e = 0.25;
+    let to_foot = f.foot.xyz - f.top.xyz;
+    let down = select(vec3<f32>(0.0, -1.0, 0.0), normalize(to_foot), dot(to_foot, to_foot) > 0.01);
+    let h_across = fall_push(f, index, layer, p + f.across.xyz * e);
+    let h_down = fall_push(f, index, layer, p + down * e);
+    let facing = select(-1.0, 1.0, dot(n, f.out.xyz) >= 0.0);
+    let bent = normalize(n - facing * (f.across.xyz * ((h_across - h) / e) + down * ((h_down - h) / e)));
+    return FallBend(p + f.out.xyz * h, bent);
+}
+
 // A fall's layer: its colour (linear when `linear_output`) and alpha, from
 // its texel `texel`, the colour `lit` the main shader gave it, and its
 // normal. An alpha below 0 leaves the surface as the main shader drew it.
@@ -130,7 +265,7 @@ fn fall_sheet(
     let layer = min(u32(constants::FALL_LAYER), 3u);
     let layers = max(layers_of(f), 1u);
     let is_core = layer + 1u >= layers;
-    let v0 = max(f.speeds[layer], 0.3);
+    let v0 = max(f.lips[layer], 0.3);
     let height = max(f.top.w, 0.1);
     let below = clamp(f.top.y - p.y, 0.0, height + 2.0);
     let share = clamp(below / height, 0.0, 1.0);
@@ -141,9 +276,7 @@ fn fall_sheet(
     // speeding up as gravity pulls it. `label` names the parcel, so a
     // pattern drawn on it runs down the sheet and stretches as the water
     // speeds up.
-    let g = 9.81 * falls.sheet.z;
-    let speed = sqrt(v0 * v0 + 2.0 * g * below);
-    let fallen = select(below / v0, (speed - v0) / g, g > 1e-3);
+    let fallen = parcel(f, layer, below).y;
     let label = (fallen - globals.time) * v0;
     let width = max(falls.sheet.y, 0.02);
     let seed = f32(layer) * 13.7 + f32(index) * 31.1;
@@ -191,6 +324,13 @@ fn fall_sheet(
     var shape = smoothstep(0.0, torn * 0.6, cut);
     shape *= mix(smoothstep(0.25, 0.6, strand), 1.0, smoothstep(0.0, torn, cut));
     shape *= smoothstep(-0.2, 0.9, below + (strand - 0.5) * 0.8);
+    // The outer layers tear into ropes of water lower down, with gaps that
+    // show the core behind them.
+    if !is_core {
+        let rope = fall_fbm(vec2<f32>(across_m / 0.45 + seed * 3.0, label / 7.0));
+        let gaps = falls.crest.y * smoothstep(0.15, 0.9, share);
+        shape *= mix(1.0, smoothstep(0.32, 0.58, rope), gaps);
+    }
     // The sheet fades out over its last 0.25 m above the water it lands in,
     // where the foam on the pool takes over. A face of it that lies flat,
     // such as an apron on the pool, is no falling water.
@@ -204,7 +344,10 @@ fn fall_sheet(
     let texel_lin = decode_22(max(texel.rgb, vec3<f32>(0.02)));
     // The light that reaches the sheet, as its texture's colour lit.
     let light_level = dot(lit_lin, LUMA) / max(dot(texel_lin, LUMA), 0.02);
-    let foam_col = lit_lin * falls.body.z * mix(0.85, 1.15, n);
+    // The texture's own light and dark, stretched by `crest.z` about its
+    // mean, so the water's motion shows in moving clumps and gaps.
+    let contrast = clamp(1.0 + (lum - 0.45) / 0.45 * falls.crest.z, 0.45, 1.6);
+    let foam_col = lit_lin * falls.body.z * mix(0.85, 1.15, n) * contrast;
 
     // The sky's light on the glossy water, faint under Dxun's storm: the
     // area's fog colour stands in for the sky.
@@ -309,6 +452,61 @@ fn foam_pattern(q: vec2<f32>, t: f32, cell: f32, near: f32, dense: f32) -> vec2<
     return vec2<f32>(filled, lace);
 }
 
+// How high (metres) the water round the falls' feet stands at `p` above
+// where its mesh puts it: domes that boil up near the landing line and ride
+// outward, and long rings that run out from it.
+fn foot_heave(p: vec3<f32>) -> f32 {
+    let count = min(falls.counts.x, MAX_FALLS);
+    let t = globals.time;
+    var h = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let f = falls.falls[min(i, MAX_FALLS - 1u)];
+        if abs(p.y - f.foot.w) > 1.0 {
+            continue;
+        }
+        let landing = f.foot.xyz + f.out.xyz * 0.6;
+        let rel = p - landing;
+        let along = clamp(dot(rel, f.across.xyz), -f.across.w, f.across.w);
+        let nearest = landing + f.across.xyz * along;
+        let away = vec2<f32>(p.x - nearest.x, p.z - nearest.z);
+        let r = length(away);
+        let way = select(vec2<f32>(f.out.x, f.out.z), away / r, r > 1e-3);
+        let reach = max(falls.heave.y, 0.1);
+        let near = exp(-(r * r) / (reach * reach));
+        if near < 0.002 {
+            continue;
+        }
+        let cell = max(falls.heave.z, 0.1);
+        let q = (p.xz - way * (t * 1.2)) / cell + vec2<f32>(f32(i) * 7.7, 0.0);
+        let boil = fall_noise(q + vec2<f32>(t * 0.9, -t * 0.6))
+            - 0.6 * fall_noise(q * 1.7 + vec2<f32>(-t * 1.3, t * 0.8) + 4.0) - 0.2;
+        let k = 6.2831853 / max(falls.rings.y * 3.0, 0.3);
+        let phase = k * (r - falls.rings.x * t) + fall_noise(p.xz * 0.3) * 3.0;
+        let rings = cos(phase) * exp(-r / max(falls.rings.z, 0.1)) * smoothstep(0.5, 2.5, r);
+        h += falls.heave.x * near * boil * 1.6 + falls.heave.w * rings;
+    }
+    return h;
+}
+
+struct FootBend {
+    at: vec3<f32>,
+    normal: vec3<f32>,
+}
+
+// Where a vertex of the water round the falls' feet at `p` with normal `n`
+// is drawn, and its normal there.
+fn foot_bend(p: vec3<f32>, n: vec3<f32>) -> FootBend {
+    let h = foot_heave(p);
+    if h == 0.0 {
+        return FootBend(p, n);
+    }
+    let e = 0.2;
+    let hx = foot_heave(p + vec3<f32>(e, 0.0, 0.0));
+    let hz = foot_heave(p + vec3<f32>(0.0, 0.0, e));
+    let bent = normalize(n - vec3<f32>((hx - h) / e, 0.0, (hz - h) / e));
+    return FootBend(p + vec3<f32>(0.0, h, 0.0), bent);
+}
+
 fn foot_foam(p: vec3<f32>) -> vec4<f32> {
     let count = min(falls.counts.x, MAX_FALLS);
     var foam = 0.0;
@@ -350,7 +548,9 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
             let ride = fract(cycle);
             let weight = 1.0 - abs(2.0 * ride - 1.0);
             let seed = vec2<f32>(floor(cycle) * 7.31, floor(cycle) * 3.17) + f32(k) * 11.0;
-            let part = foam_pattern(p.xz - way * ride * FLOW_S * 1.4 + seed, t, cell, near, dense);
+            // A river's current carries the foam downstream as well.
+            let carried = (way * 1.4 + river_now()) * (ride * FLOW_S);
+            let part = foam_pattern(p.xz - carried + seed, t, cell, near, dense);
             filled += part.x * weight;
             lace += part.y * weight;
         }

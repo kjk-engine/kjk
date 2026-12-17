@@ -357,6 +357,10 @@ impl AnimatedMaterials {
 /// moving way too fast". [verify: the games' own rate; neither engine's
 /// number is measured against the executable.]
 const UV_ANIMATION_SPEED: f32 = 50.0;
+/// The longest edge a fall's sheet keeps under Enhanced lighting, and the
+/// water near a fall's foot (metres, `Spawner::refined_for_falls`).
+const FALL_SHEET_EDGE_M: f32 = 0.35;
+const FALL_FOOT_EDGE_M: f32 = 0.3;
 
 /// A lit blade's segment light spans from `0.3` to `0.8` of the blade length
 /// (`centre = 0.55`, `half = 0.25`), reaching this far (metres) at this
@@ -1035,6 +1039,9 @@ pub(crate) struct Spawner<'t> {
     /// The textures of the falls' layers (`water_falls`), with each one's
     /// rank among its fall's layers. Empty in an area with no falls.
     pub(crate) falls: Vec<(String, usize)>,
+    /// Where each fall lands (Bevy space), and how far round it the water
+    /// heaves (`refined_for_falls`).
+    pub(crate) fall_feet: Vec<(Vec3, f32)>,
     /// The rock walls' real relief, from the area's bake (`wall_bake`),
     /// when the rock asks for it.
     pub(crate) wall_shapes: Option<std::sync::Arc<kjk_game::wall_bake::WallShapes>>,
@@ -1260,6 +1267,7 @@ impl<'t> Spawner<'t> {
             ground: Vec::new(),
             walls: Vec::new(),
             falls: Vec::new(),
+            fall_feet: Vec::new(),
             water: None,
             wall_shapes: None,
         };
@@ -1341,6 +1349,47 @@ impl<'t> Spawner<'t> {
             };
             (stores.meshes.add(mesh), culled)
         }
+    }
+
+    /// A room's mesh split finer for the falls (`fall_body.wesl`) under
+    /// Enhanced lighting: a fall's sheet everywhere, so its edges are no
+    /// longer than `FALL_SHEET_EDGE_M`, and water near a fall's foot, within
+    /// each foot's reach, to `FALL_FOOT_EDGE_M`. None for any other mesh.
+    /// `to_game` places the mesh's vertices in the game's space.
+    fn refined_for_falls(
+        &self,
+        part: &asset_odyssey::model::MeshIr,
+        to_game: Mat4,
+    ) -> Option<asset_odyssey::model::MeshIr> {
+        if !self.enhanced || self.falls.is_empty() {
+            return None;
+        }
+        let texture = part.texture.as_deref()?;
+        if self
+            .falls
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(texture))
+        {
+            return Some(kjk_game::placeable_light::subdivide_to(
+                part,
+                FALL_SHEET_EDGE_M,
+                8,
+                |_, _| true,
+            ));
+        }
+        let water = (self.irs.get(texture)).is_some_and(|ir| ir.facts.water_alpha.is_some());
+        if !water {
+            return None;
+        }
+        let to_bevy = Mat4::from_quat(kjk_game::scene::game_to_bevy()) * to_game;
+        let near = |p: [f32; 3]| {
+            let at = to_bevy.transform_point3(Vec3::from_array(p));
+            (self.fall_feet.iter()).any(|(foot, reach)| at.distance(*foot) < *reach)
+        };
+        let out = kjk_game::placeable_light::subdivide_to(part, FALL_FOOT_EDGE_M, 8, |a, b| {
+            near(a) || near(b)
+        });
+        (out.positions.len() != part.positions.len()).then_some(out)
     }
 
     /// One model (`index` in its scene; `is_room` lit as a room) under
@@ -1516,6 +1565,13 @@ impl<'t> Spawner<'t> {
                 None => walls.and_then(|shapes| shapes.kept(part, to_game())),
             };
             let part = shaped.as_ref().map_or(part, |(mesh, _)| mesh);
+            // A fall's sheet, and the water round a fall's foot, bend and
+            // heave under Enhanced lighting (`fall_body.wesl`), which wants
+            // vertices closer together than the original's.
+            let refined = (is_room && light.is_none() && !flat_lit)
+                .then(|| self.refined_for_falls(part, to_game()))
+                .flatten();
+            let part = refined.as_ref().unwrap_or(part);
             let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
@@ -2955,6 +3011,12 @@ pub(crate) fn spawn_scene(
             .iter()
             .flat_map(|fall| fall.layers.iter().enumerate())
             .map(|(rank, layer)| (layer.texture.clone(), rank))
+            .collect();
+        spawner.fall_feet = (falls.falls.falls.iter())
+            .map(|fall| {
+                let reach = crate::water_falls::foot_reach(fall, &falls.look);
+                (fall.landing() + fall.out * 0.6, reach + 2.0)
+            })
             .collect();
     }
     spawner.water = loaded

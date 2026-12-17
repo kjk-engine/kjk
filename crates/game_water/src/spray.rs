@@ -66,6 +66,7 @@ fn of(field: &WaterField) -> Vec<Emitter> {
                 colour: foam.truncate(),
                 forward: 0.7,
                 own_light: 0.35,
+                streak_s: 0.0,
             }
         })
         .collect()

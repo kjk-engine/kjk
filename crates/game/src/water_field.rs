@@ -111,6 +111,10 @@ pub struct GpuLiquid {
     pub shallow: Vec4,
     /// `x` how much lighter the water is where a ripple faces the eye.
     pub surface: Vec4,
+    /// `x` the river's current (metres a second), `y` and `z` the shares
+    /// of it along the texture's U and V (`Liquid::current_way`), `w` how
+    /// strongly the original's ripples show (`Liquid::current_ripples`).
+    pub current: Vec4,
 }
 
 /// The numbers of the field, as the shader reads them.

@@ -50,6 +50,7 @@ pub const PARTICLES: SystemShader =
     system_shader!(checked_by_build_script "particles.wesl", clamped = ["particles["]);
 pub const DANGLY: SystemShader =
     system_shader!(checked_by_build_script "dangly.wesl", clamped = ["sway["]);
+pub const FALL_BODY: SystemShader = system_shader!(checked_by_build_script "fall_body.wesl");
 pub const CLOTH: SystemShader =
     system_shader!(checked_by_build_script "cloth.wesl", clamped = ["sway["]);
 pub const NOWHERE: SystemShader = system_shader!(checked_by_build_script "nowhere.wesl");
@@ -128,12 +129,13 @@ pub const RAIN_SPLASHES: SystemShader = system_shader!(checked_by_build_script
 );
 
 /// The hub's shaders but the main shader's modules.
-const OWN: [SystemShader; 27] = [
+const OWN: [SystemShader; 28] = [
     ODYSSEY,
     ODYSSEY_PREPASS,
     LIGHTING,
     PARTICLES,
     DANGLY,
+    FALL_BODY,
     CLOTH,
     NOWHERE,
     NOWHERE_FRAGMENT,

@@ -283,6 +283,7 @@ pub fn upload_animated(mut animated: ResMut<Animated>, mut buffers: ResMut<Asset
 pub(crate) const SHADER: Handle<Shader> = crate::shaders::ODYSSEY.handle();
 const PREPASS_SHADER: Handle<Shader> = crate::shaders::ODYSSEY_PREPASS.handle();
 const DANGLY_SHADER: Handle<Shader> = crate::shaders::DANGLY.handle();
+const FALL_BODY_SHADER: Handle<Shader> = crate::shaders::FALL_BODY.handle();
 const CLOTH_SHADER: Handle<Shader> = crate::shaders::CLOTH.handle();
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
@@ -476,6 +477,7 @@ impl Plugin for OdysseyMaterialPlugin {
             .insert(&LISTED_QUADS_SHADER, listed_quads);
         crate::shaders::ODYSSEY_PREPASS.load(app);
         crate::shaders::DANGLY.load(app);
+        crate::shaders::FALL_BODY.load(app);
         crate::shaders::CLOTH.load(app);
         crate::shaders::NOWHERE.load(app);
         crate::shaders::NOWHERE_FRAGMENT.load(app);
@@ -1007,11 +1009,12 @@ pub struct FallBound {
     falls: Handle<ShaderBuffer>,
 }
 
-/// `FallBound`'s binding, read by the fragment stage alone.
+/// `FallBound`'s binding, read by the fragment stage and by the vertices
+/// of a fall's sheet and of the water round its foot (`fall_body.wesl`).
 fn fall_entries() -> [BindGroupLayoutEntry; 1] {
     [BindGroupLayoutEntry {
         binding: 63,
-        visibility: ShaderStages::FRAGMENT,
+        visibility: ShaderStages::VERTEX_FRAGMENT,
         ty: BindingType::Buffer {
             ty: BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
@@ -4243,6 +4246,21 @@ impl Material for OdysseyMaterial {
             descriptor.vertex.shader = list_shader(key);
         } else {
             swayed(descriptor, layout)?;
+        }
+        // A fall's sheet and the water round its foot move their vertices
+        // (`fall_body.wesl`).
+        if !key.particles && (key.fall != 0 || key.fall_feet) {
+            descriptor.vertex.shader = FALL_BODY_SHADER;
+            let defs = &mut descriptor.vertex.shader_defs;
+            if key.fall != 0 {
+                defs.push("FALL_SHEET".into());
+                defs.push(ShaderDefVal::UInt(
+                    "FALL_LAYER".into(),
+                    u32::from(key.fall - 1),
+                ));
+            } else {
+                defs.push("FALL_FEET".into());
+            }
         }
         descriptor.primitive.cull_mode = cull_mode;
         // Under Enhanced lighting a surface writes the normal it shades with

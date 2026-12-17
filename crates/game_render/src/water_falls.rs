@@ -40,6 +40,33 @@ pub struct FallLook {
     pub gravity: f32,
     /// The share of the sheet's width at each side that tears apart.
     pub torn_edges: f32,
+    /// How fast the fastest layer's water leaves the lip (metres a
+    /// second). The other layers leave it slower, by the root of their
+    /// original speed against the fastest's. From there the water speeds up
+    /// as `gravity` pulls it, and each layer's texture runs at that speed.
+    pub lip_speed: f32,
+    /// How far the outer layers stand out from the core (metres), at the
+    /// lip and at the foot, so the sheet has a thickness.
+    pub body_out_m: [f32; 2],
+    /// How far the crest bulges out over the lip (metres).
+    pub crest_m: f32,
+    /// How far the lumps of water that ride down the sheet move it out and
+    /// in (metres, at the foot), and how big a lump is (metres).
+    pub lumps_m: f32,
+    pub lump_size_m: f32,
+    /// The share of the outer layers' width that tears into ropes of water
+    /// near the foot, from 0 (none) to 1.
+    pub ropes: f32,
+    /// How much the sheet's texture's light and dark are stretched about
+    /// its mean, so its clumps and gaps show as it runs: 0 keeps them.
+    pub sheet_contrast: f32,
+    /// How high the water round the foot heaves (metres), how far from the
+    /// landing line it heaves (metres), how big its domes are (metres), and
+    /// how high its rings lift it (metres).
+    pub heave_m: f32,
+    pub heave_reach_m: f32,
+    pub heave_cell_m: f32,
+    pub ring_heave_m: f32,
     /// How far the core bends what is behind it, as a share of the screen.
     pub refraction: f32,
     /// The colour of the clear water in the sheet's core (linear), and how
@@ -122,6 +149,31 @@ pub struct FallLook {
     pub spray_size_m: f32,
     pub spray_opacity: f32,
     pub spray_life_s: f32,
+    /// The white water thrown up where each fall lands: billows per metre of
+    /// the foot's width (0 draws none), their size at birth and death
+    /// (metres), their opacity, how fast they are thrown up (metres a
+    /// second), how hard they fall back (metres a second squared), how long
+    /// they live, and their colour (linear, under white light).
+    pub churn_per_m: f32,
+    pub churn_size_m: [f32; 2],
+    pub churn_opacity: f32,
+    pub churn_speed: f32,
+    pub churn_gravity: f32,
+    pub churn_life_s: f32,
+    pub churn_colour: Vec3,
+    /// The share of the white water's colour it shows whatever the light
+    /// (`mist_own_light` for the mist).
+    pub churn_own_light: f32,
+    /// Streaks of water that peel off the sheet's front at the lip and off
+    /// its sides lower down: streaks per metre of the fall's width (0 draws
+    /// none), how wide a streak is (metres), its opacity, how long its
+    /// streak lasts (seconds), and how fast it leaves the sheet (metres a
+    /// second).
+    pub peel_per_m: f32,
+    pub peel_size_m: f32,
+    pub peel_opacity: f32,
+    pub peel_streak_s: f32,
+    pub peel_out: f32,
     /// The share of that spray a fall throws when it lands on rock, with no
     /// pool below it. Such spray is also finer and stays nearer the impact:
     /// its drops are half as big, thrown at 60% of the speed, and spread
@@ -147,6 +199,17 @@ impl Default for FallLook {
             streak_width_m: 0.25,
             gravity: 0.6,
             torn_edges: 0.18,
+            lip_speed: 3.0,
+            body_out_m: [0.05, 0.45],
+            crest_m: 0.2,
+            lumps_m: 0.25,
+            lump_size_m: 1.4,
+            ropes: 0.6,
+            sheet_contrast: 0.0,
+            heave_m: 0.15,
+            heave_reach_m: 4.0,
+            heave_cell_m: 0.9,
+            ring_heave_m: 0.04,
             refraction: 0.02,
             core_colour: Vec3::new(0.035, 0.075, 0.07),
             core_opacity: 0.6,
@@ -188,6 +251,19 @@ impl Default for FallLook {
             spray_opacity: 0.45,
             spray_life_s: 1.3,
             spray_on_rock: 1.0,
+            churn_per_m: 0.0,
+            churn_size_m: [0.5, 1.6],
+            churn_opacity: 0.92,
+            churn_speed: 2.6,
+            churn_gravity: 6.0,
+            churn_life_s: 1.4,
+            churn_colour: Vec3::new(0.82, 0.88, 0.88),
+            churn_own_light: 0.3,
+            peel_per_m: 0.0,
+            peel_size_m: 0.025,
+            peel_opacity: 0.6,
+            peel_streak_s: 0.05,
+            peel_out: 0.6,
             air_radius_m: 9.0,
             air_height_m: 5.0,
             air_density: 0.03,
@@ -214,6 +290,18 @@ impl FallLook {
         n("streak_width_m", &mut self.streak_width_m);
         n("gravity", &mut self.gravity);
         n("torn_edges", &mut self.torn_edges);
+        n("lip_speed", &mut self.lip_speed);
+        n("body_out_lip_m", &mut self.body_out_m[0]);
+        n("body_out_foot_m", &mut self.body_out_m[1]);
+        n("crest_m", &mut self.crest_m);
+        n("lumps_m", &mut self.lumps_m);
+        n("lump_size_m", &mut self.lump_size_m);
+        n("ropes", &mut self.ropes);
+        n("sheet_contrast", &mut self.sheet_contrast);
+        n("heave_m", &mut self.heave_m);
+        n("heave_reach_m", &mut self.heave_reach_m);
+        n("heave_cell_m", &mut self.heave_cell_m);
+        n("ring_heave_m", &mut self.ring_heave_m);
         n("refraction", &mut self.refraction);
         v3("core_colour", &mut self.core_colour);
         n("core_opacity", &mut self.core_opacity);
@@ -258,6 +346,20 @@ impl FallLook {
         n("spray_opacity", &mut self.spray_opacity);
         n("spray_life_s", &mut self.spray_life_s);
         n("spray_on_rock", &mut self.spray_on_rock);
+        n("churn_per_m", &mut self.churn_per_m);
+        n("churn_size_m", &mut self.churn_size_m[0]);
+        n("churn_size_end_m", &mut self.churn_size_m[1]);
+        n("churn_opacity", &mut self.churn_opacity);
+        n("churn_speed", &mut self.churn_speed);
+        n("churn_gravity", &mut self.churn_gravity);
+        n("churn_life_s", &mut self.churn_life_s);
+        v3("churn_colour", &mut self.churn_colour);
+        n("churn_own_light", &mut self.churn_own_light);
+        n("peel_per_m", &mut self.peel_per_m);
+        n("peel_size_m", &mut self.peel_size_m);
+        n("peel_opacity", &mut self.peel_opacity);
+        n("peel_streak_s", &mut self.peel_streak_s);
+        n("peel_out", &mut self.peel_out);
         n("air_radius_m", &mut self.air_radius_m);
         n("air_height_m", &mut self.air_height_m);
         n("air_density", &mut self.air_density);
@@ -522,6 +624,11 @@ struct GpuFall {
     /// What each layer's texture brightness is multiplied by for its foam
     /// (`FallLook::foam_brightness`).
     gains: Vec4,
+    /// By how much each layer's texture V falls per metre down the sheet
+    /// (`Layer::flow_v`).
+    flow: Vec4,
+    /// Each layer's speed at the lip (metres a second).
+    lips: Vec4,
 }
 
 #[derive(Clone, Debug, Default, ShaderType)]
@@ -538,6 +645,13 @@ struct GpuFallList {
     feet: Vec4,
     /// x the rings' speed, y wavelength, z reach, w strength.
     rings: Vec4,
+    /// x and y how far the outer layers stand out at the lip and the foot,
+    /// z the lumps' reach, w their size.
+    bend: Vec4,
+    /// x the crest's bulge, y the ropes, z the sheet's contrast.
+    crest: Vec4,
+    /// x the heave's height, y its reach, z its domes' size, w the rings'.
+    heave: Vec4,
     falls: [GpuFall; MAX_FALLS],
 }
 
@@ -568,9 +682,29 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
         look.ring_reach_m,
         look.rings,
     );
+    list.bend = Vec4::new(
+        look.body_out_m[0],
+        look.body_out_m[1],
+        look.lumps_m,
+        look.lump_size_m,
+    );
+    list.crest = Vec4::new(look.crest_m, look.ropes, look.sheet_contrast, 0.0);
+    list.heave = Vec4::new(
+        look.heave_m,
+        look.heave_reach_m,
+        look.heave_cell_m,
+        look.ring_heave_m,
+    );
     for (gpu, fall) in list.falls.iter_mut().zip(&area.falls.falls) {
         let mut speeds = [0.0; 4];
         let mut gains = [1.0; 4];
+        let mut flow = [0.0; 4];
+        let mut lips = [0.0; 4];
+        let fastest = fall.layers.first().map_or(1.0, |l| l.speed.max(0.01));
+        for (n, layer) in fall.layers.iter().enumerate().take(4) {
+            flow[n] = layer.flow_v;
+            lips[n] = look.lip_speed * (layer.speed / fastest).clamp(0.05, 1.0).sqrt();
+        }
         for ((s, gain), layer) in speeds.iter_mut().zip(gains.iter_mut()).zip(&fall.layers) {
             *s = layer.speed;
             if look.foam_brightness > 0.0 {
@@ -586,6 +720,8 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
             out: fall.out.extend(1.0),
             speeds: Vec4::from_array(speeds),
             gains: Vec4::from_array(gains),
+            flow: Vec4::from_array(flow),
+            lips: Vec4::from_array(lips),
         };
     }
     list
@@ -621,6 +757,7 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             colour: look.mist_colour,
             forward: 0.6,
             own_light: look.mist_own_light,
+            streak_s: 0.0,
         });
         if look.haze_per_m > 0.0 {
             let [near, far] = look.haze_out_m;
@@ -643,6 +780,7 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
                 colour: look.mist_colour,
                 forward: 0.4,
                 own_light: look.mist_own_light,
+                streak_s: 0.0,
             });
         }
         let on_rock = fall.pool_y.is_none();
@@ -670,7 +808,34 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             colour: look.mist_colour * 1.2,
             forward: 0.8,
             own_light: look.mist_own_light,
+            streak_s: 0.0,
         });
+        if look.churn_per_m > 0.0 {
+            out.push(Emitter {
+                kind: Kind::Churn,
+                from: at - half + Vec3::Y * 0.1,
+                to: at + half + Vec3::Y * 0.1,
+                radius: 0.6,
+                count: (look.churn_per_m * width * share).round() as u32,
+                life_s: look.churn_life_s,
+                velocity: fall.out * (look.churn_speed * 0.35 * speed)
+                    + Vec3::Y * (look.churn_speed * speed),
+                spread: Vec3::new(1.0, 0.8, 1.0) * (look.churn_speed * 0.4 * spread),
+                gravity: look.churn_gravity,
+                drag: 1.0,
+                wind: 0.1,
+                size_m: look.churn_size_m.map(|m| m * size.max(0.7)),
+                opacity: look.churn_opacity,
+                fade: [0.04, 0.8],
+                colour: look.churn_colour,
+                forward: 0.3,
+                own_light: look.churn_own_light,
+                streak_s: 0.0,
+            });
+        }
+        if look.peel_per_m > 0.0 {
+            out.extend(peeling(fall, look));
+        }
     }
     if look.in_place_puffs >= 1.0 {
         for original in &area.replaced {
@@ -738,8 +903,74 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
                 colour: look.mist_colour,
                 forward: 0.5,
                 own_light: look.mist_own_light,
+                streak_s: 0.0,
             });
         }
+    }
+    out
+}
+
+/// How far from the middle of fall `fall`'s landing line (metres) the
+/// water round its foot heaves (`spawn::Spawner::refined_for_falls`).
+pub fn foot_reach(fall: &Fall, look: &FallLook) -> f32 {
+    fall.half_width + look.heave_reach_m * 2.0
+}
+
+/// The streaks that peel off fall `fall`'s sheet: off its front at the lip,
+/// leaving it a little faster than the sheet, and off each side lower down,
+/// at the speed the water has there.
+fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter> {
+    use kjk_game::gpu_particles::{Emitter, Kind};
+    let height = fall.height();
+    let width = fall.half_width * 2.0;
+    let g = 9.81 * look.gravity;
+    let v0 = look.lip_speed.max(0.3);
+    let fall_s = ((v0 * v0 + 2.0 * g * height).sqrt() - v0) / g.max(0.1);
+    let streak =
+        |from: Vec3, to: Vec3, count: f32, velocity: Vec3, spread: Vec3, life_s: f32| Emitter {
+            kind: Kind::Spray,
+            from,
+            to,
+            radius: 0.15,
+            count: count.round().max(1.0) as u32,
+            life_s,
+            velocity,
+            spread,
+            gravity: g,
+            drag: 0.1,
+            wind: 0.15,
+            size_m: [look.peel_size_m, look.peel_size_m * 0.8],
+            opacity: look.peel_opacity,
+            fade: [0.08, 0.75],
+            colour: look.churn_colour * 1.1,
+            forward: 0.6,
+            own_light: look.churn_own_light,
+            streak_s: look.peel_streak_s,
+        };
+    let half = fall.across * (fall.half_width * 0.95);
+    let mut out = vec![streak(
+        fall.top - half,
+        fall.top + half,
+        look.peel_per_m * width,
+        fall.out * look.peel_out + Vec3::Y * -(v0 * 0.3),
+        Vec3::new(0.35, 0.2, 0.35) * look.peel_out,
+        fall_s * 1.05,
+    )];
+    // Off the sides, from a fifth of the way down to two thirds.
+    let middle_at = |share: f32| fall.top + (fall.landing() - fall.top) * share;
+    let speed_mid = (v0 * v0 + 2.0 * g * height * 0.45).sqrt();
+    for side in [-1.0f32, 1.0] {
+        let edge = fall.across * (side * fall.half_width * 0.97);
+        out.push(streak(
+            middle_at(0.2) + edge,
+            middle_at(0.67) + edge,
+            look.peel_per_m * height * 0.25,
+            Vec3::Y * -speed_mid
+                + fall.across * (side * look.peel_out)
+                + fall.out * (look.peel_out * 0.4),
+            Vec3::new(0.3, 0.6, 0.3) * look.peel_out,
+            (fall_s * 0.45).max(0.3),
+        ));
     }
     out
 }

@@ -232,6 +232,17 @@ pub struct Liquid {
     /// The preset of the sea and the shore that a body of this liquid takes
     /// when its area names none.
     pub preset: Option<String>,
+    /// How fast a river of this liquid flows, in metres a second. Its waves
+    /// and foam run downstream at this speed. 0 for still water.
+    pub current_mps: f32,
+    /// The way the current runs on the mesh, as shares along the original
+    /// texture's U and V: `[0, -1]` runs toward lower V, as a texture whose
+    /// V scroll grows moves.
+    pub current_way: [f32; 2],
+    /// How strongly the original texture's ripples show on a river with a
+    /// current, as dark and light flecks running with the original's own
+    /// scroll, from 0 (none) to 1.
+    pub current_ripples: f32,
 }
 
 impl Default for Liquid {
@@ -257,6 +268,9 @@ impl Default for Liquid {
             shallow_colour: None,
             shallow_m: 2.0,
             preset: None,
+            current_mps: 0.0,
+            current_way: [0.0, -1.0],
+            current_ripples: 0.0,
         }
     }
 }
