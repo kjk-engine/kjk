@@ -768,16 +768,16 @@ fn draw(
         });
         for (spray, &space) in mover.sprays.iter_mut().zip(&mover.spaces) {
             let emitter = own.fx.emitters.get(spray.emitter);
-            // A legacy wave sprite under modern water, unless the area's
-            // water map names its texture and keeps it, or an emitter a
-            // water system draws its own in place of (`water_falls`).
+            // Under modern water, an original wave sprite is hidden. In an
+            // area with water data the water map alone says which emitters
+            // are hidden (`replace`). Without it, kjk main's own rule, which
+            // knows wave sprites by their texture's name, hides them. An
+            // emitter a water system draws its own in place of
+            // (`water_falls`) is hidden too.
             if (suppress_wave_sprites
-                && emitter.is_some_and(|emitter| {
-                    kjk_game::surface::is_legacy_wave_emitter(&emitter.texture)
-                        && (water_map.as_deref())
-                            .and_then(|map| map.emitter(&emitter.texture))
-                            .is_none()
-                }))
+                && water_map.is_none()
+                && emitter
+                    .is_some_and(|emitter| kjk_game::surface::is_legacy_wave_emitter(&emitter.texture)))
                 || replaced.as_deref().is_some_and(|replaced| {
                     emitter.is_some_and(|emitter| replaced.hides(own.model, &emitter.node))
                 })
@@ -794,12 +794,13 @@ fn draw(
                 }
                 continue;
             }
-            // An original wave sprite the water map keeps over the new
-            // water takes the map's opacity, under Enhanced lighting only.
+            // An original wave sprite (a `shore_wave` in the water map) that
+            // the map keeps over the new water takes the map's opacity,
+            // under Enhanced lighting only.
             spray.opacity = emitter
                 .filter(|_| suppress_wave_sprites)
-                .filter(|emitter| kjk_game::surface::is_legacy_wave_emitter(&emitter.texture))
                 .and_then(|emitter| water_map.as_deref()?.emitter(&emitter.texture))
+                .filter(|entry| entry.role == kjk_game::water_files::EmitterRole::ShoreWave)
                 .map_or(1.0, |entry| entry.opacity.clamp(0.0, 1.0));
             let mut detonated = body_detonated;
             if let Some((name, end)) = &after_damage {
