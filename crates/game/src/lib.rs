@@ -159,6 +159,8 @@ pub mod look_file;
 pub mod loose_parts;
 pub mod loose_view;
 mod loot;
+pub mod model_file;
+pub mod speech;
 #[cfg(feature = "probes")]
 pub use loot::pointer_probes as loot_pointer_probes;
 pub mod made;

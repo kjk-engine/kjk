@@ -96,6 +96,26 @@ impl Clip {
         }))
     }
 
+    /// Root mean square amplitude in consecutive 10 ms windows. Bins follow
+    /// the sample clock even at rates that are not multiples of 100 Hz.
+    pub fn rms_10ms(&self) -> Vec<f32> {
+        let rate = self.0.sample_rate as usize;
+        if rate < 100 {
+            return Vec::new();
+        }
+        let frames = &self.0.frames;
+        (0..(frames.len() * 100).div_ceil(rate))
+            .map(|i| {
+                let bin = &frames[i * rate / 100..((i + 1) * rate / 100).min(frames.len())];
+                let sum: f32 = bin
+                    .iter()
+                    .map(|f| f.left * f.left + f.right * f.right)
+                    .sum();
+                (sum / (2 * bin.len()) as f32).sqrt()
+            })
+            .collect()
+    }
+
     pub fn seconds(&self) -> f64 {
         self.0.duration().as_secs_f64()
     }

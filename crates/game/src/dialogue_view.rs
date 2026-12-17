@@ -40,6 +40,7 @@
 //!   shapes spaced evenly over the clip, the line's LIP keys picking two
 //!   and the blend between them as the voice goes (reone's reading),
 //!   held at the first and last keys; the head rests when the line ends.
+//!   A profile model can opt into the human speech rig in `speech`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -271,10 +272,10 @@ pub(crate) struct Screen {
     module: Option<(u32, Resolver)>,
     /// Voices read into the sound bank, the oldest first (`VOICES_KEPT`),
     /// and who speaks the one playing.
-    voiced: VecDeque<String>,
+    voiced: VecDeque<crate::speech::Voice>,
     speaking: Option<SimId>,
     /// The line's mouth shapes, from when it was shown (ms).
-    lip: Option<(Lip, u64)>,
+    lip: Option<(Lip, u64, String)>,
     /// In-flight background read + decode for the active line's voice/lip.
     pending_voice: Option<PendingVoice>,
     /// Voice keys already logged as missing/undecodable this session.
@@ -398,7 +399,7 @@ struct Face {
     /// Its head's talk clip; looked for again while there is none and the
     /// scene gains models (a creature made in play spawns frames after it
     /// came, `made`).
-    talk: Option<Animator>,
+    talk: Option<(Animator, Option<crate::speech::Rig>)>,
     models: usize,
     /// The head's pose is the clip's (not its rest's).
     posed: bool,
@@ -1070,12 +1071,18 @@ fn show(
         match block_on(poll_once(&mut pending.task)) {
             Some((clip, lip)) if screen.showing == Some(pending.key) => {
                 if let Some(clip) = clip {
-                    if !screen.voiced.iter().any(|voiced| voiced == &pending.name) {
+                    if !screen
+                        .voiced
+                        .iter()
+                        .any(|voiced| voiced.name == pending.name)
+                    {
+                        screen
+                            .voiced
+                            .push_back(crate::speech::Voice::new(pending.name.clone(), &clip));
                         added.0.push((pending.cue.clone(), clip));
-                        screen.voiced.push_back(pending.name);
                         while screen.voiced.len() > VOICES_KEPT {
                             let old = screen.voiced.pop_front().expect("more than kept");
-                            forget.0.push(format!("vo/{old}"));
+                            forget.0.push(format!("vo/{}", old.name));
                         }
                     }
                     cues.0.push(Cue {
@@ -1102,10 +1109,10 @@ fn show(
                         "dialogue voice failed to load or decode"
                     );
                 }
-                screen.lip = lip.map(|lip| (lip, pending.shown_ms));
+                screen.lip = lip.map(|lip| (lip, pending.shown_ms, pending.name));
                 if let Some(fact) = facts.0.get_mut("dialogue") {
                     fact["lip_keys"] =
-                        serde_json::json!(screen.lip.as_ref().map(|(lip, _)| lip.keys.len()));
+                        serde_json::json!(screen.lip.as_ref().map(|(lip, ..)| lip.keys.len()));
                 }
             }
             Some(_) => {}
@@ -1155,7 +1162,7 @@ fn show(
         stop_active_line(&mut screen, &mut hush.0);
     }
     if let (Some((name, other)), Some(resolver)) = (&voice, module_resolver(&mut screen, &swap)) {
-        let already_voiced = screen.voiced.iter().any(|voiced| voiced == name);
+        let already_voiced = screen.voiced.iter().any(|voiced| &voiced.name == name);
         let cue = format!("vo/{name}");
         let speaker_pos = speaker_at(snapshot, speaker);
         if already_voiced {
@@ -1240,7 +1247,7 @@ fn show(
             "host_only": input.host_only(talk),
             "leave": leaves,
             "voiced": screen.speaking.is_some(),
-            "lip_keys": screen.lip.as_ref().map(|(lip, _)| lip.keys.len()),
+            "lip_keys": screen.lip.as_ref().map(|(lip, ..)| lip.keys.len()),
         }),
     );
 }
@@ -1636,13 +1643,15 @@ impl Screen {
         forget: &mut Forget,
     ) -> Option<String> {
         let cue = format!("vo/{name}");
-        if !self.voiced.iter().any(|voiced| voiced == name) {
+        if !self.voiced.iter().any(|voiced| voiced.name == name) {
             let resolver = module_resolver(self, swap)?;
-            added.0.push((cue.clone(), voice_clip(&resolver, name)?));
-            self.voiced.push_back(name.to_string());
+            let clip = voice_clip(&resolver, name)?;
+            self.voiced
+                .push_back(crate::speech::Voice::new(name.to_string(), &clip));
+            added.0.push((cue.clone(), clip));
             while self.voiced.len() > VOICES_KEPT {
                 let old = self.voiced.pop_front().expect("more than kept");
-                forget.0.push(format!("vo/{old}"));
+                forget.0.push(format!("vo/{}", old.name));
             }
         }
         Some(cue)
@@ -1701,6 +1710,7 @@ fn lips(
     if let (Some(fact), Some(face)) = (facts.0.get_mut("dialogue"), screen.face.as_ref()) {
         fact["mouth"] = serde_json::json!({
             "speaker": face.speaker.0, "bound": face.talk.is_some(), "posed": face.posed,
+            "coarticulation": face.talk.as_ref().is_some_and(|(_, rig)| rig.is_some()),
         });
     }
     let screen = &mut *screen;
@@ -1709,10 +1719,14 @@ fn lips(
     let body = speaker.and_then(|speaker| drawn_body(made.as_deref(), &scene.0, snapshot, speaker));
     if screen.face.as_ref().map(|face| (face.speaker, face.body)) != speaker.map(|s| (s, body)) {
         if let Some(Face {
-            talk: Some(talk), ..
+            talk: Some((talk, rig)),
+            ..
         }) = screen.face.take()
         {
             talk.rest(&mut transforms);
+            if let Some(rig) = rig {
+                rig.rest(&mut transforms);
+            }
         }
         screen.face = speaker.map(|speaker| Face {
             speaker,
@@ -1737,22 +1751,35 @@ fn lips(
     let Some(face) = screen.face.as_mut() else {
         return;
     };
-    let Some(talk) = &face.talk else {
+    let Some((talk, rig)) = &face.talk else {
         return;
     };
     let now = view_ms(&presented.0);
-    let shapes = screen.lip.as_ref().and_then(|(lip, from)| {
+    let shapes = screen.lip.as_ref().and_then(|(lip, from, name)| {
         let at = ((now - *from as f64) / 1000.0) as f32;
-        (at >= 0.0 && at <= lip.length).then(|| lip.shapes_at(at))
+        (at >= 0.0 && at <= lip.length).then_some((lip, at, name))
     });
     match shapes {
-        Some((a, b, blend)) => {
-            let pose = |shape: u8| f32::from(shape) / f32::from(lip::SHAPES) * talk.length();
-            talk.pose_from(pose(b), (talk, pose(a)), blend, &mut transforms);
+        Some((line, at, name)) => {
+            if let Some(rig) = rig {
+                let voice = screen
+                    .voiced
+                    .iter()
+                    .find(|v| &v.name == name)
+                    .map(|v| v.envelope());
+                rig.pose(line, at, voice, &mut transforms);
+            } else {
+                let (a, b, blend) = line.shapes_at(at);
+                let pose = |shape: u8| f32::from(shape) / f32::from(lip::SHAPES) * talk.length();
+                talk.pose_from(pose(b), (talk, pose(a)), blend, &mut transforms);
+            }
             face.posed = true;
         }
         None if face.posed => {
             talk.rest(&mut transforms);
+            if let Some(rig) = rig {
+                rig.rest(&mut transforms);
+            }
             face.posed = false;
         }
         None => {}
@@ -1791,7 +1818,7 @@ fn head_talk(
     (scene, swap): (&crate::viewer::LoadedScene, &SceneSwap),
     models: &Query<(Entity, &SceneModel)>,
     body: usize,
-) -> Option<Animator> {
+) -> Option<(Animator, Option<crate::speech::Rig>)> {
     let resolver = module_resolver(screen, swap)?;
     // What is hung on its head need not be one (a hood, a mask): the mouth is
     // the first of them with a `talk`, else the body's own (the Handmaiden's
@@ -1805,7 +1832,11 @@ fn head_talk(
             .nodes;
         let placed = &scene.models[mouth];
         let clip = mouth_clip(&mut screen.models, &resolver, screen.game, &placed.ir)?;
-        crate::scene::animator(placed, &clip, nodes)
+        let animator = crate::scene::animator(placed, &clip, nodes)?;
+        let rig = crate::model_file::load(&resolver, &placed.ir.name)
+            .filter(|s| s.speech)
+            .and_then(|_| crate::speech::Rig::bind(&placed.ir, nodes, &clip));
+        Some((animator, rig))
     })
 }
 
@@ -2000,6 +2031,7 @@ pub fn stop_line_probes() -> sim::probe::Checks {
                 keys: Vec::new(),
             },
             100,
+            "test".into(),
         )),
         pending_voice: Some(PendingVoice {
             key: (1, 0, 100, false),

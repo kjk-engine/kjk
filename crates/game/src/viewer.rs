@@ -574,6 +574,7 @@ pub struct CreatureView {
 /// the common case.
 #[derive(Clone, Default)]
 pub struct HeadRigid {
+    pub lids: Option<crate::model_file::LidGain>,
     /// Lowercase names of the head's nodes that carry a rigid (unskinned)
     /// mesh whose rest frame diverges too far from a supermodel in the
     /// body's chain. `Face::new` skips binding any clip that keys them.
@@ -3020,7 +3021,7 @@ pub fn load_model(
     name: &str,
     module: Option<&str>,
 ) -> Result<LoadedScene, String> {
-    load_model_playing(discovery, game, name, module, None, None)
+    load_model_playing(discovery, game, name, module, None, None, None)
 }
 
 /// `load_model`, with one clip looping on it: the clip's name, and the
@@ -3033,9 +3034,15 @@ pub fn load_model_playing(
     module: Option<&str>,
     clip_name: Option<(&str, Option<&str>)>,
     loose: Option<crate::loose_view::Loose>,
+    profile: Option<&crate::profile::LoadedProfile>,
 ) -> Result<LoadedScene, String> {
     let game = game_of(game)?;
-    let resolver = resolver(discovery, game, module)?;
+    let resolver = match profile.filter(|loaded| loaded.profile.game == game) {
+        Some(loaded) => {
+            crate::installs::open_with_profile(discovery, game, loaded, None)?.resolver(module)?
+        }
+        None => resolver(discovery, game, module)?,
+    };
     crate::loose_parts::solve_in_viewer(loose.as_ref());
     let ir = model(&resolver, name)?.ok_or(format!("{name}.mdl: not found"))?;
     let playing = match clip_name {
@@ -3053,7 +3060,8 @@ pub fn load_model_playing(
                     names.join(", ")
                 )
             })?;
-            Some(found)
+            let gain = crate::model_file::load(&resolver, name).and_then(|s| s.eyelids);
+            Some(crate::model_file::lids(&found, &ir, gain))
         }
         None => None,
     };
@@ -4598,8 +4606,13 @@ impl CreatureLoad {
                     models.push(Placed {
                         attach: Some(hook),
                         hook: Some((body_index, hook_node)),
-                        clip: (idle.as_ref())
-                            .map(|clip| held_at_rest(clip, head_rigid.rest_turns.as_deref())),
+                        clip: (idle.as_ref()).map(|clip| {
+                            crate::model_file::lids(
+                                &held_at_rest(clip, head_rigid.rest_turns.as_deref()),
+                                &ir,
+                                head_rigid.lids,
+                            )
+                        }),
                         envmap,
                         ..at(ir)
                     });
@@ -4918,7 +4931,12 @@ pub fn placed_clip(
         return Ok(Some(found));
     };
     let turns = head_rest_turns_in_chain(cache, resolver, game, &body.ir, &model.ir)?;
-    Ok(Some(held_at_rest(&found, turns.as_deref())))
+    let gain = crate::model_file::load(resolver, &model.ir.name).and_then(|s| s.eyelids);
+    Ok(Some(crate::model_file::lids(
+        &held_at_rest(&found, turns.as_deref()),
+        &model.ir,
+        gain,
+    )))
 }
 
 /// A clip by name from a model or its supermodel chain (as reone
@@ -5158,6 +5176,7 @@ pub(crate) fn head_rigid_in_chain(
     head: &ModelIr,
 ) -> Result<HeadRigid, String> {
     Ok(HeadRigid {
+        lids: crate::model_file::load(resolver, &head.name).and_then(|s| s.eyelids),
         unsafe_nodes: head_unsafe_nodes_in_chain(cache, resolver, game, body, head)?,
         rest_turns: head_rest_turns_in_chain(cache, resolver, game, body, head)?,
     })

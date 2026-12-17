@@ -5684,7 +5684,14 @@ fn stage_stunts(
             scene.models.get(index).is_some_and(|placed| {
                 let staged = on_mark((placed, body.root, nodes), mark, transforms);
                 if staged && let Some(head) = head {
-                    let held = stunt_head_clip(&view.stunt_head_clips, (&clip, source), head.0);
+                    let held =
+                        stunt_head_clip(&view.stunt_head_clips, (&clip, source), head.0, || {
+                            scene
+                                .creature_views
+                                .iter()
+                                .find(|c| c.body == index)
+                                .and_then(|c| c.head_rigid.lids)
+                        });
                     let clip = held.as_ref().unwrap_or(&clip);
                     face_on_mark(head, (place, turn, clip, at_clip), transforms);
                 }
@@ -5903,6 +5910,7 @@ fn stunt_head_clip(
     cache: &std::sync::Mutex<StuntHeadClips>,
     (clip, source): (&Arc<AnimationIr>, &ModelIr),
     head: &crate::viewer::Placed,
+    lids: impl FnOnce() -> Option<crate::model_file::LidGain>,
 ) -> Option<Arc<AnimationIr>> {
     let key = (
         source.name.to_ascii_lowercase(),
@@ -5915,7 +5923,9 @@ fn stunt_head_clip(
         .entry(key)
         .or_insert_with(|| {
             let turns = asset_odyssey::anim::rigid_rest_turns(&head.ir, source);
-            asset_odyssey::anim::clip_holding_rigid_rest(clip, &turns).map(Arc::new)
+            let held = asset_odyssey::anim::clip_holding_rigid_rest(clip, &turns).map(Arc::new);
+            let result = crate::model_file::lids(held.as_ref().unwrap_or(clip), &head.ir, lids());
+            (!Arc::ptr_eq(&result, clip)).then_some(result)
         })
         .clone()
 }
