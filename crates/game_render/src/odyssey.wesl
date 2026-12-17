@@ -82,8 +82,11 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 };
 import kjk::odyssey_contact_shadow::{screen_contact_shadow};
 import kjk::odyssey_water::{water_shine};
+@if(WATER_SURFACE) import kjk::odyssey_water_field::{water_field_on};
+@if(WATER_SURFACE) import kjk::odyssey_water_body::{water_sea, water_sea_normal};
+@if(WATER_SURFACE) import kjk::odyssey_water_shore::{water_shore};
 @if(WATER_SURFACE) import kjk::odyssey_water::{
-    sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
+    WaterShade, sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
     water_modern_core
 };
 import kjk::odyssey_lightmap::{sample_lightmap_bicubic};
@@ -1861,7 +1864,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if water || opaque_water {
         if modern_water {
             let lit_base = select(base.rgb, lighting * base.rgb, opaque_water && (params.flags & HAS_LIGHTMAP) != 0u);
-            let w_res = water_modern(in, uv, dp1, dp2, duv1, duv2, linear_output, lit_base, opaque_water);
+            // An area with water files draws its opaque sea with the water
+            // system's body (odyssey_water_body.wesl).
+            var w_res: WaterShade;
+            if opaque_water && water_field_on() {
+                // The open sea is not shaded by its lightmap: a sea's meshes
+                // are lit apart (Lehon's painted sea is, its far plane is
+                // not), and the step between them would show.
+                w_res = water_sea(in, uv, dp1, dp2, duv1, duv2, linear_output, lighting, false);
+@if(DETAIL_NORMAL) {
+                // The reflections read the live waves' normal from here.
+                detail_normal = water_sea_normal;
+}
+            } else {
+                w_res = water_modern(in, uv, dp1, dp2, duv1, duv2, linear_output, lit_base, opaque_water);
+            }
             colour = w_res.rgb;
             water_alpha = w_res.alpha;
             water_foam = w_res.foam;
@@ -2307,9 +2324,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     var shore_foam = 0.0;
     var shore_edge_fade = 1.0;
+    // The water system's strip gives its own alpha, in place of the texture's.
+    var strip_alpha = false;
 @if(WATER_SURFACE) {
     let shore_water = (params.flags & SHORE_WATER) != 0u && enhanced && (lights.enhanced & MODERN_WATER_BIT) != 0u;
-    if shore_water {
+    if shore_water && water_field_on() {
+        // An area with water files draws its shore strip with the water
+        // system's swash (odyssey_water_shore.wesl), over the beach's sand.
+        let strip = water_shore(in, uv, dp1, dp2, duv1, duv2, lighting, base.a, linear_output);
+        colour = strip.rgb;
+        shore_edge_fade = strip.a;
+        strip_alpha = true;
+    } else if shore_water {
         let shore_active = smoothstep(0.01, 0.14, base.a);
         if shore_active > 0.001 {
             let sdf = sample_water_sdf(in.world_position.xz);
@@ -2477,7 +2503,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let finished = finish_surface(
         in,
         colour,
-        select(coverage, 1.0, (params.flags & OPAQUE_ALPHA) != 0u) * shore_edge_fade,
+        select(select(coverage, 1.0, (params.flags & OPAQUE_ALPHA) != 0u) * shore_edge_fade, shore_edge_fade, strip_alpha),
         tint,
         linear_output,
         enhanced,
