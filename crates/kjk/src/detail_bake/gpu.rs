@@ -218,6 +218,19 @@ pub(crate) struct GpuOptions {
     /// Each vertex of each such mesh is a place of the passes, lit as a
     /// texel is, and set `b` gets `placeables.txt` (`write_placeables`).
     pub placeable_light: bool,
+    /// The rooms that are the area's sky, by their model's name in lower
+    /// case. They are not baked, and their meshes block no ray. Dxun's
+    /// jungle (402dxn) draws its sky as the walls of a box, 402dxnz, about
+    /// 400 m from the middle of the area. The box has two walkable faces,
+    /// so the bake read its walls as solid ground, and they shaded every
+    /// texel from the low sky and from the sun.
+    pub sky_rooms: Vec<String>,
+    /// How many times the sun's and the sky's light bounces, where it is
+    /// not `BOUNCES`. In a cave or a roofed canyon, the only light is what
+    /// comes in at the mouths and bounces along the walls, and each bounce
+    /// carries it a few metres further in. With more bounces the light
+    /// fades with the depth instead of stopping near the mouth.
+    pub sky_bounces: Option<usize>,
     /// No room counts as under a roof. A room whose floor sees little sky
     /// is otherwise lit as if a skylight sent the light of the open sky
     /// down into it (`ROOF_GAIN`), which suits a hall with a ceiling and
@@ -684,6 +697,7 @@ pub(super) fn bake_lights(
         level_data,
         area,
         options.sun.is_some() || options.every_room || !options.stored_backdrop,
+        &options.sky_rooms,
         &occluders,
         binding_most,
     )?;
@@ -1462,7 +1476,8 @@ pub(super) fn bake_lights(
         gpu.queue
             .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_sun));
         let mut bounced = vec![Vec3::ZERO; count];
-        for pass in 0..BOUNCES {
+        let sky_bounces = options.sky_bounces.unwrap_or(BOUNCES).max(1);
+        for pass in 0..sky_bounces {
             let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
             let gathered = gather(&from, &from, MODE_BOUNCE_NEW, 30 + pass as u32)?;
             bounced = smooth_values(
@@ -1471,7 +1486,7 @@ pub(super) fn bake_lights(
                 &counts,
                 &gathered.iter().map(|[_, b, _, _]| *b).collect::<Vec<_>>(),
             );
-            if pass + 1 == BOUNCES {
+            if pass + 1 == sky_bounces {
                 sun_bounce_dir = gathered.iter().map(|[_, _, _, dir]| *dir).collect();
             }
             lap(format!("the sun's bounce {}", pass + 1), &mut times);

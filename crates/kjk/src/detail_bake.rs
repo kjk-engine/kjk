@@ -841,15 +841,20 @@ fn bounds(surfaces: &[Surface]) -> (Vec3, Vec3) {
 /// reads every room. A bake without one leaves them out as before: there
 /// such a room is a backdrop outside a window.
 ///
+/// The rooms of `sky_rooms` are left out, walkable or not: they are the
+/// area's sky.
+///
 /// The placeables of `occluders` block rays as well. Their triangles have no
 /// lightmap, so a bounce ray that meets one takes the light at the
 /// triangle's middle, as it does from a room's mesh with no lightmap.
+#[allow(clippy::too_many_arguments)]
 fn texels(
     reader: &mut Reader,
     resolver: &Resolver,
     level_data: &LevelData,
     area: &AreaIr,
     every_room: bool,
+    sky_rooms: &[String],
     occluders: &[&Still],
     binding_most: usize,
 ) -> Result<Texels, String> {
@@ -941,7 +946,8 @@ fn texels(
                 .iter()
                 .any(|&wbox| boxes_overlap((low, high), wbox))
         };
-        if !walkable[room] && !((every_room || overlaps_walkable()) && lightmapped()) {
+        let is_sky = sky_rooms.iter().any(|name| name.eq_ignore_ascii_case(&object.model.ir.name));
+        if is_sky || (!walkable[room] && !((every_room || overlaps_walkable()) && lightmapped())) {
             unwalked.extend(
                 (meshes_of(number).iter())
                     .filter_map(|mesh| mesh.lightmap.as_deref())
