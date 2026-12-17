@@ -317,6 +317,7 @@ dependencies = [
  "game_render",
  "game_rtwp_hud",
  "glam 0.33.11",
+ "image",
  "kjk",
  "level_data",
  "loose",
@@ -327,6 +328,7 @@ dependencies = [
  "mod_abi",
  "naga",
  "net",
+ "odyssey_mdl",
  "original_find",
  "patcher",
  "perf_job",
@@ -6213,7 +6215,6 @@ dependencies = [
  "serde",
  "serde_json",
  "toml_edit",
- "vfs",
 ]
 
 [[package]]

@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
 
-const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
+const GLB_MAGIC: u32 = u32::from_le_bytes(*b"glTF");
 const GLB_VERSION: u32 = 2;
-const CHUNK_JSON: u32 = 0x4E4F_534A; // "JSON"
-const CHUNK_BIN: u32 = 0x004E_4942; // "BIN\0"
+const CHUNK_JSON: u32 = u32::from_le_bytes(*b"JSON");
+const CHUNK_BIN: u32 = u32::from_le_bytes(*b"BIN\0");
 
 pub const COMP_BYTE: u32 = 5120;
 pub const COMP_UNSIGNED_BYTE: u32 = 5121;
