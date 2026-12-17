@@ -29,7 +29,6 @@ pub enum WetZone {
 /// The falls of an area.
 #[derive(Clone, Debug, Default)]
 pub struct Falls {
-    found: kjk_game::falls::Falls,
     wet: Vec<WetZone>,
 }
 
@@ -64,5 +63,5 @@ pub fn find(scene: &LoadedScene, files: &WaterFiles) -> Falls {
             base: zone.at.y,
         })
         .collect();
-    Falls { found, wet }
+    Falls { wet }
 }

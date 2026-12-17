@@ -26,7 +26,7 @@ pub(crate) fn place(
         .as_ref()
         .and_then(|scene| scene.0.builds.get::<WaterField>())
         .filter(|_| enhanced);
-    let wanted = field.map_or_else(Vec::new, |field| of(&field));
+    let wanted = field.map_or_else(Vec::new, of);
     if *placed != wanted {
         debug!("water field: {} spray emitters", wanted.len());
         emitters.set(OWNER, wanted.clone());
