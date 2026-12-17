@@ -76,7 +76,8 @@ def write_settings(path: Path, mode: str, msaa: str | None, shadows: str) -> Non
 
 
 def build_commands(scene: dict, wait_frames: int, pose_wait_frames: int, gpu_times: bool) -> str:
-    cmds = ["wait world", f"wait {wait_frames}f"]
+    # Ensure wall-clock loading fade-in finishes even on fast GPUs where 90 frames take < 1 s.
+    cmds = ["wait world", "wait 1500ms", f"wait {wait_frames}f"]
     pose = scene.get("camera")
     if pose:
         if len(pose) == 6:

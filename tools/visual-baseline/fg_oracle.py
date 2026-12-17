@@ -24,6 +24,8 @@ def load_dump_pairs(dump_dir: Path) -> list[tuple[int, Path, Path]]:
         stem = png.stem
         if stem.endswith("_interp"):
             interps[stem[:-7]] = png
+        elif stem.endswith("_gen"):
+            interps[stem[:-4]] = png
         elif stem.endswith("_real"):
             reals[stem[:-5]] = png
     pairs = []

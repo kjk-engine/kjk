@@ -1113,11 +1113,20 @@ fn map_blas<'a>(
         entries,
         scratch_buffer_offset,
     } = storage;
-    let is_update = blas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate
+    const REFIT_REBUILD_PERIOD: u32 = 300;
+    let can_update = blas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate
         && blas
             .flags
             .contains(wgt::AccelerationStructureFlags::ALLOW_UPDATE)
         && blas.built_index.read().is_some();
+    // Periodically run a zero-allocation in-place full Build on the existing
+    // VkAccelerationStructureKHR so BVH quality never degrades across long
+    // animations without any vkCreateAccelerationStructureKHR churn.
+    let is_update = can_update
+        && !blas
+            .refit_count
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+            .is_multiple_of(REFIT_REBUILD_PERIOD);
     let raw = blas.try_raw(snatch_guard)?;
 
     let state_lock = blas.compacted_state.lock();

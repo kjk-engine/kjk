@@ -160,10 +160,6 @@ const KEEP_FRAMES: u32 = 600;
 /// and recreates its BLAS.
 const KEEP_POSED_FRAMES: u32 = 600;
 
-/// How many in-place GPU refits a dynamic character or dangly BLAS performs
-/// before a staggered full rebuild refreshes its BVH quality.
-const BLAS_REFIT_CYCLE: u32 = 30;
-
 /// Bit 16 of an instance's number: a placeable or a door.
 const PROP: u32 = 1 << 16;
 
@@ -551,7 +547,6 @@ struct Posed {
     blas: Blas,
     built: bool,
     shown: u32,
-    refits: u32,
 }
 
 /// One geometry of a merged structure. It holds where the mesh's triangles
@@ -1630,21 +1625,7 @@ pub(crate) fn build(
                     let offset_changed = held.first != first;
                     held.first = first;
                     held.shown = frame;
-                    let dirty = !held.built || piece.dirty || offset_changed || skinned_changed;
-                    if dirty && held.built {
-                        held.refits = held.refits.saturating_add(1);
-                        // Periodically recreate the BLAS on a staggered frame
-                        // so BVH quality never degrades across long animations.
-                        if held.refits >= BLAS_REFIT_CYCLE
-                            && (key.0.wrapping_add(u32::from(key.2)) % BLAS_REFIT_CYCLE)
-                                == (frame % BLAS_REFIT_CYCLE)
-                        {
-                            held.blas = new_blas(&device, &source.size, true);
-                            held.built = false;
-                            held.refits = 0;
-                        }
-                    }
-                    dirty
+                    !held.built || piece.dirty || offset_changed || skinned_changed
                 } else {
                     if structures.posed.contains_key(&key) {
                         BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -1658,7 +1639,6 @@ pub(crate) fn build(
                             size: source.size,
                             built: false,
                             shown: frame,
-                            refits: 0,
                         },
                     );
                     true
@@ -1693,20 +1673,7 @@ pub(crate) fn build(
                     let offset_changed = held.first != first;
                     held.first = first;
                     held.shown = frame;
-                    let dirty =
-                        !held.built || sway_moved || piece.dirty || offset_changed || sway_changed;
-                    if dirty && held.built {
-                        held.refits = held.refits.saturating_add(1);
-                        if held.refits >= BLAS_REFIT_CYCLE
-                            && (key.0.wrapping_add(u32::from(key.2)) % BLAS_REFIT_CYCLE)
-                                == (frame % BLAS_REFIT_CYCLE)
-                        {
-                            held.blas = new_blas(&device, &source.size, true);
-                            held.built = false;
-                            held.refits = 0;
-                        }
-                    }
-                    dirty
+                    !held.built || sway_moved || piece.dirty || offset_changed || sway_changed
                 } else {
                     if structures.swayed.contains_key(&key) {
                         BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -1720,7 +1687,6 @@ pub(crate) fn build(
                             size: source.size,
                             built: false,
                             shown: frame,
-                            refits: 0,
                         },
                     );
                     true
