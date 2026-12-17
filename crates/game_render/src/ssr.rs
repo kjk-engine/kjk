@@ -105,11 +105,11 @@ impl Plugin for SsrPlugin {
             ExtractComponentPlugin::<SsrEnabled>::default(),
             crate::hiz::HizPlugin,
         ))
-            .add_systems(
-                Last,
-                mark.in_set(DeclarePrepassNeeds)
-                    .after(kjk_game::temporal::Applied),
-            );
+        .add_systems(
+            Last,
+            mark.in_set(DeclarePrepassNeeds)
+                .after(kjk_game::temporal::Applied),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -297,8 +297,14 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
             (
-                (0, texture_2d(TextureSampleType::Float { filterable: false })),
-                (2, texture_2d(TextureSampleType::Float { filterable: false })),
+                (
+                    0,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
+                (
+                    2,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
             ),
         ),
     );
