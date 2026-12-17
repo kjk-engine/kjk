@@ -1882,13 +1882,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             } else {
                 w_res = water_modern(in, uv, dp1, dp2, duv1, duv2, linear_output, lit_base, opaque_water);
                 if water && !opaque_water && water_field_on() {
-                    // A see-through pool of the water map fades out over its
-                    // last 0.3 m of depth, and within 0.6 m of the field's
-                    // waterline, where deep water meets steep rock, so it
-                    // meets the ground and the rock with no hard edge.
+                    // A see-through river or pool of the water map fades out
+                    // over its last 0.3 m of depth, and within 0.6 m of the
+                    // field's waterline, where deep water meets steep rock, so
+                    // it meets the ground and the rock with no hard edge.
                     let at = water_point(in.world_position.xz);
                     let body = water_body(at.body);
-                    if body.info.z > 2.5 && abs(body.info.x - in.world_position.y) < 0.3 {
+                    if body.info.z > 1.5 && abs(body.info.x - in.world_position.y) < 0.3 {
                         let fade = min(smoothstep(0.0, 0.3, at.depth), smoothstep(0.0, 0.6, at.edge));
                         w_res.alpha = w_res.alpha * fade;
                         w_res.foam = w_res.foam * fade;
