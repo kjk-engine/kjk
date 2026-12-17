@@ -255,16 +255,32 @@ fn mean_brightness(ir: &asset_odyssey::texture::TextureIr) -> Option<f32> {
         luma(r, g, b)
     };
     let (sum, count) = match ir.encoding {
-        Encoding::Rgba8 => data.as_chunks::<4>().0.iter().fold((0.0, 0usize), |(s, n), px| {
-            (s + luma(f32::from(px[0]) / 255.0, f32::from(px[1]) / 255.0, f32::from(px[2]) / 255.0), n + 1)
-        }),
+        Encoding::Rgba8 => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold((0.0, 0usize), |(s, n), px| {
+                (
+                    s + luma(
+                        f32::from(px[0]) / 255.0,
+                        f32::from(px[1]) / 255.0,
+                        f32::from(px[2]) / 255.0,
+                    ),
+                    n + 1,
+                )
+            }),
         Encoding::Bc1 | Encoding::Bc1Holes | Encoding::Bc3 => {
-            let (size, colour_at) = if ir.encoding == Encoding::Bc3 { (16, 8) } else { (8, 0) };
-            data.chunks_exact(size).fold((0.0, 0usize), |(s, n), block| {
-                let c0 = u16::from_le_bytes([block[colour_at], block[colour_at + 1]]);
-                let c1 = u16::from_le_bytes([block[colour_at + 2], block[colour_at + 3]]);
-                (s + 0.5 * (rgb565(c0) + rgb565(c1)), n + 1)
-            })
+            let (size, colour_at) = if ir.encoding == Encoding::Bc3 {
+                (16, 8)
+            } else {
+                (8, 0)
+            };
+            data.chunks_exact(size)
+                .fold((0.0, 0usize), |(s, n), block| {
+                    let c0 = u16::from_le_bytes([block[colour_at], block[colour_at + 1]]);
+                    let c1 = u16::from_le_bytes([block[colour_at + 2], block[colour_at + 3]]);
+                    (s + 0.5 * (rgb565(c0) + rgb565(c1)), n + 1)
+                })
         }
         _ => return None,
     };
@@ -351,7 +367,12 @@ pub fn find(scene: &LoadedScene, role: impl Fn(&str) -> Option<bool>) -> Falls {
         let mut normal_sum = Vec3::ZERO;
         let mut u_sum = Vec3::ZERO;
         for &i in &group {
-            u_sum += candidates[i].1.u_way;
+            // Two layers may lay their texture with U running opposite
+            // ways, as the Grove's two sheets on Dantooine do, so each U
+            // is turned to agree with the first before they are summed.
+            let u = candidates[i].1.u_way;
+            let first = candidates[group[0]].1.u_way;
+            u_sum += if u.dot(first) < 0.0 { -u } else { u };
             let world = &candidates[i].2;
             points.extend_from_slice(&world.positions);
             for tri in world.indices.as_chunks::<3>().0 {
@@ -393,9 +414,29 @@ pub fn find(scene: &LoadedScene, role: impl Fn(&str) -> Option<bool>) -> Falls {
         } else {
             Vec3::new(angle.cos(), 0.0, angle.sin())
         };
+        // The top's and the foot's middles across are halfway between their
+        // outermost points, not their mean, which a band with more points on
+        // one side would pull aside.
+        let centred = |mean: Vec3, keep: &dyn Fn(&Vec3) -> bool| {
+            let (lo, hi) = (points.iter())
+                .filter(|p| keep(p))
+                .map(|p| p.dot(across))
+                .fold((f32::MAX, f32::MIN), |(lo, hi), d| (lo.min(d), hi.max(d)));
+            if lo > hi {
+                mean
+            } else {
+                mean + across * ((lo + hi) * 0.5 - mean.dot(across))
+            }
+        };
+        let top = centred(top, &|p| p.y > top_y - band);
+        let foot = centred(foot, &|p| p.y < foot_y + band);
+        // The width is measured from the sheet's middle at each height, on
+        // the line from the middle of its top to the middle of its foot, so
+        // a sheet that runs aslant is not taken for a wide one.
+        let middle_at = |y: f32| top + (foot - top) * ((top.y - y) / (top.y - foot.y).max(0.1));
         let spread = points
             .iter()
-            .map(|p| (*p - middle).dot(across))
+            .map(|p| (*p - middle_at(p.y)).dot(across))
             .fold((f32::MAX, f32::MIN), |(lo, hi), d| (lo.min(d), hi.max(d)));
         let half_width = ((spread.1 - spread.0) * 0.5).max(0.5);
         let mut out = Vec3::new(normal_sum.x, 0.0, normal_sum.z);

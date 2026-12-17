@@ -455,7 +455,7 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
     );
     for fall in &falls.falls {
         info!(
-            "water falls: top {:.1} {:.1} {:.1}, foot {:.1} {:.1} {:.1}, pool {:?}, {:.1} m wide, layers {:?}",
+            "water falls: top {:.1} {:.1} {:.1}, foot {:.1} {:.1} {:.1}, pool {:?}, {:.1} m wide, across {:.2?}, out {:.2?}, layers {:?}",
             fall.top.x,
             fall.top.y,
             fall.top.z,
@@ -464,9 +464,14 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
             fall.foot.z,
             fall.pool_y,
             fall.half_width * 2.0,
+            fall.across,
+            fall.out,
             fall.layers
                 .iter()
-                .map(|l| format!("{} {:.1} m/s, brightness {:?}", l.texture, l.speed, l.brightness))
+                .map(|l| format!(
+                    "{} {:.1} m/s, brightness {:?}",
+                    l.texture, l.speed, l.brightness
+                ))
                 .collect::<Vec<_>>()
         );
     }
@@ -563,9 +568,9 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
         for ((s, gain), layer) in speeds.iter_mut().zip(gains.iter_mut()).zip(&fall.layers) {
             *s = layer.speed;
             if look.foam_brightness > 0.0 {
-                *gain = layer
-                    .brightness
-                    .map_or(1.0, |b| (look.foam_brightness / b.max(0.05)).clamp(0.25, 4.0));
+                *gain = layer.brightness.map_or(1.0, |b| {
+                    (look.foam_brightness / b.max(0.05)).clamp(0.25, 4.0)
+                });
             }
         }
         *gpu = GpuFall {

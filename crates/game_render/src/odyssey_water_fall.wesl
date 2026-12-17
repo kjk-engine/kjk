@@ -75,13 +75,21 @@ fn fall_fbm(p: vec2<f32>) -> f32 {
 
 @if(FALL_SHEET) {
 // The fall whose sheet `p` lies on, or MAX_FALLS for none.
+// The middle of fall `f`'s sheet at height `y`: on the line from the middle
+// of its top to the middle of its foot, carried on below the foot. A sheet
+// that leans or runs aslant then keeps its sides where they are.
+fn sheet_middle(f: FallGpu, y: f32) -> vec3<f32> {
+    let share = clamp((f.top.y - y) / max(f.top.y - f.foot.y, 0.1), 0.0, 1.5);
+    return mix(f.top.xyz, f.foot.xyz, share);
+}
+
 fn fall_at(p: vec3<f32>) -> u32 {
     let count = min(falls.counts.x, MAX_FALLS);
     var best = MAX_FALLS;
     var best_d = 1e9;
     for (var i = 0u; i < count; i++) {
         let f = falls.falls[min(i, MAX_FALLS - 1u)];
-        let d = p - f.top.xyz;
+        let d = p - sheet_middle(f, p.y);
         let a = abs(dot(d, f.across.xyz)) - f.across.w;
         let below = f.top.y - p.y;
         if a < 4.0 && below > -4.0 && below < f.top.w + 6.0 {
@@ -125,7 +133,7 @@ fn fall_sheet(
     let height = max(f.top.w, 0.1);
     let below = clamp(f.top.y - p.y, 0.0, height + 2.0);
     let share = clamp(below / height, 0.0, 1.0);
-    let across_m = dot(p - f.top.xyz, f.across.xyz);
+    let across_m = dot(p - sheet_middle(f, p.y), f.across.xyz);
     let side = clamp(across_m / max(f.across.w, 0.1), -1.2, 1.2);
 
     // A parcel of water reaches `below` metres after `fallen` seconds,
@@ -182,8 +190,11 @@ fn fall_sheet(
     var shape = smoothstep(0.0, torn * 0.6, cut);
     shape *= mix(smoothstep(0.25, 0.6, strand), 1.0, smoothstep(0.0, torn, cut));
     shape *= smoothstep(-0.2, 0.9, below + (strand - 0.5) * 0.8);
-    // The sheet ends where it lands.
-    shape *= 1.0 - smoothstep(-0.3, 0.4, f.foot.w - p.y);
+    // The sheet fades out over its last 0.6 m above the water it lands in,
+    // where the foam on the pool takes over. A face of it that lies nearly
+    // flat, such as an apron on the pool, is no falling water.
+    shape *= smoothstep(0.0, 0.6, p.y - f.foot.w);
+    shape *= 1.0 - smoothstep(0.6, 0.85, abs(normal.y));
 
     var lit_lin = lit;
     if !linear_output {
@@ -286,7 +297,9 @@ fn foam_pattern(q: vec2<f32>, t: f32, cell: f32, near: f32, dense: f32) -> vec2<
     let fine = foam_web(carried / (cell * 0.3) + vec2<f32>(t * 0.3, -t * 0.2));
     let churn = fall_fbm(carried / (cell * 4.0) + vec2<f32>(t * 0.2, 0.0));
     let clump = smoothstep(0.3, 0.7, fall_fbm(carried / (cell * 5.0) + 2.0));
-    let filled = saturate(dense * (0.75 + 0.25 * churn) + web.x * 0.8 + fine.x * 0.35 * near);
+    // The dense white water keeps the web's bubbles and the churn's swirls
+    // in it, so it never fills in to a plain sheet of white.
+    let filled = saturate(dense * (0.42 + 0.33 * churn) + web.x * 0.55 + fine.x * 0.3 * near);
     let lace = (web.x * smoothstep(0.35, 0.7, churn + web.y * 0.3) * 0.85 + fine.x * 0.25) * mix(0.25, 1.0, clump);
     return vec2<f32>(filled, lace);
 }
@@ -320,7 +333,10 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         // pattern would tear into rays where the way out turns, round the
         // ends of the landing line.
         let near = exp(-(r * r) / (reach * reach));
-        let dense = 1.0 - smoothstep(0.3, 1.0, r / max(reach * 0.4, 0.1));
+        // The dense water's edge wanders, so it is no straight bar along
+        // the landing line.
+        let ragged = r + (fall_fbm(p.xz * 0.9 + vec2<f32>(t * 0.1, 1.7)) - 0.5) * reach * 0.5;
+        let dense = 1.0 - smoothstep(0.3, 1.0, max(ragged, 0.0) / max(reach * 0.4, 0.1));
         var filled = 0.0;
         var lace = 0.0;
         for (var k = 0u; k < 2u; k++) {
