@@ -19,6 +19,8 @@ import kjk::odyssey_shadows::{no_casters};
 import kjk::odyssey_fight_lights::{fight_highlights_pbr};
 @if(FITTED_LIGHTS) import kjk::odyssey_fitted_lights::{fitted_lights};
 import kjk::odyssey_brdf::{ggx_spec};
+@if(FALL_FEET) import kjk::odyssey_water_fall::{foot_foam};
+import kjk::odyssey_water_river::{river_taps};
 
 // Water's colour and alpha (`WATER`): the env map reflected about the
 // surface as the bump map's heights turn it, at full light. The bump's
@@ -84,8 +86,35 @@ fn sample_water_cascade(
     return vec4<f32>(world_slope, s.b, s.a);
 }
 
-// Non-repeating 3-cascade Phillips ocean spectrum + macro wind-gust variation patches.
+// The waves at `world_xz`, carried downstream by a river's current
+// (`odyssey_water_river.wesl`): the blend of two copies of the spectrum, each
+// read where the current has carried it from.
 fn sample_water_spectrum(
+    world_xz: vec2<f32>,
+    t: f32,
+    cam_dist: f32,
+    is_opaque_water: bool,
+) -> WaterSample {
+    let taps = river_taps(t);
+    let a = water_spectrum_at(world_xz - taps.a, t, cam_dist, is_opaque_water);
+    if taps.weights.y <= 0.0 {
+        return a;
+    }
+    let b = water_spectrum_at(world_xz - taps.b, t, cam_dist, is_opaque_water);
+    let w = taps.weights;
+    // Blended slopes are flatter than either; the root of the weights'
+    // squares gives them back their strength.
+    let keep = 1.0 / max(sqrt(dot(w, w)), 0.5);
+    return WaterSample(
+        (a.slope * w.x + b.slope * w.y) * keep,
+        (a.height * w.x + b.height * w.y) * keep,
+        a.crest * w.x + b.crest * w.y,
+        a.wind * w.x + b.wind * w.y,
+    );
+}
+
+// Non-repeating 3-cascade Phillips ocean spectrum + macro wind-gust variation patches.
+fn water_spectrum_at(
     world_xz: vec2<f32>,
     t: f32,
     cam_dist: f32,
@@ -151,8 +180,25 @@ fn water_screen_at(at: vec2<f32>) -> vec4<f32> {
 }
 }
 
-// Multi-scale cellular Voronoi seafoam (`WATER_FOAM`), physically advected along `advect_dir`.
+// The foam at `world_xz`, carried downstream by a river's current as the
+// waves are (`sample_water_spectrum`).
 fn sample_cellular_foam(
+    world_xz: vec2<f32>,
+    advect_dir: vec2<f32>,
+    flow_speed: f32,
+    t: f32,
+    cam_dist: f32,
+) -> vec3<f32> {
+    let taps = river_taps(t);
+    let a = cellular_foam_at(world_xz - taps.a, advect_dir, flow_speed, t, cam_dist);
+    if taps.weights.y <= 0.0 {
+        return a;
+    }
+    return a * taps.weights.x + cellular_foam_at(world_xz - taps.b, advect_dir, flow_speed, t, cam_dist) * taps.weights.y;
+}
+
+// Multi-scale cellular Voronoi seafoam (`WATER_FOAM`), physically advected along `advect_dir`.
+fn cellular_foam_at(
     world_xz: vec2<f32>,
     advect_dir: vec2<f32>,
     flow_speed: f32,
@@ -420,6 +466,12 @@ fn water_modern_core(
         foam = max(foam, wf_foam);
     }
 
+@if(FALL_FEET) {
+    // The foam and rings where a fall lands (`odyssey_water_fall.wesl`).
+    let feet = foot_foam(in.world_position.xyz);
+    foam = max(foam, feet.x);
+    bump_offset = bump_offset + vec3<f32>(feet.z, 0.0, feet.w);
+}
     let total_slope_xz = ws.slope * (1.0 - waterfall_t) + shore_slope + cliff_slope;
     let wave_slope = vec3<f32>(-total_slope_xz.x, 0.0, -total_slope_xz.y);
     let raw_water_n = normal - bump_offset + wave_slope;

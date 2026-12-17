@@ -82,8 +82,14 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 };
 import kjk::odyssey_contact_shadow::{screen_contact_shadow};
 import kjk::odyssey_water::{water_shine};
+@if(FALL_SHEET) import kjk::odyssey_water_fall::{fall_flow_texel, fall_sheet};
+@if(WATER_SURFACE) import kjk::odyssey_water_field::{water_body, water_field_on, water_point};
+@if(WATER_SURFACE) import kjk::odyssey_water_river::{river_ripples, river_set_at};
+@if(WATER_SURFACE) import kjk::odyssey_water_body::{water_sea, water_sea_normal};
+@if(WATER_SURFACE) import kjk::odyssey_water_shore::{water_shore};
+@if(WATER_WET) import kjk::odyssey_water_wet::{water_waterline, water_wet_colour, water_wet_roughness, water_wetness};
 @if(WATER_SURFACE) import kjk::odyssey_water::{
-    sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
+    WaterShade, sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
     water_modern_core
 };
 import kjk::odyssey_lightmap::{sample_lightmap_bicubic};
@@ -504,6 +510,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // frame shown. The lightmap and the env map take none: they are soft
     // light, not the surface's detail.
     var texel = textureSampleBias(base_texture, base_sampler, uv, view.mip_bias);
+@if(FALL_SHEET) {
+    // A fall's layer runs at the speed of falling water (`fall_flow_texel`).
+    texel = fall_flow_texel(in.world_position.xyz, in.uv, texel);
+}
 @if(GROUND_LAYERS) {
     // The ground's surfaces in place of KOTOR's texture, unless a view
     // asks for KOTOR's (`ground::GroundView::Kotor`).
@@ -944,6 +954,23 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
         }
 }
+    }
+}
+@if(WATER_WET) {
+    // Ground that the water field holds wet, such as the rock round a fall,
+    // is darker and smoother (odyssey_water_wet.wesl).
+    if enhanced {
+        // The side of a hull, a pylon or a rock at the waterline is soaked
+        // by the swell's surges and carries their foam.
+        let waterline = water_waterline(in.world_position.xyz, geom_normal);
+        let field_wet = max(water_wetness(in.world_position.xyz), waterline.x);
+        if field_wet > 0.002 {
+            base = vec4<f32>(base.rgb * water_wet_colour(field_wet), base.a);
+            pbr.roughness = pbr.roughness * water_wet_roughness(field_wet);
+        }
+        if waterline.y > 0.002 {
+            base = vec4<f32>(mix(base.rgb, vec3<f32>(0.8, 0.84, 0.86), waterline.y), base.a);
+        }
     }
 }
 @if(DETAIL_NORMAL) {
@@ -1861,7 +1888,57 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if water || opaque_water {
         if modern_water {
             let lit_base = select(base.rgb, lighting * base.rgb, opaque_water && (params.flags & HAS_LIGHTMAP) != 0u);
-            let w_res = water_modern(in, uv, dp1, dp2, duv1, duv2, linear_output, lit_base, opaque_water);
+            // An area with water files draws its opaque sea with the water
+            // system's body (odyssey_water_body.wesl).
+            var w_res: WaterShade;
+            if opaque_water && water_field_on() {
+                // The open sea is not shaded by its lightmap: a sea's meshes
+                // are lit apart (Lehon's painted sea is, its far plane is
+                // not), and the step between them would show.
+                w_res = water_sea(in, uv, dp1, dp2, duv1, duv2, linear_output, lighting, false);
+@if(DETAIL_NORMAL) {
+                // The reflections read the live waves' normal from here, at
+                // 35 % of its tilt: rough water blurs what it reflects, and the
+                // full tilt breaks the reflection of a structure across the
+                // water into hard patches of its dark rim and its floor.
+                detail_normal = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), water_sea_normal, 0.35));
+}
+            } else {
+                if water && !opaque_water && water_field_on() {
+                    river_set_at(in, dp1, dp2, duv1, duv2);
+                }
+                w_res = water_modern(in, uv, dp1, dp2, duv1, duv2, linear_output, lit_base, opaque_water);
+                // A river's current shows the original's ripples running
+                // downstream (`odyssey_water_river.wesl`).
+                w_res.rgb = river_ripples(w_res.rgb, base.rgb, textureSampleLevel(base_texture, base_sampler, uv, 12.0).rgb);
+                if water && !opaque_water && water_field_on() {
+                    // A see-through river or pool of the water map fades out
+                    // over its last 0.3 m of depth, within 0.6 m of the
+                    // field's waterline, where deep water meets steep rock,
+                    // and, for a pool, over the last 0.8 m before its own mesh
+                    // ends, where the mesh stops over ground just under the
+                    // water, so it meets the ground and the rock with no hard
+                    // edge. A river's meshes join at many heights, so its own
+                    // edges are not faded.
+                    let at = water_point(in.world_position.xz);
+                    let body = water_body(at.body);
+                    if body.info.z > 1.5 && abs(body.info.x - in.world_position.y) < 0.3 {
+                        let is_pool = abs(body.info.z - 3.0) < 0.5;
+                        let own_edge = select(1.0, smoothstep(0.1, 0.9, at.inside), is_pool);
+                        let fade = min(min(smoothstep(0.0, 0.3, at.depth), smoothstep(0.0, 0.6, at.edge)), own_edge);
+                        w_res.alpha = w_res.alpha * fade;
+                        w_res.foam = w_res.foam * fade;
+                    } else if abs(body.info.z - 3.0) < 0.5 && in.world_position.y < body.info.x - 0.3 {
+                        // A lower pool's mesh that carries on under a higher
+                        // pool lies inside the higher pool's water, so it fades
+                        // out over the higher pool's first 0.8 m and its
+                        // straight edge does not show through.
+                        let under = 1.0 - smoothstep(0.1, 0.9, at.inside);
+                        w_res.alpha = w_res.alpha * under;
+                        w_res.foam = w_res.foam * under;
+                    }
+                }
+            }
             colour = w_res.rgb;
             water_alpha = w_res.alpha;
             water_foam = w_res.foam;
@@ -2307,9 +2384,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     var shore_foam = 0.0;
     var shore_edge_fade = 1.0;
+    // The water system's strip gives its own alpha, in place of the texture's.
+    var strip_alpha = false;
 @if(WATER_SURFACE) {
     let shore_water = (params.flags & SHORE_WATER) != 0u && enhanced && (lights.enhanced & MODERN_WATER_BIT) != 0u;
-    if shore_water {
+    if shore_water && water_field_on() {
+        // An area with water files draws its shore strip with the water
+        // system's swash (odyssey_water_shore.wesl), over the beach's sand.
+        let strip = water_shore(in, uv, dp1, dp2, duv1, duv2, lighting, base.a, linear_output);
+        colour = strip.rgb;
+        shore_edge_fade = strip.a;
+        strip_alpha = true;
+    } else if shore_water {
         let shore_active = smoothstep(0.01, 0.14, base.a);
         if shore_active > 0.001 {
             let sdf = sample_water_sdf(in.world_position.xz);
@@ -2457,11 +2543,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // An env-mapped texture's alpha is the shine's mask, not coverage: a
     // see-through mesh takes only its own alpha (reone's OIT model does the
     // same), so Dantooine's crystals (alpha 0.9, DXT5 masks) stay solid.
-    let coverage = select(
+    var coverage = select(
         select(base.a, tint.a, (params.flags & ENVMAP) != 0u) * water_alpha,
         water_alpha,
         modern_water,
     );
+@if(FALL_SHEET) {
+    // A fall's layer (`odyssey_water_fall.wesl`).
+    if enhanced {
+        let sheet = fall_sheet(in, base, colour, linear_output, view_dir, geom_normal);
+        if sheet.a >= 0.0 {
+            colour = sheet.rgb;
+            coverage = sheet.a;
+        }
+    }
+}
 @if(WOUND_CAP) {
     if max3(wound_emissive) > 0.0 {
         if linear_output {
@@ -2477,7 +2573,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let finished = finish_surface(
         in,
         colour,
-        select(coverage, 1.0, (params.flags & OPAQUE_ALPHA) != 0u) * shore_edge_fade,
+        select(select(coverage, 1.0, (params.flags & OPAQUE_ALPHA) != 0u) * shore_edge_fade, shore_edge_fade, strip_alpha),
         tint,
         linear_output,
         enhanced,

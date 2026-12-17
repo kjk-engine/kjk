@@ -556,6 +556,12 @@ impl Emitter {
         }
     }
 
+    /// The value its controller `kind` (`fmt_odyssey::mdl::emit`) holds at
+    /// rest, `None` where the model sets none.
+    pub fn at_rest(&self, kind: u32) -> Option<f32> {
+        self.rest.get(&kind).and_then(|row| row.first().copied())
+    }
+
     /// A heat haze: its model is the executable's distortion class
     /// (classification 2: Force Push's, Whirlwind's and Wave's ripples, the
     /// second ion ray's, the swoop's `lmg_distort`), whose nodes it draws
@@ -2011,6 +2017,10 @@ pub struct Spray {
     pub weather: Option<WeatherSpray>,
     /// Per-mip lossless sprite trim bounds when emitter texture has empty margins.
     trim: Option<Arc<TrimTable>>,
+    /// A factor on its particles' opacity, 1 as the original draws them. A
+    /// system above may lower it, such as the water map for an original wave
+    /// sprite kept over the new water.
+    pub opacity: f32,
 }
 
 /// What reads the room's light at a point (Bevy space) for a spray's
@@ -2148,6 +2158,7 @@ impl Spray {
             room_lit: false,
             weather: None,
             trim,
+            opacity: 1.0,
         }
     }
 
@@ -2299,6 +2310,11 @@ impl Spray {
                     view,
                     &mut shape,
                 ),
+            }
+        }
+        if self.opacity < 1.0 {
+            for colour in &mut shape.colours {
+                colour[3] *= self.opacity.max(0.0);
             }
         }
         let empty = shape.positions.is_empty();

@@ -1,0 +1,28 @@
+[package]
+name = "game_water"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The water of KOTOR's areas: its bodies, its measures, its liquids and its live waves, drawn above the game."
+
+# A rendering system in a crate of its own (docs/SYSTEM-CRATES.md). Only the
+# programs `kjk` and `kjk-studio` depend on it, and hand it to the game
+# (`kjk_game::systems`), so that an edit here compiles this crate and the
+# programs, not the game or the programs' libraries.
+
+[dependencies]
+game.workspace = true
+asset_odyssey.workspace = true
+bevy.workspace = true
+vfs.workspace = true
+
+[features]
+# The water's checks, with the game's (`game/probes`).
+probes = ["game/probes"]
+# The waves' shader read from its file and compiled again when it changes.
+disk-shaders = ["game/disk-shaders"]
+
+[lints]
+workspace = true

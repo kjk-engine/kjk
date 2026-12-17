@@ -23,7 +23,9 @@ struct SsrParams {
     // reflections under `RAIN_RINGS`.
     wave_time: vec4<f32>,
     // x: the share of the area's surroundings a missed reflection takes
-    // (`surroundings.rs`). yzw: unused.
+    // (`surroundings.rs`). y: 1 when the water system draws the area's sea,
+    // which then writes its own normal from the live waves where the
+    // shaded normals are (`kjk_game::water_field::WaterLive`). zw: unused.
     surroundings: vec4<f32>,
     // xyz: where the surroundings were shot, w: the radius of the sphere a
     // missed reflection is read on (0 for infinitely far).
@@ -350,6 +352,38 @@ fn rt_reflection_fallback(
             }
         }
         hit_col = min(rad * 0.42, vec3<f32>(4.0));
+        // The light at the hit knows nothing of the surface's own colour,
+        // so the foot of a dark rock in the sun would reflect as pale grey.
+        // Where the screen holds the face the ray hit, at the depth the ray
+        // hit it, live water takes that face's colour from the screen, up to
+        // 1.5 m above the water and fading out by 3 m. Higher hits, such as
+        // the slabs over Manaan's sea, keep the light's estimate, whose soft
+        // shade the waves do not break into patches.
+        let near_water = 1.0 - smoothstep(1.5, 3.0, hit_pos.y - origin.y);
+        if is_water_ssr && near_water > 0.0 {
+            let clip = view.clip_from_world * vec4<f32>(hit_pos, 1.0);
+            if clip.w > 1e-4 {
+                let ndc = clip.xyz / clip.w;
+                if abs(ndc.x) < 1.0 && abs(ndc.y) < 1.0 {
+                    let vp_origin = vec2<f32>(ssr.bounds.xy);
+                    let vp_size = max(vec2<f32>(ssr.bounds.zw - ssr.bounds.xy), vec2<f32>(1.0));
+                    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+                    let tap = clamp(
+                        vec2<i32>(vp_origin + uv * vp_size),
+                        vec2<i32>(ssr.bounds.xy),
+                        vec2<i32>(ssr.bounds.zw) - vec2<i32>(1),
+                    );
+                    let tap_depth = textureLoad(depth_tex, tap, 0i);
+                    let at = view_distance(ndc.z);
+                    let seen = textureLoad(scene_tex, tap, 0i);
+                    if tap_depth > 1e-6 && abs(view_distance(tap_depth) - at) < 0.06 + at * 0.003
+                        && abs(seen.a - 17.0) >= 0.6
+                    {
+                        hit_col = mix(hit_col, min(sanitize_hdr(seen.rgb), vec3<f32>(4.0)), near_water);
+                    }
+                }
+            }
+        }
     }
 
     let hit_luma = dot(hit_col, vec3<f32>(0.299, 0.587, 0.114));
@@ -361,7 +395,8 @@ fn rt_reflection_fallback(
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let weight = clamp(
-        fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65 * select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0),
+        fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65 * select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0)
+            * 1.0,
         0.0,
         0.85,
     ) * lit_conf;
@@ -590,14 +625,17 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     // it with, and the prepass only where none was written. Water is told
     // apart by its tag and its prepass normal.
     let maybe_water = r_bin == 0u && s_bin == 15u;
+    let live_water = maybe_water && ssr.surroundings.y > 0.5;
     var shaded = vec2<f32>(4.0);
-    if !maybe_water {
+    if !maybe_water || live_water {
         shaded = textureLoad(detail_normal_tex, pixel_i, 0i).rg;
     }
     var surf_n = vec3<f32>(0.0, 1.0, 0.0);
     var is_water_ssr = false;
     if detail_normal_written(shaded) {
         surf_n = decode_detail_normal(shaded);
+        // The water system's sea wrote the normal of its live waves.
+        is_water_ssr = live_water && surf_n.y > 0.5;
     } else {
         let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
         let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
@@ -617,7 +655,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let view_vec = view.world_position - world_pos;
     let cam_dist = length(view_vec);
     let view_dir = view_vec / max(cam_dist, 1e-4);
-    if is_water_ssr {
+    if is_water_ssr && !live_water {
         if cam_dist > 145.0 {
             if half_mode {
                 return vec4<f32>(0.0);
@@ -703,6 +741,14 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         is_water_ssr,
     );
     let jitter = ign_noise(ign_xy, f32(ssr.frame_debug.x & 63u));
+    // Live water takes no hit from the screen where rays can be traced:
+    // its waves send rays under slabs and walkways, which the screen only
+    // holds from above, so the march would read their top faces. The traced
+    // ray below finds the faces the water sees.
+    var rays_for_water = false;
+@if(RAY_QUERIES) {
+    rays_for_water = is_water_ssr && ssr.surroundings.y > 0.5 && ssr.frame_debug.z != 0u;
+}
     var cur_step = select(0.10, 0.24, is_water_ssr);
     var ray_t = cur_step * (0.35 + 0.65 * jitter);
     var prev_t = 0.0;
@@ -747,9 +793,13 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
             let ray_dist = view_distance(ray_depth);
             let occ_dist = view_distance(tap_depth);
             let delta = ray_dist - occ_dist;
+            // Live water's waves send rays at steep angles past near
+            // surfaces, such as the walkway a camera stands on, so a hit
+            // counts only within 1.2 m behind the surface the depth picture
+            // holds; further behind, the ray passed under it.
             let thickness = select(
                 clamp(0.18 + cur_step * 0.85, 0.18, 1.35),
-                clamp(0.32 + cur_step * 1.15, 0.32, 4.0),
+                select(clamp(0.32 + cur_step * 1.15, 0.32, 4.0), clamp(0.25 + cur_step * 0.5, 0.25, 1.2), ssr.surroundings.y > 0.5),
                 is_water_ssr,
             );
 @if(SSR_SURROUNDINGS) {
@@ -757,7 +807,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
                 blocked = true;
             }
 }
-            if delta > 0.015 && delta < thickness && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
+            if delta > 0.015 && delta < thickness && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6)
+                && !rays_for_water
+            {
                 found = true;
                 hit_uv = uv;
                 hit_t = ray_t;

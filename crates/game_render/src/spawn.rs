@@ -357,6 +357,9 @@ impl AnimatedMaterials {
 /// moving way too fast". [verify: the games' own rate; neither engine's
 /// number is measured against the executable.]
 const UV_ANIMATION_SPEED: f32 = 50.0;
+/// The longest edge the water near a fall's foot keeps under Enhanced
+/// lighting (metres, `Spawner::refined_for_falls`).
+const FALL_FOOT_EDGE_M: f32 = 0.3;
 
 /// A lit blade's segment light spans from `0.3` to `0.8` of the blade length
 /// (`centre = 0.55`, `half = 0.25`), reaching this far (metres) at this
@@ -1032,9 +1035,22 @@ pub(crate) struct Spawner<'t> {
     /// The textures whose room faces the rock walls take over
     /// (`surface_walls::Rock::textures`). Empty without a rock.
     pub(crate) walls: Vec<String>,
+    /// The textures of the falls' layers (`water_falls`), with each one's
+    /// rank among its fall's layers. Empty in an area with no falls.
+    pub(crate) falls: Vec<(String, usize, f32)>,
+    /// Where each fall lands (Bevy space), and how far round it the water
+    /// heaves (`refined_for_falls`).
+    pub(crate) fall_feet: Vec<(Vec3, f32)>,
+    /// Each fall and the shape of the body drawn in place of its flat
+    /// layers under Enhanced lighting (`kjk_game::falls::body_mesh`).
+    pub(crate) fall_bodies: Vec<(kjk_game::falls::Fall, kjk_game::falls::BodyShape)>,
     /// The rock walls' real relief, from the area's bake (`wall_bake`),
     /// when the rock asks for it.
     pub(crate) wall_shapes: Option<std::sync::Arc<kjk_game::wall_bake::WallShapes>>,
+    /// The area's water files, when the water system draws its water
+    /// (`kjk_game::water_field`): a texture's role there decides whether its
+    /// mesh is a sea, a shore or no water at all.
+    pub(crate) water: Option<Arc<kjk_game::water_files::WaterFiles>>,
 }
 
 /// Builds the cut-out images that spawns of this frame reserved and use
@@ -1252,6 +1268,10 @@ impl<'t> Spawner<'t> {
             area_data: None,
             ground: Vec::new(),
             walls: Vec::new(),
+            falls: Vec::new(),
+            fall_feet: Vec::new(),
+            fall_bodies: Vec::new(),
+            water: None,
             wall_shapes: None,
         };
         spawner.prepare_enhanced(enhanced, images);
@@ -1332,6 +1352,61 @@ impl<'t> Spawner<'t> {
             };
             (stores.meshes.add(mesh), culled)
         }
+    }
+
+    /// The rank among its fall's layers of a mesh that is a fall's layer:
+    /// the layer with its texture whose scroll runs nearest its own, since
+    /// two layers of one fall may share a texture, as the Grove's do.
+    fn fall_rank(&self, part: &asset_odyssey::model::MeshIr) -> Option<usize> {
+        let texture = part.texture.as_deref()?;
+        let rate = part.uv_scroll.map_or(0.0, |s| s[1].abs() * 50.0);
+        (self.falls.iter())
+            .filter(|(name, _, _)| name.eq_ignore_ascii_case(texture))
+            .min_by(|a, b| (a.2 - rate).abs().total_cmp(&(b.2 - rate).abs()))
+            .map(|(_, rank, _)| *rank)
+    }
+
+    /// A room's mesh made anew for the falls under Enhanced lighting: a
+    /// fall's flat layer becomes the fall's own closed body
+    /// (`kjk_game::falls::body_mesh`), and water near a fall's foot is split
+    /// finer, within each foot's reach, to `FALL_FOOT_EDGE_M`, so it can
+    /// heave (`fall_body.wesl`). None for any other mesh.
+    /// `to_game` places the mesh's vertices in the game's space.
+    fn refined_for_falls(
+        &self,
+        part: &asset_odyssey::model::MeshIr,
+        to_game: Mat4,
+    ) -> Option<asset_odyssey::model::MeshIr> {
+        if !self.enhanced || self.falls.is_empty() {
+            return None;
+        }
+        let texture = part.texture.as_deref()?;
+        let to_bevy = Mat4::from_quat(kjk_game::scene::game_to_bevy()) * to_game;
+        if let Some(rank) = self.fall_rank(part) {
+            // The fall this mesh is a layer of: the one whose middle lies
+            // nearest the mesh's.
+            let middle = (part.positions.iter())
+                .map(|p| to_bevy.transform_point3(Vec3::from_array(*p)))
+                .sum::<Vec3>()
+                / part.positions.len().max(1) as f32;
+            let (fall, shape) = (self.fall_bodies.iter()).min_by(|a, b| {
+                let d = |f: &kjk_game::falls::Fall| ((f.top + f.foot) * 0.5).distance(middle);
+                d(&a.0).total_cmp(&d(&b.0))
+            })?;
+            return Some(kjk_game::falls::body_mesh(fall, rank, shape, part, to_bevy));
+        }
+        let water = (self.irs.get(texture)).is_some_and(|ir| ir.facts.water_alpha.is_some());
+        if !water {
+            return None;
+        }
+        let near = |p: [f32; 3]| {
+            let at = to_bevy.transform_point3(Vec3::from_array(p));
+            (self.fall_feet.iter()).any(|(foot, reach)| at.distance(*foot) < *reach)
+        };
+        let out = kjk_game::placeable_light::subdivide_to(part, FALL_FOOT_EDGE_M, 8, |a, b| {
+            near(a) || near(b)
+        });
+        (out.positions.len() != part.positions.len()).then_some(out)
     }
 
     /// One model (`index` in its scene; `is_room` lit as a room) under
@@ -1507,6 +1582,13 @@ impl<'t> Spawner<'t> {
                 None => walls.and_then(|shapes| shapes.kept(part, to_game())),
             };
             let part = shaped.as_ref().map_or(part, |(mesh, _)| mesh);
+            // A fall's sheet, and the water round a fall's foot, bend and
+            // heave under Enhanced lighting (`fall_body.wesl`), which wants
+            // vertices closer together than the original's.
+            let refined = (is_room && light.is_none() && !flat_lit)
+                .then(|| self.refined_for_falls(part, to_game()))
+                .flatten();
+            let part = refined.as_ref().unwrap_or(part);
             let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
@@ -1679,6 +1761,7 @@ impl<'t> Spawner<'t> {
         (light, contact): (Option<Vec<[f32; 3]>>, Option<WallTangents>),
         merge: Option<StaticMerge>,
     ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
+        let fall_rank = self.fall_rank(part);
         let tally = &mut self.tally;
         let textures = &self.textures;
         let usage = mesh_usage(placed, part, self.bakes);
@@ -1730,7 +1813,13 @@ impl<'t> Spawner<'t> {
             .into_iter()
             .flatten()
             .collect();
-        let shore_water = kjk_game::surface::is_shore_water(part.texture.as_deref(), diffuse);
+        let water_role = |texture: Option<&str>| {
+            (self.water.as_deref()).and_then(|files| files.role_of(texture?))
+        };
+        let shore_water = kjk_game::water_files::is_shore(
+            water_role(part.texture.as_deref()),
+            kjk_game::surface::is_shore_water(part.texture.as_deref(), diffuse),
+        );
         let surface_at = |alpha: f32, enhanced: bool, fading: bool| {
             let base = kjk_game::surface::weapon_surface(
                 kjk_game::surface::surface_for_lighting(
@@ -1813,7 +1902,16 @@ impl<'t> Spawner<'t> {
         // mesh; a decal's are drawn (a textured window or grate seen from
         // both sides, a JA shader's `cull none`), and a mesh whose textures
         // say nothing is drawn from both sides.
-        let culled = !facts.iter().all(|facts| facts.decal || facts.two_sided);
+        // A fall's body under Enhanced lighting is closed water seen from
+        // both sides (`refined_for_falls`).
+        let fall_body = self.enhanced
+            && is_room
+            && (part.texture.as_deref()).is_some_and(|t| {
+                self.falls
+                    .iter()
+                    .any(|(name, _, _)| name.eq_ignore_ascii_case(t))
+            });
+        let culled = !fall_body && !facts.iter().all(|facts| facts.decal || facts.two_sided);
         // A model hung under a room's reference node (a palm tree, a shrub,
         // a vine) is an object of its own in the games, lit as a placeable
         // is lit: by the area's ambient light and its lamps.
@@ -2015,9 +2113,15 @@ impl<'t> Spawner<'t> {
                     // shifts it. A mesh that fades and whose animation
                     // brings its alpha back to 1 is drawn whole with the
                     // same maps, so its whole surface counts too.
-                    let any_water = water_opt.is_some()
-                        || kjk_game::surface::is_opaque_water(texture, diffuse)
-                        || kjk_game::surface::is_shore_water(texture, diffuse);
+                    let opaque_water = kjk_game::water_files::is_opaque_sea(
+                        water_role(texture),
+                        kjk_game::surface::is_opaque_water(texture, diffuse),
+                    );
+                    let shore_water = kjk_game::water_files::is_shore(
+                        water_role(texture),
+                        kjk_game::surface::is_shore_water(texture, diffuse),
+                    );
+                    let any_water = water_opt.is_some() || opaque_water || shore_water;
                     let keyed_whole = (part.alpha < 1.0).then(|| surface_at(1.0, enhanced, true));
                     let holes = !opaque
                         && [Some(surface), whole, keyed_whole]
@@ -2062,15 +2166,27 @@ impl<'t> Spawner<'t> {
                     .pbr_rm(rm_handle)
                     .ground(is_room && texture.is_some_and(|t| self.ground.iter().any(|g| g == t)))
                     .wall(is_room && texture.is_some_and(|t| self.walls.iter().any(|g| g == t)))
+                    .fall_layer(fall_rank.filter(|_| enhanced && is_room))
+                    .fall_feet(enhanced && water_opt.is_some() && !self.falls.is_empty())
+                    // The falls keep ground wet in the water field, and the
+                    // swell soaks what stands in a body of water at its
+                    // waterline. The falls' own sheets are water, not ground.
+                    .water_wet(
+                        enhanced
+                            && is_room
+                            && water_opt.is_none()
+                            && !opaque_water
+                            && !shore_water
+                            && (!self.falls.is_empty() || self.water.is_some())
+                            && texture.is_none_or(|t| {
+                                !self.falls.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(t))
+                            }),
+                    )
                     .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
-                    .opaque_water(
-                        water_opt.is_none() && kjk_game::surface::is_opaque_water(texture, diffuse),
-                    )
-                    .shore_water(
-                        water_opt.is_none() && kjk_game::surface::is_shore_water(texture, diffuse),
-                    )
+                    .opaque_water(water_opt.is_none() && opaque_water)
+                    .shore_water(water_opt.is_none() && shore_water)
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
                     .room_glow(placed.room_glow)
@@ -2906,6 +3022,30 @@ pub(crate) fn spawn_scene(
     if let Some(ground) = &loaded.ground {
         spawner.ground = ground.ground.textures.clone();
     }
+    if let Some(falls) = loaded.builds.get::<crate::water_falls::AreaFalls>() {
+        spawner.falls = falls
+            .falls
+            .falls
+            .iter()
+            .flat_map(|fall| fall.layers.iter().enumerate())
+            .map(|(rank, layer)| (layer.texture.clone(), rank, layer.speed * layer.v_per_m))
+            .collect();
+        spawner.fall_feet = (falls.falls.falls.iter())
+            .map(|fall| {
+                let reach = crate::water_falls::foot_reach(fall, &falls.look);
+                let out = crate::water_falls::landing_out(fall, &falls.look);
+                (fall.landing() + fall.out * out, reach + 2.0)
+            })
+            .collect();
+        let shape = crate::water_falls::body_shape(&falls.look);
+        spawner.fall_bodies = (falls.falls.falls.iter())
+            .map(|fall| (fall.clone(), shape))
+            .collect();
+    }
+    spawner.water = loaded
+        .builds
+        .get::<kjk_game::water_field::WaterField>()
+        .and_then(|_| loaded.area_data.water());
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
         spawner.wall_shapes = walls.shapes.clone();

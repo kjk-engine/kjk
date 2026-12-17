@@ -623,6 +623,7 @@ fn draw(
         ResMut<kjk_game::scene::BodyLights>,
     ),
     (lighting, visual, mut facts, dump_due): DrawVisuals<'_>,
+    replaced: Option<Res<crate::water_falls::ReplacedEmitters>>,
 ) {
     let modern_water = visual
         .as_deref()
@@ -637,6 +638,9 @@ fn draw(
     }
     let mut carried = Vec::new();
     let (loaded, dt) = (&scene.0, movers.dt);
+    // The emitters whose job the water map gives the water system to draw
+    // (`EmitterEntry::replace`), hidden under modern water.
+    let water_map = loaded.area_data.water().filter(|_| suppress_wave_sprites);
     // The camera's right and up, in the game's space, turned into each
     // model's (a room is only moved; a placeable turned by its bearing).
     let camera = (cameras.iter().next()).and_then(|(camera, projection, cam_comp, mip_bias)| {
@@ -763,9 +767,24 @@ fn draw(
             )
         });
         for (spray, &space) in mover.sprays.iter_mut().zip(&mover.spaces) {
-            if suppress_wave_sprites
-                && own.fx.emitters.get(spray.emitter).is_some_and(|emitter| {
+            let emitter = own.fx.emitters.get(spray.emitter);
+            // A legacy wave sprite under modern water, unless the area's
+            // water map names its texture and keeps it, or an emitter a
+            // water system draws its own in place of (`water_falls`).
+            if (suppress_wave_sprites
+                && emitter.is_some_and(|emitter| {
                     kjk_game::surface::is_legacy_wave_emitter(&emitter.texture)
+                        && (water_map.as_deref())
+                            .and_then(|map| map.emitter(&emitter.texture))
+                            .is_none()
+                }))
+                || replaced.as_deref().is_some_and(|replaced| {
+                    emitter.is_some_and(|emitter| replaced.hides(own.model, &emitter.node))
+                })
+                || water_map.as_deref().is_some_and(|map| {
+                    emitter.is_some_and(|emitter| {
+                        map.emitter(&emitter.texture).is_some_and(|entry| entry.replace)
+                    })
                 })
             {
                 if let Ok((mut vis, ..)) = visibility.get_mut(spray.entity)
@@ -775,6 +794,13 @@ fn draw(
                 }
                 continue;
             }
+            // An original wave sprite the water map keeps over the new
+            // water takes the map's opacity, under Enhanced lighting only.
+            spray.opacity = emitter
+                .filter(|_| suppress_wave_sprites)
+                .filter(|emitter| kjk_game::surface::is_legacy_wave_emitter(&emitter.texture))
+                .and_then(|emitter| water_map.as_deref()?.emitter(&emitter.texture))
+                .map_or(1.0, |entry| entry.opacity.clamp(0.0, 1.0));
             let mut detonated = body_detonated;
             if let Some((name, end)) = &after_damage {
                 spray.key(&own.fx, name, *end);
