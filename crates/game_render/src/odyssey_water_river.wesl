@@ -28,7 +28,7 @@ import kjk::odyssey_water_field::{WaterBody, WaterLiquid, WaterPoint, water_body
 @if(RIVER_SURFACE) import kjk::odyssey_light_list::mesh_room;
 @if(RIVER_SURFACE) import kjk::odyssey_shadows::no_casters;
 @if(RIVER_SURFACE) import kjk::odyssey_water_field::{
-    water_clock, water_contact_away, water_edge_away, water_field_on
+    contact_foam_cover, contact_wash_current, water_clock, water_field_on, water_params
 };
 @if(RIVER_SURFACE && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_reflect::{
     water_mirror, water_mirror_on
@@ -555,75 +555,31 @@ fn water_river(
     let shallow_calm = smoothstep(0.02, 0.24, max(v_depth, 0.02));
     var slope = wave_slope_raw * (liq.waves_cfg.x * rapid_boost * dist_damp * (0.48 + 0.52 * shallow_calm));
 
-    // --- Hydrodynamic obstacle wakes, bow waves, and bank lapping ---
-    let wake_str = liq.surface.z;
+    // --- Shore-system contact wash adapted to a flowing current ---
+    let wake_str = liq.surface.z * max(water_params.shore_c.x, 0.0);
     let river_foam_str = liq.surface.y;
     let bank_foam_str = liq.surface.w;
+    let contact_reach = max(liq.contact_iri.x, 0.55);
 
-    let away_c = water_contact_away(xz);
-    let away_e = water_edge_away(xz);
     let edge_wobble = (riv_vnoise(wxz * 1.25 - flow * (t * 0.14)) - 0.5) * 0.34
         + (riv_vnoise(wxz * 3.1 - flow * (t * 0.22)) - 0.5) * 0.14;
-    let edge_d = max(p.edge + edge_wobble, 0.0);
-    let contact_d = max(p.contact + edge_wobble * 0.85, 0.0);
 
-    var bow_foam = 0.0;
-    var wake_foam = 0.0;
-    var bank_foam = 0.0;
-    var rapid_foam = 0.0;
+    let wash = contact_wash_current(xz, p, flow, speed, contact_reach, bank_foam_str, t);
+    slope = slope + wash.slope * wake_str;
 
-    // 1. Upstream bow wave ridge & aerated pillow where current hits rocks/piers.
-    // Strictly requires upstream-facing impact so sides of bridges stay clean.
-    if wake_str > 0.002 && p.contact < 1.8 {
-        let up_face = clamp(dot(-fwd, away_c), 0.0, 1.0);
-        let impact_face = pow(up_face, 1.6);
-        let side_face = clamp(1.0 - abs(dot(fwd, away_c)), 0.0, 1.0);
-        let bow_speed = smoothstep(0.30, 1.35, speed);
-        let bow_near = (1.0 - smoothstep(0.04, 1.20, contact_d)) * bow_speed;
-        let bow_phase = contact_d * 7.2 - t * (2.2 + speed * 1.6) + edge_wobble * 4.5;
-        let bow_ridge = (0.34 * impact_face + 0.10 * side_face) * (0.65 + 0.35 * cos(bow_phase)) * bow_near;
-        slope = slope + away_c * (bow_ridge * wake_str);
-        // Tight ragged upstream cushion only where flow actually collides.
-        bow_foam = (1.0 - smoothstep(0.0, 0.52, contact_d)) * impact_face * bow_speed * wake_str;
+    // Turbulent wake chop in the lee eddies and trailing wake behind obstacles.
+    if wake_str > 0.002 && max(wash.ring, wash.churn) > 0.02 {
+        let wake_ch0 = riv_vnoise(adv.q0 * 2.65 + vec2<f32>(4.1, 7.3)) - 0.5;
+        let wake_ch1 = riv_vnoise(adv.q1 * 2.65 + vec2<f32>(4.1, 7.3)) - 0.5;
+        let wake_chop = (wake_ch0 * adv.w0 + wake_ch1 * adv.w1) * adv.keep;
+        let v_osc = sin(riv_vnoise(adv.q0 * 1.25) * 4.5 + wake_chop * 6.0);
+        let wake_env = clamp(max(wash.ring, wash.churn * 0.7), 0.0, 1.0);
+        slope = slope + (side * v_osc * 0.18 + fwd * wake_chop * 0.15) * (wake_env * wake_str);
     }
 
-    // 2. Downstream V-wake ripples & trailing foam ribbons behind rocks and piers.
-    if wake_str > 0.002 && speed_t > 0.08 && p.edge > 0.04 {
-        let up1 = water_point(xz - fwd * 0.95);
-        let up2 = water_point(xz - fwd * 2.15);
-        let up3 = water_point(xz - fwd * 3.70);
-        let lee1 = 1.0 - smoothstep(0.08, 0.95, up1.contact);
-        let lee2 = 1.0 - smoothstep(0.12, 1.25, up2.contact);
-        let lee3 = 1.0 - smoothstep(0.16, 1.55, up3.contact);
-        let wake_env = clamp(max(lee1, max(lee2 * 0.72, lee3 * 0.44)), 0.0, 1.0)
-            * smoothstep(0.30, 1.35, speed)
-            * smoothstep(0.04, 0.40, p.edge);
-        if wake_env > 0.01 {
-            let wake_ch0 = riv_vnoise(adv.q0 * 2.65 + vec2<f32>(4.1, 7.3)) - 0.5;
-            let wake_ch1 = riv_vnoise(adv.q1 * 2.65 + vec2<f32>(4.1, 7.3)) - 0.5;
-            let wake_chop = (wake_ch0 * adv.w0 + wake_ch1 * adv.w1) * adv.keep;
-            let v_osc = sin(riv_vnoise(adv.q0 * 1.25) * 4.5 + wake_chop * 6.0);
-            slope = slope + (side * v_osc * 0.20 + fwd * wake_chop * 0.16) * (wake_env * wake_str);
-            wake_foam = wake_env * wake_str * 0.78;
-        }
-    }
-
-    // 3. Gentle bank & boulder meniscus lapping (broken organically into pockets
-    // so banks never show an artificial white outline).
-    if p.edge < 1.5 || p.contact < 1.2 {
-        let bank_near = max(1.0 - smoothstep(0.0, 1.35, edge_d), 1.0 - smoothstep(0.0, 1.05, contact_d));
-        let lap_dir = select(away_c, away_e, dot(away_e, away_e) > 0.01);
-        let lap_phase = min(edge_d, contact_d) * 6.2 - t * (1.2 + speed * 0.85) + edge_wobble * 5.0;
-        slope = slope + lap_dir * (cos(lap_phase) * 0.09 * bank_near * (0.45 + 0.55 * close_detail));
-        if bank_foam_str > 0.002 {
-            let pocket = smoothstep(0.42, 0.78, riv_vnoise(wxz * 0.55 + vec2<f32>(2.3, 6.1)));
-            let bank_collar = (1.0 - smoothstep(0.0, 0.32, min(edge_d, contact_d))) * smoothstep(0.35, 1.4, speed) * pocket;
-            bank_foam = bank_collar * bank_foam_str;
-        }
-    }
-
-    // 4. Steep rapids & shallow rocky riffle whitewater (only on genuinely
+    // Steep rapids & shallow rocky riffle whitewater (only on genuinely
     // sloping chutes or fast shallow riffles, never flat calm stretches).
+    var rapid_foam = 0.0;
     if river_foam_str > 0.002 {
         let slope_rapid = smoothstep(0.045, 0.22, mesh_slope) * smoothstep(0.45, 1.40, speed);
         let fast_chute = smoothstep(2.15, 3.60, speed);
@@ -638,29 +594,26 @@ fn water_river(
     // Waterfall foot heave rings & boiling foam integration (`odyssey_water_fall.wesl`).
     slope = slope + vec2<f32>(feet.z, feet.w);
 
-    // Assemble crisp cellular whitewater with zero smooth misty halos: thinning
-    // foam breaks cleanly into lacy bubble filaments via thresholding.
-    let raw_foam_mask = max(max(bow_foam, wake_foam), max(bank_foam, rapid_foam));
+    // Contact foam using the shore system's crisp cellular lace coverage
+    // (`contact_foam_cover`), carried and stretched downstream by the flow.
     var foam = feet.x;
-    if raw_foam_mask > 0.006 {
+    if (wash.rim + wash.ring + wash.churn) * max(wake_str, bank_foam_str) > 0.004 || rapid_foam > 0.004 {
         let cf = river_foam_sample(adv, fwd, speed, cam_dist);
-        let cells = clamp(cf.x * 0.52 + cf.y * 0.34 + cf.z * 0.32, 0.0, 1.0);
-        let fine_grain = riv_vnoise(adv.q0 * 7.5) * adv.w0 + riv_vnoise(adv.q1 * 7.5) * adv.w1;
-        let crisp_cells = clamp(cells * 0.78 + fine_grain * (0.22 + 0.12 * close_detail), 0.0, 1.0);
-
-        let bow_thr = mix(0.84, 0.22, clamp(bow_foam, 0.0, 1.0));
-        let bow_w = smoothstep(bow_thr - 0.11, bow_thr + 0.11, crisp_cells) * smoothstep(0.02, 0.18, bow_foam);
-
-        let wake_thr = mix(0.86, 0.34, clamp(wake_foam, 0.0, 1.0));
-        let wake_w = smoothstep(wake_thr - 0.10, wake_thr + 0.10, crisp_cells) * smoothstep(0.03, 0.20, wake_foam) * 0.80;
-
-        let bank_thr = mix(0.86, 0.40, clamp(bank_foam, 0.0, 1.0));
-        let bank_w = smoothstep(bank_thr - 0.10, bank_thr + 0.10, crisp_cells) * smoothstep(0.04, 0.22, bank_foam) * 0.62;
-
-        let rapid_thr = mix(0.84, 0.24, clamp(rapid_foam, 0.0, 1.0));
-        let rapid_w = smoothstep(rapid_thr - 0.11, rapid_thr + 0.11, crisp_cells) * smoothstep(0.03, 0.18, rapid_foam) * 0.86;
-
-        foam = clamp(max(foam, max(max(bow_w, wake_w), max(bank_w, rapid_w))), 0.0, 0.94);
+        let clumps = smoothstep(0.25, 0.75, cf.z + 0.15);
+        let contact_amt = clamp(
+            max(
+                wash.rim * wake_str,
+                max(
+                    wash.ring * wake_str * (0.45 + 0.55 * clumps),
+                    wash.churn * (0.45 + 0.55 * clumps) * max(wake_str, bank_foam_str),
+                ),
+            ),
+            0.0,
+            1.0,
+        );
+        let contact_f = contact_foam_cover(contact_amt, cf.x, cf.y);
+        let rapid_f = contact_foam_cover(rapid_foam, cf.x, cf.y);
+        foam = clamp(max(foam, max(contact_f, rapid_f)), 0.0, 0.96);
     }
 
     // Final tilted surface normal aligned to the river's own slope (`geom_n`).
@@ -730,6 +683,9 @@ fn water_river(
     if liq.surface.x > 0.0 {
         water_col = water_col * clamp(1.0 + liq.surface.x * (ndotv - v_dir.y), 0.70, 1.38);
     }
+    // Aerated micro-bubbles round rocks, piers, and eddies lighten the water
+    // in its crests' colour, matching the shore system's contact wash.
+    water_col = water_col + liq.crest.rgb * (env_level * 0.42 * clamp(wash.milk * wake_str, 0.0, 1.0));
 
     // --- Reflections & dual-lobe specular ---
     let eff_rough = clamp(max(liq.absorption.a, feet.y * 0.35), 0.02, 0.85);
@@ -770,11 +726,16 @@ fn water_river(
 }
     spec = min(spec, vec3<f32>(4.5)) * (1.0 - foam * 0.85);
 
-    // Lit whitewater foam tinted naturally by the area's light.
-    let foam_lit = liq.foam.rgb * (env_level * mix(0.55, 0.78, sun_vis) + light.sun * (0.28 * sun_vis));
+    // Lit whitewater foam tinted naturally by the area's light and sky,
+    // matching the shore system's bright crisp contact foam.
+    let foam_lit = liq.foam.rgb * (
+        env_level * mix(0.55, 0.75, sun_vis)
+        + light.sun * (0.42 * max(dot(w_normal, light.sun_dir), 0.25) * sun_vis)
+        + refl * 0.20
+    );
 
     var out_rgb = mix(water_col, refl, fresnel) + spec;
-    out_rgb = mix(out_rgb, foam_lit, foam * 0.90);
+    out_rgb = mix(out_rgb, foam_lit, foam);
 
     // Soft organic shoreline & obstacle edge feathering (no hard polygon cuts,
     // while keeping tight contact against vertical stone walls and bridge piers).

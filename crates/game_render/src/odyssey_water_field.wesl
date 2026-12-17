@@ -5,7 +5,7 @@
 // `water_params.info.x` is 0, and no caller reads further.
 
 import bevy_pbr::render::mesh_view_bindings::{globals};
-import kjk::odyssey_bindings::{water_sdf_sampler, water_spectrum_sampler};
+import kjk::odyssey_bindings::{water_sdf_sampler, water_spectrum_sampler, water_spectrum_texture};
 
 struct WaterBody {
     // x the surface's height, y the liquid's number, z the role, w 1 when
@@ -284,4 +284,203 @@ fn water_waves(xz: vec2<f32>, d_x: vec2<f32>, d_y: vec2<f32>, depth: f32) -> Wav
 // The water system's clock, which the wave passes share.
 fn water_clock() -> f32 {
     return globals.time;
+}
+
+// The water against something that stands in it, such as a hull, a pylon,
+// a pier, a boulder, a bank, an island, or a root, from the field's baked
+// distance to the nearest solid (`p.contact`). Shared by seas (driven by
+// swell surges) and rivers (adapted to a flowing current).
+struct ContactWash {
+    // The push on the surface's slope.
+    slope: vec2<f32>,
+    // The solid foam cushion at the object's foot or upstream bow, from 0 to 1.
+    rim: f32,
+    // Outgoing surge ring (seas) or stretched trailing foam lines (rivers).
+    ring: f32,
+    // The churned lace round the object, in lee eddies, and along fast banks.
+    churn: f32,
+    // How milky the water is with entrained bubbles.
+    milk: f32,
+}
+
+// Ragged distance wander along an object over about 6 m and 2 m so contact
+// foam never traces a rigid outline.
+fn contact_wobble(xz: vec2<f32>, t: f32, reach: f32) -> f32 {
+    let wobble = textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, xz / 6.0 + vec2<f32>(0.013, 0.007) * t, 2.0).a
+        + 0.5 * (textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, xz / 2.0 + vec2<f32>(0.53, 0.21), 1.0).b - 0.5);
+    return (wobble - 0.5) * 0.45 * reach;
+}
+
+// The shore system's contact foam thresholding (shore round 11): the amount
+// sets how much of the cellular lace is covered, and what is covered is crisp
+// white, never a grey veil over the water.
+fn contact_foam_cover(amount: f32, cf_x: f32, cf_y: f32) -> f32 {
+    let a = clamp(amount, 0.0, 1.0);
+    if a <= 0.002 {
+        return 0.0;
+    }
+    let threads = clamp(cf_x * 0.6 + cf_y * 0.5, 0.0, 1.0);
+    let level = mix(0.68, 0.02, a);
+    let covered = smoothstep(level - 0.06, level + 0.06, threads);
+    return covered * (0.7 + 0.3 * a);
+}
+
+// Swell-driven contact wash for seas and shore strips (shore round 11).
+fn contact_wash_swell(
+    xz: vec2<f32>,
+    p: WaterPoint,
+    wave_m: f32,
+    age: f32,
+    period: f32,
+    t: f32,
+) -> ContactWash {
+    let strength = water_params.shore_c.x;
+    let reach = max(water_params.shore_c.y, 0.2);
+    var out = ContactWash(vec2<f32>(0.0), 0.0, 0.0, 0.0, 0.0);
+    if strength <= 0.0 || p.contact > reach * 3.0 {
+        return out;
+    }
+    let c = max(p.contact + contact_wobble(xz, t, reach), 0.0);
+    // Higher waves surge harder. A still lake still laps a little.
+    let wave = clamp(wave_m / 0.6, 0.35, 1.6);
+    let linger = max(water_params.shore_a.w, 0.2);
+    // The surge, just after a crest meets the object.
+    let surge = exp(-age / (0.2 * period));
+    let rim_m = 0.3 + 0.5 * reach * (0.35 + 0.65 * surge) * min(wave, 1.0);
+    out.rim = exp(-c / rim_m) * (0.6 + 0.4 * surge);
+    // The ring runs out at about 1.3 m/s, widening as it goes.
+    let r = 0.15 + 1.3 * age;
+    let width = 0.3 + 0.22 * age;
+    let off = (c - r) / width;
+    let fade = exp(-age / linger) * (1.0 - smoothstep(reach * 2.0, reach * 3.0, c));
+    out.ring = exp(-off * off) * fade * min(wave, 1.2);
+    out.churn = (1.0 - smoothstep(0.0, reach, c)) * (0.45 + 0.25 * surge);
+    out.milk = (1.0 - smoothstep(0.0, reach * 1.4, c)) * (0.55 + 0.45 * surge);
+    // The ring is a low crest, and short ripples run out from the object
+    // between the crests.
+    let away = water_contact_away(xz);
+    let ring_h = 0.07 * wave * fade;
+    let d_ring = ring_h * (-2.0 * off / width) * exp(-off * off);
+    let k = 6.2831853 / 1.7;
+    let ripple_a = 0.025 * wave * exp(-c / reach);
+    let d_ripple = -ripple_a * k * sin(k * c - 4.2 * t);
+    out.slope = away * ((d_ring + d_ripple) * strength);
+    return out;
+}
+
+// Current-driven contact wash for flowing rivers and streams: reuses the baked
+// contact distance (`p.contact`), ragged wobble, and `ContactWash` model,
+// building a bright cushion on upstream faces, trailing stretched lines and
+// patches downstream, gathering in eddies behind rocks and piers, and running
+// along fast banks in proportion to flow speed.
+fn contact_wash_current(
+    xz: vec2<f32>,
+    p: WaterPoint,
+    flow: vec2<f32>,
+    speed: f32,
+    reach_in: f32,
+    bank_gain: f32,
+    t: f32,
+) -> ContactWash {
+    var out = ContactWash(vec2<f32>(0.0), 0.0, 0.0, 0.0, 0.0);
+    let reach = max(reach_in, 0.35);
+    let fwd = select(vec2<f32>(0.0, -1.0), flow / speed, speed > 1e-4);
+
+    // Amount follows flow speed: a slow pool stays quiet while a narrow fast
+    // run builds richer contact foam.
+    let base_energy = smoothstep(0.16, 1.35, speed);
+    let energy = base_energy * (1.0 + 0.35 * smoothstep(1.35, 2.75, speed));
+    let fast_run = smoothstep(0.55, 1.75, speed);
+
+    let wobble = contact_wobble(xz, t, reach);
+    let c_obj = max(p.contact + wobble, 0.0);
+    let c_bank = max(max(p.edge, 0.0) + wobble * 0.75, 0.0);
+    let away_c = water_contact_away(xz);
+    let away_e = water_edge_away(xz);
+
+    // 1. Upstream bow cushion and flank wash on rocks, piers, islands, and roots.
+    let up_face = clamp(dot(-fwd, away_c), 0.0, 1.0);
+    let side_face = clamp(1.0 - abs(dot(fwd, away_c)), 0.0, 1.0);
+    let bow_pulse = 0.82 + 0.18 * sin(t * (2.6 + speed * 1.5) + wobble * 5.0);
+    var bow_rim = 0.0;
+    var obj_churn = 0.0;
+    var bow_milk = 0.0;
+    if p.contact < reach * 3.0 && energy > 0.005 {
+        let bow_m = (0.28 + 0.50 * up_face) * reach * (0.55 + 0.45 * min(energy, 1.25));
+        bow_rim = exp(-c_obj / max(bow_m, 0.14)) * (0.28 + 0.92 * up_face + 0.25 * side_face) * energy * bow_pulse;
+        obj_churn = (1.0 - smoothstep(0.0, reach * 1.15, c_obj)) * (0.42 + 0.58 * up_face) * energy;
+        bow_milk = (1.0 - smoothstep(0.0, reach * 1.35, c_obj)) * (0.38 + 0.62 * up_face) * energy;
+
+        // Upstream standing bow wave ridge and short ripples pushing off the obstacle.
+        let bow_near = (1.0 - smoothstep(0.04, reach * 1.4, c_obj)) * min(energy, 1.2);
+        let bow_phase = c_obj * 6.8 - t * (2.2 + speed * 1.6) + wobble * 4.5;
+        let bow_ridge = (0.36 * pow(up_face, 1.35) + 0.11 * side_face) * (0.65 + 0.35 * cos(bow_phase)) * bow_near;
+        out.slope = out.slope + away_c * bow_ridge;
+    }
+
+    // 2. Fast-water bank foam broken organically along the shoreline.
+    var bank_rim = 0.0;
+    var bank_churn = 0.0;
+    if p.edge < reach * 2.2 {
+        let bank_near = 1.0 - smoothstep(0.0, reach * 1.35, c_bank);
+        let lap_dir = select(away_c, away_e, dot(away_e, away_e) > 0.01);
+        let lap_phase = c_bank * 6.0 - t * (1.2 + speed * 0.85) + wobble * 4.5;
+        out.slope = out.slope + lap_dir * (cos(lap_phase) * 0.09 * bank_near);
+        if fast_run > 0.005 && bank_gain > 0.002 {
+            let bank_patch = smoothstep(
+                0.24,
+                0.72,
+                textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, (xz - flow * (t * 0.35)) / 5.2, 1.5).a,
+            );
+            bank_rim = exp(-c_bank / max(0.34 * reach, 0.14)) * fast_run * bank_gain * (0.32 + 0.68 * bank_patch);
+            bank_churn = (1.0 - smoothstep(0.0, reach * 0.85, c_bank)) * fast_run * bank_gain * (0.28 + 0.72 * bank_patch);
+        }
+    }
+
+    // 3. Downstream trailing lines, broken patches, and lee eddy gathering behind
+    // rocks, piers, and island tips.
+    var eddy_gather = 0.0;
+    var trail_lines = 0.0;
+    if energy > 0.02 && p.edge > 0.02 {
+        let in_stream = smoothstep(0.02, 0.32, p.edge);
+        let up0 = water_point(xz - fwd * 0.70);
+        let up1 = water_point(xz - fwd * 1.55);
+        let up2 = water_point(xz - fwd * 2.75);
+        let up3 = water_point(xz - fwd * 4.20);
+        let up4 = water_point(xz - fwd * 5.90);
+
+        // Recirculation eddy right behind an obstacle where foam gathers in pockets.
+        let e0 = 1.0 - smoothstep(0.06, 0.78 * reach, up0.contact);
+        let e1 = 1.0 - smoothstep(0.10, 0.98 * reach, up1.contact);
+        let eddy_swirl = textureSampleLevel(
+            water_spectrum_texture,
+            water_spectrum_sampler,
+            (xz - flow * (t * 0.42)) / 2.2 + vec2<f32>(0.37, 0.19),
+            1.0,
+        ).a;
+        eddy_gather = max(e0, e1 * 0.78) * in_stream * (0.35 + 0.65 * smoothstep(0.24, 0.78, eddy_swirl)) * energy;
+
+        // Trailing shear lines and patches carried, stretched, and broken downstream.
+        let t1 = (1.0 - smoothstep(0.08, 0.86 * reach, up1.contact)) * 0.92;
+        let t2 = (1.0 - smoothstep(0.10, 1.04 * reach, up2.contact)) * 0.74;
+        let t3 = (1.0 - smoothstep(0.12, 1.24 * reach, up3.contact)) * 0.52;
+        let t4 = (1.0 - smoothstep(0.14, 1.44 * reach, up4.contact)) * 0.34;
+        let trail_raw = max(max(t1, t2), max(t3, t4)) * in_stream;
+        if trail_raw > 0.01 {
+            let patch_n = textureSampleLevel(
+                water_spectrum_texture,
+                water_spectrum_sampler,
+                (xz - flow * (t * 0.85)) / 3.0,
+                1.0,
+            ).b;
+            let breakup = smoothstep(0.26, 0.78, patch_n + 0.18 * max(t1, t2));
+            trail_lines = trail_raw * (0.28 + 0.72 * breakup) * energy;
+        }
+    }
+
+    out.rim = clamp(max(bow_rim, bank_rim), 0.0, 1.15);
+    out.ring = clamp(trail_lines, 0.0, 1.0);
+    out.churn = clamp(max(obj_churn, max(eddy_gather * 0.92, bank_churn)), 0.0, 1.0);
+    out.milk = clamp(max(bow_milk, max(eddy_gather * 0.78, trail_lines * 0.55)), 0.0, 1.0);
+    return out;
 }

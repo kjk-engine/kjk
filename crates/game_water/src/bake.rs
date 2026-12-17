@@ -1092,7 +1092,7 @@ impl Layers<'_> {
             let Some((x0, z0, x1, z1)) = grid.cover(&tri.v) else {
                 // A small steep triangle may cover no centre: its points
                 // still mark contacts below.
-                self.mark_contact(grid, tri, &surface, &mut contact);
+                self.mark_contact(grid, tri, &surface, &is_river_cell, &mut contact);
                 continue;
             };
             let nrm = (tri.v[1] - tri.v[0]).cross(tri.v[2] - tri.v[0]);
@@ -1117,17 +1117,26 @@ impl Layers<'_> {
                             colour[cell] = self.textures[t].at(uv);
                         }
                     }
+                    // On rivers, only solids crossing within 0.48 m of the
+                    // local waterline (rocks, bridge piers, islands, banks,
+                    // roots) mark contact so overhanging bridge spans above the
+                    // stream do not register as submerged walls.
+                    let contact_above = if is_river_cell[cell] {
+                        0.48
+                    } else {
+                        CONTACT_ABOVE_M
+                    };
                     if ny < 0.72
                         && !top.is_nan()
                         && y > top - CONTACT_BELOW_M
-                        && y < top + CONTACT_ABOVE_M
+                        && y < top + contact_above
                     {
                         contact[cell] = true;
                     }
                 }
             }
             if ny < 0.72 {
-                self.mark_contact(grid, tri, &surface, &mut contact);
+                self.mark_contact(grid, tri, &surface, &is_river_cell, &mut contact);
             }
         }
         {
@@ -1415,6 +1424,7 @@ impl Layers<'_> {
         grid: &Grid,
         tri: &Tri,
         surface: &impl Fn(usize) -> f32,
+        is_river_cell: &[bool],
         contact: &mut [bool],
     ) {
         let n = grid.n;
@@ -1433,7 +1443,12 @@ impl Layers<'_> {
                 }
                 let cell = g.y as usize * n + g.x as usize;
                 let top = surface(cell);
-                if !top.is_nan() && p.y > top - CONTACT_BELOW_M && p.y < top + CONTACT_ABOVE_M {
+                let contact_above = if is_river_cell[cell] {
+                    0.48
+                } else {
+                    CONTACT_ABOVE_M
+                };
+                if !top.is_nan() && p.y > top - CONTACT_BELOW_M && p.y < top + contact_above {
                     contact[cell] = true;
                 }
             }

@@ -45,11 +45,66 @@ fn water_waterline(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
         return vec2<f32>(0.0);
     }
     let body = water_body(p.body);
-    // Only a sea's or a shore's swell surges. A pool or a river is left as
-    // it was.
-    if body.info.z > 1.5 {
+    // Pools (3) and coloured liquids (4) are left untouched.
+    if body.info.z > 2.5 {
         return vec2<f32>(0.0);
     }
+    let t = water_clock();
+    let side = normalize(vec2<f32>(-normal.z, normal.x) + vec2<f32>(1e-4, 0.0));
+    let along = dot(world.xz, side);
+    let ragged = textureSampleLevel(water_foam_texture, water_spectrum_sampler, vec2<f32>(along / 1.7, 0.31), 1.0).b;
+
+    // Flowing river waterline on rocks, bridge piers, islands, banks, and roots:
+    // reuses the shore system's ragged foam collar adapted to the local current.
+    if abs(body.info.z - 2.0) < 0.5 {
+        if p.wet > 0.001 || (p.contact > 1.2 && p.edge < -0.5) {
+            return vec2<f32>(0.0);
+        }
+        let above = world.y - p.wet_base;
+        if above < -0.35 || above > 0.80 {
+            return vec2<f32>(0.0);
+        }
+        let liq = water_liquid_of(body);
+        var flow = p.flow;
+        if dot(flow, flow) < 1e-6 && dot(body.flow.xy, body.flow.xy) > 1e-4 {
+            let base = select(0.45, body.flow.z, body.flow.z > 0.001);
+            flow = normalize(body.flow.xy) * base;
+        }
+        if liq.waves_cfg.z > 0.001 && dot(flow, flow) > 1e-6 {
+            let ref_mps = select(0.55, body.flow.z, body.flow.z > 0.05);
+            flow = flow * (liq.waves_cfg.z / ref_mps);
+        }
+        let speed = min(length(flow), 4.8);
+        let energy = smoothstep(0.22, 1.45, speed) * liq.surface.z;
+        if energy <= 0.01 {
+            return vec2<f32>(0.0);
+        }
+        let fwd = flow / max(speed, 1e-4);
+        let n_xz = normalize(normal.xz + vec2<f32>(1e-4, 0.0));
+        let up_face = clamp(dot(-fwd, n_xz), 0.0, 1.0);
+        let pulse = 0.72 + 0.28 * sin(t * (2.6 + speed * 1.4) + along * 1.5);
+        let line = (0.04 + (0.07 + 0.16 * up_face) * energy * pulse) * strength * (0.7 + 0.6 * ragged);
+        let reach = (0.14 + 0.20 * energy) * strength;
+        let soaked = 1.0 - smoothstep(line - 0.03, line + 0.06, above);
+        let drains = 1.0 - smoothstep(0.0, reach + 0.16, above - line);
+        let wet = max(soaked, drains * 0.75) * (1.0 - smoothstep(0.2, 0.35, -above));
+        let lace = textureSampleLevel(
+            water_foam_texture,
+            water_spectrum_sampler,
+            vec2<f32>((along - speed * 0.55 * t) / 1.15, (above - 0.25 * t) / 0.95),
+            0.0,
+        );
+        let threads = clamp(lace.r * 0.6 + lace.g * 0.5, 0.0, 1.0);
+        let band_m = 0.05 + 0.10 * energy * (0.25 + 0.75 * up_face);
+        let at_top = 1.0 - smoothstep(0.0, band_m, abs(above - line));
+        let sheet = soaked * (1.0 - smoothstep(-0.22, 0.0, above - line)) * 0.45;
+        let face_w = 0.12 + 0.88 * up_face;
+        let amount = clamp(max(at_top, sheet) * face_w * energy * strength, 0.0, 1.0);
+        let level = mix(0.68, 0.02, amount);
+        let foam = smoothstep(level - 0.06, level + 0.06, threads) * (1.0 - smoothstep(0.0, 0.18, -above));
+        return vec2<f32>(wet, foam);
+    }
+
     let above = world.y - body.info.x;
     if above < -0.6 || above > 3.0 {
         return vec2<f32>(0.0);
@@ -60,13 +115,8 @@ fn water_waterline(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     var open = p;
     open.edge = max(p.edge, 2.0);
     let swell = water_swell(world.xz, open, max(p.depth, 1.0));
-    let t = water_clock();
     let wave = clamp(swell.wave_m / 0.6, 0.35, 1.0);
     let surge = exp(-swell.age / (0.2 * swell.period));
-    // The side's own way along, so the foam's lace lies on the face.
-    let side = normalize(vec2<f32>(-normal.z, normal.x) + vec2<f32>(1e-4, 0.0));
-    let along = dot(world.xz, side);
-    let ragged = textureSampleLevel(water_foam_texture, water_spectrum_sampler, vec2<f32>(along / 1.7, 0.31), 1.0).b;
     // How high the water climbs now, and the most it climbed lately.
     let climb = (0.1 + (0.25 + 0.7 * surge) * wave) * strength * (0.7 + 0.6 * ragged);
     let reach = (0.24 + 0.68 * wave) * strength;
