@@ -164,6 +164,10 @@ pub(crate) struct DetailBakeArgs {
     /// the standard overcast sky; over 1 the low sky is the brightest)
     #[arg(long, default_value_t = 1.0)]
     pub(crate) sky_horizon: f32,
+    /// With --sun, no room counts as under a roof: a floor that sees
+    /// little sky takes only that sky and the light that bounces in
+    #[arg(long)]
+    pub(crate) open_sky: bool,
     /// Bake nothing. Print the fingerprint of each of the module's
     /// areas in the game files as they are now: the format, and the
     /// digests of the rooms and of the placeables. The game compares it
@@ -209,6 +213,7 @@ pub(crate) fn detail_bake(
         placeable_light,
         ambient_floor,
         sky_horizon,
+        open_sky,
         fingerprint,
         stamp,
         out,
@@ -279,6 +284,7 @@ pub(crate) fn detail_bake(
         placeables: placeables || placeable_light,
         placeable_light,
         ambient_floor,
+        open_sky,
     };
     detail_bake::run(
         &discover(),

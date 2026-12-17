@@ -218,6 +218,15 @@ pub(crate) struct GpuOptions {
     /// Each vertex of each such mesh is a place of the passes, lit as a
     /// texel is, and set `b` gets `placeables.txt` (`write_placeables`).
     pub placeable_light: bool,
+    /// No room counts as under a roof. A room whose floor sees little sky
+    /// is otherwise lit as if a skylight sent the light of the open sky
+    /// down into it (`ROOF_GAIN`), which suits a hall with a ceiling and
+    /// openings in it. A canyon or a cave seen from outside is the
+    /// opposite: its floor sees a thin strip of sky, and with the gain the
+    /// deep part of it is lit almost as brightly as its mouth. With this
+    /// option such a floor takes only the sky it sees and the light that
+    /// bounces in.
+    pub open_sky: bool,
     /// Minimum linear radiance floor in deep crevices for set `b` `.klm`
     /// lightmaps (0.0 leaves unlit dark corners as 3-bounce GI leaves them).
     pub ambient_floor: f32,
@@ -1284,7 +1293,7 @@ pub(super) fn bake_lights(
                 .map(|map| {
                     let (all, open) = floors.get(&room_name(map)).copied().unwrap_or((0.0, 0.0));
                     let share = ((open / all.max(1.0) - ROOFED_FROM) / (ROOFED_TO - ROOFED_FROM)).clamp(0.0, 1.0);
-                    1.0 - share * share * (3.0 - 2.0 * share)
+                    if options.open_sky { 0.0 } else { 1.0 - share * share * (3.0 - 2.0 * share) }
                 })
                 .collect();
             let mut listed: Vec<(String, f32, f32)> = (maps.iter().zip(&roofed))
@@ -1321,7 +1330,9 @@ pub(super) fn bake_lights(
                 let probe_sides = 6 * probes.len();
                 for (j, light) in probe_sky.iter_mut().enumerate() {
                     let [sun_seen, sky_seen] = seen[j];
-                    let roof = if j < probe_sides {
+                    let roof = if options.open_sky {
+                        0.0
+                    } else if j < probe_sides {
                         // Index 2 of `PROBE_AXES` is `Vec3::Z` (up in game space).
                         let up_sky = seen[(j / 6) * 6 + 2][1];
                         probe_maps[j].map_or(
