@@ -363,7 +363,8 @@ fn rt_reflection_fallback(
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let weight = clamp(
-        fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65 * select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0),
+        fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65 * select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0)
+            * select(1.0, 0.25, is_water_ssr && ssr.surroundings.y > 0.5),
         0.0,
         0.85,
     ) * lit_conf;
@@ -694,7 +695,10 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
-    let max_weight = fresnel * refl_str * rough_fade * cam_fade * str_scale;
+    // The water system's water keeps the original cube map as its look, so
+    // the screen's reflections only add to it, at 25 %.
+    let live_share = select(1.0, 0.25, is_water_ssr && ssr.surroundings.y > 0.5);
+    let max_weight = fresnel * refl_str * rough_fade * cam_fade * str_scale * live_share;
     let weight_fade = select(smoothstep(0.010, 0.025, max_weight), 1.0, is_water_ssr);
     if !is_water_ssr && max_weight < 0.010 {
         return ssr_miss(src, half_mode);
