@@ -4253,7 +4253,7 @@ fn draw_blades(
     lives: Res<LiveBlades>,
     mut drawn: ResMut<DrawnBlades>,
     transforms: Query<&GlobalTransform, Without<kjk_game::passes::DynamicLegacyBounds>>,
-    cameras: Query<&GlobalTransform, With<FlyCamera>>,
+    cameras: Query<(&GlobalTransform, Has<kjk_game::passes::LinearLegacyBlend>), With<FlyCamera>>,
     mut stores: crate::quad_list::SprayStores,
     mut part_vis: Query<
         (
@@ -4268,7 +4268,7 @@ fn draw_blades(
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
     mut capsules: ResMut<Assets<crate::saber_capsule::CapsuleMaterial>>,
 ) {
-    let Ok(camera) = cameras.single() else {
+    let Ok((camera, linear_main)) = cameras.single() else {
         return;
     };
     let dump = facts.wanted();
@@ -4512,6 +4512,7 @@ fn draw_blades(
                     Part::Glow => (r, BLADE_GLOW),
                 };
                 let brightness = if enhanced { glow } else { 1.0 };
+                let linear = u32::from(linear_main && tube.part == Part::Core);
                 let placed = crate::saber_capsule::placed(origin, start, radius);
                 if let Ok((mut vis, mut xf, mut gxf, mut aabb, mut bounds)) =
                     part_vis.get_mut(tube.entity)
@@ -4522,12 +4523,12 @@ fn draw_blades(
                     aabb.set_if_neq(UNIT_BOX);
                     bounds.set_if_neq(kjk_game::passes::DynamicLegacyBounds::Box(UNIT_BOX));
                 }
-                if capsules
-                    .get(&tube.material)
-                    .is_some_and(|made| made.capsule.brightness != brightness)
-                    && let Some(mut made) = capsules.get_mut(&tube.material)
+                if capsules.get(&tube.material).is_some_and(|made| {
+                    made.capsule.brightness != brightness || made.capsule.linear != linear
+                }) && let Some(mut made) = capsules.get_mut(&tube.material)
                 {
                     made.capsule.brightness = brightness;
+                    made.capsule.linear = linear;
                 }
             }
             continue;
