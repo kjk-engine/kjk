@@ -119,6 +119,26 @@ fn water_point(xz: vec2<f32>) -> WaterPoint {
     return WaterPoint(a.x, a.y, a.z, body, b.x, travel, b.w, c.x, d.x, c.yzw, in_fine);
 }
 
+// The way from the nearest contact toward `xz`, in xz, from the fine
+// level's distances two cells either side, or zero outside the fine level
+// and where the distance is flat.
+fn water_contact_away(xz: vec2<f32>) -> vec2<f32> {
+    let uv = (xz - water_params.fine.xy) * water_params.fine.zw;
+    if any(uv < vec2<f32>(0.01)) || any(uv > vec2<f32>(0.99)) {
+        return vec2<f32>(0.0);
+    }
+    let step = 2.0 / f32(textureDimensions(water_field_texture, 0).x);
+    let dx = vec2<f32>(step, 0.0);
+    let dz = vec2<f32>(0.0, step);
+    let gx = textureSampleLevel(water_field_texture, water_sdf_sampler, uv + dx, 0, 0.0).z
+        - textureSampleLevel(water_field_texture, water_sdf_sampler, uv - dx, 0, 0.0).z;
+    let gz = textureSampleLevel(water_field_texture, water_sdf_sampler, uv + dz, 0, 0.0).z
+        - textureSampleLevel(water_field_texture, water_sdf_sampler, uv - dz, 0, 0.0).z;
+    let g = vec2<f32>(gx, gz);
+    let len = length(g);
+    return select(vec2<f32>(0.0), g / len, len > 1e-4);
+}
+
 fn water_body(index: u32) -> WaterBody {
     return water_params.bodies[min(index, 15u)];
 }

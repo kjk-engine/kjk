@@ -22,8 +22,8 @@ import kjk::odyssey_helpers::{safe_normalize};
 import kjk::odyssey_brdf::{ggx_spec};
 import kjk::odyssey_water::{WaterShade, sample_cellular_foam, water_caustics};
 import kjk::odyssey_water_field::{
-    WaterLiquid, WaterPoint, WaveSample, water_body, water_clock, water_liquid_of, water_params,
-    water_point, water_waves
+    WaterLiquid, WaterPoint, WaveSample, water_body, water_clock, water_contact_away, water_liquid_of,
+    water_params, water_point, water_waves
 };
 
 const TAU_W: f32 = 6.2831853;
@@ -217,6 +217,65 @@ fn water_sky(dir: vec3<f32>, lod: f32, liquid: WaterLiquid) -> vec3<f32> {
     return mix(fog_lin, fog_lin * vec3<f32>(0.55, 0.7, 1.0), up);
 }
 
+// The water against something that stands in it, such as a hull, a pylon,
+// a post or a rock, from the field's distance to the nearest contact. Each
+// crest of the swell surges against the object and leaves a rim of foam at
+// its foot, and a ring of foam and a ripple run out from it and fade. Some
+// churned lace stays round the object between the crests, and the water
+// there is milky with bubbles.
+struct ContactWash {
+    // The push on the surface's slope.
+    slope: vec2<f32>,
+    // The solid foam at the object's foot, from 0 to 1.
+    rim: f32,
+    // The ring of foam that runs out after each crest.
+    ring: f32,
+    // The lace that stays round the object.
+    churn: f32,
+    // How milky the water is with bubbles.
+    milk: f32,
+}
+
+fn contact_wash(xz: vec2<f32>, p: WaterPoint, swell: Swell, t: f32) -> ContactWash {
+    let strength = water_params.shore_c.x;
+    let reach = max(water_params.shore_c.y, 0.2);
+    var out = ContactWash(vec2<f32>(0.0), 0.0, 0.0, 0.0, 0.0);
+    if strength <= 0.0 || p.contact > reach * 3.0 {
+        return out;
+    }
+    // The distance wanders along the object over about 2 m and 6 m, so the
+    // foam's edge is ragged and never follows the object's outline.
+    let wobble = textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, xz / 6.0 + vec2<f32>(0.013, 0.007) * t, 2.0).a
+        + 0.5 * (textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, xz / 2.0 + vec2<f32>(0.53, 0.21), 1.0).b - 0.5);
+    let c = max(p.contact + (wobble - 0.5) * 0.45 * reach, 0.0);
+    // Higher waves surge harder. A still lake still laps a little.
+    let wave = clamp(swell.wave_m / 0.6, 0.35, 1.6);
+    let age = swell.age;
+    let linger = max(water_params.shore_a.w, 0.2);
+    // The surge, just after a crest meets the object.
+    let surge = exp(-age / (0.2 * swell.period));
+    let rim_m = 0.3 + 0.5 * reach * (0.35 + 0.65 * surge) * min(wave, 1.0);
+    out.rim = exp(-c / rim_m) * (0.6 + 0.4 * surge);
+    // The ring runs out at about 1.3 m/s, widening as it goes.
+    let r = 0.15 + 1.3 * age;
+    let width = 0.3 + 0.22 * age;
+    let off = (c - r) / width;
+    let fade = exp(-age / linger) * (1.0 - smoothstep(reach * 2.0, reach * 3.0, c));
+    out.ring = exp(-off * off) * fade * min(wave, 1.2);
+    out.churn = (1.0 - smoothstep(0.0, reach, c)) * (0.45 + 0.25 * surge);
+    out.milk = (1.0 - smoothstep(0.0, reach * 1.4, c)) * (0.55 + 0.45 * surge);
+    // The ring is a low crest, and short ripples run out from the object
+    // between the crests.
+    let away = water_contact_away(xz);
+    let ring_h = 0.07 * wave * fade;
+    let d_ring = ring_h * (-2.0 * off / width) * exp(-off * off);
+    let k = 6.2831853 / 1.7;
+    let ripple_a = 0.025 * wave * exp(-c / reach);
+    let d_ripple = -ripple_a * k * sin(k * c - 4.2 * t);
+    out.slope = away * ((d_ring + d_ripple) * strength);
+    return out;
+}
+
 struct SeaSurface {
     normal: vec3<f32>,
     rough: f32,
@@ -224,10 +283,12 @@ struct SeaSurface {
     waves: WaveSample,
     foam: f32,
     depth: f32,
+    // How milky the water is with bubbles round an object that stands in it.
+    milk: f32,
 }
 
 // The sea's surface at the pixel: its normal from the live waves, the
-// swell, the collars at cliffs and pylons and the original ripples, and its
+// swell, the wash against hulls, pylons and rocks and the original ripples, and its
 // foam.
 fn sea_surface(
     in: VertexOutput,
@@ -248,21 +309,16 @@ fn sea_surface(
     let waves = water_waves(xz, dp1.xz, dp2.xz, depth * mix(1.0, 0.5, swell.broken));
     let up = vec3<f32>(0.0, 1.0, 0.0);
     var slope = waves.slope + swell.slope;
-    // At the foot of a cliff or a pylon the water laps against it.
-    let collar_m = max(water_params.shore_c.y, 0.2);
-    let near_wall = 1.0 - smoothstep(0.0, collar_m * 1.6, p.contact);
-    if near_wall > 0.001 {
-        let lap = cos(p.contact * 2.4 - t * 1.1 + swell.age * 0.6);
-        let away = normalize(vec2<f32>(0.001, 0.001) + p.travel);
-        slope = slope + away * (lap * 0.18 * near_wall * water_params.shore_c.x);
-    }
+    // Against a hull, a pylon or a rock the water surges and laps.
+    let wash = contact_wash(xz, p, swell, t);
+    slope = slope + wash.slope;
     let ripples = original_ripples(uv, up, dp1, dp2, duv1, duv2) * liquid.bed.a;
     let n = safe_normalize(vec3<f32>(-slope.x, 1.0, -slope.y) - ripples, up);
 
-    // The foam: the surf's, the whitecaps', and the collars'.
+    // The foam: the surf's, the whitecaps', and the contacts'.
     let surf = surf_foam(swell);
     var foam = 0.0;
-    if max(surf.x, surf.y) > 0.002 || near_wall > 0.002 || waves.squeeze > 0.3 {
+    if max(surf.x, surf.y) > 0.002 || wash.rim + wash.ring + wash.churn > 0.002 || waves.squeeze > 0.3 {
         let cf = sample_cellular_foam(xz, p.travel, 1.0 / max(p.slowness, 0.15) * 0.25, t, cam_dist);
         let lace = smoothstep(0.22, 0.7, cf.x * 0.6 + cf.y * 0.5);
         let clumps = smoothstep(0.25, 0.75, cf.z + 0.15);
@@ -283,13 +339,20 @@ fn sea_surface(
         let coverage = 3.84e-6 * pow(max(wind, 0.0), 3.41) * water_params.wind.w;
         let cap = smoothstep(0.62 - 18.0 * coverage, 0.95 - 18.0 * coverage, waves.squeeze);
         foam = max(foam, cap * lace * min(coverage * 220.0, 1.0));
-        let collar = (1.0 - smoothstep(0.0, collar_m, p.contact))
-            * (0.55 + 0.45 * cos(t * 0.9 - p.contact * 1.3 + swell.age))
-            * water_params.shore_c.x;
-        foam = max(foam, collar * mix(lace, clumps, 0.5));
+        // At an object's foot the foam's amount sets how much of the lace
+        // is covered, and what is covered is white: a little foam is a few
+        // white threads, never a grey veil over the water.
+        let strength = water_params.shore_c.x;
+        let amount_here = clamp(max(wash.rim, max(wash.ring, wash.churn * (0.5 + 0.5 * clumps))) * strength, 0.0, 1.0);
+        // The lace's values lie mostly between 0.1 and 0.6, so the amount
+        // is spread over that range.
+        let threads = clamp(cf.x * 0.6 + cf.y * 0.5, 0.0, 1.0);
+        let level = mix(0.68, 0.02, amount_here);
+        let covered = smoothstep(level - 0.06, level + 0.06, threads);
+        foam = max(foam, covered * (0.7 + 0.3 * amount_here));
     }
     let rough = clamp(liquid.absorption.a + waves.rough + swell.broken * 0.05, 0.01, 0.6);
-    return SeaSurface(n, rough, swell, waves, clamp(foam, 0.0, 1.0), depth);
+    return SeaSurface(n, rough, swell, waves, clamp(foam, 0.0, 1.0), depth, wash.milk * water_params.shore_c.x);
 }
 
 // The colour of the sea's surface `surface` at the pixel, linear, and its
@@ -332,6 +395,10 @@ fn sea_colour(in: VertexOutput, p: WaterPoint, surface: SeaSurface, liquid: Wate
     if liquid.surface.x > 0.0 {
         rising = rising * clamp(1.0 + liquid.surface.x * (dot(n, v) - v.y), 0.6, 1.5);
     }
+    // Round an object that stands in the water, the bubbles the surge mixes
+    // in scatter light back, so the water there is lighter, in its crests'
+    // colour.
+    rising = rising + liquid.crest.rgb * (light.level * 0.45 * clamp(surface.milk, 0.0, 1.0));
     // Light through the crests when the sun is behind them.
     let behind = pow(clamp(dot(v, safe_normalize(-light.sun_dir + n * 0.4, n)), 0.0, 1.0), 3.0);
     let crest_up = smoothstep(0.1, 0.6, surface.swell.height / max(surface.swell.wave_m, 0.05) + 0.5)
