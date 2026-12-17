@@ -36,7 +36,8 @@ use bevy::math::{Mat4, Vec2, Vec3, Vec4};
 
 use kjk_game::viewer::LoadedScene;
 use kjk_game::water_field::{
-    Body, GpuBody, GpuLiquid, MAX_BODIES, MAX_LIQUIDS, WaterField, WaterParams, field_image,
+    Body, GpuBody, GpuLiquid, MAX_BODIES, MAX_LIQUIDS, SprayLine, WaterField, WaterParams,
+    field_image,
 };
 use kjk_game::water_files::{Role, WaterFiles};
 
@@ -243,6 +244,12 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         deep_m: shore.deep_m.max(1.0),
         shelf: shore.shelf.max(0.005),
         swell_period: sea.swell_period.max(1.0),
+        swell_m: if shore.spray > 0.0 {
+            sea.swell_height
+        } else {
+            0.0
+        },
+        break_ratio: shore.break_ratio.max(0.1),
         corners: [
             fine.min,
             fine.min + Vec2::splat(fine.cell * fine.n as f32),
@@ -250,8 +257,12 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
             coarse.min + Vec2::splat(coarse.cell * coarse.n as f32),
         ],
     };
-    let (fine_data, swell_dir, fine_floor, fine_offset) = layers.bake(&fine, swell_dir);
-    let (coarse_data, _, coarse_floor, coarse_offset) = layers.bake(&coarse, Some(swell_dir));
+    let (fine_data, swell_dir, fine_floor, fine_offset, spray) = layers.bake(&fine, swell_dir);
+    bevy::log::debug!(
+        "water field: {} stretches of the break line throw spray",
+        spray.len()
+    );
+    let (coarse_data, _, coarse_floor, coarse_offset, _) = layers.bake(&coarse, Some(swell_dir));
     let deep_floor = coarse_floor.or(fine_floor);
 
     let mut params = WaterParams {
@@ -334,6 +345,7 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         fine: field_image(FINE_N as u32, fine_data),
         coarse: field_image(COARSE_N as u32, coarse_data),
         params,
+        spray,
     })
 }
 
@@ -614,6 +626,10 @@ struct Layers<'a> {
     deep_m: f32,
     shelf: f32,
     swell_period: f32,
+    /// The swell's height in deep water, 0 when the shore throws no spray.
+    swell_m: f32,
+    /// The share of the depth at which a wave breaks.
+    break_ratio: f32,
     /// Per floor texture, the depths a painted sea's texture gives at its
     /// darkest and lightest paint.
     paint: &'a [Option<[f32; 2]>],
@@ -679,7 +695,11 @@ impl Layers<'_> {
     /// direction (`swell_dir`, or the way the sea floor rises toward the
     /// shore when it is none), and the mean colour of the textured floor
     /// under the deep water, when some lies there.
-    fn bake(&self, grid: &Grid, swell_dir: Option<Vec2>) -> (Vec<u8>, Vec2, Option<Vec3>, f32) {
+    fn bake(
+        &self,
+        grid: &Grid,
+        swell_dir: Option<Vec2>,
+    ) -> (Vec<u8>, Vec2, Option<Vec3>, f32, Vec<SprayLine>) {
         let n = grid.n;
         let cells = n * n;
         // The body over each cell, and its surface.
@@ -896,7 +916,75 @@ impl Layers<'_> {
         let deep_cells = depth.iter().filter(|d| **d > 0.5 * self.deep_m).count();
         let deep_floor =
             (floor_n > 0 && floor_n * 20 >= deep_cells).then(|| floor_sum / floor_n as f32);
-        (out, swell_dir, deep_floor, offset)
+        let spray = self.break_line(grid, &depth, &edge, &body, &dir);
+        (out, swell_dir, deep_floor, offset, spray)
+    }
+
+    /// Stretches of the line where the swell breaks, at least 5 m apart and
+    /// 5 m long, along the shore: where the water is about as deep as the
+    /// depth at which the swell, grown by Green's law, reaches the break
+    /// ratio of the depth. The cells nearest the waterline come first, so
+    /// the stretches follow the surf in front of the beach and not the far
+    /// flats of a shallow lagoon that are as deep. At most `MAX_SPRAY` of
+    /// them.
+    fn break_line(
+        &self,
+        grid: &Grid,
+        depth: &[f32],
+        edge: &[f32],
+        body: &[i32],
+        dir: &[Vec2],
+    ) -> Vec<SprayLine> {
+        const SPACING_M: f32 = 5.0;
+        const MAX_SPRAY: usize = 192;
+        if self.swell_m <= 0.0 {
+            return Vec::new();
+        }
+        // H (deep / d)^0.25 = ratio d, so d = (H deep^0.25 / ratio)^0.8.
+        let breaks = (self.swell_m * self.deep_m.powf(0.25) / self.break_ratio).powf(0.8);
+        let n = grid.n;
+        let mut cells: Vec<usize> = (0..n * n)
+            .filter(|&cell| {
+                let d = depth[cell];
+                d >= 0.85 * breaks && d <= 1.15 * breaks && edge[cell] > 0.0
+            })
+            .collect();
+        cells.sort_by(|&a, &b| edge[a].total_cmp(&edge[b]));
+        let mut out: Vec<SprayLine> = Vec::new();
+        for cell in cells {
+            let Some(at) = usize::try_from(body[cell])
+                .ok()
+                .and_then(|b| self.bodies.get(b))
+            else {
+                continue;
+            };
+            if !matches!(at.role, Role::Sea | Role::Shore) {
+                continue;
+            }
+            let p = grid.centre(cell % n, cell / n);
+            let spaced = SPACING_M * SPACING_M;
+            if out.iter().any(|l| {
+                Vec2::new(0.5 * (l.from.x + l.to.x), 0.5 * (l.from.z + l.to.z)).distance_squared(p)
+                    < spaced
+            }) {
+                continue;
+            }
+            let travel = dir[cell].normalize_or(Vec2::Y);
+            let along = travel.perp() * (0.5 * SPACING_M);
+            let liquid = (at.liquid.as_deref())
+                .and_then(|name| self.liquid_names.iter().position(|l| l == name))
+                .unwrap_or(0);
+            out.push(SprayLine {
+                from: Vec3::new(p.x - along.x, at.height, p.y - along.y),
+                to: Vec3::new(p.x + along.x, at.height, p.y + along.y),
+                travel,
+                liquid,
+            });
+            if out.len() >= MAX_SPRAY {
+                break;
+            }
+        }
+        out
     }
 
     /// How wet the falls keep the ground at `at`, from 0 to 1: a zone's

@@ -187,6 +187,20 @@ pub struct WaterField {
     pub fine: Image,
     pub coarse: Image,
     pub params: WaterParams,
+    /// Where the swell breaks: short stretches of the break line, in Bevy
+    /// space at the water's surface, which throw spray.
+    pub spray: Vec<SprayLine>,
+}
+
+/// A stretch of the line where the swell breaks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SprayLine {
+    pub from: Vec3,
+    pub to: Vec3,
+    /// The way the swell travels there, in xz.
+    pub travel: Vec2,
+    /// The body's liquid's number, whose foam colours the spray.
+    pub liquid: usize,
 }
 
 /// A field image of `side` by `side` texels, `FIELD_LAYERS` layers of

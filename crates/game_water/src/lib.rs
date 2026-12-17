@@ -39,6 +39,7 @@ pub mod bake;
 pub mod colour;
 pub mod fall;
 mod render;
+mod spray;
 pub mod waves;
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] = &[kjk_game::system_shader!(
@@ -125,6 +126,7 @@ impl Plugin for WaterPlugin {
             .insert(&WATER_WAVES, waves);
         app.init_resource::<render::WavesFrame>()
             .init_resource::<kjk_game::water_field::WaterLive>()
+            .init_resource::<kjk_game::gpu_particles::Emitters>()
             .add_plugins(ExtractResourcePlugin::<render::WavesFrame>::default())
             .add_plugins(ExtractResourcePlugin::<kjk_game::water_field::WaterLive>::default())
             .add_systems(
@@ -132,6 +134,7 @@ impl Plugin for WaterPlugin {
                 (
                     load.run_if(resource_exists_and_changed::<SceneContent>),
                     tick,
+                    spray::place,
                 )
                     .chain(),
             );
