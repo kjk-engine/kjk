@@ -433,3 +433,5 @@ a build uses, cached by their tags).
 Windows/macOS builds and the screenshot runs are `manual.yml`: Actions →
 manual → Run workflow, with a checkbox for each. It also runs on the 1st of each month
 with the approved tests alone on Windows and macOS (the sim's hash).
+
+<!-- bench-docs -->
