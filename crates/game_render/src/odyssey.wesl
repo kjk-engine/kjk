@@ -91,7 +91,7 @@ import kjk::odyssey_water::{water_shine};
     water_liquid_bank_wet, water_liquid_glow, water_waterline, water_wet_colour,
     water_wet_roughness, water_wetness
 };
-@if(LIQUID_SURFACE) import kjk::odyssey_water_liquid::{water_liquid};
+@if(LIQUID_SURFACE) import kjk::odyssey_water_liquid::{liquid_mirror, water_liquid};
 @if(LIQUID_SOLID) import kjk::odyssey_water_liquid::{water_liquid_solid};
 @if(WATER_SURFACE) import kjk::odyssey_water::{
     WaterShade, sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
@@ -2567,6 +2567,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
     }
 }
+    // An opaque liquid that takes the sea's screen-space reflections.
+    var liquid_calm = false;
 @if(LIQUID_SURFACE) {
     // A procedural coloured or murky liquid (`odyssey_water_liquid.wesl`).
     if enhanced {
@@ -2574,6 +2576,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if liq.a >= 0.0 {
             colour = liq.rgb;
             coverage = liq.a;
+@if(!TRANSPARENT_SURFACE) {
+            liquid_calm = liquid_mirror.w > 0.5;
+@if(DETAIL_NORMAL) {
+            // The reflections read its normal at 35 % of its tilt, as they
+            // read the sea's.
+            if liquid_calm {
+                detail_normal = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), liquid_mirror.xyz, 0.35));
+            }
+}
+}
         }
     }
 }
@@ -2636,6 +2648,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     {
         if opaque_water {
             alpha = select(17.0, 1.0, water_foam > 0.48 || shore_foam > 0.48);
+        } else if liquid_calm {
+            alpha = 17.0;
         } else if pbr_on && !is_room_emissive {
             var ssr_refl = 0.0;
 @if(WET_SURFACE) {
