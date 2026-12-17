@@ -318,9 +318,13 @@ pub fn lost_device_in(folder: &Path) -> bool {
     std::fs::read_to_string(folder.join(CRASH)).is_ok_and(|text| text.contains(LOST_MARK))
 }
 
-/// Ends the game when the render device is lost. Bevy's own callback for a
-/// lost device is replaced by `watch_device`, which writes the report and
-/// ends the process before anything calls the driver again.
+/// Ends the game when the render device is lost or reports a fatal render
+/// error. Bevy's own callback for a lost device is replaced by `watch_device`,
+/// which writes `crash.txt` and ends the process before anything calls the
+/// driver again; Bevy's default `RenderErrorHandler` is replaced by
+/// `on_render_error`, which writes `crash.txt` before asking Bevy to exit so
+/// fatal wgpu errors (`Validation`, `OutOfMemory`, `Internal`) surface on the
+/// next launch and are attached to F12 bug reports.
 pub struct DeviceLostPlugin;
 
 /// How long the main thread must fail to tick before the hang watchdog writes
@@ -434,6 +438,9 @@ impl bevy::app::Plugin for DeviceLostPlugin {
             render_app.add_systems(bevy::render::RenderStartup, (watch_device, hold_queue));
             #[cfg(feature = "probes")]
             render_app.add_systems(bevy::render::Render, probe_lose_device);
+            app.insert_resource(bevy::render::error_handler::RenderErrorHandler(
+                on_render_error,
+            ));
         }
     }
 }
@@ -504,28 +511,80 @@ impl Drop for QueueAtExit {
     }
 }
 
+/// Formats a non-device-lost `RenderError` for `crash.txt`, falling back to
+/// `source` when `description` is empty (as Bevy leaves `OutOfMemory`).
+pub(crate) fn render_error_line(
+    ty: bevy::render::error_handler::ErrorType,
+    description: &str,
+    source: Option<&str>,
+) -> String {
+    let detail = description.trim();
+    let detail = if !detail.is_empty() {
+        detail
+    } else {
+        source
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("(no details)")
+    };
+    format!("render error ({ty:?}): {detail}")
+}
+
+/// Writes a render crash into `folder` if `crash.txt` does not already exist.
+pub(crate) fn write_render_crash_in(
+    folder: &Path,
+    facts: &str,
+    message: &str,
+    crumbs: Option<&Breadcrumbs>,
+) -> std::io::Result<bool> {
+    if folder.join(CRASH).exists() {
+        return Ok(false);
+    }
+    let thread = std::thread::current();
+    write_crash(
+        folder,
+        message,
+        "the render device",
+        thread.name().unwrap_or("unnamed"),
+        "",
+        &with_render_facts(facts),
+        crumbs,
+    )?;
+    Ok(true)
+}
+
+fn write_render_crash(message: &str) {
+    let hooked = HOOKED.try_lock().ok().and_then(|hooked| hooked.clone());
+    if let Some((folder, facts)) = hooked
+        && let Err(error) = write_render_crash_in(&folder, &facts, message, crumbs().as_ref())
+    {
+        eprintln!("cannot write {}: {error}", folder.join(CRASH).display());
+    }
+}
+
+fn on_render_error(
+    error: &bevy::render::error_handler::RenderError,
+    main_world: &mut bevy::ecs::world::World,
+    _render_world: &mut bevy::ecs::world::World,
+) -> bevy::render::error_handler::RenderErrorPolicy {
+    if matches!(error.ty, bevy::render::error_handler::ErrorType::DeviceLost) {
+        on_device_lost(error.description.clone());
+    }
+    let source = error.source.as_deref().map(ToString::to_string);
+    let message = render_error_line(error.ty, &error.description, source.as_deref());
+    bevy::log::error!("Quitting the application due to {:?} RenderError", error.ty);
+    bevy::log::error!("{}", crate::render_facts::text());
+    write_render_crash(&message);
+    main_world.write_message(bevy::app::AppExit::error());
+    bevy::render::error_handler::RenderErrorPolicy::StopRendering
+}
+
 fn on_device_lost(reason: String) -> ! {
     bevy::log::error!("Caught DeviceLost error: {reason}");
     bevy::log::error!("{}", crate::render_facts::text());
     lose_device(reason.clone());
     bevy::log::error!("the render device was lost, so the game ends");
-    let hooked = HOOKED.try_lock().ok().and_then(|hooked| hooked.clone());
-    if let Some((folder, facts)) = hooked
-        && !folder.join(CRASH).exists()
-    {
-        let thread = std::thread::current();
-        if let Err(error) = write_crash(
-            &folder,
-            &lost_line(&reason),
-            "the render device",
-            thread.name().unwrap_or("unnamed"),
-            "",
-            &with_render_facts(&facts),
-            crumbs().as_ref(),
-        ) {
-            eprintln!("cannot write {}: {error}", folder.join(CRASH).display());
-        }
-    }
+    write_render_crash(&lost_line(&reason));
     end_process()
 }
 

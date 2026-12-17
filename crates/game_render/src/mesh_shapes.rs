@@ -9,12 +9,12 @@
 //! the GPU refuses the draw, and Bevy quits the game with a validation
 //! error.
 //!
-//! A mesh entity can disagree for a while. When a lightsaber cuts a body, a
-//! part can get an empty mesh while its skin stays on, and its whole mesh
-//! comes back later (`severing`). Bevy never draws an empty mesh, so the
-//! part did no harm by itself. The warm-up copied it, though. It remembered
-//! a skinned shape without joint data, and drew that shape when the player
-//! came back to the area (Korriban's Shyrack cave, 710kor).
+//! A mesh entity can still disagree transiently whenever a system swaps a
+//! mesh or skin independently (as a lightsaber cut once did when an empty cut
+//! mesh kept its skin before `severing` began removing it directly, causing
+//! the warm-up to remember a skinned shape without joint data and crash on
+//! returning to Korriban's Shyrack cave, 710kor, or Dantooine's crystal cave,
+//! 604dan).
 //!
 //! `match_skins` keeps the rule for every mesh entity. It runs after every
 //! system that changes a mesh or a skin, and before the frame goes to the
@@ -96,9 +96,7 @@ fn note_shapes(
                 let Some(data) = meshes.get(id) else {
                     continue;
                 };
-                if data.asset_usage.contains(RenderAssetUsages::MAIN_WORLD)
-                    || shapes.0.contains_key(&id)
-                {
+                if data.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
                     continue;
                 }
                 if let Some(shape) = shape(data) {
@@ -198,11 +196,15 @@ pub fn probes() -> sim::probe::Checks {
             "the warm-up builds a stand-in only when its skin and its joint data agree",
             crate::warmup::stand_in_skin_probe(),
         ),
+        (
+            "note_shapes refreshes a render-world mesh's shape when it is modified",
+            modified_render_world_shape_probe(),
+        ),
     ]
 }
 
-/// Gives a skinned entity a mesh without joint data, as a cut does with its
-/// empty mesh, then its whole mesh back, and reads its skin after each step.
+/// Gives a skinned entity a mesh without joint data, then its whole mesh back,
+/// and reads its skin after each step.
 #[cfg(feature = "probes")]
 fn held_skin_probe() -> Result<String, String> {
     use bevy::mesh::{Indices, VertexAttributeValues};
@@ -257,4 +259,63 @@ fn held_skin_probe() -> Result<String, String> {
         }
     }
     Ok(steps.join(", then "))
+}
+
+/// Modifies a `RENDER_WORLD` mesh from rigid to jointed and verifies
+/// `note_shapes` updates its cached shape on `AssetEvent::Modified`.
+#[cfg(feature = "probes")]
+fn modified_render_world_shape_probe() -> Result<String, String> {
+    use bevy::mesh::{Indices, VertexAttributeValues};
+
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Messages<AssetEvent<Mesh>>>();
+    world.init_resource::<Shapes>();
+    let made = |joints: bool| {
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+        if joints {
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+            );
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_WEIGHT,
+                vec![[1.0f32, 0.0, 0.0, 0.0]; 3],
+            );
+        }
+        mesh.with_inserted_indices(Indices::U32(vec![0, 1, 2]))
+    };
+
+    let handle = world.resource_mut::<Assets<Mesh>>().add(made(false));
+    let id = handle.id();
+    world
+        .resource_mut::<Messages<AssetEvent<Mesh>>>()
+        .write(AssetEvent::Added { id });
+    let system = world.register_system(note_shapes);
+    world
+        .run_system(system)
+        .map_err(|error| format!("note_shapes (Added) failed: {error}"))?;
+    let before = world.resource::<Shapes>().0.get(&id).map(jointed);
+
+    if let Some(mut mesh) = world.resource_mut::<Assets<Mesh>>().get_mut(&handle) {
+        *mesh = made(true);
+    }
+    world
+        .resource_mut::<Messages<AssetEvent<Mesh>>>()
+        .write(AssetEvent::Modified { id });
+    world
+        .run_system(system)
+        .map_err(|error| format!("note_shapes (Modified) failed: {error}"))?;
+    let after = world.resource::<Shapes>().0.get(&id).map(jointed);
+
+    if (before, after) != (Some(false), Some(true)) {
+        return Err(format!(
+            "expected (Some(false), Some(true)), saw ({before:?}, {after:?})"
+        ));
+    }
+    Ok(format!("before={before:?}, after={after:?}"))
 }
