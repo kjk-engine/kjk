@@ -793,6 +793,9 @@ pub struct OdysseyMaterial {
     /// A frozen crust or corroded solid resting on a liquid (`Role::LiquidSolid`),
     /// drawn under Enhanced lighting by `odyssey_water_liquid.wesl` (`LIQUID_SOLID`).
     pub liquid_solid: bool,
+    /// A flowing river or stream surface (`Role::River`), drawn under Enhanced
+    /// lighting by `odyssey_water_river.wesl` (`RIVER_SURFACE`).
+    pub river_surface: bool,
     /// Its tint's colour is multiplied by the colour of its `ANIMATED` slot
     /// (`Animated::tint`), such as a look file's steam puff lit by the fog
     /// grid's lamps (`SLOT_TINT`).
@@ -1916,6 +1919,12 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Marks this material as a flowing river or stream surface (`RIVER_SURFACE`).
+    pub fn river_surface(mut self, on: bool) -> OdysseyMaterial {
+        self.river_surface = on;
+        self
+    }
+
     /// Draws it as a rock wall face (`surface_walls`) through the ground's
     /// path, or as before.
     pub fn wall(mut self, wall: bool) -> OdysseyMaterial {
@@ -2068,6 +2077,7 @@ impl OdysseyMaterial {
             water_wet: false,
             liquid_surface: false,
             liquid_solid: false,
+            river_surface: false,
             slot_tint: false,
             surface,
             culled: false,
@@ -2177,6 +2187,7 @@ impl OdysseyMaterial {
         self.water_wet = false;
         self.liquid_surface = false;
         self.liquid_solid = false;
+        self.river_surface = false;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2285,6 +2296,7 @@ impl OdysseyMaterial {
         self.water_wet = false;
         self.liquid_surface = false;
         self.liquid_solid = false;
+        self.river_surface = false;
         self.motion_only = true;
         self
     }
@@ -3762,6 +3774,8 @@ pub struct OdysseyKey {
     liquid_surface: bool,
     /// `OdysseyMaterial::liquid_solid`.
     liquid_solid: bool,
+    /// `OdysseyMaterial::river_surface`.
+    river_surface: bool,
     /// Its tint is multiplied by its `ANIMATED` slot's colour
     /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
     slot_tint: bool,
@@ -3878,6 +3892,7 @@ impl OdysseyKey {
             water_wet: enhanced && !particles && material.water_wet,
             liquid_surface: enhanced && !particles && material.liquid_surface,
             liquid_solid: enhanced && !particles && material.liquid_solid,
+            river_surface: enhanced && !particles && material.river_surface,
             slot_tint: material.slot_tint,
         }
     }
@@ -4459,6 +4474,9 @@ impl Material for OdysseyMaterial {
             }
             if key.liquid_solid {
                 fragment.shader_defs.push("LIQUID_SOLID".into());
+            }
+            if key.river_surface {
+                fragment.shader_defs.push("RIVER_SURFACE".into());
             }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());

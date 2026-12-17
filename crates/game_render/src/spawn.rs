@@ -1838,6 +1838,8 @@ impl<'t> Spawner<'t> {
             water_role(part.texture.as_deref()) == Some(kjk_game::water_files::Role::Liquid);
         let liquid_solid =
             water_role(part.texture.as_deref()) == Some(kjk_game::water_files::Role::LiquidSolid);
+        let river_surface =
+            water_role(part.texture.as_deref()) == Some(kjk_game::water_files::Role::River);
         let waterline_opacity = (part.texture.as_deref())
             .and_then(|t| self.water.as_deref()?.texture(t))
             .filter(|e| e.role == kjk_game::water_files::Role::WaterlineBand)
@@ -1919,6 +1921,7 @@ impl<'t> Spawner<'t> {
         let mode_swapped_water = classic_water.is_some() != enhanced_water.is_some()
             || liquid_surface
             || liquid_solid
+            || river_surface
             || waterline_opacity < 0.999;
         // A mesh blended by its own alpha alone is drawn with this surface
         // once a clip keys its alpha up to 1 (`OdysseyMaterial::whole_as`).
@@ -2224,6 +2227,7 @@ impl<'t> Spawner<'t> {
                     )
                     .liquid_surface(enhanced && liquid_surface)
                     .liquid_solid(enhanced && liquid_solid)
+                    .river_surface(enhanced && water_opt.is_some() && river_surface)
                     .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))

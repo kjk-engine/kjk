@@ -351,6 +351,15 @@ pub struct Liquid {
     /// Bubbling corrosion rim where the liquid wets and eats at a `liquid_solid`,
     /// from 0 to 1.
     pub solid_fizz: f32,
+    /// Strength of flow-carried foam ribbons, rapids aeration, and downstream
+    /// wake streaks on a river (`Role::River`), from 0 to 1.
+    pub river_foam: f32,
+    /// Strength of upstream bow waves and downstream V-wakes where a river
+    /// flows round rocks, islands, and bridge piers, from 0 to 1.
+    pub wake_strength: f32,
+    /// Strength of fine aerated lace along fast-moving river banks and walls,
+    /// from 0 to 1.
+    pub bank_foam: f32,
 }
 
 impl Default for Liquid {
@@ -418,6 +427,9 @@ impl Default for Liquid {
             solid_crystal_m: 0.55,
             solid_translucency: 0.8,
             solid_fizz: 0.7,
+            river_foam: 0.35,
+            wake_strength: 0.75,
+            bank_foam: 0.25,
         }
     }
 }

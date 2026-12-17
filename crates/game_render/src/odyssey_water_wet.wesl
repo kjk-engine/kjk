@@ -127,6 +127,42 @@ fn water_liquid_bank_wet(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     return clamp(horiz * vert * slope_w, 0.0, 0.95);
 }
 
+// Wetness on banks, mossy boulders, islands, and bridge piers right beside a
+// flowing river (`Role::River`, role number 2). Uses the local sloping river
+// height stored in `p.wet_base` so steep streams and winding rivers wet their
+// banks accurately at every elevation. Leaves seas, shores, pools, falls, and
+// coloured liquids untouched.
+fn water_river_bank_wet(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if water_params.info.x < 0.5 {
+        return 0.0;
+    }
+    let p = water_point(world.xz);
+    let body = water_body(p.body);
+    if abs(body.info.z - 2.0) > 0.5 {
+        return 0.0;
+    }
+    // Where a fall's spray zone already owns `p.wet_base`, `water_wetness`
+    // handles the soaking.
+    if p.wet > 0.001 || p.edge < -1.8 {
+        return 0.0;
+    }
+    let above = world.y - p.wet_base;
+    if above < -0.55 || above > 0.78 {
+        return 0.0;
+    }
+    let t = water_clock();
+    let horiz = 1.0 - smoothstep(0.0, 1.45, max(-p.edge, 0.0));
+    let ragged = textureSampleLevel(water_foam_texture, water_spectrum_sampler, world.xz * 0.42, 0.5).r;
+    let fine = textureSampleLevel(water_foam_texture, water_spectrum_sampler, world.xz * 1.45 + vec2<f32>(0.19, 0.61), 0.5).g;
+    let speed = length(p.flow);
+    let splash_boost = clamp(speed * 0.07, 0.0, 0.16);
+    let lap = 0.025 * sin(t * 1.35 + world.x * 0.9 - world.z * 0.75);
+    let reach_h = 0.20 + splash_boost + 0.28 * ragged + 0.10 * fine + lap;
+    let vert = (1.0 - smoothstep(-0.04, reach_h, above)) * smoothstep(-0.55, -0.05, above);
+    let slope_w = 0.65 + 0.35 * (1.0 - abs(normal.y));
+    return clamp(horiz * vert * slope_w, 0.0, 0.88);
+}
+
 // Radiated bounce light cast onto surrounding walls, rocks, statues, and banks
 // by a glowing coloured liquid (`Role::Liquid` with `light_strength > 0`).
 // Returns linear HDR colour to add to the surface. Leaves seas, shores, rivers,

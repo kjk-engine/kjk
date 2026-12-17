@@ -56,6 +56,9 @@ const CONTACT_BELOW_M: f32 = 0.6;
 const CONTACT_ABOVE_M: f32 = 2.0;
 /// The earth's gravity, in m/s².
 const G: f32 = 9.81;
+/// UV units scrolled per second per unit of an Odyssey mesh's `uv_scroll`
+/// (`crates/game/src/falls.rs` and `crates/game_render/src/spawn.rs`).
+const UV_PER_SCROLL: f32 = 50.0;
 
 /// One triangle of the area in Bevy's world.
 struct Tri {
@@ -159,7 +162,14 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
                 };
                 match kind {
                     Kind::Water(role, liquid) => {
-                        water.push((t, role, liquid, name.to_ascii_lowercase(), mesh_flow))
+                        let tri_flow = if role == Role::River {
+                            mesh.uv_scroll
+                                .and_then(|s| tri_scroll_way(&t.v, &t.uv, s))
+                                .or_else(|| mesh_flow.map(|w| (w * UV_PER_SCROLL).clamp_length_max(12.0)))
+                        } else {
+                            mesh_flow
+                        };
+                        water.push((t, role, liquid, name.to_ascii_lowercase(), tri_flow))
                     }
                     Kind::Solid => solids.push(t),
                     Kind::Shore | Kind::Skip => {}
@@ -457,6 +467,27 @@ fn fume_sources(
     out
 }
 
+/// World-space XZ flow velocity in metres per second for one river triangle
+/// from its UV mapping and Odyssey `uv_scroll`.
+fn tri_scroll_way(v: &[Vec3; 3], uv: &[Vec2; 3], scroll: [f32; 2]) -> Option<Vec2> {
+    let a = Vec2::new(v[0].x, v[0].z);
+    let b = Vec2::new(v[1].x, v[1].z);
+    let c = Vec2::new(v[2].x, v[2].z);
+    let (e1, e2) = (b - a, c - a);
+    let (f1, f2) = (uv[1] - uv[0], uv[2] - uv[0]);
+    let det = e1.x * e2.y - e1.y * e2.x;
+    if det.abs() < 1e-6 {
+        return None;
+    }
+    let inv = bevy::math::Mat2::from_cols(e1, e2).inverse();
+    let m = bevy::math::Mat2::from_cols(f1, f2) * inv;
+    if m.determinant().abs() < 1e-9 {
+        return None;
+    }
+    let vel = m.inverse() * (-Vec2::from_array(scroll) * UV_PER_SCROLL);
+    (vel.is_finite() && vel.length_squared() > 1e-6).then(|| vel.clamp_length_max(12.0))
+}
+
 /// The way, in Bevy's xz, that a scrolling texture's pattern moves across
 /// a mesh's first triangle with any area, per unit of scroll: the material
 /// adds the scroll to the UVs, so the pattern moves against it.
@@ -579,7 +610,8 @@ fn bodies_of(
     for (tri, role, liquid, texture, flow) in water {
         let n = (tri.v[1] - tri.v[0]).cross(tri.v[2] - tri.v[0]);
         let len = n.length();
-        if len < 1e-6 || (n.y / len).abs() < 0.9 {
+        let min_ny = if *role == Role::River { 0.15 } else { 0.9 };
+        if len < 1e-6 || (n.y / len).abs() < min_ny {
             continue;
         }
         let area = 0.5 * len;
@@ -593,7 +625,9 @@ fn bodies_of(
             .iter()
             .fold(Vec2::splat(f32::MIN), |m, v| m.max(Vec2::new(v.x, v.z)));
         let found = buckets.iter_mut().find(|b| {
-            b.role == *role && b.liquid == *liquid && (b.height / b.weight - y).abs() < 0.1
+            b.role == *role
+                && b.liquid == *liquid
+                && (*role == Role::River || (b.height / b.weight - y).abs() < 0.1)
         });
         let bucket = match found {
             Some(bucket) => bucket,
@@ -906,7 +940,11 @@ impl Layers<'_> {
         let mut body = vec![-1i32; cells];
         let mut painted = vec![f32::INFINITY; cells];
         let mut paint_rgb = vec![Vec3::splat(-1.0); cells];
-        for (tri, role, liquid, _, _) in self.water {
+        let mut river_surface = vec![f32::NAN; cells];
+        let mut river_flow = vec![Vec2::ZERO; cells];
+        let mut river_flow_w = vec![0.0f32; cells];
+        let mut is_river_cell = vec![false; cells];
+        for (tri, role, liquid, _, tri_flow) in self.water {
             let tri_y = (tri.v[0].y + tri.v[1].y + tri.v[2].y) / 3.0;
             let liq_name = liquid.map(|i| self.liquid_names[i].as_str());
             let Some((index, _)) = self
@@ -915,7 +953,7 @@ impl Layers<'_> {
                 .enumerate()
                 .filter(|(_, b)| b.role == *role && b.liquid.as_deref() == liq_name)
                 .map(|(i, b)| (i, (b.height - tri_y).abs()))
-                .filter(|(_, dy)| *dy < 0.18)
+                .filter(|(_, dy)| *role == Role::River || *dy < 0.18)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
             else {
                 continue;
@@ -923,20 +961,44 @@ impl Layers<'_> {
             let Some((x0, z0, x1, z1)) = grid.cover(&tri.v) else {
                 continue;
             };
+            let is_river = *role == Role::River;
             for z in z0..=z1 {
                 for x in x0..=x1 {
                     if let Some(w) = inside(&tri.v, grid.centre(x, z)) {
                         let at = z * n + x;
                         let cell = &mut body[at];
+                        let local_y = if is_river {
+                            w[0] * tri.v[0].y + w[1] * tri.v[1].y + w[2] * tri.v[2].y
+                        } else {
+                            self.bodies[index].height
+                        };
+                        let cur_y = if *cell < 0 {
+                            f32::NEG_INFINITY
+                        } else if river_surface[at].is_finite() {
+                            river_surface[at]
+                        } else {
+                            self.bodies[*cell as usize].height
+                        };
                         // The higher body wins: it is the surface seen from
                         // above, as a raised pool over a sea, or Lehon's
                         // painted sea 0.2 m over its far ocean's plane.
-                        if *cell < 0
-                            || self.bodies[*cell as usize].height < self.bodies[index].height
-                        {
+                        if *cell < 0 || cur_y < local_y {
                             *cell = index as i32;
                             painted[at] = f32::INFINITY;
                             paint_rgb[at] = Vec3::splat(-1.0);
+                            if is_river {
+                                river_surface[at] = local_y;
+                                is_river_cell[at] = true;
+                                if let Some(fv) = tri_flow {
+                                    river_flow[at] = *fv;
+                                    river_flow_w[at] = 1.0;
+                                }
+                            } else {
+                                river_surface[at] = f32::NAN;
+                                is_river_cell[at] = false;
+                                river_flow[at] = Vec2::ZERO;
+                                river_flow_w[at] = 0.0;
+                            }
                             if let Some(t) = tri.texture
                                 && let Some([dark_m, light_m]) = self.paint[t]
                             {
@@ -947,9 +1009,21 @@ impl Layers<'_> {
                                 painted[at] = dark_m + (light_m - dark_m) * light;
                                 paint_rgb[at] = paint;
                             }
+                        } else if is_river
+                            && is_river_cell[at]
+                            && (cur_y - local_y).abs() < 0.25
+                            && let Some(fv) = tri_flow
+                        {
+                            river_flow[at] += *fv;
+                            river_flow_w[at] += 1.0;
                         }
                     }
                 }
+            }
+        }
+        for cell in 0..cells {
+            if river_flow_w[cell] > 1.0 {
+                river_flow[cell] /= river_flow_w[cell];
             }
         }
         // A cell outside every body's mesh takes the nearest body.
@@ -994,10 +1068,18 @@ impl Layers<'_> {
             }
         }
         fill_nearest(&mut body, n);
+        // Propagate exact sloping river elevations into adjacent bank, rock,
+        // and pier cells so bed depth, obstacle contacts, and bank wetness
+        // follow the local river surface along its slope.
+        if is_river_cell.iter().any(|&r| r) {
+            fill_nearest_river_surface(&mut river_surface, &body, self.bodies, n, 24);
+        }
         let surface = |cell: usize| {
             let b = body[cell];
             if b < 0 {
                 f32::NAN
+            } else if river_surface[cell].is_finite() {
+                river_surface[cell]
             } else {
                 self.bodies[b as usize].height
             }
@@ -1023,7 +1105,12 @@ impl Layers<'_> {
                     };
                     let y = w[0] * tri.v[0].y + w[1] * tri.v[1].y + w[2] * tri.v[2].y;
                     let top = surface(cell);
-                    if !top.is_nan() && y <= top + FLOOR_ABOVE_M && y > floor[cell] {
+                    let floor_above = if is_river_cell[cell] {
+                        0.65
+                    } else {
+                        FLOOR_ABOVE_M
+                    };
+                    if !top.is_nan() && y <= top + floor_above && y > floor[cell] {
                         floor[cell] = y;
                         if let Some(t) = tri.texture {
                             let uv = tri.uv[0] * w[0] + tri.uv[1] * w[1] + tri.uv[2] * w[2];
@@ -1137,6 +1224,17 @@ impl Layers<'_> {
             .map(|c| if wet[c] { to_dry[c] } else { -to_wet[c] })
             .collect();
         let to_contact = distance(&contact, n, grid.cell);
+        if is_river_cell.iter().any(|&r| r) {
+            bake_river_flow(
+                grid,
+                &is_river_cell,
+                &river_surface,
+                &depth,
+                &edge,
+                &to_contact,
+                &mut river_flow,
+            );
+        }
         let swell_dir = swell_dir.unwrap_or_else(|| shoreward(&depth, n, self.deep_m));
         let arrival = self.arrival(grid, &depth, swell_dir);
         let (dir, slowness) = gradient(&arrival, n, grid.cell, swell_dir);
@@ -1180,8 +1278,17 @@ impl Layers<'_> {
             let c = colour[cell];
             push([wet[cell].0, c.x, c.y, c.z]);
         }
-        for ((_, base), inside) in wet.iter().zip(&to_mesh_edge) {
-            push([*base, inside.min(50.0), 0.0, 0.0]);
+        for cell in 0..cells {
+            let (wet_val, wet_base) = wet[cell];
+            let base = if wet_val > 0.001 {
+                wet_base
+            } else if river_surface[cell].is_finite() {
+                river_surface[cell]
+            } else {
+                0.0
+            };
+            let rf = river_flow[cell];
+            push([base, to_mesh_edge[cell].min(50.0), rf.x, rf.y]);
         }
         let (mut floor_sum, mut floor_n) = (Vec3::ZERO, 0usize);
         for cell in 0..cells {
@@ -1574,4 +1681,309 @@ fn shoreward(depth: &[f32], n: usize, deep_m: f32) -> Vec2 {
         }
     }
     sum.try_normalize().unwrap_or(Vec2::Y)
+}
+
+/// Propagates local sloping river surface elevations outward by up to
+/// `max_steps` cells into adjacent bank, boulder, island, and bridge-pier
+/// cells whose nearest body is a river, so depth, obstacle contacts, and
+/// wet bands follow the river's true elevation along its slope.
+fn fill_nearest_river_surface(
+    river_surface: &mut [f32],
+    body: &[i32],
+    bodies: &[Body],
+    n: usize,
+    max_steps: u16,
+) {
+    let mut dist = vec![u16::MAX; n * n];
+    let mut queue = std::collections::VecDeque::new();
+    for (cell, y) in river_surface.iter().enumerate() {
+        if y.is_finite() {
+            dist[cell] = 0;
+            queue.push_back(cell);
+        }
+    }
+    while let Some(cell) = queue.pop_front() {
+        let d = dist[cell];
+        if d >= max_steps {
+            continue;
+        }
+        let y = river_surface[cell];
+        let (x, z) = (cell % n, cell / n);
+        let mut visit = |next: usize| {
+            if dist[next] != u16::MAX {
+                return;
+            }
+            let b = body[next];
+            if b >= 0 && bodies[b as usize].role == Role::River {
+                river_surface[next] = y;
+                dist[next] = d + 1;
+                queue.push_back(next);
+            }
+        };
+        if x > 0 {
+            visit(cell - 1);
+        }
+        if x + 1 < n {
+            visit(cell + 1);
+        }
+        if z > 0 {
+            visit(cell - n);
+        }
+        if z + 1 < n {
+            visit(cell + n);
+        }
+    }
+}
+
+fn smooth_river_field(mask: &[bool], flow: &mut [Vec2], n: usize, passes: usize, keep_speed: bool) {
+    let mut prev = vec![Vec2::ZERO; n * n];
+    for _ in 0..passes {
+        prev.copy_from_slice(flow);
+        for z in 1..n - 1 {
+            for x in 1..n - 1 {
+                let c = z * n + x;
+                if !mask[c] {
+                    continue;
+                }
+                let mut sum = prev[c] * 2.0;
+                let mut w = 2.0f32;
+                for nb in [
+                    c - 1,
+                    c + 1,
+                    c - n,
+                    c + n,
+                    c - n - 1,
+                    c - n + 1,
+                    c + n - 1,
+                    c + n + 1,
+                ] {
+                    if mask[nb] && prev[nb].length_squared() > 1e-6 {
+                        sum += prev[nb];
+                        w += 1.0;
+                    }
+                }
+                let avg = sum / w;
+                if keep_speed && prev[c].length_squared() > 1e-6 {
+                    let s = prev[c].length();
+                    flow[c] = avg.try_normalize().map_or(prev[c], |d| d * s);
+                } else {
+                    flow[c] = avg;
+                }
+            }
+        }
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Refines the rasterized per-triangle UV-scroll velocity field on `Role::River`
+/// cells into a smooth hydrodynamic current: fills non-scrolling streams from
+/// terrain slope or bank tangents, smooths across curves, bends streamlines
+/// tangentially around banks, islands, boulders, and bridge piers, speeds up
+/// through narrows and steep chutes while calming in wide deep pools, and
+/// floods three cells into dry borders so bilinear filtering stays clean at
+/// the waterline.
+fn bake_river_flow(
+    grid: &Grid,
+    is_river: &[bool],
+    river_surface: &[f32],
+    depth: &[f32],
+    edge: &[f32],
+    to_contact: &[f32],
+    flow: &mut [Vec2],
+) {
+    let n = grid.n;
+    let inv2c = 0.5 / grid.cell.max(1e-4);
+
+    // 1. Fill any non-scrolling river cells from local slope or bank tangent.
+    //    downhill surface slope, or along the bank tangent when flat.
+    let fallback_axis = Vec2::new(0.68, 0.73).normalize();
+    for z in 1..n - 1 {
+        for x in 1..n - 1 {
+            let c = z * n + x;
+            if !is_river[c] || flow[c].length_squared() > 1e-6 {
+                continue;
+            }
+            let (yl, yr, yd, yu) = (
+                river_surface[c - 1],
+                river_surface[c + 1],
+                river_surface[c - n],
+                river_surface[c + n],
+            );
+            let mut v = Vec2::ZERO;
+            if yl.is_finite() && yr.is_finite() && yd.is_finite() && yu.is_finite() {
+                let g = Vec2::new(yr - yl, yu - yd) * inv2c;
+                if g.length() > 0.012 {
+                    v = -g.normalize() * 0.55;
+                }
+            }
+            if v.length_squared() < 1e-6 {
+                let ge = Vec2::new(edge[c + 1] - edge[c - 1], edge[c + n] - edge[c - n]);
+                if let Some(en) = ge.try_normalize() {
+                    let mut tan = Vec2::new(-en.y, en.x);
+                    if tan.dot(fallback_axis) < 0.0 {
+                        tan = -tan;
+                    }
+                    v = tan * 0.38;
+                } else {
+                    v = fallback_axis * 0.35;
+                }
+            }
+            flow[c] = v;
+        }
+    }
+
+    // 2. Smooth across mesh triangle boundaries before deflecting.
+    smooth_river_field(is_river, flow, n, 5, true);
+
+    // 3. Estimate local channel half-width (max bank distance within ~3.5 m)
+    //    so narrow rocky channels speed up and wide pools calm down.
+    let reach = ((3.5 / grid.cell).round() as usize).clamp(2, 16);
+    let mut local_width = vec![0.0f32; n * n];
+    for z in 0..n {
+        for x in 0..n {
+            let c = z * n + x;
+            if !is_river[c] {
+                continue;
+            }
+            let mut m = edge[c].max(0.0);
+            for step in [reach / 2, reach] {
+                let s = step.max(1);
+                if x >= s {
+                    m = m.max(edge[c - s]);
+                }
+                if x + s < n {
+                    m = m.max(edge[c + s]);
+                }
+                if z >= s {
+                    m = m.max(edge[c - s * n]);
+                }
+                if z + s < n {
+                    m = m.max(edge[c + s * n]);
+                }
+            }
+            local_width[c] = m;
+        }
+    }
+
+    // 4. Hydrodynamic deflection around banks, islands, boulders, and bridge
+    //    piers, plus narrows/rapids speed modulation and viscous bank drag.
+    let before = flow.to_vec();
+    for z in 1..n - 1 {
+        for x in 1..n - 1 {
+            let c = z * n + x;
+            if !is_river[c] || before[c].length_squared() < 1e-6 {
+                continue;
+            }
+            let base_speed = before[c].length();
+            let mut dir = before[c] / base_speed;
+
+            let d_edge = edge[c].max(0.0);
+            let d_contact = to_contact[c].max(0.0);
+
+            let ge = Vec2::new(edge[c + 1] - edge[c - 1], edge[c + n] - edge[c - n]);
+            let gc = Vec2::new(
+                to_contact[c + 1] - to_contact[c - 1],
+                to_contact[c + n] - to_contact[c - n],
+            );
+
+            // Deflect around rocks, piers, and walls (contact distance).
+            if d_contact < 2.8
+                && let Some(nc) = gc.try_normalize()
+            {
+                let wc = smoothstep(2.8, 0.2, d_contact);
+                let into = -dir.dot(nc);
+                if into > 0.0 {
+                    let mut tan = dir + nc * into;
+                    if tan.length_squared() < 0.04 {
+                        // Head-on stagnation: split left or right toward open water.
+                        let perp = Vec2::new(-nc.y, nc.x);
+                        let side = if perp.dot(ge) >= 0.0 { 1.0 } else { -1.0 };
+                        tan = perp * side;
+                    }
+                    if let Some(tn) = tan.try_normalize() {
+                        dir = dir.lerp(tn, (wc * 0.88).clamp(0.0, 0.92)).normalize_or(dir);
+                    }
+                } else if into < -0.15 {
+                    // Lee-side convergence: streamlines curve smoothly back together behind an obstacle.
+                    let pull = (-nc * (-into) * 0.24 * wc).clamp_length_max(0.35);
+                    dir = (dir + pull).normalize_or(dir);
+                }
+            }
+
+            // Deflect along banks and around mid-stream islands.
+            if d_edge < 2.2
+                && let Some(ne) = ge.try_normalize()
+            {
+                let we = smoothstep(2.2, 0.2, d_edge);
+                let into = -dir.dot(ne);
+                if into > 0.0 {
+                    let tan = dir + ne * into;
+                    if let Some(tn) = tan.try_normalize() {
+                        dir = dir.lerp(tn, (we * 0.82).clamp(0.0, 0.88)).normalize_or(dir);
+                    }
+                }
+            }
+
+            // Speed modulation: narrow/shallow/sloped chutes accelerate, wide
+            // deep pools calm, and water dragging along banks slows gently.
+            let narrow = 1.0 - smoothstep(1.2, 4.2, local_width[c]);
+            let shallow = 1.0 - smoothstep(0.25, 1.35, depth[c].max(0.0));
+            let mut slope_boost = 0.0f32;
+            let (yl, yr, yd, yu) = (
+                river_surface[c - 1],
+                river_surface[c + 1],
+                river_surface[c - n],
+                river_surface[c + n],
+            );
+            if yl.is_finite() && yr.is_finite() && yd.is_finite() && yu.is_finite() {
+                let sg = Vec2::new(yr - yl, yu - yd).length() * inv2c;
+                slope_boost = smoothstep(0.03, 0.22, sg) * 0.30;
+            }
+            let wide_pool =
+                smoothstep(4.5, 7.5, local_width[c]) * smoothstep(1.1, 2.2, depth[c].max(0.0));
+            let bank_drag = 0.62 + 0.38 * smoothstep(0.0, 1.15, d_edge);
+            let rock_drag = 0.72 + 0.28 * smoothstep(0.0, 0.65, d_contact);
+            let speed_mul =
+                (1.0 + narrow * 0.24 + shallow * 0.12 + slope_boost - wide_pool * 0.18)
+                    * bank_drag
+                    * rock_drag;
+
+            flow[c] = (dir * (base_speed * speed_mul.clamp(0.45, 1.45))).clamp_length_max(12.0);
+        }
+    }
+
+    // 5. Final smooth inside the river so streamlines turn organically.
+    smooth_river_field(is_river, flow, n, 3, false);
+
+    // 6. Flood 3 cells outward onto dry bank and obstacle borders so bilinear
+    //    filtering right at the waterline never blends toward zero velocity.
+    let mut filled = is_river.to_vec();
+    for _ in 0..3 {
+        let prev_f = flow.to_vec();
+        let prev_m = filled.clone();
+        for z in 1..n - 1 {
+            for x in 1..n - 1 {
+                let c = z * n + x;
+                if prev_m[c] {
+                    continue;
+                }
+                let mut sum = Vec2::ZERO;
+                let mut cnt = 0.0f32;
+                for nb in [c - 1, c + 1, c - n, c + n] {
+                    if prev_m[nb] && prev_f[nb].length_squared() > 1e-6 {
+                        sum += prev_f[nb];
+                        cnt += 1.0;
+                    }
+                }
+                if cnt > 0.0 {
+                    flow[c] = sum / cnt;
+                    filled[c] = true;
+                }
+            }
+        }
+    }
 }

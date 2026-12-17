@@ -26,9 +26,12 @@
 //!   from 0 to 1. `gba` the linear colour of the floor under the cell,
 //!   from its texture, or below 0 where no textured floor lies there.
 //! - Layer 3. `r` the height of the base the wetness there rises from,
-//!   such as the water at a fall's foot. `g` how far the cell lies inside
-//!   the meshes of its own body, in metres, 0 outside them (50 for a sea),
-//!   so a pool fades where its own mesh ends. `ba` unused.
+//!   such as the water at a fall's foot, or the local river surface height
+//!   along a sloping river where no fall wet zone covers the cell. `g` how
+//!   far the cell lies inside the meshes of its own body, in metres, 0
+//!   outside them (50 for a sea), so a pool fades where its own mesh ends.
+//!   `ba` the baked world-space river flow velocity along x and z, in metres
+//!   a second (0 for non-river bodies).
 //!
 //! The waves (`WATER_WAVES`) are an array image of one layer per band of
 //! the live wave field: `r` and `g` the slopes along x and z, `b` the
@@ -114,7 +117,10 @@ pub struct GpuLiquid {
     /// `rgb` the colour of thin water, `a` the depth over which it turns to
     /// the deep colour, 0 when the liquid has no shallow colour.
     pub shallow: Vec4,
-    /// `x` how much lighter the water is where a ripple faces the eye.
+    /// `x` how much lighter the water is where a ripple faces the eye, `y`
+    /// river foam ribbons strength (`Liquid::river_foam`), `z` obstacle wake
+    /// strength (`Liquid::wake_strength`), `w` river bank foam lace strength
+    /// (`Liquid::bank_foam`).
     pub surface: Vec4,
     /// `x` the river's current (metres a second), `y` and `z` the shares
     /// of it along the texture's U and V (`Liquid::current_way`), `w` how

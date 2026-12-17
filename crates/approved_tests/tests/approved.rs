@@ -10775,7 +10775,11 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 24] = [
+const PREPASS_READERS: [(&str, &str); 25] = [
+    (
+        "odyssey_water_river.wesl",
+        "Flowing rivers and streams read the depth prepass for riverbed refraction depth, foreground depth guarding, soft bank feathering, and moving caustics. `rolloff::mark` declares the depth prepass for Enhanced lighting.",
+    ),
     (
         "odyssey_water_liquid.wesl",
         "Procedural coloured liquids read the depth prepass for Beer-Lambert absorption, soft edge feathering, refraction guards, and contact froth. `rolloff::mark` declares the depth prepass for Enhanced lighting.",
