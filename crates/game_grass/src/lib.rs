@@ -793,9 +793,13 @@ impl Material for GrassMaterial {
             && !prepass
             && !hidden
             && key.bind_group_data.contact
-            && key
-                .mesh_key
-                .contains(bevy::pbr::MeshPipelineKey::DEPTH_PREPASS)
+            // A motion prepass draws every alpha-tested plant into the
+            // depth prepass (`prepasses::keep_coverage`). In the frame a
+            // view loses it, its prepass may hold no flora.
+            && key.mesh_key.contains(
+                bevy::pbr::MeshPipelineKey::DEPTH_PREPASS
+                    | bevy::pbr::MeshPipelineKey::MOTION_VECTOR_PREPASS,
+            )
             && kjk_game::render_options::overdraw_debug() == 0;
         if depth_equal && let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.push("GRASS_DEPTH_EQUAL".into());

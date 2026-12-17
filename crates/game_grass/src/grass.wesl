@@ -854,8 +854,9 @@ fn art_at(uv: vec2<f32>) -> vec4<f32> {
 }
 
 // The prepass and the main pass must place every texel at the same depth:
-// the main pass draws only where its depth is at least the prepass's.
-// Without `@invariant` the two pipelines may compute the position with
+// the main pass draws only where its depth is at least the prepass's, and
+// the flora's main pass on the Ultra path only where it is equal
+// (`GRASS_DEPTH_EQUAL`). Without `@invariant` the two pipelines may compute the position with
 // different rounding, and whole tufts then went missing from the main pass,
 // showing the clear colour.
 @if(PREPASS_PIPELINE) {
