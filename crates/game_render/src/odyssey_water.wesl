@@ -21,8 +21,8 @@ import kjk::odyssey_fight_lights::{fight_highlights_pbr};
 import kjk::odyssey_brdf::{ggx_spec};
 @if(FALL_FEET) import kjk::odyssey_water_fall::{foot_foam};
 import kjk::odyssey_water_river::{river_taps};
-@if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE) import kjk::odyssey_water_reflect::{water_mirror, water_mirror_on};
-@if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE) import kjk::odyssey_water_field::{water_field_on};
+@if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_reflect::{water_mirror, water_mirror_on};
+@if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_field::{water_field_on};
 
 // Water's colour and alpha (`WATER`): the env map reflected about the
 // surface as the bump map's heights turn it, at full light. The bump's
@@ -592,7 +592,7 @@ fn water_modern_core(
     // area with water files, what the screen holds along the reflected ray
     // (`odyssey_water_reflect.wesl`). A sheet of a fall keeps the cube map.
     var refl_lin = env_lin;
-@if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE) {
+@if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) {
     if !is_opaque_water && linear_output && waterfall_t < 0.5 && water_field_on() && water_mirror_on() {
         let mirror = water_mirror(in.world_position.xyz, w_normal, v_dir, cam_dist);
         refl_lin = mix(env_lin, mirror.colour, mirror.weight * (1.0 - waterfall_t * 2.0));
