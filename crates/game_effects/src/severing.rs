@@ -1007,7 +1007,7 @@ pub fn apply(
                             if !parted {
                                 ent_cmd.insert(Parted {
                                     whole: saved_whole.clone(),
-                                    whole_skin: None,
+                                    whole_skin: skin.cloned(),
                                     whole_material: None,
                                     culled: !unculled,
                                 });
@@ -1045,7 +1045,7 @@ pub fn apply(
                                 if !parted {
                                     ent_cmd.insert(Parted {
                                         whole: saved_whole,
-                                        whole_skin: None,
+                                        whole_skin: skin.cloned(),
                                         whole_material: Some(material.0.clone()),
                                         culled: !unculled,
                                     });
@@ -1063,7 +1063,7 @@ pub fn apply(
                         if !parted {
                             ent_cmd.insert(Parted {
                                 whole: saved_whole,
-                                whole_skin: None,
+                                whole_skin: skin.cloned(),
                                 whole_material: Some(material.0.clone()),
                                 culled: !unculled,
                             });
@@ -1585,7 +1585,7 @@ pub fn apply(
                                     if !parted {
                                         ent_cmd.insert(Parted {
                                             whole: saved_whole,
-                                            whole_skin: None,
+                                            whole_skin: skin.cloned(),
                                             whole_material: Some(material.0.clone()),
                                             culled: !unculled,
                                         });
@@ -1624,7 +1624,7 @@ pub fn apply(
                                 if !parted {
                                     ent_cmd.insert(Parted {
                                         whole: saved_whole,
-                                        whole_skin: None,
+                                        whole_skin: skin.cloned(),
                                         whole_material: sliced_mat_opt
                                             .is_some()
                                             .then(|| material.0.clone()),
@@ -1670,18 +1670,30 @@ pub fn apply(
 
                     // Replace original entity with `-` mesh (two-sided charred lining so
                     // hollow armor plates and open robes are never see-through).
+                    let neg_empty = out.neg.indices.is_empty();
+                    debug_assert_eq!(!neg_empty, out.neg.is_skinned());
+                    let neg_mesh = if neg_empty {
+                        fx.sever_fx
+                            .empty_mesh
+                            .get_or_insert_with(|| {
+                                meshes.add(bevy_mesh_odyssey(&MeshData::default()))
+                            })
+                            .clone()
+                    } else {
+                        meshes.add(bevy_mesh_odyssey_owned(out.neg))
+                    };
                     let mut ent_cmd = commands.entity(entity);
                     if !parted {
                         ent_cmd.insert(Parted {
                             whole: saved_whole,
-                            whole_skin: None,
+                            whole_skin: skin.cloned(),
                             whole_material: Some(material.0.clone()),
                             culled: !unculled,
                         });
                     }
                     ent_cmd
                         .insert((
-                            Mesh3d(meshes.add(bevy_mesh_odyssey_owned(out.neg))),
+                            Mesh3d(neg_mesh),
                             MeshMaterial3d(sliced_mat.clone()),
                             bevy::camera::visibility::NoFrustumCulling,
                         ))
@@ -1691,9 +1703,13 @@ pub fn apply(
                             game_render::shadow_tiles::Baked,
                             kjk_game::dangly::Dangly,
                         )>();
+                    if neg_empty {
+                        ent_cmd.remove::<Skin>();
+                    }
 
                     // Spawn `+` body piece under `body_root`.
                     if !out.pos.indices.is_empty() {
+                        debug_assert!(out.pos.is_skinned());
                         let mut spawned = commands.spawn((
                             Mesh3d(meshes.add(bevy_mesh_odyssey_owned(out.pos))),
                             pos_skin.clone(),
@@ -1717,6 +1733,10 @@ pub fn apply(
                         if cap_data.indices.is_empty() {
                             continue;
                         }
+                        debug_assert!(
+                            !cap_data.joints.is_empty()
+                                && cap_data.joints.len() == cap_data.positions.len()
+                        );
                         if !is_pos && cap_data.area > best_area {
                             best_area = cap_data.area;
                             cut_centroid = cap_data.centroid;
@@ -1762,6 +1782,10 @@ pub fn apply(
                             if collar_data.indices.is_empty() {
                                 continue;
                             }
+                            debug_assert!(
+                                !collar_data.joints.is_empty()
+                                    && collar_data.joints.len() == collar_data.positions.len()
+                            );
                             let collar_mesh_h = meshes.add(bevy_mesh_collar(collar_data));
                             let mut spawned = commands.spawn((
                                 Mesh3d(collar_mesh_h),
@@ -1843,7 +1867,7 @@ pub fn apply(
                                 if !parted {
                                     ent_cmd.insert(Parted {
                                         whole: saved_whole.clone(),
-                                        whole_skin: None,
+                                        whole_skin: skin.cloned(),
                                         whole_material: None,
                                         culled: !unculled,
                                     });
@@ -1861,6 +1885,7 @@ pub fn apply(
                                         bevy::camera::visibility::NoFrustumCulling,
                                     ))
                                     .remove::<(
+                                        Skin,
                                         kjk_game::fixed_bounds::FixedBox,
                                         game_render::shadow_tiles::Baked,
                                         kjk_game::dangly::Dangly,
@@ -1890,7 +1915,7 @@ pub fn apply(
                                     if !parted {
                                         ent_cmd.insert(Parted {
                                             whole: saved_whole,
-                                            whole_skin: None,
+                                            whole_skin: skin.cloned(),
                                             whole_material: Some(material.0.clone()),
                                             culled: !unculled,
                                         });
@@ -1908,7 +1933,7 @@ pub fn apply(
                             if !parted {
                                 ent_cmd.insert(Parted {
                                     whole: saved_whole,
-                                    whole_skin: None,
+                                    whole_skin: skin.cloned(),
                                     whole_material: Some(material.0.clone()),
                                     culled: !unculled,
                                 });
@@ -1928,7 +1953,7 @@ pub fn apply(
                     if !parted {
                         ent_cmd.insert(Parted {
                             whole: saved_whole,
-                            whole_skin: None,
+                            whole_skin: skin.cloned(),
                             whole_material: Some(material.0.clone()),
                             culled: !unculled,
                         });
@@ -1940,6 +1965,7 @@ pub fn apply(
                             bevy::camera::visibility::NoFrustumCulling,
                         ))
                         .remove::<(
+                            Skin,
                             kjk_game::fixed_bounds::FixedBox,
                             game_render::shadow_tiles::Baked,
                             kjk_game::dangly::Dangly,
