@@ -335,6 +335,25 @@ Decided on 2026-12-17. The 16 m squares are not landed as their own step, becaus
   - Per-triangle culling in the mesh shader made NVIDIA's RTX 3090 and RTX 4090 slower (Stated above).
 - **When.** Later, and only if the measurements after step 4 show the flora is still limited by vertex work in the prepass and shadow passes. It should never come first. If it comes, it shares step 3's buffers and lists, and only the draw changes.
 
+## What step 2 built (2026-12-17)
+
+The roadmap numbers this plan's step 3 as step 2. It is on the fork's branch `remaster/flora-gpu-cull`. The code is in `crates/game_grass/src/flora_cull.rs` and `flora_cull.wesl`, and its module documentation describes it. It differs from section 4 in three ways.
+
+- Each room patch stays one entity, because each patch's material binds its own room's lightmap and origin. One compute dispatch still culls every plant of the area.
+- Each list is bound as a vertex buffer that steps once per plant, from the list's start. Every draw then starts at plant 0, so `INDIRECT_FIRST_INSTANCE` is not needed.
+- The draw functions of the shaped materials are swapped after Bevy prepares them. `GrassMaterial` keeps Bevy's `MaterialPlugin`.
+
+These counts come from `KJK_FLORA_LOG` on the test bed's cameras, with the main flora file. "Before" is what the patches that Bevy drew in that pass held, whole and padded, which is what the flora drew before step 2. The main pass draws the same plants as the prepass.
+
+| Camera | Plants before | Plants after | Triangles before | Triangles after | Draws in the pass |
+|---|---|---|---|---|---|
+| 401dxn wide | 194,021 | 27,738 | 50.12 million | 3.69 million | 106 |
+| 401dxn close | 192,902 | 19,431 | 47.45 million | 3.28 million | 102 |
+| 401dxn character | 304,107 | 29,478 | 82.70 million | 3.96 million | 200 |
+| 402dxn jungle trail | 184,599 | 15,882 | 43.31 million | 1.53 million | 221 |
+
+The chestac variant has a layer that casts shadows. On the jungle trail its first cascade draws 1,703 of 7,673 plants (0.12 of 0.61 million triangles), and its second 5,894 of 10,843 (0.44 of 0.85 million triangles).
+
 ## Facts I could not check
 
 - The total number of tufts per area, the number of flora entities per room, and the number of kinds and shapes per area. `KJK_FLORA_LOG` in the baseline will give them.
