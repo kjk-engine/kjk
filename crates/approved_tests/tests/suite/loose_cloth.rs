@@ -773,3 +773,105 @@ fn strand_solver_ignores_floor_above_pelvis_during_drop() {
         panic!("expected either strand or cloth solver for cape chain");
     }
 }
+
+#[test]
+fn cloth_respects_standing_and_lying_floor_within_pelvis_slack() {
+    approved_tests::init_stage_plugins();
+    let (mut ir, ids) = base_humanoid();
+    let robe_l1 = add_node(&mut ir, "robe_l1_g", Some(ids.pelvis), [-0.22, 0.0, 0.90]);
+    let robe_l2 = add_node(&mut ir, "robe_l2_g", Some(robe_l1), [-0.24, 0.0, 0.25]);
+    let robe_r1 = add_node(&mut ir, "robe_r1_g", Some(ids.pelvis), [0.22, 0.0, 0.90]);
+    let robe_r2 = add_node(&mut ir, "robe_r2_g", Some(robe_r1), [0.24, 0.0, 0.25]);
+    let (pos, idx) = cylinder_strip(0.32, 1.02, 0.02, 6, 12, false);
+    let joints = vec![ids.pelvis, robe_l1, robe_l2, robe_r1, robe_r2];
+    let mut v_j = Vec::with_capacity(pos.len());
+    let mut v_w = Vec::with_capacity(pos.len());
+    for &p in &pos {
+        let slot = if p[2] > 0.95 {
+            0
+        } else if p[0] < 0.0 {
+            if p[2] > 0.55 { 1 } else { 2 }
+        } else if p[2] > 0.55 {
+            3
+        } else {
+            4
+        };
+        v_j.push([slot, 0, 0, 0]);
+        v_w.push([1.0, 0.0, 0.0, 0.0]);
+    }
+    ir.meshes
+        .push(skinned_mesh(&ir, ids.mesh_node, joints, pos, idx, v_j, v_w));
+
+    let model = Model::new(&ir, None, &[], None).expect("robe skirt builds a cloth model");
+    let rest_locals: Vec<loose::Frame> = ir
+        .nodes
+        .iter()
+        .map(|n| {
+            loose::Frame::new(
+                glam::Vec3::from_array(n.translation),
+                glam::Quat::from_xyzw(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]),
+            )
+        })
+        .collect();
+
+    // Standing body: floor at z = 0.20 (hem starts at 0.02, well below floor).
+    let mut standing = loose_wear::wearing::Wearing::new(&model);
+    let mut locals = rest_locals.clone();
+    standing.step_locals(
+        None,
+        (
+            loose::Frame::new(glam::Vec3::ZERO, glam::Quat::IDENTITY),
+            Some(0.20),
+            0.0,
+        ),
+        &mut locals,
+    );
+    for _ in 0..10 {
+        let mut locals = rest_locals.clone();
+        standing.step_locals(
+            Some(1.0 / 60.0),
+            (
+                loose::Frame::new(glam::Vec3::ZERO, glam::Quat::IDENTITY),
+                Some(0.20),
+                0.0,
+            ),
+            &mut locals,
+        );
+    }
+    let min_standing_z = standing
+        .cloth
+        .as_ref()
+        .expect("cloth")
+        .particles()
+        .filter(|&(_, free)| free)
+        .map(|(p, _)| p.z)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        min_standing_z >= 0.20 + 0.005,
+        "standing robe hem fell through floor: min_z={min_standing_z:.4} < 0.205"
+    );
+
+    // Lying body whose pelvis dips 0.10 m below the floor (within FLOOR_ABOVE_ANCHOR = 0.25 m):
+    // floor must still keep free cloth particles from dropping through the ground.
+    let mut lying = loose_wear::wearing::Wearing::new(&model);
+    let lying_rot = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let lying_frame = loose::Frame::new(glam::Vec3::new(0.0, 0.0, -0.10), lying_rot);
+    let mut locals = rest_locals.clone();
+    lying.step_locals(None, (lying_frame, Some(0.0), 0.0), &mut locals);
+    for _ in 0..15 {
+        let mut locals = rest_locals.clone();
+        lying.step_locals(Some(1.0 / 60.0), (lying_frame, Some(0.0), 0.0), &mut locals);
+    }
+    let min_lying_z = lying
+        .cloth
+        .as_ref()
+        .expect("cloth")
+        .particles()
+        .filter(|&(_, free)| free)
+        .map(|(p, _)| p.z)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        min_lying_z >= 0.005,
+        "lying robe fell through floor despite pelvis within slack: min_z={min_lying_z:.4}"
+    );
+}

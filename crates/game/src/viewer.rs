@@ -3043,7 +3043,6 @@ pub fn load_model_playing(
         }
         None => resolver(discovery, game, module)?,
     };
-    crate::loose_parts::solve_in_viewer(loose.as_ref());
     let ir = model(&resolver, name)?.ok_or(format!("{name}.mdl: not found"))?;
     let playing = match clip_name {
         Some((wanted, from)) => {

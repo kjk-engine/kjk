@@ -6152,7 +6152,9 @@ impl Cast {
         });
         self.ragdolls.draw(fallen, ms, transforms);
         // A ragdoll can tumble off a ledge below where it died; trace from its
-        // drawn pelvis so its cloth meets the floor actually under it.
+        // drawn pelvis so its cloth meets the floor actually under it, falling
+        // back to the prior floor when still below the pelvis (e.g. a corpse on
+        // a steep slope or with its pelvis sunk into the walkmesh).
         for worn in &mut self.worn {
             if let Some(pelvis) = self.ragdolls.pelvis(worn.id) {
                 worn.floor = ground_lean::floor_down(
@@ -6161,7 +6163,8 @@ impl Cast {
                     pelvis,
                     pelvis.z - rules::creatures::ground::REACH_M,
                 )
-                .map(|floor| floor.z);
+                .map(|floor| floor.z)
+                .or(worn.floor.filter(|&z| z <= pelvis.z));
             }
         }
         self.arms_ms = arms.as_secs_f64() * 1000.0;

@@ -1097,7 +1097,7 @@ pub fn load_for(
     let (mut textures, mut missing) = (BTreeMap::new(), Vec::new());
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
     let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
-    let mut made = crate::loose_parts::Wearables::new();
+    let mut made = crate::loose_parts::Wearables::in_play();
     let stand_in_body = stage.name == "course" && resolver.is_err() && options.bodies.is_empty();
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
