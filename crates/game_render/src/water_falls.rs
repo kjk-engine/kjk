@@ -60,6 +60,24 @@ pub struct FallLook {
     /// How much the sheet's texture's light and dark are stretched about
     /// its mean, so its clumps and gaps show as it runs: 0 keeps them.
     pub sheet_contrast: f32,
+    /// The share of the original texture, lit as the original draws it, that
+    /// the sheet keeps over its own white water, from 0 to 1.
+    pub sheet_original: f32,
+    /// The fall's own body, drawn in place of each flat original layer
+    /// (`kjk_game::falls::BodyShape`): its thickness at the lip and at the
+    /// foot (metres), how much it spreads as it falls, how fast its water
+    /// leaves the lip outward (metres a second) and how far out its arc
+    /// reaches at most (metres), how far it reaches back over the water
+    /// above the lip and sinks under the water below (metres), and the
+    /// core's width and thickness against the outer layer's.
+    pub body_depth_m: [f32; 2],
+    pub body_spread: f32,
+    pub arc_speed: f32,
+    pub arc_most_m: f32,
+    pub tongue_m: f32,
+    pub sink_m: f32,
+    pub core_width: f32,
+    pub core_depth: f32,
     /// How high the water round the foot heaves (metres), how far from the
     /// landing line it heaves (metres), how big its domes are (metres), and
     /// how high its rings lift it (metres).
@@ -161,6 +179,16 @@ pub struct FallLook {
     pub churn_gravity: f32,
     pub churn_life_s: f32,
     pub churn_colour: Vec3,
+    /// How soft the white water's edges are, from 0 (crisp) to 1 (soft), so
+    /// billows that overlap merge into one mass.
+    pub churn_softness: f32,
+    /// The mass of white water under the billows: billows per metre of the
+    /// foot's width (0 draws none), their size at birth and death (metres),
+    /// how fast they rise (metres a second) and how long they live.
+    pub mass_per_m: f32,
+    pub mass_size_m: [f32; 2],
+    pub mass_rise: f32,
+    pub mass_life_s: f32,
     /// The share of the white water's colour it shows whatever the light
     /// (`mist_own_light` for the mist).
     pub churn_own_light: f32,
@@ -206,6 +234,15 @@ impl Default for FallLook {
             lump_size_m: 1.4,
             ropes: 0.6,
             sheet_contrast: 0.0,
+            sheet_original: 0.0,
+            body_depth_m: [0.3, 1.2],
+            body_spread: 0.15,
+            arc_speed: 1.0,
+            arc_most_m: 1.2,
+            tongue_m: 1.0,
+            sink_m: 0.6,
+            core_width: 0.85,
+            core_depth: 0.5,
             heave_m: 0.15,
             heave_reach_m: 4.0,
             heave_cell_m: 0.9,
@@ -259,6 +296,11 @@ impl Default for FallLook {
             churn_life_s: 1.4,
             churn_colour: Vec3::new(0.82, 0.88, 0.88),
             churn_own_light: 0.3,
+            churn_softness: 0.0,
+            mass_per_m: 0.0,
+            mass_size_m: [1.2, 2.4],
+            mass_rise: 0.6,
+            mass_life_s: 2.5,
             peel_per_m: 0.0,
             peel_size_m: 0.025,
             peel_opacity: 0.6,
@@ -298,6 +340,16 @@ impl FallLook {
         n("lump_size_m", &mut self.lump_size_m);
         n("ropes", &mut self.ropes);
         n("sheet_contrast", &mut self.sheet_contrast);
+        n("sheet_original", &mut self.sheet_original);
+        n("body_depth_lip_m", &mut self.body_depth_m[0]);
+        n("body_depth_foot_m", &mut self.body_depth_m[1]);
+        n("body_spread", &mut self.body_spread);
+        n("arc_speed", &mut self.arc_speed);
+        n("arc_most_m", &mut self.arc_most_m);
+        n("tongue_m", &mut self.tongue_m);
+        n("sink_m", &mut self.sink_m);
+        n("core_width", &mut self.core_width);
+        n("core_depth", &mut self.core_depth);
         n("heave_m", &mut self.heave_m);
         n("heave_reach_m", &mut self.heave_reach_m);
         n("heave_cell_m", &mut self.heave_cell_m);
@@ -355,6 +407,12 @@ impl FallLook {
         n("churn_life_s", &mut self.churn_life_s);
         v3("churn_colour", &mut self.churn_colour);
         n("churn_own_light", &mut self.churn_own_light);
+        n("churn_softness", &mut self.churn_softness);
+        n("mass_per_m", &mut self.mass_per_m);
+        n("mass_size_m", &mut self.mass_size_m[0]);
+        n("mass_size_end_m", &mut self.mass_size_m[1]);
+        n("mass_rise", &mut self.mass_rise);
+        n("mass_life_s", &mut self.mass_life_s);
         n("peel_per_m", &mut self.peel_per_m);
         n("peel_size_m", &mut self.peel_size_m);
         n("peel_opacity", &mut self.peel_opacity);
@@ -617,7 +675,8 @@ struct GpuFall {
     foot: Vec4,
     /// xyz the way across, w half the width.
     across: Vec4,
-    /// xyz the way it faces, w 1.
+    /// xyz the way it faces, w how far out from the foot its water lands
+    /// (`landing_out`).
     out: Vec4,
     /// Each layer's speed down the sheet (metres a second).
     speeds: Vec4,
@@ -648,7 +707,8 @@ struct GpuFallList {
     /// x and y how far the outer layers stand out at the lip and the foot,
     /// z the lumps' reach, w their size.
     bend: Vec4,
-    /// x the crest's bulge, y the ropes, z the sheet's contrast.
+    /// x the crest's bulge, y the ropes, z the sheet's contrast, w the share
+    /// of the original texture it keeps.
     crest: Vec4,
     /// x the heave's height, y its reach, z its domes' size, w the rings'.
     heave: Vec4,
@@ -688,7 +748,12 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
         look.lumps_m,
         look.lump_size_m,
     );
-    list.crest = Vec4::new(look.crest_m, look.ropes, look.sheet_contrast, 0.0);
+    list.crest = Vec4::new(
+        look.crest_m,
+        look.ropes,
+        look.sheet_contrast,
+        look.sheet_original,
+    );
     list.heave = Vec4::new(
         look.heave_m,
         look.heave_reach_m,
@@ -717,7 +782,7 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
             top: fall.top.extend(fall.height()),
             foot: fall.foot.extend(fall.landing().y),
             across: fall.across.extend(fall.half_width),
-            out: fall.out.extend(1.0),
+            out: fall.out.extend(landing_out(fall, look)),
             speeds: Vec4::from_array(speeds),
             gains: Vec4::from_array(gains),
             flow: Vec4::from_array(flow),
@@ -738,7 +803,7 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
         let width = fall.half_width * 2.0;
         // The foot lies a little in front of the rock, where the sheet's
         // water lands.
-        let at = landing + fall.out * 0.6;
+        let at = landing + fall.out * landing_out(fall, look);
         out.push(Emitter {
             kind: Kind::Mist,
             from: at - half + Vec3::Y * 0.3,
@@ -830,7 +895,31 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
                 colour: look.churn_colour,
                 forward: 0.3,
                 own_light: look.churn_own_light,
-                streak_s: 0.0,
+                streak_s: look.churn_softness,
+            });
+        }
+        if look.mass_per_m > 0.0 {
+            // The mass of white water where the fall lands, under the
+            // billows: large, soft, slow billows that overlap into one body.
+            out.push(Emitter {
+                kind: Kind::Churn,
+                from: at - half * 1.05 - Vec3::Y * 0.1,
+                to: at + half * 1.05 - Vec3::Y * 0.1,
+                radius: (look.body_depth_m[1] * 0.6).max(0.5),
+                count: (look.mass_per_m * width * share).round() as u32,
+                life_s: look.mass_life_s,
+                velocity: fall.out * (look.mass_rise * 0.6) + Vec3::Y * look.mass_rise,
+                spread: Vec3::new(0.5, 0.25, 0.5),
+                gravity: look.mass_rise * 0.8,
+                drag: 1.2,
+                wind: 0.05,
+                size_m: look.mass_size_m.map(|m| m * size.max(0.7)),
+                opacity: look.churn_opacity,
+                fade: [0.12, 0.7],
+                colour: look.churn_colour,
+                forward: 0.3,
+                own_light: look.churn_own_light,
+                streak_s: 1.0,
             });
         }
         if look.peel_per_m > 0.0 {
@@ -910,6 +999,30 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
     out
 }
 
+/// How far out from fall `fall`'s foot (metres) its water lands: the middle
+/// of its body's foot, which its arc carries out from the cliff
+/// (`kjk_game::falls::body_mesh`).
+pub fn landing_out(fall: &Fall, look: &FallLook) -> f32 {
+    let t = (2.0 * fall.height() / 9.81).sqrt();
+    let most = look.arc_most_m.max(0.01);
+    let arc = most * (1.0 - (-look.arc_speed * t / most).exp());
+    (arc + look.body_depth_m[1] * 0.5).max(0.6)
+}
+
+/// The shape of each fall's own body (`kjk_game::falls::body_mesh`).
+pub fn body_shape(look: &FallLook) -> kjk_game::falls::BodyShape {
+    kjk_game::falls::BodyShape {
+        depth_m: look.body_depth_m,
+        spread: look.body_spread,
+        arc_speed: look.arc_speed,
+        arc_most_m: look.arc_most_m,
+        tongue_m: look.tongue_m,
+        sink_m: look.sink_m,
+        core_width: look.core_width,
+        core_depth: look.core_depth,
+    }
+}
+
 /// How far from the middle of fall `fall`'s landing line (metres) the
 /// water round its foot heaves (`spawn::Spawner::refined_for_falls`).
 pub fn foot_reach(fall: &Fall, look: &FallLook) -> f32 {
@@ -957,7 +1070,11 @@ fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter
         fall_s * 1.05,
     )];
     // Off the sides, from a fifth of the way down to two thirds.
-    let middle_at = |share: f32| fall.top + (fall.landing() - fall.top) * share;
+    // The sheet's middle at a share of its height, carried out by its arc.
+    let reach = landing_out(fall, look);
+    let middle_at = |share: f32| {
+        fall.top + (fall.landing() - fall.top) * share + fall.out * (reach * share.sqrt())
+    };
     let speed_mid = (v0 * v0 + 2.0 * g * height * 0.45).sqrt();
     for side in [-1.0f32, 1.0] {
         let edge = fall.across * (side * fall.half_width * 0.97);

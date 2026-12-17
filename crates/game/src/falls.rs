@@ -562,3 +562,319 @@ fn height_in(tri: &[Vec3; 3], p: &[Vec2; 3], at: Vec2) -> Option<f32> {
     let a = 1.0 - b - c;
     (a >= 0.0 && b >= 0.0 && c >= 0.0).then(|| a * tri[0].y + b * tri[1].y + c * tri[2].y)
 }
+
+/// The shape of a fall's own body (`body_mesh`), drawn in place of each of
+/// its original flat layers under Enhanced lighting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyShape {
+    /// How thick the outer layer's body is, front to back (metres): at the
+    /// lip and at the foot.
+    pub depth_m: [f32; 2],
+    /// How much wider than the original the body is at the foot, as a
+    /// share of its width at the lip.
+    pub spread: f32,
+    /// How fast the water leaves the lip outward (metres a second), and
+    /// the furthest out from the cliff its arc carries it (metres).
+    pub arc_speed: f32,
+    pub arc_most_m: f32,
+    /// How far behind the lip the body reaches over the water above it, to
+    /// join it (metres), and how far under the water below it the body
+    /// sinks (metres).
+    pub tongue_m: f32,
+    pub sink_m: f32,
+    /// The core's width and thickness against the outer layer's.
+    pub core_width: f32,
+    pub core_depth: f32,
+}
+
+/// One closed body of water for layer `rank` of fall `fall` (of `layers`
+/// layers), in the place of its original flat mesh `part`, whose vertices
+/// `to_bevy` places in Bevy space. The body is returned in `part`'s own
+/// space, with `part`'s texture and lightmap.
+///
+/// The body follows the original sheet's own curve: at each height its back
+/// lies where the original crosses that level, and it is as wide as the
+/// original there. Over that, the water leaves the lip on a ballistic arc
+/// that carries it further out, at most `arc_most_m`. The body's
+/// cross-section is a lens: spreading as it falls, and as thick as
+/// `depth_m` says in the middle, thinning to an edge at the sides. A short
+/// tongue reaches back over the water above the lip, and the foot sinks
+/// under the water below. Its texture runs down the body as it ran down the
+/// original (`Layer::flow_v`), and its lightmap is read from the original
+/// at the nearest place on it.
+pub fn body_mesh(
+    fall: &Fall,
+    rank: usize,
+    shape: &BodyShape,
+    part: &asset_odyssey::model::MeshIr,
+    to_bevy: Mat4,
+) -> asset_odyssey::model::MeshIr {
+    const SIDES: usize = 40;
+    const STEP_M: f32 = 0.3;
+    const TONGUE_ROWS: usize = 4;
+    let layers = fall.layers.len().max(1);
+    let core = rank + 1 >= layers && layers > 1;
+    let (width_k, depth_k) = if core {
+        (shape.core_width, shape.core_depth)
+    } else {
+        (1.0, 1.0)
+    };
+    let flow_v = fall.layers.get(rank).map_or(0.1, |l| l.flow_v);
+    let world: Vec<Vec3> = (part.positions.iter())
+        .map(|p| to_bevy.transform_point3(Vec3::from_array(*p)))
+        .collect();
+    // The original texture's span across, and its V at the lip.
+    let (u_lo, u_hi) = (part.uv1.iter()).fold((f32::MAX, f32::MIN), |(lo, hi), uv| {
+        (lo.min(uv[0]), hi.max(uv[0]))
+    });
+    let (u_lo, u_hi) = if u_lo < u_hi {
+        (u_lo, u_hi)
+    } else {
+        (0.0, 1.0)
+    };
+    let top_y = world.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    let lip: Vec<f32> = (world.iter().zip(&part.uv1))
+        .filter(|(p, _)| p.y > top_y - 0.5)
+        .map(|(_, uv)| uv[1])
+        .collect();
+    let v_lip = lip.iter().sum::<f32>() / lip.len().max(1) as f32;
+
+    let height = fall.height();
+    let top = fall.top;
+    let drop = height + shape.sink_m;
+    // The original sheet's middle and half width at each height: where its
+    // triangles cross the level, in the frame of the fall's top (across,
+    // out), so the body follows the original's own curve and stays out of
+    // the rock round it.
+    let tris: Vec<[Vec3; 3]> = (part.indices.as_chunks::<3>().0.iter())
+        .filter(|t| t.iter().all(|&i| (i as usize) < world.len()))
+        .map(|t| t.map(|i| world[i as usize]))
+        .collect();
+    let section = |y: f32| -> Option<(f32, f32, f32)> {
+        let mut lo = f32::MAX;
+        let mut hi = f32::MIN;
+        let mut out_sum = 0.0;
+        let mut n = 0;
+        for t in &tris {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                if (a.y - y) * (b.y - y) > 0.0 || (a.y - b.y).abs() < 1e-5 {
+                    continue;
+                }
+                let p = a + (b - a) * ((y - a.y) / (b.y - a.y));
+                let d = p - top;
+                lo = lo.min(d.dot(fall.across));
+                hi = hi.max(d.dot(fall.across));
+                out_sum += d.dot(fall.out);
+                n += 1;
+            }
+        }
+        (n > 0).then(|| {
+            (
+                (lo + hi) * 0.5,
+                ((hi - lo) * 0.5).max(0.3),
+                out_sum / n as f32,
+            )
+        })
+    };
+    let g = 9.81;
+    let arc = |below: f32| {
+        let t = (2.0 * below.max(0.0) / g).sqrt();
+        let most = shape.arc_most_m.max(0.01);
+        most * (1.0 - (-shape.arc_speed * t / most).exp())
+    };
+    // Rows down the body: the tongue behind the lip, then about every
+    // STEP_M of the drop, closer near the lip.
+    let n = (drop / STEP_M).ceil().max(2.0) as usize;
+    let lowest = world.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+    let mut sections: Vec<(f32, (f32, f32, f32))> = Vec::new();
+    let mut last = section(top_y - 0.05).unwrap_or((0.0, fall.half_width, 0.0));
+    for i in 0..=n {
+        let s = i as f32 / n as f32;
+        let below = drop * s * (0.4 + 0.6 * s);
+        let y = (top.y - below).clamp(lowest + 0.05, top_y - 0.05);
+        if let Some(found) = section(y) {
+            last = found;
+        }
+        sections.push((below, last));
+    }
+    // Smoothed over three rows, so the body bends where the original bends
+    // but shows none of its facets.
+    let smooth: Vec<(f32, f32, f32)> = (0..sections.len())
+        .map(|i| {
+            let range = i.saturating_sub(1)..(i + 2).min(sections.len());
+            let count = range.len() as f32;
+            let sum = sections[range].iter().fold((0.0, 0.0, 0.0), |a, (_, b)| {
+                (a.0 + b.0, a.1 + b.1, a.2 + b.2)
+            });
+            (sum.0 / count, sum.1 / count, sum.2 / count)
+        })
+        .collect();
+    let mut rows: Vec<(Vec3, f32, f32, f32)> = Vec::new(); // centre, half width, half depth, below
+    let (a0, w0, o0) = smooth[0];
+    let d0 = shape.depth_m[0] * depth_k * 0.5;
+    // Over the lip the water stands above the rock's edge, as water over a
+    // weir does, so the body rises over the edge instead of coming out from
+    // behind it.
+    let rise = d0 * 1.2;
+    for j in 0..TONGUE_ROWS {
+        let back = shape.tongue_m * (1.0 - j as f32 / TONGUE_ROWS as f32);
+        let centre = top + fall.across * a0 + fall.out * (o0 + d0 - back) + Vec3::Y * rise;
+        rows.push((centre, w0 * width_k, d0 * 0.6, 0.0));
+    }
+    for (&(below, _), &(a, w, o)) in sections.iter().zip(&smooth) {
+        let share = (below / height.max(0.1)).min(1.0);
+        let d = (shape.depth_m[0] + (shape.depth_m[1] - shape.depth_m[0]) * share.powf(0.7))
+            * depth_k
+            * 0.5;
+        let w = w * width_k * (1.0 + shape.spread * share);
+        let lift = rise * (1.0 - (below / 0.8).clamp(0.0, 1.0)).powi(2);
+        let centre =
+            top + fall.across * a + fall.out * (o + d + arc(below)) - Vec3::Y * (below - lift);
+        rows.push((centre, w, d, below));
+    }
+    let mut out = part.clone();
+    out.positions.clear();
+    out.normals.clear();
+    out.uv1.clear();
+    out.uv2.clear();
+    out.indices.clear();
+    out.dangly = None;
+    out.skin = None;
+    let to_local = to_bevy.inverse();
+    let mut along = 0.0f32;
+    let lip_row = TONGUE_ROWS;
+    let mut lengths = vec![0.0f32; rows.len()];
+    for r in (0..lip_row).rev() {
+        along -= rows[r].0.distance(rows[r + 1].0);
+        lengths[r] = along;
+    }
+    along = 0.0;
+    for r in lip_row + 1..rows.len() {
+        along += rows[r].0.distance(rows[r - 1].0);
+        lengths[r] = along;
+    }
+    let mut world_points: Vec<Vec3> = Vec::with_capacity(rows.len() * (SIDES + 1));
+    for (r, &(centre, w, d, _)) in rows.iter().enumerate() {
+        for k in 0..=SIDES {
+            let theta = k as f32 / SIDES as f32 * std::f32::consts::TAU;
+            let (sin, cos) = theta.sin_cos();
+            // A lens: round in the middle, thinning to an edge at the sides.
+            let bulge = sin.signum() * sin.abs().powf(0.8);
+            let p = centre + fall.across * (w * cos) + fall.out * (d * bulge);
+            world_points.push(p);
+            out.uv1.push([
+                u_lo + (u_hi - u_lo) * (0.5 - 0.5 * cos),
+                v_lip - flow_v * lengths[r],
+            ]);
+        }
+    }
+    let ring = SIDES + 1;
+    let normal_at = |r: usize, k: usize| {
+        let at = |r: usize, k: usize| world_points[r * ring + k];
+        let r0 = r.saturating_sub(1);
+        let r1 = (r + 1).min(rows.len() - 1);
+        let k0 = if k == 0 { SIDES - 1 } else { k - 1 };
+        let k1 = if k == SIDES { 1 } else { k + 1 };
+        let down = at(r1, k) - at(r0, k);
+        let around = at(r, k1) - at(r, k0);
+        let n = around.cross(down).normalize_or_zero();
+        // Outward from the body's centre line.
+        let from_centre = at(r, k) - rows[r].0;
+        if n.dot(from_centre) < 0.0 { -n } else { n }
+    };
+    let normal_to_local = to_local.inverse().transpose();
+    for r in 0..rows.len() {
+        for k in 0..=SIDES {
+            let p = world_points[r * ring + k];
+            out.positions.push(to_local.transform_point3(p).to_array());
+            let n = normal_to_local
+                .transform_vector3(normal_at(r, k))
+                .normalize_or_zero();
+            out.normals.push(n.to_array());
+        }
+    }
+    // The lightmap at the nearest place on the original.
+    if part.uv2.len() == part.positions.len() {
+        let tris: Vec<[usize; 3]> = (part.indices.as_chunks::<3>().0.iter())
+            .map(|t| t.map(|i| i as usize))
+            .filter(|t| t.iter().all(|&i| i < world.len()))
+            .collect();
+        for p in &world_points {
+            let mut best = (f32::MAX, [0.0f32; 2]);
+            for t in &tris {
+                let (q, bary) = closest_on_triangle(*p, world[t[0]], world[t[1]], world[t[2]]);
+                let d = q.distance_squared(*p);
+                if d < best.0 {
+                    let uv = |i: usize| Vec2::from_array(part.uv2[t[i]]);
+                    best = (
+                        d,
+                        (uv(0) * bary.x + uv(1) * bary.y + uv(2) * bary.z).to_array(),
+                    );
+                }
+            }
+            out.uv2.push(best.1);
+        }
+    }
+    // The back half first, then the front, so a view from the front draws
+    // the far side of the water before the near.
+    for half in [true, false] {
+        for r in 0..rows.len() - 1 {
+            for k in 0..SIDES {
+                let theta = (k as f32 + 0.5) / SIDES as f32 * std::f32::consts::TAU;
+                if (theta.sin() < 0.0) != half {
+                    continue;
+                }
+                let a = (r * ring + k) as u32;
+                let b = (r * ring + k + 1) as u32;
+                let c = ((r + 1) * ring + k) as u32;
+                let d = ((r + 1) * ring + k + 1) as u32;
+                out.indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+    }
+    out
+}
+
+/// The point of triangle `a`, `b`, `c` nearest `p`, and its barycentric
+/// weights.
+fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, Vec3) {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, Vec3::X);
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, Vec3::Y);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (a + ab * v, Vec3::new(1.0 - v, v, 0.0));
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, Vec3::Z);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (a + ac * w, Vec3::new(1.0 - w, 0.0, w));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (b + (c - b) * w, Vec3::new(0.0, 1.0 - w, w));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    (a + ab * v + ac * w, Vec3::new(1.0 - v - w, v, w))
+}

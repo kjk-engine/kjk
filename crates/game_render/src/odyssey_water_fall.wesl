@@ -20,6 +20,8 @@
 
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
+@if(FALL_SHEET && DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(FALL_SHEET) import kjk::odyssey_helpers::{view_distance};
 @if(FALL_SHEET && VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 import kjk::tone::{decode_22};
 import kjk::odyssey_bindings::{LUMA, base_sampler, base_texture, lights, params};
@@ -35,7 +37,8 @@ struct FallGpu {
     foot: vec4<f32>,
     // xyz the way across, w half the width.
     across: vec4<f32>,
-    // xyz the way the sheet faces, out from the rock.
+    // xyz the way the sheet faces, out from the rock, w how far out from
+    // the foot (metres) its water lands.
     out: vec4<f32>,
     // Each layer's speed down the sheet (metres a second).
     speeds: vec4<f32>,
@@ -146,8 +149,10 @@ fn parcel(f: FallGpu, layer: u32, below: f32) -> vec2<f32> {
 }
 
 // How long (seconds) one copy of a sheet's texture rides the flow before it
-// starts again (`fall_flow_texel`).
-const SHEET_RIDE_S: f32 = 0.8;
+// starts again (`fall_flow_texel`), and the share of a ride over which it
+// fades in and out.
+const SHEET_RIDE_S: f32 = 1.0;
+const SHEET_FADE: f32 = 0.3;
 
 // Layer `FALL_LAYER`'s texel at `p`, given its UV without the scroll
 // (`fixed`) and the texel the original's scroll gives (`scrolled`, kept on
@@ -155,10 +160,11 @@ const SHEET_RIDE_S: f32 = 0.8;
 // `p` (`parcel`): slow at the lip and faster the lower it is. A texture
 // moved at a speed that grows down the sheet would stretch into streaks,
 // and a streak that runs along its own length looks still. So, as a flow
-// map does, three copies of the texture each ride the local speed for
-// `SHEET_RIDE_S` and start again further along, a third of a ride apart,
-// and each fades in and out over its ride. Their blend is scaled about the
-// texture's mean so it keeps the original's contrast.
+// map does, two copies of the texture each ride the local speed for
+// `SHEET_RIDE_S` and start again further along, half a ride apart. Each
+// shows alone for most of its ride and fades over `SHEET_FADE` of it, so
+// the texture keeps its own clumps: two copies blended for long would
+// smear them into one another.
 fn fall_flow_texel(p: vec3<f32>, fixed: vec2<f32>, scrolled: vec4<f32>) -> vec4<f32> {
     let index = fall_at(p);
     if index >= MAX_FALLS {
@@ -173,24 +179,21 @@ fn fall_flow_texel(p: vec3<f32>, fixed: vec2<f32>, scrolled: vec4<f32>) -> vec4<
     let below = clamp(f.top.y - p.y, 0.0, max(f.top.w, 0.1) + 2.0);
     let speed = parcel(f, layer, below).x;
     let t = globals.time / SHEET_RIDE_S + f32(layer) * 0.17;
+    // The first copy's share: whole for most of its ride, and crossing to
+    // the second around the moment it starts again.
+    let ride_a = fract(t);
+    let to_end = min(ride_a, 1.0 - ride_a);
+    let w = smoothstep(0.0, SHEET_FADE * 0.5, to_end);
     var sum = vec4<f32>(0.0);
-    var weights = vec3<f32>(0.0);
-    for (var k = 0u; k < 3u; k++) {
-        let cycle = t + f32(k) / 3.0;
+    for (var k = 0u; k < 2u; k++) {
+        let cycle = t + f32(k) * 0.5;
         let ride = fract(cycle);
-        let weight = 1.0 - abs(2.0 * ride - 1.0);
-        // Each new ride starts at another place along the flow. It keeps
-        // its place across, where a sheet's texture often fades out at its
-        // sides.
         let jump = fract(0.61 * floor(cycle) + f32(k) * 0.29);
         let uv = vec2<f32>(fixed.x, fixed.y + jump + per_m * speed * ride * SHEET_RIDE_S);
+        let weight = select(1.0 - w, w, k == 0u);
         sum += textureSampleBias(base_texture, base_sampler, uv, view.mip_bias) * weight;
-        weights[k] = weight;
     }
-    let total = max(weights.x + weights.y + weights.z, 1e-3);
-    let mean = textureSampleLevel(base_texture, base_sampler, fixed, 12.0);
-    let keep = total / max(sqrt(dot(weights, weights)), 0.3);
-    return clamp(mean + (sum / total - mean) * keep, vec4<f32>(0.0), vec4<f32>(1.0));
+    return sum;
 }
 
 // How far (metres) layer `layer` of fall `f` (number `index`) stands out
@@ -240,9 +243,11 @@ fn fall_bend(p: vec3<f32>, n: vec3<f32>) -> FallBend {
     let down = select(vec3<f32>(0.0, -1.0, 0.0), normalize(to_foot), dot(to_foot, to_foot) > 0.01);
     let h_across = fall_push(f, index, layer, p + f.across.xyz * e);
     let h_down = fall_push(f, index, layer, p + down * e);
-    let facing = select(-1.0, 1.0, dot(n, f.out.xyz) >= 0.0);
-    let bent = normalize(n - facing * (f.across.xyz * ((h_across - h) / e) + down * ((h_down - h) / e)));
-    return FallBend(p + f.out.xyz * h, bent);
+    // The fall's body is a closed tube: it swells and shrinks along its own
+    // normal, outward from its middle.
+    let way = select(f.out.xyz, normalize(n), dot(n, n) > 1e-6);
+    let bent = normalize(way - (f.across.xyz * ((h_across - h) / e) + down * ((h_down - h) / e)));
+    return FallBend(p + way * h, select(bent, -bent, dot(bent, way) < 0.0));
 }
 
 // A fall's layer: its colour (linear when `linear_output`) and alpha, from
@@ -264,7 +269,11 @@ fn fall_sheet(
     let f = falls.falls[min(index, MAX_FALLS - 1u)];
     let layer = min(u32(constants::FALL_LAYER), 3u);
     let layers = max(layers_of(f), 1u);
-    let is_core = layer + 1u >= layers;
+    // Every layer is now drawn as a closed body of its own
+    // (`kjk_game::falls::body_mesh`), the core inside the outer layer. A
+    // core drawn as clear water would show the dark rock it bends through
+    // the outer layer's water, so it is drawn as water too.
+    let is_core = false && layer + 1u >= layers;
     let v0 = max(f.lips[layer], 0.3);
     let height = max(f.top.w, 0.1);
     let below = clamp(f.top.y - p.y, 0.0, height + 2.0);
@@ -305,8 +314,11 @@ fn fall_sheet(
     // pattern, and more aerated the lower the water is.
     let lum = dot(texel.rgb, LUMA) * f.gains[layer];
     let fine = fall_fbm(q * vec2<f32>(2.3, 0.9) + vec2<f32>(5.0, 2.0));
-    let aerated = smoothstep(0.45, 0.85, fine) * mix(0.15, 0.6, share);
-    let foam = clamp(smoothstep(0.18, 0.8, lum) * mix(0.7, 1.3, n) + aerated, 0.0, 1.0) * (1.0 - crest * 0.3);
+    // The running pattern's own streaks weigh as much as `streaks` asks, so
+    // a sheet can keep the original texture's clumps.
+    let streaky = min(falls.sheet.x, 1.0);
+    let aerated = smoothstep(0.45, 0.85, fine) * mix(0.15, 0.6, share) * streaky;
+    let foam = clamp(smoothstep(0.18, 0.8, lum) * mix(1.0 - 0.3 * streaky, 1.0 + 0.3 * streaky, n) + aerated, 0.0, 1.0) * (1.0 - crest * 0.3);
 
     // Torn sides and a soft lip. The torn line wanders only as the water
     // runs down, so the sheet thins from its edge inward and never has a
@@ -323,7 +335,10 @@ fn fall_sheet(
     let cut = edge - (1.0 - outline) * torn * (0.8 + share);
     var shape = smoothstep(0.0, torn * 0.6, cut);
     shape *= mix(smoothstep(0.25, 0.6, strand), 1.0, smoothstep(0.0, torn, cut));
-    shape *= smoothstep(-0.2, 0.9, below + (strand - 0.5) * 0.8);
+    // Behind the lip the body reaches back over the water above it, and
+    // fades out along a line that wanders, between 0.1 m and 0.9 m back.
+    let upstream = dot(f.top.xyz - p, f.out.xyz);
+    shape *= 1.0 - smoothstep(0.1, 0.9, upstream + (strand - 0.5) * 0.6);
     // The outer layers tear into ropes of water lower down, with gaps that
     // show the core behind them.
     if !is_core {
@@ -331,11 +346,26 @@ fn fall_sheet(
         let gaps = falls.crest.y * smoothstep(0.15, 0.9, share);
         shape *= mix(1.0, smoothstep(0.32, 0.58, rope), gaps);
     }
-    // The sheet fades out over its last 0.25 m above the water it lands in,
-    // where the foam on the pool takes over. A face of it that lies flat,
-    // such as an apron on the pool, is no falling water.
-    shape *= smoothstep(0.0, 0.25, p.y - f.foot.w);
-    shape *= 1.0 - smoothstep(0.88, 0.96, abs(normal.y));
+    // The sheet fades out over its last 0.6 m above the water it lands in,
+    // where the white water and the foam on the pool take over.
+    // Its line on the water wanders by about 0.5 m, so it is never straight.
+    let waterline = fall_fbm(vec2<f32>(across_m / 0.7 + seed, globals.time * 0.7)) - 0.5;
+    shape *= smoothstep(0.0, 0.6, p.y - f.foot.w + waterline * 0.9 - 0.15);
+    // The body's silhouette: where its surface turns away from the eye it
+    // thins out, along a line that wanders with the water, so no edge of it
+    // is a straight cut.
+    let facing = abs(dot(normal, view_dir));
+    let fray = fall_fbm(vec2<f32>(across_m / 0.3 + seed * 2.0, label / 1.2)) - 0.5;
+    shape *= smoothstep(0.02, 0.32, facing + fray * 0.35);
+    // Where it meets rock or ground in front of or behind it, it fades out
+    // over 0.2 m, so it never shows the line where it passes into them.
+@if(DEPTH_PREPASS) {
+    let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
+    let behind = textureLoad(depth_prepass_texture, clamp(vec2<i32>(in.position.xy), vec2<i32>(0), tex_max), 0i);
+    if behind > 1e-6 {
+        shape *= smoothstep(0.0, 0.2, view_distance(behind) - view_distance(in.position.z));
+    }
+}
 
     var lit_lin = lit;
     if !linear_output {
@@ -347,7 +377,7 @@ fn fall_sheet(
     // The texture's own light and dark, stretched by `crest.z` about its
     // mean, so the water's motion shows in moving clumps and gaps.
     let contrast = clamp(1.0 + (lum - 0.45) / 0.45 * falls.crest.z, 0.45, 1.6);
-    let foam_col = lit_lin * falls.body.z * mix(0.85, 1.15, n) * contrast;
+    let foam_col = lit_lin * falls.body.z * mix(1.0 - 0.15 * streaky, 1.0 + 0.15 * streaky, n) * contrast;
 
     // The sky's light on the glossy water, faint under Dxun's storm: the
     // area's fog colour stands in for the sky.
@@ -389,6 +419,9 @@ fn fall_sheet(
         colour = mix(core + spec, foam_col + spec * 0.4, foam);
         alpha = shape * clamp(0.75 + foam, 0.0, 1.0);
     }
+    // A share of the original texture as the original draws it, lit, so
+    // the sheet keeps its clumps and colour.
+    colour = mix(colour, lit_lin, falls.crest.w);
     if !linear_output {
         colour = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     }
@@ -464,7 +497,7 @@ fn foot_heave(p: vec3<f32>) -> f32 {
         if abs(p.y - f.foot.w) > 1.0 {
             continue;
         }
-        let landing = f.foot.xyz + f.out.xyz * 0.6;
+        let landing = f.foot.xyz + f.out.xyz * f.out.w;
         let rel = p - landing;
         let along = clamp(dot(rel, f.across.xyz), -f.across.w, f.across.w);
         let nearest = landing + f.across.xyz * along;
@@ -522,7 +555,7 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         }
         // The distance to the line where the sheet lands, a little out
         // from the rock.
-        let landing = f.foot.xyz + f.out.xyz * 0.6;
+        let landing = f.foot.xyz + f.out.xyz * f.out.w;
         let rel = p - landing;
         let along = clamp(dot(rel, f.across.xyz), -f.across.w, f.across.w);
         let nearest = landing + f.across.xyz * along;
