@@ -76,6 +76,9 @@ struct Out {
     @location(1) light: vec4<f32>,
     // x its distance from the eye, y its width, z the fog's share.
     @location(2) @interpolate(flat) depth: vec3<f32>,
+    // A puff's place in the cloud: its world position carried back by the
+    // emitter's drift (metres), so that puffs side by side share one noise.
+    @location(3) cloud: vec3<f32>,
 }
 
 fn pcg(v: u32) -> u32 {
@@ -147,6 +150,7 @@ fn vertex(vertex: Vertex) -> Out {
     out.at = vec4<f32>(0.0);
     out.light = vec4<f32>(0.0);
     out.depth = vec3<f32>(0.0);
+    out.cloud = vec3<f32>(0.0);
 
     let id = u32(vertex.position.z);
     let corner = vertex.position.xy * 2.0;
@@ -225,6 +229,7 @@ fn vertex(vertex: Vertex) -> Out {
     }
     out.depth.z = fog;
     out.clip = position_world_to_clip(world);
+    out.cloud = world - (emitter.velocity_life.xyz * 0.6 + frame.wind.xyz * emitter.motion.y) * frame.clock.x;
     out.at = vec4<f32>(corner, r2.z * 6.2831853, r.w * 37.0 + f32(id % 97u));
     out.light = vec4<f32>(particle_light(at, to_eye), opacity);
     return out;
@@ -245,6 +250,20 @@ fn value_noise(p: vec2<f32>) -> f32 {
     let c = hash2(i + vec2<f32>(0.0, 1.0));
     let d = hash2(i + vec2<f32>(1.0, 1.0));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn value_noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p.z);
+    let f = fract(p.z);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(value_noise(p.xy + i * 17.0), value_noise(p.xy + (i + 1.0) * 17.0), u);
+}
+
+// The cloud's density at `p` (metres, scaled), with a little of the puff's
+// own noise at `own` so a lone puff is not plain.
+fn cloud_noise(p: vec3<f32>, own: vec2<f32>) -> f32 {
+    let n = 0.5 * value_noise3(p) + 0.3 * value_noise3(p * 2.1 + 5.0) + 0.2 * value_noise3(p * 4.3 + 9.0);
+    return mix(n, value_noise(own * 1.7), 0.25);
 }
 
 // How much the scene in front lets of a particle `depth` metres away,
@@ -274,9 +293,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     } else {
         let r2 = dot(in.at.xy, in.at.xy);
         let round = saturate(1.0 - r2);
-        let p = in.at.xy * 1.7 + vec2<f32>(in.at.w, in.at.w * 0.37);
-        let n = 0.55 * value_noise(p) + 0.3 * value_noise(p * 2.3 + 11.0) + 0.15 * value_noise(p * 5.1 + 23.0);
-        shape = round * round * smoothstep(0.15, 0.85, n * (0.6 + 0.6 * round));
+        let n = cloud_noise(in.cloud * 0.35, in.at.xy * 0.6 + vec2<f32>(in.at.w, in.at.w * 0.37));
+        shape = round * smoothstep(0.32, 0.8, n * (0.65 + 0.55 * round));
     }
     let alpha = saturate(in.light.a * shape * soft(in.clip, in.depth.x, in.depth.y));
     let colour = mix(in.light.rgb, frame.fog_colour.rgb, in.depth.z);

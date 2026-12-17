@@ -556,6 +556,12 @@ impl Emitter {
         }
     }
 
+    /// The value its controller `kind` (`fmt_odyssey::mdl::emit`) holds at
+    /// rest, `None` where the model sets none.
+    pub fn at_rest(&self, kind: u32) -> Option<f32> {
+        self.rest.get(&kind).and_then(|row| row.first().copied())
+    }
+
     /// A heat haze: its model is the executable's distortion class
     /// (classification 2: Force Push's, Whirlwind's and Wave's ripples, the
     /// second ion ray's, the swoop's `lmg_distort`), whose nodes it draws

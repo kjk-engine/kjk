@@ -516,6 +516,13 @@ pub struct FallLook {
     /// The share of the mist's and spray's colour they show whatever the
     /// light, as KOTOR's own mist is drawn unlit.
     pub mist_own_light: f32,
+    /// The mist drawn where each replaced original emitter stood
+    /// (`replace_emitters`): how many puffs each draws (0 draws none), how
+    /// much larger than the original's its puffs are, and their opacity.
+    /// The puffs live as long as the original's and rise at `mist_rise`.
+    pub in_place_puffs: f32,
+    pub in_place_size: f32,
+    pub in_place_opacity: f32,
     /// The spray at each foot: drops per metre of the foot's width, how
     /// fast they are thrown (metres a second), how big a drop is (metres),
     /// how opaque and how long it lives.
@@ -563,6 +570,9 @@ impl Default for FallLook {
             mist_life_s: 7.0,
             mist_colour: Vec3::new(0.55, 0.63, 0.65),
             mist_own_light: 0.7,
+            in_place_puffs: 0.0,
+            in_place_size: 1.0,
+            in_place_opacity: 0.3,
             spray_per_m: 160.0,
             spray_speed: 4.0,
             spray_size_m: 0.02,
@@ -614,6 +624,9 @@ impl FallLook {
         n("mist_life_s", &mut self.mist_life_s);
         v3("mist_colour", &mut self.mist_colour);
         n("mist_own_light", &mut self.mist_own_light);
+        n("in_place_puffs", &mut self.in_place_puffs);
+        n("in_place_size", &mut self.in_place_size);
+        n("in_place_opacity", &mut self.in_place_opacity);
         n("spray_per_m", &mut self.spray_per_m);
         n("spray_speed", &mut self.spray_speed);
         n("spray_size_m", &mut self.spray_size_m);
@@ -704,9 +717,26 @@ impl WaterMap {
 pub struct AreaFalls {
     pub falls: Falls,
     pub look: FallLook,
-    /// The original emitters the falls' mist replaces: the model's place in
-    /// `LoadedScene::models`, and the emitter's node name.
-    pub replaced: Vec<(usize, String)>,
+    /// The original emitters the falls' mist replaces.
+    pub replaced: Vec<Replaced>,
+}
+
+/// An original emitter the falls' mist replaces, and what the falls draw
+/// in its place: the model's place in `LoadedScene::models`, the emitter's
+/// node name, where it stands (Bevy space, metres), the ways of its area's
+/// sides (its node's x and y), their lengths (metres), its particles' size at birth and death
+/// (metres), how long they live (seconds) and how fast they leave it
+/// (metres a second).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replaced {
+    pub model: usize,
+    pub node: String,
+    pub at: Vec3,
+    pub sides: [Vec3; 2],
+    pub area_m: [f32; 2],
+    pub size_m: [f32; 2],
+    pub life_s: f32,
+    pub speed: f32,
 }
 
 /// The original emitters left out under Enhanced lighting, because a
@@ -723,7 +753,7 @@ impl ReplacedEmitters {
 /// The emitters of `scene`'s rooms whose texture is one of `look`'s
 /// `replace_emitters` and that stand within its reach of a fall's foot or
 /// top.
-fn replaced(scene: &LoadedScene, falls: &Falls, look: &FallLook) -> Vec<(usize, String)> {
+fn replaced(scene: &LoadedScene, falls: &Falls, look: &FallLook) -> Vec<Replaced> {
     if look.replace_emitters.is_empty() {
         return Vec::new();
     }
@@ -749,14 +779,30 @@ fn replaced(scene: &LoadedScene, falls: &Falls, look: &FallLook) -> Vec<(usize, 
             let Some(node_ir) = placed.ir.nodes.get(node) else {
                 continue;
             };
-            let at = to_bevy
-                * (frame * kjk_game::scene::to_mat4(&node_ir.world)).transform_point3(Vec3::ZERO);
+            let node_frame = frame * kjk_game::scene::to_mat4(&node_ir.world);
+            let at = to_bevy * node_frame.transform_point3(Vec3::ZERO);
+            let axis =
+                |local: Vec3| (to_bevy * node_frame.transform_vector3(local)).normalize_or_zero();
             let near = falls.falls.iter().any(|fall| {
                 at.distance(fall.landing()) < reach + fall.half_width
                     || at.distance(fall.top) < reach + fall.half_width
             });
             if near {
-                out.push((own.model, emitter.node.clone()));
+                use fmt_odyssey::mdl::emitter_controller as emit;
+                let rest = |kind: u32, default: f32| emitter.at_rest(kind).unwrap_or(default);
+                out.push(Replaced {
+                    model: own.model,
+                    node: emitter.node.clone(),
+                    at,
+                    sides: [axis(Vec3::X), axis(Vec3::Y)],
+                    area_m: [
+                        rest(emit::X_SIZE, 0.0) * 0.01,
+                        rest(emit::Y_SIZE, 0.0) * 0.01,
+                    ],
+                    size_m: [rest(emit::SIZE_START, 1.0), rest(emit::SIZE_END, 1.0)],
+                    life_s: rest(emit::LIFE_EXP, 1.0),
+                    speed: rest(emit::VELOCITY, 0.0),
+                });
             }
         }
     }
@@ -809,7 +855,13 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
         info!(
             "water falls: the falls' mist replaces {} of the original emitters: {:?}",
             replaced.len(),
-            replaced.iter().map(|(_, name)| name).collect::<Vec<_>>()
+            replaced
+                .iter()
+                .map(|r| format!(
+                    "{} at {:.1} {:.1} {:.1}, sides {:.2?} {:.2?}, area {:.1}x{:.1} m, size {:.1}-{:.1} m, life {:.1} s, speed {:.2} m/s",
+                    r.node, r.at.x, r.at.y, r.at.z, r.sides[0], r.sides[1], r.area_m[0], r.area_m[1], r.size_m[0], r.size_m[1], r.life_s, r.speed
+                ))
+                .collect::<Vec<_>>()
         );
     }
     (!falls.is_empty()).then_some(AreaFalls {
@@ -949,6 +1001,55 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             own_light: look.mist_own_light,
         });
     }
+    if look.in_place_puffs >= 1.0 {
+        for original in &area.replaced {
+            let Some(fall) = (area.falls.falls.iter()).min_by(|a, b| {
+                let da = a
+                    .landing()
+                    .distance(original.at)
+                    .min(a.top.distance(original.at));
+                let db = b
+                    .landing()
+                    .distance(original.at)
+                    .min(b.top.distance(original.at));
+                da.total_cmp(&db)
+            }) else {
+                continue;
+            };
+            let [long, short] = if original.area_m[0] >= original.area_m[1] {
+                [
+                    (original.sides[0], original.area_m[0]),
+                    (original.sides[1], original.area_m[1]),
+                ]
+            } else {
+                [
+                    (original.sides[1], original.area_m[1]),
+                    (original.sides[0], original.area_m[0]),
+                ]
+            };
+            let half = long.0 * (long.1 * 0.5);
+            let size = original.size_m.map(|m| m.max(0.1) * look.in_place_size);
+            out.push(Emitter {
+                kind: Kind::Mist,
+                from: original.at - half,
+                to: original.at + half,
+                radius: (short.1 * 0.5).max(size[0] * 0.3),
+                count: look.in_place_puffs.round() as u32,
+                life_s: original.life_s.max(1.0),
+                velocity: fall.out * (original.speed * 0.5) + Vec3::Y * look.mist_rise,
+                spread: Vec3::new(0.3, 0.12, 0.3),
+                gravity: 0.0,
+                drag: 0.25,
+                wind: 0.7,
+                size_m: size,
+                opacity: look.in_place_opacity,
+                fade: [0.2, 0.5],
+                colour: look.mist_colour,
+                forward: 0.5,
+                own_light: look.mist_own_light,
+            });
+        }
+    }
     out
 }
 
@@ -993,8 +1094,12 @@ fn follow_scene(
     }
     emitters_now.set("water falls", area.map(emitters).unwrap_or_default());
     let replaced = ReplacedEmitters(
-        area.map(|area| area.replaced.iter().cloned().collect())
-            .unwrap_or_default(),
+        area.map(|area| {
+            (area.replaced.iter())
+                .map(|r| (r.model, r.node.clone()))
+                .collect()
+        })
+        .unwrap_or_default(),
     );
     if *replaced_now != replaced {
         *replaced_now = replaced;
