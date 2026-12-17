@@ -237,10 +237,9 @@ fn parcel_v_ref(f: FallGpu, layer: u32) -> f32 {
     return sqrt(v0 * v_foot);
 }
 
-// Layer `FALL_LAYER`'s texel at `p`: two disagreeing, continuously 3D-warped
-// texture streams (primary speed 1.0x and overtaking stream 1.34x) blended by
-// an evolving 3D age mask with 3-tap shutter motion blur along velocity. Zero
-// phase resets, zero jumps, and no static bitmap clump survives from lip to foot.
+// Layer `FALL_LAYER`'s texel at `p`: one unified 3D-warped flow stream with
+// 5-tap Gaussian shutter blur along velocity so texture detail always moves
+// with the water body rather than sliding across it as a separate layer.
 fn fall_flow_texel(p: vec3<f32>, fixed: vec2<f32>, scrolled: vec4<f32>) -> vec4<f32> {
     let index = fall_at(p);
     if index >= MAX_FALLS {
@@ -248,6 +247,10 @@ fn fall_flow_texel(p: vec3<f32>, fixed: vec2<f32>, scrolled: vec4<f32>) -> vec4<
     }
     let f = falls.falls[min(index, MAX_FALLS - 1u)];
     let layer = min(u32(constants::FALL_LAYER), 3u);
+    let layers = max(layers_of(f), 1u);
+    if layers > 1u && layer + 1u >= layers {
+        return vec4<f32>(0.0);
+    }
     let per_m = f.flow[layer];
     if abs(per_m) <= 1e-4 {
         return scrolled;
@@ -255,83 +258,63 @@ fn fall_flow_texel(p: vec3<f32>, fixed: vec2<f32>, scrolled: vec4<f32>) -> vec4<
     let s = fall_arc_s(f, layer, p, fixed.y);
     let height = max(f.top.w, 0.1);
     let share = clamp(s / height, 0.0, 1.0);
-    let flight_t = parcel(f, layer, s).y;
-    let v_ref = parcel_v_ref(f, layer);
+    let flight_t = parcel(f, 0u, s).y;
+    let v_ref = parcel_v_ref(f, 0u);
     let across_m = dot(p - sheet_middle(f, p.y), f.across.xyz);
-    let col_shift = (fall_noise(vec2<f32>(across_m * 0.42 + f32(layer) * 5.7, 0.5)) - 0.5) * 0.34;
+    let col_shift = (fall_noise(vec2<f32>(across_m * 0.42, 0.5)) - 0.5) * 0.28;
 
-    // 3D turbulent domain warp that grows smoothly from lip to foot, shearing
-    // and splitting texture clumps as they fall.
     let age_t = max(flight_t, 0.0);
     let evolve_amp = smoothstep(0.0, 0.65, share);
     let warp_p = vec3<f32>(
-        across_m * 0.52 + f32(layer) * 4.3,
-        (flight_t - globals.time) * v_ref * 0.20,
-        age_t * 1.25,
+        across_m * 0.50 + f32(index) * 4.3,
+        (flight_t - globals.time) * v_ref * 0.18,
+        age_t * 1.15,
     );
-    let wx = (fall_noise3(warp_p) - 0.5) * 0.28 * evolve_amp;
-    let wy = (fall_noise3(warp_p + vec3<f32>(13.7, 5.1, 2.9)) - 0.5) * 0.30 * evolve_amp;
+    let wx = (fall_noise3(warp_p) - 0.5) * 0.24 * evolve_amp;
+    let wy = (fall_noise3(warp_p + vec3<f32>(13.7, 5.1, 2.9)) - 0.5) * 0.26 * evolve_amp;
 
-    // Stream A (1.0x speed) with 5-tap Gaussian shutter blur along flow
-    // velocity so higher foot speeds (~16 m/s) stay silky at 30 fps.
     let v_a = per_m * v_ref * (globals.time - flight_t + col_shift) + wy;
     let dv = per_m * v_ref * 0.0085;
     let u_a = fixed.x + wx;
-    let ta = textureSampleBias(base_texture, base_sampler, vec2<f32>(u_a, v_a - dv * 2.0), view.mip_bias) * 0.12
+    return textureSampleBias(base_texture, base_sampler, vec2<f32>(u_a, v_a - dv * 2.0), view.mip_bias) * 0.12
         + textureSampleBias(base_texture, base_sampler, vec2<f32>(u_a, v_a - dv), view.mip_bias) * 0.22
         + textureSampleBias(base_texture, base_sampler, vec2<f32>(u_a, v_a), view.mip_bias) * 0.32
         + textureSampleBias(base_texture, base_sampler, vec2<f32>(u_a, v_a + dv), view.mip_bias) * 0.22
         + textureSampleBias(base_texture, base_sampler, vec2<f32>(u_a, v_a + dv * 2.0), view.mip_bias) * 0.12;
-
-    // Stream B (1.30x overtaking speed, opposite shear) with 5-tap blur so
-    // the eye never locks onto one scrolling bitmap.
-    let v_b = per_m * v_ref * (globals.time * 1.30 - flight_t + col_shift * 1.6) - wy * 0.85;
-    let u_b = fixed.x + 0.37 - wx * 0.85;
-    let dvb = dv * 1.25;
-    let tb = textureSampleBias(base_texture, base_sampler, vec2<f32>(u_b, v_b - dvb * 2.0), view.mip_bias) * 0.12
-        + textureSampleBias(base_texture, base_sampler, vec2<f32>(u_b, v_b - dvb), view.mip_bias) * 0.22
-        + textureSampleBias(base_texture, base_sampler, vec2<f32>(u_b, v_b), view.mip_bias) * 0.32
-        + textureSampleBias(base_texture, base_sampler, vec2<f32>(u_b, v_b + dvb), view.mip_bias) * 0.22
-        + textureSampleBias(base_texture, base_sampler, vec2<f32>(u_b, v_b + dvb * 2.0), view.mip_bias) * 0.12;
-
-    // Smoothly morphing 3D blend weight along parcel age: Stream A and Stream B
-    // continuously trade dominance and merge as water falls.
-    let mix_ab = smoothstep(
-        0.22,
-        0.78,
-        fall_noise3(vec3<f32>(across_m * 0.45, (flight_t - globals.time) * v_ref * 0.16, age_t * 1.55 + 9.3)),
-    );
-    return mix(ta, tb, mix_ab * mix(0.35, 0.85, evolve_amp));
 }
 
 // How far (metres) layer `layer` of fall `f` (number `index`) stands out
-// from its base mesh at `p` and arc length `s`. Uses 3D evolving noise along
-// parcel age plus a faster secondary wave so 3D water billows swell, split
-// and flatten dynamically as they travel down the fall.
+// from its base mesh at `p` and arc length `s`. Uses the same primary 3D
+// evolving flow coordinates as `fall_sheet`, damped smoothly to zero at the
+// side edges so billows never bulge sideways onto surrounding rock.
 fn fall_push_at(f: FallGpu, index: u32, layer: u32, p: vec3<f32>, s: f32) -> f32 {
     let layers = max(layers_of(f), 1u);
+    if layers > 1u && layer + 1u >= layers {
+        return 0.0;
+    }
     let height = max(f.top.w, 0.1);
     let share = clamp(s / height, 0.0, 1.0);
     let across_m = dot(p - sheet_middle(f, p.y), f.across.xyz);
     let side = clamp(across_m / max(f.across.w, 0.1), -1.0, 1.0);
     let round = sqrt(saturate(1.0 - side * side));
-    let outer = f32(layers - 1u - min(layer, layers - 1u)) / f32(max(layers - 1u, 1u));
-    let v_ref = parcel_v_ref(f, layer);
-    let flight_t = parcel(f, layer, s).y;
+    let side_in = clamp(abs(side) / 0.80, 0.0, 1.0);
+    let edge_damp = pow(saturate(1.0 - side_in * side_in), 1.5);
+    let v_ref = parcel_v_ref(f, 0u);
+    let col_shift = (fall_noise(vec2<f32>(across_m * 0.42, 0.5)) - 0.5) * 0.28;
+    let flight_t = parcel(f, 0u, s).y;
     let age_t = max(flight_t, 0.0);
-    let label_a = (flight_t - globals.time) * v_ref;
-    let label_b = (flight_t - globals.time * 1.36) * v_ref;
-    let seed = f32(index) * 31.1 + f32(layer) * 5.3;
-    let stand = mix(falls.bend.x, falls.bend.y, share) * outer * round;
+    let label_a = (flight_t - globals.time - col_shift) * v_ref;
+    let seed = f32(index) * 31.1;
+    let stand = mix(falls.bend.x, falls.bend.y, share) * round;
     let crest = falls.crest.x * exp(-pow((max(s, 0.0) - 0.8) / 0.7, 2.0)) * round;
     let size = max(falls.bend.w, 0.2);
 
-    // Primary evolving 3D billows + faster overtaking surface surges.
-    let billow = fall_fbm3(vec3<f32>(across_m / size + seed, label_a / (size * 2.1), age_t * 1.15));
-    let surge = fall_noise3(vec3<f32>(across_m / (size * 0.55) - seed, label_b / (size * 1.4), age_t * 1.75 + 4.2));
+    // Unified 3D surging water masses tied directly to the fragment density field.
+    let billow = fall_fbm3(vec3<f32>(across_m / size + seed, label_a / (size * 2.2), age_t * 1.15));
+    let sub = fall_noise3(vec3<f32>(across_m / (size * 0.58) + seed + 7.1, label_a / (size * 1.5), age_t * 1.45 + 4.2));
     let collar = smoothstep(height - 0.8, height + 0.6, s);
-    let amp = falls.bend.z * mix(0.28, 1.0, share) * mix(0.45, 1.0, outer) * mix(1.0, 1.35, collar);
-    let lumps = ((billow * 0.68 + surge * 0.32) - 0.5) * 2.0 * amp;
+    let amp = falls.bend.z * mix(0.28, 1.0, share) * edge_damp * mix(1.0, 1.30, collar);
+    let lumps = ((billow * 0.72 + sub * 0.28) - 0.5) * 2.0 * amp;
     let upstream = smoothstep(-0.9, 0.2, s);
     return (stand + crest + lumps) * upstream;
 }
@@ -370,10 +353,11 @@ fn fall_bend(p: vec3<f32>, n: vec3<f32>, uv_y: f32) -> FallBend {
     return FallBend(p + way * h, select(bent, -bent, dot(bent, way) < 0.0));
 }
 
-// A fall's layer: its colour (linear when `linear_output`) and alpha, from
-// its texel `texel`, the colour `lit` the main shader gave it, and its
-// displaced 3D normal. An alpha below 0 leaves the surface as the main
-// shader drew it.
+// A fall's unified 3D water body: colour (linear when `linear_output`) and
+// alpha from one shared evolving 3D flow/density field. Water colour, 3D
+// relief, and aerated white foam all come from the same moving pattern and
+// are strictly bounded by the body's own coverage so no layer slides apart
+// and no bright detail draws where water is absent.
 fn fall_sheet(
     in: VertexOutput,
     texel: vec4<f32>,
@@ -391,6 +375,11 @@ fn fall_sheet(
     let layer = min(u32(constants::FALL_LAYER), 3u);
     let layers = max(layers_of(f), 1u);
     let is_core = layers > 1u && layer + 1u >= layers;
+    // Draw the fall as one solid unified 3D water body (layer 0) under
+    // Enhanced so no slower second mesh sits behind it as a still teal slab.
+    if is_core {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
     let height = max(f.top.w, 0.1);
 @if(VERTEX_UVS_A) {
     let s = fall_arc_s(f, layer, p, in.uv.y);
@@ -402,88 +391,82 @@ fn fall_sheet(
     let side = clamp(across_m / max(f.across.w, 0.1), -1.35, 1.35);
 
     // Continuous time-of-flight coordinates, local speed and parcel age.
-    let v_ref = parcel_v_ref(f, layer);
-    let col_shift = (fall_noise(vec2<f32>(across_m * 0.42 + f32(layer) * 5.7, 0.5)) - 0.5) * 0.34;
-    let p_state = parcel(f, layer, s);
+    let v_ref = parcel_v_ref(f, 0u);
+    let col_shift = (fall_noise(vec2<f32>(across_m * 0.42, 0.5)) - 0.5) * 0.28;
+    let p_state = parcel(f, 0u, s);
     let local_speed = p_state.x;
     let flight_t = p_state.y;
     let age_t = max(flight_t, 0.0);
-    let speed_ratio = local_speed / max(f.lips[layer], 0.3);
-    // Layer A rides the primary accelerating speed; Layer B races 30% faster
-    // over it so the outer curtain carries two disagreeing evolving streams
-    // over the slower inner core.
+    let speed_ratio = local_speed / max(f.lips[0], 0.3);
+    // One primary accelerating flow carrying both the teal water body and its
+    // aerated whitewater together, plus a gentle internal shear so features
+    // stretch, split and merge without detaching into separate sliding layers.
     let label_a = (flight_t - globals.time - col_shift) * v_ref;
-    let label_b = (flight_t - globals.time * 1.30 - col_shift * 1.7) * v_ref;
+    let label_sub = (flight_t - globals.time * 1.07 - col_shift * 1.15) * v_ref;
+    let label_fine = (flight_t - globals.time * 1.12 - col_shift * 1.25) * v_ref;
 
-    // Detect the flared horizontal white-water surge collar at the foot of the
-    // outer curtain.
+    // Detect the flared horizontal white-water surge collar at the foot.
     let landing = f.foot.xyz + f.out.xyz * f.out.w;
     let out_from_foot = dot(p - landing, f.out.xyz);
     let collar_reach = max(2.2 * clamp(f.across.w / 4.5, 0.75, 1.25), 1.4);
     let near_water = 1.0 - smoothstep(-0.15, 0.65, p.y - f.foot.w);
     let collar_out = clamp((out_from_foot + 0.15) / collar_reach, 0.0, 1.0);
-    let collar_t = select(near_water * smoothstep(0.0, 0.38, collar_out + near_water * 0.35), 0.0, is_core);
-    let collar_edge = select(near_water * smoothstep(0.18, 1.0, collar_out), 0.0, is_core);
+    let collar_t = near_water * smoothstep(0.0, 0.38, collar_out + near_water * 0.35);
+    let collar_edge = near_water * smoothstep(0.18, 1.0, collar_out);
 
     let width = max(falls.sheet.y, 0.02);
-    let seed = f32(layer) * 13.7 + f32(index) * 31.1;
+    let seed = f32(index) * 31.1;
 
-    // --- 3D Evolving Turbulence & Splitting/Merging Domain Warp ---
-    let split_amp = smoothstep(0.05, 0.75, share);
+    // --- Shared 3D Evolving Flow & Density Field ---
+    let split_amp = smoothstep(0.04, 0.72, share);
     let warp_coord = vec3<f32>(
-        across_m / max(width * 2.4, 0.25) + seed * 0.3,
-        label_a / max(width * 9.5, 0.6),
-        age_t * 1.25,
-    );
-    let swirl_x = (fall_noise3(warp_coord) - 0.5) * width * 2.7 * split_amp;
-    let swirl_y = (fall_noise3(warp_coord + vec3<f32>(9.3, 4.1, 7.7)) - 0.5) * width * 4.8 * split_amp;
-
-    // Features narrow horizontally as they speed up and stretch vertically.
-    let across_scale = width * mix(1.35, 0.62, share);
-    let q_a = vec3<f32>(
-        (across_m + swirl_x) / across_scale + seed,
-        (label_a + swirl_y) / (width * 8.2),
+        across_m / max(width * 2.3, 0.25) + seed * 0.3,
+        label_a / max(width * 9.0, 0.6),
         age_t * 1.20,
     );
-    let n_main = fall_fbm3(q_a);
+    let swirl_x = (fall_noise3(warp_coord) - 0.5) * width * 2.5 * split_amp;
+    let swirl_y = (fall_noise3(warp_coord + vec3<f32>(9.3, 4.1, 7.7)) - 0.5) * width * 4.4 * split_amp;
 
-    // Fast overtaking surface veil & breaking ropes (1.30x speed).
-    let q_b = vec3<f32>(
-        (across_m - swirl_x * 0.75) / (width * 0.52) + seed * 2.1 + 11.3,
-        label_b / (width * 6.8),
-        age_t * 1.70 + 3.7,
+    // Primary plunging 3D water columns (shared across colour, normals, foam).
+    let across_scale = width * mix(1.05, 0.56, share);
+    let q_a = vec3<f32>(
+        (across_m + swirl_x) / across_scale + seed,
+        (label_a + swirl_y) / (width * 7.8),
+        age_t * 1.18,
     );
-    let n_fast = fall_fbm3(q_b);
+    let plume = fall_fbm3(q_a);
 
-    // Fine speed-stretched streaks near the lower half so the eye clearly
-    // reads the higher falling speed (~16 m/s) without grain or strobing.
-    let breakup = smoothstep(0.24, 0.92, share) * (1.0 - collar_t);
+    // Coupled internal sub-streams that shear gently inside the same body.
+    let q_b = vec3<f32>(
+        (across_m + swirl_x * 0.55) / (width * 0.50) + seed * 2.1 + 11.3,
+        (label_sub + swirl_y * 0.65) / (width * 6.4),
+        age_t * 1.55 + 3.7,
+    );
+    let sub_stream = fall_fbm3(q_b);
+
+    // Elongated speed-stretched filaments in the accelerated lower half so the
+    // eye reads 16 m/s / 12 m/s clearly as part of the same body.
+    let breakup = smoothstep(0.18, 0.90, share) * (1.0 - collar_t);
     let speed_fine = fall_noise3(vec3<f32>(
         (across_m + swirl_x * 0.45) / max(width * 0.24, 0.05) + seed * 1.7,
-        label_b / max(width * (6.0 + 1.4 * speed_ratio), 0.75),
-        age_t * 1.85 + 6.1,
-    ));
-    let fine_filaments = fall_noise3(vec3<f32>(
-        (across_m - swirl_x * 0.35) / max(width * 0.32, 0.06) + seed * 2.9,
-        label_a / max(width * (5.5 + 1.0 * speed_ratio), 0.70),
-        age_t * 1.75 + 1.9,
+        label_fine / max(width * (5.8 + 1.4 * speed_ratio), 0.72),
+        age_t * 1.75 + 6.1,
     ));
 
-    // Glossy flow lines on the upstream river tongue accelerating toward the
-    // weir lip so the approaching water visibly feeds the fall.
+    // Glossy flow lines on the upstream river tongue accelerating into the lip.
     let lip_flow_lines = fall_noise3(vec3<f32>(
-        across_m / max(width * 0.75, 0.14) + seed * 0.9,
+        across_m / max(width * 0.72, 0.14) + seed * 0.9,
         label_a / max(width * 3.8, 0.55),
         age_t * 0.65 + 2.3,
     ));
 
-    // Detailed evolving 3D streak normals on top of the displaced mesh normal.
+    // Unified 3D surface normals computed from the exact same density field.
     let e = 0.28;
-    let dn_across = (fall_fbm3(q_a + vec3<f32>(e, 0.0, 0.0)) - n_main) / e * 0.64
-        + (fall_noise3(q_b + vec3<f32>(e, 0.0, 0.0)) - fall_noise3(q_b)) / e * 0.36;
-    let dn_down = (fall_fbm3(q_a + vec3<f32>(0.0, e, 0.0)) - n_main) / e * 0.64
-        + (fall_noise3(q_b + vec3<f32>(0.0, e, 0.0)) - fall_noise3(q_b)) / e * 0.36;
-    let d_lip = (fall_noise3(vec3<f32>((across_m + 0.14) / max(width * 0.75, 0.14) + seed * 0.9, label_a / max(width * 3.8, 0.55), age_t * 0.65 + 2.3)) - lip_flow_lines) / 0.14;
+    let dn_across = (fall_fbm3(q_a + vec3<f32>(e, 0.0, 0.0)) - plume) / e * 0.68
+        + (fall_noise3(q_b + vec3<f32>(e, 0.0, 0.0)) - fall_noise3(q_b)) / e * 0.32;
+    let dn_down = (fall_fbm3(q_a + vec3<f32>(0.0, e, 0.0)) - plume) / e * 0.68
+        + (fall_noise3(q_b + vec3<f32>(0.0, e, 0.0)) - fall_noise3(q_b)) / e * 0.32;
+    let d_lip = (fall_noise3(vec3<f32>((across_m + 0.14) / max(width * 0.72, 0.14) + seed * 0.9, label_a / max(width * 3.8, 0.55), age_t * 0.65 + 2.3)) - lip_flow_lines) / 0.14;
     var t_across = f.across.xyz - normal * dot(f.across.xyz, normal);
     if dot(t_across, t_across) < 1e-4 {
         t_across = vec3<f32>(1.0, 0.0, 0.0);
@@ -494,16 +477,12 @@ fn fall_sheet(
         t_down = -t_down;
     }
     let streaks = falls.sheet.x;
-    let crest = 1.0 - smoothstep(-0.3, 2.6, s);
-    let fall_n = normalize(normal - (t_across * dn_across + t_down * dn_down * 0.42) * streaks * 0.88);
-    // On the glassy curved lip tongue, sleek flow-line ripples bend sky
-    // reflections as the dark river accelerates into the drop.
-    let lip_n = normalize(normal - t_across * d_lip * 0.36 + vec3<f32>(0.0, 0.16, 0.0));
-    let n_sheet = normalize(mix(fall_n, lip_n, crest * 0.78));
+    let crest = 1.0 - smoothstep(-0.3, 2.4, s);
+    let fall_n = normalize(normal - (t_across * dn_across + t_down * dn_down * 0.45) * streaks * 0.95);
+    let lip_n = normalize(normal - t_across * d_lip * 0.38 + vec3<f32>(0.0, 0.16, 0.0));
+    let n_sheet = normalize(mix(fall_n, lip_n, crest * 0.72));
 
-    // Churning frothy white water on the foot surge collar, letting the pool's
-    // dark water colour weave between boiling foam crests so the fall and the
-    // pool read as one continuous body of water.
+    // Churning frothy white water on the foot surge collar.
     let collar_cell = max(falls.feet.z * 1.05, 0.26);
     let collar_uv = vec2<f32>(across_m, label_a * 0.65) / collar_cell;
     let collar_warp = vec2<f32>(
@@ -514,102 +493,72 @@ fn fall_sheet(
     let cchurn = fall_fbm(warped * 0.65);
     let cfroth = fall_fbm(warped * 1.9 + vec2<f32>(3.7, -2.1));
     let csoft_web = smoothstep(0.35, 0.95, foam_web(warped * 0.85).x);
-    let collar_foam = saturate(0.24 + 0.48 * cchurn + 0.34 * cfroth + 0.16 * csoft_web);
+    let collar_density = saturate(0.32 + 0.44 * cchurn + 0.30 * cfroth + 0.14 * csoft_web);
 
-    // --- Progressive Lifecycle Foam (Glassy Lip -> Evolving Plumes -> Fast Streaks) ---
-    let raw_lum = dot(texel.rgb, LUMA) * f.gains[layer];
-    let lum = mix(raw_lum, max(raw_lum, 0.46), smoothstep(0.50, 0.82, abs(side)));
-    let streaky = min(falls.sheet.x, 1.0);
-    let veil_share = mix(0.24, 0.60, smoothstep(0.08, 0.78, share));
-    let combined = mix(n_main, n_fast, veil_share);
-    let ridge = smoothstep(0.22, 0.78, combined * 0.64 + fine_filaments * 0.24 + speed_fine * 0.12);
-    let rope_ribs = smoothstep(0.24, 0.76, n_fast * 0.55 + fine_filaments * 0.27 + speed_fine * 0.18);
-    let fine_streak_glint = smoothstep(0.52, 0.88, speed_fine) * breakup * 0.48;
-    let aerated = (smoothstep(0.36, 0.82, n_fast * 0.52 + fine_filaments * 0.30 + speed_fine * 0.18)
-        * mix(0.08, 0.40, share) + fine_streak_glint) * streaky;
-    let base_foam = mix(smoothstep(0.20, 0.82, lum), ridge, mix(0.50, 0.80, share));
-    // Gradual organic aeration from the dark glassy river tongue over the lip
-    // into the falling sheet, scaled to fall height (~2 m on Grove, ~4 m on
-    // Dxun) so shorter falls do not go transparent halfway down.
-    let aerate_m = clamp(height * 0.22, 1.8, 4.2);
-    let lip_aeration = smoothstep(
-        0.35,
-        aerate_m,
-        s + (n_main - 0.5) * aerate_m * 0.58 + (n_fast - 0.5) * aerate_m * 0.26,
-    );
-    let lip_veins = smoothstep(0.66, 0.92, lip_flow_lines) * smoothstep(-1.4, 0.8, s) * 0.11;
-    var foam = clamp(
-        (base_foam * mix(0.76, 1.20, ridge) * mix(1.0, 0.70 + 0.56 * rope_ribs, breakup * 0.68) + aerated)
-            * lip_aeration + lip_veins,
-        0.0,
-        1.0,
-    );
-    // Keep foam strictly on the water body: never smear floating foam past
-    // the outer edge onto the rock or background.
-    let foam_on_body = smoothstep(0.88, 0.66, abs(side));
-    foam *= mix(foam_on_body, 1.0, collar_t * 0.65);
-    if is_core {
-        foam *= 0.54;
-    } else {
-        foam = mix(foam, collar_foam, collar_t * 0.88);
-    }
-
-    // Clean, cohesive water-body edges: tight rock-hugging silhouette tucked
-    // cleanly inside canyon walls and pillars with no smeared foam floating
-    // onto rock or background; real spray particles handle everything outside.
+    // --- Unified Body Silhouette (Strict Coverage Bound) ---
+    // One solid, cohesive 3D water body tucked cleanly inside the canyon walls.
+    // Every bright detail below is bounded by `sil_cov` so no foam or noise
+    // can ever draw outside the water body, while `rock_fade` (depth prepass)
+    // softens rock intersections without darkening them into a black halo.
     let torn = max(falls.sheet.w, 0.01);
-    let outline = fall_fbm3(vec3<f32>(sign(side) * 7.0 + seed + 3.0, label_a / 2.6, age_t * 1.1));
-    let strand = fall_fbm3(vec3<f32>(across_m / 0.24 + seed + 3.0, label_b / 2.6, age_t * 1.5));
-    var edge = 0.91 - abs(side);
-    if is_core {
-        edge -= torn * 1.4;
-    }
-    let cut = edge - (1.0 - outline) * torn * (0.45 + 0.45 * share);
-    var shape = smoothstep(0.0, torn * 0.85, cut);
-    shape *= smoothstep(0.92, 0.72, abs(side));
+    let outline = fall_fbm3(vec3<f32>(sign(side) * 7.0 + seed + 3.0, label_a / 3.2, age_t * 1.05));
+    let edge = 0.85 - abs(side);
+    let cut = edge - (1.0 - outline) * torn * (0.28 + 0.28 * share);
+    var sil_cov = smoothstep(0.0, torn * 0.90, cut);
+    sil_cov *= smoothstep(0.86, 0.68, abs(side));
 
-    // Dark glassy upstream tongue fades invisibly into the approaching river
-    // behind the lip using exact arc length (-s), so shorter falls with a
-    // compact tongue never show a hard back edge against the sky.
+    // Upstream river tongue fades cleanly along signed arc length (-s).
     let up_max = mix(0.55, 2.05, smoothstep(10.5, 16.0, height));
-    shape *= 1.0 - smoothstep(up_max * 0.08, up_max, -s + (lip_flow_lines - 0.5) * up_max * 0.34);
+    sil_cov *= 1.0 - smoothstep(up_max * 0.08, up_max, -s + (lip_flow_lines - 0.5) * up_max * 0.34);
 
-    // Outer curtain splits into thinning vertical ropes and fine streak gaps
-    // in the lower half, exposing the slower darker inner core behind it.
-    if !is_core {
-        let rope_field = fall_fbm3(vec3<f32>(
-            (across_m + swirl_x * 0.65) / 0.34 + seed * 3.0,
-            label_a / 10.0,
-            age_t * 1.75,
-        ));
-        let rope_break = mix(rope_field, rope_field * 0.65 + speed_fine * 0.45, breakup);
-        let gaps = falls.crest.y * smoothstep(0.22, 0.88, share) * (1.0 - collar_t) * foam_on_body;
-        shape *= mix(1.0, smoothstep(0.16, 0.54, rope_break), gaps);
-    }
-
-    // Outer edge of the foot surge collar breaks apart into frothy turbulent
-    // tongues and melts seamlessly into the pool's boiling foot_foam. The
-    // submerged inner core fades smoothly below the waterline so its bottom
-    // edge never draws a straight line through clear pool water.
-    if is_core {
-        shape *= smoothstep(-0.55, -0.05, p.y - f.foot.w);
-    } else if collar_edge > 0.001 {
+    // Foot surge collar breaks into frothy turbulent tongues into the pool.
+    if collar_edge > 0.001 {
         let froth_mask = saturate(cchurn * 0.58 + cfroth * 0.34 + csoft_web * 0.18);
-        let threshold = smoothstep(0.0, 1.0, collar_edge) * 0.88;
-        shape *= smoothstep(threshold - 0.18, threshold + 0.18, froth_mask) * (1.0 - smoothstep(0.80, 1.0, collar_edge));
+        let threshold = smoothstep(0.0, 1.0, collar_edge) * 0.86;
+        sil_cov *= smoothstep(threshold - 0.18, threshold + 0.18, froth_mask) * (1.0 - smoothstep(0.80, 1.0, collar_edge));
     }
 
-    // Soft intersection fade where the body meets rock, cliffs or pillars.
+    // Soft intersection fade where the solid body meets rock, cliffs or pillars.
+    var rock_fade = 1.0;
 @if(DEPTH_PREPASS) {
     let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
     let behind = textureLoad(depth_prepass_texture, clamp(vec2<i32>(in.position.xy), vec2<i32>(0), tex_max), 0i);
     if behind > 1e-6 {
-        let fade_m = mix(0.24, 0.36, collar_t);
-        shape *= smoothstep(0.0, fade_m, view_distance(behind) - view_distance(in.position.z));
+        let fade_m = mix(0.22, 0.34, collar_t);
+        rock_fade = smoothstep(0.0, fade_m, view_distance(behind) - view_distance(in.position.z));
     }
 }
 
-    // --- True 3D Volumetric Lighting ---
+    // --- Single Shared Density Pattern Driving Both Water Colour and Foam ---
+    let raw_lum = dot(texel.rgb, LUMA) * f.gains[layer];
+    let lum = clamp(mix(raw_lum, 0.52, 0.35), 0.15, 0.95);
+    let body_density = saturate(
+        plume * 0.54
+            + sub_stream * 0.28
+            + mix(lip_flow_lines, speed_fine, smoothstep(0.05, 0.45, share)) * (0.10 + 0.12 * breakup)
+            + (lum - 0.5) * 0.22,
+    );
+    // Gradual organic aeration from the accelerating glassy lip into the sheet.
+    let aerate_m = clamp(height * 0.20, 1.7, 3.8);
+    let lip_aeration = smoothstep(
+        0.15,
+        aerate_m,
+        s + (plume - 0.5) * aerate_m * 0.62 + (sub_stream - 0.5) * aerate_m * 0.26,
+    );
+    let flow_density = mix(body_density, collar_density, collar_t * 0.88);
+    let ridge = smoothstep(0.24, 0.78, flow_density);
+
+    // Foam comes strictly from the aerated upper end of the SAME density field
+    // and is strictly bounded by the body's silhouette coverage (`sil_cov`) so
+    // no bright noise or foam can ever appear without water body underneath.
+    let raw_foam = smoothstep(0.36, 0.80, flow_density + breakup * 0.08 * (speed_fine - 0.35))
+        * mix(lip_aeration, 1.0, collar_t)
+        + smoothstep(0.68, 0.92, lip_flow_lines) * smoothstep(-1.2, 0.6, s) * (1.0 - lip_aeration) * 0.12;
+    let body_bound = smoothstep(0.12, 0.62, sil_cov) * smoothstep(0.83, 0.62, abs(side));
+    let collar_bound = smoothstep(0.10, 0.52, sil_cov);
+    let foam = clamp(raw_foam, 0.0, 1.0) * mix(body_bound, collar_bound, collar_t);
+
+    // --- True 3D Volumetric Lighting on One Cohesive Body ---
     var lit_lin = lit;
     if !linear_output {
         lit_lin = decode_22(lit);
@@ -617,9 +566,6 @@ fn fall_sheet(
     let texel_lin = decode_22(max(texel.rgb, vec3<f32>(0.02)));
     let light_level = dot(lit_lin, LUMA) / max(dot(texel_lin, LUMA), 0.02);
 
-    // Directional sun or fall-aligned overcast sky key light: aligned to the
-    // fall's outward normal and sky so neither curved side plunges into an
-    // uneven dark shadow band while vertical columns keep rich 3D modeling.
     let has_sun = lights.sun_pos_valid.w > 0.5;
     let overcast_key = normalize(f.out.xyz * 0.46 + vec3<f32>(0.0, 0.88, 0.0) + f.across.xyz * 0.08);
     let key_dir = select(
@@ -629,73 +575,68 @@ fn fall_sheet(
     );
     let sky_wrap = 0.5 + 0.5 * n_sheet.y;
     let key_wrap = saturate((dot(n_sheet, key_dir) + 0.48) / 1.48);
-    let trough_ao = mix(0.82, 1.10, ridge);
-    let relief = clamp((sky_wrap * 0.52 + key_wrap * 0.48) * trough_ao, 0.0, 1.0);
-    let cool_shadow = mix(normalize(falls.core.rgb + vec3<f32>(0.08, 0.13, 0.14)) * 0.72, vec3<f32>(0.58, 0.66, 0.68), 0.55);
-    let volume_light = mix(cool_shadow, vec3<f32>(1.14, 1.15, 1.13), smoothstep(0.08, 0.90, relief));
+    let trough_ao = mix(0.74, 1.14, ridge);
+    let relief = clamp((sky_wrap * 0.50 + key_wrap * 0.50) * trough_ao, 0.0, 1.0);
+    let cool_shadow = mix(normalize(falls.core.rgb + vec3<f32>(0.08, 0.13, 0.14)) * 0.66, vec3<f32>(0.54, 0.64, 0.66), 0.50);
+    let volume_light = mix(cool_shadow, vec3<f32>(1.16, 1.17, 1.15), smoothstep(0.06, 0.90, relief));
 
-    let contrast = clamp(1.0 + (lum - 0.48) / 0.48 * falls.crest.z, 0.62, 1.40);
-    let foam_col = lit_lin * falls.body.z * volume_light * mix(0.86, 1.14, ridge) * contrast;
+    // Moving water colour ramp driven by the exact same `flow_density` field:
+    // dark glassy teal in thin troughs -> rich surging jade-teal -> luminous
+    // aerated aqua -> sunlit whitewater foam crests, so the teal water itself
+    // moves, stretches and accelerates as one solid 3D liquid body.
+    let deep_water = falls.core.rgb * 0.44 * light_level * volume_light;
+    let mid_water = (falls.core.rgb * 1.28 + vec3<f32>(0.012, 0.036, 0.038)) * light_level * volume_light;
+    let aqua_water = mix(mid_water * 1.22, lit_lin * falls.body.z * volume_light * 0.72, 0.34);
+    var water_colour = mix(deep_water, mid_water, smoothstep(0.14, 0.46, flow_density));
+    water_colour = mix(water_colour, aqua_water, smoothstep(0.42, 0.72, flow_density) * (0.35 + 0.65 * lip_aeration));
 
-    // Glossy Fresnel reflections of sky and sun + translucent aqua glow.
-    // Damp grazing Fresnel on the outer cylinder walls so no bright detached
-    // rim forms along the dark cliff silhouette.
+    // Subtle refraction inside thin glassy water regions, strictly inside body.
+@if(VIEW_TRANSMISSION_TEXTURE) {
+    let size = vec2<f32>(textureDimensions(view_transmission_texture));
+    let at = (in.position.xy - view.viewport.xy) / view.viewport.zw;
+    let bend = vec2<f32>(dn_across, dn_down) * streaks * falls.body.x * body_bound;
+    let uv = clamp(at + bend, vec2<f32>(0.002), vec2<f32>(0.998)) * view.viewport.zw / size;
+    let behind_col = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
+    let refract_k = (1.0 - smoothstep(0.25, 0.68, flow_density)) * 0.16 * body_bound;
+    water_colour = mix(water_colour, behind_col * 0.65 + deep_water * 0.55, refract_k);
+}
+
+    // Glossy Fresnel reflections and subsurface glow bounded by body coverage.
     let ndv = clamp(dot(n_sheet, view_dir), 0.0, 1.0);
-    let side_rim_damp = smoothstep(0.92, 0.52, abs(side));
+    let side_rim_damp = smoothstep(0.88, 0.50, abs(side)) * body_bound;
     let ndv_soft = max(ndv, 0.26);
     let fresnel = (0.02 + 0.98 * pow(1.0 - ndv_soft, 4.5)) * side_rim_damp;
     let sky = decode_22(params.fog_color.rgb) * 0.95 + vec3<f32>(0.025);
     let gloss = falls.body.w;
-    var spec = sky * fresnel * gloss * (1.0 - foam * 0.60);
+    var spec = sky * fresnel * gloss * (1.0 - foam * 0.65);
     let up_mirror = pow(saturate(reflect(-view_dir, n_sheet).y), 1.6);
-    spec += sky * (crest * 0.55 + 0.12) * gloss * (0.18 + 0.82 * fresnel) * up_mirror * 0.32 * side_rim_damp;
+    spec += sky * (crest * 0.50 + 0.10) * gloss * (0.18 + 0.82 * fresnel) * up_mirror * 0.30 * side_rim_damp;
     if has_sun {
         let sun_col = lights.sun_color.rgb;
-        let rough = mix(0.38, 0.10, gloss * (1.0 - foam * 0.6));
-        spec += sun_col * ggx_spec(n_sheet, view_dir, key_dir, rough, vec3<f32>(0.03)) * (0.45 + 0.55 * crest) * 0.38;
+        let rough = mix(0.36, 0.10, gloss * (1.0 - foam * 0.6));
+        spec += sun_col * ggx_spec(n_sheet, view_dir, key_dir, rough, vec3<f32>(0.03)) * (0.45 + 0.55 * crest) * 0.36 * body_bound;
     }
     if lights.flash_at.w > 0.0 {
         let to_flash = lights.flash_at.xyz - p;
         let d = length(to_flash);
         let falloff = saturate(1.0 - d / lights.flash_at.w);
         let flash_col = decode_22(lights.flash_colour.rgb) * falloff * falloff;
-        spec += flash_col * ggx_spec(n_sheet, view_dir, to_flash / max(d, 1e-3), mix(0.42, 0.12, gloss), vec3<f32>(0.02)) * 0.6;
+        spec += flash_col * ggx_spec(n_sheet, view_dir, to_flash / max(d, 1e-3), mix(0.42, 0.12, gloss), vec3<f32>(0.02)) * 0.6 * body_bound;
         spec += flash_col * foam * 0.35;
     }
-    let sss = falls.core.rgb * light_level * (0.50 + 0.60 * key_wrap) * (1.0 - foam * 0.68) * (0.30 + 0.60 * crest + 0.30 * (1.0 - ndv_soft)) * side_rim_damp;
+    let sss = falls.core.rgb * light_level * (0.45 + 0.65 * key_wrap) * (1.0 - foam * 0.72) * (0.25 + 0.55 * ridge + 0.35 * crest) * side_rim_damp;
 
-    var colour = vec3<f32>(0.0);
-    var alpha = 0.0;
-    if is_core {
-        var behind = falls.core.rgb * light_level * 0.78;
-@if(VIEW_TRANSMISSION_TEXTURE) {
-        let size = vec2<f32>(textureDimensions(view_transmission_texture));
-        let at = (in.position.xy - view.viewport.xy) / view.viewport.zw;
-        let side_damp = smoothstep(0.90, 0.55, abs(side));
-        let bend = (vec2<f32>(dn_across, dn_down) * streaks + vec2<f32>(side * 0.16, 0.0)) * falls.body.x * side_damp;
-        let uv = clamp(at + bend, vec2<f32>(0.002), vec2<f32>(0.998)) * view.viewport.zw / size;
-        behind = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
-}
-        let water_tint = falls.core.rgb * light_level * volume_light;
-        let core_body = mix(behind * 0.28, water_tint, max(falls.body.y, 0.85)) + sss * 0.45;
-        colour = mix(core_body + spec, foam_col + spec * 0.45, foam);
-        alpha = shape * clamp(0.92 + foam * 0.08, 0.0, 1.0);
-    } else {
-        // Outer curtain: keep foam and water body colour tied together cleanly
-        // so foam never smears past the water body onto rock or background.
-        let water_body = falls.core.rgb * light_level * volume_light + sss;
-        let body_a = max(falls.core.w, 0.38) * (1.0 - foam) * mix(0.76, 1.0, crest);
-        let foam_a = clamp(foam * mix(texel.a * 1.25, 1.0, collar_t * 0.78), 0.0, 1.0);
-        colour = mix(water_body + spec, foam_col + spec * 0.5, foam_a / max(foam_a + body_a, 1e-4));
-        alpha = clamp(foam_a + body_a, 0.0, 1.0) * shape;
-    }
-    // Keep the original texture blend off the glassy lip tongue so the dark
-    // approaching river never jumps to a sudden bright line at the weir.
-    colour = mix(colour, lit_lin * volume_light, falls.crest.w * lip_aeration * (1.0 - collar_t * 0.7));
+    let contrast = clamp(0.84 + 0.34 * ridge, 0.72, 1.24);
+    let foam_col = lit_lin * falls.body.z * volume_light * contrast;
+
+    var colour = mix(water_colour + sss + spec, foam_col + spec * 0.35, foam);
+    // Alpha is strictly the unified water body's coverage times rock-edge fade
+    // so foam never appears outside the body and rock edges stay clean.
+    let alpha = clamp(sil_cov * rock_fade * mix(0.92, 1.0, foam), 0.0, 1.0);
     if !linear_output {
         colour = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     }
-    return vec4<f32>(colour, clamp(alpha, 0.0, 1.0));
+    return vec4<f32>(colour, alpha);
 }
 }
 

@@ -1062,33 +1062,32 @@ fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter
             own_light: look.churn_own_light,
             streak_s: look.peel_streak_s,
         };
-    let half = fall.across * (fall.half_width * 0.95);
+    let half = fall.across * (fall.half_width * 0.76);
     let mut out = vec![streak(
         fall.top - half,
         fall.top + half,
         look.peel_per_m * width,
         fall.out * look.peel_out + Vec3::Y * -(v0 * 0.3),
-        Vec3::new(0.35, 0.2, 0.35) * look.peel_out,
+        Vec3::new(0.25, 0.2, 0.25) * look.peel_out,
         fall_s * 1.05,
     )];
-    // Off the sides, from a fifth of the way down to two thirds.
-    // The sheet's middle at a share of its height, carried out by its arc.
+    // Off the sides, tucked inside the body so droplets never float over rock.
     let reach = landing_out(fall, look);
     let middle_at = |share: f32| {
         fall.top + (fall.landing() - fall.top) * share + fall.out * (reach * share.sqrt())
     };
     let speed_mid = (v0 * v0 + 2.0 * g * height * 0.45).sqrt();
     for side in [-1.0f32, 1.0] {
-        let edge = fall.across * (side * fall.half_width * 0.97);
+        let edge = fall.across * (side * fall.half_width * 0.78);
         out.push(streak(
-            middle_at(0.2) + edge,
-            middle_at(0.67) + edge,
-            look.peel_per_m * height * 0.25,
+            middle_at(0.25) + edge,
+            middle_at(0.70) + edge,
+            look.peel_per_m * height * 0.22,
             Vec3::Y * -speed_mid
-                + fall.across * (side * look.peel_out)
-                + fall.out * (look.peel_out * 0.4),
-            Vec3::new(0.3, 0.6, 0.3) * look.peel_out,
-            (fall_s * 0.45).max(0.3),
+                + fall.across * (side * look.peel_out * 0.12)
+                + fall.out * (look.peel_out * 0.35),
+            Vec3::new(0.22, 0.55, 0.22) * look.peel_out,
+            (fall_s * 0.42).max(0.3),
         ));
     }
     // Breaking droplets and fine aerated streaks detaching from the front face
@@ -1096,7 +1095,7 @@ fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter
     let speed_low = (v0 * v0 + 2.0 * g * height * 0.62).sqrt();
     for (share_y, count_k, life_k) in [(0.48f32, 1.1f32, 0.52f32), (0.72, 1.4, 0.34)] {
         let row_mid = middle_at(share_y) + fall.out * (look.body_depth_m[1] * 0.42 * share_y);
-        let row_half = fall.across * (fall.half_width * 0.88);
+        let row_half = fall.across * (fall.half_width * 0.76);
         out.push(Emitter {
             kind: Kind::Spray,
             from: row_mid - row_half,
