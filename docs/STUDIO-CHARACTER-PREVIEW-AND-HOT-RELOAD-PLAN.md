@@ -2,7 +2,7 @@
 
 > **Goal:** Eliminate cold-boot asset iteration loops (`472` cold `kjk` boots on Bastila) by adding **live asset hot-reload** (`.mdl`/`.mdx`, `.tpc`/`.tga`/`.txi`, `models/<head>.toml`, `.2da`) and a dedicated **Character Preview & Equipment Mannequin Mode** to `kjk-studio` — usable both interactively in the GUI and headlessly by AI agents over `KJK_EDITOR_LINK`.
 >
-> *Audited against `C:/Users/O2K/kjk-bastila` (`341031f7`) with Claude Opus; all file paths, caches, Bevy systems, and reload semantics below reflect the real engine.*
+> *Audited against the live engine (`341031f7`); all file paths, caches, Bevy systems, and reload semantics below reflect the real codebase.*
 
 ---
 
