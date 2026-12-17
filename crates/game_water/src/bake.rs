@@ -312,6 +312,13 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
     );
     params.shore_b = Vec4::new(shore.foam, shore.dry_s, shore.wet, shore.wet_band_m);
     params.shore_c = Vec4::new(shore.collar, shore.collar_m, shore.spray, shore.deep_m);
+    let wet = &files.wet;
+    params.wet = Vec4::new(
+        wet.colour.clamp(0.0, 1.0),
+        wet.roughness.clamp(0.0, 1.0),
+        wet.rise_m.max(0.0),
+        0.0,
+    );
     for (slot, body) in params.bodies.iter_mut().zip(&bodies) {
         let liquid = body
             .liquid
@@ -874,7 +881,7 @@ impl Layers<'_> {
         // second, which drew the swash's front in steps.
         let offset = arrival.iter().copied().fold(f32::MAX, f32::min).max(0.0);
 
-        let mut out = Vec::with_capacity(cells * 4 * 2 * 3);
+        let mut out = Vec::with_capacity(cells * 4 * 2 * 4);
         let mut push = |v: [f32; 4]| {
             for c in v {
                 let c = if c.is_finite() {
@@ -901,9 +908,15 @@ impl Layers<'_> {
                 slowness[cell],
             ]);
         }
+        let wet: Vec<(f32, f32)> = (0..cells)
+            .map(|cell| self.wetness(grid.centre(cell % n, cell / n)))
+            .collect();
         for cell in 0..cells {
             let c = colour[cell];
-            push([self.wetness(grid.centre(cell % n, cell / n)), c.x, c.y, c.z]);
+            push([wet[cell].0, c.x, c.y, c.z]);
+        }
+        for (_, base) in &wet {
+            push([*base, 0.0, 0.0, 0.0]);
         }
         let (mut floor_sum, mut floor_n) = (Vec3::ZERO, 0usize);
         for cell in 0..cells {
@@ -987,31 +1000,42 @@ impl Layers<'_> {
         out
     }
 
-    /// How wet the falls keep the ground at `at`, from 0 to 1: a zone's
-    /// full wetness over the inner 60 % of a circle's radius, fading out to
-    /// its edge, and over the whole of a box.
-    fn wetness(&self, at: Vec2) -> f32 {
-        self.wet_zones.iter().fold(0.0f32, |wet, zone| {
-            let here = match *zone {
-                crate::fall::WetZone::Circle {
-                    centre,
-                    radius,
-                    wetness,
-                } => {
-                    let r = radius.max(0.01);
-                    let t = ((at.distance(centre) - 0.6 * r) / (0.4 * r)).clamp(0.0, 1.0);
-                    wetness * (1.0 - t * t * (3.0 - 2.0 * t))
-                }
-                crate::fall::WetZone::Box { min, max, wetness } => {
-                    if at.cmpge(min).all() && at.cmple(max).all() {
-                        wetness
-                    } else {
-                        0.0
+    /// How wet the falls keep the ground at `at`, from 0 to 1, and the
+    /// height the wettest zone there rises from: a zone's full wetness over
+    /// the inner 60 % of a circle's radius, fading out to its edge, and over
+    /// the whole of a box.
+    fn wetness(&self, at: Vec2) -> (f32, f32) {
+        self.wet_zones
+            .iter()
+            .fold((0.0f32, 0.0f32), |(wet, from), zone| {
+                let (here, base) = match *zone {
+                    crate::fall::WetZone::Circle {
+                        centre,
+                        radius,
+                        wetness,
+                        base,
+                    } => {
+                        let r = radius.max(0.01);
+                        let t = ((at.distance(centre) - 0.6 * r) / (0.4 * r)).clamp(0.0, 1.0);
+                        (wetness * (1.0 - t * t * (3.0 - 2.0 * t)), base)
                     }
+                    crate::fall::WetZone::Box {
+                        min,
+                        max,
+                        wetness,
+                        base,
+                    } => {
+                        let inside = at.cmpge(min).all() && at.cmple(max).all();
+                        (if inside { wetness } else { 0.0 }, base)
+                    }
+                };
+                let here = here.clamp(0.0, 1.0);
+                if here > wet {
+                    (here, base)
+                } else {
+                    (wet, from)
                 }
-            };
-            wet.max(here.clamp(0.0, 1.0))
-        })
+            })
     }
 
     fn mark_contact(

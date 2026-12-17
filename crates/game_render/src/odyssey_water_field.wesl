@@ -37,6 +37,9 @@ struct WaterParams {
     shore_b: vec4<f32>,
     shore_c: vec4<f32>,
     origins: vec4<f32>,
+    // x the share of its colour wet ground keeps, y of its roughness, z the
+    // height its wetness tapers over above its base, 0 for none.
+    wet: vec4<f32>,
     bodies: array<WaterBody, 16>,
     liquids: array<WaterLiquid, 16>,
 }
@@ -67,6 +70,8 @@ struct WaterPoint {
     slowness: f32,
     // The wetness that lasts here.
     wet: f32,
+    // The height the wetness here rises from.
+    wet_base: f32,
     // The linear colour of the floor here, or below 0.
     bed: vec3<f32>,
     // Whether the fine level held the point.
@@ -86,17 +91,20 @@ fn water_point(xz: vec2<f32>) -> WaterPoint {
     var a = vec4<f32>(water_params.shore_c.w * 3.0, 500.0, 500.0, 0.0);
     var b = vec4<f32>(0.0, water_params.swell.zw, 0.0);
     var c = vec4<f32>(0.0, -1.0, -1.0, -1.0);
+    var d = vec4<f32>(0.0);
     if in_coarse {
         a = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 0, 0.0);
         b = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 1, 0.0);
         b.x = b.x + water_params.origins.y;
         c = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 2, 0.0);
+        d = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 3, 0.0);
     }
     if w_fine > 0.0 {
         let fa = textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 0, 0.0);
         var fb = textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 1, 0.0);
         fb.x = fb.x + water_params.origins.x;
         let fc = textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 2, 0.0);
+        d = mix(d, textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 3, 0.0), w_fine);
         let body_a = select(a.w, fa.w, w_fine > 0.5);
         a = mix(a, fa, w_fine);
         a.w = body_a;
@@ -108,7 +116,7 @@ fn water_point(xz: vec2<f32>) -> WaterPoint {
     let travel_len = length(b.yz);
     let travel = select(water_params.swell.zw, b.yz / max(travel_len, 1e-4), travel_len > 1e-3);
     let body = u32(clamp(round(a.w), 0.0, 15.0));
-    return WaterPoint(a.x, a.y, a.z, body, b.x, travel, b.w, c.x, c.yzw, in_fine);
+    return WaterPoint(a.x, a.y, a.z, body, b.x, travel, b.w, c.x, d.x, c.yzw, in_fine);
 }
 
 fn water_body(index: u32) -> WaterBody {

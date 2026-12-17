@@ -252,6 +252,32 @@ impl Default for Liquid {
     }
 }
 
+/// How ground the water keeps wet looks, such as the rock round a fall:
+/// the water map's `[wet]` table, with an area file's `[wet]` over it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wet {
+    /// The share of its dry colour soaked ground keeps, from 0 to 1.
+    pub colour: f32,
+    /// The share of its dry roughness soaked ground keeps, from 0 to 1: the
+    /// less, the more it glistens with the sky's reflection.
+    pub roughness: f32,
+    /// The height above a wet place's base over which its wetness tapers
+    /// to none, in metres, such as a pillar wet at its foot and dry at its
+    /// tip. 0 keeps the wetness at every height.
+    pub rise_m: f32,
+}
+
+impl Default for Wet {
+    fn default() -> Wet {
+        Wet {
+            colour: 0.7,
+            roughness: 0.2,
+            rise_m: 0.0,
+        }
+    }
+}
+
 /// The state of a sea: its wind waves and its swell.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -391,6 +417,8 @@ struct MapToml {
     #[serde(default)]
     preset: BTreeMap<String, Preset>,
     #[serde(default)]
+    wet: Option<toml::Table>,
+    #[serde(default)]
     fall: Option<toml::Table>,
 }
 
@@ -407,6 +435,8 @@ struct AreaToml {
     texture: BTreeMap<String, TextureEntry>,
     #[serde(default)]
     emitter: BTreeMap<String, EmitterEntry>,
+    #[serde(default)]
+    wet: Option<toml::Table>,
     #[serde(default)]
     fall: Option<toml::Table>,
 }
@@ -427,6 +457,9 @@ pub struct WaterFiles {
     pub shore: Shore,
     /// The name of the preset the area's sea and shore came from.
     pub preset: Option<String>,
+    /// How the ground the water keeps wet looks, the area's numbers over
+    /// the map's.
+    pub wet: Wet,
     /// Whether the area has a water file of its own.
     pub has_area_file: bool,
     /// The water map's `[fall]` table, which the falls read.
@@ -493,6 +526,7 @@ impl WaterFiles {
             layered(preset_tables.sea, area_toml.sea).map_err(|e| format!("[sea]: {e}"))?;
         let shore: Shore =
             layered(preset_tables.shore, area_toml.shore).map_err(|e| format!("[shore]: {e}"))?;
+        let wet: Wet = layered(map.wet, area_toml.wet).map_err(|e| format!("[wet]: {e}"))?;
         Ok(WaterFiles {
             textures,
             emitters,
@@ -500,6 +534,7 @@ impl WaterFiles {
             sea,
             shore,
             preset,
+            wet,
             has_area_file,
             fall: map.fall,
             area_fall: area_toml.fall,
@@ -536,8 +571,8 @@ impl WaterFiles {
     }
 }
 
-/// A sea's or a shore's numbers: the defaults, then the preset's table, then
-/// the area's table on top.
+/// A sea's, a shore's or the wet ground's numbers: the defaults, then the
+/// preset's or the map's table, then the area's table on top.
 fn layered<T: for<'de> Deserialize<'de>>(
     preset: Option<toml::Table>,
     area: Option<toml::Table>,
