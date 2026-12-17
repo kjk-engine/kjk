@@ -195,14 +195,39 @@ fn water_shore(
     // The opaque half of the paint is drawn as the sea itself, by the sea's
     // own shading at the strip's depth, so the strip and the sea beside it
     // are one water.
+    //
+    // A strip that lies above its lake, as Telos's does, fades on both of
+    // its sides. Toward the beach the fade is the swash's band, but toward
+    // the open lake it lies over real water, and there it is only the
+    // strip's outer edge. Over real water the strip is therefore drawn as
+    // the lake itself, at the field's depth, and its paint only sets how
+    // much of it covers the lake below, so no wet sand or foam is laid on
+    // open water and the strip melts into the lake.
+    let above_lake = smoothstep(0.1, 0.3, in.world_position.y - body.info.x);
+    let over_lake = smoothstep(0.3, 1.2, p.depth) * above_lake;
     let sea_w = smoothstep(0.55, 0.85, painted);
-    if sea_w > 0.0 {
+    let lake_w = smoothstep(0.02, 0.5, painted);
+    if sea_w > 0.0 || over_lake > 0.0 {
         var at = p;
-        at.depth = sheet_m;
-        let surface = sea_surface(in, uv, dp1, dp2, duv1, duv2, at, sheet_m, liquid);
+        // Never shallower than the paint, so the bed does not show where
+        // the field's depth rises under the strip.
+        let at_m = max(sheet_m, mix(sheet_m, field_m, over_lake));
+        at.depth = at_m;
+        // The swell shoals and steepens where the lake's bed rises under
+        // the paint, and the water laps against that bed as against a
+        // rock, which would draw a bright line of tilted water there. So a
+        // strip above its lake carries no swell and no lapping. Its wind
+        // waves stay.
+        at.edge = mix(at.edge, -1.0, above_lake);
+        at.contact = mix(at.contact, 500.0, above_lake);
+        var surface = sea_surface(in, uv, dp1, dp2, duv1, duv2, at, at_m, liquid);
+        // Under a strip above its lake, the field's waterline is the lake's
+        // bed rising under the paint, which nobody sees. Its surf is left
+        // out, and the strip's own foam marks the painted waterline.
+        surface.foam = surface.foam * (1.0 - above_lake);
         let sea = sea_colour(in, at, surface, liquid, 1.0);
-        k = mix(k, 0.0, sea_w);
-        s = mix(s, sea.rgb, sea_w);
+        k = mix(mix(k, 0.0, sea_w), 1.0 - lake_w, over_lake);
+        s = mix(mix(s, sea.rgb, sea_w), sea.rgb * lake_w, over_lake);
     }
     let alpha = clamp(1.0 - k, 0.0, 1.0);
     var src = s / max(alpha, 1e-3);
