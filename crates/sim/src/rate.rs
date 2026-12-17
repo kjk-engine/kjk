@@ -135,3 +135,5 @@ impl Accumulator {
         Duration::from_nanos(self.dropped_ns)
     }
 }
+
+// bench-sim
