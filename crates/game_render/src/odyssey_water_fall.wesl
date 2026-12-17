@@ -219,6 +219,32 @@ fn fall_sheet(
 }
 
 @if(FALL_FEET) {
+
+// Foam as a web of bubbles: how near `p` (in cells) lies to the edge
+// between two cells, 1 on an edge and 0 in a cell's middle, and a second
+// value at random per cell.
+fn foam_web(p: vec2<f32>) -> vec2<f32> {
+    let i = floor(p);
+    let f = fract(p);
+    var near = 8.0;
+    var next = 8.0;
+    var seed = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let c = vec2<f32>(f32(x), f32(y));
+            let o = vec2<f32>(fall_hash(i + c), fall_hash(i + c + 19.19));
+            let d = length(c + o - f);
+            if d < near {
+                next = near;
+                near = d;
+                seed = fall_hash(i + c + 7.7);
+            } else if d < next {
+                next = d;
+            }
+        }
+    }
+    return vec2<f32>(1.0 - smoothstep(0.0, 0.22, next - near), seed);
+}
 // The foam where the falls land on the water at `p`: x the foam from 0 to
 // 1, y how much the impact roughens the water, zw the slope the rings give
 // the surface along X and Z.
@@ -244,18 +270,32 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         let away = vec2<f32>(p.x - nearest.x, p.z - nearest.z);
         let r = length(away);
         let way = select(vec2<f32>(f.out.x, f.out.z), away / r, r > 1e-3);
-        // Boiling foam, carried outward from the impact.
-        let carried = p.xz / cell - way * t * 0.9 / cell;
-        let boil = fall_fbm(carried) * 0.6 + fall_fbm(carried * 2.1 + vec2<f32>(t * 0.6, -t * 0.4)) * 0.4;
+        // Boiling foam, carried outward from the impact: a web of bubbles
+        // `cell` metres across with finer bubbles in it, whose cells fill
+        // in near the landing line and open into lace further out.
+        let carried = p.xz - way * t * 1.4;
+        let web = foam_web(carried / cell);
+        let fine = foam_web(carried / (cell * 0.3) + vec2<f32>(t * 0.3, -t * 0.2));
+        let churn = fall_fbm(carried / (cell * 4.0) + vec2<f32>(t * 0.2, 0.0));
         let near = exp(-(r * r) / (reach * reach));
-        let patchy = exp(-(r * r) / (reach * reach * 4.0));
-        foam = max(foam, falls.feet.y * (near * smoothstep(0.25, 0.6, boil) + patchy * smoothstep(0.62, 0.85, boil) * 0.6));
+        let dense = 1.0 - smoothstep(0.3, 1.0, r / max(reach * 0.4, 0.1));
+        let filled = saturate(dense * (0.75 + 0.25 * churn) + web.x * 0.8 + fine.x * 0.35 * near);
+        let lace = web.x * smoothstep(0.35, 0.7, churn + web.y * 0.3) * 0.85 + fine.x * 0.25;
+        foam = max(foam, falls.feet.y * near * mix(lace, filled, dense));
         rough = max(rough, near);
         // Rings running outward from the impact.
         let k = 6.2831853 / max(falls.rings.y, 0.05);
-        let phase = k * (r - falls.rings.x * t) + fall_noise(p.xz * 0.7) * 2.0;
-        let fade = exp(-r / max(falls.rings.z, 0.1)) * smoothstep(0.0, 0.8, r);
+        // The rings bend and break: their phase wanders with a noise a few
+        // wavelengths across, and they come in patches that drift outward.
+        let bend = fall_fbm(p.xz * 0.35 + vec2<f32>(t * 0.05, 0.0)) * 9.0 + fall_noise(p.xz * 1.3) * 1.5;
+        let phase = k * (r - falls.rings.x * t) + bend;
+        let patches = smoothstep(0.3, 0.75, fall_fbm((p.xz - way * t * falls.rings.x) * 0.25));
+        let fade = exp(-r / max(falls.rings.z, 0.1)) * smoothstep(0.0, 0.8, r) * patches;
         slope += way * cos(phase) * falls.rings.w * fade;
+        // Broken threads of foam ride the strongest crests.
+        let crest = pow(max(sin(phase), 0.0), 6.0) * fade * smoothstep(0.5, 2.0, r);
+        let threads = smoothstep(0.55, 0.8, fall_fbm(p.xz * 1.1 + vec2<f32>(-t * 0.1, t * 0.07)));
+        foam = max(foam, crest * threads * saturate(falls.rings.w) * 0.3);
     }
     return vec4<f32>(clamp(foam, 0.0, 1.0), rough, slope.x, slope.y);
 }
