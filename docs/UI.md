@@ -737,6 +737,20 @@ Running and checking:
   player who forgets the key gets the HUD back. Headless runs press it
   with `ui hotkey hide_interface`, and `dump` writes `hud_hidden` in the
   `ui` fact.
+- A game built on kjk that draws its own menu and its own play screens can
+  choose which of kjk's in-game screens the keys of play open. It inserts
+  the resource `game::ui_view::InGameScreens`. Its `menu` field says
+  whether Escape (or a pad's Start), with no screen open, opens kjk's
+  menu. When it is false, Escape opens nothing, and kjk sends the message
+  `MenuKeyPressed` for the game to open its own menu. Its `keys` field
+  lists the keys whose screens may open: the inventory, equipment,
+  character, messages, journal, map, party, abilities and action bar
+  setup. A key left out opens nothing, and its press stays in
+  `pad::Actions` for the game to read. Without the resource, or with its
+  default, every screen opens as before. The setting does not cover the
+  settings screens, the console, conversations, loading screens, the
+  HUD's buttons, the tabs of kjk's menu, or a screen a script opens. The
+  probes are `kjk sim probes`, group "in-game screens".
 - Breaks and ready checks (`game::party_calls`, `PARTY.md`): Z calls
   or ends a break (during another's, it asks and is told it is not its
   own), Y is ready (the host's after 5 s: go now), the in-game
