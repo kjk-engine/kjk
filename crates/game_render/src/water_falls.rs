@@ -1091,6 +1091,33 @@ fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter
             (fall_s * 0.45).max(0.3),
         ));
     }
+    // Breaking droplets and fine aerated streaks detaching from the front face
+    // across the lower half of the fall as water ropes thin and shatter.
+    let speed_low = (v0 * v0 + 2.0 * g * height * 0.62).sqrt();
+    for (share_y, count_k, life_k) in [(0.48f32, 1.1f32, 0.52f32), (0.72, 1.4, 0.34)] {
+        let row_mid = middle_at(share_y) + fall.out * (look.body_depth_m[1] * 0.42 * share_y);
+        let row_half = fall.across * (fall.half_width * 0.88);
+        out.push(Emitter {
+            kind: Kind::Spray,
+            from: row_mid - row_half,
+            to: row_mid + row_half,
+            radius: 0.45,
+            count: (look.peel_per_m * width * count_k).round().max(1.0) as u32,
+            life_s: (fall_s * life_k).max(0.28),
+            velocity: Vec3::Y * -(speed_low * 0.85) + fall.out * (look.peel_out * 1.15),
+            spread: Vec3::new(0.9, 1.4, 0.9) * look.peel_out,
+            gravity: g * 1.35,
+            drag: 0.25,
+            wind: 0.22,
+            size_m: [look.peel_size_m * 1.25, look.peel_size_m * 0.75],
+            opacity: (look.peel_opacity * 1.05).min(0.85),
+            fade: [0.12, 0.65],
+            colour: look.churn_colour * 1.15,
+            forward: 0.7,
+            own_light: look.churn_own_light,
+            streak_s: look.peel_streak_s * 0.85,
+        });
+    }
     out
 }
 
