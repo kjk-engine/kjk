@@ -638,6 +638,9 @@ fn draw(
     }
     let mut carried = Vec::new();
     let (loaded, dt) = (&scene.0, movers.dt);
+    // The emitters whose job the water map gives the water system to draw
+    // (`EmitterEntry::replace`), hidden under modern water.
+    let water_map = loaded.area_data.water().filter(|_| suppress_wave_sprites);
     // The camera's right and up, in the game's space, turned into each
     // model's (a room is only moved; a placeable turned by its bearing).
     let camera = (cameras.iter().next()).and_then(|(camera, projection, cam_comp, mip_bias)| {
@@ -773,6 +776,11 @@ fn draw(
                 }))
                 || replaced.as_deref().is_some_and(|replaced| {
                     emitter.is_some_and(|emitter| replaced.hides(own.model, &emitter.node))
+                })
+                || water_map.as_deref().is_some_and(|map| {
+                    emitter.is_some_and(|emitter| {
+                        map.emitter(&emitter.texture).is_some_and(|entry| entry.replace)
+                    })
                 })
             {
                 if let Ok((mut vis, ..)) = visibility.get_mut(spray.entity)
