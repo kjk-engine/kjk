@@ -3679,14 +3679,84 @@ fn room_grass(
     Some((tufts, lightmap, ground, ground_lightmap, blades))
 }
 
+/// What the shaped grass takes for drawn water (`asset_odyssey::grass::
+/// water_faces`). A texture the area's water map names is water when its
+/// role is a body of water, a fall or a puddle. Any other texture is water
+/// when its TXI gives it the water fields (an env map, a bump map and
+/// `wateralpha`), or when its mesh has a fall's shape and the texture is
+/// drawn plain (no additive blending and no decal), as a fall without the
+/// water fields is.
+struct DrawnWater<'a> {
+    resolver: &'a Resolver,
+    files: Option<Arc<crate::water_files::WaterFiles>>,
+    facts: Mutex<HashMap<String, Option<asset_odyssey::texture::TextureFacts>>>,
+}
+
+impl<'a> DrawnWater<'a> {
+    fn new(resolver: &'a Resolver, area_data: &crate::area_data::AreaData) -> DrawnWater<'a> {
+        DrawnWater {
+            resolver,
+            files: area_data.water(),
+            facts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn is_water(&self, texture: &str, falls: bool) -> bool {
+        use crate::water_files::Role;
+        if texture.is_empty() || texture == "null" {
+            return false;
+        }
+        if let Some(role) = self.files.as_deref().and_then(|files| files.role_of(texture)) {
+            return matches!(
+                role,
+                Role::Sea
+                    | Role::Shore
+                    | Role::River
+                    | Role::Fall
+                    | Role::Pool
+                    | Role::Puddle
+                    | Role::Liquid
+            );
+        }
+        let facts = {
+            let mut cache = self
+                .facts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache
+                .entry(texture.to_string())
+                .or_insert_with(|| {
+                    let parsed = self.resolver.texture(texture)?;
+                    let txi = texture_txi(Some(&parsed), |restype| self.resolver.read(texture, restype));
+                    Some(asset_odyssey::texture::TextureFacts::from_txi(
+                        txi.as_ref().unwrap_or(&parsed.txi),
+                        parsed.has_alpha(),
+                    ))
+                })
+                .clone()
+        };
+        let fields = facts.as_ref().is_some_and(|f| {
+            f.envmap.is_some() && f.bumpmap.is_some() && f.water_alpha.is_some()
+        });
+        let plain = facts.as_ref().is_none_or(|f| {
+            f.blending == asset_odyssey::texture::Blending::Default && !f.decal
+        });
+        fields || (falls && plain)
+    }
+}
+
 /// The walkable and the drawn water faces of `room`, whose model is
 /// `parsed`, in the area's place, which the shaped grass chooses its plants
 /// by.
-fn room_walk(parsed: &Model, room: &asset_odyssey::module::RoomIr) -> Vec<(u32, [[f32; 3]; 3])> {
+fn room_walk(
+    parsed: &Model,
+    room: &asset_odyssey::module::RoomIr,
+    water: &DrawnWater<'_>,
+) -> Vec<(u32, [[f32; 3]; 3])> {
     asset_odyssey::grass::walk_faces(parsed)
         .into_iter()
         .chain(
-            asset_odyssey::grass::water_faces(parsed)
+            asset_odyssey::grass::water_faces(parsed, &|texture, falls| water.is_water(texture, falls))
                 .into_iter()
                 .map(|corners| (crate::grass_blades::DRAWN_WATER, corners)),
         )
@@ -3906,12 +3976,13 @@ impl FloraJob {
         let (mut grass, mut setup) = grass_setup(resolver, area, area_data);
         bevy::log::info!("flora timing: setup {} ms", clock.elapsed().as_millis());
         if let Some(drawn) = grass.as_mut() {
+            let water = DrawnWater::new(resolver, area_data);
             let rooms = par_map(&area.rooms, |room| {
                 let parsed = parsed_or_left_out_arc(resolver, &room.model)?;
                 let ir = ModelIr::from_model(&parsed);
                 let grass = room_grass(&parsed, &ir, room, &setup, area_data);
                 let walk = if setup.shaped() {
-                    room_walk(&parsed, room)
+                    room_walk(&parsed, room, &water)
                 } else {
                     Vec::new()
                 };
@@ -4016,8 +4087,10 @@ impl GroundJob {
     /// build, is an error, so the caller keeps the ground it has.
     pub fn run(&self) -> Result<Option<Arc<crate::ground::AreaGround>>, String> {
         let (resolver, area) = (&self.source.resolver, self.source.area.as_ref());
+        let water = DrawnWater::new(resolver, &self.area_data);
         let walks = par_map(&area.rooms, |room| {
-            parsed_or_left_out_arc(resolver, &room.model).map(|parsed| room_walk(&parsed, room))
+            parsed_or_left_out_arc(resolver, &room.model)
+                .map(|parsed| room_walk(&parsed, room, &water))
         });
         let area_walk: Vec<(u32, [[f32; 3]; 3])> = walks.into_iter().flatten().flatten().collect();
         let ground = area_ground(resolver, area, &self.area_data, &area_walk, &self.plants);
@@ -4073,6 +4146,7 @@ pub fn module_scene_with(
     let mut own_fx = Vec::new();
     let without_vis = area.missing.contains(&Missing::Visibility);
     let (mut grass, mut grass_setup) = grass_setup(resolver, area, &area_data);
+    let water = DrawnWater::new(resolver, &area_data);
     let room_results = par_map(&area.rooms, |room| {
         let built = parsed_or_left_out_arc(resolver, &room.model).map(|parsed| {
             let ir = ModelIr::from_model(&parsed);
@@ -4081,7 +4155,7 @@ pub fn module_scene_with(
             // scene's spawn finds it built.
             let _ = crate::replacement::draw_meshes(&area_data, &ir, true);
             let walk = if grass_setup.shaped() || area_data.has_ground() {
-                room_walk(&parsed, room)
+                room_walk(&parsed, room, &water)
             } else {
                 Vec::new()
             };
