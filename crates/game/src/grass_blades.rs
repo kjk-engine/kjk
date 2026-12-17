@@ -1124,7 +1124,7 @@ fn top_views(
         let samples = TOP_VIEW_TEXELS * TOP_VIEW_SAMPLES;
         let mut seen = vec![f32::MIN; samples * samples];
         let mut colour = vec![[0.0f32; 4]; samples * samples];
-        for t in template.chunks_exact(3) {
+        for t in template.as_chunks::<3>().0 {
             let p: Vec<Vec2> = t
                 .iter()
                 .map(|v| (v.place.truncate() - low) / size * samples as f32)
