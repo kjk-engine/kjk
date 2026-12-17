@@ -623,6 +623,7 @@ fn draw(
         ResMut<kjk_game::scene::BodyLights>,
     ),
     (lighting, visual, mut facts, dump_due): DrawVisuals<'_>,
+    replaced: Option<Res<crate::water_falls::ReplacedEmitters>>,
 ) {
     let modern_water = visual
         .as_deref()
@@ -763,9 +764,15 @@ fn draw(
             )
         });
         for (spray, &space) in mover.sprays.iter_mut().zip(&mover.spaces) {
-            if suppress_wave_sprites
-                && own.fx.emitters.get(spray.emitter).is_some_and(|emitter| {
+            let emitter = own.fx.emitters.get(spray.emitter);
+            // A legacy wave sprite under modern water, or an emitter a water
+            // system draws its own in place of (`water_falls`).
+            if (suppress_wave_sprites
+                && emitter.is_some_and(|emitter| {
                     kjk_game::surface::is_legacy_wave_emitter(&emitter.texture)
+                }))
+                || replaced.as_deref().is_some_and(|replaced| {
+                    emitter.is_some_and(|emitter| replaced.hides(own.model, &emitter.node))
                 })
             {
                 if let Ok((mut vis, ..)) = visibility.get_mut(spray.entity)

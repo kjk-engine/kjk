@@ -213,6 +213,14 @@ impl AreaData {
         &self.area
     }
 
+    /// The folders of the profile's mods, in load order.
+    pub fn mod_dirs(&self) -> impl Iterator<Item = &std::path::Path> {
+        self.mods.iter().filter_map(|source| match source {
+            ModSource::Dir(root) => Some(root.as_path()),
+            _ => None,
+        })
+    }
+
     /// The area's flora at the Grass Density setting `density` (1 Normal, 2
     /// Dense, 4 Very Dense), or none when it has no flora file. A file that
     /// does not read is logged, and the area draws KOTOR's own grass.

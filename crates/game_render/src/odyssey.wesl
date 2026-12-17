@@ -82,6 +82,7 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 };
 import kjk::odyssey_contact_shadow::{screen_contact_shadow};
 import kjk::odyssey_water::{water_shine};
+@if(FALL_SHEET) import kjk::odyssey_water_fall::{fall_sheet};
 @if(WATER_SURFACE) import kjk::odyssey_water_field::{water_body, water_field_on, water_point};
 @if(WATER_SURFACE) import kjk::odyssey_water_body::{water_sea, water_sea_normal};
 @if(WATER_SURFACE) import kjk::odyssey_water_shore::{water_shore};
@@ -2499,11 +2500,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // An env-mapped texture's alpha is the shine's mask, not coverage: a
     // see-through mesh takes only its own alpha (reone's OIT model does the
     // same), so Dantooine's crystals (alpha 0.9, DXT5 masks) stay solid.
-    let coverage = select(
+    var coverage = select(
         select(base.a, tint.a, (params.flags & ENVMAP) != 0u) * water_alpha,
         water_alpha,
         modern_water,
     );
+@if(FALL_SHEET) {
+    // A fall's layer (`odyssey_water_fall.wesl`).
+    if enhanced {
+        let sheet = fall_sheet(in, base, colour, linear_output, view_dir, geom_normal);
+        if sheet.a >= 0.0 {
+            colour = sheet.rgb;
+            coverage = sheet.a;
+        }
+    }
+}
 @if(WOUND_CAP) {
     if max3(wound_emissive) > 0.0 {
         if linear_output {

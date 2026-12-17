@@ -1032,6 +1032,9 @@ pub(crate) struct Spawner<'t> {
     /// The textures whose room faces the rock walls take over
     /// (`surface_walls::Rock::textures`). Empty without a rock.
     pub(crate) walls: Vec<String>,
+    /// The textures of the falls' layers (`water_falls`), with each one's
+    /// rank among its fall's layers. Empty in an area with no falls.
+    pub(crate) falls: Vec<(String, usize)>,
     /// The rock walls' real relief, from the area's bake (`wall_bake`),
     /// when the rock asks for it.
     pub(crate) wall_shapes: Option<std::sync::Arc<kjk_game::wall_bake::WallShapes>>,
@@ -1256,6 +1259,7 @@ impl<'t> Spawner<'t> {
             area_data: None,
             ground: Vec::new(),
             walls: Vec::new(),
+            falls: Vec::new(),
             water: None,
             wall_shapes: None,
         };
@@ -2079,6 +2083,17 @@ impl<'t> Spawner<'t> {
                     .pbr_rm(rm_handle)
                     .ground(is_room && texture.is_some_and(|t| self.ground.iter().any(|g| g == t)))
                     .wall(is_room && texture.is_some_and(|t| self.walls.iter().any(|g| g == t)))
+                    .fall_layer(
+                        texture
+                            .filter(|_| enhanced && is_room)
+                            .and_then(|t| {
+                                self.falls
+                                    .iter()
+                                    .find(|(name, _)| name.eq_ignore_ascii_case(t))
+                            })
+                            .map(|(_, rank)| *rank),
+                    )
+                    .fall_feet(enhanced && water_opt.is_some() && !self.falls.is_empty())
                     .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
@@ -2918,6 +2933,15 @@ pub(crate) fn spawn_scene(
     spawner.in_scene_textures = true;
     if let Some(ground) = &loaded.ground {
         spawner.ground = ground.ground.textures.clone();
+    }
+    if let Some(falls) = loaded.builds.get::<crate::water_falls::AreaFalls>() {
+        spawner.falls = falls
+            .falls
+            .falls
+            .iter()
+            .flat_map(|fall| fall.layers.iter().enumerate())
+            .map(|(rank, layer)| (layer.texture.clone(), rank))
+            .collect();
     }
     spawner.water = loaded
         .builds

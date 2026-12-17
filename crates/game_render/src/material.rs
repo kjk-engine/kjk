@@ -768,6 +768,13 @@ pub struct OdysseyMaterial {
     /// With `ground`: a rock wall face (`surface_walls`), drawn by the
     /// ground's path with the rock's params and pictures.
     pub wall: bool,
+    /// A layer of a fall's sheet (`water_falls`), drawn under Enhanced
+    /// lighting by `odyssey_water_fall.wesl`: 0 for none, else its rank
+    /// among its fall's layers plus 1 (`FALL_SHEET`, `FALL_LAYER`).
+    pub fall: u8,
+    /// Water that a fall may land in, which draws the foam and rings of
+    /// the falls' feet (`FALL_FEET`).
+    pub fall_feet: bool,
     /// Its tint's colour is multiplied by the colour of its `ANIMATED` slot
     /// (`Animated::tint`), such as a look file's steam puff lit by the fog
     /// grid's lamps (`SLOT_TINT`).
@@ -987,6 +994,29 @@ pub struct WallBound {
     surfaces_pbr: Handle<Image>,
 }
 
+/// What a fall's sheet and the water its falls land in bind
+/// (`OdysseyMaterial::fall`, `fall_feet`): the area's falls
+/// (`water_falls::FALL_LIST`), read by `odyssey_water_fall.wesl`.
+#[derive(AsBindGroup)]
+pub struct FallBound {
+    #[storage(63, read_only)]
+    falls: Handle<ShaderBuffer>,
+}
+
+/// `FallBound`'s binding, read by the fragment stage alone.
+fn fall_entries() -> [BindGroupLayoutEntry; 1] {
+    [BindGroupLayoutEntry {
+        binding: 63,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }]
+}
+
 /// How an area's weather draws on a material (`odyssey_bindings.wesl`'s
 /// `WeatherParams`), from its look file (`look_file::AreaLook`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -1030,6 +1060,7 @@ fn extended(
     weather: bool,
     ground: bool,
     wall: bool,
+    falls: bool,
 ) -> BindGroupLayoutDescriptor {
     let mut entries = material.entries.clone();
     if maps {
@@ -1043,6 +1074,25 @@ fn extended(
     }
     if wall {
         entries.extend(wall_entries());
+    }
+    if falls {
+        entries.extend(fall_entries());
+        let mut label = String::from("OdysseyMaterial");
+        for (on, name) in [
+            (maps, " maps"),
+            (weather, " weather"),
+            (ground, " ground"),
+            (wall, " wall"),
+        ] {
+            if on {
+                label.push_str(name);
+            }
+        }
+        label.push_str(" falls");
+        return BindGroupLayoutDescriptor {
+            label: label.into(),
+            entries,
+        };
     }
     BindGroupLayoutDescriptor {
         label: match (maps, weather, ground, wall) {
@@ -1368,6 +1418,12 @@ impl OdysseyMaterial {
         })
     }
 
+    fn fall_bound(&self) -> Option<FallBound> {
+        (self.fall != 0 || self.fall_feet).then_some(FallBound {
+            falls: crate::water_falls::FALL_LIST,
+        })
+    }
+
     fn weather_bound(&self) -> Option<WeatherBound> {
         Some(WeatherBound {
             params: *self.weather.as_deref()?,
@@ -1462,6 +1518,8 @@ impl AsBindGroup for OdysseyMaterial {
             || self.maps.is_some()
             || self.weather.is_some()
             || self.ground
+            || self.fall != 0
+            || self.fall_feet
         {
             return Err(AsBindGroupError::CreateBindGroupDirectly);
         }
@@ -1482,13 +1540,20 @@ impl AsBindGroup for OdysseyMaterial {
         let weather = self.weather_bound();
         let ground = self.ground_bound();
         let wall = self.wall_bound();
-        let layout = if maps.is_some() || weather.is_some() || ground.is_some() || wall.is_some() {
+        let falls = self.fall_bound();
+        let layout = if maps.is_some()
+            || weather.is_some()
+            || ground.is_some()
+            || wall.is_some()
+            || falls.is_some()
+        {
             cache.get_bind_group_layout(&extended(
                 layout_descriptor,
                 maps.is_some(),
                 weather.is_some(),
                 ground.is_some(),
                 wall.is_some(),
+                falls.is_some(),
             ))
         } else {
             cache.get_bind_group_layout(layout_descriptor)
@@ -1517,6 +1582,9 @@ impl AsBindGroup for OdysseyMaterial {
         }
         if let Some(wall) = wall {
             wall.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+        }
+        if let Some(falls) = falls {
+            falls.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
         }
         // Bevy 0.20 binds a stand-in for a shader buffer that is not on the
         // card yet, and makes the bind group anew once it is. This bind
@@ -1769,6 +1837,20 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Draws it as layer `layer` of a fall's sheet (`water_falls`), or as
+    /// before.
+    pub fn fall_layer(mut self, layer: Option<usize>) -> OdysseyMaterial {
+        self.fall = layer.map_or(0, |layer| (layer.min(14) + 1) as u8);
+        self
+    }
+
+    /// Draws the foam and rings of the falls' feet on it (`FALL_FEET`), or
+    /// as before.
+    pub fn fall_feet(mut self, feet: bool) -> OdysseyMaterial {
+        self.fall_feet = feet;
+        self
+    }
+
     /// Draws it as a rock wall face (`surface_walls`) through the ground's
     /// path, or as before.
     pub fn wall(mut self, wall: bool) -> OdysseyMaterial {
@@ -1916,6 +1998,8 @@ impl OdysseyMaterial {
             weather: None,
             ground: false,
             wall: false,
+            fall: 0,
+            fall_feet: false,
             slot_tint: false,
             surface,
             culled: false,
@@ -2020,6 +2104,8 @@ impl OdysseyMaterial {
         self.weather = None;
         self.ground = false;
         self.wall = false;
+        self.fall = 0;
+        self.fall_feet = false;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2123,6 +2209,8 @@ impl OdysseyMaterial {
         self.weather = None;
         self.ground = false;
         self.wall = false;
+        self.fall = 0;
+        self.fall_feet = false;
         self.motion_only = true;
         self
     }
@@ -2390,7 +2478,7 @@ impl OdysseyMaterial {
     /// Whether the material is water (`water`). Under modern water, such a
     /// surface reads the frame behind it to refract it (`heat_haze`).
     pub(crate) fn is_water(&self) -> bool {
-        self.params.flags & WATER != 0
+        self.params.flags & WATER != 0 || self.fall != 0
     }
 
     /// Marks an opaque ocean/water mesh (`wateralpha 1` with bump + envmap)
@@ -3591,6 +3679,9 @@ pub struct OdysseyKey {
     /// Rain wets it or fills puddles on it, under Enhanced lighting
     /// (`WET_SURFACE`).
     wet: bool,
+    /// `OdysseyMaterial::fall` and `fall_feet`.
+    fall: u8,
+    fall_feet: bool,
     /// Its tint is multiplied by its `ANIMATED` slot's colour
     /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
     slot_tint: bool,
@@ -3700,6 +3791,8 @@ impl OdysseyKey {
             ground: enhanced && !particles && material.ground,
             rock_wall: enhanced && !particles && material.ground && material.wall,
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
+            fall: material.fall,
+            fall_feet: material.fall_feet,
             slot_tint: material.slot_tint,
         }
     }
@@ -4062,11 +4155,19 @@ impl Material for OdysseyMaterial {
         // A material with maps binds the layout with maps, so its pipelines
         // must take it where they take the material's layout. A depth-only
         // prepass that reads no material takes an empty layout instead.
-        if (key.maps || key.weather || key.ground || key.rock_wall)
+        let falls = key.fall != 0 || key.fall_feet;
+        if (key.maps || key.weather || key.ground || key.rock_wall || falls)
             && let Some(material) = descriptor.layout.get_mut(3)
             && material.label == <OdysseyMaterial as AsBindGroup>::label()
         {
-            *material = extended(material, key.maps, key.weather, key.ground, key.rock_wall);
+            *material = extended(
+                material,
+                key.maps,
+                key.weather,
+                key.ground,
+                key.rock_wall,
+                falls,
+            );
         }
         let defs = &descriptor.vertex.shader_defs;
         let prepass = defs.contains(&"PREPASS_PIPELINE".into());
@@ -4240,6 +4341,16 @@ impl Material for OdysseyMaterial {
             if key.rock_wall {
                 fragment.shader_defs.push("ROCK_WALL".into());
             }
+            if key.fall != 0 {
+                fragment.shader_defs.push("FALL_SHEET".into());
+                fragment.shader_defs.push(ShaderDefVal::UInt(
+                    "FALL_LAYER".into(),
+                    u32::from(key.fall - 1),
+                ));
+            }
+            if key.fall_feet {
+                fragment.shader_defs.push("FALL_FEET".into());
+            }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());
             }
@@ -4300,7 +4411,7 @@ impl Material for OdysseyMaterial {
             fragment
                 .shader_defs
                 .retain(|def| match shader_def_name(def) {
-                    "VIEW_TRANSMISSION_TEXTURE" => key.water,
+                    "VIEW_TRANSMISSION_TEXTURE" => key.water || key.fall != 0,
                     "SCREEN_SPACE_AMBIENT_OCCLUSION" => occluded,
                     "NORMAL_PREPASS" => ao_debug_normals,
                     _ => true,

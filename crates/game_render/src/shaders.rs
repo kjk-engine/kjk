@@ -120,13 +120,15 @@ pub const RAIN_RUNOFF: SystemShader = system_shader!(checked_by_build_script
     "rain_runoff.wesl",
     clamped = ["lights.lights[", "runoff.cones[", "points["]
 );
+pub const GPU_PARTICLES: SystemShader =
+    system_shader!(checked_by_build_script "gpu_particles.wesl");
 pub const RAIN_SPLASHES: SystemShader = system_shader!(checked_by_build_script
     "rain_splashes.wesl",
     clamped = ["splashes[", "extra[", "params.zones["]
 );
 
 /// The hub's shaders but the main shader's modules.
-const OWN: [SystemShader; 26] = [
+const OWN: [SystemShader; 27] = [
     ODYSSEY,
     ODYSSEY_PREPASS,
     LIGHTING,
@@ -153,6 +155,7 @@ const OWN: [SystemShader; 26] = [
     RAIN_FALL,
     RAIN_RUNOFF,
     RAIN_SPLASHES,
+    GPU_PARTICLES,
 ];
 
 /// Every shader of the hub: its own, then the main shader's modules.
