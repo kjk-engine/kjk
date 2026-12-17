@@ -72,6 +72,10 @@ pub fn gpu_liquid(
         .flat_map(|b| b.textures.iter())
         .any(|t| files.texture(t).is_some_and(|e| e.paint_depth.is_some()));
     packed.look.z = if painted { 1.0 } else { 0.0 };
+    if let Some(c) = liquid.sky_colour {
+        packed.sky = srgb(c).extend(1.0);
+        packed.look.w = 1.0;
+    }
     if let Some(sky) = sky {
         packed.sky = sky.extend(1.0);
     }

@@ -94,8 +94,9 @@ pub struct GpuLiquid {
     pub crest: Vec4,
     /// `x` the share of the cube map the surface reflects even seen from
     /// straight above, `y` how bright the sun's glints are, `z` 1 when the
-    /// liquid is a painted sea, whose field holds the paint as its colour;
-    /// `w` unused.
+    /// liquid is a painted sea, whose field holds the paint as its colour,
+    /// `w` 1 when the liquid names its sky's colour, which it reflects in
+    /// place of its cube map.
     pub look: Vec4,
     /// `rgb` the mean colour of the liquid's cube map in the directions a
     /// surface reflects, for its meshes that have no cube map; `a` 1 when

@@ -202,6 +202,10 @@ pub struct Liquid {
     /// How bright the sun's glints on the waves are, as a factor: 1 for a
     /// clear sky, less under haze or cloud.
     pub glints: f32,
+    /// The colour of the sky the water reflects, in sRGB from 0 to 1, in
+    /// place of its cube map, for a lake whose cube map is darker than the
+    /// sky the original shows over it, as Telos's is.
+    pub sky_colour: Option<[f32; 3]>,
     /// The colour thin water sends back, in sRGB from 0 to 1, such as
     /// Lehon's milky turquoise. None keeps the deep colour at every depth.
     pub shallow_colour: Option<[f32; 3]>,
@@ -231,6 +235,7 @@ impl Default for Liquid {
             caustics: 0.1,
             mirror: 0.0,
             glints: 1.0,
+            sky_colour: None,
             shallow_colour: None,
             shallow_m: 2.0,
             preset: None,
