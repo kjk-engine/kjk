@@ -612,3 +612,164 @@ fn zero_share_legs_skirt_piece_is_pruned() {
         "a piece whose vertices all quantize to zero hang share must be pruned"
     );
 }
+
+#[test]
+fn cloth_and_strands_ignore_floor_above_pelvis_during_drop() {
+    approved_tests::init_stage_plugins();
+    // Build a humanoid with a robe skirt hanging from pelvis-child robe bones.
+    let (mut ir, ids) = base_humanoid();
+    let robe_l1 = add_node(&mut ir, "robe_l1_g", Some(ids.pelvis), [-0.22, 0.0, 0.90]);
+    let robe_l2 = add_node(&mut ir, "robe_l2_g", Some(robe_l1), [-0.24, 0.0, 0.50]);
+    let robe_r1 = add_node(&mut ir, "robe_r1_g", Some(ids.pelvis), [0.22, 0.0, 0.90]);
+    let robe_r2 = add_node(&mut ir, "robe_r2_g", Some(robe_r1), [0.24, 0.0, 0.50]);
+    let (pos, idx) = cylinder_strip(0.32, 1.02, 0.25, 6, 12, false);
+    let joints = vec![ids.pelvis, robe_l1, robe_l2, robe_r1, robe_r2];
+    let mut v_j = Vec::with_capacity(pos.len());
+    let mut v_w = Vec::with_capacity(pos.len());
+    for &p in &pos {
+        let slot = if p[2] > 0.95 {
+            0
+        } else if p[0] < 0.0 {
+            if p[2] > 0.60 { 1 } else { 2 }
+        } else if p[2] > 0.60 {
+            3
+        } else {
+            4
+        };
+        v_j.push([slot, 0, 0, 0]);
+        v_w.push([1.0, 0.0, 0.0, 0.0]);
+    }
+    ir.meshes
+        .push(skinned_mesh(&ir, ids.mesh_node, joints, pos, idx, v_j, v_w));
+
+    let model = Model::new(&ir, None, &[], None).expect("robe skirt builds a cloth model");
+    let mut wearing = loose_wear::wearing::Wearing::new(&model);
+    assert!(wearing.cloth.is_some(), "expected cloth sheet solver");
+
+    let rest_locals: Vec<loose::Frame> = ir
+        .nodes
+        .iter()
+        .map(|n| {
+            loose::Frame::new(
+                glam::Vec3::from_array(n.translation),
+                glam::Quat::from_xyzw(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]),
+            )
+        })
+        .collect();
+
+    // Stand on a high ledge at z = 120.0.
+    let mut locals = rest_locals.clone();
+    wearing.step_locals(
+        None,
+        (
+            loose::Frame::new(glam::Vec3::new(0.0, 0.0, 120.0), glam::Quat::IDENTITY),
+            Some(120.0),
+            0.0,
+        ),
+        &mut locals,
+    );
+
+    // Fall 3.5 m below the ledge while a stale floor height (120.0) is passed.
+    for step in 1..=20 {
+        let z = 120.0 - 3.5 * (step as f32 / 20.0);
+        let mut locals = rest_locals.clone();
+        wearing.step_locals(
+            Some(1.0 / 30.0),
+            (
+                loose::Frame::new(glam::Vec3::new(0.0, 0.0, z), glam::Quat::IDENTITY),
+                Some(120.0),
+                0.0,
+            ),
+            &mut locals,
+        );
+    }
+
+    let cloth = wearing.cloth.as_ref().expect("cloth");
+    let pelvis_z = 116.5 + 1.05;
+    let max_z = cloth
+        .particles()
+        .map(|(p, _)| p.z)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_z < pelvis_z + 1.0,
+        "stale floor above pelvis stretched cloth upward to z={max_z:.3} (pelvis_z={pelvis_z:.3})"
+    );
+}
+
+#[test]
+fn strand_solver_ignores_floor_above_pelvis_during_drop() {
+    approved_tests::init_stage_plugins();
+    let (mut ir, ids) = base_humanoid();
+    attach_chain(
+        &mut ir,
+        ids.torso,
+        &[
+            ("mrobe1_g", [0.0, -0.20, 1.36]),
+            ("mrobe2_g", [0.0, -0.22, 0.85]),
+            ("mrobe3_g", [0.0, -0.24, 0.35]),
+        ],
+    );
+    let model = Model::new(&ir, None, &[], None).expect("cape chain builds a strand solver");
+    let mut wearing = loose_wear::wearing::Wearing::new(&model);
+    let rest_locals: Vec<loose::Frame> = ir
+        .nodes
+        .iter()
+        .map(|n| {
+            loose::Frame::new(
+                glam::Vec3::from_array(n.translation),
+                glam::Quat::from_xyzw(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]),
+            )
+        })
+        .collect();
+
+    let mut locals = rest_locals.clone();
+    wearing.step_locals(
+        None,
+        (
+            loose::Frame::new(glam::Vec3::new(0.0, 0.0, 120.0), glam::Quat::IDENTITY),
+            Some(120.0),
+            0.0,
+        ),
+        &mut locals,
+    );
+
+    for step in 1..=20 {
+        let z = 120.0 - 3.5 * (step as f32 / 20.0);
+        let mut locals = rest_locals.clone();
+        wearing.step_locals(
+            Some(1.0 / 30.0),
+            (
+                loose::Frame::new(glam::Vec3::new(0.0, 0.0, z), glam::Quat::IDENTITY),
+                Some(120.0),
+                0.0,
+            ),
+            &mut locals,
+        );
+    }
+
+    if let Some(solver) = wearing.solver.as_ref() {
+        let view = solver.view();
+        let pelvis_z = view.anchor.translation.z;
+        let max_z = view
+            .positions
+            .iter()
+            .map(|&p| view.anchor.point(p).z)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_z < pelvis_z + 1.5,
+            "stale floor above pelvis stretched cape strand upward to z={max_z:.3} (pelvis_z={pelvis_z:.3})"
+        );
+    } else if let Some(cloth) = wearing.cloth.as_ref() {
+        let pelvis_z = 116.5 + 1.05;
+        let max_z = cloth
+            .particles()
+            .map(|(p, _)| p.z)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_z < pelvis_z + 1.5,
+            "stale floor above pelvis stretched cape cloth upward to z={max_z:.3} (pelvis_z={pelvis_z:.3})"
+        );
+    } else {
+        panic!("expected either strand or cloth solver for cape chain");
+    }
+}

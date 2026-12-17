@@ -2217,10 +2217,12 @@ impl Cloth {
                 self.capsules_tmp.extend_from_slice(capsules);
                 std::mem::swap(&mut self.capsules_now, &mut self.capsules_tmp);
                 self.turn_capsules();
-                let floor = floor.map(|height| {
-                    let up = anchor.rotation.inverse() * Vec3::Z;
-                    (up, height - anchor.translation.z)
-                });
+                let floor = floor
+                    .filter(|&height| height <= anchor.translation.z)
+                    .map(|height| {
+                        let up = anchor.rotation.inverse() * Vec3::Z;
+                        (up, height - anchor.translation.z)
+                    });
                 self.collide(floor, true);
                 std::mem::swap(&mut self.targets_now, &mut self.targets);
                 std::mem::swap(&mut self.capsules_now, &mut self.capsules_tmp);
@@ -2336,10 +2338,12 @@ impl Cloth {
     ) {
         let anchor_from = blend(before.anchor, anchor, from);
         let anchor_to = blend(before.anchor, anchor, to);
-        let floor = floor.map(|height| {
-            let up = anchor_to.rotation.inverse() * Vec3::Z;
-            (up, height - anchor_to.translation.z)
-        });
+        let floor = floor
+            .filter(|&height| height <= anchor_to.translation.z)
+            .map(|height| {
+                let up = anchor_to.rotation.inverse() * Vec3::Z;
+                (up, height - anchor_to.translation.z)
+            });
         let delta = anchor_to.inverse().then(anchor_from);
         let felt = limited(delta, &self.settings);
         let inertia = self.fabric.inertia;

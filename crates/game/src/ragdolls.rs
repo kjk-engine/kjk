@@ -1694,6 +1694,13 @@ impl Ragdolls {
         StrikeCut::Immediate(pending, ahead)
     }
 
+    /// The world position of an active ragdoll's pelvis (primary island root),
+    /// or `None` when `id` has no ragdoll.
+    pub fn pelvis(&self, id: SimId) -> Option<Vec3> {
+        let fall = self.falls.get(&id)?;
+        self.world.island_roots(fall.id).into_iter().next()
+    }
+
     /// Places all fallen bodies (both original `-`-side nodes and `+`-side
     /// sibling nodes) as their ragdolls lie.
     pub fn draw<'a>(

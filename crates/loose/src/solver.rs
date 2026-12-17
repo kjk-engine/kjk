@@ -1095,10 +1095,12 @@ impl Solver {
         if tracing {
             self.record.after_bones(&self.positions);
         }
-        let floor = floor.map(|height| {
-            let up = anchor.rotation.inverse() * Vec3::Z;
-            (up, height - anchor.translation.z)
-        });
+        let floor = floor
+            .filter(|&height| height <= anchor.translation.z)
+            .map(|height| {
+                let up = anchor.rotation.inverse() * Vec3::Z;
+                (up, height - anchor.translation.z)
+            });
         for index in 0..self.shape.points.len() {
             if self.shape.points[index].weight == 0.0 {
                 continue;
