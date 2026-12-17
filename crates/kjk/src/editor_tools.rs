@@ -159,6 +159,11 @@ pub(crate) struct DetailBakeArgs {
     /// lightmaps (0.0 leaves areas dark where 3-bounce GI reaches zero)
     #[arg(long, default_value_t = 0.0)]
     pub(crate) ambient_floor: f32,
+    /// With --sun, the sky's brightness at the horizon over its
+    /// brightness straight up (1 when left out, one brightness; 0.33 is
+    /// the standard overcast sky; over 1 the low sky is the brightest)
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) sky_horizon: f32,
     /// Bake nothing. Print the fingerprint of each of the module's
     /// areas in the game files as they are now: the format, and the
     /// digests of the rooms and of the placeables. The game compares it
@@ -203,6 +208,7 @@ pub(crate) fn detail_bake(
         placeables,
         placeable_light,
         ambient_floor,
+        sky_horizon,
         fingerprint,
         stamp,
         out,
@@ -241,6 +247,7 @@ pub(crate) fn detail_bake(
                 sky: three(6),
                 second: (v.len() == 15).then(|| (three(9).normalize_or_zero(), three(12))),
                 width,
+                horizon: sky_horizon,
             })
         }
         Some(_) => {

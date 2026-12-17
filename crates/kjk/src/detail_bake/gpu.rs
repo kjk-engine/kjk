@@ -249,9 +249,26 @@ pub(crate) struct Sun {
     /// scattered at the edge?", "shadow here looks blocky like a staircase"
     /// and "why is no shadow cast from that tower?".
     pub width: Option<f32>,
+    /// The sky's brightness at the horizon over its brightness straight up.
+    /// Between the two it changes with the sine of the height over the
+    /// horizon. 1 is a sky of one brightness, the same as before. 1/3 is
+    /// the standard overcast sky of the CIE, three times as bright
+    /// straight up as at the horizon. Over 1, the low sky that shows
+    /// through a canyon's openings is the brightest. `sky` stays what a
+    /// level surface under the whole sky sees, whatever the shape.
+    pub horizon: f32,
 }
 
 impl Sun {
+    /// `Params::sky` in the shader: the horizon's share, and what a level
+    /// surface under the whole sky sees of it. Its rays come about the
+    /// normal by the cosine, so it sees the mean of `h + (1 - h) z` with z
+    /// weighted by `2 z`: `h + (1 - h) 2/3`.
+    fn sky_shape(&self) -> [f32; 4] {
+        let h = self.horizon;
+        [h, h + (1.0 - h) * 2.0 / 3.0, 0.0, 0.0]
+    }
+
     /// The light that falls on a level surface under the open sky, linear.
     fn on_level_ground(&self) -> Vec3 {
         let second = self
@@ -477,6 +494,8 @@ struct Passes<'g> {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     params: wgpu::Buffer,
+    /// The sky's shape, for `Params::sky` (`Sky::shape`).
+    sky: [f32; 4],
     field_a: wgpu::Buffer,
     field_b: wgpu::Buffer,
     tri_light: wgpu::Buffer,
@@ -547,6 +566,7 @@ impl Passes<'_> {
             params.extend(0.0f32.to_le_bytes());
             params.extend(LIFT.to_le_bytes());
             params.extend(four(toward, width).iter().flat_map(|value| value.to_le_bytes()));
+            params.extend(self.sky.iter().flat_map(|value| value.to_le_bytes()));
             self.gpu.queue.write_buffer(&self.params, 0, &params);
             let mut encoder = self
                 .gpu
@@ -991,7 +1011,7 @@ pub(super) fn bake_lights(
     let cell_light_buffer = gpu.storage("detail_bake_cell_lights", &word_bytes(&cell_lights));
     let params = gpu.buffer(
         "detail_bake_params",
-        &[0u8; 48],
+        &[0u8; 64],
         wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     );
     let wall_buffer = gpu.storage("detail_bake_wall_dirs", &float_bytes(&wall_dirs));
@@ -1101,6 +1121,7 @@ pub(super) fn bake_lights(
         pipeline,
         group,
         params,
+        sky: options.sun.map_or([1.0, 1.0, 0.0, 0.0], |sun| sun.sky_shape()),
         field_a,
         field_b,
         tri_light,

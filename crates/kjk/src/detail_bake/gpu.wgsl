@@ -46,6 +46,11 @@ struct Params {
     // The way to the sun, for `MODE_SKY`. `w` is half the sun's width where
     // the area gives one, and 0 for `SUN_WIDTH`.
     sun: vec4<f32>,
+    // The sky's shape, for `MODE_SKY` (`Sky` in `gpu.rs`): x its brightness
+    // at the horizon over its brightness straight up, y what a level
+    // surface under the whole sky sees of that shape, which the light is
+    // divided by. A sky of one brightness has 1 and 1.
+    sky: vec4<f32>,
 }
 
 @group(0) @binding(0) var scene: acceleration_structure;
@@ -395,7 +400,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let sky_up = cross(normal, sky_side);
             let sky_across = u32(round(sqrt(f32(params.rays))));
             let sky_shift = vec2<f32>(random(&seed), random(&seed));
-            var free = 0u;
+            var free = 0.0;
             for (var k = 0u; k < params.rays; k++) {
                 let u1 = fract((f32(k / sky_across) + 0.5) / f32(sky_across) + sky_shift.x);
                 let u2 = fract((f32(k % sky_across) + 0.5) / f32(sky_across) + sky_shift.y);
@@ -404,11 +409,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let d = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(1.0 - u1));
                 let direction = sky_side * d.x + sky_up * d.y + normal * d.z;
                 if direction.z > 0.0 && !hit_any(at, direction, SKY_REACH, BLOCKERS) {
-                    free += 1u;
-                    sky_dir += direction;
+                    let shine = mix(params.sky.x, 1.0, direction.z) / params.sky.y;
+                    free += shine;
+                    sky_dir += direction * shine;
                 }
             }
-            sky = f32(free) / f32(params.rays);
+            sky = free / f32(params.rays);
             sky_dir = sky_dir / f32(params.rays);
         }
         results[4u * index] = vec4<f32>(sun, sky, 0.0, 0.0);
