@@ -12,8 +12,8 @@ use asset_odyssey::texture::{Encoding, TextureIr};
 use glam::{Vec2, Vec3, Vec4};
 use kjk_game::flora::{Flora, NONE, Place};
 use kjk_game::grass_blades::{
-    FIELD_REACH_M, Fields, SegmentGrid, ShapeVertex, find_fronds, indexed_corners,
-    plant_measures, relief, track_field,
+    FIELD_REACH_M, Fields, SegmentGrid, ShapeVertex, find_fronds, indexed_corners, plant_measures,
+    relief, track_field,
 };
 
 #[test]

@@ -207,7 +207,8 @@ fn the_wind_table_is_read_and_kept_in_range() {
 /// that stand taller than it hide the soil at a tuft
 /// (`flora::Place::covered`). A plant of
 /// the layer with `keep = "1 - covered"` stays on every tuft where the soil
-/// shows and on none where it is hidden. The layer's other plant, which has
+/// shows, on none where it is hidden, and on about half where it is half
+/// hidden. The layer's other plant, which has
 /// no `keep`, grows on exactly the same tufts either way. A layer whose rules
 /// read `covered` only through one of its values is marked, and the layers
 /// that do not read it are not. A kind hides the soil about its point as
@@ -231,7 +232,13 @@ grow = [
   { kind = "fern", when = "0.3" },
 ]
 "#;
-    let f = Flora::parse(Path::new("/r"), PathBuf::from("/r/flora/x.toml"), &text, 1.0).unwrap();
+    let f = Flora::parse(
+        Path::new("/r"),
+        PathBuf::from("/r/flora/x.toml"),
+        &text,
+        1.0,
+    )
+    .unwrap();
     let litter = &f.layers[2];
     assert!(litter.reads_covered);
     assert!(!f.layers[0].reads_covered && !f.layers[1].reads_covered);
@@ -250,8 +257,24 @@ grow = [
         ferns_moved += usize::from((a == fern) != (b == fern));
         assert!(a == trampled || a == fern);
     }
-    assert!(shown > 250 && ferns > 50, "{shown} pieces and {ferns} ferns");
+    assert!(
+        shown > 250 && ferns > 50,
+        "{shown} pieces and {ferns} ferns"
+    );
     assert_eq!((hidden, ferns_moved), (0, 0));
+    // Half hidden, about half the pieces stay: the chance does not follow
+    // the dice that chose the piece.
+    let mut half = 0;
+    for i in 0..400 {
+        let mut p = place(12.0, 0.5, i);
+        p.covered = 0.5;
+        half += usize::from(litter.choose(&p) == trampled);
+    }
+    let share = half as f32 / shown as f32;
+    assert!(
+        (0.4..0.6).contains(&share),
+        "{half} of {shown} pieces stay half hidden"
+    );
     assert!((f.covers(fern, 1.5) - 1.2).abs() < 1e-5);
     assert_eq!(f.covers(trampled, 1.0), 0.0);
 }

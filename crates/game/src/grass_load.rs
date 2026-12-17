@@ -372,7 +372,11 @@ impl Cover {
                 let reach = flora.covers(kinds[i], tuft.size);
                 widest = widest.max(reach);
                 let at = Vec2::new(tuft.position[0], tuft.position[1]);
-                cover.cells.entry(Cover::cell(at)).or_default().push((at, reach));
+                cover
+                    .cells
+                    .entry(Cover::cell(at))
+                    .or_default()
+                    .push((at, reach));
             }
         }
         cover.reach = (widest / COVER_CELL_M).ceil() as i32;
@@ -536,7 +540,11 @@ fn choose_plants(
         .enumerate()
         .map(|(patch, p)| {
             let blades = p.blades.as_ref()?;
-            Some((0..blades.tufts.len()).map(|i| choose_one(patch, i, 0.0)).collect())
+            Some(
+                (0..blades.tufts.len())
+                    .map(|i| choose_one(patch, i, 0.0))
+                    .collect(),
+            )
         })
         .collect();
     // A layer whose rules read `covered` is chosen again once the plants of

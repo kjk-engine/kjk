@@ -45,10 +45,10 @@ use bevy::ecs::query::ROQueryItem;
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::SRes;
 use bevy::pbr::{
-    LightEntity, MainPassAlphaMaskDrawFunction, MeshMaterial3d, PreparedMaterial,
-    PrepassAlphaMaskDrawFunction, SetMaterialBindGroup, SetMeshBindGroup, SetMeshViewBindGroup,
-    SetMeshViewBindingArrayBindGroup, SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup,
-    ExtractedDirectionalLight, Shadow, ShadowsDrawFunction, ViewLightEntities,
+    ExtractedDirectionalLight, LightEntity, MainPassAlphaMaskDrawFunction, MeshMaterial3d,
+    PreparedMaterial, PrepassAlphaMaskDrawFunction, SetMaterialBindGroup, SetMeshBindGroup,
+    SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, SetPrepassViewBindGroup,
+    SetPrepassViewEmptyBindGroup, Shadow, ShadowsDrawFunction, ViewLightEntities,
 };
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -894,7 +894,14 @@ fn prepare(
                 .eye
                 .unwrap_or_else(|| view.world_from_view.translation());
             let mut bytes = Vec::with_capacity(VIEW_BYTES);
-            view_bytes(frustum, eye, true, band, gpu.fall.max(SHADOW_DROP_M), &mut bytes);
+            view_bytes(
+                frustum,
+                eye,
+                true,
+                band,
+                gpu.fall.max(SHADOW_DROP_M),
+                &mut bytes,
+            );
             placed.push((cascade, bytes, "cascade"));
         }
     }
@@ -981,8 +988,14 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
         .patches
         .iter()
         .flat_map(|(_, block)| block.plants.iter().map(|plant| plant[2]))
-        .fold((f32::MAX, f32::MIN), |(low, high), z| (low.min(z), high.max(z)));
-    let (lowest, highest) = if lowest <= highest { (lowest, highest) } else { (0.0, 0.0) };
+        .fold((f32::MAX, f32::MIN), |(low, high), z| {
+            (low.min(z), high.max(z))
+        });
+    let (lowest, highest) = if lowest <= highest {
+        (lowest, highest)
+    } else {
+        (0.0, 0.0)
+    };
     gpu.fall = highest - lowest + SHADOW_DROP_M;
     for (patch, (entity, block)) in cpu.patches.iter().enumerate() {
         let first_list = gpu.lists.len() as u32;

@@ -865,6 +865,7 @@ struct Varyings {
     @if(MOTION_VECTOR_PREPASS) @location(1) world_position: vec3<f32>,
     @if(MOTION_VECTOR_PREPASS) @location(2) previous_world_position: vec3<f32>,
     @if(GRASS_CONTACT) @location(3) fade: f32,
+    @if(GRASS_SHAPED) @location(4) @interpolate(flat) change: f32,
 }
 } @else {
 struct Varyings {
@@ -884,6 +885,7 @@ struct Varyings {
     @if(GRASS_SHAPED) @location(12) floor: vec4<f32>,
     @if(GRASS_SHAPED) @location(13) rounded: vec3<f32>,
     @if(GRASS_SHAPED) @location(14) @interpolate(flat) light_way: vec3<f32>,
+    @if(GRASS_SHAPED) @location(15) @interpolate(flat) change: f32,
 }
 }
 
@@ -1164,39 +1166,52 @@ fn lie_change(vertex: Vertex, base: vec3<f32>) -> f32 {
 }
 
 /// The fade `fade` of a plant at `base` with its change to its far card
-/// (`lie_change`): the piece's fade times its share, or, for a far card in
-/// the band, the card's share as a negative number (`kept`). The band is
-/// taken to end before its layer starts to fade.
+/// (`lie_change`): a piece keeps its share of it. A far card keeps its
+/// fade, and takes its share from `card_change`.
 fn with_lie_change(fade: f32, vertex: Vertex, base: vec3<f32>) -> f32 {
     let change = lie_change(vertex, base);
-    if change < 0.0 {
+    if change < 0.0 || vertex.far_card != 0u {
         return fade;
     }
-    if vertex.far_card == 0u {
-        return fade * (1.0 - change);
+    return fade * (1.0 - change);
+}
+
+/// A far card's share of its change in its band (`lie_change`), or -1
+/// outside the band and for everything that is not a far card (`kept`).
+fn card_change(vertex: Vertex, base: vec3<f32>) -> f32 {
+    let change = lie_change(vertex, base);
+    if vertex.far_card == 0u || change < 0.0 || change >= 1.0 {
+        return -1.0;
     }
-    if change < 1.0 {
-        return -max(change, 1e-4);
-    }
-    return fade;
+    return change;
 }
 
 /// Whether the Ultra path keeps the texel of alpha `alpha` at `pixel`: past
 /// the alpha test, and by a dither of this frame's (`clock.w`) below
-/// `alpha` times the cluster's `fade`. A negative `fade` is a far card's
-/// share in its band (`with_lie_change`): the card keeps the pixels whose
-/// dither is at least 1 less that share, the ones its piece leaves.
-fn kept(alpha: f32, fade: f32, pixel: vec2<f32>) -> bool {
+/// `alpha` times the cluster's `fade`. A far card in its band (`change`
+/// from 0 to 1, `card_change`) keeps only the pixels whose dither is at
+/// least `fade` times 1 less its change: the ones its piece leaves, as the
+/// piece keeps those below its fade times 1 less the change
+/// (`with_lie_change`).
+fn kept(alpha: f32, fade: f32, change: f32, pixel: vec2<f32>) -> bool {
 @if(GRASS_SHADOW) {
     // The sun's shadow takes no dither, so it does not flicker.
-    return alpha > ALPHA_TEST && abs(fade) > 0.5;
+    return alpha > ALPHA_TEST && fade > 0.5 && (change < 0.0 || change >= 0.5);
 }
     let shifted = pixel + vec2<f32>(5.588238 * clock_list.now.w);
     let dither = fract(52.9829189 * fract(dot(shifted, vec2<f32>(0.06711056, 0.00583715))));
-    if fade < 0.0 {
-        return alpha > ALPHA_TEST && dither >= 1.0 + fade;
-    }
-    return alpha > ALPHA_TEST && alpha * fade > dither;
+    let card = change < 0.0 || dither >= fade * (1.0 - change);
+    return alpha > ALPHA_TEST && alpha * fade > dither && card;
+}
+
+/// The far card's change of the texel `in` (`card_change`), -1 for every
+/// other plant and for KOTOR's own grass.
+fn change_in(in: Varyings) -> f32 {
+    var change = -1.0;
+@if(GRASS_SHAPED) {
+    change = in.change;
+}
+    return change;
 }
 
 @if(PREPASS_PIPELINE) {
@@ -1222,6 +1237,9 @@ fn vertex(attributes: Attributes) -> Varyings {
 }
     out.fade = with_lie_change(out.fade, vertex, base);
 }
+@if(GRASS_SHAPED) {
+    out.change = card_change(vertex, base);
+}
 @if(MOTION_VECTOR_PREPASS) {
     out.world_position = world;
     // The last frame's: its transform, its eye (the inverse of its rigid
@@ -1245,7 +1263,7 @@ fn vertex(attributes: Attributes) -> Varyings {
 fn covered(in: Varyings) -> bool {
     let alpha = art_at(in.uv).a;
 @if(GRASS_CONTACT) {
-    return kept(alpha, in.fade, in.position.xy);
+    return kept(alpha, in.fade, change_in(in), in.position.xy);
 } @else {
     return alpha > ALPHA_TEST;
 }
@@ -1313,6 +1331,7 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.floor = vertex.floor;
     out.rounded = (world_from_local * vec4<f32>(vertex.rounded, 0.0)).xyz;
     out.light_way = vertex.light_way;
+    out.change = card_change(vertex, base);
 }
 @if(GRASS_CONTACT) {
     out.sway = vertex.sway;
@@ -1741,7 +1760,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // lightmap takes none.
     let texel = art_at(in.uv);
 @if(GRASS_CONTACT) {
-    if !kept(texel.a, in.fade, in.position.xy) {
+    if !kept(texel.a, in.fade, change_in(in), in.position.xy) {
         discard;
     }
 } @else {
@@ -1989,7 +2008,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 @if(GRASS_CONTACT) {
     return vec4<f32>(colour, 1.0);
 } @else {
-    return vec4<f32>(colour, texel.a * select(in.fade, 1.0, in.fade < 0.0));
+    return vec4<f32>(colour, texel.a * in.fade);
 }
 }
 

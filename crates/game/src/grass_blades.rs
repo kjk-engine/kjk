@@ -1052,6 +1052,10 @@ pub const LIE_FLAT_BAND_M: f32 = 1.0;
 const TOP_VIEW_TEXELS: usize = 128;
 /// Each texel of a top view is the mean of this many samples a side.
 const TOP_VIEW_SAMPLES: usize = 3;
+/// Rows between a piece's picture and its top views, which repeat the
+/// picture's top row, so the picture's smaller mips do not read the top
+/// views.
+const TOP_VIEW_GUTTER: usize = 32;
 
 /// The far cards of the pieces `templates` that lie on the ground, and the
 /// picture `art` with their top views added. Each piece is drawn from
@@ -1061,17 +1065,27 @@ const TOP_VIEW_SAMPLES: usize = 3;
 /// piece's own uv moves to where `art`'s texels now lie. Each piece then
 /// starts with `KEPT_CORNERS` corners: two triangles over its box seen
 /// from above, at its highest point, showing its square. The new picture
-/// clamps its uv at its edges, so a uv just outside `art` reads `art`'s
-/// edge, not a top view.
-fn top_views(templates: Vec<Vec<ShapeVertex>>, art: &TextureIr) -> (Vec<Vec<ShapeVertex>>, TextureIr) {
-    let Some(rgba) = rgba_of(art) else {
-        return (templates, art.clone());
-    };
+/// clamps its uv at its edges, so a uv just below `art` reads its bottom
+/// row; `TOP_VIEW_GUTTER` rows above `art` repeat its top row. `None` for
+/// a picture narrower than a square, or one that cannot be read.
+fn top_views(
+    templates: &[Vec<ShapeVertex>],
+    art: &TextureIr,
+) -> Option<(Vec<Vec<ShapeVertex>>, TextureIr)> {
+    let rgba = rgba_of(art)?;
     let (w, h) = (art.width as usize, art.height as usize);
-    let per_row = (w / TOP_VIEW_TEXELS).max(1);
+    if w < TOP_VIEW_TEXELS || h == 0 || rgba.len() < w * h * 4 {
+        return None;
+    }
+    let per_row = w / TOP_VIEW_TEXELS;
     let rows = templates.len().div_ceil(per_row).max(1);
-    let total = h + rows * TOP_VIEW_TEXELS;
-    let mut out = rgba.clone();
+    let first = h + TOP_VIEW_GUTTER;
+    let total = first + rows * TOP_VIEW_TEXELS;
+    let mut out = rgba[..w * h * 4].to_vec();
+    let top_row = rgba[(h - 1) * w * 4..h * w * 4].to_vec();
+    for _ in 0..TOP_VIEW_GUTTER {
+        out.extend_from_slice(&top_row);
+    }
     out.resize(w * total * 4, 0);
     // The picture at `uv`, the nearest texel, rows in stored order (v up).
     let at = |uv: Vec2| -> [f32; 4] {
@@ -1087,17 +1101,20 @@ fn top_views(templates: Vec<Vec<ShapeVertex>>, art: &TextureIr) -> (Vec<Vec<Shap
     };
     let squeeze = h as f32 / total as f32;
     let mut cards = Vec::with_capacity(templates.len());
-    for (n, template) in templates.into_iter().enumerate() {
+    for (n, template) in templates.iter().enumerate() {
         let (mut low, mut high) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         let mut top = 0.0f32;
-        for v in &template {
+        for v in template {
             low = low.min(v.place.truncate());
             high = high.max(v.place.truncate());
             top = top.max(v.place.z);
         }
         let size = (high - low).max(Vec2::splat(1e-4));
         // The square's first texel in the new picture.
-        let (cx, cy) = ((n % per_row) * TOP_VIEW_TEXELS, h + (n / per_row) * TOP_VIEW_TEXELS);
+        let (cx, cy) = (
+            (n % per_row) * TOP_VIEW_TEXELS,
+            first + (n / per_row) * TOP_VIEW_TEXELS,
+        );
         let side = TOP_VIEW_TEXELS as f32;
         // Each texel's colour sums and the height of what covers each sample.
         let samples = TOP_VIEW_TEXELS * TOP_VIEW_SAMPLES;
@@ -1168,7 +1185,11 @@ fn top_views(templates: Vec<Vec<ShapeVertex>>, art: &TextureIr) -> (Vec<Vec<Shap
                     }
                 }
                 let n_samples = (TOP_VIEW_SAMPLES * TOP_VIEW_SAMPLES) as f32;
-                let rgb = if cover > 0.0 { sum.map(|c| c / cover) } else { mean };
+                let rgb = if cover > 0.0 {
+                    sum.map(|c| c / cover)
+                } else {
+                    mean
+                };
                 let o = ((cy + ty) * w + cx + tx) * 4;
                 out[o] = rgb[0] as u8;
                 out[o + 1] = rgb[1] as u8;
@@ -1203,7 +1224,8 @@ fn top_views(templates: Vec<Vec<ShapeVertex>>, art: &TextureIr) -> (Vec<Vec<Shap
             corner(Vec2::new(0.0, 1.0)),
         );
         let mut card = vec![a, b, c, a, c, d];
-        card.extend(template.into_iter().map(|mut v| {
+        card.extend(template.iter().map(|v| {
+            let mut v = *v;
             v.uv.y *= squeeze;
             v
         }));
@@ -1217,7 +1239,7 @@ fn top_views(templates: Vec<Vec<ShapeVertex>>, art: &TextureIr) -> (Vec<Vec<Shap
         ..art.clone()
     };
     picture.facts.clamp = true;
-    (cards, picture)
+    Some((cards, picture))
 }
 
 /// A part of a plant whose lowest point stands higher than this share of
@@ -1860,12 +1882,11 @@ impl Shapes {
                     // A piece that lies on the ground has a far card, its
                     // top view, drawn in its place from its layer's
                     // `flat_from_m` on.
-                    let (templates, own_art, carded) = if *lie {
-                        let (templates, art) = top_views(templates, &own_art);
-                        (templates, art, true)
-                    } else {
-                        (templates, own_art, false)
-                    };
+                    let (templates, own_art, carded) =
+                        match (*lie).then(|| top_views(&templates, &own_art)) {
+                            Some(Some((templates, art))) => (templates, art, true),
+                            _ => (templates, own_art, false),
+                        };
                     // A piece that lies on the ground keeps its own colour
                     // and takes the floor's (`floor`), not the grass's.
                     let colour = if *lie {
@@ -2197,7 +2218,11 @@ impl Shapes {
         let flat = (k.flags & KIND_FLAT_FAR) != 0
             && ((k.flags & KIND_MESH) == 0 || lies)
             && k.flat_m > 0.0;
-        let flat_end = if lies { k.flat_m + LIE_FLAT_BAND_M } else { k.flat_m };
+        let flat_end = if lies {
+            k.flat_m + LIE_FLAT_BAND_M
+        } else {
+            k.flat_m
+        };
         let fronds = (k.flags & KIND_FRONDS) != 0;
         let sway = k.sway;
         KindCull {
@@ -2331,11 +2356,10 @@ impl Shapes {
             let number = numbers
                 .and_then(|n| n.get(index).copied())
                 .unwrap_or(index as u32);
-            let pick = (x.to_bits()
-                ^ y.to_bits().rotate_left(11)
-                ^ number.wrapping_mul(0x9e37_79b9))
-            .wrapping_mul(0x85eb_ca6b)
-                >> 7;
+            let pick =
+                (x.to_bits() ^ y.to_bits().rotate_left(11) ^ number.wrapping_mul(0x9e37_79b9))
+                    .wrapping_mul(0x85eb_ca6b)
+                    >> 7;
             let kind = only
                 .or_else(|| kinds.and_then(|k| k.get(index).copied()))
                 .unwrap_or(tuft.variant);

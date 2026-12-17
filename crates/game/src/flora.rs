@@ -41,7 +41,6 @@ pub const NONE: u8 = 255;
 /// measures (`Place::covered`).
 const COVERED: usize = MEASURES.len();
 
-
 /// How high a layer's plants stand. It sets the colour of the layer in the
 /// map pictures (`grass.wesl`'s flat colours) and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -793,7 +792,8 @@ impl Flora {
                         g.keep
                             .as_deref()
                             .map(|k| {
-                                Expr::parse(k, &names).map_err(|e| format!("layer `{}`: {e}", l.name))
+                                Expr::parse(k, &names)
+                                    .map_err(|e| format!("layer `{}`: {e}", l.name))
                             })
                             .transpose()
                     })
@@ -1005,6 +1005,21 @@ pub fn point_dice(p: [f32; 3], salt: u32) -> f32 {
     (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
+/// A number from 0 to 1 that stays with the point `p`, for a plant's
+/// `keep`. It is mixed fully, so it does not follow `point_dice`'s numbers,
+/// which choose the plant.
+fn keep_dice(p: [f32; 3]) -> f32 {
+    let mut h = p[0].to_bits().wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995;
+    h ^= p[1].to_bits().rotate_left(16).wrapping_mul(0x85eb_ca6b);
+    // MurmurHash3's finaliser.
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2_ae35);
+    h ^= h >> 16;
+    (h >> 8) as f32 / (1u32 << 24) as f32
+}
+
 impl Layer {
     /// The plants the layer grows (indices of `Flora::kinds`), each once,
     /// in the file's order.
@@ -1030,7 +1045,7 @@ impl Layer {
             return NONE;
         };
         if let Some(Some(keep)) = self.keep.get(entry)
-            && point_dice(place.at, 4) >= keep.eval(&slots, at)
+            && keep_dice(place.at) >= keep.eval(&slots, at)
         {
             return NONE;
         }
