@@ -14,7 +14,8 @@
 # the file, so an approved file can be made darker and stay as it was. The result is bake/<label>
 # in the area's folder, and levels-<label>.txt there holds the levels used.
 # A module with a sun in data/lights/bake.toml is baked with it.
-# Its `even`, `fill`, `least`, `most`, `floor` and `sky_horizon` there become detail-bake's flags.
+# Its `even`, `fill`, `least`, `most`, `floor`, `sky_horizon` and `open_sky` there become
+# detail-bake's flags.
 # The bake has the placeables block rays and lights them at their vertices,
 # as the shipped bakes are made. canon/canon.sh bakes every module of a game
 # for the lighting download, with the same flags.
@@ -57,6 +58,8 @@ if entry.get('every_room'):
     flags.append('--every-room')
 if entry.get('backdrop') == 'stored':
     flags.append('--stored-backdrop')
+if entry.get('open_sky'):
+    flags.append('--open-sky')
 for key in ('least', 'most', 'floor', 'sky_horizon'):
     if key in entry:
         flags += ['--' + key.replace('_', '-'), str(entry[key])]
