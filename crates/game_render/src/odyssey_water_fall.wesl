@@ -152,19 +152,29 @@ fn fall_sheet(
     // and up toward the sky, so it catches the light like a body of water
     // and not a flat card.
     n_sheet = normalize(n_sheet + f.across.xyz * side * 0.45 + f.out.xyz * 0.25 + vec3<f32>(0.0, 0.2, 0.0));
+    // The crest: over its first 2.5 m the water bends over the lip as one
+    // smooth, glassy body before it breaks up.
+    let crest = 1.0 - smoothstep(0.0, 2.5, below);
+    n_sheet = normalize(mix(n_sheet, normalize(normal + f.out.xyz * 0.6 + vec3<f32>(0.0, 0.9 * (1.0 - share), 0.0)), crest * 0.7));
 
     // White water: the original texture's streaks, broken by the running
     // pattern, and more aerated the lower the water is.
     let lum = dot(texel.rgb, LUMA);
     let fine = fall_fbm(q * vec2<f32>(2.3, 0.9) + vec2<f32>(5.0, 2.0));
     let aerated = smoothstep(0.45, 0.85, fine) * mix(0.15, 0.6, share);
-    let foam = clamp(smoothstep(0.18, 0.8, lum) * mix(0.7, 1.3, n) + aerated, 0.0, 1.0);
+    let foam = clamp(smoothstep(0.18, 0.8, lum) * mix(0.7, 1.3, n) + aerated, 0.0, 1.0) * (1.0 - crest * 0.3);
 
-    // Torn sides and a soft lip.
+    // Torn sides and a soft lip. The tears are thin strands that run down
+    // with the water, about 0.18 m across and 1.6 m long. The clear core
+    // lies inside the white water, so a torn side ends in white strands.
     let torn = max(falls.sheet.w, 0.01);
-    let tear = fall_fbm(vec2<f32>(across_m / 0.7, label / 2.5) + vec2<f32>(seed + 3.0, 11.0));
-    let edge = 1.0 - abs(side);
-    var shape = smoothstep(0.0, torn, edge + (tear - 0.5) * torn * (0.8 + share));
+    let strand = vec2<f32>(across_m / 0.18, label / 1.6) + vec2<f32>(seed + 3.0, 11.0);
+    let tear = fall_fbm(strand) * 0.65 + fall_fbm(strand * vec2<f32>(2.7, 1.9) + 4.0) * 0.35;
+    var edge = 1.0 - abs(side);
+    if is_core {
+        edge -= torn * 0.9;
+    }
+    var shape = smoothstep(0.0, torn, edge + (tear - 0.5) * torn * (1.6 + share));
     shape *= smoothstep(-0.2, 0.9, below + (tear - 0.5) * 0.8);
     // The sheet ends where it lands.
     shape *= 1.0 - smoothstep(-0.3, 0.4, f.foot.w - p.y);
@@ -185,6 +195,9 @@ fn fall_sheet(
     let sky = decode_22(params.fog_color.rgb) * 0.9 + vec3<f32>(0.02);
     let gloss = falls.body.w;
     var spec = sky * fresnel * gloss * (1.0 - foam * 0.7);
+    // The glassy crest mirrors the storm sky above it.
+    let up_mirror = pow(saturate(reflect(-view_dir, n_sheet).y), 1.5);
+    spec += sky * crest * gloss * (0.25 + 0.75 * fresnel) * up_mirror * 1.6;
     if lights.flash_at.w > 0.0 {
         let to_flash = lights.flash_at.xyz - p;
         let d = length(to_flash);
@@ -273,14 +286,22 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         // Boiling foam, carried outward from the impact: a web of bubbles
         // `cell` metres across with finer bubbles in it, whose cells fill
         // in near the landing line and open into lace further out.
-        let carried = p.xz - way * t * 1.4;
-        let web = foam_web(carried / cell);
+        // The web is warped by a slow noise so its cells stretch, bend and
+        // vary in size, and it gathers in clumps a few cells wide.
+        var carried = p.xz - way * t * 1.4;
+        let warp = vec2<f32>(
+            fall_fbm(carried / (cell * 2.5) + vec2<f32>(t * 0.15, 3.1)),
+            fall_fbm(carried / (cell * 2.5) + vec2<f32>(7.3, -t * 0.12)),
+        ) - 0.5;
+        carried += warp * cell * 3.0;
+        let web = foam_web(carried / (cell * (0.8 + 0.5 * fall_noise(carried / (cell * 6.0)))));
         let fine = foam_web(carried / (cell * 0.3) + vec2<f32>(t * 0.3, -t * 0.2));
         let churn = fall_fbm(carried / (cell * 4.0) + vec2<f32>(t * 0.2, 0.0));
+        let clump = smoothstep(0.3, 0.7, fall_fbm(carried / (cell * 5.0) + 2.0));
         let near = exp(-(r * r) / (reach * reach));
         let dense = 1.0 - smoothstep(0.3, 1.0, r / max(reach * 0.4, 0.1));
         let filled = saturate(dense * (0.75 + 0.25 * churn) + web.x * 0.8 + fine.x * 0.35 * near);
-        let lace = web.x * smoothstep(0.35, 0.7, churn + web.y * 0.3) * 0.85 + fine.x * 0.25;
+        let lace = (web.x * smoothstep(0.35, 0.7, churn + web.y * 0.3) * 0.85 + fine.x * 0.25) * mix(0.25, 1.0, clump);
         foam = max(foam, falls.feet.y * near * mix(lace, filled, dense));
         rough = max(rough, near);
         // Rings running outward from the impact.
@@ -290,7 +311,7 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         let bend = fall_fbm(p.xz * 0.35 + vec2<f32>(t * 0.05, 0.0)) * 9.0 + fall_noise(p.xz * 1.3) * 1.5;
         let phase = k * (r - falls.rings.x * t) + bend;
         let patches = smoothstep(0.3, 0.75, fall_fbm((p.xz - way * t * falls.rings.x) * 0.25));
-        let fade = exp(-r / max(falls.rings.z, 0.1)) * smoothstep(0.0, 0.8, r) * patches;
+        let fade = exp(-r / max(falls.rings.z, 0.1)) * smoothstep(1.0, 3.5, r) * patches;
         slope += way * cos(phase) * falls.rings.w * fade;
         // Broken threads of foam ride the strongest crests.
         let crest = pow(max(sin(phase), 0.0), 6.0) * fade * smoothstep(0.5, 2.0, r);
