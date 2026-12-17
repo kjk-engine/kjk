@@ -15,7 +15,7 @@ name: ci
 # 10 GB repository cache limit.
 on:
   push:
-    branches: [main]
+    branches: [main, tmp/ci-warm-bench]
   pull_request:
     types: [opened, synchronize, reopened, closed]
   # pin.yml starts it on its `pin` branch, whose pull request starts none.
@@ -108,7 +108,7 @@ jobs:
           needs.scope.outputs.run_bevy_shader_tests == 'true'
         uses: ./.github/actions/rust-target-restore
         with:
-          key: tests
+          key: bench-tests
 
       # The sound device probes build the audio crate, whose sound output
       # links ALSA on Linux; mold links the test binaries 5-10x faster.
@@ -177,7 +177,7 @@ jobs:
 
       - name: Save target cache
         if: >-
-          github.ref == 'refs/heads/main' &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/tmp/ci-warm-bench') &&
           github.event_name == 'push' &&
           (needs.scope.outputs.run_approved_tests == 'true' || needs.scope.outputs.run_bevy_shader_tests == 'true')
         uses: ./.github/actions/rust-target-save
@@ -206,7 +206,7 @@ jobs:
         id: cache
         uses: ./.github/actions/rust-target-restore
         with:
-          key: clippy
+          key: bench-clippy
 
       # mold is installed whenever cargo runs (including `cargo xtask publish-check`).
       # Bevy's window/audio crates only need dev headers when clippy runs.
@@ -279,7 +279,7 @@ jobs:
         run: cargo clippy -p launcher --bins --no-default-features --features combat-rtwp,wasm-mods -- -D warnings
 
       - name: Save target cache
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/tmp/ci-warm-bench') && github.event_name == 'push'
         uses: ./.github/actions/rust-target-save
         with:
           cache-key: ${{ steps.cache.outputs.cache-key }}
@@ -306,7 +306,7 @@ jobs:
         id: cache
         uses: ./.github/actions/rust-target-restore
         with:
-          key: build
+          key: bench-build
 
       - name: Linux packages
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
@@ -327,7 +327,7 @@ jobs:
         run: ./target/ci-smoke/kjk --help
 
       - name: Save target cache
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/tmp/ci-warm-bench') && github.event_name == 'push'
         uses: ./.github/actions/rust-target-save
         with:
           cache-key: ${{ steps.cache.outputs.cache-key }}

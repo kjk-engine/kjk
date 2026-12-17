@@ -13,7 +13,7 @@ name: studio
 # runs nightly, on manual dispatch, or when a PR carries the `windows` label.
 on:
   push:
-    branches: [main]
+    branches: [main, tmp/ci-warm-bench]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
@@ -107,7 +107,7 @@ jobs:
         id: cache
         uses: ./.github/actions/rust-target-restore
         with:
-          key: studio-demo
+          key: bench-studio-demo
 
       - name: Linux packages
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev mesa-vulkan-drivers
@@ -151,7 +151,7 @@ jobs:
             ./target/ci-smoke/kjk --profile="$PROFILE" play --stage=course --headless --cmds "wait 30f; quit"
 
       - name: Save target cache
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/tmp/ci-warm-bench') && github.event_name == 'push'
         uses: ./.github/actions/rust-target-save
         with:
           cache-key: ${{ steps.cache.outputs.cache-key }}
@@ -181,7 +181,7 @@ jobs:
       - name: Restore registry cache
         uses: ./.github/actions/rust-target-restore
         with:
-          key: studio-demo-win
+          key: bench-studio-demo-win
           restore-target: "false"
 
       - name: Windows Defender exclusions

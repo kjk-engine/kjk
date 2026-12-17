@@ -28,7 +28,7 @@ runs:
       with:
         shared-key: cargo-registry
         cache-targets: false
-        save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/tmp/ci-warm-bench') && github.event_name == 'push' }}
 
     - name: Compute target cache keys
       id: keys
