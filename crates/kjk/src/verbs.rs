@@ -65,6 +65,23 @@ pub(crate) enum Verb {
         /// k1 or tsl
         game: String,
     },
+    /// Every texture and emitter that a water signal matches, with its
+    /// signals, its areas and its proposed role, and a proposed water map
+    /// (roadmap issue 51). Writes <game>-water-inventory.md and
+    /// <game>-materials.proposed.toml.
+    WaterInventory {
+        /// k1 or tsl
+        game: String,
+        /// The folder the files are written to
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The current water map, to compare the proposal with
+        #[arg(long)]
+        map: Option<std::path::PathBuf>,
+        /// Textures to list whatever their signals, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        show: Vec<String>,
+    },
     /// The rooms' own light in every area: the lamps by kind, the surfaces
     /// that glow, and the lightmap layouts (docs/LIGHTING-PLAN.md, step 7).
     /// Writes room-lights.json and room-lights.txt.
@@ -345,6 +362,12 @@ pub(crate) fn run(
         Verb::Check { game } => check::run(&discover(), &game),
         Verb::Formats { game } => formats::run(&discover(), &game),
         Verb::Materials { game } => materials::run(&discover(), &game),
+        Verb::WaterInventory {
+            game,
+            out,
+            map,
+            show,
+        } => water_inventory::run(&discover(), &game, &out, map.as_deref(), &show),
         Verb::RoomLights { game, out } => room_lights::run(&discover(), &game, &out),
         Verb::LightKinds { game, out } => light_kinds::run(&discover(), &game, &out),
         Verb::RoomLightFit {
