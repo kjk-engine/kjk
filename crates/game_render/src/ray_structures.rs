@@ -158,7 +158,11 @@ const KEEP_FRAMES: u32 = 600;
 /// A character's posed or swayed structure stays cached this many frames after
 /// the character was last listed, so brief frustum-edge culling never drops
 /// and recreates its BLAS.
-const KEEP_POSED_FRAMES: u32 = 180;
+const KEEP_POSED_FRAMES: u32 = 600;
+
+/// How many in-place GPU refits a dynamic character or dangly BLAS performs
+/// before a staggered full rebuild refreshes its BVH quality.
+const BLAS_REFIT_CYCLE: u32 = 30;
 
 /// Bit 16 of an instance's number: a placeable or a door.
 const PROP: u32 = 1 << 16;
@@ -547,6 +551,7 @@ struct Posed {
     blas: Blas,
     built: bool,
     shown: u32,
+    refits: u32,
 }
 
 /// One geometry of a merged structure. It holds where the mesh's triangles
@@ -1055,10 +1060,15 @@ fn new_blas(device: &RenderDevice, size: &BlasTriangleGeometrySizeDescriptor, fa
             label: Some("ray_structures_mesh"),
             flags: if fast {
                 AccelerationStructureFlags::PREFER_FAST_BUILD
+                    | AccelerationStructureFlags::ALLOW_UPDATE
             } else {
                 AccelerationStructureFlags::PREFER_FAST_TRACE
             },
-            update_mode: AccelerationStructureUpdateMode::Build,
+            update_mode: if fast {
+                AccelerationStructureUpdateMode::PreferUpdate
+            } else {
+                AccelerationStructureUpdateMode::Build
+            },
         },
         BlasGeometrySizeDescriptors::Triangles {
             descriptors: vec![size.clone()],
@@ -1371,10 +1381,17 @@ fn settle_props(
     }
 
     // 2. Pack newly settled meshes into empty chunk slots (or append new
-    //    chunks) without disturbing existing untouched chunks.
+    //    chunks) without disturbing existing untouched chunks. After the
+    //    initial area settle, build at most one new chunk per frame to avoid
+    //    single-frame BLAS-build spikes when multiple placeables settle.
     if !to_add.is_empty() {
+        let initial_settle = merged.chunks.is_empty();
         let mut remaining = to_add.into_iter().peekable();
+        let mut added_chunks = 0usize;
         while remaining.peek().is_some() {
+            if !initial_settle && added_chunks >= 1 {
+                break;
+            }
             let chunk_idx = if let Some(empty_idx) = merged.chunks.iter().position(Option::is_none)
             {
                 empty_idx
@@ -1407,9 +1424,12 @@ fn settle_props(
                 merged.chunks[chunk_idx] = Some(PropChunk { part, keys });
                 rebuilt.push((chunk_idx, inputs));
                 build_counter.fetch_add(1, Ordering::Relaxed);
+                added_chunks += 1;
             }
         }
-        merged.built = frame;
+        if remaining.peek().is_none() {
+            merged.built = frame;
+        }
     }
 
     rebuilt
@@ -1610,7 +1630,21 @@ pub(crate) fn build(
                     let offset_changed = held.first != first;
                     held.first = first;
                     held.shown = frame;
-                    !held.built || piece.dirty || offset_changed || skinned_changed
+                    let dirty = !held.built || piece.dirty || offset_changed || skinned_changed;
+                    if dirty && held.built {
+                        held.refits = held.refits.saturating_add(1);
+                        // Periodically recreate the BLAS on a staggered frame
+                        // so BVH quality never degrades across long animations.
+                        if held.refits >= BLAS_REFIT_CYCLE
+                            && (key.0.wrapping_add(u32::from(key.2)) % BLAS_REFIT_CYCLE)
+                                == (frame % BLAS_REFIT_CYCLE)
+                        {
+                            held.blas = new_blas(&device, &source.size, true);
+                            held.built = false;
+                            held.refits = 0;
+                        }
+                    }
+                    dirty
                 } else {
                     if structures.posed.contains_key(&key) {
                         BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -1624,6 +1658,7 @@ pub(crate) fn build(
                             size: source.size,
                             built: false,
                             shown: frame,
+                            refits: 0,
                         },
                     );
                     true
@@ -1658,7 +1693,20 @@ pub(crate) fn build(
                     let offset_changed = held.first != first;
                     held.first = first;
                     held.shown = frame;
-                    !held.built || sway_moved || piece.dirty || offset_changed || sway_changed
+                    let dirty =
+                        !held.built || sway_moved || piece.dirty || offset_changed || sway_changed;
+                    if dirty && held.built {
+                        held.refits = held.refits.saturating_add(1);
+                        if held.refits >= BLAS_REFIT_CYCLE
+                            && (key.0.wrapping_add(u32::from(key.2)) % BLAS_REFIT_CYCLE)
+                                == (frame % BLAS_REFIT_CYCLE)
+                        {
+                            held.blas = new_blas(&device, &source.size, true);
+                            held.built = false;
+                            held.refits = 0;
+                        }
+                    }
+                    dirty
                 } else {
                     if structures.swayed.contains_key(&key) {
                         BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -1672,6 +1720,7 @@ pub(crate) fn build(
                             size: source.size,
                             built: false,
                             shown: frame,
+                            refits: 0,
                         },
                     );
                     true

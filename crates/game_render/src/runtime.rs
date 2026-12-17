@@ -305,17 +305,32 @@ pub fn run(options: RunOptions) -> AppExit {
     app.insert_resource(kjk_game::temporal::dlss_project_id());
     configure_vulkan_extra_exts(&mut app);
     kjk_game::latency::configure_device(&mut app);
-    // Bevy caps `async_compute` at 4 threads by default, throttling parallel
-    // shader & Vulkan pipeline compilation on multi-core CPUs while `compute`
-    // threads sit idle (our schedules run single-threaded via `ExecutorsPlugin`).
-    let async_threads = std::thread::available_parallelism()
-        .map_or(4, |cores| cores.get().saturating_sub(2).clamp(2, 12));
+    // Balance Bevy's thread pools so `ComputeTaskPool` (culling, animations,
+    // grass, physics) is never starved to 1 thread while `AsyncComputeTaskPool`
+    // still has ample workers for parallel shader and Vulkan pipeline builds.
+    let cores = std::thread::available_parallelism().map_or(8, std::num::NonZero::get);
+    let compute_threads = (cores / 2).clamp(3, 8);
+    let async_threads = (cores / 2).clamp(2, 6);
     let task_pools = bevy::app::TaskPoolPlugin {
         task_pool_options: bevy::app::TaskPoolOptions {
+            compute: bevy::app::TaskPoolThreadAssignmentPolicy {
+                min_threads: 2,
+                max_threads: compute_threads,
+                percent: 0.50,
+                on_thread_spawn: None,
+                on_thread_destroy: None,
+            },
             async_compute: bevy::app::TaskPoolThreadAssignmentPolicy {
                 min_threads: 2,
                 max_threads: async_threads,
-                percent: 0.75,
+                percent: 0.30,
+                on_thread_spawn: None,
+                on_thread_destroy: None,
+            },
+            io: bevy::app::TaskPoolThreadAssignmentPolicy {
+                min_threads: 1,
+                max_threads: 4,
+                percent: 0.20,
                 on_thread_spawn: None,
                 on_thread_destroy: None,
             },
