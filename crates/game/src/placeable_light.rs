@@ -238,6 +238,19 @@ const SPLIT_ROUNDS: usize = 6;
 /// no crack opens between them. A new vertex takes the mean of its edge's
 /// two ends: their place, their normal and their texture coordinates.
 pub fn subdivide(mesh: &MeshIr) -> MeshIr {
+    subdivide_to(mesh, LONGEST_EDGE, SPLIT_ROUNDS, |_, _| true)
+}
+
+/// `mesh` with every edge longer than `longest` (the mesh's own metres)
+/// halved, round after round, at most `rounds` times, as `subdivide` does.
+/// Only an edge `wanted` takes, by its two ends' places, is split. It
+/// decides by the edge alone, so no crack opens between two triangles.
+pub fn subdivide_to(
+    mesh: &MeshIr,
+    longest: f32,
+    rounds: usize,
+    wanted: impl Fn([f32; 3], [f32; 3]) -> bool,
+) -> MeshIr {
     let mut out = mesh.clone();
     let count = out.positions.len();
     let has_normals = out.normals.len() == count;
@@ -245,9 +258,10 @@ pub fn subdivide(mesh: &MeshIr) -> MeshIr {
     let has_uv2 = out.uv2.len() == count;
     let long = |out: &MeshIr, a: u32, b: u32| {
         let (p, q) = (out.positions[a as usize], out.positions[b as usize]);
-        (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum::<f32>() > LONGEST_EDGE * LONGEST_EDGE
+        (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum::<f32>() > longest * longest
+            && wanted(p, q)
     };
-    for _ in 0..SPLIT_ROUNDS {
+    for _ in 0..rounds {
         let triangles: Vec<[u32; 3]> = (out.indices.as_chunks::<3>().0.iter())
             .filter(|triangle| triangle.iter().all(|&i| (i as usize) < out.positions.len()))
             .copied()

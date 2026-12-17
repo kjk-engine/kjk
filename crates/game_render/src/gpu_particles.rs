@@ -47,7 +47,8 @@ pub struct EmitterParams {
     motion: Vec4,
     colour: Vec4,
     look: Vec4,
-    /// x the share of its colour a particle shows whatever the light.
+    /// x the share of its colour a particle shows whatever the light, y a
+    /// drop's streak time (seconds, 0 for the default).
     extra: Vec4,
 }
 
@@ -56,6 +57,7 @@ impl EmitterParams {
         let kind = match emitter.kind {
             Kind::Mist => 0.0,
             Kind::Spray => 1.0,
+            Kind::Churn => 2.0,
         };
         EmitterParams {
             from_radius: emitter.from.extend(emitter.radius),
@@ -75,7 +77,7 @@ impl EmitterParams {
                 emitter.forward,
                 salt as f32,
             ),
-            extra: Vec4::new(emitter.own_light, 0.0, 0.0, 0.0),
+            extra: Vec4::new(emitter.own_light, emitter.streak_s, 0.0, 0.0),
         }
     }
 }

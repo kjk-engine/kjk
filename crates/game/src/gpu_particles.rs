@@ -20,6 +20,10 @@ pub enum Kind {
     Mist,
     /// Small drops, stretched along the way they fly.
     Spray,
+    /// Billows of white water: dense, bright and opaque, with a crisp,
+    /// broken edge that eats into them as they age. They are thrown up
+    /// where a fall lands and fall back into the water.
+    Churn,
 }
 
 /// One emitter. Its particles are born at random places along the segment
@@ -60,6 +64,9 @@ pub struct Emitter {
     /// as KOTOR's own particles are drawn unlit at their texture's colour.
     /// The light of the area and its air adds to it.
     pub own_light: f32,
+    /// For spray, how long a drop's streak lasts (seconds): its length is
+    /// its speed times this. 0 takes the default, 0.025 s.
+    pub streak_s: f32,
 }
 
 impl Default for Emitter {
@@ -82,6 +89,7 @@ impl Default for Emitter {
             colour: Vec3::splat(0.8),
             forward: 0.5,
             own_light: 0.0,
+            streak_s: 0.0,
         }
     }
 }

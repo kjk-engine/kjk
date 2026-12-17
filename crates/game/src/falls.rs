@@ -51,6 +51,9 @@ pub struct Layer {
     pub speed: f32,
     /// How many texture lengths (V) one metre down the sheet is.
     pub v_per_m: f32,
+    /// By how much its texture's V falls for each metre down the sheet:
+    /// `v_per_m`, signed by the way its scroll runs.
+    pub flow_v: f32,
     /// The mean brightness of its texture, from 0 to 1 (sRGB), or `None`
     /// when the texture's blocks cannot be read.
     pub brightness: Option<f32>,
@@ -315,20 +318,29 @@ pub fn find(scene: &LoadedScene, role: impl Fn(&str) -> Option<bool>) -> Falls {
                 continue;
             };
             let named = role(texture);
-            if named == Some(false) {
-                continue;
-            }
             let Some(scroll) = mesh.uv_scroll else {
                 continue;
             };
-            if named.is_none() && has_water_fields(scene, texture) {
-                continue;
-            }
             let world = placed_mesh(scene, model, mesh);
             let Some(shape) = shape_of(&world) else {
                 continue;
             };
             let speed_v = scroll[1] * UV_PER_SCROLL;
+            if shape.normal_y >= STEEP_NORMAL_Y {
+                // Flowing water: its speed, for a river's current
+                // (`water_files::Liquid::current_mps`).
+                info!(
+                    "water falls: flowing water {texture}: scroll {scroll:?}, {:.2} m/s along V, {:.2} m/s along U (taking a metre of U as one of V)",
+                    speed_v.abs() / shape.v_per_m.max(1e-4),
+                    (scroll[0] * UV_PER_SCROLL).abs() / shape.v_per_m.max(1e-4),
+                );
+            }
+            if named == Some(false) {
+                continue;
+            }
+            if named.is_none() && has_water_fields(scene, texture) {
+                continue;
+            }
             // The texture flows toward lower V when its offset grows, so the
             // water runs along -v_way when the scroll is positive.
             let flow = -shape.v_way * speed_v.signum();
@@ -344,6 +356,7 @@ pub fn find(scene: &LoadedScene, role: impl Fn(&str) -> Option<bool>) -> Falls {
                 texture: texture.to_ascii_lowercase(),
                 speed: speed_v.abs() / shape.v_per_m.max(1e-4),
                 v_per_m: shape.v_per_m,
+                flow_v: speed_v.signum() * shape.v_per_m,
                 brightness: scene.textures.get(texture).and_then(mean_brightness),
             };
             candidates.push((layer, shape, world));

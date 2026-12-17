@@ -82,7 +82,7 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 };
 import kjk::odyssey_contact_shadow::{screen_contact_shadow};
 import kjk::odyssey_water::{water_shine};
-@if(FALL_SHEET) import kjk::odyssey_water_fall::{fall_sheet};
+@if(FALL_SHEET) import kjk::odyssey_water_fall::{fall_flow_texel, fall_sheet};
 @if(WATER_SURFACE) import kjk::odyssey_water_field::{water_body, water_field_on, water_point};
 @if(WATER_SURFACE) import kjk::odyssey_water_river::{river_ripples, river_set_at};
 @if(WATER_SURFACE) import kjk::odyssey_water_body::{water_sea, water_sea_normal};
@@ -510,6 +510,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // frame shown. The lightmap and the env map take none: they are soft
     // light, not the surface's detail.
     var texel = textureSampleBias(base_texture, base_sampler, uv, view.mip_bias);
+@if(FALL_SHEET) {
+    // A fall's layer runs at the speed of falling water (`fall_flow_texel`).
+    texel = fall_flow_texel(in.world_position.xyz, in.uv, texel);
+}
 @if(GROUND_LAYERS) {
     // The ground's surfaces in place of KOTOR's texture, unless a view
     // asks for KOTOR's (`ground::GroundView::Kotor`).
