@@ -112,15 +112,19 @@ fn water_liquid_bank_wet(world: vec3<f32>, normal: vec3<f32>) -> f32 {
         return 0.0;
     }
     let above = world.y - body.info.x;
-    if above < -0.5 || above > 1.1 || p.edge < -1.8 {
+    if above < -0.5 || above > 1.25 || p.edge < -2.2 {
         return 0.0;
     }
-    let horiz = 1.0 - smoothstep(0.0, 1.35, max(-p.edge, 0.0));
-    let vert = (1.0 - smoothstep(0.05, 0.85, above)) * smoothstep(-0.5, -0.05, above);
-    // Subtle organic wave along the waterline so the wet rim never reads as a ruler line.
-    let n_w = textureSampleLevel(water_foam_texture, water_spectrum_sampler, world.xz * 0.35, 1.0).b;
-    let climb = (0.72 + 0.28 * n_w) * (0.65 + 0.35 * (1.0 - abs(normal.y)));
-    return clamp(horiz * vert * climb * 0.78, 0.0, 0.85);
+    let t = water_clock();
+    let horiz = 1.0 - smoothstep(0.0, 1.75, max(-p.edge, 0.0));
+    // Slow organic shoreline lap + irregular wet-mud creep up the bank.
+    let ragged = textureSampleLevel(water_foam_texture, water_spectrum_sampler, world.xz * 0.38, 0.5).r;
+    let fine = textureSampleLevel(water_foam_texture, water_spectrum_sampler, world.xz * 1.25 + vec2<f32>(0.21, 0.67), 0.5).g;
+    let slow_lap = 0.08 * sin(t * 0.85 + world.x * 0.65 - world.z * 0.55);
+    let reach_h = 0.36 + 0.50 * ragged + 0.18 * fine + slow_lap;
+    let vert = (1.0 - smoothstep(-0.04, reach_h, above)) * smoothstep(-0.5, -0.06, above);
+    let slope_w = 0.72 + 0.28 * (1.0 - abs(normal.y));
+    return clamp(horiz * vert * slope_w, 0.0, 0.95);
 }
 
 // Radiated bounce light cast onto surrounding walls, rocks, statues, and banks
