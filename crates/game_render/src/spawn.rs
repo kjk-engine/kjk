@@ -6483,3 +6483,5 @@ fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> 
     }
     pieces.into_values().collect()
 }
+
+// bench-render
