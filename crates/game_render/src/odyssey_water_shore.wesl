@@ -60,8 +60,9 @@ fn water_shore(
     linear_output: bool,
 ) -> vec4<f32> {
     // The strip's alpha is compressed in blocks of 4 texels, whose steps
-    // would draw contour lines, so it is read blurred, 3.5 levels down.
-    let painted = mix(painted_raw, textureSampleBias(base_texture, base_sampler, uv, 3.5).a, 0.9);
+    // would draw contour lines, so it is read blurred, 3.5 levels down,
+    // and the raw alpha is not used.
+    let painted = textureSampleBias(base_texture, base_sampler, uv, 3.5).a;
     let xz = in.world_position.xz;
     let t = water_clock();
     let p = water_point(xz);
