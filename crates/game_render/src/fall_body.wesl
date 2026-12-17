@@ -26,7 +26,12 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     var normal = vec3<f32>(0.0, 1.0, 0.0);
 }
 @if(FALL_SHEET) {
-    let bent = fall_bend(world.xyz, normal);
+@if(VERTEX_UVS_A) {
+    let uv_y = vertex.uv.y;
+} @else {
+    let uv_y = 0.0;
+}
+    let bent = fall_bend(world.xyz, normal, uv_y);
     world = vec4<f32>(bent.at, 1.0);
     normal = bent.normal;
 }

@@ -10775,7 +10775,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 22] = [
+const PREPASS_READERS: [(&str, &str); 24] = [
     (
         "odyssey_water_liquid.wesl",
         "Procedural coloured liquids read the depth prepass for Beer-Lambert absorption, soft edge feathering, refraction guards, and contact froth. `rolloff::mark` declares the depth prepass for Enhanced lighting.",
@@ -10823,6 +10823,14 @@ const PREPASS_READERS: [(&str, &str); 22] = [
     (
         "odyssey_water.wesl",
         "Modern water reads the depth. `rolloff::mark` declares the depth prepass for modern water.",
+    ),
+    (
+        "odyssey_water_fall.wesl",
+        "A waterfall body reads the depth to fade softly where it meets rock, only when the view has a depth prepass (`FALL_SHEET`, `DEPTH_PREPASS`). `rolloff::mark` declares the depth prepass for modern water.",
+    ),
+    (
+        "gpu_particles.wesl",
+        "Soft GPU particles read the depth to fade near solid surfaces, only when the view has a non-multisampled depth prepass (`DEPTH_PREPASS`, `!MULTISAMPLED`). It declares nothing, and without that prepass particles draw without soft depth fade.",
     ),
     (
         "motion_debug.wesl",

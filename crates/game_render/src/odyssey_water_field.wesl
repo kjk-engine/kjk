@@ -127,12 +127,19 @@ fn water_point(xz: vec2<f32>) -> WaterPoint {
     var b = vec4<f32>(0.0, water_params.swell.zw, 0.0);
     var c = vec4<f32>(0.0, -1.0, -1.0, -1.0);
     var d = vec4<f32>(0.0);
+    var body_raw = 0.0;
     if in_coarse {
         a = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 0, 0.0);
         b = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 1, 0.0);
         b.x = b.x + water_params.origins.y;
         c = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 2, 0.0);
         d = textureSampleLevel(water_field_coarse_texture, water_sdf_sampler, coarse_uv, 3, 0.0);
+        // Body index is an integer enum: read the nearest texel rather than
+        // bilinearly interpolating, which can fabricate an unrelated body ID
+        // between two neighbouring bodies (e.g. bodies 2 and 4 averaging to 3).
+        let dims_c = vec2<i32>(textureDimensions(water_field_coarse_texture));
+        let tc = clamp(vec2<i32>(floor(coarse_uv * vec2<f32>(dims_c))), vec2<i32>(0), dims_c - vec2<i32>(1));
+        body_raw = textureLoad(water_field_coarse_texture, tc, 0, 0).w;
     }
     if w_fine > 0.0 {
         let fa = textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 0, 0.0);
@@ -140,9 +147,12 @@ fn water_point(xz: vec2<f32>) -> WaterPoint {
         fb.x = fb.x + water_params.origins.x;
         let fc = textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 2, 0.0);
         d = mix(d, textureSampleLevel(water_field_texture, water_sdf_sampler, fine_uv, 3, 0.0), w_fine);
-        let body_a = select(a.w, fa.w, w_fine > 0.5);
         a = mix(a, fa, w_fine);
-        a.w = body_a;
+        if w_fine > 0.5 {
+            let dims_f = vec2<i32>(textureDimensions(water_field_texture));
+            let tf = clamp(vec2<i32>(floor(fine_uv * vec2<f32>(dims_f))), vec2<i32>(0), dims_f - vec2<i32>(1));
+            body_raw = textureLoad(water_field_texture, tf, 0, 0).w;
+        }
         b = mix(b, fb, w_fine);
         // A floor colour is blended only where both levels have one.
         c = select(mix(c, fc, w_fine), select(c, fc, w_fine > 0.5), min(c.y, fc.y) < 0.0);
@@ -150,7 +160,7 @@ fn water_point(xz: vec2<f32>) -> WaterPoint {
     let in_fine = w_fine > 0.5;
     let travel_len = length(b.yz);
     let travel = select(water_params.swell.zw, b.yz / max(travel_len, 1e-4), travel_len > 1e-3);
-    let body = u32(clamp(round(a.w), 0.0, 15.0));
+    let body = u32(clamp(round(body_raw), 0.0, 15.0));
     return WaterPoint(a.x, a.y, a.z, body, b.x, travel, b.w, c.x, d.x, c.yzw, d.y, in_fine);
 }
 
