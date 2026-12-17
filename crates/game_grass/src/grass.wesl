@@ -189,7 +189,7 @@ fn fragment(in: Varyings) -> Motion {
         discard;
     }
     let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
-    let then = previous_view_uniforms.clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
+    let then = previous_view_uniforms.unjittered_clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
     var out: Motion;
     out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
     return out;

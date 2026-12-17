@@ -14197,3 +14197,49 @@ fn dialog_animations_respects_flags_and_choked_looping() {
         "Choked ({choked}) must appear in creature::scripted_clips() so clip_ms times it in K1 and TSL"
     );
 }
+
+/// Since Bevy 0.20, `previous_view_uniforms.clip_from_world` carries the
+/// previous frame's temporal jitter while `unjittered_clip_from_world` holds
+/// the unjittered matrix. Every kjk motion-vector prepass shader must read
+/// `previous_view_uniforms.unjittered_clip_from_world` so still surfaces write
+/// zero motion instead of `-previous_jitter`.
+#[test]
+fn motion_vector_prepasses_use_unjittered_previous_clip_from_world() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for rel in [
+        "game_render/src/odyssey_prepass.wesl",
+        "game_grass/src/grass.wesl",
+    ] {
+        let source = std::fs::read_to_string(crates.join(rel)).expect(rel);
+        assert!(
+            source.contains("previous_view_uniforms.unjittered_clip_from_world"),
+            "{rel} must read previous_view_uniforms.unjittered_clip_from_world"
+        );
+    }
+    let mut jittered_reads = Vec::new();
+    for dir in [
+        "game/src",
+        "game_render/src",
+        "game_grass/src",
+        "game_effects/src",
+    ] {
+        for entry in std::fs::read_dir(crates.join(dir))
+            .expect("a crate's shader folder")
+            .flatten()
+        {
+            let name = entry.file_name();
+            if !name.to_string_lossy().ends_with(".wesl") {
+                continue;
+            }
+            let source = std::fs::read_to_string(entry.path()).expect("read shader");
+            if source.contains("previous_view_uniforms.clip_from_world") {
+                jittered_reads.push(format!("{dir}/{}", name.to_string_lossy()));
+            }
+        }
+    }
+    jittered_reads.sort();
+    assert!(
+        jittered_reads.is_empty(),
+        "shaders reading jittered previous_view_uniforms.clip_from_world: {jittered_reads:?}"
+    );
+}
