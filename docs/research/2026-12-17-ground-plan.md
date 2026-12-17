@@ -406,7 +406,6 @@ No step was measured. The costs below are in kind only.
 
 ## Part 2. The decisions
 
-
 David read both plans and chose the ground canvas ("the canvas is way cleaner"). The plan that the work follows is therefore `plan-opus.md`, with its twelve steps. The points below are taken from `plan-neon.md` and added to it. Where this file and `plan-opus.md` disagree, this file wins.
 
 ### What is taken from the Neon plan
@@ -415,7 +414,11 @@ David read both plans and chose the ground canvas ("the canvas is way cleaner").
 2. **Muddy water.** Where the camera looks straight down into a puddle, the puddle shows shallow brown water, with the mud, pebbles and leaves under it visible near its rim. At grazing angles the same puddle turns into a mirror of the sky. This is part of step 5.
 3. **Puddles under the overhangs.** Water that runs off collects in the basins of the covered parts of the corridor too. Rain rings stay out of those covered parts, because no rain falls there. This is part of steps 5 and 10.
 4. **Specular anti-aliasing.** Glossy wet mud and rain rings sparkle in motion if their normals are too sharp for their roughness. Every step that adds gloss widens the roughness from the normal's variation across the pixel, as `odyssey.wesl` already does for paint coats, and checks a moving recording.
-5. **Mixed tiles.** The canvas paints the mud, soil and moss with hex tiling, as the rock walls already do, so that no grid shows down the corridor. In the canvas this costs nothing per frame.
+5. **Mixed tiles.** The mud, soil and moss use hex tiling, as the rock walls already do, so that no grid shows down the corridor. The tiling code is shared by the canvas pass and the floor shader. Because the floor's colour is still read per pixel (see the canvas below), the tiling costs three reads per layer once per pixel, and nothing per parallax step.
+
+### The canvas holds the relief, not the colour (2026-12-17)
+
+The ground-canvas conversation changed one point of the plan, in its design note `docs/research/2026-12-17-ground-canvas.md` on `remaster/ground-canvas`. The canvas holds the floor's height (the blended surfaces and the leaves), with two channels kept for wetness and water depth, but not the floor's final colour. Today's floor pictures have 1.5 to 2.4 mm per texel and are read at full sharpness out to about 10 m at 4K. A canvas of 1024 texels a level would blur the floor by two to three mip levels. So the parallax and the relief shadows read the canvas, and the floor shader reads the colour once per pixel at the point the parallax found, with today's code. The levels are four clipmap levels of 2048 texels, from 2 mm to 16 mm per texel, out to 16 m (64 MB at Ultra; five levels of 1024 texels, 20 MB, at High). The canvas is updated by a compute pass before the frame draws, so no strip can fill in late. Stamps go in as height plus a colour overlay, which is the one place the canvas's resolution shows on screen. The HQ asked the conversation to check the overlay's texel size at 3, 5 and 8 m from the standard cameras, and to consider centring the levels on the point the camera looks at.
 6. **A separate floor bake file.** The floor shape bake is stored in its own file, not in the wall shape bake's file, because `401dxn`'s wall bake already exceeds the packer's 32 MiB limit for one file.
 7. **One light pass for the floor and the soil bank.** The floor and the rock walls' soil bank are baked in the same lightmap pass, with the same sky, so no brightness seam shows where the bank meets the floor.
 
