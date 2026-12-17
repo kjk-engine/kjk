@@ -211,6 +211,11 @@ pub(crate) struct CharacterState {
     pub(crate) orbit_distance: f32,
     pub(crate) orbit_yaw_deg: f32,
     pub(crate) orbit_pitch_deg: f32,
+    /// True when the mouse pointer is inside the 3D viewport (not over the
+    /// sidebar or any floating egui layer).
+    pub(crate) pointer_in_viewport: bool,
+    /// True while a left/middle turntable drag started inside the 3D viewport.
+    pub(crate) orbit_dragging: bool,
     /// UI search/input fields for the Character Preview panel.
     pub(crate) clip_filter: String,
     pub(crate) talk_input: String,
@@ -272,6 +277,8 @@ impl CharacterState {
             orbit_distance: 2.4,
             orbit_yaw_deg: yaw_deg + 180.0,
             orbit_pitch_deg: -6.0,
+            pointer_in_viewport: false,
+            orbit_dragging: false,
             clip_filter: String::new(),
             talk_input: String::new(),
             hook_node_input: "gogglehook".into(),
@@ -1620,11 +1627,16 @@ pub(crate) fn tick_character_motion(
     let dt = time.delta_secs();
 
     // Sync clip playback speed / pause into `AnimationTime`.
+    // Always clear `anim_time.0` back to `None` when playing at 1.0x so
+    // unpausing or returning from a non-1.0 speed never leaves the clock stuck!
     if !cs.clip_playing {
         anim_time.0 = Some(cs.clip_time);
     } else if (cs.clip_speed - 1.0).abs() > 1e-4 {
         cs.clip_time += dt * cs.clip_speed;
         anim_time.0 = Some(cs.clip_time);
+    } else {
+        cs.clip_time = time.elapsed_secs();
+        anim_time.0 = None;
     }
 
     // Apply virtual wind if configured.
@@ -1693,8 +1705,80 @@ pub(crate) fn tick_character_motion(
     }
 }
 
-/// System: draws Phase 4 diagnostic overlays (wireframe, bones/hooks, dangly
-/// constraint heatmap) directly with Bevy `Gizmos` — zero shader hacks!
+/// Computes live world-space skinning matrices (`joint_global * inverse_bind`)
+/// matching `game_render::spawn` so CPU diagnostic overlays (Wireframe, Dangly)
+/// deform identically to the GPU-skinned character!
+fn live_skin_matrices(
+    mesh: &asset_odyssey::model::MeshIr,
+    sm: &SceneModel,
+    globals: &Query<&GlobalTransform>,
+) -> Option<Vec<Mat4>> {
+    let skin = mesh.skin.as_ref()?;
+    let mats = skin
+        .joints
+        .iter()
+        .zip(&skin.inverse_binds)
+        .map(|(&joint_idx, inv_bind)| {
+            let joint_world = sm
+                .nodes
+                .get(joint_idx)
+                .and_then(|&ent| globals.get(ent).ok())
+                .map_or(Mat4::IDENTITY, GlobalTransform::to_matrix);
+            joint_world * kjk_game::scene::to_mat4(inv_bind)
+        })
+        .collect();
+    Some(mats)
+}
+
+#[inline]
+fn live_vertex_world(
+    mesh: &asset_odyssey::model::MeshIr,
+    v_idx: usize,
+    gt: &GlobalTransform,
+    skin_mats: Option<&[Mat4]>,
+) -> Vec3 {
+    let p = Vec3::from_array(mesh.positions[v_idx]);
+    if let (Some(skin), Some(mats)) = (&mesh.skin, skin_mats)
+        && let (Some(joints), Some(weights)) = (
+            skin.vertex_joints.get(v_idx),
+            skin.vertex_weights.get(v_idx),
+        )
+    {
+        let mut out = Vec3::ZERO;
+        let mut total_w = 0.0_f32;
+        for (&j, &w) in joints.iter().zip(weights) {
+            if w > 0.0
+                && let Some(mat) = mats.get(j as usize)
+            {
+                out += mat.transform_point3(p) * w;
+                total_w += w;
+            }
+        }
+        if total_w > 1e-4 {
+            return out / total_w;
+        }
+    }
+    gt.transform_point(p)
+}
+
+/// Updates the default gizmo depth bias so `Bones` and `Dangly` overlays draw
+/// x-ray on top of geometry while `Wireframe` respects depth. Kept separate
+/// from `draw_character_debug` because `Gizmos` internally reads
+/// `Res<GizmoConfigStore>`.
+pub(crate) fn sync_debug_gizmo_config(
+    cs: Res<CharacterState>,
+    mut gizmo_config: ResMut<GizmoConfigStore>,
+) {
+    let (config, _) = gizmo_config.config_mut::<DefaultGizmoConfigGroup>();
+    let want_xray = matches!(cs.debug, DebugMode::Bones | DebugMode::Dangly);
+    let target_bias = if want_xray { -1.0 } else { 0.0 };
+    if (config.depth_bias - target_bias).abs() > 1e-4 {
+        config.depth_bias = target_bias;
+    }
+}
+
+/// System: draws Phase 4 diagnostic overlays (live skinned wireframe, x-ray
+/// bones/hooks, dangly constraint heatmap) directly with Bevy `Gizmos`.
 pub(crate) fn draw_character_debug(
     cs: Res<CharacterState>,
     scene: Option<Res<SceneContent>>,
@@ -1735,6 +1819,11 @@ pub(crate) fn draw_character_debug(
                     {
                         gizmos.line(pgt.translation(), pos, color);
                     }
+                    // Small joint marker cross so every live bone pivot reads clearly.
+                    let j = if is_hook { 0.015 } else { 0.010 };
+                    gizmos.line(pos - Vec3::X * j, pos + Vec3::X * j, color);
+                    gizmos.line(pos - Vec3::Y * j, pos + Vec3::Y * j, color);
+                    gizmos.line(pos - Vec3::Z * j, pos + Vec3::Z * j, color);
                     if is_hook {
                         let axis = 0.06;
                         gizmos.line(pos, pos + gt.right() * axis, Color::srgb(1.0, 0.2, 0.2));
@@ -1752,9 +1841,13 @@ pub(crate) fn draw_character_debug(
                         continue;
                     };
                     let Ok(gt) = globals.get(ent) else { continue };
+                    let skin_mats = live_skin_matrices(mesh, sm, &globals);
                     let max_c = dangly.constraints.iter().copied().fold(0.001_f32, f32::max);
-                    for (p, &c) in mesh.positions.iter().zip(&dangly.constraints).step_by(2) {
-                        let w = gt.transform_point(Vec3::from_array(*p));
+                    for (v_idx, &c) in dangly.constraints.iter().enumerate().step_by(2) {
+                        if v_idx >= mesh.positions.len() {
+                            break;
+                        }
+                        let w = live_vertex_world(mesh, v_idx, gt, skin_mats.as_deref());
                         let t = (c / max_c).clamp(0.0, 1.0);
                         // Blue = pinned (0), Yellow/Red = free tip (1).
                         let color = Color::srgb(t, 1.0 - (t - 0.5).abs() * 2.0, 1.0 - t);
@@ -1768,14 +1861,12 @@ pub(crate) fn draw_character_debug(
                         continue;
                     };
                     let Ok(gt) = globals.get(ent) else { continue };
+                    let skin_mats = live_skin_matrices(mesh, sm, &globals);
                     let step = (mesh.indices.len() / 3 / 4000).max(1);
                     for tri in mesh.indices.as_chunks::<3>().0.iter().step_by(step) {
-                        let a =
-                            gt.transform_point(Vec3::from_array(mesh.positions[tri[0] as usize]));
-                        let b =
-                            gt.transform_point(Vec3::from_array(mesh.positions[tri[1] as usize]));
-                        let c =
-                            gt.transform_point(Vec3::from_array(mesh.positions[tri[2] as usize]));
+                        let a = live_vertex_world(mesh, tri[0] as usize, gt, skin_mats.as_deref());
+                        let b = live_vertex_world(mesh, tri[1] as usize, gt, skin_mats.as_deref());
+                        let c = live_vertex_world(mesh, tri[2] as usize, gt, skin_mats.as_deref());
                         let col = Color::srgba(0.25, 0.9, 1.0, 0.7);
                         gizmos.line(a, b, col);
                         gizmos.line(b, c, col);
@@ -1912,12 +2003,25 @@ pub(crate) fn orbit_camera(
     mut camera_request: ResMut<console::CameraRequest>,
     ui_state: Option<Res<crate::ui::UiState>>,
 ) {
-    // Only orbit when not flying with right-click and pointer isn't over an egui panel.
+    // Only orbit/pan when a drag started inside the 3D viewport (never while
+    // dragging sidebar sliders or flying with right-click), and only scroll-zoom
+    // while the pointer hovers the 3D viewport (never while scrolling sidebars).
     if buttons.pressed(MouseButton::Right) || ui_state.as_ref().is_some_and(|u| u.dragging) {
+        cs.orbit_dragging = false;
         motion.clear();
         wheel.clear();
         return;
     }
+    let left_or_mid_just =
+        buttons.just_pressed(MouseButton::Left) || buttons.just_pressed(MouseButton::Middle);
+    let left_or_mid_held =
+        buttons.pressed(MouseButton::Left) || buttons.pressed(MouseButton::Middle);
+    if left_or_mid_just && cs.pointer_in_viewport {
+        cs.orbit_dragging = true;
+    } else if !left_or_mid_held {
+        cs.orbit_dragging = false;
+    }
+
     let mut delta = Vec2::ZERO;
     for ev in motion.read() {
         delta += ev.delta;
@@ -1927,17 +2031,17 @@ pub(crate) fn orbit_camera(
         scroll += ev.y;
     }
     let mut changed = false;
-    if buttons.pressed(MouseButton::Left) && delta.length_squared() > 0.0 {
+    if cs.orbit_dragging && buttons.pressed(MouseButton::Left) && delta.length_squared() > 0.0 {
         cs.orbit_yaw_deg = (cs.orbit_yaw_deg - delta.x * 0.45).rem_euclid(360.0);
         cs.orbit_pitch_deg = (cs.orbit_pitch_deg - delta.y * 0.35).clamp(-80.0, 80.0);
         changed = true;
     }
-    if buttons.pressed(MouseButton::Middle) && delta.length_squared() > 0.0 {
+    if cs.orbit_dragging && buttons.pressed(MouseButton::Middle) && delta.length_squared() > 0.0 {
         cs.orbit_target[2] = (cs.orbit_target[2] + delta.y * 0.004 * cs.orbit_distance)
             .clamp(cs.at[2] - 0.2, cs.at[2] + 2.4);
         changed = true;
     }
-    if scroll.abs() > 0.0 {
+    if cs.pointer_in_viewport && scroll.abs() > 0.0 {
         cs.orbit_distance = (cs.orbit_distance * (1.0 - scroll * 0.10)).clamp(0.25, 12.0);
         changed = true;
     }
@@ -2140,6 +2244,8 @@ pub(crate) fn handle_command(
             if let Some(t) = rest.first().and_then(|s| s.parse::<f32>().ok()) {
                 cs.clip_time = t;
                 cs.clip_playing = false;
+            } else {
+                cs.clip_playing = true;
             }
             let Some(content) = content else {
                 return Some("no scene loaded".into());
@@ -2325,6 +2431,7 @@ pub(crate) fn run_pending_commands(
 pub(crate) fn character_panel(
     root: &mut egui::Ui,
     state: &mut EditorState,
+    ui_state: &mut crate::ui::UiState,
     cs: &mut CharacterState,
     watcher: Option<&mut AssetWatcher>,
 ) {
@@ -2600,6 +2707,16 @@ pub(crate) fn character_panel(
                 });
             });
         });
+
+    // Update the 3D viewport rect (excluding the side panel & error banner) and
+    // track whether the mouse pointer is over the 3D viewport so sidebar
+    // scrolling and slider dragging never zoom or rotate the character!
+    ui_state.viewport = root.available_rect_before_wrap();
+    cs.pointer_in_viewport = crate::ui::pointer_over_3d_viewport(
+        root.ctx(),
+        ui_state.viewport,
+        root.ctx().pointer_hover_pos(),
+    );
 }
 
 /// Builds an ephemeral in-memory `Install` mounting either `--mod <dir>` or

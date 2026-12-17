@@ -399,8 +399,6 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::character::tick_hot_reload,
             crate::character::tick_character_motion
                 .run_if(resource_exists::<crate::character::CharacterState>),
-            crate::character::draw_character_debug
-                .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::orbit_camera
                 .run_if(resource_exists::<crate::character::CharacterState>),
             pick_pending,
@@ -414,6 +412,17 @@ pub(crate) fn register_systems(app: &mut App) {
         )
             .chain()
             .run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        PostUpdate,
+        (
+            crate::character::sync_debug_gizmo_config,
+            crate::character::draw_character_debug,
+        )
+            .chain()
+            .after(bevy::transform::TransformSystems::Propagate)
+            .run_if(resource_exists::<EditorState>)
+            .run_if(resource_exists::<crate::character::CharacterState>),
     )
     .add_systems(
         EguiPrimaryContextPass,
@@ -453,9 +462,12 @@ pub(crate) fn pointer_over_3d_viewport(
 pub fn install(app: &mut App, state: EditorState, headless: bool) {
     app.insert_resource(state)
         .insert_resource(crate::file::Headless(headless))
-        // Enhanced lighting: the scene's camera is HDR, whose texture egui
-        // draws on (`attach_egui`).
+        // Enhanced lighting by default, plus `ForceHdrTarget(true)` so even if
+        // the user switches to Classic lighting, the scene camera keeps its HDR
+        // target and `bevy_egui` (`Rgba8UnormSrgb`) never mismatches Classic's
+        // `Rgba8Unorm` texture.
         .insert_resource(kjk_game::rolloff::LightingMode::Enhanced)
+        .insert_resource(kjk_game::temporal::ForceHdrTarget(true))
         .insert_resource(FlyControls {
             keys_need_look: true,
             paused: false,
@@ -861,8 +873,11 @@ fn panels(
     }
     if state.viewer {
         crate::viewport::bare(&mut root, state, ui);
+        if let Some(cs) = char_state.as_deref_mut() {
+            cs.pointer_in_viewport = true;
+        }
     } else if let Some(cs) = char_state.as_deref_mut() {
-        crate::character::character_panel(&mut root, state, cs, watcher.as_deref_mut());
+        crate::character::character_panel(&mut root, state, ui, cs, watcher.as_deref_mut());
     } else {
         toolbar(&mut root, state, ui);
         crate::workspace::problems_panel(&mut root, state, ui);
