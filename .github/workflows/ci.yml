@@ -271,12 +271,12 @@ jobs:
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
         run: cargo clippy -p launcher --bins --no-default-features --features wasm-mods,combat-action,combat-rtwp,editor_tools,fsr,relay -- -D warnings
 
-      # Classic-only build without real-time combat (`combat-action`). Uses
-      # `cargo clippy` without `-D warnings` so it stays a compile check while
-      # reusing clippy-driver fingerprints from the steps above.
-      - name: check (Classic-only)
+      # Classic-only build without real-time combat (`combat-action`). Passes
+      # `-- -D warnings` like the steps above so rustc flags match and Cargo
+      # reuses the cached Bevy/workspace clippy-driver fingerprints.
+      - name: clippy (Classic-only)
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
-        run: cargo clippy -p launcher --bins --no-default-features --features combat-rtwp,wasm-mods
+        run: cargo clippy -p launcher --bins --no-default-features --features combat-rtwp,wasm-mods -- -D warnings
 
       - name: Save target cache
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
