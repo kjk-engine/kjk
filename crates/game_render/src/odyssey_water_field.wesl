@@ -24,6 +24,10 @@ struct WaterLiquid {
     shallow: vec4<f32>,
     // x how much lighter the water is where a ripple faces the eye.
     surface: vec4<f32>,
+    // x the river's current (metres a second), y and z the shares of it
+    // along the texture's U and V, w how strongly the original's ripples
+    // show (`odyssey_water_river.wesl`).
+    current: vec4<f32>,
 }
 
 struct WaterParams {

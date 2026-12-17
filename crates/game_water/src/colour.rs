@@ -98,6 +98,12 @@ fn pack(liquid: &Liquid, deep: Vec3) -> GpuLiquid {
             .shallow_colour
             .map_or(Vec4::ZERO, |c| srgb(c).extend(liquid.shallow_m.max(0.05))),
         surface: Vec4::new(liquid.ripple_light, 0.0, 0.0, 0.0),
+        current: Vec4::new(
+            liquid.current_mps.max(0.0),
+            liquid.current_way[0],
+            liquid.current_way[1],
+            liquid.current_ripples.clamp(0.0, 1.0),
+        ),
     }
 }
 
