@@ -31,8 +31,7 @@ use kjk_game::area_builds::AreaBuilder;
 use kjk_game::scene::SceneContent;
 use kjk_game::viewer::LoadedScene;
 use kjk_game::water_field::{
-    WATER_FIELD, WATER_FIELD_COARSE, WATER_PARAMS, WATER_WAVES, WAVE_BANDS, WAVE_SIZE,
-    WaterField,
+    WATER_FIELD, WATER_FIELD_COARSE, WATER_PARAMS, WATER_WAVES, WAVE_BANDS, WAVE_SIZE, WaterField,
 };
 
 pub mod bake;
@@ -185,7 +184,10 @@ fn load(
         Some(field) => {
             let _ = images.insert(&WATER_FIELD, field.fine.clone());
             let _ = images.insert(&WATER_FIELD_COARSE, field.coarse.clone());
-            let _ = buffers.insert(&WATER_PARAMS, kjk_game::shader_data::buffer_of(&field.params));
+            let _ = buffers.insert(
+                &WATER_PARAMS,
+                kjk_game::shader_data::buffer_of(&field.params),
+            );
         }
         None => kjk_game::water_field::insert_empty(&mut images, &mut buffers),
     }

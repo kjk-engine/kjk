@@ -73,7 +73,10 @@ struct Rng(u64);
 
 impl Rng {
     fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 40) as f32 + 0.5) / (1u64 << 24) as f32
     }
 
@@ -99,7 +102,8 @@ pub fn spectrum(sea: &Sea) -> Arc<Spectrum> {
         let steps = 720;
         let sum: f32 = (0..steps)
             .map(|i| {
-                let a = (i as f32 + 0.5) / steps as f32 * std::f32::consts::TAU - std::f32::consts::PI;
+                let a =
+                    (i as f32 + 0.5) / steps as f32 * std::f32::consts::TAU - std::f32::consts::PI;
                 (a * 0.5).cos().abs().powf(2.0 * s)
             })
             .sum();
@@ -114,11 +118,23 @@ pub fn spectrum(sea: &Sea) -> Arc<Spectrum> {
         let tile = TILES_M[band];
         let dk = std::f32::consts::TAU / tile;
         let lo = if band == 0 { 0.0 } else { CUTS[band - 1] };
-        let hi = if band + 1 == WAVE_BANDS { f32::MAX } else { CUTS[band] };
+        let hi = if band + 1 == WAVE_BANDS {
+            f32::MAX
+        } else {
+            CUTS[band]
+        };
         for z in 0..n {
             for x in 0..n {
-                let ix = if x < n / 2 { x as i32 } else { x as i32 - n as i32 };
-                let iz = if z < n / 2 { z as i32 } else { z as i32 - n as i32 };
+                let ix = if x < n / 2 {
+                    x as i32
+                } else {
+                    x as i32 - n as i32
+                };
+                let iz = if z < n / 2 {
+                    z as i32
+                } else {
+                    z as i32 - n as i32
+                };
                 let k = Vec2::new(ix as f32, iz as f32) * dk;
                 let len = k.length();
                 let cell = z * n + x;
@@ -140,8 +156,12 @@ pub fn spectrum(sea: &Sea) -> Arc<Spectrum> {
                     * spread
                     * domega
                     / len;
-                let a = (energy * dk * dk * 0.5).max(0.0).sqrt() * sea.wave_scale * sea.band_gain[band];
-                amplitude[cell] = [g1 * a * std::f32::consts::FRAC_1_SQRT_2, g2 * a * std::f32::consts::FRAC_1_SQRT_2];
+                let a =
+                    (energy * dk * dk * 0.5).max(0.0).sqrt() * sea.wave_scale * sea.band_gain[band];
+                amplitude[cell] = [
+                    g1 * a * std::f32::consts::FRAC_1_SQRT_2,
+                    g2 * a * std::f32::consts::FRAC_1_SQRT_2,
+                ];
                 let omega = (omega_raw * sea.wave_speed / step_omega).round() * step_omega;
                 numbers[band * n * n + cell] = [k.x, k.y, omega, 1.0 / len];
             }
