@@ -81,6 +81,9 @@ struct WaterPoint {
     wet_base: f32,
     // The linear colour of the floor here, or below 0.
     bed: vec3<f32>,
+    // How far the point lies inside the water meshes that cover it, 0
+    // outside them.
+    inside: f32,
     // Whether the fine level held the point.
     fine: bool,
 }
@@ -123,7 +126,7 @@ fn water_point(xz: vec2<f32>) -> WaterPoint {
     let travel_len = length(b.yz);
     let travel = select(water_params.swell.zw, b.yz / max(travel_len, 1e-4), travel_len > 1e-3);
     let body = u32(clamp(round(a.w), 0.0, 15.0));
-    return WaterPoint(a.x, a.y, a.z, body, b.x, travel, b.w, c.x, d.x, c.yzw, in_fine);
+    return WaterPoint(a.x, a.y, a.z, body, b.x, travel, b.w, c.x, d.x, c.yzw, d.y, in_fine);
 }
 
 // The way from the nearest contact toward `xz`, in xz, from the fine

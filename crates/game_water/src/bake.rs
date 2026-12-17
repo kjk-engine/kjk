@@ -843,6 +843,31 @@ impl Layers<'_> {
             }
         }
         // A cell outside every body's mesh takes the nearest body.
+        // How far each cell lies inside the meshes of its own body, so a
+        // pool can fade where its own mesh ends, even where a lower pool's
+        // mesh carries on under it. A sea needs none and keeps 50 m.
+        let mut to_mesh_edge = vec![0.0f32; cells];
+        for (index, b) in self.bodies.iter().enumerate() {
+            let own: Vec<bool> = body.iter().map(|c| *c == index as i32).collect();
+            if !own.iter().any(|o| *o) {
+                continue;
+            }
+            if matches!(b.role, Role::Sea | Role::Shore) {
+                for (cell, o) in own.iter().enumerate() {
+                    if *o {
+                        to_mesh_edge[cell] = 50.0;
+                    }
+                }
+                continue;
+            }
+            let foreign: Vec<bool> = own.iter().map(|o| !o).collect();
+            let inside = distance(&foreign, n, grid.cell);
+            for (cell, o) in own.iter().enumerate() {
+                if *o {
+                    to_mesh_edge[cell] = inside[cell];
+                }
+            }
+        }
         fill_nearest(&mut body, n);
         let surface = |cell: usize| {
             let b = body[cell];
@@ -1026,8 +1051,8 @@ impl Layers<'_> {
             let c = colour[cell];
             push([wet[cell].0, c.x, c.y, c.z]);
         }
-        for (_, base) in &wet {
-            push([*base, 0.0, 0.0, 0.0]);
+        for ((_, base), inside) in wet.iter().zip(&to_mesh_edge) {
+            push([*base, inside.min(50.0), 0.0, 0.0]);
         }
         let (mut floor_sum, mut floor_n) = (Vec3::ZERO, 0usize);
         for cell in 0..cells {

@@ -1913,15 +1913,29 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 w_res.rgb = river_ripples(w_res.rgb, base.rgb, textureSampleLevel(base_texture, base_sampler, uv, 12.0).rgb);
                 if water && !opaque_water && water_field_on() {
                     // A see-through river or pool of the water map fades out
-                    // over its last 0.3 m of depth, and within 0.6 m of the
-                    // field's waterline, where deep water meets steep rock, so
-                    // it meets the ground and the rock with no hard edge.
+                    // over its last 0.3 m of depth, within 0.6 m of the
+                    // field's waterline, where deep water meets steep rock,
+                    // and, for a pool, over the last 0.8 m before its own mesh
+                    // ends, where the mesh stops over ground just under the
+                    // water, so it meets the ground and the rock with no hard
+                    // edge. A river's meshes join at many heights, so its own
+                    // edges are not faded.
                     let at = water_point(in.world_position.xz);
                     let body = water_body(at.body);
                     if body.info.z > 1.5 && abs(body.info.x - in.world_position.y) < 0.3 {
-                        let fade = min(smoothstep(0.0, 0.3, at.depth), smoothstep(0.0, 0.6, at.edge));
+                        let is_pool = abs(body.info.z - 3.0) < 0.5;
+                        let own_edge = select(1.0, smoothstep(0.1, 0.9, at.inside), is_pool);
+                        let fade = min(min(smoothstep(0.0, 0.3, at.depth), smoothstep(0.0, 0.6, at.edge)), own_edge);
                         w_res.alpha = w_res.alpha * fade;
                         w_res.foam = w_res.foam * fade;
+                    } else if abs(body.info.z - 3.0) < 0.5 && in.world_position.y < body.info.x - 0.3 {
+                        // A lower pool's mesh that carries on under a higher
+                        // pool lies inside the higher pool's water, so it fades
+                        // out over the higher pool's first 0.8 m and its
+                        // straight edge does not show through.
+                        let under = 1.0 - smoothstep(0.1, 0.9, at.inside);
+                        w_res.alpha = w_res.alpha * under;
+                        w_res.foam = w_res.foam * under;
                     }
                 }
             }

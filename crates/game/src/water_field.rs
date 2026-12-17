@@ -26,7 +26,9 @@
 //!   from 0 to 1. `gba` the linear colour of the floor under the cell,
 //!   from its texture, or below 0 where no textured floor lies there.
 //! - Layer 3. `r` the height of the base the wetness there rises from,
-//!   such as the water at a fall's foot. `gba` unused.
+//!   such as the water at a fall's foot. `g` how far the cell lies inside
+//!   the meshes of its own body, in metres, 0 outside them (50 for a sea),
+//!   so a pool fades where its own mesh ends. `ba` unused.
 //!
 //! The waves (`WATER_WAVES`) are an array image of one layer per band of
 //! the live wave field: `r` and `g` the slopes along x and z, `b` the
