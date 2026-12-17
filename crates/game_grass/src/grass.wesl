@@ -999,19 +999,25 @@ fn frond_turn(base: vec3<f32>, base_world: vec3<f32>, eye: vec3<f32>, vertex: Ve
     return moved;
 }
 
-/// The vertex in the world, swayed, of a cluster at `base`.
+/// The vertex in the world, swayed, of a cluster at `base`. From the near
+/// radius on, `pushed` and `frond_turn` ease to exactly nothing, so they
+/// are not worked out there.
 fn swayed(world_from_local: mat4x4<f32>, vertex: Vertex, base: vec3<f32>, eye: vec3<f32>, seconds: f32) -> vec3<f32> {
     var position = vertex.position;
-    if (vertex.flags & KIND_FRONDS) != 0u {
+    let to_eye = base - eye;
+    let sways = dot(to_eye, to_eye) < grass.shape.z;
+    if sways && (vertex.flags & KIND_FRONDS) != 0u {
         position += frond_turn(vertex.base, base, eye, vertex, seconds);
     }
     var world = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(position, 1.0)
     ).xyz;
-    let push = pushed(base, eye, vertex.sway, seconds) * vertex.lean;
-    world.x += push.x;
-    world.z += push.y;
+    if sways {
+        let push = pushed(base, eye, vertex.sway, seconds) * vertex.lean;
+        world.x += push.x;
+        world.z += push.y;
+    }
     return world;
 }
 
