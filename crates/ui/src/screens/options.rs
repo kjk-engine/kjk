@@ -378,6 +378,25 @@ const STAFFS: &[(&str, &str)] = &[
     ("cal_staff", strings::STAFF_CAL),
 ];
 
+/// The settings that only apply when Jedi Academy is installed (real-time
+/// combat rules, duel UI, JA hilts, stance sets, blaster aiming, low-ready).
+const NEEDS_JA: &[&str] = &[
+    SABER_RULES_KEY,
+    "game.duel_bars",
+    "game.duel_warning",
+    "game.duel_slow_motion",
+    "saber.hilt.single",
+    "saber.hilt.double",
+    "game.stance_sets",
+    AIM_SIGHTS,
+    LOW_READY_AUTO,
+];
+
+/// Whether `key` requires Jedi Academy and it is not installed.
+fn without_ja(vm: &ViewModel, key: &str) -> bool {
+    vm.combat.ja_missing && NEEDS_JA.contains(&key)
+}
+
 /// The settings with choices of Movie Duels' own (its stances and hilts),
 /// and the choices offered without it installed beside Jedi Academy
 /// (`ViewModel::movie_duels`).
@@ -2401,7 +2420,11 @@ fn row_greyed(vm: &ViewModel, line: &Line) -> bool {
     match line.kind {
         LineKind::Open(_) => false,
         LineKind::Check { live: false, .. } => true,
-        _ => line.kind.needs_movie_duels(vm) || line.kind.fixed(vm),
+        _ => {
+            line.kind.key().is_some_and(|key| without_ja(vm, key))
+                || line.kind.needs_movie_duels(vm)
+                || line.kind.fixed(vm)
+        }
     }
 }
 
@@ -2445,11 +2468,16 @@ impl Page {
         if let Some(line) = self.list().and_then(|(_, lines)| lines.get(self.row)) {
             // The hilts keep KOTOR's and JA's own: only Movie Duels' need it.
             let needs = (line.kind.key())
-                .filter(|key| without_movie_duels(vm, key))
-                .map(|key| match key.starts_with("saber.hilt.") {
-                    _ if vm.movie_duels_incomplete => strings::MOVIE_DUELS_INCOMPLETE,
-                    true => strings::MOVIE_DUELS_HILTS,
-                    false => strings::NEEDS_MOVIE_DUELS,
+                .filter(|key| without_ja(vm, key))
+                .map(|_| "Requires Jedi Academy. Classic KOTOR combat does not use this option.")
+                .or_else(|| {
+                    (line.kind.key())
+                        .filter(|key| without_movie_duels(vm, key))
+                        .map(|key| match key.starts_with("saber.hilt.") {
+                            _ if vm.movie_duels_incomplete => strings::MOVIE_DUELS_INCOMPLETE,
+                            true => strings::MOVIE_DUELS_HILTS,
+                            false => strings::NEEDS_MOVIE_DUELS,
+                        })
                 });
             let needs = (line.kind.key())
                 .and_then(|key| session_note(vm, key))

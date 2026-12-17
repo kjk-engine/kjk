@@ -10041,7 +10041,7 @@ fn old_saves_load() {
     let newest = dir.join(sim::fixtures::file_name(sim::fixtures::current()));
     assert!(
         newest.exists() || approved_tests::stored_bumps_pending(),
-        "no fixture at this build's versions: `cargo run --release -p approved_tests --bin save_fixture`"
+        "no fixture at this build's versions: `cargo run --release -p sim_pin -- --fixture-only`"
     );
     // The kitchen sink as this build writes it, damaged three ways: each
     // refused, none a panic.

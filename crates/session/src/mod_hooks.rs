@@ -270,6 +270,12 @@ impl ModInputs {
             self.sim_modes.sort_by_key(|spec| spec.mod_index);
         }
     }
+
+    /// Locks the active Odyssey-native combat mode as non-switchable for a
+    /// JA-free session so the client UI and hotkeys mirror the sim-level lock.
+    pub fn lock_odyssey_modes(&mut self) {
+        sim::hooks::lock_odyssey_mode_specs(&mut self.sim_modes);
+    }
 }
 
 /// The actions the game sends for a mod action input `(mod_index, tag)`

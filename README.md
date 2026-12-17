@@ -10,9 +10,9 @@
   <a href="https://discord.gg/Htk4tTXCbA"><b>Join the Discord</b></a>
 </p>
 
-A Rust engine (Bevy, wgpu) that plays **KOTOR** and **KOTOR II** with
-**Jedi Academy**'s real-time movement, sabers and Force, plus native co-op.
-KOTOR 1 comes first.
+A Rust engine (Bevy, wgpu) that plays **KOTOR** and **KOTOR II** with native
+co-op, Classic KOTOR (RTwP) combat, and optional **Jedi Academy** real-time
+movement, sabers and Force. KOTOR 1 comes first.
 
 It reads the games from installs you own. **No game data is included here or
 in any release.**
@@ -29,8 +29,10 @@ in any release.**
 
 ## How to play
 
-1. Own and install **KOTOR 1**, **Jedi Academy** and **KOTOR II**. Copies
-   from Steam or GOG are found automatically.
+1. Own and install **KOTOR 1** and **KOTOR II** (and optionally **Jedi
+   Academy** for real-time combat, lightsabers and the Force — without it, kjk
+   plays Classic KOTOR combat). Copies from Steam or GOG are found
+   automatically.
 2. Download the launcher for your computer (Windows, macOS or Linux) from the
    [website](https://kjkengine.com) or from the launcher's
    [Releases](https://github.com/kjk-engine/kjk-launcher/releases/latest)
@@ -54,6 +56,15 @@ else for them. This includes high-resolution movies from mods. A movie in
 a format other than the games' own (Bink 2, for example) still needs
 [ffmpeg](https://ffmpeg.org/download.html). Without ffmpeg, kjk skips such
 a movie.
+
+**Jedi Academy (optional).** Jedi Academy unlocks real-time combat (Jedi
+Academy and Advanced saber rules), live `F7` combat-mode switching, JA hilts,
+and Movie Duels stances. Without Jedi Academy installed, kjk boots directly
+into **Classic KOTOR (RTwP)** combat using KOTOR's own animations, sounds and
+procedural lightsaber blades, and co-op lobbies can select **Classic KOTOR
+(No JA)** so players with and without Jedi Academy can play together. Pass
+`--no-ja` (or `KJK_NO_JA=1`) to test the JA-free experience on a machine that
+has Jedi Academy installed.
 
 **Movie Duels (optional).** With Movie Duels installed for Jedi Academy
 (its `MD` folder beside `base/`, or its `MD_*.pk3` archives copied into

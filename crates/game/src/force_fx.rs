@@ -213,6 +213,7 @@ pub(crate) fn grip_pair(red: u8) -> [(f32, f32, [u8; 3], &'static str); 2] {
 }
 
 /// The effects' files, read from JA's.
+#[derive(Default)]
 pub struct Setup {
     /// Lightning at levels 1 and 2, and at 3.
     pub lightning: [fx::Effect; 2],

@@ -437,6 +437,7 @@ fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Option
         profile: context.loaded_profile(),
         bake: context.bake.clone(),
         combat_modes: context.combat_modes.clone(),
+        force_stand_in: false,
     })
 }
 
@@ -644,6 +645,7 @@ pub(crate) fn host_from_lobby(
     port: u16,
     net: crate::solo::OpenNet,
     context: RunContext,
+    ja_assets: bool,
 ) -> Receiver<Progress> {
     let (sender, receiver) = channel();
     std::thread::spawn(move || {
@@ -690,6 +692,7 @@ pub(crate) fn host_from_lobby(
                     bake: context.bake.clone(),
                     combat_modes: context.combat_modes.clone(),
                     allow_client_mods: None,
+                    force_stand_in: !ja_assets,
                 },
             )
         });

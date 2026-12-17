@@ -260,6 +260,43 @@ impl Hooks {
             self.sim_modes.sort_by_key(|spec| spec.mod_index);
         }
     }
+
+    /// Locks a single Odyssey-native combat mode as non-switchable for a
+    /// JA-free session without mutating the compiled `CombatModeRegistry` (so
+    /// peer capability negotiation stays identical across JA and non-JA
+    /// machines). Returns the locked `mod_index`, if any.
+    pub fn lock_odyssey_modes(&mut self) -> Option<u16> {
+        lock_odyssey_mode_specs(&mut self.sim_modes)
+    }
+}
+
+/// Locks a single Odyssey-native combat mode (`ground_nav` or `KOTOR_RIG`) as
+/// non-switchable for a JA-free session, preferring built-in Classic
+/// (`mod_index == 0`) and removing any competing combat/ground-nav modes so
+/// two combat modes cannot run simultaneously. Returns the locked `mod_index`.
+pub fn lock_odyssey_mode_specs(specs: &mut Vec<SimModeSpec>) -> Option<u16> {
+    let is_odyssey =
+        |spec: &SimModeSpec| spec.ground_nav || spec.caps.contains(ModeCaps::KOTOR_RIG);
+    let chosen_index = specs
+        .iter()
+        .find(|spec| spec.mod_index == 0 && is_odyssey(spec))
+        .or_else(|| specs.iter().find(|spec| is_odyssey(spec)))
+        .map(|spec| spec.mod_index)?;
+    let chosen_caps = specs
+        .iter()
+        .find(|spec| spec.mod_index == chosen_index)
+        .map(|spec| spec.caps)
+        .unwrap_or(ModeCaps::NONE);
+    specs.retain(|spec| {
+        spec.mod_index == chosen_index
+            || (!is_odyssey(spec)
+                && !spec.caps.contains(ModeCaps::COMBAT_ACTION)
+                && spec.caps.common(chosen_caps).is_empty())
+    });
+    if let Some(spec) = specs.iter_mut().find(|spec| spec.mod_index == chosen_index) {
+        spec.switchable = false;
+    }
+    Some(chosen_index)
 }
 
 pub use sim_world::hooks::{ComponentRowReader, MoveSite, mod_inputs_for};

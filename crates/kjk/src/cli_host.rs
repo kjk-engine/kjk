@@ -279,6 +279,7 @@ pub(crate) fn run(
         bake,
         combat_modes: crate::builtin_combat_modes(),
         allow_client_mods: args.allow_client_mods,
+        force_stand_in: false,
     };
     let (lobby, id, port) = (args.lobby, args.load.clone(), args.port);
     launch(
@@ -310,6 +311,7 @@ pub(crate) fn run(
                         made: started.character.as_ref(),
                         steam: false,
                         lobby: Some(started.net),
+                        force_stand_in: !started.ja_assets,
                         ..spec
                     },
                 )

@@ -69,6 +69,7 @@ pub fn put_lobby(out: &mut Vec<u8>, lobby: &Lobby) {
     out.push(u8::from(lobby.show_replies));
     out.push(lobby.cheats.code());
     out.push(u8::from(lobby.allow_client_mods));
+    out.push(u8::from(lobby.ja_assets));
     let companions = &lobby.companions[..lobby.companions.len().min(MAX_COMPANIONS)];
     out.push(companions.len() as u8);
     for companion in companions {
@@ -101,6 +102,7 @@ pub fn put_lobby(out: &mut Vec<u8>, lobby: &Lobby) {
         for id in mods {
             put_text(out, id);
         }
+        out.push(u8::from(slot.has_ja));
     }
 }
 
@@ -133,6 +135,7 @@ pub fn read_lobby(input: &mut Reader<'_>) -> Result<Lobby, WireError> {
     let show_replies = flag(input, "show replies")?;
     let cheats = sim::cheats::Rule::from_code(input.u8("cheats")?).ok_or(invalid("cheats"))?;
     let allow_client_mods = flag(input, "allow client mods")?;
+    let ja_assets = flag(input, "ja assets")?;
     let count = input.count("companions", MAX_COMPANIONS)?;
     let companions = (0..count)
         .map(|_| {
@@ -167,12 +170,14 @@ pub fn read_lobby(input: &mut Reader<'_>) -> Result<Lobby, WireError> {
         for _ in 0..mod_count {
             client_mods.push(input.text("slot client mod")?);
         }
+        let has_ja = flag(input, "slot has ja")?;
         *slot = Some(Slot {
             name,
             playing,
             ready,
             delay_ms,
             client_mods,
+            has_ja,
         });
     }
     Ok(Lobby {
@@ -182,6 +187,7 @@ pub fn read_lobby(input: &mut Reader<'_>) -> Result<Lobby, WireError> {
         show_replies,
         cheats,
         allow_client_mods,
+        ja_assets,
         companions,
         with_party,
         slots,

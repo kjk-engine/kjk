@@ -516,7 +516,76 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// beneath). Old saves: an old snapshot has no gesture on any fighter
 /// (`Fighter::gesture` is `None`), so a body gesturing in a conversation saved
 /// mid-line keeps what it plays until something else plays on it, as before..
-pub const VERSION: u32 = 139 + crate::pending::SNAPSHOT;
+/// 140: an item pack keeps whether the injection under way has landed
+/// (`Pack::landed`), so it lands once, on the first step past its impact. Old
+/// saves: old saves read `landed = false`: an injection under way in one saved
+/// before its impact lands on its next step past it, as it would have; one
+/// saved in the rest of its use (after its impact, before its end, under a
+/// second) lands again.
+/// 141: a fighter's shooting state carries wrapping per-hand shot counters
+/// (`Shooting::shots`). Old saves: old saves read `Shooting::shots = [0, 0]`
+/// and fall back to torso flip shot detection.
+/// 142: Phase 4: world-scoped mod KV (`all_peers` and `authority_only`),
+/// per-mod RNG draw counters, and deferred authority mod event queue. Old
+/// saves: old saves read empty mod KV namespaces, empty per-mod RNG counters,
+/// and empty deferred mod event queues.
+/// 143: the head carries the switchable `[sim]` mods that are turned on
+/// (`Snapshot::active_sim_modes`), after `next_cell`. Old saves: old saves read
+/// no switchable `[sim]` mods turned on.
+/// 144: after `cheats`, the tail stores the active replicated paired combat
+/// exchanges (`Snapshot::combat_exchanges`) and the `ForceLeap` arcs in the air
+/// (`Snapshot::force_leaps`). Old saves: old saves read no active mod combat
+/// exchanges and no `ForceLeap` in the air.
+/// 145: after `force_leaps`, the tail stores how a break ends
+/// (`Snapshot::unpause`: the co-op unpause rule and the seats ready to resume),
+/// the party members' AI styles (`Snapshot::ai_styles`), and active `[sim]` mod
+/// navigation goals (`Snapshot::mod_nav_goals`). Old saves: old saves read the
+/// caller-or-host unpause rule with no seat ready to resume, no party member's
+/// AI style (the next step lists the AI styles again from the scripts' party
+/// table, which the save keeps), and no mod nav goals.
+/// 146: head carries the mode switch counter (`Snapshot::mode_epoch`) and
+/// pending switch (`Snapshot::pending_mode_switch`); tail carries
+/// `ModFacingGoals` (`Snapshot::mod_facing_goals`) and
+/// `NavGoalEntry::owner_mod`; each `Fighter` carries a pending grapple finisher
+/// (`Fighter::finisher`) and each `Acting` clip carries its origin
+/// (`Acting::origin`). Old saves: old saves read `mode_epoch = 0`,
+/// `pending_mode_switch = None`, `owner_mod = 0`, empty `mod_facing_goals`,
+/// `Fighter::finisher = None`, and `Acting::origin = Script`.
+/// 147: tail drops the retired co-op unpause rule byte and ready mask, and
+/// carries `Snapshot::mod_pause` (`ModPauseState`) and
+/// `Snapshot::world_conversations`. Old saves: snapshots written since
+/// `PHASE5_7A_RUNTIME_COOP_AI` and before `PHASE5_9D_COOP_CLASSIC` read and
+/// validate the retired unpause rule byte (0 or 1) and ready mask and drop
+/// both; old saves read `mod_pause = None` and `world_conversations = 0`.
+/// 148: each sheet carries its Force-die level counts (`Sheet::force_levels`)
+/// and its `PLAYER_CHARACTER` flag bit; `ForceState` carries a Classic power
+/// cast waiting for its cast point (`ForceState::pending_cast`). Old saves: old
+/// saves read `force_levels = [0; 4]`, `PLAYER_CHARACTER` cleared (populated on
+/// load for player avatars from their careers), and `pending_cast = None`.
+/// 149: each fighter carries the player level at the moment an autobalanced
+/// creature spawned (`Fighter::spawn_player_level`). Old saves: old saves read
+/// `Fighter::spawn_player_level = 0` (falling back to the current PC level
+/// until respawned).
+/// 150: active off-mesh navigation link crossings in progress
+/// (`Snapshot::link_crossings`). Old saves: old saves read no active navigation
+/// link crossings.
+/// 151: a command's held flags take two bytes (`Command::holds`). Old saves:
+/// old saves read one byte, which holds the flags in bits 0 to 5.
+/// 152: a trap the party sees carries whether it is hostile to the party
+/// (`trap::HOSTILE`). Old saves: old saves read no trap as hostile. The first
+/// step sets `trap::HOSTILE` again on each seen trap that is hostile to the
+/// party..
+/// 153: a module left lists the creatures a story restore kept there, which the
+/// next arrival makes (`Stashed::awaited`). Old saves: old saves read an empty
+/// list, as no restore before this one kept a creature in a module left.
+/// 154: a conversation keeps its other party when two non-players converse
+/// (`Conversation::partner`). Old saves: an old snapshot's conversations read
+/// `partner = INVALID`: their lines fall back to the player, as they did when
+/// the snapshot was taken.
+/// 155: Swing contacts store `started_ms` and `delivered_ms` (two u64 fields)
+/// for per-pass cadence and continuous-contact delivery. Old saves: old saves
+/// read `started_ms = touched_ms` and `delivered_ms = 0` for each contact.
+pub const VERSION: u32 = 155 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 

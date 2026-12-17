@@ -33,7 +33,7 @@ use kjk_game::hud_api::{
     sheet, view_ms, weapon,
 };
 
-const UNIT: f32 = asset_ja::UNIT;
+const UNIT: f32 = collision::UNIT;
 /// How far under the muzzle the laser leaves (metres).
 const UNDER: f32 = 0.025;
 /// How far a gun's barrel (its root to its muzzle, a few degrees off the

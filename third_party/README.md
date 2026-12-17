@@ -235,6 +235,20 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     `crates/shader_lookdev` and `crates/approved_tests`. The copy's test of
     the hook is in `declarations.rs` (`cargo test -p bevy_shader --lib`).
 
+11. `bevy_render/src/render_resource/pipeline_cache.rs` (`impl Drop for
+    PipelineCache`): a pipeline cache that is dropped cancels the pipelines
+    still being created on worker threads. One that has not started never
+    starts, and the cache waits for the ones that are running, for at most
+    5 s in all. A headless run that quits soon after it starts, such as CI's
+    short demo of kjk Studio on llvmpipe, otherwise ended the process while
+    the driver still compiled on those threads, and crashed at exit. The
+    cache cancels every pipeline first and then waits for them together,
+    so a queued pipeline cannot start while the cache waits for another.
+    It logs a warning when it stops waiting at the 5 s limit. On macOS a
+    new pipeline is created on the render thread. The cache waits there
+    only for pipelines that a shader reload is creating again on a worker
+    thread.
+
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
 persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
@@ -250,7 +264,8 @@ init falls back to the other backends by itself.
 The `gpu_image.rs` patch can be removed once upstream Bevy writes every mip
 level and layer of a replaced image. The reload report, the
 declaration-level invalidation and the source hook have no upstream
-counterpart and are carried as they are.
+counterpart and are carried as they are. The wait at the cache's drop can
+be removed once upstream Bevy waits for its pipeline tasks at exit.
 
 ## wgpu-core 30.0.1
 

@@ -133,6 +133,21 @@ impl JaAssets {
     /// (`ja_installed`), and whether the profile is Odyssey-native
     /// (`odyssey_profile`).
     pub const fn plan(ja_installed: bool, odyssey_profile: bool) -> Self {
+        Self::plan_for(ja_installed, odyssey_profile, false)
+    }
+
+    /// Like [`Self::plan`], honoring an explicit session policy (`force_stand_in`)
+    /// that keeps both simulation and presentation strictly JA-free even when
+    /// Jedi Academy is installed on this machine (e.g. a Classic-only co-op
+    /// session, a JA-free replay, or `--no-ja`).
+    pub const fn plan_for(ja_installed: bool, odyssey_profile: bool, force_stand_in: bool) -> Self {
+        if force_stand_in {
+            return if odyssey_profile {
+                Self::StandIn
+            } else {
+                Self::Missing
+            };
+        }
         match (ja_installed, odyssey_profile) {
             (true, _) => Self::Installed,
             (false, true) => Self::StandIn,

@@ -364,7 +364,14 @@ impl Lobby {
             "BTN_SABER" | "BTN_COLLISION" | "BTN_REPLIES" | "BTN_CHEATS" if !lobby.host => {
                 strings::LOBBY_SETTINGS_GUEST.to_string()
             }
+            "BTN_SABER" if !lobby.ja_assets && !lobby.host_has_ja => {
+                strings::LOBBY_COMBAT_LOCKED_NO_JA.to_string()
+            }
+            "BTN_SABER" if !lobby.ja_assets => strings::LOBBY_COMBAT_CLASSIC_HELP.to_string(),
             "BTN_SABER" => super::key_mapping::with_bindings(strings::SABER_RULES_HELP, vm),
+            "BTN_DONE" if lobby.host && lobby.ja_assets && !lobby.missing_ja.is_empty() => {
+                strings::lobby_missing_ja(&lobby.missing_ja.join(", "))
+            }
             "BTN_COLLISION" => strings::COLLISION_HELP.to_string(),
             "BTN_REPLIES" => strings::SHOW_REPLIES_HELP.to_string(),
             "BTN_CHEATS" => strings::CHEATS_HELP.to_string(),
@@ -618,14 +625,28 @@ impl Screen for Lobby {
         let ready = Lobby::own(lobby).is_some_and(|own| own.state == LobbySlotState::Ready);
         match tag {
             "LBL_GAMEINFO" => text_bytes(Lobby::game_lines(lobby)),
-            "BTN_SABER" => Lobby::setting(
-                lobby,
-                format!(
-                    "{}: {}",
-                    strings::SABER_RULES,
-                    named(super::options::SABER_RULES, &lobby.saber_rules)
-                ),
-            ),
+            "BTN_SABER" => {
+                let label = if !lobby.ja_assets {
+                    format!(
+                        "{}: {}",
+                        strings::SABER_RULES,
+                        strings::LOBBY_COMBAT_CLASSIC_NO_JA
+                    )
+                } else {
+                    format!(
+                        "{}: {}",
+                        strings::SABER_RULES,
+                        named(super::options::SABER_RULES, &lobby.saber_rules)
+                    )
+                };
+                ControlState {
+                    look: Look {
+                        greyed: !lobby.host || !lobby.host_has_ja,
+                        ..Look::default()
+                    },
+                    ..text(label)
+                }
+            }
             "BTN_COLLISION" => Lobby::setting(
                 lobby,
                 named(super::options::COLLISIONS, &lobby.collision).to_string(),
@@ -654,7 +675,13 @@ impl Screen for Lobby {
             "BTN_BACK" => text(strings::LOBBY_LEAVE),
             "BTN_INVITE" if lobby.host && lobby.steam => text(strings::LOBBY_INVITE),
             "BTN_ACCEPT" if lobby.host => text(strings::LOBBY_CHANGE_SAVE),
-            "BTN_DONE" if lobby.host => text(strings::LOBBY_START),
+            "BTN_DONE" if lobby.host => ControlState {
+                look: Look {
+                    greyed: lobby.ja_assets && !lobby.missing_ja.is_empty(),
+                    ..Look::default()
+                },
+                ..text(strings::LOBBY_START)
+            },
             "BTN_DONE" => ControlState {
                 selected: ready,
                 ..text(strings::LOBBY_READY)
@@ -678,8 +705,16 @@ impl Screen for Lobby {
             }
             "BTN_ACCEPT" if host => Some(LobbyIntent::ChangeSave),
             "BTN_INVITE" if host && lobby.steam => Some(LobbyIntent::Invite),
-            "BTN_SABER" if host => next(super::options::SABER_RULES, &lobby.saber_rules)
-                .map(|rules| LobbyIntent::SaberRules(rules.into())),
+            "BTN_SABER" if host && lobby.host_has_ja => {
+                let next_value = if !lobby.ja_assets {
+                    "ja"
+                } else if lobby.saber_rules == "ja" {
+                    "advanced"
+                } else {
+                    "classic"
+                };
+                Some(LobbyIntent::SaberRules(next_value.into()))
+            }
             "BTN_COLLISION" if host => next(super::options::COLLISIONS, &lobby.collision)
                 .map(|mode| LobbyIntent::Collision(mode.into())),
             "BTN_REPLIES" if host => Some(LobbyIntent::ShowReplies(!lobby.show_replies)),
