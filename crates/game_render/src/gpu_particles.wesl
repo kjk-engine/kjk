@@ -296,8 +296,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     } else {
         let r2 = dot(in.at.xy, in.at.xy);
         let round = saturate(1.0 - r2);
-        let n = cloud_noise(in.cloud * 0.35, in.at.xy * 0.6 + vec2<f32>(in.at.w, in.at.w * 0.37));
-        shape = round * smoothstep(0.32, 0.8, n * (0.65 + 0.55 * round));
+        let n = cloud_noise(in.cloud * 0.5, in.at.xy * 0.6 + vec2<f32>(in.at.w, in.at.w * 0.37));
+        shape = round * smoothstep(0.38, 0.76, n * (0.65 + 0.55 * round));
     }
     var front = in.depth.x;
     var thick = 0.35 * in.depth.y;

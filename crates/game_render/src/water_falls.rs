@@ -1029,10 +1029,24 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             };
             let half = long.0 * (long.1 * 0.5);
             let size = original.size_m.map(|m| m.max(0.1) * look.in_place_size);
+            // The mist stays inside the gorge: no puff is born further across
+            // than 90% of the fall's half width from its middle, at its foot
+            // or its top, whichever the emitter stands nearer.
+            let middle =
+                if (original.at.y - fall.top.y).abs() < (original.at.y - fall.landing().y).abs() {
+                    fall.top
+                } else {
+                    fall.landing()
+                };
+            let inside = |p: Vec3| {
+                let a = (p - middle).dot(fall.across);
+                let reach = fall.half_width * 0.9;
+                p - fall.across * (a - a.clamp(-reach, reach))
+            };
             out.push(Emitter {
                 kind: Kind::Mist,
-                from: original.at - half,
-                to: original.at + half,
+                from: inside(original.at - half),
+                to: inside(original.at + half),
                 radius: (short.1 * 0.5).max(size[0] * 0.3),
                 count: look.in_place_puffs.round() as u32,
                 life_s: original.life_s.max(1.0),
