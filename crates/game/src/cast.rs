@@ -6004,6 +6004,7 @@ impl Cast {
                 && !still
                 && let Some(wearer) = &member.body.loose
             {
+                let soles_z = soles(at.origin).z;
                 self.worn.push(crate::loose_parts::Worn {
                     root: member.body.root,
                     wearer: wearer.clone(),
@@ -6011,7 +6012,8 @@ impl Cast {
                     shared_ms,
                     floor: (member.floor.as_ref())
                         .and_then(|(_, floor)| floor.as_ref())
-                        .map(|floor| floor.z),
+                        .map(|floor| floor.z)
+                        .filter(|&z| at.state.ground.is_some() || z <= soles_z),
                     player: seat_bodies.contains(&id),
                     id,
                 });
@@ -6149,6 +6151,22 @@ impl Cast {
             Some((id, body.root, body.nodes.as_slice()))
         });
         self.ragdolls.draw(fallen, ms, transforms);
+        // A ragdoll can tumble off a ledge below where it died; trace from its
+        // drawn pelvis so its cloth meets the floor actually under it, falling
+        // back to the prior floor when still below the pelvis (e.g. a corpse on
+        // a steep slope or with its pelvis sunk into the walkmesh).
+        for worn in &mut self.worn {
+            if let Some(pelvis) = self.ragdolls.pelvis(worn.id) {
+                worn.floor = ground_lean::floor_down(
+                    level,
+                    states.as_deref(),
+                    pelvis,
+                    pelvis.z - rules::creatures::ground::REACH_M,
+                )
+                .map(|floor| floor.z)
+                .or(worn.floor.filter(|&z| z <= pelvis.z));
+            }
+        }
         self.arms_ms = arms.as_secs_f64() * 1000.0;
         self.posed = posing.len();
         self.pose_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -6521,21 +6539,27 @@ impl Placing<'_> {
         // A body that leans with the floor, or stands on it, finds
         // it under its middle; one standing upright is drawn on a
         // slope there (`ground_lean::on_slope`), the leaning one as
-        // its lean has it.
+        // its lean has it. A body with loose cloth also traces while
+        // airborne so its floor never stays stale on a higher ledge
+        // after a jump or drop, and a skipped trace clears any cached
+        // floor instead of keeping an old height.
         let leans = matches!(&member.body.look, Look::Clips(clips) if clips.lean.is_some());
-        let floor = (leans || at.state.ground.is_some())
-            .then(|| {
-                let from = (Vec3::from_array(at.origin) * UNIT, soles);
-                match member.floor {
-                    Some((found, floor)) if found == from => floor,
-                    _ => {
-                        let floor = ground_lean::floor_under(stage.level, stage.states, from);
-                        member.floor = Some((from, floor));
-                        floor
-                    }
+        let grounded = leans || at.state.ground.is_some();
+        let traced = if grounded || (self.full && member.body.loose.is_some()) {
+            let from = (Vec3::from_array(at.origin) * UNIT, soles);
+            match member.floor {
+                Some((found, floor)) if found == from => floor,
+                _ => {
+                    let floor = ground_lean::floor_under(stage.level, stage.states, from);
+                    member.floor = Some((from, floor));
+                    floor
                 }
-            })
-            .flatten();
+            }
+        } else {
+            member.floor = None;
+            None
+        };
+        let floor = grounded.then_some(traced).flatten();
         let stands = if leans {
             soles
         } else {

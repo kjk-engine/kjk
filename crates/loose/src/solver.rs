@@ -1095,10 +1095,7 @@ impl Solver {
         if tracing {
             self.record.after_bones(&self.positions);
         }
-        let floor = floor.map(|height| {
-            let up = anchor.rotation.inverse() * Vec3::Z;
-            (up, height - anchor.translation.z)
-        });
+        let floor = floor_plane(floor, anchor);
         for index in 0..self.shape.points.len() {
             if self.shape.points[index].weight == 0.0 {
                 continue;
@@ -1615,6 +1612,23 @@ pub(crate) const SUBSTEP_SLACK: f32 = 1e-3;
 const ROOT_PASSES: usize = 3;
 /// How far a point keeps above the floor at least (metres).
 pub(crate) const FLOOR_MARGIN: f32 = 0.01;
+/// How far the floor may lie above the anchor (pelvis) and still hold cloth up
+/// (metres). A body lying down in a knockdown or death clip can sink its pelvis
+/// slightly below the floor mesh, whereas a stale ledge floor after a high drop
+/// lies well above the pelvis.
+pub(crate) const FLOOR_ABOVE_ANCHOR: f32 = 0.25;
+
+/// Converts a world floor height into the anchor's space `(up, height)`,
+/// rejecting floors far above the anchor (pelvis) that would pull cloth upward
+/// past its tethers.
+#[inline]
+pub(crate) fn floor_plane(floor: Option<f32>, anchor: Frame) -> Option<(Vec3, f32)> {
+    let height = floor.filter(|&h| h <= anchor.translation.z + FLOOR_ABOVE_ANCHOR)?;
+    Some((
+        anchor.rotation.inverse() * Vec3::Z,
+        height - anchor.translation.z,
+    ))
+}
 /// How deep in a trunk capsule, as a share of its radius, a point on the
 /// far side from its target must be to count as having passed through.
 const THROUGH: f32 = 0.5;
