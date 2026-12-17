@@ -608,7 +608,11 @@ fn pass(
         // where the shaded normals are (`ssr.wesl`).
         surroundings: Vec4::new(
             surroundings_strength,
-            if water_live.is_some_and(|live| live.0) { 1.0 } else { 0.0 },
+            if water_live.is_some_and(|live| live.0) {
+                1.0
+            } else {
+                0.0
+            },
             0.0,
             0.0,
         ),
