@@ -139,7 +139,8 @@ pub struct WaterParams {
     /// depth at which the waves stop feeling the shore.
     pub shore_c: Vec4,
     /// `x` and `y` the times the fine and the coarse grid's arrival times
-    /// count from, in seconds; `zw` unused.
+    /// count from, in seconds, `z` 1 when the field holds the ground the
+    /// falls keep wet, and `w` unused.
     pub origins: Vec4,
     pub bodies: [GpuBody; MAX_BODIES],
     pub liquids: [GpuLiquid; MAX_LIQUIDS],

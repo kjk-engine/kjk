@@ -174,8 +174,16 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         }
     }
     bevy::log::debug!("water field: the named meshes' heights (low, high, meshes): {named:?}");
-    let bodies = bodies_of(&water, &liquid_names);
-    if bodies.is_empty() {
+    let falls = crate::fall::find(scene, files);
+    let mut bodies = bodies_of(&water, &liquid_names);
+    // A body the falls draw in the water system's place is left out.
+    bodies.retain(|b| !falls.takes_over(b.height, b.bounds));
+    // An area with falls but no body of water still bakes a field, which
+    // holds only the ground the falls keep wet.
+    if bodies.is_empty() && falls.wet_zones().is_empty() {
+        return None;
+    }
+    if walk_min.x > walk_max.x && bodies.is_empty() {
         return None;
     }
     if walk_min.x > walk_max.x {
@@ -231,6 +239,7 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         paint: &paint,
         paint_range,
         liquid_names: &liquid_names,
+        wet_zones: falls.wet_zones(),
         deep_m: shore.deep_m.max(1.0),
         shelf: shore.shelf.max(0.005),
         swell_period: sea.swell_period.max(1.0),
@@ -246,7 +255,13 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
     let deep_floor = coarse_floor.or(fine_floor);
 
     let mut params = WaterParams {
-        info: Vec4::new(1.0, bodies.len() as f32, liquid_names.len() as f32, 0.0),
+        // A field with no body draws no water: it only holds wetness.
+        info: Vec4::new(
+            if bodies.is_empty() { 0.0 } else { 1.0 },
+            bodies.len() as f32,
+            liquid_names.len() as f32,
+            0.0,
+        ),
         fine: Vec4::new(fine_min.x, fine_min.y, 1.0 / fine_span, 1.0 / fine_span),
         coarse: Vec4::new(
             coarse_min.x,
@@ -254,7 +269,16 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
             1.0 / coarse_span,
             1.0 / coarse_span,
         ),
-        origins: Vec4::new(fine_offset, coarse_offset, 0.0, 0.0),
+        origins: Vec4::new(
+            fine_offset,
+            coarse_offset,
+            if falls.wet_zones().is_empty() {
+                0.0
+            } else {
+                1.0
+            },
+            0.0,
+        ),
         ..WaterParams::default()
     };
     let wind_dir = sea.wind_dir.to_radians();
@@ -585,6 +609,8 @@ struct Layers<'a> {
     solids: &'a [Tri],
     textures: &'a [FloorTexture],
     liquid_names: &'a [String],
+    /// The places the falls keep wet, which the wetness measure holds.
+    wet_zones: &'a [crate::fall::WetZone],
     deep_m: f32,
     shelf: f32,
     swell_period: f32,
@@ -857,7 +883,7 @@ impl Layers<'_> {
         }
         for cell in 0..cells {
             let c = colour[cell];
-            push([0.0, c.x, c.y, c.z]);
+            push([self.wetness(grid.centre(cell % n, cell / n)), c.x, c.y, c.z]);
         }
         let (mut floor_sum, mut floor_n) = (Vec3::ZERO, 0usize);
         for cell in 0..cells {
@@ -871,6 +897,33 @@ impl Layers<'_> {
         let deep_floor =
             (floor_n > 0 && floor_n * 20 >= deep_cells).then(|| floor_sum / floor_n as f32);
         (out, swell_dir, deep_floor, offset)
+    }
+
+    /// How wet the falls keep the ground at `at`, from 0 to 1: a zone's
+    /// full wetness over the inner 60 % of a circle's radius, fading out to
+    /// its edge, and over the whole of a box.
+    fn wetness(&self, at: Vec2) -> f32 {
+        self.wet_zones.iter().fold(0.0f32, |wet, zone| {
+            let here = match *zone {
+                crate::fall::WetZone::Circle {
+                    centre,
+                    radius,
+                    wetness,
+                } => {
+                    let r = radius.max(0.01);
+                    let t = ((at.distance(centre) - 0.6 * r) / (0.4 * r)).clamp(0.0, 1.0);
+                    wetness * (1.0 - t * t * (3.0 - 2.0 * t))
+                }
+                crate::fall::WetZone::Box { min, max, wetness } => {
+                    if at.cmpge(min).all() && at.cmple(max).all() {
+                        wetness
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            wet.max(here.clamp(0.0, 1.0))
+        })
     }
 
     fn mark_contact(

@@ -33,6 +33,7 @@ use kjk_game::viewer::LoadedScene;
 use kjk_game::water_field::{
     WATER_FIELD, WATER_FIELD_COARSE, WATER_PARAMS, WATER_WAVES, WAVE_BANDS, WAVE_SIZE, WaterField,
 };
+use kjk_game::water_files::Role;
 
 pub mod bake;
 pub mod colour;
@@ -73,14 +74,17 @@ const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
 const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
 
 /// Whether the area's water files give the system something to draw: an
-/// area file, or a role for a texture of one of the area's meshes.
+/// area file, or a body's or a fall's role for a texture of one of the
+/// area's meshes. A fall alone gives the field the ground it keeps wet.
 fn has_water(scene: &LoadedScene, files: &kjk_game::water_files::WaterFiles) -> bool {
     files.has_area_file
         || scene.models.iter().any(|placed| {
             placed.ir.meshes.iter().any(|mesh| {
-                mesh.texture
-                    .as_deref()
-                    .is_some_and(|t| files.role_of(t).is_some_and(|role| role.is_body()))
+                mesh.texture.as_deref().is_some_and(|t| {
+                    files
+                        .role_of(t)
+                        .is_some_and(|role| role.is_body() || role == Role::Fall)
+                })
             })
         })
 }
