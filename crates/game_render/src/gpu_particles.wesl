@@ -191,6 +191,7 @@ fn vertex(vertex: Vertex) -> Out {
     let size = mix(emitter.motion.z, emitter.motion.w, sqrt(share)) * (0.7 + 0.6 * r.w);
     var opacity = emitter.colour.w * fade;
     var world = at;
+    var shade = 1.0;
     if emitter.to_kind.w > 0.5 * SPRAY {
         // A drop: stretched along the way it flies in the streak's time.
         let v = velocity_at(v0, age, drag, gravity, wind);
@@ -204,7 +205,7 @@ fn vertex(vertex: Vertex) -> Out {
         let width = max(size, MIN_PIXELS * pixel);
         let streak = max(speed * STREAK_S, width * 2.0);
         // A drop drawn wider or longer than it is spreads its light thinner.
-        opacity *= min(size / width, 1.0) * min(size * 2.0 / streak, 1.0);
+        opacity *= min(size / width, 1.0) * sqrt(min(size * 2.0 / streak, 1.0));
         world = at + axis * (corner.y * 0.5 * streak) + side * (corner.x * 0.5 * width);
         out.depth = vec3<f32>(centre.w, width, 0.0);
     } else {
@@ -216,6 +217,8 @@ fn vertex(vertex: Vertex) -> Out {
         let s = sin(turn);
         let q = vec2<f32>(c * corner.x - s * corner.y, s * corner.x + c * corner.y) * 0.5 * size;
         world = at + right * q.x + up * q.y;
+        // The sky lights a puff's top, and the puff shades its own underside.
+        shade = mix(0.72, 1.12, saturate(0.5 + (world.y - at.y) / max(size, 1e-3)));
         // A puff by the lens fades, so the camera never stands inside a wall of it.
         opacity *= smoothstep(0.3 * size, 1.2 * size, distance);
         out.depth = vec3<f32>(centre.w, size, 0.0);
@@ -231,7 +234,7 @@ fn vertex(vertex: Vertex) -> Out {
     out.clip = position_world_to_clip(world);
     out.cloud = world - (emitter.velocity_life.xyz * 0.6 + frame.wind.xyz * emitter.motion.y) * frame.clock.x;
     out.at = vec4<f32>(corner, r2.z * 6.2831853, r.w * 37.0 + f32(id % 97u));
-    out.light = vec4<f32>(particle_light(at, to_eye), opacity);
+    out.light = vec4<f32>(particle_light(at, to_eye) * shade, opacity);
     return out;
 }
 
@@ -266,10 +269,10 @@ fn cloud_noise(p: vec3<f32>, own: vec2<f32>) -> f32 {
     return mix(n, value_noise(own * 1.7), 0.25);
 }
 
-// How much the scene in front lets of a particle `depth` metres away,
-// `width` metres wide, at this pixel: none where a surface stands in
-// front, a soft edge where the particle passes through one.
-fn soft(clip: vec4<f32>, depth: f32, width: f32) -> f32 {
+// How much the scene in front lets of a particle whose near side stands
+// `front` metres away and which is `thick` metres deep at this pixel: the
+// share of its depth in front of the nearest surface.
+fn soft(clip: vec4<f32>, front: f32, thick: f32) -> f32 {
 @if(DEPTH_PREPASS && !MULTISAMPLED) {
     let texel = vec2<i32>(clip.xy);
     let ndc = textureLoad(depth_prepass_texture, texel, 0);
@@ -277,7 +280,7 @@ fn soft(clip: vec4<f32>, depth: f32, width: f32) -> f32 {
         return 1.0;
     }
     let scene = -depth_ndc_to_view_z(ndc);
-    return saturate((scene - depth) / max(0.35 * width, 0.05));
+    return saturate((scene - front) / max(thick, 0.05));
 } @else {
     return 1.0;
 }
@@ -296,7 +299,15 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         let n = cloud_noise(in.cloud * 0.35, in.at.xy * 0.6 + vec2<f32>(in.at.w, in.at.w * 0.37));
         shape = round * smoothstep(0.32, 0.8, n * (0.65 + 0.55 * round));
     }
-    let alpha = saturate(in.light.a * shape * soft(in.clip, in.depth.x, in.depth.y));
+    var front = in.depth.x;
+    var thick = 0.35 * in.depth.y;
+    if emitter.to_kind.w <= 0.5 * SPRAY {
+        // A puff is a ball of mist: its near side and its depth at this pixel.
+        let ball = sqrt(saturate(1.0 - dot(in.at.xy, in.at.xy)));
+        front = in.depth.x - 0.5 * in.depth.y * ball;
+        thick = max(in.depth.y * ball, 0.35 * in.depth.y * 0.3);
+    }
+    let alpha = saturate(in.light.a * shape * soft(in.clip, front, thick));
     let colour = mix(in.light.rgb, frame.fog_colour.rgb, in.depth.z);
     return vec4<f32>(colour * alpha, alpha);
 }
