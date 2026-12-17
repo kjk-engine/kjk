@@ -238,6 +238,7 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         water: &water,
         solids: &solids,
         textures: &textures,
+        texture_names: &floor_textures,
         paint: &paint,
         paint_range,
         liquid_names: &liquid_names,
@@ -654,6 +655,8 @@ struct Layers<'a> {
     water: &'a [(Tri, Role, Option<usize>, String)],
     solids: &'a [Tri],
     textures: &'a [FloorTexture],
+    /// The floor textures' names, for the log.
+    texture_names: &'a [String],
     liquid_names: &'a [String],
     /// The places the falls keep wet, which the wetness measure holds.
     wet_zones: &'a [crate::fall::WetZone],
@@ -830,6 +833,28 @@ impl Layers<'_> {
             if ny < 0.72 {
                 self.mark_contact(grid, tri, &surface, &mut contact);
             }
+        }
+        {
+            let mut by_texture: std::collections::BTreeMap<&str, usize> = Default::default();
+            for tri in self.solids {
+                let nrm = (tri.v[1] - tri.v[0]).cross(tri.v[2] - tri.v[0]);
+                if (nrm.y / nrm.length().max(1e-9)).abs() >= 0.72 {
+                    continue;
+                }
+                let centre = (tri.v[0] + tri.v[1] + tri.v[2]) / 3.0;
+                let g = (Vec2::new(centre.x, centre.z) - grid.min) / grid.cell;
+                if g.x < 0.0 || g.y < 0.0 || g.x >= n as f32 || g.y >= n as f32 {
+                    continue;
+                }
+                let top = surface(g.y as usize * n + g.x as usize);
+                let lo = tri.v.iter().map(|v| v.y).fold(f32::MAX, f32::min);
+                let hi = tri.v.iter().map(|v| v.y).fold(f32::MIN, f32::max);
+                if !top.is_nan() && lo < top + CONTACT_ABOVE_M && hi > top - CONTACT_BELOW_M {
+                    let name = tri.texture.map_or("(none)", |t| self.texture_names[t].as_str());
+                    *by_texture.entry(name).or_default() += 1;
+                }
+            }
+            bevy::log::debug!("water field: steep triangles at the waterline, by texture: {by_texture:?}");
         }
         // Under a painted sea the colour layer holds the paint.
         for cell in 0..cells {
