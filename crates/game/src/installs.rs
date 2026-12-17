@@ -1443,6 +1443,89 @@ impl Install {
         self.opened_base().0.as_ref().map_err(Clone::clone)
     }
 
+    /// Returns the enabled loose `ModFolder` directories mounted in this
+    /// install's profile, in load order, for Studio's live asset watcher.
+    pub fn mod_folder_paths(&self) -> Vec<(String, PathBuf)> {
+        let Some(mount) = &self.profile_mount else {
+            return Vec::new();
+        };
+        mount
+            .overlay_dirs()
+            .map(|(name, path)| (name.to_string(), path.to_path_buf()))
+            .collect()
+    }
+
+    /// Fast incremental hot-reload of this install's active `ModFolder` layers
+    /// onto an existing [`Resolver`]: reuses all stock archive `Arc<Layer>`s
+    /// (zero `chitin.key`/BIF/ERF re-parsing) and re-indexes only the enabled
+    /// loose mod folders.
+    pub fn remount_resolver(
+        &self,
+        current: &Resolver,
+        restack_tables: bool,
+    ) -> Result<Resolver, String> {
+        let Some(mount) = &self.profile_mount else {
+            return Ok(current.clone());
+        };
+        current
+            .remount_mod_folders(mount, restack_tables)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Re-mounts the profile's loose `ModFolder` layers into a fresh [`Install`]
+    /// reusing this install's base [`DirIndex`] (zero game-install rescan) and
+    /// clearing the cached `base` resolver so `Rows`, `Rulebook`, and
+    /// `mod_txi_impact` rebuild cleanly when requested.
+    pub fn remount_mods(&self) -> Result<Install, String> {
+        let pre_base = match self.base.get() {
+            Some((Ok(existing), _)) => match &self.profile_mount {
+                Some(mount) => Some(
+                    existing
+                        .remount_mod_folders(mount, true)
+                        .map_err(|error| error.to_string())?,
+                ),
+                None => Some(existing.clone()),
+            },
+            _ => None,
+        };
+        let mod_txi_impact = match &self.profile_mount {
+            Some(mount) => {
+                let stock = match pre_base.as_ref() {
+                    Some(resolver) => vfs::resolver::StockTxiLookup::from_resolver(resolver),
+                    None => vfs::resolver::StockTxiLookup::from_index(self.game, &self.index),
+                };
+                mount
+                    .sim_content_digest_with_stock(&BTreeMap::new(), Some(&stock))
+                    .map_err(|error| error.to_string())?
+                    .1
+            }
+            None => vfs::profile::OverlayTxiImpact::default(),
+        };
+        Ok(Install {
+            game: self.game,
+            index: Arc::clone(&self.index),
+            index_ms: self.index_ms,
+            notes: self.notes.clone(),
+            patch_errors: self.patch_errors.clone(),
+            profile_mount: self.profile_mount.clone(),
+            sim_profile_digest: self.sim_profile_digest,
+            full_profile_digest: OnceLock::new(),
+            mod_txi_impact,
+            client_only_mods: self.client_only_mods.clone(),
+            record_db: self.record_db.clone(),
+            power_shapes: self.power_shapes.clone(),
+            saber_styles: self.saber_styles.clone(),
+            loaded: self.loaded.clone(),
+            wasm_mods: self.wasm_mods.clone(),
+            level_data: Arc::clone(&self.level_data),
+            mods: OnceLock::new(),
+            purity: self.purity.clone(),
+            fingerprint: OnceLock::new(),
+            pre_base: Mutex::new(pre_base),
+            base: OnceLock::new(),
+        })
+    }
+
     /// Milliseconds the base resolver took to open, once it has.
     pub fn base_ms(&self) -> Option<f64> {
         self.base.get().map(|(_, ms)| *ms)

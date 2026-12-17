@@ -919,7 +919,7 @@ pub fn texture_facts(
 /// One that is there but does not read is warned of, once a name, and
 /// drawn as a missing one. One larger than the GPU takes is reduced to fit
 /// (`scene::fit_to_gpu`).
-type LocationKey = (std::path::PathBuf, u64, u64);
+type LocationKey = vfs::resolver::LocationCacheKey;
 type TextureKey = (LocationKey, Option<LocationKey>);
 type ModelFileKey = (LocationKey, Option<LocationKey>);
 type ModelFxKey = (ModelFileKey, Vec<Option<ModelFileKey>>);
@@ -951,6 +951,23 @@ impl<K: PartialEq, V> LruCache<K, V> {
         Some(&self.entries[last].1)
     }
 
+    fn retain_keys(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        let mut kept_bytes = 0usize;
+        self.entries.retain(|(k, _, bytes)| {
+            let ok = keep(k);
+            if ok {
+                kept_bytes = kept_bytes.saturating_add(*bytes);
+            }
+            ok
+        });
+        self.total_bytes = kept_bytes;
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
     fn insert(&mut self, key: K, value: V, bytes: usize) {
         if let Some(pos) = self.entries.iter().position(|(k, ..)| k == &key) {
             let (_, _, old_bytes) = self.entries.remove(pos);
@@ -974,7 +991,148 @@ static PARSED_MODELS: Mutex<LruCache<ModelFileKey, Arc<Model>>> = Mutex::new(Lru
 static MODEL_IRS: Mutex<LruCache<ModelFileKey, Arc<ModelIr>>> = Mutex::new(LruCache::new(512, 0));
 static MODEL_FX: Mutex<LruCache<ModelFxKey, Arc<ModelFx>>> = Mutex::new(LruCache::new(256, 0));
 static TEXTURES: Mutex<LruCache<TextureKey, Arc<TextureIr>>> =
-    Mutex::new(LruCache::new(1024, 192 * 1024 * 1024));
+    Mutex::new(LruCache::new(1024, 384 * 1024 * 1024));
+static COMPANION_TEXTURES: Mutex<LruCache<TextureKey, Arc<TextureIr>>> =
+    Mutex::new(LruCache::new(1024, 384 * 1024 * 1024));
+
+fn same_disk_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        a.to_string_lossy()
+            .replace('/', "\\")
+            .eq_ignore_ascii_case(&b.to_string_lossy().replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn key_matches_any(key: &LocationKey, paths: &[std::path::PathBuf]) -> bool {
+    paths.iter().any(|p| same_disk_path(&key.0, p))
+}
+
+fn pair_matches_any(
+    (primary, secondary): &(LocationKey, Option<LocationKey>),
+    paths: &[std::path::PathBuf],
+) -> bool {
+    key_matches_any(primary, paths)
+        || secondary
+            .as_ref()
+            .is_some_and(|s| key_matches_any(s, paths))
+}
+
+/// Evicts any cached models, model IRs, model effects, textures, and companion
+/// maps backed by any file in `paths`. Called by Studio's live asset watcher so
+/// same-size or same-tick overwrites immediately reload fresh bytes.
+pub fn forget(paths: &[std::path::PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    let mut normalized: Vec<std::path::PathBuf> = Vec::with_capacity(paths.len() * 2);
+    for path in paths {
+        normalized.push(path.clone());
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            normalized.push(canon);
+        }
+    }
+    if let Ok(mut cache) = PARSED_MODELS.lock() {
+        cache.retain_keys(|k| !pair_matches_any(k, &normalized));
+    }
+    if let Ok(mut cache) = MODEL_IRS.lock() {
+        cache.retain_keys(|k| !pair_matches_any(k, &normalized));
+    }
+    if let Ok(mut cache) = MODEL_FX.lock() {
+        cache.retain_keys(|(self_key, parents)| {
+            !pair_matches_any(self_key, &normalized)
+                && !parents
+                    .iter()
+                    .flatten()
+                    .any(|p| pair_matches_any(p, &normalized))
+        });
+    }
+    if let Ok(mut cache) = TEXTURES.lock() {
+        cache.retain_keys(|k| !pair_matches_any(k, &normalized));
+    }
+    if let Ok(mut cache) = COMPANION_TEXTURES.lock() {
+        cache.retain_keys(|k| !pair_matches_any(k, &normalized));
+    }
+    let model_stems: Vec<String> = paths
+        .iter()
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("mdl") || ext.eq_ignore_ascii_case("mdx")
+            })
+        })
+        .filter_map(|p| p.file_stem()?.to_str().map(str::to_ascii_lowercase))
+        .collect();
+    if !model_stems.is_empty() {
+        if let Ok(mut cache) = MODEL_CLIPS.lock()
+            && let Some(lru) = cache.as_mut()
+        {
+            lru.retain_keys(|k| {
+                !model_stems
+                    .iter()
+                    .any(|stem| k.ends_with(&format!(" {stem}")))
+            });
+        }
+        if let Ok(mut cache) = UNSAFE_RIGID_CACHE.lock()
+            && let Some(lru) = cache.as_mut()
+        {
+            lru.retain_keys(|k| {
+                !model_stems.iter().any(|stem| {
+                    k.contains(&format!(" {stem} ")) || k.ends_with(&format!(" {stem}"))
+                })
+            });
+        }
+        if let Ok(mut cache) = RIGID_REST_TURNS_CACHE.lock()
+            && let Some(lru) = cache.as_mut()
+        {
+            lru.retain_keys(|k| {
+                !model_stems.iter().any(|stem| {
+                    k.contains(&format!(" {stem} ")) || k.ends_with(&format!(" {stem}"))
+                })
+            });
+        }
+    }
+}
+
+/// Clears all process-wide viewer asset caches.
+pub fn forget_all() {
+    if let Ok(mut cache) = PARSED_MODELS.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = MODEL_IRS.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = MODEL_FX.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = TEXTURES.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = COMPANION_TEXTURES.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = MODEL_CLIPS.lock()
+        && let Some(lru) = cache.as_mut()
+    {
+        lru.clear();
+    }
+    if let Ok(mut cache) = UNSAFE_RIGID_CACHE.lock()
+        && let Some(lru) = cache.as_mut()
+    {
+        lru.clear();
+    }
+    if let Ok(mut cache) = RIGID_REST_TURNS_CACHE.lock()
+        && let Some(lru) = cache.as_mut()
+    {
+        lru.clear();
+    }
+}
 
 fn texture_byte_size(tex: &TextureIr) -> usize {
     tex.mips.iter().map(Vec::len).sum::<usize>()
@@ -986,12 +1144,17 @@ fn texture_byte_size(tex: &TextureIr) -> usize {
 pub(crate) use session::par_map;
 
 pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+    texture_arc(resolver, name).map(|arc| (*arc).clone())
+}
+
+/// Zero-copy cached texture lookup returning `Arc<TextureIr>`.
+pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
     let key = resolver.texture_cache_key(name);
     if let Some(key) = key.as_ref()
         && let Ok(mut cache) = TEXTURES.lock()
         && let Some(hit) = cache.get(key)
     {
-        return Some((**hit).clone());
+        return Some(Arc::clone(hit));
     }
     let parsed = resolver.read_texture(name)?;
     let decoded = (parsed.as_ref().ok()).and_then(|texture| {
@@ -1012,23 +1175,42 @@ pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
     }
     let fitted =
         (decoded.as_ref()).and_then(|texture| crate::scene::fit_to_gpu(texture, Some(name)));
-    let result = fitted.or(decoded);
-    if let (Some(key), Some(tex)) = (key, result.as_ref())
+    let result = fitted.or(decoded)?;
+    let arc = Arc::new(result);
+    if let Some(key) = key
         && let Ok(mut cache) = TEXTURES.lock()
     {
-        let arc = Arc::new(tex.clone());
         let bytes = texture_byte_size(&arc);
         cache.insert(key, Arc::clone(&arc), bytes);
-        return Some((*arc).clone());
     }
-    result
+    Some(arc)
 }
 
 /// A companion map of a texture pack, read and decoded by its whole name
 /// (`Resolver::read_mod_only_texture`), with the numbers its TXI sets to
-/// tune the texture it belongs to (`material_maps::tuning_of`). It is not
-/// kept in the texture cache, whose keys are found by the cut name.
-fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+/// tune the texture it belongs to (`material_maps::tuning_of`). Cached in
+/// `COMPANION_TEXTURES` keyed by `(path, offset, size, mtime)` so unchanged
+/// 4K `_n`/`_rm`/`_h`/`_g` maps never re-decode across hot-reloads.
+pub fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+    companion_texture_arc(resolver, name, None).map(|arc| (*arc).clone())
+}
+
+/// Zero-copy cached companion texture lookup returning `Arc<TextureIr>`.
+/// When `settle_key` is provided (e.g. `foo.kjk_rm`), `_rm` cavity settlement
+/// runs once before caching so subsequent lookups and Tier-1 swaps incur zero
+/// copies and zero full-texture scans.
+pub fn companion_texture_arc(
+    resolver: &Resolver,
+    name: &str,
+    settle_key: Option<&str>,
+) -> Option<Arc<TextureIr>> {
+    let key = resolver.mod_only_texture_cache_key(name);
+    if let Some(key) = key.as_ref()
+        && let Ok(mut cache) = COMPANION_TEXTURES.lock()
+        && let Some(hit) = cache.get(key)
+    {
+        return Some(Arc::clone(hit));
+    }
     let (texture, txi) = match resolver.read_mod_only_texture(name)? {
         Ok(read) => read,
         Err(why) => {
@@ -1036,7 +1218,7 @@ fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
             return None;
         }
     };
-    let Some(decoded) = TextureIr::from_texture(&texture, txi.as_ref()) else {
+    let Some(decoded) = TextureIr::from_companion_texture(&texture, txi.as_ref()) else {
         warn!("companion map {name} does not decode");
         return None;
     };
@@ -1044,7 +1226,17 @@ fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
     if let Some(txi) = &txi {
         fitted.facts.tuning = crate::material_maps::tuning_of(txi);
     }
-    Some(fitted)
+    if let Some(skey) = settle_key {
+        crate::material_maps::settle_rm_map(skey, &mut fitted);
+    }
+    let arc = Arc::new(fitted);
+    if let Some(key) = key
+        && let Ok(mut cache) = COMPANION_TEXTURES.lock()
+    {
+        let bytes = texture_byte_size(&arc);
+        cache.insert(key, Arc::clone(&arc), bytes);
+    }
+    Some(arc)
 }
 
 impl LoadedScene {
@@ -2559,15 +2751,15 @@ fn detail_baked_with_fill<'a>(
 }
 
 fn model_cache_key(resolver: &Resolver, name: &str) -> Option<ModelFileKey> {
-    let (p, o, s) = resolver.find(name, ResType::MDL)?.location.cache_key()?;
+    let mdl = resolver
+        .find(name, ResType::MDL)?
+        .location
+        .cache_key_with_mtime()?;
     let mdx = match resolver.find(name, ResType::MDX) {
-        Some(mdx) => {
-            let (p, o, s) = mdx.location.cache_key()?;
-            Some((p.to_path_buf(), o, s))
-        }
+        Some(mdx) => Some(mdx.location.cache_key_with_mtime()?),
         None => None,
     };
-    Some(((p.to_path_buf(), o, s), mdx))
+    Some((mdl, mdx))
 }
 
 fn has_references(node: &fmt_odyssey::mdl::Node) -> bool {
@@ -2856,7 +3048,7 @@ pub(crate) fn held(model: &mut Model, clip: &str) {
 }
 
 /// Loads every texture and lightmap the placed models name.
-pub(crate) fn textures<'m>(
+pub fn textures<'m>(
     resolver: &Resolver,
     models: impl IntoIterator<Item = &'m Placed>,
 ) -> (BTreeMap<String, TextureIr>, Vec<String>) {
@@ -2968,6 +3160,129 @@ pub(crate) fn textures<'m>(
     }
     crate::material_maps::settle_rm_maps(&mut textures);
     (textures, missing)
+}
+
+/// Incrementally loads into `textures` only the textures referenced by `models`
+/// that are not yet in `textures` OR whose lowercase stem appears in
+/// `dirty_stems`. Returns the newly loaded/updated keys so callers can replace
+/// those GPU images in place without touching or cloning unchanged 4K maps.
+pub fn textures_incremental<'m>(
+    resolver: &Resolver,
+    models: impl IntoIterator<Item = &'m Placed>,
+    textures: &mut BTreeMap<String, TextureIr>,
+    dirty_stems: &BTreeSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut updated_keys = Vec::new();
+    let mut missing = Vec::new();
+    let load_many = |names: Vec<String>,
+                     textures: &mut BTreeMap<String, TextureIr>,
+                     mut missing: Option<&mut Vec<String>>,
+                     updated: &mut Vec<String>| {
+        let mut seen = BTreeSet::new();
+        let mut todo = Vec::new();
+        for name in names {
+            let lower = name.to_ascii_lowercase();
+            let dirty = dirty_stems.contains(&lower);
+            if (!dirty && textures.contains_key(&name))
+                || missing.as_ref().is_some_and(|m| m.contains(&name))
+                || !seen.insert(name.clone())
+            {
+                continue;
+            }
+            todo.push(name);
+        }
+        if todo.is_empty() {
+            return;
+        }
+        let decoded = par_map(&todo, |name| texture(resolver, name));
+        for (name, tex) in todo.into_iter().zip(decoded) {
+            match tex {
+                Some(tex) => {
+                    updated.push(name.clone());
+                    textures.insert(name, tex);
+                }
+                None => {
+                    if let Some(missing) = missing.as_deref_mut() {
+                        missing.push(name);
+                    }
+                }
+            }
+        }
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut diffuse: BTreeSet<String> = BTreeSet::new();
+    let mut objects_envmaps = Vec::new();
+    for placed in models {
+        objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
+        names.extend(
+            placed
+                .ir
+                .meshes
+                .iter()
+                .flat_map(|mesh| [mesh.texture.as_ref(), mesh.lightmap.as_ref()])
+                .flatten()
+                .cloned(),
+        );
+        names.extend(placed.ir.saber_textures().map(str::to_string));
+        names.extend(
+            placed
+                .ir
+                .folded
+                .iter()
+                .filter_map(|mesh| mesh.texture.clone()),
+        );
+        for name in placed
+            .ir
+            .meshes
+            .iter()
+            .filter_map(|m| m.texture.as_deref())
+            .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
+        {
+            diffuse.insert(name.to_ascii_lowercase());
+        }
+    }
+    load_many(names, textures, Some(&mut missing), &mut updated_keys);
+    let envmaps: Vec<String> = textures
+        .values()
+        .filter_map(|texture: &TextureIr| texture.facts.envmap.clone())
+        .filter(|name| !name.eq_ignore_ascii_case("default"))
+        .chain(objects_envmaps)
+        .collect();
+    load_many(envmaps, textures, Some(&mut missing), &mut updated_keys);
+    let bumps: Vec<String> = textures
+        .values()
+        .filter_map(|texture: &TextureIr| {
+            crate::surface::water_for_lighting(Some(&texture.facts), false)
+                .map(|(_, bump)| bump.to_string())
+        })
+        .collect();
+    load_many(bumps, textures, Some(&mut missing), &mut updated_keys);
+    let all_bumps: Vec<String> = textures
+        .values()
+        .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
+        .collect();
+    load_many(all_bumps, textures, None, &mut updated_keys);
+    // Load only missing or dirty companion maps (`_n`, `_rm`, `_h`, `_g`).
+    let companions: Vec<(String, String)> = diffuse
+        .iter()
+        .flat_map(|name| crate::material_maps::companions(name))
+        .filter(|(file, key)| {
+            let file_lower = file.to_ascii_lowercase();
+            let dirty = dirty_stems.contains(&file_lower);
+            (dirty || !textures.contains_key(key)) && resolver.mod_only_texture(file)
+        })
+        .collect();
+    if !companions.is_empty() {
+        let decoded = par_map(&companions, |(file, _)| companion_texture(resolver, file));
+        for ((_, key), tex) in companions.into_iter().zip(decoded) {
+            if let Some(mut tex) = tex {
+                crate::material_maps::settle_rm_map(&key, &mut tex);
+                updated_keys.push(key.clone());
+                textures.insert(key, tex);
+            }
+        }
+    }
+    (updated_keys, missing)
 }
 
 /// What the scene draws where it names `name`, a texture in its `missing`:
@@ -4060,7 +4375,7 @@ pub fn module_scene_with(
 /// A body model wearing `texture` (`appearance.2da`'s, when the install
 /// has it): as reone retextures, every body mesh, textured or not (the
 /// TSL soldier bodies' torso and arms name none of their own).
-pub(crate) fn retexture(body: &mut ModelIr, texture: Option<&str>) {
+pub fn retexture(body: &mut ModelIr, texture: Option<&str>) {
     if let Some(texture) = texture {
         for mesh in &mut body.meshes {
             mesh.texture = Some(texture.to_string());
@@ -4071,7 +4386,7 @@ pub(crate) fn retexture(body: &mut ModelIr, texture: Option<&str>) {
 /// A head model wearing `texture` (`creature::CreatureLook::head_texture`)
 /// on every mesh that has a texture, as the executables replace a head's
 /// texture for its alignment.
-pub(crate) fn retexture_head(head: &mut ModelIr, texture: Option<&str>) {
+pub fn retexture_head(head: &mut ModelIr, texture: Option<&str>) {
     if let Some(texture) = texture {
         for mesh in head.meshes.iter_mut().filter(|mesh| mesh.texture.is_some()) {
             mesh.texture = Some(texture.to_string());
@@ -4179,7 +4494,225 @@ pub struct CreatureLoad {
     pub default_envmap: Option<String>,
 }
 
+/// Modular character specification for `kjk-studio character` preview mode.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CharacterPreviewSpec {
+    /// Base `appearance.2da` row (default canonical mannequin if `None`).
+    pub appearance: Option<u32>,
+    /// Direct body model override (`.mdl` resref) replacing the appearance row's body.
+    pub body: Option<String>,
+    /// Direct body texture override resref.
+    pub body_tex: Option<String>,
+    /// Head override: either a numeric `heads.2da` row or a direct `.mdl` resref.
+    pub head: Option<String>,
+    /// Direct head texture override resref.
+    pub head_tex: Option<String>,
+    /// Body armor/robe override: either a `.uti` resref or a direct body `.mdl` resref.
+    pub armor: Option<String>,
+    /// Headgear override (`gogglehook`): either a `.uti` resref or a direct `.mdl` resref.
+    pub headgear: Option<String>,
+    /// Right-hand weapon (`rhand`): either a `.uti` resref or a direct `.mdl` resref.
+    pub rhand: Option<String>,
+    /// Left-hand weapon (`lhand`): either a `.uti` resref or a direct `.mdl` resref.
+    pub lhand: Option<String>,
+    /// Extra arbitrary `(hook_node_name, mdl_resref)` attachments on body or head.
+    pub custom_hooks: Vec<(String, String)>,
+    /// Optional explicit clip name (e.g. `pause1`, `walk`, `tlknorm`, `rest`).
+    pub clip: Option<String>,
+}
+
 impl CreatureLoad {
+    /// Resolves and places a modular character for `kjk-studio character`
+    /// preview mode using the exact retail `appearance.2da` / `heads.2da` /
+    /// `UTI` / hook-attachment pipeline, plus direct `.mdl`/texture overrides
+    /// and arbitrary custom hooks.
+    pub fn place_character_preview(
+        &mut self,
+        (resolver, game): (&Resolver, Game),
+        spec: &CharacterPreviewSpec,
+        (position, facing): ([f32; 3], f32),
+        models: &mut Vec<Placed>,
+    ) -> Result<Option<CreatureView>, String> {
+        let source = ResolverSource(resolver);
+        let appearance = spec.appearance.unwrap_or(match game {
+            Game::Kotor2 => 134,
+            _ => 177,
+        });
+        let armor_uti = spec
+            .armor
+            .as_deref()
+            .filter(|a| resolver.find(a, ResType::UTI).is_some())
+            .map(str::to_string);
+        let mut look = match creature::resolve_dressed(
+            &source,
+            appearance,
+            armor_uti.clone(),
+            if armor_uti.is_some() {
+                creature::Dressing::Changed
+            } else {
+                creature::Dressing::AsMade
+            },
+            &mut self.tables,
+        ) {
+            Ok(look) => look,
+            Err(refusal) => {
+                if let Some(body) = spec.body.as_deref().or(spec.armor.as_deref()) {
+                    creature::CreatureLook {
+                        appearance,
+                        model_type: "B".to_string(),
+                        armour: None,
+                        body: body.to_ascii_lowercase(),
+                        body_texture: spec.body_tex.as_deref().map(str::to_ascii_lowercase),
+                        missing_body_texture: None,
+                        bodyvar_disagrees: None,
+                        backup_head: false,
+                        head: None,
+                        head_row: None,
+                        head_texture: None,
+                        headgear: None,
+                        right_weapon: None,
+                        left_weapon: None,
+                        weapon_sabers: [None, None],
+                        envmap: creature::EnvMap::AreaDefault,
+                        sound_set: None,
+                        death_sound: None,
+                        letter: 'a',
+                        armoured: false,
+                        good_evil: None,
+                        hologram: false,
+                    }
+                } else {
+                    return Err(format!("appearance {appearance}: {refusal:?}"));
+                }
+            }
+        };
+        if let Some(armor) = spec.armor.as_deref()
+            && armor_uti.is_none()
+        {
+            look.body = armor.to_ascii_lowercase();
+            if spec.body_tex.is_none() {
+                look.body_texture = None;
+            }
+        }
+        if let Some(body) = spec.body.as_deref() {
+            look.body = body.to_ascii_lowercase();
+            if spec.body_tex.is_none() {
+                look.body_texture = None;
+            }
+        }
+        if let Some(body_tex) = spec.body_tex.as_deref() {
+            look.body_texture = Some(body_tex.to_ascii_lowercase());
+        }
+        if let Some(head_spec) = spec.head.as_deref() {
+            if let Ok(row) = head_spec.parse::<usize>() {
+                look.head = self
+                    .tables
+                    .get(&source, "heads")
+                    .and_then(|heads| heads.resref(row, "head"));
+                look.head_row = Some(row);
+            } else {
+                look.head = Some(head_spec.to_ascii_lowercase());
+                look.head_row = None;
+            }
+        }
+        if let Some(head_tex) = spec.head_tex.as_deref() {
+            look.head_texture = Some(head_tex.to_ascii_lowercase());
+        }
+        if let Some(hg) = spec.headgear.as_deref() {
+            look.headgear = if resolver.find(hg, ResType::UTI).is_some() {
+                worn_model(None, &source, &mut self.tables, hg)
+            } else {
+                Some(hg.to_ascii_lowercase())
+            };
+        }
+        let resolve_weapon = |item: &str, tables: &mut asset_odyssey::tables::Tables| {
+            if resolver.find(item, ResType::UTI).is_some() {
+                (
+                    creature::item_model_with(&source, item, tables),
+                    creature::lightsaber(&source, item, tables),
+                )
+            } else {
+                (Some(item.to_ascii_lowercase()), None)
+            }
+        };
+        if let Some(rh) = spec.rhand.as_deref() {
+            let (m, s) = resolve_weapon(rh, &mut self.tables);
+            look.right_weapon = m;
+            look.weapon_sabers[0] = s;
+        }
+        if let Some(lh) = spec.lhand.as_deref() {
+            let (m, s) = resolve_weapon(lh, &mut self.tables);
+            look.left_weapon = m;
+            look.weapon_sabers[1] = s;
+        }
+        let start_idx = models.len();
+        let name = format!("preview:{appearance}");
+        let view = self.place_look(
+            (resolver, game),
+            (
+                0,
+                &name,
+                look,
+                aligned_of(game, None),
+                creature::Dressing::Changed,
+            ),
+            (position, facing),
+            models,
+        )?;
+        if let Some(ref view) = view {
+            let head_idx = crate::face::hung_head(models, view.body);
+            for (hook_name, mdl_name) in &spec.custom_hooks {
+                let target = [Some(view.body), head_idx]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|idx| {
+                        let node = models[idx].ir.node_index(hook_name)?;
+                        Some((idx, node))
+                    });
+                if let Some((parent_idx, node_idx)) = target {
+                    if let Some(ir) = cached(&mut self.models, resolver, mdl_name)? {
+                        let on = &models[parent_idx];
+                        models.push(Placed {
+                            hook: Some((parent_idx, node_idx)),
+                            facing: on.facing,
+                            ..Placed::at(ir, on.offset)
+                        });
+                    } else {
+                        self.missing_models.push(mdl_name.clone());
+                    }
+                }
+            }
+            if let Some(clip_name) = spec.clip.as_deref() {
+                if clip_name.eq_ignore_ascii_case("rest") {
+                    for placed in &mut models[start_idx..] {
+                        placed.clip = None;
+                    }
+                } else {
+                    let chosen = clip(
+                        &mut self.models,
+                        resolver,
+                        game,
+                        &models[view.body].ir,
+                        clip_name,
+                    )?;
+                    if let Some(chosen) = chosen {
+                        models[view.body].clip = Some(Arc::clone(&chosen));
+                        if let Some(head_i) = head_idx {
+                            let head_ir = &models[head_i].ir;
+                            let head_clip = crate::model_file::lids(
+                                &held_at_rest(&chosen, view.head_rigid.rest_turns.as_deref()),
+                                head_ir,
+                                view.head_rigid.lids,
+                            );
+                            models[head_i].clip = Some(head_clip);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(view)
+    }
+
     /// `template`'s look, read the first time.
     fn look(
         &mut self,
@@ -4940,6 +5473,32 @@ pub fn placed_clip(
 
 /// A clip by name from a model or its supermodel chain (as reone
 /// finds it: the model's own first, then its supermodel's).
+/// Lists every distinct animation clip name available on `model` or any
+/// ancestor in its supermodel chain, sorted alphabetically, along with its
+/// duration in seconds.
+pub fn list_clips_in_chain(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    model: &ModelIr,
+) -> Vec<(String, f32)> {
+    let mut clips: BTreeMap<String, f32> = BTreeMap::new();
+    for anim in &model.animations {
+        clips.entry(anim.name.clone()).or_insert(anim.length);
+    }
+    let mut seen = vec![model.name.to_ascii_lowercase()];
+    let mut next = next_supermodel(model, &mut seen);
+    while let Some(super_name) = next {
+        let Ok(Some(parent)) = cached(cache, resolver, &super_name) else {
+            break;
+        };
+        for anim in &parent.animations {
+            clips.entry(anim.name.clone()).or_insert(anim.length);
+        }
+        next = next_supermodel(&parent, &mut seen);
+    }
+    clips.into_iter().collect()
+}
+
 /// The chain stops at `null`, an empty name, a missing model, or a model
 /// already seen.
 pub fn clip(
@@ -5097,7 +5656,7 @@ fn adapt_borrowed_clip(
 /// `clip` as a model plays it when the rigid nodes in `turns` hold the
 /// model's own rest (`asset_odyssey::anim::clip_holding_rigid_rest`). It is
 /// `clip` itself when no node is held or there are no `turns`.
-pub(crate) fn held_at_rest(clip: &Arc<AnimationIr>, turns: Option<&RestTurns>) -> Arc<AnimationIr> {
+pub fn held_at_rest(clip: &Arc<AnimationIr>, turns: Option<&RestTurns>) -> Arc<AnimationIr> {
     turns
         .and_then(|turns| asset_odyssey::anim::clip_holding_rigid_rest(clip, turns))
         .map_or_else(|| Arc::clone(clip), Arc::new)
@@ -5167,7 +5726,7 @@ fn for_each_supermodel(
 
 /// Both rules for `head`'s rigid nodes under the clips of `body`'s chain
 /// (`head_unsafe_nodes_in_chain` and `head_rest_turns_in_chain`).
-pub(crate) fn head_rigid_in_chain(
+pub fn head_rigid_in_chain(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
     game: Game,

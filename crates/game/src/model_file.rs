@@ -49,6 +49,13 @@ pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
 }
 
 impl LidGain {
+    pub fn new(gain: f32, max_turn_deg: f32) -> Option<Self> {
+        ((1.0..=2.0).contains(&gain) && (0.0..=60.0).contains(&max_turn_deg)).then_some(Self {
+            gain,
+            cap: max_turn_deg.to_radians(),
+        })
+    }
+
     /// Preserve both the axis and any authored motion already past contact.
     pub fn turn(self, rest: [f32; 4], key: [f32; 4]) -> [f32; 4] {
         let rest = Quat::from_array(rest);
@@ -69,11 +76,7 @@ impl LidGain {
     }
 }
 
-pub(crate) fn lids(
-    clip: &Arc<AnimationIr>,
-    model: &ModelIr,
-    gain: Option<LidGain>,
-) -> Arc<AnimationIr> {
+pub fn lids(clip: &Arc<AnimationIr>, model: &ModelIr, gain: Option<LidGain>) -> Arc<AnimationIr> {
     let mut result = Arc::clone(clip);
     if let Some(gain) = gain {
         for (i, track) in clip.tracks.iter().enumerate() {

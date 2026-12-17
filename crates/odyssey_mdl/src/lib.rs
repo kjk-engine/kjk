@@ -47,14 +47,17 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Writes an `.mdl` and `.mdx` pair atomically into `mdl_path` and `mdx_path`.
+/// Writes and renames `.mdx` first and `.mdl` last so file watchers treating
+/// `.mdl` as the commit signal never observe a new `.mdl` paired with a stale
+/// or absent `.mdx`.
 pub fn write_mdl_mdx_atomic(
     mdl_path: &Path,
     mdx_path: &Path,
     mdl: &[u8],
     mdx: &[u8],
 ) -> Result<(), String> {
-    write_file_atomic(mdl_path, mdl)?;
     write_file_atomic(mdx_path, mdx)?;
+    write_file_atomic(mdl_path, mdl)?;
     Ok(())
 }
 

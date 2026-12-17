@@ -152,6 +152,12 @@ required-features = ["rig"]
 name = "model_files"
 required-features = ["rig"]
 
+# Live asset hot-reload caches, VFS mod remounting, atomic `.mdl`/`.mdx`
+# ordering, and headless Character Preview Mode verification (`--features rig`).
+[[test]]
+name = "character_hot_reload"
+required-features = ["rig"]
+
 # The save editor's window for importing saves of the original games: only
 # with the editor's API, like `save_edits`.
 [[test]]

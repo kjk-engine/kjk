@@ -471,15 +471,20 @@ fn small_rgba(ir: &TextureIr) -> Option<&[u8]> {
         .filter(|m| m.len() >= 4)
 }
 
+/// Readies a single `_rm` map for the shader (`settle_rm_maps`).
+pub fn settle_rm_map(name: &str, ir: &mut TextureIr) {
+    if name.ends_with(".kjk_rm") && !ir.cube && rm_without_cavity(ir) {
+        open_cavity(ir);
+    }
+}
+
 /// Readies the area's `_rm` maps for the shader. A `_rm` map's blue is the
 /// cavity: 0 is a fully closed recess and 255 open surface. A map whose blue
 /// is 0 everywhere holds no cavity at all, so its blue is set to 255, and
 /// it leaves the light whole.
 pub fn settle_rm_maps(textures: &mut BTreeMap<String, TextureIr>) {
     for (name, ir) in textures.iter_mut() {
-        if name.ends_with(".kjk_rm") && !ir.cube && rm_without_cavity(ir) {
-            open_cavity(ir);
-        }
+        settle_rm_map(name, ir);
     }
 }
 

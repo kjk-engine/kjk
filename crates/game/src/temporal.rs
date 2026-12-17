@@ -83,6 +83,13 @@ pub const CUT_DEGREES: f32 = 30.0;
 /// frames is motion, a shot's new lens is a cut.
 pub const CUT_FOV_DEGREES: f32 = 2.0;
 
+/// Opt-in resource keeping `Hdr` (`Rgba16Float`) attached to scene cameras even
+/// under `LightingMode::Classic`. Used by `kjk-studio` so `bevy_egui` (whose
+/// pipeline targets `Rgba8UnormSrgb`, not Classic's `Rgba8Unorm` main texture)
+/// can draw overlays cleanly when switching between Enhanced and Classic lighting.
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub struct ForceHdrTarget(pub bool);
+
 /// The frame an upscaler draws, as a share of the window's side, before it
 /// upscales. These are NVIDIA's ratios for DLSS's quality modes, and kjk's
 /// own upscaler offers the same sizes.
@@ -534,12 +541,13 @@ fn on_world_target(
 /// choice. The scene camera also takes its jitter, its resolve and, under a
 /// temporal choice, its sharpening (`sharpen`). A temporal choice declares
 /// the prepasses it reads.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn apply(
     temporal: Res<Temporal>,
     display: Option<Res<Display>>,
     mut needs: ResMut<PrepassNeeds>,
     lighting: Option<Res<crate::rolloff::LightingMode>>,
+    force_hdr: Option<Res<ForceHdrTarget>>,
     capture: Option<Res<console::CaptureTarget>>,
     mut cameras: Query<(
         Entity,
@@ -578,7 +586,10 @@ fn apply(
     // but the resolve once FSR is ready.
     let fsr = is_fsr(used) || temporal.fsr_starting.is_some();
     // A run without the options (a viewer) has Classic lighting.
-    let hdr = dlss || fsr || lighting.is_some_and(|lighting| lighting.enhanced());
+    let hdr = dlss
+        || fsr
+        || lighting.is_some_and(|lighting| lighting.enhanced())
+        || force_hdr.is_some_and(|f| f.0);
     // Leaving DLSS takes two frames. Bevy clears its DLSS state from a
     // camera's render side (NVIDIA's feature and the smaller rectangle the
     // scene is drawn in) only while the camera is still HDR. If HDR went in

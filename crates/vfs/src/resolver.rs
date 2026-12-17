@@ -237,6 +237,40 @@ fn open_archive(path: &Path) -> io::Result<(Arc<File>, u64)> {
     Ok((file, len))
 }
 
+/// Physical cache key `(path, offset, size, modified_nanos)` for a disk-backed
+/// resource. For archive spans (`offset > 0` or archive file), `modified_nanos`
+/// is `None` (stock archives never change during a run); for loose files,
+/// `modified_nanos` tracks the file's filesystem modification timestamp so
+/// same-size overwrites invalidate process-wide caches immediately.
+pub type LocationCacheKey = (PathBuf, u64, u64, Option<u128>);
+
+fn loose_file_meta(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((meta.len(), modified))
+}
+
+fn is_transient_loose_io(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33)
+        if matches!(err.raw_os_error(), Some(32 | 33)) {
+            return true;
+        }
+    }
+    false
+}
+
 impl Location {
     /// A span of a file on disk.
     pub fn on_disk(path: PathBuf, offset: u64, size: u64) -> Location {
@@ -273,6 +307,20 @@ impl Location {
             self.offset,
             self.size,
         ))
+    }
+
+    /// Like [`Self::cache_key`], also recording filesystem modification time
+    /// (and current byte length) for loose files so same-size hot-reload
+    /// overwrites never return stale cached assets.
+    pub fn cache_key_with_mtime(&self) -> Option<LocationCacheKey> {
+        if self.held.is_some() || self.kjkm.is_some() {
+            return None;
+        }
+        if self.offset > 0 || is_archive_path(&self.path) {
+            return Some((self.path.clone(), self.offset, self.size, None));
+        }
+        let (len, modified) = loose_file_meta(&self.path).unwrap_or((self.size, 0));
+        Some((self.path.clone(), self.offset, len, Some(modified)))
     }
 
     /// The span `offset..offset + size` of `bytes` held in memory, such as a
@@ -345,21 +393,34 @@ impl Location {
             }
             return Ok(bytes);
         }
-        let mut file = File::open(&self.path)?;
-        let len = file.metadata()?.len();
-        if self.offset.saturating_add(self.size) > len {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!(
-                    "{}+{} runs past the {len}-byte file",
-                    self.offset, self.size
-                ),
-            ));
+        let read_loose = || -> io::Result<Vec<u8>> {
+            let mut file = File::open(&self.path)?;
+            let len = file.metadata()?.len();
+            if self.offset.saturating_add(self.size) > len {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "{}+{} runs past the {len}-byte file",
+                        self.offset, self.size
+                    ),
+                ));
+            }
+            file.seek(SeekFrom::Start(self.offset))?;
+            let mut bytes = vec![0; self.size as usize];
+            file.read_exact(&mut bytes)?;
+            Ok(bytes)
+        };
+        let mut attempt = 0u8;
+        loop {
+            match read_loose() {
+                Ok(bytes) => return Ok(bytes),
+                Err(err) if attempt < 5 && is_transient_loose_io(&err) => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                Err(err) => return Err(err),
+            }
         }
-        file.seek(SeekFrom::Start(self.offset))?;
-        let mut bytes = vec![0; self.size as usize];
-        file.read_exact(&mut bytes)?;
-        Ok(bytes)
     }
 }
 
@@ -894,6 +955,86 @@ impl Resolver {
             mount.profile.uses_workshop(),
             mod_layers,
         )
+    }
+
+    /// Fast incremental mod-layer remount for live hot-reload: keeps all stock
+    /// install layers (`chitin.key`, global RIMs, texture packs, `override/`,
+    /// Workshop, streams, and any mounted module archives) untouched by sharing
+    /// their `Arc<Layer>`s, re-indexes ONLY the active loose `ModFolder` layers
+    /// on disk via [`DirIndex::of_mod_folder`], and optionally re-stacks
+    /// `rulebook`/`rows`/`lend` when `.2da` tables changed.
+    pub fn remount_mod_folders(
+        &self,
+        mount: &crate::profile::ProfileMount,
+        restack_tables: bool,
+    ) -> Result<Resolver, ResolveError> {
+        let mut mod_layers = Vec::new();
+        for (name, layer) in mount.mod_layers() {
+            mod_layers.push(match layer {
+                MountedMod::Folder(path) => ModLayer::Folder {
+                    name: name.to_string(),
+                    files: Arc::new(DirIndex::of_mod_folder(path).map_err(|err| {
+                        ResolveError::Profile(format!(
+                            "failed indexing virtual mod folder {name:?} ({}): {err}",
+                            path.display()
+                        ))
+                    })?),
+                },
+                MountedMod::Archive(archive) => ModLayer::Archive {
+                    name: name.to_string(),
+                    archive: Arc::clone(archive),
+                },
+            });
+        }
+        let mut resolver = self.clone();
+        resolver
+            .layers
+            .retain(|layer| !layer.name.starts_with("mod/"));
+        resolver
+            .problems
+            .retain(|problem| !problem.source.starts_with("mod/"));
+        resolver.overlay_dirs = mod_layers
+            .iter()
+            .filter_map(|layer| match layer {
+                ModLayer::Folder { name, files } => Some((name.clone(), Arc::clone(files))),
+                ModLayer::Archive { .. } => None,
+            })
+            .collect();
+        let depth = if resolver.game == Game::Kotor2 {
+            Depth::OneLevel
+        } else {
+            Depth::Top
+        };
+        for layer in &mod_layers {
+            let label = layer.label();
+            let files = layer.files();
+            for lips in GLOBAL_LIPS {
+                let rel = format!("lips/{lips}");
+                if let Some((file, _)) = layer.get(&rel) {
+                    resolver.open_mod_archive(format!("{label}{rel}"), file, Rank::Erf2);
+                }
+            }
+            if let Some(dir_layer) = resolver.folder(&files, &label, "override", depth) {
+                resolver.push(dir_layer);
+            }
+            if let Some(root_layer) = resolver.mod_root_folder(&files, &label) {
+                resolver.push(root_layer);
+            }
+        }
+        // Refresh mod `dialog.tlk` override if present.
+        if let Some(talk_loc) = mod_layers.iter().rev().find_map(|layer| {
+            let (file, size) = layer.get("dialog.tlk")?;
+            Some(file.location(size))
+        }) {
+            resolver.talk = TalkTable::of(Some(talk_loc));
+        }
+        resolver.mod_layers = mod_layers;
+        if restack_tables {
+            resolver.stack_rulebook();
+            resolver.stack_rows();
+            resolver.stack_lent();
+        }
+        Ok(resolver)
     }
 
     /// Returns a copy of this resolver with only the mods' UI files (`ui/`),
@@ -1970,23 +2111,43 @@ impl Resolver {
     /// flip-book (`proceduretype cycle`) holds a sheet of its frames
     /// (`Texture::parse_tga_frames`); a sheet that does not divide into
     /// them is read as the one image it is.
+    /// Cache key for a mod-only companion texture (`_n`, `_rm`, `_h`, `_g`)
+    /// and its optional loose `.txi`, including loose-file mtime.
+    pub fn mod_only_texture_cache_key(
+        &self,
+        name: &str,
+    ) -> Option<(LocationCacheKey, Option<LocationCacheKey>)> {
+        if !self.mod_only_texture(name) {
+            return None;
+        }
+        let name = name.to_ascii_lowercase();
+        let found = [ResType::TPC, ResType::TGA]
+            .into_iter()
+            .find_map(|restype| self.find_exact(&name, restype))?;
+        let key = found.location.cache_key_with_mtime()?;
+        let txi = match self
+            .find_exact(&name, ResType::TXI)
+            .filter(Resolved::is_mod)
+        {
+            Some(txi) => Some(txi.location.cache_key_with_mtime()?),
+            None => None,
+        };
+        Some((key, txi))
+    }
+
     /// Cache key for the winning image (`TPC`/`TGA`) and optional `TXI` file of
     /// `name`, or `None` when missing or backed by an in-memory buffer.
-    #[allow(clippy::type_complexity)]
     pub fn texture_cache_key(
         &self,
         name: &str,
-    ) -> Option<((PathBuf, u64, u64), Option<(PathBuf, u64, u64)>)> {
+    ) -> Option<(LocationCacheKey, Option<LocationCacheKey>)> {
         let (_, found) = self.find_any(name, &[ResType::TPC, ResType::TGA])?;
-        let (path, offset, size) = found.location.cache_key()?;
+        let key = found.location.cache_key_with_mtime()?;
         let txi = match self.find(name, ResType::TXI) {
-            Some(txi) => {
-                let (p, o, s) = txi.location.cache_key()?;
-                Some((p.to_path_buf(), o, s))
-            }
+            Some(txi) => Some(txi.location.cache_key_with_mtime()?),
             None => None,
         };
-        Some(((path.to_path_buf(), offset, size), txi))
+        Some((key, txi))
     }
 
     pub fn read_texture(&self, name: &str) -> Option<Result<Texture, String>> {

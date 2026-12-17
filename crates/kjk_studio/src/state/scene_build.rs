@@ -999,25 +999,34 @@ pub(crate) fn redraw(
             Err(why) => state.say(why),
         }
     }
+    if state.character_mode {
+        // Character Preview Mode manages its own ultra-fast incremental reload
+        // in `character::tick_hot_reload` and never runs level-editor `redraw`.
+        return;
+    }
     let asked = state.bake_request.is_some();
     // The Room levels window measures the rooms when a scene is drawn.
     let measure = state.show_levels
         && state.room_measures.is_none()
         && state.light_view != kjk_game::light_mode::Mode::Baked;
-    let stale = measure
+    let forced = state.force_redraw;
+    let stale = forced
+        || measure
         || asked
         || state.built != state.editor.changes()
         || state.shown_collision != state.show_collision
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
-    if !stale || state.quiet < SETTLE_FRAMES || state.dragging {
+    if !stale || (!forced && (state.quiet < SETTLE_FRAMES || state.dragging)) {
         return;
     }
+    state.force_redraw = false;
     // Only moved or turned things since the drawing, which `follow` has put
     // where they are: the scene stays, and letting go of a drag does not
     // stop the editor while the whole area is drawn again.
-    let others_stale = measure
+    let others_stale = forced
+        || measure
         || asked
         || state.shown_collision != state.show_collision
         || state.shown_viewer != state.viewer

@@ -57,15 +57,35 @@ pub(crate) fn panels_hidden(panels: &mut Panels, pictures: &Pictures) -> bool {
 
 /// Hands the pictures asked since the last frame to the game, and keeps a
 /// copy of what became of the latest ones, for `live.json`.
-pub(crate) fn hand_over(mut state: ResMut<EditorState>, mut pictures: ResMut<Pictures>) {
+///
+/// Holds back queued picture requests while any live asset reload, character
+/// command, watcher stability burst, or level redraw is still pending so
+/// `reload` + `shot view` in the same `inbox.txt` batch always captures the
+/// post-reload frame.
+pub(crate) fn hand_over(
+    mut state: ResMut<EditorState>,
+    mut pictures: ResMut<Pictures>,
+    watcher: Option<Res<crate::watch::AssetWatcher>>,
+    char_state: Option<Res<crate::character::CharacterState>>,
+) {
     let state = &mut *state;
-    for asked in state.pictures_asked.drain(..) {
-        let ticket = pictures.ask(asked.request);
-        if asked.bare {
-            state.panels.bare.push(ticket);
-        }
-        if asked.quit {
-            state.quit_after_picture = Some(ticket);
+    let reload_pending = state.manual_reload_requested
+        || state.force_redraw
+        || !state.pending_char_commands.is_empty()
+        || (!state.character_mode && state.built != state.editor.changes())
+        || watcher.as_ref().is_some_and(|w| w.is_settling())
+        || char_state
+            .as_ref()
+            .is_some_and(|c| c.is_busy() || !c.initial_entities_bound);
+    if !reload_pending {
+        for asked in state.pictures_asked.drain(..) {
+            let ticket = pictures.ask(asked.request);
+            if asked.bare {
+                state.panels.bare.push(ticket);
+            }
+            if asked.quit {
+                state.quit_after_picture = Some(ticket);
+            }
         }
     }
     let finished = pictures.finished();
