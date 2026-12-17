@@ -18,7 +18,11 @@ impl Plugin for ShaderClockPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app.add_systems(Render, hold.before(RenderSystems::PrepareResources));
+        render_app.add_systems(
+            Render,
+            hold.after(RenderSystems::ExtractCommands)
+                .before(RenderSystems::PrepareResources),
+        );
     }
 }
 
