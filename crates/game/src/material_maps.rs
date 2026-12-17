@@ -22,7 +22,10 @@ use bevy::render::render_resource::ShaderType;
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct MapParams {
     /// x: how bright the glow map is, 0 without one. y: the height map's
-    /// relief in metres, from its deepest to its highest parts. z, w: unused.
+    /// relief in metres, from its deepest to its highest parts. z: skin
+    /// subsurface scattering strength (0 off). w: skin grazing velvet
+    /// peach-fuzz sheen strength (0 off). Both z and w are masked per-texel
+    /// by the `_rm` map's alpha (`1 - a`), same as `paint`.
     pub glow: Vec4,
     /// x: how deep, in metres, the black of the height map lies under the
     /// surface, 0 without a height map. y: how dark its raised parts make
@@ -93,6 +96,12 @@ pub struct MaterialLook {
     pub paint_roughen: f32,
     /// How bright the lights' highlights on the coat are.
     pub clear_coat_highlight: f32,
+    /// Skin subsurface scattering wrap and warm terminator bleed, from 0 (off)
+    /// to 1. Masked per-texel by `1 - rm.a` so eyes, teeth, brows and hair stay
+    /// untouched.
+    pub skin_sss: f32,
+    /// Grazing velvet peach-fuzz rim sheen on skin, from 0 (off) to 1.
+    pub skin_sheen: f32,
 }
 
 impl Default for MaterialLook {
@@ -111,13 +120,15 @@ impl Default for MaterialLook {
             clear_coat_roughness: 0.07,
             paint_roughen: 0.12,
             clear_coat_highlight: 1.0,
+            skin_sss: 0.0,
+            skin_sheen: 0.0,
         }
     }
 }
 
 /// The keys of `MaterialLook`, as a look file and a companion map's TXI
 /// write them.
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 15] = [
     "emissive_strength",
     "parallax_depth",
     "parallax_shadow",
@@ -131,6 +142,8 @@ pub const KEYS: [&str; 13] = [
     "clear_coat_roughness",
     "paint_roughen",
     "clear_coat_highlight",
+    "skin_sss",
+    "skin_sheen",
 ];
 
 /// Numbers that tune how one texture is drawn, as key (one of `KEYS`) and
@@ -206,6 +219,8 @@ impl MaterialLook {
             clear_coat_roughness: unit("clear_coat_roughness", base.clear_coat_roughness),
             paint_roughen: unit("paint_roughen", base.paint_roughen),
             clear_coat_highlight: get("clear_coat_highlight", base.clear_coat_highlight).max(0.0),
+            skin_sss: unit("skin_sss", base.skin_sss),
+            skin_sheen: unit("skin_sheen", base.skin_sheen),
         }
     }
 
@@ -367,7 +382,7 @@ impl AreaMaps {
         let height_map = handle(height.as_str())
             .filter(|_| relief && look.parallax_depth > 0.0 && !self.flat.contains(&height));
         let coat = with_rm
-            && look.clear_coat > 0.0
+            && (look.clear_coat > 0.0 || look.skin_sss > 0.0 || look.skin_sheen > 0.0)
             && *self
                 .coats
                 .borrow_mut()
@@ -413,6 +428,8 @@ impl AreaMaps {
         }
         if coat {
             params.paint = look.paint();
+            params.glow.z = look.skin_sss;
+            params.glow.w = look.skin_sheen;
         }
         Some(MaterialMaps {
             params,
