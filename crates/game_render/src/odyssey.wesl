@@ -83,7 +83,7 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 import kjk::odyssey_contact_shadow::{screen_contact_shadow};
 import kjk::odyssey_water::{water_shine};
 @if(FALL_SHEET) import kjk::odyssey_water_fall::{fall_sheet};
-@if(WATER_SURFACE) import kjk::odyssey_water_field::{water_field_on};
+@if(WATER_SURFACE) import kjk::odyssey_water_field::{water_body, water_field_on, water_point};
 @if(WATER_SURFACE) import kjk::odyssey_water_body::{water_sea, water_sea_normal};
 @if(WATER_SURFACE) import kjk::odyssey_water_shore::{water_shore};
 @if(WATER_SURFACE) import kjk::odyssey_water::{
@@ -1874,11 +1874,26 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 // not), and the step between them would show.
                 w_res = water_sea(in, uv, dp1, dp2, duv1, duv2, linear_output, lighting, false);
 @if(DETAIL_NORMAL) {
-                // The reflections read the live waves' normal from here.
-                detail_normal = water_sea_normal;
+                // The reflections read the live waves' normal from here, at
+                // 35 % of its tilt: rough water blurs what it reflects, and the
+                // full tilt breaks a walkway's dark underside into hard
+                // patches.
+                detail_normal = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), water_sea_normal, 0.35));
 }
             } else {
                 w_res = water_modern(in, uv, dp1, dp2, duv1, duv2, linear_output, lit_base, opaque_water);
+                if water && !opaque_water && water_field_on() {
+                    // A see-through pool of the water map fades out over its
+                    // last 0.3 m of depth, so it meets the ground and the rock
+                    // with no hard edge.
+                    let at = water_point(in.world_position.xz);
+                    let body = water_body(at.body);
+                    if body.info.z > 2.5 && abs(body.info.x - in.world_position.y) < 0.3 {
+                        let fade = smoothstep(0.0, 0.3, at.depth);
+                        w_res.alpha = w_res.alpha * fade;
+                        w_res.foam = w_res.foam * fade;
+                    }
+                }
             }
             colour = w_res.rgb;
             water_alpha = w_res.alpha;

@@ -25,7 +25,8 @@ import kjk::odyssey_water::{sample_cellular_foam};
 import kjk::odyssey_water_field::{
     water_body, water_clock, water_liquid_of, water_params, water_point, water_waves
 };
-import kjk::odyssey_water_body::{sea_colour, sea_surface, water_light, water_sky, water_swell};
+import kjk::odyssey_water_body::{sea_colour, sea_surface, water_bed, water_body_at, water_light, water_sky, water_swell};
+import kjk::odyssey_bindings::{base_sampler, base_texture};
 
 fn shore_hash(n: f32) -> f32 {
     return fract(sin(n * 12.9898 + 4.1414) * 43758.5453);
@@ -55,9 +56,12 @@ fn water_shore(
     duv1: vec2<f32>,
     duv2: vec2<f32>,
     lighting: vec3<f32>,
-    painted: f32,
+    painted_raw: f32,
     linear_output: bool,
 ) -> vec4<f32> {
+    // The strip's alpha is compressed in blocks of 4 texels, whose steps
+    // would draw contour lines, so it is read blurred, 3.5 levels down.
+    let painted = mix(painted_raw, textureSampleBias(base_texture, base_sampler, uv, 3.5).a, 0.9);
     let xz = in.world_position.xz;
     let t = water_clock();
     let p = water_point(xz);
@@ -155,6 +159,14 @@ fn water_shore(
         let bubbles = exp(-max(age - arrives, 0.0) / 1.6) * 0.4;
         foam = clamp(max(max(front, edge_line) * (0.3 + 0.7 * lace), bubbles * lace), 0.0, 1.0)
             * sheet_cover * water_params.shore_b.x;
+        // The surf's wash: in the water just before the waterline, about a
+        // quarter of the paint's fade wide, a band of lace that swells as
+        // each wave arrives and thins after it.
+        let before = painted - line;
+        let band_in = smoothstep(-0.04, 0.04, before) * (1.0 - smoothstep(0.12, 0.4, before + ragged * 0.6));
+        let swell_up = 0.35 + 0.65 * exp(-max(age, 0.0) / (0.45 * period));
+        let wash = band_in * swell_up * smoothstep(0.15, 0.6, cf.x * 0.7 + cf.z * 0.5) * 0.8;
+        foam = max(foam, wash * water_params.shore_b.x);
     }
 
     // What the strip does to the beach under it: k, how much of the sand
@@ -166,9 +178,9 @@ fn water_shore(
     let water_k3 = through * (1.0 - fresnel);
     let water_k = dot(water_k3, vec3<f32>(1.0 / 3.0));
     let k_water = mix(1.0, water_k, sheet_cover);
-    let sand = select(liquid.bed.rgb, p.bed, p.bed.r >= 0.0) * light.level * shade * wet_dark * 0.55;
+    let sand = water_bed(p, liquid) * light.level * shade * wet_dark * 0.55;
     let tint = sand * (water_k3 - vec3<f32>(water_k));
-    let rising = liquid.deep.rgb * (vec3<f32>(1.0) - through) * light.level * shade;
+    let rising = water_body_at(p, sheet_m, liquid) * (vec3<f32>(1.0) - through) * light.level * shade;
     let s_water = (rising * (1.0 - fresnel) + sky * fresnel + glitter + tint) * sheet_cover;
     let wet_gloss = ggx_spec(vec3<f32>(0.0, 1.0, 0.0), v, light.sun_dir, mix(0.35, 0.12, wet), vec3<f32>(0.03))
         * light.sun * shade * wet * (1.0 - sheet_cover) * 0.6;

@@ -130,7 +130,18 @@ fn surf_foam(swell: Swell) -> vec2<f32> {
 // The floor's colour under the water at `p`, linear: the field's, from the
 // floor's own texture, or the liquid's.
 fn water_bed(p: WaterPoint, liquid: WaterLiquid) -> vec3<f32> {
-    return select(liquid.bed.rgb, p.bed, p.bed.r >= 0.0);
+    // Under a painted sea the field holds the paint, not the floor, so the
+    // floor is the liquid's own bed colour.
+    return select(liquid.bed.rgb, p.bed, p.bed.r >= 0.0 && liquid.look.z < 0.5);
+}
+
+// The colour the water itself sends back at `p`, `depth` metres deep. A
+// painted sea's water is its paint, as the original draws it.
+fn water_body_at(p: WaterPoint, depth: f32, liquid: WaterLiquid) -> vec3<f32> {
+    if liquid.look.z > 0.5 && p.bed.r >= 0.0 {
+        return p.bed;
+    }
+    return water_body_colour(depth, liquid);
 }
 
 // How much darker sand or rock is under water than dry, as wet sand is.
@@ -138,10 +149,20 @@ const UNDER_WATER_DARK: f32 = 0.55;
 
 // The colour that rises out of water `depth` metres deep of `liquid`, over
 // a floor of colour `bed` lit by `light`.
-fn water_rising(depth: f32, liquid: WaterLiquid, bed: vec3<f32>, light: f32, caustic: f32) -> vec3<f32> {
+fn water_rising(depth: f32, liquid: WaterLiquid, bed: vec3<f32>, body: vec3<f32>, light: f32, caustic: f32) -> vec3<f32> {
     let through = exp(-2.0 * max(depth, 0.0) * liquid.absorption.rgb);
     let floor_light = bed * UNDER_WATER_DARK * light * (1.0 + caustic);
-    return mix(liquid.deep.rgb * light, floor_light, through);
+    return mix(body * light, floor_light, through);
+}
+
+// The colour the water itself sends back `depth` metres deep: the liquid's
+// shallow colour in thin water, turning to its deep colour over the
+// liquid's shallow depth.
+fn water_body_colour(depth: f32, liquid: WaterLiquid) -> vec3<f32> {
+    if liquid.shallow.a <= 0.0 {
+        return liquid.deep.rgb;
+    }
+    return mix(liquid.deep.rgb, liquid.shallow.rgb, exp(-max(depth, 0.0) / liquid.shallow.a));
 }
 
 // The original's flip-book ripples, as a push on the normal, so the water
@@ -279,7 +300,7 @@ fn sea_colour(in: VertexOutput, p: WaterPoint, surface: SeaSurface, liquid: Wate
             * (1.0 - surface.foam);
     }
     let bed = water_bed(p, liquid);
-    var rising = water_rising(surface.depth, liquid, bed, light.level, caustic);
+    var rising = water_rising(surface.depth, liquid, bed, water_body_at(p, surface.depth, liquid), light.level, caustic);
     // Light through the crests when the sun is behind them.
     let behind = pow(clamp(dot(v, safe_normalize(-light.sun_dir + n * 0.4, n)), 0.0, 1.0), 3.0);
     let crest_up = smoothstep(0.1, 0.6, surface.swell.height / max(surface.swell.wave_m, 0.05) + 0.5)

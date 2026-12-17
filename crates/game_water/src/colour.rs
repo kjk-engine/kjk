@@ -28,7 +28,8 @@ pub fn gpu_liquid(
     bodies: &[Body],
     deep_floor: Option<Vec3>,
 ) -> GpuLiquid {
-    let liquid = files.liquids.get(name).cloned().unwrap_or_default();
+    // A liquid the map does not hold takes the default liquid's numbers.
+    let liquid = files.liquids.get(name).cloned().unwrap_or_else(Liquid::default);
     // The highest body of the liquid is the surface seen from above.
     let texture = bodies
         .iter()
@@ -65,6 +66,12 @@ pub fn gpu_liquid(
             cube_colour(cube).map(|(rgb, _)| rgb)
         });
     let mut packed = pack(&liquid, deep);
+    let painted = bodies
+        .iter()
+        .filter(|b| b.liquid.as_deref() == Some(name))
+        .flat_map(|b| b.textures.iter())
+        .any(|t| files.texture(t).is_some_and(|e| e.paint_depth.is_some()));
+    packed.look.z = if painted { 1.0 } else { 0.0 };
     if let Some(sky) = sky {
         packed.sky = sky.extend(1.0);
     }
@@ -81,6 +88,9 @@ fn pack(liquid: &Liquid, deep: Vec3) -> GpuLiquid {
         crest: srgb(liquid.crest_colour).extend(liquid.caustics),
         look: Vec4::new(liquid.mirror, liquid.glints, 0.0, 0.0),
         sky: Vec4::ZERO,
+        shallow: liquid
+            .shallow_colour
+            .map_or(Vec4::ZERO, |c| srgb(c).extend(liquid.shallow_m.max(0.05))),
     }
 }
 

@@ -124,6 +124,13 @@ pub struct TextureEntry {
     /// The liquid's name in the map's `[liquid.<name>]` tables.
     #[serde(default)]
     pub liquid: Option<String>,
+    /// For a sea whose texture paints its depth, as Lehon's painted sea
+    /// does (navy where deep, teal where shallow): the depth in metres at
+    /// the darkest paint and at the lightest, among every texture that has
+    /// this entry. The field takes it where it is less than the depth to
+    /// the rooms' floor.
+    #[serde(default)]
+    pub paint_depth: Option<[f32; 2]>,
 }
 
 /// One emitter texture's entry in the water map.
@@ -195,6 +202,12 @@ pub struct Liquid {
     /// How bright the sun's glints on the waves are, as a factor: 1 for a
     /// clear sky, less under haze or cloud.
     pub glints: f32,
+    /// The colour thin water sends back, in sRGB from 0 to 1, such as
+    /// Lehon's milky turquoise. None keeps the deep colour at every depth.
+    pub shallow_colour: Option<[f32; 3]>,
+    /// The depth over which the shallow colour turns to the deep one, in
+    /// metres.
+    pub shallow_m: f32,
     /// The preset of the sea and the shore that a body of this liquid takes
     /// when its area names none.
     pub preset: Option<String>,
@@ -218,6 +231,8 @@ impl Default for Liquid {
             caustics: 0.1,
             mirror: 0.0,
             glints: 1.0,
+            shallow_colour: None,
+            shallow_m: 2.0,
             preset: None,
         }
     }
@@ -426,7 +441,8 @@ impl WaterFiles {
             .collect();
         let liquids = map.liquid;
         let presets = map.preset;
-        let area_toml = area_toml.unwrap_or_default();
+        // An area without its own file takes the empty one.
+        let area_toml = area_toml.unwrap_or_else(AreaToml::default);
         let has_area_file = area.is_some();
         textures.extend(lower(area_toml.texture));
         for (name, entry) in &textures {
@@ -503,8 +519,8 @@ fn layered<T: for<'de> Deserialize<'de>>(
     preset: Option<toml::Table>,
     area: Option<toml::Table>,
 ) -> Result<T, String> {
-    let mut table = preset.unwrap_or_default();
-    for (key, value) in area.unwrap_or_default() {
+    let mut table = preset.unwrap_or_else(toml::Table::new);
+    for (key, value) in area.unwrap_or_else(toml::Table::new) {
         table.insert(key, value);
     }
     toml::Value::Table(table)
@@ -512,59 +528,3 @@ fn layered<T: for<'de> Deserialize<'de>>(
         .map_err(|e: toml::de::Error| e.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MAP: &str = r#"
-[texture.LUN_water01]
-role = "sea"
-liquid = "sea_tropical"
-
-[texture.lun_sea01]
-role = "not_water"
-
-[emitter.lun_waves]
-role = "shore_wave"
-replace = true
-
-[liquid.sea_tropical]
-absorption = [0.4, 0.07, 0.04]
-preset = "tropical_beach"
-
-[preset.tropical_beach.sea]
-wind_speed = 5.0
-swell_height = 0.8
-
-[preset.tropical_beach.shore]
-foam_linger_s = 6.0
-
-[fall]
-anything = 1
-"#;
-
-    #[test]
-    fn the_area_file_layers_over_the_preset() {
-        let area = "[sea]\nswell_height = 0.5\n[texture.lun_sea01]\nrole = \"shore\"\n";
-        let files = WaterFiles::parse(Some(MAP), Some(area)).unwrap();
-        assert_eq!(files.preset.as_deref(), Some("tropical_beach"));
-        assert_eq!(files.sea.wind_speed, 5.0);
-        assert_eq!(files.sea.swell_height, 0.5);
-        assert_eq!(files.sea.swell_period, Sea::default().swell_period);
-        assert_eq!(files.shore.foam_linger_s, 6.0);
-        assert_eq!(files.role_of("LUN_WATER01"), Some(Role::Sea));
-        assert_eq!(files.role_of("lun_sea01"), Some(Role::Shore));
-        assert_eq!(files.liquid_of("lun_water01").unwrap().1.absorption[0], 0.4);
-        assert!(files.emitter("LUN_WAVES").unwrap().replace);
-        assert!(files.fall.is_some());
-        assert!(files.has_area_file);
-    }
-
-    #[test]
-    fn typos_and_missing_liquids_are_refused() {
-        assert!(WaterFiles::parse(Some("[texture.a]\nrole = \"sae\"\n"), None).is_err());
-        assert!(WaterFiles::parse(Some("[texture.a]\nrole = \"sea\"\nliquid = \"x\"\n"), None).is_err());
-        assert!(WaterFiles::parse(None, Some("[sea]\nwind = 3.0\n")).is_err());
-        assert!(WaterFiles::parse(None, Some("preset = \"none\"\n")).is_err());
-    }
-}

@@ -111,8 +111,10 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
             }
             let node: Mat4 =
                 frame * kjk_game::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
+            let paints = matches!(kind, Kind::Water(..))
+                && files.texture(name).is_some_and(|e| e.paint_depth.is_some());
             let texture = match kind {
-                Kind::Solid if !name.is_empty() => {
+                _ if !name.is_empty() && (kind == Kind::Solid || paints) => {
                     let lower = name.to_ascii_lowercase();
                     Some(match floor_textures.iter().position(|t| *t == lower) {
                         Some(at) => at,
@@ -190,6 +192,18 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
     let (coarse_min, coarse_span) = square(coarse_min, coarse_max);
 
     let textures = floor_colours(scene, &floor_textures);
+    // The painted seas' depths: per texture, the depths at the darkest and
+    // the lightest paint, and the range of paint over them all.
+    let paint: Vec<Option<[f32; 2]>> = floor_textures
+        .iter()
+        .map(|name| files.texture(name).and_then(|e| e.paint_depth))
+        .collect();
+    let paint_range = textures
+        .iter()
+        .zip(&paint)
+        .filter(|(_, p)| p.is_some())
+        .flat_map(|(t, _)| t.rgb.iter().map(|c| c.y))
+        .fold((f32::MAX, f32::MIN), |(lo, hi), g| (lo.min(g), hi.max(g)));
     let shore = &files.shore;
     let sea = &files.sea;
     let swell_dir = swell_direction(files);
@@ -205,6 +219,8 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         water: &water,
         solids: &solids,
         textures: &textures,
+        paint: &paint,
+        paint_range,
         liquid_names: &liquid_names,
         deep_m: shore.deep_m.max(1.0),
         shelf: shore.shelf.max(0.005),
@@ -536,6 +552,11 @@ struct Layers<'a> {
     deep_m: f32,
     shelf: f32,
     swell_period: f32,
+    /// Per floor texture, the depths a painted sea's texture gives at its
+    /// darkest and lightest paint.
+    paint: &'a [Option<[f32; 2]>],
+    /// The darkest and the lightest paint's green, over every painted sea.
+    paint_range: (f32, f32),
     /// The corners of both grids, so their arrival times share one origin.
     corners: [Vec2; 4],
 }
@@ -589,6 +610,8 @@ impl Layers<'_> {
         let cells = n * n;
         // The body over each cell, and its surface.
         let mut body = vec![-1i32; cells];
+        let mut painted = vec![f32::INFINITY; cells];
+        let mut paint_rgb = vec![Vec3::splat(-1.0); cells];
         for (tri, role, liquid, _) in self.water {
             let Some(index) = self.bodies.iter().position(|b| {
                 b.role == *role
@@ -602,13 +625,26 @@ impl Layers<'_> {
             };
             for z in z0..=z1 {
                 for x in x0..=x1 {
-                    if inside(&tri.v, grid.centre(x, z)).is_some() {
-                        let cell = &mut body[z * n + x];
+                    if let Some(w) = inside(&tri.v, grid.centre(x, z)) {
+                        let at = z * n + x;
+                        let cell = &mut body[at];
                         // The higher body wins: it is the surface seen from
                         // above, as a raised pool over a sea, or Lehon's
                         // painted sea 0.2 m over its far ocean's plane.
                         if *cell < 0 || self.bodies[*cell as usize].height < self.bodies[index].height {
                             *cell = index as i32;
+                            painted[at] = f32::INFINITY;
+                            paint_rgb[at] = Vec3::splat(-1.0);
+                            if let Some(t) = tri.texture
+                                && let Some([dark_m, light_m]) = self.paint[t]
+                            {
+                                let uv = tri.uv[0] * w[0] + tri.uv[1] * w[1] + tri.uv[2] * w[2];
+                                let (lo, hi) = self.paint_range;
+                                let paint = self.textures[t].at(uv);
+                                let light = ((paint.y - lo) / (hi - lo).max(1e-4)).clamp(0.0, 1.0);
+                                painted[at] = dark_m + (light_m - dark_m) * light;
+                                paint_rgb[at] = paint;
+                            }
                         }
                     }
                 }
@@ -657,18 +693,41 @@ impl Layers<'_> {
                 self.mark_contact(grid, tri, &surface, &mut contact);
             }
         }
+        // Under a painted sea the colour layer holds the paint.
+        for cell in 0..cells {
+            if paint_rgb[cell].x >= 0.0 {
+                colour[cell] = paint_rgb[cell];
+            }
+        }
         let mut depth = vec![0.0f32; cells];
         for cell in 0..cells {
             let top = surface(cell);
             depth[cell] = if top.is_nan() {
                 -50.0
             } else if floor[cell].is_finite() {
-                top - floor[cell]
+                // Under a painted sea the rooms' floor only finds the
+                // waterline: the paint gives the depth, held down near the
+                // waterline below.
+                let room = top - floor[cell];
+                if painted[cell].is_finite() && room > 0.0 { painted[cell] } else { room }
             } else {
-                f32::INFINITY
+                painted[cell]
             };
         }
         self.shelve(grid, &mut depth);
+        {
+            let finite: Vec<f32> = painted.iter().copied().filter(|d| d.is_finite()).collect();
+            let wet: Vec<f32> = depth.iter().copied().filter(|d| *d > 0.0).collect();
+            bevy::log::debug!(
+                "water field: {} of {} cells painted (range {:?}, depths {:.1} to {:.1}); wet cells' mean depth {:.2} m",
+                finite.len(),
+                cells,
+                self.paint_range,
+                finite.iter().copied().fold(f32::MAX, f32::min),
+                finite.iter().copied().fold(f32::MIN, f32::max),
+                wet.iter().sum::<f32>() / wet.len().max(1) as f32,
+            );
+        }
         // Where the floor drops steeply from land into deep water in one
         // or two cells, the water meets a wall too.
         for z in 1..n - 1 {
@@ -689,6 +748,13 @@ impl Layers<'_> {
         let dry: Vec<bool> = wet.iter().map(|w| !w).collect();
         let to_dry = distance(&dry, n, grid.cell);
         let to_wet = distance(&wet, n, grid.cell);
+        // A painted sea's depth falls to the waterline at the shore's shelf
+        // grade, from a few centimetres at the line itself.
+        for cell in 0..cells {
+            if wet[cell] && painted[cell].is_finite() {
+                depth[cell] = depth[cell].min(0.05 + self.shelf * to_dry[cell]);
+            }
+        }
         let edge: Vec<f32> = (0..cells)
             .map(|c| if wet[c] { to_dry[c] } else { -to_wet[c] })
             .collect();
@@ -830,6 +896,31 @@ impl Layers<'_> {
         for t in &mut time {
             if !t.is_finite() {
                 *t = latest;
+            }
+        }
+        // The search over the grid leaves faceted fronts, whose steps would
+        // show as zigzag crests on a coarse grid, so the times are smoothed
+        // by three passes of a 3 by 3 mean over the cells it reached.
+        for _ in 0..3 {
+            let before = time.clone();
+            for z in 1..n - 1 {
+                for x in 1..n - 1 {
+                    let cell = z * n + x;
+                    if edge[cell] < -land {
+                        continue;
+                    }
+                    let (mut sum, mut count) = (0.0f32, 0.0f32);
+                    for dz in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            let o = (z as i32 + dz) as usize * n + (x as i32 + dx) as usize;
+                            if edge[o] >= -land {
+                                sum += before[o];
+                                count += 1.0;
+                            }
+                        }
+                    }
+                    time[cell] = sum / count;
+                }
             }
         }
         // The f16 the shader reads keeps 11 bits, so the times start near 0:
