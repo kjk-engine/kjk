@@ -418,8 +418,9 @@ fn sphere(
     let turns = if reach.stiff { 2.0 } else { 1.0 } * cull.turns * 1.3;
     let fronds = turns * 2.0 * geometry + cull.flutter * tall * 1.3;
     // `pushed`: along the wind at most 1.375 and across it 0.375 of its
-    // strength, in quads.
-    let push = 1.43 * wind.abs() * quad;
+    // strength, in quads. Far away only the push in the gusts is left, at
+    // most 1 of its strength times `far_lean`.
+    let push = 1.43f32.max(1.05 * cull.far_lean) * wind.abs() * quad;
     (lift, (geometry + fronds + push) * 1.05 + 0.05)
 }
 

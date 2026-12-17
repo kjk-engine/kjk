@@ -479,6 +479,10 @@ struct ShapeList {
     // the vertices carry their own normals (`uv.w`, folded), bit 3 the
     // picture has a relief (`relief_texture`).
     counts: vec4<u32>,
+    // The flora's wind (`flora::Wind`): x and y the distances (metres) over
+    // which each plant's own motion fades out, z how strongly the plants
+    // past them lean with the gusts against the near ones.
+    wind: vec4<f32>,
     kinds: array<Kind, 32>,
     vertices: array<ShapeVertex>,
 }
@@ -882,40 +886,61 @@ const SWAY_EASE: f32 = 0.64;
 
 /// How far the wind pushes a vertex (`sway` its share) of the cluster at
 /// `base`, seen from `eye`, `seconds` into the sway's clock. The wind in
-/// Bevy's space: game +X is Bevy's +X, game +Y its -Z; still past the near
-/// radius, easing in from inside it.
+/// Bevy's space: game +X is Bevy's +X, game +Y its -Z.
 ///
 /// KOTOR's own grass sways as one wave that rolls across the ground, at one
-/// speed and along the wind only. The flora's cards and blades
-/// (`GRASS_SHAPED`) each sway on their own: each tuft at its own speed
-/// (0.7 to 1.3 times the wave's) and by its own amount (0.75 to 1.25
-/// times), in the gusts that come and go over the ground (`gust_at`), and
-/// a little across the wind.
+/// speed and along the wind only, still past the near radius and easing in
+/// from inside it. The flora's cards and blades (`GRASS_SHAPED`) each sway
+/// on their own: each tuft at its own speed (0.7 to 1.3 times the wave's)
+/// and by its own amount (0.75 to 1.25 times), in the gusts that come and go
+/// over the ground (`gust_at`), and a little across the wind. Their push in
+/// the gusts goes on at every distance (`wind_shares`); their own swing
+/// fades out with distance.
 fn pushed(base: vec3<f32>, eye: vec3<f32>, sway: f32, seconds: f32) -> vec2<f32> {
     let to_eye = base - eye;
     let distance2 = dot(to_eye, to_eye);
     let near2 = grass.shape.z;
     let wind = vec2<f32>(grass.wind.x, -grass.wind.y);
-    let near = 1.0 - smoothstep(near2 * SWAY_EASE, near2, distance2);
+    var near = 1.0 - smoothstep(near2 * SWAY_EASE, near2, distance2);
     var push = vec2<f32>(0.0);
 @if(GRASS_SHAPED) {
+    let shares = wind_shares(distance2);
+    near = 1.0;
     let dice = fract(sin(vec3<f32>(
         dot(base.xz, vec2<f32>(12.9898, 78.233)),
         dot(base.xz, vec2<f32>(39.3468, 11.135)),
         dot(base.xz, vec2<f32>(73.156, 52.235)),
     )) * 43758.5453);
-    let rate = 1.7 * (0.7 + 0.6 * dice.y);
-    let own = sin(seconds * rate + 6.2831853 * dice.x);
     let wave = gust_at(vec3<f32>(base.x, -base.z, base.y), seconds);
     let amount = 0.75 + 0.5 * dice.z;
-    let along = (0.35 + 0.45 * wave + 0.3 * own) * amount;
-    let across = 0.3 * sin(seconds * rate * 1.37 + 6.2831853 * dice.y) * (0.5 + 0.5 * wave) * amount;
+    var along = (0.35 + 0.45 * wave) * amount * shares.y;
+    var across = 0.0;
+    if shares.x > 0.0 {
+        let rate = 1.7 * (0.7 + 0.6 * dice.y);
+        let own = sin(seconds * rate + 6.2831853 * dice.x);
+        along += 0.3 * own * amount * shares.x;
+        across = 0.3 * sin(seconds * rate * 1.37 + 6.2831853 * dice.y) * (0.5 + 0.5 * wave) * amount * shares.x;
+    }
     push = wind * along + vec2<f32>(-wind.y, wind.x) * across;
 } @else {
     let gust = 0.6 + 0.4 * sin(seconds * 1.7 + base.x * 0.3 + base.z * 0.3);
     push = wind * gust;
 }
     return push * sway * grass.shape.x * near;
+}
+
+/// The flora's two parts of the wind at distance² `distance2` from the
+/// camera (`flora::Wind`): x how much of each plant's own motion is left,
+/// whole to `shape_list.wind.x` metres and gone at `.y`, and y how strongly
+/// the plant leans and bends with the gusts, 1 near and `.z` from `.y` on.
+fn wind_shares(distance2: f32) -> vec2<f32> {
+    var shares = vec2<f32>(1.0);
+@if(GRASS_SHAPED) {
+    let wind = shape_list.wind;
+    let own = 1.0 - smoothstep(wind.x, wind.y, sqrt(distance2));
+    shares = vec2<f32>(own, mix(wind.z, 1.0, own));
+}
+    return shares;
 }
 
 // A frond keeps this share of its motion in a still area, takes the whole
@@ -948,22 +973,44 @@ fn gust_at(base: vec3<f32>, seconds: f32) -> f32 {
 /// Its leaflets' edges flutter slightly while a gust blows. Every term is a
 /// smooth function of the vertex's place on its frond, so the mesh does not
 /// tear.
+///
+/// The turns in the gusts, down and downwind, go on at every distance, by
+/// the gust share of `wind_shares`. The frond's own motion, from side to
+/// side, its tilt and its flutter, takes the own share, and is not worked
+/// out where that share is nothing.
 fn frond_turn(base: vec3<f32>, base_world: vec3<f32>, eye: vec3<f32>, vertex: Vertex, seconds: f32) -> vec3<f32> {
     let to_eye = base_world - eye;
-    let distance2 = dot(to_eye, to_eye);
-    let near2 = grass.shape.z;
-    let near = 1.0 - smoothstep(near2 * SWAY_EASE, near2, distance2);
+    let shares = wind_shares(dot(to_eye, to_eye));
     let wind = grass.wind.xy;
     let strength = length(wind);
     let way = select(vec2<f32>(0.70710678), wind / max(strength, 1e-4), strength > 1e-4);
-    let power = mix(FROND_STILL, 1.0, min(strength, 1.0)) * min(max(strength, 1.0), FROND_STRONGEST) * near;
+    let power = mix(FROND_STILL, 1.0, min(strength, 1.0)) * min(max(strength, 1.0), FROND_STRONGEST);
     let later = seconds - FROND_LAG_S * vertex.rates.z;
     let gust = gust_at(base, later);
-    let phase = later * vertex.rates.x + vertex.frond.x;
-    let side = 0.65 * sin(phase) + 0.35 * sin(1.83 * phase + 2.1);
     let up = vec3<f32>(0.0, 0.0, 1.0);
     let flat = vec3<f32>(vertex.reach.xy, 0.0);
     let out_way = select(vec3<f32>(way, 0.0), flat / max(length(flat), 1e-5), dot(flat, flat) > 1e-10);
+    let downwind = cross(up, vec3<f32>(way, 0.0)) * (vertex.turns.z * gust);
+    let stiff = vertex.stalk.w > 0.0 || dot(vertex.stalk.xyz, vertex.stalk.xyz) > 0.0;
+    // The turns in the gusts.
+    let lean = shares.y * power;
+    var moved = cross((cross(up, out_way) * (vertex.turns.y * gust) + downwind) * (vertex.frond.y * lean), vertex.reach);
+    var stalk_way = vec3<f32>(way, 0.0);
+    if stiff {
+        // A stiff blade follows its stalk, which moves with its stem, and
+        // rocks about it as one piece, a little behind the stem.
+        let stalk_flat = vec3<f32>(vertex.stalk.xy, 0.0);
+        stalk_way = select(stalk_way, stalk_flat / max(length(stalk_flat), 1e-5), dot(stalk_flat, stalk_flat) > 1e-10);
+        moved = cross((cross(up, stalk_way) * (vertex.turns.y * gust) + downwind) * (vertex.stalk.w * lean), vertex.stalk.xyz)
+            + cross(cross(up, out_way) * (vertex.turns.y * gust * lean), vertex.reach);
+    }
+    if shares.x <= 0.0 {
+        return moved;
+    }
+    // The frond's own motion.
+    let own = shares.x * power;
+    let phase = later * vertex.rates.x + vertex.frond.x;
+    let side = 0.65 * sin(phase) + 0.35 * sin(1.83 * phase + 2.1);
     // The tilt from side to side (`swing`): about a level axis, mostly
     // along the wind and a little off it, by the frond's own dice, with its
     // own timing, so an upright blade moves where turning about the
@@ -972,40 +1019,34 @@ fn frond_turn(base: vec3<f32>, base_world: vec3<f32>, eye: vec3<f32>, vertex: Ve
     let swing_way = vec3<f32>(way.x * cos(off) - way.y * sin(off), way.x * sin(off) + way.y * cos(off), 0.0);
     let swing = 0.65 * sin(1.13 * phase + 1.3) + 0.35 * sin(1.71 * phase + 0.4);
     let tilt = cross(up, swing_way) * (vertex.turns.w * swing * (0.5 + 0.7 * gust));
-    let spin = up * (vertex.turns.x * side * (0.6 + 0.6 * gust))
-        + cross(up, out_way) * (vertex.turns.y * gust)
-        + cross(up, vec3<f32>(way, 0.0)) * (vertex.turns.z * gust)
-        + tilt;
-    var moved = cross(spin * (vertex.frond.y * power), vertex.reach);
-    if vertex.stalk.w > 0.0 || dot(vertex.stalk.xyz, vertex.stalk.xyz) > 0.0 {
-        // A stiff blade follows its stalk, which moves with its stem, and
-        // rocks about it as one piece, a little behind the stem.
-        let stalk_flat = vec3<f32>(vertex.stalk.xy, 0.0);
-        let stalk_way = select(vec3<f32>(way, 0.0), stalk_flat / max(length(stalk_flat), 1e-5), dot(stalk_flat, stalk_flat) > 1e-10);
-        let stem_spin = up * (vertex.turns.x * side * (0.6 + 0.6 * gust))
-            + cross(up, stalk_way) * (vertex.turns.y * gust)
-            + cross(up, vec3<f32>(way, 0.0)) * (vertex.turns.z * gust)
-            + tilt;
+    let spin = up * (vertex.turns.x * side * (0.6 + 0.6 * gust)) + tilt;
+    if stiff {
         let rock = 0.65 * sin(phase - BLADE_LAG) + 0.35 * sin(1.83 * phase + 0.7);
         let blade_swing = 0.65 * sin(1.13 * phase + 1.3 - BLADE_LAG) + 0.35 * sin(1.71 * phase + 0.4 - BLADE_LAG);
         let blade_spin = up * (vertex.turns.x * rock * (0.6 + 0.6 * gust))
-            + cross(up, out_way) * (vertex.turns.y * gust)
             + cross(up, swing_way) * (vertex.turns.w * blade_swing * (0.5 + 0.7 * gust));
-        moved = cross(stem_spin * (vertex.stalk.w * power), vertex.stalk.xyz)
-            + cross(blade_spin * power, vertex.reach);
+        moved += cross(spin * (vertex.stalk.w * own), vertex.stalk.xyz)
+            + cross(blade_spin * own, vertex.reach);
+    } else {
+        moved += cross(spin * (vertex.frond.y * own), vertex.reach);
     }
     let flutter = vertex.frond.z * gust * gust * sin(seconds * vertex.rates.y + vertex.frond.w + vertex.frond.x);
-    moved.z += flutter * power;
+    moved.z += flutter * own;
     return moved;
 }
 
-/// The vertex in the world, swayed, of a cluster at `base`. From the near
-/// radius on, `pushed` and `frond_turn` ease to exactly nothing, so they
-/// are not worked out there.
+/// The vertex in the world, swayed, of a cluster at `base`. KOTOR's own
+/// grass is still from the near radius on, where `pushed` eases to exactly
+/// nothing, so its sway is not worked out there. The flora's plants lean
+/// with the gusts to where they fade out.
 fn swayed(world_from_local: mat4x4<f32>, vertex: Vertex, base: vec3<f32>, eye: vec3<f32>, seconds: f32) -> vec3<f32> {
     var position = vertex.position;
     let to_eye = base - eye;
-    let sways = dot(to_eye, to_eye) < grass.shape.z;
+    var sways = dot(to_eye, to_eye) < grass.shape.z;
+@if(GRASS_SHAPED) {
+    let shares = wind_shares(dot(to_eye, to_eye));
+    sways = shares.x > 0.0 || shares.y > 0.0;
+}
     if sways && (vertex.flags & KIND_FRONDS) != 0u {
         position += frond_turn(vertex.base, base, eye, vertex, seconds);
     }

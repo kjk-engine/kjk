@@ -422,6 +422,61 @@ pub struct Flora {
     pub pastel_lift: f32,
     pub kinds: Vec<Kind>,
     pub layers: Vec<Layer>,
+    pub wind: Wind,
+}
+
+/// How the plants move in the wind at a distance. The motion of a plant
+/// has two parts. The first is its lean and bend with the gusts that come
+/// and go over the ground: the whole plant tilts downwind and its fronds
+/// dip as a gust passes, and cards and blades are pushed along the wind.
+/// The gusts are the same for neighbours a few metres apart, so a field
+/// shows them as waves. This part goes on at every distance, to where the
+/// plant fades out. The second part is each plant's own motion: its
+/// fronds swaying from side to side and tilting with their own timing,
+/// its leaflets fluttering, and its cards swinging on their own. This
+/// part fades out between the two distances of `own_fade_m`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wind {
+    /// Each plant's own motion is whole to the first distance (metres
+    /// from the camera) and gone at the second.
+    pub own_fade_m: (f32, f32),
+    /// How strongly the plants past `own_fade_m` lean with the gusts, as a
+    /// share of the lean that near plants have: 1 the same, 0 still.
+    /// Between the two distances it changes evenly from the near plants'
+    /// lean to this.
+    pub far_lean: f32,
+}
+
+impl Default for Wind {
+    fn default() -> Wind {
+        Wind {
+            own_fade_m: (10.0, 20.0),
+            far_lean: 1.0,
+        }
+    }
+}
+
+/// The file's `wind` table: each value it leaves out comes from
+/// `Wind::default`.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindToml {
+    own_fade_m: Option<[f32; 2]>,
+    far_lean: Option<f32>,
+}
+
+impl WindToml {
+    fn wind(self) -> Wind {
+        let base = Wind::default();
+        let [near, far] = self
+            .own_fade_m
+            .unwrap_or([base.own_fade_m.0, base.own_fade_m.1]);
+        let near = near.clamp(0.0, 200.0);
+        Wind {
+            own_fade_m: (near, far.clamp(near + 0.1, 200.0)),
+            far_lean: self.far_lean.unwrap_or(base.far_lean).clamp(0.0, 2.0),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -438,6 +493,8 @@ struct FileToml {
     shading: ShadingToml,
     #[serde(default)]
     sway: SwayToml,
+    #[serde(default)]
+    wind: WindToml,
     #[serde(default)]
     vars: Vec<String>,
     #[serde(default)]
@@ -757,6 +814,7 @@ impl Flora {
             pastel_lift: t.pastel_lift.unwrap_or(1.25),
             kinds,
             layers,
+            wind: t.wind.wind(),
         })
     }
 

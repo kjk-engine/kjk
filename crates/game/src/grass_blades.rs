@@ -149,6 +149,8 @@ pub struct Shapes {
     pub vertices: usize,
     /// The shapes' corners, shared between their triangles.
     index: ShapeIndex,
+    /// How the plants move in the wind at a distance.
+    wind: crate::flora::Wind,
     templates: Vec<Vec<ShapeVertex>>,
     /// Each shape's own number of vertices before `padded` made it
     /// `vertices` long.
@@ -394,6 +396,9 @@ pub struct KindCull {
     /// without fronds.
     pub turns: f32,
     pub flutter: f32,
+    /// How strongly the far plants lean with the gusts against the near
+    /// ones (`flora::Wind::far_lean`).
+    pub far_lean: f32,
 }
 
 /// The shapes of a kind of plant that is not drawn from the sheet's cards:
@@ -1699,6 +1704,7 @@ impl Shapes {
         Some(Shapes {
             vertices,
             index,
+            wind: flora.wind,
             templates,
             lengths,
             columns: flora.columns,
@@ -1725,6 +1731,7 @@ impl Shapes {
     /// the same kinds.
     pub fn split(mut self) -> Vec<Shapes> {
         let others = std::mem::take(&mut self.others);
+        let self_wind = self.wind;
         let kinds = self.kinds.clone();
         let mut out = vec![];
         let group_of = self.group_of.clone();
@@ -1735,6 +1742,7 @@ impl Shapes {
             out.push(Shapes {
                 vertices,
                 index,
+                wind: self_wind,
                 templates,
                 lengths,
                 columns: 0,
@@ -1885,6 +1893,7 @@ impl Shapes {
         Some(Shapes {
             vertices,
             index,
+            wind: crate::flora::Wind::default(),
             templates,
             lengths,
             columns: if quartered { 2 } else { 0 },
@@ -1970,14 +1979,18 @@ impl Shapes {
             near2: k.near_m * k.near_m,
             flat2: if flat { k.flat_m * k.flat_m } else { 0.0 },
             turns: if fronds {
-                (sway.bend.abs() * 1.2
+                // Far away only the turns in the gusts are left, which
+                // `far_lean` may make stronger than near.
+                let near = sway.bend.abs() * 1.2
                     + sway.droop.abs()
                     + sway.lean.abs()
-                    + sway.swing.abs() * 1.2)
-                    * (1.0 + 0.5 * sway.spread.abs())
+                    + sway.swing.abs() * 1.2;
+                let far = (sway.droop.abs() + sway.lean.abs()) * self.wind.far_lean;
+                near.max(far) * (1.0 + 0.5 * sway.spread.abs())
             } else {
                 0.0
             },
+            far_lean: self.wind.far_lean,
             flutter: if fronds { sway.flutter.abs() } else { 0.0 },
         }
     }
@@ -2000,6 +2013,12 @@ impl Shapes {
                     | (u32::from(self.relief.is_some()) << 2)
                     | (u32::from(self.maps.is_some()) << 3),
             ),
+        ]);
+        put(&[
+            self.wind.own_fade_m.0,
+            self.wind.own_fade_m.1,
+            self.wind.far_lean,
+            0.0,
         ]);
         for k in &self.kinds {
             put(&[k.low.x, k.low.y, k.low.z, k.height]);
