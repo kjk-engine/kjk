@@ -1126,7 +1126,13 @@ impl GroundCanvasFrame {
 /// The texels across a level of the canvas, 0 for none, and how many levels
 /// reach `CANVAS_REACH_M`.
 fn canvas_size() -> (u32, u32) {
-    let side = CANVAS_SIDE;
+    // A debug switch: `KJK_GROUND_CANVAS=1024`, `2048` or `off`.
+    let side = match std::env::var("KJK_GROUND_CANVAS").as_deref() {
+        Ok("off" | "0") => 0,
+        Ok("1024") => 1024,
+        Ok("2048") => 2048,
+        _ => CANVAS_SIDE,
+    };
     if side == 0 {
         return (0, 0);
     }
