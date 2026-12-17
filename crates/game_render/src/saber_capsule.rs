@@ -5,13 +5,16 @@
 //! flat seen down the blade. `KJK_SABER_BLADE=sprites` draws JA's sprites
 //! again, to compare.
 //!
-//! For each pixel, the shader steps the eye's ray through a tube and adds up
-//! its density, JA's core or glow texture by the distance from the line. Seen
-//! from the side, this adds up to JA's core quad and glow sprites, with the
-//! same widths, colours and softness, and a mod's own blade textures carry
-//! over. Seen down the blade, the ray crosses more of each tube. The tubes
-//! round over at the tip and fade out just behind the emitter, so no glow
-//! reaches into the hilt.
+//! For each pixel, the glow shader steps the eye's ray through its outer tube
+//! and adds up its density, matching JA's overlapping glow sprites from the
+//! side and thickening smoothly down the blade. The core shader evaluates the
+//! core texture once at the visible point nearest the blade's line, matching
+//! JA's camera-facing core quad across every viewing angle without oblique
+//! blow-out or fringe bleed into the white centre. Under single-sample linear
+//! HDR (TAA/upscalers), the core sets `HDR_GLOW` and decodes gamma-to-linear
+//! directly like JA's sprite core so core and glow never add in gamma space
+//! before the `^2.2` decode. Both tubes round over at the tip and fade out
+//! just behind the emitter, so no glow reaches into the hilt.
 //!
 //! Each tube is its own draw, a unit cube that its transform scales around
 //! the tube (`placed`). Blades of the same look share their box and their
@@ -199,6 +202,7 @@ impl Looks {
                 brightness: 1.0,
                 part: part as u32,
                 behind: asset_ja::UNIT,
+                linear: 0,
             },
             glow: Some(glow.clone()),
             core: Some(core.clone()),
@@ -222,9 +226,29 @@ pub struct Capsule {
     /// How far JA's core quad reached behind the emitter (metres). The
     /// core's texture runs from the tip to there.
     pub behind: f32,
+    /// Non-zero when this draw writes directly into a single-sample linear HDR
+    /// target (`HDR_GLOW` on `Part::Core` under Enhanced + `Msaa::Off`), so
+    /// the fragment shader decodes gamma-space blade values to linear light.
+    pub linear: u32,
+}
+
+/// Pipeline specialization key distinguishing the core (`HDR_GLOW`, bypassing
+/// `legacy_blend`) from the outer glow (staying in `legacy_blend`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CapsuleKey {
+    pub core: bool,
+}
+
+impl From<&CapsuleMaterial> for CapsuleKey {
+    fn from(material: &CapsuleMaterial) -> Self {
+        Self {
+            core: material.capsule.part == Part::Core as u32,
+        }
+    }
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug, Default)]
+#[bind_group_data(CapsuleKey)]
 pub struct CapsuleMaterial {
     #[uniform(0)]
     pub capsule: Capsule,
@@ -263,12 +287,15 @@ impl Material for CapsuleMaterial {
         _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
+        key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         // The far faces, so that the box still shows with the eye inside it.
         // The depth tested is the one the shader writes.
         descriptor.primitive.cull_mode = Some(Face::Front);
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            if key.bind_group_data.core {
+                fragment.shader_defs.push("HDR_GLOW".into());
+            }
             for target in fragment.targets.iter_mut().flatten() {
                 target.blend = material::blend(Surface::AddOne);
             }

@@ -16,6 +16,7 @@ struct Capsule {
     brightness: f32,
     part: u32,
     behind: f32,
+    linear: u32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> capsule: Capsule;
@@ -26,18 +27,10 @@ struct Capsule {
 
 // `saber_capsule::Part::Core`.
 const PART_CORE: u32 = 1u;
-// The inner core keeps fine 0.25-radius steps (up to 12) so side-on and
-// grazing views hit the bright shaft cleanly without shimmer; the wider outer
-// glow steps 0.5 radii at a time (up to 12) with midpoint quadrature.
-const CORE_STEP: f32 = 0.25;
+// The outer glow steps 0.5 radii at a time (up to 12) with midpoint quadrature.
 const GLOW_STEP: f32 = 0.5;
 const MIN_STEPS: f32 = 4.0;
 const GLOW_STEPS: f32 = 12.0;
-const CORE_STEPS: f32 = 12.0;
-// The core's density is its texture over this many core widths. With it,
-// the core seen from the side matches JA's core quad in side-on renders of
-// the four K1 colours.
-const CORE_DEPTH: f32 = 0.7;
 // The glow's density is its texture over this many glow radii, how far
 // apart JA's glow sprites stood. Seen from the side, the tube then adds up
 // to the sum of the sprites.
@@ -159,42 +152,69 @@ fn shade(in: Varyings) -> Shaded {
     if span.y <= span.x {
         discard;
     }
-    let step_scale = select(GLOW_STEP, CORE_STEP, core);
-    let most = select(GLOW_STEPS, CORE_STEPS, core);
-    let steps = u32(clamp(ceil((span.y - span.x) / (step_scale * radius)), MIN_STEPS, most));
-    let step = (span.y - span.x) / f32(steps);
-    var sum = vec3<f32>(0.0);
-    for (var i = 0u; i < steps; i = i + 1u) {
-        let x = eye + ray * (span.x + (f32(i) + 0.5) * step);
+    var colour = vec3<f32>(0.0);
+    if core {
+        // Evaluate the core once at the point of the visible span nearest the
+        // blade's segment, matching JA's camera-facing core quad at every angle
+        // without oblique path-length blow-out or outer-fringe bleed into the
+        // white centre.
+        let w0 = eye - a;
+        let k = dot(ray, along);
+        let d0 = dot(ray, w0);
+        let e = dot(along, w0);
+        let denom = 1.0 - k * k;
+        var t = 0.5 * (span.x + span.y);
+        if denom > 1.0e-4 {
+            let s = clamp((e - k * d0) / denom, back, top);
+            t = clamp(dot(a + along * s - eye, ray), span.x, span.y);
+        }
+        let x = eye + ray * t;
         let along_x = dot(x - a, along);
         // Keep the core cylindrical into the emitter (only rounding at the tip)
-        // so the white shaft leaves the hilt at full width; keep the glow
-        // rounded at the base so its haze stays soft at the emitter mouth.
-        let clamped = select(clamp(along_x, 0.0, top), min(along_x, top), core);
+        // so the white shaft leaves the hilt at full width.
+        let clamped = min(along_x, top);
         let off = length(x - (a + along * clamped)) / radius;
         if off < 1.0 {
-            var texel: vec4<f32>;
-            if core {
-                let v = CORE_BASE_V * (len - clamp(along_x, 0.0, len)) / len;
-                texel = textureSampleLevel(core_texture, core_sampler, vec2<f32>(0.5 + 0.5 * off, v), 0.0);
-            } else {
-                texel = textureSampleLevel(glow_texture, glow_sampler, vec2<f32>(0.5 + 0.5 * off, 0.5), 0.0);
-            }
-            var fade = smoothstep(back, 0.0, along_x);
-            if core {
-                // Keep the narrow white inner core (off <= 0.30) at full
-                // brightness slightly into the emitter bore for oblique views,
-                // while fading the wider colored fringe right at the mouth.
-                let inner = 1.0 - smoothstep(0.30, 0.55, off);
-                let fade_end = -0.25 * radius * inner;
-                let fade_start = mix(-CORE_FRINGE_BEHIND * radius, back, inner);
-                fade = smoothstep(fade_start, fade_end, along_x);
-            }
-            sum += coloured(texel) * fade;
+            // When looking steeply down the blade from the tip, sample v deeper
+            // along the visible span so the shaft reads brightly instead of
+            // sampling the darkened tip fade at v ~= 0.
+            let along_mid = dot(eye + ray * (0.5 * (span.x + span.y)) - a, along);
+            let end_on = smoothstep(0.7, 0.95, abs(k));
+            let along_v = mix(along_x, min(along_x, along_mid), end_on);
+            let v = CORE_BASE_V * (len - clamp(along_v, 0.0, len)) / len;
+            let texel = textureSampleLevel(core_texture, core_sampler, vec2<f32>(0.5 + 0.5 * off, v), 0.0);
+            // Keep the narrow white inner core (off <= 0.30) at full brightness
+            // slightly into the emitter bore for oblique views, while fading
+            // the wider colored fringe right at the mouth.
+            let inner = 1.0 - smoothstep(0.30, 0.55, off);
+            let fade_end = -0.25 * radius * inner;
+            let fade_start = mix(-CORE_FRINGE_BEHIND * radius, back, inner);
+            let fade = smoothstep(fade_start, fade_end, along_x);
+            colour = coloured(texel) * fade * capsule.brightness;
         }
+    } else {
+        let steps = u32(clamp(ceil((span.y - span.x) / (GLOW_STEP * radius)), MIN_STEPS, GLOW_STEPS));
+        let step = (span.y - span.x) / f32(steps);
+        var sum = vec3<f32>(0.0);
+        for (var i = 0u; i < steps; i = i + 1u) {
+            let x = eye + ray * (span.x + (f32(i) + 0.5) * step);
+            let along_x = dot(x - a, along);
+            // Keep the glow rounded at the base so its haze stays soft at the
+            // emitter mouth.
+            let clamped = clamp(along_x, 0.0, top);
+            let off = length(x - (a + along * clamped)) / radius;
+            if off < 1.0 {
+                let texel = textureSampleLevel(glow_texture, glow_sampler, vec2<f32>(0.5 + 0.5 * off, 0.5), 0.0);
+                let fade = smoothstep(back, 0.0, along_x);
+                sum += coloured(texel) * fade;
+            }
+        }
+        let spread = GLOW_SPACING * radius;
+        colour = sum * (step / spread) * capsule.brightness;
     }
-    let spread = select(GLOW_SPACING, CORE_DEPTH, core) * radius;
-    let colour = sum * (step / spread) * capsule.brightness;
+    if capsule.linear != 0u {
+        colour = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(2.2));
+    }
     let clip = position_world_to_clip(eye + ray * max(span.x - ENTRY_BIAS, 1.0e-3));
     return Shaded(vec4<f32>(colour, 1.0), clip.z / clip.w);
 }

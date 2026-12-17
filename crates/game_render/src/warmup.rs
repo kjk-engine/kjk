@@ -521,10 +521,18 @@ fn spawn_pair_stand_ins(
             }
             ["capsule"] => {
                 if let Some(mesh) = &capsule_box {
-                    let handle = materials
-                        .capsule
-                        .add(crate::saber_capsule::CapsuleMaterial::default());
-                    spawned.push(spawn_one_stand_in(commands, &(mesh.clone(), None), handle));
+                    for part in crate::saber_capsule::Part::ALL {
+                        let handle = materials
+                            .capsule
+                            .add(crate::saber_capsule::CapsuleMaterial {
+                                capsule: crate::saber_capsule::Capsule {
+                                    part: part as u32,
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            });
+                        spawned.push(spawn_one_stand_in(commands, &(mesh.clone(), None), handle));
+                    }
                 }
             }
             [kind, rest @ ..] => {
