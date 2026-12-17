@@ -26,6 +26,7 @@ pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 pub mod gpu_particles;
+pub mod hiz;
 #[cfg(feature = "disk-shaders")]
 pub(crate) mod lookdev;
 mod loose_sim;

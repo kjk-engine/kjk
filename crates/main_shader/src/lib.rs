@@ -52,6 +52,7 @@ pub const MODULES: &[&str] = &[
     "odyssey_water_body.wesl",
     "odyssey_water_field.wesl",
     "odyssey_water_liquid.wesl",
+    "odyssey_water_reflect.wesl",
     "odyssey_water_river.wesl",
     "odyssey_water_shore.wesl",
     "odyssey_water_wet.wesl",

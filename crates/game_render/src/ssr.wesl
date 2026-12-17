@@ -8,6 +8,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::view::View;
 @if(RAIN_RINGS) import kjk::rain_ripples;
+import kjk::ssr_march::{MARCH_HIT, MARCH_MISS, MarchThickness, MarchView, march};
 
 @if(RAY_QUERIES) enable wgpu_ray_query;
 
@@ -94,6 +95,8 @@ fn view_distance(depth: f32) -> f32 {
 // (`detail_normals.rs`), folded onto an octahedron around the up axis.
 // Outside the -1 to 1 square where nothing wrote it.
 @group(1) @binding(0) var detail_normal_tex: texture_2d<f32>;
+// The depth pyramid (`hiz.rs`), which the march skips through.
+@group(1) @binding(2) var hiz_tex: texture_2d<f32>;
 @if(SSR_SURROUNDINGS) {
 // The area's surroundings (`surroundings.rs`): six square 90-degree views
 // stacked top to bottom, Bevy's +X, -X, +Z, -Z, +Y and -Y, each lightly
@@ -450,11 +453,6 @@ fn sample_ssr_water_slope(world_xz: vec2<f32>, t: f32, cam_dist: f32) -> vec2<f3
     return (c1 * 0.24 + c2 * 0.26) * 0.62;
 }
 
-fn ign_noise(pixel_xy: vec2<f32>, phase: f32) -> f32 {
-    let shifted = pixel_xy + vec2<f32>(phase * 5.588238, phase * 5.588238);
-    return fract(52.9829189 * fract(dot(shifted, vec2<f32>(0.06711056, 0.00583715))));
-}
-
 fn world_from_screen(frame_uv: vec2<f32>, depth_val: f32) -> vec3<f32> {
     let ndc = vec4<f32>(frame_uv.x * 2.0 - 1.0, 1.0 - frame_uv.y * 2.0, depth_val, 1.0);
     let world_h = view.world_from_clip * ndc;
@@ -574,7 +572,7 @@ fn ssr_miss(src: vec4<f32>, half_mode: bool) -> vec4<f32> {
     return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
 }
 
-fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mode: bool) -> vec4<f32> {
+fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f32> {
     let tex_size_i = vec2<i32>(textureDimensions(scene_tex));
     let pixel_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), tex_size_i - vec2<i32>(1));
     let src = textureLoad(scene_tex, pixel_i, 0i);
@@ -740,88 +738,51 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         world_pos + vec3<f32>(0.0, 0.12 + cam_dist * 0.004, 0.0),
         is_water_ssr,
     );
-    let jitter = ign_noise(ign_xy, f32(ssr.frame_debug.x & 63u));
     // Live water takes no hit from the screen where rays can be traced:
     // its waves send rays under slabs and walkways, which the screen only
-    // holds from above, so the march would read their top faces. The traced
-    // ray below finds the faces the water sees.
+    // holds from above. The traced ray below finds the faces the water sees.
     var rays_for_water = false;
 @if(RAY_QUERIES) {
     rays_for_water = is_water_ssr && ssr.surroundings.y > 0.5 && ssr.frame_debug.z != 0u;
 }
-    var cur_step = select(0.10, 0.24, is_water_ssr);
-    var ray_t = cur_step * (0.35 + 0.65 * jitter);
-    var prev_t = 0.0;
-    var found = false;
-    var hit_uv = vec2<f32>(0.0);
-    var hit_t = 0.0;
-    var best_delta = 0.0;
-    var best_thick = 1.0;
+    let max_steps = select(select(64u, 40u, half_mode), select(72u, 48u, half_mode), is_water_ssr);
+    let max_dist = select(select(18.0, 12.0, half_mode), 140.0, is_water_ssr);
+    let space = MarchView(
+        view.clip_from_world,
+        vec4<f32>(
+            view.clip_from_view[3][2],
+            view.clip_from_view[2][2],
+            select(0.0, 1.0, view.clip_from_view[3][3] < 0.5),
+            select(1e-6, 1e-4, is_water_ssr),
+        ),
+        vec4<f32>(vp_origin, vp_size),
+    );
+    // A surface is taken to be this thick behind its front: a ray that
+    // passes behind something by more comes out on its far side.
+    let thickness = MarchThickness(
+        select(0.18, 0.32, is_water_ssr),
+        select(0.02, 0.03, is_water_ssr),
+        select(1.35, 4.0, is_water_ssr),
+    );
+    let marched = march(
+        depth_tex,
+        hiz_tex,
+        space,
+        origin,
+        refl_dir,
+        max_dist,
+        select(0.0, 0.8, is_water_ssr),
+        thickness,
+        max_steps,
+    );
+    let found = marched.kind == MARCH_HIT && !rays_for_water;
+    let hit_uv = marched.uv;
+    let hi_t = marched.t;
 @if(SSR_SURROUNDINGS) {
     // The ray passed behind something drawn in front of it, so it cannot
     // see the area's surroundings either.
-    var blocked = false;
+    let blocked = marched.passed || marched.kind != MARCH_MISS;
 }
-    let max_steps = select(select(18u, 10u, half_mode), select(22u, 14u, half_mode), is_water_ssr);
-    let max_dist = select(select(18.0, 12.0, half_mode), 140.0, is_water_ssr);
-    let step_mult = select(select(1.20, 1.32, half_mode), select(1.24, 1.32, half_mode), is_water_ssr);
-    let min_depth_val = select(1e-6, 1e-4, is_water_ssr);
-    let clip_origin = view.clip_from_world * vec4<f32>(origin, 1.0);
-    let clip_dir = view.clip_from_world * vec4<f32>(refl_dir, 0.0);
-
-    for (var i = 0u; i < max_steps; i++) {
-        if ray_t > max_dist {
-            break;
-        }
-        let clip_pos = clip_origin + clip_dir * ray_t;
-        if clip_pos.w <= 1e-4 {
-            break;
-        }
-        let inv_w = 1.0 / clip_pos.w;
-        let ndc_xy = clip_pos.xy * inv_w;
-        if abs(ndc_xy.x) > 1.0 || abs(ndc_xy.y) > 1.0 {
-            break;
-        }
-        let uv = vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5);
-        let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(ssr.bounds.xy), vec2<i32>(ssr.bounds.zw) - vec2<i32>(1));
-        let tap_depth = textureLoad(depth_tex, tap, 0i);
-        let ray_depth = clip_pos.z * inv_w;
-        if tap_depth > min_depth_val
-            && (!is_water_ssr || ray_t >= 0.8)
-            && !(view.clip_from_view[3][3] < 0.5 && tap_depth <= ray_depth)
-        {
-            let ray_dist = view_distance(ray_depth);
-            let occ_dist = view_distance(tap_depth);
-            let delta = ray_dist - occ_dist;
-            // Live water's waves send rays at steep angles past near
-            // surfaces, such as the walkway a camera stands on, so a hit
-            // counts only within 1.2 m behind the surface the depth picture
-            // holds; further behind, the ray passed under it.
-            let thickness = select(
-                clamp(0.18 + cur_step * 0.85, 0.18, 1.35),
-                select(clamp(0.32 + cur_step * 1.15, 0.32, 4.0), clamp(0.25 + cur_step * 0.5, 0.25, 1.2), ssr.surroundings.y > 0.5),
-                is_water_ssr,
-            );
-@if(SSR_SURROUNDINGS) {
-            if delta >= thickness && occ_dist > 0.5 {
-                blocked = true;
-            }
-}
-            if delta > 0.015 && delta < thickness && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6)
-                && !rays_for_water
-            {
-                found = true;
-                hit_uv = uv;
-                hit_t = ray_t;
-                best_delta = delta;
-                best_thick = thickness;
-                break;
-            }
-        }
-        prev_t = ray_t;
-        cur_step = cur_step * step_mult;
-        ray_t = ray_t + cur_step;
-    }
 
     if !found {
 @if(RAY_QUERIES) {
@@ -865,47 +826,6 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         return ssr_miss(src, half_mode);
     }
 
-    // Binary refinement steps for sub-step contact accuracy.
-    var lo_t = prev_t;
-    var hi_t = hit_t;
-    let binary_thick = select(1.35, 4.0, is_water_ssr);
-    let bin_steps = select(3u, 2u, half_mode);
-    let is_persp_ssr = view.clip_from_view[3][3] < 0.5;
-    for (var j = 0u; j < bin_steps; j++) {
-        let mid_t = 0.5 * (lo_t + hi_t);
-        let clip_pos = clip_origin + clip_dir * mid_t;
-        if clip_pos.w <= 1e-4 {
-            break;
-        }
-        let inv_w = 1.0 / clip_pos.w;
-        let ndc_xy = clip_pos.xy * inv_w;
-        if abs(ndc_xy.x) > 1.0 || abs(ndc_xy.y) > 1.0 {
-            break;
-        }
-        let uv = vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5);
-        let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(ssr.bounds.xy), vec2<i32>(ssr.bounds.zw) - vec2<i32>(1));
-        let tap_depth = textureLoad(depth_tex, tap, 0i);
-        var hit_mid = false;
-        var mid_delta = 0.0;
-        let ray_depth = clip_pos.z * inv_w;
-        if tap_depth > min_depth_val && !(is_persp_ssr && tap_depth <= ray_depth) {
-            let ray_dist = view_distance(ray_depth);
-            let occ_dist = view_distance(tap_depth);
-            let delta = ray_dist - occ_dist;
-            if delta > 0.01 && delta < binary_thick && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
-                hit_mid = true;
-                mid_delta = delta;
-            }
-        }
-        if hit_mid {
-            hi_t = mid_t;
-            hit_uv = uv;
-            best_delta = mid_delta;
-        } else {
-            lo_t = mid_t;
-        }
-    }
-
     // Read scene radiance at hit point (clamped inside main_pass_viewport).
     let whole_size = max(vec2<f32>(tex_size_i), vec2<f32>(1.0));
     let sample_texel = clamp(vp_origin + hit_uv * vp_size, vp_origin + 0.5, vp_origin + vp_size - 0.5);
@@ -937,10 +857,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let edge_u = smoothstep(0.0, 0.10, min(hit_uv.x, 1.0 - hit_uv.x));
     let edge_v = smoothstep(0.0, 0.12, min(hit_uv.y, 1.0 - hit_uv.y));
     let dist_fade = 1.0 - smoothstep(max_dist * 0.55, max_dist, hi_t);
-    let thick_fade = 1.0 - smoothstep(best_thick * 0.45, best_thick, best_delta);
     let max_w = select(0.78, 0.82, is_water_ssr);
     let weight = clamp(
-        max_weight * edge_u * edge_v * dist_fade * back_fade * thick_fade * weight_fade,
+        max_weight * edge_u * edge_v * dist_fade * back_fade * weight_fade,
         0.0,
         max_w * max(str_scale, 1.0),
     );
@@ -971,13 +890,13 @@ fn trace_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let full_px = clamp(ssr.bounds.xy + half_u * 2u, ssr.bounds.xy, max_px);
 }
     let pixel_f = vec2<f32>(full_px) + vec2<f32>(0.5);
-    return trace_ssr(full_px, pixel_f, in.position.xy, true);
+    return trace_ssr(full_px, pixel_f, true);
 }
 } @else {
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pixel_u = vec2<u32>(in.position.xy);
-    return trace_ssr(pixel_u, in.position.xy, in.position.xy, false);
+    return trace_ssr(pixel_u, in.position.xy, false);
 }
 }
 }
