@@ -775,6 +775,10 @@ pub struct OdysseyMaterial {
     /// Water that a fall may land in, which draws the foam and rings of
     /// the falls' feet (`FALL_FEET`).
     pub fall_feet: bool,
+    /// A room's ground or rock in an area whose water field holds wetness,
+    /// such as the rock round a fall, which it darkens and smooths where
+    /// the field is wet (`WATER_WET`).
+    pub water_wet: bool,
     /// Its tint's colour is multiplied by the colour of its `ANIMATED` slot
     /// (`Animated::tint`), such as a look file's steam puff lit by the fog
     /// grid's lamps (`SLOT_TINT`).
@@ -1851,6 +1855,13 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Darkens and smooths it where the water field holds wetness
+    /// (`WATER_WET`), or as before.
+    pub fn water_wet(mut self, wet: bool) -> OdysseyMaterial {
+        self.water_wet = wet;
+        self
+    }
+
     /// Draws it as a rock wall face (`surface_walls`) through the ground's
     /// path, or as before.
     pub fn wall(mut self, wall: bool) -> OdysseyMaterial {
@@ -2000,6 +2011,7 @@ impl OdysseyMaterial {
             wall: false,
             fall: 0,
             fall_feet: false,
+            water_wet: false,
             slot_tint: false,
             surface,
             culled: false,
@@ -2106,6 +2118,7 @@ impl OdysseyMaterial {
         self.wall = false;
         self.fall = 0;
         self.fall_feet = false;
+        self.water_wet = false;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2211,6 +2224,7 @@ impl OdysseyMaterial {
         self.wall = false;
         self.fall = 0;
         self.fall_feet = false;
+        self.water_wet = false;
         self.motion_only = true;
         self
     }
@@ -3682,6 +3696,8 @@ pub struct OdysseyKey {
     /// `OdysseyMaterial::fall` and `fall_feet`.
     fall: u8,
     fall_feet: bool,
+    /// `OdysseyMaterial::water_wet`.
+    water_wet: bool,
     /// Its tint is multiplied by its `ANIMATED` slot's colour
     /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
     slot_tint: bool,
@@ -3793,6 +3809,7 @@ impl OdysseyKey {
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
             fall: material.fall,
             fall_feet: material.fall_feet,
+            water_wet: enhanced && !particles && material.water_wet,
             slot_tint: material.slot_tint,
         }
     }
@@ -4350,6 +4367,9 @@ impl Material for OdysseyMaterial {
             }
             if key.fall_feet {
                 fragment.shader_defs.push("FALL_FEET".into());
+            }
+            if key.water_wet {
+                fragment.shader_defs.push("WATER_WET".into());
             }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());

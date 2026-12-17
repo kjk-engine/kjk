@@ -193,9 +193,17 @@ fn original_ripples(uv: vec2<f32>, normal: vec3<f32>, dp1: vec3<f32>, dp2: vec3<
 fn water_sky(dir: vec3<f32>, lod: f32, liquid: WaterLiquid) -> vec3<f32> {
     // A liquid that names its sky's colour reflects that, brightening toward
     // the horizon as a hazy sky does, in place of its cube map.
+    // The cube map's own light and dark vary it, so the waves catch its
+    // brighter parts, such as Telos's glowing pylons.
     if liquid.look.w > 0.5 {
         let up = pow(clamp(dir.y, 0.0, 1.0), 0.6);
-        return liquid.sky.rgb * mix(1.15, 0.8, up);
+        var shade = 1.0;
+        if (params.flags & ENVMAP) != 0u && liquid.sky.a > 1e-4 {
+            let lookup = vec3<f32>(dir.x, -dir.z, dir.y);
+            let cube = decode_22(textureSampleLevel(envmap_texture, envmap_sampler, lookup, lod).rgb);
+            shade = clamp(dot(cube, vec3<f32>(0.2126, 0.7152, 0.0722)) / liquid.sky.a, 0.45, 2.2);
+        }
+        return liquid.sky.rgb * mix(1.15, 0.8, up) * shade;
     }
     if (params.flags & ENVMAP) != 0u {
         let lookup = vec3<f32>(dir.x, -dir.z, dir.y);
@@ -318,6 +326,12 @@ fn sea_colour(in: VertexOutput, p: WaterPoint, surface: SeaSurface, liquid: Wate
     }
     let bed = water_bed(p, liquid);
     var rising = water_rising(surface.depth, liquid, bed, water_body_at(p, surface.depth, liquid), light.level, caustic);
+    // A ripple that faces the eye shows more of the water's own light, and
+    // one that faces away less, so a dull lake's ripples show even where it
+    // reflects little.
+    if liquid.surface.x > 0.0 {
+        rising = rising * clamp(1.0 + liquid.surface.x * (dot(n, v) - v.y), 0.6, 1.5);
+    }
     // Light through the crests when the sun is behind them.
     let behind = pow(clamp(dot(v, safe_normalize(-light.sun_dir + n * 0.4, n)), 0.0, 1.0), 3.0);
     let crest_up = smoothstep(0.1, 0.6, surface.swell.height / max(surface.swell.wave_m, 0.05) + 0.5)

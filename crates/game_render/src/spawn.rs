@@ -2094,6 +2094,19 @@ impl<'t> Spawner<'t> {
                             .map(|(_, rank)| *rank),
                     )
                     .fall_feet(enhanced && water_opt.is_some() && !self.falls.is_empty())
+                    // Only the falls keep ground wet in the water field yet.
+                    // Their own sheets are water, not ground.
+                    .water_wet(
+                        enhanced
+                            && is_room
+                            && water_opt.is_none()
+                            && !opaque_water
+                            && !shore_water
+                            && !self.falls.is_empty()
+                            && texture.is_none_or(|t| {
+                                !self.falls.iter().any(|(name, _)| name.eq_ignore_ascii_case(t))
+                            }),
+                    )
                     .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))

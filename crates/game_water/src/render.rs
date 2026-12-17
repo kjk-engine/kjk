@@ -75,7 +75,10 @@ pub(crate) fn init(mut commands: Commands, cache: Res<PipelineCache>) {
                 storage_buffer_read_only_sized(false, NonZeroU64::new(SPECTRUM_BYTES)),
                 storage_buffer_read_only_sized(false, NonZeroU64::new(SPECTRUM_BYTES)),
                 storage_buffer_sized(false, NonZeroU64::new(FIELD_BYTES)),
-                texture_storage_2d_array(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                texture_storage_2d_array(
+                    TextureFormat::Rgba16Float,
+                    StorageTextureAccess::WriteOnly,
+                ),
                 texture_2d_array(TextureSampleType::Float { filterable: false }),
             ),
         ),
@@ -146,7 +149,10 @@ pub(crate) fn run(
     };
     let levels = image.texture.mip_level_count();
     if image.texture.width() != WAVE_SIZE || levels < 2 {
-        say(2, "the waves' image is the empty one, so the water crate's did not take its place");
+        say(
+            2,
+            "the waves' image is the empty one, so the water crate's did not take its place",
+        );
         return;
     }
     let ids = [
@@ -260,5 +266,8 @@ pub(crate) fn run(
 }
 
 fn bytes(data: &[[f32; 4]]) -> Vec<u8> {
-    data.iter().flatten().flat_map(|f| f.to_le_bytes()).collect()
+    data.iter()
+        .flatten()
+        .flat_map(|f| f.to_le_bytes())
+        .collect()
 }

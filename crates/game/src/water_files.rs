@@ -202,6 +202,12 @@ pub struct Liquid {
     /// How bright the sun's glints on the waves are, as a factor: 1 for a
     /// clear sky, less under haze or cloud.
     pub glints: f32,
+    /// How much lighter the water is where a ripple faces the eye, and
+    /// darker where it faces away, as a factor of the ripple's tilt toward
+    /// the eye. It lets the ripples of a dull, silty lake show where it
+    /// reflects little, as Telos's does. 0 leaves the water as its Fresnel
+    /// alone draws it.
+    pub ripple_light: f32,
     /// The colour of the sky the water reflects, in sRGB from 0 to 1, in
     /// place of its cube map, for a lake whose cube map is darker than the
     /// sky the original shows over it, as Telos's is.
@@ -235,6 +241,7 @@ impl Default for Liquid {
             caustics: 0.1,
             mirror: 0.0,
             glints: 1.0,
+            ripple_light: 0.0,
             sky_colour: None,
             shallow_colour: None,
             shallow_m: 2.0,
@@ -474,7 +481,8 @@ impl WaterFiles {
                 .ok_or_else(|| format!("the preset {name} is not in the water map"))?,
             None => Preset::default(),
         };
-        let sea: Sea = layered(preset_tables.sea, area_toml.sea).map_err(|e| format!("[sea]: {e}"))?;
+        let sea: Sea =
+            layered(preset_tables.sea, area_toml.sea).map_err(|e| format!("[sea]: {e}"))?;
         let shore: Shore =
             layered(preset_tables.shore, area_toml.shore).map_err(|e| format!("[shore]: {e}"))?;
         Ok(WaterFiles {
@@ -504,7 +512,9 @@ impl WaterFiles {
     /// one.
     pub fn liquid_of(&self, name: &str) -> Option<(&str, &Liquid)> {
         let liquid = self.texture(name)?.liquid.as_deref()?;
-        self.liquids.get_key_value(liquid).map(|(n, l)| (n.as_str(), l))
+        self.liquids
+            .get_key_value(liquid)
+            .map(|(n, l)| (n.as_str(), l))
     }
 
     /// The entry of the emitter texture `name`, by its name in any case.
@@ -532,4 +542,3 @@ fn layered<T: for<'de> Deserialize<'de>>(
         .try_into()
         .map_err(|e: toml::de::Error| e.to_string())
 }
-

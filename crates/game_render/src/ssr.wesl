@@ -352,6 +352,38 @@ fn rt_reflection_fallback(
             }
         }
         hit_col = min(rad * 0.42, vec3<f32>(4.0));
+        // The light at the hit knows nothing of the surface's own colour,
+        // so the foot of a dark rock in the sun would reflect as pale grey.
+        // Where the screen holds the face the ray hit, at the depth the ray
+        // hit it, live water takes that face's colour from the screen, up to
+        // 1.5 m above the water and fading out by 3 m. Higher hits, such as
+        // the slabs over Manaan's sea, keep the light's estimate, whose soft
+        // shade the waves do not break into patches.
+        let near_water = 1.0 - smoothstep(1.5, 3.0, hit_pos.y - origin.y);
+        if is_water_ssr && near_water > 0.0 {
+            let clip = view.clip_from_world * vec4<f32>(hit_pos, 1.0);
+            if clip.w > 1e-4 {
+                let ndc = clip.xyz / clip.w;
+                if abs(ndc.x) < 1.0 && abs(ndc.y) < 1.0 {
+                    let vp_origin = vec2<f32>(ssr.bounds.xy);
+                    let vp_size = max(vec2<f32>(ssr.bounds.zw - ssr.bounds.xy), vec2<f32>(1.0));
+                    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+                    let tap = clamp(
+                        vec2<i32>(vp_origin + uv * vp_size),
+                        vec2<i32>(ssr.bounds.xy),
+                        vec2<i32>(ssr.bounds.zw) - vec2<i32>(1),
+                    );
+                    let tap_depth = textureLoad(depth_tex, tap, 0i);
+                    let at = view_distance(ndc.z);
+                    let seen = textureLoad(scene_tex, tap, 0i);
+                    if tap_depth > 1e-6 && abs(view_distance(tap_depth) - at) < 0.06 + at * 0.003
+                        && abs(seen.a - 17.0) >= 0.6
+                    {
+                        hit_col = mix(hit_col, min(sanitize_hdr(seen.rgb), vec3<f32>(4.0)), near_water);
+                    }
+                }
+            }
+        }
     }
 
     let hit_luma = dot(hit_col, vec3<f32>(0.299, 0.587, 0.114));

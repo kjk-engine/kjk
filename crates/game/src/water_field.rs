@@ -42,13 +42,11 @@ use crate::water_files::Role;
 /// The fine level of the field.
 pub const WATER_FIELD: Handle<Image> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a401");
 /// The coarse level of the field.
-pub const WATER_FIELD_COARSE: Handle<Image> =
-    uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a402");
+pub const WATER_FIELD_COARSE: Handle<Image> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a402");
 /// The live wave field's bands.
 pub const WATER_WAVES: Handle<Image> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a403");
 /// The numbers of the field, its bodies and its liquids (`WaterParams`).
-pub const WATER_PARAMS: Handle<ShaderBuffer> =
-    uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a404");
+pub const WATER_PARAMS: Handle<ShaderBuffer> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a404");
 
 /// How many layers each level of the field has.
 pub const FIELD_LAYERS: u32 = 3;
@@ -63,7 +61,9 @@ pub const WAVE_SIZE: u32 = 256;
 /// Whether the water system draws the drawn area's sea this frame, so the
 /// sea writes the normal of its live waves where the reflections read the
 /// shaded normals (`ssr.wesl`). The water crate sets it.
-#[derive(Resource, Clone, Copy, Debug, Default, bevy::render::extract_resource::ExtractResource)]
+#[derive(
+    Resource, Clone, Copy, Debug, Default, bevy::render::extract_resource::ExtractResource,
+)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct WaterLive(pub bool);
 
@@ -99,12 +99,16 @@ pub struct GpuLiquid {
     /// place of its cube map.
     pub look: Vec4,
     /// `rgb` the mean colour of the liquid's cube map in the directions a
-    /// surface reflects, for its meshes that have no cube map; `a` 1 when
-    /// it has one.
+    /// surface reflects, for its meshes that have no cube map, and `a` 1
+    /// when it has one. For a liquid that names its sky's colour, `rgb` is
+    /// that colour and `a` the cube map's mean brightness, by which the
+    /// cube map's own light and dark vary it.
     pub sky: Vec4,
     /// `rgb` the colour of thin water, `a` the depth over which it turns to
     /// the deep colour, 0 when the liquid has no shallow colour.
     pub shallow: Vec4,
+    /// `x` how much lighter the water is where a ripple faces the eye.
+    pub surface: Vec4,
 }
 
 /// The numbers of the field, as the shader reads them.
@@ -134,6 +138,10 @@ pub struct WaterParams {
     /// `x` the collars' strength, `y` their reach, `z` the spray, `w` the
     /// depth at which the waves stop feeling the shore.
     pub shore_c: Vec4,
+    /// `x` and `y` the times the fine and the coarse grid's arrival times
+    /// count from, in seconds, `z` 1 when the field holds the ground the
+    /// falls keep wet, and `w` unused.
+    pub origins: Vec4,
     pub bodies: [GpuBody; MAX_BODIES],
     pub liquids: [GpuLiquid; MAX_LIQUIDS],
 }
@@ -150,6 +158,7 @@ impl Default for WaterParams {
             shore_a: Vec4::ZERO,
             shore_b: Vec4::ZERO,
             shore_c: Vec4::ZERO,
+            origins: Vec4::ZERO,
             bodies: [GpuBody::default(); MAX_BODIES],
             liquids: [GpuLiquid::default(); MAX_LIQUIDS],
         }
@@ -178,6 +187,20 @@ pub struct WaterField {
     pub fine: Image,
     pub coarse: Image,
     pub params: WaterParams,
+    /// Where the swell breaks: short stretches of the break line, in Bevy
+    /// space at the water's surface, which throw spray.
+    pub spray: Vec<SprayLine>,
+}
+
+/// A stretch of the line where the swell breaks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SprayLine {
+    pub from: Vec3,
+    pub to: Vec3,
+    /// The way the swell travels there, in xz.
+    pub travel: Vec2,
+    /// The body's liquid's number, whose foam colours the spray.
+    pub liquid: usize,
 }
 
 /// A field image of `side` by `side` texels, `FIELD_LAYERS` layers of

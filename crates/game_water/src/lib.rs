@@ -31,14 +31,15 @@ use kjk_game::area_builds::AreaBuilder;
 use kjk_game::scene::SceneContent;
 use kjk_game::viewer::LoadedScene;
 use kjk_game::water_field::{
-    WATER_FIELD, WATER_FIELD_COARSE, WATER_PARAMS, WATER_WAVES, WAVE_BANDS, WAVE_SIZE,
-    WaterField,
+    WATER_FIELD, WATER_FIELD_COARSE, WATER_PARAMS, WATER_WAVES, WAVE_BANDS, WAVE_SIZE, WaterField,
 };
+use kjk_game::water_files::Role;
 
 pub mod bake;
 pub mod colour;
 pub mod fall;
 mod render;
+mod spray;
 pub mod waves;
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] = &[kjk_game::system_shader!(
@@ -74,14 +75,17 @@ const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
 const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
 
 /// Whether the area's water files give the system something to draw: an
-/// area file, or a role for a texture of one of the area's meshes.
+/// area file, or a body's or a fall's role for a texture of one of the
+/// area's meshes. A fall alone gives the field the ground it keeps wet.
 fn has_water(scene: &LoadedScene, files: &kjk_game::water_files::WaterFiles) -> bool {
     files.has_area_file
         || scene.models.iter().any(|placed| {
             placed.ir.meshes.iter().any(|mesh| {
-                mesh.texture
-                    .as_deref()
-                    .is_some_and(|t| files.role_of(t).is_some_and(|role| role.is_body()))
+                mesh.texture.as_deref().is_some_and(|t| {
+                    files
+                        .role_of(t)
+                        .is_some_and(|role| role.is_body() || role == Role::Fall)
+                })
             })
         })
 }
@@ -122,6 +126,7 @@ impl Plugin for WaterPlugin {
             .insert(&WATER_WAVES, waves);
         app.init_resource::<render::WavesFrame>()
             .init_resource::<kjk_game::water_field::WaterLive>()
+            .init_resource::<kjk_game::gpu_particles::Emitters>()
             .add_plugins(ExtractResourcePlugin::<render::WavesFrame>::default())
             .add_plugins(ExtractResourcePlugin::<kjk_game::water_field::WaterLive>::default())
             .add_systems(
@@ -129,6 +134,7 @@ impl Plugin for WaterPlugin {
                 (
                     load.run_if(resource_exists_and_changed::<SceneContent>),
                     tick,
+                    spray::place,
                 )
                     .chain(),
             );
@@ -185,7 +191,10 @@ fn load(
         Some(field) => {
             let _ = images.insert(&WATER_FIELD, field.fine.clone());
             let _ = images.insert(&WATER_FIELD_COARSE, field.coarse.clone());
-            let _ = buffers.insert(&WATER_PARAMS, kjk_game::shader_data::buffer_of(&field.params));
+            let _ = buffers.insert(
+                &WATER_PARAMS,
+                kjk_game::shader_data::buffer_of(&field.params),
+            );
         }
         None => kjk_game::water_field::insert_empty(&mut images, &mut buffers),
     }
