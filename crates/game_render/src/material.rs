@@ -1465,8 +1465,11 @@ impl OdysseyMaterial {
         })
     }
 
+    /// The ground's bindings, where the material's key draws the ground
+    /// (`OdysseyKey::ground`). Under Classic lighting the pipelines' layout
+    /// has none, so the bind group must have none either.
     fn ground_bound(&self) -> Option<GroundBound> {
-        self.ground.then_some(GroundBound {
+        OdysseyKey::from(self).ground.then_some(GroundBound {
             mask: kjk_game::ground::GROUND_MASK,
             params: kjk_game::ground::GROUND_PARAMS,
             surfaces: kjk_game::ground::GROUND_SURFACES,
@@ -1478,8 +1481,10 @@ impl OdysseyMaterial {
         })
     }
 
+    /// The rock wall's bindings, where the material's key draws the rock
+    /// wall (`OdysseyKey::rock_wall`), as `ground_bound`.
     fn wall_bound(&self) -> Option<WallBound> {
-        self.wall.then_some(WallBound {
+        OdysseyKey::from(self).rock_wall.then_some(WallBound {
             params: kjk_game::surface_walls::WALL_PARAMS,
             surfaces: kjk_game::surface_walls::WALL_SURFACES,
             surfaces_pbr: kjk_game::surface_walls::WALL_SURFACES_PBR,
