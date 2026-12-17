@@ -1,0 +1,60 @@
+name: Save and prune Rust target cache
+description: Prunes transient artifacts, saves target/ on main push, and deletes superseded entries to stay under GitHub's 10 GB repository cache limit.
+inputs:
+  cache-key:
+    description: Exact target cache key from rust-target-restore.
+    required: true
+  cache-prefix:
+    description: Prefix from rust-target-restore for pruning superseded entries.
+    required: true
+  cache-hit:
+    description: Exact cache hit output from rust-target-restore.
+    required: false
+    default: "false"
+  keep-test-bins:
+    description: Keep compiled test executables in target/*/deps (avoids relinking approved_tests when untouched).
+    required: false
+    default: "false"
+  token:
+    description: GitHub token with actions:write permission for deleting superseded caches.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Finalize and prune target cache
+      if: inputs.cache-hit != 'true'
+      shell: bash
+      env:
+        KEEP_BINS: ${{ inputs.keep-test-bins }}
+      run: |
+        EXTRA=""
+        if [ "$KEEP_BINS" = "true" ]; then
+          EXTRA="--keep-test-bins"
+        fi
+        if command -v python3 >/dev/null 2>&1; then
+          python3 .github/scripts/target-cache.py finalize --target-dir target $EXTRA
+        else
+          python .github/scripts/target-cache.py finalize --target-dir target $EXTRA
+        fi
+
+    - name: Save target cache
+      if: inputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: target
+        key: ${{ inputs.cache-key }}
+
+    - name: Delete superseded target caches
+      if: inputs.cache-hit != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        CACHE_PREFIX: ${{ inputs.cache-prefix }}
+        CACHE_KEY: ${{ inputs.cache-key }}
+        REPO: ${{ github.repository }}
+      run: |
+        if command -v python3 >/dev/null 2>&1; then
+          python3 .github/scripts/target-cache.py prune-remote --repo "$REPO" --prefix "$CACHE_PREFIX" --keep-key "$CACHE_KEY"
+        else
+          python .github/scripts/target-cache.py prune-remote --repo "$REPO" --prefix "$CACHE_PREFIX" --keep-key "$CACHE_KEY"
+        fi
