@@ -43,7 +43,7 @@ Eight bits over today's 4 cm of relief is a step of 0.16 mm, which is finer than
 
 The levels at Ultra are these. The finest texel, 2 mm, is about the texel of today's pictures.
 
-| Level | Texel | Width covered | Reaches from the camera |
+| Level | Texel | Width covered | Reach from its centre |
 |---:|---:|---:|---:|
 | 0 | 2 mm | 4.1 m | 2.0 m |
 | 1 | 4 mm | 8.2 m | 4.1 m |
@@ -70,14 +70,37 @@ The camera is the scene camera (`FlyCamera`), in the game and in kjk Studio alik
 
 Each level is a torus. The texel for the world texel at column i and row j sits at column i mod N and row j mod N, and the sampler repeats. Content never moves inside the texture, so nothing swims.
 
-Each level's square is centred on the camera and snapped to a grid of 32 texels of that level. When the camera crosses a grid line, the square moves by 32 texels, and the update draws the one column or row of tiles that came in. A run at 10 m a second moves 17 cm a frame at 60 frames a second, which is 85 texels of level 0. That is three columns of tiles, about 200,000 texels, for level 0, and less for each coarser level.
+### Where each level is centred
+
+A level centred on the camera wastes half its texels on the floor behind the camera, and the floor a third-person view shows is mostly 3 to 8 m in front of it. Each level's centre is therefore placed ahead of the camera. Level k's centre lies at the camera's place seen from above, moved along the camera's direction seen from above by 0.75 times the level's reach times the cosine of the camera's pitch. A camera that looks along the floor moves its levels forward the most. A camera that looks straight down keeps them under itself. The camera itself always stays inside every level.
+
+The table gives the texel the canvas has on the floor straight ahead of each standard camera at 3, 5 and 8 m, with the levels centred on the camera and with them moved ahead. The last row is the floor that one pixel of a 3840 by 2160 picture covers at that distance.
+
+| Camera (pitch down) | Centred on the camera, 3 / 5 / 8 m | Moved ahead, 3 / 5 / 8 m |
+|---|---|---|
+| `402dxn-wide` (18 degrees) | 4 / 8 / 16 mm | 2 / 4 / 8 mm |
+| `402dxn-close` (35 degrees) | 4 / 8 / 16 mm | 4 / 4 / 8 mm |
+| `402dxn` character view (18 degrees) | 4 / 8 / 16 mm | 2 / 4 / 8 mm |
+| `fern-bank-third` (8 degrees) | 4 / 8 / 16 mm | 2 / 4 / 8 mm |
+| `flowers-ridge-third` (22 degrees) | 4 / 8 / 16 mm | 4 / 4 / 8 mm |
+| One pixel at 4K | 1.6 / 2.7 / 4.3 mm | 1.6 / 2.7 / 4.3 mm |
+
+Moved ahead, the canvas's texel is 1.3 to 2.5 times the width of a 4K pixel on the floor these cameras show. A crumb of 1 to 4 cm is then 2.5 to 20 texels across at 3 to 5 m, and 1 to 5 texels at 8 m, where it covers only 2 to 9 pixels of the picture anyway. Centred on the camera, the same floor would be twice as soft.
+
+This is the overlay's resolution for step 6. If David's close pictures show the stamps too soft even so, step 6 can add a plane that stores, for the stamp lying on top in each texel, which stamp it is and where. The floor shader then reads that stamp's own picture at full sharpness, and the canvas's resolution no longer shows at all. That costs one more read per pixel and needs no change to what step 3 builds.
+
+A camera that turns moves the levels' centres. A turn of 180 degrees moves level 0's centre by 3 m and level 3's centre by 25 m, so every level is drawn again over the turn. A turn that takes half a second redraws about 0.6 million texels a frame at 60 frames a second, and the recordings of a fast turn check that this shows no late strip and no hitch.
+
+### Snapping
+
+Each level's centre is snapped to a grid of 32 texels of that level. When the centre crosses a grid line, the square moves by 32 texels, and the update draws the one column or row of tiles that came in. A run at 10 m a second moves 17 cm a frame at 60 frames a second, which is 85 texels of level 0. That is three columns of tiles, about 200,000 texels, for level 0, and less for each coarser level.
 
 ## 5. How the levels blend
 
 For each pixel the floor shader picks two neighbouring levels and a share between them, once, at the pixel's place.
 
 - **By footprint.** The level whose texel matches the pixel's narrower footprint, as a mip level is chosen, with the view's mip bias. The share between that level and the next follows the fraction, as trilinear filtering does.
-- **By reach.** A level counts only where the point lies inside its square, less a margin. The margin is 0.5 m, the farthest the parallax can move a point today (4 cm of relief seen at the lowest angle it runs at). Over the outer eighth of each level's reach, the share moves to the next level.
+- **By reach.** A level counts only where the point lies inside its square, less a margin. Because the levels are moved ahead of the camera, a level's square is not centred on the pixel's distance, and the reach is tested against the square itself. The margin is 0.5 m, the farthest the parallax can move a point today (4 cm of relief seen at the lowest angle it runs at). Over the outer eighth of each level's reach, the share moves to the next level.
 - The finer of the two rules wins.
 
 Every level holds the same composition at a different resolution, so moving from one level to the next changes only the filtering, never the content. The shader reads the plane with `textureSampleGrad` and the pixel's own footprint, so the graphics card's anisotropic filter still works inside a level at grazing angles.
@@ -124,7 +147,7 @@ Step 11 decides the real fallbacks from pictures. The plan's lighter presets (fe
 - **Step 4, the new mud.** A new surface is a layer of the ground file, as today. The canvas composes its height with the others, through `ground_compose.wesl`, without new code.
 - **Decision 5, hex tiling.** A layer may ask for hex tiling, as the rock walls have it. The tiling lives in `ground_compose.wesl`, so the canvas's heights and the pixel's colour use the same tiles and stay in step. With today's file no layer asks for it, so step 3 does not change the look. Decision 5 says hex tiling costs nothing per frame in the canvas. In this design it costs three reads per layer once per pixel for the colour, because the colour stays at full sharpness, and nothing per parallax step.
 - **Step 5, the floor shape bake and its puddles.** The bake writes its water levels as an area grid seen from above, like the mask, in its own file (decision 6). The canvas pass reads it and fills the plane's B and A channels. The floor shader reads the water depth at the parallax's point.
-- **Step 6, stamps.** The bake's stamp list goes to the graphics card as a storage buffer, with an index of which stamps touch each square metre. The canvas pass loops over the stamps of a texel's square and blends each into the relief plane's height. A second plane, the overlay, holds the stamps' colour with their cover in alpha, and a third holds their normal and roughness. The floor shader lays the overlay over the surfaces it read directly. The overlay is the one place where the canvas's resolution shows on screen. At 2 mm it draws a 1 cm crumb with 5 texels across, which is enough from a normal distance. If the close views show it too soft, the overlay can be given its own finer level 0 without touching the other planes.
+- **Step 6, stamps.** The bake's stamp list goes to the graphics card as a storage buffer, with an index of which stamps touch each square metre. The canvas pass loops over the stamps of a texel's square and blends each into the relief plane's height. A second plane, the overlay, holds the stamps' colour with their cover in alpha, and a third holds their normal and roughness. The floor shader lays the overlay over the surfaces it read directly. The overlay is the one place where the canvas's resolution shows on screen. Section 4 gives its texel at 3, 5 and 8 m in the standard cameras, and the way to full sharpness if David finds it too soft.
 - **Step 7, the green edge.** Its gradient is an area grid and a measure of the mask rules, so the canvas follows it through the weights. The flora reads the same grid.
 - **Step 8, roots.** Root lines are stamps drawn as strokes: a ridge into the height, bark into the overlay.
 - **Step 9, the foot of the walls.** The rock walls already bind the ground (`GroundBound`) and run its shader on their soil bank. They read the same canvas through the same functions.
