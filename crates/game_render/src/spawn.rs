@@ -1817,9 +1817,22 @@ impl<'t> Spawner<'t> {
         let water_role = |texture: Option<&str>| {
             (self.water.as_deref()).and_then(|files| files.role_of(texture?))
         };
+        // In an area with water data, the water map and the TXI decide what
+        // is sea and shore. Without it, kjk main's own rules decide, which
+        // also read texture names.
+        let sea_by_signals = |texture: Option<&str>, diffuse: Option<&TextureFacts>| {
+            if self.water.is_some() {
+                kjk_game::surface::is_opaque_water_by_fields(diffuse)
+            } else {
+                kjk_game::surface::is_opaque_water(texture, diffuse)
+            }
+        };
+        let shore_by_signals = |texture: Option<&str>, diffuse: Option<&TextureFacts>| {
+            self.water.is_none() && kjk_game::surface::is_shore_water(texture, diffuse)
+        };
         let shore_water = kjk_game::water_files::is_shore(
             water_role(part.texture.as_deref()),
-            kjk_game::surface::is_shore_water(part.texture.as_deref(), diffuse),
+            shore_by_signals(part.texture.as_deref(), diffuse),
         );
         let surface_at = |alpha: f32, enhanced: bool, fading: bool| {
             let base = kjk_game::surface::weapon_surface(
@@ -2116,11 +2129,11 @@ impl<'t> Spawner<'t> {
                     // same maps, so its whole surface counts too.
                     let opaque_water = kjk_game::water_files::is_opaque_sea(
                         water_role(texture),
-                        kjk_game::surface::is_opaque_water(texture, diffuse),
+                        sea_by_signals(texture, diffuse),
                     );
                     let shore_water = kjk_game::water_files::is_shore(
                         water_role(texture),
-                        kjk_game::surface::is_shore_water(texture, diffuse),
+                        shore_by_signals(texture, diffuse),
                     );
                     let any_water = water_opt.is_some() || opaque_water || shore_water;
                     let keyed_whole = (part.alpha < 1.0).then(|| surface_at(1.0, enhanced, true));
