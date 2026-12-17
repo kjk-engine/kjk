@@ -164,18 +164,22 @@ fn fall_sheet(
     let aerated = smoothstep(0.45, 0.85, fine) * mix(0.15, 0.6, share);
     let foam = clamp(smoothstep(0.18, 0.8, lum) * mix(0.7, 1.3, n) + aerated, 0.0, 1.0) * (1.0 - crest * 0.3);
 
-    // Torn sides and a soft lip. The tears are thin strands that run down
-    // with the water, about 0.18 m across and 1.6 m long. The clear core
-    // lies inside the white water, so a torn side ends in white strands.
+    // Torn sides and a soft lip. The torn line wanders only as the water
+    // runs down, so the sheet thins from its edge inward and never has a
+    // hole inside its edge. Strands about 0.18 m across and 1.6 m long break
+    // up only the outer band. The clear core lies inside the white water, so
+    // a torn side ends in white strands.
     let torn = max(falls.sheet.w, 0.01);
-    let strand = vec2<f32>(across_m / 0.18, label / 1.6) + vec2<f32>(seed + 3.0, 11.0);
-    let tear = fall_fbm(strand) * 0.65 + fall_fbm(strand * vec2<f32>(2.7, 1.9) + 4.0) * 0.35;
+    let outline = fall_fbm(vec2<f32>(sign(side) * 7.0 + seed + 3.0, label / 1.6));
+    let strand = fall_fbm(vec2<f32>(across_m / 0.18, label / 1.6) + vec2<f32>(seed + 3.0, 11.0));
     var edge = 1.0 - abs(side);
     if is_core {
         edge -= torn * 0.9;
     }
-    var shape = smoothstep(0.0, torn, edge + (tear - 0.5) * torn * (1.6 + share));
-    shape *= smoothstep(-0.2, 0.9, below + (tear - 0.5) * 0.8);
+    let cut = edge - (1.0 - outline) * torn * (0.8 + share);
+    var shape = smoothstep(0.0, torn * 0.6, cut);
+    shape *= mix(smoothstep(0.25, 0.6, strand), 1.0, smoothstep(0.0, torn, cut));
+    shape *= smoothstep(-0.2, 0.9, below + (strand - 0.5) * 0.8);
     // The sheet ends where it lands.
     shape *= 1.0 - smoothstep(-0.3, 0.4, f.foot.w - p.y);
 

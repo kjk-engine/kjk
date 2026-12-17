@@ -530,6 +530,18 @@ pub struct FallLook {
     /// stands than the original, and how much more opaque it is.
     pub in_place_top_lift_m: f32,
     pub in_place_top_gain: f32,
+    /// How much nearer to the fall's middle (metres) the mist at the
+    /// original emitters' places is held than 90% of its half width.
+    pub in_place_inset_m: f32,
+    /// Faint wisps that drift in the air in front of each foot: how many per
+    /// metre of the foot's width (0 draws none), how far out from the
+    /// landing line they stand (metres, nearest and furthest), their size at
+    /// birth and death (metres), their opacity and how long they live.
+    pub haze_per_m: f32,
+    pub haze_out_m: [f32; 2],
+    pub haze_size_m: [f32; 2],
+    pub haze_opacity: f32,
+    pub haze_life_s: f32,
     /// The spray at each foot: drops per metre of the foot's width, how
     /// fast they are thrown (metres a second), how big a drop is (metres),
     /// how opaque and how long it lives.
@@ -583,6 +595,12 @@ impl Default for FallLook {
             in_place_most_m: 100.0,
             in_place_top_lift_m: 0.0,
             in_place_top_gain: 1.0,
+            in_place_inset_m: 0.0,
+            haze_per_m: 0.0,
+            haze_out_m: [3.0, 8.0],
+            haze_size_m: [3.0, 6.0],
+            haze_opacity: 0.06,
+            haze_life_s: 12.0,
             spray_per_m: 160.0,
             spray_speed: 4.0,
             spray_size_m: 0.02,
@@ -640,6 +658,14 @@ impl FallLook {
         n("in_place_most_m", &mut self.in_place_most_m);
         n("in_place_top_lift_m", &mut self.in_place_top_lift_m);
         n("in_place_top_gain", &mut self.in_place_top_gain);
+        n("in_place_inset_m", &mut self.in_place_inset_m);
+        n("haze_per_m", &mut self.haze_per_m);
+        n("haze_near_m", &mut self.haze_out_m[0]);
+        n("haze_far_m", &mut self.haze_out_m[1]);
+        n("haze_size_m", &mut self.haze_size_m[0]);
+        n("haze_size_end_m", &mut self.haze_size_m[1]);
+        n("haze_opacity", &mut self.haze_opacity);
+        n("haze_life_s", &mut self.haze_life_s);
         n("spray_per_m", &mut self.spray_per_m);
         n("spray_speed", &mut self.spray_speed);
         n("spray_size_m", &mut self.spray_size_m);
@@ -994,6 +1020,29 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             forward: 0.6,
             own_light: look.mist_own_light,
         });
+        if look.haze_per_m > 0.0 {
+            let [near, far] = look.haze_out_m;
+            let middle = at + fall.out * ((near + far) * 0.5) + Vec3::Y * 1.5;
+            out.push(Emitter {
+                kind: Kind::Mist,
+                from: middle - half,
+                to: middle + half,
+                radius: ((far - near) * 0.5).max(0.5),
+                count: (look.haze_per_m * width).round() as u32,
+                life_s: look.haze_life_s,
+                velocity: fall.out * 0.15 + Vec3::Y * 0.08,
+                spread: Vec3::new(0.2, 0.05, 0.2),
+                gravity: 0.0,
+                drag: 0.4,
+                wind: 0.9,
+                size_m: look.haze_size_m,
+                opacity: look.haze_opacity,
+                fade: [0.3, 0.5],
+                colour: look.mist_colour,
+                forward: 0.4,
+                own_light: look.mist_own_light,
+            });
+        }
         out.push(Emitter {
             kind: Kind::Spray,
             from: at - half,
@@ -1056,7 +1105,7 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             };
             let inside = |p: Vec3| {
                 let a = (p - middle).dot(fall.across);
-                let reach = fall.half_width * 0.9;
+                let reach = (fall.half_width * 0.9 - look.in_place_inset_m).max(0.0);
                 p - fall.across * (a - a.clamp(-reach, reach))
             };
             out.push(Emitter {
