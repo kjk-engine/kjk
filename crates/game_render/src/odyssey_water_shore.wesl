@@ -210,8 +210,11 @@ fn water_shore(
     if sea_w > 0.0 || over_lake > 0.0 {
         var at = p;
         // Never shallower than the paint, so the bed does not show where
-        // the field's depth rises under the strip.
-        let at_m = max(sheet_m, mix(sheet_m, field_m, over_lake));
+        // the field's depth rises under the strip. The depth turns to the
+        // field's over 0.3 m to 4 m of it, wider than the strip turns to the
+        // lake, so the strip's shallow colour fades into the lake's slowly.
+        let to_field = smoothstep(0.3, 4.0, p.depth) * above_lake + over_lake * (1.0 - above_lake);
+        let at_m = max(sheet_m, mix(sheet_m, field_m, to_field));
         at.depth = at_m;
         // The swell shoals and steepens where the lake's bed rises under
         // the paint, and the water laps against that bed as against a
