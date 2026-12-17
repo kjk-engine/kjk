@@ -26,17 +26,21 @@ VALID_MODES = ("classic", "enhanced", "baked")
 def find_exe(explicit: str | None) -> Path:
     if explicit:
         return Path(explicit).expanduser().resolve()
-    release = REPO_ROOT / "target" / "release" / "kjk"
-    if release.exists():
-        return release
-    debug = REPO_ROOT / "target" / "debug" / "kjk"
-    if debug.exists():
-        return debug
-    return release
+    names = ("kjk.exe", "kjk") if sys.platform == "win32" else ("kjk",)
+    for profile in ("release", "debug"):
+        for name in names:
+            candidate = REPO_ROOT / "target" / profile / name
+            if candidate.exists():
+                return candidate
+    return REPO_ROOT / "target" / "release" / names[0]
 
 
-def load_scenes(scenes_filter: str | None, game_filter: str | None) -> list[dict]:
-    data = json.loads(SCENES_FILE.read_text(encoding="utf-8"))
+def load_scenes(
+    scenes_filter: str | None,
+    game_filter: str | None,
+    scenes_file: Path = SCENES_FILE,
+) -> list[dict]:
+    data = json.loads(scenes_file.read_text(encoding="utf-8"))
     scenes = data["scenes"]
     if game_filter:
         scenes = [s for s in scenes if s["game"] == game_filter]
@@ -143,10 +147,12 @@ def main() -> int:
     parser.add_argument("--label", default="baseline", help="Output folder name under target/visual-baseline/")
     parser.add_argument("--modes", default="classic,enhanced", help="Comma-separated modes: classic,enhanced,baked")
     parser.add_argument("--scenes", default=None, help="Comma-separated scene ids (default: all)")
+    parser.add_argument("--scenes-file", default=None, help="Path to scenes JSON (default: scenes.json; pass adversarial_scenes.json for adversarial checks)")
     parser.add_argument("--game", choices=("k1", "tsl"), default=None, help="Filter scenes by game")
     parser.add_argument("--size", default="1280x720", help="Headless capture size WxH")
     parser.add_argument("--msaa", default=None, help="Override display.msaa (default: 4 for classic, taa otherwise)")
     parser.add_argument("--shadows", default="high", help="display.shadows setting (off, low, high, ultra)")
+    parser.add_argument("--deterministic", action="store_true", help="Converge DDGI and ReSTIR for 90 frames before capturing for stable RT comparisons")
     parser.add_argument("--exe", default=None, help="Path to kjk binary")
     parser.add_argument("--wait-frames", type=int, default=60, help="Frames to wait after world loads")
     parser.add_argument("--pose-wait-frames", type=int, default=14, help="Frames to wait after setting camera pose")
@@ -161,7 +167,10 @@ def main() -> int:
     if bad_modes:
         raise SystemExit(f"invalid modes: {', '.join(bad_modes)} (valid: {', '.join(VALID_MODES)})")
 
-    scenes = load_scenes(args.scenes, args.game)
+    scenes_file = Path(args.scenes_file).expanduser().resolve() if args.scenes_file else SCENES_FILE
+    scenes = load_scenes(args.scenes, args.game, scenes_file)
+    wait_frames = max(args.wait_frames, 90) if args.deterministic else args.wait_frames
+    pose_wait_frames = max(args.pose_wait_frames, 32) if args.deterministic else args.pose_wait_frames
     exe = find_exe(args.exe)
     out_dir = REPO_ROOT / "target" / "visual-baseline" / args.label
     scratch_dir = out_dir / "_scratch"
@@ -181,7 +190,7 @@ def main() -> int:
             (out_dir / mode).mkdir(parents=True, exist_ok=True)
 
         for scene in scenes:
-            cmds = build_commands(scene, args.wait_frames, args.pose_wait_frames, args.gpu_times)
+            cmds = build_commands(scene, wait_frames, pose_wait_frames, args.gpu_times)
             cmd = [
                 str(exe),
                 "play",

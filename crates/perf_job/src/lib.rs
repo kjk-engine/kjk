@@ -469,12 +469,22 @@ pub struct PassSums {
     pub count: u32,
 }
 
-/// A spread of values: median, quartiles, mean and count.
+/// A spread of values: median, quartiles, tail percentiles, 1%/0.1% lows, mean and count.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default)]
 pub struct Spread {
     pub median: f64,
     pub p25: f64,
     pub p75: f64,
+    #[serde(default)]
+    pub p95: f64,
+    #[serde(default)]
+    pub p99: f64,
+    #[serde(default)]
+    pub max: f64,
+    #[serde(default)]
+    pub low_1pct_ms: f64,
+    #[serde(default)]
+    pub low_01pct_ms: f64,
     pub mean: f64,
     pub n: usize,
 }
@@ -489,10 +499,23 @@ impl Spread {
         } else {
             sorted.iter().sum::<f64>() / n as f64
         };
+        let tail_mean = |frac: f64| -> f64 {
+            if n == 0 {
+                return f64::NAN;
+            }
+            let count = ((n as f64 * frac).ceil() as usize).clamp(1, n);
+            let slice = &sorted[n - count..];
+            slice.iter().sum::<f64>() / slice.len() as f64
+        };
         Spread {
             median: quantile(&sorted, 0.5),
             p25: quantile(&sorted, 0.25),
             p75: quantile(&sorted, 0.75),
+            p95: quantile(&sorted, 0.95),
+            p99: quantile(&sorted, 0.99),
+            max: sorted.last().copied().unwrap_or(f64::NAN),
+            low_1pct_ms: tail_mean(0.01),
+            low_01pct_ms: tail_mean(0.001),
             mean,
             n,
         }
