@@ -10821,6 +10821,14 @@ const PREPASS_READERS: [(&str, &str); 21] = [
         "Modern water reads the depth. `rolloff::mark` declares the depth prepass for modern water.",
     ),
     (
+        "odyssey_water_fall.wesl",
+        "A waterfall body reads the depth to fade softly where it meets rock, only when the view has a depth prepass (`FALL_SHEET`, `DEPTH_PREPASS`). `rolloff::mark` declares the depth prepass for modern water.",
+    ),
+    (
+        "gpu_particles.wesl",
+        "Soft GPU particles read the depth to fade near solid surfaces, only when the view has a non-multisampled depth prepass (`DEPTH_PREPASS`, `!MULTISAMPLED`). It declares nothing, and without that prepass particles draw without soft depth fade.",
+    ),
+    (
         "motion_debug.wesl",
         "The motion debug view reads the motion. `temporal::motion_debug` declares `Need::TEMPORAL` for it.",
     ),

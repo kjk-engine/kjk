@@ -611,7 +611,7 @@ pub fn body_mesh(
 ) -> asset_odyssey::model::MeshIr {
     const SIDES: usize = 48;
     const STEP_M: f32 = 0.25;
-    const TONGUE_ROWS: usize = 4;
+    const TONGUE_ROWS: usize = 7;
     const APRON_ROWS: usize = 7;
     let layers = fall.layers.len().max(1);
     let core = rank + 1 >= layers && layers > 1;
@@ -721,7 +721,13 @@ pub fn body_mesh(
         let back = tongue * (1.0 - j as f32 / TONGUE_ROWS as f32);
         let t_lip = j as f32 / TONGUE_ROWS as f32;
         let centre = top + fall.across * a0 + fall.out * (o0 + d0 - back) + Vec3::Y * rise;
-        rows.push((centre, w0 * width_k, d0 * (0.65 + 0.35 * t_lip), 0.0, 0.0));
+        rows.push((
+            centre,
+            w0 * width_k * (0.74 + 0.26 * t_lip),
+            d0 * (0.65 + 0.35 * t_lip),
+            0.0,
+            0.0,
+        ));
     }
     for (&(below, _), &(a, w, o)) in sections.iter().zip(&smooth) {
         let share = (below / height.max(0.1)).min(1.0);
@@ -738,19 +744,27 @@ pub fn body_mesh(
             let u = ((below - (height - 1.2)) / 1.2).clamp(0.0, 1.0);
             0.32 * u * u * (3.0 - 2.0 * u)
         };
-        let centre = top
-            + fall.across * a
-            + fall.out * (o + d + arc(below) + pre_flare)
+        let centre = top + fall.across * a + fall.out * (o + d + arc(below) + pre_flare)
             - Vec3::Y * (below - lift);
         rows.push((centre, w, d, below, 0.0));
     }
     // Round the weir lip bend smoothly across the join between the upstream
-    // tongue and the upper falling rows so the crest never shows a sharp fold.
-    let bend_end = (TONGUE_ROWS + 8).min(rows.len().saturating_sub(1));
-    for _ in 0..6 {
+    // tongue and the upper falling rows so the crest curves like glassy water
+    // accelerating over a weir with no flat shelf or sharp fold, while never
+    // pulling falling rows backward into the cliff rock behind them.
+    let bend_end = (TONGUE_ROWS + 5).min(rows.len().saturating_sub(1));
+    let orig_out: Vec<f32> = rows.iter().map(|r| r.0.dot(fall.out)).collect();
+    for _ in 0..4 {
         let prev = rows.clone();
         for r in 1..bend_end {
-            rows[r].0 = prev[r - 1].0 * 0.25 + prev[r].0 * 0.5 + prev[r + 1].0 * 0.25;
+            let mut c = prev[r - 1].0 * 0.25 + prev[r].0 * 0.5 + prev[r + 1].0 * 0.25;
+            if r >= TONGUE_ROWS {
+                let pull = orig_out[r] - c.dot(fall.out);
+                if pull > 0.0 {
+                    c += fall.out * pull;
+                }
+            }
+            rows[r].0 = c;
             rows[r].2 = prev[r - 1].2 * 0.25 + prev[r].2 * 0.5 + prev[r + 1].2 * 0.25;
         }
     }
@@ -771,8 +785,8 @@ pub fn body_mesh(
     out.skin = None;
     let to_local = to_bevy.inverse();
     let lip_row = TONGUE_ROWS;
-    let apron_reach = if fall.pool_y.is_some() { 2.25 } else { 1.20 }
-        * (fall.half_width / 4.5).clamp(0.75, 1.25);
+    let apron_reach =
+        if fall.pool_y.is_some() { 2.25 } else { 1.20 } * (fall.half_width / 4.5).clamp(0.75, 1.25);
     let mut world_points: Vec<Vec3> = Vec::with_capacity(rows.len() * (SIDES + 1));
     let mut u_coords: Vec<f32> = Vec::with_capacity(rows.len() * (SIDES + 1));
     for &(centre, w, d, below, apron_t) in &rows {
@@ -829,14 +843,12 @@ pub fn body_mesh(
     let mut lengths = vec![0.0f32; rows.len()];
     let mut along = 0.0f32;
     for r in (0..lip_row).rev() {
-        along -= world_points[r * ring + front_k]
-            .distance(world_points[(r + 1) * ring + front_k]);
+        along -= world_points[r * ring + front_k].distance(world_points[(r + 1) * ring + front_k]);
         lengths[r] = along;
     }
     along = 0.0;
     for r in lip_row + 1..rows.len() {
-        along += world_points[r * ring + front_k]
-            .distance(world_points[(r - 1) * ring + front_k]);
+        along += world_points[r * ring + front_k].distance(world_points[(r - 1) * ring + front_k]);
         lengths[r] = along;
     }
     for r in 0..rows.len() {

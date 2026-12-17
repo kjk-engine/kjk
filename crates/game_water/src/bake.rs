@@ -390,7 +390,8 @@ fn scroll_way(
 ) -> Option<Vec2> {
     for tri in mesh.indices.as_chunks::<3>().0 {
         let p = |i: u32| {
-            let v = to_bevy * node.transform_point3(Vec3::from_array(*mesh.positions.get(i as usize)?));
+            let v =
+                to_bevy * node.transform_point3(Vec3::from_array(*mesh.positions.get(i as usize)?));
             Some(Vec2::new(v.x, v.z))
         };
         let uv = |i: u32| Some(Vec2::from_array(*mesh.uv1.get(i as usize)?));
@@ -630,9 +631,9 @@ impl FloorTexture {
         let (Some((side, rgb)), Some((_, small))) = (level_of(512), level_of(64)) else {
             return grey;
         };
-        let green = small
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c.y), hi.max(c.y)));
+        let green = small.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| {
+            (lo.min(c.y), hi.max(c.y))
+        });
         FloorTexture { side, rgb, green }
     }
 
@@ -803,11 +804,17 @@ impl Layers<'_> {
         let mut painted = vec![f32::INFINITY; cells];
         let mut paint_rgb = vec![Vec3::splat(-1.0); cells];
         for (tri, role, liquid, _) in self.water {
-            let Some(index) = self.bodies.iter().position(|b| {
-                b.role == *role
-                    && b.liquid.as_deref() == liquid.map(|i| self.liquid_names[i].as_str())
-                    && (b.height - tri.v[0].y).abs() < 0.08
-            }) else {
+            let tri_y = (tri.v[0].y + tri.v[1].y + tri.v[2].y) / 3.0;
+            let liq_name = liquid.map(|i| self.liquid_names[i].as_str());
+            let Some((index, _)) = self
+                .bodies
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.role == *role && b.liquid.as_deref() == liq_name)
+                .map(|(i, b)| (i, (b.height - tri_y).abs()))
+                .filter(|(_, dy)| *dy < 0.18)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            else {
                 continue;
             };
             let Some((x0, z0, x1, z1)) = grid.cover(&tri.v) else {
@@ -860,7 +867,22 @@ impl Layers<'_> {
                 }
                 continue;
             }
-            let foreign: Vec<bool> = own.iter().map(|o| !o).collect();
+            // A pool does not end where a same-level or higher pool of the same
+            // liquid overlaps it — it carries on underneath, where the shader
+            // smoothly fades it out under the higher pool's first 0.8 m. Only
+            // dry ground or a lower pool marks an exterior edge of this body,
+            // preventing a discontinuous jump from own_edge=0 to under=1 along
+            // the grid's cell staircase.
+            let foreign: Vec<bool> = body
+                .iter()
+                .map(|&c| {
+                    if c < 0 {
+                        return true;
+                    }
+                    let ob = &self.bodies[c as usize];
+                    !(ob.role == b.role && ob.liquid == b.liquid && ob.height >= b.height - 0.30)
+                })
+                .collect();
             let inside = distance(&foreign, n, grid.cell);
             for (cell, o) in own.iter().enumerate() {
                 if *o {
@@ -934,11 +956,15 @@ impl Layers<'_> {
                 let lo = tri.v.iter().map(|v| v.y).fold(f32::MAX, f32::min);
                 let hi = tri.v.iter().map(|v| v.y).fold(f32::MIN, f32::max);
                 if !top.is_nan() && lo < top + CONTACT_ABOVE_M && hi > top - CONTACT_BELOW_M {
-                    let name = tri.texture.map_or("(none)", |t| self.texture_names[t].as_str());
+                    let name = tri
+                        .texture
+                        .map_or("(none)", |t| self.texture_names[t].as_str());
                     *by_texture.entry(name).or_default() += 1;
                 }
             }
-            bevy::log::debug!("water field: steep triangles at the waterline, by texture: {by_texture:?}");
+            bevy::log::debug!(
+                "water field: steep triangles at the waterline, by texture: {by_texture:?}"
+            );
         }
         // Under a painted sea the colour layer holds the paint.
         for cell in 0..cells {
