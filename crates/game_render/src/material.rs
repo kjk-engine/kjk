@@ -781,6 +781,12 @@ pub struct OdysseyMaterial {
     /// such as the rock round a fall, which it darkens and smooths where
     /// the field is wet (`WATER_WET`).
     pub water_wet: bool,
+    /// A procedural coloured or murky liquid surface (`Role::Liquid`), drawn
+    /// under Enhanced lighting by `odyssey_water_liquid.wesl` (`LIQUID_SURFACE`).
+    pub liquid_surface: bool,
+    /// A frozen crust or corroded solid resting on a liquid (`Role::LiquidSolid`),
+    /// drawn under Enhanced lighting by `odyssey_water_liquid.wesl` (`LIQUID_SOLID`).
+    pub liquid_solid: bool,
     /// Its tint's colour is multiplied by the colour of its `ANIMATED` slot
     /// (`Animated::tint`), such as a look file's steam puff lit by the fog
     /// grid's lamps (`SLOT_TINT`).
@@ -1865,6 +1871,18 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Marks this material as a procedural liquid surface (`LIQUID_SURFACE`).
+    pub fn liquid_surface(mut self, on: bool) -> OdysseyMaterial {
+        self.liquid_surface = on;
+        self
+    }
+
+    /// Marks this material as a solid crust resting on a liquid (`LIQUID_SOLID`).
+    pub fn liquid_solid(mut self, on: bool) -> OdysseyMaterial {
+        self.liquid_solid = on;
+        self
+    }
+
     /// Draws it as a rock wall face (`surface_walls`) through the ground's
     /// path, or as before.
     pub fn wall(mut self, wall: bool) -> OdysseyMaterial {
@@ -2015,6 +2033,8 @@ impl OdysseyMaterial {
             fall: 0,
             fall_feet: false,
             water_wet: false,
+            liquid_surface: false,
+            liquid_solid: false,
             slot_tint: false,
             surface,
             culled: false,
@@ -2122,6 +2142,8 @@ impl OdysseyMaterial {
         self.fall = 0;
         self.fall_feet = false;
         self.water_wet = false;
+        self.liquid_surface = false;
+        self.liquid_solid = false;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2228,6 +2250,8 @@ impl OdysseyMaterial {
         self.fall = 0;
         self.fall_feet = false;
         self.water_wet = false;
+        self.liquid_surface = false;
+        self.liquid_solid = false;
         self.motion_only = true;
         self
     }
@@ -3701,6 +3725,10 @@ pub struct OdysseyKey {
     fall_feet: bool,
     /// `OdysseyMaterial::water_wet`.
     water_wet: bool,
+    /// `OdysseyMaterial::liquid_surface`.
+    liquid_surface: bool,
+    /// `OdysseyMaterial::liquid_solid`.
+    liquid_solid: bool,
     /// Its tint is multiplied by its `ANIMATED` slot's colour
     /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
     slot_tint: bool,
@@ -3758,7 +3786,9 @@ impl OdysseyKey {
             wound_cap: material.wound_cap,
             near_cut: material.near_cut,
             on_top: material.on_top,
-            glowing: (material.params.glow.x > 1.5 || material.wound_cap)
+            glowing: (material.params.glow.x > 1.5
+                || material.wound_cap
+                || (enhanced && material.liquid_surface))
                 && (!depth_write || material.on_top),
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
@@ -3813,6 +3843,8 @@ impl OdysseyKey {
             fall: material.fall,
             fall_feet: material.fall_feet,
             water_wet: enhanced && !particles && material.water_wet,
+            liquid_surface: enhanced && !particles && material.liquid_surface,
+            liquid_solid: enhanced && !particles && material.liquid_solid,
             slot_tint: material.slot_tint,
         }
     }
@@ -4389,6 +4421,12 @@ impl Material for OdysseyMaterial {
             if key.water_wet {
                 fragment.shader_defs.push("WATER_WET".into());
             }
+            if key.liquid_surface {
+                fragment.shader_defs.push("LIQUID_SURFACE".into());
+            }
+            if key.liquid_solid {
+                fragment.shader_defs.push("LIQUID_SOLID".into());
+            }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());
             }
@@ -4449,7 +4487,9 @@ impl Material for OdysseyMaterial {
             fragment
                 .shader_defs
                 .retain(|def| match shader_def_name(def) {
-                    "VIEW_TRANSMISSION_TEXTURE" => key.water || key.fall != 0,
+                    "VIEW_TRANSMISSION_TEXTURE" => {
+                        key.water || key.fall != 0 || (key.liquid_surface && !key.depth_write)
+                    }
                     "SCREEN_SPACE_AMBIENT_OCCLUSION" => occluded,
                     "NORMAL_PREPASS" => ao_debug_normals,
                     _ => true,

@@ -86,6 +86,8 @@ pub fn gpu_liquid(
 
 fn pack(liquid: &Liquid, deep: Vec3) -> GpuLiquid {
     let a = liquid.absorption;
+    let scatter = liquid.scatter_colour.map_or(deep, srgb);
+    let glow_rgb = liquid.glow_colour.map_or(deep, srgb);
     GpuLiquid {
         absorption: Vec4::new(a[0], a[1], a[2], liquid.roughness),
         deep: deep.extend(liquid.reflect),
@@ -104,7 +106,58 @@ fn pack(liquid: &Liquid, deep: Vec3) -> GpuLiquid {
             liquid.current_way[1],
             liquid.current_ripples.clamp(0.0, 1.0),
         ),
+        optics: Vec4::new(
+            liquid.murk.clamp(0.0, 1.0),
+            liquid.refract.max(0.0),
+            liquid.edge_fade_m.max(0.0),
+            liquid.diffuse_keep.clamp(0.0, 1.0),
+        ),
+        scatter: scatter.extend(liquid.viscosity.clamp(0.0, 1.0)),
+        waves_cfg: Vec4::new(
+            liquid.wave_scale.max(0.0),
+            liquid.wave_length_m.max(0.15),
+            liquid.flow_mps.max(0.0),
+            liquid.flow_jitter.clamp(0.0, 1.0),
+        ),
+        glow: glow_rgb.extend(liquid.glow.max(0.0)),
+        glow_light: Vec4::new(
+            liquid.glow_pulse.clamp(0.0, 1.0),
+            liquid.light_strength.max(0.0),
+            liquid.light_reach_m.max(0.5),
+            liquid.rain_ripples.clamp(0.0, 1.0),
+        ),
+        bubbles_cfg: Vec4::new(
+            liquid.bubbles.clamp(0.0, 1.0),
+            liquid.bubble_size_m.max(0.03),
+            liquid.bubble_speed.max(0.05),
+            liquid.contact_foam.clamp(0.0, 1.0),
+        ),
+        film_col: srgb(liquid.film_colour).extend(liquid.film.clamp(0.0, 1.0)),
+        film_cfg: Vec4::new(
+            liquid.film_roughness.clamp(0.02, 1.0),
+            liquid.film_scale_m.max(0.2),
+            liquid.film_edge_bias.clamp(-1.0, 1.0),
+            liquid.film_blocks_glow.clamp(0.0, 1.0),
+        ),
+        contact_iri: Vec4::new(
+            liquid.contact_foam_m.max(0.05),
+            liquid.iridescence.clamp(0.0, 1.0),
+            liquid.iridescence_nm.max(50.0),
+            liquid.solid_fizz.clamp(0.0, 1.0),
+        ),
+        solid_col: srgb(liquid.solid_frost_colour).extend(liquid.solid_frost.clamp(0.0, 1.0)),
+        solid_cfg: Vec4::new(
+            liquid.solid_crystal_m.max(0.1),
+            liquid.solid_translucency.clamp(0.0, 1.0),
+            0.0,
+            0.0,
+        ),
     }
+}
+
+/// Linear sRGB colour for a liquid's rising fumes.
+pub(crate) fn fume_colour(liquid: &Liquid, gpu: &GpuLiquid) -> Vec3 {
+    liquid.fume_colour.map_or_else(|| gpu.glow.truncate(), srgb)
 }
 
 fn srgb(c: [f32; 3]) -> Vec3 {

@@ -5,8 +5,9 @@
 // is, by the water map's `[wet]` numbers and an area's over them. In an area
 // without water files the field holds no wetness.
 
+import kjk::tone::{decode_22};
 import kjk::odyssey_bindings::{water_foam_texture, water_spectrum_sampler};
-import kjk::odyssey_water_field::{water_body, water_clock, water_params, water_point};
+import kjk::odyssey_water_field::{water_body, water_clock, water_liquid_of, water_params, water_point};
 import kjk::odyssey_water_body::{water_swell};
 
 // How wet the field holds the ground at `world`, from 0 to 1. The field
@@ -96,4 +97,75 @@ fn water_wet_colour(wet: f32) -> f32 {
 
 fn water_wet_roughness(wet: f32) -> f32 {
     return mix(1.0, water_params.wet.y, wet);
+}
+
+// Wetness on banks, rocks, and pillars right beside a coloured liquid
+// (`Role::Liquid`, role number 4). Leaves seas, shores, rivers, and pools
+// completely unchanged.
+fn water_liquid_bank_wet(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if water_params.info.x < 0.5 {
+        return 0.0;
+    }
+    let p = water_point(world.xz);
+    let body = water_body(p.body);
+    if body.info.z < 3.5 {
+        return 0.0;
+    }
+    let above = world.y - body.info.x;
+    if above < -0.5 || above > 1.25 || p.edge < -2.2 {
+        return 0.0;
+    }
+    let t = water_clock();
+    let horiz = 1.0 - smoothstep(0.0, 1.75, max(-p.edge, 0.0));
+    // Slow organic shoreline lap + irregular wet-mud creep up the bank.
+    let ragged = textureSampleLevel(water_foam_texture, water_spectrum_sampler, world.xz * 0.38, 0.5).r;
+    let fine = textureSampleLevel(water_foam_texture, water_spectrum_sampler, world.xz * 1.25 + vec2<f32>(0.21, 0.67), 0.5).g;
+    let slow_lap = 0.08 * sin(t * 0.85 + world.x * 0.65 - world.z * 0.55);
+    let reach_h = 0.36 + 0.50 * ragged + 0.18 * fine + slow_lap;
+    let vert = (1.0 - smoothstep(-0.04, reach_h, above)) * smoothstep(-0.5, -0.06, above);
+    let slope_w = 0.72 + 0.28 * (1.0 - abs(normal.y));
+    return clamp(horiz * vert * slope_w, 0.0, 0.95);
+}
+
+// Radiated bounce light cast onto surrounding walls, rocks, statues, and banks
+// by a glowing coloured liquid (`Role::Liquid` with `light_strength > 0`).
+// Returns linear HDR colour to add to the surface. Leaves seas, shores, rivers,
+// and pools unchanged.
+fn water_liquid_glow(world: vec3<f32>, normal: vec3<f32>, base_srgb: vec3<f32>) -> vec3<f32> {
+    if water_params.info.x < 0.5 {
+        return vec3<f32>(0.0);
+    }
+    let p = water_point(world.xz);
+    let body = water_body(p.body);
+    if body.info.z < 3.5 {
+        return vec3<f32>(0.0);
+    }
+    let liquid = water_liquid_of(body);
+    let strength = liquid.glow_light.y;
+    if strength <= 0.001 {
+        return vec3<f32>(0.0);
+    }
+    let reach = max(liquid.glow_light.z, 0.5);
+    let above = world.y - body.info.x;
+    if above < -1.0 || above > reach {
+        return vec3<f32>(0.0);
+    }
+    let horiz = max(-p.edge, 0.0);
+    let dist = length(vec2<f32>(horiz, max(above, 0.0)));
+    if dist >= reach {
+        return vec3<f32>(0.0);
+    }
+    let smooth_cut = smoothstep(reach, 0.0, dist);
+    let falloff = smooth_cut * smooth_cut / (1.0 + 0.22 * dist * dist);
+    // Surfaces facing down or sideways toward the liquid catch the strongest
+    // underglow; upward-facing ledges still catch soft grazing spill.
+    let facing = 0.28 + 0.72 * clamp(0.55 - 0.55 * normal.y, 0.0, 1.0);
+    let t = water_clock();
+    let drift = body.flow.xy * (0.28 * t);
+    let c1 = textureSampleLevel(water_foam_texture, water_spectrum_sampler, world.xz * 0.28 - drift, 1.0).g;
+    let c2 = textureSampleLevel(water_foam_texture, water_spectrum_sampler, world.xz * 0.45 + vec2<f32>(0.11, -0.09) * t, 1.0).r;
+    let shimmer = mix(1.0, 0.76 + 0.48 * clamp(c1 * 0.6 + c2 * 0.4, 0.0, 1.0), 0.35 + 0.55 * liquid.glow_light.x);
+    let albedo = max(decode_22(base_srgb), vec3<f32>(0.08));
+    let below_fade = smoothstep(-0.8, 0.0, above);
+    return liquid.glow.rgb * albedo * (strength * falloff * facing * shimmer * below_fade);
 }

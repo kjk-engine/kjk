@@ -11,6 +11,9 @@ struct WaterBody {
     // x the surface's height, y the liquid's number, z the role, w 1 when
     // the deep water stays opaque.
     info: vec4<f32>,
+    // xy the world-space flow direction (unit xz), z the baked UV scroll speed
+    // in m/s (0 when non-scrolling), w unused.
+    flow: vec4<f32>,
 }
 
 struct WaterLiquid {
@@ -28,6 +31,28 @@ struct WaterLiquid {
     // along the texture's U and V, w how strongly the original's ripples
     // show (`odyssey_water_river.wesl`).
     current: vec4<f32>,
+    // x murkiness (0..1), y refraction strength, z edge fade (m), w diffuse keep.
+    optics: vec4<f32>,
+    // rgb internal scatter colour (linear), a viscosity (0..1).
+    scatter: vec4<f32>,
+    // x wave scale, y wave length (m), z flow override (m/s), w flow swirl jitter.
+    waves_cfg: vec4<f32>,
+    // rgb self-emission colour (linear), a HDR glow strength.
+    glow: vec4<f32>,
+    // x convective pulse, y surrounding light strength, z light reach (m), w rain ripples.
+    glow_light: vec4<f32>,
+    // x bubbles, y bubble size (m), z bubble speed, w contact froth strength.
+    bubbles_cfg: vec4<f32>,
+    // rgb floating film/scum/crust colour (linear), a film coverage.
+    film_col: vec4<f32>,
+    // x film roughness, y film scale (m), z film edge bias, w film blocks glow.
+    film_cfg: vec4<f32>,
+    // x contact froth reach (m), y iridescence, z iridescence thickness (nm), w solid fizz.
+    contact_iri: vec4<f32>,
+    // rgb solid frost colour (linear), a solid frost strength.
+    solid_col: vec4<f32>,
+    // x solid crystal scale (m), y solid translucency, zw unused.
+    solid_cfg: vec4<f32>,
 }
 
 struct WaterParams {

@@ -1834,6 +1834,14 @@ impl<'t> Spawner<'t> {
             water_role(part.texture.as_deref()),
             shore_by_signals(part.texture.as_deref(), diffuse),
         );
+        let liquid_surface =
+            water_role(part.texture.as_deref()) == Some(kjk_game::water_files::Role::Liquid);
+        let liquid_solid =
+            water_role(part.texture.as_deref()) == Some(kjk_game::water_files::Role::LiquidSolid);
+        let waterline_opacity = (part.texture.as_deref())
+            .and_then(|t| self.water.as_deref()?.texture(t))
+            .filter(|e| e.role == kjk_game::water_files::Role::WaterlineBand)
+            .map_or(1.0, |e| e.opacity.clamp(0.0, 1.0));
         let surface_at = |alpha: f32, enhanced: bool, fading: bool| {
             let base = kjk_game::surface::weapon_surface(
                 kjk_game::surface::surface_for_lighting(
@@ -1851,11 +1859,11 @@ impl<'t> Spawner<'t> {
                 placed.envmap.is_some(),
                 part.transparency_hint,
             );
-            // A shore-water overlay (such as Telos's `tel_sand02`) needs alpha
-            // blending under Enhanced lighting so its dry-beach edge can fade
-            // smoothly even when a texture mod supplies an opaque replacement,
-            // and must never be promoted to a hard binary cutout.
             if enhanced && shore_water {
+                // A shore-water overlay (such as Telos's `tel_sand02`) needs alpha
+                // blending under Enhanced lighting so its dry-beach edge can fade
+                // smoothly even when a texture mod supplies an opaque replacement,
+                // and must never be promoted to a hard binary cutout.
                 if worn == Surface::Opaque {
                     Surface::OpaqueAlpha
                 } else {
@@ -1898,13 +1906,20 @@ impl<'t> Spawner<'t> {
                 })
         };
         let classic_water = water_for(false);
-        let enhanced_water = water_for(true);
+        let enhanced_water = if liquid_surface {
+            None
+        } else {
+            water_for(true)
+        };
         let water = if self.enhanced {
             enhanced_water
         } else {
             classic_water
         };
-        let mode_swapped_water = classic_water.is_some() && enhanced_water.is_none();
+        let mode_swapped_water = classic_water.is_some() != enhanced_water.is_some()
+            || liquid_surface
+            || liquid_solid
+            || waterline_opacity < 0.999;
         // A mesh blended by its own alpha alone is drawn with this surface
         // once a clip keys its alpha up to 1 (`OdysseyMaterial::whole_as`).
         // Pass `fading = true` so fading meshes never promote `whole` to `Cutout`
@@ -2135,7 +2150,11 @@ impl<'t> Spawner<'t> {
                         water_role(texture),
                         shore_by_signals(texture, diffuse),
                     );
-                    let any_water = water_opt.is_some() || opaque_water || shore_water;
+                    let any_water = water_opt.is_some()
+                        || opaque_water
+                        || shore_water
+                        || liquid_surface
+                        || liquid_solid;
                     let keyed_whole = (part.alpha < 1.0).then(|| surface_at(1.0, enhanced, true));
                     let holes = !opaque
                         && [Some(surface), whole, keyed_whole]
@@ -2158,8 +2177,13 @@ impl<'t> Spawner<'t> {
                     } else {
                         handle(texture)
                     };
+                    let base_tint = if enhanced {
+                        Vec4::new(1.0, 1.0, 1.0, waterline_opacity)
+                    } else {
+                        Vec4::ONE
+                    };
                     OdysseyMaterial::new(
-                        Vec4::ONE,
+                        base_tint,
                         diffuse_handle,
                         handle(lightmap),
                         handle(envmap.filter(|_| !sphere)),
@@ -2174,7 +2198,7 @@ impl<'t> Spawner<'t> {
                     .weather(weather_of(
                         kjk_game::look_file::Look::area(self.look.as_deref()),
                         is_room,
-                        water_opt.is_none(),
+                        water_opt.is_none() && !liquid_surface && !liquid_solid,
                         rm_handle.is_some(),
                     ))
                     .pbr_rm(rm_handle)
@@ -2191,11 +2215,15 @@ impl<'t> Spawner<'t> {
                             && water_opt.is_none()
                             && !opaque_water
                             && !shore_water
+                            && !liquid_surface
+                            && !liquid_solid
                             && (!self.falls.is_empty() || self.water.is_some())
                             && texture.is_none_or(|t| {
                                 !self.falls.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(t))
                             }),
                     )
+                    .liquid_surface(enhanced && liquid_surface)
+                    .liquid_solid(enhanced && liquid_solid)
                     .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
