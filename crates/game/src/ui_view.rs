@@ -334,24 +334,32 @@ type InGame<'w> = (
     MessageWriter<'w, MenuKeyPressed>,
 );
 
-/// Which of kjk's own in-game screens the player's keys may open. A game
+/// Which of kjk's own in-game screens the player may open in play. A game
 /// built on kjk that draws its own menu and its own play screens inserts
 /// this resource, so that the player sees only one set of screens.
 ///
-/// Without the resource, or with its default, every screen opens as it
-/// always has. The setting covers only the keys of play (`in_game`): the
-/// menu that Escape (or a pad's Start) opens, and the screens of the keys
-/// in `HOTKEYS` (the inventory, equipment, character, messages, journal,
-/// map, party, abilities and action bar setup). It does not cover the
-/// settings screens, the console, conversations, loading screens, the
-/// HUD's buttons, the menu's tabs, or any screen a script opens.
+/// Without the resource, or with its default, every screen opens. The
+/// setting covers the menu that Escape (or a pad's Start) opens, and the
+/// screens of the inventory, equipment, character, messages, journal, map,
+/// party, abilities and action bar setup keys. It covers those keys and
+/// the HUD's buttons for the same screens: the minimap, the menu buttons
+/// and the leader's portrait. A key whose screen is left out still closes
+/// that screen when it is open. kjk leaves every key's press in
+/// `pad::Actions`, so the game can read it.
+///
+/// It does not cover the settings screens, the console, conversations,
+/// loading screens, the tabs of kjk's menu, or any screen a script opens.
 #[derive(Resource, Clone, Debug, PartialEq, Eq)]
 pub struct InGameScreens {
-    /// Escape, with no screen open, opens kjk's menu. When this is false,
-    /// Escape opens nothing and sends `MenuKeyPressed` instead.
+    /// Whether Escape (or a pad's Start), with no screen open, opens kjk's
+    /// menu, and whether the HUD's options button opens it. When this is
+    /// false, neither opens the menu. Each press of Escape then sends
+    /// `MenuKeyPressed` once, however long the key is held. Escape during
+    /// a conversation sends the message too, so the game decides what
+    /// Escape does there.
     pub menu: bool,
-    /// The keys whose screens may open. A key not in this set opens
-    /// nothing, and its press stays in `pad::Actions` for the game to read.
+    /// The keys whose screens may open. The screen of a key not in this
+    /// set opens neither from its key nor from its HUD button.
     pub keys: std::collections::BTreeSet<crate::settings::Action>,
 }
 
@@ -381,9 +389,42 @@ impl InGameScreens {
     }
 }
 
+/// Whether the screen named `screen` may open from a HUD button. kjk's
+/// menu follows `InGameScreens::menu`, and a key's screen follows its key
+/// (`HOTKEYS`). Any other screen opens, and so does every screen when
+/// there is no setting.
+fn hud_opens(screens: Option<&InGameScreens>, screen: &str) -> bool {
+    let Some(screens) = screens else {
+        return true;
+    };
+    let name = screen.split(':').next().unwrap_or(screen);
+    if name == "options_in_game" {
+        return screens.menu;
+    }
+    HOTKEYS
+        .iter()
+        .find(|(_, key_screen)| *key_screen == name)
+        .is_none_or(|(action, _)| screens.opens(*action))
+}
+
+/// Whether to send `MenuKeyPressed` this frame. `asked` says that Escape
+/// (or a pad's Start) asked for the game's menu this frame, and `held`
+/// that Escape or Start is down. The operating system repeats a held
+/// Escape as new presses, so `sent` remembers a message sent for the
+/// press still held, and the message goes once per press.
+fn menu_once(sent: &mut bool, asked: bool, held: bool) -> bool {
+    if !held {
+        *sent = false;
+    }
+    let send = asked && !*sent;
+    *sent |= send;
+    send
+}
+
 /// The player pressed Escape (or a pad's Start) in play with no screen
 /// open, while `InGameScreens::menu` keeps kjk's menu from opening. A game
-/// built on kjk that draws its own menu opens it on this message.
+/// built on kjk that draws its own menu opens it on this message. It is
+/// sent once per press, and also for a press during a conversation.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuKeyPressed;
 
@@ -1376,7 +1417,7 @@ fn step(
         Option<Res<crate::scripted_input::ScriptedPointer>>,
     ),
     mut heard: Option<ResMut<crate::ui_sounds::Heard>>,
-    mut last_hud_hover: Local<Option<String>>,
+    (mut last_hud_hover, mut menu_sent): (Local<Option<String>>, Local<bool>),
     (presented, actions, screens, mut menu_key): InGame,
     (
         showing,
@@ -1400,6 +1441,14 @@ fn step(
     let movie = showing.is_some_and(|showing| showing.0) || splash.is_some_and(|splash| splash.0);
     let console = ui.vm.console.is_some();
     let blind = movie || console || scenes.is_some_and(|scenes| scenes.holding());
+    // Escape or a pad's Start held, so that a held key sends
+    // `MenuKeyPressed` once (`menu_once`).
+    let menu_held = keys
+        .as_deref()
+        .is_some_and(|keys| keys.pressed(KeyCode::Escape))
+        || gamepads
+            .iter()
+            .any(|(gamepad, _)| gamepad.pressed(GamepadButton::Start));
     let (keys, mouse) = if blind { (None, None) } else { (keys, mouse) };
     let window = windows.iter().next();
     let camera = cameras.iter().next();
@@ -1508,9 +1557,11 @@ fn step(
                 .filter(|_| !movie && !waiting && !console),
             screens.as_deref(),
         );
-        if menu_asked {
+        if menu_once(&mut menu_sent, menu_asked, menu_held) {
             menu_key.write(MenuKeyPressed);
         }
+    } else {
+        menu_once(&mut menu_sent, false, menu_held);
     }
     ui.stack.veil_world = presented.is_some();
     ui.pressed = !input.keys.is_empty()
@@ -1738,10 +1789,14 @@ fn step(
                 ui::hud_layer::Click::Solo => solo.0 = true,
                 ui::hud_layer::Click::Map
                 | ui::hud_layer::Click::Hud(ui::bus::HudAction::Minimap) => {
-                    ui.stack.open("map", &ui.vm);
+                    if hud_opens(screens.as_deref(), "map") {
+                        ui.stack.open("map", &ui.vm);
+                    }
                 }
                 ui::hud_layer::Click::Hud(ui::bus::HudAction::Open(screen)) => {
-                    ui.stack.open(&screen, &ui.vm);
+                    if hud_opens(screens.as_deref(), &screen) {
+                        ui.stack.open(&screen, &ui.vm);
+                    }
                 }
                 ui::hud_layer::Click::Hud(ui::bus::HudAction::Lead(slot)) => {
                     picked.0 = ui.vm.party.get(usize::from(slot)).map(|member| member.id);
@@ -1971,9 +2026,11 @@ const HIDE_INTERFACE: &str = "hide_interface";
 /// not during a conversation. The equipment, character and messages pages
 /// have keys of their own once the player binds them.
 ///
-/// A screen that `screens` does not allow stays shut, and its key does
-/// nothing here. When the menu is not allowed, Escape opens nothing and the
-/// function returns true, so that `step` sends `MenuKeyPressed`.
+/// A screen that `screens` does not allow does not open from its key, and
+/// its key does not switch the open tab to it. Its key still closes it when
+/// it is open. When the menu is not allowed, Escape with no screen open
+/// opens nothing and the function returns true, so that `step` sends
+/// `MenuKeyPressed`. That happens during a conversation too.
 fn in_game(
     ui: &mut Ui,
     input: &mut ui::input::UiInput,
@@ -2021,19 +2078,23 @@ fn in_game(
         return menu_asked;
     }
     for (action, name) in HOTKEYS {
-        if !pressed(action, name) || !opens(action) {
+        if !pressed(action, name) {
             continue;
         }
+        // A screen left out neither opens nor takes the tab, but its key
+        // still closes it.
+        let allowed = opens(action);
         // The action bar setup and the messages are pages under a tab (the
         // abilities' and the journal's), so their keys turn the menu to
         // them as a tab's key does.
         let tab = ui::screens::tabs::under_tabs;
         match ui.stack.top() {
-            None => {
+            None if allowed => {
                 ui.stack.open(name, &ui.vm);
             }
+            None => {}
             Some(top) if top.0 == name => ui.stack.clear(),
-            Some(top) if tab(top.0) && tab(name) => {
+            Some(top) if allowed && tab(top.0) && tab(name) => {
                 ui.stack.switch(name, &ui.vm);
             }
             Some(_) => {}
@@ -3289,11 +3350,12 @@ pub fn hide_probes() -> sim::probe::Checks {
     ]
 }
 
-/// The probes of the setting that says which in-game screens the keys of
-/// play may open (`InGameScreens`; `kjk sim probes`, group "in-game
-/// screens"). With the default every screen opens as before. Without the
-/// menu, Escape asks the game for its own menu and opens nothing. A screen
-/// left out opens nothing from its key, and the other keys still work.
+/// The probes of the setting that says which in-game screens the player
+/// may open in play (`InGameScreens`; `kjk sim probes`, group "in-game
+/// screens"). With the default every screen opens. Without the menu,
+/// Escape asks the game for its own menu once per press and opens nothing.
+/// A screen left out opens neither from its key nor from the HUD, its key
+/// still closes it, and the other keys still work.
 #[cfg(feature = "probes")]
 pub fn in_game_screens_probes() -> sim::probe::Checks {
     use crate::settings::Action;
@@ -3306,24 +3368,30 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
             true,
         )
     };
-    // One frame of play's keys from no open screen, with `pressed` down
-    // and the screens' `keys` pressed. It gives the screen on top after
-    // it, whether Escape asked for the game's own menu, and whether the
-    // press of each of `pressed` is still there for the game to read.
-    let frame = |screens: Option<&InGameScreens>, pressed: &[Action], keys: &[Key]| {
-        let mut ui = fresh();
-        let mut actions = crate::pad::Actions::default();
-        for action in pressed {
-            actions.set_pressed(*action);
-        }
-        let mut input = ui::input::UiInput {
-            keys: keys.to_vec(),
-            ..ui::input::UiInput::default()
+    // One frame of play's keys from `from` open (or no screen), with
+    // `pressed` down and the screens' `keys` pressed. It gives the screen
+    // on top after it, whether Escape asked for the game's own menu, and
+    // whether Escape is still in the frame's keys.
+    let frame_from =
+        |from: Option<&str>, screens: Option<&InGameScreens>, pressed: &[Action], keys: &[Key]| {
+            let mut ui = fresh();
+            if let Some(from) = from {
+                ui.stack.open(from, &ui.vm);
+            }
+            let mut actions = crate::pad::Actions::default();
+            for action in pressed {
+                actions.set_pressed(*action);
+            }
+            let mut input = ui::input::UiInput {
+                keys: keys.to_vec(),
+                ..ui::input::UiInput::default()
+            };
+            let asked = play_keys(&mut ui, &mut input, Some(&actions), screens);
+            let top = ui.stack.top().map(|screen| screen.0.to_string());
+            (top, asked, input.keys.contains(&Key::Back))
         };
-        let asked = play_keys(&mut ui, &mut input, Some(&actions), screens);
-        let kept = pressed.iter().all(|action| actions.pressed(*action));
-        let top = ui.stack.top().map(|screen| screen.0.to_string());
-        (top, asked, kept, input.keys.contains(&Key::Back))
+    let frame = |screens: Option<&InGameScreens>, pressed: &[Action], keys: &[Key]| {
+        frame_from(None, screens, pressed, keys)
     };
     // The screen each key opens on its own, from no open screen.
     let opened = |screens: Option<&InGameScreens>| -> Vec<(Action, Option<String>)> {
@@ -3355,7 +3423,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
         ("the default lets Escape open the menu", {
             let without = frame(None, &[], &[Key::Back]);
             let with = frame(Some(&default), &[], &[Key::Back]);
-            let menu = (Some("options_in_game".to_string()), false, true, false);
+            let menu = (Some("options_in_game".to_string()), false, false);
             sim::probe::check(
                 without == menu && with == menu,
                 format!("without the setting {without:?}, with its default {with:?}"),
@@ -3367,7 +3435,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                 let escape = frame(Some(&no_menu), &[], &[Key::Back]);
                 let quiet = frame(Some(&no_menu), &[], &[]);
                 sim::probe::check(
-                    escape == (None, true, true, false) && !quiet.1,
+                    escape == (None, true, false) && !quiet.1,
                     format!("Escape {escape:?}, no key {quiet:?}"),
                 )
             },
@@ -3380,7 +3448,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
             },
         ),
         (
-            "a screen left out stays shut and its press stays for the game",
+            "a screen left out stays shut and the other keys still work",
             {
                 let map = frame(Some(&no_map), &[Action::Map], &[]);
                 let others = opened(Some(&no_map));
@@ -3391,7 +3459,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                     })
                     .collect();
                 sim::probe::check(
-                    map == (None, false, true, false) && others == expected,
+                    map == (None, false, false) && others == expected,
                     format!("the map key {map:?}, every key {others:?}"),
                 )
             },
@@ -3400,7 +3468,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
             let opened = opened(Some(&InGameScreens::none()));
             let escape = frame(Some(&InGameScreens::none()), &[], &[Key::Back]);
             sim::probe::check(
-                opened.iter().all(|(_, top)| top.is_none()) && escape == (None, true, true, false),
+                opened.iter().all(|(_, top)| top.is_none()) && escape == (None, true, false),
                 format!("keys {opened:?}, Escape {escape:?}"),
             )
         }),
@@ -3422,6 +3490,108 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                 )
             },
         ),
+        (
+            "a screen left out still closes from its key, and takes no tab",
+            {
+                // The map open (a script opened it), and its key pressed.
+                let map = frame_from(Some("map"), Some(&no_map), &[Action::Map], &[]);
+                // The journal open, and the messages key pressed while the
+                // messages are left out: the journal stays on top.
+                let mut no_messages = InGameScreens::default();
+                no_messages.keys.remove(&Action::Messages);
+                let messages = frame_from(
+                    Some("journal"),
+                    Some(&no_messages),
+                    &[Action::Messages],
+                    &[],
+                );
+                // With the messages allowed, the same key turns the tab.
+                let turned = frame_from(Some("journal"), Some(&default), &[Action::Messages], &[]);
+                sim::probe::check(
+                    map.0.is_none()
+                        && messages.0.as_deref() == Some("journal")
+                        && turned.0.as_deref() == Some("messages"),
+                    format!(
+                        "the map key {map:?}, messages left out {messages:?}, allowed {turned:?}"
+                    ),
+                )
+            },
+        ),
+        ("the HUD's buttons open only the screens allowed", {
+            // The names the HUD's minimap, menu buttons and leader's
+            // portrait open (`step`'s HUD clicks go through `hud_opens`).
+            let names = [
+                "map",
+                "character",
+                "inventory",
+                "equip",
+                "abilities",
+                "party",
+                "journal",
+                "options_in_game",
+            ];
+            let open = |screens: Option<&InGameScreens>| -> Vec<bool> {
+                names.iter().map(|name| hud_opens(screens, name)).collect()
+            };
+            let without = open(None);
+            let with = open(Some(&default));
+            let none = open(Some(&InGameScreens::none()));
+            let map_out = open(Some(&no_map));
+            let menu_out = open(Some(&no_menu));
+            let other = hud_opens(Some(&InGameScreens::none()), "store");
+            sim::probe::check(
+                without.iter().all(|on| *on)
+                    && with.iter().all(|on| *on)
+                    && none.iter().all(|on| !*on)
+                    && map_out == [false, true, true, true, true, true, true, true]
+                    && menu_out == [true, true, true, true, true, true, true, false]
+                    && other,
+                format!(
+                    "without {without:?}, default {with:?}, none {none:?}, no map {map_out:?}, no menu {menu_out:?}, another screen {other}"
+                ),
+            )
+        }),
+        ("a held Escape asks for the game's menu once per press", {
+            // The keys repeat a held Escape as new presses, so every
+            // frame of the hold asks (`play_keys`). `step` sends the
+            // message through `menu_once`. Frames: the press, three
+            // repeats, the release, a second press, then its release.
+            let frames = [
+                (true, true),
+                (true, true),
+                (true, true),
+                (true, true),
+                (false, false),
+                (true, true),
+                (false, false),
+            ];
+            let asked: Vec<bool> = frames
+                .iter()
+                .map(|(escape, _)| {
+                    let keys: &[Key] = if *escape { &[Key::Back] } else { &[] };
+                    frame(Some(&no_menu), &[], keys).1
+                })
+                .collect();
+            let mut sent = false;
+            let messages: Vec<bool> = asked
+                .iter()
+                .zip(frames)
+                .map(|(asked, (_, held))| menu_once(&mut sent, *asked, held))
+                .collect();
+            // A press heard and let go within one frame, twice (a
+            // headless `ui back`): each sends.
+            let mut tapped = false;
+            let taps = [
+                menu_once(&mut tapped, true, false),
+                menu_once(&mut tapped, true, false),
+            ];
+            sim::probe::check(
+                messages == [true, false, false, false, false, true, false]
+                    && asked == [true, true, true, true, false, true, false]
+                    && taps == [true, true],
+                format!("asked {asked:?}, sent {messages:?}, taps {taps:?}"),
+            )
+        }),
     ]
 }
 
