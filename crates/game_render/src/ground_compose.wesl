@@ -32,7 +32,10 @@
 // when a large picture (the second surface, `tiles.y` repeats a metre) lies
 // over the rock, y how much its light and dark scale the colour, z how much
 // its tilt adds to the normal, w how many of the rock's repeats its hex
-// tiles are across. wall_wet: x how wet the whole rock is, y how much more
+// tiles are across. hex: each layer's hexagons, in repeats of its picture
+// (0 samples it plainly). hex_look: x how far each hexagon may turn, as a
+// share of a full turn, y how sharply the higher picture wins where
+// hexagons meet. wall_wet: x how wet the whole rock is, y how much more
 // the streaks where rain runs down are, z how much moss grows on its ledges,
 // w which surface the moss is (its picture `tiles.z` repeats a metre).
 struct GroundParams {
@@ -49,6 +52,8 @@ struct GroundParams {
     wall: vec4<f32>,
     wall_macro: vec4<f32>,
     wall_wet: vec4<f32>,
+    hex: vec4<f32>,
+    hex_look: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(52) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(53) var ground_sampler: sampler;
@@ -165,7 +170,7 @@ fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f
     for (var i = 0u; i < count; i++) {
         if ground.colours[i].w < 0.5 && w[i] > 0.004 {
             let t = ground.tiles[i];
-            height[i] = textureSampleGrad(ground_surfaces, ground_surface_sampler, game * t, i, across * t, along * t).a;
+            height[i] = ground_layer_texel(game * t, i, across * t, along * t, false).colour.a;
             stand[i] = min(w[i], 1.0) + height[i] * ground.blend.x;
             highest = max(highest, stand[i]);
         }
@@ -178,5 +183,76 @@ fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f
         total += share;
     }
     return sum / max(total, 1.0e-5);
+}
+// A surface layer's colour (with its height in alpha) and its pbr texels.
+struct GroundTexel {
+    colour: vec4<f32>,
+    pbr: vec4<f32>,
+}
+// Surface layer `layer` at `uv` (in repeats of its picture) with footprint
+// `ddx` by `ddy`, plainly or hex tiled (`ground.hex`), and its pbr texel
+// too when `with_pbr`.
+fn ground_layer_texel(uv: vec2<f32>, layer: u32, ddx: vec2<f32>, ddy: vec2<f32>, with_pbr: bool) -> GroundTexel {
+    let hex = ground.hex[layer];
+    if hex <= 0.0 {
+        var out = GroundTexel(textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, ddx, ddy), vec4<f32>(0.5, 0.5, 0.88, 1.0));
+        if with_pbr {
+            out.pbr = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, layer, ddx, ddy);
+        }
+        return out;
+    }
+    return ground_hex(uv, ddx, ddy, layer, hex, ground.hex_look.x, max(ground.hex_look.y, 1.0), with_pbr);
+}
+// Picture `layer` at `uv` with hex tiling (Mikkelsen, "Practical Real-Time
+// Hex-Tiling", JCGT 2022), as the rock walls have it (`wall_hex`): the
+// picture is cut into hexagons `hex` repeats apart, each shifted and turned
+// by its own random amount (up to `turn` of a full turn). Where hexagons
+// meet, the picture standing higher wins, sharply as `contrast` is high. The
+// normal map's tilt is turned back with its hexagon.
+fn ground_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: u32, hex: f32, turn: f32, contrast: f32, with_pbr: bool) -> GroundTexel {
+    let k = 1.0 / max(hex, 0.05);
+    let g = uv * k;
+    let skewed = vec2<f32>(g.x, -0.57735027 * g.x + 1.15470054 * g.y);
+    let base = floor(skewed);
+    var f = vec3<f32>(fract(skewed), 0.0);
+    f.z = 1.0 - f.x - f.y;
+    let s = step(0.0, -f.z);
+    let s2 = 2.0 * s - 1.0;
+    let bary = vec3<f32>(-f.z * s2, s - f.y * s2, s - f.x * s2);
+    let verts = array<vec2<f32>, 3>(base + vec2<f32>(s, s), base + vec2<f32>(s, 1.0 - s), base + vec2<f32>(1.0 - s, s));
+    var colours: array<vec4<f32>, 3>;
+    var pbrs: array<vec4<f32>, 3>;
+    var heights = vec3<f32>(0.0);
+    for (var i = 0; i < 3; i++) {
+        let v = verts[i];
+        let centre = vec2<f32>(v.x, 0.5 * v.x + 0.8660254 * v.y) / k;
+        var angle = abs(v.x * v.y) + abs(v.x + v.y) + 3.14159265;
+        angle = angle - 6.2831853 * floor(angle / 6.2831853);
+        if angle > 3.14159265 {
+            angle -= 6.2831853;
+        }
+        angle *= turn;
+        let cs = cos(angle);
+        let sn = sin(angle);
+        let shift = fract(sin(vec2<f32>(dot(v, vec2<f32>(127.1, 311.7)), dot(v, vec2<f32>(269.5, 183.3)))) * 43758.5453);
+        let q = uv - centre;
+        let st = vec2<f32>(q.x * cs + q.y * sn, -q.x * sn + q.y * cs) + centre + shift;
+        let dx1 = vec2<f32>(ddx.x * cs + ddx.y * sn, -ddx.x * sn + ddx.y * cs);
+        let dy1 = vec2<f32>(ddy.x * cs + ddy.y * sn, -ddy.x * sn + ddy.y * cs);
+        colours[i] = textureSampleGrad(ground_surfaces, ground_surface_sampler, st, layer, dx1, dy1);
+        pbrs[i] = vec4<f32>(0.5, 0.5, 0.88, 1.0);
+        if with_pbr {
+            var p = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, st, layer, dx1, dy1);
+            let n = p.rg * 2.0 - 1.0;
+            pbrs[i] = vec4<f32>(vec2<f32>(cs * n.x - sn * n.y, sn * n.x + cs * n.y) * 0.5 + 0.5, p.ba);
+        }
+        heights[i] = colours[i].a;
+    }
+    var w = bary * mix(vec3<f32>(1.0), heights, 0.9 * min(contrast / 7.0, 1.0));
+    w = pow(max(w, vec3<f32>(0.0)), vec3<f32>(contrast));
+    w /= max(w.x + w.y + w.z, 1.0e-6);
+    return GroundTexel(
+        colours[0] * w.x + colours[1] * w.y + colours[2] * w.z,
+        pbrs[0] * w.x + pbrs[1] * w.y + pbrs[2] * w.z);
 }
 }

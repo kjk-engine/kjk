@@ -8,7 +8,7 @@ import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import kjk::odyssey_bindings::{LUMA};
 import kjk::odyssey_helpers::{safe_normalize};
 @if(GROUND_LAYERS) import kjk::ground_compose::{
-    CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece,
+    CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece, ground_layer_texel,
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
     ground_surfaces_pbr, ground_weights
 };
@@ -105,8 +105,9 @@ fn ground_surface_at(
     for (var i = 0u; i < count; i++) {
         if ground.colours[i].w < 0.5 && w[i] > 0.004 {
             let t = ground.tiles[i];
-            let texel = textureSampleGrad(ground_surfaces, ground_surface_sampler, game * t, i, across * t, along * t);
-            pbr[i] = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, game * t, i, across * t, along * t);
+            let both = ground_layer_texel(game * t, i, across * t, along * t, true);
+            let texel = both.colour;
+            pbr[i] = both.pbr;
             colour[i] = texel.rgb;
             stand[i] = min(w[i], 1.0) + texel.a * ground.blend.x;
             highest = max(highest, stand[i]);

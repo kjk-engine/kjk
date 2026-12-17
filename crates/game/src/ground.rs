@@ -40,6 +40,12 @@
 //! pbr = "402dxn/track_pbr.png"
 //! # The metres one repeat of the picture covers.
 //! tile_m = 2.5
+//! # Optional: hex tiling, so the repeats do not line up, with hexagons this
+//! # many repeats of the picture across. The file's `hex_turn` (default 1)
+//! # says how far each hexagon may turn, as a share of a full turn, and
+//! # `hex_contrast` (default 4) how sharply the higher picture wins where
+//! # hexagons meet.
+//! hex = 0.5
 //! ```
 //!
 //! Where the surfaces meet, the one standing higher wins: each surface's
@@ -180,6 +186,18 @@ struct FileToml {
     variation: f32,
     #[serde(default = "default_wet_hollows")]
     wet_hollows: f32,
+    #[serde(default = "default_hex_turn")]
+    hex_turn: f32,
+    #[serde(default = "default_hex_contrast")]
+    hex_contrast: f32,
+}
+
+fn default_hex_turn() -> f32 {
+    1.0
+}
+
+fn default_hex_contrast() -> f32 {
+    4.0
 }
 
 fn default_shadow() -> f32 {
@@ -234,6 +252,7 @@ struct LayerToml {
     height_m: Option<f32>,
     #[serde(default = "default_tile")]
     tile_m: f32,
+    hex: Option<f32>,
 }
 
 /// How a layer draws: blended with the others by height, or on top of them.
@@ -274,6 +293,10 @@ pub struct Layer {
     pub height_m: f32,
     /// The metres one repeat of the picture covers.
     pub tile_m: f32,
+    /// A surface's hexagons, in repeats of its picture, so its repeats do
+    /// not line up (`ground_hex` in `ground_compose.wesl`); none samples it
+    /// plainly.
+    pub hex: Option<f32>,
 }
 
 /// An area's ground file.
@@ -303,6 +326,11 @@ pub struct Ground {
     pub variation: f32,
     /// How wet and glossy the relief's hollows are, from 0 to 1.
     pub wet_hollows: f32,
+    /// How far each hexagon of a hex tiled layer may turn, as a share of a
+    /// full turn, and how sharply the higher picture wins where hexagons
+    /// meet.
+    pub hex_turn: f32,
+    pub hex_contrast: f32,
 }
 
 /// The ground file of area `area` under the mod folder `root`.
@@ -358,6 +386,7 @@ impl Ground {
                     roughness: l.roughness.unwrap_or(0.6).clamp(0.05, 1.0),
                     height_m: l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
                     tile_m: l.tile_m,
+                    hex: l.hex.filter(|h| *h > 0.0).map(|h| h.clamp(0.1, 4.0)),
                     when: Expr::parse(&l.when, &names)
                         .map_err(|why| format!("layer `{}`: {why}", l.name))?,
                     name: l.name,
@@ -385,6 +414,8 @@ impl Ground {
             cavity: parsed.cavity.clamp(0.0, 1.0),
             variation: parsed.variation.clamp(0.0, 0.5),
             wet_hollows: parsed.wet_hollows.clamp(0.0, 1.0),
+            hex_turn: parsed.hex_turn.clamp(0.0, 1.0),
+            hex_contrast: parsed.hex_contrast.clamp(1.0, 12.0),
         })
     }
 
@@ -994,7 +1025,11 @@ impl AreaGround {
                 params.shade[i] = Vec4::new(a, b, 1.0, 0.0);
             }
             params.tiles[i] = 1.0 / layer.tile_m;
+            if layer.kind == Kind::Surface {
+                params.hex[i] = layer.hex.unwrap_or(0.0);
+            }
         }
+        params.hex_look = Vec4::new(self.ground.hex_turn, self.ground.hex_contrast, 0.0, 0.0);
         params
     }
 }
@@ -1049,6 +1084,13 @@ pub struct GroundParams {
     /// ledges, w which surface the moss is (`tiles.z` its repeats a metre).
     /// All 0 on floors.
     pub wall_wet: Vec4,
+    /// Each layer's hexagons, in repeats of its picture (`Layer::hex`), 0
+    /// for a picture sampled plainly.
+    pub hex: Vec4,
+    /// x how far each hexagon may turn, as a share of a full turn
+    /// (`Ground::hex_turn`), y how sharply the higher picture wins where
+    /// hexagons meet (`Ground::hex_contrast`).
+    pub hex_look: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).
