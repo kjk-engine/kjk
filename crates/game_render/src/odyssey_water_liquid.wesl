@@ -19,7 +19,7 @@ import kjk::odyssey_helpers::{safe_normalize, view_distance};
 import kjk::odyssey_light_list::mesh_room;
 import kjk::odyssey_shadows::no_casters;
 import kjk::odyssey_water_body::{water_light, water_sky};
-@if(TRANSPARENT_SURFACE && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE) import kjk::odyssey_water_reflect::{water_mirror, water_mirror_on};
+@if(TRANSPARENT_SURFACE && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_reflect::{water_mirror, water_mirror_on};
 import kjk::odyssey_water_field::{
     WaterBody, WaterLiquid, water_body, water_clock, water_field_on, water_liquid_of, water_point,
 };
@@ -621,7 +621,7 @@ fn water_liquid(
     // and no film or debris floats on it.
     liquid_mirror = vec4<f32>(n, select(0.0, 1.0, eff_rough < 0.3 && max(film_mask, debris_mask) < 0.5));
 }
-@if(TRANSPARENT_SURFACE && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE) {
+@if(TRANSPARENT_SURFACE && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) {
     // A see-through liquid mirrors what the screen holds along its
     // reflected ray (`odyssey_water_reflect.wesl`). A rough liquid blurs it,
     // so it mirrors the screen less and keeps more of its sky.
