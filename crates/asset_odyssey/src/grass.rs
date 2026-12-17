@@ -156,31 +156,67 @@ pub fn walk_faces(model: &Model) -> Vec<(u32, [[f32; 3]; 3])> {
         .collect()
 }
 
-/// The triangles of the room's drawn meshes whose texture is water (its
-/// name holds "water", "watr" or "wtr"), in the model's space. Dxun's
-/// walkmeshes mark no water; its pools and streams are only drawn.
-pub fn water_faces(model: &Model) -> Vec<[[f32; 3]; 3]> {
-    fn walk(node: &Node, parent: &Placement, out: &mut Vec<[[f32; 3]; 3]>) {
+/// A mesh stands steep enough to be a fall when the mean upward part of
+/// its faces' normals, weighted by their area, is below this
+/// (`kjk_game::falls` takes the same).
+const FALL_UP: f32 = 0.6;
+
+/// The triangles of the room's drawn meshes that are water, in the model's
+/// space. Dxun's walkmeshes mark no water; its pools and streams are only
+/// drawn. `is_water` decides from a mesh's texture (in lower case) and from
+/// whether the mesh has a fall's shape: it stands steep, and its texture
+/// scrolls along V.
+pub fn water_faces(
+    model: &Model,
+    is_water: &(dyn Fn(&str, bool) -> bool + Sync),
+) -> Vec<[[f32; 3]; 3]> {
+    fn walk(
+        node: &Node,
+        parent: &Placement,
+        is_water: &(dyn Fn(&str, bool) -> bool + Sync),
+        out: &mut Vec<[[f32; 3]; 3]>,
+    ) {
         let here = parent.child(node);
         if let Some(mesh) = &node.mesh
             && mesh.aabb.is_none()
-            && ["water", "watr", "wtr"]
-                .iter()
-                .any(|word| mesh.textures[0].to_lowercase().contains(word))
         {
-            for face in &mesh.faces {
-                let corner = |i: usize| mesh.positions.get(usize::from(face.vertices[i])).copied();
-                if let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) {
-                    out.push([here.point(a), here.point(b), here.point(c)]);
-                }
+            let faces: Vec<[[f32; 3]; 3]> = mesh
+                .faces
+                .iter()
+                .filter_map(|face| {
+                    let corner =
+                        |i: usize| mesh.positions.get(usize::from(face.vertices[i])).copied();
+                    let (a, b, c) = (corner(0)?, corner(1)?, corner(2)?);
+                    Some([here.point(a), here.point(b), here.point(c)])
+                })
+                .collect();
+            let (mut up, mut all) = (0.0f32, 0.0f32);
+            for [a, b, c] in &faces {
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let n = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                up += n[2].abs();
+                all += (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            }
+            let steep = all > 0.0 && up / all < FALL_UP;
+            let falls = steep
+                && mesh
+                    .animate_uv
+                    .is_some_and(|[u, v, ..]| v != 0.0 && v.abs() > 2.0 * u.abs());
+            if is_water(&mesh.textures[0].to_lowercase(), falls) {
+                out.extend(faces);
             }
         }
         for child in &node.children {
-            walk(child, &here, out);
+            walk(child, &here, is_water, out);
         }
     }
     let mut out = Vec::new();
-    walk(&model.root, &Placement::IDENTITY, &mut out);
+    walk(&model.root, &Placement::IDENTITY, is_water, &mut out);
     out
 }
 

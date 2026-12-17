@@ -232,15 +232,21 @@ fn is_painted_sea_name(name: &str) -> bool {
             .is_some_and(|tail| tail.is_empty() || tail.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// An opaque sea by its TXI alone: `wateralpha` of 1 or more, with a bump
+/// map and an env map, as Lehon's `lun_water01..03` and Manaan's `lma_ocean`.
+pub fn is_opaque_water_by_fields(diffuse: Option<&TextureFacts>) -> bool {
+    diffuse.is_some_and(|facts| {
+        facts.water_alpha.is_some_and(|alpha| alpha >= 1.0)
+            && facts.envmap.is_some()
+            && facts.bumpmap.is_some()
+    })
+}
+
 /// Opaque ocean/water surfaces (`wateralpha >= 1.0` with bump + envmap, e.g.
 /// Lehon `lun_water01..03`, Manaan `lma_ocean`, or painted ocean meshes like
 /// `lun_sea01` / `lma_ocean2` that sit above or replace them).
 pub fn is_opaque_water(texture: Option<&str>, diffuse: Option<&TextureFacts>) -> bool {
-    if diffuse.is_some_and(|facts| {
-        facts.water_alpha.is_some_and(|alpha| alpha >= 1.0)
-            && facts.envmap.is_some()
-            && facts.bumpmap.is_some()
-    }) {
+    if is_opaque_water_by_fields(diffuse) {
         return true;
     }
     texture.is_some_and(is_painted_sea_name)
