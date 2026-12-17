@@ -1008,26 +1008,46 @@ pub struct WallBound {
 
 /// What a fall's sheet and the water its falls land in bind
 /// (`OdysseyMaterial::fall`, `fall_feet`): the area's falls
-/// (`water_falls::FALL_LIST`), read by `odyssey_water_fall.wesl`.
+/// (`water_falls::FALL_LIST`) and optional simulated waterfall surface
+/// textures (`FALL_CLUMPS`, `FALL_MICRO`), read by `odyssey_water_fall.wesl`.
 #[derive(AsBindGroup)]
 pub struct FallBound {
     #[storage(63, read_only)]
     falls: Handle<ShaderBuffer>,
+    #[texture(64)]
+    fall_clumps: Handle<Image>,
+    #[texture(65)]
+    fall_micro: Handle<Image>,
 }
 
-/// `FallBound`'s binding, read by the fragment stage and by the vertices
-/// of a fall's sheet and of the water round its foot (`fall_body.wesl`).
-fn fall_entries() -> [BindGroupLayoutEntry; 1] {
-    [BindGroupLayoutEntry {
-        binding: 63,
-        visibility: ShaderStages::VERTEX_FRAGMENT,
-        ty: BindingType::Buffer {
-            ty: BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
+/// `FallBound`'s bindings: the fall list is read by the vertex and fragment
+/// stages (`fall_body.wesl` and `odyssey_water_fall.wesl`), and the surface
+/// textures are read by the fragment stage.
+fn fall_entries() -> [BindGroupLayoutEntry; 3] {
+    let tex2d = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
         },
         count: None,
-    }]
+    };
+    [
+        BindGroupLayoutEntry {
+            binding: 63,
+            visibility: ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        tex2d(64),
+        tex2d(65),
+    ]
 }
 
 /// How an area's weather draws on a material (`odyssey_bindings.wesl`'s
@@ -1434,6 +1454,8 @@ impl OdysseyMaterial {
     fn fall_bound(&self) -> Option<FallBound> {
         (self.fall != 0 || self.fall_feet).then_some(FallBound {
             falls: crate::water_falls::FALL_LIST,
+            fall_clumps: crate::water_falls::FALL_CLUMPS,
+            fall_micro: crate::water_falls::FALL_MICRO,
         })
     }
 

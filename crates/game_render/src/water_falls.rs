@@ -18,8 +18,10 @@
 //!
 //! Positions are in Bevy space (Y up), in metres.
 
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::render_resource::ShaderType;
+use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
 
 pub use kjk_game::falls::{Fall, Falls, Layer, MAX_FALLS, WetZone, find};
@@ -505,6 +507,10 @@ pub struct AreaFalls {
     pub look: FallLook,
     /// The original emitters the falls' mist replaces.
     pub replaced: Vec<Replaced>,
+    /// Optional seamless tiling waterfall clump texture (`water/fall_clumps.png`).
+    pub clumps_image: Option<Image>,
+    /// Optional seamless tiling waterfall micro-detail texture (`water/fall_micro.png`).
+    pub micro_image: Option<Image>,
 }
 
 /// An original emitter the falls' mist replaces, and what the falls draw
@@ -655,10 +661,15 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
                 .collect::<Vec<_>>()
         );
     }
+    let mod_dirs: Vec<_> = scene.area_data.mod_dirs().collect();
+    let clumps_image = load_fall_texture(mod_dirs.iter().copied(), "fall_clumps.png");
+    let micro_image = load_fall_texture(mod_dirs.iter().copied(), "fall_micro.png");
     (!falls.is_empty()).then_some(AreaFalls {
         falls,
         look: map.look,
         replaced,
+        clumps_image,
+        micro_image,
     })
 }
 
@@ -666,6 +677,126 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
 /// (`odyssey_water_fall.wesl`'s `FallList`).
 pub const FALL_LIST: Handle<ShaderBuffer> =
     bevy::asset::uuid_handle!("b4a7e1d2-6c39-4f85-9a0e-2d71c8f3e594");
+
+/// Seamless tiling waterfall clump density, head, relief and grain map
+/// (`water/fall_clumps.png` from the latest mod that provides it).
+pub const FALL_CLUMPS: Handle<Image> =
+    bevy::asset::uuid_handle!("c7e2a419-8b3d-4f12-9a6e-5d81b4c2e701");
+
+/// Seamless tiling waterfall lacy foam, micro-spray and normal map
+/// (`water/fall_micro.png` from the latest mod that provides it).
+pub const FALL_MICRO: Handle<Image> =
+    bevy::asset::uuid_handle!("d9f3b528-1c4e-4a23-8b7f-6e92c5d3f802");
+
+fn fall_texture_sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_w: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    })
+}
+
+fn fallback_fall_image(rgba: [u8; 4]) -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(rgba.to_vec());
+    image.sampler = fall_texture_sampler();
+    image
+}
+
+/// Loads `water/<filename>` from the latest mod in `mods` that provides it and
+/// builds a full box-filtered mip chain for alias-free sampling at any distance.
+fn load_fall_texture<'a>(
+    mods: impl DoubleEndedIterator<Item = &'a std::path::Path>,
+    filename: &str,
+) -> Option<Image> {
+    let path = mods
+        .rev()
+        .map(|root| root.join("water").join(filename))
+        .find(|p| p.is_file())?;
+    let dyn_img = match image::open(&path) {
+        Ok(img) => img,
+        Err(why) => {
+            warn!("water falls: {} failed to load: {why}", path.display());
+            return None;
+        }
+    };
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut mips = Vec::new();
+    let mut cur_w = w as usize;
+    let mut cur_h = h as usize;
+    let mut cur = rgba.into_raw();
+    let mut mip_count = 1u32;
+    mips.extend_from_slice(&cur);
+    while cur_w > 1 || cur_h > 1 {
+        let next_w = (cur_w / 2).max(1);
+        let next_h = (cur_h / 2).max(1);
+        let mut next = vec![0u8; next_w * next_h * 4];
+        for y in 0..next_h {
+            let sy0 = (y * 2) % cur_h;
+            let sy1 = (y * 2 + 1) % cur_h;
+            for x in 0..next_w {
+                let sx0 = (x * 2) % cur_w;
+                let sx1 = (x * 2 + 1) % cur_w;
+                let i00 = (sy0 * cur_w + sx0) * 4;
+                let i10 = (sy0 * cur_w + sx1) * 4;
+                let i01 = (sy1 * cur_w + sx0) * 4;
+                let i11 = (sy1 * cur_w + sx1) * 4;
+                let dst = (y * next_w + x) * 4;
+                for c in 0..4 {
+                    let sum = cur[i00 + c] as u32
+                        + cur[i10 + c] as u32
+                        + cur[i01 + c] as u32
+                        + cur[i11 + c] as u32;
+                    next[dst + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        mips.extend_from_slice(&next);
+        cur = next;
+        cur_w = next_w;
+        cur_h = next_h;
+        mip_count += 1;
+    }
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(mips);
+    image.texture_descriptor.mip_level_count = mip_count;
+    image.sampler = fall_texture_sampler();
+    info!(
+        "water falls: loaded {} ({}x{}, {} mips)",
+        path.display(),
+        w,
+        h,
+        mip_count
+    );
+    Some(image)
+}
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 struct GpuFall {
@@ -722,6 +853,7 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
     };
     let look = &area.look;
     list.counts.x = area.falls.falls.len().min(MAX_FALLS) as u32;
+    list.counts.y = u32::from(area.clumps_image.is_some() && area.micro_image.is_some());
     list.sheet = Vec4::new(
         look.streaks,
         look.streak_width_m,
@@ -824,6 +956,33 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             own_light: look.mist_own_light,
             streak_s: 0.0,
         });
+        // Billowing side-bank mist clouds where wide falls churn against the
+        // canyon corners (e.g. Dantooine Grove's foot mist clouds).
+        if look.mist_opacity >= 0.06 && look.mist_per_m > 0.0 {
+            for side in [-1.0f32, 1.0] {
+                let bank = at + fall.across * (side * fall.half_width * 0.86) + fall.out * 0.9 + Vec3::Y * 0.5;
+                out.push(Emitter {
+                    kind: Kind::Mist,
+                    from: bank - fall.across * (side * 1.3),
+                    to: bank + fall.across * (side * 0.35),
+                    radius: 1.6,
+                    count: (look.mist_per_m * 3.8).round().max(1.0) as u32,
+                    life_s: look.mist_life_s * 0.9,
+                    velocity: fall.out * 0.75 + fall.across * (side * 0.25) + Vec3::Y * (look.mist_rise * 1.2),
+                    spread: Vec3::new(0.45, 0.22, 0.45),
+                    gravity: 0.0,
+                    drag: 0.28,
+                    wind: 0.6,
+                    size_m: [look.mist_size_m[0] * 1.15, look.mist_size_m[1] * 1.15],
+                    opacity: look.mist_opacity * 1.15,
+                    fade: [0.18, 0.45],
+                    colour: look.mist_colour,
+                    forward: 0.55,
+                    own_light: look.mist_own_light,
+                    streak_s: 0.0,
+                });
+            }
+        }
         if look.haze_per_m > 0.0 {
             let [near, far] = look.haze_out_m;
             let middle = at + fall.out * ((near + far) * 0.5) + Vec3::Y * 1.5;
@@ -850,50 +1009,52 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
         }
         let on_rock = fall.pool_y.is_none();
         let (share, size, speed, spread) = if on_rock {
-            (look.spray_on_rock.max(0.0), 0.5, 0.6, 1.5)
+            (look.spray_on_rock.max(0.0), 0.7, 0.75, 1.35)
         } else {
             (1.0, 1.0, 1.0, 1.0)
         };
         let spray_speed = look.spray_speed * speed;
+        let impact = at + fall.out * 0.35;
         out.push(Emitter {
             kind: Kind::Spray,
-            from: at - half,
-            to: at + half,
-            radius: 0.5,
+            from: impact - half + Vec3::Y * 0.15,
+            to: impact + half + Vec3::Y * 0.15,
+            radius: 0.7,
             count: (look.spray_per_m * width * share).round() as u32,
             life_s: look.spray_life_s,
-            velocity: fall.out * (spray_speed * 0.6) + Vec3::Y * (spray_speed * 0.7),
-            spread: Vec3::splat(spray_speed * 0.45 * spread),
+            velocity: fall.out * (spray_speed * 0.65) + Vec3::Y * (spray_speed * 0.8),
+            spread: Vec3::splat(spray_speed * 0.5 * spread),
             gravity: 9.8,
-            drag: 0.9,
+            drag: 0.85,
             wind: 0.3,
             size_m: [look.spray_size_m * size, look.spray_size_m * size * 0.7],
             opacity: look.spray_opacity,
-            fade: [0.05, 0.6],
-            colour: look.mist_colour * 1.2,
+            fade: [0.04, 0.55],
+            colour: look.churn_colour * 1.15,
             forward: 0.8,
             own_light: look.mist_own_light,
             streak_s: 0.0,
         });
         if look.churn_per_m > 0.0 {
+            let churn_share = if on_rock { 0.85 } else { 1.0 };
+            let churn_speed = look.churn_speed * if on_rock { 0.82 } else { 1.0 };
             out.push(Emitter {
                 kind: Kind::Churn,
-                from: at - half + Vec3::Y * 0.1,
-                to: at + half + Vec3::Y * 0.1,
-                radius: 0.6,
-                count: (look.churn_per_m * width * share).round() as u32,
+                from: impact - half + Vec3::Y * 0.05,
+                to: impact + half + Vec3::Y * 0.05,
+                radius: 0.9,
+                count: (look.churn_per_m * width * churn_share).round() as u32,
                 life_s: look.churn_life_s,
-                velocity: fall.out * (look.churn_speed * 0.35 * speed)
-                    + Vec3::Y * (look.churn_speed * speed),
-                spread: Vec3::new(1.0, 0.8, 1.0) * (look.churn_speed * 0.4 * spread),
+                velocity: fall.out * (churn_speed * 0.55) + Vec3::Y * (churn_speed * 0.9),
+                spread: Vec3::new(1.0, 0.55, 1.0) * (churn_speed * 0.52 * spread),
                 gravity: look.churn_gravity,
-                drag: 1.0,
-                wind: 0.1,
-                size_m: look.churn_size_m.map(|m| m * size.max(0.7)),
+                drag: 0.85,
+                wind: 0.2,
+                size_m: look.churn_size_m.map(|m| m * size.max(0.8)),
                 opacity: look.churn_opacity,
-                fade: [0.04, 0.8],
+                fade: [0.06, 0.45],
                 colour: look.churn_colour,
-                forward: 0.3,
+                forward: 0.55,
                 own_light: look.churn_own_light,
                 streak_s: look.churn_softness,
             });
@@ -1060,34 +1221,65 @@ fn peeling(fall: &Fall, look: &FallLook) -> Vec<kjk_game::gpu_particles::Emitter
             own_light: look.churn_own_light,
             streak_s: look.peel_streak_s,
         };
-    let half = fall.across * (fall.half_width * 0.95);
+    let half = fall.across * (fall.half_width * 0.76);
     let mut out = vec![streak(
         fall.top - half,
         fall.top + half,
         look.peel_per_m * width,
         fall.out * look.peel_out + Vec3::Y * -(v0 * 0.3),
-        Vec3::new(0.35, 0.2, 0.35) * look.peel_out,
+        Vec3::new(0.25, 0.2, 0.25) * look.peel_out,
         fall_s * 1.05,
     )];
-    // Off the sides, from a fifth of the way down to two thirds.
-    // The sheet's middle at a share of its height, carried out by its arc.
+    // Fine sparkling droplets peeling off the outer breaking water ropes along
+    // both sides, curving gently outward and falling under gravity.
     let reach = landing_out(fall, look);
     let middle_at = |share: f32| {
         fall.top + (fall.landing() - fall.top) * share + fall.out * (reach * share.sqrt())
     };
     let speed_mid = (v0 * v0 + 2.0 * g * height * 0.45).sqrt();
     for side in [-1.0f32, 1.0] {
-        let edge = fall.across * (side * fall.half_width * 0.97);
+        let edge = fall.across * (side * fall.half_width * 0.74);
         out.push(streak(
-            middle_at(0.2) + edge,
-            middle_at(0.67) + edge,
-            look.peel_per_m * height * 0.25,
+            middle_at(0.18) + edge,
+            middle_at(0.76) + edge,
+            look.peel_per_m * height * 0.34,
             Vec3::Y * -speed_mid
-                + fall.across * (side * look.peel_out)
-                + fall.out * (look.peel_out * 0.4),
-            Vec3::new(0.3, 0.6, 0.3) * look.peel_out,
-            (fall_s * 0.45).max(0.3),
+                + fall.across * (side * look.peel_out * 0.20)
+                + fall.out * (look.peel_out * 0.45),
+            Vec3::new(0.24, 0.55, 0.24) * look.peel_out,
+            (fall_s * 0.34).max(0.26),
         ));
+    }
+    // Breaking droplets and fine spray bursts detaching from the front face
+    // across the lower half as falling water fronts shatter near the foot.
+    let speed_low = (v0 * v0 + 2.0 * g * height * 0.62).sqrt();
+    for (share_y, count_k, life_k, streak_k) in [
+        (0.48f32, 1.1f32, 0.52f32, 0.85f32),
+        (0.70, 1.45, 0.34, 0.72),
+        (0.84, 1.65, 0.24, 0.58),
+    ] {
+        let row_mid = middle_at(share_y) + fall.out * (look.body_depth_m[1] * 0.42 * share_y);
+        let row_half = fall.across * (fall.half_width * 0.76);
+        out.push(Emitter {
+            kind: Kind::Spray,
+            from: row_mid - row_half,
+            to: row_mid + row_half,
+            radius: 0.45,
+            count: (look.peel_per_m * width * count_k).round().max(1.0) as u32,
+            life_s: (fall_s * life_k).max(0.22),
+            velocity: Vec3::Y * -(speed_low * 0.85) + fall.out * (look.peel_out * 1.18),
+            spread: Vec3::new(0.95, 1.4, 0.95) * look.peel_out,
+            gravity: g * 1.35,
+            drag: 0.25,
+            wind: 0.22,
+            size_m: [look.peel_size_m * 1.25, look.peel_size_m * 0.75],
+            opacity: (look.peel_opacity * 1.05).min(0.85),
+            fade: [0.12, 0.65],
+            colour: look.churn_colour * 1.15,
+            forward: 0.7,
+            own_light: look.churn_own_light,
+            streak_s: look.peel_streak_s * streak_k,
+        });
     }
     out
 }
@@ -1112,6 +1304,7 @@ fn follow_scene(
     scene: Option<Res<kjk_game::scene::SceneContent>>,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut images: ResMut<Assets<Image>>,
     mut emitters_now: ResMut<kjk_game::gpu_particles::Emitters>,
     mut added: ResMut<crate::weather_air::AddedPockets>,
     mut replaced_now: ResMut<ReplacedEmitters>,
@@ -1123,6 +1316,14 @@ fn follow_scene(
         .filter(|_| enhanced);
     if let Some(mut buffer) = buffers.get_mut(&FALL_LIST) {
         kjk_game::shader_data::set(&mut buffer, &gpu_list(area));
+    }
+    if let Some(area) = area {
+        if let Some(img) = &area.clumps_image {
+            let _ = images.insert(&FALL_CLUMPS, img.clone());
+        }
+        if let Some(img) = &area.micro_image {
+            let _ = images.insert(&FALL_MICRO, img.clone());
+        }
     }
     if let (Some(area), Some(scene)) = (area, scene.as_deref()) {
         info!(
@@ -1169,6 +1370,11 @@ impl Plugin for WaterFallsPlugin {
                 &FALL_LIST,
                 kjk_game::shader_data::buffer_of(&gpu_list(None)),
             );
+        {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            let _ = images.insert(&FALL_CLUMPS, fallback_fall_image([140, 80, 128, 128]));
+            let _ = images.insert(&FALL_MICRO, fallback_fall_image([128, 96, 128, 128]));
+        }
         app.init_resource::<kjk_game::gpu_particles::Emitters>()
             .init_resource::<crate::weather_air::AddedPockets>()
             .init_resource::<ReplacedEmitters>()

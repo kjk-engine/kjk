@@ -202,7 +202,33 @@ fn vertex(vertex: Vertex) -> Out {
     var world = at;
     var shade = 1.0;
     let kind = emitter.to_kind.w;
-    if kind > 0.5 * SPRAY && kind < 1.5 {
+    if kind > 1.5 {
+        // A bursting water splash plume: aligned along its ballistic flight
+        // arc and stretched gently by speed so it reads as erupting liquid
+        // spray rather than a round cotton puff.
+        let v = velocity_at(v0, age, drag, gravity, wind);
+        let speed = length(v);
+        var axis = select(vec3<f32>(0.0, 1.0, 0.0), v / speed, speed > 0.25);
+        // Project velocity onto the camera plane so plumes flying toward the
+        // lens stay well-formed.
+        var along = axis - to_eye * dot(axis, to_eye);
+        let proj = length(along);
+        if proj < 0.15 {
+            along = normalize(cross(to_eye, normalize(cross(vec3<f32>(0.0, 1.0, 0.0), to_eye) + vec3<f32>(1e-4, 0.0, 0.0))));
+        } else {
+            along = along / proj;
+        }
+        let side = normalize(cross(along, to_eye));
+        let stretch = mix(1.05, 1.75, saturate(speed * 0.22) * saturate(proj * 1.4));
+        let w = size * mix(0.85, 1.15, share);
+        let h = size * stretch;
+        world = at + side * (corner.x * 0.5 * w) + along * (corner.y * 0.5 * h);
+        // Bright translucent spray: clean sky-lit top with gentle cool underside.
+        let lit_top = saturate(0.5 + (world.y - at.y) / max(h, 1e-3));
+        shade = mix(0.84, 1.14, lit_top);
+        opacity *= smoothstep(0.35 * size, 1.2 * size, distance);
+        out.depth = vec3<f32>(centre.w, size * 0.75, 0.0);
+    } else if kind > 0.5 * SPRAY {
         // A drop: stretched along the way it flies in the streak's time.
         let v = velocity_at(v0, age, drag, gravity, wind);
         let speed = length(v);
@@ -230,11 +256,8 @@ fn vertex(vertex: Vertex) -> Out {
         let s = sin(turn);
         let q = vec2<f32>(c * corner.x - s * corner.y, s * corner.x + c * corner.y) * 0.5 * size;
         world = at + right * q.x + up * q.y;
-        // The sky lights a puff's top, and the puff shades its own underside.
-        // A billow of white water is a heap of foam, darker under its own
-        // weight.
         let lit_top = saturate(0.5 + (world.y - at.y) / max(size, 1e-3));
-        shade = select(mix(0.72, 1.12, lit_top), mix(0.55, 1.2, lit_top), kind > 1.5);
+        shade = mix(0.76, 1.12, lit_top);
         // A puff by the lens fades, so the camera never stands inside a wall of it.
         opacity *= smoothstep(0.3 * size, 1.2 * size, distance);
         out.depth = vec3<f32>(centre.w, size, 0.0);
@@ -308,28 +331,27 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     var shade = 1.0;
     let kind = emitter.to_kind.w;
     if kind > 1.5 {
-        // A billow of white water: a lumpy edge, crisp to a few hundredths
-        // of its size, broken at three scales so it reads as froth and not
-        // as one rounded cloud. As it ages its edge and holes in it eat
-        // inward, so it breaks apart into bits.
-        let r2 = dot(in.at.xy, in.at.xy);
-        let seed = vec2<f32>(in.at.w, in.at.w * 0.37);
-        let lumps = value_noise(in.at.xy * 2.1 + seed) * 0.5
-            + value_noise(in.at.xy * 4.7 + seed * 1.7) * 0.3
-            + value_noise(in.at.xy * 10.3 + seed * 2.9) * 0.2;
+        // A feathery, velocity-aligned bursting water splash plume: wispy
+        // liquid filaments fanned outward from the impact core, breaking into
+        // delicate spray mist and fine bright droplet speckles as it arcs.
+        let p = in.at.xy;
+        let r2 = dot(p, p);
+        let r = sqrt(r2);
         let age = in.at.z;
-        // A soft billow's edge spreads over more of it, so billows that
-        // overlap merge into one mass of white water.
-        let soft = saturate(emitter.extra.y);
-        let eaten = 0.15 + mix(0.6, 0.35, soft) * age * age;
-        let edge = 1.0 - r2 - (lumps - 0.5) * mix(1.3, 0.8, soft) - eaten;
-        let holes = value_noise(in.at.xy * 6.3 + seed * 3.1 + vec2<f32>(age * 1.7, 0.0));
-        shape = smoothstep(0.0, mix(0.05, 0.5, soft), edge)
-            * smoothstep(0.0, mix(0.06, 0.3, soft), holes - mix(0.05, 0.55, age) * (1.0 - 0.6 * soft));
-        // A heap of foam: brighter toward its top, darker under its own
-        // weight, with darker gaps between its bubbles.
-        let cells = value_noise(in.at.xy * 9.0 + seed * 2.3);
-        shade = mix(0.65, 1.08, saturate(0.5 + in.at.y * 0.55)) * mix(0.78, 1.05, smoothstep(0.25, 0.6, cells));
+        let seed = vec2<f32>(in.at.w, in.at.w * 0.41);
+        // Stretch noise along the flight direction (p.y) and fan slightly outward.
+        let spray_uv = vec2<f32>(p.x * 2.8, p.y * 1.45 - age * 0.9);
+        let wisps = value_noise(spray_uv * 1.9 + seed) * 0.52
+            + value_noise(spray_uv * 4.3 + seed * 1.7) * 0.30
+            + value_noise(spray_uv * 9.1 + seed * 2.6) * 0.18;
+        // Fine mist-droplet scatter around the bursting plume's outer fringe.
+        let droplets = smoothstep(0.60, 0.88, value_noise(p * 11.5 + seed * 3.1 - vec2<f32>(0.0, age * 1.4)));
+        let envelope = saturate(1.0 - r2);
+        let soft_env = envelope * envelope;
+        let burst = smoothstep(0.28 + age * 0.24, 0.78, wisps * (0.55 + 0.75 * envelope));
+        shape = saturate(soft_env * burst * 0.92 + envelope * droplets * (0.45 - 0.25 * age));
+        // Clean luminous froth shading without heavy dark undersides.
+        shade = mix(0.88, 1.12, saturate(0.5 + p.y * 0.45)) * mix(0.92, 1.10, wisps);
     } else if kind > 0.5 * SPRAY {
         let across = exp(-in.at.x * in.at.x * 2.5);
         let along = 1.0 - smoothstep(0.4, 1.0, abs(in.at.y));

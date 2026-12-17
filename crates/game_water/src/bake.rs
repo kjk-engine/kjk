@@ -907,11 +907,17 @@ impl Layers<'_> {
         let mut painted = vec![f32::INFINITY; cells];
         let mut paint_rgb = vec![Vec3::splat(-1.0); cells];
         for (tri, role, liquid, _, _) in self.water {
-            let Some(index) = self.bodies.iter().position(|b| {
-                b.role == *role
-                    && b.liquid.as_deref() == liquid.map(|i| self.liquid_names[i].as_str())
-                    && (b.height - tri.v[0].y).abs() < 0.08
-            }) else {
+            let tri_y = (tri.v[0].y + tri.v[1].y + tri.v[2].y) / 3.0;
+            let liq_name = liquid.map(|i| self.liquid_names[i].as_str());
+            let Some((index, _)) = self
+                .bodies
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.role == *role && b.liquid.as_deref() == liq_name)
+                .map(|(i, b)| (i, (b.height - tri_y).abs()))
+                .filter(|(_, dy)| *dy < 0.18)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            else {
                 continue;
             };
             let Some((x0, z0, x1, z1)) = grid.cover(&tri.v) else {
@@ -964,7 +970,22 @@ impl Layers<'_> {
                 }
                 continue;
             }
-            let foreign: Vec<bool> = own.iter().map(|o| !o).collect();
+            // A pool does not end where a same-level or higher pool of the same
+            // liquid overlaps it — it carries on underneath, where the shader
+            // smoothly fades it out under the higher pool's first 0.8 m. Only
+            // dry ground or a lower pool marks an exterior edge of this body,
+            // preventing a discontinuous jump from own_edge=0 to under=1 along
+            // the grid's cell staircase.
+            let foreign: Vec<bool> = body
+                .iter()
+                .map(|&c| {
+                    if c < 0 {
+                        return true;
+                    }
+                    let ob = &self.bodies[c as usize];
+                    !(ob.role == b.role && ob.liquid == b.liquid && ob.height >= b.height - 0.30)
+                })
+                .collect();
             let inside = distance(&foreign, n, grid.cell);
             for (cell, o) in own.iter().enumerate() {
                 if *o {
