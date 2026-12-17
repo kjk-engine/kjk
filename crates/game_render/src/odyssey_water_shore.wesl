@@ -25,7 +25,7 @@ import kjk::odyssey_water::{sample_cellular_foam};
 import kjk::odyssey_water_field::{
     water_body, water_clock, water_liquid_of, water_params, water_point, water_waves
 };
-import kjk::odyssey_water_body::{sea_colour, sea_surface, water_bed, water_body_at, water_light, water_sky, water_swell};
+import kjk::odyssey_water_body::{sea_colour, sea_surface, surf_clouds, water_bed, water_body_at, water_light, water_sky, water_swell};
 import kjk::odyssey_bindings::{base_sampler, base_texture};
 
 fn shore_hash(n: f32) -> f32 {
@@ -172,6 +172,12 @@ fn water_shore(
         let swell_up = 0.35 + 0.65 * exp(-max(age, 0.0) / (0.45 * period));
         let wash = band_in * swell_up * smoothstep(0.15, 0.6, cf.x * 0.7 + cf.z * 0.5) * 0.8;
         foam = max(foam, wash * water_params.shore_b.x);
+        // The surf's own foam clouds ride up the swash with the sheet.
+        // They thin out toward the swash's reach, so none is left lying
+        // alone on the sand.
+        let clouds = surf_clouds(xz, p, swell, 1.0 - 0.8 * r) * sheet_cover;
+        let wisps = smoothstep(0.2, 0.85, cf.x * 0.45 + cf.y * 0.45 + cf.z * 0.35);
+        foam = max(foam, clouds * (0.2 + 0.75 * wisps));
     }
 
     // What the strip does to the beach under it: k, how much of the sand

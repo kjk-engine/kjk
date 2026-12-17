@@ -382,6 +382,18 @@ pub struct Shore {
     /// in metres of depth per metre out: a gentle beach shelf is about
     /// 0.06, and an ocean at a wall drops at once (2 or more).
     pub shelf: f32,
+    /// How strong the surf's own foam clouds are, from 0 to 1: the white
+    /// masses each broken wave lays over the shallows and carries up the
+    /// swash, which the original drew with wave sprites. 0 draws none.
+    pub surf: f32,
+    /// How wide one of those foam clouds is, in metres.
+    pub surf_m: f32,
+    /// How plainly each crest of the swell shows as it travels in, from 0
+    /// to 1: a steeper front, a band of light along the crest, and a top
+    /// that whitens as it nears an object or steepens toward breaking, so
+    /// the eye can follow the wave that surges on an object or breaks on
+    /// the beach. 0 draws the swell as before.
+    pub swell_show: f32,
 }
 
 impl Default for Shore {
@@ -400,6 +412,9 @@ impl Default for Shore {
             spray: 0.5,
             deep_m: 12.0,
             shelf: 0.08,
+            surf: 0.0,
+            surf_m: 5.0,
+            swell_show: 0.0,
         }
     }
 }

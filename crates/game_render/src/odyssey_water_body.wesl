@@ -75,6 +75,12 @@ struct Swell {
     period: f32,
     // How high the wave is here, crest to trough.
     wave_m: f32,
+    // The number of the crest that last passed this point, which counts up
+    // by one each period.
+    crest: f32,
+    // How near the wave is to breaking, from 0 in deep water to 1 where it
+    // breaks.
+    steep: f32,
 }
 
 // The swell at `p`: crests that arrive from deep water by the field's
@@ -115,7 +121,7 @@ fn water_swell(xz: vec2<f32>, p: WaterPoint, depth: f32) -> Swell {
     let wet = smoothstep(-1.0, 1.0, p.edge);
     let raw_slope = -dh_ds * (p.slowness / period) * p.travel * wet;
     let slope = raw_slope * min(1.0, 0.4 / max(length(raw_slope), 1e-4));
-    return Swell(slope, height * wet, broken * smoothstep(0.0, 0.05, depth) * wet, s * period, period, wave_m * wet);
+    return Swell(slope, height * wet, broken * smoothstep(0.0, 0.05, depth) * wet, s * period, period, wave_m * wet, floor(phase), steep * wet);
 }
 
 // How much foam the surf holds at a point the swell's crests last passed
@@ -129,6 +135,45 @@ fn surf_foam(swell: Swell) -> vec2<f32> {
     let to_crest = min(swell.age, swell.period - swell.age);
     let roller = exp(-pow(to_crest / 0.3, 2.0));
     return vec2<f32>(clamp(fresh * 0.75, 0.0, 1.2), roller) * swell.broken;
+}
+
+// The surf's own foam clouds at `xz`, from 0 to 1: the white masses each
+// broken wave lays over the shallows and carries up the swash, which the
+// original drew with wave sprites. Each crest lays clouds of its own where
+// it breaks. They swell, drift shoreward with the bore, slowing, and fade
+// over the shore's foam linger time. The clouds of the last crest and of
+// the one before it are both drawn, and a cloud is born at nothing and has
+// faded to nothing two periods later, so none pops in or out where a
+// crest's front passes. `zone` is how much of the surf the point holds.
+fn surf_clouds(xz: vec2<f32>, p: WaterPoint, swell: Swell, zone: f32) -> f32 {
+    let strength = water_params.surf.x;
+    if strength <= 0.0 || zone <= 0.001 {
+        return 0.0;
+    }
+    let size = max(water_params.surf.y, 0.5);
+    let life = max(water_params.shore_a.w, 0.5);
+    var most = 0.0;
+    for (var k = 0u; k < 2u; k = k + 1u) {
+        let age = swell.age + f32(k) * swell.period;
+        let crest = swell.crest - f32(k);
+        let alive = smoothstep(0.0, 0.7, age) * exp(-age / life);
+        if alive < 0.01 {
+            continue;
+        }
+        let seed = fract(vec2<f32>(crest * 0.6180339, crest * 0.3771)) * 97.0;
+        let drift = p.travel * (2.0 * life * (1.0 - exp(-age / life)));
+        let q = (xz - drift) / size + seed;
+        let big = textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, q * 0.37, 2.0).a;
+        let small = textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, q * 1.3 + vec2<f32>(0.41, 0.17), 1.0).b;
+        let n = big * 0.72 + small * 0.28;
+        // A cloud spreads as it ages, then thins as it fades.
+        let cover = clamp(alive * 1.25 * strength * zone * (0.8 + 0.35 * smoothstep(0.0, 1.5, age)), 0.0, 1.0);
+        let level = 1.0 - 0.8 * cover;
+        // Soft edges: a cloud thins out over a wide band, as the sprites'
+        // billows do.
+        most = max(most, smoothstep(level - 0.3, level + 0.22, n) * smoothstep(0.0, 0.25, cover));
+    }
+    return most;
 }
 
 // The floor's colour under the water at `p`, linear: the field's, from the
@@ -285,6 +330,8 @@ struct SeaSurface {
     depth: f32,
     // How milky the water is with bubbles round an object that stands in it.
     milk: f32,
+    // How much of the band of light along a swell's crest lies here.
+    crest: f32,
 }
 
 // The sea's surface at the pixel: its normal from the live waves, the
@@ -308,7 +355,12 @@ fn sea_surface(
     // The wind waves calm down where the surf has broken them up.
     let waves = water_waves(xz, dp1.xz, dp2.xz, depth * mix(1.0, 0.5, swell.broken));
     let up = vec3<f32>(0.0, 1.0, 0.0);
-    var slope = waves.slope + swell.slope;
+    // The crest the eye follows: its front is drawn steeper, and a band
+    // about a fifth of the period wide lies along it.
+    let show = water_params.surf.z;
+    let to_crest = min(swell.age, swell.period - swell.age);
+    let crest_band = exp(-pow(to_crest / (0.09 * swell.period), 2.0)) * show * smoothstep(0.05, 0.4, swell.wave_m);
+    var slope = waves.slope + swell.slope * (1.0 + 2.5 * show);
     // Against a hull, a pylon or a rock the water surges and laps.
     let wash = contact_wash(xz, p, swell, t);
     slope = slope + wash.slope;
@@ -318,7 +370,8 @@ fn sea_surface(
     // The foam: the surf's, the whitecaps', and the contacts'.
     let surf = surf_foam(swell);
     var foam = 0.0;
-    if max(surf.x, surf.y) > 0.002 || wash.rim + wash.ring + wash.churn > 0.002 || waves.squeeze > 0.3 {
+    if max(surf.x, surf.y) > 0.002 || wash.rim + wash.ring + wash.churn > 0.002 || waves.squeeze > 0.3
+        || (swell.broken > 0.002 && water_params.surf.x > 0.0) || crest_band > 0.02 {
         let cf = sample_cellular_foam(xz, p.travel, 1.0 / max(p.slowness, 0.15) * 0.25, t, cam_dist);
         let lace = smoothstep(0.22, 0.7, cf.x * 0.6 + cf.y * 0.5);
         let clumps = smoothstep(0.25, 0.75, cf.z + 0.15);
@@ -339,6 +392,21 @@ fn sea_surface(
         let coverage = 3.84e-6 * pow(max(wind, 0.0), 3.41) * water_params.wind.w;
         let cap = smoothstep(0.62 - 18.0 * coverage, 0.95 - 18.0 * coverage, waves.squeeze);
         foam = max(foam, cap * lace * min(coverage * 220.0, 1.0));
+        // The crest's top whitens as it nears an object, where it heaps up
+        // against it, and as it steepens toward breaking on the beach.
+        let near_object = 1.0 - smoothstep(2.0, 14.0, p.contact);
+        let heaping = max(near_object * 0.75, smoothstep(0.6, 0.95, swell.steep) * (1.0 - swell.broken));
+        let cap_amount = clamp(crest_band * heaping, 0.0, 1.0);
+        let cap_level = mix(0.7, 0.15, cap_amount);
+        foam = max(foam, smoothstep(cap_level - 0.06, cap_level + 0.06, cf.x * 0.6 + cf.y * 0.5) * cap_amount);
+        // The surf's own foam clouds over the broken water, white with lace
+        // inside them.
+        // They lie where the crests have broken, and over the last 8 m of
+        // water before the waterline, which the swash churns.
+        let near_line = 1.0 - smoothstep(1.0, 8.0, p.edge);
+        let clouds = surf_clouds(xz, p, swell, max(swell.broken, near_line * smoothstep(-1.0, 0.5, p.edge)));
+        let wisps = smoothstep(0.2, 0.85, cf.x * 0.45 + cf.y * 0.45 + cf.z * 0.35);
+        foam = max(foam, clouds * (0.2 + 0.75 * wisps));
         // At an object's foot the foam's amount sets how much of the lace
         // is covered, and what is covered is white: a little foam is a few
         // white threads, never a grey veil over the water.
@@ -352,7 +420,7 @@ fn sea_surface(
         foam = max(foam, covered * (0.7 + 0.3 * amount_here));
     }
     let rough = clamp(liquid.absorption.a + waves.rough + swell.broken * 0.05, 0.01, 0.6);
-    return SeaSurface(n, rough, swell, waves, clamp(foam, 0.0, 1.0), depth, wash.milk * water_params.shore_c.x);
+    return SeaSurface(n, rough, swell, waves, clamp(foam, 0.0, 1.0), depth, wash.milk * water_params.shore_c.x, crest_band);
 }
 
 // The colour of the sea's surface `surface` at the pixel, linear, and its
@@ -399,6 +467,9 @@ fn sea_colour(in: VertexOutput, p: WaterPoint, surface: SeaSurface, liquid: Wate
     // in scatter light back, so the water there is lighter, in its crests'
     // colour.
     rising = rising + liquid.crest.rgb * (light.level * 0.45 * clamp(surface.milk, 0.0, 1.0));
+    // The band of light along a crest the eye follows: the crest is thinner
+    // water lifted toward the light, so it is lighter, in its crests' colour.
+    rising = rising + liquid.crest.rgb * (light.level * 0.55 * surface.crest);
     // Light through the crests when the sun is behind them.
     let behind = pow(clamp(dot(v, safe_normalize(-light.sun_dir + n * 0.4, n)), 0.0, 1.0), 3.0);
     let crest_up = smoothstep(0.1, 0.6, surface.swell.height / max(surface.swell.wave_m, 0.05) + 0.5)

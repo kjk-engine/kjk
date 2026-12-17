@@ -314,6 +314,12 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
     );
     params.shore_b = Vec4::new(shore.foam, shore.dry_s, shore.wet, shore.wet_band_m);
     params.shore_c = Vec4::new(shore.collar, shore.collar_m, shore.spray, shore.deep_m);
+    params.surf = Vec4::new(
+        shore.surf.clamp(0.0, 1.0),
+        shore.surf_m.max(0.5),
+        shore.swell_show.clamp(0.0, 1.0),
+        0.0,
+    );
     let wet = &files.wet;
     params.wet = Vec4::new(
         wet.colour.clamp(0.0, 1.0),

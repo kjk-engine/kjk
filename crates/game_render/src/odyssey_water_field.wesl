@@ -40,6 +40,9 @@ struct WaterParams {
     // x the share of its colour wet ground keeps, y of its roughness, z the
     // height its wetness tapers over above its base, 0 for none.
     wet: vec4<f32>,
+    // x the strength of the surf's own foam clouds, 0 for none, y their
+    // width in metres, z how plainly the swell's crests show.
+    surf: vec4<f32>,
     bodies: array<WaterBody, 16>,
     liquids: array<WaterLiquid, 16>,
 }
