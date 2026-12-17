@@ -609,9 +609,10 @@ pub fn body_mesh(
     part: &asset_odyssey::model::MeshIr,
     to_bevy: Mat4,
 ) -> asset_odyssey::model::MeshIr {
-    const SIDES: usize = 40;
-    const STEP_M: f32 = 0.3;
+    const SIDES: usize = 48;
+    const STEP_M: f32 = 0.25;
     const TONGUE_ROWS: usize = 4;
+    const APRON_ROWS: usize = 7;
     let layers = fall.layers.len().max(1);
     let core = rank + 1 >= layers && layers > 1;
     let (width_k, depth_k) = if core {
@@ -623,7 +624,7 @@ pub fn body_mesh(
     let world: Vec<Vec3> = (part.positions.iter())
         .map(|p| to_bevy.transform_point3(Vec3::from_array(*p)))
         .collect();
-    // The original texture's span across, and its V at the lip.
+    // The original texture's span across.
     let (u_lo, u_hi) = (part.uv1.iter()).fold((f32::MAX, f32::MIN), |(lo, hi), uv| {
         (lo.min(uv[0]), hi.max(uv[0]))
     });
@@ -633,15 +634,13 @@ pub fn body_mesh(
         (0.0, 1.0)
     };
     let top_y = world.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-    let lip: Vec<f32> = (world.iter().zip(&part.uv1))
-        .filter(|(p, _)| p.y > top_y - 0.5)
-        .map(|(_, uv)| uv[1])
-        .collect();
-    let v_lip = lip.iter().sum::<f32>() / lip.len().max(1) as f32;
 
     let height = fall.height();
     let top = fall.top;
-    let drop = height + shape.sink_m;
+    // The inner core plunges straight below the waterline to anchor the fall;
+    // the outer curtain drops to the waterline and flares forward into a
+    // churning white-water surge collar.
+    let drop = if core { height + shape.sink_m } else { height };
     // The original sheet's middle and half width at each height: where its
     // triangles cross the level, in the frame of the fall's top (across,
     // out), so the body follows the original's own curve and stays out of
@@ -677,8 +676,9 @@ pub fn body_mesh(
         })
     };
     let g = 9.81;
+    let t0 = (2.0 * 0.22f32 / g).sqrt();
     let arc = |below: f32| {
-        let t = (2.0 * below.max(0.0) / g).sqrt();
+        let t = ((2.0 * (below.max(0.0) + 0.22) / g).sqrt() - t0).max(0.0);
         let most = shape.arc_most_m.max(0.01);
         most * (1.0 - (-shape.arc_speed * t / most).exp())
     };
@@ -709,17 +709,19 @@ pub fn body_mesh(
             (sum.0 / count, sum.1 / count, sum.2 / count)
         })
         .collect();
-    let mut rows: Vec<(Vec3, f32, f32, f32)> = Vec::new(); // centre, half width, half depth, below
+    let mut rows: Vec<(Vec3, f32, f32, f32, f32)> = Vec::new(); // centre, half width, half depth, below, apron_t
     let (a0, w0, o0) = smooth[0];
     let d0 = shape.depth_m[0] * depth_k * 0.5;
     // Over the lip the water stands above the rock's edge, as water over a
-    // weir does, so the body rises over the edge instead of coming out from
-    // behind it.
-    let rise = d0 * 1.2;
+    // weir does. Keep the inner core tucked neatly beneath the outer lip so
+    // it never peeks above the crest.
+    let rise = d0 * if core { 0.72 } else { 1.05 };
+    let tongue = shape.tongue_m * if core { 0.72 } else { 1.0 };
     for j in 0..TONGUE_ROWS {
-        let back = shape.tongue_m * (1.0 - j as f32 / TONGUE_ROWS as f32);
+        let back = tongue * (1.0 - j as f32 / TONGUE_ROWS as f32);
+        let t_lip = j as f32 / TONGUE_ROWS as f32;
         let centre = top + fall.across * a0 + fall.out * (o0 + d0 - back) + Vec3::Y * rise;
-        rows.push((centre, w0 * width_k, d0 * 0.6, 0.0));
+        rows.push((centre, w0 * width_k, d0 * (0.65 + 0.35 * t_lip), 0.0, 0.0));
     }
     for (&(below, _), &(a, w, o)) in sections.iter().zip(&smooth) {
         let share = (below / height.max(0.1)).min(1.0);
@@ -727,10 +729,37 @@ pub fn body_mesh(
             * depth_k
             * 0.5;
         let w = w * width_k * (1.0 + shape.spread * share);
-        let lift = rise * (1.0 - (below / 0.8).clamp(0.0, 1.0)).powi(2);
-        let centre =
-            top + fall.across * a + fall.out * (o + d + arc(below)) - Vec3::Y * (below - lift);
-        rows.push((centre, w, d, below));
+        let lift = rise * (1.0 - (below / 1.1).clamp(0.0, 1.0)).powi(2);
+        // Gentle outward ski-jump bend over the last 1.2 m of the outer
+        // curtain so it curves smoothly into the impact surge collar.
+        let pre_flare = if core {
+            0.0
+        } else {
+            let u = ((below - (height - 1.2)) / 1.2).clamp(0.0, 1.0);
+            0.32 * u * u * (3.0 - 2.0 * u)
+        };
+        let centre = top
+            + fall.across * a
+            + fall.out * (o + d + arc(below) + pre_flare)
+            - Vec3::Y * (below - lift);
+        rows.push((centre, w, d, below, 0.0));
+    }
+    // Round the weir lip bend smoothly across the join between the upstream
+    // tongue and the upper falling rows so the crest never shows a sharp fold.
+    let bend_end = (TONGUE_ROWS + 8).min(rows.len().saturating_sub(1));
+    for _ in 0..6 {
+        let prev = rows.clone();
+        for r in 1..bend_end {
+            rows[r].0 = prev[r - 1].0 * 0.25 + prev[r].0 * 0.5 + prev[r + 1].0 * 0.25;
+            rows[r].2 = prev[r - 1].2 * 0.25 + prev[r].2 * 0.5 + prev[r + 1].2 * 0.25;
+        }
+    }
+    let last_row = *rows.last().expect("at least one body row");
+    if !core {
+        for j in 1..=APRON_ROWS {
+            let t = j as f32 / APRON_ROWS as f32;
+            rows.push((last_row.0, last_row.1, last_row.2, height, t));
+        }
     }
     let mut out = part.clone();
     out.positions.clear();
@@ -741,34 +770,80 @@ pub fn body_mesh(
     out.dangly = None;
     out.skin = None;
     let to_local = to_bevy.inverse();
-    let mut along = 0.0f32;
     let lip_row = TONGUE_ROWS;
+    let apron_reach = if fall.pool_y.is_some() { 2.25 } else { 1.20 }
+        * (fall.half_width / 4.5).clamp(0.75, 1.25);
+    let mut world_points: Vec<Vec3> = Vec::with_capacity(rows.len() * (SIDES + 1));
+    let mut u_coords: Vec<f32> = Vec::with_capacity(rows.len() * (SIDES + 1));
+    for &(centre, w, d, below, apron_t) in &rows {
+        let share = (below / height.max(0.1)).clamp(0.0, 1.0);
+        for k in 0..=SIDES {
+            let theta = k as f32 / SIDES as f32 * std::f32::consts::TAU;
+            let (sin, cos) = theta.sin_cos();
+            let u = 0.5 - 0.5 * cos;
+            // A lens with organic vertical plunging columns across the front
+            // face so the body reads as thick sculpted water, not a flat card.
+            let bulge = sin.signum() * sin.abs().powf(0.8);
+            let front = sin.max(0.0);
+            let back = (-sin).max(0.0);
+            let rib = 1.0
+                + front
+                    * (0.24
+                        * (u * 3.0 * std::f32::consts::TAU + 0.7 + rank as f32 * 1.9).sin()
+                        * (0.25 + 0.75 * share)
+                        + 0.14
+                            * (u * 5.0 * std::f32::consts::TAU - 0.4 + rank as f32 * 2.7).cos()
+                            * share);
+            let mut p = centre + fall.across * (w * cos) + fall.out * (d * bulge * rib);
+            if apron_t > 0.0 {
+                // Organic lobed reach across the foot so the surge collar is
+                // never a straight horizontal bar.
+                let lobe = 1.0
+                    + 0.24 * (u * 3.0 * std::f32::consts::TAU + 0.6).sin()
+                    + 0.14 * (u * 5.0 * std::f32::consts::TAU - 1.1).cos();
+                let out_push = apron_reach
+                    * apron_t.powf(0.85)
+                    * (0.28 + 0.72 * front.powf(0.7))
+                    * (1.0 - back)
+                    * lobe;
+                let side_push = 0.16 * apron_reach * apron_t * cos * (1.0 - back);
+                let crest_swell = 0.32
+                    * (apron_t * std::f32::consts::PI).sin()
+                    * (1.0 - 0.6 * apron_t)
+                    * (0.35 + 0.65 * front);
+                let edge_dip = -0.16 * apron_t * apron_t * (1.0 - back);
+                let back_sink = -shape.sink_m * apron_t * back;
+                p += fall.out * out_push
+                    + fall.across * side_push
+                    + Vec3::Y * (crest_swell + edge_dip + back_sink);
+            }
+            world_points.push(p);
+            u_coords.push(u_lo + (u_hi - u_lo) * u);
+        }
+    }
+    let ring = SIDES + 1;
+    // Measure exact signed arc length along the front centreline from the lip
+    // backward across the upstream tongue (negative) and forward down the fall
+    // and out across the surge collar (positive).
+    let front_k = SIDES / 4;
     let mut lengths = vec![0.0f32; rows.len()];
+    let mut along = 0.0f32;
     for r in (0..lip_row).rev() {
-        along -= rows[r].0.distance(rows[r + 1].0);
+        along -= world_points[r * ring + front_k]
+            .distance(world_points[(r + 1) * ring + front_k]);
         lengths[r] = along;
     }
     along = 0.0;
     for r in lip_row + 1..rows.len() {
-        along += rows[r].0.distance(rows[r - 1].0);
+        along += world_points[r * ring + front_k]
+            .distance(world_points[(r - 1) * ring + front_k]);
         lengths[r] = along;
     }
-    let mut world_points: Vec<Vec3> = Vec::with_capacity(rows.len() * (SIDES + 1));
-    for (r, &(centre, w, d, _)) in rows.iter().enumerate() {
+    for r in 0..rows.len() {
         for k in 0..=SIDES {
-            let theta = k as f32 / SIDES as f32 * std::f32::consts::TAU;
-            let (sin, cos) = theta.sin_cos();
-            // A lens: round in the middle, thinning to an edge at the sides.
-            let bulge = sin.signum() * sin.abs().powf(0.8);
-            let p = centre + fall.across * (w * cos) + fall.out * (d * bulge);
-            world_points.push(p);
-            out.uv1.push([
-                u_lo + (u_hi - u_lo) * (0.5 - 0.5 * cos),
-                v_lip - flow_v * lengths[r],
-            ]);
+            out.uv1.push([u_coords[r * ring + k], -flow_v * lengths[r]]);
         }
     }
-    let ring = SIDES + 1;
     let normal_at = |r: usize, k: usize| {
         let at = |r: usize, k: usize| world_points[r * ring + k];
         let r0 = r.saturating_sub(1);
@@ -778,18 +853,25 @@ pub fn body_mesh(
         let down = at(r1, k) - at(r0, k);
         let around = at(r, k1) - at(r, k0);
         let n = around.cross(down).normalize_or_zero();
-        // Outward from the body's centre line.
-        let from_centre = at(r, k) - rows[r].0;
+        // Outward from the body's centre line, shifted downward on the
+        // horizontal surge collar so its top surface points upward.
+        let ref_centre = if rows[r].4 > 0.0 {
+            rows[r].0 - Vec3::Y * 0.85
+        } else {
+            rows[r].0
+        };
+        let from_centre = at(r, k) - ref_centre;
         if n.dot(from_centre) < 0.0 { -n } else { n }
     };
     let normal_to_local = to_local.inverse().transpose();
+    let mut world_normals: Vec<Vec3> = Vec::with_capacity(world_points.len());
     for r in 0..rows.len() {
         for k in 0..=SIDES {
             let p = world_points[r * ring + k];
+            let wn = normal_at(r, k);
+            world_normals.push(wn);
             out.positions.push(to_local.transform_point3(p).to_array());
-            let n = normal_to_local
-                .transform_vector3(normal_at(r, k))
-                .normalize_or_zero();
+            let n = normal_to_local.transform_vector3(wn).normalize_or_zero();
             out.normals.push(n.to_array());
         }
     }
@@ -815,19 +897,23 @@ pub fn body_mesh(
             out.uv2.push(best.1);
         }
     }
-    // The back half first, then the front, so a view from the front draws
-    // the far side of the water before the near.
-    for half in [true, false] {
-        for r in 0..rows.len() - 1 {
-            for k in 0..SIDES {
-                let theta = (k as f32 + 0.5) / SIDES as f32 * std::f32::consts::TAU;
-                if (theta.sin() < 0.0) != half {
-                    continue;
-                }
-                let a = (r * ring + k) as u32;
-                let b = (r * ring + k + 1) as u32;
-                let c = ((r + 1) * ring + k) as u32;
-                let d = ((r + 1) * ring + k + 1) as u32;
+    // Emit triangles with verified outward CCW winding so backface culling
+    // draws only the outer water surface from every angle.
+    let flip = to_bevy.determinant() < 0.0;
+    for r in 0..rows.len() - 1 {
+        for k in 0..SIDES {
+            let a = (r * ring + k) as u32;
+            let b = (r * ring + k + 1) as u32;
+            let c = ((r + 1) * ring + k) as u32;
+            let d = ((r + 1) * ring + k + 1) as u32;
+            let pa = world_points[a as usize];
+            let pb = world_points[b as usize];
+            let pc = world_points[c as usize];
+            let wn = (world_normals[a as usize] + world_normals[d as usize]).normalize_or_zero();
+            let ccw_out = ((pb - pa).cross(pc - pa).dot(wn) >= 0.0) ^ flip;
+            if ccw_out {
+                out.indices.extend_from_slice(&[a, b, c, b, d, c]);
+            } else {
                 out.indices.extend_from_slice(&[a, c, b, b, c, d]);
             }
         }

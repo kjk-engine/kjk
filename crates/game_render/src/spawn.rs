@@ -1902,8 +1902,8 @@ impl<'t> Spawner<'t> {
         // mesh; a decal's are drawn (a textured window or grate seen from
         // both sides, a JA shader's `cull none`), and a mesh whose textures
         // say nothing is drawn from both sides.
-        // A fall's body under Enhanced lighting is closed water seen from
-        // both sides (`refined_for_falls`).
+        // A fall's body under Enhanced lighting is a closed outward-wound mesh
+        // (`refined_for_falls`), so culling back faces hides the far inner wall.
         let fall_body = self.enhanced
             && is_room
             && (part.texture.as_deref()).is_some_and(|t| {
@@ -1911,7 +1911,7 @@ impl<'t> Spawner<'t> {
                     .iter()
                     .any(|(name, _, _)| name.eq_ignore_ascii_case(t))
             });
-        let culled = !fall_body && !facts.iter().all(|facts| facts.decal || facts.two_sided);
+        let culled = fall_body || !facts.iter().all(|facts| facts.decal || facts.two_sided);
         // A model hung under a room's reference node (a palm tree, a shrub,
         // a vine) is an object of its own in the games, lit as a placeable
         // is lit: by the area's ambient light and its lamps.

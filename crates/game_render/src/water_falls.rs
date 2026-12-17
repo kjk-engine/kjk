@@ -850,50 +850,52 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
         }
         let on_rock = fall.pool_y.is_none();
         let (share, size, speed, spread) = if on_rock {
-            (look.spray_on_rock.max(0.0), 0.5, 0.6, 1.5)
+            (look.spray_on_rock.max(0.0), 0.7, 0.75, 1.35)
         } else {
             (1.0, 1.0, 1.0, 1.0)
         };
         let spray_speed = look.spray_speed * speed;
+        let impact = at + fall.out * 0.35;
         out.push(Emitter {
             kind: Kind::Spray,
-            from: at - half,
-            to: at + half,
-            radius: 0.5,
+            from: impact - half + Vec3::Y * 0.15,
+            to: impact + half + Vec3::Y * 0.15,
+            radius: 0.7,
             count: (look.spray_per_m * width * share).round() as u32,
             life_s: look.spray_life_s,
-            velocity: fall.out * (spray_speed * 0.6) + Vec3::Y * (spray_speed * 0.7),
-            spread: Vec3::splat(spray_speed * 0.45 * spread),
+            velocity: fall.out * (spray_speed * 0.65) + Vec3::Y * (spray_speed * 0.8),
+            spread: Vec3::splat(spray_speed * 0.5 * spread),
             gravity: 9.8,
-            drag: 0.9,
+            drag: 0.85,
             wind: 0.3,
             size_m: [look.spray_size_m * size, look.spray_size_m * size * 0.7],
             opacity: look.spray_opacity,
-            fade: [0.05, 0.6],
-            colour: look.mist_colour * 1.2,
+            fade: [0.04, 0.55],
+            colour: look.churn_colour * 1.15,
             forward: 0.8,
             own_light: look.mist_own_light,
             streak_s: 0.0,
         });
         if look.churn_per_m > 0.0 {
+            let churn_share = if on_rock { 0.85 } else { 1.0 };
+            let churn_speed = look.churn_speed * if on_rock { 0.82 } else { 1.0 };
             out.push(Emitter {
                 kind: Kind::Churn,
-                from: at - half + Vec3::Y * 0.1,
-                to: at + half + Vec3::Y * 0.1,
-                radius: 0.6,
-                count: (look.churn_per_m * width * share).round() as u32,
+                from: impact - half + Vec3::Y * 0.05,
+                to: impact + half + Vec3::Y * 0.05,
+                radius: 0.9,
+                count: (look.churn_per_m * width * churn_share).round() as u32,
                 life_s: look.churn_life_s,
-                velocity: fall.out * (look.churn_speed * 0.35 * speed)
-                    + Vec3::Y * (look.churn_speed * speed),
-                spread: Vec3::new(1.0, 0.8, 1.0) * (look.churn_speed * 0.4 * spread),
+                velocity: fall.out * (churn_speed * 0.55) + Vec3::Y * (churn_speed * 0.9),
+                spread: Vec3::new(1.0, 0.55, 1.0) * (churn_speed * 0.52 * spread),
                 gravity: look.churn_gravity,
-                drag: 1.0,
-                wind: 0.1,
-                size_m: look.churn_size_m.map(|m| m * size.max(0.7)),
+                drag: 0.85,
+                wind: 0.2,
+                size_m: look.churn_size_m.map(|m| m * size.max(0.8)),
                 opacity: look.churn_opacity,
-                fade: [0.04, 0.8],
+                fade: [0.06, 0.45],
                 colour: look.churn_colour,
-                forward: 0.3,
+                forward: 0.55,
                 own_light: look.churn_own_light,
                 streak_s: look.churn_softness,
             });
