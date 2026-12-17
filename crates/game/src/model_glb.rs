@@ -221,6 +221,16 @@ fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<
     Ok(out)
 }
 
+/// The `asset.extras` of a `.glb`, as `write_glb` wrote them.
+pub fn asset_extras(bytes: &[u8]) -> Option<Value> {
+    if u32_at(bytes, 0).ok()? != GLB_MAGIC || u32_at(bytes, 16).ok()? != CHUNK_JSON {
+        return None;
+    }
+    let json_len = u32_at(bytes, 12).ok()? as usize;
+    let doc: Value = serde_json::from_slice(bytes.get(20..20 + json_len)?).ok()?;
+    Some(doc["asset"]["extras"].clone())
+}
+
 /// Reads every mesh primitive of a `.glb` (node transforms ignored).
 pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
     if u32_at(bytes, 0)? != GLB_MAGIC {
