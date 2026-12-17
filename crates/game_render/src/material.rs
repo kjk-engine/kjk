@@ -536,6 +536,20 @@ impl Plugin for OdysseyMaterialPlugin {
                 &kjk_game::water_sdf::WATER_SDF_PARAMS,
                 kjk_game::shader_data::buffer_of(&kjk_game::water_sdf::WaterSdfParams::default()),
             );
+        // The water system's field and numbers, empty until an area with
+        // water files loads, and its waves, which the water crate makes full
+        // size when it is installed.
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
+                kjk_game::water_field::insert_empty(&mut images, &mut buffers);
+                let _ = images.insert(
+                    &kjk_game::water_field::WATER_WAVES,
+                    kjk_game::water_field::empty_waves_image(),
+                );
+            });
+        }
         // The rain map a material of an area with weather binds
         // (`WeatherBound`), empty until such an area loads.
         let _ = app
@@ -874,6 +888,18 @@ pub struct OdysseyBound {
     water_sdf: Handle<Image>,
     #[storage(29, read_only, visibility(fragment))]
     water_sdf_params: Handle<ShaderBuffer>,
+    /// The water system's field, its live waves and its numbers
+    /// (`kjk_game::water_field`), each one texel or zero in an area without
+    /// water files, where the shader reads none of them. Sampled with
+    /// `water_sdf_sampler` and `water_spectrum_sampler`.
+    #[texture(66, dimension = "2d_array", visibility(fragment))]
+    water_field: Handle<Image>,
+    #[texture(67, dimension = "2d_array", visibility(fragment))]
+    water_field_coarse: Handle<Image>,
+    #[texture(68, dimension = "2d_array", visibility(fragment))]
+    water_waves: Handle<Image>,
+    #[storage(69, read_only, visibility(fragment))]
+    water_params: Handle<ShaderBuffer>,
     /// In a look-dev build, the look-dev values: the spare values, then the
     /// numbers of the armed functions (`lookdev::VALUES`).
     #[cfg(feature = "disk-shaders")]
@@ -1294,6 +1320,10 @@ impl OdysseyMaterial {
             water_foam: kjk_game::water_sdf::WATER_FOAM,
             water_sdf: kjk_game::water_sdf::WATER_SDF,
             water_sdf_params: kjk_game::water_sdf::WATER_SDF_PARAMS,
+            water_field: kjk_game::water_field::WATER_FIELD,
+            water_field_coarse: kjk_game::water_field::WATER_FIELD_COARSE,
+            water_waves: kjk_game::water_field::WATER_WAVES,
+            water_params: kjk_game::water_field::WATER_PARAMS,
             #[cfg(feature = "disk-shaders")]
             lookdev_values: crate::lookdev::VALUES,
             #[cfg(feature = "disk-shaders")]
