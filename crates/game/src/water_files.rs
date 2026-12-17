@@ -139,7 +139,9 @@ pub struct TextureEntry {
 pub struct EmitterEntry {
     pub role: EmitterRole,
     /// Whether the water system draws this emitter's job itself and hides
-    /// the original emitter. The original stays when this is false.
+    /// the original emitter under Enhanced lighting. The original stays when
+    /// this is false, even an original wave sprite, which kjk hides under
+    /// modern water when the map does not name it.
     #[serde(default)]
     pub replace: bool,
 }
@@ -404,6 +406,8 @@ struct AreaToml {
     #[serde(default)]
     texture: BTreeMap<String, TextureEntry>,
     #[serde(default)]
+    emitter: BTreeMap<String, EmitterEntry>,
+    #[serde(default)]
     fall: Option<toml::Table>,
 }
 
@@ -412,7 +416,8 @@ struct AreaToml {
 pub struct WaterFiles {
     /// The textures' entries by lower-case name, the area's over the map's.
     textures: BTreeMap<String, TextureEntry>,
-    /// The emitter textures' entries by lower-case name.
+    /// The emitter textures' entries by lower-case name, the area's over the
+    /// map's.
     emitters: BTreeMap<String, EmitterEntry>,
     /// The liquids by name.
     pub liquids: BTreeMap<String, Liquid>,
@@ -448,7 +453,7 @@ impl WaterFiles {
                 .map(|(name, entry)| (name.to_ascii_lowercase(), entry))
         };
         let mut textures: BTreeMap<String, TextureEntry> = lower(map.texture).collect();
-        let emitters = (map.emitter.into_iter())
+        let mut emitters: BTreeMap<String, EmitterEntry> = (map.emitter.into_iter())
             .map(|(name, entry)| (name.to_ascii_lowercase(), entry))
             .collect();
         let liquids = map.liquid;
@@ -457,6 +462,9 @@ impl WaterFiles {
         let area_toml = area_toml.unwrap_or_else(AreaToml::default);
         let has_area_file = area.is_some();
         textures.extend(lower(area_toml.texture));
+        emitters.extend(
+            (area_toml.emitter.into_iter()).map(|(name, entry)| (name.to_ascii_lowercase(), entry)),
+        );
         for (name, entry) in &textures {
             if let Some(liquid) = &entry.liquid
                 && !liquids.contains_key(liquid)
