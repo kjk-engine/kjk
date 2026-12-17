@@ -191,6 +191,7 @@ pub fn unpack_model(
         sidecar_meshes.push(MeshMeta {
             node: node.name.clone(),
             kind,
+            reparent: None,
             bitmap: bitmap.clone(),
             lightmap,
             render: mesh.render,

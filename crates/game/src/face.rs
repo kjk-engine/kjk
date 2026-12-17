@@ -88,7 +88,13 @@ impl Face {
         let bind = |clip: &Arc<AnimationIr>| {
             let held = crate::viewer::held_at_rest(clip, rigid.rest_turns.as_deref());
             safe(&held)
-                .then(|| crate::scene::animator(head, &held, nodes))
+                .then(|| {
+                    crate::scene::animator(
+                        head,
+                        &crate::model_file::lids(&held, &head.ir, rigid.lids),
+                        nodes,
+                    )
+                })
                 .flatten()
         };
         let mut bound: Vec<(Arc<AnimationIr>, Animator)> = Vec::new();

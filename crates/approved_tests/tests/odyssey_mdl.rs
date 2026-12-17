@@ -34,7 +34,7 @@ use odyssey_mdl::mesh_ops::{
 };
 use odyssey_mdl::pack::{PackOptions, pack_file, pack_in_memory};
 use odyssey_mdl::sidecar::{CurvedRimMeta, Sidecar};
-use odyssey_mdl::tex::{TexCompileOptions, compile_image_to_tpc};
+use odyssey_mdl::tex::{TexCompileOptions, compile_image_to_tpc, load_txi_text};
 use odyssey_mdl::unpack::{UnpackOptions, unpack_model};
 
 fn synthetic_character() -> Model {
@@ -658,23 +658,71 @@ fn mesh_ops_forsyth_preserves_all_triangles() {
 
 #[test]
 fn mesh_ops_curved_rim_smootherstep_pins_rim_and_ramps() {
-    let positions = vec![
-        [0.0, 0.0, 1.0],
-        [0.0, 0.0, 0.99],
-        [0.0, 0.0, 0.5],
-        [0.0, 0.0, 0.0],
-    ];
+    // Build a 24-vert (2x12 grid) main flap in world Z in [0.0, 1.0] plus a 3-vert
+    // detached hardware island; rotate both into a tilted local node frame and pass
+    // the inverse node_world so world-space evaluation is exercised end-to-end.
+    let node_world = Mat4::from_rotation_translation(
+        Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        Vec3::new(0.2, -0.1, 0.5),
+    );
+    let inv_world = node_world.inverse();
+
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    for row in 0..12usize {
+        let z = 1.0 - (row as f32 / 11.0);
+        for col in 0..2usize {
+            let x = if col == 0 { -0.05 } else { 0.05 };
+            let local = inv_world.transform_point3(Vec3::new(x, 0.0, z));
+            positions.push(local.to_array());
+        }
+    }
+    for row in 0..11u32 {
+        let a = row * 2;
+        let b = a + 1;
+        let c = a + 2;
+        let d = a + 3;
+        triangles.push([a, b, d]);
+        triangles.push([a, d, c]);
+    }
+    // Detached 3-vertex strap/hardware island (< min_comp_verts = 20) hanging low in Z.
+    let island_base = positions.len() as u32;
+    for w in [[0.3, 0.0, 0.2], [0.32, 0.0, 0.2], [0.31, 0.0, 0.1]] {
+        positions.push(inv_world.transform_point3(Vec3::from_array(w)).to_array());
+    }
+    triangles.push([island_base, island_base + 1, island_base + 2]);
+
     let cfg = CurvedRimMeta {
         width_axis: 'x',
         pin_rim_m: 0.012,
         ramp_frac: 0.4,
         max_freedom: 0.94,
+        min_comp_verts: 20,
     };
-    let c = bake_dangly_curved_rim(&positions, &cfg);
-    assert!((c[0] - 255.0).abs() < 1e-4);
-    assert!((c[1] - 255.0).abs() < 1e-4);
-    assert!((c[3] - 255.0 * 0.06).abs() < 1e-3);
-    assert!(c[2] <= 255.0 && c[2] >= c[3]);
+    let c = bake_dangly_curved_rim(&positions, &triangles, node_world, &cfg);
+    // Top rim (z = 1.0) is rigidly pinned at 0.0 (Odyssey/kjk convention).
+    assert_eq!(c[0], 0.0);
+    assert_eq!(c[1], 0.0);
+    // Bottom hem (z = 0.0) reaches full freedom -> constraint = 255 * (1 - 0.94).
+    let bottom = c[22];
+    assert!(
+        (bottom - 255.0 * 0.06).abs() < 1e-2,
+        "bottom hem constraint expected ~15.3, got {bottom}"
+    );
+    // Upper free row (row 1) has lower freedom (higher constraint) than mid/bottom rows.
+    assert!(c[2] > c[10] && c[10] > bottom);
+    assert!(c[2] <= 255.0 * (1.0 - 0.008) + 1e-2);
+    // Detached <20-vert hardware island stays completely pinned at 0.0.
+    for &vi in &[
+        island_base as usize,
+        island_base as usize + 1,
+        island_base as usize + 2,
+    ] {
+        assert_eq!(
+            c[vi], 0.0,
+            "small hardware island vertex {vi} must be pinned"
+        );
+    }
 }
 
 #[test]
@@ -739,8 +787,18 @@ fn dcc_pruned_hooks_and_missing_dangly_weights_recover_cleanly() {
         }
     }
 
-    let packed = pack_in_memory(&glb, &sidecar, Some(&original), &PackOptions::standard())
-        .expect("pack recovers cleanly");
+    // By default, missing _KOTOR_CONSTRAINT/COLOR_0 without dangly_curved_rim must fail loudly.
+    let err = pack_in_memory(&glb, &sidecar, Some(&original), &PackOptions::standard())
+        .expect_err("missing dangly constraints must fail without --allow-dangly-fallback");
+    assert!(
+        err.contains("hair_dangly"),
+        "expected offending mesh name in error, got: {err}"
+    );
+
+    let mut fallback_opts = PackOptions::standard();
+    fallback_opts.allow_dangly_fallback = true;
+    let packed = pack_in_memory(&glb, &sidecar, Some(&original), &fallback_opts)
+        .expect("pack recovers cleanly when allow_dangly_fallback is enabled");
     assert_eq!(packed.dangly_fallback_vertices, 3);
     let reparsed = Model::parse(&packed.mdl, &packed.mdx).expect("reparse");
     let report = check_model(&reparsed, Some(&original), &CheckOptions::replacement());
@@ -785,6 +843,7 @@ fn preserve_skeleton_eliminates_dcc_bone_drift() {
                 pin_rim_m: 0.012,
                 ramp_frac: 0.3,
                 max_freedom: 0.94,
+                min_comp_verts: 20,
             });
         }
     }
@@ -992,6 +1051,239 @@ fn integrated_png_to_tpc_and_pack_file_roundtrip() {
     assert_eq!(res.textures_written.len(), 1);
     assert!(out_dir.join("p_bastilabb01_n.tpc").exists());
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tex_inline_semicolon_txi_parses_all_directives() {
+    let txi = load_txi_text(
+        None,
+        Some("skin_sss 0.24; skin_sheen 0.58; blending punchthrough"),
+    )
+    .expect("load_txi_text")
+    .expect("non-empty txi");
+    let mut opts = TpcWriteOptions::new(PixelFormat::Rgba8);
+    opts.txi = Some(txi);
+    let rgba = vec![128u8; 4 * 4 * 4];
+    let bytes = write_tpc(4, 4, &rgba, &opts).expect("write_tpc");
+    let tex = Texture::parse_tpc(&bytes).expect("parse_tpc");
+    assert_eq!(tex.txi.number("skin_sss"), Some(0.24));
+    assert_eq!(tex.txi.number("skin_sheen"), Some(0.58));
+    assert_eq!(
+        tex.txi.get("blending").map(|v| v.join(" ")),
+        Some("punchthrough".into())
+    );
+}
+
+#[test]
+fn reparent_under_preserve_skeleton_preserves_world_pose_and_validates() {
+    let original = synthetic_character();
+    let (glb, mut sidecar) =
+        unpack_model(&original, GameTarget::Kotor1, &UnpackOptions::standard()).expect("unpack");
+
+    // Reparent stock mesh `hair_dangly` from root `p_testchar` to `torso_g` via sidecar
+    // and verify TOML roundtrip + curved_rim defaults (`tightness = 3.0, period = 8.0`).
+    for m in &mut sidecar.meshes {
+        if m.node == "hair_dangly" {
+            m.reparent = Some("torso_g".into());
+        }
+    }
+    let toml_text = sidecar.to_toml();
+    assert!(toml_text.contains("reparent = \"torso_g\""));
+    let reloaded_sidecar = Sidecar::from_toml(&toml_text).expect("reload sidecar");
+
+    // Verify curved_rim sidecar defaults when tightness/period are omitted.
+    let rim_toml = r#"
+[model]
+name = "p_rimtest"
+classification = "character"
+game = "k1"
+
+[[meshes]]
+node = "flap"
+kind = "dangly"
+reparent = "pelvis_g"
+dangly_curved_rim = { width_axis = "y", pin_rim_m = 0.012, ramp_frac = 0.25, max_freedom = 0.94 }
+"#;
+    let rim_sidecar = Sidecar::from_toml(rim_toml).expect("parse curved_rim sidecar");
+    let flap_meta = &rim_sidecar.meshes[0];
+    assert_eq!(flap_meta.reparent.as_deref(), Some("pelvis_g"));
+    let flap_dangly = flap_meta.dangly.as_ref().expect("dangly defaults");
+    assert!((flap_dangly.tightness - 3.0).abs() < 1e-5);
+    assert!((flap_dangly.period - 8.0).abs() < 1e-5);
+    assert_eq!(
+        flap_dangly.curved_rim.as_ref().expect("rim").min_comp_verts,
+        20
+    );
+
+    let mut opts = PackOptions::standard();
+    opts.preserve_skeleton = true;
+    let packed = pack_in_memory(&glb, &reloaded_sidecar, Some(&original), &opts)
+        .expect("reparent under preserve_skeleton succeeds");
+    let report = packed.check_report.expect("post-pack check report");
+    assert!(report.passed, "errors: {:?}", report.errors);
+    assert!(report.stats.max_bone_drift_mm < 1e-4);
+
+    let reparsed = Model::parse(&packed.mdl, &packed.mdx).expect("parse reparented model");
+    let orig_ir = ModelIr::from_model(&original);
+    let new_ir = ModelIr::from_model(&reparsed);
+
+    // Verify hair_dangly is now a child of torso_g.
+    let mut check_ok = CheckOptions::replacement();
+    check_ok
+        .expected_parents
+        .push(("hair_dangly".into(), "torso_g".into()));
+    assert!(check_model(&reparsed, Some(&original), &check_ok).passed);
+
+    let mut check_bad = CheckOptions::replacement();
+    check_bad
+        .expected_parents
+        .push(("hair_dangly".into(), "p_testchar".into()));
+    let bad_report = check_model(&reparsed, Some(&original), &check_bad);
+    assert!(!bad_report.passed);
+    assert!(
+        bad_report
+            .errors
+            .iter()
+            .any(|e| e.code == "unexpected_parent")
+    );
+
+    // Verify world-space rest transform of hair_dangly stayed identical (< 0.1 mm).
+    let orig_idx = orig_ir.node_index("hair_dangly").expect("orig hair");
+    let new_idx = new_ir.node_index("hair_dangly").expect("new hair");
+    let orig_pos = Vec3::new(
+        orig_ir.nodes[orig_idx].world[0][3],
+        orig_ir.nodes[orig_idx].world[1][3],
+        orig_ir.nodes[orig_idx].world[2][3],
+    );
+    let new_pos = Vec3::new(
+        new_ir.nodes[new_idx].world[0][3],
+        new_ir.nodes[new_idx].world[1][3],
+        new_ir.nodes[new_idx].world[2][3],
+    );
+    assert!(
+        (orig_pos - new_pos).length() < 1e-4,
+        "reparented node world position drifted: orig={orig_pos:?} new={new_pos:?}"
+    );
+}
+
+#[test]
+fn reparent_rejects_missing_nodes_self_parent_and_cycles() {
+    let original = synthetic_character();
+    let (glb, base_sidecar) =
+        unpack_model(&original, GameTarget::Kotor1, &UnpackOptions::standard()).expect("unpack");
+
+    let mut opts = PackOptions::standard();
+    opts.preserve_skeleton = true;
+
+    // 1. Missing target parent.
+    let mut missing_parent = base_sidecar.clone();
+    for m in &mut missing_parent.meshes {
+        if m.node == "hair_dangly" {
+            m.reparent = Some("nonexistent_bone".into());
+        }
+    }
+    let err = pack_in_memory(&glb, &missing_parent, Some(&original), &opts)
+        .expect_err("missing target parent must fail");
+    assert!(err.contains("nonexistent_bone"), "unexpected error: {err}");
+
+    // 2. Self-parenting.
+    let mut self_parent = base_sidecar.clone();
+    for m in &mut self_parent.meshes {
+        if m.node == "hair_dangly" {
+            m.reparent = Some("hair_dangly".into());
+        }
+    }
+    let err = pack_in_memory(&glb, &self_parent, Some(&original), &opts)
+        .expect_err("self-parenting must fail");
+    assert!(err.contains("itself"), "unexpected error: {err}");
+
+    // 3. Cycle (parenting hair_dangly under body_skin and body_skin under hair_dangly).
+    let mut cycle = base_sidecar.clone();
+    for m in &mut cycle.meshes {
+        if m.node == "hair_dangly" {
+            m.reparent = Some("body_skin".into());
+        } else if m.node == "body_skin" {
+            m.reparent = Some("hair_dangly".into());
+        }
+    }
+    let err =
+        pack_in_memory(&glb, &cycle, Some(&original), &opts).expect_err("reparent cycle must fail");
+    assert!(err.contains("cycle"), "unexpected error: {err}");
+}
+
+#[test]
+fn curved_rim_handles_empty_zero_freedom_and_custom_min_comp_verts() {
+    let cfg = CurvedRimMeta {
+        width_axis: 'x',
+        pin_rim_m: 0.012,
+        ramp_frac: 0.25,
+        max_freedom: 0.0,
+        min_comp_verts: 5,
+    };
+    assert!(bake_dangly_curved_rim(&[], &[], Mat4::IDENTITY, &cfg).is_empty());
+
+    let pts = vec![[0.0, 0.0, 1.0], [0.0, 0.0, 0.5], [0.0, 0.0, 0.0]];
+    let c = bake_dangly_curved_rim(&pts, &[], Mat4::IDENTITY, &cfg);
+    assert_eq!(c.len(), 3);
+    assert_eq!(c[0], 0.0);
+    // Zero freedom -> constraint 255.0 on non-rim vertices (no clamp panic).
+    assert!((c[2] - 255.0).abs() < 1e-4);
+
+    // Non-default min_comp_verts roundtrips through sidecar TOML.
+    let toml = r#"
+[model]
+name = "p_mincomp"
+classification = "character"
+game = "k1"
+
+[[meshes]]
+node = "flap"
+kind = "dangly"
+dangly_curved_rim = { width_axis = "y", pin_rim_m = 0.015, ramp_frac = 0.35, max_freedom = 0.9, min_comp_verts = 8 }
+"#;
+    let parsed = Sidecar::from_toml(toml).expect("parse");
+    let serialized = parsed.to_toml();
+    assert!(serialized.contains("min_comp_verts = 8"));
+    let reparsed = Sidecar::from_toml(&serialized).expect("reparse");
+    assert_eq!(
+        reparsed.meshes[0]
+            .dangly
+            .as_ref()
+            .and_then(|d| d.curved_rim.as_ref())
+            .map(|r| r.min_comp_verts),
+        Some(8)
+    );
+}
+
+#[test]
+fn txi_combines_file_and_semicolon_inline_directives() {
+    let dir = std::env::temp_dir().join(format!("kjk_txi_combo_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let txi_path = dir.join("base.txi");
+    std::fs::write(&txi_path, "clamp 3\nisbumpmap 1\n").expect("write txi");
+
+    let combined = load_txi_text(
+        Some(&txi_path),
+        Some("blending punchthrough; envmaptexture cm_baremetal"),
+    )
+    .expect("load_txi_text")
+    .expect("some txi");
+    let mut opts = TpcWriteOptions::new(PixelFormat::Rgba8);
+    opts.txi = Some(combined);
+    let bytes = write_tpc(4, 4, &[200u8; 4 * 4 * 4], &opts).expect("write_tpc");
+    let tex = Texture::parse_tpc(&bytes).expect("parse_tpc");
+    assert_eq!(tex.txi.number("clamp"), Some(3.0));
+    assert_eq!(tex.txi.number("isbumpmap"), Some(1.0));
+    assert_eq!(
+        tex.txi.get("blending").map(|v| v.join(" ")),
+        Some("punchthrough".into())
+    );
+    assert_eq!(
+        tex.txi.get("envmaptexture").map(|v| v.join(" ")),
+        Some("cm_baremetal".into())
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

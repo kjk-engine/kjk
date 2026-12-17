@@ -63,6 +63,9 @@ pub enum MdlCommand {
         /// Allow bone drift beyond `0.5 mm` during post-pack validation.
         #[arg(long)]
         allow_bone_drift: bool,
+        /// Allow `DANGLYMESH` vertices missing `_KOTOR_CONSTRAINT`/`COLOR_0` (without `dangly_curved_rim`) to fall back to `0.0`.
+        #[arg(long)]
+        allow_dangly_fallback: bool,
         /// Skip post-pack contract validation.
         #[arg(long)]
         skip_check: bool,
@@ -89,6 +92,9 @@ pub enum MdlCommand {
         /// Expected texture resref(s) that must be referenced by rendered meshes; repeatable.
         #[arg(long = "texture")]
         textures: Vec<String>,
+        /// Required `node=parent` hierarchy assertion(s) (case-insensitive); repeatable.
+        #[arg(long = "expect-parent", value_name = "NODE=PARENT")]
+        expect_parents: Vec<String>,
         /// Print structured JSON report.
         #[arg(long)]
         json: bool,
@@ -109,7 +115,7 @@ pub enum MdlCommand {
         /// Treat RGB as tangent-space normals and renormalize every generated mip level.
         #[arg(long)]
         normal_map: bool,
-        /// Inline TXI footer text to append after pixel data.
+        /// Inline TXI footer text to append after pixel data (`;` or newline separates directives).
         #[arg(long)]
         txi: Option<String>,
         /// Path to a `.txi` file to append as TXI footer.
@@ -147,6 +153,7 @@ pub fn run(cmd: MdlCommand) -> ExitCode {
             optimize_cache,
             backface_offset,
             allow_bone_drift,
+            allow_dangly_fallback,
             skip_check,
             no_textures,
             json,
@@ -161,6 +168,7 @@ pub fn run(cmd: MdlCommand) -> ExitCode {
             optimize_cache,
             backface_offset,
             allow_bone_drift,
+            allow_dangly_fallback,
             skip_check,
             no_textures,
             json,
@@ -171,8 +179,17 @@ pub fn run(cmd: MdlCommand) -> ExitCode {
             reference,
             allow_bone_drift,
             textures,
+            expect_parents,
             json,
-        } => run_check(mode, candidate, reference, allow_bone_drift, textures, json),
+        } => run_check(
+            mode,
+            candidate,
+            reference,
+            allow_bone_drift,
+            textures,
+            expect_parents,
+            json,
+        ),
         MdlCommand::Tex {
             input,
             out,
@@ -256,6 +273,7 @@ fn run_pack(
     optimize_cache: bool,
     backface_offset: Option<f32>,
     allow_bone_drift: bool,
+    allow_dangly_fallback: bool,
     skip_check: bool,
     no_textures: bool,
     as_json: bool,
@@ -276,6 +294,7 @@ fn run_pack(
         optimize_cache,
         backface_offset,
         allow_bone_drift,
+        allow_dangly_fallback,
         skip_check,
         compile_textures: !no_textures,
     };
@@ -334,8 +353,23 @@ fn run_check(
     reference_path: Option<PathBuf>,
     allow_bone_drift: bool,
     textures: Vec<String>,
+    expect_parents: Vec<String>,
     as_json: bool,
 ) -> ExitCode {
+    let mut parsed_parents = Vec::with_capacity(expect_parents.len());
+    for raw in expect_parents {
+        let Some((node, parent)) = raw.split_once('=') else {
+            eprintln!("--expect-parent: expected NODE=PARENT, got {raw:?}");
+            return ExitCode::from(2);
+        };
+        let node = node.trim();
+        let parent = parent.trim();
+        if node.is_empty() || parent.is_empty() {
+            eprintln!("--expect-parent: expected non-empty NODE=PARENT, got {raw:?}");
+            return ExitCode::from(2);
+        }
+        parsed_parents.push((node.to_string(), parent.to_string()));
+    }
     let (cand_mdl, cand_mdx) = match read_mdl_mdx(&candidate_path) {
         Ok(pair) => pair,
         Err(error) => {
@@ -377,6 +411,7 @@ fn run_check(
         },
         allow_bone_drift,
         expected_textures: textures,
+        expected_parents: parsed_parents,
     };
     let report = check_model(&candidate, reference.as_ref(), &opts);
 

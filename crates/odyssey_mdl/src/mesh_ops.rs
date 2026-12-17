@@ -6,9 +6,9 @@
 //! - Backface offset duplication for single-sided hair meshes
 //! - Procedural C² quintic `smootherstep` curved-rim dangly constraint baker
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 use crate::sidecar::CurvedRimMeta;
 
@@ -749,68 +749,205 @@ pub fn smootherstep(t: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-/// Declaratively bakes Odyssey dangly constraints (`0.0..=255.0`) along a curved
-/// top rim using C² quintic `smootherstep`.
+/// Declaratively bakes Odyssey dangly constraints (`0.0..=255.0`) along a
+/// world-space curved top rim using C² quintic `smootherstep` + linear blend.
 ///
-/// Matches `kjk`'s `PartDanglyMesh::Animate`: `constraint = 255 * (1 - freedom)`,
-/// so vertices within `pin_rim_m` of the top rim receive `255.0` (pinned, zero reach)
-/// and transition smoothly over `ramp_frac * height_span` to `255.0 * (1 - max_freedom)`.
-pub fn bake_dangly_curved_rim(positions: &[[f32; 3]], cfg: &CurvedRimMeta) -> Vec<f32> {
+/// Matches `kjk`'s `PartDanglyMesh::Animate` (`crates/game/src/dangly.rs`) and
+/// `crates/loose_wear/src/hair.rs`:
+/// - `0.0` pins a vertex completely (zero displacement / skipped by spring).
+/// - Non-zero constraints map to `freedom = 1 - constraint / 255`.
+///
+/// Matches `tools/character_remaster/blender/body_physics.py`:
+/// 1. Transforms positions into KOTOR world space via `node_world`.
+/// 2. Welds duplicate UV-seam vertices at `1e-4` m and finds connected
+///    components; tiny hardware/strap islands (`< cfg.min_comp_verts`) stay
+///    rigidly pinned at `0.0`.
+/// 3. Computes a local `18 mm` width-window maximum world-Z envelope per
+///    component and Gaussian-smooths it (`sigma = 15 mm`).
+/// 4. Pins vertices with `z >= z_top - pin_rim_m` at `0.0` and ramps freedom
+///    smoothly below that line using `0.85 * smootherstep(d / ramp_frac) + 0.15 * d`
+///    clamped to `[0.008, max_freedom]`.
+pub fn bake_dangly_curved_rim(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    node_world: Mat4,
+    cfg: &CurvedRimMeta,
+) -> Vec<f32> {
     if positions.is_empty() {
         return Vec::new();
     }
-    let width_idx = match cfg.width_axis {
+
+    const WELD_M: f32 = 1e-4;
+    const TOP_WINDOW_M: f32 = 0.018;
+    const SMOOTH_SIGMA_M: f32 = 0.015;
+    const SMOOTH_CUTOFF_M: f32 = SMOOTH_SIGMA_M * 6.0;
+    const LINEAR_BLEND: f32 = 0.15;
+    const MIN_FREEDOM: f32 = 0.008;
+
+    let width_idx = match cfg.width_axis.to_ascii_lowercase() {
         'y' => 1,
         'z' => 2,
         _ => 0,
     };
     let drop_idx = if width_idx == 2 { 1 } else { 2 };
 
-    // Estimate the curved top rim envelope along width buckets so waist/flap rims curve naturally.
-    let mut min_w = f32::INFINITY;
-    let mut max_w = f32::NEG_INFINITY;
-    let mut min_d = f32::INFINITY;
-    let mut max_d = f32::NEG_INFINITY;
-    for p in positions {
-        min_w = min_w.min(p[width_idx]);
-        max_w = max_w.max(p[width_idx]);
-        min_d = min_d.min(p[drop_idx]);
-        max_d = max_d.max(p[drop_idx]);
-    }
-    let w_span = (max_w - min_w).max(1e-5);
-    let d_span = (max_d - min_d).max(1e-5);
+    let wpts: Vec<[f32; 3]> = positions
+        .iter()
+        .map(|&p| node_world.transform_point3(Vec3::from_array(p)).to_array())
+        .collect();
 
-    const BINS: usize = 16;
-    let mut rim_max = [f32::NEG_INFINITY; BINS];
-    for p in positions {
-        let bin = (((p[width_idx] - min_w) / w_span) * (BINS - 1) as f32)
-            .round()
-            .clamp(0.0, (BINS - 1) as f32) as usize;
-        rim_max[bin] = rim_max[bin].max(p[drop_idx]);
-    }
-    for v in &mut rim_max {
-        if !v.is_finite() {
-            *v = max_d;
+    let comps = if triangles.is_empty() {
+        vec![(0..positions.len()).collect::<Vec<usize>>()]
+    } else {
+        welded_components(&wpts, triangles, WELD_M)
+    };
+
+    let mut constraints = vec![0.0f32; positions.len()];
+    let max_freedom = cfg.max_freedom.clamp(0.0, 1.0);
+    let ramp_frac = cfg.ramp_frac.clamp(1e-4, 1.0);
+
+    for comp in comps {
+        if !triangles.is_empty() && comp.len() < cfg.min_comp_verts {
+            // Tiny hardware/strap islands stay rigidly pinned (`0.0`).
+            continue;
+        }
+        let n = comp.len();
+        let cu: Vec<f32> = comp.iter().map(|&vi| wpts[vi][width_idx]).collect();
+        let cz: Vec<f32> = comp.iter().map(|&vi| wpts[vi][drop_idx]).collect();
+        let zmin = cz.iter().copied().fold(f32::INFINITY, f32::min);
+
+        // Sort local indices by width coordinate so both the 18 mm local-max
+        // window and the 15 mm Gaussian smooth run in O(N log N) time.
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| cu[a].total_cmp(&cu[b]));
+
+        let mut raw_top = vec![f32::NEG_INFINITY; n];
+        let mut left = 0usize;
+        let mut right = 0usize;
+        for &k in &order {
+            let uk = cu[k];
+            while left < n && cu[order[left]] < uk - TOP_WINDOW_M {
+                left += 1;
+            }
+            while right < n && cu[order[right]] <= uk + TOP_WINDOW_M {
+                right += 1;
+            }
+            let mut local_max = cz[k];
+            for &j in &order[left..right] {
+                if cz[j] > local_max {
+                    local_max = cz[j];
+                }
+            }
+            raw_top[k] = local_max;
+        }
+
+        let mut z_top = vec![0.0f32; n];
+        let mut g_left = 0usize;
+        let mut g_right = 0usize;
+        for &k in &order {
+            let uk = cu[k];
+            while g_left < n && cu[order[g_left]] < uk - SMOOTH_CUTOFF_M {
+                g_left += 1;
+            }
+            while g_right < n && cu[order[g_right]] <= uk + SMOOTH_CUTOFF_M {
+                g_right += 1;
+            }
+            let mut w_sum = 0.0f64;
+            let mut wz_sum = 0.0f64;
+            for &j in &order[g_left..g_right] {
+                let du = f64::from((cu[j] - uk) / SMOOTH_SIGMA_M);
+                let gw = (-0.5 * du * du).exp();
+                w_sum += gw;
+                wz_sum += gw * f64::from(raw_top[j]);
+            }
+            z_top[k] = (wz_sum / w_sum.max(1e-12)) as f32;
+        }
+
+        let floor_freedom = MIN_FREEDOM.min(max_freedom);
+        for (k, &vi) in comp.iter().enumerate() {
+            let top_line = z_top[k] - cfg.pin_rim_m;
+            if cz[k] >= top_line {
+                constraints[vi] = 0.0;
+            } else {
+                let hang_len = (top_line - zmin).max(1e-4);
+                let d = ((top_line - cz[k]) / hang_len).clamp(0.0, 1.0);
+                let s = smootherstep(d / ramp_frac);
+                let u = (1.0 - LINEAR_BLEND) * s + LINEAR_BLEND * d;
+                let freedom = if max_freedom > 0.0 {
+                    (max_freedom * u).clamp(floor_freedom, max_freedom)
+                } else {
+                    0.0
+                };
+                constraints[vi] = (255.0 * (1.0 - freedom)).clamp(0.0, 255.0);
+            }
         }
     }
 
-    let ramp_dist = (cfg.ramp_frac.clamp(1e-4, 1.0) * d_span).max(1e-4);
-    let max_freedom = cfg.max_freedom.clamp(0.0, 1.0);
+    constraints
+}
 
-    positions
-        .iter()
-        .map(|p| {
-            let bin = (((p[width_idx] - min_w) / w_span) * (BINS - 1) as f32)
-                .round()
-                .clamp(0.0, (BINS - 1) as f32) as usize;
-            let dist_from_rim = (rim_max[bin] - p[drop_idx]).max(0.0);
-            if dist_from_rim <= cfg.pin_rim_m {
-                255.0
-            } else {
-                let t = (dist_from_rim - cfg.pin_rim_m) / ramp_dist;
-                let freedom = smootherstep(t) * max_freedom;
-                (255.0 * (1.0 - freedom)).clamp(0.0, 255.0)
+/// Connected components after welding duplicate UV-seam vertices at `weld_m`
+/// (matches `loose::tress::WELD` and `body_physics.py::_welded_components`).
+fn welded_components(wpts: &[[f32; 3]], triangles: &[[u32; 3]], weld_m: f32) -> Vec<Vec<usize>> {
+    let inv_weld = 1.0 / weld_m.max(1e-9);
+    let mut place_of: HashMap<[i64; 3], usize> = HashMap::with_capacity(wpts.len());
+    let mut welded: Vec<usize> = Vec::with_capacity(wpts.len());
+    let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
+
+    for (i, p) in wpts.iter().enumerate() {
+        let key = [
+            (p[0] * inv_weld).round() as i64,
+            (p[1] * inv_weld).round() as i64,
+            (p[2] * inv_weld).round() as i64,
+        ];
+        let rep = *place_of.entry(key).or_insert(i);
+        welded.push(rep);
+        members.entry(rep).or_insert_with(Vec::new).push(i);
+    }
+
+    let mut adj: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for &[a, b, c] in triangles {
+        let (ia, ib, ic) = (a as usize, b as usize, c as usize);
+        if ia >= welded.len() || ib >= welded.len() || ic >= welded.len() {
+            continue;
+        }
+        let edges = [
+            (welded[ia], welded[ib]),
+            (welded[ib], welded[ic]),
+            (welded[ic], welded[ia]),
+        ];
+        for (u, v) in edges {
+            if u != v {
+                adj.entry(u).or_insert_with(HashSet::new).insert(v);
+                adj.entry(v).or_insert_with(HashSet::new).insert(u);
             }
-        })
-        .collect()
+        }
+    }
+
+    let mut visited: HashSet<usize> = HashSet::with_capacity(members.len());
+    let mut comps: Vec<Vec<usize>> = Vec::new();
+    let mut roots: Vec<usize> = members.keys().copied().collect();
+    roots.sort_unstable();
+
+    for root in roots {
+        if !visited.insert(root) {
+            continue;
+        }
+        let mut stack = vec![root];
+        let mut comp_verts = Vec::new();
+        while let Some(u) = stack.pop() {
+            if let Some(vs) = members.get(&u) {
+                comp_verts.extend_from_slice(vs);
+            }
+            if let Some(nbs) = adj.get(&u) {
+                for &nb in nbs {
+                    if visited.insert(nb) {
+                        stack.push(nb);
+                    }
+                }
+            }
+        }
+        comps.push(comp_verts);
+    }
+    comps
 }
