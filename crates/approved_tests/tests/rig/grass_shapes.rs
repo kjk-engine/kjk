@@ -12,8 +12,8 @@ use asset_odyssey::texture::{Encoding, TextureIr};
 use glam::{Vec2, Vec3, Vec4};
 use kjk_game::flora::{Flora, NONE, Place};
 use kjk_game::grass_blades::{
-    FIELD_REACH_M, Fields, SegmentGrid, ShapeVertex, find_fronds, plant_measures, relief,
-    track_field,
+    FIELD_REACH_M, Fields, SegmentGrid, ShapeVertex, find_fronds, indexed_corners,
+    plant_measures, relief, track_field,
 };
 
 #[test]
@@ -56,6 +56,39 @@ fn a_round_leaf_bulges_in_its_middle_and_rolls_down_at_its_edges() {
     );
     assert!(up_slope > 20, "and rises from the bottom edge: {up_slope}");
     assert_eq!(at(2, 2).0, 0, "outside the leaf is flat");
+}
+
+/// A plant's triangles share their corners once indexed. A ribbon of 4
+/// quads up a frond, drawn as 8 triangles, has 10 points. Its first 6
+/// corners stay as they are, for a far flat card, and hold 4 of the points.
+/// So it keeps 6 corners and the 6 other points: 12 corners for 24
+/// triangle corners. The index gives back every triangle.
+/// (proposed 2026-12-17)
+#[test]
+fn a_plants_triangles_share_their_corners() {
+    let at = |x: f32, z: f32| ShapeVertex {
+        place: Vec3::new(x, 0.0, z),
+        sway: z,
+        uv: Vec2::new(x, z),
+        shade: 1.0,
+        ground: false,
+        top: false,
+        normal: Some(Vec3::Y),
+        frond: Vec4::new(0.5, z, 0.0, z),
+        root: Vec3::ZERO,
+        stalk: None,
+    };
+    let mut ribbon = Vec::new();
+    for row in 0..4 {
+        let (low, high) = (row as f32 * 0.25, (row + 1) as f32 * 0.25);
+        let (a, b, c, d) = (at(0.0, low), at(0.1, low), at(0.0, high), at(0.1, high));
+        ribbon.extend([a, b, c, b, d, c]);
+    }
+    // A second, shorter shape: one quad.
+    let quad = ribbon[..6].to_vec();
+    let (corners, holds) = indexed_corners(vec![ribbon, quad]);
+    assert_eq!(corners, vec![12, 6]);
+    assert!(holds);
 }
 
 #[test]

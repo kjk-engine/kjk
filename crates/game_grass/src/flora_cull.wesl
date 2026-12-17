@@ -18,8 +18,8 @@
 // point p lies at depth dot(depth.xyz, p) - depth.w; `band` x and y are
 // the band's nearest and farthest depths, z how much a shadow's depth
 // changes for each metre it falls along the sun's way, and w how far
-// below a plant (metres) its shadow can fall, 0 when every depth reads
-// the view.
+// below a 16 m square's box (metres) its plants' shadows can fall, 0 when
+// every depth reads the view.
 struct View {
     planes: array<vec4<f32>, 6>,
     eye: vec4<f32>,
@@ -56,7 +56,8 @@ struct Square {
 // patch's lists (the far list in the high 16 bits, 0xffff for none). The
 // lists are read as an integer, since their bits can make a float's NaN.
 // `shadow.x` is the distance² from which its shadow is not drawn, because
-// its fade there is one half or less (`grass.wesl`'s `kept`).
+// its fade there is one half or less (`grass.wesl`'s `kept`), and
+// `shadow.y` how far below its point (metres) its shadow can fall.
 struct Plant {
     base: vec4<f32>,
     lift: f32,
@@ -104,14 +105,13 @@ fn in_view(view: View, middle: vec3<f32>, reach: vec3<f32>) -> bool {
 }
 
 // Whether a cascade's shadow of something whose depths reach from `low`
-// to `high`, and whose top stands `tall` metres above its lowest point, can
-// be read: its shadow, which falls along the sun's way to `band.w` below
-// it, reaches a depth of the view's band.
-fn shadow_read(view: View, low: f32, high: f32, tall: f32) -> bool {
+// to `high` can be read: its shadow, which falls along the sun's way by
+// `fall` metres at most, reaches a depth of the view's band.
+fn shadow_read(view: View, low: f32, high: f32, fall: f32) -> bool {
     if view.band.w <= 0.0 {
         return true;
     }
-    let moved = view.band.z * (tall + view.band.w);
+    let moved = view.band.z * fall;
     return high + max(moved, 0.0) >= view.band.x && low + min(moved, 0.0) < view.band.y;
 }
 
@@ -158,7 +158,7 @@ fn cull(
     }
     let depth = dot(view.depth.xyz, middle) - view.depth.w;
     let deep = dot(abs(view.depth.xyz), reach);
-    if !shadow_read(view, depth - deep, depth + deep, 2.0 * reach.y) {
+    if !shadow_read(view, depth - deep, depth + deep, 2.0 * reach.y + view.band.w) {
         return;
     }
     let shadow = view.eye.w > 0.5;
@@ -179,7 +179,7 @@ fn cull(
             continue;
         }
         let plant_depth = dot(view.depth.xyz, centre) - view.depth.w;
-        if !shadow_read(view, plant_depth - plant.radius, plant_depth + plant.radius, plant.lift + plant.radius) {
+        if !shadow_read(view, plant_depth - plant.radius, plant_depth + plant.radius, plant.lift + plant.radius + plant.shadow.y) {
             continue;
         }
         let bits = plant.lists;

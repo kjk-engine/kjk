@@ -105,9 +105,15 @@ const VIEW_BYTES: usize = 9 * 16;
 /// is above one half (`kept`). The cull keeps it to a fade a little
 /// below, so no plant whose shadow is drawn is left out.
 const SHADOW_FADE_KEPT: f32 = 0.499;
-/// A plant's shadow may fall on ground at most this many metres below its
-/// point, for the cull's test of where the shadow can be seen.
-const SHADOW_DROP_M: f32 = 8.0;
+/// A plant's shadow may fall on ground as low as the lowest plant of the
+/// area's flora, and this many metres lower, for the cull's test of where
+/// the shadow can be seen.
+const SHADOW_DROP_M: f32 = 4.0;
+/// Bevy's shadow filter reads the map a few texels about each pixel's
+/// place, moved along its normal, so a pixel just inside a cascade's band
+/// may read a caster just outside it. The band is widened by this many
+/// metres each way.
+const SHADOW_FILTER_M: f32 = 1.0;
 /// Below this height of the sun over the horizon (the sine of its angle)
 /// a shadow is taken to reach anywhere.
 const SHADOW_LOWEST_SUN: f32 = 0.05;
@@ -533,6 +539,9 @@ struct CullGpu {
     dynamics: Option<Dynamics>,
     /// Every list's first index in `Statics::indices`, or `NO_INDEX`.
     firsts: Vec<u32>,
+    /// How far below a 16 m square's box its plants' shadows can fall: the
+    /// area's plants' range of heights and `SHADOW_DROP_M`.
+    fall: f32,
     bind_group: Option<BindGroup>,
     /// A test (`log`): each view's name this frame, and the draws issued.
     view_names: Vec<&'static str>,
@@ -774,8 +783,16 @@ fn band_of(
 }
 
 /// A view's frustum planes and eye as `flora_cull.wesl`'s `View`, the eye's
-/// w 1 for a shadow cascade, and a cascade's `band`.
-fn view_bytes(frustum: &Frustum, eye: Vec3, shadow: bool, band: Option<Band>, out: &mut Vec<u8>) {
+/// w 1 for a shadow cascade, and a cascade's `band`, below whose 16 m
+/// squares a shadow can fall `fall` metres.
+fn view_bytes(
+    frustum: &Frustum,
+    eye: Vec3,
+    shadow: bool,
+    band: Option<Band>,
+    fall: f32,
+    out: &mut Vec<u8>,
+) {
     for half in &frustum.half_spaces {
         let plane = half.normal_d();
         let d = if plane.w.is_finite() {
@@ -793,12 +810,18 @@ fn view_bytes(frustum: &Frustum, eye: Vec3, shadow: bool, band: Option<Band>, ou
     // No band: every depth reads the view.
     let band = band.filter(|band| !band.reach_all);
     let (forward, depth) = band.map_or((Vec3::ZERO, 0.0), |b| (b.forward, b.origin_depth));
-    let (near, far, per_metre, on) =
-        band.map_or((0.0, 0.0, 0.0, 0.0), |b| (b.near.max(-FAR_PLANE), b.far, b.per_metre, 1.0));
+    let (near, far, per_metre, fall) = band.map_or((0.0, 0.0, 0.0, 0.0), |b| {
+        (
+            (b.near - SHADOW_FILTER_M).max(-FAR_PLANE),
+            b.far + SHADOW_FILTER_M,
+            b.per_metre,
+            fall,
+        )
+    });
     for value in [forward.x, forward.y, forward.z, depth] {
         out.extend(value.to_le_bytes());
     }
-    for value in [near, far, per_metre, SHADOW_DROP_M * on] {
+    for value in [near, far, per_metre, fall] {
         out.extend(value.to_le_bytes());
     }
 }
@@ -840,6 +863,7 @@ fn prepare(
             view.world_from_view.translation(),
             false,
             None,
+            0.0,
             &mut bytes,
         );
         let world_from_view = view.world_from_view;
@@ -869,7 +893,7 @@ fn prepare(
                 .eye
                 .unwrap_or_else(|| view.world_from_view.translation());
             let mut bytes = Vec::with_capacity(VIEW_BYTES);
-            view_bytes(frustum, eye, true, band, &mut bytes);
+            view_bytes(frustum, eye, true, band, gpu.fall.max(SHADOW_DROP_M), &mut bytes);
             placed.push((cascade, bytes, "cascade"));
         }
     }
@@ -950,6 +974,15 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
     let mut indices: Vec<u8> = Vec::new();
     let mut index_of: HashMap<*const Vec<u32>, u32> = HashMap::new();
     let mut first_plant = 0u32;
+    // The lowest and highest plants of the area (game space), for how far
+    // their shadows can fall.
+    let (lowest, highest) = cpu
+        .patches
+        .iter()
+        .flat_map(|(_, block)| block.plants.iter().map(|plant| plant[2]))
+        .fold((f32::MAX, f32::MIN), |(low, high), z| (low.min(z), high.max(z)));
+    let (lowest, highest) = if lowest <= highest { (lowest, highest) } else { (0.0, 0.0) };
+    gpu.fall = highest - lowest + SHADOW_DROP_M;
     for (patch, (entity, block)) in cpu.patches.iter().enumerate() {
         let first_list = gpu.lists.len() as u32;
         gpu.patch_of.insert(
@@ -1001,6 +1034,9 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
             }
         }
         for plant in &block.plants {
+            let mut plant = *plant;
+            // How far below its point its shadow can fall.
+            plant[9] = plant[2] - lowest + SHADOW_DROP_M;
             for value in plant {
                 plants.extend(value.to_le_bytes());
             }
@@ -1051,7 +1087,7 @@ fn build_dynamics(gpu: &mut CullGpu, device: &RenderDevice, views: u32) {
     }
     // A buffer may not be empty.
     if template.is_empty() {
-        template.resize(16, 0);
+        template.resize(ARGS_BYTES as usize, 0);
     }
     let args_bytes = template.len() as u64;
     gpu.dynamics = Some(Dynamics {

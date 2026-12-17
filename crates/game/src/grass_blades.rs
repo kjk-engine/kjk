@@ -254,6 +254,69 @@ impl ShapeIndex {
     }
 }
 
+/// The corners each of the triangle lists `templates` keeps once indexed
+/// (`ShapeIndex`), and whether the index gives back every triangle
+/// (`index_holds`). For the approved tests.
+#[doc(hidden)]
+pub fn indexed_corners(templates: Vec<Vec<ShapeVertex>>) -> (Vec<u32>, bool) {
+    let (_, templates, lengths) = padded(templates);
+    let index = ShapeIndex::of(&templates, &lengths);
+    let holds = index_holds(&templates, &lengths, &index);
+    (index.counts, holds)
+}
+
+/// Whether `index` gives back every one of the triangle lists `templates`
+/// (each `lengths` long before its padding): each triangle's corners, in
+/// order, are the shape's own corners, and the first `KEPT_CORNERS` stay
+/// where they were. The triangles may be in another order, and each may
+/// start at another of its three corners, keeping their turn.
+fn index_holds(templates: &[Vec<ShapeVertex>], lengths: &[usize], index: &ShapeIndex) -> bool {
+    type Triangle = [[u32; RECORD_WORDS]; 3];
+    let turned = |t: Triangle| {
+        let first = (0..3).min_by_key(|&k| t[k]).unwrap_or(0);
+        [t[first], t[(first + 1) % 3], t[(first + 2) % 3]]
+    };
+    templates.iter().enumerate().all(|(shape, template)| {
+        let length = lengths[shape].min(template.len());
+        if !length.is_multiple_of(3) {
+            return false;
+        }
+        let first = index.firsts[shape] as usize;
+        let Some(own) = index.indices.get(first..first + length) else {
+            return false;
+        };
+        let records = &index.records[shape];
+        let measures = plant_measures(template);
+        let wanted: Vec<[u32; RECORD_WORDS]> = template[..length]
+            .iter()
+            .zip(&measures)
+            .map(|(v, m)| corner_record(v, m))
+            .collect();
+        let kept = (0..KEPT_CORNERS.min(length))
+            .all(|k| own[k] as usize == k && records.get(k) == Some(&wanted[k]));
+        let given: Option<Vec<Triangle>> = own
+            .chunks_exact(3)
+            .map(|t| {
+                Some(turned([
+                    *records.get(t[0] as usize)?,
+                    *records.get(t[1] as usize)?,
+                    *records.get(t[2] as usize)?,
+                ]))
+            })
+            .collect();
+        let Some(mut given) = given else {
+            return false;
+        };
+        let mut asked: Vec<Triangle> = wanted
+            .chunks_exact(3)
+            .map(|t| turned([t[0], t[1], t[2]]))
+            .collect();
+        given.sort();
+        asked.sort();
+        kept && given == asked
+    })
+}
+
 /// The words of the corner `v` of a shape, with its measures `m`, as
 /// `grass.wesl`'s `ShapeVertex` reads them.
 fn corner_record(v: &ShapeVertex, m: &PlantMeasure) -> [u32; RECORD_WORDS] {
@@ -1856,52 +1919,11 @@ impl Shapes {
         &self.index.counts
     }
 
-    /// Whether the index gives back every shape's triangle list: each
-    /// triangle's corners, in order, are the shape's own corners, and the
-    /// first `KEPT_CORNERS` stay where they were (the probes'
-    /// `flora_cull_lists_hold_every_plant`).
+    /// Whether the index gives back every shape's triangle list
+    /// (`index_holds`, the probes' `flora_cull_lists_hold_every_plant`).
     #[doc(hidden)]
     pub fn index_holds_every_triangle(&self) -> bool {
-        let indices = &self.index.indices;
-        self.templates.iter().enumerate().all(|(shape, template)| {
-            let length = self.lengths[shape].min(template.len());
-            let first = self.index.firsts[shape] as usize;
-            let Some(own) = indices.get(first..first + length) else {
-                return false;
-            };
-            let records = &self.index.records[shape];
-            let measures = plant_measures(template);
-            let wanted: Vec<[u32; RECORD_WORDS]> = template[..length]
-                .iter()
-                .zip(&measures)
-                .map(|(v, m)| corner_record(v, m))
-                .collect();
-            let kept = (0..KEPT_CORNERS.min(length)).all(|k| own[k] as usize == k);
-            // The triangles may be put in another order, but each keeps its
-            // corners and their turn.
-            let mut given: Vec<[[u32; RECORD_WORDS]; 3]> = own
-                .chunks(3)
-                .filter_map(|t| {
-                    Some([
-                        *records.get(t[0] as usize)?,
-                        *records.get(t[1] as usize)?,
-                        *records.get(t[2] as usize)?,
-                    ])
-                })
-                .collect();
-            let mut asked: Vec<[[u32; RECORD_WORDS]; 3]> =
-                wanted.chunks(3).map(|t| [t[0], t[1], t[2]]).collect();
-            // A triangle's corners may start at another one of its three.
-            let turned = |t: [[u32; RECORD_WORDS]; 3]| {
-                let first = (0..3).min_by_key(|&k| t[k]).unwrap_or(0);
-                [t[first], t[(first + 1) % 3], t[(first + 2) % 3]]
-            };
-            given = given.into_iter().map(turned).collect();
-            asked = asked.into_iter().map(turned).collect();
-            given.sort();
-            asked.sort();
-            kept && given.len() == asked.len() && given == asked
-        })
+        index_holds(&self.templates, &self.lengths, &self.index)
     }
 
     /// How far each shape reaches (`ShapeReach`), in the units of
