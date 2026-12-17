@@ -59,6 +59,9 @@ pub fn compile_image_to_tpc(
 }
 
 /// Reads an optional TXI file (or inline TXI text).
+///
+/// Inline TXI directives may be separated by newlines or `;` (matching the
+/// single-line CLI convention `--txi "skin_sss 0.24; skin_sheen 0.58"`).
 pub fn load_txi_text(
     txi_file: Option<&Path>,
     inline_txi: Option<&str>,
@@ -71,10 +74,13 @@ pub fn load_txi_text(
             parts.push(text.trim_end().to_string());
         }
     }
-    if let Some(inline) = inline_txi
-        && !inline.trim().is_empty()
-    {
-        parts.push(inline.trim_end().to_string());
+    if let Some(inline) = inline_txi {
+        for directive in inline.split(['\n', ';']) {
+            let trimmed = directive.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+        }
     }
     if parts.is_empty() {
         Ok(None)

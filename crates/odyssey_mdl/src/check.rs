@@ -49,6 +49,8 @@ pub struct CheckOptions {
     pub mode: CheckMode,
     pub allow_bone_drift: bool,
     pub expected_textures: Vec<String>,
+    /// Required `(node_name, expected_parent_name)` pairs (case-insensitive).
+    pub expected_parents: Vec<(String, String)>,
 }
 
 impl CheckOptions {
@@ -57,6 +59,7 @@ impl CheckOptions {
             mode: CheckMode::Replacement,
             allow_bone_drift: false,
             expected_textures: Vec::new(),
+            expected_parents: Vec::new(),
         }
     }
 
@@ -65,6 +68,7 @@ impl CheckOptions {
             mode: CheckMode::Roundtrip,
             allow_bone_drift: false,
             expected_textures: Vec::new(),
+            expected_parents: Vec::new(),
         }
     }
 }
@@ -189,6 +193,32 @@ pub fn check_model(
                 format!(
                     "expected texture {key:?} not referenced by any rendered mesh (found: {:?})",
                     seen_textures
+                ),
+            );
+        }
+    }
+
+    // Expected parent checks (e.g. verifying reparented flaps land under pelvis_g/torsoUpr_g).
+    for (node_name, expected_parent) in &options.expected_parents {
+        let Some(node_idx) = cand_ir.node_index(node_name) else {
+            report.error(
+                "missing_expected_node",
+                Some(node_name),
+                format!("expected node {node_name:?} (parent {expected_parent:?}) is missing"),
+            );
+            continue;
+        };
+        let actual_parent = cand_ir.nodes[node_idx]
+            .parent
+            .and_then(|pi| cand_ir.nodes.get(pi))
+            .map(|p| p.name.as_str());
+        if !actual_parent.is_some_and(|p| p.eq_ignore_ascii_case(expected_parent)) {
+            report.error(
+                "unexpected_parent",
+                Some(&cand_ir.nodes[node_idx].name),
+                format!(
+                    "node {:?} has parent {:?}, expected {:?}",
+                    cand_ir.nodes[node_idx].name, actual_parent, expected_parent
                 ),
             );
         }

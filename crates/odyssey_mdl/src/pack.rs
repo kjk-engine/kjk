@@ -45,6 +45,10 @@ pub struct PackOptions {
     pub backface_offset: Option<f32>,
     /// Allow bone drift during automatic post-pack validation.
     pub allow_bone_drift: bool,
+    /// Allow `DANGLYMESH` vertices missing `_KOTOR_CONSTRAINT`/`COLOR_0` (without `curved_rim`)
+    /// to fall back to `0.0` (pinned). By default `pack` fails so silent Blender attribute drops
+    /// cannot freeze flaps.
+    pub allow_dangly_fallback: bool,
     /// Skip post-pack contract validation (not recommended).
     pub skip_check: bool,
     /// Compile any `[[textures]]` entries declared in the sidecar into `.tpc` files in `--out`.
@@ -61,6 +65,7 @@ impl PackOptions {
             optimize_cache: false,
             backface_offset: None,
             allow_bone_drift: false,
+            allow_dangly_fallback: false,
             skip_check: false,
             compile_textures: true,
         }
@@ -216,6 +221,7 @@ pub fn pack_in_memory(
     // Step 2: Extract, prepare, partition, and attach meshes from glTF.
     let mut skin_splits = 0usize;
     let mut dangly_fallback_vertices = 0usize;
+    let mut dangly_fallback_nodes: Vec<(String, usize)> = Vec::new();
     let mut pending_skins: HashMap<String, PendingSkin> = HashMap::new();
     let mut tangent_basis_map: BTreeMap<String, Vec<[[f32; 3]; 3]>> = BTreeMap::new();
 
@@ -310,7 +316,10 @@ pub fn pack_in_memory(
             &name_to_draft,
             draft_idx,
         )?;
-        dangly_fallback_vertices += missing_dangly;
+        if missing_dangly > 0 {
+            dangly_fallback_vertices += missing_dangly;
+            dangly_fallback_nodes.push((node_name.clone(), missing_dangly));
+        }
 
         // Apply optional backface offset (sidecar per-mesh setting or CLI flag).
         let bf_offset = meta
@@ -445,7 +454,12 @@ pub fn pack_in_memory(
                 let tightness = dm.map_or(1.0, |d| d.tightness);
                 let period = dm.map_or(1.0, |d| d.period);
                 let constraints = if let Some(rim) = dm.and_then(|d| d.curved_rim.as_ref()) {
-                    bake_dangly_curved_rim(&prepared.positions, rim)
+                    bake_dangly_curved_rim(
+                        &prepared.positions,
+                        &prepared.triangles,
+                        target_world,
+                        rim,
+                    )
                 } else if prepared.dangly_constraints.len() == prepared.positions.len() {
                     prepared.dangly_constraints.clone()
                 } else {
@@ -484,6 +498,19 @@ pub fn pack_in_memory(
             draft_nodes[draft_idx].mesh = Some(mdl_mesh);
             apply_mesh_controllers(&mut draft_nodes[draft_idx].controllers, meta);
         }
+    }
+
+    if !dangly_fallback_nodes.is_empty() && !options.allow_dangly_fallback {
+        let details: Vec<String> = dangly_fallback_nodes
+            .iter()
+            .map(|(name, count)| format!("{name:?} ({count} verts)"))
+            .collect();
+        return Err(format!(
+            "DANGLYMESH missing _KOTOR_CONSTRAINT/COLOR_0 attributes (and no dangly_curved_rim configured) on: {}. \
+             Re-export GLB with vertex colors/attributes enabled, configure `dangly_curved_rim` in .kjkmdl.toml, \
+             or pass `--allow-dangly-fallback` to explicitly pin missing vertices to 0.0.",
+            details.join(", ")
+        ));
     }
 
     // Append any extra sibling nodes created by `--auto-split-skin`.
@@ -543,6 +570,15 @@ pub fn pack_in_memory(
             .map_err(|e| format!("post-pack re-parse failed: {e}"))?;
         let mut check_opts = CheckOptions::replacement();
         check_opts.allow_bone_drift = options.allow_bone_drift;
+        check_opts.expected_parents = sidecar
+            .meshes
+            .iter()
+            .filter_map(|m| {
+                m.reparent
+                    .as_ref()
+                    .map(|parent| (m.node.clone(), parent.clone()))
+            })
+            .collect();
         let report = check_model(&reparsed, reference, &check_opts);
         if !report.passed {
             let errs: Vec<String> = report
@@ -809,10 +845,7 @@ fn build_draft_node_tree(
             });
             next_num = next_num.saturating_add(1);
         }
-        return Ok(draft);
-    }
-
-    if !sidecar.nodes.is_empty() {
+    } else if !sidecar.nodes.is_empty() {
         // First pass: register all sidecar nodes (preserving order & empty hooks).
         for (i, sn) in sidecar.nodes.iter().enumerate() {
             let key = sn.name.to_ascii_lowercase();
@@ -970,6 +1003,60 @@ fn build_draft_node_tree(
     if draft.is_empty() {
         return Err("no nodes to compile".into());
     }
+
+    // Apply explicit `[[meshes]].reparent` overrides (even under `--preserve-skeleton`),
+    // updating each reparented node's local TRS so its world rest transform is preserved identically.
+    if sidecar.meshes.iter().any(|m| m.reparent.is_some()) {
+        let old_worlds = compute_draft_worlds(&draft);
+        for mesh_meta in &sidecar.meshes {
+            let Some(target_parent_name) = &mesh_meta.reparent else {
+                continue;
+            };
+            let node_key = mesh_meta.node.to_ascii_lowercase();
+            let target_key = target_parent_name.to_ascii_lowercase();
+            let &node_idx = by_name.get(&node_key).ok_or_else(|| {
+                format!(
+                    "[[meshes]] reparent: mesh node {:?} not found in node tree",
+                    mesh_meta.node
+                )
+            })?;
+            let &target_idx = by_name.get(&target_key).ok_or_else(|| {
+                format!(
+                    "[[meshes]] reparent: target parent {:?} for mesh {:?} not found in node tree",
+                    target_parent_name, mesh_meta.node
+                )
+            })?;
+            if target_idx == node_idx {
+                return Err(format!(
+                    "[[meshes]] reparent: mesh node {:?} cannot be parented to itself",
+                    mesh_meta.node
+                ));
+            }
+            // Reject cycles (target_idx cannot be a descendant of node_idx).
+            let mut cur = Some(target_idx);
+            let mut hops = 0usize;
+            while let Some(ci) = cur {
+                if ci == node_idx {
+                    return Err(format!(
+                        "[[meshes]] reparent: parenting {:?} under {:?} would create a cycle",
+                        mesh_meta.node, target_parent_name
+                    ));
+                }
+                hops += 1;
+                if hops > draft.len() {
+                    break;
+                }
+                cur = draft[ci].parent;
+            }
+            let local_new = old_worlds[target_idx].inverse() * old_worlds[node_idx];
+            let (_, q, t) = local_new.to_scale_rotation_translation();
+            let q = q.normalize();
+            draft[node_idx].parent = Some(target_idx);
+            draft[node_idx].position = t.to_array();
+            draft[node_idx].orientation = [q.w, q.x, q.y, q.z];
+        }
+    }
+
     Ok(draft)
 }
 

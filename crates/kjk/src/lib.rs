@@ -1740,6 +1740,10 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             cmds,
             headless,
         }) => match if !game.eq_ignore_ascii_case("ja") {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
             viewer::load_model_playing(
                 &discover(),
                 &game,
@@ -1747,6 +1751,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 module.as_deref(),
                 clip.as_deref().map(|clip| (clip, clip_from.as_deref())),
                 loose.loose(slow),
+                profile.as_deref(),
             )
         } else if model.to_ascii_lowercase().ends_with(".bsp") {
             viewer_ja::load_level(&discover(), &model)

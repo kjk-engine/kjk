@@ -91,6 +91,9 @@ impl MeshKind {
 pub struct MeshMeta {
     pub node: String,
     pub kind: MeshKind,
+    /// Optional explicit parent node name override (honored even under `--preserve-skeleton`,
+    /// preserving the node's exact world rest transform).
+    pub reparent: Option<String>,
     pub bitmap: String,
     pub lightmap: String,
     pub render: bool,
@@ -120,14 +123,16 @@ pub struct DanglyMeta {
 
 #[derive(Debug, Clone)]
 pub struct CurvedRimMeta {
-    /// Width axis (`"x"`, `"y"`, or `"z"`), typically `"x"`.
+    /// Width axis (`"x"`, `"y"`, or `"z"`), typically `"x"` (front/back flaps) or `"y"` (side/thigh flaps).
     pub width_axis: char,
-    /// Distance from top/anchor rim held pinned (metres, default `0.012`).
+    /// Distance below the smoothed world-Z top rim held rigidly pinned (`0.0`, metres, default `0.012`).
     pub pin_rim_m: f32,
-    /// Fraction of mesh span over which freedom ramps smoothly using C² quintic `smootherstep`.
+    /// Fraction of hanging span over which freedom ramps smoothly using C² quintic `smootherstep`.
     pub ramp_frac: f32,
-    /// Maximum freedom fraction (`0.0..=1.0`, default `0.94`; maps to Odyssey constraint `255 * (1 - freedom)` or direct freedom per convention).
+    /// Maximum freedom fraction (`0.0..=1.0`, default `0.94`; maps to Odyssey constraint `255 * (1 - freedom)`).
     pub max_freedom: f32,
+    /// Welded connected components with fewer than this many vertices stay rigidly pinned (`0.0`, default `20`).
+    pub min_comp_verts: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -224,6 +229,9 @@ impl Sidecar {
             let _ = writeln!(s, "[[meshes]]");
             let _ = writeln!(s, "node = {}", quote(&mesh.node));
             let _ = writeln!(s, "kind = {}", quote(mesh.kind.as_str()));
+            if let Some(reparent) = &mesh.reparent {
+                let _ = writeln!(s, "reparent = {}", quote(reparent));
+            }
             let _ = writeln!(s, "bitmap = {}", quote(&mesh.bitmap));
             if !mesh.lightmap.is_empty() {
                 let _ = writeln!(s, "lightmap = {}", quote(&mesh.lightmap));
@@ -267,14 +275,26 @@ impl Sidecar {
                     fmt_f32(d.period)
                 );
                 if let Some(rim) = &d.curved_rim {
-                    let _ = writeln!(
-                        s,
-                        "dangly_curved_rim = {{ width_axis = {}, pin_rim_m = {}, ramp_frac = {}, max_freedom = {} }}",
-                        quote(&rim.width_axis.to_string()),
-                        fmt_f32(rim.pin_rim_m),
-                        fmt_f32(rim.ramp_frac),
-                        fmt_f32(rim.max_freedom)
-                    );
+                    if rim.min_comp_verts == 20 {
+                        let _ = writeln!(
+                            s,
+                            "dangly_curved_rim = {{ width_axis = {}, pin_rim_m = {}, ramp_frac = {}, max_freedom = {} }}",
+                            quote(&rim.width_axis.to_string()),
+                            fmt_f32(rim.pin_rim_m),
+                            fmt_f32(rim.ramp_frac),
+                            fmt_f32(rim.max_freedom)
+                        );
+                    } else {
+                        let _ = writeln!(
+                            s,
+                            "dangly_curved_rim = {{ width_axis = {}, pin_rim_m = {}, ramp_frac = {}, max_freedom = {}, min_comp_verts = {} }}",
+                            quote(&rim.width_axis.to_string()),
+                            fmt_f32(rim.pin_rim_m),
+                            fmt_f32(rim.ramp_frac),
+                            fmt_f32(rim.max_freedom),
+                            rim.min_comp_verts
+                        );
+                    }
                 }
             }
         }
@@ -430,6 +450,7 @@ fn parse_mesh_table(tbl: &Table) -> Result<MeshMeta, String> {
         Some(k) => MeshKind::parse(&k)?,
         None => MeshKind::Trimesh,
     };
+    let reparent = opt_str(tbl, "reparent").filter(|s| !s.is_empty());
     let bitmap = opt_str(tbl, "bitmap").unwrap_or(String::new());
     let lightmap = opt_str(tbl, "lightmap").unwrap_or(String::new());
     let render = opt_bool(tbl, "render").unwrap_or(true);
@@ -458,39 +479,65 @@ fn parse_mesh_table(tbl: &Table) -> Result<MeshMeta, String> {
             pin_rim_m: opt_f32(sub, "pin_rim_m").unwrap_or(0.012),
             ramp_frac: opt_f32(sub, "ramp_frac").unwrap_or(0.25),
             max_freedom: opt_f32(sub, "max_freedom").unwrap_or(0.94),
+            min_comp_verts: opt_i64(sub, "min_comp_verts")
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(20),
         }),
         _ => None,
     };
 
     let dangly = match tbl.get("dangly") {
-        Some(Item::Value(Value::InlineTable(it))) => Some(DanglyMeta {
-            displacement: inline_f32(it, "displacement").unwrap_or(0.03),
-            tightness: inline_f32(it, "tightness").unwrap_or(1.0),
-            period: inline_f32(it, "period").unwrap_or(1.0),
-            curved_rim: curved_rim.or_else(|| {
+        Some(Item::Value(Value::InlineTable(it))) => {
+            let rim = curved_rim.or_else(|| {
                 it.get("curved_rim")
                     .and_then(Value::as_inline_table)
                     .and_then(|sub| parse_curved_rim_inline(sub).ok())
-            }),
-        }),
-        Some(Item::Table(sub)) => Some(DanglyMeta {
-            displacement: opt_f32(sub, "displacement").unwrap_or(0.03),
-            tightness: opt_f32(sub, "tightness").unwrap_or(1.0),
-            period: opt_f32(sub, "period").unwrap_or(1.0),
-            curved_rim,
-        }),
-        None if kind == MeshKind::Dangly => Some(DanglyMeta {
-            displacement: 0.03,
-            tightness: 1.0,
-            period: 1.0,
-            curved_rim,
-        }),
+            });
+            let (def_tight, def_period) = if rim.is_some() {
+                (3.0, 8.0)
+            } else {
+                (1.0, 1.0)
+            };
+            Some(DanglyMeta {
+                displacement: inline_f32(it, "displacement").unwrap_or(0.03),
+                tightness: inline_f32(it, "tightness").unwrap_or(def_tight),
+                period: inline_f32(it, "period").unwrap_or(def_period),
+                curved_rim: rim,
+            })
+        }
+        Some(Item::Table(sub)) => {
+            let (def_tight, def_period) = if curved_rim.is_some() {
+                (3.0, 8.0)
+            } else {
+                (1.0, 1.0)
+            };
+            Some(DanglyMeta {
+                displacement: opt_f32(sub, "displacement").unwrap_or(0.03),
+                tightness: opt_f32(sub, "tightness").unwrap_or(def_tight),
+                period: opt_f32(sub, "period").unwrap_or(def_period),
+                curved_rim,
+            })
+        }
+        None if kind == MeshKind::Dangly => {
+            let (def_tight, def_period) = if curved_rim.is_some() {
+                (3.0, 8.0)
+            } else {
+                (1.0, 1.0)
+            };
+            Some(DanglyMeta {
+                displacement: 0.03,
+                tightness: def_tight,
+                period: def_period,
+                curved_rim,
+            })
+        }
         _ => None,
     };
 
     Ok(MeshMeta {
         node,
         kind,
+        reparent,
         bitmap,
         lightmap,
         render,
@@ -523,6 +570,9 @@ fn parse_curved_rim_inline(it: &toml_edit::InlineTable) -> Result<CurvedRimMeta,
         pin_rim_m: inline_f32(it, "pin_rim_m").unwrap_or(0.012),
         ramp_frac: inline_f32(it, "ramp_frac").unwrap_or(0.25),
         max_freedom: inline_f32(it, "max_freedom").unwrap_or(0.94),
+        min_comp_verts: inline_i64(it, "min_comp_verts")
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(20),
     })
 }
 

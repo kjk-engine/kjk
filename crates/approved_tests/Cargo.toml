@@ -146,6 +146,12 @@ required-features = ["script-mods"]
 name = "rig"
 required-features = ["rig"]
 
+# Client-only model facial settings (`game::model_file`) and opt-in speech
+# coarticulation (`game::speech`), run with `--features rig`.
+[[test]]
+name = "model_files"
+required-features = ["rig"]
+
 # The save editor's window for importing saves of the original games: only
 # with the editor's API, like `save_edits`.
 [[test]]
