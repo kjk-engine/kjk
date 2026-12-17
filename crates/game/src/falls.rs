@@ -394,8 +394,8 @@ pub fn find(scene: &LoadedScene, role: impl Fn(&str) -> Option<bool>) -> Falls {
     Falls { falls }
 }
 
-/// The triangles of the rooms' water with the TXI's water fields: the
-/// bodies a fall may land in.
+/// The triangles of the rooms' water with the TXI's water fields that lie
+/// flat or do not scroll: the bodies a fall may land in.
 fn water_triangles(scene: &LoadedScene) -> Vec<[Vec3; 3]> {
     let mut out = Vec::new();
     for room in &scene.rooms {
@@ -409,14 +409,19 @@ fn water_triangles(scene: &LoadedScene) -> Vec<[Vec3; 3]> {
             let Some(texture) = mesh.texture.as_deref() else {
                 continue;
             };
-            if !has_water_fields(scene, texture) || mesh.uv_scroll.is_some() {
+            if !has_water_fields(scene, texture) {
                 continue;
             }
+            // Flowing water scrolls too, so a scrolling face counts when it
+            // lies flat; a steep one is a fall.
             let world = placed_mesh(scene, model, mesh);
             for tri in world.indices.as_chunks::<3>().0 {
                 let [a, b, c] = tri.map(|i| world.positions.get(i as usize).copied());
                 if let (Some(a), Some(b), Some(c)) = (a, b, c) {
-                    out.push([a, b, c]);
+                    let up = (b - a).cross(c - a).normalize_or_zero().y.abs();
+                    if mesh.uv_scroll.is_none() || up >= STEEP_NORMAL_Y {
+                        out.push([a, b, c]);
+                    }
                 }
             }
         }

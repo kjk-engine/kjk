@@ -365,11 +365,10 @@ impl ReplacedEmitters {
 
 /// The emitters of `scene`'s rooms whose texture is one of `look`'s
 /// `replace_emitters` and that stand within its reach of a fall's foot or
-/// top.
+/// top. The textures of other emitters that stand that near are logged, for
+/// whoever writes the list.
 fn replaced(scene: &LoadedScene, falls: &Falls, look: &FallLook) -> Vec<Replaced> {
-    if look.replace_emitters.is_empty() {
-        return Vec::new();
-    }
+    let mut others = std::collections::BTreeSet::new();
     let to_bevy = game_to_bevy();
     let reach = look.replace_reach_m;
     let mut out = Vec::new();
@@ -379,13 +378,8 @@ fn replaced(scene: &LoadedScene, falls: &Falls, look: &FallLook) -> Vec<Replaced
         };
         let frame = kjk_game::scene::placement(placed);
         for emitter in &own.fx.emitters {
-            if !look
-                .replace_emitters
-                .iter()
-                .any(|t| emitter.texture.eq_ignore_ascii_case(t))
-            {
-                continue;
-            }
+            let listed =
+                (look.replace_emitters.iter()).any(|t| emitter.texture.eq_ignore_ascii_case(t));
             let Some(node) = kjk_game::model_fx::emitter_node(&placed.ir, &emitter.node) else {
                 continue;
             };
@@ -400,7 +394,10 @@ fn replaced(scene: &LoadedScene, falls: &Falls, look: &FallLook) -> Vec<Replaced
                 at.distance(fall.landing()) < reach + fall.half_width
                     || at.distance(fall.top) < reach + fall.half_width
             });
-            if near {
+            if near && !listed {
+                others.insert(emitter.texture.to_ascii_lowercase());
+            }
+            if near && listed {
                 use fmt_odyssey::mdl::emitter_controller as emit;
                 let rest = |kind: u32, default: f32| emitter.at_rest(kind).unwrap_or(default);
                 out.push(Replaced {
@@ -418,6 +415,9 @@ fn replaced(scene: &LoadedScene, falls: &Falls, look: &FallLook) -> Vec<Replaced
                 });
             }
         }
+    }
+    if !others.is_empty() {
+        info!("water falls: other emitters near the falls, by texture: {others:?}");
     }
     out
 }
