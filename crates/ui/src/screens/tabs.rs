@@ -77,7 +77,24 @@ fn share((current, most): (i32, i32)) -> ControlState {
 /// How the bar shows `tag` while `current` is open; `None` for a control
 /// not the bar's.
 pub fn state(tag: &str, current: &str, vm: &ViewModel) -> Option<ControlState> {
-    party(tag, vm).or_else(|| icon(tag, current))
+    shut_tab(tag, current, vm)
+        .or_else(|| party(tag, vm))
+        .or_else(|| icon(tag, current))
+}
+
+/// Whether the tab of `screen` is left out (`ViewModel::shut_tabs`): the
+/// bar shows no button for it and cannot switch to it.
+fn shut(screen: &str, vm: &ViewModel) -> bool {
+    vm.shut_tabs.iter().any(|shut| shut == screen)
+}
+
+/// The bar's button or icon `tag` hidden, when its tab is left out and is
+/// not `current`'s own. `None` for any other control.
+pub fn shut_tab(tag: &str, current: &str, vm: &ViewModel) -> Option<ControlState> {
+    let (_, _, screen) = TABS
+        .iter()
+        .find(|(button, icon, _)| *button == tag || *icon == tag)?;
+    (shut(screen, vm) && *screen != tab_of(current)).then(hidden)
 }
 
 /// How the bar shows the tab icon `tag` while `current` is open: lit when
@@ -161,15 +178,16 @@ pub fn press(tag: &str, current: &str, vm: &ViewModel, out: &mut Vec<Intent>) ->
     let Some((_, _, screen)) = TABS.iter().find(|(button, _, _)| *button == tag) else {
         return false;
     };
-    if *screen != current {
+    if *screen != current && !shut(screen, vm) {
         out.push(Intent::Swap(screen));
     }
     true
 }
 
 /// The shoulders: the next or previous tab, around, with the click that a
-/// press on the bar's tab makes.
-pub fn key(key: Key, current: &str, out: &mut Vec<Intent>) -> bool {
+/// press on the bar's tab makes. They pass over the tabs left out
+/// (`ViewModel::shut_tabs`), and do nothing when every other tab is.
+pub fn key(key: Key, current: &str, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
     let step = match key {
         Key::NextTab => 1,
         Key::PrevTab => TABS.len() - 1,
@@ -179,8 +197,13 @@ pub fn key(key: Key, current: &str, out: &mut Vec<Intent>) -> bool {
         .iter()
         .position(|(_, _, screen)| *screen == tab_of(current))
         .unwrap_or(0);
-    out.push(Intent::Sound(GuiSound::Clicked));
-    out.push(Intent::Swap(TABS[(at + step) % TABS.len()].2));
+    let next = (1..TABS.len())
+        .map(|times| TABS[(at + step * times) % TABS.len()].2)
+        .find(|screen| !shut(screen, vm));
+    if let Some(next) = next {
+        out.push(Intent::Sound(GuiSound::Clicked));
+        out.push(Intent::Swap(next));
+    }
     true
 }
 

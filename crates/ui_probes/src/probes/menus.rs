@@ -1555,7 +1555,8 @@ pub(super) fn save_cheats() -> Vec<Check> {
 /// the bar's tab makes (`kjk_game::screens::tabs::key`).
 pub(super) fn bar_bumper_click() -> Vec<Check> {
     let mut out = Vec::new();
-    let taken = crate::screens::tabs::key(Key::NextTab, "inventory", &mut out);
+    let vm = ViewModel::default();
+    let taken = crate::screens::tabs::key(Key::NextTab, "inventory", &vm, &mut out);
     vec![check(
         "bar_bumper_click",
         expect(

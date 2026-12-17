@@ -2080,6 +2080,12 @@ pub struct ViewModel {
     /// (View ABI v2, projected in `PostUpdate` before `ui_view::Floated`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub world_markers: Vec<WorldMarkerView>,
+    /// The tabs of the bar at the top of the in-game screens, by their
+    /// screens' names, that a game built on kjk leaves out
+    /// (`kjk_game::ui_view::InGameScreens`). The bar shows no button for
+    /// them and cannot switch to them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shut_tabs: Vec<String>,
 }
 
 /// One projected screen-space marker emitted by a `[view_wasm]` mod.

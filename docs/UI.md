@@ -739,23 +739,36 @@ Running and checking:
   `ui` fact.
 - A game built on kjk that draws its own menu and its own play screens can
   choose which of kjk's in-game screens the player may open in play. It
-  inserts the resource `game::ui_view::InGameScreens`. Its `menu` field
-  says whether Escape (or a pad's Start), with no screen open, opens
-  kjk's menu, and whether the HUD's options button opens it. When it is
-  false, neither opens the menu. Each press of Escape then sends the
-  message `MenuKeyPressed` once, however long the key is held, for the
-  game to open its own menu. Escape during a conversation sends the
-  message too, so the game decides what Escape does there. Its `keys`
-  field lists the keys whose screens may open: the inventory, equipment,
-  character, messages, journal, map, party, abilities and action bar
-  setup. The screen of a key left out opens neither from its key nor
-  from its HUD button (the minimap, the HUD's menu buttons and the
-  leader's portrait). The key still closes its screen when the screen is
-  open. kjk leaves every key's press in `pad::Actions`, so the game can
-  read it. Without the resource, or with its default, every screen
-  opens. The setting does not cover the settings screens, the console,
-  conversations, loading screens, the tabs of kjk's menu, or a screen a
-  script opens. The probes are `kjk sim probes`, group "in-game screens".
+  inserts the resource `game::ui_view::InGameScreens`, which has two
+  fields.
+  - `menu` says whether Escape (or a pad's Start), with no screen open,
+    opens kjk's menu. It also covers the HUD's options button and the
+    options tab on the bar at the top of kjk's in-game screens. When it is
+    false, none of them opens the menu. Instead, each press of Escape or
+    Start, and each click on the HUD's options button, sends the message
+    `MenuKeyPressed` once, for the game to open its own menu. The click
+    makes the HUD's click sound. A held Escape is one press, because the
+    screens' input ignores the operating system's repeats of Escape.
+    Escape during a conversation sends the message too, so the game
+    decides what Escape does there. The Escape that skips a movie sends
+    nothing.
+  - `screens` is the set of `InGameScreen`s that may open: the inventory,
+    equipment, character, messages, journal, map, party, abilities and
+    action bar setup. A screen left out opens neither from its key nor
+    from the HUD. The HUD's minimap, its menu buttons and the leader's
+    portrait follow the setting, and so does any HUD button that a view
+    mod makes with `@hud:open:<screen>`. A HUD button for a screen left
+    out makes no sound. A screen left out also has no tab on the bar, and
+    the bar's shoulder buttons (a pad's LB and RB) pass over it. Its key
+    still closes the screen when the screen is open.
+  - Without the resource, or with its default, every screen opens.
+  - kjk does not clear the keys' presses. `pad::Actions` keeps the
+    screens' keys while a screen, a movie or a conversation has the keys.
+    A game that reads them must check for itself whether kjk's screens are
+    open (`UiOpen`), a movie plays, or a conversation runs.
+  - The setting does not cover the settings screens, the console,
+    conversations, loading screens, or a screen a script opens. The probes
+    are `kjk sim probes`, group "in-game screens".
 - Breaks and ready checks (`game::party_calls`, `PARTY.md`): Z calls
   or ends a break (during another's, it asks and is told it is not its
   own), Y is ready (the host's after 5 s: go now), the in-game
