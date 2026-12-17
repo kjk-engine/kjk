@@ -1,60 +1,43 @@
-// Ground layers: the ground's bindings (52 to 59), its layers of surfaces,
-// their cover, relief and shadow. It is split out of the main surface shader,
-// `odyssey.wesl`, which imports it.
+// Ground layers: its layers of surfaces, their cover, relief and shadow, and
+// the ground canvas's bindings (71 and 72). It is split out of the main
+// surface shader, `odyssey.wesl`, which imports it. The ground's params, its
+// bindings 52 to 59 and the functions that compose it are in
+// `ground_compose.wesl`, which the canvas's update pass shares.
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import kjk::odyssey_bindings::{LUMA};
 import kjk::odyssey_helpers::{safe_normalize};
+@if(GROUND_LAYERS) import kjk::ground_compose::{
+    CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece,
+    ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
+    ground_surfaces_pbr, ground_weights
+};
 
 // The area's ground (`ground.rs`, `material::GroundBound`), bound only for
 // a room's floor face whose texture the ground takes over, under Enhanced
 // lighting.
 @if(GROUND_LAYERS) {
-// `ground::GroundParams`: bounds xy the mask's corner (game X and Y), z 1
-// over its cell's side; info xy its cells across and along, z the view
-// (0 off, 1 the map of the layers), w how many layers there are. Each
-// layer's colour in the map (w 1 for a cover layer), and its shade: x, y
-// the lightmap's brightness where it grows fully and where it stops, z 1
-// when it grows only in shade.
-// tiles: one over the metres each layer's picture covers. blend: x how
-// much a surface's height counts where surfaces meet, y how close to the
-// highest another is still mixed in, z 1 when the surfaces have pictures,
-// w how deep the relief goes in metres.
-// cover: x which layer the cover's pictures are (-1 for none), y how many
-// levels, z how many tiles, w one over the metres a tile covers.
-// cover_levels: each level's share of the pieces. cover_look: x the
-// cover's roughness, y the share each tile shows, z how dark the ground
-// is next to the pieces, w how high the pieces stand over the face in
-// metres.
-// look: x how dark the relief's own shadows are, y how much darker its
-// hollows are, z how much the colour wanders over tens of metres, w how
-// wet and glossy its hollows are.
-// wall (`surface_walls.rs`): x 1 when the faces are rock walls, whose
-// first surface is projected from the world's three axes in place of the
-// mask's layers, y how sharply the three projections part, z how much
-// their heights decide where one gives way to another, w how far each hex
-// tile may turn (`wall_hex`; under 0 without hex tiling). wall_macro: x 1
-// when a large picture (the second surface, `tiles.y` repeats a metre) lies
-// over the rock, y how much its light and dark scale the colour, z how much
-// its tilt adds to the normal, w how many of the rock's repeats its hex
-// tiles are across. wall_wet: x how wet the whole rock is, y how much more
-// the streaks where rain runs down are, z how much moss grows on its ledges,
-// w which surface the moss is (its picture `tiles.z` repeats a metre).
-struct GroundParams {
-    bounds: vec4<f32>,
+// The ground canvas (`ground.rs`, `ground_canvas.rs`): the floor's relief
+// seen from above around the camera, in levels whose texel doubles from one
+// to the next. Each texel holds in R the surfaces' blended height (0 to 1,
+// `ground_height`), in G the height of the cover's piece lying there (0 to
+// 1 of `cover_look.w`), and in B and A nothing yet. `info`: x how many
+// levels there are (0 with no canvas), y the texels across a level, z the
+// margin in metres a point must keep from a level's edge. Each level: xy
+// the game X and Y of its square's corner, z its texel's side in metres, w
+// one over the metres it covers.
+struct GroundCanvas {
     info: vec4<f32>,
-    colours: array<vec4<f32>, 4>,
-    shade: array<vec4<f32>, 4>,
-    tiles: vec4<f32>,
-    blend: vec4<f32>,
-    look: vec4<f32>,
-    cover: vec4<f32>,
-    cover_levels: vec4<f32>,
-    cover_look: vec4<f32>,
-    wall: vec4<f32>,
-    wall_macro: vec4<f32>,
-    wall_wet: vec4<f32>,
+    levels: array<vec4<f32>, 6>,
 }
+@group(constants::MATERIAL_BIND_GROUP) @binding(71) var ground_canvas: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(72) var<storage, read> canvas: GroundCanvas;
+// The canvas's two levels the pixel reads (`canvas_a` -1 when the canvas
+// does not cover it, `canvas_b` the coarser one) and the share of the
+// coarser one.
+var<private> canvas_a: i32;
+var<private> canvas_b: i32;
+var<private> canvas_t: f32;
 // Where the view ray met the ground's relief (`ground_parallax`): game X
 // and Y, its height in metres over the face (under it for the surfaces'
 // hollows, over it on the cover's pieces), and how much of the relief is
@@ -67,28 +50,6 @@ var<private> ground_hit_along: vec2<f32>;
 var<private> ground_hit_face: vec3<f32>;
 // The cover's share at the pixel.
 var<private> ground_hit_share: f32;
-@group(constants::MATERIAL_BIND_GROUP) @binding(52) var ground_mask: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(53) var ground_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(54) var<storage, read> ground: GroundParams;
-// Each surface layer's picture: its colour, and its height in alpha.
-@group(constants::MATERIAL_BIND_GROUP) @binding(55) var ground_surfaces: texture_2d_array<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(56) var ground_surface_sampler: sampler;
-// Each surface layer's normal X and Y (OpenGL) in RG, roughness in B and
-// occlusion in A.
-@group(constants::MATERIAL_BIND_GROUP) @binding(57) var ground_surfaces_pbr: texture_2d_array<f32>;
-// A cover's tiles, each level after the other: the colour with alpha, and
-// the normal's X and Y (OpenGL) in RG, the height in B and each piece's
-// rank, the order it fell in, in A.
-@group(constants::MATERIAL_BIND_GROUP) @binding(58) var ground_cover: texture_2d_array<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(59) var ground_cover_data: texture_2d_array<f32>;
-// The cover's piece at a pixel: its colour, its data (alpha 0 when there
-// is none) and how much of the cover lies around it.
-struct CoverPiece {
-    colour: vec3<f32>,
-    data: vec4<f32>,
-    there: bool,
-    around: f32,
-}
 // The ground's surfaces at a pixel: the colour, the normal's X and Y along
 // game X and Y, the roughness and the occlusion.
 struct GroundPixel {
@@ -96,22 +57,6 @@ struct GroundPixel {
     normal: vec2<f32>,
     roughness: f32,
     occlusion: f32,
-}
-// The weights of the ground's layers at `world` (Bevy space), from 0 to 2,
-// each taken down where it grows only in shade and the lightmap there reads
-// `lit` (Rec. 601 luma).
-fn ground_weights(world: vec3<f32>, lit: f32) -> vec4<f32> {
-    // Seen from above: game X is Bevy X, game Y is Bevy -Z.
-    let game = vec2<f32>(world.x, -world.z);
-    let uv = (game - ground.bounds.xy) * ground.bounds.z / ground.info.xy;
-    var w = textureSampleLevel(ground_mask, ground_sampler, uv, 0.0) * 2.0;
-    for (var i = 0u; i < 4u; i++) {
-        let s = ground.shade[i];
-        if s.z > 0.5 {
-            w[i] *= 1.0 - smoothstep(s.x, s.y, lit);
-        }
-    }
-    return w;
 }
 // The ground's surfaces at `world`. Each surface stands at its weight plus
 // its height times `blend.x`; the highest one shows, mixed with those
@@ -150,6 +95,7 @@ fn ground_surface_at(
     if cover_layer >= 0 {
         ground_hit_share = clamp(w[u32(cover_layer)], 0.0, 1.0);
     }
+    canvas_pick(flat_game, across, along);
     let game = ground_parallax(flat_game, face, eye, fade);
     let count = u32(ground.info.w);
     var colour: array<vec3<f32>, 4>;
@@ -223,70 +169,6 @@ fn ground_surface_at(
     out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
     return out;
 }
-// The piece of the cover's tile `tile` at `game` where `share` of its
-// pieces lie. Its level is the first that holds that share. A piece of it
-// shows if it fell early enough (its rank is under the share); otherwise
-// the level under it shows. The second tile is turned 30 degrees and
-// shifted.
-fn ground_cover_tile(game: vec2<f32>, share: f32, tile: u32, across: vec2<f32>, along: vec2<f32>) -> CoverPiece {
-    let angle = f32(tile) * 0.5236;
-    let turn = mat2x2<f32>(cos(angle), sin(angle), -sin(angle), cos(angle));
-    let k = ground.cover.w;
-    let at = (turn * game) * k + f32(tile) * vec2<f32>(0.37, 0.71);
-    let dx = (turn * across) * k;
-    let dy = (turn * along) * k;
-    let levels = u32(ground.cover.y);
-    var upper = levels - 1u;
-    for (var i = 0u; i < levels; i++) {
-        if ground.cover_levels[i] >= share {
-            upper = i;
-            break;
-        }
-    }
-    let first = tile * levels;
-    var piece = CoverPiece(vec3<f32>(0.0), vec4<f32>(0.5, 0.5, 0.0, 1.0), false, 0.0);
-    // How much of the cover lies within a few centimetres, from the level's
-    // blurred alpha.
-    let fill = clamp(share / ground.cover_levels[upper], 0.0, 1.0);
-    // Near (about 5 cm) and wider (about 15 cm), the wider one softer.
-    let near = textureSampleLevel(ground_cover, ground_surface_sampler, at, first + upper, 5.0).a;
-    let wide = textureSampleLevel(ground_cover, ground_surface_sampler, at, first + upper, 6.5).a;
-    piece.around = max(near, 0.6 * wide) * fill;
-    var colour = textureSampleGrad(ground_cover, ground_surface_sampler, at, first + upper, dx, dy);
-    var data = textureSampleGrad(ground_cover_data, ground_surface_sampler, at, first + upper, dx, dy);
-    if !(colour.a > 0.5 && data.a < share) && upper > 0u {
-        colour = textureSampleGrad(ground_cover, ground_surface_sampler, at, first + upper - 1u, dx, dy);
-        data = textureSampleGrad(ground_cover_data, ground_surface_sampler, at, first + upper - 1u, dx, dy);
-    } else if !(colour.a > 0.5 && data.a < share) {
-        return piece;
-    }
-    if colour.a > 0.5 {
-        piece.colour = colour.rgb;
-        // The normal back from the tile's turn to the ground's.
-        let n = transpose(turn) * (data.rg * 2.0 - 1.0);
-        piece.data = vec4<f32>(n * 0.5 + 0.5, data.b, data.a);
-        piece.there = true;
-    }
-    return piece;
-}
-// The cover's piece at `game` where `share` of it lies, from its tiles: the
-// highest piece of the two, each tile showing a little over half.
-fn ground_cover_piece(game: vec2<f32>, share: f32, across: vec2<f32>, along: vec2<f32>) -> CoverPiece {
-    let tiles = u32(ground.cover.z);
-    let each = select(share, share * ground.cover_look.y, tiles > 1u);
-    var best = ground_cover_tile(game, each, 0u, across, along);
-    if tiles > 1u {
-        let other = ground_cover_tile(game, each, 1u, across, along);
-        if other.there && (!best.there || other.data.b > best.data.b) {
-            let around = max(best.around, other.around);
-            best = other;
-            best.around = around;
-        } else {
-            best.around = max(best.around, other.around);
-        }
-    }
-    return best;
-}
 // A smooth noise from 0 to 1 over the ground at `game`: two value noises,
 // one with cells of 9 m and one of 23 m.
 fn ground_wander(game: vec2<f32>) -> f32 {
@@ -335,6 +217,101 @@ fn ground_cover_height(game: vec2<f32>) -> f32 {
 fn ground_field(game: vec2<f32>) -> f32 {
     return ground_relief(game) + ground_cover_height(game);
 }
+// The canvas's levels for a pixel at `game` whose footprint is `across` by
+// `along` (game metres): the level whose texel matches the footprint, as a
+// mip level is chosen, but no finer than the finest level whose square
+// holds the point with the margin left. Over the outer eighth of that
+// square's reach the coarser level takes over. With no level holding it,
+// `canvas_a` is -1 and the pixel reads the surfaces themselves.
+fn canvas_pick(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>) {
+    canvas_a = -1;
+    canvas_b = -1;
+    canvas_t = 0.0;
+    let count = i32(canvas.info.x);
+    if count <= 0 {
+        return;
+    }
+    let side = canvas.info.y;
+    let margin = canvas.info.z;
+    var reach = -1;
+    var reach_t = 0.0;
+    for (var k = 0; k < 6; k++) {
+        if k >= count {
+            break;
+        }
+        let level = canvas.levels[k];
+        let half = 0.5 * side * level.z;
+        let off = abs(game - (level.xy + vec2<f32>(half)));
+        let out = max(off.x, off.y);
+        let inner = half - margin;
+        if out < inner {
+            reach = k;
+            reach_t = smoothstep(0.875 * inner, inner, out);
+            break;
+        }
+    }
+    if reach < 0 {
+        return;
+    }
+    // The footprint as the anisotropic filter takes it: the narrower side,
+    // or an eighth of the wider one.
+    let wide = max(length(across), length(along));
+    let narrow = min(length(across), length(along));
+    let foot = max(narrow, wide / 8.0);
+    let lod = max(log2(max(foot, 1.0e-7) / canvas.levels[0].z), 0.0);
+    let by_foot = i32(floor(lod));
+    var a = max(by_foot, reach);
+    var t = 0.0;
+    if by_foot > reach {
+        t = lod - floor(lod);
+    } else if by_foot == reach {
+        t = max(lod - floor(lod), reach_t);
+    } else {
+        t = reach_t;
+    }
+    if a >= count - 1 {
+        a = count - 1;
+        t = 0.0;
+    }
+    canvas_a = a;
+    canvas_b = min(a + 1, count - 1);
+    canvas_t = t;
+}
+// The canvas at `game` in the pixel's levels: R the surfaces' height, G the
+// cover piece's.
+fn canvas_at(game: vec2<f32>) -> vec4<f32> {
+    let la = canvas.levels[canvas_a];
+    // The level's texture repeats: the point's place in it is the fraction,
+    // taken here so a far point keeps its precision.
+    let near = textureSampleGrad(ground_canvas, ground_surface_sampler, fract(game * la.w), canvas_a, ground_hit_across * la.w, ground_hit_along * la.w);
+    if canvas_t <= 0.0 {
+        return near;
+    }
+    let lb = canvas.levels[canvas_b];
+    let far = textureSampleGrad(ground_canvas, ground_surface_sampler, fract(game * lb.w), canvas_b, ground_hit_across * lb.w, ground_hit_along * lb.w);
+    return mix(near, far, canvas_t);
+}
+// `ground_relief` for a step of the parallax: from the canvas where it
+// covers the pixel.
+fn ground_relief_step(game: vec2<f32>) -> f32 {
+    if canvas_a < 0 {
+        return ground_relief(game);
+    }
+    return -(1.0 - canvas_at(game).r) * ground.blend.w * ground_hit.w;
+}
+// `ground_field` for a step of the relief's shadow: from the canvas where it
+// covers the pixel.
+fn ground_field_step(game: vec2<f32>) -> f32 {
+    if canvas_a < 0 {
+        return ground_field(game);
+    }
+    let c = canvas_at(game);
+    var cover = 0.0;
+    if ground_hit_share > 0.004 {
+        cover = c.g * ground.cover_look.w * ground_hit.w;
+    }
+    return -(1.0 - c.r) * ground.blend.w * ground_hit.w + cover;
+}
 // The highest the ground can stand over the face at the pixel.
 fn ground_field_top() -> f32 {
     return select(0.0, ground.cover_look.w * ground_hit.w, ground_hit_share > 0.004);
@@ -363,7 +340,7 @@ fn ground_parallax(game: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, far_fade: f
     let steps = mix(32.0, 12.0, up);
     let span = max(top + bottom, 1.0e-4);
     var sunk = -top;
-    var above = sunk + ground_relief(game + slant * sunk);
+    var above = sunk + ground_relief_step(game + slant * sunk);
     var last_sunk = sunk;
     var last_above = above;
     for (var i = 0; i < 32; i++) {
@@ -374,7 +351,7 @@ fn ground_parallax(game: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, far_fade: f
         last_above = above;
         sunk += span / steps;
         // The ray's height is -sunk; the ground stands over it by `above`.
-        above = sunk + ground_relief(game + slant * sunk);
+        above = sunk + ground_relief_step(game + slant * sunk);
     }
     // Where the ray crossed the relief between the last two steps.
     let cross = select(clamp(-last_above / max(above - last_above, 1.0e-6), 0.0, 1.0), 0.0, bottom < 0.001);
@@ -401,34 +378,10 @@ fn ground_shadow(light: vec3<f32>) -> f32 {
     var blocked = 0.0;
     for (var i = 1; i <= 8; i++) {
         let up = climb * f32(i) / 8.0;
-        let over = ground_field(ground_hit.xy + reach * up) - (ground_hit.z + up);
+        let over = ground_field_step(ground_hit.xy + reach * up) - (ground_hit.z + up);
         blocked = max(blocked, over / up);
     }
     return 1.0 - strength * clamp(blocked * 4.0, 0.0, 1.0);
-}
-// The ground's blended height at `game`, from 0 (its deepest) to 1 (its
-// top), with the layers' weights `w` of the pixel and its footprint.
-fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f32>) -> f32 {
-    let count = u32(ground.info.w);
-    var height = vec4<f32>(0.0);
-    var stand = vec4<f32>(-1.0e9);
-    var highest = -1.0e9;
-    for (var i = 0u; i < count; i++) {
-        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
-            let t = ground.tiles[i];
-            height[i] = textureSampleGrad(ground_surfaces, ground_surface_sampler, game * t, i, across * t, along * t).a;
-            stand[i] = min(w[i], 1.0) + height[i] * ground.blend.x;
-            highest = max(highest, stand[i]);
-        }
-    }
-    var sum = 0.0;
-    var total = 0.0;
-    for (var i = 0u; i < count; i++) {
-        let share = max(stand[i] - highest + ground.blend.y, 0.0);
-        sum += height[i] * share;
-        total += share;
-    }
-    return sum / max(total, 1.0e-5);
 }
 // The shading normal of a face with normal `face` under the ground's
 // `normal` (X and Y along game X and Y, which are Bevy X and -Z).

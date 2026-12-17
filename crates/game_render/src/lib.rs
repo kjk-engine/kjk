@@ -17,6 +17,7 @@ pub mod extract_gates;
 pub mod fitted_lights;
 pub mod fog_beams;
 pub mod fog_grid;
+pub mod ground_canvas;
 pub mod fx_looks;
 mod gui_scene_view;
 pub mod legacy_blend;

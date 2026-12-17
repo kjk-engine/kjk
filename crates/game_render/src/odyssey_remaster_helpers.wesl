@@ -5,7 +5,8 @@
 import bevy_pbr::render::forward_io::VertexOutput;
 import kjk::odyssey_bindings::{HAS_LIGHTMAP, LUMA, lightmap_sampler, lightmap_texture, params};
 import kjk::odyssey_helpers::{max3};
-@if(GROUND_LAYERS) import kjk::odyssey_ground::{ground, ground_map_colour};
+@if(GROUND_LAYERS) import kjk::odyssey_ground::{ground_map_colour};
+@if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 
 // The map of the ground's layers (`ground::GroundView::Masks`): a floor the
 // ground takes over shows the colour of its strongest layer, unlit, in

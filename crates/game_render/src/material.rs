@@ -577,6 +577,7 @@ impl Plugin for OdysseyMaterialPlugin {
             );
         kjk_game::dangly::init_sway(app);
         app.add_plugins(kjk_game::ground::GroundPlugin);
+        app.add_plugins(crate::ground_canvas::GroundCanvasPlugin);
         app.add_plugins(kjk_game::surface_walls::SurfaceWallsPlugin);
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
@@ -1004,6 +1005,11 @@ pub struct GroundBound {
     cover: Handle<Image>,
     #[texture(59, dimension = "2d_array")]
     cover_data: Handle<Image>,
+    /// The ground canvas's levels and where they lie (`ground::GROUND_CANVAS`).
+    #[texture(71, dimension = "2d_array")]
+    canvas: Handle<Image>,
+    #[storage(72, read_only)]
+    canvas_params: Handle<ShaderBuffer>,
 }
 
 /// What a rock wall face binds alongside `GroundBound` (`OdysseyMaterial::wall`),
@@ -1187,8 +1193,10 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
     ]
 }
 
-/// `GroundBound`'s bindings, read by the fragment stage alone.
-fn ground_entries() -> [BindGroupLayoutEntry; 8] {
+/// `GroundBound`'s bindings, read by the fragment stage alone. The ground
+/// canvas's update pass (`ground_canvas`) binds the first eight, those of
+/// the ground's own pictures, in a layout of its own.
+pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 10] {
     let array = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
@@ -1245,6 +1253,17 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
         array(57),
         array(58),
         array(59),
+        array(71),
+        BindGroupLayoutEntry {
+            binding: 72,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
     ]
 }
 
@@ -1454,6 +1473,8 @@ impl OdysseyMaterial {
             surfaces_pbr: kjk_game::ground::GROUND_SURFACES_PBR,
             cover: kjk_game::ground::GROUND_COVER,
             cover_data: kjk_game::ground::GROUND_COVER_DATA,
+            canvas: kjk_game::ground::GROUND_CANVAS,
+            canvas_params: kjk_game::ground::GROUND_CANVAS_PARAMS,
         })
     }
 
