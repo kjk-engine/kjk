@@ -145,11 +145,7 @@ struct Placed3 {
     indices: Vec<u32>,
 }
 
-fn placed_mesh(
-    scene: &LoadedScene,
-    model: usize,
-    mesh: &asset_odyssey::model::MeshIr,
-) -> Placed3 {
+fn placed_mesh(scene: &LoadedScene, model: usize, mesh: &asset_odyssey::model::MeshIr) -> Placed3 {
     let placed = &scene.models[model];
     let frame = kjk_game::scene::placement(placed);
     let node = frame * kjk_game::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
@@ -533,6 +529,12 @@ pub struct FallLook {
     pub air_radius_m: f32,
     pub air_height_m: f32,
     pub air_density: f32,
+    /// The textures of the original emitters that the falls' mist takes
+    /// the place of, and how near a fall's foot or top (metres) such an
+    /// emitter must stand to be left out. Under Classic lighting every
+    /// emitter stays.
+    pub replace_emitters: Vec<String>,
+    pub replace_reach_m: f32,
 }
 
 impl Default for FallLook {
@@ -569,6 +571,8 @@ impl Default for FallLook {
             air_radius_m: 9.0,
             air_height_m: 5.0,
             air_density: 0.03,
+            replace_emitters: Vec::new(),
+            replace_reach_m: 8.0,
         }
     }
 }
@@ -618,6 +622,14 @@ impl FallLook {
         n("air_radius_m", &mut self.air_radius_m);
         n("air_height_m", &mut self.air_height_m);
         n("air_density", &mut self.air_density);
+        n("replace_reach_m", &mut self.replace_reach_m);
+        if let Some(list) = table.get("replace_emitters").and_then(|v| v.as_array()) {
+            self.replace_emitters = list
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::to_ascii_lowercase)
+                .collect();
+        }
         self
     }
 }
@@ -636,7 +648,10 @@ impl WaterMap {
     /// the area's `water/<area>.toml` of the latest mod that has one over
     /// it. None when no mod has a water map, which leaves the water system
     /// off.
-    pub fn read<'a>(mods: impl DoubleEndedIterator<Item = &'a std::path::Path> + Clone, area: &str) -> Option<WaterMap> {
+    pub fn read<'a>(
+        mods: impl DoubleEndedIterator<Item = &'a std::path::Path> + Clone,
+        area: &str,
+    ) -> Option<WaterMap> {
         let parse = |path: std::path::PathBuf| -> Option<toml_edit::DocumentMut> {
             let text = std::fs::read_to_string(&path).ok()?;
             match text.parse::<toml_edit::DocumentMut>() {
@@ -689,6 +704,63 @@ impl WaterMap {
 pub struct AreaFalls {
     pub falls: Falls,
     pub look: FallLook,
+    /// The original emitters the falls' mist replaces: the model's place in
+    /// `LoadedScene::models`, and the emitter's node name.
+    pub replaced: Vec<(usize, String)>,
+}
+
+/// The original emitters left out under Enhanced lighting, because a
+/// water system draws its own in their place (`AreaFalls::replaced`).
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct ReplacedEmitters(pub std::collections::BTreeSet<(usize, String)>);
+
+impl ReplacedEmitters {
+    pub fn hides(&self, model: usize, node: &str) -> bool {
+        !self.0.is_empty() && self.0.contains(&(model, node.to_string()))
+    }
+}
+
+/// The emitters of `scene`'s rooms whose texture is one of `look`'s
+/// `replace_emitters` and that stand within its reach of a fall's foot or
+/// top.
+fn replaced(scene: &LoadedScene, falls: &Falls, look: &FallLook) -> Vec<(usize, String)> {
+    if look.replace_emitters.is_empty() {
+        return Vec::new();
+    }
+    let to_bevy = game_to_bevy();
+    let reach = look.replace_reach_m;
+    let mut out = Vec::new();
+    for own in &scene.own_fx {
+        let Some(placed) = scene.models.get(own.model) else {
+            continue;
+        };
+        let frame = kjk_game::scene::placement(placed);
+        for emitter in &own.fx.emitters {
+            if !look
+                .replace_emitters
+                .iter()
+                .any(|t| emitter.texture.eq_ignore_ascii_case(t))
+            {
+                continue;
+            }
+            let Some(node) = kjk_game::model_fx::emitter_node(&placed.ir, &emitter.node) else {
+                continue;
+            };
+            let Some(node_ir) = placed.ir.nodes.get(node) else {
+                continue;
+            };
+            let at = to_bevy
+                * (frame * kjk_game::scene::to_mat4(&node_ir.world)).transform_point3(Vec3::ZERO);
+            let near = falls.falls.iter().any(|fall| {
+                at.distance(fall.landing()) < reach + fall.half_width
+                    || at.distance(fall.top) < reach + fall.half_width
+            });
+            if near {
+                out.push((own.model, emitter.node.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// The falls' builder, run while an area loads (`area_builds`). It finds
@@ -704,7 +776,10 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
         return None;
     }
     let area = scene.area_data.area().to_string();
-    let map = WaterMap::read(scene.area_data.mod_dirs().collect::<Vec<_>>().into_iter(), &area)?;
+    let map = WaterMap::read(
+        scene.area_data.mod_dirs().collect::<Vec<_>>().into_iter(),
+        &area,
+    )?;
     let started = std::time::Instant::now();
     let falls = find(scene, |texture| map.role(texture));
     info!(
@@ -729,9 +804,18 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
                 .collect::<Vec<_>>()
         );
     }
+    let replaced = replaced(scene, &falls, &map.look);
+    if !replaced.is_empty() {
+        info!(
+            "water falls: the falls' mist replaces {} of the original emitters: {:?}",
+            replaced.len(),
+            replaced.iter().map(|(_, name)| name).collect::<Vec<_>>()
+        );
+    }
     (!falls.is_empty()).then_some(AreaFalls {
         falls,
         look: map.look,
+        replaced,
     })
 }
 
@@ -778,11 +862,26 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
     };
     let look = &area.look;
     list.counts.x = area.falls.falls.len().min(MAX_FALLS) as u32;
-    list.sheet = Vec4::new(look.streaks, look.streak_width_m, look.gravity, look.torn_edges);
-    list.body = Vec4::new(look.refraction, look.core_opacity, look.foam_gain, look.gloss);
+    list.sheet = Vec4::new(
+        look.streaks,
+        look.streak_width_m,
+        look.gravity,
+        look.torn_edges,
+    );
+    list.body = Vec4::new(
+        look.refraction,
+        look.core_opacity,
+        look.foam_gain,
+        look.gloss,
+    );
     list.core = look.core_colour.extend(1.0);
     list.feet = Vec4::new(look.foot_foam_m, look.foot_foam, look.boil_m, 0.0);
-    list.rings = Vec4::new(look.ring_speed, look.ring_wavelength_m, look.ring_reach_m, look.rings);
+    list.rings = Vec4::new(
+        look.ring_speed,
+        look.ring_wavelength_m,
+        look.ring_reach_m,
+        look.rings,
+    );
     for (gpu, fall) in list.falls.iter_mut().zip(&area.falls.falls) {
         let mut speeds = [0.0; 4];
         for (s, layer) in speeds.iter_mut().zip(&fall.layers) {
@@ -875,6 +974,7 @@ fn follow_scene(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut emitters_now: ResMut<kjk_game::gpu_particles::Emitters>,
     mut added: ResMut<crate::weather_air::AddedPockets>,
+    mut replaced_now: ResMut<ReplacedEmitters>,
 ) {
     let enhanced = lighting.is_some_and(|l| l.enhanced());
     let area = scene
@@ -892,6 +992,13 @@ fn follow_scene(
         );
     }
     emitters_now.set("water falls", area.map(emitters).unwrap_or_default());
+    let replaced = ReplacedEmitters(
+        area.map(|area| area.replaced.iter().cloned().collect())
+            .unwrap_or_default(),
+    );
+    if *replaced_now != replaced {
+        *replaced_now = replaced;
+    }
     match area {
         Some(area) => {
             added.0.insert("water falls", pockets(area));
@@ -917,14 +1024,18 @@ impl Plugin for WaterFallsPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&FALL_LIST, kjk_game::shader_data::buffer_of(&gpu_list(None)));
+            .insert(
+                &FALL_LIST,
+                kjk_game::shader_data::buffer_of(&gpu_list(None)),
+            );
         app.init_resource::<kjk_game::gpu_particles::Emitters>()
             .init_resource::<crate::weather_air::AddedPockets>()
+            .init_resource::<ReplacedEmitters>()
             .add_systems(
-            Update,
-            follow_scene
-                .after(crate::spawn::spawn_scene)
-                .run_if(scene_or_lighting_changed),
-        );
+                Update,
+                follow_scene
+                    .after(crate::spawn::spawn_scene)
+                    .run_if(scene_or_lighting_changed),
+            );
     }
 }
