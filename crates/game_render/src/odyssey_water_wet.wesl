@@ -31,8 +31,9 @@ fn water_wetness(world: vec3<f32>) -> f32 {
 // (y), at `world` on a face of normal `normal`. Each crest of the swell
 // surges up the side, leaves a ragged line of foam at the top of its climb
 // and soaks the side, which then drains as the water falls back. A face
-// counts when it is steep, and lies over the water, as a hull that leans
-// out over it does, or within 3 m of a contact the field marks.
+// counts when it stands in a sea or a shore strip, is steep, and lies
+// over the water, as a hull that leans out over it does, or within 3 m of a
+// contact the field marks.
 fn water_waterline(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     let strength = water_params.shore_c.x;
     if water_params.info.x < 0.5 || strength <= 0.0 || abs(normal.y) > 0.75 {
@@ -42,7 +43,13 @@ fn water_waterline(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     if p.contact > 3.0 && p.edge < -0.5 {
         return vec2<f32>(0.0);
     }
-    let above = world.y - water_body(p.body).info.x;
+    let body = water_body(p.body);
+    // Only a sea's or a shore's swell surges. A pool or a river is left as
+    // it was.
+    if body.info.z > 1.5 {
+        return vec2<f32>(0.0);
+    }
+    let above = world.y - body.info.x;
     if above < -0.6 || above > 3.0 {
         return vec2<f32>(0.0);
     }
