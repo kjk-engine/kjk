@@ -86,6 +86,7 @@ import kjk::odyssey_water::{water_shine};
 @if(WATER_SURFACE) import kjk::odyssey_water_field::{water_body, water_field_on, water_point};
 @if(WATER_SURFACE) import kjk::odyssey_water_body::{water_sea, water_sea_normal};
 @if(WATER_SURFACE) import kjk::odyssey_water_shore::{water_shore};
+@if(WATER_WET) import kjk::odyssey_water_wet::{water_wet_colour, water_wet_roughness, water_wetness};
 @if(WATER_SURFACE) import kjk::odyssey_water::{
     WaterShade, sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
     water_modern_core
@@ -948,6 +949,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
         }
 }
+    }
+}
+@if(WATER_WET) {
+    // Ground that the water field holds wet, such as the rock round a fall,
+    // is darker and smoother (odyssey_water_wet.wesl).
+    if enhanced {
+        let field_wet = water_wetness(in.world_position.xyz);
+        if field_wet > 0.002 {
+            base = vec4<f32>(base.rgb * water_wet_colour(field_wet), base.a);
+            pbr.roughness = pbr.roughness * water_wet_roughness(field_wet);
+        }
     }
 }
 @if(DETAIL_NORMAL) {
