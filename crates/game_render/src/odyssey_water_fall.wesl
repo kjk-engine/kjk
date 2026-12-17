@@ -338,10 +338,10 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         // pattern would tear into rays where the way out turns, round the
         // ends of the landing line.
         let near = exp(-(r * r) / (reach * reach));
-        // The dense water's edge wanders by up to 1.35 m, at two scales, so
-        // it is no straight bar along the landing line.
-        let ragged = r + (fall_fbm(p.xz * 0.45 + vec2<f32>(t * 0.08, 1.7)) - 0.5) * 2.0
-            + (fall_fbm(p.xz * 1.7 + vec2<f32>(-t * 0.15, 5.3)) - 0.5) * 0.7;
+        // The dense water's edge wanders by about a metre either way, at
+        // two scales, so it is no straight bar along the landing line.
+        let ragged = r + (fall_fbm(p.xz * 0.45 + vec2<f32>(t * 0.08, 1.7)) - 0.5) * 3.5
+            + (fall_fbm(p.xz * 1.7 + vec2<f32>(-t * 0.15, 5.3)) - 0.5) * 1.2;
         let dense = 1.0 - smoothstep(0.3, 1.0, max(ragged, 0.0) / max(reach * 0.4, 0.1));
         var filled = 0.0;
         var lace = 0.0;
