@@ -310,13 +310,13 @@ fn foot_foam(p: vec3<f32>) -> vec4<f32> {
         // wavelengths across, and they come in patches that drift outward.
         let bend = fall_fbm(p.xz * 0.35 + vec2<f32>(t * 0.05, 0.0)) * 9.0 + fall_noise(p.xz * 1.3) * 1.5;
         let phase = k * (r - falls.rings.x * t) + bend;
-        let patches = smoothstep(0.3, 0.75, fall_fbm((p.xz - way * t * falls.rings.x) * 0.25));
+        let patches = smoothstep(0.2, 0.6, fall_fbm((p.xz - way * t * falls.rings.x) * 0.25));
         let fade = exp(-r / max(falls.rings.z, 0.1)) * smoothstep(1.0, 3.5, r) * patches;
         slope += way * cos(phase) * falls.rings.w * fade;
         // Broken threads of foam ride the strongest crests.
         let crest = pow(max(sin(phase), 0.0), 6.0) * fade * smoothstep(0.5, 2.0, r);
-        let threads = smoothstep(0.55, 0.8, fall_fbm(p.xz * 1.1 + vec2<f32>(-t * 0.1, t * 0.07)));
-        foam = max(foam, crest * threads * saturate(falls.rings.w) * 0.3);
+        let threads = smoothstep(0.45, 0.75, fall_fbm(p.xz * 1.1 + vec2<f32>(-t * 0.1, t * 0.07)));
+        foam = max(foam, crest * threads * saturate(falls.rings.w) * 0.5);
     }
     return vec4<f32>(clamp(foam, 0.0, 1.0), rough, slope.x, slope.y);
 }

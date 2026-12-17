@@ -523,6 +523,13 @@ pub struct FallLook {
     pub in_place_puffs: f32,
     pub in_place_size: f32,
     pub in_place_opacity: f32,
+    /// The largest such a puff grows (metres), so puffs near the gorge's
+    /// walls do not reach over them.
+    pub in_place_most_m: f32,
+    /// How much higher (metres) the mist at an emitter by a fall's top
+    /// stands than the original, and how much more opaque it is.
+    pub in_place_top_lift_m: f32,
+    pub in_place_top_gain: f32,
     /// The spray at each foot: drops per metre of the foot's width, how
     /// fast they are thrown (metres a second), how big a drop is (metres),
     /// how opaque and how long it lives.
@@ -573,6 +580,9 @@ impl Default for FallLook {
             in_place_puffs: 0.0,
             in_place_size: 1.0,
             in_place_opacity: 0.3,
+            in_place_most_m: 100.0,
+            in_place_top_lift_m: 0.0,
+            in_place_top_gain: 1.0,
             spray_per_m: 160.0,
             spray_speed: 4.0,
             spray_size_m: 0.02,
@@ -627,6 +637,9 @@ impl FallLook {
         n("in_place_puffs", &mut self.in_place_puffs);
         n("in_place_size", &mut self.in_place_size);
         n("in_place_opacity", &mut self.in_place_opacity);
+        n("in_place_most_m", &mut self.in_place_most_m);
+        n("in_place_top_lift_m", &mut self.in_place_top_lift_m);
+        n("in_place_top_gain", &mut self.in_place_top_gain);
         n("spray_per_m", &mut self.spray_per_m);
         n("spray_speed", &mut self.spray_speed);
         n("spray_size_m", &mut self.spray_size_m);
@@ -1028,16 +1041,19 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
                 ]
             };
             let half = long.0 * (long.1 * 0.5);
-            let size = original.size_m.map(|m| m.max(0.1) * look.in_place_size);
+            let most = look.in_place_most_m.max(0.1);
+            let size = (original.size_m).map(|m| (m.max(0.1) * look.in_place_size).min(most));
             // The mist stays inside the gorge: no puff is born further across
             // than 90% of the fall's half width from its middle, at its foot
             // or its top, whichever the emitter stands nearer.
-            let middle =
-                if (original.at.y - fall.top.y).abs() < (original.at.y - fall.landing().y).abs() {
-                    fall.top
-                } else {
-                    fall.landing()
-                };
+            let by_top =
+                (original.at.y - fall.top.y).abs() < (original.at.y - fall.landing().y).abs();
+            let middle = if by_top { fall.top } else { fall.landing() };
+            let (lift, gain) = if by_top {
+                (Vec3::Y * look.in_place_top_lift_m, look.in_place_top_gain)
+            } else {
+                (Vec3::ZERO, 1.0)
+            };
             let inside = |p: Vec3| {
                 let a = (p - middle).dot(fall.across);
                 let reach = fall.half_width * 0.9;
@@ -1045,8 +1061,8 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             };
             out.push(Emitter {
                 kind: Kind::Mist,
-                from: inside(original.at - half),
-                to: inside(original.at + half),
+                from: inside(original.at - half) + lift,
+                to: inside(original.at + half) + lift,
                 radius: (short.1 * 0.5).max(size[0] * 0.3),
                 count: look.in_place_puffs.round() as u32,
                 life_s: original.life_s.max(1.0),
@@ -1056,7 +1072,7 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
                 drag: 0.25,
                 wind: 0.7,
                 size_m: size,
-                opacity: look.in_place_opacity,
+                opacity: look.in_place_opacity * gain,
                 fade: [0.2, 0.5],
                 colour: look.mist_colour,
                 forward: 0.5,
