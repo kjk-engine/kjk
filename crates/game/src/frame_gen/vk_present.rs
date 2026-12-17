@@ -653,22 +653,19 @@ impl VkPresentEngine {
         }
 
         // Precision pacing BEFORE vkQueuePresentKHR so the GPU copy overlaps the wait:
-        // - On fixed-refresh VSync (`sc_vsync && vrr != Some(true)`):
-        //   - At ceiling (`mean_real_period <= 2 * vblank * 1.04`), let hardware
-        //     VBlank pace the 1+1 cadence directly (zero software double-wait).
-        //   - Never sleep before `interp` under fixed-refresh VSync so a transient
-        //     dip into 3 VBlanks cannot self-lock the pacer at R/3 once GPU time
-        //     recovers below `2 * vblank`.
-        // - Under VRR or VSync off, pace every frame smoothly to `last_present + pace_interval`
-        //   using Windows high-resolution waitable timer + 600 us spin.
+        // - On fixed-refresh VSync (`sc_vsync && vrr != Some(true)`), when real
+        //   frames already run at or above half-refresh (`mean_real_period <= 2 * vblank * 1.04`),
+        //   let hardware VBlank pace the 1+1 cadence directly (zero software double-wait).
+        // - Below the fixed-refresh ceiling (and under VRR or VSync off), pace
+        //   both interpolated and real frames symmetrically to `last_present + pace_interval`
+        //   so the pair never bunches (`I` early, `R` late into a 3-VBlank hitch).
         let fixed_vsync = sc_vsync && self.vrr.is_vrr() != Some(true);
         let at_fixed_ceiling = fixed_vsync
             && self.vblank_period.is_some_and(|vb| {
                 !mean_real_period.is_zero()
                     && mean_real_period.as_secs_f64() <= vb.as_secs_f64() * 2.04
             });
-        let skip_wait = at_fixed_ceiling || (fixed_vsync && interpolated);
-        if !skip_wait
+        if !at_fixed_ceiling
             && let Some(prev) = self.last_present
             && !pace_interval.is_zero()
         {

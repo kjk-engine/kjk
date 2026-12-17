@@ -45,19 +45,36 @@ def percentile(values: list[float], pct: float) -> float | None:
 
 
 def parse_presentmon_csv(path: Path) -> dict:
-    """Summarize PresentMon CSV display-side frame intervals and click-to-display latency."""
+    """Summarize PresentMon CSV (v1 or v2 columns) display-side intervals and latency."""
     display_ms: list[float] = []
     present_ms: list[float] = []
+    latency_ms: list[float] = []
     gpu_busy_ms: list[float] = []
-    with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+    total_rows = 0
+    dropped = 0
+    with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
         reader = csv.DictReader(fh)
-        for row in reader:
-            for col, dest in (
-                ("MsBetweenDisplayChange", display_ms),
-                ("MsBetweenPresents", present_ms),
-                ("MsGPUBusy", gpu_busy_ms),
+        has_kjk = False
+        rows = list(reader)
+        for row in rows:
+            if (row.get("Application") or "").lower() == "kjk.exe":
+                has_kjk = True
+                break
+        for row in rows:
+            app = (row.get("Application") or "").lower()
+            if has_kjk and app != "kjk.exe":
+                continue
+            total_rows += 1
+            raw_disp = row.get("DisplayedTime") or row.get("MsBetweenDisplayChange") or row.get("msBetweenDisplayChange")
+            if raw_disp in (None, "", "NA"):
+                dropped += 1
+            for cols, dest in (
+                (("DisplayedTime", "MsBetweenDisplayChange", "msBetweenDisplayChange"), display_ms),
+                (("FrameTime", "MsBetweenPresents", "msBetweenPresents"), present_ms),
+                (("DisplayLatency", "MsUntilDisplayed", "msUntilDisplayed"), latency_ms),
+                (("GPUBusy", "MsGPUBusy", "msGPUActive"), gpu_busy_ms),
             ):
-                raw = row.get(col)
+                raw = next((row.get(c) for c in cols if row.get(c) not in (None, "", "NA")), None)
                 if raw is None:
                     continue
                 try:
@@ -69,13 +86,26 @@ def parse_presentmon_csv(path: Path) -> dict:
     p50 = percentile(display_ms, 50)
     p99 = percentile(display_ms, 99)
     ratio = (p99 / p50) if (p50 and p99 and p50 > 0) else None
+    low_1pct_fps = None
+    if display_ms:
+        ordered = sorted(display_ms)
+        tail = max(1, int(round(len(ordered) * 0.01)))
+        mean_tail = sum(ordered[-tail:]) / tail
+        if mean_tail > 0:
+            low_1pct_fps = 1000.0 / mean_tail
     return {
+        "rows": total_rows,
         "samples": len(display_ms),
+        "dropped": dropped,
+        "displayed_fps_mean": (1000.0 / statistics.mean(display_ms)) if display_ms else None,
+        "low_1pct_fps": low_1pct_fps,
         "display_p50_ms": p50,
         "display_p95_ms": percentile(display_ms, 95),
         "display_p99_ms": p99,
+        "display_max_ms": max(display_ms) if display_ms else None,
         "display_cadence_ratio": ratio,
         "present_p50_ms": percentile(present_ms, 50),
+        "display_latency_p50_ms": percentile(latency_ms, 50),
         "gpu_busy_p50_ms": percentile(gpu_busy_ms, 50),
     }
 
