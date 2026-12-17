@@ -59,6 +59,27 @@ def set_mtime_ns(path: Path, mtime_ns: int) -> None:
         pass
 
 
+def sync_dir_mtimes(file_mtimes: dict[str, int], extra_dirty_paths: set[str], now_ns: int) -> None:
+    """Propagate file mtimes to parent directories so build.rs `rerun-if-changed=<dir>` matches."""
+    dir_mtimes: dict[Path, int] = {}
+    for rel, mtime_ns in file_mtimes.items():
+        cur = Path(rel).parent
+        while cur != Path(".") and str(cur):
+            prev = dir_mtimes.get(cur)
+            if prev is None or mtime_ns > prev:
+                dir_mtimes[cur] = mtime_ns
+            cur = cur.parent
+    for rel in extra_dirty_paths:
+        cur = Path(rel).parent
+        while cur != Path(".") and str(cur):
+            dir_mtimes[cur] = now_ns
+            cur = cur.parent
+    # Set deepest directories first.
+    for d in sorted(dir_mtimes.keys(), key=lambda p: len(p.parts), reverse=True):
+        if d.is_dir() and not d.is_symlink():
+            set_mtime_ns(d, dir_mtimes[d])
+
+
 def cmd_prepare(target_dir: Path) -> int:
     target_dir.mkdir(parents=True, exist_ok=True)
     sha_path = target_dir / SHA_FILE
@@ -78,12 +99,16 @@ def cmd_prepare(target_dir: Path) -> int:
                 cache_sha = candidate
 
     if cache_sha is None:
-        # Cold build (or unknown parent commit): normalize all tracked files to
-        # BASE_MTIME_NS so the first saved cache has clean, uniform fingerprints.
+        # Cold build (or unknown parent commit): normalize all tracked files
+        # and their parent directories to BASE_MTIME_NS so the first saved
+        # cache has uniform fingerprints (including build.rs dir watches).
+        file_mtimes: dict[str, int] = {}
         for rel in files:
             set_mtime_ns(Path(rel), BASE_MTIME_NS)
+            file_mtimes[rel] = BASE_MTIME_NS
+        sync_dir_mtimes(file_mtimes, set(), BASE_MTIME_NS)
         pending_path.write_text("{}\n", encoding="utf-8")
-        print(f"target-cache: cold prepare ({len(files)} files normalized to base epoch)")
+        print(f"target-cache: cold prepare ({len(files)} files + dirs normalized to base epoch)")
         return 0
 
     recorded: dict[str, int] = {}
@@ -96,8 +121,11 @@ def cmd_prepare(target_dir: Path) -> int:
             recorded = {}
 
     # Restore exact mtimes that the cached Cargo fingerprints expect.
+    file_mtimes = {}
     for rel in files:
-        set_mtime_ns(Path(rel), recorded.get(rel, BASE_MTIME_NS))
+        t = recorded.get(rel, BASE_MTIME_NS)
+        set_mtime_ns(Path(rel), t)
+        file_mtimes[rel] = t
 
     # Touch every file differing between cache_sha and HEAD (plus any local edits).
     diff_raw = run_git(["diff", "--name-only", "-z", cache_sha, "HEAD"])
@@ -115,15 +143,20 @@ def cmd_prepare(target_dir: Path) -> int:
     next_recorded = {k: v for k, v in recorded.items() if k in tracked_set and v != BASE_MTIME_NS}
 
     touched = 0
+    deleted_paths: set[str] = set()
     for rel in sorted(changed):
         p = Path(rel)
         if p.exists() and not p.is_symlink():
             set_mtime_ns(p, now_ns)
+            file_mtimes[rel] = now_ns
             if rel in tracked_set:
                 next_recorded[rel] = now_ns
             touched += 1
         else:
             next_recorded.pop(rel, None)
+            deleted_paths.add(rel)
+
+    sync_dir_mtimes(file_mtimes, deleted_paths, now_ns)
 
     pending_path.write_text(json.dumps(next_recorded, sort_keys=True) + "\n", encoding="utf-8")
     print(
