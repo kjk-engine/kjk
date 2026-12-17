@@ -66,6 +66,12 @@ pub enum Role {
     Puddle,
     /// A coloured or murky liquid, such as acid or a swamp.
     Liquid,
+    /// A frozen crust or corroded solid resting on a liquid, such as
+    /// Korriban's frozen acid stepping stones.
+    LiquidSolid,
+    /// A painted shoreline or waterline band over a liquid edge, such as
+    /// Dxun's swamp bank band.
+    WaterlineBand,
     Tank,
     WindowToWater,
     UnderwaterBackdrop,
@@ -135,6 +141,10 @@ pub struct TextureEntry {
     /// the rooms' floor.
     #[serde(default)]
     pub paint_depth: Option<[f32; 2]>,
+    /// A factor on the opacity of a painted waterline band under Enhanced
+    /// lighting, from 0 to 1.
+    #[serde(default = "full_opacity")]
+    pub opacity: f32,
 }
 
 /// One emitter texture's entry in the water map.
@@ -247,6 +257,100 @@ pub struct Liquid {
     /// current, as dark and light flecks running with the original's own
     /// scroll, from 0 (none) to 1.
     pub current_ripples: f32,
+    /// How murky or opaque the liquid's body is, from 0 (clear Beer-Lambert
+    /// medium) to 1 (fully opaque suspended or molten fluid).
+    pub murk: f32,
+    /// Strength of screen-space refraction distortion on submerged surfaces.
+    pub refract: f32,
+    /// Colour of suspended particulates or subsurface scatter inside the
+    /// liquid, in sRGB from 0 to 1. Defaults to the liquid's deep colour.
+    pub scatter_colour: Option<[f32; 3]>,
+    /// Depth over which a liquid feathers softly into shallow edges and
+    /// banks, in metres.
+    pub edge_fade_m: f32,
+    /// Share of the original diffuse texture's tonal variation preserved in
+    /// the liquid body, from 0 to 1.
+    pub diffuse_keep: f32,
+    /// How thick the liquid is, from 0 (watery) to 1 (heavy magma or sludge).
+    /// Higher values slow ripples, damp fine chop, and round wave slopes.
+    pub viscosity: f32,
+    /// Amplitude factor on the liquid's procedural ripples and swells.
+    pub wave_scale: f32,
+    /// Characteristic wavelength of the liquid's procedural ripples, in metres.
+    pub wave_length_m: f32,
+    /// Override flow speed in metres per second. Zero uses the mesh's own UV
+    /// scroll speed when present, or a calm drift otherwise.
+    pub flow_mps: f32,
+    /// Organic swirling turbulence in the flow, from 0 (laminar) to 1 (roiling).
+    pub flow_jitter: f32,
+    /// Self-emission strength of the liquid surface (HDR, feeds bloom).
+    pub glow: f32,
+    /// Colour of the liquid's self-emission in sRGB from 0 to 1. Defaults to
+    /// the liquid's deep colour.
+    pub glow_colour: Option<[f32; 3]>,
+    /// Convective brightness variation across veins, currents, and bubbles,
+    /// from 0 to 1.
+    pub glow_pulse: f32,
+    /// Strength of bounce light cast onto surrounding walls, rocks, and banks.
+    pub light_strength: f32,
+    /// Reach of the liquid's bounce light on surrounding surfaces, in metres.
+    pub light_reach_m: f32,
+    /// Density and prominence of rising, swelling, and popping surface bubbles,
+    /// from 0 (none) to 1 (actively boiling).
+    pub bubbles: f32,
+    /// Typical surface bubble diameter in metres.
+    pub bubble_size_m: f32,
+    /// Speed multiplier on the bubble rise and pop cycle.
+    pub bubble_speed: f32,
+    /// Coverage of floating scum, algae, froth film, or cooling rock crust,
+    /// from 0 (clean) to 1 (heavily covered).
+    pub film: f32,
+    /// Colour of the floating film, scum, or crust in sRGB from 0 to 1.
+    pub film_colour: [f32; 3],
+    /// Roughness of the floating film, scum, or crust, from 0 to 1.
+    pub film_roughness: f32,
+    /// Spatial scale of the film patches or crust plates, in metres.
+    pub film_scale_m: f32,
+    /// How strongly the film gathers near banks and obstacles, from -1 to 1.
+    pub film_edge_bias: f32,
+    /// How strongly the film or crust masks out internal glow, from 0 to 1.
+    pub film_blocks_glow: f32,
+    /// Strength of bubbling froth or hot meniscus where the liquid meets banks,
+    /// rocks, pillars, and objects, from 0 to 1.
+    pub contact_foam: f32,
+    /// Width of the contact froth or meniscus band in metres.
+    pub contact_foam_m: f32,
+    /// Strength of thin-film interference rainbow sheen (such as oil), from 0
+    /// to 1.
+    pub iridescence: f32,
+    /// Base thin-film optical thickness in nanometres for iridescence.
+    pub iridescence_nm: f32,
+    /// Strength of slow raindrop rings on outdoor liquids, from 0 to 1.
+    pub rain_ripples: f32,
+    /// Density of rising GPU mist, steam, or fume puffs over the liquid, from
+    /// 0 (none) to 1.
+    pub fumes: f32,
+    /// Colour of rising fumes or steam in sRGB from 0 to 1.
+    pub fume_colour: Option<[f32; 3]>,
+    /// Upward drift speed of rising fumes in metres per second.
+    pub fume_rise: f32,
+    /// Diameter of rising fume puffs in metres.
+    pub fume_size_m: f32,
+    /// Self-lit share of rising fumes, from 0 to 1.
+    pub fume_glow: f32,
+    /// Strength of pale crystalline frost and rime on a `liquid_solid` resting
+    /// on this liquid, from 0 to 1.
+    pub solid_frost: f32,
+    /// Colour of frost and rime on a `liquid_solid` in sRGB from 0 to 1.
+    pub solid_frost_colour: [f32; 3],
+    /// Voronoi crystal facet scale on a `liquid_solid`, in metres.
+    pub solid_crystal_m: f32,
+    /// How strongly the liquid's glow and colour shine through a `liquid_solid`
+    /// and its fissures, from 0 to 1.
+    pub solid_translucency: f32,
+    /// Bubbling corrosion rim where the liquid wets and eats at a `liquid_solid`,
+    /// from 0 to 1.
+    pub solid_fizz: f32,
 }
 
 impl Default for Liquid {
@@ -275,6 +379,45 @@ impl Default for Liquid {
             current_mps: 0.0,
             current_way: [0.0, -1.0],
             current_ripples: 0.0,
+            murk: 0.0,
+            refract: 0.04,
+            scatter_colour: None,
+            edge_fade_m: 0.15,
+            diffuse_keep: 0.0,
+            viscosity: 0.2,
+            wave_scale: 1.0,
+            wave_length_m: 2.0,
+            flow_mps: 0.0,
+            flow_jitter: 0.15,
+            glow: 0.0,
+            glow_colour: None,
+            glow_pulse: 0.2,
+            light_strength: 0.0,
+            light_reach_m: 6.0,
+            bubbles: 0.0,
+            bubble_size_m: 0.14,
+            bubble_speed: 1.0,
+            film: 0.0,
+            film_colour: [0.25, 0.30, 0.16],
+            film_roughness: 0.65,
+            film_scale_m: 2.5,
+            film_edge_bias: 0.4,
+            film_blocks_glow: 0.5,
+            contact_foam: 0.0,
+            contact_foam_m: 0.45,
+            iridescence: 0.0,
+            iridescence_nm: 420.0,
+            rain_ripples: 0.0,
+            fumes: 0.0,
+            fume_colour: None,
+            fume_rise: 0.5,
+            fume_size_m: 1.8,
+            fume_glow: 0.3,
+            solid_frost: 0.7,
+            solid_frost_colour: [0.82, 0.94, 0.78],
+            solid_crystal_m: 0.55,
+            solid_translucency: 0.8,
+            solid_fizz: 0.7,
         }
     }
 }

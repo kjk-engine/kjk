@@ -10775,7 +10775,11 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 21] = [
+const PREPASS_READERS: [(&str, &str); 22] = [
+    (
+        "odyssey_water_liquid.wesl",
+        "Procedural coloured liquids read the depth prepass for Beer-Lambert absorption, soft edge feathering, refraction guards, and contact froth. `rolloff::mark` declares the depth prepass for Enhanced lighting.",
+    ),
     (
         "detail_normals.rs",
         "The main pass's shading normal target exists only in a view that already has the normal prepass, so it declares nothing. `detail_normals::main_pass` reads the normal prepass texture only when `KJK_PASS_TIMES` times the main opaque pass, to start the pass's timer after the prepass. The target takes its size from the view's main texture.",

@@ -36,8 +36,8 @@ use bevy::math::{Mat4, Vec2, Vec3, Vec4};
 
 use kjk_game::viewer::LoadedScene;
 use kjk_game::water_field::{
-    Body, GpuBody, GpuLiquid, MAX_BODIES, MAX_LIQUIDS, SprayLine, WaterField, WaterParams,
-    field_image,
+    Body, FumeSource, GpuBody, GpuLiquid, MAX_BODIES, MAX_LIQUIDS, SprayLine, WaterField,
+    WaterParams, field_image,
 };
 use kjk_game::water_files::{Role, WaterFiles};
 
@@ -84,7 +84,7 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
     let liquid_names: Vec<String> = files.liquids.keys().take(MAX_LIQUIDS).cloned().collect();
     let liquid_index = |name: &str| liquid_names.iter().position(|n| n == name);
 
-    let mut water: Vec<(Tri, Role, Option<usize>, String)> = Vec::new();
+    let mut water: Vec<(Tri, Role, Option<usize>, String, Option<Vec2>)> = Vec::new();
     let mut solids: Vec<Tri> = Vec::new();
     let mut walk_min = Vec2::splat(f32::MAX);
     let mut walk_max = Vec2::splat(f32::MIN);
@@ -129,11 +129,13 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
                 }
                 _ => None,
             };
+            let mut mesh_flow: Option<Vec2> = None;
             if let (Kind::Water(..), Some(scroll)) = (kind, mesh.uv_scroll)
                 && let Some(way) = scroll_way(mesh, node, to_bevy, scroll)
             {
-                if let Some(way) = way.try_normalize() {
-                    scrolls.push(way);
+                if let Some(dir) = way.try_normalize() {
+                    scrolls.push(dir);
+                    mesh_flow = Some(way);
                 }
                 bevy::log::debug!(
                     "water field: {name} scrolls its pattern toward game angle {:.0} degrees, {:.3} m per unit of scroll",
@@ -157,7 +159,7 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
                 };
                 match kind {
                     Kind::Water(role, liquid) => {
-                        water.push((t, role, liquid, name.to_ascii_lowercase()))
+                        water.push((t, role, liquid, name.to_ascii_lowercase(), mesh_flow))
                     }
                     Kind::Solid => solids.push(t),
                     Kind::Shore | Kind::Skip => {}
@@ -350,19 +352,29 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
             .map_or(-1.0, |i| i as f32);
         *slot = GpuBody {
             info: Vec4::new(body.height, liquid, role_number(body.role), 1.0),
+            flow: Vec4::new(body.flow.x, body.flow.y, body.flow.z, 0.0),
         };
     }
     for (slot, name) in params.liquids.iter_mut().zip(&liquid_names) {
         *slot = crate::colour::gpu_liquid(scene, files, name, &bodies, deep_floor);
     }
+    let fumes = fume_sources(
+        &bodies,
+        &params.liquids,
+        &liquid_names,
+        files,
+        walk_min,
+        walk_max,
+    );
     let _: &[GpuLiquid] = &params.liquids;
     bevy::log::info!(
-        "water field: {} bodies {:?}, fine {:.0} m at {:.2} m, coarse {:.0} m at {:.2} m, swell toward ({:.2}, {:.2})",
+        "water field: {} bodies {:?}, {} fume sources, fine {:.0} m at {:.2} m, coarse {:.0} m at {:.2} m, swell toward ({:.2}, {:.2})",
         bodies.len(),
         bodies
             .iter()
             .map(|b| (b.role, b.height, b.liquid.clone(), b.textures.clone()))
             .collect::<Vec<_>>(),
+        fumes.len(),
         fine_span,
         fine.cell,
         coarse_span,
@@ -376,7 +388,73 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         coarse: field_image(COARSE_N as u32, coarse_data),
         params,
         spray,
+        fumes,
     })
+}
+
+/// Builds rising GPU fume/steam/mist sources across any `Role::Liquid` body
+/// whose recipe sets `fumes > 0`. Places emitters evenly within the visible
+/// margin around walkable ground so large swamps do not spawn distant puffs.
+fn fume_sources(
+    bodies: &[Body],
+    gpu_liquids: &[GpuLiquid; MAX_LIQUIDS],
+    liquid_names: &[String],
+    files: &WaterFiles,
+    walk_min: Vec2,
+    walk_max: Vec2,
+) -> Vec<FumeSource> {
+    let mut out = Vec::new();
+    let vis_min = walk_min - Vec2::splat(24.0);
+    let vis_max = walk_max + Vec2::splat(24.0);
+    for body in bodies {
+        if body.role != Role::Liquid {
+            continue;
+        }
+        let Some(name) = body.liquid.as_deref() else {
+            continue;
+        };
+        let Some(idx) = liquid_names.iter().position(|n| n == name) else {
+            continue;
+        };
+        let Some(liq) = files.liquids.get(name) else {
+            continue;
+        };
+        if liq.fumes <= 0.001 {
+            continue;
+        }
+        let colour = crate::colour::fume_colour(liq, &gpu_liquids[idx]);
+        let min_x = body.bounds.x.max(vis_min.x);
+        let min_z = body.bounds.y.max(vis_min.y);
+        let max_x = body.bounds.z.min(vis_max.x);
+        let max_z = body.bounds.w.min(vis_max.y);
+        if max_x <= min_x || max_z <= min_z {
+            continue;
+        }
+        let span_x = max_x - min_x;
+        let span_z = max_z - min_z;
+        let step = (liq.fume_size_m * 3.5).clamp(4.0, 14.0);
+        let nx = ((span_x / step).ceil() as usize).clamp(1, 4);
+        let nz = ((span_z / step).ceil() as usize).clamp(1, 4);
+        for iz in 0..nz {
+            let z0 = min_z + (iz as f32 + 0.15) * (span_z / nz as f32);
+            let z1 = min_z + (iz as f32 + 0.85) * (span_z / nz as f32);
+            for ix in 0..nx {
+                let x = min_x + (ix as f32 + 0.5) * (span_x / nx as f32);
+                let radius = (0.42 * (span_x / nx as f32)).clamp(0.8, 5.0);
+                out.push(FumeSource {
+                    from: Vec3::new(x, body.height, z0),
+                    to: Vec3::new(x, body.height, z1),
+                    radius,
+                    density: liq.fumes.clamp(0.0, 1.0),
+                    rise: liq.fume_rise.max(0.08),
+                    size_m: liq.fume_size_m.max(0.4),
+                    glow: liq.fume_glow.clamp(0.0, 1.0),
+                    colour,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The way, in Bevy's xz, that a scrolling texture's pattern moves across
@@ -390,7 +468,8 @@ fn scroll_way(
 ) -> Option<Vec2> {
     for tri in mesh.indices.as_chunks::<3>().0 {
         let p = |i: u32| {
-            let v = to_bevy * node.transform_point3(Vec3::from_array(*mesh.positions.get(i as usize)?));
+            let v =
+                to_bevy * node.transform_point3(Vec3::from_array(*mesh.positions.get(i as usize)?));
             Some(Vec2::new(v.x, v.z))
         };
         let uv = |i: u32| Some(Vec2::from_array(*mesh.uv1.get(i as usize)?));
@@ -481,7 +560,10 @@ fn kind_of(
 }
 
 /// The bodies of the water triangles: buckets by role, liquid and height.
-fn bodies_of(water: &[(Tri, Role, Option<usize>, String)], liquids: &[String]) -> Vec<Body> {
+fn bodies_of(
+    water: &[(Tri, Role, Option<usize>, String, Option<Vec2>)],
+    liquids: &[String],
+) -> Vec<Body> {
     struct Bucket {
         role: Role,
         liquid: Option<usize>,
@@ -490,9 +572,11 @@ fn bodies_of(water: &[(Tri, Role, Option<usize>, String)], liquids: &[String]) -
         min: Vec2,
         max: Vec2,
         textures: Vec<String>,
+        flow_sum: Vec2,
+        flow_weight: f32,
     }
     let mut buckets: Vec<Bucket> = Vec::new();
-    for (tri, role, liquid, texture) in water {
+    for (tri, role, liquid, texture, flow) in water {
         let n = (tri.v[1] - tri.v[0]).cross(tri.v[2] - tri.v[0]);
         let len = n.length();
         if len < 1e-6 || (n.y / len).abs() < 0.9 {
@@ -522,6 +606,8 @@ fn bodies_of(water: &[(Tri, Role, Option<usize>, String)], liquids: &[String]) -
                     min: lo,
                     max: hi,
                     textures: Vec::new(),
+                    flow_sum: Vec2::ZERO,
+                    flow_weight: 0.0,
                 });
                 buckets.last_mut().expect("just pushed")
             }
@@ -530,6 +616,10 @@ fn bodies_of(water: &[(Tri, Role, Option<usize>, String)], liquids: &[String]) -
         bucket.weight += area;
         bucket.min = bucket.min.min(lo);
         bucket.max = bucket.max.max(hi);
+        if let Some(f) = flow {
+            bucket.flow_sum += *f * area;
+            bucket.flow_weight += area;
+        }
         if !bucket.textures.contains(texture) {
             bucket.textures.push(texture.clone());
         }
@@ -538,12 +628,26 @@ fn bodies_of(water: &[(Tri, Role, Option<usize>, String)], liquids: &[String]) -
     buckets
         .into_iter()
         .take(MAX_BODIES)
-        .map(|b| Body {
-            role: b.role,
-            liquid: b.liquid.map(|i| liquids[i].clone()),
-            height: b.height / b.weight,
-            bounds: Vec4::new(b.min.x, b.min.y, b.max.x, b.max.y),
-            textures: b.textures,
+        .map(|b| {
+            let flow = if b.flow_weight > 0.0 {
+                let mean = b.flow_sum / b.flow_weight;
+                let speed = mean.length();
+                if speed > 1e-4 {
+                    Vec3::new(mean.x / speed, mean.y / speed, speed)
+                } else {
+                    Vec3::ZERO
+                }
+            } else {
+                Vec3::ZERO
+            };
+            Body {
+                role: b.role,
+                liquid: b.liquid.map(|i| liquids[i].clone()),
+                height: b.height / b.weight,
+                bounds: Vec4::new(b.min.x, b.min.y, b.max.x, b.max.y),
+                textures: b.textures,
+                flow,
+            }
         })
         .collect()
 }
@@ -630,9 +734,9 @@ impl FloorTexture {
         let (Some((side, rgb)), Some((_, small))) = (level_of(512), level_of(64)) else {
             return grey;
         };
-        let green = small
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c.y), hi.max(c.y)));
+        let green = small.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| {
+            (lo.min(c.y), hi.max(c.y))
+        });
         FloorTexture { side, rgb, green }
     }
 
@@ -711,7 +815,7 @@ fn inside(v: &[Vec3; 3], p: Vec2) -> Option<[f32; 3]> {
 
 struct Layers<'a> {
     bodies: &'a [Body],
-    water: &'a [(Tri, Role, Option<usize>, String)],
+    water: &'a [(Tri, Role, Option<usize>, String, Option<Vec2>)],
     solids: &'a [Tri],
     textures: &'a [FloorTexture],
     /// The floor textures' names, for the log.
@@ -802,7 +906,7 @@ impl Layers<'_> {
         let mut body = vec![-1i32; cells];
         let mut painted = vec![f32::INFINITY; cells];
         let mut paint_rgb = vec![Vec3::splat(-1.0); cells];
-        for (tri, role, liquid, _) in self.water {
+        for (tri, role, liquid, _, _) in self.water {
             let Some(index) = self.bodies.iter().position(|b| {
                 b.role == *role
                     && b.liquid.as_deref() == liquid.map(|i| self.liquid_names[i].as_str())
@@ -934,11 +1038,15 @@ impl Layers<'_> {
                 let lo = tri.v.iter().map(|v| v.y).fold(f32::MAX, f32::min);
                 let hi = tri.v.iter().map(|v| v.y).fold(f32::MIN, f32::max);
                 if !top.is_nan() && lo < top + CONTACT_ABOVE_M && hi > top - CONTACT_BELOW_M {
-                    let name = tri.texture.map_or("(none)", |t| self.texture_names[t].as_str());
+                    let name = tri
+                        .texture
+                        .map_or("(none)", |t| self.texture_names[t].as_str());
                     *by_texture.entry(name).or_default() += 1;
                 }
             }
-            bevy::log::debug!("water field: steep triangles at the waterline, by texture: {by_texture:?}");
+            bevy::log::debug!(
+                "water field: steep triangles at the waterline, by texture: {by_texture:?}"
+            );
         }
         // Under a painted sea the colour layer holds the paint.
         for cell in 0..cells {
