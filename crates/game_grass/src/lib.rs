@@ -2058,8 +2058,8 @@ fn cull_lists_probe() -> Result<String, String> {
         .sum();
     let lengths_kept = block.lists()[..shape_lists]
         .iter()
-        .zip(shapes.lengths())
-        .all(|(list, &length)| list.vertices as usize == length);
+        .zip(shapes.drawn())
+        .all(|(list, &drawn)| list.vertices == drawn);
     let (squares, held) = block.squares_hold(&sorted);
     let indexed = shapes.index_holds_every_triangle();
     let mut cells: Vec<(i32, i32)> = sorted

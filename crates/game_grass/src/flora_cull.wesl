@@ -56,8 +56,10 @@ struct Square {
 // patch's lists (the far list in the high 16 bits, 0xffff for none). The
 // lists are read as an integer, since their bits can make a float's NaN.
 // `shadow.x` is the distance² from which its shadow is not drawn, because
-// its fade there is one half or less (`grass.wesl`'s `kept`), and
-// `shadow.y` how far below its point (metres) its shadow can fall.
+// its fade there is one half or less (`grass.wesl`'s `kept`),
+// `shadow.y` how far below its point (metres) its shadow can fall, and
+// `shadow.z` the distance² to which it is also drawn as itself beside its
+// far card (a piece that lies on the ground, changing over a band).
 struct Plant {
     base: vec4<f32>,
     lift: f32,
@@ -183,15 +185,18 @@ fn cull(
             continue;
         }
         let bits = plant.lists;
-        var list = bits & NO_LIST;
-        var picked = index - patch_first;
+        let own = index - patch_first;
         let far = bits >> 16u;
-        if far != NO_LIST && plant.flat2 > 0.0 && distance2 > plant.flat2 {
-            list = far;
-            picked = picked | FAR_CARD;
+        let flat = far != NO_LIST && plant.flat2 > 0.0 && distance2 > plant.flat2;
+        if flat {
+            let global = square.range.z + far;
+            let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
+            visible[view_index * region + list_starts[global] + slot] = own | FAR_CARD;
         }
-        let global = square.range.z + list;
-        let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
-        visible[view_index * region + list_starts[global] + slot] = picked;
+        if !flat || distance2 < plant.shadow.z {
+            let global = square.range.z + (bits & NO_LIST);
+            let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
+            visible[view_index * region + list_starts[global] + slot] = own;
+        }
     }
 }

@@ -295,6 +295,10 @@ struct Vertex {
     // The share of the plant's cover taken away at this vertex: the top
     // card, while the camera does not look down on it.
     fade_out: f32,
+    // The distance² from which the kind is one flat card (its kind's
+    // `reach.z`), and whether this vertex is of that far card.
+    flat2: f32,
+    far_card: u32,
     // The share of the wind's lean it takes (`flora::Sway`'s lean), 1 for
     // grass, cards and blades.
     lean: f32,
@@ -669,6 +673,8 @@ fn vertex_of(a: Attributes) -> Vertex {
     v.size = vec2<f32>(0.5 * wide, tall);
     v.near2 = kind.reach.x;
     v.far2 = kind.reach.y;
+    v.flat2 = kind.reach.z;
+    v.far_card = select(0u, 1u, far);
     let lean_turn = dice.y * 6.2831853;
     let lean_way = vec2<f32>(cos(lean_turn), sin(lean_turn));
     let lean = lean_way * (TUFT_LEAN * dice.z * corner.place.z * tall);
@@ -1137,16 +1143,59 @@ fn plant_middle(world_from_local: mat4x4<f32>, vertex: Vertex) -> vec4<f32> {
     return vec4<f32>(middle, max(vertex.size.x, 0.5 * vertex.size.y));
 }
 
+// A piece that lies on the ground (`KIND_LIE`) becomes its far card, a
+// picture of it seen from above (`grass_blades::top_views`), over this many
+// metres from its kind's flat distance on (`grass_blades::LIE_FLAT_BAND_M`).
+const LIE_FLAT_BAND_M: f32 = 1.0;
+
+/// How far a piece that lies on the ground at `base` has changed to its far
+/// card, from 0 at its kind's flat distance to 1 `LIE_FLAT_BAND_M` further;
+/// -1 for any other plant. In the band the cull draws both. The piece
+/// keeps the pixels whose dither is below 1 less this share, and the card
+/// the others (`kept`), so the two share the pixels and none is drawn
+/// twice or left empty.
+fn lie_change(vertex: Vertex, base: vec3<f32>) -> f32 {
+    let lies = (vertex.flags & (KIND_LIE | KIND_FLAT_FAR)) == (KIND_LIE | KIND_FLAT_FAR);
+    if !lies || vertex.flat2 <= 0.0 || flat_kinds() || flat_layers() {
+        return -1.0;
+    }
+    let distance = length(base - judged_from());
+    return clamp((distance - sqrt(vertex.flat2)) / LIE_FLAT_BAND_M, 0.0, 1.0);
+}
+
+/// The fade `fade` of a plant at `base` with its change to its far card
+/// (`lie_change`): the piece's fade times its share, or, for a far card in
+/// the band, the card's share as a negative number (`kept`). The band is
+/// taken to end before its layer starts to fade.
+fn with_lie_change(fade: f32, vertex: Vertex, base: vec3<f32>) -> f32 {
+    let change = lie_change(vertex, base);
+    if change < 0.0 {
+        return fade;
+    }
+    if vertex.far_card == 0u {
+        return fade * (1.0 - change);
+    }
+    if change < 1.0 {
+        return -max(change, 1e-4);
+    }
+    return fade;
+}
+
 /// Whether the Ultra path keeps the texel of alpha `alpha` at `pixel`: past
 /// the alpha test, and by a dither of this frame's (`clock.w`) below
-/// `alpha` times the cluster's `fade`.
+/// `alpha` times the cluster's `fade`. A negative `fade` is a far card's
+/// share in its band (`with_lie_change`): the card keeps the pixels whose
+/// dither is at least 1 less that share, the ones its piece leaves.
 fn kept(alpha: f32, fade: f32, pixel: vec2<f32>) -> bool {
 @if(GRASS_SHADOW) {
     // The sun's shadow takes no dither, so it does not flicker.
-    return alpha > ALPHA_TEST && fade > 0.5;
+    return alpha > ALPHA_TEST && abs(fade) > 0.5;
 }
     let shifted = pixel + vec2<f32>(5.588238 * clock_list.now.w);
     let dither = fract(52.9829189 * fract(dot(shifted, vec2<f32>(0.06711056, 0.00583715))));
+    if fade < 0.0 {
+        return alpha > ALPHA_TEST && dither >= 1.0 + fade;
+    }
     return alpha > ALPHA_TEST && alpha * fade > dither;
 }
 
@@ -1171,6 +1220,7 @@ fn vertex(attributes: Attributes) -> Varyings {
     let middle = plant_middle(world_from_local, vertex);
     out.fade = out.fade * camera_fade(middle.xyz, middle.w, vertex.flags);
 }
+    out.fade = with_lie_change(out.fade, vertex, base);
 }
 @if(MOTION_VECTOR_PREPASS) {
     out.world_position = world;
@@ -1247,8 +1297,12 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.uv_b = vertex.uv_b;
     out.world_position = world;
     let middle = plant_middle(world_from_local, vertex);
-    out.fade = fade_at(base, vertex.near2, vertex.far2) * camera_fade(middle.xyz, middle.w, vertex.flags)
-        * (1.0 - vertex.fade_out);
+    out.fade = with_lie_change(
+        fade_at(base, vertex.near2, vertex.far2) * camera_fade(middle.xyz, middle.w, vertex.flags)
+            * (1.0 - vertex.fade_out),
+        vertex,
+        base,
+    );
 @if(GRASS_VERTEX_LIT) {
     out.color = vertex.color.rgb;
 }
@@ -1935,7 +1989,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 @if(GRASS_CONTACT) {
     return vec4<f32>(colour, 1.0);
 } @else {
-    return vec4<f32>(colour, texel.a * in.fade);
+    return vec4<f32>(colour, texel.a * select(in.fade, 1.0, in.fade < 0.0));
 }
 }
 

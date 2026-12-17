@@ -227,7 +227,7 @@ impl CullBlock {
         quad: f32,
         wind: f32,
     ) -> CullBlock {
-        let lengths = shapes.lengths();
+        let lengths = shapes.drawn();
         let reaches = shapes.reaches();
         let templates = lengths.len().max(1);
         let bits = tuft_bits(bytes);
@@ -274,7 +274,7 @@ impl CullBlock {
                 f32::from_bits(lists),
                 shadow2,
                 0.0,
-                0.0,
+                cull.flat_end2,
                 0.0,
             ]);
         }
@@ -283,7 +283,7 @@ impl CullBlock {
         let corners = shapes.corners();
         let mut lists: Vec<List> = (0..templates)
             .map(|shape| {
-                let vertices = lengths.get(shape).map_or(longest, |&n| n as u32);
+                let vertices = lengths.get(shape).copied().unwrap_or(longest);
                 List {
                     vertices,
                     capacity: capacity[shape],
