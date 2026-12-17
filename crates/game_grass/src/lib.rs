@@ -110,6 +110,7 @@ use kjk_game::probe_kit::{Checks, check, not_installed};
 use kjk_game::scene::{self, Culling, SceneContent, SceneRoot};
 use kjk_game::viewer::{LoadedScene, SceneGrass};
 
+mod flora_cull;
 mod flora_shadow;
 
 /// Each vertex's share of the sway: 0 at the bottom edge, 1 at the top.
@@ -128,9 +129,12 @@ pub const GROUND: MeshVertexAttribute =
 /// carries the game's `scene::RoomPart`, which the room culling reads.
 #[derive(Component)]
 struct GrassOf(usize);
-/// The grass's shader, which imports the game's `kjk::lighting`.
-pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
-    &[kjk_game::system_shader!("grass.wesl")];
+/// The grass's shader, which imports the game's `kjk::lighting`, and the
+/// flora's cull (`flora_cull`).
+pub const SHADERS: &[kjk_game::shader_checks::SystemShader] = &[
+    kjk_game::system_shader!("grass.wesl"),
+    kjk_game::system_shader!("flora_cull.wesl"),
+];
 
 /// Whole within this distance (metres), and swaying (EXE-NOTES
 /// `GRASS_FADE`, `GRASS_WIND`).
@@ -172,9 +176,12 @@ const REACH_QUADS: f32 = 1.2;
 /// when there is one; the sun's shadow pass judges the plants' distance
 /// from it. The third: the main character's chest, w the radius about the
 /// line from the camera to it in which plants that fade for the character
-/// fade (`CAMERA_FADE_M`), 0 without a character. One buffer for all of
-/// them, written once a frame (`blow`), so no material changes as the
-/// grass sways.
+/// fade (`CAMERA_FADE_M`), 0 without a character. Then the shaped grass's
+/// world from its local space, this frame's and the last frame's, four
+/// columns each: the scene root's transform, which `grass.wesl` takes in
+/// place of Bevy's mesh transform, since its draws (`flora_cull`) number
+/// their plants and not Bevy's meshes. One buffer for all of them, written
+/// once a frame (`blow`), so no material changes as the grass sways.
 pub const CLOCK: Handle<ShaderBuffer> = uuid_handle!("b7e2c1a4-3d59-4f86-9a0c-5e1d7f2b6c38");
 /// The lists a patch without blade shapes binds in their place
 /// (`GrassMaterial::shaped`): never read.
@@ -288,7 +295,10 @@ impl Plugin for GrassPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&CLOCK, kjk_game::shader_data::buffer_of(&[Vec4::ZERO; 3]));
+            .insert(
+                &CLOCK,
+                kjk_game::shader_data::buffer_of(&[Vec4::ZERO; CLOCK_VECS]),
+            );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
@@ -301,6 +311,7 @@ impl Plugin for GrassPlugin {
         app.add_plugins((
             MaterialPlugin::<GrassMaterial>::default(),
             flora_shadow::FloraShadowPlugin,
+            flora_cull::FloraCullPlugin,
         ))
         .init_resource::<GrassContact>()
         .init_resource::<FloraView>()
@@ -746,7 +757,22 @@ impl Material for GrassMaterial {
                 }
             }
         }
-        descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
+        descriptor.vertex.buffers = if shaped {
+            // A shaped patch's plants come from the cull's lists, one entry
+            // a plant (`flora_cull::DrawFloraLists`).
+            let _ = layout.0.get_layout(&attrs)?;
+            vec![bevy::mesh::VertexBufferLayout {
+                array_stride: 4,
+                step_mode: bevy::render::render_resource::VertexStepMode::Instance,
+                attributes: vec![bevy::render::render_resource::VertexAttribute {
+                    format: VertexFormat::Uint32,
+                    offset: 0,
+                    shader_location: 0,
+                }],
+            }]
+        } else {
+            vec![layout.0.get_layout(&attrs)?]
+        };
         descriptor.primitive.cull_mode = None;
         let hidden = key.bind_group_data.motion && !prepass;
         if !prepass {
@@ -1140,6 +1166,7 @@ fn spawn(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     contact: Res<GrassContact>,
     redraw: Res<FloraRedraw>,
+    mut generation: ResMut<flora_cull::FloraCullGeneration>,
     mut spawned_enhanced: Local<Option<bool>>,
 ) {
     let Some(scene) = scene else { return };
@@ -1148,6 +1175,7 @@ fn spawn(
         return;
     }
     *spawned_enhanced = Some(enhanced);
+    generation.0 += 1;
     for patch in &old {
         commands.entity(patch).try_despawn();
     }
@@ -1207,8 +1235,10 @@ fn spawn(
         clock.elapsed().as_millis()
     );
     let mut floor_colours = kjk_game::grass_blades::FloorColours::default();
-    // A test (`KJK_FLORA_LOG`): each group's draws, plants and triangles.
-    let mut drawn_counts = vec![(0usize, 0usize, 0usize); groups.len()];
+    // A test (`KJK_FLORA_LOG`): each group's patches, lists (the indirect
+    // draws of one view), plants, and triangles, without and with the
+    // padding of every shape to its group's longest (`Shapes::lengths`).
+    let mut drawn_counts = vec![(0usize, 0usize, 0usize, 0usize, 0usize); groups.len()];
     let art = images.add(grass_art(art, enhanced));
     let side = chunk_side().filter(|_| enhanced);
     let grass_on = display.is_none_or(|display| display.grass);
@@ -1342,8 +1372,13 @@ fn spawn(
                         .iter()
                         .map(|tuft| probe_light_way(loaded, patch.room, tuft.position))
                         .collect();
-                    let tuft_list = buffers.add(ShaderBuffer::new(
-                        shapes.tuft_bytes(
+                    // The tuft list sorted by 16 m square, for the cull
+                    // (`flora_cull`). Each tuft's shape is picked by its
+                    // place in the list before (`Shapes::tuft_bytes`), so
+                    // the list is made first and sorted after.
+                    let order = flora_cull::order(&tufts);
+                    let bytes = flora_cull::reordered(
+                        &shapes.tuft_bytes(
                             &tufts,
                             &ground,
                             blade_colors.as_deref(),
@@ -1351,8 +1386,18 @@ fn spawn(
                             tuft_floor.as_deref(),
                             Some(&light_ways),
                         ),
-                        RenderAssetUsages::RENDER_WORLD,
-                    ));
+                        &order,
+                    );
+                    let sorted: Vec<Tuft> = order.iter().map(|&i| tufts[i]).collect();
+                    let cull = flora_cull::CullBlock::new(
+                        shapes,
+                        &sorted,
+                        &bytes,
+                        grass.quad_size,
+                        grass.wind,
+                    );
+                    let tuft_list =
+                        buffers.add(ShaderBuffer::new(bytes, RenderAssetUsages::RENDER_WORLD));
                     let mut shaped = material.clone();
                     shaped.contact = true;
                     shaped.shaped = Some((tuft_list, group_lists[group].clone()));
@@ -1373,15 +1418,26 @@ fn spawn(
                             / grass.quad_size.max(0.1)
                     });
                     let wide = grass.quad_size * tallest.max(1.3);
-                    drawn_counts[group].0 += 1;
-                    drawn_counts[group].1 += tufts.len();
-                    drawn_counts[group].2 += tufts.len() * shapes.vertices / 3;
+                    let counts = &mut drawn_counts[group];
+                    counts.0 += 1;
+                    counts.1 += cull.lists().iter().filter(|l| l.capacity > 0).count();
+                    counts.2 += tufts.len();
+                    let shape_lists = cull.lists().len().min(shapes.lengths().len());
+                    counts.3 += cull.lists()[..shape_lists]
+                        .iter()
+                        .map(|l| l.capacity as usize * l.vertices as usize / 3)
+                        .sum::<usize>();
+                    counts.4 += tufts.len() * shapes.vertices / 3;
+                    // The mesh only gives the patch a vertex layout: its
+                    // draws (`flora_cull::DrawFloraLists`) bind the cull's
+                    // lists in its place. Each patch is its own draw, so the
+                    // draw finds its own lists.
                     let mut entity = commands.spawn((
                         (GrassOf(patch.room), scene::RoomPart(patch.room)),
                         GrassShaped,
-                        Mesh3d(meshes.add(kjk_game::grass_blades::blank_mesh(
-                            tufts.len() * shapes.vertices,
-                        ))),
+                        flora_cull::FloraCull(std::sync::Arc::new(cull)),
+                        bevy::render::batching::NoAutomaticBatching,
+                        Mesh3d(meshes.add(kjk_game::grass_blades::blank_mesh(3))),
                         MeshMaterial3d(materials.add(shaped)),
                         bounds(&tufts, wide, grass.wind),
                         Transform::IDENTITY,
@@ -1441,7 +1497,8 @@ fn spawn(
         clock.elapsed().as_millis()
     );
     if std::env::var_os("KJK_FLORA_LOG").is_some() {
-        for (group, (draws, plants, triangles)) in drawn_counts.iter().enumerate() {
+        for (group, (patches, lists, plants, triangles, padded)) in drawn_counts.iter().enumerate()
+        {
             let names: Vec<&str> = flora.map_or_else(Vec::new, |f| {
                 f.kinds
                     .iter()
@@ -1451,7 +1508,7 @@ fn spawn(
                     .collect()
             });
             info!(
-                "flora group {group} {names:?}: {draws} draws, {plants} plants, {triangles} triangles"
+                "flora group {group} {names:?}: {patches} patches, {lists} lists, {plants} plants, {triangles} triangles ({padded} padded)"
             );
         }
     }
@@ -1737,6 +1794,7 @@ fn twins(
 #[allow(clippy::too_many_arguments)]
 fn blow(
     patches: Query<(), With<GrassOf>>,
+    shaped: Query<&GlobalTransform, With<GrassShaped>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     (time, held): (Res<Time>, Res<AnimationTime>),
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
@@ -1744,7 +1802,8 @@ fn blow(
     eyes: Query<(&Camera, &GlobalTransform), kjk_game::scene_view::SceneCamera>,
     (contact, frame): (Res<GrassContact>, Res<bevy::diagnostic::FrameCount>),
     character: Option<Res<kjk_game::scene::ControlledAt>>,
-    mut written: Local<[Vec4; 3]>,
+    (view, mut cull): (Res<FloraView>, ResMut<flora_cull::FloraCullFrame>),
+    mut written: Local<[Vec4; CLOCK_VECS]>,
 ) {
     if patches.is_empty() {
         return;
@@ -1771,11 +1830,29 @@ fn blow(
     let chest = character
         .and_then(|at| at.0)
         .map(|feet| Vec3::new(feet.x, feet.z + CHEST_M, -feet.y));
-    let clock = [
-        now,
-        eye.map_or(Vec4::ZERO, |e| e.extend(1.0)),
-        chest.map_or(Vec4::ZERO, |c| c.extend(CAMERA_FADE_M)),
-    ];
+    // The shaped grass's transform: its patches stand under the scene's
+    // root with no transform of their own. The last frame's is the one
+    // written then.
+    let world_from_local = shaped
+        .iter()
+        .next()
+        .map_or(Mat4::IDENTITY, GlobalTransform::to_matrix);
+    let last = if written[3..7] == [Vec4::ZERO; 4] {
+        world_from_local
+    } else {
+        Mat4::from_cols(written[3], written[4], written[5], written[6])
+    };
+    let mut clock = [Vec4::ZERO; CLOCK_VECS];
+    clock[0] = now;
+    clock[1] = eye.map_or(Vec4::ZERO, |e| e.extend(1.0));
+    clock[2] = chest.map_or(Vec4::ZERO, |c| c.extend(CAMERA_FADE_M));
+    clock[3..7].copy_from_slice(&world_from_local.to_cols_array_2d().map(Vec4::from_array));
+    clock[7..11].copy_from_slice(&last.to_cols_array_2d().map(Vec4::from_array));
+    *cull = flora_cull::FloraCullFrame {
+        eye,
+        world_from_local,
+        flat: *view != FloraView::Plants,
+    };
     if clock != *written
         && let Some(mut buffer) = buffers.get_mut(&CLOCK)
     {
@@ -1786,6 +1863,8 @@ fn blow(
 
 /// The main character's chest stands this high over its feet (metres).
 const CHEST_M: f32 = 1.1;
+/// The four-number rows of `CLOCK`.
+const CLOCK_VECS: usize = 11;
 /// Plants that fade for the main character (`flora::Layer::camera_fade`)
 /// fade within this many metres of the line from the camera to its chest.
 const CAMERA_FADE_M: f32 = 0.9;
@@ -1935,7 +2014,64 @@ pub fn culling_probes() -> Checks {
         ("grass_no_auto_aabb_keeps_sway_margin", kept_bounds_probe()),
         ("grass_distance_cull_respects_far_m", far_range_probe()),
         ("grass_mips_use_040_cutoff_and_restore_classic", art_probe()),
+        ("flora_cull_lists_hold_every_plant", cull_lists_probe()),
     ]
+}
+
+/// The flora's cull data (`flora_cull::CullBlock`) for the sample tufts,
+/// drawn as the prototype blades (eight shapes, no picture): every plant
+/// is in exactly one shape's list and one 16 m square, the squares follow
+/// the sorted order, and each square's box holds its plants' points.
+#[cfg(feature = "probes")]
+fn cull_lists_probe() -> Result<String, String> {
+    use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr, made_mips};
+    let area = TextureIr {
+        width: 32,
+        height: 32,
+        encoding: Encoding::Rgba8,
+        mips: made_mips(vec![90u8; 32 * 32 * 4], 32, 32),
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            alpha: true,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    let shapes = kjk_game::grass_blades::Shapes::new(kjk_game::grass_blades::Shape::Blades, &area)
+        .ok_or("the prototype blades did not build")?;
+    let tufts = sample_tufts();
+    let order = flora_cull::order(&tufts);
+    let bytes = flora_cull::reordered(
+        &shapes.tuft_bytes(&tufts, &[], None, None, None, None),
+        &order,
+    );
+    let sorted: Vec<Tuft> = order.iter().map(|&i| tufts[i]).collect();
+    let block = flora_cull::CullBlock::new(&shapes, &sorted, &bytes, 1.0, 1.5);
+    let shape_lists = shapes.lengths().len();
+    let listed: u32 = block.lists()[..shape_lists]
+        .iter()
+        .map(|l| l.capacity)
+        .sum();
+    let lengths_kept = block.lists()[..shape_lists]
+        .iter()
+        .zip(shapes.lengths())
+        .all(|(list, &length)| list.vertices as usize == length);
+    let (squares, held) = block.squares_hold(&sorted);
+    let mut cells: Vec<(i32, i32)> = sorted
+        .iter()
+        .map(|t| square_of(t, flora_cull::SQUARE_M))
+        .collect();
+    cells.dedup();
+    check(
+        listed as usize == tufts.len() && lengths_kept && held && squares == cells.len(),
+        format!(
+            "{} tufts, {listed} in {shape_lists} shape lists, own lengths {lengths_kept}, {squares} squares for {} runs of one square, boxes hold their points {held}",
+            tufts.len(),
+            cells.len()
+        ),
+    )
 }
 
 /// Tufts on a jittered grid from -40 m to 40 m in game X and Y, at a

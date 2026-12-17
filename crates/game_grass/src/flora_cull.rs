@@ -1,0 +1,1000 @@
+//! The flora's cull on the graphics card, and its draws per shape.
+//!
+//! The shaped grass (`grass_blades`) is one entity per room patch and per
+//! group of kinds, as before, each with its own material (its room's
+//! lightmap and origin). Bevy culls the entities and queues them in the
+//! prepass, the main pass and the sun's shadow cascades. What changes is
+//! the last command of their draws (`DrawFloraLists`), and what it draws.
+//!
+//! - At spawn, each patch's plants are sorted by 16 m square
+//!   (`SQUARE_M`), and each plant gets a sphere round everything its
+//!   shape, its lean, its sway and its fronds can reach (`CullBlock`).
+//! - Each frame, before the cameras draw, one compute pass
+//!   (`flora_cull.wesl`) tests every plant of every shown patch for the
+//!   scene camera and for each of the sun's shadow cascades. A plant is
+//!   kept when its square's box and its sphere are in the view, and it is
+//!   nearer the camera than its kind's distance of fading out, which the
+//!   shader faded it to nothing at. Each kept plant goes into the list of
+//!   its shape, or into the list of far flat cards of its patch when its
+//!   kind turns flat at its distance, and the pass counts the list's
+//!   plants in the list's indirect draw.
+//! - Each list is drawn with one indirect draw of its shape's own number of
+//!   vertices, or 6 for the far cards. The shapes are no longer drawn at
+//!   the length of the longest shape of their group (`Shapes::lengths`).
+//!   The list is bound as a vertex buffer stepped per plant, from the
+//!   list's start, so every draw starts at plant 0 and needs no
+//!   `INDIRECT_FIRST_INSTANCE`.
+//!
+//! The plants kept are drawn by the same shader as before, so the picture
+//! does not change. A view that is not the scene camera nor one of its
+//! sun's cascades draws no shaped grass. Classic lighting and KOTOR's own
+//! grass draw as they did: only the shaped grass's materials take the new
+//! draw command (`swap_draws`).
+
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+use std::sync::Arc;
+
+use asset_odyssey::grass::Tuft;
+use bevy::camera::primitives::Frustum;
+use bevy::core_pipeline::core_3d::AlphaMask3d;
+use bevy::core_pipeline::prepass::AlphaMask3dPrepass;
+use bevy::ecs::query::ROQueryItem;
+use bevy::ecs::system::SystemParamItem;
+use bevy::ecs::system::lifetimeless::SRes;
+use bevy::pbr::{
+    LightEntity, MainPassAlphaMaskDrawFunction, MeshMaterial3d, PreparedMaterial,
+    PrepassAlphaMaskDrawFunction, SetMaterialBindGroup, SetMeshBindGroup, SetMeshViewBindGroup,
+    SetMeshViewBindingArrayBindGroup, SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup,
+    Shadow, ShadowsDrawFunction, ViewLightEntities,
+};
+use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::erased_render_asset::{ErasedRenderAssets, prepare_erased_assets};
+use bevy::render::render_phase::{
+    AddRenderCommand, DrawFunctionId, DrawFunctions, PhaseItem, RenderCommand, RenderCommandResult,
+    SetItemPipeline, TrackedRenderPass,
+};
+use bevy::render::render_resource::binding_types::{
+    storage_buffer_read_only_sized, storage_buffer_sized,
+};
+use bevy::render::render_resource::{
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferInitDescriptor, BufferUsages, CachedComputePipelineId,
+    ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache, ShaderStages,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
+use bevy::render::sync_world::{MainEntity, RenderEntity};
+use bevy::render::view::ExtractedView;
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+
+use crate::GrassMaterial;
+
+/// The side of the squares (metres) each patch's plants are sorted by, as
+/// KOTOR's own grass is cut under Enhanced lighting (`CHUNK_M`).
+pub const SQUARE_M: f32 = 16.0;
+/// A list's number within its patch when the patch has no far list.
+const NO_LIST: u32 = 0xffff;
+/// The vertices of a far flat card: the first six of its shape
+/// (`grass.wesl`'s `flat_corner`).
+const FAR_CARD_VERTICES: u32 = 6;
+/// The most views the cull runs for: the scene camera and its sun's two
+/// cascades, with room for more cameras.
+const MOST_VIEWS: usize = 8;
+/// A plane's distance in place of the infinite one Bevy gives a cascade's
+/// near plane: the shaders' fast maths need not handle infinities.
+const FAR_PLANE: f32 = 1.0e30;
+/// The most workgroups along one side of a dispatch.
+const MOST_GROUPS: u32 = 65_535;
+
+/// The bytes of one `View` (`flora_cull.wesl`): six planes and the eye.
+const VIEW_BYTES: usize = 7 * 16;
+/// The bytes of `Frame` (`flora_cull.wesl`): the transform, the counts and
+/// `MOST_VIEWS` views.
+const FRAME_BYTES: usize = 64 + 16 + MOST_VIEWS * VIEW_BYTES;
+
+/// One patch's plants as the cull reads them, in the order of the patch's
+/// tuft list, which is sorted by 16 m square (`order`).
+pub struct CullBlock {
+    /// Per plant, as `flora_cull.wesl`'s `Plant`.
+    plants: Vec<[f32; 8]>,
+    squares: Vec<Square>,
+    lists: Vec<List>,
+}
+
+/// A 16 m square of one patch: its plants' box round their spheres (game
+/// space), the largest distance² at which one of them is drawn, and its
+/// plants' range.
+#[derive(Clone, Copy)]
+struct Square {
+    low: Vec3,
+    high: Vec3,
+    far2: f32,
+    first: u32,
+    count: u32,
+}
+
+/// One list of a patch: its draw's vertices and the most plants it can hold.
+#[derive(Clone, Copy, Debug)]
+pub struct List {
+    pub vertices: u32,
+    pub capacity: u32,
+}
+
+/// A shaped patch's plants for the cull (`CullBlock`).
+#[derive(Component, Clone)]
+pub struct FloraCull(pub Arc<CullBlock>);
+
+/// Counts the spawns of the shaped grass, so the render world builds the
+/// cull's buffers again once after each.
+#[derive(Resource, Default)]
+pub struct FloraCullGeneration(pub u64);
+
+/// What the cull takes from the main world each frame: the place the
+/// plants are judged from in the sun's shadow (`grass::CLOCK`'s eye), the
+/// flora's transform, and whether a flat colour view is on.
+#[derive(Resource, Default, Clone, Copy)]
+pub struct FloraCullFrame {
+    pub eye: Option<Vec3>,
+    pub world_from_local: Mat4,
+    pub flat: bool,
+}
+
+/// The order of `tufts` sorted by the 16 m square each stands in, and by
+/// their place in `tufts` within one square.
+pub fn order(tufts: &[Tuft]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..tufts.len()).collect();
+    order.sort_by_key(|&i| (crate::square_of(&tufts[i], SQUARE_M), i));
+    order
+}
+
+/// The bytes of a tuft list (`Shapes::tuft_bytes`, 80 bytes a tuft) put in
+/// the order `order`.
+pub fn reordered(bytes: &[u8], order: &[usize]) -> Vec<u8> {
+    const TUFT_BYTES: usize = 80;
+    let mut out = Vec::with_capacity(bytes.len());
+    for &i in order {
+        out.extend_from_slice(&bytes[i * TUFT_BYTES..(i + 1) * TUFT_BYTES]);
+    }
+    out
+}
+
+/// The kind and the shape of each tuft of a tuft list, as `grass.wesl`
+/// reads them from its bits.
+fn tuft_bits(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .as_chunks::<80>()
+        .0
+        .iter()
+        .map(|tuft| u32::from_le_bytes([tuft[28], tuft[29], tuft[30], tuft[31]]))
+        .collect()
+}
+
+/// A tuft's ground slope as `grass.wesl` takes it from the tuft list: the
+/// normal's across parts, rounded to 16 bits each.
+fn slope_of(normal: [f32; 3]) -> Vec2 {
+    let half = |c: f32| f32::from((c.clamp(-1.0, 1.0) * 32767.0).round() as i16) / 32767.0;
+    Vec2::new(half(normal[0]), half(normal[1]))
+}
+
+impl CullBlock {
+    /// The cull's view of a patch's `tufts`, in the order of its tuft list
+    /// `bytes` (already sorted by square), drawn with `shapes` at quads of
+    /// `quad` metres in a wind of strength `wind`.
+    pub fn new(
+        shapes: &kjk_game::grass_blades::Shapes,
+        tufts: &[Tuft],
+        bytes: &[u8],
+        quad: f32,
+        wind: f32,
+    ) -> CullBlock {
+        let lengths = shapes.lengths();
+        let reaches = shapes.reaches();
+        let templates = lengths.len().max(1);
+        let bits = tuft_bits(bytes);
+        let mut kinds = HashMap::new();
+        let mut capacity = vec![0u32; templates];
+        let mut far_capacity = 0u32;
+        let mut plants = Vec::with_capacity(tufts.len());
+        for (tuft, bits) in tufts.iter().zip(&bits) {
+            let kind = (bits & 31) as usize;
+            let shape = ((bits >> 5) as usize).min(templates - 1);
+            let cull = *kinds.entry(kind).or_insert_with(|| shapes.kind_cull(kind));
+            let reach = reaches
+                .get(shape)
+                .copied()
+                .unwrap_or(kjk_game::grass_blades::ShapeReach {
+                    across: 0.0,
+                    low: 0.0,
+                    high: 0.0,
+                });
+            let (lift, radius) = sphere(&cull, reach, tuft, quad, wind);
+            capacity[shape] += 1;
+            let far = if cull.flat2 > 0.0 {
+                far_capacity += 1;
+                templates as u32
+            } else {
+                NO_LIST
+            };
+            let lists = shape as u32 | (far << 16);
+            let [x, y, z] = tuft.position;
+            plants.push([
+                x,
+                y,
+                z,
+                cull.far2,
+                lift,
+                radius,
+                cull.flat2,
+                f32::from_bits(lists),
+            ]);
+        }
+        let longest = shapes.vertices as u32;
+        let mut lists: Vec<List> = (0..templates)
+            .map(|shape| List {
+                vertices: lengths.get(shape).map_or(longest, |&n| n as u32),
+                capacity: capacity[shape],
+            })
+            .collect();
+        if far_capacity > 0 {
+            lists.push(List {
+                vertices: FAR_CARD_VERTICES.min(longest),
+                capacity: far_capacity,
+            });
+        }
+        let mut squares: Vec<Square> = Vec::new();
+        let mut last = None;
+        for (index, (tuft, plant)) in tufts.iter().zip(&plants).enumerate() {
+            let cell = crate::square_of(tuft, SQUARE_M);
+            let middle = Vec3::new(plant[0], plant[1], plant[2] + plant[4]);
+            let (low, high) = (
+                middle - Vec3::splat(plant[5]),
+                middle + Vec3::splat(plant[5]),
+            );
+            match squares.last_mut() {
+                Some(square) if last == Some(cell) => {
+                    square.low = square.low.min(low);
+                    square.high = square.high.max(high);
+                    square.far2 = square.far2.max(plant[3]);
+                    square.count += 1;
+                }
+                _ => {
+                    squares.push(Square {
+                        low,
+                        high,
+                        far2: plant[3],
+                        first: index as u32,
+                        count: 1,
+                    });
+                    last = Some(cell);
+                }
+            }
+        }
+        CullBlock {
+            plants,
+            squares,
+            lists,
+        }
+    }
+
+    /// The patch's lists: one per shape, then its far cards' when it has
+    /// a kind that turns flat.
+    pub fn lists(&self) -> &[List] {
+        &self.lists
+    }
+
+    /// The number of squares, and whether each square holds every plant
+    /// of its range once, in order, with its point inside the square's
+    /// box (the probes' `flora_cull_lists_hold_every_plant`).
+    #[cfg(feature = "probes")]
+    pub fn squares_hold(&self, tufts: &[Tuft]) -> (usize, bool) {
+        let mut next = 0;
+        let mut held = true;
+        for square in &self.squares {
+            held &= square.first == next;
+            next = square.first + square.count;
+            for tuft in &tufts[square.first as usize..next as usize] {
+                let at = Vec3::from_array(tuft.position);
+                held &= at.cmpge(square.low).all() && at.cmple(square.high).all();
+            }
+        }
+        (self.squares.len(), held && next as usize == tufts.len())
+    }
+}
+
+/// The middle (metres above the tuft's point) and the radius of a sphere
+/// round everything a tuft of kind `cull` and shape `reach` can cover, as
+/// `grass.wesl`'s `vertex_of`, `pushed` and `frond_turn` place it: its
+/// shape at the tallest the tuft's dice make it, its lean, the shear that
+/// follows its ground's slope, its far flat card, its fronds' turns and
+/// flutter, and the wind's push.
+fn sphere(
+    cull: &kjk_game::grass_blades::KindCull,
+    reach: kjk_game::grass_blades::ShapeReach,
+    tuft: &Tuft,
+    quad: f32,
+    wind: f32,
+) -> (f32, f32) {
+    // `TUFT_TALLER`, `TUFT_LEAN`, `TUFT_SINK` and `MESH_SINK_M` of
+    // `grass.wesl`.
+    const TALLER: f32 = 1.22;
+    const LEAN: f32 = 0.18;
+    const SINK: f32 = 0.12;
+    const MESH_SINK_M: f32 = 0.02;
+    const CARPET_LIFT: f32 = 0.03;
+    let tall = quad * tuft.size * cull.height * TALLER;
+    let mut wide = quad * cull.width;
+    if cull.widen {
+        wide *= tuft.size;
+    }
+    let slope = slope_of(tuft.normal);
+    let level = (1.0 - slope.length_squared()).max(0.05).sqrt();
+    let mut across = reach.across * wide;
+    if cull.flat2 > 0.0 {
+        across = across.max(0.5 * wide);
+    }
+    let shear = across * slope.length() / level;
+    let high = reach.high.max(1.0) * tall;
+    let low = (reach.low.min(0.0) - SINK) * tall - MESH_SINK_M;
+    let lean = LEAN * high;
+    let (lift, geometry) = if cull.lies {
+        let up = high.max(low.abs()) + MESH_SINK_M + CARPET_LIFT;
+        (0.0, (across * across + up * up).sqrt())
+    } else {
+        let (bottom, top) = (low - shear, high + shear + CARPET_LIFT);
+        let half = 0.5 * (top - bottom);
+        (
+            0.5 * (top + bottom),
+            ((across + lean).powi(2) + half * half).sqrt(),
+        )
+    };
+    // A frond turns about its root by at most `turns` radians, a share
+    // `FROND_STRONGEST` more in a strong wind, and its leaflets flutter by
+    // `flutter` of the plant's height (`frond_turn`).
+    let fronds = (cull.turns * 1.3).min(2.0) * geometry + cull.flutter * tall * 1.3;
+    // `pushed`: along the wind at most 1.375 and across it 0.375 of its
+    // strength, in quads.
+    let push = 1.43 * wind.abs() * quad;
+    (lift, (geometry + fronds + push) * 1.05 + 0.05)
+}
+
+/// The cull's plugin: the draw commands, the compute pass and the
+/// swapping of the shaped grass's draws.
+pub struct FloraCullPlugin;
+
+impl Plugin for FloraCullPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<FloraCullGeneration>()
+            .init_resource::<FloraCullFrame>();
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .init_resource::<CullCpu>()
+            .init_resource::<CullGpu>()
+            .add_systems(RenderStartup, init)
+            .add_systems(ExtractSchedule, extract)
+            .add_systems(
+                Render,
+                (
+                    swap_draws
+                        .in_set(RenderSystems::PrepareAssets)
+                        .after(prepare_erased_assets::<MeshMaterial3d<GrassMaterial>>),
+                    // After the flush that puts this frame's cascades on
+                    // their views (`prepare_lights`).
+                    prepare.in_set(RenderSystems::PrepareBindGroups),
+                ),
+            )
+            .add_systems(
+                bevy::render::renderer::RenderGraph,
+                cull.in_set(bevy::render::renderer::RenderGraphSystems::Render)
+                    .before(bevy::core_pipeline::schedule::camera_driver),
+            );
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .add_render_command::<AlphaMask3d, DrawFlora>()
+            .add_render_command::<AlphaMask3dPrepass, DrawFloraPrepass>()
+            .add_render_command::<Shadow, DrawFloraPrepass>();
+    }
+}
+
+/// The main pass's draw of a shaped patch: Bevy's `DrawMaterial` with the
+/// cull's lists in place of the mesh.
+type DrawFlora = (
+    SetItemPipeline,
+    SetMeshViewBindGroup<0>,
+    SetMeshViewBindingArrayBindGroup<1>,
+    SetMeshBindGroup<2>,
+    SetMaterialBindGroup<3>,
+    DrawFloraLists,
+);
+
+/// The prepass's and the shadow cascades' draw of a shaped patch: Bevy's
+/// `DrawPrepass` with the cull's lists in place of the mesh.
+type DrawFloraPrepass = (
+    SetItemPipeline,
+    SetPrepassViewBindGroup<0>,
+    SetPrepassViewEmptyBindGroup<1>,
+    SetMeshBindGroup<2>,
+    SetMaterialBindGroup<3>,
+    DrawFloraLists,
+);
+
+/// The render world's copy of the shaped patches and of this frame's
+/// views and choices.
+#[derive(Resource, Default)]
+struct CullCpu {
+    generation: Option<u64>,
+    /// Set when the patches changed since the buffers were built.
+    changed: bool,
+    patches: Vec<(MainEntity, Arc<CullBlock>)>,
+    /// Each patch's shaped material, whose draws `swap_draws` swaps.
+    materials: Vec<AssetId<GrassMaterial>>,
+    /// For each patch of `patches`: 1 when it is shown this frame, and 2
+    /// when it casts a shadow (it is not `NotShadowCaster`).
+    shown: Vec<u32>,
+    frame: FloraCullFrame,
+    /// The render world's scene cameras this frame.
+    cameras: Vec<Entity>,
+}
+
+/// One patch's lists in the buffers.
+#[derive(Clone, Copy)]
+struct PatchLists {
+    /// Its first list among all.
+    first: u32,
+    count: u32,
+}
+
+/// The cull's buffers and what the draws need to read them.
+#[derive(Resource, Default)]
+struct CullGpu {
+    /// Each patch's place among the patches, and its lists.
+    patch_of: HashMap<MainEntity, PatchLists>,
+    /// Every list, in the order of the patches.
+    lists: Vec<List>,
+    /// Each list's start within one view's part of `visible`.
+    starts: Vec<u32>,
+    /// The entries of one view's part of `visible`.
+    region: u32,
+    squares: u32,
+    /// The views this frame: each one's place in the buffers.
+    view_of: HashMap<Entity, u32>,
+    views: u32,
+    /// The views the dynamic buffers hold room for.
+    room: u32,
+    statics: Option<Statics>,
+    dynamics: Option<Dynamics>,
+    bind_group: Option<BindGroup>,
+}
+
+/// The buffers made once per spawn of the patches.
+struct Statics {
+    squares: Buffer,
+    plants: Buffer,
+    starts: Buffer,
+    shown: Buffer,
+}
+
+/// The buffers made again when there are more views than they hold.
+struct Dynamics {
+    frame: Buffer,
+    template: Buffer,
+    args: Buffer,
+    visible: Buffer,
+}
+
+#[derive(Resource)]
+struct CullPipeline {
+    layout: BindGroupLayoutDescriptor,
+    id: CachedComputePipelineId,
+}
+
+fn init(mut commands: Commands, cache: Res<PipelineCache>) {
+    let layout = BindGroupLayoutDescriptor::new(
+        "flora_cull",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (
+                storage_buffer_read_only_sized(false, NonZeroU64::new(FRAME_BYTES as u64)),
+                storage_buffer_read_only_sized(false, None),
+                storage_buffer_read_only_sized(false, None),
+                storage_buffer_read_only_sized(false, None),
+                storage_buffer_read_only_sized(false, None),
+                storage_buffer_sized(false, None),
+                storage_buffer_sized(false, None),
+            ),
+        ),
+    );
+    let id = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("flora_cull".into()),
+        layout: vec![layout.clone()],
+        shader: crate::SHADERS[1].handle(),
+        entry_point: Some("cull".into()),
+        ..default()
+    });
+    commands.insert_resource(CullPipeline { layout, id });
+}
+
+/// The shaped patches when they were spawned again, which of them are shown,
+/// the frame's choices and the scene cameras.
+#[allow(clippy::type_complexity)]
+fn extract(
+    mut cpu: ResMut<CullCpu>,
+    generation: Extract<Res<FloraCullGeneration>>,
+    frame: Extract<Res<FloraCullFrame>>,
+    patches: Extract<
+        Query<(
+            Entity,
+            &FloraCull,
+            &InheritedVisibility,
+            &MeshMaterial3d<GrassMaterial>,
+            Has<bevy::light::NotShadowCaster>,
+        )>,
+    >,
+    cameras: Extract<Query<(&RenderEntity, &Camera), kjk_game::scene_view::SceneCamera>>,
+) {
+    let count = patches.iter().len();
+    if cpu.generation != Some(generation.0) || cpu.patches.len() != count {
+        let mut listed: Vec<_> = patches
+            .iter()
+            .map(|(entity, cull, _, material, _)| (entity, cull.0.clone(), material.0.id()))
+            .collect();
+        listed.sort_by_key(|(entity, ..)| *entity);
+        cpu.materials = listed.iter().map(|(_, _, material)| *material).collect();
+        cpu.patches = listed
+            .into_iter()
+            .map(|(entity, cull, _)| (MainEntity::from(entity), cull))
+            .collect();
+        cpu.generation = Some(generation.0);
+        cpu.changed = true;
+    }
+    let mut shown = vec![0u32; cpu.patches.len()];
+    let place: HashMap<MainEntity, usize> = cpu
+        .patches
+        .iter()
+        .enumerate()
+        .map(|(index, (entity, _))| (*entity, index))
+        .collect();
+    for (entity, _, visibility, _, no_shadow) in &patches {
+        if let Some(&index) = place.get(&MainEntity::from(entity)) {
+            shown[index] = u32::from(visibility.get()) | (u32::from(!no_shadow) << 1);
+        }
+    }
+    cpu.shown = shown;
+    cpu.frame = **frame;
+    cpu.cameras = cameras
+        .iter()
+        .filter(|(_, camera)| camera.is_active)
+        .map(|(render, _)| render.id())
+        .collect();
+}
+
+/// The shaped patches' materials drawn by the cull's lists in their main
+/// pass, their prepass and their shadow cascades, each time Bevy prepares
+/// them again.
+fn swap_draws(
+    cpu: Res<CullCpu>,
+    mut prepared: ResMut<ErasedRenderAssets<PreparedMaterial>>,
+    main: Res<DrawFunctions<AlphaMask3d>>,
+    prepass: Res<DrawFunctions<AlphaMask3dPrepass>>,
+    shadow: Res<DrawFunctions<Shadow>>,
+) {
+    if cpu.materials.is_empty() {
+        return;
+    }
+    let (Some(main), Some(prepass), Some(shadow)) = (
+        main.read().get_id::<DrawFlora>(),
+        prepass.read().get_id::<DrawFloraPrepass>(),
+        shadow.read().get_id::<DrawFloraPrepass>(),
+    ) else {
+        return;
+    };
+    for id in &cpu.materials {
+        let Some(material) = prepared.get_mut(*id) else {
+            continue;
+        };
+        if material
+            .properties
+            .get_draw_function(MainPassAlphaMaskDrawFunction)
+            == Some(main)
+        {
+            continue;
+        }
+        let mut properties = clone_properties(&material.properties);
+        set_draw(&mut properties, MainPassAlphaMaskDrawFunction, main);
+        set_draw(&mut properties, PrepassAlphaMaskDrawFunction, prepass);
+        set_draw(&mut properties, ShadowsDrawFunction, shadow);
+        material.properties = Arc::new(properties);
+    }
+}
+
+/// `label`'s draw function in `properties` set to `id`.
+fn set_draw(
+    properties: &mut bevy::material::MaterialProperties,
+    label: impl bevy::material::labels::DrawFunctionLabel,
+    id: DrawFunctionId,
+) {
+    let label = label.intern();
+    for (own, function) in properties.draw_functions.iter_mut() {
+        if *own == label {
+            *function = id;
+            return;
+        }
+    }
+    properties.draw_functions.push((label, id));
+}
+
+/// A copy of a prepared material's properties (`MaterialProperties` is not
+/// `Clone`).
+fn clone_properties(
+    from: &bevy::material::MaterialProperties,
+) -> bevy::material::MaterialProperties {
+    bevy::material::MaterialProperties {
+        render_method: from.render_method,
+        alpha_mode: from.alpha_mode,
+        mesh_pipeline_key_bits: from.mesh_pipeline_key_bits,
+        depth_bias: from.depth_bias,
+        reads_view_transmission_texture: from.reads_view_transmission_texture,
+        render_phase_type: from.render_phase_type,
+        material_layout: from.material_layout.clone(),
+        draw_functions: from.draw_functions.clone(),
+        shaders: from.shaders.clone(),
+        bindless: from.bindless,
+        base_specialize: from.base_specialize,
+        prepass_specialize: from.prepass_specialize,
+        user_specialize: from.user_specialize,
+        material_key: from.material_key.clone(),
+        shadows_enabled: from.shadows_enabled,
+        prepass_enabled: from.prepass_enabled,
+        oit_enabled: from.oit_enabled,
+    }
+}
+
+/// A view's frustum planes and eye as `flora_cull.wesl`'s `View`, the eye's
+/// w 1 for a shadow cascade.
+fn view_bytes(frustum: &Frustum, eye: Vec3, shadow: bool, out: &mut Vec<u8>) {
+    for half in &frustum.half_spaces {
+        let plane = half.normal_d();
+        let d = if plane.w.is_finite() {
+            plane.w
+        } else {
+            FAR_PLANE * plane.w.signum()
+        };
+        for value in [plane.x, plane.y, plane.z, d] {
+            out.extend(value.to_le_bytes());
+        }
+    }
+    for value in [eye.x, eye.y, eye.z, if shadow { 1.0 } else { 0.0 }] {
+        out.extend(value.to_le_bytes());
+    }
+}
+
+/// The buffers built again after a spawn, this frame's views placed, and
+/// the frame's numbers written.
+#[allow(clippy::too_many_arguments)]
+fn prepare(
+    mut cpu: ResMut<CullCpu>,
+    mut gpu: ResMut<CullGpu>,
+    pipeline: Option<Res<CullPipeline>>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    views: Query<(&ExtractedView, &Frustum)>,
+    lights: Query<&ViewLightEntities>,
+    light_kinds: Query<&LightEntity>,
+) {
+    let Some(pipeline) = pipeline else { return };
+    let gpu = &mut *gpu;
+    if std::mem::take(&mut cpu.changed) {
+        build_statics(&cpu, gpu, &device);
+    }
+    gpu.view_of.clear();
+    gpu.views = 0;
+    if cpu.patches.is_empty() || gpu.statics.is_none() {
+        return;
+    }
+    // The scene cameras, each followed by its sun's cascades.
+    let mut placed: Vec<(Entity, Vec<u8>)> = Vec::new();
+    for &camera in &cpu.cameras {
+        let Ok((view, frustum)) = views.get(camera) else {
+            continue;
+        };
+        let mut bytes = Vec::with_capacity(VIEW_BYTES);
+        view_bytes(
+            frustum,
+            view.world_from_view.translation(),
+            false,
+            &mut bytes,
+        );
+        placed.push((camera, bytes));
+        let Ok(cascades) = lights.get(camera) else {
+            continue;
+        };
+        for &cascade in &cascades.lights {
+            if !matches!(
+                light_kinds.get(cascade),
+                Ok(LightEntity::Directional { .. })
+            ) {
+                continue;
+            }
+            let Ok((view, frustum)) = views.get(cascade) else {
+                continue;
+            };
+            // `grass.wesl`'s `judged_from`: the shadow judges the plants
+            // from the scene camera.
+            let eye = cpu
+                .frame
+                .eye
+                .unwrap_or_else(|| view.world_from_view.translation());
+            let mut bytes = Vec::with_capacity(VIEW_BYTES);
+            view_bytes(frustum, eye, true, &mut bytes);
+            placed.push((cascade, bytes));
+        }
+    }
+    placed.truncate(MOST_VIEWS);
+    if placed.is_empty() {
+        return;
+    }
+    let views_now = placed.len() as u32;
+    if gpu.dynamics.is_none() || gpu.room < views_now {
+        build_dynamics(gpu, &device, views_now.max(3));
+        gpu.bind_group = None;
+    }
+    let (Some(statics), Some(dynamics)) = (&gpu.statics, &gpu.dynamics) else {
+        return;
+    };
+    let mut frame = Vec::with_capacity(FRAME_BYTES);
+    for value in cpu.frame.world_from_local.to_cols_array() {
+        frame.extend(value.to_le_bytes());
+    }
+    for value in [
+        gpu.lists.len() as u32,
+        gpu.region,
+        views_now,
+        u32::from(cpu.frame.flat),
+    ] {
+        frame.extend(value.to_le_bytes());
+    }
+    for (_, bytes) in &placed {
+        frame.extend_from_slice(bytes);
+    }
+    frame.resize(FRAME_BYTES, 0);
+    queue.write_buffer(&dynamics.frame, 0, &frame);
+    let shown: Vec<u8> = cpu.shown.iter().flat_map(|s| s.to_le_bytes()).collect();
+    if !shown.is_empty() {
+        queue.write_buffer(&statics.shown, 0, &shown);
+    }
+    if gpu.bind_group.is_none() {
+        let layout = cache.get_bind_group_layout(&pipeline.layout);
+        gpu.bind_group = Some(device.create_bind_group(
+            "flora_cull",
+            &layout,
+            &BindGroupEntries::sequential((
+                dynamics.frame.as_entire_binding(),
+                statics.squares.as_entire_binding(),
+                statics.plants.as_entire_binding(),
+                statics.starts.as_entire_binding(),
+                statics.shown.as_entire_binding(),
+                dynamics.args.as_entire_binding(),
+                dynamics.visible.as_entire_binding(),
+            )),
+        ));
+    }
+    for (index, (view, _)) in placed.iter().enumerate() {
+        gpu.view_of.insert(*view, index as u32);
+    }
+    gpu.views = views_now;
+}
+
+/// The patches' plants, squares and lists put in the buffers that stay
+/// until the next spawn.
+fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
+    gpu.patch_of.clear();
+    gpu.lists.clear();
+    gpu.starts.clear();
+    gpu.statics = None;
+    gpu.dynamics = None;
+    gpu.bind_group = None;
+    gpu.region = 0;
+    gpu.squares = 0;
+    if cpu.patches.is_empty() {
+        return;
+    }
+    let mut squares: Vec<u8> = Vec::new();
+    let mut plants: Vec<u8> = Vec::new();
+    let mut first_plant = 0u32;
+    for (patch, (entity, block)) in cpu.patches.iter().enumerate() {
+        let first_list = gpu.lists.len() as u32;
+        gpu.patch_of.insert(
+            *entity,
+            PatchLists {
+                first: first_list,
+                count: block.lists.len() as u32,
+            },
+        );
+        for list in &block.lists {
+            gpu.starts.push(gpu.region);
+            gpu.region += list.capacity;
+            gpu.lists.push(*list);
+        }
+        for square in &block.squares {
+            for value in [square.low.x, square.low.y, square.low.z, square.far2] {
+                squares.extend(value.to_le_bytes());
+            }
+            for value in [
+                square.high.x,
+                square.high.y,
+                square.high.z,
+                f32::from_bits(first_plant),
+            ] {
+                squares.extend(value.to_le_bytes());
+            }
+            for value in [
+                first_plant + square.first,
+                square.count,
+                first_list,
+                patch as u32,
+            ] {
+                squares.extend(value.to_le_bytes());
+            }
+        }
+        for plant in &block.plants {
+            for value in plant {
+                plants.extend(value.to_le_bytes());
+            }
+        }
+        gpu.squares += block.squares.len() as u32;
+        first_plant += block.plants.len() as u32;
+    }
+    let buffer = |label: &'static str, contents: &[u8]| {
+        device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        })
+    };
+    let starts: Vec<u8> = gpu.starts.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let shown = vec![0u8; cpu.patches.len() * 4];
+    gpu.statics = Some(Statics {
+        squares: buffer("flora_cull_squares", &squares),
+        plants: buffer("flora_cull_plants", &plants),
+        starts: buffer("flora_cull_starts", &starts),
+        shown: buffer("flora_cull_shown", &shown),
+    });
+}
+
+/// The buffers that hold `views` views: the frame's numbers, the draws'
+/// arguments and the template they start from each frame, and the lists.
+fn build_dynamics(gpu: &mut CullGpu, device: &RenderDevice, views: u32) {
+    let mut template = Vec::with_capacity(views as usize * gpu.lists.len() * 16);
+    for _ in 0..views {
+        for list in &gpu.lists {
+            for value in [list.vertices, 0, 0, 0] {
+                template.extend(value.to_le_bytes());
+            }
+        }
+    }
+    // A buffer may not be empty.
+    if template.is_empty() {
+        template.resize(16, 0);
+    }
+    let args_bytes = template.len() as u64;
+    gpu.dynamics = Some(Dynamics {
+        frame: device.create_buffer(&BufferDescriptor {
+            label: Some("flora_cull_frame"),
+            size: FRAME_BYTES as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+        template: device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("flora_cull_template"),
+            contents: &template,
+            usage: BufferUsages::COPY_SRC,
+        }),
+        args: device.create_buffer(&BufferDescriptor {
+            label: Some("flora_cull_args"),
+            size: args_bytes,
+            usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+        visible: device.create_buffer(&BufferDescriptor {
+            label: Some("flora_cull_visible"),
+            size: (u64::from(views) * u64::from(gpu.region.max(1)) * 4).max(16),
+            usage: BufferUsages::STORAGE | BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        }),
+    });
+    gpu.room = views;
+}
+
+/// The cull of this frame, before the cameras draw: the draws' arguments
+/// set back to no plants, then every square of every view tested.
+fn cull(
+    gpu: Res<CullGpu>,
+    pipeline: Option<Res<CullPipeline>>,
+    cache: Res<PipelineCache>,
+    compiled: Res<kjk_game::pipelines::Compiled>,
+    mut ctx: RenderContext,
+) {
+    let (Some(pipeline), Some(dynamics), Some(bind_group)) =
+        (pipeline, &gpu.dynamics, &gpu.bind_group)
+    else {
+        return;
+    };
+    if gpu.views == 0 || gpu.squares == 0 {
+        return;
+    }
+    let Some(compute) = compiled.compute(&cache, pipeline.id) else {
+        return;
+    };
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let encoder = ctx.command_encoder();
+    let time_span = diagnostics.time_span(encoder, "flora_cull");
+    let bytes = u64::from(gpu.views) * gpu.lists.len() as u64 * 16;
+    encoder.copy_buffer_to_buffer(&dynamics.template, 0, &dynamics.args, 0, bytes);
+    {
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("flora_cull"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(compute);
+        pass.set_bind_group(0, bind_group, &[]);
+        let across = gpu.squares.min(MOST_GROUPS);
+        let down = gpu.squares.div_ceil(across);
+        pass.dispatch_workgroups(across, down, gpu.views);
+    }
+    time_span.end(encoder);
+}
+
+/// The last command of a shaped patch's draw: each of its lists drawn by
+/// its indirect draw for the view, the list bound as the plants' vertex
+/// buffer. A view the cull did not run for draws nothing.
+struct DrawFloraLists;
+
+impl<P: PhaseItem> RenderCommand<P> for DrawFloraLists {
+    type Param = SRes<CullGpu>;
+    type ViewQuery = Entity;
+    type ItemQuery = ();
+
+    fn render<'w>(
+        item: &P,
+        view: ROQueryItem<'w, '_, Self::ViewQuery>,
+        _entity: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
+        gpu: SystemParamItem<'w, '_, Self::Param>,
+        pass: &mut TrackedRenderPass<'w>,
+    ) -> RenderCommandResult {
+        let gpu = gpu.into_inner();
+        let Some(dynamics) = &gpu.dynamics else {
+            return RenderCommandResult::Success;
+        };
+        let (Some(&slot), Some(patch)) = (
+            gpu.view_of.get(&view),
+            gpu.patch_of.get(&item.main_entity()),
+        ) else {
+            return RenderCommandResult::Success;
+        };
+        let lists = gpu.lists.len() as u64;
+        for index in patch.first..patch.first + patch.count {
+            let list = gpu.lists[index as usize];
+            if list.capacity == 0 {
+                continue;
+            }
+            let start = (u64::from(slot) * u64::from(gpu.region)
+                + u64::from(gpu.starts[index as usize]))
+                * 4;
+            pass.set_vertex_buffer(0, dynamics.visible.slice(start..));
+            pass.draw_indirect(
+                &dynamics.args,
+                (u64::from(slot) * lists + u64::from(index)) * 16,
+            );
+        }
+        RenderCommandResult::Success
+    }
+}

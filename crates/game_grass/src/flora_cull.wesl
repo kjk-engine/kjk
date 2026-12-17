@@ -1,0 +1,153 @@
+// The flora's cull (`flora_cull.rs`): each frame, before the cameras draw,
+// every plant of the area's shaped grass is tested for each view that draws
+// it, the scene camera and each of the sun's shadow cascades. A plant is
+// kept when its patch is shown, its 16 m square's box is in the view, it is
+// nearer the camera than the distance where it has faded out, and its
+// sphere is in the view. A kept plant goes into the list of its shape, or
+// into its patch's list of far flat cards when its kind turns flat at its
+// distance (`grass.wesl`'s `KIND_FLAT_FAR`). Each list is drawn by one
+// indirect draw, whose plant count this pass writes.
+
+// One view: its frustum's six planes (a point p is inside a plane when
+// dot(xyz, p) + w > 0), and the place the plants' distance is judged from,
+// with w 1 for a shadow cascade.
+struct View {
+    planes: array<vec4<f32>, 6>,
+    eye: vec4<f32>,
+}
+
+struct Frame {
+    // The flora's world from its local space (the scene root's), which
+    // turns the game's space into Bevy's.
+    world_from_local: mat4x4<f32>,
+    // x lists in all, y entries of one view's part of `visible`, z views,
+    // w 1 in the flat colour views, which draw every plant at any distance.
+    counts: vec4<u32>,
+    views: array<View, 8>,
+}
+
+// A 16 m square of one patch's plants. `low` and `high` are its box (game
+// space) round every plant's sphere; `low.w` the largest distance² at
+// which one of its plants is still drawn, and `high.w` the index of its
+// patch's first plant (as u32 bits). `range`: its first plant, its number
+// of plants, its patch's first list and its patch.
+struct Square {
+    low: vec4<f32>,
+    high: vec4<f32>,
+    range: vec4<u32>,
+}
+
+// A plant: `base` its point (game space) and w its distance² of fading
+// out; `info` x how far above the point its sphere's middle stands, y the
+// sphere's radius, z the distance² from which it is one flat card (0:
+// never), w its full list and its far list within its patch's lists (as
+// u32 bits, the far list in the high 16, 0xffff for none).
+struct Plant {
+    base: vec4<f32>,
+    info: vec4<f32>,
+}
+
+// `wgpu::util::DrawIndirectArgs`, its plant count written here.
+struct DrawArgs {
+    vertex_count: u32,
+    instance_count: atomic<u32>,
+    first_vertex: u32,
+    first_instance: u32,
+}
+
+@group(0) @binding(0) var<storage, read> frame: Frame;
+@group(0) @binding(1) var<storage, read> squares: array<Square>;
+@group(0) @binding(2) var<storage, read> plants: array<Plant>;
+// Each list's start within one view's part of `visible`.
+@group(0) @binding(3) var<storage, read> list_starts: array<u32>;
+// Each patch's 1 when it is shown this frame, and 2 when it casts a shadow.
+@group(0) @binding(4) var<storage, read> shown: array<u32>;
+@group(0) @binding(5) var<storage, read_write> args: array<DrawArgs>;
+// The kept plants: each its number in its patch's tuft list, with
+// `FAR_CARD` set when it is drawn as its far flat card.
+@group(0) @binding(6) var<storage, read_write> visible: array<u32>;
+
+const FAR_CARD: u32 = 0x80000000u;
+const NO_LIST: u32 = 0xffffu;
+const LANES: u32 = 64u;
+
+fn in_view(view: View, middle: vec3<f32>, reach: vec3<f32>) -> bool {
+    for (var i = 0u; i < 6u; i++) {
+        let plane = view.planes[i];
+        if dot(plane.xyz, middle) + plane.w + dot(abs(plane.xyz), reach) <= 0.0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn in_view_sphere(view: View, middle: vec3<f32>, radius: f32) -> bool {
+    for (var i = 0u; i < 6u; i++) {
+        let plane = view.planes[i];
+        if dot(plane.xyz, middle) + plane.w + radius <= 0.0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+@compute @workgroup_size(64)
+fn cull(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let s = group.x + group.y * groups.x;
+    let view_index = group.z;
+    if s >= arrayLength(&squares) || view_index >= frame.counts.z {
+        return;
+    }
+    let square = squares[s];
+    let view = frame.views[view_index];
+    let flags = shown[square.range.w];
+    if (flags & 1u) == 0u || (view.eye.w > 0.5 && (flags & 2u) == 0u) {
+        return;
+    }
+    let flat = frame.counts.w != 0u;
+    let m = frame.world_from_local;
+    let turn = mat3x3<f32>(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz));
+    let middle = (m * vec4<f32>(0.5 * (square.low.xyz + square.high.xyz), 1.0)).xyz;
+    let reach = turn * (0.5 * (square.high.xyz - square.low.xyz));
+    if !in_view(view, middle, reach) {
+        return;
+    }
+    if !flat {
+        let nearest = clamp(view.eye.xyz, middle - reach, middle + reach) - view.eye.xyz;
+        if dot(nearest, nearest) >= square.low.w {
+            return;
+        }
+    }
+    let patch_first = bitcast<u32>(square.high.w);
+    let lists = frame.counts.x;
+    let region = frame.counts.y;
+    for (var i = lane; i < square.range.y; i += LANES) {
+        let index = square.range.x + i;
+        let plant = plants[index];
+        let base = (m * vec4<f32>(plant.base.xyz, 1.0)).xyz;
+        let to_eye = view.eye.xyz - base;
+        let distance2 = dot(to_eye, to_eye);
+        if !flat && distance2 >= plant.base.w {
+            continue;
+        }
+        let centre = (m * vec4<f32>(plant.base.xyz + vec3<f32>(0.0, 0.0, plant.info.x), 1.0)).xyz;
+        if !in_view_sphere(view, centre, plant.info.y) {
+            continue;
+        }
+        let bits = bitcast<u32>(plant.info.w);
+        var list = bits & NO_LIST;
+        var picked = index - patch_first;
+        let far = bits >> 16u;
+        if far != NO_LIST && plant.info.z > 0.0 && distance2 > plant.info.z {
+            list = far;
+            picked = picked | FAR_CARD;
+        }
+        let global = square.range.z + list;
+        let slot = atomicAdd(&args[view_index * lists + global].instance_count, 1u);
+        visible[view_index * region + list_starts[global] + slot] = picked;
+    }
+}

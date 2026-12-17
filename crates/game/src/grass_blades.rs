@@ -146,6 +146,9 @@ pub struct Shapes {
     /// Every shape has this many vertices (a triangle list).
     pub vertices: usize,
     templates: Vec<Vec<ShapeVertex>>,
+    /// Each shape's own number of vertices before `padded` made it
+    /// `vertices` long.
+    lengths: Vec<usize>,
     /// The picture is a sheet of this many cells across and down, one
     /// kind of plant each, the shape's uv on its kind's cell; 0 when the
     /// uv is on the whole picture.
@@ -168,6 +171,41 @@ pub struct Shapes {
     /// then one per entry of `others`).
     others: Vec<Group>,
     group_of: Vec<u8>,
+}
+
+/// How far a shape reaches about its tuft's point, in the units of
+/// `ShapeVertex::place`: across the ground in quads, and from its lowest
+/// to its highest point as shares of the tuft's height.
+#[derive(Clone, Copy, Debug)]
+pub struct ShapeReach {
+    pub across: f32,
+    pub low: f32,
+    pub high: f32,
+}
+
+/// What the flora's cull on the graphics card (`game_grass`'s
+/// `flora_cull`) needs of a kind of plant, as `grass.wesl` places it.
+#[derive(Clone, Copy, Debug)]
+pub struct KindCull {
+    /// The tuft's height as a share of quad × size.
+    pub height: f32,
+    /// Its cards' width against a quad, which grows with the tuft's size
+    /// when `widen` is set.
+    pub width: f32,
+    pub widen: bool,
+    /// A real mesh, and a piece of one that lies on the ground.
+    pub mesh: bool,
+    pub lies: bool,
+    /// Gone from this distance² from the camera.
+    pub far2: f32,
+    /// One flat card from this distance² from the camera, 0 when the kind
+    /// never turns flat.
+    pub flat2: f32,
+    /// The most its fronds turn in a full gust, in radians, and how far a
+    /// leaflet flutters as a share of the plant's height. 0 for a kind
+    /// without fronds.
+    pub turns: f32,
+    pub flutter: f32,
 }
 
 /// The shapes of a kind of plant that is not drawn from the sheet's cards:
@@ -507,9 +545,11 @@ fn blade(
     ]);
 }
 
-/// Every template padded to the longest with triangles of no area.
-fn padded(mut templates: Vec<Vec<ShapeVertex>>) -> (usize, Vec<Vec<ShapeVertex>>) {
+/// Every template padded to the longest with triangles of no area, and
+/// each template's own length before.
+fn padded(mut templates: Vec<Vec<ShapeVertex>>) -> (usize, Vec<Vec<ShapeVertex>>, Vec<usize>) {
     let vertices = templates.iter().map(Vec::len).max().unwrap_or(0);
+    let lengths = templates.iter().map(Vec::len).collect();
     for template in &mut templates {
         let last = template.last().copied().unwrap_or(ShapeVertex {
             place: Vec3::ZERO,
@@ -525,7 +565,7 @@ fn padded(mut templates: Vec<Vec<ShapeVertex>>) -> (usize, Vec<Vec<ShapeVertex>>
         });
         template.resize(vertices, last);
     }
-    (vertices, templates)
+    (vertices, templates, lengths)
 }
 
 /// The clumps of `clumps.obj`: each object (`o`) a template, its triangles
@@ -1365,7 +1405,7 @@ impl Shapes {
                 top_card(dice.between(0.0, std::f32::consts::TAU), template);
             }
         }
-        let (vertices, templates) = padded(cards);
+        let (vertices, templates, lengths) = padded(cards);
         // The whole sheet leans toward the area's colour, so its kinds keep
         // their colours apart. A pastel kind keeps its hue: only the
         // tint's brightness.
@@ -1470,6 +1510,7 @@ impl Shapes {
         Some(Shapes {
             vertices,
             templates,
+            lengths,
             columns: flora.columns,
             textured: true,
             normals: false,
@@ -1499,10 +1540,11 @@ impl Shapes {
         let group_of = self.group_of.clone();
         out.push(self);
         for group in others {
-            let (vertices, templates) = padded(group.templates);
+            let (vertices, templates, lengths) = padded(group.templates);
             out.push(Shapes {
                 vertices,
                 templates,
+                lengths,
                 columns: 0,
                 textured: group.art.is_some(),
                 normals: group.normals,
@@ -1617,7 +1659,7 @@ impl Shapes {
                 (templates, false, false, None)
             }
         };
-        let (vertices, templates) = padded(templates);
+        let (vertices, templates, lengths) = padded(templates);
         let art_quarters = art.as_ref().and_then(|art| {
             let rgba = rgba_of(art)?;
             Some(quarters(&rgba, art.width as usize, art.height as usize))
@@ -1650,6 +1692,7 @@ impl Shapes {
         Some(Shapes {
             vertices,
             templates,
+            lengths,
             columns: if quartered { 2 } else { 0 },
             textured,
             normals: false,
@@ -1660,6 +1703,66 @@ impl Shapes {
             others: Vec::new(),
             group_of: Vec::new(),
         })
+    }
+
+    /// Each shape's own number of vertices, without the padding that makes
+    /// every shape `vertices` long. A draw of one shape alone draws only
+    /// these.
+    pub fn lengths(&self) -> &[usize] {
+        &self.lengths
+    }
+
+    /// How far each shape reaches (`ShapeReach`), in the units of
+    /// `ShapeVertex::place`.
+    pub fn reaches(&self) -> Vec<ShapeReach> {
+        self.templates
+            .iter()
+            .map(|template| {
+                let mut reach = ShapeReach {
+                    across: 0.0,
+                    low: 0.0,
+                    high: 0.0,
+                };
+                for v in template {
+                    reach.across = reach.across.max(v.place.truncate().length());
+                    reach.low = reach.low.min(v.place.z);
+                    reach.high = reach.high.max(v.place.z);
+                }
+                reach
+            })
+            .collect()
+    }
+
+    /// What the flora's cull on the graphics card needs of the kind
+    /// `kind` (an index of the shapes' kinds).
+    pub fn kind_cull(&self, kind: usize) -> KindCull {
+        // A kind past the list is drawn as the default kind.
+        let k = match self.kinds.get(kind) {
+            Some(k) => *k,
+            None => KindGpu::default(),
+        };
+        let flat = (k.flags & KIND_FLAT_FAR) != 0 && (k.flags & KIND_MESH) == 0 && k.flat_m > 0.0;
+        let fronds = (k.flags & KIND_FRONDS) != 0;
+        let sway = k.sway;
+        KindCull {
+            height: k.height,
+            width: k.width,
+            widen: (k.flags & KIND_WIDEN) != 0,
+            mesh: (k.flags & KIND_MESH) != 0,
+            lies: (k.flags & KIND_LIE) != 0,
+            far2: k.far_m * k.far_m,
+            flat2: if flat { k.flat_m * k.flat_m } else { 0.0 },
+            turns: if fronds {
+                (sway.bend.abs() * 1.2
+                    + sway.droop.abs()
+                    + sway.lean.abs()
+                    + sway.swing.abs() * 1.2)
+                    * (1.0 + 0.5 * sway.spread.abs())
+            } else {
+                0.0
+            },
+            flutter: if fronds { sway.flutter.abs() } else { 0.0 },
+        }
     }
 
     /// The shapes as `grass.wesl`'s `shape_list` reads them.

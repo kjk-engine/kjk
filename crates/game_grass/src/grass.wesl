@@ -33,7 +33,6 @@ import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(!PREPASS_PIPELINE) import kjk::tone::{decode_22, encode_22};
 @if(!PREPASS_PIPELINE && GRASS_CONTACT) import kjk::rain_map;
 @if(!PREPASS_PIPELINE && GRASS_CONTACT && DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
-@if(GRASS_SHAPED) import bevy_pbr::render::mesh_bindings::mesh;
 @if(!PREPASS_PIPELINE && GRASS_CONTACT) import bevy_pbr::render::shadows::fetch_directional_shadow;
 @if(!PREPASS_PIPELINE && GRASS_CONTACT) import bevy_pbr::render::mesh_view_bindings::lights as plant_lights;
 
@@ -76,12 +75,36 @@ const ALPHA_TEST: f32 = 0.4;
 // camera's place (w 1 when known), which the sun's shadow pass fades and
 // sways the plants by. `focus`: the main character's chest (w the radius
 // about the line from the camera to it in which plants fade, 0 for none).
+// The shaped grass's world from its local space, this frame's and the last
+// frame's: the scene root's (`world_from_local_of`).
 struct Clock {
     now: vec4<f32>,
     eye: vec4<f32>,
     focus: vec4<f32>,
+    world_from_local: mat4x4<f32>,
+    previous_world_from_local: mat4x4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<storage, read> clock_list: Clock;
+
+/// The patch's world from its local space. The shaped grass's draws number
+/// its plants, not Bevy's meshes (`flora_cull.rs`), so it takes the scene
+/// root's transform that every patch shares; the rest take their mesh's.
+fn world_from_local_of(instance_index: u32) -> mat4x4<f32> {
+@if(GRASS_SHAPED) {
+    return clock_list.world_from_local;
+} @else {
+    return mesh_functions::get_world_from_local(instance_index);
+}
+}
+
+/// The patch's world from its local space the frame before.
+fn previous_world_from_local_of(instance_index: u32) -> mat4x4<f32> {
+@if(GRASS_SHAPED) {
+    return clock_list.previous_world_from_local;
+} @else {
+    return mesh_functions::get_previous_world_from_local(instance_index);
+}
+}
 
 // The head of `light_probes::ProbeList`: the live sun, its way with w 1 when
 // there is one.
@@ -484,10 +507,17 @@ const HAS_RELIEF: u32 = 4u;
 // `shape_list.counts.w`'s bit for leaves with maps.
 const HAS_LEAF_MAPS: u32 = 8u;
 
+// A vertex of one plant of one of the cull's lists (`flora_cull.rs`): the
+// vertex's number in its shape, and the plant's entry in the list, its
+// number in the patch's tuft list with `FAR_CARD` set when the plant is
+// drawn as its far flat card.
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
     @builtin(vertex_index) vertex_index: u32,
+    @location(0) tuft: u32,
 }
+
+const FAR_CARD: u32 = 0x80000000u;
 
 // How much a shaped tuft differs from the next: its height by up to
 // `TUFT_TALLER` either way, its lean by up to `TUFT_LEAN` (across, as a
@@ -603,13 +633,14 @@ fn light_way_of(bits: u32) -> vec3<f32> {
 }
 
 fn vertex_of(a: Attributes) -> Vertex {
-    let n = a.vertex_index - mesh[a.instance_index].first_vertex_index;
     let per = max(shape_list.counts.x, 1u);
-    let tuft = tuft_list[min(n / per, max(arrayLength(&tuft_list), 1u) - 1u)];
+    let far = (a.tuft & FAR_CARD) != 0u;
+    let tuft = tuft_list[min(a.tuft & ~FAR_CARD, max(arrayLength(&tuft_list), 1u) - 1u)];
+    let corner_index = min(a.vertex_index, per - 1u);
     let bits = bitcast<u32>(tuft.place.w);
     let variant = bits & 31u;
     let shape = min(bits >> 5u, max(shape_list.counts.y, 1u) - 1u);
-    let corner = shape_list.vertices[shape * per + n % per];
+    let corner = shape_list.vertices[shape * per + corner_index];
     let kind = shape_list.kinds[variant];
     let flags = kind.info.y;
     let quad = grass.shape.x;
@@ -728,7 +759,7 @@ fn vertex_of(a: Attributes) -> Vertex {
         } else {
             // The card across the plant shows when the camera looks down
             // on it.
-            let world_from_local = mesh_functions::get_world_from_local(a.instance_index);
+            let world_from_local = world_from_local_of(a.instance_index);
             let base_world = (world_from_local * vec4<f32>(tuft.base_yaw.xyz, 1.0)).xyz;
             let down = normalize(base_world - judged_from()).y * -1.0;
             v.fade_out = 1.0 - smoothstep(TOP_FROM, TOP_FULL, down);
@@ -747,14 +778,14 @@ fn vertex_of(a: Attributes) -> Vertex {
         cell_kind = kind.info.z;
     }
     // Far away, a kind that turns flat is one card turned to the camera:
-    // the template's first six corners make it, the rest meet at the
-    // tuft's point.
+    // the template's first six corners make it. The cull (`flora_cull.wesl`)
+    // judges the distance, and draws such a plant from its patch's list of
+    // far cards, six corners a plant.
     if (flags & KIND_FLAT_FAR) != 0u && (flags & KIND_MESH) == 0u && kind.reach.z > 0.0 {
-        let world_from_local = mesh_functions::get_world_from_local(a.instance_index);
-        let base_world = (world_from_local * vec4<f32>(tuft.base_yaw.xyz, 1.0)).xyz;
-        let to_eye = judged_from() - base_world;
-        if dot(to_eye, to_eye) > kind.reach.z {
-            let c = n % per;
+        let world_from_local = world_from_local_of(a.instance_index);
+        let to_eye = judged_from() - (world_from_local * vec4<f32>(tuft.base_yaw.xyz, 1.0)).xyz;
+        if far {
+            let c = corner_index;
             if c < 6u {
                 // The camera's side in the tuft's own space: the mesh only
                 // turns and moves, so its transpose turns back.
@@ -1077,7 +1108,7 @@ fn kept(alpha: f32, fade: f32, pixel: vec2<f32>) -> bool {
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
     let vertex = vertex_of(attributes);
-    let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
+    let world_from_local = world_from_local_of(vertex.instance_index);
     let base = base_of(world_from_local, vertex);
     var out: Varyings;
     if beyond(base, vertex.far2) {
@@ -1098,7 +1129,7 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.world_position = world;
     // The last frame's: its transform, its eye (the inverse of its rigid
     // view), its clock.
-    let previous_from_local = mesh_functions::get_previous_world_from_local(vertex.instance_index);
+    let previous_from_local = previous_world_from_local_of(vertex.instance_index);
     let last_view = previous_view_uniforms.view_from_world;
     let turn = mat3x3<f32>(last_view[0].xyz, last_view[1].xyz, last_view[2].xyz);
     let last_eye = -(transpose(turn) * last_view[3].xyz);
@@ -1156,7 +1187,7 @@ fn fragment(in: Varyings) {
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
     let vertex = vertex_of(attributes);
-    let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
+    let world_from_local = world_from_local_of(vertex.instance_index);
     let base = base_of(world_from_local, vertex);
     var out: Varyings;
     if beyond(base, vertex.far2) {
