@@ -206,6 +206,8 @@ fn vertex(vertex: Vertex) -> Out {
         let streak = max(speed * STREAK_S, width * 2.0);
         // A drop drawn wider or longer than it is spreads its light thinner.
         opacity *= min(size / width, 1.0) * sqrt(min(size * 2.0 / streak, 1.0));
+        // Drops differ: some catch the light, some are barely there.
+        opacity *= mix(0.45, 1.0, r2.w);
         world = at + axis * (corner.y * 0.5 * streak) + side * (corner.x * 0.5 * width);
         out.depth = vec3<f32>(centre.w, width, 0.0);
     } else {

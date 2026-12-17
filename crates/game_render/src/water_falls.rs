@@ -526,6 +526,12 @@ pub struct FallLook {
     /// The largest such a puff grows (metres), so puffs near the gorge's
     /// walls do not reach over them.
     pub in_place_most_m: f32,
+    /// The largest such a puff grows as a share of its fall's width, so a
+    /// narrow fall's puffs stay smaller. The smaller of the two caps holds.
+    pub in_place_most_share: f32,
+    /// How far across from the fall's middle that mist may be born, as a
+    /// share of the fall's half width, before `in_place_inset_m`.
+    pub in_place_reach: f32,
     /// How much higher (metres) the mist at an emitter by a fall's top
     /// stands than the original, and how much more opaque it is.
     pub in_place_top_lift_m: f32,
@@ -550,6 +556,11 @@ pub struct FallLook {
     pub spray_size_m: f32,
     pub spray_opacity: f32,
     pub spray_life_s: f32,
+    /// The share of that spray a fall throws when it lands on rock, with no
+    /// pool below it. Such spray is also finer and stays nearer the impact:
+    /// its drops are half as big, thrown at 60% of the speed, and spread
+    /// 1.5 times as wide.
+    pub spray_on_rock: f32,
     /// The denser air round each foot: its reach and height (metres), and
     /// the density it adds at its middle, per metre.
     pub air_radius_m: f32,
@@ -593,6 +604,8 @@ impl Default for FallLook {
             in_place_size: 1.0,
             in_place_opacity: 0.3,
             in_place_most_m: 100.0,
+            in_place_most_share: 100.0,
+            in_place_reach: 0.9,
             in_place_top_lift_m: 0.0,
             in_place_top_gain: 1.0,
             in_place_inset_m: 0.0,
@@ -606,6 +619,7 @@ impl Default for FallLook {
             spray_size_m: 0.02,
             spray_opacity: 0.45,
             spray_life_s: 1.3,
+            spray_on_rock: 1.0,
             air_radius_m: 9.0,
             air_height_m: 5.0,
             air_density: 0.03,
@@ -656,6 +670,8 @@ impl FallLook {
         n("in_place_size", &mut self.in_place_size);
         n("in_place_opacity", &mut self.in_place_opacity);
         n("in_place_most_m", &mut self.in_place_most_m);
+        n("in_place_most_share", &mut self.in_place_most_share);
+        n("in_place_reach", &mut self.in_place_reach);
         n("in_place_top_lift_m", &mut self.in_place_top_lift_m);
         n("in_place_top_gain", &mut self.in_place_top_gain);
         n("in_place_inset_m", &mut self.in_place_inset_m);
@@ -671,6 +687,7 @@ impl FallLook {
         n("spray_size_m", &mut self.spray_size_m);
         n("spray_opacity", &mut self.spray_opacity);
         n("spray_life_s", &mut self.spray_life_s);
+        n("spray_on_rock", &mut self.spray_on_rock);
         n("air_radius_m", &mut self.air_radius_m);
         n("air_height_m", &mut self.air_height_m);
         n("air_density", &mut self.air_density);
@@ -1043,19 +1060,26 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
                 own_light: look.mist_own_light,
             });
         }
+        let on_rock = fall.pool_y.is_none();
+        let (share, size, speed, spread) = if on_rock {
+            (look.spray_on_rock.max(0.0), 0.5, 0.6, 1.5)
+        } else {
+            (1.0, 1.0, 1.0, 1.0)
+        };
+        let spray_speed = look.spray_speed * speed;
         out.push(Emitter {
             kind: Kind::Spray,
             from: at - half,
             to: at + half,
             radius: 0.5,
-            count: (look.spray_per_m * width).round() as u32,
+            count: (look.spray_per_m * width * share).round() as u32,
             life_s: look.spray_life_s,
-            velocity: fall.out * (look.spray_speed * 0.6) + Vec3::Y * (look.spray_speed * 0.7),
-            spread: Vec3::splat(look.spray_speed * 0.45),
+            velocity: fall.out * (spray_speed * 0.6) + Vec3::Y * (spray_speed * 0.7),
+            spread: Vec3::splat(spray_speed * 0.45 * spread),
             gravity: 9.8,
             drag: 0.9,
             wind: 0.3,
-            size_m: [look.spray_size_m, look.spray_size_m * 0.7],
+            size_m: [look.spray_size_m * size, look.spray_size_m * size * 0.7],
             opacity: look.spray_opacity,
             fade: [0.05, 0.6],
             colour: look.mist_colour * 1.2,
@@ -1090,7 +1114,9 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
                 ]
             };
             let half = long.0 * (long.1 * 0.5);
-            let most = look.in_place_most_m.max(0.1);
+            let most = (look.in_place_most_m)
+                .min(look.in_place_most_share * fall.half_width * 2.0)
+                .max(0.1);
             let size = (original.size_m).map(|m| (m.max(0.1) * look.in_place_size).min(most));
             // The mist stays inside the gorge: no puff is born further across
             // than 90% of the fall's half width from its middle, at its foot
@@ -1105,7 +1131,8 @@ fn emitters(area: &AreaFalls) -> Vec<kjk_game::gpu_particles::Emitter> {
             };
             let inside = |p: Vec3| {
                 let a = (p - middle).dot(fall.across);
-                let reach = (fall.half_width * 0.9 - look.in_place_inset_m).max(0.0);
+                let reach =
+                    (fall.half_width * look.in_place_reach - look.in_place_inset_m).max(0.0);
                 p - fall.across * (a - a.clamp(-reach, reach))
             };
             out.push(Emitter {
@@ -1171,15 +1198,12 @@ fn follow_scene(
             scene.0.ambient
         );
     }
-    emitters_now.set("water falls", area.map(emitters).unwrap_or_default());
-    let replaced = ReplacedEmitters(
-        area.map(|area| {
-            (area.replaced.iter())
-                .map(|r| (r.model, r.node.clone()))
-                .collect()
-        })
-        .unwrap_or_default(),
-    );
+    emitters_now.set("water falls", area.map_or_else(Vec::new, emitters));
+    let replaced = ReplacedEmitters(area.map_or_else(std::collections::BTreeSet::new, |area| {
+        (area.replaced.iter())
+            .map(|r| (r.model, r.node.clone()))
+            .collect()
+    }));
     if *replaced_now != replaced {
         *replaced_now = replaced;
     }
