@@ -118,6 +118,7 @@ impl Plugin for ScenePlugin {
                 kjk_game::shadows::ShadowsPlugin,
                 crate::shadow_tiles::ShadowTilesPlugin,
             ))
+            .add_plugins(crate::shader_clock::ShaderClockPlugin)
             .add_plugins((
                 kjk_game::light_probes::LightProbesPlugin,
                 crate::saber_capsule::SaberCapsulePlugin,

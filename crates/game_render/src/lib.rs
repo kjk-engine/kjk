@@ -12,6 +12,7 @@ pub mod air_light;
 pub mod atmosphere;
 mod blade_debug;
 pub mod effects_quality;
+pub mod shader_clock;
 mod entity_cull;
 pub mod extract_gates;
 pub mod fitted_lights;
