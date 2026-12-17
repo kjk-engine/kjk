@@ -318,3 +318,41 @@ fn textures_incremental_skips_unchanged_and_reloads_dirty() {
     assert_eq!(&existing["t_dirty"].mips[0][0..4], &[250, 200, 150, 255]);
     assert!(resolver.find("t_dirty", ResType::TPC).is_some());
 }
+
+#[test]
+fn mannequin_preset_rows_match_gender_in_k1_and_tsl_if_installed() {
+    let discovery = approved_tests::discovery();
+    for (game, label) in [(Game::Kotor1, "k1"), (Game::Kotor2, "tsl")] {
+        let Some(install) = discovery.get(game) else {
+            continue;
+        };
+        let dir = DirIndex::build(&install.root).expect("index install");
+        let resolver = Resolver::base(game, &dir, TextureQuality::High).expect("resolver");
+        let source = approved_tests::ResolverSource(resolver);
+        let mut tables = asset_odyssey::tables::Tables::default();
+        let female = asset_odyssey::creature::resolve_appearance(&source, 122, None, &mut tables)
+            .unwrap_or_else(|e| panic!("{label}: appearance 122 must resolve: {e:?}"));
+        let male = asset_odyssey::creature::resolve_appearance(&source, 167, None, &mut tables)
+            .unwrap_or_else(|e| panic!("{label}: appearance 167 must resolve: {e:?}"));
+        assert_eq!(
+            female.body.to_ascii_lowercase(),
+            "pfbam",
+            "{label} female mannequin row 122 must be female body pfbam"
+        );
+        assert_eq!(
+            male.body.to_ascii_lowercase(),
+            "pmbam",
+            "{label} male mannequin row 167 must be male body pmbam"
+        );
+        assert_eq!(
+            female.head.as_deref().map(str::to_ascii_lowercase),
+            Some("pfhc01".to_string()),
+            "{label} female mannequin row 122 head must be pfhc01"
+        );
+        assert_eq!(
+            male.head.as_deref().map(str::to_ascii_lowercase),
+            Some("pmhc01".to_string()),
+            "{label} male mannequin row 167 head must be pmhc01"
+        );
+    }
+}

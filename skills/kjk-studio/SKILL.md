@@ -153,7 +153,7 @@ KJK_HOME=/tmp/kjk-char-run KJK_EDITOR_LINK=char \
   kjk-studio character k1 --mod ./my-char-mod --appearance 4 --stage neutral --watch --headless --viewer
 
 # Or preview on a canonical mannequin with custom equipment attached to hooks
-kjk-studio character tsl --mannequin tsl_female --mod ./my-armor-mod \
+kjk-studio character tsl --mannequin female --mod ./my-armor-mod \
   --armor my_armor_mdl --headgear my_mask_mdl --rhand w_lghtsbr_001 --watch --headless --viewer
 
 # Unpack a canonical Blender authoring mannequin kit (body + head .glb + .kjkmdl.toml + hooks)

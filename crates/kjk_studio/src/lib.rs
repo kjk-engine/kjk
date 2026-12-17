@@ -129,7 +129,7 @@ struct Cli {
     /// Profile `.toml` to mount in `kjk-studio character` mode.
     #[arg(long, value_name = "FILE")]
     profile: Option<PathBuf>,
-    /// Canonical base mannequin preset (`k1_female`, `k1_male`, `tsl_female`, `tsl_male`).
+    /// Canonical base mannequin preset (`female` or `male`; legacy `k1_*`/`tsl_*` aliases accepted).
     #[arg(long)]
     mannequin: Option<String>,
     /// `appearance.2da` row number for `kjk-studio character`.
@@ -500,7 +500,7 @@ fn run_character(cli: &Cli) -> ExitCode {
     if let Some(preset_name) = cli.mannequin.as_deref() {
         let Some(preset) = character::MannequinPreset::parse(preset_name) else {
             eprintln!(
-                "kjk-studio character: unknown --mannequin {preset_name:?} (use k1_female, k1_male, tsl_female, or tsl_male)"
+                "kjk-studio character: unknown --mannequin {preset_name:?} (use female or male)"
             );
             return ExitCode::from(2);
         };

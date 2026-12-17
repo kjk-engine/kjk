@@ -35,32 +35,33 @@ use vfs::resolver::Resolver;
 use crate::state::EditorState;
 use crate::watch::{AssetWatcher, WatchChange};
 
-/// Canonical base mannequin presets (`--mannequin`).
+/// Canonical base mannequin presets (`--mannequin female|male`).
+///
+/// Both K1 and TSL share the same medium player `appearance.2da` rows
+/// (`122` = `P_FEM_C_MED_01` / `pfbam` + `pfhc01`,
+/// `167` = `P_MAL_C_MED_01` / `pmbam` + `pmhc01`), resolved from whichever
+/// game (`k1` or `tsl`) Studio was launched with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MannequinPreset {
-    K1Female,
-    K1Male,
-    TslFemale,
-    TslMale,
+    Female,
+    Male,
 }
 
 impl MannequinPreset {
     pub(crate) fn parse(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
-            "k1_female" | "k1-female" | "female_k1" => Some(Self::K1Female),
-            "k1_male" | "k1-male" | "male_k1" => Some(Self::K1Male),
-            "tsl_female" | "tsl-female" | "k2_female" | "female_tsl" => Some(Self::TslFemale),
-            "tsl_male" | "tsl-male" | "k2_male" | "male_tsl" => Some(Self::TslMale),
+            "female" | "f" | "k1_female" | "k1-female" | "female_k1" | "tsl_female"
+            | "tsl-female" | "k2_female" | "female_tsl" => Some(Self::Female),
+            "male" | "m" | "k1_male" | "k1-male" | "male_k1" | "tsl_male" | "tsl-male"
+            | "k2_male" | "male_tsl" => Some(Self::Male),
             _ => None,
         }
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::K1Female => "k1_female",
-            Self::K1Male => "k1_male",
-            Self::TslFemale => "tsl_female",
-            Self::TslMale => "tsl_male",
+            Self::Female => "female",
+            Self::Male => "male",
         }
     }
 
@@ -70,20 +71,16 @@ impl MannequinPreset {
         spec.head_tex = None;
         spec.armor = None;
         match self {
-            Self::K1Female => {
-                spec.appearance = Some(177);
+            // Both K1 and TSL `appearance.2da` share the same medium player
+            // mannequin rows:
+            //   122 = `P_FEM_C_MED_01` (`PFBAM` / head 36 = `pfhc01`)
+            //   167 = `P_MAL_C_MED_01` (`PMBAM` / head 51 = `pmhc01`)
+            Self::Female => {
+                spec.appearance = Some(122);
                 spec.head = Some("pfhc01".to_string());
             }
-            Self::K1Male => {
-                spec.appearance = Some(135);
-                spec.head = Some("pmhc01".to_string());
-            }
-            Self::TslFemale => {
-                spec.appearance = Some(134);
-                spec.head = Some("pfhc01".to_string());
-            }
-            Self::TslMale => {
-                spec.appearance = Some(135);
+            Self::Male => {
+                spec.appearance = Some(167);
                 spec.head = Some("pmhc01".to_string());
             }
         }
@@ -2051,7 +2048,7 @@ pub(crate) fn handle_command(
                 cs.pending_reload = Some(PendingAction::CharacterOnly);
                 Some(format!("ok: mannequin {}", p.label()))
             }
-            None => Some("mannequin takes k1_female, k1_male, tsl_female, or tsl_male".into()),
+            None => Some("mannequin takes female or male".into()),
         },
         ["character", "appearance", row] => match row.parse::<u32>() {
             Ok(n) => {
@@ -2382,13 +2379,11 @@ pub(crate) fn character_panel(
                 ui.separator();
                 ui.collapsing("Mannequin & Equipment", |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        for preset in [
-                            MannequinPreset::K1Female,
-                            MannequinPreset::K1Male,
-                            MannequinPreset::TslFemale,
-                            MannequinPreset::TslMale,
+                        for (preset, title) in [
+                            (MannequinPreset::Female, "Female"),
+                            (MannequinPreset::Male, "Male"),
                         ] {
-                            if ui.small_button(preset.label()).clicked() {
+                            if ui.small_button(title).clicked() {
                                 state
                                     .pending_commands
                                     .push(format!("character mannequin {}", preset.label()));
