@@ -1340,6 +1340,7 @@ fn spawn(
                         continue;
                     }
                     let tufts: Vec<_> = kept.iter().map(|i| blades.tufts[*i]).collect();
+                    let numbers: Vec<u32> = kept.iter().map(|i| *i as u32).collect();
                     let ground: Vec<_> = kept
                         .iter()
                         .filter_map(|i| blades.ground.get(*i).copied())
@@ -1374,12 +1375,13 @@ fn spawn(
                         .collect();
                     // The tuft list sorted by 16 m square, for the cull
                     // (`flora_cull`). Each tuft's shape is picked by its
-                    // place in the list before (`Shapes::tuft_bytes`), so
+                    // own number in the patch (`Shapes::tuft_bytes`), so
                     // the list is made first and sorted after.
                     let order = flora_cull::order(&tufts);
                     let bytes = flora_cull::reordered(
                         &shapes.tuft_bytes(
                             &tufts,
+                            Some(&numbers),
                             &ground,
                             blade_colors.as_deref(),
                             drawn.as_deref(),
@@ -2044,7 +2046,7 @@ fn cull_lists_probe() -> Result<String, String> {
     let tufts = sample_tufts();
     let order = flora_cull::order(&tufts);
     let bytes = flora_cull::reordered(
-        &shapes.tuft_bytes(&tufts, &[], None, None, None, None),
+        &shapes.tuft_bytes(&tufts, None, &[], None, None, None, None),
         &order,
     );
     let sorted: Vec<Tuft> = order.iter().map(|&i| tufts[i]).collect();

@@ -2072,10 +2072,15 @@ impl Shapes {
     /// its kind (`kinds`, an index of the shapes' kinds; the tuft's own
     /// quarter of the area's texture when none), its ground light, its
     /// colour where the patch is lit per tuft, and the floor's colour under
-    /// it (alpha 0 where none is known).
+    /// it (alpha 0 where none is known). Each tuft's shape is picked by its
+    /// place and its own number (`numbers`, its place in its patch's whole
+    /// list of tufts; its place in `tufts` when none), so a tuft left out of
+    /// the list does not change the shapes of the others.
+    #[allow(clippy::too_many_arguments)]
     pub fn tuft_bytes(
         &self,
         tufts: &[Tuft],
+        numbers: Option<&[u32]>,
         ground: &[[f32; 3]],
         colours: Option<&[[f32; 4]]>,
         kinds: Option<&[u8]>,
@@ -2091,9 +2096,12 @@ impl Shapes {
             .filter(|v| usize::from(*v) < KINDS);
         for (index, tuft) in tufts.iter().enumerate() {
             let [x, y, z] = tuft.position;
+            let number = numbers
+                .and_then(|n| n.get(index).copied())
+                .unwrap_or(index as u32);
             let pick = (x.to_bits()
                 ^ y.to_bits().rotate_left(11)
-                ^ (index as u32).wrapping_mul(0x9e37_79b9))
+                ^ number.wrapping_mul(0x9e37_79b9))
             .wrapping_mul(0x85eb_ca6b)
                 >> 7;
             let kind = only
