@@ -1107,9 +1107,9 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
 /// in place, and asks for what shows the change. The flora's plants are
 /// placed again (`apply_flora`). A change of the look, the light file, the
 /// rock or the ground is applied in the drawn scene by the redo paths
-/// (`apply_area_change`). A changed replacement of a room or a model, or a
-/// changed picture of the area's surroundings, draws the area again.
-/// Answers what it did, as `reload` answers.
+/// (`apply_area_change`). A changed replacement of a room or a model, a
+/// changed water file, or a changed picture of the area's surroundings,
+/// draws the area again. Answers what it did, as `reload` answers.
 fn apply_reload(
     state: &mut EditorState,
     data: kjk_game::area_data::AreaData,
@@ -1125,7 +1125,7 @@ fn apply_reload(
     state.area_data = Some(std::sync::Arc::new(data));
     let mut answer = if changed.is_empty() {
         "ok: nothing changed".to_string()
-    } else if changed.has(System::Replacements) || surroundings_moved {
+    } else if changed.has(System::Replacements) || changed.has(System::Water) || surroundings_moved {
         state.reload_asked = true;
         state.quiet = SETTLE_FRAMES;
         format!("ok: changed {}; the area is drawn again", changed.names())
