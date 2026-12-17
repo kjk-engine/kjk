@@ -318,10 +318,14 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
             + value_noise(in.at.xy * 4.7 + seed * 1.7) * 0.3
             + value_noise(in.at.xy * 10.3 + seed * 2.9) * 0.2;
         let age = in.at.z;
-        let eaten = 0.15 + 0.6 * age * age;
-        let edge = 1.0 - r2 - (lumps - 0.5) * 1.3 - eaten;
+        // A soft billow's edge spreads over more of it, so billows that
+        // overlap merge into one mass of white water.
+        let soft = saturate(emitter.extra.y);
+        let eaten = 0.15 + mix(0.6, 0.35, soft) * age * age;
+        let edge = 1.0 - r2 - (lumps - 0.5) * mix(1.3, 0.8, soft) - eaten;
         let holes = value_noise(in.at.xy * 6.3 + seed * 3.1 + vec2<f32>(age * 1.7, 0.0));
-        shape = smoothstep(0.0, 0.05, edge) * smoothstep(0.0, 0.06, holes - mix(0.05, 0.55, age));
+        shape = smoothstep(0.0, mix(0.05, 0.5, soft), edge)
+            * smoothstep(0.0, mix(0.06, 0.3, soft), holes - mix(0.05, 0.55, age) * (1.0 - 0.6 * soft));
         // A heap of foam: brighter toward its top, darker under its own
         // weight, with darker gaps between its bubbles.
         let cells = value_noise(in.at.xy * 9.0 + seed * 2.3);

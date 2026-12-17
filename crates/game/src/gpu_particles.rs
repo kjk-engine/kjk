@@ -65,7 +65,8 @@ pub struct Emitter {
     /// The light of the area and its air adds to it.
     pub own_light: f32,
     /// For spray, how long a drop's streak lasts (seconds): its length is
-    /// its speed times this. 0 takes the default, 0.025 s.
+    /// its speed times this. 0 takes the default, 0.025 s. For white water,
+    /// how soft its edge is, from 0 (crisp) to 1 (soft).
     pub streak_s: f32,
 }
 
