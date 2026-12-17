@@ -27,6 +27,7 @@ pub mod anim_audit;
 // touches its command's file alone.
 mod cli_host;
 mod cli_join;
+pub mod cli_mdl;
 pub mod cli_mod;
 pub mod cli_mod_pkg;
 pub mod cli_mod_wasm;
@@ -341,6 +342,11 @@ enum Command {
         /// Check one folder for a game instead: `--check k1 <folder>`
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
+    },
+    /// Compile, unpack, validate, and convert Odyssey `.mdl`/`.mdx`/`.tpc` models. Opens no window.
+    Mdl {
+        #[command(subcommand)]
+        cmd: cli_mdl::MdlCommand,
     },
     /// Scaffold, validate, pack, sign, verify, and test mods. Opens no window.
     Mod {
@@ -1822,6 +1828,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         }) => anim_audit::cases::run(&args),
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
+        Some(Command::Mdl { cmd }) => cli_mdl::run(cmd),
         Some(Command::Mod { cmd }) => cli_mod::run(cmd),
         Some(Command::Save { cmd }) => cli_save::run(cmd),
         Some(Command::Profile { cmd }) => cli_profile::run(cmd),

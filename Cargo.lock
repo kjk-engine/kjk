@@ -4969,6 +4969,7 @@ dependencies = [
  "mod_abi",
  "movie",
  "net",
+ "odyssey_mdl",
  "original_hook",
  "patcher",
  "record",
@@ -6199,6 +6200,20 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "memchr",
+]
+
+[[package]]
+name = "odyssey_mdl"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "image",
+ "serde",
+ "serde_json",
+ "toml_edit",
+ "vfs",
 ]
 
 [[package]]

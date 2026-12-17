@@ -1,0 +1,1631 @@
+//! `.glb` + `.kjkmdl.toml` -> `.mdl`/`.mdx` (+ `.tpc`) compiler (`kjk mdl pack`).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use fmt_odyssey::mdl::{
+    Animation, CONTROLLER_ALPHA, CONTROLLER_LIGHT_COLOR, CONTROLLER_LIGHT_MULTIPLIER,
+    CONTROLLER_LIGHT_RADIUS, CONTROLLER_ORIENTATION, CONTROLLER_POSITION, CONTROLLER_SELF_ILLUM,
+    Controller, Dangly, FLAG_DANGLY, FLAG_HEADER, FLAG_LIGHT, FLAG_MESH, FLAG_SABER, FLAG_SKIN,
+    Face, Light, Mesh, Model, Node, Skin,
+};
+use fmt_odyssey::mdl_write::{AdjacencyMode, GameTarget, WriteOptions, write_model};
+use glam::{Mat4, Quat, Vec3};
+
+use crate::check::{CheckOptions, CheckReport, check_model};
+use crate::coord::{
+    gltf_to_kotor_transform, gltf_to_kotor_uv, gltf_to_kotor_vec3, gltf_xyzw_to_kotor_wxyz,
+    gltf_xyzw_to_kotor_xyzw, kotor_trs_mat4,
+};
+use crate::glb::GlbDocument;
+use crate::mesh_ops::{
+    PreparedMesh, apply_backface_offset, bake_dangly_curved_rim, compute_tangent_basis,
+    compute_vertex_normals, deduplicate_mesh, optimize_vertex_cache, partition_skin_mesh,
+};
+use crate::sidecar::{LightMeta, MeshKind, MeshMeta, Sidecar};
+use crate::tex::{TexCompileOptions, compile_image_to_tpc, load_txi_text};
+use crate::{read_mdl_mdx, write_mdl_mdx_atomic};
+
+/// Options controlling `kjk mdl pack`.
+#[derive(Debug, Clone)]
+pub struct PackOptions {
+    /// Override target game (`k1` / `tsl`); defaults to sidecar's `[model].game`.
+    pub game: Option<GameTarget>,
+    /// Optional reference `.mdl` for skeleton preservation and automatic replacement check.
+    pub reference: Option<PathBuf>,
+    /// Inherit untouched skeleton rest poses, hooks, and animations verbatim from `--reference`.
+    pub preserve_skeleton: bool,
+    /// Greedily split `SKIN` meshes using `> 16` bones into minimal `<= 16`-bone sub-meshes.
+    pub auto_split_skin: bool,
+    /// Reorder triangles with Forsyth's linear-speed vertex cache optimizer.
+    pub optimize_cache: bool,
+    /// Optional global backface offset (metres) applied to meshes that also declare or match hair/offset.
+    pub backface_offset: Option<f32>,
+    /// Allow bone drift during automatic post-pack validation.
+    pub allow_bone_drift: bool,
+    /// Skip post-pack contract validation (not recommended).
+    pub skip_check: bool,
+    /// Compile any `[[textures]]` entries declared in the sidecar into `.tpc` files in `--out`.
+    pub compile_textures: bool,
+}
+
+impl PackOptions {
+    pub fn standard() -> Self {
+        Self {
+            game: None,
+            reference: None,
+            preserve_skeleton: false,
+            auto_split_skin: false,
+            optimize_cache: false,
+            backface_offset: None,
+            allow_bone_drift: false,
+            skip_check: false,
+            compile_textures: true,
+        }
+    }
+}
+
+/// In-memory compiled MDL/MDX output and metadata.
+#[derive(Debug, Clone)]
+pub struct PackedModel {
+    pub mdl: Vec<u8>,
+    pub mdx: Vec<u8>,
+    pub skin_splits: usize,
+    pub dangly_fallback_vertices: usize,
+    pub check_report: Option<CheckReport>,
+}
+#[derive(Debug, Clone)]
+pub struct PackOutput {
+    pub mdl_path: PathBuf,
+    pub mdx_path: PathBuf,
+    pub textures_written: Vec<PathBuf>,
+    pub elapsed_ms: f64,
+    pub skin_splits: usize,
+    pub dangly_fallback_vertices: usize,
+    pub check_report: Option<CheckReport>,
+}
+
+/// Compiles `<glb_path>` + `<sidecar_path>` to `<out_dir>/<model_name>.mdl` + `.mdx`
+/// (and any `[[textures]]` `.tpc` files), validating before atomically writing.
+pub fn pack_file(
+    glb_path: &Path,
+    sidecar_path: &Path,
+    out_dir: &Path,
+    options: &PackOptions,
+) -> Result<PackOutput, String> {
+    let start = Instant::now();
+    let glb_bytes =
+        fs::read(glb_path).map_err(|e| format!("reading {}: {e}", glb_path.display()))?;
+    let glb = GlbDocument::from_bytes(&glb_bytes)?;
+
+    let sidecar_text = fs::read_to_string(sidecar_path)
+        .map_err(|e| format!("reading {}: {e}", sidecar_path.display()))?;
+    let sidecar = Sidecar::from_toml(&sidecar_text)?;
+
+    let reference = match &options.reference {
+        Some(ref_path) => {
+            let (ref_mdl, ref_mdx) = read_mdl_mdx(ref_path)?;
+            let parsed = Model::parse(&ref_mdl, &ref_mdx)
+                .map_err(|e| format!("parsing reference {}: {e}", ref_path.display()))?;
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let packed = pack_in_memory(&glb, &sidecar, reference.as_ref(), options)?;
+
+    let stem = sidecar.model.name.trim();
+    if stem.is_empty() {
+        return Err("sidecar [model].name is empty".into());
+    }
+    let mdl_path = out_dir.join(format!("{stem}.mdl"));
+    let mdx_path = out_dir.join(format!("{stem}.mdx"));
+    write_mdl_mdx_atomic(&mdl_path, &mdx_path, &packed.mdl, &packed.mdx)?;
+
+    // Compile integrated [[textures]] from sidecar.
+    let mut textures_written = Vec::new();
+    if options.compile_textures && !sidecar.textures.is_empty() {
+        let base_dir = sidecar_path.parent().unwrap_or_else(|| Path::new("."));
+        for tex in &sidecar.textures {
+            let src = base_dir.join(&tex.source);
+            let out_stem = tex.output.clone().unwrap_or_else(|| {
+                src.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "texture".into())
+            });
+            let dst = out_dir.join(format!("{out_stem}.tpc"));
+            let format = TexCompileOptions::parse_format(&tex.format)?;
+            let txi_path = tex.txi_file.as_ref().map(|p| base_dir.join(p));
+            let txi = load_txi_text(txi_path.as_deref(), tex.txi.as_deref())?;
+            let tex_opts = TexCompileOptions {
+                format,
+                mipmaps: tex.mipmaps,
+                normal_map: tex.normal_map,
+                txi,
+            };
+            compile_image_to_tpc(&src, &dst, &tex_opts)?;
+            textures_written.push(dst);
+        }
+    }
+
+    Ok(PackOutput {
+        mdl_path,
+        mdx_path,
+        textures_written,
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        skin_splits: packed.skin_splits,
+        dangly_fallback_vertices: packed.dangly_fallback_vertices,
+        check_report: packed.check_report,
+    })
+}
+
+/// Core in-memory compiler: compiles `glb` + `sidecar` into `(mdl, mdx)` bytes
+/// and runs post-pack contract validation.
+pub fn pack_in_memory(
+    glb: &GlbDocument,
+    sidecar: &Sidecar,
+    reference: Option<&Model>,
+    options: &PackOptions,
+) -> Result<PackedModel, String> {
+    let game = options.game.unwrap_or(sidecar.model.game);
+
+    // Precompute glTF node parent/world maps and name lookup.
+    let gltf_node_count = glb.root.nodes.len();
+    let mut gltf_parents: Vec<Option<usize>> = vec![None; gltf_node_count];
+    for (pi, node) in glb.root.nodes.iter().enumerate() {
+        for &ci in &node.children {
+            if ci < gltf_node_count {
+                gltf_parents[ci] = Some(pi);
+            }
+        }
+    }
+    let gltf_worlds_kotor = compute_gltf_worlds_in_kotor(glb, &gltf_parents);
+    let mut gltf_by_name: HashMap<String, usize> = HashMap::new();
+    for (i, n) in glb.root.nodes.iter().enumerate() {
+        if let Some(name) = &n.name {
+            gltf_by_name.entry(name.to_ascii_lowercase()).or_insert(i);
+        }
+    }
+
+    let mut mesh_meta_by_name: HashMap<String, &MeshMeta> = HashMap::new();
+    for m in &sidecar.meshes {
+        mesh_meta_by_name.insert(m.node.to_ascii_lowercase(), m);
+    }
+
+    // Step 1: Build base node tree (skeleton + hooks + mesh placeholders).
+    let mut draft_nodes = build_draft_node_tree(
+        glb,
+        sidecar,
+        reference,
+        &gltf_parents,
+        &gltf_by_name,
+        options.preserve_skeleton,
+    )?;
+
+    // Build lookup from node name -> draft index, and compute draft KOTOR world transforms.
+    let mut name_to_draft: HashMap<String, usize> = HashMap::new();
+    for (i, n) in draft_nodes.iter().enumerate() {
+        name_to_draft
+            .entry(n.name.to_ascii_lowercase())
+            .or_insert(i);
+    }
+    let draft_worlds = compute_draft_worlds(&draft_nodes);
+
+    // Step 2: Extract, prepare, partition, and attach meshes from glTF.
+    let mut skin_splits = 0usize;
+    let mut dangly_fallback_vertices = 0usize;
+    let mut pending_skins: HashMap<String, PendingSkin> = HashMap::new();
+    let mut tangent_basis_map: BTreeMap<String, Vec<[[f32; 3]; 3]>> = BTreeMap::new();
+
+    // Collect mesh draft nodes to compile (in deterministic order).
+    let mesh_candidates: Vec<(usize, Option<usize>)> = draft_nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(di, dn)| {
+            let key = dn.name.to_ascii_lowercase();
+            let gltf_idx = gltf_by_name.get(&key).copied();
+            let has_gltf_mesh = gltf_idx.and_then(|gi| glb.root.nodes[gi].mesh).is_some();
+            let in_sidecar = mesh_meta_by_name.contains_key(&key);
+            if has_gltf_mesh || in_sidecar {
+                Some((di, gltf_idx))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    // Collect newly spawned split nodes to append after iterating `draft_nodes`.
+    let mut extra_nodes: Vec<DraftNode> = Vec::new();
+
+    for (draft_idx, gltf_idx_opt) in mesh_candidates {
+        let node_name = draft_nodes[draft_idx].name.clone();
+        let node_key = node_name.to_ascii_lowercase();
+        let meta = mesh_meta_by_name.get(&node_key).copied();
+
+        // Handle SABER mesh nodes (no vertex data required from glTF).
+        if meta.is_some_and(|m| m.kind == MeshKind::Saber) {
+            let m = meta.expect("saber meta");
+            draft_nodes[draft_idx].flags = FLAG_HEADER | FLAG_MESH | FLAG_SABER;
+            draft_nodes[draft_idx].mesh = Some(Mesh {
+                bounds: [0.0; 6],
+                textures: [
+                    m.bitmap.clone(),
+                    m.lightmap.clone(),
+                    String::new(),
+                    String::new(),
+                ],
+                diffuse: m.diffuse,
+                ambient: m.ambient,
+                transparency_hint: m.transparency_hint,
+                render: m.render,
+                shadow: m.shadow,
+                lightmapped: m.lightmapped,
+                background: m.background,
+                beaming: m.beaming,
+                rotate_texture: m.rotate_texture,
+                animate_uv: None,
+                positions: Vec::new(),
+                normals: Vec::new(),
+                uv1: Vec::new(),
+                uv2: Vec::new(),
+                faces: Vec::new(),
+                indices: Vec::new(),
+                skin: None,
+                dangly: None,
+                aabb: None,
+                saber: true,
+            });
+            continue;
+        }
+
+        let Some(gltf_idx) = gltf_idx_opt else {
+            continue;
+        };
+        let Some(gltf_mesh_idx) = glb.root.nodes[gltf_idx].mesh else {
+            continue;
+        };
+
+        let target_world = draft_worlds[draft_idx];
+        let gltf_world = gltf_worlds_kotor[gltf_idx];
+        // Transform from glTF mesh-local space into target KOTOR node-local space.
+        let local_fixup = target_world.inverse() * gltf_world;
+
+        let kind = meta.map(|m| m.kind).unwrap_or_else(|| {
+            if glb.root.nodes[gltf_idx].skin.is_some() {
+                MeshKind::Skin
+            } else {
+                MeshKind::Trimesh
+            }
+        });
+
+        let (mut prepared, gltf_ibms_by_bone_name, missing_dangly) = extract_gltf_mesh(
+            glb,
+            gltf_idx,
+            gltf_mesh_idx,
+            local_fixup,
+            kind,
+            meta,
+            &name_to_draft,
+            draft_idx,
+        )?;
+        dangly_fallback_vertices += missing_dangly;
+
+        // Apply optional backface offset (sidecar per-mesh setting or CLI flag).
+        let bf_offset = meta
+            .and_then(|m| m.backface_offset)
+            .or(options.backface_offset);
+        if let Some(off) = bf_offset
+            && off > 0.0
+        {
+            apply_backface_offset(&mut prepared, off);
+        }
+
+        // Strict deduplication (weld epsilon 1e-5).
+        prepared = deduplicate_mesh(&prepared);
+
+        // Optional Forsyth vertex cache optimization.
+        if options.optimize_cache {
+            prepared.triangles =
+                optimize_vertex_cache(prepared.positions.len(), &prepared.triangles);
+        }
+
+        if prepared.positions.len() > usize::from(u16::MAX) {
+            return Err(format!(
+                "mesh {node_name:?} has {} vertices after deduplication (Odyssey limit is 65,535)",
+                prepared.positions.len()
+            ));
+        }
+
+        let diffuse_tex = meta
+            .map(|m| m.bitmap.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                glb.root.meshes[gltf_mesh_idx]
+                    .primitives
+                    .first()
+                    .and_then(|p| p.material)
+                    .and_then(|mi| glb.root.materials.get(mi))
+                    .and_then(|mat| mat.name.clone())
+            })
+            .unwrap_or(String::new());
+        let lightmap_tex = meta.map(|m| m.lightmap.clone()).unwrap_or(String::new());
+        let want_tangents = meta.is_some_and(|m| m.tangentspace);
+
+        if kind == MeshKind::Skin {
+            let partitions =
+                partition_skin_mesh(&prepared, 16, options.auto_split_skin).map_err(|err| {
+                    let listing: Vec<String> = err
+                        .bone_vertex_counts
+                        .iter()
+                        .map(|&(di, count)| {
+                            let bname = draft_nodes
+                                .get(usize::from(di))
+                                .map(|n| n.name.as_str())
+                                .unwrap_or("?");
+                            format!("{bname} ({count} verts)")
+                        })
+                        .collect();
+                    format!(
+                        "SKIN mesh {node_name:?} uses {} bones (Odyssey limit is 16). \
+                         Re-run with --auto-split-skin to partition automatically. Bones: {}",
+                        err.bone_vertex_counts.len(),
+                        listing.join(", ")
+                    )
+                })?;
+
+            if partitions.len() > 1 {
+                skin_splits += partitions.len() - 1;
+            }
+
+            for (part_i, part) in partitions.into_iter().enumerate() {
+                let part_name = if part_i == 0 {
+                    node_name.clone()
+                } else {
+                    format!("{node_name}_p{part_i}")
+                };
+                if part.mesh.positions.len() > usize::from(u16::MAX) {
+                    return Err(format!(
+                        "skin partition {part_name:?} exceeds 65,535 vertices ({})",
+                        part.mesh.positions.len()
+                    ));
+                }
+                if want_tangents {
+                    let (basis, _) = compute_tangent_basis(
+                        &part.mesh.positions,
+                        &part.mesh.normals,
+                        &part.mesh.uv1,
+                        &part.mesh.triangles,
+                    );
+                    tangent_basis_map.insert(part_name.to_ascii_lowercase(), basis);
+                }
+                let mdl_mesh = build_mdl_mesh(&part.mesh, meta, &diffuse_tex, &lightmap_tex, None);
+                let bone_names: Vec<String> = part
+                    .bone_nodes
+                    .iter()
+                    .map(|&di| draft_nodes[usize::from(di)].name.clone())
+                    .collect();
+                pending_skins.insert(
+                    part_name.to_ascii_lowercase(),
+                    PendingSkin {
+                        bone_names,
+                        vertex_slots: part.vertex_slots,
+                        vertex_weights: part.vertex_weights,
+                        gltf_ibms: gltf_ibms_by_bone_name.clone(),
+                    },
+                );
+
+                let flags = FLAG_HEADER | FLAG_MESH | FLAG_SKIN;
+                if part_i == 0 {
+                    draft_nodes[draft_idx].flags = flags;
+                    draft_nodes[draft_idx].mesh = Some(mdl_mesh);
+                    apply_mesh_controllers(&mut draft_nodes[draft_idx].controllers, meta);
+                } else {
+                    let mut ctrls = Vec::new();
+                    apply_mesh_controllers(&mut ctrls, meta);
+                    extra_nodes.push(DraftNode {
+                        name: part_name,
+                        parent: draft_nodes[draft_idx].parent,
+                        number: 0,
+                        animated: draft_nodes[draft_idx].animated,
+                        flags,
+                        position: draft_nodes[draft_idx].position,
+                        orientation: draft_nodes[draft_idx].orientation,
+                        controllers: ctrls,
+                        light: None,
+                        mesh: Some(mdl_mesh),
+                    });
+                }
+            }
+        } else {
+            let dangly = if kind == MeshKind::Dangly {
+                let dm = meta.and_then(|m| m.dangly.as_ref());
+                let displacement = dm.map_or(0.03, |d| d.displacement);
+                let tightness = dm.map_or(1.0, |d| d.tightness);
+                let period = dm.map_or(1.0, |d| d.period);
+                let constraints = if let Some(rim) = dm.and_then(|d| d.curved_rim.as_ref()) {
+                    bake_dangly_curved_rim(&prepared.positions, rim)
+                } else if prepared.dangly_constraints.len() == prepared.positions.len() {
+                    prepared.dangly_constraints.clone()
+                } else {
+                    vec![0.0; prepared.positions.len()]
+                };
+                Some(Dangly {
+                    displacement,
+                    tightness,
+                    period,
+                    constraints,
+                    positions: prepared.positions.clone(),
+                })
+            } else {
+                None
+            };
+
+            if want_tangents {
+                let (basis, _) = compute_tangent_basis(
+                    &prepared.positions,
+                    &prepared.normals,
+                    &prepared.uv1,
+                    &prepared.triangles,
+                );
+                tangent_basis_map.insert(node_key, basis);
+            }
+
+            let mdl_mesh = build_mdl_mesh(&prepared, meta, &diffuse_tex, &lightmap_tex, dangly);
+            let flags = FLAG_HEADER
+                | FLAG_MESH
+                | if kind == MeshKind::Dangly {
+                    FLAG_DANGLY
+                } else {
+                    0
+                };
+            draft_nodes[draft_idx].flags = flags;
+            draft_nodes[draft_idx].mesh = Some(mdl_mesh);
+            apply_mesh_controllers(&mut draft_nodes[draft_idx].controllers, meta);
+        }
+    }
+
+    // Append any extra sibling nodes created by `--auto-split-skin`.
+    let mut next_number = draft_nodes
+        .iter()
+        .map(|n| n.number)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    for mut extra in extra_nodes {
+        extra.number = next_number;
+        next_number = next_number.saturating_add(1);
+        draft_nodes.push(extra);
+    }
+
+    // Step 3: Materialize tree in depth-first order, then populate Skin bone_map/q_bones/t_bones
+    // against final depth-first node indices and world transforms.
+    let mut root_node = materialize_tree(&draft_nodes)?;
+    finalize_skins(&mut root_node, &pending_skins);
+
+    // Step 4: Animations.
+    let animations = build_animations(
+        glb,
+        sidecar,
+        reference,
+        &root_node,
+        options.preserve_skeleton,
+    )?;
+
+    let model = Model {
+        name: sidecar.model.name.clone(),
+        classification: sidecar.model.classification,
+        subclassification: sidecar.model.subclassification,
+        affected_by_fog: sidecar.model.affected_by_fog,
+        supermodel: sidecar.model.supermodel.clone(),
+        bounding_box: [0.0; 6],
+        radius: 0.0,
+        animation_scale: sidecar.model.anim_scale,
+        root: root_node,
+        animations,
+    };
+
+    // Step 5: Binary MDL/MDX serialization.
+    let write_opts = WriteOptions {
+        game,
+        adjacency: AdjacencyMode::Compute,
+        recompute_face_planes: true,
+        recompute_bounds: true,
+        tangent_basis: tangent_basis_map,
+    };
+    let (mdl_bytes, mdx_bytes) =
+        write_model(&model, &write_opts).map_err(|e| format!("serializing MDL/MDX: {e}"))?;
+
+    // Step 6: Automatic post-pack validation (re-parse exact written bytes!).
+    let check_report = if !options.skip_check {
+        let reparsed = Model::parse(&mdl_bytes, &mdx_bytes)
+            .map_err(|e| format!("post-pack re-parse failed: {e}"))?;
+        let mut check_opts = CheckOptions::replacement();
+        check_opts.allow_bone_drift = options.allow_bone_drift;
+        let report = check_model(&reparsed, reference, &check_opts);
+        if !report.passed {
+            let errs: Vec<String> = report
+                .errors
+                .iter()
+                .map(|d| match &d.node {
+                    Some(n) => format!("[{}] {}: {}", d.code, n, d.message),
+                    None => format!("[{}] {}", d.code, d.message),
+                })
+                .collect();
+            return Err(format!(
+                "post-pack validation failed with {} error(s):\n  {}",
+                errs.len(),
+                errs.join("\n  ")
+            ));
+        }
+        Some(report)
+    } else {
+        None
+    };
+
+    Ok(PackedModel {
+        mdl: mdl_bytes,
+        mdx: mdx_bytes,
+        skin_splits,
+        dangly_fallback_vertices,
+        check_report,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct DraftNode {
+    name: String,
+    parent: Option<usize>,
+    number: u16,
+    animated: bool,
+    flags: u16,
+    position: [f32; 3],
+    orientation: [f32; 4],
+    controllers: Vec<Controller>,
+    light: Option<Light>,
+    mesh: Option<Mesh>,
+}
+
+struct PendingSkin {
+    bone_names: Vec<String>,
+    vertex_slots: Vec<[f32; 4]>,
+    vertex_weights: Vec<[f32; 4]>,
+    gltf_ibms: HashMap<String, Mat4>,
+}
+
+fn compute_gltf_worlds_in_kotor(glb: &GlbDocument, parents: &[Option<usize>]) -> Vec<Mat4> {
+    let n = glb.root.nodes.len();
+    let mut cache: Vec<Option<Mat4>> = vec![None; n];
+    fn world_of(
+        i: usize,
+        glb: &GlbDocument,
+        parents: &[Option<usize>],
+        cache: &mut [Option<Mat4>],
+        depth: usize,
+    ) -> Mat4 {
+        if let Some(m) = cache[i] {
+            return m;
+        }
+        if depth > 128 {
+            return Mat4::IDENTITY;
+        }
+        let (t, r, s) = glb.root.nodes[i].trs();
+        let local_g = Mat4::from_scale_rotation_translation(
+            Vec3::from_array(s),
+            Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize(),
+            Vec3::from_array(t),
+        );
+        let world_g = match parents[i] {
+            Some(p) => world_of(p, glb, parents, cache, depth + 1) * local_g,
+            None => local_g,
+        };
+        cache[i] = Some(world_g);
+        world_g
+    }
+    (0..n)
+        .map(|i| gltf_to_kotor_transform(world_of(i, glb, parents, &mut cache, 0)))
+        .collect()
+}
+
+fn compute_draft_worlds(nodes: &[DraftNode]) -> Vec<Mat4> {
+    let n = nodes.len();
+    let mut cache: Vec<Option<Mat4>> = vec![None; n];
+    fn world_of(i: usize, nodes: &[DraftNode], cache: &mut [Option<Mat4>], depth: usize) -> Mat4 {
+        if let Some(m) = cache[i] {
+            return m;
+        }
+        if depth > 128 {
+            return Mat4::IDENTITY;
+        }
+        let local = kotor_trs_mat4(nodes[i].position, nodes[i].orientation);
+        let world = match nodes[i].parent {
+            Some(p) if p < nodes.len() && p != i => world_of(p, nodes, cache, depth + 1) * local,
+            _ => local,
+        };
+        cache[i] = Some(world);
+        world
+    }
+    (0..n).map(|i| world_of(i, nodes, &mut cache, 0)).collect()
+}
+
+fn build_draft_node_tree(
+    glb: &GlbDocument,
+    sidecar: &Sidecar,
+    reference: Option<&Model>,
+    gltf_parents: &[Option<usize>],
+    gltf_by_name: &HashMap<String, usize>,
+    preserve_skeleton: bool,
+) -> Result<Vec<DraftNode>, String> {
+    let mut draft: Vec<DraftNode> = Vec::new();
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+
+    if preserve_skeleton && let Some(ref_model) = reference {
+        // Identify every reference node used as a skin bone so we never drop a bone node.
+        let ref_flat = ref_model.nodes();
+        let mut ref_bones: HashSet<String> = HashSet::new();
+        for rn in &ref_flat {
+            if let Some(skin) = rn.mesh.as_ref().and_then(|m| m.skin.as_ref()) {
+                for (bi, &slot) in skin.bone_map.iter().enumerate() {
+                    if slot.is_finite()
+                        && (0.0..65535.0).contains(&slot)
+                        && let Some(bn) = ref_flat.get(bi)
+                    {
+                        ref_bones.insert(bn.name.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+
+        // Inherit the entire skeleton, hook, and interior hierarchy verbatim from reference.
+        // Only rendered leaf mesh nodes not present in the replacement GLB are omitted
+        // (they are replaced by the GLB's own mesh nodes below).
+        #[allow(clippy::too_many_arguments)]
+        fn collect_ref_skel(
+            node: &Node,
+            parent_idx: Option<usize>,
+            draft: &mut Vec<DraftNode>,
+            by_name: &mut HashMap<String, usize>,
+            is_root: bool,
+            model_name: &str,
+            ref_bones: &HashSet<String>,
+            glb: &GlbDocument,
+            gltf_by_name: &HashMap<String, usize>,
+        ) {
+            let key = node.name.to_ascii_lowercase();
+            let gltf_has_mesh = gltf_by_name
+                .get(&key)
+                .and_then(|&gi| glb.root.nodes[gi].mesh)
+                .is_some();
+            let is_leaf_rendered_mesh = !is_root
+                && node.children.is_empty()
+                && !ref_bones.contains(&key)
+                && node.mesh.as_ref().is_some_and(|m| m.render);
+            if is_leaf_rendered_mesh && !gltf_has_mesh {
+                return;
+            }
+
+            let idx = draft.len();
+            let name = if is_root {
+                model_name.to_string()
+            } else {
+                node.name.clone()
+            };
+            by_name.entry(name.to_ascii_lowercase()).or_insert(idx);
+            if is_root {
+                by_name.entry(key).or_insert(idx);
+            }
+            // Strip old mesh flags from kept skeleton/interior nodes; GLB meshes will re-attach below.
+            let kept_flags = if node.mesh.is_some() && !gltf_has_mesh {
+                if node.light.is_some() {
+                    FLAG_HEADER | FLAG_LIGHT
+                } else {
+                    FLAG_HEADER
+                }
+            } else {
+                node.flags
+            };
+            draft.push(DraftNode {
+                name,
+                parent: parent_idx,
+                number: node.number,
+                animated: node.animated,
+                flags: kept_flags,
+                position: node.position,
+                orientation: node.orientation,
+                controllers: node.controllers.clone(),
+                light: node.light.clone(),
+                mesh: None,
+            });
+            if node.of_known_type() {
+                for child in &node.children {
+                    collect_ref_skel(
+                        child,
+                        Some(idx),
+                        draft,
+                        by_name,
+                        false,
+                        model_name,
+                        ref_bones,
+                        glb,
+                        gltf_by_name,
+                    );
+                }
+            }
+        }
+        collect_ref_skel(
+            &ref_model.root,
+            None,
+            &mut draft,
+            &mut by_name,
+            true,
+            &sidecar.model.name,
+            &ref_bones,
+            glb,
+            gltf_by_name,
+        );
+
+        // Attach mesh nodes from sidecar and/or glTF under their declared parent (defaulting to root).
+        let mut next_num = draft.iter().map(|n| n.number).max().unwrap_or(0) + 1;
+        let sidecar_node_parents: HashMap<String, Option<String>> = sidecar
+            .nodes
+            .iter()
+            .map(|n| (n.name.to_ascii_lowercase(), n.parent.clone()))
+            .collect();
+
+        for (gi, gnode) in glb.root.nodes.iter().enumerate() {
+            if gnode.mesh.is_none() {
+                continue;
+            }
+            let name = gnode.name.clone().unwrap_or_else(|| format!("mesh_{gi}"));
+            let key = name.to_ascii_lowercase();
+            if by_name.contains_key(&key) {
+                continue;
+            }
+            let parent_idx = sidecar_node_parents
+                .get(&key)
+                .and_then(|p| p.as_ref())
+                .and_then(|pname| by_name.get(&pname.to_ascii_lowercase()).copied())
+                .or_else(|| {
+                    gltf_parents[gi]
+                        .and_then(|gp| glb.root.nodes[gp].name.as_ref())
+                        .and_then(|pname| by_name.get(&pname.to_ascii_lowercase()).copied())
+                })
+                .unwrap_or(0);
+
+            let idx = draft.len();
+            by_name.insert(key, idx);
+            draft.push(DraftNode {
+                name,
+                parent: Some(parent_idx),
+                number: next_num,
+                animated: true,
+                flags: FLAG_HEADER | FLAG_MESH,
+                position: [0.0, 0.0, 0.0],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                light: None,
+                mesh: None,
+            });
+            next_num = next_num.saturating_add(1);
+        }
+        return Ok(draft);
+    }
+
+    if !sidecar.nodes.is_empty() {
+        // First pass: register all sidecar nodes (preserving order & empty hooks).
+        for (i, sn) in sidecar.nodes.iter().enumerate() {
+            let key = sn.name.to_ascii_lowercase();
+            by_name.entry(key.clone()).or_insert(i);
+
+            // If glTF has this node, read its TRS (unless missing/pruned, in which case keep sidecar rest pose!).
+            let (position, orientation) = if let Some(&gi) = gltf_by_name.get(&key) {
+                let (t, r, _) = glb.root.nodes[gi].trs();
+                (gltf_to_kotor_vec3(t), gltf_xyzw_to_kotor_wxyz(r))
+            } else {
+                (sn.position, sn.orientation)
+            };
+
+            let (flags, light, controllers) = match &sn.light {
+                Some(lm) => (
+                    FLAG_HEADER | FLAG_LIGHT,
+                    Some(light_from_meta(lm)),
+                    light_controllers(lm),
+                ),
+                None => (FLAG_HEADER, None, Vec::new()),
+            };
+
+            draft.push(DraftNode {
+                name: sn.name.clone(),
+                parent: None, // resolved in second pass
+                number: sn.number,
+                animated: sn.animated,
+                flags,
+                position,
+                orientation,
+                controllers,
+                light,
+                mesh: None,
+            });
+        }
+        // Resolve parents for sidecar nodes.
+        for (i, sn) in sidecar.nodes.iter().enumerate() {
+            draft[i].parent = sn
+                .parent
+                .as_ref()
+                .and_then(|p| by_name.get(&p.to_ascii_lowercase()).copied())
+                .filter(|&pi| pi != i);
+        }
+
+        // Append any extra glTF nodes (e.g. new meshes authored in Blender) not listed in sidecar.nodes.
+        let mut next_num = draft.iter().map(|n| n.number).max().unwrap_or(0) + 1;
+        for (gi, gnode) in glb.root.nodes.iter().enumerate() {
+            let name = gnode.name.clone().unwrap_or_else(|| format!("node_{gi}"));
+            let key = name.to_ascii_lowercase();
+            if by_name.contains_key(&key) {
+                continue;
+            }
+            let (t, r, _) = gnode.trs();
+            let parent_idx = gltf_parents[gi]
+                .and_then(|gp| glb.root.nodes[gp].name.as_ref())
+                .and_then(|pname| by_name.get(&pname.to_ascii_lowercase()).copied())
+                .unwrap_or(0);
+            let idx = draft.len();
+            by_name.insert(key, idx);
+            draft.push(DraftNode {
+                name,
+                parent: Some(parent_idx),
+                number: next_num,
+                animated: true,
+                flags: FLAG_HEADER,
+                position: gltf_to_kotor_vec3(t),
+                orientation: gltf_xyzw_to_kotor_wxyz(r),
+                controllers: Vec::new(),
+                light: None,
+                mesh: None,
+            });
+            next_num = next_num.saturating_add(1);
+        }
+    } else {
+        // No [[nodes]] in sidecar: build directly from glTF scene hierarchy.
+        if glb.root.nodes.is_empty() {
+            return Err("GLB contains no nodes and sidecar has no [[nodes]]".into());
+        }
+        let scene_roots: Vec<usize> = glb
+            .root
+            .scenes
+            .first()
+            .map(|s| s.nodes.clone())
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| {
+                (0..glb.root.nodes.len())
+                    .filter(|&i| gltf_parents[i].is_none())
+                    .collect()
+            });
+
+        // If glTF has multiple scene roots, wrap them under a model root dummy.
+        let wrap_root = scene_roots.len() != 1
+            || glb.root.nodes[scene_roots[0]]
+                .name
+                .as_deref()
+                .is_none_or(|n| !n.eq_ignore_ascii_case(&sidecar.model.name));
+
+        let root_parent = if wrap_root {
+            draft.push(DraftNode {
+                name: sidecar.model.name.clone(),
+                parent: None,
+                number: 0,
+                animated: true,
+                flags: FLAG_HEADER,
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                light: None,
+                mesh: None,
+            });
+            by_name.insert(sidecar.model.name.to_ascii_lowercase(), 0);
+            Some(0)
+        } else {
+            None
+        };
+
+        fn walk_gltf(
+            gi: usize,
+            parent: Option<usize>,
+            glb: &GlbDocument,
+            draft: &mut Vec<DraftNode>,
+            by_name: &mut HashMap<String, usize>,
+            visited: &mut HashSet<usize>,
+        ) {
+            if !visited.insert(gi) {
+                return;
+            }
+            let gnode = &glb.root.nodes[gi];
+            let name = gnode.name.clone().unwrap_or_else(|| format!("node_{gi}"));
+            let (t, r, _) = gnode.trs();
+            let idx = draft.len();
+            by_name.entry(name.to_ascii_lowercase()).or_insert(idx);
+            draft.push(DraftNode {
+                name,
+                parent,
+                number: idx as u16,
+                animated: true,
+                flags: FLAG_HEADER,
+                position: gltf_to_kotor_vec3(t),
+                orientation: gltf_xyzw_to_kotor_wxyz(r),
+                controllers: Vec::new(),
+                light: None,
+                mesh: None,
+            });
+            for &child in &gnode.children {
+                walk_gltf(child, Some(idx), glb, draft, by_name, visited);
+            }
+        }
+        let mut visited = HashSet::new();
+        for r in scene_roots {
+            walk_gltf(r, root_parent, glb, &mut draft, &mut by_name, &mut visited);
+        }
+    }
+
+    if draft.is_empty() {
+        return Err("no nodes to compile".into());
+    }
+    Ok(draft)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_gltf_mesh(
+    glb: &GlbDocument,
+    gltf_node_idx: usize,
+    gltf_mesh_idx: usize,
+    local_fixup: Mat4,
+    kind: MeshKind,
+    meta: Option<&MeshMeta>,
+    name_to_draft: &HashMap<String, usize>,
+    fallback_bone_draft_idx: usize,
+) -> Result<(PreparedMesh, HashMap<String, Mat4>, usize), String> {
+    let gmesh = glb
+        .root
+        .meshes
+        .get(gltf_mesh_idx)
+        .ok_or_else(|| format!("glTF mesh index {gltf_mesh_idx} out of range"))?;
+
+    // Resolve glTF skin joint -> draft node index and optional IBM.
+    let mut joint_to_draft: Vec<u16> = Vec::new();
+    let mut ibms_by_bone_name: HashMap<String, Mat4> = HashMap::new();
+    if let Some(skin_idx) = glb.root.nodes[gltf_node_idx].skin
+        && let Some(gskin) = glb.root.skins.get(skin_idx)
+    {
+        let raw_ibms = match gskin.inverse_bind_matrices {
+            Some(acc) => Some(glb.read_mat4(acc)?),
+            None => None,
+        };
+        let fixup_inv = local_fixup.inverse();
+        for (ji, &joint_gltf_node) in gskin.joints.iter().enumerate() {
+            let joint_name = glb
+                .root
+                .nodes
+                .get(joint_gltf_node)
+                .and_then(|n| n.name.as_deref())
+                .unwrap_or("");
+            let draft_idx = name_to_draft
+                .get(&joint_name.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(fallback_bone_draft_idx);
+            joint_to_draft.push(draft_idx as u16);
+
+            if let Some(ibms) = &raw_ibms
+                && let Some(&ibm_g) = ibms.get(ji)
+            {
+                let ibm_k = gltf_to_kotor_transform(ibm_g) * fixup_inv;
+                ibms_by_bone_name.insert(joint_name.to_ascii_lowercase(), ibm_k);
+            }
+        }
+    }
+
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uv1: Vec<[f32; 2]> = Vec::new();
+    let mut uv2: Vec<[f32; 2]> = Vec::new();
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut skin_node_indices: Vec<[u16; 4]> = Vec::new();
+    let mut skin_weights: Vec<[f32; 4]> = Vec::new();
+    let mut dangly_constraints: Vec<f32> = Vec::new();
+    let mut missing_dangly_count = 0usize;
+
+    let normal_mat = local_fixup.inverse().transpose();
+    let has_any_uv2 = gmesh
+        .primitives
+        .iter()
+        .any(|p| p.attributes.contains_key("TEXCOORD_1"));
+
+    for prim in &gmesh.primitives {
+        if prim.mode.unwrap_or(4) != 4 {
+            continue;
+        }
+        let Some(&pos_acc) = prim.attributes.get("POSITION") else {
+            continue;
+        };
+        let raw_pos = glb.read_vec3(pos_acc)?;
+        let vcount = raw_pos.len();
+        let base_v = positions.len() as u32;
+
+        let raw_norm = match prim.attributes.get("NORMAL") {
+            Some(&acc) => Some(glb.read_vec3(acc)?),
+            None => None,
+        };
+        let raw_uv1 = match prim.attributes.get("TEXCOORD_0") {
+            Some(&acc) => Some(glb.read_vec2(acc)?),
+            None => None,
+        };
+        let raw_uv2 = match prim.attributes.get("TEXCOORD_1") {
+            Some(&acc) => Some(glb.read_vec2(acc)?),
+            None => None,
+        };
+        let raw_joints = match prim.attributes.get("JOINTS_0") {
+            Some(&acc) => Some(glb.read_joints_u16(acc)?),
+            None => None,
+        };
+        let raw_weights = match prim.attributes.get("WEIGHTS_0") {
+            Some(&acc) => Some(glb.read_vec4(acc)?),
+            None => None,
+        };
+        let raw_kotor_c = match prim.attributes.get("_KOTOR_CONSTRAINT") {
+            Some(&acc) => Some(glb.read_f32_scalar(acc)?),
+            None => None,
+        };
+        let raw_color = match prim.attributes.get("COLOR_0") {
+            Some(&acc) => Some(glb.read_vec4(acc)?),
+            None => None,
+        };
+
+        for i in 0..vcount {
+            let pk = Vec3::from_array(gltf_to_kotor_vec3(raw_pos[i]));
+            positions.push(local_fixup.transform_point3(pk).to_array());
+
+            if let Some(norms) = &raw_norm {
+                let nk = Vec3::from_array(gltf_to_kotor_vec3(norms[i]));
+                let tn = normal_mat.transform_vector3(nk).normalize_or_zero();
+                normals.push(if tn.length_squared() > 1e-8 {
+                    tn.to_array()
+                } else {
+                    [0.0, 0.0, 1.0]
+                });
+            }
+
+            let u1 = raw_uv1
+                .as_ref()
+                .and_then(|u| u.get(i).copied())
+                .map(gltf_to_kotor_uv)
+                .unwrap_or([0.0, 0.0]);
+            uv1.push(u1);
+
+            if has_any_uv2 {
+                let u2 = raw_uv2
+                    .as_ref()
+                    .and_then(|u| u.get(i).copied())
+                    .map(gltf_to_kotor_uv)
+                    .unwrap_or([0.0, 0.0]);
+                uv2.push(u2);
+            }
+
+            if kind == MeshKind::Skin {
+                let mut j_out = [fallback_bone_draft_idx as u16; 4];
+                let mut w_out = [0.0f32; 4];
+                if let (Some(js), Some(ws)) = (&raw_joints, &raw_weights) {
+                    let mut sum = 0.0f32;
+                    for k in 0..4 {
+                        let w = ws[i][k];
+                        if w.is_finite() && w > 0.0 {
+                            let mapped = joint_to_draft
+                                .get(usize::from(js[i][k]))
+                                .copied()
+                                .unwrap_or(fallback_bone_draft_idx as u16);
+                            j_out[k] = mapped;
+                            w_out[k] = w;
+                            sum += w;
+                        }
+                    }
+                    if sum > 0.0 {
+                        for w in &mut w_out {
+                            *w /= sum;
+                        }
+                    } else {
+                        w_out[0] = 1.0;
+                    }
+                } else {
+                    w_out[0] = 1.0;
+                }
+                skin_node_indices.push(j_out);
+                skin_weights.push(w_out);
+            }
+
+            if kind == MeshKind::Dangly {
+                let has_curved_rim = meta
+                    .and_then(|m| m.dangly.as_ref())
+                    .and_then(|d| d.curved_rim.as_ref())
+                    .is_some();
+                if let Some(kc) = raw_kotor_c.as_ref().and_then(|v| v.get(i).copied()) {
+                    let v = if kc.is_finite() {
+                        (kc.clamp(0.0, 1.0) * 255.0).clamp(0.0, 255.0)
+                    } else {
+                        0.0
+                    };
+                    dangly_constraints.push(v);
+                } else if let Some(col) = raw_color.as_ref().and_then(|v| v.get(i).copied()) {
+                    let v = if col[0].is_finite() {
+                        (col[0].clamp(0.0, 1.0) * 255.0).clamp(0.0, 255.0)
+                    } else {
+                        0.0
+                    };
+                    dangly_constraints.push(v);
+                } else {
+                    if !has_curved_rim {
+                        missing_dangly_count += 1;
+                    }
+                    dangly_constraints.push(0.0);
+                }
+            }
+        }
+
+        let prim_indices: Vec<u32> = match prim.indices {
+            Some(idx_acc) => glb.read_indices(idx_acc)?,
+            None => (0..vcount as u32).collect(),
+        };
+        for tri in prim_indices.as_chunks::<3>().0 {
+            triangles.push([base_v + tri[0], base_v + tri[1], base_v + tri[2]]);
+        }
+    }
+
+    if normals.len() != positions.len() {
+        normals = compute_vertex_normals(&positions, &triangles);
+    }
+
+    Ok((
+        PreparedMesh {
+            positions,
+            normals,
+            uv1,
+            uv2,
+            triangles,
+            skin_node_indices,
+            skin_weights,
+            dangly_constraints,
+        },
+        ibms_by_bone_name,
+        missing_dangly_count,
+    ))
+}
+
+fn build_mdl_mesh(
+    prepared: &PreparedMesh,
+    meta: Option<&MeshMeta>,
+    diffuse_tex: &str,
+    lightmap_tex: &str,
+    dangly: Option<Dangly>,
+) -> Mesh {
+    let faces: Vec<Face> = prepared
+        .triangles
+        .iter()
+        .map(|&[a, b, c]| Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices: [a as u16, b as u16, c as u16],
+        })
+        .collect();
+    let indices: Vec<u16> = faces.iter().flat_map(|f| f.vertices).collect();
+
+    Mesh {
+        bounds: [0.0; 6],
+        textures: [
+            diffuse_tex.to_string(),
+            lightmap_tex.to_string(),
+            String::new(),
+            String::new(),
+        ],
+        diffuse: meta.map_or([0.8, 0.8, 0.8], |m| m.diffuse),
+        ambient: meta.map_or([0.2, 0.2, 0.2], |m| m.ambient),
+        transparency_hint: meta.map_or(0, |m| m.transparency_hint),
+        render: meta.is_none_or(|m| m.render),
+        shadow: meta.is_none_or(|m| m.shadow),
+        lightmapped: meta.map_or(!lightmap_tex.is_empty(), |m| m.lightmapped),
+        background: meta.is_some_and(|m| m.background),
+        beaming: meta.is_some_and(|m| m.beaming),
+        rotate_texture: meta.is_some_and(|m| m.rotate_texture),
+        animate_uv: None,
+        positions: prepared.positions.clone(),
+        normals: prepared.normals.clone(),
+        uv1: prepared.uv1.clone(),
+        uv2: prepared.uv2.clone(),
+        faces,
+        indices,
+        skin: None,
+        dangly,
+        aabb: None,
+        saber: false,
+    }
+}
+
+fn apply_mesh_controllers(controllers: &mut Vec<Controller>, meta: Option<&MeshMeta>) {
+    let Some(meta) = meta else {
+        return;
+    };
+    if (meta.alpha - 1.0).abs() > 1e-5 && !controllers.iter().any(|c| c.kind == CONTROLLER_ALPHA) {
+        controllers.push(Controller {
+            kind: CONTROLLER_ALPHA,
+            columns: 1,
+            bezier: false,
+            times: vec![0.0],
+            values: vec![meta.alpha],
+        });
+    }
+    if meta.self_illum.iter().any(|v| v.abs() > 1e-5)
+        && !controllers.iter().any(|c| c.kind == CONTROLLER_SELF_ILLUM)
+    {
+        controllers.push(Controller {
+            kind: CONTROLLER_SELF_ILLUM,
+            columns: 3,
+            bezier: false,
+            times: vec![0.0],
+            values: meta.self_illum.to_vec(),
+        });
+    }
+}
+
+fn light_from_meta(lm: &LightMeta) -> Light {
+    Light {
+        flare_radius: lm.flare_radius,
+        priority: lm.priority,
+        ambient_only: lm.ambient_only,
+        dynamic_type: lm.dynamic_type,
+        affect_dynamic: lm.affect_dynamic,
+        shadow: lm.shadow,
+        flare: lm.flare,
+        fading: lm.fading,
+    }
+}
+
+fn light_controllers(lm: &LightMeta) -> Vec<Controller> {
+    vec![
+        Controller {
+            kind: CONTROLLER_LIGHT_COLOR,
+            columns: 3,
+            bezier: false,
+            times: vec![0.0],
+            values: lm.color.to_vec(),
+        },
+        Controller {
+            kind: CONTROLLER_LIGHT_RADIUS,
+            columns: 1,
+            bezier: false,
+            times: vec![0.0],
+            values: vec![lm.radius],
+        },
+        Controller {
+            kind: CONTROLLER_LIGHT_MULTIPLIER,
+            columns: 1,
+            bezier: false,
+            times: vec![0.0],
+            values: vec![lm.multiplier],
+        },
+    ]
+}
+
+fn materialize_tree(draft: &[DraftNode]) -> Result<Node, String> {
+    let mut children_by_parent: Vec<Vec<usize>> = vec![Vec::new(); draft.len()];
+    let mut root_idx: Option<usize> = None;
+    for (i, d) in draft.iter().enumerate() {
+        match d.parent {
+            Some(p) if p < draft.len() && p != i => children_by_parent[p].push(i),
+            _ => {
+                if let Some(root) = root_idx {
+                    children_by_parent[root].push(i);
+                } else {
+                    root_idx = Some(i);
+                }
+            }
+        }
+    }
+    let root_idx = root_idx.ok_or("no root node found")?;
+    fn build(i: usize, draft: &[DraftNode], kids: &[Vec<usize>]) -> Node {
+        let d = &draft[i];
+        let children = kids[i].iter().map(|&c| build(c, draft, kids)).collect();
+        Node {
+            flags: d.flags,
+            number: d.number,
+            name: d.name.clone(),
+            position: d.position,
+            orientation: d.orientation,
+            controllers: d.controllers.clone(),
+            light: d.light.clone(),
+            reference: None,
+            emitter: None,
+            mesh: d.mesh.clone(),
+            children,
+            animated: d.animated,
+        }
+    }
+    Ok(build(root_idx, draft, &children_by_parent))
+}
+
+fn finalize_skins(root: &mut Node, pending: &HashMap<String, PendingSkin>) {
+    if pending.is_empty() {
+        return;
+    }
+    // Collect final depth-first node names and KOTOR world matrices.
+    let mut node_names: Vec<String> = Vec::new();
+    let mut node_worlds: Vec<Mat4> = Vec::new();
+    fn collect_worlds(
+        node: &Node,
+        parent_world: Mat4,
+        names: &mut Vec<String>,
+        worlds: &mut Vec<Mat4>,
+    ) {
+        let world = parent_world * kotor_trs_mat4(node.position, node.orientation);
+        names.push(node.name.to_ascii_lowercase());
+        worlds.push(world);
+        if node.of_known_type() {
+            for child in &node.children {
+                collect_worlds(child, world, names, worlds);
+            }
+        }
+    }
+    collect_worlds(root, Mat4::IDENTITY, &mut node_names, &mut node_worlds);
+    let total_nodes = node_names.len();
+    let name_to_idx: HashMap<&str, usize> = node_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+
+    fn assign_skins(
+        node: &mut Node,
+        cursor: &mut usize,
+        node_names: &[String],
+        node_worlds: &[Mat4],
+        name_to_idx: &HashMap<&str, usize>,
+        pending: &HashMap<String, PendingSkin>,
+        total_nodes: usize,
+    ) {
+        let my_idx = *cursor;
+        *cursor += 1;
+        let my_world = node_worlds[my_idx];
+        let key = node.name.to_ascii_lowercase();
+        if let Some(ps) = pending.get(&key)
+            && let Some(mesh) = node.mesh.as_mut()
+        {
+            let mut bone_map = vec![-1.0f32; total_nodes];
+            for (slot, bname) in ps.bone_names.iter().enumerate() {
+                if let Some(&bidx) = name_to_idx.get(bname.to_ascii_lowercase().as_str()) {
+                    bone_map[bidx] = slot as f32;
+                }
+            }
+            let mut q_bones = Vec::with_capacity(total_nodes);
+            let mut t_bones = Vec::with_capacity(total_nodes);
+            for i in 0..total_nodes {
+                let ibm = ps
+                    .gltf_ibms
+                    .get(&node_names[i])
+                    .copied()
+                    .unwrap_or_else(|| node_worlds[i].inverse() * my_world);
+                let (_, q, t) = ibm.to_scale_rotation_translation();
+                let q = q.normalize();
+                q_bones.push([q.w, q.x, q.y, q.z]);
+                t_bones.push(t.to_array());
+            }
+            mesh.skin = Some(Skin {
+                bone_map,
+                q_bones,
+                t_bones,
+                weights: ps.vertex_weights.clone(),
+                bones: ps.vertex_slots.clone(),
+            });
+        }
+        if node.of_known_type() {
+            for child in &mut node.children {
+                assign_skins(
+                    child,
+                    cursor,
+                    node_names,
+                    node_worlds,
+                    name_to_idx,
+                    pending,
+                    total_nodes,
+                );
+            }
+        }
+    }
+
+    let mut cursor = 0;
+    assign_skins(
+        root,
+        &mut cursor,
+        &node_names,
+        &node_worlds,
+        &name_to_idx,
+        pending,
+        total_nodes,
+    );
+}
+
+fn build_animations(
+    glb: &GlbDocument,
+    sidecar: &Sidecar,
+    reference: Option<&Model>,
+    model_root: &Node,
+    preserve_skeleton: bool,
+) -> Result<Vec<Animation>, String> {
+    if preserve_skeleton
+        && let Some(ref_model) = reference
+        && !ref_model.animations.is_empty()
+    {
+        return Ok(ref_model.animations.clone());
+    }
+    if glb.root.animations.is_empty() {
+        if let Some(ref_model) = reference
+            && !ref_model.animations.is_empty()
+        {
+            return Ok(ref_model.animations.clone());
+        }
+        return Ok(Vec::new());
+    }
+
+    // Build rest-position lookup for model nodes so glTF absolute translations convert
+    // back to KOTOR relative position offsets `(pos - rest_pos) / anim_scale`.
+    let mut rest_by_name: HashMap<String, (u16, [f32; 3])> = HashMap::new();
+    fn gather_rest(node: &Node, out: &mut HashMap<String, (u16, [f32; 3])>) {
+        out.entry(node.name.to_ascii_lowercase())
+            .or_insert((node.number, node.position));
+        if node.of_known_type() {
+            for c in &node.children {
+                gather_rest(c, out);
+            }
+        }
+    }
+    gather_rest(model_root, &mut rest_by_name);
+
+    let anim_scale = if sidecar.model.anim_scale.abs() > 1e-6 {
+        sidecar.model.anim_scale
+    } else {
+        1.0
+    };
+    let meta_by_name: HashMap<String, &crate::sidecar::AnimMeta> = sidecar
+        .animations
+        .iter()
+        .map(|a| (a.name.to_ascii_lowercase(), a))
+        .collect();
+
+    let mut out = Vec::with_capacity(glb.root.animations.len());
+    for (ai, ganim) in glb.root.animations.iter().enumerate() {
+        let anim_name = ganim.name.clone().unwrap_or_else(|| format!("anim_{ai}"));
+        let meta = meta_by_name.get(&anim_name.to_ascii_lowercase()).copied();
+
+        let mut max_time = 0.0f32;
+        let mut tracks: BTreeMap<String, Vec<Controller>> = BTreeMap::new();
+        for ch in &ganim.channels {
+            let Some(target_node_idx) = ch.target.node else {
+                continue;
+            };
+            let Some(target_name) = glb
+                .root
+                .nodes
+                .get(target_node_idx)
+                .and_then(|n| n.name.as_deref())
+            else {
+                continue;
+            };
+            let Some(sampler) = ganim.samplers.get(ch.sampler) else {
+                continue;
+            };
+            let times = glb.read_f32_scalar(sampler.input)?;
+            for &t in &times {
+                if t.is_finite() {
+                    max_time = max_time.max(t);
+                }
+            }
+            let key = target_name.to_ascii_lowercase();
+            let rest_pos = rest_by_name.get(&key).map_or([0.0; 3], |(_, p)| *p);
+
+            match ch.target.path.as_str() {
+                "translation" => {
+                    let vals = glb.read_vec3(sampler.output)?;
+                    if vals.len() == times.len() {
+                        let mut flat = Vec::with_capacity(vals.len() * 3);
+                        for v in vals {
+                            let k = gltf_to_kotor_vec3(v);
+                            flat.push((k[0] - rest_pos[0]) / anim_scale);
+                            flat.push((k[1] - rest_pos[1]) / anim_scale);
+                            flat.push((k[2] - rest_pos[2]) / anim_scale);
+                        }
+                        tracks
+                            .entry(target_name.to_string())
+                            .or_default()
+                            .push(Controller {
+                                kind: CONTROLLER_POSITION,
+                                columns: 3,
+                                bezier: false,
+                                times,
+                                values: flat,
+                            });
+                    }
+                }
+                "rotation" => {
+                    let vals = glb.read_vec4(sampler.output)?;
+                    if vals.len() == times.len() {
+                        let mut flat = Vec::with_capacity(vals.len() * 4);
+                        for q in vals {
+                            let kq = gltf_xyzw_to_kotor_xyzw(q);
+                            flat.extend_from_slice(&kq);
+                        }
+                        tracks
+                            .entry(target_name.to_string())
+                            .or_default()
+                            .push(Controller {
+                                kind: CONTROLLER_ORIENTATION,
+                                columns: 4,
+                                bezier: false,
+                                times,
+                                values: flat,
+                            });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let anim_children: Vec<Node> = tracks
+            .into_iter()
+            .filter(|(n, _)| !n.eq_ignore_ascii_case(&sidecar.model.name))
+            .map(|(n, controllers)| {
+                let number = rest_by_name
+                    .get(&n.to_ascii_lowercase())
+                    .map_or(0, |(num, _)| *num);
+                Node {
+                    flags: FLAG_HEADER,
+                    number,
+                    name: n,
+                    position: [0.0; 3],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    controllers,
+                    light: None,
+                    reference: None,
+                    emitter: None,
+                    mesh: None,
+                    children: Vec::new(),
+                    animated: false,
+                }
+            })
+            .collect();
+
+        let anim_root = Node {
+            flags: FLAG_HEADER,
+            number: 0,
+            name: sidecar.model.name.clone(),
+            position: [0.0; 3],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            controllers: Vec::new(),
+            light: None,
+            reference: None,
+            emitter: None,
+            mesh: None,
+            children: anim_children,
+            animated: false,
+        };
+
+        out.push(Animation {
+            name: anim_name,
+            length: meta.map_or(max_time, |m| m.length),
+            transition: meta.map_or(0.25, |m| m.transition),
+            root_name: meta
+                .map(|m| m.root_name.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| sidecar.model.name.clone()),
+            events: meta.map_or_else(Vec::new, |m| m.events.clone()),
+            root: anim_root,
+        });
+    }
+
+    Ok(out)
+}
