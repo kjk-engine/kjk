@@ -85,7 +85,9 @@ impl Role {
 }
 
 /// Whether a mesh whose texture has `role` in the water files is drawn as an
-/// opaque sea. Without a role, `by_signals` (kjk's own rule) decides.
+/// opaque sea. Without a role, `by_signals` decides: in an area with water
+/// data, the TXI's water fields alone (`surface::is_opaque_water_by_fields`),
+/// and without water data, kjk main's own rule (`surface::is_opaque_water`).
 pub fn is_opaque_sea(role: Option<Role>, by_signals: bool) -> bool {
     match role {
         Some(Role::Sea) => true,
@@ -95,7 +97,9 @@ pub fn is_opaque_sea(role: Option<Role>, by_signals: bool) -> bool {
 }
 
 /// Whether a mesh whose texture has `role` in the water files is drawn as a
-/// shore strip. Without a role, `by_signals` (kjk's own rule) decides.
+/// shore strip. Without a role, `by_signals` decides: in an area with water
+/// data nothing but the map makes a shore, and without water data kjk
+/// main's own rule (`surface::is_shore_water`) decides.
 pub fn is_shore(role: Option<Role>, by_signals: bool) -> bool {
     match role {
         Some(Role::Shore) => true,

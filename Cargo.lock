@@ -5005,6 +5005,7 @@ dependencies = [
  "sha2",
  "sim",
  "store",
+ "toml",
  "ui",
  "ui_probes",
  "vfs",

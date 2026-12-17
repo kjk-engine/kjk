@@ -213,7 +213,8 @@ fn tick(
     mut frame: ResMut<render::WavesFrame>,
     mut live: ResMut<kjk_game::water_field::WaterLive>,
 ) {
-    frame.clock = time.elapsed_secs_wrapped();
+    frame.clock =
+        kjk_game::render_options::shader_clock().unwrap_or_else(|| time.elapsed_secs_wrapped());
     let field = scene
         .as_ref()
         .is_some_and(|scene| scene.0.builds.get::<WaterField>().is_some());

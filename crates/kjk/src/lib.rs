@@ -214,6 +214,7 @@ probes!(
     traps_verbs,
     ute_encounter_probes,
     verbs,
+    water_inventory,
     worked_verbs,
     workbench_probes,
     xp_verbs,
