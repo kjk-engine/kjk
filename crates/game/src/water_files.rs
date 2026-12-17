@@ -307,9 +307,6 @@ impl Default for Wet {
 pub struct Sea {
     /// The wind's speed 10 m above the water, in metres a second.
     pub wind_speed: f32,
-    /// The direction the wind blows toward, in degrees counterclockwise
-    /// from the game's +X axis.
-    pub wind_dir: f32,
     /// How far the wind has blown over open water, in kilometres.
     pub fetch_km: f32,
     /// How much the wind waves keep to the wind's direction, from 1 (a wide
@@ -344,7 +341,6 @@ impl Default for Sea {
     fn default() -> Sea {
         Sea {
             wind_speed: 6.0,
-            wind_dir: 0.0,
             fetch_km: 40.0,
             spread: 6.0,
             swell_height: 0.6,

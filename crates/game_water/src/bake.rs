@@ -98,6 +98,9 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         }
     }
     let mut floor_textures: Vec<String> = Vec::new();
+    // The ways the water's original textures scroll, which give the sea's
+    // direction where the files give none.
+    let mut scrolls: Vec<Vec2> = Vec::new();
     for placed in &scene.models {
         let frame = kjk_game::scene::placement(placed);
         for mesh in &placed.ir.meshes {
@@ -126,6 +129,18 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
                 }
                 _ => None,
             };
+            if let (Kind::Water(..), Some(scroll)) = (kind, mesh.uv_scroll)
+                && let Some(way) = scroll_way(mesh, node, to_bevy, scroll)
+            {
+                if let Some(way) = way.try_normalize() {
+                    scrolls.push(way);
+                }
+                bevy::log::debug!(
+                    "water field: {name} scrolls its pattern toward game angle {:.0} degrees, {:.3} m per unit of scroll",
+                    (-way.y).atan2(way.x).to_degrees(),
+                    way.length()
+                );
+            }
             for tri in mesh.indices.as_chunks::<3>().0 {
                 let get = |i: u32| mesh.positions.get(i as usize).copied();
                 let (Some(a), Some(b), Some(c)) = (get(tri[0]), get(tri[1]), get(tri[2])) else {
@@ -225,7 +240,13 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         });
     let shore = &files.shore;
     let sea = &files.sea;
-    let swell_dir = swell_direction(files);
+    // The sea's one direction, which its swell, its wind waves and its surf
+    // all take: the files' swell_dir, else the way the original's water
+    // scrolls, else the way the sea floor rises toward the shore.
+    let swell_dir = swell_direction(files).or_else(|| {
+        let sum: Vec2 = scrolls.iter().copied().sum();
+        sum.try_normalize()
+    });
     let grid = |min: Vec2, span: f32, n: usize| Grid {
         min,
         cell: span / n as f32,
@@ -294,15 +315,9 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         ),
         ..WaterParams::default()
     };
-    let wind_dir = sea.wind_dir.to_radians();
-    // The game's angle is about its z axis, from +x toward +y. Bevy's z is
-    // the game's -y.
-    params.wind = Vec4::new(
-        sea.wind_speed,
-        wind_dir.cos(),
-        -wind_dir.sin(),
-        sea.whitecaps,
-    );
+    // The sea has one direction, the swell's, and the wind waves blow that
+    // way too.
+    params.wind = Vec4::new(sea.wind_speed, swell_dir.x, swell_dir.y, sea.whitecaps);
     params.swell = Vec4::new(sea.swell_height, sea.swell_period, swell_dir.x, swell_dir.y);
     let tiles = crate::waves::TILES_M;
     params.tiles = Vec4::new(tiles[0], tiles[1], tiles[2], sea.wave_scale);
@@ -362,6 +377,44 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         params,
         spray,
     })
+}
+
+/// The way, in Bevy's xz, that a scrolling texture's pattern moves across
+/// a mesh's first triangle with any area, per unit of scroll: the material
+/// adds the scroll to the UVs, so the pattern moves against it.
+fn scroll_way(
+    mesh: &asset_odyssey::model::MeshIr,
+    node: Mat4,
+    to_bevy: bevy::math::Quat,
+    scroll: [f32; 2],
+) -> Option<Vec2> {
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let p = |i: u32| {
+            let v = to_bevy * node.transform_point3(Vec3::from_array(*mesh.positions.get(i as usize)?));
+            Some(Vec2::new(v.x, v.z))
+        };
+        let uv = |i: u32| Some(Vec2::from_array(*mesh.uv1.get(i as usize)?));
+        let (Some(a), Some(b), Some(c)) = (p(tri[0]), p(tri[1]), p(tri[2])) else {
+            continue;
+        };
+        let (Some(ua), Some(ub), Some(uc)) = (uv(tri[0]), uv(tri[1]), uv(tri[2])) else {
+            continue;
+        };
+        // The UVs as a function of xz: uv = ua + m (xz - a).
+        let (e1, e2) = (b - a, c - a);
+        let (f1, f2) = (ub - ua, uc - ua);
+        let det = e1.x * e2.y - e1.y * e2.x;
+        if det.abs() < 1e-6 {
+            continue;
+        }
+        let inv = bevy::math::Mat2::from_cols(e1, e2).inverse();
+        let m = bevy::math::Mat2::from_cols(f1, f2) * inv;
+        if m.determinant().abs() < 1e-9 {
+            continue;
+        }
+        return Some(m.inverse() * -Vec2::from_array(scroll));
+    }
+    None
 }
 
 fn role_number(role: Role) -> f32 {

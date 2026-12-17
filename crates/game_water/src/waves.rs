@@ -91,9 +91,13 @@ impl Rng {
 /// The starting spectrum of `sea`.
 pub fn spectrum(sea: &Sea) -> Arc<Spectrum> {
     let n = WAVE_SIZE as usize;
-    let wind_angle = sea.wind_dir.to_radians();
-    // The game's angle about its z axis, in Bevy's xz (z is the game's -y).
-    let wind = Vec2::new(wind_angle.cos(), -wind_angle.sin());
+    // The waves run along the field's +x. The shader turns them to the
+    // sea's one direction, the swell's (`WaterParams::wind`), so the wind
+    // waves, the swell and the surf all run the same way. The wave pass
+    // moves each wave against its wave number (its phase is k x + w t), so
+    // the spectrum's wind points along -x. Measured on Manaan, a wind along
+    // +x had sent the waves the other way.
+    let wind = Vec2::NEG_X;
     let fetch = sea.fetch_km.max(0.1) * 1000.0;
     let depth = sea.depth_m.max(0.5);
     let s = sea.spread.max(0.5);

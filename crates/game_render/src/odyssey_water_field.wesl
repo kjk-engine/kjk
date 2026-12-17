@@ -167,11 +167,24 @@ struct WaveSample {
 }
 
 // One band of the live waves at `xz`, `d_xz` the change of `xz` across a
-// pixel (x and y), so the band is filtered as the screen sees it.
+// pixel (x and y), so the band is filtered as the screen sees it. The
+// waves are made with their wind along +x and are turned here to the sea's
+// one direction (`water_params.wind.yz`, the swell's), so `xz` and the
+// changes come in already turned (`wave_frame`).
 fn wave_band(xz: vec2<f32>, d_x: vec2<f32>, d_y: vec2<f32>, band: u32) -> vec4<f32> {
     let tile = water_params.tiles[band];
     let uv = xz / tile;
     return textureSampleGrad(water_waves_texture, water_spectrum_sampler, uv, i32(band), d_x / tile, d_y / tile);
+}
+
+// The sea's one direction in xz, the way its swell and its wind waves run,
+// and the way across it.
+fn wave_frame() -> mat2x2<f32> {
+    let w = water_params.wind.yz;
+    let along = select(vec2<f32>(1.0, 0.0), normalize(w), dot(w, w) > 1e-6);
+    let across = vec2<f32>(-along.y, along.x);
+    // Its rows turn a world xz into the waves' own frame.
+    return transpose(mat2x2<f32>(along, across));
 }
 
 // The live wave field at `xz`, damped where the water is `depth` metres deep
@@ -183,13 +196,17 @@ fn water_waves(xz: vec2<f32>, d_x: vec2<f32>, d_y: vec2<f32>, depth: f32) -> Wav
     var squeeze = 0.0;
     var lost = 0.0;
     let footprint = max(length(d_x), length(d_y));
+    let frame = wave_frame();
+    let q = frame * xz;
+    let q_x = frame * d_x;
+    let q_y = frame * d_y;
     for (var band = 0u; band < 3u; band = band + 1u) {
         let tile = water_params.tiles[band];
         // A band's waves are about a sixth of its tile long, and feel the
         // floor from half their length.
         let wave_m = tile / 6.0;
         let felt = smoothstep(0.02 * wave_m, 0.5 * wave_m, max(depth, 0.0));
-        let s = wave_band(xz, d_x, d_y, band);
+        let s = wave_band(q, q_x, q_y, band);
         slope = slope + s.xy * (scale * felt);
         height = height + s.z * (scale * felt);
         squeeze = max(squeeze, s.w * felt);
@@ -198,7 +215,8 @@ fn water_waves(xz: vec2<f32>, d_x: vec2<f32>, d_y: vec2<f32>, depth: f32) -> Wav
         let texels = footprint / tile * 256.0;
         lost = lost + clamp(log2(max(texels, 1.0)) / 8.0, 0.0, 1.0) * (0.12 / f32(band + 1u)) * felt;
     }
-    return WaveSample(slope, height, squeeze, lost);
+    // The slopes back from the waves' frame to the world's.
+    return WaveSample(transpose(frame) * slope, height, squeeze, lost);
 }
 
 // The water system's clock, which the wave passes share.
