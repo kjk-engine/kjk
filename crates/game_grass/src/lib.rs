@@ -93,7 +93,8 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor,
-    BlendOperation, BlendState, BufferBindingType, ColorWrites, PipelineCache, PreparedBindGroup,
+    BlendOperation, BlendState, BufferBindingType, ColorWrites, CompareFunction, PipelineCache,
+    PreparedBindGroup,
     RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError,
     UnpreparedBindingResource,
 };
@@ -780,6 +781,25 @@ impl Material for GrassMaterial {
             let entry = if hidden { "hidden" } else { "vertex" };
             descriptor.vertex.entry_point = Some(entry.into());
         }
+        // On the Ultra path the flora's prepass has already chosen every
+        // plant pixel: the alpha test and the fade's dither, and its depth.
+        // So a view with a depth prepass draws the flora's main pass on that
+        // depth (`Equal`), with no alpha test and no discard
+        // (`GRASS_DEPTH_EQUAL`). The GPU then shades only the pixels the
+        // prepass kept, and Apple's hidden-surface removal works in that
+        // pass. Both passes work out the position with the same math, and
+        // it is `@invariant`, so the two depths are the same to the bit.
+        let depth_equal = shaped
+            && !prepass
+            && !hidden
+            && key.bind_group_data.contact
+            && key
+                .mesh_key
+                .contains(bevy::pbr::MeshPipelineKey::DEPTH_PREPASS)
+            && kjk_game::render_options::overdraw_debug() == 0;
+        if depth_equal && let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.push("GRASS_DEPTH_EQUAL".into());
+        }
         if let Some(fragment) = descriptor.fragment.as_mut()
             && !prepass
         {
@@ -828,8 +848,11 @@ impl Material for GrassMaterial {
             depth.depth_write_enabled = Some(if prepass {
                 key.bind_group_data.contact
             } else {
-                !hidden
+                !hidden && !depth_equal
             });
+            if depth_equal {
+                depth.depth_compare = Some(CompareFunction::Equal);
+            }
         }
         Ok(())
     }

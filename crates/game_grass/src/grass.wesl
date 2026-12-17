@@ -1759,11 +1759,16 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // The view's mip bias, as on the scene's surfaces (`odyssey.wesl`); the
     // lightmap takes none.
     let texel = art_at(in.uv);
-@if(GRASS_CONTACT) {
+    // With `GRASS_DEPTH_EQUAL` the prepass has chosen this pixel (`kept`),
+    // and the depth test of `Equal` lets through only the pixels it kept
+    // (`GrassMaterial::specialize`). There is no discard, so the GPU's
+    // hidden-surface removal works.
+@if(!GRASS_DEPTH_EQUAL && GRASS_CONTACT) {
     if !kept(texel.a, in.fade, change_in(in), in.position.xy) {
         discard;
     }
-} @else {
+}
+@if(!GRASS_DEPTH_EQUAL && !GRASS_CONTACT) {
     if texel.a <= ALPHA_TEST {
         discard;
     }
