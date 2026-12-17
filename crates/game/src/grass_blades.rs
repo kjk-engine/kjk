@@ -320,7 +320,9 @@ fn index_holds(templates: &[Vec<ShapeVertex>], lengths: &[usize], index: &ShapeI
                 && records.get(k) == Some(&wanted[k])
         });
         let given: Option<Vec<Triangle>> = own
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 Some(turned([
                     *records.get(t[0] as usize)?,
@@ -333,8 +335,10 @@ fn index_holds(templates: &[Vec<ShapeVertex>], lengths: &[usize], index: &ShapeI
             return false;
         };
         let mut asked: Vec<Triangle> = wanted[from.min(length)..]
-            .chunks_exact(3)
-            .map(|t| turned([t[0], t[1], t[2]]))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&t| turned(t))
             .collect();
         given.sort();
         asked.sort();
