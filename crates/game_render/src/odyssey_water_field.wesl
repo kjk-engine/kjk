@@ -21,6 +21,7 @@ struct WaterLiquid {
     crest: vec4<f32>,
     look: vec4<f32>,
     sky: vec4<f32>,
+    shallow: vec4<f32>,
 }
 
 struct WaterParams {

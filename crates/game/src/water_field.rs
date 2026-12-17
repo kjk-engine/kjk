@@ -93,12 +93,17 @@ pub struct GpuLiquid {
     /// caustics are.
     pub crest: Vec4,
     /// `x` the share of the cube map the surface reflects even seen from
-    /// straight above, `y` how bright the sun's glints are; `zw` unused.
+    /// straight above, `y` how bright the sun's glints are, `z` 1 when the
+    /// liquid is a painted sea, whose field holds the paint as its colour;
+    /// `w` unused.
     pub look: Vec4,
     /// `rgb` the mean colour of the liquid's cube map in the directions a
     /// surface reflects, for its meshes that have no cube map; `a` 1 when
     /// it has one.
     pub sky: Vec4,
+    /// `rgb` the colour of thin water, `a` the depth over which it turns to
+    /// the deep colour, 0 when the liquid has no shallow colour.
+    pub shallow: Vec4,
 }
 
 /// The numbers of the field, as the shader reads them.
