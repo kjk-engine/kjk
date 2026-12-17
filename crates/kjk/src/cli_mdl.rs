@@ -125,6 +125,27 @@ pub enum MdlCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Unpack a canonical base mannequin (body + head `.glb` + `.kjkmdl.toml` +
+    /// stock reference `.mdl`/`.mdx` with labeled hook empties) for authoring
+    /// modular armor, headgear, or weapons.
+    Mannequin {
+        /// Target game (`k1` or `tsl`).
+        game: String,
+        /// Body gender (`female` or `male`).
+        gender: String,
+        /// Output directory for the authoring kit.
+        #[arg(long)]
+        out: PathBuf,
+        /// Optional body `.mdl` resref override (defaults to `pfbbm` / `pmbbm`).
+        #[arg(long)]
+        body: Option<String>,
+        /// Optional head `.mdl` resref override (defaults to `pfhc01` / `pmhc01`).
+        #[arg(long)]
+        head: Option<String>,
+        /// Print structured JSON summary.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -202,6 +223,14 @@ pub fn run(cmd: MdlCommand) -> ExitCode {
         } => run_tex(
             input, out, format, no_mipmaps, normal_map, txi, txi_file, json,
         ),
+        MdlCommand::Mannequin {
+            game,
+            gender,
+            out,
+            body,
+            head,
+            json,
+        } => run_mannequin(game, gender, out, body, head, json),
     }
 }
 
@@ -520,4 +549,136 @@ fn run_tex(
             ExitCode::FAILURE
         }
     }
+}
+
+fn run_mannequin(
+    game_arg: String,
+    gender_arg: String,
+    out: PathBuf,
+    body_override: Option<String>,
+    head_override: Option<String>,
+    as_json: bool,
+) -> ExitCode {
+    let Some(game) = vfs::Game::from_key(&game_arg)
+        .filter(|g| matches!(g, vfs::Game::Kotor1 | vfs::Game::Kotor2))
+    else {
+        eprintln!("mdl mannequin: expected `k1` or `tsl`, got {game_arg:?}");
+        return ExitCode::from(2);
+    };
+    let female = match gender_arg.to_ascii_lowercase().as_str() {
+        "female" | "f" => true,
+        "male" | "m" => false,
+        _ => {
+            eprintln!("mdl mannequin: expected `female` or `male`, got {gender_arg:?}");
+            return ExitCode::from(2);
+        }
+    };
+    let preset = match (game, female) {
+        (vfs::Game::Kotor1, true) => "k1_female",
+        (vfs::Game::Kotor1, false) => "k1_male",
+        (vfs::Game::Kotor2, true) => "tsl_female",
+        (vfs::Game::Kotor2, false) => "tsl_male",
+        _ => "k1_female",
+    };
+    let body_name = body_override
+        .unwrap_or_else(|| if female { "pfbbm" } else { "pmbbm" }.to_string())
+        .to_ascii_lowercase();
+    let head_name = head_override
+        .unwrap_or_else(|| if female { "pfhc01" } else { "pmhc01" }.to_string())
+        .to_ascii_lowercase();
+    let discovery = kjk_game::discover();
+    let Some(install) = discovery.get(game) else {
+        eprintln!("mdl mannequin: {} install not found", game.key());
+        return ExitCode::FAILURE;
+    };
+    let index = match vfs::DirIndex::of_install(install) {
+        Ok(idx) => idx,
+        Err(why) => {
+            eprintln!("mdl mannequin: indexing install: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let resolver =
+        match vfs::resolver::Resolver::stock(game, &index, vfs::resolver::TextureQuality::High) {
+            Ok(r) => r,
+            Err(why) => {
+                eprintln!("mdl mannequin: opening stock resolver: {why}");
+                return ExitCode::FAILURE;
+            }
+        };
+    let ref_dir = out.join("reference");
+    if let Err(why) = std::fs::create_dir_all(&ref_dir) {
+        eprintln!("mdl mannequin: creating {}: {why}", ref_dir.display());
+        return ExitCode::FAILURE;
+    }
+    let game_enum = match game {
+        vfs::Game::Kotor2 => fmt_odyssey::mdl_write::GameTarget::Kotor2,
+        _ => fmt_odyssey::mdl_write::GameTarget::Kotor1,
+    };
+    let mut unpacked = Vec::new();
+    for resref in [&body_name, &head_name] {
+        let Some(mdl_bytes) = resolver.read(resref, fmt_odyssey::ResType::MDL) else {
+            eprintln!("mdl mannequin: stock model {resref}.mdl not found");
+            return ExitCode::FAILURE;
+        };
+        let mdx_bytes = resolver
+            .read(resref, fmt_odyssey::ResType::MDX)
+            .unwrap_or_else(Vec::new);
+        let mdl_path = ref_dir.join(format!("{resref}.mdl"));
+        let mdx_path = ref_dir.join(format!("{resref}.mdx"));
+        if let Err(why) =
+            odyssey_mdl::write_mdl_mdx_atomic(&mdl_path, &mdx_path, &mdl_bytes, &mdx_bytes)
+        {
+            eprintln!("mdl mannequin: writing reference {resref}: {why}");
+            return ExitCode::FAILURE;
+        }
+        let opts = UnpackOptions {
+            game: Some(game_enum),
+            dangly_as_vcolor: true,
+        };
+        match unpack_file(&mdl_path, &out, &opts) {
+            Ok(report) => unpacked.push(json!({
+                "name": resref,
+                "reference_mdl": mdl_path,
+                "glb": report.glb_path,
+                "sidecar": report.sidecar_path,
+                "nodes": report.node_count,
+                "meshes": report.mesh_count,
+            })),
+            Err(why) => {
+                eprintln!("mdl mannequin: unpacking {resref}: {why}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let readme = format!(
+        "# kjk Canonical Mannequin Kit ({preset})\n\n\
+         - Body rig: `{body_name}.glb` + `{body_name}.kjkmdl.toml` (hooks: `headhook`, `rhand`, `lhand`)\n\
+         - Head rig: `{head_name}.glb` + `{head_name}.kjkmdl.toml` (hooks: `gogglehook`, `talkdummy`)\n\
+         - Stock reference models: `reference/{body_name}.mdl`, `reference/{head_name}.mdl`\n\n\
+         ## Authoring & Live Preview Loop\n\n\
+         1. Sculpt armor/headgear/weapons directly onto `{body_name}.glb` / `{head_name}.glb` in Blender.\n\
+         2. Compile with `kjk mdl pack <edited>.glb --reference reference/{body_name}.mdl --preserve-skeleton --auto-split-skin --out <mod>/override/`.\n\
+         3. Preview live with hot-reload:\n\
+            `kjk-studio character {} --mannequin {preset} --mod <mod> --watch`\n",
+        game.key()
+    );
+    let _ = std::fs::write(out.join("README.md"), readme);
+    if as_json {
+        outln!(
+            "{}",
+            json!({
+                "status": "ok",
+                "preset": preset,
+                "out": out,
+                "models": unpacked,
+            })
+        );
+    } else {
+        outln!(
+            "unpacked {preset} mannequin kit ({body_name}, {head_name}) into {}",
+            out.display()
+        );
+    }
+    ExitCode::SUCCESS
 }

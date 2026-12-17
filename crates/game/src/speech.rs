@@ -33,6 +33,12 @@ impl Voice {
     }
 }
 
+/// Decodes a KOTOR `.wav` byte buffer into a speech amplitude envelope.
+pub fn envelope_from_kotor_wav(bytes: &[u8]) -> Option<Envelope> {
+    let clip = audio::Clip::kotor(bytes).ok()?;
+    Some(Envelope::new(&clip))
+}
+
 pub struct Envelope(Vec<f32>);
 
 impl Envelope {
@@ -119,7 +125,7 @@ struct Nasolabial {
     side: f32,
 }
 
-pub(crate) struct Rig {
+pub struct Rig {
     muscles: Vec<Muscle>,
     nasolabial: Vec<Nasolabial>,
 }

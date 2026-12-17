@@ -18,14 +18,14 @@ use crate::viewer::Placed;
 
 /// The model hung on body `body` (scene index) with a place of its own:
 /// its head (a weapon hangs by a hand bolt instead).
-pub(crate) fn hung_head(models: &[Placed], body: usize) -> Option<usize> {
+pub fn hung_head(models: &[Placed], body: usize) -> Option<usize> {
     models
         .iter()
         .position(|placed| placed.attach.is_some() && placed.hook.map(|(on, _)| on) == Some(body))
 }
 
 /// The models hung on body `body` with a place of their own, in order.
-pub(crate) fn hung(models: &[Placed], body: usize) -> impl Iterator<Item = usize> + '_ {
+pub fn hung(models: &[Placed], body: usize) -> impl Iterator<Item = usize> + '_ {
     models
         .iter()
         .enumerate()
@@ -38,7 +38,7 @@ pub(crate) fn hung(models: &[Placed], body: usize) -> impl Iterator<Item = usize
 /// A body's hung head: its animated nodes at rest, its body's clips bound
 /// on them, and the clips it plays where the body plays none of KOTOR's (a
 /// JA pose or a ragdoll has no face): standing, and dead (the lids shut).
-pub(crate) struct Face {
+pub struct Face {
     rest: Vec<(Entity, Vec3, Quat)>,
     /// Each body clip bound on the head, by the body's clip it follows: the
     /// same clip, or a copy that holds some rigid nodes at the head's rest
@@ -60,7 +60,7 @@ impl Face {
     /// meshes whose rest frame diverges from the body's supermodel) is
     /// skipped on the head. Every bound clip stays found by `Arc::ptr_eq`
     /// on the body's clip.
-    pub(crate) fn new<'a>(
+    pub fn new<'a>(
         (head, nodes): (&Placed, &[Entity]),
         clips: impl IntoIterator<Item = &'a Arc<AnimationIr>>,
         idle: [Option<&Arc<AnimationIr>>; 2],
@@ -115,7 +115,7 @@ impl Face {
 
     /// The face as it is under no clip of the body's: its standing clip
     /// (`alive`) or its dead one looped on the clock (`ms`), else its rest.
-    pub(crate) fn stand(&self, (ms, alive): (f64, bool), transforms: &mut impl Transforms) {
+    pub fn stand(&self, (ms, alive): (f64, bool), transforms: &mut impl Transforms) {
         for &(entity, translation, rotation) in &self.rest {
             if let Some(t) = transforms.write(entity) {
                 t.translation = translation;
@@ -131,7 +131,7 @@ impl Face {
 
     /// The body's clip `shown` laid over the face `weight` of the way,
     /// `seconds` in, as it is over the body.
-    pub(crate) fn follow(
+    pub fn follow(
         &self,
         shown: &Animator,
         (seconds, weight): (f32, f32),

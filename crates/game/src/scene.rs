@@ -1008,6 +1008,66 @@ impl SharedImages {
         true
     }
 
+    /// Replaces every loaded GPU variant (stock `variant = 0`, cutout rescaled
+    /// `variant = 1`, and any flipbook frames `frame = 1..=N`) of `name` in
+    /// place without recreating entities or meshes. Returns `true` if at least
+    /// one active image handle for `name` was updated.
+    pub fn replace_variants(
+        &self,
+        name: &str,
+        texture: &TextureIr,
+        images: &mut Assets<Image>,
+    ) -> bool {
+        let matching: Vec<(u8, u16, AssetId<Image>)> = self
+            .known()
+            .iter()
+            .filter_map(|((k, variant, frame), &id)| (k == name).then_some((*variant, *frame, id)))
+            .collect();
+        if matching.is_empty() {
+            return false;
+        }
+        let mut updated = false;
+        let mut cutout_ir: Option<TextureIr> = None;
+        for (variant, frame, id) in matching {
+            if images.get_strong_handle(id).is_none() {
+                continue;
+            }
+            let src: &TextureIr = if variant == 1 {
+                cutout_ir.get_or_insert_with(|| {
+                    rescaled_cutout_ir(texture, crate::surface::PUNCH_THROUGH_CUT)
+                })
+            } else {
+                texture
+            };
+            let img = if frame == 0 {
+                material_image(src)
+            } else if let Some(mips) = src.frame_mips.get((frame - 1) as usize) {
+                frame_image(src, mips)
+            } else {
+                continue;
+            };
+            let _ = images.insert(id, img);
+            updated = true;
+        }
+        if updated && let Ok(mut known) = self.textures.lock() {
+            known.remove(name);
+        }
+        updated
+    }
+
+    /// True when at least one variant of `name` is currently loaded in `images`.
+    pub fn has_loaded(&self, name: &str, images: &Assets<Image>) -> bool {
+        let known = self.known();
+        for variant in [0u8, 1u8] {
+            if let Some(&id) = known.get(&(name.to_string(), variant, 0))
+                && images.contains(id)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The stock (`variant = 0`) image of texture `name`: the one uploaded before when it is
     /// still loaded, else `texture` uploaded now.
     pub fn image(
@@ -1434,7 +1494,7 @@ impl Animator {
     }
 
     /// Puts the bound nodes back in their rest pose.
-    pub(crate) fn rest(&self, transforms: &mut impl Transforms) {
+    pub fn rest(&self, transforms: &mut impl Transforms) {
         for &(entity, rest_t, rest_r, _) in &self.bindings {
             transforms.set(entity, |now| Transform {
                 translation: rest_t,

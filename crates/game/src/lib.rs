@@ -91,7 +91,7 @@ pub mod drawn_floor;
 pub mod emitter_view;
 mod executors;
 pub mod exposure;
-mod face;
+pub mod face;
 mod fade_view;
 pub mod fight_effects;
 pub mod fight_rooms;
@@ -302,7 +302,7 @@ pub mod target_view;
 pub mod temporal;
 pub mod terminal;
 pub mod transcript;
-mod transforms;
+pub mod transforms;
 #[cfg(feature = "probes")]
 pub mod transition_probes;
 pub mod ui_composite;

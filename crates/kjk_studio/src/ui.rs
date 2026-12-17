@@ -392,6 +392,17 @@ pub(crate) fn register_systems(app: &mut App) {
         Update,
         (
             state::commands_from_console.after(ConsoleQueue),
+            crate::character::bind_initial_entities
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::character::run_pending_commands
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::character::tick_hot_reload,
+            crate::character::tick_character_motion
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::character::draw_character_debug
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::character::orbit_camera
+                .run_if(resource_exists::<crate::character::CharacterState>),
             pick_pending,
             match_pending,
             state::follow,
@@ -780,6 +791,8 @@ fn panels(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
     pictures: Res<console::Pictures>,
+    mut char_state: Option<ResMut<crate::character::CharacterState>>,
+    mut watcher: Option<ResMut<crate::watch::AssetWatcher>>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
@@ -842,8 +855,14 @@ fn panels(
     };
     let elsewhere = taken(ui);
     ui.in_mode = ui.drawing.is_some() || ui.spawning.is_some() || ui.placing_link.is_some();
+    // F5 triggers an immediate live asset hot-reload anywhere in Studio.
+    if keys.as_ref().is_some_and(|k| k.just_pressed(KeyCode::F5)) {
+        state.manual_reload_requested = true;
+    }
     if state.viewer {
         crate::viewport::bare(&mut root, state, ui);
+    } else if let Some(cs) = char_state.as_deref_mut() {
+        crate::character::character_panel(&mut root, state, cs, watcher.as_deref_mut());
     } else {
         toolbar(&mut root, state, ui);
         crate::workspace::problems_panel(&mut root, state, ui);
@@ -880,7 +899,31 @@ fn panels(
     // the panels asked for them.
     for command in std::mem::take(&mut state.pending_commands) {
         let words: Vec<&str> = command.split_whitespace().collect();
-        state::run(state, &words, &cameras);
+        if state.character_mode
+            && matches!(
+                words.first().copied(),
+                Some(
+                    "reload"
+                        | "lighting"
+                        | "light_yaw"
+                        | "stage"
+                        | "character"
+                        | "clip"
+                        | "talk"
+                        | "speech"
+                        | "eyelids"
+                        | "physics"
+                        | "debug"
+                        | "camera"
+                )
+            )
+        {
+            state
+                .pending_char_commands
+                .push(words.iter().map(|w| (*w).to_string()).collect());
+        } else {
+            state::run(state, &words, &cameras);
+        }
     }
     // Objects copied go to the window's clipboard; a copy pasted there
     // (Ctrl+V, with no field being typed in) is pasted where the view looks.
@@ -914,7 +957,13 @@ fn panels(
     // the window's state. It is not put back once such a command turned it
     // off.
     if let Some(mut link) = ui.link.take() {
-        link.tick(state, ui, &cameras, &mut camera_request);
+        link.tick(
+            state,
+            ui,
+            &cameras,
+            &mut camera_request,
+            char_state.as_deref(),
+        );
         if !link.off {
             ui.link = Some(link);
         }

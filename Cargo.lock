@@ -5014,6 +5014,7 @@ dependencies = [
  "glam 0.33.11",
  "level_data",
  "map_build",
+ "notify",
  "record",
  "resvg",
  "rfd",
