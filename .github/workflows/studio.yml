@@ -248,3 +248,5 @@ jobs:
           $env:KJK_SAVES = Join-Path $env:KJK_HOME "studio\test-saves\demo-course"
           & .\target\ci-smoke\kjk.exe "--profile=$profile" play --stage=course --headless --cmds "wait 30f; quit"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# bench-reseed
