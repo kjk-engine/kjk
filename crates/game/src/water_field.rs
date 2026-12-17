@@ -78,6 +78,9 @@ pub struct GpuBody {
     /// sea, 1 shore, 2 river, 3 pool, 4 liquid), `w` 1 when the body's deep
     /// water stays opaque.
     pub info: Vec4,
+    /// `xy` the world-space flow direction (unit xz), `z` the mesh's baked
+    /// UV scroll speed in m/s (0 when the mesh does not scroll), `w` unused.
+    pub flow: Vec4,
 }
 
 /// A liquid as the shader reads it, its colours linear.
@@ -117,6 +120,34 @@ pub struct GpuLiquid {
     /// of it along the texture's U and V (`Liquid::current_way`), `w` how
     /// strongly the original's ripples show (`Liquid::current_ripples`).
     pub current: Vec4,
+    /// `x` murkiness (0 clear to 1 opaque), `y` refraction strength,
+    /// `z` edge feathering depth (m), `w` diffuse variation kept (0 to 1).
+    pub optics: Vec4,
+    /// `rgb` internal scattering colour (linear), `a` viscosity (0 to 1).
+    pub scatter: Vec4,
+    /// `x` wave scale, `y` wave length (m), `z` flow speed override (m/s),
+    /// `w` flow swirl jitter (0 to 1).
+    pub waves_cfg: Vec4,
+    /// `rgb` self-emission colour (linear), `a` HDR glow strength.
+    pub glow: Vec4,
+    /// `x` convective glow pulse, `y` surrounding light strength,
+    /// `z` surrounding light reach (m), `w` rain ripples strength.
+    pub glow_light: Vec4,
+    /// `x` bubble density, `y` bubble size (m), `z` bubble speed,
+    /// `w` contact froth strength.
+    pub bubbles_cfg: Vec4,
+    /// `rgb` floating film/scum/crust colour (linear), `a` film coverage.
+    pub film_col: Vec4,
+    /// `x` film roughness, `y` film scale (m), `z` film edge bias,
+    /// `w` how strongly film masks internal glow.
+    pub film_cfg: Vec4,
+    /// `x` contact froth reach (m), `y` thin-film iridescence strength,
+    /// `z` thin-film thickness (nm), `w` solid corrosion fizz strength.
+    pub contact_iri: Vec4,
+    /// `rgb` frozen/crystalline solid frost colour (linear), `a` frost strength.
+    pub solid_col: Vec4,
+    /// `x` crystal facet scale (m), `y` solid translucency (0 to 1), `zw` unused.
+    pub solid_cfg: Vec4,
 }
 
 /// The numbers of the field, as the shader reads them.
@@ -197,6 +228,22 @@ pub struct Body {
     pub bounds: Vec4,
     /// The textures of its meshes, in lower case.
     pub textures: Vec<String>,
+    /// World-space flow direction (`xy`, unit xz) and baked UV scroll speed
+    /// (`z`, in m/s; 0 when meshes do not scroll).
+    pub flow: Vec3,
+}
+
+/// A rising fume, steam, or mist emitter placed over a liquid body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FumeSource {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub radius: f32,
+    pub density: f32,
+    pub rise: f32,
+    pub size_m: f32,
+    pub glow: f32,
+    pub colour: Vec3,
 }
 
 /// An area's water field, as the water crate made it while the area loaded.
@@ -209,6 +256,8 @@ pub struct WaterField {
     /// Where the swell breaks: short stretches of the break line, in Bevy
     /// space at the water's surface, which throw spray.
     pub spray: Vec<SprayLine>,
+    /// Rising fumes, vapour, or mist emitters placed over coloured liquids.
+    pub fumes: Vec<FumeSource>,
 }
 
 /// A stretch of the line where the swell breaks.

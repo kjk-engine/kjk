@@ -87,7 +87,12 @@ import kjk::odyssey_water::{water_shine};
 @if(WATER_SURFACE) import kjk::odyssey_water_river::{river_ripples, river_set_at};
 @if(WATER_SURFACE) import kjk::odyssey_water_body::{water_sea, water_sea_normal};
 @if(WATER_SURFACE) import kjk::odyssey_water_shore::{water_shore};
-@if(WATER_WET) import kjk::odyssey_water_wet::{water_waterline, water_wet_colour, water_wet_roughness, water_wetness};
+@if(WATER_WET) import kjk::odyssey_water_wet::{
+    water_liquid_bank_wet, water_liquid_glow, water_waterline, water_wet_colour,
+    water_wet_roughness, water_wetness
+};
+@if(LIQUID_SURFACE) import kjk::odyssey_water_liquid::{water_liquid};
+@if(LIQUID_SOLID) import kjk::odyssey_water_liquid::{water_liquid_solid};
 @if(WATER_SURFACE) import kjk::odyssey_water::{
     WaterShade, sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
     water_modern_core
@@ -963,7 +968,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // The side of a hull, a pylon or a rock at the waterline is soaked
         // by the swell's surges and carries their foam.
         let waterline = water_waterline(in.world_position.xyz, geom_normal);
-        let field_wet = max(water_wetness(in.world_position.xyz), waterline.x);
+        var bank_wet = 0.0;
+@if(!TRANSPARENT_SURFACE) {
+        bank_wet = water_liquid_bank_wet(in.world_position.xyz, geom_normal);
+}
+        let field_wet = max(max(water_wetness(in.world_position.xyz), waterline.x), bank_wet);
         if field_wet > 0.002 {
             base = vec4<f32>(base.rgb * water_wet_colour(field_wet), base.a);
             pbr.roughness = pbr.roughness * water_wet_roughness(field_wet);
@@ -2555,6 +2564,40 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if sheet.a >= 0.0 {
             colour = sheet.rgb;
             coverage = sheet.a;
+        }
+    }
+}
+@if(LIQUID_SURFACE) {
+    // A procedural coloured or murky liquid (`odyssey_water_liquid.wesl`).
+    if enhanced {
+        let liq = water_liquid(in, uv, dp1, dp2, duv1, duv2, base, lighting, linear_output);
+        if liq.a >= 0.0 {
+            colour = liq.rgb;
+            coverage = liq.a;
+        }
+    }
+}
+@if(LIQUID_SOLID) {
+    // A frozen crust or corroded solid resting on a liquid (`odyssey_water_liquid.wesl`).
+    if enhanced {
+        let sol = water_liquid_solid(in, uv, base, lighting, linear_output);
+        if sol.a >= 0.0 {
+            colour = sol.rgb;
+            coverage = sol.a;
+        }
+    }
+}
+@if(WATER_WET) {
+    // Bounce underglow cast by a glowing liquid onto surrounding banks, walls,
+    // rocks, and pillars (`odyssey_water_wet.wesl`).
+    if enhanced {
+        let liq_glow = water_liquid_glow(in.world_position.xyz, geom_normal, base.rgb);
+        if max3(liq_glow) > 0.0005 {
+            if linear_output {
+                colour = colour + liq_glow;
+            } else {
+                colour = encode_22(decode_22(colour) + liq_glow);
+            }
         }
     }
 }

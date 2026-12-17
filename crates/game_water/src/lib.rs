@@ -38,6 +38,7 @@ use kjk_game::water_files::Role;
 pub mod bake;
 pub mod colour;
 pub mod fall;
+mod fumes;
 mod render;
 mod spray;
 pub mod waves;
@@ -135,6 +136,7 @@ impl Plugin for WaterPlugin {
                     load.run_if(resource_exists_and_changed::<SceneContent>),
                     tick,
                     spray::place,
+                    fumes::place,
                 )
                     .chain(),
             );
