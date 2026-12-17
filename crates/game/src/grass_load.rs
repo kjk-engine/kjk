@@ -330,6 +330,85 @@ fn under_tufts(
         .collect()
 }
 
+/// The plants of the layers that stand taller than one layer, for how much
+/// they hide the soil at a point (`flora::Place::covered`): each plant's point and how
+/// far about it it hides the soil (`Flora::covers`), on a grid of
+/// `COVER_CELL_M` cells.
+struct Cover {
+    cells: std::collections::HashMap<(i32, i32), Vec<(Vec2, f32)>>,
+    /// The widest reach of a plant, in cells.
+    reach: i32,
+}
+
+/// The side of `Cover`'s cells, in metres.
+const COVER_CELL_M: f32 = 1.0;
+
+impl Cover {
+    /// The plants `chosen` of the layers that stand taller than `layer`
+    /// (`flora::Layer::height`). A layer as tall does not count: seen from
+    /// above, the soil shows between the blades of a carpet of short grass.
+    fn of(
+        grass: &SceneGrass,
+        chosen: &[Option<Vec<u8>>],
+        flora: &crate::flora::Flora,
+        layer: usize,
+    ) -> Cover {
+        let mut cover = Cover {
+            cells: Default::default(),
+            reach: 0,
+        };
+        let mut widest = 0.0f32;
+        for (patch, kinds) in grass.patches.iter().zip(chosen) {
+            let (Some(blades), Some(kinds)) = (&patch.blades, kinds) else {
+                continue;
+            };
+            for (i, tuft) in blades.tufts.iter().enumerate() {
+                let other = usize::from(blades.layer[i]);
+                if kinds[i] == crate::flora::NONE
+                    || flora.layers[other].height as u32 <= flora.layers[layer].height as u32
+                {
+                    continue;
+                }
+                let reach = flora.covers(kinds[i], tuft.size);
+                widest = widest.max(reach);
+                let at = Vec2::new(tuft.position[0], tuft.position[1]);
+                cover.cells.entry(Cover::cell(at)).or_default().push((at, reach));
+            }
+        }
+        cover.reach = (widest / COVER_CELL_M).ceil() as i32;
+        cover
+    }
+
+    fn cell(at: Vec2) -> (i32, i32) {
+        (
+            (at.x / COVER_CELL_M).floor() as i32,
+            (at.y / COVER_CELL_M).floor() as i32,
+        )
+    }
+
+    /// How much the plants hide the soil at `at` (game space), from 0 to 1:
+    /// the most any one plant hides it. A plant hides it fully within half
+    /// its reach of its point, and not at all past its reach.
+    fn at(&self, at: [f32; 3]) -> f32 {
+        let at = Vec2::new(at[0], at[1]);
+        let (cx, cy) = Cover::cell(at);
+        let mut most = 0.0f32;
+        for x in cx - self.reach..=cx + self.reach {
+            for y in cy - self.reach..=cy + self.reach {
+                for (point, reach) in self.cells.get(&(x, y)).into_iter().flatten() {
+                    if *reach <= 0.0 {
+                        continue;
+                    }
+                    let d = point.distance(at);
+                    let t = ((d - 0.5 * reach) / (0.5 * reach)).clamp(0.0, 1.0);
+                    most = most.max(1.0 - t * t * (3.0 - 2.0 * t));
+                }
+            }
+        }
+        most
+    }
+}
+
 /// The plant (an index of the flora's kinds, or `flora::NONE`) of each
 /// shaped tuft of each patch, by its layer's rules
 /// (`flora::Layer::choose`). A tuft's light is the light under it, ranked
@@ -395,49 +474,93 @@ fn choose_plants(
         let below = sorted.partition_point(|x| *x < light);
         below as f32 / sorted.len().saturating_sub(1).max(1) as f32
     };
+    // Each walkmesh tuft's light rank, in the patches' order.
     let mut at = 0;
-    let chosen: Vec<Option<Vec<u8>>> = grass
+    let tuft_ranks: Vec<Vec<f32>> = grass
         .patches
         .iter()
         .zip(&lights)
         .map(|(patch, light)| {
-            let blades = patch.blades.as_ref()?;
-            Some(
-                (0..blades.tufts.len())
-                    .map(|i| {
-                        let layer_index = blades.layer[i];
-                        let rank = if beside(layer_index) {
-                            rank_of(light[i])
-                        } else {
-                            at += 1;
-                            ranks[at - 1]
-                        };
-                        let layer = &flora.layers[usize::from(layer_index)];
-                        let f = blades.fields.get(i).copied();
-                        let Some(f) = f else {
-                            return crate::flora::NONE;
-                        };
-                        let tuft = &blades.tufts[i];
-                        let kind = layer.choose(&crate::flora::Place {
-                            measures: [
-                                f.water, f.obstacle, f.path, f.up, rank, f.walk, f.gate, f.track,
-                            ],
-                            at: tuft.position,
-                            barred: f.submerged || (beside(layer_index) && f.over_walk),
-                        });
-                        if kind != crate::flora::NONE
-                            && layer.clear_m > 0.0
-                            && flora.top_m(kind, tuft.size) > crate::flora::HIP_M
-                            && f.path.min(f.gate) < layer.clear_m
-                        {
-                            return crate::flora::NONE;
-                        }
-                        kind
-                    })
-                    .collect(),
-            )
+            let Some(blades) = &patch.blades else {
+                return Vec::new();
+            };
+            (0..blades.tufts.len())
+                .map(|i| {
+                    if beside(blades.layer[i]) {
+                        rank_of(light[i])
+                    } else {
+                        at += 1;
+                        ranks[at - 1]
+                    }
+                })
+                .collect()
         })
         .collect();
+    let choose_one = |patch: usize, i: usize, covered: f32| -> u8 {
+        let Some(blades) = &grass.patches[patch].blades else {
+            return crate::flora::NONE;
+        };
+        let layer_index = blades.layer[i];
+        let layer = &flora.layers[usize::from(layer_index)];
+        let Some(f) = blades.fields.get(i).copied() else {
+            return crate::flora::NONE;
+        };
+        let tuft = &blades.tufts[i];
+        let kind = layer.choose(&crate::flora::Place {
+            measures: [
+                f.water,
+                f.obstacle,
+                f.path,
+                f.up,
+                tuft_ranks[patch][i],
+                f.walk,
+                f.gate,
+                f.track,
+            ],
+            at: tuft.position,
+            covered,
+            barred: f.submerged || (beside(layer_index) && f.over_walk),
+        });
+        if kind != crate::flora::NONE
+            && layer.clear_m > 0.0
+            && flora.top_m(kind, tuft.size) > crate::flora::HIP_M
+            && f.path.min(f.gate) < layer.clear_m
+        {
+            return crate::flora::NONE;
+        }
+        kind
+    };
+    let mut chosen: Vec<Option<Vec<u8>>> = grass
+        .patches
+        .iter()
+        .enumerate()
+        .map(|(patch, p)| {
+            let blades = p.blades.as_ref()?;
+            Some((0..blades.tufts.len()).map(|i| choose_one(patch, i, 0.0)).collect())
+        })
+        .collect();
+    // A layer whose rules read `covered` is chosen again once the plants of
+    // the layers taller than it are known: the tallest first.
+    let mut reading: Vec<usize> = (0..flora.layers.len())
+        .filter(|&layer| flora.layers[layer].reads_covered)
+        .collect();
+    reading.sort_by_key(|&layer| std::cmp::Reverse(flora.layers[layer].height as u32));
+    for layer in reading {
+        let cover = Cover::of(grass, &chosen, flora, layer);
+        for (patch, p) in grass.patches.iter().enumerate() {
+            let Some(blades) = &p.blades else { continue };
+            for i in 0..blades.tufts.len() {
+                if usize::from(blades.layer[i]) != layer {
+                    continue;
+                }
+                let covered = cover.at(blades.tufts[i].position);
+                let kind = choose_one(patch, i, covered);
+                if let Some(Some(kinds)) = chosen.get_mut(patch) {
+                    kinds[i] = kind;
+                }
+            }
+        }
+    }
     // A test (`KJK_FLORA_LOG`): where every plant of the layers that cast
     // grows, and how many plants each layer grows.
     if std::env::var_os("KJK_FLORA_LOG").is_some() {

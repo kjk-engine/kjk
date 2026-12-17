@@ -101,6 +101,22 @@ impl Expr {
     pub fn eval(&self, slots: &[f32], at: Vec2) -> f32 {
         eval(&self.0, slots, at)
     }
+
+    /// Whether the expression reads any slot for which `read` is true.
+    pub fn reads(&self, read: &dyn Fn(usize) -> bool) -> bool {
+        fn walk(node: &Node, read: &dyn Fn(usize) -> bool) -> bool {
+            match node {
+                Node::Number(_) => false,
+                Node::Slot(s) => read(*s),
+                Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) | Node::Div(a, b) => {
+                    walk(a, read) || walk(b, read)
+                }
+                Node::Neg(a) => walk(a, read),
+                Node::Call(_, args) => args.iter().any(|arg| walk(arg, read)),
+            }
+        }
+        walk(&self.0, read)
+    }
 }
 
 fn eval(node: &Node, slots: &[f32], at: Vec2) -> f32 {

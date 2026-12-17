@@ -464,6 +464,7 @@ fn dxun_file_gives_the_plants_the_code_gave() {
                 f.water, f.obstacle, f.path, f.up, lights[i], f.walk, f.gate, f.track,
             ],
             at: points[i],
+            covered: 0.0,
             barred: f.submerged,
         });
         let cell = flora

@@ -67,6 +67,7 @@ fn place(path: f32, light: f32, i: usize) -> Place {
     Place {
         measures,
         at: [(i % 100) as f32 * 0.37, (i / 100) as f32 * 0.41, 0.0],
+        covered: 0.0,
         barred: false,
     }
 }
@@ -200,4 +201,57 @@ fn the_wind_table_is_read_and_kept_in_range() {
     let not_numbers = with("own_fade_m = [nan, inf]\nfar_lean = nan");
     assert_eq!(not_numbers.own_fade_m, (10.0, 20.0));
     assert_eq!(not_numbers.far_lean, 1.0);
+}
+
+/// A layer's rules may read `covered`, how much the plants of the layers
+/// that stand taller than it hide the soil at a tuft
+/// (`flora::Place::covered`). A plant of
+/// the layer with `keep = "1 - covered"` stays on every tuft where the soil
+/// shows and on none where it is hidden. The layer's other plant, which has
+/// no `keep`, grows on exactly the same tufts either way. A layer whose rules
+/// read `covered` only through one of its values is marked, and the layers
+/// that do not read it are not. A kind hides the soil about its point as
+/// far as its `covers_m` times the tuft's size (`Flora::covers`), and none
+/// when the file leaves it out.
+/// (proposed 2026-12-17)
+#[test]
+fn a_layer_can_grow_only_where_the_soil_shows() {
+    let text = FILE.replace("scale = 1.6", "scale = 1.6\ncovers_m = 0.8")
+        + r#"
+[[layers]]
+name = "litter"
+height = "feet"
+density = { normal = 6.0 }
+pick = "strongest"
+power = 1
+vars = ["open = 1 - covered"]
+cover = "1"
+grow = [
+  { kind = "trampled", when = "1", keep = "open" },
+  { kind = "fern", when = "0.3" },
+]
+"#;
+    let f = Flora::parse(Path::new("/r"), PathBuf::from("/r/flora/x.toml"), &text, 1.0).unwrap();
+    let litter = &f.layers[2];
+    assert!(litter.reads_covered);
+    assert!(!f.layers[0].reads_covered && !f.layers[1].reads_covered);
+    let kind = |name: &str| f.kinds.iter().position(|k| k.name == name).unwrap() as u8;
+    let (trampled, fern) = (kind("trampled"), kind("fern"));
+    let (mut shown, mut hidden, mut ferns_moved, mut ferns) = (0, 0, 0, 0);
+    for i in 0..400 {
+        let mut open = place(12.0, 0.5, i);
+        open.covered = 0.0;
+        let mut under = place(12.0, 0.5, i);
+        under.covered = 1.0;
+        let (a, b) = (litter.choose(&open), litter.choose(&under));
+        shown += usize::from(a == trampled);
+        hidden += usize::from(b == trampled);
+        ferns += usize::from(a == fern);
+        ferns_moved += usize::from((a == fern) != (b == fern));
+        assert!(a == trampled || a == fern);
+    }
+    assert!(shown > 250 && ferns > 50, "{shown} pieces and {ferns} ferns");
+    assert_eq!((hidden, ferns_moved), (0, 0));
+    assert!((f.covers(fern, 1.5) - 1.2).abs() < 1e-5);
+    assert_eq!(f.covers(trampled, 1.0), 0.0);
 }

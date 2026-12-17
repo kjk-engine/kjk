@@ -37,6 +37,11 @@ const TALLER: f32 = 1.22;
 /// A tuft's chosen plant: none.
 pub const NONE: u8 = 255;
 
+/// The slot of `covered`, which every layer's rules may read after the
+/// measures (`Place::covered`).
+const COVERED: usize = MEASURES.len();
+
+
 /// How high a layer's plants stand. It sets the colour of the layer in the
 /// map pictures (`grass.wesl`'s flat colours) and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -108,6 +113,12 @@ pub struct Kind {
     pub shading: Shading,
     /// How its fronds and leaves move in the wind (`Sway`).
     pub sway: Sway,
+    /// How far about its point (metres, at size 1) a plant of this kind
+    /// hides the soil seen from above: fully to half this distance, and not
+    /// at all past it (`Flora::covers`, the rules' `covered`). 0, the
+    /// default, hides none, as a grass card seen from above shows the soil
+    /// between its blades.
+    pub covers_m: f32,
 }
 
 /// How the fronds and leaves of a kind drawn as a real mesh move in the
@@ -387,6 +398,10 @@ pub struct Layer {
     pub pick: Pick,
     /// Each plant of the layer (an index of `Flora::kinds`) and its rule.
     grow: Vec<(u8, Expr)>,
+    /// Per entry of `grow`: the chance (`keep`) that its plant, once
+    /// chosen, stays. The tuft grows nothing where it does not. `None` keeps
+    /// it always.
+    keep: Vec<Option<Expr>>,
     /// Whole to `fade_m.0` metres from the camera, gone at `fade_m.1`.
     pub fade_m: (f32, f32),
     /// Past this distance (metres) each plant is drawn as one flat card
@@ -404,6 +419,9 @@ pub struct Layer {
     /// Plants of this layer whose top is above the hip (`HIP_M`) keep this
     /// many metres from paths, doors and trigger zones.
     pub clear_m: f32,
+    /// Its rules read `covered`, so its plants are chosen after the plants
+    /// of the layers taller than it (`Place::covered`).
+    pub reads_covered: bool,
 }
 
 /// An area's flora, read from its file.
@@ -538,6 +556,8 @@ struct KindToml {
     shading: ShadingToml,
     #[serde(default)]
     sway: SwayToml,
+    #[serde(default)]
+    covers_m: f32,
 }
 
 #[derive(Deserialize)]
@@ -565,6 +585,10 @@ struct DensityToml {
 struct GrowToml {
     kind: String,
     when: String,
+    /// The chance from 0 to 1 that the plant, once chosen, stays. It can
+    /// leave a piece out where the soil is hidden (`covered`) without
+    /// moving the layer's other plants.
+    keep: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -719,6 +743,11 @@ impl Flora {
                     map: k.map,
                     shading: k.shading.over(shading),
                     sway: k.sway.over(sway),
+                    covers_m: if k.covers_m.is_finite() {
+                        k.covers_m.clamp(0.0, 10.0)
+                    } else {
+                        0.0
+                    },
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -730,6 +759,8 @@ impl Flora {
                 .ok_or(format!("no kind named `{name}`"))
         };
         let mut shared = Names::new();
+        let covered = shared.define("covered");
+        debug_assert_eq!(covered, COVERED);
         let mut shared_vars = Vec::new();
         for line in &t.vars {
             shared_vars.push(definition(line, &mut shared)?);
@@ -753,6 +784,18 @@ impl Flora {
                             Expr::parse(&g.when, &names)
                                 .map_err(|e| format!("layer `{}`: {e}", l.name))?,
                         ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let keep = l
+                    .grow
+                    .iter()
+                    .map(|g| {
+                        g.keep
+                            .as_deref()
+                            .map(|k| {
+                                Expr::parse(k, &names).map_err(|e| format!("layer `{}`: {e}", l.name))
+                            })
+                            .transpose()
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 let pick = match l.pick.as_str() {
@@ -784,8 +827,21 @@ impl Flora {
                         min_up: l.beside_min_up,
                     },
                 };
+                // The slots whose value depends on `covered`.
+                let mut on_cover = vec![false; names.len()];
+                on_cover[COVERED] = true;
+                for (slot, expr) in &vars {
+                    if expr.reads(&|s| on_cover.get(s).copied().unwrap_or(false)) {
+                        on_cover[*slot] = true;
+                    }
+                }
+                let reads = |e: &Expr| e.reads(&|s| on_cover.get(s).copied().unwrap_or(false));
+                let reads_covered = grow.iter().any(|(_, when)| reads(when))
+                    || keep.iter().flatten().any(reads)
+                    || matches!(&pick, Pick::Strongest { cover, .. } if reads(cover));
                 Ok(Layer {
                     name: l.name,
+                    reads_covered,
                     height: l.height,
                     count,
                     size: l.size,
@@ -796,6 +852,7 @@ impl Flora {
                     strongest,
                     pick,
                     grow,
+                    keep,
                     fade_m: (l.fade_m[0], l.fade_m[1].max(l.fade_m[0] + 0.1)),
                     flat_from_m: l.flat_from_m,
                     shadows: l.shadows,
@@ -835,6 +892,15 @@ impl Flora {
         self.layers
             .iter()
             .any(|l| matches!(l.ground, Ground::Beside { .. }))
+    }
+
+    /// How far about its point a plant of `kind` on a tuft of size `size`
+    /// hides the soil, in metres: fully to half this distance, and not at
+    /// all past it (`Kind::covers_m`, the rules' `covered`).
+    pub fn covers(&self, kind: u8, size: f32) -> f32 {
+        self.kinds
+            .get(usize::from(kind))
+            .map_or(0.0, |k| k.covers_m * size)
     }
 
     /// The tallest a plant of `kind` can stand, in metres, on a tuft of
@@ -921,6 +987,10 @@ fn definition(line: &str, names: &mut Names) -> Result<(usize, Expr), String> {
 pub struct Place {
     pub measures: [f32; MEASURES.len()],
     pub at: [f32; 3],
+    /// How much the plants of the layers that stand taller than the tuft's
+    /// layer (`Layer::height`) hide the soil at its point, from 0 to 1
+    /// (`Flora::covers`). The rules read it as `covered`.
+    pub covered: f32,
     /// No plant grows here: under drawn water, or a beside layer's tuft over
     /// the walkmesh.
     pub barred: bool,
@@ -955,20 +1025,37 @@ impl Layer {
             return NONE;
         }
         let at = Vec2::new(place.at[0], place.at[1]);
+        let (entry, slots) = self.entry(place);
+        let Some(entry) = entry else {
+            return NONE;
+        };
+        if let Some(Some(keep)) = self.keep.get(entry)
+            && point_dice(place.at, 4) >= keep.eval(&slots, at)
+        {
+            return NONE;
+        }
+        self.grow[entry].0
+    }
+
+    /// The entry of `grow` a tuft at `place` takes, if any, and the values
+    /// its rules read.
+    fn entry(&self, place: &Place) -> (Option<usize>, Vec<f32>) {
+        let at = Vec2::new(place.at[0], place.at[1]);
         let mut slots = vec![0.0; self.slots];
         slots[..MEASURES.len()].copy_from_slice(&place.measures);
+        slots[COVERED] = place.covered;
         for (slot, expr) in &self.vars {
             slots[*slot] = expr.eval(&slots, at);
         }
         match &self.pick {
             Pick::First => {
                 let dice = point_dice(place.at, 1);
-                for (kind, when) in &self.grow {
+                for (entry, (_, when)) in self.grow.iter().enumerate() {
                     if dice < when.eval(&slots, at) {
-                        return *kind;
+                        return (Some(entry), slots);
                     }
                 }
-                NONE
+                (None, slots)
             }
             Pick::Strongest { cover, power } => {
                 let weights: Vec<f32> = self
@@ -978,18 +1065,18 @@ impl Layer {
                     .collect();
                 slots[self.strongest] = weights.iter().copied().fold(0.0, f32::max);
                 if point_dice(place.at, 2) >= cover.eval(&slots, at) {
-                    return NONE;
+                    return (None, slots);
                 }
                 let total: f32 = weights.iter().map(|w| w.powi(*power)).sum();
                 let mut pick = point_dice(place.at, 3) * total;
-                for ((kind, _), weight) in self.grow.iter().zip(&weights) {
+                for (entry, weight) in weights.iter().enumerate() {
                     let weight = weight.powi(*power);
                     if weight > 0.0 && pick < weight {
-                        return *kind;
+                        return (Some(entry), slots);
                     }
                     pick -= weight;
                 }
-                NONE
+                (None, slots)
             }
         }
     }
