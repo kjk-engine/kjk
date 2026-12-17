@@ -21,6 +21,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{MeshVertexAttribute, PrimitiveTopology, VertexFormat};
 use bevy::prelude::*;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The shapes a tuft can take on the Ultra path.
@@ -143,8 +144,11 @@ pub struct ShapeVertex {
 
 /// The shapes a tuft can take and how they are drawn.
 pub struct Shapes {
-    /// Every shape has this many vertices (a triangle list).
+    /// The longest shape's triangles, three corners each. Every shape was
+    /// drawn this long before the cull (`padded`).
     pub vertices: usize,
+    /// The shapes' corners, shared between their triangles.
+    index: ShapeIndex,
     templates: Vec<Vec<ShapeVertex>>,
     /// Each shape's own number of vertices before `padded` made it
     /// `vertices` long.
@@ -171,6 +175,121 @@ pub struct Shapes {
     /// then one per entry of `others`).
     others: Vec<Group>,
     group_of: Vec<u8>,
+}
+
+/// The words of one corner of a shape as `grass.wesl`'s `ShapeVertex`
+/// reads it.
+const RECORD_WORDS: usize = 24;
+
+/// The first corners of a shape that stay as they are in its triangle
+/// list, so a far flat card, drawn without an index from the shape's first
+/// six corners (`grass.wesl`'s `flat_corner`), finds them in place.
+pub const KEPT_CORNERS: usize = 6;
+
+/// The shapes' corners, each shared by the triangles that meet at it, so
+/// the vertex shader runs once for a corner and not once for each
+/// triangle's. A shape's corner is kept once for every set of words that
+/// `grass.wesl` reads of it. The first `KEPT_CORNERS` corners of each
+/// triangle list stay as they are.
+#[derive(Clone, Default)]
+struct ShapeIndex {
+    /// The most corners of one shape. Every shape's corners are padded to
+    /// this many in `shape_list`.
+    corners: usize,
+    /// Each shape's corners, as `shape_list` holds them.
+    records: Vec<Vec<[u32; RECORD_WORDS]>>,
+    /// Every shape's triangles as numbers of its own corners, one shape
+    /// after another.
+    indices: Arc<Vec<u32>>,
+    /// Each shape's first index in `indices`.
+    firsts: Vec<u32>,
+    /// Each shape's own number of corners.
+    counts: Vec<u32>,
+}
+
+impl ShapeIndex {
+    /// The index of the triangle lists `templates`, each `lengths` long
+    /// before its padding. The triangles of each shape are put in the
+    /// order that lets the graphics card reuse the most corners
+    /// (meshoptimizer's vertex cache order).
+    fn of(templates: &[Vec<ShapeVertex>], lengths: &[usize]) -> ShapeIndex {
+        let mut index = ShapeIndex::default();
+        let mut indices = Vec::new();
+        for (template, &length) in templates.iter().zip(lengths) {
+            let length = length.min(template.len());
+            let measures = plant_measures(template);
+            let mut records: Vec<[u32; RECORD_WORDS]> = Vec::new();
+            let mut seen: std::collections::HashMap<[u32; RECORD_WORDS], u32> =
+                std::collections::HashMap::new();
+            let mut own = Vec::with_capacity(length);
+            for (k, (v, m)) in template[..length].iter().zip(&measures).enumerate() {
+                let record = corner_record(v, m);
+                let number = if k < KEPT_CORNERS {
+                    records.push(record);
+                    let number = records.len() as u32 - 1;
+                    seen.entry(record).or_insert(number);
+                    number
+                } else {
+                    *seen.entry(record).or_insert_with(|| {
+                        records.push(record);
+                        records.len() as u32 - 1
+                    })
+                };
+                own.push(number);
+            }
+            if own.len() >= KEPT_CORNERS + 3 && own.len().is_multiple_of(3) {
+                // The kept corners' two triangles stay first.
+                let mut rest = meshopt::optimize_vertex_cache(&own[KEPT_CORNERS..], records.len());
+                own.truncate(KEPT_CORNERS);
+                own.append(&mut rest);
+            }
+            index.firsts.push(indices.len() as u32);
+            index.counts.push(records.len() as u32);
+            index.corners = index.corners.max(records.len());
+            indices.extend(own);
+            index.records.push(records);
+        }
+        index.indices = Arc::new(indices);
+        index
+    }
+}
+
+/// The words of the corner `v` of a shape, with its measures `m`, as
+/// `grass.wesl`'s `ShapeVertex` reads them.
+fn corner_record(v: &ShapeVertex, m: &PlantMeasure) -> [u32; RECORD_WORDS] {
+    let (stalk, share) = v.stalk.unwrap_or((v.root, -1.0));
+    [
+        v.place.x,
+        v.place.y,
+        v.place.z,
+        v.sway,
+        v.uv.x,
+        v.uv.y,
+        v.shade,
+        match v.normal {
+            Some(n) => f32::from_bits(octahedron_bits(n)),
+            None if v.ground => 1.0,
+            None if v.top => 2.0,
+            None => 0.0,
+        },
+        f32::from_bits(octahedron_bits(m.out)),
+        m.up,
+        m.reach,
+        m.tip,
+        v.frond.x,
+        v.frond.y,
+        v.frond.z,
+        v.frond.w,
+        v.root.x,
+        v.root.y,
+        v.root.z,
+        0.0,
+        stalk.x,
+        stalk.y,
+        stalk.z,
+        share,
+    ]
+    .map(f32::to_bits)
 }
 
 /// How far a shape reaches about its tuft's point, in the units of
@@ -1510,8 +1629,10 @@ impl Shapes {
             }
             kinds[i] = gpu;
         }
+        let index = ShapeIndex::of(&templates, &lengths);
         Some(Shapes {
             vertices,
+            index,
             templates,
             lengths,
             columns: flora.columns,
@@ -1544,8 +1665,10 @@ impl Shapes {
         out.push(self);
         for group in others {
             let (vertices, templates, lengths) = padded(group.templates);
+            let index = ShapeIndex::of(&templates, &lengths);
             out.push(Shapes {
                 vertices,
+                index,
                 templates,
                 lengths,
                 columns: 0,
@@ -1692,8 +1815,10 @@ impl Shapes {
                 }
             }
         }
+        let index = ShapeIndex::of(&templates, &lengths);
         Some(Shapes {
             vertices,
+            index,
             templates,
             lengths,
             columns: if quartered { 2 } else { 0 },
@@ -1713,6 +1838,67 @@ impl Shapes {
     /// these.
     pub fn lengths(&self) -> &[usize] {
         &self.lengths
+    }
+
+    /// Every shape's triangles as numbers of its own corners, one shape
+    /// after another (`ShapeIndex`), and each shape's first index there.
+    /// A shape draws `lengths` of them.
+    pub fn indices(&self) -> (Arc<Vec<u32>>, &[u32]) {
+        (self.index.indices.clone(), &self.index.firsts)
+    }
+
+    /// Each shape's own number of corners, each of which the vertex shader
+    /// runs for at most once a plant.
+    pub fn corners(&self) -> &[u32] {
+        &self.index.counts
+    }
+
+    /// Whether the index gives back every shape's triangle list: each
+    /// triangle's corners, in order, are the shape's own corners, and the
+    /// first `KEPT_CORNERS` stay where they were (the probes'
+    /// `flora_cull_lists_hold_every_plant`).
+    #[doc(hidden)]
+    pub fn index_holds_every_triangle(&self) -> bool {
+        let indices = &self.index.indices;
+        self.templates.iter().enumerate().all(|(shape, template)| {
+            let length = self.lengths[shape].min(template.len());
+            let first = self.index.firsts[shape] as usize;
+            let Some(own) = indices.get(first..first + length) else {
+                return false;
+            };
+            let records = &self.index.records[shape];
+            let measures = plant_measures(template);
+            let wanted: Vec<[u32; RECORD_WORDS]> = template[..length]
+                .iter()
+                .zip(&measures)
+                .map(|(v, m)| corner_record(v, m))
+                .collect();
+            let kept = (0..KEPT_CORNERS.min(length)).all(|k| own[k] as usize == k);
+            // The triangles may be put in another order, but each keeps its
+            // corners and their turn.
+            let mut given: Vec<[[u32; RECORD_WORDS]; 3]> = own
+                .chunks(3)
+                .filter_map(|t| {
+                    Some([
+                        *records.get(t[0] as usize)?,
+                        *records.get(t[1] as usize)?,
+                        *records.get(t[2] as usize)?,
+                    ])
+                })
+                .collect();
+            let mut asked: Vec<[[u32; RECORD_WORDS]; 3]> =
+                wanted.chunks(3).map(|t| [t[0], t[1], t[2]]).collect();
+            // A triangle's corners may start at another one of its three.
+            let turned = |t: [[u32; RECORD_WORDS]; 3]| {
+                let first = (0..3).min_by_key(|&k| t[k]).unwrap_or(0);
+                [t[first], t[(first + 1) % 3], t[(first + 2) % 3]]
+            };
+            given = given.into_iter().map(turned).collect();
+            asked = asked.into_iter().map(turned).collect();
+            given.sort();
+            asked.sort();
+            kept && given.len() == asked.len() && given == asked
+        })
     }
 
     /// How far each shape reaches (`ShapeReach`), in the units of
@@ -1779,7 +1965,7 @@ impl Shapes {
             }
         };
         put(&[
-            f32::from_bits(self.vertices as u32),
+            f32::from_bits(self.index.corners.max(1) as u32),
             f32::from_bits(self.templates.len() as u32),
             f32::from_bits(self.columns),
             f32::from_bits(
@@ -1824,38 +2010,14 @@ impl Shapes {
             put(&[sway.lean, sway.bend, sway.droop, sway.speed]);
             put(&[sway.spread, sway.flutter, sway.flutter_speed, sway.swing]);
         }
-        for template in &self.templates {
-            let measures = plant_measures(template);
-            for (v, m) in template.iter().zip(measures) {
-                put(&[
-                    v.place.x,
-                    v.place.y,
-                    v.place.z,
-                    v.sway,
-                    v.uv.x,
-                    v.uv.y,
-                    v.shade,
-                    match v.normal {
-                        Some(n) => f32::from_bits(octahedron_bits(n)),
-                        None if v.ground => 1.0,
-                        None if v.top => 2.0,
-                        None => 0.0,
-                    },
-                    f32::from_bits(octahedron_bits(m.out)),
-                    m.up,
-                    m.reach,
-                    m.tip,
-                    v.frond.x,
-                    v.frond.y,
-                    v.frond.z,
-                    v.frond.w,
-                    v.root.x,
-                    v.root.y,
-                    v.root.z,
-                    0.0,
-                ]);
-                let (stalk, share) = v.stalk.unwrap_or((v.root, -1.0));
-                put(&[stalk.x, stalk.y, stalk.z, share]);
+        let corners = self.index.corners.max(1);
+        for records in &self.index.records {
+            let last = records.last().copied().unwrap_or([0; RECORD_WORDS]);
+            for k in 0..corners {
+                let record = records.get(k).unwrap_or(&last);
+                for &word in record {
+                    out.extend(word.to_le_bytes());
+                }
             }
         }
         out

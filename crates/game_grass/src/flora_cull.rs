@@ -18,8 +18,10 @@
 //!   its shape, or into the list of far flat cards of its patch when its
 //!   kind turns flat at its distance, and the pass counts the list's
 //!   plants in the list's indirect draw.
-//! - Each list is drawn with one indirect draw of its shape's own number of
-//!   vertices, or 6 for the far cards. The shapes are no longer drawn at
+//! - Each list is drawn with one indexed indirect draw of its shape's own
+//!   triangles, whose corners are shared between them (`Shapes::indices`),
+//!   so the vertex shader runs once a corner and not three times a
+//!   triangle. The far cards are drawn without an index, 6 vertices each. The shapes are no longer drawn at
 //!   the length of the longest shape of their group (`Shapes::lengths`).
 //!   The list is bound as a vertex buffer stepped per plant, from the
 //!   list's start, so every draw starts at plant 0 and needs no
@@ -61,7 +63,7 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
     BufferDescriptor, BufferInitDescriptor, BufferUsages, CachedComputePipelineId,
-    ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache, ShaderStages,
+    ComputePassDescriptor, ComputePipelineDescriptor, IndexFormat, PipelineCache, ShaderStages,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::sync_world::{MainEntity, RenderEntity};
@@ -89,6 +91,13 @@ const FAR_PLANE: f32 = 1.0e30;
 /// The most workgroups along one side of a dispatch.
 const MOST_GROUPS: u32 = 65_535;
 
+/// The bytes of one list's indirect draw (`flora_cull.wesl`'s `DrawArgs`):
+/// the five words of an indexed draw, of which a far card's draw, which
+/// has no index, reads the first four.
+pub(crate) const ARGS_BYTES: u64 = 20;
+/// A list's `first` when it is drawn without an index.
+const NO_INDEX: u32 = u32::MAX;
+
 /// The bytes of one `View` (`flora_cull.wesl`): six planes and the eye.
 const VIEW_BYTES: usize = 7 * 16;
 /// The bytes of `Frame` (`flora_cull.wesl`): the transform, the counts and
@@ -105,6 +114,9 @@ pub struct CullBlock {
     /// The longest shape's vertices, which every shape was padded to
     /// before (the test's count, `log`).
     longest: u32,
+    /// Its shapes' triangles as numbers of their own corners
+    /// (`Shapes::indices`), shared by every patch of the same shapes.
+    indices: Arc<Vec<u32>>,
 }
 
 /// A 16 m square of one patch: its plants' box round their spheres (game
@@ -119,11 +131,16 @@ struct Square {
     count: u32,
 }
 
-/// One list of a patch: its draw's vertices and the most plants it can hold.
+/// One list of a patch: its draw's vertices (the indices of an indexed
+/// draw), the most plants it can hold, its first index among its shapes'
+/// indices (`NO_INDEX` for a far card's list, drawn without one), and the
+/// most corners the vertex shader runs for per plant.
 #[derive(Clone, Copy, Debug)]
 pub struct List {
     pub vertices: u32,
     pub capacity: u32,
+    pub first: u32,
+    pub corners: u32,
 }
 
 /// A shaped patch's plants for the cull (`CullBlock`).
@@ -236,16 +253,26 @@ impl CullBlock {
             ]);
         }
         let longest = shapes.vertices as u32;
+        let (indices, firsts) = shapes.indices();
+        let corners = shapes.corners();
         let mut lists: Vec<List> = (0..templates)
-            .map(|shape| List {
-                vertices: lengths.get(shape).map_or(longest, |&n| n as u32),
-                capacity: capacity[shape],
+            .map(|shape| {
+                let vertices = lengths.get(shape).map_or(longest, |&n| n as u32);
+                List {
+                    vertices,
+                    capacity: capacity[shape],
+                    first: firsts.get(shape).copied().unwrap_or(NO_INDEX),
+                    corners: corners.get(shape).copied().unwrap_or(vertices),
+                }
             })
             .collect();
         if far_capacity > 0 {
+            let vertices = FAR_CARD_VERTICES.min(longest);
             lists.push(List {
-                vertices: FAR_CARD_VERTICES.min(longest),
+                vertices,
                 capacity: far_capacity,
+                first: NO_INDEX,
+                corners: vertices,
             });
         }
         let mut squares: Vec<Square> = Vec::new();
@@ -281,6 +308,7 @@ impl CullBlock {
             squares,
             lists,
             longest,
+            indices,
         }
     }
 
@@ -483,6 +511,8 @@ struct CullGpu {
     room: u32,
     statics: Option<Statics>,
     dynamics: Option<Dynamics>,
+    /// Every list's first index in `Statics::indices`, or `NO_INDEX`.
+    firsts: Vec<u32>,
     bind_group: Option<BindGroup>,
     /// A test (`log`): each view's name this frame, and the draws issued.
     view_names: Vec<&'static str>,
@@ -491,6 +521,8 @@ struct CullGpu {
 
 /// The buffers made once per spawn of the patches.
 struct Statics {
+    /// Every patch's shapes' indices, each set of shapes once.
+    indices: Buffer,
     squares: Buffer,
     plants: Buffer,
     starts: Buffer,
@@ -815,6 +847,7 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
     gpu.patch_of.clear();
     gpu.lists.clear();
     gpu.starts.clear();
+    gpu.firsts.clear();
     gpu.statics = None;
     gpu.dynamics = None;
     gpu.bind_group = None;
@@ -826,6 +859,8 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
     }
     let mut squares: Vec<u8> = Vec::new();
     let mut plants: Vec<u8> = Vec::new();
+    let mut indices: Vec<u8> = Vec::new();
+    let mut index_of: HashMap<*const Vec<u32>, u32> = HashMap::new();
     let mut first_plant = 0u32;
     for (patch, (entity, block)) in cpu.patches.iter().enumerate() {
         let first_list = gpu.lists.len() as u32;
@@ -837,10 +872,24 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
                 index: patch as u32,
             },
         );
+        let own = *index_of
+            .entry(Arc::as_ptr(&block.indices))
+            .or_insert_with(|| {
+                let at = (indices.len() / 4) as u32;
+                for index in block.indices.iter() {
+                    indices.extend(index.to_le_bytes());
+                }
+                at
+            });
         for list in &block.lists {
             gpu.starts.push(gpu.region);
             gpu.region += list.capacity;
             gpu.lists.push(*list);
+            gpu.firsts.push(if list.first == NO_INDEX {
+                NO_INDEX
+            } else {
+                own + list.first
+            });
         }
         for square in &block.squares {
             for value in [square.low.x, square.low.y, square.low.z, square.far2] {
@@ -880,7 +929,16 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
     };
     let starts: Vec<u8> = gpu.starts.iter().flat_map(|s| s.to_le_bytes()).collect();
     let shown = vec![0u8; cpu.patches.len() * 4];
+    // A buffer may not be empty.
+    if indices.is_empty() {
+        indices.resize(4, 0);
+    }
     gpu.statics = Some(Statics {
+        indices: device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("flora_cull_indices"),
+            contents: &indices,
+            usage: BufferUsages::INDEX,
+        }),
         squares: buffer("flora_cull_squares", &squares),
         plants: buffer("flora_cull_plants", &plants),
         starts: buffer("flora_cull_starts", &starts),
@@ -891,10 +949,14 @@ fn build_statics(cpu: &CullCpu, gpu: &mut CullGpu, device: &RenderDevice) {
 /// The buffers that hold `views` views: the frame's numbers, the draws'
 /// arguments and the template they start from each frame, and the lists.
 fn build_dynamics(gpu: &mut CullGpu, device: &RenderDevice, views: u32) {
-    let mut template = Vec::with_capacity(views as usize * gpu.lists.len() * 16);
+    let mut template = Vec::with_capacity(views as usize * gpu.lists.len() * ARGS_BYTES as usize);
     for _ in 0..views {
-        for list in &gpu.lists {
-            for value in [list.vertices, 0, 0, 0] {
+        for (list, &first) in gpu.lists.iter().zip(&gpu.firsts) {
+            // An indexed draw's indices, plants, first index, base vertex
+            // and first plant; a draw without an index reads the first
+            // four as its vertices, plants, first vertex and first plant.
+            let first = if first == NO_INDEX { 0 } else { first };
+            for value in [list.vertices, 0, first, 0, 0] {
                 template.extend(value.to_le_bytes());
             }
         }
@@ -963,7 +1025,7 @@ fn cull(
     let diagnostics = diagnostics.as_deref();
     let encoder = ctx.command_encoder();
     let time_span = diagnostics.time_span(encoder, "flora_cull");
-    let bytes = u64::from(gpu.views) * gpu.lists.len() as u64 * 16;
+    let bytes = u64::from(gpu.views) * gpu.lists.len() as u64 * ARGS_BYTES;
     encoder.copy_buffer_to_buffer(&dynamics.template, 0, &dynamics.args, 0, bytes);
     {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
@@ -998,7 +1060,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawFloraLists {
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let gpu = gpu.into_inner();
-        let Some(dynamics) = &gpu.dynamics else {
+        let (Some(dynamics), Some(statics)) = (&gpu.dynamics, &gpu.statics) else {
             return RenderCommandResult::Success;
         };
         let (Some(&slot), Some(patch)) = (
@@ -1019,10 +1081,13 @@ impl<P: PhaseItem> RenderCommand<P> for DrawFloraLists {
                 + u64::from(gpu.starts[index as usize]))
                 * 4;
             pass.set_vertex_buffer(0, dynamics.visible.slice(start..));
-            pass.draw_indirect(
-                &dynamics.args,
-                (u64::from(slot) * lists + u64::from(index)) * 16,
-            );
+            let at = (u64::from(slot) * lists + u64::from(index)) * ARGS_BYTES;
+            if gpu.firsts[index as usize] == NO_INDEX {
+                pass.draw_indirect(&dynamics.args, at);
+            } else {
+                pass.set_index_buffer(statics.indices.slice(..), IndexFormat::Uint32);
+                pass.draw_indexed_indirect(&dynamics.args, at);
+            }
         }
         gpu.issued.add::<P>(slot, patch.index, draws);
         RenderCommandResult::Success

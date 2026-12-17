@@ -52,11 +52,14 @@ struct Plant {
     lists: u32,
 }
 
-// `wgpu::util::DrawIndirectArgs`, its plant count written here.
+// `wgpu::util::DrawIndexedIndirectArgs`, its plant count written here. A
+// far card's list, drawn without an index, reads the first four words as
+// `wgpu::util::DrawIndirectArgs`.
 struct DrawArgs {
-    vertex_count: u32,
+    index_count: u32,
     instance_count: atomic<u32>,
-    first_vertex: u32,
+    first_index: u32,
+    base_vertex: u32,
     first_instance: u32,
 }
 

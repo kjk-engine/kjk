@@ -1,7 +1,7 @@
 //! A test (`KJK_FLORA_LOG`): every `EVERY` frames, what each pass drew of
 //! the shaped grass, read back from the draws' arguments. For each view and
 //! pass it gives the plants and triangles the cull kept in the patches the
-//! pass drew, the plants and triangles those patches held whole and padded
+//! pass drew, the most corners the vertex shader ran for, the plants and triangles those patches held whole and padded
 //! to their longest shape (what the flora drew before the cull), and the
 //! draws issued.
 
@@ -18,7 +18,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::RenderDevice;
 
-use super::{CullCpu, CullGpu, MOST_VIEWS};
+use super::{ARGS_BYTES, CullCpu, CullGpu, MOST_VIEWS};
 
 /// The frames between two counts.
 const EVERY: u64 = 60;
@@ -107,6 +107,8 @@ struct Copied {
     buffer: Buffer,
     views: Vec<&'static str>,
     vertices: Vec<u32>,
+    /// Each list's most corners the vertex shader runs for per plant.
+    corners: Vec<u32>,
     /// Per patch: its first list, its lists, its plants and its longest
     /// shape's vertices.
     patches: Vec<(u32, u32, u32, u32)>,
@@ -149,7 +151,7 @@ pub(super) fn after_cull(
     let Some(dynamics) = &gpu.dynamics else {
         return;
     };
-    let bytes = u64::from(gpu.views) * gpu.lists.len() as u64 * 16;
+    let bytes = u64::from(gpu.views) * gpu.lists.len() as u64 * ARGS_BYTES;
     if bytes == 0 {
         return;
     }
@@ -177,6 +179,7 @@ pub(super) fn after_cull(
         buffer,
         views: gpu.view_names.clone(),
         vertices: gpu.lists.iter().map(|list| list.vertices).collect(),
+        corners: gpu.lists.iter().map(|list| list.corners).collect(),
         patches,
         words: gpu.issued.words,
     });
@@ -195,7 +198,7 @@ fn report(copied: &Copied, (draws, drawn): &(Vec<u32>, Vec<u64>), data: &[u8]) {
             if issued == 0 {
                 continue;
             }
-            let (mut kept, mut kept_triangles) = (0u64, 0u64);
+            let (mut kept, mut kept_triangles, mut kept_corners) = (0u64, 0u64, 0u64);
             let (mut whole, mut padded) = (0u64, 0u64);
             for (patch, &(first, count, plants, longest)) in copied.patches.iter().enumerate() {
                 let bits = drawn
@@ -208,13 +211,14 @@ fn report(copied: &Copied, (draws, drawn): &(Vec<u32>, Vec<u64>), data: &[u8]) {
                 whole += u64::from(plants);
                 padded += u64::from(plants) * u64::from(longest) / 3;
                 for list in first as usize..(first + count) as usize {
-                    let plants = u64::from(word((view * lists + list) * 16 + 4));
+                    let plants = u64::from(word((view * lists + list) * ARGS_BYTES as usize + 4));
                     kept += plants;
                     kept_triangles += plants * u64::from(copied.vertices[list]) / 3;
+                    kept_corners += plants * u64::from(copied.corners[list]);
                 }
             }
             info!(
-                "flora cull: {name} {view} {pass_name}: {kept} plants and {kept_triangles} triangles drawn, before {whole} plants and {padded} triangles, {issued} draws"
+                "flora cull: {name} {view} {pass_name}: {kept} plants and {kept_triangles} triangles drawn, at most {kept_corners} corners shaded, before {whole} plants and {padded} triangles, {issued} draws"
             );
         }
     }

@@ -2059,15 +2059,16 @@ fn cull_lists_probe() -> Result<String, String> {
         .zip(shapes.lengths())
         .all(|(list, &length)| list.vertices as usize == length);
     let (squares, held) = block.squares_hold(&sorted);
+    let indexed = shapes.index_holds_every_triangle();
     let mut cells: Vec<(i32, i32)> = sorted
         .iter()
         .map(|t| square_of(t, flora_cull::SQUARE_M))
         .collect();
     cells.dedup();
     check(
-        listed as usize == tufts.len() && lengths_kept && held && squares == cells.len(),
+        listed as usize == tufts.len() && lengths_kept && held && squares == cells.len() && indexed,
         format!(
-            "{} tufts, {listed} in {shape_lists} shape lists, own lengths {lengths_kept}, {squares} squares for {} runs of one square, boxes hold their points {held}",
+            "{} tufts, {listed} in {shape_lists} shape lists, own lengths {lengths_kept}, {squares} squares for {} runs of one square, boxes hold their points {held}, the index gives back every triangle {indexed}",
             tufts.len(),
             cells.len()
         ),
