@@ -144,6 +144,15 @@ pub struct EmitterEntry {
     /// modern water when the map does not name it.
     #[serde(default)]
     pub replace: bool,
+    /// A factor on the opacity of an original wave sprite kept over the new
+    /// water under Enhanced lighting, from 0 to 1. Classic lighting draws
+    /// the sprite as the original does.
+    #[serde(default = "full_opacity")]
+    pub opacity: f32,
+}
+
+fn full_opacity() -> f32 {
+    1.0
 }
 
 /// Where a liquid takes its colour from.
