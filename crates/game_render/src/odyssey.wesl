@@ -66,6 +66,7 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{COAT_SSR, coat};
+@if(HAS_PAINT_COAT) import kjk::odyssey_brdf::{skin_diffuse_n, skin_diffuse_weight, skin_params};
 @if(HAS_HEIGHT_MAP) import kjk::odyssey_parallax::{
     parallax_can_shadow, parallax_hit, parallax_lamp_share, parallax_occlusion, parallax_shadow,
     parallax_uv, parallax_wall, parallax_wall_colour, parallax_wall_level
@@ -779,17 +780,27 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         pbr = PbrProps(0.92, 0.0, vec3<f32>(0.03), 1.0, 0.0);
 }
 @if(HAS_PAINT_COAT) {
-        // Where the `_rm` map's alpha is under 1 the surface is painted: the
-        // paint under the coat turns rougher, and a clear coat lies over it.
+        // Where the `_rm` map's alpha is under 1 the surface is painted (or
+        // living skin when `maps.glow.z/w > 0`): the paint under the coat turns
+        // rougher, and a clear coat / micro-oil specular lobe lies over it.
         // Taken outside the branch on the texel's own alpha, so every pixel of
         // a 2x2 quad takes part in the derivative.
         let normal_px = length(fwidth(shade_normal));
         let coat_share = 1.0 - rm_texel.a;
-        if maps.paint.x > 0.0 && (params.flags & HAS_PBR_RM) != 0u && coat_share > 0.004 {
-            pbr.roughness = min(pbr.roughness + maps.paint.z * coat_share, 1.0);
-            // A bumpy patch smaller than a pixel widens the coat's mirror.
-            let coat_rough = min(sqrt(maps.paint.y * maps.paint.y + 0.5 * normal_px * normal_px), 0.6);
-            coat = vec3<f32>(maps.paint.x * coat_share, coat_rough, maps.paint.w);
+        skin_params = vec2<f32>(0.0);
+        skin_diffuse_n = shade_normal;
+        if (params.flags & HAS_PBR_RM) != 0u && coat_share > 0.004 {
+            if maps.paint.x > 0.0 {
+                pbr.roughness = min(pbr.roughness + maps.paint.z * coat_share, 1.0);
+                // A bumpy patch smaller than a pixel widens the coat's mirror.
+                let coat_rough = min(sqrt(maps.paint.y * maps.paint.y + 0.5 * normal_px * normal_px), 0.6);
+                coat = vec3<f32>(maps.paint.x * coat_share, coat_rough, maps.paint.w);
+            }
+            if maps.glow.z > 0.0 || maps.glow.w > 0.0 {
+                let s_mask = smoothstep(0.04, 0.28, coat_share);
+                skin_params = vec2<f32>(maps.glow.z, maps.glow.w) * s_mask;
+                skin_diffuse_n = safe_normalize(mix(geom_normal, shade_normal, 0.35), geom_normal);
+            }
         }
 }
 @if(WET_SURFACE) {
@@ -1328,7 +1339,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         kept = light_visibility(i, light, position, surface_normal, near);
                     }
 }
-                    diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                    var lamp_contrib = ((strength * facing) * kept) * params.diffuse.rgb;
+@if(HAS_PAINT_COAT) {
+                    if skin_params.x > 0.001 && !even {
+                        let s_w = skin_diffuse_weight(skin_diffuse_n, direction, view_dir, 0.0, skin_params.x);
+                        lamp_contrib = (strength * s_w * kept) * params.diffuse.rgb;
+                    }
+}
+                    diffuse_sum = diffuse_sum + lamp_contrib;
                 }
             }
         }
@@ -1381,7 +1399,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     kept = light_visibility(i, light, position, surface_normal, near);
                 }
 }
-                diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                var lamp_contrib = ((strength * facing) * kept) * params.diffuse.rgb;
+@if(HAS_PAINT_COAT) {
+                if skin_params.x > 0.001 && !even {
+                    let s_w = skin_diffuse_weight(skin_diffuse_n, direction, view_dir, 0.0, skin_params.x);
+                    lamp_contrib = (strength * s_w * kept) * params.diffuse.rgb;
+                }
+}
+                diffuse_sum = diffuse_sum + lamp_contrib;
             }
         }
 }
@@ -1445,7 +1470,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if near.count != 0u && s1_face > 0.0 {
                     s1_shadow = fitted_visibility(position, surface_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
                 }
-                sun_direct = sun_direct + probe_list.sun_colour.rgb * (s1_face * sun1_vis * s1_shadow);
+                var s1_w = vec3<f32>(s1_face);
+@if(HAS_PAINT_COAT) {
+                if skin_params.x > 0.001 && has_normal {
+                    s1_w = skin_diffuse_weight(skin_diffuse_n, probe_list.sun_way.xyz, view_dir, 0.0, skin_params.x);
+                }
+}
+                sun_direct = sun_direct + probe_list.sun_colour.rgb * s1_w * (sun1_vis * s1_shadow);
                 if pbr_on && has_normal {
                     pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (sun1_vis * s1_shadow);
                 }
@@ -1456,7 +1487,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if near.count != 0u && s2_face > 0.0 {
                     s2_shadow = fitted_visibility(position, surface_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
                 }
-                sun_direct = sun_direct + probe_list.sun2_colour.rgb * (s2_face * sun2_vis * s2_shadow);
+                var s2_w = vec3<f32>(s2_face);
+@if(HAS_PAINT_COAT) {
+                if skin_params.x > 0.001 && has_normal {
+                    s2_w = skin_diffuse_weight(skin_diffuse_n, probe_list.sun2_way.xyz, view_dir, 0.0, skin_params.x);
+                }
+}
+                sun_direct = sun_direct + probe_list.sun2_colour.rgb * s2_w * (sun2_vis * s2_shadow);
                 if pbr_on && has_normal {
                     pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (sun2_vis * s2_shadow);
                 }
@@ -2175,6 +2212,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
                 if pbr_on {
                     extra = extra + (fight_spec + pbr_spec) * pbr_specular_scale();
+@if(HAS_PAINT_COAT) {
+                    if skin_params.y > 0.001 && raw_has_normal {
+                        let ndotv_s = max(dot(geom_normal, view_dir), 0.0);
+                        let oma_s = 1.0 - ndotv_s;
+                        let rim_f = pow(oma_s, 3.4) * skin_params.y * pbr.cavity;
+                        let lit_est = decode_22(lighting) + hdr_over;
+                        let fuzz_col = mix(vec3<f32>(1.0), decode_22(base.rgb), 0.35);
+                        extra = extra + lit_est * fuzz_col * (rim_f * 0.26);
+                    }
+}
                 } else {
                     extra = extra + fight_spec;
                 }
@@ -2430,7 +2477,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // it is. Its reflection grows with its share, with no edge where
             // a soft paint mask crosses a threshold. On rain's film, the
             // paint's own coat counts.
-            let paint_coat = select(coat.x, wet_film.z, wet_film.x > 0.0);
+            let raw_paint_coat = select(coat.x, wet_film.z, wet_film.x > 0.0);
+@if(HAS_PAINT_COAT) {
+            let paint_coat = select(raw_paint_coat, 0.0, skin_params.x > 0.001);
+} @else {
+            let paint_coat = raw_paint_coat;
+}
             ssr_refl = max(ssr_refl, paint_coat * COAT_SSR);
             ssr_rough = mix(ssr_rough, min(ssr_rough, coat.y), smoothstep(0.05, 0.4, paint_coat));
             if paint_coat <= 0.4 && wet_film.x > 0.0 && puddle_deck <= 0.1 {
@@ -2472,9 +2524,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             var ssr_rough = pbr.roughness;
             // A coat mirrors what is around it, however rough the paint under
             // it is. Its reflection grows with its share, with no edge where
-            // a soft paint mask crosses a threshold.
-            ssr_refl = max(ssr_refl, coat.x * COAT_SSR);
-            ssr_rough = mix(ssr_rough, min(ssr_rough, coat.y), smoothstep(0.05, 0.4, coat.x));
+            // a soft paint mask crosses a threshold. Skip mirror SSR on skin.
+            let coat_ssr_share = select(coat.x, 0.0, skin_params.x > 0.001);
+            ssr_refl = max(ssr_refl, coat_ssr_share * COAT_SSR);
+            ssr_rough = mix(ssr_rough, min(ssr_rough, coat.y), smoothstep(0.05, 0.4, coat_ssr_share));
 } @else {
             let ssr_rough = pbr.roughness;
 }
