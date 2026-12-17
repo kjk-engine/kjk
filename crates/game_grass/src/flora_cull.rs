@@ -212,6 +212,7 @@ impl CullBlock {
                     across: 0.0,
                     low: 0.0,
                     high: 0.0,
+                    stiff: false,
                 });
             let (lift, radius) = sphere(&cull, reach, tuft, quad, wind);
             capacity[shape] += 1;
@@ -354,10 +355,14 @@ fn sphere(
             ((across + lean).powi(2) + half * half).sqrt(),
         )
     };
-    // A frond turns about its root by at most `turns` radians, a share
-    // `FROND_STRONGEST` more in a strong wind, and its leaflets flutter by
-    // `flutter` of the plant's height (`frond_turn`).
-    let fronds = (cull.turns * 1.3).min(2.0) * geometry + cull.flutter * tall * 1.3;
+    // A frond's vertex moves by its turn, at most `turns` radians and a
+    // share `FROND_STRONGEST` more in a strong wind, times its distance
+    // from its frond's root, which can be the sphere's whole width. A
+    // stiff blade moves by such a turn twice, with its stem and about its
+    // stalk. Its leaflets also flutter by `flutter` of the plant's height
+    // (`frond_turn`).
+    let turns = if reach.stiff { 2.0 } else { 1.0 } * cull.turns * 1.3;
+    let fronds = turns * 2.0 * geometry + cull.flutter * tall * 1.3;
     // `pushed`: along the wind at most 1.375 and across it 0.375 of its
     // strength, in quads.
     let push = 1.43 * wind.abs() * quad;

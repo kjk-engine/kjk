@@ -181,6 +181,9 @@ pub struct ShapeReach {
     pub across: f32,
     pub low: f32,
     pub high: f32,
+    /// It has a stiff blade, which turns about its stalk as well as with
+    /// its frond (`ShapeVertex::stalk`).
+    pub stiff: bool,
 }
 
 /// What the flora's cull on the graphics card (`game_grass`'s
@@ -1722,11 +1725,13 @@ impl Shapes {
                     across: 0.0,
                     low: 0.0,
                     high: 0.0,
+                    stiff: false,
                 };
                 for v in template {
                     reach.across = reach.across.max(v.place.truncate().length());
                     reach.low = reach.low.min(v.place.z);
                     reach.high = reach.high.max(v.place.z);
+                    reach.stiff |= v.stalk.is_some();
                 }
                 reach
             })

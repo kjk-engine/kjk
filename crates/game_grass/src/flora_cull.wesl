@@ -28,23 +28,28 @@ struct Frame {
 
 // A 16 m square of one patch's plants. `low` and `high` are its box (game
 // space) round every plant's sphere; `low.w` the largest distance² at
-// which one of its plants is still drawn, and `high.w` the index of its
-// patch's first plant (as u32 bits). `range`: its first plant, its number
-// of plants, its patch's first list and its patch.
+// which one of its plants is still drawn, and `patch_first` the index of
+// its patch's first plant. `range`: its first plant, its number of
+// plants, its patch's first list and its patch.
 struct Square {
     low: vec4<f32>,
-    high: vec4<f32>,
+    high: vec3<f32>,
+    patch_first: u32,
     range: vec4<u32>,
 }
 
 // A plant: `base` its point (game space) and w its distance² of fading
-// out; `info` x how far above the point its sphere's middle stands, y the
-// sphere's radius, z the distance² from which it is one flat card (0:
-// never), w its full list and its far list within its patch's lists (as
-// u32 bits, the far list in the high 16, 0xffff for none).
+// out; `lift` how far above the point its sphere's middle stands,
+// `radius` the sphere's, `flat2` the distance² from which it is one flat
+// card (0: never), and `lists` its full list and its far list within its
+// patch's lists (the far list in the high 16 bits, 0xffff for none). The
+// lists are read as an integer, since their bits can make a float's NaN.
 struct Plant {
     base: vec4<f32>,
-    info: vec4<f32>,
+    lift: f32,
+    radius: f32,
+    flat2: f32,
+    lists: u32,
 }
 
 // `wgpu::util::DrawIndirectArgs`, its plant count written here.
@@ -122,7 +127,7 @@ fn cull(
             return;
         }
     }
-    let patch_first = bitcast<u32>(square.high.w);
+    let patch_first = square.patch_first;
     let lists = frame.counts.x;
     let region = frame.counts.y;
     for (var i = lane; i < square.range.y; i += LANES) {
@@ -134,15 +139,15 @@ fn cull(
         if !flat && distance2 >= plant.base.w {
             continue;
         }
-        let centre = (m * vec4<f32>(plant.base.xyz + vec3<f32>(0.0, 0.0, plant.info.x), 1.0)).xyz;
-        if !in_view_sphere(view, centre, plant.info.y) {
+        let centre = (m * vec4<f32>(plant.base.xyz + vec3<f32>(0.0, 0.0, plant.lift), 1.0)).xyz;
+        if !in_view_sphere(view, centre, plant.radius) {
             continue;
         }
-        let bits = bitcast<u32>(plant.info.w);
+        let bits = plant.lists;
         var list = bits & NO_LIST;
         var picked = index - patch_first;
         let far = bits >> 16u;
-        if far != NO_LIST && plant.info.z > 0.0 && distance2 > plant.info.z {
+        if far != NO_LIST && plant.flat2 > 0.0 && distance2 > plant.flat2 {
             list = far;
             picked = picked | FAR_CARD;
         }
