@@ -2489,6 +2489,30 @@ pub fn armed_for(fighter: &Fighter, ms: f64, targeted: bool, equipped: bool, hid
     held || out || (targeted && sheath == Sheath::Fight)
 }
 
+/// Whether a living fighter holds a lightsaber hilt in its hand with no
+/// blade lit. This happens when the fight has drawn the hilt but nothing has
+/// lit it yet, for example when an enemy targets the character, or after a
+/// change of weapons, or in the player's low ready (`holster_view`). Such a
+/// body stands, walks and runs on KOTOR's own clips, as a body with its
+/// weapons put away does (`cast`'s gait), and not on JA's plain stand, walk
+/// and run (the owner's ruling, 2026-12-17).
+///
+/// `blade` is the blade weapon in the hand out (`Wielded::blade`). `hybrid`
+/// says that a blaster is held in the other hand as well (`Wielded::hybrid`).
+/// Such a body keeps JA's pose, because KOTOR's run would swing the blaster.
+/// A sword or a vibroblade is no lightsaber and keeps JA's pose too.
+pub fn unlit_hilt(
+    fighter: &Fighter,
+    blade: Option<sim::combat::saber::Blade>,
+    hybrid: bool,
+) -> bool {
+    fighter.alive()
+        && !fighter.saber.on
+        && fighter.saber.thrown.is_none()
+        && !hybrid
+        && blade.is_some_and(|blade| blade.saber)
+}
+
 /// What weapons draw with: the transforms (shared with the bodies), the
 /// models' visibility, their parents, the live blades, and the scene's root
 /// to hang a saber away from the hand from.

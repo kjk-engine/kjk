@@ -9157,6 +9157,19 @@ fn incapacitated(at: &Blended, ms: f64, under: f32) -> bool {
     legs.contains("KNOCKDOWN") || legs.contains("GETUP") || legs.contains("SWIM")
 }
 
+/// Whether a body holds its lightsaber hilt unlit (`weapons::unlit_hilt`)
+/// and is drawn from outside. Such a body stands, walks and runs on its own
+/// clips, as a body with its weapons put away does (`gait::of_body`). A body
+/// seen through its own eyes (`eye`) keeps JA's pose, which holds the hilt up
+/// before the eyes.
+fn unlit_hilt_held(at: &Blended, wielded: Option<&Wielded>, eye: Option<Vec3>) -> bool {
+    eye.is_none()
+        && at.fighter.as_ref().is_some_and(|fighter| {
+            let blade = wielded.and_then(|wielded| wielded.blade(fighter.hand));
+            weapons::unlit_hilt(fighter, blade, wielded.is_some_and(Wielded::hybrid))
+        })
+}
+
 /// Whether `at` has a grenade readied and is looked through (`eye`): the
 /// condition for `grenade_aim` to hold it up.
 fn grenade_readied(at: &Blended, eye: Option<Vec3>) -> bool {
@@ -9509,7 +9522,14 @@ fn place<T: Transforms>(
             // Holding the blade out, the hand grips it (suppressed in
             // OdysseyNative mode so native Odyssey clips own the full pose).
             let hand_out = at.fighter.as_ref().map_or(0, |f| f.hand.min(1));
-            let gripping = (!odyssey_native)
+            // A hilt held unlit on KOTOR's own clips hangs in the hand as
+            // KOTOR hangs it, and the hand does not grip it JA's way.
+            let unlit = !odyssey_native && armed && unlit_hilt_held(at, wielded, eye);
+            let hilt_walks = unlit
+                && !readying
+                && gait.is_some()
+                && crate::gait::of_body(at.state.legs.anim, at.state.torso.anim).is_some();
+            let gripping = (!odyssey_native && !hilt_walks)
                 .then(|| gripped[usize::from(hand_out)].as_ref().filter(|_| armed))
                 .flatten();
             let plain: &BodyRig = rig;
@@ -9592,7 +9612,7 @@ fn place<T: Transforms>(
                         crate::gait::of_odyssey_body(at.state.legs.anim, speed_mps)
                             .map(crate::gait::Wanted::own)
                     })
-                } else if !armed && !readying && !grenade_readied(at, eye) {
+                } else if (!armed || hilt_walks) && !readying && !grenade_readied(at, eye) {
                     crate::gait::of_body(at.state.legs.anim, at.state.torso.anim)
                         .map(crate::gait::Wanted::own)
                 } else {
@@ -9604,7 +9624,11 @@ fn place<T: Transforms>(
                     travel: y.atan2(x).to_degrees(),
                     legs,
                 };
-                gait.follow_with(wanted, motion, odyssey_native || !armed, ms, heard);
+                // A body with an unlit hilt turns back to its legs smoothly
+                // when it leaves the gait (a backpedal, a jump), as one with
+                // its weapons away does. A lit blade needs the legs' facing.
+                let catch_up = odyssey_native || !armed || unlit;
+                gait.follow_with(wanted, motion, catch_up, ms, heard);
                 facing = gait.facing();
                 shown.extend(gait.shown());
                 body.drawn.clear();
