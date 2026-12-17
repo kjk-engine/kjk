@@ -220,8 +220,9 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         .iter()
         .zip(&paint)
         .filter(|(_, p)| p.is_some())
-        .flat_map(|(t, _)| t.rgb.iter().map(|c| c.y))
-        .fold((f32::MAX, f32::MIN), |(lo, hi), g| (lo.min(g), hi.max(g)));
+        .fold((f32::MAX, f32::MIN), |(lo, hi), (t, _)| {
+            (lo.min(t.green.0), hi.max(t.green.1))
+        });
     let shore = &files.shore;
     let sea = &files.sea;
     let swell_dir = swell_direction(files);
@@ -237,6 +238,7 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         water: &water,
         solids: &solids,
         textures: &textures,
+        texture_names: &floor_textures,
         paint: &paint,
         paint_range,
         liquid_names: &liquid_names,
@@ -312,6 +314,12 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
     );
     params.shore_b = Vec4::new(shore.foam, shore.dry_s, shore.wet, shore.wet_band_m);
     params.shore_c = Vec4::new(shore.collar, shore.collar_m, shore.spray, shore.deep_m);
+    params.surf = Vec4::new(
+        shore.surf.clamp(0.0, 1.0),
+        shore.surf_m.max(0.5),
+        shore.swell_show.clamp(0.0, 1.0),
+        0.0,
+    );
     let wet = &files.wet;
     params.wet = Vec4::new(
         wet.colour.clamp(0.0, 1.0),
@@ -502,7 +510,7 @@ fn swell_direction(files: &WaterFiles) -> Option<Vec2> {
     Some(Vec2::new(r.cos(), -r.sin()))
 }
 
-/// The mean linear colour of each floor texture, from its smallest mips.
+/// Each floor texture, kept small enough to look up its colour.
 fn floor_colours(scene: &LoadedScene, names: &[String]) -> Vec<FloorTexture> {
     names
         .iter()
@@ -523,46 +531,72 @@ fn floor_colours(scene: &LoadedScene, names: &[String]) -> Vec<FloorTexture> {
 pub(crate) struct FloorTexture {
     side: (usize, usize),
     rgb: Vec<Vec3>,
+    /// The darkest and the lightest green of the level of at most 64 texels
+    /// a side, which sets the range of a painted sea's depths.
+    green: (f32, f32),
 }
 
 impl FloorTexture {
+    /// The level of at most 512 texels a side is kept and read with a
+    /// bilinear filter. The level of 64 texels read at its nearest texel
+    /// drew Lehon's painted sea, about 6 m a texel, as blocks with straight
+    /// edges (round 10).
     fn of(ir: Option<&asset_odyssey::texture::TextureIr>) -> FloorTexture {
         let grey = FloorTexture {
             side: (1, 1),
             rgb: vec![Vec3::splat(0.4)],
+            green: (0.4, 0.4),
         };
         let Some(ir) = ir else { return grey };
         if ir.cube || ir.mips.is_empty() {
             return grey;
         }
         let decoded = ir.decoded();
-        // The level of at most 64 texels a side.
-        let mut level = 0;
-        while level + 1 < decoded.mips.len()
-            && ((decoded.width as usize >> level) > 64 || (decoded.height as usize >> level) > 64)
-        {
-            level += 1;
-        }
-        let w = (decoded.width as usize >> level).max(1);
-        let h = (decoded.height as usize >> level).max(1);
-        let data = &decoded.mips[level];
-        if data.len() < w * h * 4 {
+        let level_of = |most: usize| {
+            let mut level = 0;
+            while level + 1 < decoded.mips.len()
+                && ((decoded.width as usize >> level) > most
+                    || (decoded.height as usize >> level) > most)
+            {
+                level += 1;
+            }
+            let w = (decoded.width as usize >> level).max(1);
+            let h = (decoded.height as usize >> level).max(1);
+            let data = &decoded.mips[level];
+            (data.len() >= w * h * 4).then(|| {
+                let rgb: Vec<Vec3> = data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .take(w * h)
+                    .map(|p| Vec3::new(lin(p[0]), lin(p[1]), lin(p[2])))
+                    .collect();
+                ((w, h), rgb)
+            })
+        };
+        let (Some((side, rgb)), Some((_, small))) = (level_of(512), level_of(64)) else {
             return grey;
-        }
-        let rgb = data
-            .as_chunks::<4>()
-            .0
+        };
+        let green = small
             .iter()
-            .map(|p| Vec3::new(lin(p[0]), lin(p[1]), lin(p[2])))
-            .collect();
-        FloorTexture { side: (w, h), rgb }
+            .fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c.y), hi.max(c.y)));
+        FloorTexture { side, rgb, green }
     }
 
     fn at(&self, uv: Vec2) -> Vec3 {
         let (w, h) = self.side;
-        let x = ((uv.x.rem_euclid(1.0) * w as f32) as usize).min(w - 1);
-        let y = ((uv.y.rem_euclid(1.0) * h as f32) as usize).min(h - 1);
-        self.rgb[y * w + x]
+        let x = uv.x.rem_euclid(1.0) * w as f32 - 0.5;
+        let y = uv.y.rem_euclid(1.0) * h as f32 - 0.5;
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let texel = |dx: f32, dy: f32| {
+            let tx = ((x0 + dx) as i64).rem_euclid(w as i64) as usize;
+            let ty = ((y0 + dy) as i64).rem_euclid(h as i64) as usize;
+            self.rgb[ty * w + tx]
+        };
+        let top = texel(0.0, 0.0).lerp(texel(1.0, 0.0), fx);
+        let bottom = texel(0.0, 1.0).lerp(texel(1.0, 1.0), fx);
+        top.lerp(bottom, fy)
     }
 }
 
@@ -627,6 +661,8 @@ struct Layers<'a> {
     water: &'a [(Tri, Role, Option<usize>, String)],
     solids: &'a [Tri],
     textures: &'a [FloorTexture],
+    /// The floor textures' names, for the log.
+    texture_names: &'a [String],
     liquid_names: &'a [String],
     /// The places the falls keep wet, which the wetness measure holds.
     wet_zones: &'a [crate::fall::WetZone],
@@ -803,6 +839,28 @@ impl Layers<'_> {
             if ny < 0.72 {
                 self.mark_contact(grid, tri, &surface, &mut contact);
             }
+        }
+        {
+            let mut by_texture: std::collections::BTreeMap<&str, usize> = Default::default();
+            for tri in self.solids {
+                let nrm = (tri.v[1] - tri.v[0]).cross(tri.v[2] - tri.v[0]);
+                if (nrm.y / nrm.length().max(1e-9)).abs() >= 0.72 {
+                    continue;
+                }
+                let centre = (tri.v[0] + tri.v[1] + tri.v[2]) / 3.0;
+                let g = (Vec2::new(centre.x, centre.z) - grid.min) / grid.cell;
+                if g.x < 0.0 || g.y < 0.0 || g.x >= n as f32 || g.y >= n as f32 {
+                    continue;
+                }
+                let top = surface(g.y as usize * n + g.x as usize);
+                let lo = tri.v.iter().map(|v| v.y).fold(f32::MAX, f32::min);
+                let hi = tri.v.iter().map(|v| v.y).fold(f32::MIN, f32::max);
+                if !top.is_nan() && lo < top + CONTACT_ABOVE_M && hi > top - CONTACT_BELOW_M {
+                    let name = tri.texture.map_or("(none)", |t| self.texture_names[t].as_str());
+                    *by_texture.entry(name).or_default() += 1;
+                }
+            }
+            bevy::log::debug!("water field: steep triangles at the waterline, by texture: {by_texture:?}");
         }
         // Under a painted sea the colour layer holds the paint.
         for cell in 0..cells {

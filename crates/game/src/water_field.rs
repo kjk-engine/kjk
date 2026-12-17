@@ -153,6 +153,10 @@ pub struct WaterParams {
     /// metres over which its wetness tapers above its base (layer 3's `x`),
     /// 0 for none, and `w` unused.
     pub wet: Vec4,
+    /// The surf's own foam clouds (`water_files::Shore`): `x` their
+    /// strength, 0 for none, `y` their width in metres, `z` how plainly
+    /// the swell's crests show (`swell_show`), `w` unused.
+    pub surf: Vec4,
     pub bodies: [GpuBody; MAX_BODIES],
     pub liquids: [GpuLiquid; MAX_LIQUIDS],
 }
@@ -171,6 +175,7 @@ impl Default for WaterParams {
             shore_c: Vec4::ZERO,
             origins: Vec4::ZERO,
             wet: Vec4::new(1.0, 1.0, 0.0, 0.0),
+            surf: Vec4::ZERO,
             bodies: [GpuBody::default(); MAX_BODIES],
             liquids: [GpuLiquid::default(); MAX_LIQUIDS],
         }

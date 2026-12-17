@@ -2168,15 +2168,16 @@ impl<'t> Spawner<'t> {
                     .wall(is_room && texture.is_some_and(|t| self.walls.iter().any(|g| g == t)))
                     .fall_layer(fall_rank.filter(|_| enhanced && is_room))
                     .fall_feet(enhanced && water_opt.is_some() && !self.falls.is_empty())
-                    // Only the falls keep ground wet in the water field yet.
-                    // Their own sheets are water, not ground.
+                    // The falls keep ground wet in the water field, and the
+                    // swell soaks what stands in a body of water at its
+                    // waterline. The falls' own sheets are water, not ground.
                     .water_wet(
                         enhanced
                             && is_room
                             && water_opt.is_none()
                             && !opaque_water
                             && !shore_water
-                            && !self.falls.is_empty()
+                            && (!self.falls.is_empty() || self.water.is_some())
                             && texture.is_none_or(|t| {
                                 !self.falls.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(t))
                             }),

@@ -87,7 +87,7 @@ import kjk::odyssey_water::{water_shine};
 @if(WATER_SURFACE) import kjk::odyssey_water_river::{river_ripples, river_set_at};
 @if(WATER_SURFACE) import kjk::odyssey_water_body::{water_sea, water_sea_normal};
 @if(WATER_SURFACE) import kjk::odyssey_water_shore::{water_shore};
-@if(WATER_WET) import kjk::odyssey_water_wet::{water_wet_colour, water_wet_roughness, water_wetness};
+@if(WATER_WET) import kjk::odyssey_water_wet::{water_waterline, water_wet_colour, water_wet_roughness, water_wetness};
 @if(WATER_SURFACE) import kjk::odyssey_water::{
     WaterShade, sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
     water_modern_core
@@ -960,10 +960,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // Ground that the water field holds wet, such as the rock round a fall,
     // is darker and smoother (odyssey_water_wet.wesl).
     if enhanced {
-        let field_wet = water_wetness(in.world_position.xyz);
+        // The side of a hull, a pylon or a rock at the waterline is soaked
+        // by the swell's surges and carries their foam.
+        let waterline = water_waterline(in.world_position.xyz, geom_normal);
+        let field_wet = max(water_wetness(in.world_position.xyz), waterline.x);
         if field_wet > 0.002 {
             base = vec4<f32>(base.rgb * water_wet_colour(field_wet), base.a);
             pbr.roughness = pbr.roughness * water_wet_roughness(field_wet);
+        }
+        if waterline.y > 0.002 {
+            base = vec4<f32>(mix(base.rgb, vec3<f32>(0.8, 0.84, 0.86), waterline.y), base.a);
         }
     }
 }

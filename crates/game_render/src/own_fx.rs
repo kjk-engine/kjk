@@ -794,6 +794,13 @@ fn draw(
                 }
                 continue;
             }
+            // An original wave sprite the water map keeps over the new
+            // water takes the map's opacity, under Enhanced lighting only.
+            spray.opacity = emitter
+                .filter(|_| suppress_wave_sprites)
+                .filter(|emitter| kjk_game::surface::is_legacy_wave_emitter(&emitter.texture))
+                .and_then(|emitter| water_map.as_deref()?.emitter(&emitter.texture))
+                .map_or(1.0, |entry| entry.opacity.clamp(0.0, 1.0));
             let mut detonated = body_detonated;
             if let Some((name, end)) = &after_damage {
                 spray.key(&own.fx, name, *end);
