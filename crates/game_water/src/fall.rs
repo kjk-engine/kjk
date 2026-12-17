@@ -10,15 +10,19 @@ use kjk_game::water_files::{Role, WaterFiles};
 /// A place that a fall keeps wet, seen from above in Bevy's xz.
 #[derive(Clone, Copy, Debug)]
 pub enum WetZone {
+    /// `base` is the height (Bevy's y) its wetness rises from, which the
+    /// wet ground's `rise_m` tapers above.
     Circle {
         centre: Vec2,
         radius: f32,
         wetness: f32,
+        base: f32,
     },
     Box {
         min: Vec2,
         max: Vec2,
         wetness: f32,
+        base: f32,
     },
 }
 
@@ -57,6 +61,7 @@ pub fn find(scene: &LoadedScene, files: &WaterFiles) -> Falls {
             centre: Vec2::new(zone.at.x, zone.at.z),
             radius: zone.radius,
             wetness: zone.wetness,
+            base: zone.at.y,
         })
         .collect();
     Falls { found, wet }

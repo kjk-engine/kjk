@@ -10,7 +10,7 @@
 //!
 //! The field has two levels of detail over the area, seen from above: a
 //! fine grid over the ground the characters walk on and a margin around
-//! it, and a coarse grid over every body. Each is an array image of two
+//! it, and a coarse grid over every body. Each is an array image of four
 //! layers, in Bevy's world (y up), in metres:
 //!
 //! - Layer 0. `r` the depth of the water: the body's surface height less
@@ -25,6 +25,8 @@
 //! - Layer 2. `r` the wetness that lasts, such as the spray round a fall,
 //!   from 0 to 1. `gba` the linear colour of the floor under the cell,
 //!   from its texture, or below 0 where no textured floor lies there.
+//! - Layer 3. `r` the height of the base the wetness there rises from,
+//!   such as the water at a fall's foot. `gba` unused.
 //!
 //! The waves (`WATER_WAVES`) are an array image of one layer per band of
 //! the live wave field: `r` and `g` the slopes along x and z, `b` the
@@ -49,7 +51,7 @@ pub const WATER_WAVES: Handle<Image> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d
 pub const WATER_PARAMS: Handle<ShaderBuffer> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a404");
 
 /// How many layers each level of the field has.
-pub const FIELD_LAYERS: u32 = 3;
+pub const FIELD_LAYERS: u32 = 4;
 /// How many bodies and liquids the shader holds.
 pub const MAX_BODIES: usize = 16;
 pub const MAX_LIQUIDS: usize = 16;
@@ -142,6 +144,11 @@ pub struct WaterParams {
     /// count from, in seconds, `z` 1 when the field holds the ground the
     /// falls keep wet, and `w` unused.
     pub origins: Vec4,
+    /// How wet ground looks (`water_files::Wet`): `x` the share of its
+    /// colour it keeps, `y` the share of its roughness, `z` the height in
+    /// metres over which its wetness tapers above its base (layer 3's `x`),
+    /// 0 for none, and `w` unused.
+    pub wet: Vec4,
     pub bodies: [GpuBody; MAX_BODIES],
     pub liquids: [GpuLiquid; MAX_LIQUIDS],
 }
@@ -159,6 +166,7 @@ impl Default for WaterParams {
             shore_b: Vec4::ZERO,
             shore_c: Vec4::ZERO,
             origins: Vec4::ZERO,
+            wet: Vec4::new(1.0, 1.0, 0.0, 0.0),
             bodies: [GpuBody::default(); MAX_BODIES],
             liquids: [GpuLiquid::default(); MAX_LIQUIDS],
         }
@@ -240,6 +248,7 @@ pub fn empty_field_image() -> Image {
     let mut data = texel([-50.0, -100.0, 100.0, -1.0]);
     data.extend(texel([0.0, 0.0, 1.0, 0.0]));
     data.extend(texel([0.0, 0.4, 0.4, 0.4]));
+    data.extend(texel([0.0, 0.0, 0.0, 0.0]));
     field_image(1, data)
 }
 
