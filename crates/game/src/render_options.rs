@@ -64,6 +64,19 @@ pub fn contact_shadows_enabled() -> bool {
     *ENABLED.get_or_init(|| phase5_enabled() && env_enabled("KJK_CONTACT_SHADOWS"))
 }
 
+/// The seconds `KJK_SHADER_CLOCK` holds the shaders' clock and the water's
+/// wave clock at, a debug switch for pixel comparisons
+/// (`game_render::shader_clock`).
+pub fn shader_clock() -> Option<f32> {
+    static CLOCK: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *CLOCK.get_or_init(|| {
+        std::env::var("KJK_SHADER_CLOCK")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+    })
+}
+
 /// Whether Phase 5 modern physical water is enabled (`KJK_WATER=off` reverts to Classic water).
 pub fn modern_water_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

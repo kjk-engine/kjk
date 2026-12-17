@@ -20,6 +20,7 @@ pub mod fog_grid;
 pub mod fx_looks;
 mod gui_scene_view;
 pub mod legacy_blend;
+pub mod shader_clock;
 #[cfg(feature = "probes")]
 pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
