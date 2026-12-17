@@ -18,8 +18,10 @@
 //!
 //! Positions are in Bevy space (Y up), in metres.
 
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::render_resource::ShaderType;
+use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
 
 pub use kjk_game::falls::{Fall, Falls, Layer, MAX_FALLS, WetZone, find};
@@ -505,6 +507,10 @@ pub struct AreaFalls {
     pub look: FallLook,
     /// The original emitters the falls' mist replaces.
     pub replaced: Vec<Replaced>,
+    /// Optional seamless tiling waterfall clump texture (`water/fall_clumps.png`).
+    pub clumps_image: Option<Image>,
+    /// Optional seamless tiling waterfall micro-detail texture (`water/fall_micro.png`).
+    pub micro_image: Option<Image>,
 }
 
 /// An original emitter the falls' mist replaces, and what the falls draw
@@ -655,10 +661,15 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
                 .collect::<Vec<_>>()
         );
     }
+    let mod_dirs: Vec<_> = scene.area_data.mod_dirs().collect();
+    let clumps_image = load_fall_texture(mod_dirs.iter().copied(), "fall_clumps.png");
+    let micro_image = load_fall_texture(mod_dirs.iter().copied(), "fall_micro.png");
     (!falls.is_empty()).then_some(AreaFalls {
         falls,
         look: map.look,
         replaced,
+        clumps_image,
+        micro_image,
     })
 }
 
@@ -666,6 +677,126 @@ fn prebuild(scene: &LoadedScene) -> Option<AreaFalls> {
 /// (`odyssey_water_fall.wesl`'s `FallList`).
 pub const FALL_LIST: Handle<ShaderBuffer> =
     bevy::asset::uuid_handle!("b4a7e1d2-6c39-4f85-9a0e-2d71c8f3e594");
+
+/// Seamless tiling waterfall clump density, head, relief and grain map
+/// (`water/fall_clumps.png` from the latest mod that provides it).
+pub const FALL_CLUMPS: Handle<Image> =
+    bevy::asset::uuid_handle!("c7e2a419-8b3d-4f12-9a6e-5d81b4c2e701");
+
+/// Seamless tiling waterfall lacy foam, micro-spray and normal map
+/// (`water/fall_micro.png` from the latest mod that provides it).
+pub const FALL_MICRO: Handle<Image> =
+    bevy::asset::uuid_handle!("d9f3b528-1c4e-4a23-8b7f-6e92c5d3f802");
+
+fn fall_texture_sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_w: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    })
+}
+
+fn fallback_fall_image(rgba: [u8; 4]) -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(rgba.to_vec());
+    image.sampler = fall_texture_sampler();
+    image
+}
+
+/// Loads `water/<filename>` from the latest mod in `mods` that provides it and
+/// builds a full box-filtered mip chain for alias-free sampling at any distance.
+fn load_fall_texture<'a>(
+    mods: impl DoubleEndedIterator<Item = &'a std::path::Path>,
+    filename: &str,
+) -> Option<Image> {
+    let path = mods
+        .rev()
+        .map(|root| root.join("water").join(filename))
+        .find(|p| p.is_file())?;
+    let dyn_img = match image::open(&path) {
+        Ok(img) => img,
+        Err(why) => {
+            warn!("water falls: {} failed to load: {why}", path.display());
+            return None;
+        }
+    };
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut mips = Vec::new();
+    let mut cur_w = w as usize;
+    let mut cur_h = h as usize;
+    let mut cur = rgba.into_raw();
+    let mut mip_count = 1u32;
+    mips.extend_from_slice(&cur);
+    while cur_w > 1 || cur_h > 1 {
+        let next_w = (cur_w / 2).max(1);
+        let next_h = (cur_h / 2).max(1);
+        let mut next = vec![0u8; next_w * next_h * 4];
+        for y in 0..next_h {
+            let sy0 = (y * 2) % cur_h;
+            let sy1 = (y * 2 + 1) % cur_h;
+            for x in 0..next_w {
+                let sx0 = (x * 2) % cur_w;
+                let sx1 = (x * 2 + 1) % cur_w;
+                let i00 = (sy0 * cur_w + sx0) * 4;
+                let i10 = (sy0 * cur_w + sx1) * 4;
+                let i01 = (sy1 * cur_w + sx0) * 4;
+                let i11 = (sy1 * cur_w + sx1) * 4;
+                let dst = (y * next_w + x) * 4;
+                for c in 0..4 {
+                    let sum = cur[i00 + c] as u32
+                        + cur[i10 + c] as u32
+                        + cur[i01 + c] as u32
+                        + cur[i11 + c] as u32;
+                    next[dst + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        mips.extend_from_slice(&next);
+        cur = next;
+        cur_w = next_w;
+        cur_h = next_h;
+        mip_count += 1;
+    }
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(mips);
+    image.texture_descriptor.mip_level_count = mip_count;
+    image.sampler = fall_texture_sampler();
+    info!(
+        "water falls: loaded {} ({}x{}, {} mips)",
+        path.display(),
+        w,
+        h,
+        mip_count
+    );
+    Some(image)
+}
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 struct GpuFall {
@@ -722,6 +853,7 @@ fn gpu_list(area: Option<&AreaFalls>) -> GpuFallList {
     };
     let look = &area.look;
     list.counts.x = area.falls.falls.len().min(MAX_FALLS) as u32;
+    list.counts.y = u32::from(area.clumps_image.is_some() && area.micro_image.is_some());
     list.sheet = Vec4::new(
         look.streaks,
         look.streak_width_m,
@@ -1172,6 +1304,7 @@ fn follow_scene(
     scene: Option<Res<kjk_game::scene::SceneContent>>,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut images: ResMut<Assets<Image>>,
     mut emitters_now: ResMut<kjk_game::gpu_particles::Emitters>,
     mut added: ResMut<crate::weather_air::AddedPockets>,
     mut replaced_now: ResMut<ReplacedEmitters>,
@@ -1183,6 +1316,14 @@ fn follow_scene(
         .filter(|_| enhanced);
     if let Some(mut buffer) = buffers.get_mut(&FALL_LIST) {
         kjk_game::shader_data::set(&mut buffer, &gpu_list(area));
+    }
+    if let Some(area) = area {
+        if let Some(img) = &area.clumps_image {
+            let _ = images.insert(&FALL_CLUMPS, img.clone());
+        }
+        if let Some(img) = &area.micro_image {
+            let _ = images.insert(&FALL_MICRO, img.clone());
+        }
     }
     if let (Some(area), Some(scene)) = (area, scene.as_deref()) {
         info!(
@@ -1229,6 +1370,11 @@ impl Plugin for WaterFallsPlugin {
                 &FALL_LIST,
                 kjk_game::shader_data::buffer_of(&gpu_list(None)),
             );
+        {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            let _ = images.insert(&FALL_CLUMPS, fallback_fall_image([140, 80, 128, 128]));
+            let _ = images.insert(&FALL_MICRO, fallback_fall_image([128, 96, 128, 128]));
+        }
         app.init_resource::<kjk_game::gpu_particles::Emitters>()
             .init_resource::<crate::weather_air::AddedPockets>()
             .init_resource::<ReplacedEmitters>()
