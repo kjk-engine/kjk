@@ -22,6 +22,8 @@ struct WaterLiquid {
     look: vec4<f32>,
     sky: vec4<f32>,
     shallow: vec4<f32>,
+    // x how much lighter the water is where a ripple faces the eye.
+    surface: vec4<f32>,
 }
 
 struct WaterParams {

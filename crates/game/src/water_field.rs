@@ -42,13 +42,11 @@ use crate::water_files::Role;
 /// The fine level of the field.
 pub const WATER_FIELD: Handle<Image> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a401");
 /// The coarse level of the field.
-pub const WATER_FIELD_COARSE: Handle<Image> =
-    uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a402");
+pub const WATER_FIELD_COARSE: Handle<Image> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a402");
 /// The live wave field's bands.
 pub const WATER_WAVES: Handle<Image> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a403");
 /// The numbers of the field, its bodies and its liquids (`WaterParams`).
-pub const WATER_PARAMS: Handle<ShaderBuffer> =
-    uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a404");
+pub const WATER_PARAMS: Handle<ShaderBuffer> = uuid_handle!("5a1c7e90-2b3d-4f6e-8a71-c9d0e2f3a404");
 
 /// How many layers each level of the field has.
 pub const FIELD_LAYERS: u32 = 3;
@@ -63,7 +61,9 @@ pub const WAVE_SIZE: u32 = 256;
 /// Whether the water system draws the drawn area's sea this frame, so the
 /// sea writes the normal of its live waves where the reflections read the
 /// shaded normals (`ssr.wesl`). The water crate sets it.
-#[derive(Resource, Clone, Copy, Debug, Default, bevy::render::extract_resource::ExtractResource)]
+#[derive(
+    Resource, Clone, Copy, Debug, Default, bevy::render::extract_resource::ExtractResource,
+)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct WaterLive(pub bool);
 
@@ -107,6 +107,8 @@ pub struct GpuLiquid {
     /// `rgb` the colour of thin water, `a` the depth over which it turns to
     /// the deep colour, 0 when the liquid has no shallow colour.
     pub shallow: Vec4,
+    /// `x` how much lighter the water is where a ripple faces the eye.
+    pub surface: Vec4,
 }
 
 /// The numbers of the field, as the shader reads them.

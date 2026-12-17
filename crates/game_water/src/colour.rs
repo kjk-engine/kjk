@@ -29,19 +29,19 @@ pub fn gpu_liquid(
     deep_floor: Option<Vec3>,
 ) -> GpuLiquid {
     // A liquid the map does not hold takes the default liquid's numbers.
-    let liquid = files.liquids.get(name).cloned().unwrap_or_else(Liquid::default);
+    let liquid = files
+        .liquids
+        .get(name)
+        .cloned()
+        .unwrap_or_else(Liquid::default);
     // The highest body of the liquid is the surface seen from above.
     let texture = bodies
         .iter()
         .filter(|b| b.liquid.as_deref() == Some(name))
         .max_by(|a, b| a.height.total_cmp(&b.height))
         .and_then(|b| b.textures.first());
-    let behind = deep_floor.unwrap_or_else(|| {
-        scene
-            .fog
-            .as_ref()
-            .map_or(Vec3::ZERO, |fog| srgb(fog.color))
-    });
+    let behind =
+        deep_floor.unwrap_or_else(|| scene.fog.as_ref().map_or(Vec3::ZERO, |fog| srgb(fog.color)));
     let original = texture.and_then(|t| original_colour(scene, t, liquid.colour_from, behind));
     let deep = match (liquid.colour_from, original) {
         (ColourFrom::Given, _) | (_, None) => srgb(liquid.colour),
@@ -97,6 +97,7 @@ fn pack(liquid: &Liquid, deep: Vec3) -> GpuLiquid {
         shallow: liquid
             .shallow_colour
             .map_or(Vec4::ZERO, |c| srgb(c).extend(liquid.shallow_m.max(0.05))),
+        surface: Vec4::new(liquid.ripple_light, 0.0, 0.0, 0.0),
     }
 }
 
@@ -112,21 +113,23 @@ fn srgb(c: [f32; 3]) -> Vec3 {
 }
 
 fn ir_of<'a>(scene: &'a LoadedScene, name: &str) -> Option<&'a asset_odyssey::texture::TextureIr> {
-    scene
-        .textures
-        .get(name)
-        .or_else(|| {
-            scene
-                .textures
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v)
-        })
+    scene.textures.get(name).or_else(|| {
+        scene
+            .textures
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v)
+    })
 }
 
 /// The linear colour the original gives the deep water of texture
 /// `texture`, with `behind` what lies behind the water.
-fn original_colour(scene: &LoadedScene, texture: &str, from: ColourFrom, behind: Vec3) -> Option<Vec3> {
+fn original_colour(
+    scene: &LoadedScene,
+    texture: &str,
+    from: ColourFrom,
+    behind: Vec3,
+) -> Option<Vec3> {
     let ir = ir_of(scene, texture)?;
     match from {
         ColourFrom::CubeMap => {
@@ -150,9 +153,9 @@ fn mean_colour(ir: &asset_odyssey::texture::TextureIr) -> Option<Vec3> {
     if pixels.is_empty() {
         return None;
     }
-    let sum = pixels
-        .iter()
-        .fold(Vec3::ZERO, |s, p| s + Vec3::new(lin(p[0]), lin(p[1]), lin(p[2])));
+    let sum = pixels.iter().fold(Vec3::ZERO, |s, p| {
+        s + Vec3::new(lin(p[0]), lin(p[1]), lin(p[2]))
+    });
     Some(sum / pixels.len() as f32)
 }
 
