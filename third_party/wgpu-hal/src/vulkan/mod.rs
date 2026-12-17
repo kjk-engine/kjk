@@ -247,6 +247,41 @@ impl Surface {
         )
     }
 
+    /// kjk: exposes the raw `VkSurfaceKHR` handle so frame generation's
+    /// dedicated present queue (`Q_pres`) can create an owned swapchain when
+    /// `wgpu`'s swapchain is unconfigured.
+    pub fn raw_native_surface(&self) -> Option<vk::SurfaceKHR> {
+        Some(
+            self.inner
+                .as_any()
+                .downcast_ref::<swapchain::NativeSurface>()?
+                .as_raw(),
+        )
+    }
+
+    /// kjk: unconfigures any active `wgpu` swapchain on this surface so an
+    /// external presenter (frame generation's `Q_pres`) can own the sole
+    /// `VkSwapchainKHR` on the surface.
+    ///
+    /// # Safety
+    ///
+    /// - No resources derived from the current `wgpu` swapchain may be in use.
+    pub unsafe fn unconfigure_native(&self, device: &Device) {
+        unsafe { crate::Surface::unconfigure(self, device) };
+    }
+
+    /// kjk: sets the `VkPresentIdKHR` identifier to chain onto the next
+    /// `vkQueuePresentKHR` of this surface's swapchain.
+    pub fn set_next_present_id(&self, present_id: u64) {
+        let mut swapchain = self.swapchain.write();
+        if let Some(native) = swapchain
+            .as_mut()
+            .and_then(|sc| sc.as_any_mut().downcast_mut::<swapchain::NativeSwapchain>())
+        {
+            native.set_next_present_id(present_id);
+        }
+    }
+
     /// kjk: makes every swapchain created from now on carry
     /// `VkSwapchainLatencyCreateInfoNV` with `latencyModeEnable` set to
     /// `enable`, so NVIDIA's low latency mode (`VK_NV_low_latency2`) can be
@@ -1508,6 +1543,12 @@ impl crate::Queue for Queue {
             vk_info,
             &mut vk_timeline_info,
         );
+        let mut latency_present_id_info;
+        if let Some(present_id) = take_next_submission_present_id() {
+            latency_present_id_info =
+                vk::LatencySubmissionPresentIdNV::default().present_id(present_id);
+            vk_info = vk_info.push_next(&mut latency_present_id_info);
+        }
 
         profiling::scope!("vkQueueSubmit");
         unsafe {
@@ -1593,6 +1634,21 @@ impl Queue {
     pub fn remove_wait_semaphore(&self, semaphore: vk::Semaphore) -> bool {
         self.wait_semaphores.lock().remove(semaphore)
     }
+}
+
+std::thread_local! {
+    static NEXT_SUBMISSION_PRESENT_ID: core::cell::Cell<Option<u64>> = const { core::cell::Cell::new(None) };
+}
+
+/// kjk: sets the `VkLatencySubmissionPresentIdNV` identifier to chain onto the
+/// next `vkQueueSubmit` executed on the calling thread. Cleared automatically
+/// when that submit runs. Pass `None` to clear without submitting.
+pub fn set_next_submission_present_id(present_id: Option<u64>) {
+    NEXT_SUBMISSION_PRESENT_ID.with(|cell| cell.set(present_id.filter(|&id| id > 0)));
+}
+
+fn take_next_submission_present_id() -> Option<u64> {
+    NEXT_SUBMISSION_PRESENT_ID.with(|cell| cell.take())
 }
 
 /// Maps

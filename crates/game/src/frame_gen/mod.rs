@@ -37,11 +37,15 @@ pub mod gate;
 #[cfg(feature = "fsr")]
 mod compose;
 #[cfg(feature = "fsr")]
+pub(crate) mod pacing;
+#[cfg(feature = "fsr")]
 mod presenter;
 #[cfg(feature = "fsr")]
 mod render;
 #[cfg(feature = "fsr")]
 mod tell;
+#[cfg(all(feature = "fsr", any(windows, target_os = "linux")))]
+mod vk_present;
 #[cfg(feature = "fsr")]
 pub mod worker;
 
@@ -215,6 +219,8 @@ struct Shared {
     supported: AtomicBool,
     ready: AtomicBool,
     active_generating: AtomicBool,
+    /// Detected VRR state on `Q_pres`: 0 = unknown, 1 = fixed refresh, 2 = VRR active.
+    vrr_state: std::sync::atomic::AtomicU8,
     failure: Mutex<Option<FrameGenFailure>>,
     failures: AtomicU32,
     attempt: AtomicU32,
@@ -231,6 +237,7 @@ impl Default for Shared {
             supported: AtomicBool::new(cfg!(feature = "fsr")),
             ready: AtomicBool::new(false),
             active_generating: AtomicBool::new(false),
+            vrr_state: std::sync::atomic::AtomicU8::new(0),
             failure: Mutex::new(None),
             failures: AtomicU32::new(0),
             attempt: AtomicU32::new(0),
@@ -302,6 +309,26 @@ impl FrameGenStatus {
 
     pub fn is_actively_generating(&self) -> bool {
         self.0.active_generating.load(Ordering::Acquire)
+    }
+
+    /// Returns `Some(true)` if VRR is detected/forced, `Some(false)` for fixed
+    /// refresh, or `None` if unknown.
+    pub fn vrr_active(&self) -> Option<bool> {
+        match self.0.vrr_state.load(Ordering::Acquire) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub(crate) fn set_vrr_active(&self, vrr: Option<bool>) {
+        let code = match vrr {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        self.0.vrr_state.store(code, Ordering::Release);
     }
 
     #[cfg_attr(not(feature = "fsr"), allow(dead_code))]

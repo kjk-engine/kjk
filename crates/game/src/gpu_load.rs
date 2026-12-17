@@ -180,9 +180,12 @@ struct Slot {
 #[derive(Resource, Default)]
 struct FrameStamps {
     timed: Option<bool>,
-    /// The device is Apple's (Metal), so the `end` pass must read the
-    /// views' main textures to wait for the frame's rendering.
-    tie: bool,
+    /// The device is Apple's (Metal), where an untied `end` pass cannot be
+    /// trusted at all and frames with no loadable view must be skipped.
+    /// On all backends, whenever a loadable view exists, `end` reads one texel
+    /// of each view's main texture so Vulkan/DX12 drivers cannot reorder the
+    /// empty compute timestamp pass ahead of the frame's graphics passes.
+    metal: bool,
     /// The frames that wrote timestamps so far.
     frames: u64,
     slots: Vec<Slot>,
@@ -293,7 +296,7 @@ fn frame_begins(
     }
     if stamps.timed.is_none() {
         stamps.timed = Some(device.features().contains(WgpuFeatures::TIMESTAMP_QUERY));
-        stamps.tie = adapter.backend == wgpu::Backend::Metal;
+        stamps.metal = adapter.backend == wgpu::Backend::Metal;
     }
     let timed = stamps.timed == Some(true);
     load.with(|measured| measured.timed = timed);
@@ -329,37 +332,33 @@ fn frame_ends(
         return;
     };
     let mut bind_groups: Vec<(TextureViewId, wgpu::BindGroup)> = Vec::new();
-    if stamps.tie {
-        for view in &views {
-            let texture = view.main_texture_view();
-            if !loadable(view.main_texture())
-                || bind_groups.iter().any(|(id, _)| *id == texture.id())
-            {
-                continue;
-            }
-            let bind_group = device
-                .wgpu_device()
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("gpu_load"),
-                    layout: &pipelines.end_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(texture),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: pipelines.sink.as_entire_binding(),
-                        },
-                    ],
-                });
-            bind_groups.push((texture.id(), bind_group));
+    for view in &views {
+        let texture = view.main_texture_view();
+        if !loadable(view.main_texture()) || bind_groups.iter().any(|(id, _)| *id == texture.id()) {
+            continue;
         }
-        if bind_groups.is_empty() {
-            stamps.slots[index].state.store(FREE, Ordering::Release);
-            load.with(|measured| measured.lost.unstamped += 1);
-            return;
-        }
+        let bind_group = device
+            .wgpu_device()
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("gpu_load"),
+                layout: &pipelines.end_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(texture),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: pipelines.sink.as_entire_binding(),
+                    },
+                ],
+            });
+        bind_groups.push((texture.id(), bind_group));
+    }
+    if stamps.metal && bind_groups.is_empty() {
+        stamps.slots[index].state.store(FREE, Ordering::Release);
+        load.with(|measured| measured.lost.unstamped += 1);
+        return;
     }
     stamps.frames += 1;
     let frame = stamps.frames;

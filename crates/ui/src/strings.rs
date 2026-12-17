@@ -610,7 +610,7 @@ pub const FRAME_GEN_HELP: &str = "Generates intermediate frames between rendered
 pub const NEEDS_SINGLE_SAMPLE_AA: &str =
     "Needs Off, TAA, FSR, DLAA or DLSS anti-aliasing (not 2x or 4x).";
 pub const NEEDS_FRAME_GEN_SUPPORT: &str = "Not supported on this graphics card or build.";
-pub const FRAME_LIMIT_HELP: &str = "Limits the frames per second the game draws. A lower limit keeps the graphics card cooler and quieter. With V-Sync off, Off still stops at 240.";
+pub const FRAME_LIMIT_HELP: &str = "Limits the frames per second the game displays. When Frame Generation is on, this limit caps total displayed frames, so the game renders half as many real frames. A lower limit keeps the graphics card cooler and quieter. With V-Sync off, Off still stops at 240.";
 pub const TAKE_ALL: &str = "Take all (A)";
 /// The same while a pad plays: its hint bar names its button.
 pub const TAKE_ALL_PAD: &str = "Take all";
