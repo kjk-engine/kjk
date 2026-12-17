@@ -91,7 +91,8 @@ pub struct Falls {
     pub falls: Vec<Fall>,
 }
 
-/// A wet zone round a fall: a circle on the ground, with how wet its middle is.
+/// A wet zone round a fall: a circle on the ground, with how wet its middle
+/// is. The height of `at` is the one its wetness rises from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WetZone {
     pub at: Vec3,
@@ -115,12 +116,15 @@ impl Falls {
     }
 
     /// The zones the falls' spray wets: round each foot, as wide as the
-    /// fall, and along the sheet's height.
+    /// fall, and along the sheet's height. Both stand at the landing's
+    /// height, so an area whose wetness tapers with height is wettest at
+    /// the water.
     pub fn wet_zones(&self) -> Vec<WetZone> {
         self.falls
             .iter()
             .flat_map(|fall| {
                 let landing = fall.landing();
+                let middle = (fall.top + landing) * 0.5;
                 [
                     WetZone {
                         at: landing,
@@ -128,7 +132,7 @@ impl Falls {
                         wetness: 1.0,
                     },
                     WetZone {
-                        at: (fall.top + landing) * 0.5,
+                        at: Vec3::new(middle.x, landing.y, middle.z),
                         radius: fall.half_width + 3.0,
                         wetness: 0.8,
                     },
