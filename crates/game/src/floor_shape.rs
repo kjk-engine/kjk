@@ -365,9 +365,9 @@ impl FloorField {
         let basin_at = |q: Vec2| fbm2(q / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3);
         let blob = basin_at(p);
         let on_track = 1.0 - smooth(0.5, 1.4, t);
-        // The basins keep 20 to 30 cm clear of the ruts' middle lines, so
-        // their pools stay apart.
-        let clear = smooth(0.2, 0.3, (t - s.rut_apart).abs());
+        // The basins keep 25 to 35 cm clear of the ruts' middle lines, at
+        // least 14 cm from a rut's edge, so their pools stay apart.
+        let clear = smooth(0.25, 0.35, (t - s.rut_apart).abs());
         let basin = smooth(self.basin_from, self.basin_full, blob) * on_track * clear;
         h -= s.basin_depth * basin;
         // On sloping ground a basin keeps its water behind a berm of mud
