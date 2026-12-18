@@ -114,18 +114,20 @@ var<private> detail_normal: vec3<f32>;
 
 // The reflections' code in the frame's alpha (`ssr.wesl`) holds, above its
 // roughness and strength bins, how much sky this texel sees: 0 where that
-// is not known, else 1 to 6 for none to all of it. It is the share of the
-// sun the bake found reaching the texel (a `.klm` lightmap's alpha), whose
-// sun stands high, so it tells a floor under a roof from one under the sky.
-// The reflection pass reads it only where the area's reflection file asks
-// for specular occlusion. A dither between two levels, new each frame,
-// spreads the six levels into a smooth fade under TAA.
-fn sky_bin(pixel: vec2<f32>, known: bool, sun_seen: f32) -> u32 {
+// is not known, else 1 to 6 for none to all of it. In an area with a rain
+// map it is how open the texel is to the sky straight above it, as the rain
+// falls (`rain_exposure`): a floor in a shaded canyon sees the sky, a floor
+// under a roof does not. Elsewhere it is the share of the sun the bake found
+// reaching the texel (a `.klm` lightmap's alpha). The reflection pass reads
+// it only where the area's reflection file asks for specular occlusion. A
+// dither between two levels, new each frame, spreads the six levels into a
+// smooth fade under TAA.
+fn sky_bin(pixel: vec2<f32>, known: bool, sky_seen: f32) -> u32 {
     if !known {
         return 0u;
     }
     let dither = fract(dot(pixel, vec2<f32>(0.7548777, 0.5698403)) + f32(globals.frame_count % 64u) * 0.618034);
-    return 1u + u32(clamp(floor(clamp(sun_seen, 0.0, 1.0) * 5.0 + dither), 0.0, 5.0));
+    return 1u + u32(clamp(floor(clamp(sky_seen, 0.0, 1.0) * 5.0 + dither), 0.0, 5.0));
 }
 
 @if(WET_SURFACE) {
@@ -2706,7 +2708,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             var ssr_refl = 0.0;
             // How much of the sky above the baked light says this texel sees
             // (`sky_bin`), for the reflections' specular occlusion.
-            let sky = 256.0 * f32(sky_bin(in.position.xy, baked_room && is_linear_lm, lightmap_texel.a));
+            var sky_known = baked_room && is_linear_lm;
+            var sky_seen = lightmap_texel.a;
+@if(MATERIAL_WEATHER) {
+            if rain_map_params.info.z > 0.5 {
+                sky_known = true;
+                sky_seen = rain_exposure(in.world_position.xyz);
+            }
+}
+            let sky = 256.0 * f32(sky_bin(in.position.xy, sky_known, sky_seen));
 @if(WET_SURFACE) {
             var ssr_rough = pbr.roughness;
             // The least roughness bin and the most strength bin a reflection
