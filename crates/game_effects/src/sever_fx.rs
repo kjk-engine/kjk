@@ -749,7 +749,7 @@ pub fn step_and_draw(
         *seen_swap = gen_id;
         fx.clear();
         if let Some(e) = fx.mesh_entity.take() {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
         fx.mesh_handle = None;
     }

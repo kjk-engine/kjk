@@ -530,6 +530,8 @@ fn warning(
     roots: Res<BodyRoots>,
     children: Query<&'static Children>,
     meshes: ShellMeshes,
+    mesh_assets: Res<Assets<Mesh>>,
+    shapes: Option<Res<game_render::mesh_shapes::Shapes>>,
     (mut warned, mut materials): (ResMut<Warned>, ResMut<Assets<ShellMaterial>>),
     mut commands: Commands,
 ) {
@@ -578,6 +580,8 @@ fn warning(
         roots: &roots,
         children: &children,
         meshes: &meshes,
+        mesh_assets: &mesh_assets,
+        shapes: shapes.as_deref(),
     };
     follow_shells(&mut warned.by, &swinging, &material, &bodies, &mut commands);
 }

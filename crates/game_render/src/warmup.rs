@@ -347,7 +347,7 @@ fn parse_bool_flag(word: &str) -> Option<bool> {
 }
 
 #[derive(Component)]
-pub(crate) struct StandIn;
+pub struct StandIn;
 
 /// On a mesh that a rendering system outside the scene's own materials
 /// draws: the first words of the warm-up's pairs for it, each followed by

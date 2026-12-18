@@ -147,8 +147,10 @@ const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
 /// motion vectors, then the mesh's shape.
 const WARMUP_KIND: &str = "grass";
 
-/// All four grass pipelines warmed for a patch's mesh: `(motion, vertex_lit)`.
-const WARMUP_PAIRS: &[&str] = &["grass 0 0", "grass 1 0", "grass 0 1", "grass 1 1"];
+/// Grass pipelines warmed for a lightmapped patch (`!vertex_lit`): `(motion, 0)`.
+const WARMUP_LIGHTMAPPED: &[&str] = &["grass 0 0", "grass 1 0"];
+/// Grass pipelines warmed for a vertex-lit patch (`vertex_lit`, carries `ATTRIBUTE_COLOR`): `(motion, 1)`.
+const WARMUP_VERTEX_LIT: &[&str] = &["grass 0 1", "grass 1 1"];
 
 /// The lightning's flash (`weather::Flash`) into the grass's few
 /// materials, when it changes, as the weather puts it into the area's
@@ -186,6 +188,23 @@ fn stand_in(words: &[&str], entity: Entity, world: &mut World) {
         ["1", "1"] => (true, true),
         _ => return,
     };
+    // Skip stale remembered `vertex_lit` pairs whose stand-in mesh lacks
+    // `Mesh::ATTRIBUTE_COLOR` (older stores learned `grass _ 1` on lightmapped
+    // patches that have no vertex colour attribute).
+    if vertex_lit {
+        let has_color = world
+            .get::<Mesh3d>(entity)
+            .and_then(|mesh| world.resource::<Assets<Mesh>>().get(&mesh.0))
+            .is_some_and(|mesh| {
+                mesh.try_attribute_option(Mesh::ATTRIBUTE_COLOR)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            });
+        if !has_color {
+            return;
+        }
+    }
     let idx = usize::from(motion) + usize::from(vertex_lit) * 2;
     let material = {
         let made = world.get_resource_or_init::<StandInMaterials>();
@@ -873,7 +892,11 @@ fn patch_bundle(
         NoAutoAabb,
         Transform::IDENTITY,
         visibility,
-        game_render::warmup::WarmupMesh(WARMUP_PAIRS),
+        game_render::warmup::WarmupMesh(if colors.is_some() {
+            WARMUP_VERTEX_LIT
+        } else {
+            WARMUP_LIGHTMAPPED
+        }),
     )
 }
 
@@ -1242,6 +1265,10 @@ pub fn culling_probes() -> Checks {
         ("grass_no_auto_aabb_keeps_sway_margin", kept_bounds_probe()),
         ("grass_distance_cull_respects_far_m", far_range_probe()),
         ("grass_mips_use_040_cutoff_and_restore_classic", art_probe()),
+        (
+            "grass_warmup_pairs_match_vertex_color_attribute",
+            warmup_pairs_probe(),
+        ),
     ]
 }
 
@@ -1471,6 +1498,84 @@ fn art_probe() -> Result<String, String> {
         classic_same && first_same && enhanced_far > stock_far,
         format!(
             "classic stock {classic_same}, first level kept {first_same}, level 2 texels over the cut: stock {stock_far}, enhanced {enhanced_far}"
+        ),
+    )
+}
+
+/// Lightmapped grass patches have no `ATTRIBUTE_COLOR` and must only warm
+/// `grass _ 0` pairs; vertex-lit patches warm `grass _ 1`; and `stand_in`
+/// skips a stale `grass _ 1` pair when its stand-in mesh lacks vertex colour.
+#[cfg(feature = "probes")]
+fn warmup_pairs_probe() -> Result<String, String> {
+    let tufts = sample_tufts();
+    let colors = vec![[1.0f32, 1.0, 1.0, 1.0]; tufts.len()];
+    let grass = SceneGrass {
+        texture: "probe".into(),
+        quad_size: 1.0,
+        ambient: Vec3::ZERO,
+        diffuse: Vec3::ZERO,
+        emissive: Vec3::ZERO,
+        wind: 1.0,
+        patches: Vec::new(),
+        missing_texture: false,
+    };
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<GrassMaterial>>();
+    let material = world
+        .resource_mut::<Assets<GrassMaterial>>()
+        .add(GrassMaterial {
+            params: GrassParams::default(),
+            art: None,
+            lightmap: None,
+            clock: CLOCK,
+            motion: false,
+        });
+    let (lightmapped_bundle, vertex_lit_bundle) =
+        world.resource_scope(|_, mut meshes: Mut<Assets<Mesh>>| {
+            (
+                patch_bundle(
+                    0,
+                    &tufts,
+                    None,
+                    &grass,
+                    Visibility::Inherited,
+                    (&mut meshes, &material),
+                ),
+                patch_bundle(
+                    0,
+                    &tufts,
+                    Some(&colors),
+                    &grass,
+                    Visibility::Inherited,
+                    (&mut meshes, &material),
+                ),
+            )
+        });
+    let lm_pairs = lightmapped_bundle.7.0;
+    let vl_pairs = vertex_lit_bundle.7.0;
+    let lm_ok = lm_pairs == WARMUP_LIGHTMAPPED;
+    let vl_ok = vl_pairs == WARMUP_VERTEX_LIT;
+
+    // A stale remembered `grass 0 1` against a mesh without ATTRIBUTE_COLOR must
+    // be skipped by `stand_in` rather than inserting a vertex-lit material.
+    let no_color_entity = world.spawn(lightmapped_bundle.1).id();
+    stand_in(&["0", "1"], no_color_entity, &mut world);
+    let skipped_stale = world
+        .get::<MeshMaterial3d<GrassMaterial>>(no_color_entity)
+        .is_none();
+
+    // A valid `grass 0 1` against a mesh with ATTRIBUTE_COLOR must install its material.
+    let color_entity = world.spawn(vertex_lit_bundle.1).id();
+    stand_in(&["0", "1"], color_entity, &mut world);
+    let kept_valid = world
+        .get::<MeshMaterial3d<GrassMaterial>>(color_entity)
+        .is_some();
+
+    check(
+        lm_ok && vl_ok && skipped_stale && kept_valid,
+        format!(
+            "lightmapped pairs ok={lm_ok}, vertex-lit pairs ok={vl_ok}, stale skipped={skipped_stale}, valid kept={kept_valid}"
         ),
     )
 }
