@@ -2830,7 +2830,7 @@ impl FieldMap {
     /// `TRACK_CELL_M` over the cells of `points` (`track_field`).
     pub fn track(&self, points: &[Vec2]) -> TrackField {
         let mut field = track_field(points, &self.edges_of, &self.bare_faces);
-        field.1 = peak_field(points, &self.walk_edges, &self.walk_faces)
+        field.1 = peak_field(points, &self.walk_edges, &self.walk_faces, true)
             .into_iter()
             .map(|(c, (peak, own))| (c, if own > 0.0 { (peak - own) / peak } else { 1.0 }))
             .collect();
@@ -3058,7 +3058,7 @@ impl TrackField {
 /// distance to its middle line.
 #[doc(hidden)]
 pub fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> TrackField {
-    let field = peak_field(points, edges, bare)
+    let field = peak_field(points, edges, bare, false)
         .into_iter()
         .map(|(c, (peak, own))| (c, if own > 0.0 { peak - own } else { FIELD_REACH_M }))
         .collect();
@@ -3067,11 +3067,15 @@ pub fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> 
 
 /// For each of `points`' cells, the highest edge distance within
 /// `TRACK_REACH_M` and the cell's own (`track_field`), the own 0 where the
-/// cell's middle is not on one of `bare`'s triangles.
+/// cell's middle is not on one of `bare`'s triangles. With `local`, a cell
+/// looks for the peak only as far as twice its own edge distance and 0.75 m
+/// more (1 to `TRACK_REACH_M`), so on a narrow passage beside a wider one it
+/// finds its own passage's middle line (`Fields::across`).
 fn peak_field(
     points: &[Vec2],
     edges: &SegmentGrid,
     bare: &SegmentGrid,
+    local: bool,
 ) -> std::collections::HashMap<(i32, i32), (f32, f32)> {
     let reach = (TRACK_REACH_M / TRACK_CELL_M).ceil() as i32;
     let mut wanted: std::collections::HashSet<(i32, i32)> = Default::default();
@@ -3116,11 +3120,14 @@ fn peak_field(
             return ((x, y), (0.0, 0.0));
         }
         let mut peak = own;
+        let most = if local {
+            (2.0 * own + 0.75).clamp(1.0, TRACK_REACH_M)
+        } else {
+            TRACK_REACH_M
+        };
         for dx in -reach..=reach {
             for dy in -reach..=reach {
-                if ((dx * dx + dy * dy) as f32) * TRACK_CELL_M * TRACK_CELL_M
-                    > TRACK_REACH_M * TRACK_REACH_M
-                {
+                if ((dx * dx + dy * dy) as f32) * TRACK_CELL_M * TRACK_CELL_M > most * most {
                     continue;
                 }
                 if let Some(e) = edge.get(&(x + dx, y + dy)) {
