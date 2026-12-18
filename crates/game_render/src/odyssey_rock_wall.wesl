@@ -52,7 +52,12 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     var out = GroundPixel(rock.colour, vec2<f32>(0.0), rock.roughness, rock.occlusion);
     var bent = rock.bent;
     // The rock's hollows see less of the sky.
+@if(BARK) {
+    // The bark's raised plates see the whole sky; only its furrows darken.
+    out.occlusion *= mix(0.6, 1.0, smoothstep(0.0, 0.5, rock.height));
+} @else {
     out.occlusion *= mix(0.5, 1.0, rock.height);
+}
     var height = rock.height;
     // A ground piece has its own detail at its own scale: no cliff joints.
 @if(OWN_SURFACE) {
@@ -90,6 +95,10 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     let streak = wall_streaks(world, face) * (1.0 - smoothstep(0.5, 0.85, abs(face.y)));
 }
     let stain = wall.wall_wet.y * streak * mix(1.0, 0.6, height);
+@if(BARK) {
+    bark_px_height = height;
+    bark_px_streak = streak;
+}
     out.colour *= mix(vec3<f32>(1.0), vec3<f32>(0.5, 0.47, 0.43), stain);
     // Soil up the wall: it gathers on the faces that look up, in clumps,
     // more in the hollows than on the bumps, and rain leaves faint stains
@@ -126,17 +135,24 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     var normal = shaded;
     if wall.wall_wet.z > 0.0 {
 @if(BARK) {
-        // On a trunk, moss grows thick at the foot and thins out up to
-        // `shade[0].z` metres over it, and grows on the faces that look up.
-        let low = 1.0 - smoothstep(0.15 * wall.shade[0].z, wall.shade[0].z, bark_rise);
-        let up = 0.3 * smoothstep(0.0, 0.6, shaded.y) + 0.7 * low;
+        // On a tree, moss grows thick at the foot, up to `shade[0].z` metres
+        // over it, and climbs higher in ragged tongues along the grain, on
+        // the faces that look up most. It is read along the tree's own
+        // coordinates, and fills the furrows before it covers the plates.
+        let moss = bark_moss_layer(i32(wall.wall_wet.w));
+        let reach = bark_moss_reach();
+        let want = wall.wall_wet.z * reach * (1.0 - foot);
+        let share = smoothstep(0.3, 0.6, want + 0.45 * (moss.height - height) + 0.25 * (0.5 - height));
 } @else {
         let up = smoothstep(0.25, 0.6, shaded.y) * smoothstep(-0.25, 0.2, face.y) * mix(1.0, 0.4, height);
-}
         let clumps = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.8 + vec2<f32>(world.y * 0.7, 3.1)));
         let moss = wall_layer(world, dx, dy, s, slope, i32(wall.wall_wet.w), wall.tiles.z, 1.0, 1.0, 5.0);
         let want = wall.wall_wet.z * (up * clumps + 0.2 * dirt) * (1.0 - foot);
         let share = smoothstep(0.35, 0.6, want + 0.35 * (moss.height - height));
+}
+@if(BARK) {
+        bark_px_moss = share;
+}
         out.colour = mix(out.colour, moss.colour, share);
         out.roughness = mix(out.roughness, moss.roughness, share);
         out.occlusion = mix(out.occlusion, moss.occlusion, share);
@@ -158,7 +174,13 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     out.occlusion = mix(1.0, out.occlusion, mix(0.35, 1.0, graze));
     // In a canyon the sky is overhead: a bump tilted up sees more of it
     // than one tilted down.
+@if(BARK) {
+    // A trunk stands upright: the lightmap already holds the canyon's
+    // shade, so its bark only loses a little where it faces down.
+    out.occlusion *= mix(0.8, 1.0, smoothstep(-0.6, 0.6, normal.y));
+} @else {
     out.occlusion *= mix(0.4, 1.0, smoothstep(-0.7, 0.7, normal.y));
+}
     // Foot of the wall: run the exact ground shader (`ground_surface_at`) so
     // the soil bank matches the path's own track mud, soil, moss and leaves
     // seamlessly, with a subtle dark crease where the rock rises out of it.
@@ -335,6 +357,25 @@ var<private> bark_b: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
 var<private> bark_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
 var<private> bark_ddx: vec2<f32> = vec2<f32>(0.0);
 var<private> bark_ddy: vec2<f32> = vec2<f32>(0.0);
+// The bark at the pixel, for its wetness and its sheen after the rain has
+// run (`bark_wet_roughness`, `bark_sky_sheen`): its height, its rain
+// streaks and its moss, from 0 to 1, and how wet it is.
+var<private> bark_px_height: f32 = 0.5;
+var<private> bark_px_streak: f32 = 0.0;
+var<private> bark_px_moss: f32 = 0.0;
+var<private> bark_wet: f32 = 0.0;
+// How far the pixel is from the camera, in metres.
+var<private> bark_cam_d: f32 = 0.0;
+// The bark's coordinates at the pixel, in repeats of its picture, before
+// the march, and their change across it.
+var<private> bark_uv0: vec2<f32> = vec2<f32>(0.0);
+// The large relief: how many of the bark's repeats one of its own repeats
+// covers, and how strongly its normal counts.
+const BARK_MACRO_SCALE: f32 = 2.2;
+const BARK_MACRO_RELIEF: f32 = 1.3;
+// Where the march fades out with the camera's distance, in metres.
+const BARK_MARCH_NEAR: f32 = 5.0;
+const BARK_MARCH_FAR: f32 = 12.0;
 // `surface_bark::BARK_RISE_M`, `RISE_FROM`, `RISE_SHARE` and `SCALE_STEPS`.
 const BARK_RISE_M: f32 = 8.0;
 const BARK_RISE_FROM: f32 = 0.001;
@@ -348,9 +389,10 @@ const BARK_SHADOW_STEPS: f32 = 10.0;
 // Reads the tree's bark frame from a corner's tangent and texture
 // coordinates (`surface_bark::shaped`), and gives the pixel's `contact` for
 // the soil at the foot.
-fn bark_frame(tangent: vec4<f32>, uv: vec2<f32>) -> f32 {
+fn bark_frame(tangent: vec4<f32>, uv: vec2<f32>, cam_d: f32) -> f32 {
     let w = abs(tangent.w);
     bark_uv = uv;
+    bark_cam_d = cam_d;
     bark_scale = max(floor(w), 1.0) / BARK_SCALE_STEPS;
     bark_rise = clamp((fract(w) - BARK_RISE_FROM) / BARK_RISE_SHARE, 0.0, 1.0) * BARK_RISE_M;
     return clamp(bark_rise / (2.0 * max(wall.shade[0].w, 0.02)), 0.0, 1.0);
@@ -393,7 +435,10 @@ fn bark_weights(bary: vec3<f32>, heights: vec3<f32>) -> vec3<f32> {
 // The bark's height at `uv`, from 0 in its deepest furrow to 1 on its ridges.
 fn bark_height(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
     if wall.wall.w < 0.0 {
-        return textureSampleGrad(wall_surfaces, ground_surface_sampler, uv, 0, ddx, ddy).a;
+        // Plain, with the large relief of the same picture under it.
+        let fine = textureSampleGrad(wall_surfaces, ground_surface_sampler, uv, 0, ddx, ddy).a;
+        let big = textureSampleGrad(wall_surfaces, ground_surface_sampler, uv / BARK_MACRO_SCALE + vec2<f32>(0.37, 0.61), 0, ddx / BARK_MACRO_SCALE, ddy / BARK_MACRO_SCALE).a;
+        return smoothstep(0.05, 0.95, 0.6 * fine + 0.4 * big);
     }
     let c = bark_cells(uv, wall.wall_macro.w);
     let h = vec3<f32>(
@@ -425,11 +470,18 @@ fn bark_texel(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> WallTexel {
 // view's march through its height map (parallax occlusion mapping,
 // Tatarchuk 2006) so its furrows sink into the trunk, refined with one
 // secant step. `face` is the tree's smoothed normal. The tangent frame comes
-// from the coordinates' change across the pixel (Schüler 2013).
+// from the coordinates' change across the pixel (Schüler 2013). A gentle
+// warp along the grain keeps its repeats from lining up without cutting its
+// fissures, and the same picture at `BARK_MACRO_SCALE` times its size lays
+// large ribs under the fine bark (their normals reoriented onto each other,
+// Barré-Brisebois and Hill 2012). The march fades out from
+// `BARK_MARCH_NEAR` to `BARK_MARCH_FAR` metres and seen edge on.
 fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> WallLayer {
     let tile = wall.tiles.x;
     let stretch = max(wall.shade[1].x, 0.1);
-    let uv0 = bark_uv * bark_scale * vec2<f32>(1.0, 1.0 / stretch);
+    var uv0 = bark_uv * bark_scale * vec2<f32>(1.0, 1.0 / stretch);
+    uv0.x += 0.08 * (ground_value_noise(vec2<f32>(uv0.y * 0.45, 3.7)) - 0.5);
+    bark_uv0 = uv0;
     let raw_dx = dpdx(uv0);
     let raw_dy = dpdy(uv0);
     let dp1 = dpdx(world);
@@ -450,11 +502,8 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
     bark_n = face;
     bark_ddx = ddx;
     bark_ddy = ddy;
-    // The march fades out where the view grazes the bark, and where a pixel
-    // covers more than a few of the picture's texels.
-    let dims = f32(textureDimensions(wall_surfaces).x);
-    let texels = max(length(ddx), length(ddy)) * dims;
-    let fade = smoothstep(0.08, 0.3, ve.z) * (1.0 - smoothstep(4.0, 12.0, texels))
+    let fade = smoothstep(0.03, 0.2, ve.z)
+        * (1.0 - smoothstep(BARK_MARCH_NEAR, BARK_MARCH_FAR, bark_cam_d))
         * step(0.0001, wall.shade[0].x);
     var uv = uv0;
     var hit = 0.0;
@@ -483,9 +532,61 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
     }
     bark_hit = vec4<f32>(uv, hit, fade);
     let texel = bark_texel(uv, ddx, ddy);
-    let n = wall_tangent_normal(texel.pbr);
+    var n = wall_tangent_normal(texel.pbr);
+    var height = texel.colour.a;
+    if wall.wall.w < 0.0 {
+        let big_uv = uv / BARK_MACRO_SCALE + vec2<f32>(0.37, 0.61);
+        let big_c = textureSampleGrad(wall_surfaces, ground_surface_sampler, big_uv, 0, ddx / BARK_MACRO_SCALE, ddy / BARK_MACRO_SCALE);
+        let big_p = textureSampleGrad(wall_surfaces_pbr, ground_surface_sampler, big_uv, 0, ddx / BARK_MACRO_SCALE, ddy / BARK_MACRO_SCALE);
+        var big_n = wall_tangent_normal(big_p);
+        big_n = normalize(vec3<f32>(big_n.xy * BARK_MACRO_RELIEF, big_n.z));
+        // Reoriented normal mapping: the fine normal on the large one.
+        let tb = big_n + vec3<f32>(0.0, 0.0, 1.0);
+        let ub = n * vec3<f32>(-1.0, -1.0, 1.0);
+        n = normalize(tb * dot(tb, ub) / tb.z - ub);
+        height = smoothstep(0.05, 0.95, 0.6 * height + 0.4 * big_c.a);
+    }
     // The normal map's Y points up its picture, against the coordinates' V.
-    return WallLayer(texel.colour.rgb, texel.pbr.b, texel.pbr.a, texel.colour.a, t * n.x - b * n.y);
+    // The tilt keeps the normal's own Z, so steep furrow walls stay steep.
+    let bent = t * n.x - b * n.y + face * (n.z - 1.0);
+    return WallLayer(texel.colour.rgb, texel.pbr.b, texel.pbr.a, height, bent);
+}
+
+// The moss picture `layer` read along the tree's coordinates, `tiles.z`
+// repeats a metre.
+fn bark_moss_layer(layer: i32) -> WallLayer {
+    let per_m = vec2<f32>(wall.tiles.x, wall.tiles.x / max(wall.shade[1].x, 0.1));
+    let k = wall.tiles.z / per_m;
+    let uv = bark_hit.xy * k + vec2<f32>(0.21, 0.43);
+    let c = textureSampleGrad(wall_surfaces, ground_surface_sampler, uv, layer, bark_ddx * k, bark_ddy * k);
+    let p = textureSampleGrad(wall_surfaces_pbr, ground_surface_sampler, uv, layer, bark_ddx * k, bark_ddy * k);
+    let n = wall_tangent_normal(p);
+    return WallLayer(c.rgb, p.b, p.a, c.a, bark_t * n.x - bark_b * n.y + bark_n * (n.z - 1.0));
+}
+
+// How far moss reaches at the pixel, from 0 to about 1.2: thick from the
+// foot up to `shade[0].z` metres, then in ragged tongues along the grain
+// that climb up to twice as high, most on the faces that look up.
+fn bark_moss_reach() -> f32 {
+    let foot_m = max(wall.shade[0].z, 0.1);
+    let per_m = vec2<f32>(wall.tiles.x, wall.tiles.x / max(wall.shade[1].x, 0.1));
+    let metres = bark_hit.xy / per_m;
+    let tongue = ground_value_noise(vec2<f32>(metres.x * 3.1, metres.y * 0.3 + 4.7));
+    let ragged = ground_value_noise(vec2<f32>(metres.x * 11.0, metres.y * 1.3 + 1.9));
+    let top = foot_m * (0.55 + 1.5 * tongue + 0.3 * (ragged - 0.5));
+    let band = 1.0 - smoothstep(0.6 * top, top, bark_rise);
+    let up = smoothstep(-0.1, 0.5, bark_n.y);
+    let clumps = smoothstep(0.3, 0.7, ground_value_noise(metres * vec2<f32>(1.7, 0.6) + vec2<f32>(8.3, 2.1)));
+    return 1.2 * band * mix(0.75, 1.0, up) * mix(0.45, 1.0, clumps);
+}
+
+// The velvet of moss (after Estevez and Kulla's sheen, 2017): its fibres
+// catch the light the tree is lit by (`light`) along its rim, seen edge on,
+// in a pale olive.
+fn bark_moss_sheen(n: vec3<f32>, v: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    let ndotv = clamp(dot(n, v), 0.0, 1.0);
+    let rim = pow(1.0 - ndotv, 4.0);
+    return light * vec3<f32>(0.55, 0.65, 0.35) * (0.25 * rim * bark_px_moss);
 }
 
 fn bark_dir(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -495,26 +596,85 @@ fn bark_dir(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 
 // How much of the light from `light` reaches the point the march found,
 // past the bark's ridges between it and the light: 1 in the open, darker
-// in a furrow under a ridge.
+// in a furrow under a ridge. The overcast sky shades the furrows too: three
+// short marches up the trunk, straight up and leaning a little each way,
+// find how much of the sky over the point its ridges hide (after Sloan and
+// Cohen's horizon mapping, 2000).
 fn bark_shadow(light: vec3<f32>) -> f32 {
-    let strength = wall.shade[0].y * bark_hit.w;
-    let lt = vec3<f32>(dot(light, bark_t), dot(light, bark_b), dot(light, bark_n));
     let depth = bark_hit.z;
-    if strength < 0.001 || lt.z <= 0.02 || depth < 0.002 {
+    if bark_hit.w < 0.001 || depth < 0.002 {
         return 1.0;
     }
     let stretch = max(wall.shade[1].x, 0.1);
     let per_m = vec2<f32>(wall.tiles.x, wall.tiles.x / stretch);
-    let rise = max(lt.z, 0.15);
-    let dir = lt.xy / rise * per_m * wall.shade[0].x * bark_hit.w;
-    var blocked = 0.0;
-    for (var i = 1.0; i <= BARK_SHADOW_STEPS; i += 1.0) {
-        let up = depth * i / BARK_SHADOW_STEPS;
-        let over = (depth - up) - (1.0 - bark_height(bark_hit.xy + dir * up, bark_ddx, bark_ddy));
-        blocked = max(blocked, over / max(up, 0.02));
+    var vis = 1.0;
+    let strength = wall.shade[0].y * bark_hit.w;
+    let lt = vec3<f32>(dot(light, bark_t), dot(light, bark_b), dot(light, bark_n));
+    if strength > 0.001 && lt.z > 0.02 {
+        let rise = max(lt.z, 0.15);
+        let dir = lt.xy / rise * per_m * wall.shade[0].x * bark_hit.w;
+        var blocked = 0.0;
+        for (var i = 1.0; i <= BARK_SHADOW_STEPS; i += 1.0) {
+            let up = depth * i / BARK_SHADOW_STEPS;
+            let over = (depth - up) - (1.0 - bark_height(bark_hit.xy + dir * up, bark_ddx, bark_ddy));
+            blocked = max(blocked, over / max(up, 0.02));
+        }
+        let lit = 1.0 - smoothstep(0.0, 1.0, blocked * 1.5);
+        vis = mix(1.0, lit, 0.7 * strength * smoothstep(0.02, 0.2, lt.z));
     }
-    let lit = 1.0 - smoothstep(0.0, 1.0, blocked * 1.5);
-    return mix(1.0, lit, 0.7 * strength * smoothstep(0.02, 0.2, lt.z));
+    // The sky: up the trunk in the tangent frame, at a slope of 0.6.
+    let sky_up = vec3<f32>(0.0, 1.0, 0.0);
+    var up_t = vec2<f32>(dot(sky_up, bark_t), dot(sky_up, bark_b));
+    if dot(up_t, up_t) < 1.0e-4 {
+        up_t = vec2<f32>(0.0, -1.0);
+    }
+    up_t = normalize(up_t);
+    var sky_open = 0.0;
+    for (var k = -1.0; k <= 1.0; k += 1.0) {
+        let a = 0.6 * k;
+        let d2 = vec2<f32>(up_t.x * cos(a) - up_t.y * sin(a), up_t.x * sin(a) + up_t.y * cos(a));
+        let dir = d2 / 0.6 * per_m * wall.shade[0].x * bark_hit.w;
+        var blocked = 0.0;
+        for (var i = 1.0; i <= 4.0; i += 1.0) {
+            let up = depth * i / 4.0;
+            let over = (depth - up) - (1.0 - bark_height(bark_hit.xy + dir * up, bark_ddx, bark_ddy));
+            blocked = max(blocked, over / max(up, 0.02));
+        }
+        sky_open += 1.0 - smoothstep(0.0, 1.0, blocked * 1.2);
+    }
+    return vis * mix(1.0, sky_open / 3.0, 0.6 * wall.shade[0].y * bark_hit.w);
+}
+
+// The bark's roughness once `wet` (0 to 1) of rain has soaked it, after
+// Lagarde's wet surfaces: the water coats the raised plates, which turn
+// glossy (0.32), runs down in the streaks (0.18) and leaves the sheltered
+// furrows duller (0.7). Moss stays matte (0.9).
+fn bark_wet_roughness(dry: f32, wet: f32) -> f32 {
+    let ridge = smoothstep(0.45, 0.85, bark_px_height);
+    var r = mix(0.7, 0.32, ridge);
+    r = mix(r, 0.18, bark_px_streak);
+    r = mix(r, 0.9, bark_px_moss);
+    return mix(dry, min(dry, r), clamp(wet, 0.0, 1.0));
+}
+
+// The sky the wet bark mirrors, as linear light: the light the trunk is
+// lit by (`light`, from its bake), cooled toward the overcast sky's grey,
+// taken by a dielectric's Fresnel (4%, Schlick with the roughness's
+// horizon), where the mirrored direction looks up out of the bark's cracks
+// (`surface_open.z`). Seen edge on, the flanks of a wet trunk catch the
+// most. Dry bark and moss mirror little.
+fn bark_sky_sheen(n: vec3<f32>, v: vec3<f32>, roughness: f32, light: vec3<f32>) -> vec3<f32> {
+    let ndotv = max(dot(n, v), 0.0);
+    let oma = 1.0 - ndotv;
+    let oma2 = oma * oma;
+    let f0 = 0.04;
+    let f = f0 + (max(1.0 - roughness, f0) - f0) * (oma2 * oma2 * oma);
+    let r = reflect(-v, n);
+    let sky = smoothstep(-0.25, 0.6, r.y) * surface_open.z;
+    let grey = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let cool = mix(light, grey * vec3<f32>(0.86, 0.96, 1.1), 0.6);
+    let wet = mix(0.25, 1.0, bark_wet) * (1.0 - bark_px_moss);
+    return cool * (f * sky * wet);
 }
 }
 }

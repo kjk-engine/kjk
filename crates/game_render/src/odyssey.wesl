@@ -48,7 +48,9 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
-@if(GROUND_LAYERS && ROCK_WALL && BARK) import kjk::odyssey_rock_wall::{bark_frame, bark_shadow};
+@if(GROUND_LAYERS && ROCK_WALL && BARK) import kjk::odyssey_rock_wall::{
+    bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_sheen, bark_wet, bark_wet_roughness
+};
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
 import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr};
@@ -575,7 +577,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(VERTEX_TANGENTS && BARK) {
         // A tree's tangent carries its bark's scale and its height over the
         // tree's foot (`surface_bark`).
-        contact = bark_frame(in.world_tangent, uv);
+        contact = bark_frame(in.world_tangent, uv, length(view.world_position - in.world_position.xyz));
 }
 @if(OWN_SURFACE) {
         // A stone, slab or root of the ground's pieces (`ground_stones`):
@@ -1079,9 +1081,23 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     stand = ground_stamp_out;
 }
                     base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), ws.colour, dry), base.a);
+@if(BARK) {
+                    // Water coats a tree's bark without levelling its
+                    // furrows, and gathers on its plates and in its streaks
+                    // (`bark_wet_roughness`).
+                    bark_wet = wet;
+                    pbr.roughness = bark_wet_roughness(ws.roughness, wet);
+                    shade_normal = normalize(mix(ws.normal, shade_normal, 0.85));
+} @else {
                     pbr.roughness = mix(ws.roughness, pbr.roughness, puddle_mask);
                     shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
+}
+@if(BARK) {
+                    // Moss soaks the water up: no film lies on it.
+                    let film = ws.film * dry * (1.0 - bark_px_moss);
+} @else {
                     let film = ws.film * dry * (1.0 - 0.6 * stand);
+}
                     wet_film = vec3<f32>(film, ws.film_rough, coat.x);
                     wet_sheen_share = ws.film_whole * dry * (1.0 - 0.6 * stand);
                     // Paint already has its clear coat: the water on it
@@ -2551,6 +2567,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     extra = extra + fight_spec;
                 }
             }
+@if(GROUND_LAYERS && ROCK_WALL && BARK) {
+            // A tree's wet bark mirrors the sky, though KOTOR gave it no
+            // env map.
+            if pbr_on && ground_on {
+                let bark_light = decode_22(min(lighting, vec3<f32>(1.0)));
+                extra = extra + bark_sky_sheen(shade_normal, view_dir, pbr.roughness, bark_light)
+                    + decode_22(base.rgb) * bark_moss_sheen(shade_normal, view_dir, bark_light) * 4.0;
+            }
+}
             if linear_output {
                 colour = decode_22(colour) * diffuse_scale + extra;
             } else if max3(extra) > 0.0 || diffuse_scale < 0.999 {
