@@ -529,6 +529,10 @@ pub fn probes() -> crate::probe::Checks {
     checks.push(("body_changed_as_it_is_made", changed_as_made()));
     checks.push(("taken_armour_not_doubled", taken_not_doubled()));
     checks.push(("kept_leaving_a_module", kept_leaving_module()));
+    checks.push((
+        "locals_go_with_the_companion",
+        locals_go_with_the_companion(),
+    ));
     checks.push(("hidden_member_arrives_drawn", hidden_member_arrives_drawn()));
     checks.push(("guest_gives_way", guest_gives_way()));
     checks.push((
@@ -1149,6 +1153,61 @@ fn kept_leaving_module() -> Result<String, String> {
         kept == Some((standing.0, one_handed)) && made == Some((one_handed, false)),
         format!(
             "kept {kept:?} (from #{}), made from it (look, hidden) {made:?}",
+            standing.0
+        ),
+    )
+}
+
+/// A companion's local booleans and numbers go with it through the party
+/// table, as KOTOR's table keeps the whole creature with its var tables. A
+/// companion out of the party has a local boolean and a local number set,
+/// as its conversations set them. The party leaves the module, so the table
+/// keeps the companion as it stands. A script destroys the companion and
+/// makes it again from the table (`SpawnAvailableNPC`), as TSL's Ebon Hawk
+/// spawns the companions left aboard. The creature made has both locals.
+/// It is given one more boolean, then made again with no keep between, and
+/// that creature has all three. The creature the table first kept still has
+/// its own locals. TSL's Bao-Dur greeted the player as a stranger after every
+/// area change, because each creature made of him started with no locals.
+fn locals_go_with_the_companion() -> Result<String, String> {
+    const SAID: i32 = 5;
+    const SAID_LATER: i32 = 6;
+    const COUNT: i32 = 3;
+    const COUNTED: i32 = 42;
+    let (mut world, level, standing) = switch_world(1, false)?;
+    let mut state = world.script_state().clone();
+    state.locals.insert((standing.0, 0, SAID), 1);
+    state.locals.insert((standing.0, 1, COUNT), COUNTED);
+    world.set_script_state(state);
+    run(&mut world, 1, 0);
+    world
+        .install(level, None)
+        .map_err(|error| error.to_string())?;
+    // The companion destroyed and made again from the table: its creature.
+    let remake = |world: &mut SimWorld, was: u32| {
+        queue(world, "probe_spawn");
+        run(world, 1, 0);
+        run(world, 1, 0);
+        (world.script_state().party.available.get(&STANDING))
+            .and_then(|slot| slot.object)
+            .filter(|id| *id != was)
+    };
+    let locals = |world: &SimWorld, of: u32| -> Vec<(u8, i32, i32)> {
+        world.script_state().locals_of(of).collect()
+    };
+    let made = remake(&mut world, standing.0).ok_or("no companion made")?;
+    let made_has = locals(&world, made);
+    let mut state = world.script_state().clone();
+    state.locals.insert((made, 0, SAID_LATER), 1);
+    world.set_script_state(state);
+    let again = remake(&mut world, made).ok_or("no companion made again")?;
+    let first = vec![(0, SAID, 1), (1, COUNT, COUNTED)];
+    let all = vec![(0, SAID, 1), (0, SAID_LATER, 1), (1, COUNT, COUNTED)];
+    let (kept, again_has) = (locals(&world, standing.0), locals(&world, again));
+    check(
+        kept == first && made_has == first && again_has == all,
+        format!(
+            "locals (kind, index, value): kept #{} {kept:?}, made #{made} {made_has:?}, made again #{again} {again_has:?}",
             standing.0
         ),
     )
