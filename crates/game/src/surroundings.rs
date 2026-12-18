@@ -286,6 +286,13 @@ struct ProbeFile {
     /// at all.
     #[serde(default)]
     occlusion: f32,
+    /// How many times brighter than the mean of the texels around it a
+    /// texel of a probe may be. A brighter one is brought down to that, so
+    /// a small highlight that the camera made where it stood does not
+    /// shine in every reflection, while a large bright area such as an
+    /// opening keeps its level. Left out, nothing is brought down.
+    #[serde(default)]
+    glare_clamp: f32,
     #[serde(default)]
     probe: Vec<ProbeEntry>,
 }
@@ -371,8 +378,11 @@ fn read_probes(
     let side = side_for(smallest, blur);
     let mut data = Vec::new();
     let mut spheres = Vec::new();
-    for (entry, picture) in &pictures {
+    for (entry, picture) in &mut pictures {
         let width = picture.width();
+        if parsed.glare_clamp > 0.0 {
+            clamp_glare(picture, width, parsed.glare_clamp);
+        }
         let layer = blurred(
             picture,
             width,
@@ -412,6 +422,62 @@ fn read_probes(
         pictures.len()
     );
     Some((Some(Probes { image, spheres }), keys))
+}
+
+/// Brings down every texel of each view of `picture` (views `side` texels
+/// across, stacked) that is more than `ratio` times as bright as the mean
+/// of the texels around it, in linear light, to that brightness. The
+/// window is an eighth of a view's side each way, wide enough that a
+/// small highlight barely raises its own mean.
+fn clamp_glare(picture: &mut image::RgbaImage, side: u32, ratio: f32) {
+    let to_linear = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let to_srgb = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0 + 0.5) as u8
+    };
+    let side = side as usize;
+    let reach = (side / 8).max(2);
+    for face in 0..6usize {
+        let top = face * side;
+        let luma: Vec<f32> = (0..side * side)
+            .map(|i| {
+                let p = picture.get_pixel((i % side) as u32, (top + i / side) as u32).0;
+                0.2126 * to_linear(p[0]) + 0.7152 * to_linear(p[1]) + 0.0722 * to_linear(p[2])
+            })
+            .collect();
+        // A summed-area table gives each texel's window mean at once.
+        let mut sums = vec![0.0f64; (side + 1) * (side + 1)];
+        for y in 0..side {
+            let mut row = 0.0f64;
+            for x in 0..side {
+                row += f64::from(luma[y * side + x]);
+                sums[(y + 1) * (side + 1) + x + 1] = sums[y * (side + 1) + x + 1] + row;
+            }
+        }
+        for y in 0..side {
+            for x in 0..side {
+                let (x0, x1) = (x.saturating_sub(reach), (x + reach + 1).min(side));
+                let (y0, y1) = (y.saturating_sub(reach), (y + reach + 1).min(side));
+                let total = sums[y1 * (side + 1) + x1] - sums[y0 * (side + 1) + x1]
+                    - sums[y1 * (side + 1) + x0]
+                    + sums[y0 * (side + 1) + x0];
+                let mean = (total / ((x1 - x0) * (y1 - y0)) as f64) as f32;
+                let most = mean * ratio;
+                let here = luma[y * side + x];
+                if here > most && here > 1e-4 {
+                    let scale = most / here;
+                    let pixel = picture.get_pixel_mut(x as u32, (top + y) as u32);
+                    for c in 0..3 {
+                        pixel.0[c] = to_srgb(to_linear(pixel.0[c]) * scale);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The side of a view on the GPU for a picture whose views are `width`
