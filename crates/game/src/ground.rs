@@ -197,6 +197,8 @@ struct FileToml {
     variation_rough: Option<f32>,
     #[serde(default)]
     far_fade: f32,
+    #[serde(default)]
+    specular_aa: f32,
 }
 
 fn default_variation_m() -> f32 {
@@ -352,6 +354,10 @@ pub struct Ground {
     /// the default) to 1: the hollows darken half as much, the fine tilt
     /// flattens by 40% and the wander grows by a quarter.
     pub far_fade: f32,
+    /// How much the ground's glints widen into a sheen where its relief
+    /// changes faster than a pixel (specular anti-aliasing), from 0 (not at
+    /// all, the default) to 1.
+    pub specular_aa: f32,
 }
 
 /// The ground file of area `area` under the mod folder `root`.
@@ -443,6 +449,7 @@ impl Ground {
                 .unwrap_or(0.4 * parsed.variation.clamp(0.0, 0.5))
                 .clamp(-0.3, 0.3),
             far_fade: parsed.far_fade.clamp(0.0, 1.0),
+            specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
         })
     }
 
@@ -1061,7 +1068,7 @@ impl AreaGround {
             self.ground.variation_m,
             self.ground.variation_rough,
             self.ground.far_fade,
-            0.0,
+            self.ground.specular_aa,
         );
         params
     }
@@ -1127,7 +1134,8 @@ pub struct GroundParams {
     /// x the metres of the patches over which the colour and the roughness
     /// wander (`Ground::variation_m`), y how far the roughness wanders
     /// (`Ground::variation_rough`), z how much the relief fades far away
-    /// (`Ground::far_fade`).
+    /// (`Ground::far_fade`), w how much its glints widen with the pixel's
+    /// footprint (`Ground::specular_aa`).
     pub wander: Vec4,
 }
 

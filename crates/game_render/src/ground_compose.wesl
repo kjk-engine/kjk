@@ -37,7 +37,8 @@
 // share of a full turn, y how sharply the higher picture wins where
 // hexagons meet. wander: x the metres of the colour's and the roughness's
 // wandering patches, y how far the roughness wanders, z how much the relief
-// fades from 6 to 15 m away (`far_fade`). wall_wet: x how wet the whole rock is, y how much more
+// fades from 6 to 15 m away (`far_fade`), w how much the glints widen with
+// the pixel's footprint (`specular_aa`). wall_wet: x how wet the whole rock is, y how much more
 // the streaks where rain runs down are, z how much moss grows on its ledges,
 // w which surface the moss is (its picture `tiles.z` repeats a metre).
 struct GroundParams {
