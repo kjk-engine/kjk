@@ -1107,7 +1107,10 @@ pub struct WeatherParams {
     pub sky: Vec4,
     /// x: how much a baked room's highlight from its directional lightmap
     /// is kept to the light that comes from one way
-    /// (`look_file::AreaLook::aimed_highlights`). yzw: unused.
+    /// (`look_file::AreaLook::aimed_highlights`). y: how strongly wet ground
+    /// keeps a broad sheen where its film thins, and the water in a print
+    /// mirrors (`AreaLook::wet_sheen`). z: unused. w: on a sky room, how much the sky gives
+    /// way to the fog's colour near the horizon (`AreaLook::sky_mist`).
     pub light: Vec4,
     /// On a room that is the area's sky (`look_file::AreaLook::sky_rooms`):
     /// xyz the light a level surface under the whole sky takes, w the sky's
