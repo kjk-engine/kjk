@@ -51,6 +51,35 @@ pub fn measure_index(name: &str) -> Option<usize> {
         .position(|m| m.eq_ignore_ascii_case(name.trim()))
 }
 
+/// Live debug view of the hanging plants' surface measure field.
+/// Always `Off` during normal play; kjk Studio's `hanging view <measure|off>`
+/// switches measures in place without reloading the area.
+#[derive(bevy::prelude::Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HangingView {
+    #[default]
+    Off,
+    /// Show one surface measure (`MEASURES` index) over host walls and trunks.
+    Measure(usize),
+}
+
+impl HangingView {
+    pub fn parse(text: &str) -> Option<HangingView> {
+        let t = text.trim();
+        if t.eq_ignore_ascii_case("off") || t.eq_ignore_ascii_case("plants") {
+            Some(HangingView::Off)
+        } else {
+            measure_index(t).map(HangingView::Measure)
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HangingView::Off => "off",
+            HangingView::Measure(i) => MEASURES.get(i).copied().unwrap_or("off"),
+        }
+    }
+}
+
 /// The hanging rules file for `area` inside mod folder `root`, if present.
 pub fn file_of(root: &Path, area: &str) -> Option<PathBuf> {
     let path = root

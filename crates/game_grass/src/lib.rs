@@ -113,6 +113,7 @@ use kjk_game::viewer::{LoadedScene, SceneGrass};
 
 mod flora_cull;
 mod flora_shadow;
+mod hanging_debug;
 
 /// Each vertex's share of the sway: 0 at the bottom edge, 1 at the top.
 const SWAY: MeshVertexAttribute =
@@ -316,12 +317,13 @@ impl Plugin for GrassPlugin {
         ))
         .init_resource::<GrassContact>()
         .init_resource::<FloraView>()
+        .insert_resource(hanging_debug::initial_view())
         .add_systems(
             Update,
             // Before the warm-up, which reads the patches' meshes.
             // It also runs when the lighting changes between Classic
             // and Enhanced, and does nothing in other frames.
-            spawn
+            (spawn, hanging_debug::sync_debug)
                 .after(scene::SceneSpawn)
                 .before(kjk_game::pipelines::WarmupStart),
         )

@@ -420,6 +420,8 @@ pub struct EditorState {
     pub(crate) flora_view: kjk_game::grass_load::FloraView,
     /// How the floors the area's ground takes over are drawn (`ground view`).
     pub(crate) ground_view: kjk_game::ground::GroundView,
+    /// Live debug view of the hanging plants' surface measure field (`hanging view`).
+    pub(crate) hanging_view: kjk_game::hanging::HangingView,
     pub(crate) nav_facts: Option<NavFacts>,
     /// A gizmo is being dragged: the scene is not drawn again until it is
     /// let go.
@@ -632,6 +634,7 @@ impl EditorState {
             redos: (serde_json::Value::Null, std::collections::BTreeMap::new()),
             flora_view: kjk_game::grass_load::FloraView::Plants,
             ground_view: kjk_game::ground::GroundView::Off,
+            hanging_view: kjk_game::hanging::HangingView::Off,
             light_view: kjk_game::light_mode::Mode::Off,
             bake: None,
             show_lights: false,

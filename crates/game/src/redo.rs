@@ -671,6 +671,7 @@ impl Plugin for RedoPlugin {
             .init_resource::<AreaUploads>()
             .init_resource::<crate::grass_load::FloraRedraw>()
             .init_resource::<crate::grass_load::FloraView>()
+            .init_resource::<crate::hanging::HangingView>()
             .add_message::<Redo>()
             .add_systems(PreUpdate, start)
             .add_systems(Last, follow);

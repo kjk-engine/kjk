@@ -1390,11 +1390,13 @@ pub(crate) fn apply_flora(
     mut redraw: ResMut<kjk_game::grass_load::FloraRedraw>,
     mut view: ResMut<kjk_game::grass_load::FloraView>,
     mut ground_view: ResMut<kjk_game::ground::GroundView>,
+    mut hanging_view: ResMut<kjk_game::hanging::HangingView>,
     mut running: Local<Option<FloraTask>>,
     mut redos: ResMut<kjk_game::redo::Redos>,
 ) {
     view.set_if_neq(state.flora_view);
     ground_view.set_if_neq(state.ground_view);
+    hanging_view.set_if_neq(state.hanging_view);
     let Some(mut scene) = scene else {
         return;
     };

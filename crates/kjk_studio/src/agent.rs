@@ -532,6 +532,18 @@ impl Link {
                             "ground view takes masks, shade, kotor or off".to_string()
                         }
                     },
+                    ["hanging", "view", view] => {
+                        match kjk_game::hanging::HangingView::parse(view) {
+                            Some(chosen) => {
+                                state.hanging_view = chosen;
+                                format!("ok: the hanging view is {view}")
+                            }
+                            None => {
+                                self.link_state.record_error(line);
+                                "hanging view takes a measure name (up, floor, drop, lip, top, roof, crease, ledge, sky, shade, water, walk, trunk, height, girth) or off".to_string()
+                            }
+                        }
+                    }
                     // A picture of the view alone, with no panel over it
                     // (`shot view`), or of the window as the person sees it
                     // (`shot`), to a file of the link's folder, at a size.
