@@ -644,7 +644,7 @@ impl Part for LookPart {
         if let Some(file) = &probes {
             file.read().ok().hash(&mut hasher);
             let folder = format!("env/{area}");
-            for name in file.source.list_subdir(&folder, "png").unwrap_or_default() {
+            for name in file.source.list_subdir(&folder, "png").unwrap_or(Vec::new()) {
                 stamp(
                     &ModFileRef {
                         source: file.source.clone(),

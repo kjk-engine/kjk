@@ -170,8 +170,7 @@ fn show_on_scene(
             probes: surroundings
                 .probes
                 .as_ref()
-                .map(|probes| probes.spheres.clone())
-                .unwrap_or_default(),
+                .map_or(Vec::new(), |probes| probes.spheres.clone()),
             lit_hits: surroundings.lit_hits,
             occlusion: surroundings.occlusion,
         },
