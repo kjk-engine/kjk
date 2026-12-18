@@ -405,6 +405,8 @@ fn rt_ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
 struct RtReflection {
     found: bool,
     colour: vec4<f32>,
+    // The ray met nothing up to 600 m and shows the bake's sky.
+    sky: bool,
 }
 
 fn rt_reflection_fallback(
@@ -421,7 +423,7 @@ fn rt_reflection_fallback(
 ) -> RtReflection {
     let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
     if !is_water_ssr && roughness > 0.36 {
-        return RtReflection(false, vec4<f32>(0.0));
+        return RtReflection(false, vec4<f32>(0.0), false);
     }
     var q: ray_query;
     rayQueryInitialize(&q, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE, RAY_WALLS, 0.04, 36.0, origin, refl_dir));
@@ -435,13 +437,13 @@ fn rt_reflection_fallback(
     var sky_seen = false;
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
         if ssr.sky.w <= 0.0 {
-            return RtReflection(false, vec4<f32>(0.0));
+            return RtReflection(false, vec4<f32>(0.0), false);
         }
         var far: ray_query;
         rayQueryInitialize(&far, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_WALLS, 36.0, 600.0, origin, refl_dir));
         _ = rayQueryProceed(&far);
         if rayQueryGetCommittedIntersection(&far).kind != RAY_QUERY_INTERSECTION_NONE {
-            return RtReflection(false, vec4<f32>(0.0));
+            return RtReflection(false, vec4<f32>(0.0), false);
         }
         sky_seen = true;
     }
@@ -550,13 +552,13 @@ fn rt_reflection_fallback(
     let refl = sanitize_hdr(hit_col * weight);
     if half_mode {
         let atten = select(clamp(weight * atten_base, 0.0, 1.0), 1.0, debug_isolated);
-        return RtReflection(true, vec4<f32>(refl, atten));
+        return RtReflection(true, vec4<f32>(refl, atten), sky_seen);
     }
     if debug_isolated {
-        return RtReflection(true, vec4<f32>(refl, 1.0));
+        return RtReflection(true, vec4<f32>(refl, 1.0), sky_seen);
     }
     let out_col = src_rgb * (1.0 - weight * atten_base) + refl;
-    return RtReflection(true, vec4<f32>(sanitize_hdr(out_col), 1.0));
+    return RtReflection(true, vec4<f32>(sanitize_hdr(out_col), 1.0), sky_seen);
 }
 }
 
@@ -1054,7 +1056,8 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     );
     let found = marched.kind == MARCH_HIT && !rays_for_water;
     // `KJK_SSR_DEBUG=3` paints where each reflection comes from: red from
-    // the screen, green from a traced ray, blue from the pictures of the
+    // the screen, green from a traced ray that met a surface, cyan from one
+    // that met nothing and shows the bake's sky, blue from the pictures of the
     // surroundings (brighter by their weight), black where none is drawn.
     if ssr.frame_debug.y == 3u && found {
         return vec4<f32>(1.0, 0.0, 0.0, 1.0);
@@ -1084,7 +1087,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
             );
             if traced.found {
                 if ssr.frame_debug.y == 3u {
-                    return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+                    return select(vec4<f32>(0.0, 1.0, 0.0, 1.0), vec4<f32>(0.0, 1.0, 1.0, 1.0), traced.sky);
                 }
                 return traced.colour;
             }
