@@ -51,6 +51,12 @@ pub struct PatchReport {
     pub log_level: u8,
     pub plaintext_log: Option<String>,
     pub processed_scripts: BTreeMap<String, String>,
+    /// The loose files that the patcher wrote from the mod's own copy, by
+    /// their path in the output. An [InstallList] file and a compiled script
+    /// are such files, and so is a file that a list replaces before it edits
+    /// it. The patcher built every other file that it wrote on the copy that
+    /// the install and the earlier mods have, so their changes stay in it.
+    pub whole_files: BTreeSet<String>,
 }
 
 /// Complete virtual overlay output produced without mutating `install_root` or `tslpatchdata`.
@@ -504,6 +510,14 @@ impl VirtualState {
                 }
                 Ok(wrote)
             }
+        }
+    }
+
+    /// Notes that the patcher wrote the loose file from the mod's own copy,
+    /// so the file no longer has the changes of the earlier mods.
+    fn note_whole(&mut self, dest: &DestTarget, filename_lower: &str) {
+        if let Some(rel) = dest.loose_path(filename_lower) {
+            self.report.whole_files.insert(rel);
         }
     }
 
@@ -1163,7 +1177,9 @@ fn exec_install_list(
             };
 
             let bytes = read_mod_file(data_index, source_name)?;
-            state.write_target(base, &dest, &out_name_lower, bytes, replace)?;
+            if state.write_target(base, &dest, &out_name_lower, bytes, replace)? {
+                state.note_whole(&dest, &out_name_lower);
+            }
         }
     }
 
@@ -1814,6 +1830,10 @@ fn exec_gff_list(
         }
 
         state.write_target(base, &dest, &out_name_lower, gff.write(), true)?;
+        // `load_unpatched_gff` starts a replaced file from the mod's copy.
+        if replace {
+            state.note_whole(&dest, &out_name_lower);
+        }
     }
 
     Ok(())
@@ -2676,7 +2696,9 @@ fn exec_compile_list(
         }
         let compiled = compile_items(&out_resref, &items, catalog, &[]).map_err(failed)?;
 
-        state.write_target(base, &dest, &out_name_lower, compiled.write(), replace)?;
+        if state.write_target(base, &dest, &out_name_lower, compiled.write(), replace)? {
+            state.note_whole(&dest, &out_name_lower);
+        }
     }
 
     Ok(())
@@ -2745,6 +2767,8 @@ fn exec_hack_list(
             None => None,
         };
         let replace = explicit_replace.unwrap_or(default_replace);
+        // A replaced file starts from the mod's copy when the mod has one.
+        let whole = replace && data_index.get(&normalize_rel_path(filename)?).is_some();
 
         let mut buf = if replace {
             if let Some(path) = data_index.get(&normalize_rel_path(filename)?) {
@@ -2807,6 +2831,9 @@ fn exec_hack_list(
         }
 
         state.write_target(base, &dest, &out_name_lower, buf, true)?;
+        if whole {
+            state.note_whole(&dest, &out_name_lower);
+        }
     }
 
     Ok(())
@@ -2857,8 +2884,9 @@ fn exec_ssf_list(
             None => default_replace,
         };
 
-        let mut ssf = if replace && let Some(path) = data_index.get(&normalize_rel_path(filename)?)
-        {
+        // A replaced file starts from the mod's copy when the mod has one.
+        let whole = replace && data_index.get(&normalize_rel_path(filename)?).is_some();
+        let mut ssf = if whole && let Some(path) = data_index.get(&normalize_rel_path(filename)?) {
             let bytes = fs::read(path).map_err(|source| PatchError::Io {
                 context: format!("reading mod SSF {}", path.display()),
                 source,
@@ -2919,6 +2947,9 @@ fn exec_ssf_list(
         }
 
         state.write_target(base, &dest, &out_name_lower, ssf.write(), true)?;
+        if whole {
+            state.note_whole(&dest, &out_name_lower);
+        }
     }
 
     Ok(())

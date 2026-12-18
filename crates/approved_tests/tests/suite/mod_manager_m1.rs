@@ -1684,4 +1684,59 @@ mod game_profiles {
         assert!(kjk.run(commands).changed);
         assert!(report().is_empty());
     }
+
+    /// A 2DA with the one column `label` and a row for each of `labels`.
+    fn two_da(labels: &[&str]) -> Vec<u8> {
+        fmt_odyssey::twoda::TwoDa {
+            columns: vec![b"label".to_vec()],
+            row_labels: (0..labels.len())
+                .map(|row| row.to_string().into_bytes())
+                .collect(),
+            cells: (labels.iter())
+                .map(|label| vec![label.as_bytes().to_vec()])
+                .collect(),
+            column_separator: b'\t',
+            row_separator: b'\t',
+        }
+        .write()
+    }
+
+    /// A patcher that edits a file of an earlier mod keeps that mod's
+    /// changes, so the report raises no warning for it. A file that the
+    /// patcher copies in whole does replace the earlier mod's copy, and the
+    /// report warns about it. Spice of Life and TOMB edit appearance.2da of
+    /// TSLRCM in this way.
+    #[test]
+    fn a_patcher_that_edits_a_file_merges_it() {
+        approved_tests::init_stage_plugins();
+        let kjk = kjk("patch-merge");
+        let changes = "[InstallList]\ninstall_folder0=Override\n\
+            [install_folder0]\nReplace0=portraits.2da\n\
+            [2DAList]\nTable0=appearance.2da\n\
+            [appearance.2da]\nAddRow0=gamma_row\n\
+            [gamma_row]\nlabel=GAMMA\n";
+        write_files(
+            &kjk.download("lower"),
+            &[
+                ("override/appearance.2da", &two_da(&["LOWER"])),
+                ("override/portraits.2da", &two_da(&["LOWER"])),
+            ],
+        );
+        write_files(
+            &kjk.download("gamma"),
+            &[
+                ("tslpatchdata/changes.ini", changes.as_bytes()),
+                ("tslpatchdata/portraits.2da", &two_da(&["GAMMA"])),
+            ],
+        );
+        kjk.add("lower");
+        kjk.add("gamma");
+        let discovery = discovery(&kjk.temp);
+        let found = shadow_report(&kjk, &discovery);
+        let shown: Vec<(&str, Option<&str>, &[String])> = (found.iter())
+            .map(|issue| (issue.code, issue.file.as_deref(), issue.mods.as_slice()))
+            .collect();
+        let mods = ["lower".to_string(), "gamma".to_string()];
+        assert_eq!(shown, [("M202", Some("portraits.2da"), mods.as_slice())]);
+    }
 }

@@ -537,6 +537,9 @@ fn mod_layer_of(layer: &vfs::resolver::Layer) -> Option<&str> {
 /// The profile-aware shadow report: `M202`, `M207` and `M208` for each
 /// file that a later mod layer replaces with different bytes. Two copies
 /// with the same size and the same digest are the same and raise nothing.
+/// A file in a patcher's output raises a warning only when the patcher
+/// wrote it from the mod's own copy. A file that the patcher edited still
+/// has the changes of the earlier mods.
 /// The report leaves out the warnings that the player ignored in
 /// `profile`, which is the profile as the mod manager stores it. The game
 /// reuses an opened install while the profile's layers stay the same, so
@@ -555,6 +558,25 @@ pub fn shadow_report(
         .map(|layer| (layer.name.as_str(), layer.kind))
         .collect();
     let patch = |layer: &str| kinds.get(layer) == Some(&LayerKind::TslPatch);
+    // A patcher reads each file that it edits from the layers before it, so
+    // its copy still has their changes. Only a file that it wrote from the
+    // mod's own copy replaces theirs (`PatchReport::whole_files`).
+    let whole: BTreeMap<&str, BTreeSet<String>> = mount
+        .active_layers
+        .iter()
+        .filter(|layer| layer.kind == LayerKind::TslPatch)
+        .filter_map(|layer| {
+            let report = patcher::cached_report(layer.materialized_path.as_deref()?)?;
+            let files = report.whole_files.iter();
+            let names = files.map(|rel| rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase());
+            Some((layer.name.as_str(), names.collect()))
+        })
+        .collect();
+    let merged = |layer: &str, file: &str| {
+        whole
+            .get(layer)
+            .is_some_and(|files| !files.contains(&file.to_ascii_lowercase()))
+    };
     // `prefer` hides files only in mod folders and in patchers' output.
     let hides = |layer: &str| {
         matches!(
@@ -572,9 +594,7 @@ pub fn shadow_report(
             let Some(loser) = mod_layer_of(layer) else {
                 continue;
             };
-            // A later patcher ran on the files of the earlier one, so it
-            // merged their changes.
-            if loser == winner || (patch(loser) && patch(winner)) {
+            if loser == winner || merged(winner, &file) {
                 continue;
             }
             let differs = location.size != resolved.location.size
