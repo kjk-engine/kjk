@@ -140,7 +140,6 @@ impl ReplyInput {
 /// lips.
 pub struct Setup {
     tlk: Option<Arc<Tlk>>,
-    game: Game,
     install: Option<Arc<Installer>>,
 }
 
@@ -156,7 +155,7 @@ pub fn load(discovery: &Discovery, game: Game, installer: Option<Arc<Installer>>
         .as_ref()
         .and_then(|install| install.base_resolver().ok())
         .and_then(|resolver| resolver.talk.get());
-    Setup { tlk, game, install }
+    Setup { tlk, install }
 }
 
 impl Setup {
@@ -176,7 +175,6 @@ pub fn install(app: &mut World, setup: Setup) {
         tlk: setup.tlk,
         showing: None,
         marks: None,
-        game: setup.game,
         install: setup.install,
         module: None,
         voiced: VecDeque::new(),
@@ -266,7 +264,6 @@ pub(crate) struct Screen {
     /// The seats' marks (the conversation, the line shown, the marks) and
     /// their names by reply, as last shown.
     marks: Option<(Marked, Names)>,
-    game: Game,
     install: Option<Arc<Installer>>,
     /// The module's resolver (its voices' lips), by scene swap.
     module: Option<(u32, Resolver)>,
@@ -1831,7 +1828,7 @@ fn head_talk(
             .1
             .nodes;
         let placed = &scene.models[mouth];
-        let clip = mouth_clip(&mut screen.models, &resolver, screen.game, &placed.ir)?;
+        let clip = mouth_clip(&mut screen.models, &resolver, &placed.ir)?;
         let animator = crate::scene::animator(placed, &clip, nodes)?;
         let rig = crate::model_file::load(&resolver, &placed.ir.name)
             .filter(|s| s.speech)
@@ -1852,10 +1849,9 @@ const MOUTH_CLIP: &str = "talk";
 pub(crate) fn mouth_clip(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     mouth: &ModelIr,
 ) -> Option<Arc<AnimationIr>> {
-    let clip = crate::viewer::clip(cache, resolver, game, mouth, MOUTH_CLIP).ok()??;
+    let clip = crate::viewer::clip(cache, resolver, mouth, MOUTH_CLIP).ok()??;
     clip.bind(mouth).iter().any(Option::is_some).then_some(clip)
 }
 
@@ -1867,10 +1863,9 @@ pub(crate) fn mouth_clip(
 pub fn lips_unmoved(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     (head, body): (Option<&ModelIr>, &ModelIr),
 ) -> Option<bool> {
-    let mut binds = |model: &ModelIr| mouth_clip(cache, resolver, game, model).is_some();
+    let mut binds = |model: &ModelIr| mouth_clip(cache, resolver, model).is_some();
     (!(head.is_some_and(&mut binds) || binds(body))).then_some(false)
 }
 
@@ -2020,7 +2015,6 @@ pub fn stop_line_probes() -> sim::probe::Checks {
         tlk: None,
         showing: Some((1, 0, 100, false)),
         marks: None,
-        game: Game::Kotor1,
         install: None,
         module: None,
         voiced: VecDeque::new(),

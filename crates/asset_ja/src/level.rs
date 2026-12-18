@@ -752,6 +752,7 @@ struct Drawn {
 /// The model named `name` that `meshes` make.
 fn model_of(name: &str, meshes: Vec<MeshIr>) -> ModelIr {
     ModelIr {
+        id: 0,
         name: name.to_string(),
         supermodel: None,
         nodes: vec![NodeIr {
@@ -1197,6 +1198,7 @@ fn draw(
                 opening: door_clip("opening1", &model, door, (0.0, 1.0)),
                 closing: door_clip("closing1", &model, door, (1.0, 0.0)),
                 model: ModelIr {
+                    id: 0,
                     name: model.clone(),
                     supermodel: None,
                     nodes: std::iter::once(node(model.clone(), None))

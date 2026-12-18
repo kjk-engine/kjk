@@ -590,7 +590,7 @@ fn flat(field: &Field) -> Vec<[f32; 4]> {
 /// Bakes one area from the fitted lights in `lights` into `folder/a` and
 /// `folder/b` on the graphics card.
 pub(super) fn bake_lights(
-    (reader, resolver, game, level_data): (&mut Reader, &Resolver, vfs::Game, &kjk_game::level_data::LevelData),
+    (reader, resolver, level_data): (&mut Reader, &Resolver, &kjk_game::level_data::LevelData),
     area: &AreaIr,
     (lights, far): (&[Fitted], &[Fitted]),
     options: &GpuOptions,
@@ -617,7 +617,7 @@ pub(super) fn bake_lights(
     // Without its own light at all, the glowing table of danm13 was darker
     // than on the probes (23 November 2026).
     let still: Vec<Still> = if options.placeables {
-        still_placeables(reader, resolver, area, game)
+        still_placeables(reader, resolver, area)
     } else {
         Vec::new()
     };

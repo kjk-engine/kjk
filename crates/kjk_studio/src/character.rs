@@ -299,6 +299,7 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
     // 10 m x 10 m floor at z = 0 with calibrated 18% reflectance mid-grey grid.
     let half = 5.0_f32;
     let floor_ir = ModelIr {
+        id: 0,
         name: "kjk_studio_neutral_floor".into(),
         supermodel: None,
         nodes: vec![NodeIr {
@@ -455,6 +456,7 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
         });
     }
     let rig_ir = ModelIr {
+        id: 0,
         name: "kjk_studio_light_rig".into(),
         supermodel: None,
         nodes: light_nodes,
@@ -887,13 +889,8 @@ fn run_tier2_character_respawn(
         };
         kjk_game::viewer::retexture_head(&mut head_ir, char_state.spec.head_tex.as_deref());
         let mut cache = BTreeMap::new();
-        let rigid = kjk_game::viewer::head_rigid_in_chain(
-            &mut cache,
-            resolver,
-            char_state.game,
-            &body_placed.ir,
-            &head_ir,
-        )?;
+        let rigid =
+            kjk_game::viewer::head_rigid_in_chain(&mut cache, resolver, &body_placed.ir, &head_ir)?;
         let head_clip = body_placed.clip.as_ref().map(|body_clip| {
             let lids = char_state
                 .eyelid_override
@@ -1520,7 +1517,7 @@ pub(crate) fn apply_clip_live(
         return Ok("ok: clip set to rest pose".into());
     }
     let mut cache = BTreeMap::new();
-    let chosen = kjk_game::viewer::clip(&mut cache, resolver, cs.game, &body_placed.ir, clip_name)?
+    let chosen = kjk_game::viewer::clip(&mut cache, resolver, &body_placed.ir, clip_name)?
         .ok_or_else(|| format!("clip '{clip_name}' not found in supermodel chain"))?;
     let length = chosen.length;
     if let Some(m) = scene.models.get_mut(body_idx) {
@@ -1591,7 +1588,7 @@ pub(crate) fn start_speech_preview(
         .1
         .nodes;
     let mut cache = BTreeMap::new();
-    let talk_clip = kjk_game::viewer::clip(&mut cache, resolver, cs.game, &placed.ir, "talk")?
+    let talk_clip = kjk_game::viewer::clip(&mut cache, resolver, &placed.ir, "talk")?
         .ok_or_else(|| format!("no `talk` clip found on {}", placed.ir.name))?;
     let talk_animator = kjk_game::scene::animator(placed, &talk_clip, nodes);
     let rig = kjk_game::speech::Rig::bind(&placed.ir, nodes, &talk_clip);

@@ -423,7 +423,7 @@ impl Made {
                     guise.headgear.as_deref(),
                 );
                 let owners = (owners.0.as_ref(), owners.1.as_ref());
-                load.place_appearance(source, body, owners, guise.aligned, at, models)
+                load.place_appearance(source.0, body, owners, guise.aligned, at, models)
             },
         )
     }
@@ -544,7 +544,7 @@ impl Made {
                 .ok_or(format!("{template}: no model {model}"))?;
             let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
             let own = viewer::placeable_fx(
-                (&mut BTreeMap::new(), resolver, installer.game),
+                (&mut BTreeMap::new(), resolver),
                 &model,
                 &parsed,
                 &ir,

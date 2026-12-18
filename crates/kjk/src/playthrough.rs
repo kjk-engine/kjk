@@ -133,7 +133,7 @@ struct StoryCheck;
 
 #[cfg(not(feature = "probes"))]
 impl StoryCheck {
-    fn asked(_installer: &Installer, _game: Game, _module: String) -> Option<Self> {
+    fn asked(_installer: &Installer, _module: String) -> Option<Self> {
         // A story check asked of a build without it fails at once, so that
         // an unrun check never looks like a pass.
         if std::env::var_os("KJK_SCENE_CHECK").is_some() {
@@ -993,7 +993,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             // The companions a remade run has dressed, by tag.
             let mut dressed: BTreeSet<String> = BTreeSet::new();
             let fights_game = sim::combat::passive::Game::named(&options.game);
-            let mut story = StoryCheck::asked(&installer, game, options.module.clone());
+            let mut story = StoryCheck::asked(&installer, options.module.clone());
             let mut names = crate::transcript::speakers(&last, world.level());
             // The transcript, written out module by module (each with its
             // own conversations), and how many of the report's lines it has.

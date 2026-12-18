@@ -1,6 +1,8 @@
 //! A model as the renderer needs it: a flat node list with world
 //! transforms, and drawable meshes with their own vertex and index buffers.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use fmt_odyssey::mdl::{self, Model, Node};
 use mdl::{
     CONTROLLER_ALPHA as ALPHA, CONTROLLER_LIGHT_COLOR as LIGHT_COLOR,
@@ -18,8 +20,16 @@ pub const IDENTITY: Matrix = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
+static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Debug, Clone)]
 pub struct ModelIr {
+    /// Unique non-zero identity assigned when a model is converted from a parsed
+    /// Odyssey `.mdl` (`ModelIr::from_model`). Clones keep the same identity so
+    /// derived clip and rigid-node caches stay bound to the exact source model
+    /// across campaigns, mod profiles, and module overrides. Zero marks a
+    /// synthetic model that does not share global caches.
+    pub id: u64,
     pub name: String,
     pub supermodel: Option<String>,
     pub nodes: Vec<NodeIr>,
@@ -540,6 +550,7 @@ impl ModelIr {
 
     pub fn from_model(model: &Model) -> ModelIr {
         let mut ir = ModelIr {
+            id: NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed),
             name: model.name.clone(),
             supermodel: model.supermodel.clone(),
             nodes: Vec::new(),

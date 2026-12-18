@@ -139,14 +139,14 @@ pub struct OwnFx {
 /// executable finds a placeable's animation by name through the chain: a
 /// "Sitting" placeable is a creature's model with no clip of its own.
 pub(crate) fn placeable_fx(
-    (cache, resolver, game): (&mut BTreeMap<String, Option<ModelIr>>, &Resolver, Game),
+    (cache, resolver): (&mut BTreeMap<String, Option<ModelIr>>, &Resolver),
     name: &str,
     parsed: &Model,
     ir: &ModelIr,
     (object, placed): (u32, u8),
 ) -> Option<OwnFx> {
     let fx = fx_through_chain_cached(resolver, name, parsed);
-    let clips = crate::placeable_light::clips(cache, resolver, game, ir);
+    let clips = crate::placeable_light::clips(cache, resolver, ir);
     (!clips.is_empty() || !fx.emitters.is_empty()).then(|| OwnFx {
         model: 0,
         plays: Plays::Look {
@@ -1042,7 +1042,13 @@ pub fn forget(paths: &[std::path::PathBuf]) {
     if let Ok(mut cache) = PARSED_MODELS.lock() {
         cache.retain_keys(|k| !pair_matches_any(k, &normalized));
     }
+    let mut evicted_ids = Vec::new();
     if let Ok(mut cache) = MODEL_IRS.lock() {
+        for (k, ir, _) in &cache.entries {
+            if pair_matches_any(k, &normalized) && ir.id != 0 {
+                evicted_ids.push(ir.id);
+            }
+        }
         cache.retain_keys(|k| !pair_matches_any(k, &normalized));
     }
     if let Ok(mut cache) = MODEL_FX.lock() {
@@ -1060,41 +1066,24 @@ pub fn forget(paths: &[std::path::PathBuf]) {
     if let Ok(mut cache) = COMPANION_TEXTURES.lock() {
         cache.retain_keys(|k| !pair_matches_any(k, &normalized));
     }
-    let model_stems: Vec<String> = paths
-        .iter()
-        .filter(|p| {
-            p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("mdl") || ext.eq_ignore_ascii_case("mdx")
-            })
-        })
-        .filter_map(|p| p.file_stem()?.to_str().map(str::to_ascii_lowercase))
-        .collect();
-    if !model_stems.is_empty() {
+    if !evicted_ids.is_empty() {
         if let Ok(mut cache) = MODEL_CLIPS.lock()
             && let Some(lru) = cache.as_mut()
         {
-            lru.retain_keys(|k| {
-                !model_stems
-                    .iter()
-                    .any(|stem| k.ends_with(&format!(" {stem}")))
-            });
+            lru.retain_keys(|id| !evicted_ids.contains(id));
         }
         if let Ok(mut cache) = UNSAFE_RIGID_CACHE.lock()
             && let Some(lru) = cache.as_mut()
         {
-            lru.retain_keys(|k| {
-                !model_stems.iter().any(|stem| {
-                    k.contains(&format!(" {stem} ")) || k.ends_with(&format!(" {stem}"))
-                })
+            lru.retain_keys(|(target, parent)| {
+                !evicted_ids.contains(target) && !evicted_ids.contains(parent)
             });
         }
         if let Ok(mut cache) = RIGID_REST_TURNS_CACHE.lock()
             && let Some(lru) = cache.as_mut()
         {
-            lru.retain_keys(|k| {
-                !model_stems.iter().any(|stem| {
-                    k.contains(&format!(" {stem} ")) || k.ends_with(&format!(" {stem}"))
-                })
+            lru.retain_keys(|(target, parent)| {
+                !evicted_ids.contains(target) && !evicted_ids.contains(parent)
             });
         }
     }
@@ -3366,7 +3355,7 @@ pub fn load_model_playing(
                 None => ir.clone(),
             };
             let holder_name = from.unwrap_or(name);
-            let found = find_clip(&resolver, game, &holder, wanted)?.ok_or_else(|| {
+            let found = find_clip(&resolver, &holder, wanted)?.ok_or_else(|| {
                 let names: Vec<&str> = holder.animations.iter().map(|a| a.name.as_str()).collect();
                 format!(
                     "{wanted}: in no model of {holder_name}'s chain. {holder_name} itself has {} clips: {}",
@@ -3432,16 +3421,15 @@ pub fn load_model_playing(
 /// The clip named `wanted` (in any letter case) of `ir` or its supermodels.
 pub fn find_clip(
     resolver: &Resolver,
-    game: Game,
     ir: &ModelIr,
     wanted: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
     let mut cache = BTreeMap::new();
-    if let Some(found) = clip(&mut cache, resolver, game, ir, wanted)? {
+    if let Some(found) = clip(&mut cache, resolver, ir, wanted)? {
         return Ok(Some(found));
     }
     let lower = wanted.to_ascii_lowercase();
-    clip(&mut cache, resolver, game, ir, &lower)
+    clip(&mut cache, resolver, ir, &lower)
 }
 
 pub struct ResolverSource<'a>(pub &'a Resolver);
@@ -3870,7 +3858,7 @@ pub fn module_scene_with(
             base: loaded,
             extra: &mut extra,
         };
-        let clips = crate::placeable_light::clips_in(&mut lookup, resolver, game, ir);
+        let clips = crate::placeable_light::clips_in(&mut lookup, resolver, ir);
         let own = (!clips.is_empty() || !fx.emitters.is_empty()).then_some(OwnFx {
             model: 0,
             plays: Plays::Look {
@@ -3916,15 +3904,15 @@ pub fn module_scene_with(
         };
         let result = (|| -> Result<DoorClips, String> {
             let opening = [
-                clip_in(&mut lookup, resolver, game, ir, "opening1")?,
-                clip_in(&mut lookup, resolver, game, ir, "opening2")?,
+                clip_in(&mut lookup, resolver, ir, "opening1")?,
+                clip_in(&mut lookup, resolver, ir, "opening2")?,
             ];
             let closing = [
-                clip_in(&mut lookup, resolver, game, ir, "closing1")?,
-                clip_in(&mut lookup, resolver, game, ir, "closing2")?,
+                clip_in(&mut lookup, resolver, ir, "closing1")?,
+                clip_in(&mut lookup, resolver, ir, "closing2")?,
             ];
             let busted = if *need_busted {
-                clip_in(&mut lookup, resolver, game, ir, "busted")?
+                clip_in(&mut lookup, resolver, ir, "busted")?
             } else {
                 None
             };
@@ -4122,15 +4110,8 @@ pub fn module_scene_with(
             let humanoid = asset_ja::rig::is_humanoid(body_ir);
             let mut named_entries = Vec::with_capacity(if humanoid { 3 } else { 6 });
             for (own, shared) in [("cpause1", "pause1"), ("cwalk", "walk"), ("crun", "run")] {
-                let found = creature_clip_in(
-                    &mut lookup,
-                    resolver,
-                    game,
-                    body_ir,
-                    *creature_type,
-                    own,
-                    shared,
-                )?;
+                let found =
+                    creature_clip_in(&mut lookup, resolver, body_ir, *creature_type, own, shared)?;
                 named_entries.push((own, found));
             }
             if !humanoid {
@@ -4142,7 +4123,6 @@ pub fn module_scene_with(
                     let found = creature_clip_in(
                         &mut lookup,
                         resolver,
-                        game,
                         body_ir,
                         *creature_type,
                         own,
@@ -4155,7 +4135,7 @@ pub fn module_scene_with(
                 Some(scripted_clips_in(
                     &mut lookup,
                     resolver,
-                    (game, *creature_type),
+                    *creature_type,
                     body_ir,
                     &anim_rows,
                 )?)
@@ -4648,7 +4628,7 @@ impl CreatureLoad {
         let start_idx = models.len();
         let name = format!("preview:{appearance}");
         let view = self.place_look(
-            (resolver, game),
+            resolver,
             (
                 0,
                 &name,
@@ -4688,13 +4668,8 @@ impl CreatureLoad {
                         placed.clip = None;
                     }
                 } else {
-                    let chosen = clip(
-                        &mut self.models,
-                        resolver,
-                        game,
-                        &models[view.body].ir,
-                        clip_name,
-                    )?;
+                    let chosen =
+                        clip(&mut self.models, resolver, &models[view.body].ir, clip_name)?;
                     if let Some(chosen) = chosen {
                         models[view.body].clip = Some(Arc::clone(&chosen));
                         if let Some(head_i) = head_idx {
@@ -4774,7 +4749,7 @@ impl CreatureLoad {
         };
         let aligned = aligned_of(game, look.good_evil);
         self.place_look(
-            (resolver, game),
+            resolver,
             (object, template, look, aligned, creature::Dressing::AsMade),
             (position, facing),
             models,
@@ -4790,7 +4765,7 @@ impl CreatureLoad {
     /// headgear when they are a module's own (`worn_model`).
     pub fn place_appearance(
         &mut self,
-        (resolver, game): (&Resolver, Game),
+        resolver: &Resolver,
         (appearance, (armour, dressing), head, headgear): Outfit<'_>,
         (armour_owner, owner): Owners<'_>,
         aligned: creature::Aligned,
@@ -4819,7 +4794,7 @@ impl CreatureLoad {
         look.headgear =
             headgear.and_then(|item| worn_model(owner, &source, &mut self.tables, item));
         self.place_look(
-            (resolver, game),
+            resolver,
             (0, &name, look, aligned, dressing),
             (position, facing),
             models,
@@ -4882,7 +4857,7 @@ impl CreatureLoad {
         look.weapon_sabers = [right_saber, left_saber];
         let aligned = aligned_of(game, kept.good_evil);
         self.place_look(
-            (resolver, game),
+            resolver,
             (object, template, look, aligned, creature::Dressing::Changed),
             (position, facing),
             models,
@@ -4893,7 +4868,7 @@ impl CreatureLoad {
     /// (`creature::align`), placed as `place` says.
     fn place_look(
         &mut self,
-        (resolver, game): (&Resolver, Game),
+        resolver: &Resolver,
         (object, template, mut look, aligned, dressing): (
             u32,
             &str,
@@ -5021,15 +4996,7 @@ impl CreatureLoad {
             if let Some(clip) = found.get(&key) {
                 return Ok(clip.clone());
             }
-            let clip = creature_clip(
-                loaded,
-                resolver,
-                game,
-                &body,
-                creature_type,
-                creature,
-                other,
-            )?;
+            let clip = creature_clip(loaded, resolver, &body, creature_type, creature, other)?;
             found.insert(key, clip.clone());
             Ok::<_, String>(clip)
         };
@@ -5054,7 +5021,7 @@ impl CreatureLoad {
         let acted = match self.acted.get(&look.body) {
             Some(acted) => acted.clone(),
             None => {
-                let acted = scripted_clips(loaded, resolver, (game, creature_type), &body)?;
+                let acted = scripted_clips(loaded, resolver, creature_type, &body)?;
                 self.acted.insert(look.body.clone(), acted.clone());
                 acted
             }
@@ -5134,7 +5101,7 @@ impl CreatureLoad {
                 Some(mut ir) => {
                     retexture_head(&mut ir, look.head_texture.as_deref());
                     head_rigid =
-                        head_rigid_in_chain(loaded, resolver, game, &models[body_index].ir, &ir)?;
+                        head_rigid_in_chain(loaded, resolver, &models[body_index].ir, &ir)?;
                     models.push(Placed {
                         attach: Some(hook),
                         hook: Some((body_index, hook_node)),
@@ -5451,18 +5418,17 @@ impl ModelCache<'_, '_> {
 pub fn placed_clip(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     (models, at): (&[Placed], usize),
     name: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
     let model = &models[at];
-    let Some(found) = clip(cache, resolver, game, &model.ir, name)? else {
+    let Some(found) = clip(cache, resolver, &model.ir, name)? else {
         return Ok(None);
     };
     let Some(body) = model.hook.and_then(|(body, _)| models.get(body)) else {
         return Ok(Some(found));
     };
-    let turns = head_rest_turns_in_chain(cache, resolver, game, &body.ir, &model.ir)?;
+    let turns = head_rest_turns_in_chain(cache, resolver, &body.ir, &model.ir)?;
     let gain = crate::model_file::load(resolver, &model.ir.name).and_then(|s| s.eyelids);
     Ok(Some(crate::model_file::lids(
         &held_at_rest(&found, turns.as_deref()),
@@ -5504,21 +5470,19 @@ pub fn list_clips_in_chain(
 pub fn clip(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     model: &ModelIr,
     name: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
     let mut lookup = ModelCache::Owned(cache);
-    clip_in(&mut lookup, resolver, game, model, name)
+    clip_in(&mut lookup, resolver, model, name)
 }
 
-fn clips_for(game: Game, model: &ModelIr) -> Arc<HashMap<String, Arc<AnimationIr>>> {
-    let key = format!("{game:?} {}", model.name.to_ascii_lowercase());
-    {
+pub(crate) fn clips_for(model: &ModelIr) -> Arc<HashMap<String, Arc<AnimationIr>>> {
+    if model.id != 0 {
         let mut cache = MODEL_CLIPS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache
             .get_or_insert_with(|| LruCache::new(MODEL_CLIPS_CAP, usize::MAX))
-            .get(&key)
+            .get(&model.id)
         {
             return found.clone();
         }
@@ -5529,21 +5493,22 @@ fn clips_for(game: Game, model: &ModelIr) -> Arc<HashMap<String, Arc<AnimationIr
             .or_insert_with(|| Arc::new(anim.clone()));
     }
     let arc = Arc::new(map);
-    let mut cache = MODEL_CLIPS.lock().unwrap_or_else(|e| e.into_inner());
-    cache
-        .get_or_insert_with(|| LruCache::new(MODEL_CLIPS_CAP, usize::MAX))
-        .insert(key, arc.clone(), 0);
+    if model.id != 0 {
+        let mut cache = MODEL_CLIPS.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .get_or_insert_with(|| LruCache::new(MODEL_CLIPS_CAP, usize::MAX))
+            .insert(model.id, arc.clone(), 0);
+    }
     arc
 }
 
 pub(crate) fn clip_in(
     cache: &mut ModelCache<'_, '_>,
     resolver: &Resolver,
-    game: Game,
     model: &ModelIr,
     name: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
-    let find = |model: &ModelIr| clips_for(game, model).get(name).cloned();
+    let find = |model: &ModelIr| clips_for(model).get(name).cloned();
     if let Some(found) = find(model) {
         return Ok(Some(found));
     }
@@ -5555,7 +5520,7 @@ pub(crate) fn clip_in(
             break;
         };
         if let Some(adapted) =
-            find(parent).and_then(|found| adapt_borrowed_clip(game, model, parent, found, talking))
+            find(parent).and_then(|found| adapt_borrowed_clip(model, parent, found, talking))
         {
             return Ok(Some(adapted));
         }
@@ -5564,29 +5529,26 @@ pub(crate) fn clip_in(
     Ok(None)
 }
 
-/// How many `(game, target, parent)` pairs each of `pair_cached`'s caches keeps.
+/// How many `(target, parent)` model pairs each of `pair_cached`'s caches keeps.
 const PAIR_CACHE_CAP: usize = 512;
 
-/// A cache of what is worked out for a `(game, target, parent)` pair of
-/// models. `None` stands for an empty result, so a pair with nothing to
-/// adapt allocates nothing.
-type PairCache<T> = Mutex<Option<LruCache<String, Option<Arc<T>>>>>;
+/// A cache of what is worked out for a `(target, parent)` pair of parsed
+/// models, keyed by their `ModelIr::id` values so models from different
+/// campaigns, profiles, or module overrides never collide. `None` stands for
+/// an empty result, so a pair with nothing to adapt allocates nothing.
+type PairCache<T> = Mutex<Option<LruCache<(u64, u64), Option<Arc<T>>>>>;
 
-/// `compute` for the pair `target` and `parent` in `game`, kept in `cache`
-/// and worked out only the first time. `compute` returns `None` for an
-/// empty result.
+/// `compute` for the pair `target` and `parent`, kept in `cache` and worked
+/// out only the first time when both models carry a non-zero `ModelIr::id`.
+/// `compute` returns `None` for an empty result.
 fn pair_cached<T>(
     cache: &PairCache<T>,
-    game: Game,
     (target, parent): (&ModelIr, &ModelIr),
     compute: impl FnOnce() -> Option<T>,
 ) -> Option<Arc<T>> {
-    let key = format!(
-        "{game:?} {} {}",
-        target.name.to_ascii_lowercase(),
-        parent.name.to_ascii_lowercase()
-    );
-    {
+    let cacheable = target.id != 0 && parent.id != 0;
+    let key = (target.id, parent.id);
+    if cacheable {
         let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache
             .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
@@ -5596,10 +5558,12 @@ fn pair_cached<T>(
         }
     }
     let entry = compute().map(Arc::new);
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    cache
-        .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
-        .insert(key, entry.clone(), 0);
+    if cacheable {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
+            .insert(key, entry.clone(), 0);
+    }
     entry
 }
 
@@ -5608,11 +5572,10 @@ fn pair_cached<T>(
 static UNSAFE_RIGID_CACHE: PairCache<std::collections::HashSet<String>> = Mutex::new(None);
 
 fn unsafe_rigid_nodes_cached(
-    game: Game,
     target: &ModelIr,
     parent: &ModelIr,
 ) -> Option<Arc<std::collections::HashSet<String>>> {
-    pair_cached(&UNSAFE_RIGID_CACHE, game, (target, parent), || {
+    pair_cached(&UNSAFE_RIGID_CACHE, (target, parent), || {
         let nodes = asset_odyssey::anim::unsafe_rigid_nodes(target, parent);
         (!nodes.is_empty()).then_some(nodes)
     })
@@ -5630,17 +5593,13 @@ fn unsafe_rigid_nodes_cached(
 ///   etc.), clears orientation keys only on the unsafe rigid-mesh tracks so
 ///   the body keeps its animation while rigid eye meshes stay at rest.
 fn adapt_borrowed_clip(
-    game: Game,
     target: &ModelIr,
     parent: &ModelIr,
     clip: Arc<AnimationIr>,
     talking: bool,
 ) -> Option<Arc<AnimationIr>> {
-    let clip = held_at_rest(
-        &clip,
-        rigid_rest_turns_cached(game, target, parent).as_deref(),
-    );
-    match unsafe_rigid_nodes_cached(game, target, parent) {
+    let clip = held_at_rest(&clip, rigid_rest_turns_cached(target, parent).as_deref());
+    match unsafe_rigid_nodes_cached(target, parent) {
         Some(unsafe_nodes) if !asset_odyssey::anim::clip_avoids_nodes(&clip, &unsafe_nodes) => {
             (!talking).then(|| {
                 Arc::new(asset_odyssey::anim::clip_without_node_orientations(
@@ -5665,12 +5624,8 @@ pub fn held_at_rest(clip: &Arc<AnimationIr>, turns: Option<&RestTurns>) -> Arc<A
 /// `asset_odyssey::anim::rigid_rest_turns` by pair.
 static RIGID_REST_TURNS_CACHE: PairCache<RestTurns> = Mutex::new(None);
 
-fn rigid_rest_turns_cached(
-    game: Game,
-    target: &ModelIr,
-    parent: &ModelIr,
-) -> Option<Arc<RestTurns>> {
-    pair_cached(&RIGID_REST_TURNS_CACHE, game, (target, parent), || {
+fn rigid_rest_turns_cached(target: &ModelIr, parent: &ModelIr) -> Option<Arc<RestTurns>> {
+    pair_cached(&RIGID_REST_TURNS_CACHE, (target, parent), || {
         let turns = asset_odyssey::anim::rigid_rest_turns(target, parent);
         (!turns.is_empty()).then_some(turns)
     })
@@ -5685,13 +5640,12 @@ fn rigid_rest_turns_cached(
 fn head_rest_turns_in_chain(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     body: &ModelIr,
     head: &ModelIr,
 ) -> Result<Option<Arc<RestTurns>>, String> {
     let mut combined: Option<RestTurns> = None;
     let mut add = |parent: &ModelIr| {
-        let turns = rigid_rest_turns_cached(game, head, parent);
+        let turns = rigid_rest_turns_cached(head, parent);
         for (node, rests) in turns.iter().flat_map(|turns| turns.iter()) {
             (combined.get_or_insert_with(HashMap::new))
                 .entry(node.clone())
@@ -5729,14 +5683,13 @@ fn for_each_supermodel(
 pub fn head_rigid_in_chain(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     body: &ModelIr,
     head: &ModelIr,
 ) -> Result<HeadRigid, String> {
     Ok(HeadRigid {
         lids: crate::model_file::load(resolver, &head.name).and_then(|s| s.eyelids),
-        unsafe_nodes: head_unsafe_nodes_in_chain(cache, resolver, game, body, head)?,
-        rest_turns: head_rest_turns_in_chain(cache, resolver, game, body, head)?,
+        unsafe_nodes: head_unsafe_nodes_in_chain(cache, resolver, body, head)?,
+        rest_turns: head_rest_turns_in_chain(cache, resolver, body, head)?,
     })
 }
 
@@ -5746,13 +5699,12 @@ pub fn head_rigid_in_chain(
 fn head_unsafe_nodes_in_chain(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     body: &ModelIr,
     head: &ModelIr,
 ) -> Result<Option<Arc<std::collections::HashSet<String>>>, String> {
     let mut combined: Option<std::collections::HashSet<String>> = None;
     for_each_supermodel(cache, resolver, body, |parent| {
-        if let Some(nodes) = unsafe_rigid_nodes_cached(game, head, parent) {
+        if let Some(nodes) = unsafe_rigid_nodes_cached(head, parent) {
             combined
                 .get_or_insert_with(std::collections::HashSet::new)
                 .extend(nodes.iter().cloned());
@@ -5763,9 +5715,11 @@ fn head_unsafe_nodes_in_chain(
 
 const MODEL_CLIPS_CAP: usize = 128;
 
-type ModelClipsCache = LruCache<String, Arc<HashMap<String, Arc<AnimationIr>>>>;
+type ModelClipsCache = LruCache<u64, Arc<HashMap<String, Arc<AnimationIr>>>>;
 
-/// Per-model animation index shared across every body in a chain for O(1) lookups.
+/// Per-model animation index shared across every body in a chain for O(1)
+/// lookups, keyed by `ModelIr::id` so models from different campaigns,
+/// profiles, or module overrides never share entries.
 static MODEL_CLIPS: Mutex<Option<ModelClipsCache>> = Mutex::new(None);
 
 /// A body's clips for what scripts and the engine play on it:
@@ -5777,25 +5731,25 @@ static MODEL_CLIPS: Mutex<Option<ModelClipsCache>> = Mutex::new(None);
 pub fn scripted_clips(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    (game, creature): (Game, bool),
+    creature: bool,
     body: &ModelIr,
 ) -> Result<Vec<(u16, Arc<AnimationIr>)>, String> {
     let rows = creature::animation_rows(&ResolverSource(resolver));
     let mut lookup = ModelCache::Owned(cache);
-    scripted_clips_in(&mut lookup, resolver, (game, creature), body, &rows)
+    scripted_clips_in(&mut lookup, resolver, creature, body, &rows)
 }
 
 fn scripted_clips_in(
     cache: &mut ModelCache<'_, '_>,
     resolver: &Resolver,
-    (game, creature): (Game, bool),
+    creature: bool,
     body: &ModelIr,
     rows: &[(String, bool)],
 ) -> Result<Vec<(u16, Arc<AnimationIr>)>, String> {
     let mut acted = Vec::new();
     for (animation, name) in crate::acting::clips() {
         let own = format!("c{name}");
-        if let Some(found) = creature_clip_in(cache, resolver, game, body, creature, &own, name)? {
+        if let Some(found) = creature_clip_in(cache, resolver, body, creature, &own, name)? {
             acted.push((animation, found));
         }
     }
@@ -5834,7 +5788,7 @@ fn scripted_clips_in(
                 .flatten(),
         );
     for (animation, name) in engine {
-        if let Some(found) = clip_in(cache, resolver, game, body, &name)? {
+        if let Some(found) = clip_in(cache, resolver, body, &name)? {
             acted.push((animation, found));
         }
     }
@@ -5845,7 +5799,7 @@ fn scripted_clips_in(
             continue;
         }
         let own = format!("c{name}");
-        if let Some(found) = creature_clip_in(cache, resolver, game, body, creature, &own, name)? {
+        if let Some(found) = creature_clip_in(cache, resolver, body, creature, &own, name)? {
             acted.push((animation, found));
         }
     }
@@ -5860,7 +5814,6 @@ fn scripted_clips_in(
 pub fn creature_clip(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     model: &ModelIr,
     creature_type: bool,
     creature: &str,
@@ -5870,7 +5823,6 @@ pub fn creature_clip(
     creature_clip_in(
         &mut lookup,
         resolver,
-        game,
         model,
         creature_type,
         creature,
@@ -5881,16 +5833,15 @@ pub fn creature_clip(
 fn creature_clip_in(
     cache: &mut ModelCache<'_, '_>,
     resolver: &Resolver,
-    game: Game,
     model: &ModelIr,
     creature_type: bool,
     creature: &str,
     shared: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
-    if creature_type && let Some(found) = clip_in(cache, resolver, game, model, creature)? {
+    if creature_type && let Some(found) = clip_in(cache, resolver, model, creature)? {
         return Ok(Some(found));
     }
-    clip_in(cache, resolver, game, model, shared)
+    clip_in(cache, resolver, model, shared)
 }
 
 /// Every clip of `model`'s supermodel chain, its own first. A supermodel

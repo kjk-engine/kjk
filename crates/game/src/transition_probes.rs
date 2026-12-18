@@ -114,9 +114,9 @@ impl Assets {
         let mut cache = BTreeMap::new();
         let mut clips = [None, None, None];
         for (clip, name) in clips.iter_mut().zip(gait::NAMES) {
-            *clip = viewer::clip(&mut cache, &resolver, vfs::Game::Kotor1, &ir, name)?;
+            *clip = viewer::clip(&mut cache, &resolver, &ir, name)?;
         }
-        let acted = viewer::scripted_clips(&mut cache, &resolver, (vfs::Game::Kotor1, false), &ir)?;
+        let acted = viewer::scripted_clips(&mut cache, &resolver, false, &ir)?;
         let gesture = [105u16, 108, 107, 104, 106]
             .into_iter()
             .find(|id| acted.iter().any(|(a, _)| a == id))

@@ -471,7 +471,7 @@ fn main_menu(resolver: Option<Resolver>, game: Game) -> Task<Result<Ready, Strin
         let mut ir = viewer::model(&resolver, name)?.ok_or(format!("{name}.mdl: not found"))?;
         without_floor(&mut ir);
         let mut cache = BTreeMap::new();
-        let clip = viewer::clip(&mut cache, &resolver, game, &ir, "default")?;
+        let clip = viewer::clip(&mut cache, &resolver, &ir, "default")?;
         let mut models = vec![Placed {
             clip,
             ..Placed::at(ir, [0.0; 3])
@@ -535,7 +535,7 @@ fn stand_exile(
         models,
     )?;
     for at in first..models.len() {
-        if let Some(evil) = viewer::placed_clip(cache, resolver, game, (models, at), "evil")? {
+        if let Some(evil) = viewer::placed_clip(cache, resolver, (models, at), "evil")? {
             models[at].clip = Some(evil);
         }
     }
@@ -548,11 +548,11 @@ fn stand_exile(
 /// and lit by its own lights where it has some; read on the task pool. A
 /// model without meshes (the galaxy's particles) is seen through the main
 /// menu's lens.
-fn model(resolver: Resolver, game: Game, name: String, aspect: f32) -> Task<Result<Ready, String>> {
+fn model(resolver: Resolver, name: String, aspect: f32) -> Task<Result<Ready, String>> {
     AsyncComputeTaskPool::get().spawn(async move {
         let ir = viewer::model(&resolver, &name)?.ok_or(format!("{name}.mdl: not found"))?;
         let mut cache = BTreeMap::new();
-        let clip = viewer::clip(&mut cache, &resolver, game, &ir, "default")?;
+        let clip = viewer::clip(&mut cache, &resolver, &ir, "default")?;
         let models = vec![Placed {
             clip,
             ..Placed::at(ir, [0.0; 3])
@@ -702,8 +702,7 @@ fn class_figure(
         if idle != CLASS_IDLES[0] {
             let mut cache = BTreeMap::new();
             for at in 0..models.len() {
-                if let Some(clip) =
-                    viewer::placed_clip(&mut cache, &resolver, game, (&models, at), idle)?
+                if let Some(clip) = viewer::placed_clip(&mut cache, &resolver, (&models, at), idle)?
                 {
                     models[at].clip = Some(clip);
                 }
@@ -765,7 +764,6 @@ fn creature_figure(
         if on_the_stage {
             on_stage(
                 &resolver,
-                game,
                 (ready, hooks::CAMERA_HOOK),
                 good_evil.unwrap_or(sim::combat::sheet::NEUTRAL),
             )
@@ -802,7 +800,7 @@ fn placed_body(
 ) -> Result<(), String> {
     crate::viewer::CreatureLoad::default()
         .place_appearance(
-            (resolver, game),
+            resolver,
             (
                 u32::from(appearance),
                 (body, asset_odyssey::creature::Dressing::Changed),
@@ -903,36 +901,29 @@ fn stance(alignment: u8) -> &'static str {
 /// lights.
 fn staged(
     resolver: Resolver,
-    game: Game,
     (ready, own_hook): (Ready, &'static str),
     alignment: u8,
 ) -> Task<Result<Ready, String>> {
     AsyncComputeTaskPool::get()
-        .spawn(async move { on_stage(&resolver, game, (ready, own_hook), alignment) })
+        .spawn(async move { on_stage(&resolver, (ready, own_hook), alignment) })
 }
 
 /// What `staged` does, for a caller that is already on the task pool's
 /// thread: `ready` on the character sheet's stage in `alignment`'s pose.
 fn on_stage(
     resolver: &Resolver,
-    game: Game,
     (mut ready, own_hook): (Ready, &'static str),
     alignment: u8,
 ) -> Result<Ready, String> {
     let mut cache = BTreeMap::new();
     for at in 0..ready.models.len() {
-        let side = viewer::placed_clip(
-            &mut cache,
-            resolver,
-            game,
-            (&ready.models, at),
-            stance(alignment),
-        )?;
+        let side =
+            viewer::placed_clip(&mut cache, resolver, (&ready.models, at), stance(alignment))?;
         let model = &mut ready.models[at];
         model.clip = match side {
             Some(clip) => Some(clip),
             None if at == 0 && model.clip.is_none() => {
-                viewer::clip(&mut cache, resolver, game, &model.ir, "pause1")?
+                viewer::clip(&mut cache, resolver, &model.ir, "pause1")?
             }
             None => model.clip.take(),
         };
@@ -1158,7 +1149,7 @@ fn stand_in_figure(
             },
             stage: None,
         };
-        on_stage(&resolver, game, (ready, hooks::CAMERA_HOOK), alignment)
+        on_stage(&resolver, (ready, hooks::CAMERA_HOOK), alignment)
     })
 }
 
@@ -1285,7 +1276,6 @@ fn want_with(
         match ready {
             Some(ready) => State::Loading(staged(
                 gui.resolver().clone(),
-                gui.game,
                 (ready, hook.unwrap_or(hooks::CAMERA_HOOK)),
                 alignment,
             )),
@@ -1428,12 +1418,9 @@ fn want_views(
         if let State::Idle = live.state {
             live.state = match view {
                 SceneView::MainMenu => unreachable!(),
-                SceneView::Model(name) => State::Loading(model(
-                    gui.resolver().clone(),
-                    gui.game,
-                    name.clone(),
-                    aspect,
-                )),
+                SceneView::Model(name) => {
+                    State::Loading(model(gui.resolver().clone(), name.clone(), aspect))
+                }
                 SceneView::Item(template) => {
                     State::Loading(item(gui.item_resolver(template), template.clone(), aspect))
                 }

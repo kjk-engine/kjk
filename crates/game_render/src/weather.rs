@@ -1039,6 +1039,7 @@ fn wrap_probe() -> Result<String, String> {
 fn made_weather() -> kjk_game::viewer::WeatherModel {
     use asset_odyssey::model::ModelIr;
     let ir = ModelIr {
+        id: 0,
         name: "fx_made".into(),
         supermodel: None,
         nodes: Vec::new(),

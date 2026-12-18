@@ -332,6 +332,7 @@ pub(super) fn flat_model(
     }
     let count = positions.len();
     ModelIr {
+        id: 0,
         name: name.to_string(),
         supermodel: None,
         nodes: vec![NodeIr {

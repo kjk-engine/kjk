@@ -163,6 +163,7 @@ pub(crate) fn add_face(mesh: &mut MeshIr, brush: &Brush, i: usize, axes: (usize,
 /// `meshes` as one model named `name` (the empty ones left out).
 pub(crate) fn model_of(name: &str, meshes: Vec<MeshIr>) -> ModelIr {
     ModelIr {
+        id: 0,
         name: name.into(),
         supermodel: None,
         nodes: vec![NodeIr {
