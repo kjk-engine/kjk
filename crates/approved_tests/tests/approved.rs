@@ -470,6 +470,27 @@ fn photo_camera() {
     probed("photo camera", &kjk_game::photo_mode::camera_probes(), 18);
 }
 
+/// The movement keys with Always Face Forward off
+/// (`kjk_game::camera_tune::orbit_probes`). The player turns the camera
+/// around the standing character, then picks an object and the character
+/// walks toward it, turning 90 degrees away from where the camera looks.
+/// [Forward] pressed during the walk, on the frame it ends, or after the
+/// character has stood still for a moment runs the character where the
+/// camera looks. The test needs `--features rig` and no game installs
+/// (proposed 2026-12-18, awaiting approval).
+#[test]
+fn orbit_after_walk() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("orbit_after_walk skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "orbit after a walk",
+        &kjk_game::camera_tune::orbit_probes(),
+        3,
+    );
+}
+
 /// Report capture and `camera.txt` (`kjk_game::report::probes`): `camera.txt`
 /// records the live `SceneCamera` pose across all four yaw quadrants and
 /// positive/negative pitch without `scene::fly` overwriting it with stale
