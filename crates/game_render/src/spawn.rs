@@ -1944,19 +1944,6 @@ impl<'t> Spawner<'t> {
                     .any(|(name, _, _)| name.eq_ignore_ascii_case(t))
             });
         let culled = fall_body || !facts.iter().all(|facts| facts.decal || facts.two_sided);
-        // A model hung under a room's reference node (a palm tree, a shrub,
-        // a vine) is an object of its own in the games, lit as a placeable
-        // is lit: by the area's ambient light and its lamps.
-        // A mesh without a lightmap under the room's own animated node is an
-        // object too. That node is the child named after the room's model
-        // with an "a" added, and a room's palm trees and fountain water hang
-        // under it.
-        let lit_as_object =
-            part.referenced || (lightmap.is_none() && placed.ir.in_room_object(part));
-        let hung = is_room && lit_as_object;
-        // A room's own mesh without a lightmap that has a self-illumination
-        // is lit as the games light their rooms (`Lighting::room_flat`).
-        let room_flat = self.room.is_some() && !lit_as_object && lightmap.is_none();
         // Under the fitted lights' trial a room's lamp that the files do
         // not set to glow glows by how lit its stored lightmap shows it.
         let switched = if is_room {
@@ -1968,20 +1955,45 @@ impl<'t> Spawner<'t> {
             0.0
         };
         let own_glow = kjk_game::surface::decal_glow(part.self_illum, diffuse);
+        let vertex_alpha = [classic_surface, enhanced_surface]
+            .iter()
+            .any(|surface| matches!(surface, Surface::BlendVertex | Surface::Lighten));
+        // A model hung under a room's reference node (a palm tree, a shrub,
+        // a vine) is an object of its own in the games, lit as a placeable
+        // is lit: by the area's ambient light and its lamps.
+        // A mesh without a lightmap under the room's own animated node is an
+        // object too. That node is the child named after the room's model
+        // with an "a" added, and a room's palm trees and fountain water hang
+        // under it.
+        // A room's own mesh without a lightmap that the bake found no light
+        // for, since it lies in the plane of no lightmapped surface
+        // (`room_flat_light`), is lit as an object too, from the bake's
+        // probes, where it would take the bake's light. Dxun's bamboo and
+        // broad leaves (402dxn's `dxn_flora1`) stand so, and they showed
+        // their dim grey glow alone, black against the baked cliff behind
+        // them (Neon judge, 2026-12-18). A lamp hung in the air keeps its
+        // own look (`takes_light`).
+        let unreached = is_room
+            && self.area.baked
+            && !self.area.dark_unlit
+            && lightmap.is_none()
+            && light.is_none()
+            && !part.referenced
+            && crate::room_flat_light::takes_light(own_glow, switched > 0.0, vertex_alpha);
+        let lit_as_object = part.referenced
+            || (lightmap.is_none() && placed.ir.in_room_object(part))
+            || unreached;
+        let hung = is_room && lit_as_object;
+        // A room's own mesh without a lightmap that has a self-illumination
+        // is lit as the games light their rooms (`Lighting::room_flat`).
+        let room_flat = self.room.is_some() && !lit_as_object && lightmap.is_none();
         // In a room, `light` is the bake's light that `room_flat_light`
         // found for a mesh without a lightmap. A mesh that has a look of its
         // own keeps it instead (`room_flat_light::takes_light`). A mesh that
         // takes the light shows it in place of its dim grey glow, which
         // would only add to it.
         let light = light.filter(|_| {
-            !is_room
-                || crate::room_flat_light::takes_light(
-                    own_glow,
-                    switched > 0.0,
-                    [classic_surface, enhanced_surface]
-                        .iter()
-                        .any(|surface| matches!(surface, Surface::BlendVertex | Surface::Lighten)),
-                )
+            !is_room || crate::room_flat_light::takes_light(own_glow, switched > 0.0, vertex_alpha)
         });
         let flat_lit = is_room && light.is_some();
         let lighting = Lighting {
