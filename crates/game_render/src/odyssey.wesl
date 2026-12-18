@@ -970,7 +970,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                     // A pool is flat but for 12% of the texture's bumps (4% in
                     // a baked basin) and the rings of the drops landing in it.
-                    var pool_n = normalize(mix(shade_normal, geom_normal, puddle_mask * select(0.88, 0.96, baked)));
+                    // A baked basin's water is level, whatever the tilt of the
+                    // mud's triangles under it, under `wet_sheen`
+                    // (`weather.light.y`), so it mirrors as one flat sheet.
+                    let still_up = select(geom_normal, vec3<f32>(0.0, 1.0, 0.0), baked && weather.light.y > 0.0);
+                    var pool_n = normalize(mix(shade_normal, still_up, puddle_mask * select(0.88, select(0.96, 0.99, weather.light.y > 0.0), baked)));
                     var ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
                     if baked {
                         // Drops ring only where rain falls, and only on water
@@ -991,10 +995,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // The bake's water runs down a slope and roughens with
                     // it: 0.045 standing still under 1 in 20, 0.15 from
                     // about 1 in 4.
-                    var water_rough = 0.045;
+                    var water_rough = select(0.045, 0.025, baked && weather.light.y > 0.0);
                     if baked_water > 0.0 {
                         let ny = clamp(geom_normal.y, 0.2, 1.0);
-                        water_rough = mix(0.045, 0.15, smoothstep(0.05, 0.25, sqrt(1.0 - ny * ny) / ny));
+                        water_rough = mix(water_rough, 0.15, smoothstep(0.05, 0.25, sqrt(1.0 - ny * ny) / ny));
                     }
                     pbr.roughness = mix(dry_rough, water_rough, puddle_mask);
                     pbr.f0 = mix(pbr.f0, vec3<f32>(0.04), puddle_mask * 0.75);
@@ -2860,14 +2864,26 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     print_pool = select(0.0, ground_pool_out, ground_on);
 }
                     let pool_refl = clamp(print_pool * 0.86 * sheen, 0.0, 0.84);
+                    // One film, with no seam where it thins: sharp where it
+                    // is whole, blurring toward the sheen's roughness as it
+                    // thins far away and in the hollows. On the steep walls of
+                    // ruts and the lips of hollows its mirror would run across
+                    // the floor in streaks and pixel teeth, so it fades out
+                    // there, from a slope of about 18 degrees to 39.
+                    let thin = select(0.0, clamp(1.0 - wet_film.x / max(wet_sheen_share, 1e-4), 0.0, 1.0), wet_sheen_share > 0.0);
+                    let level = smoothstep(0.78, 0.95, shade_normal.y);
+                    let film_all = wet_sheen_share * WET_FILM_COVER * mix(1.0, sheen, thin) * level;
+                    if puddle_refl < ssr_refl {
+                        ssr_refl = puddle_refl;
+                        ssr_rough = pbr.roughness;
+                    }
                     if pool_refl > ssr_refl {
                         ssr_refl = pool_refl;
-                        ssr_rough = 0.06;
+                        ssr_rough = 0.03;
                     }
-                    let sheen_refl = wet_sheen_share * sheen * WET_FILM_COVER;
-                    if sheen_refl > ssr_refl {
-                        ssr_refl = sheen_refl;
-                        ssr_rough = WET_SHEEN_ROUGH;
+                    if film_all > ssr_refl {
+                        ssr_refl = film_all;
+                        ssr_rough = mix(WET_DECK_SSR_ROUGH, WET_SHEEN_ROUGH, thin);
                     }
                 }
             } else {
