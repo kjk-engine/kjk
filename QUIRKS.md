@@ -3084,3 +3084,53 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `crates/approved_tests/tests/suite/phase5_8_parity_combat.rs` checks that a
   held pause fires after 1 second out of combat, that it is dropped in
   combat, and that the next enemy then pauses the game.
+
+### Q-NNNN — The Handmaiden's surrender reply leads to the imprisonment
+
+- Reference:  TSL (Obsidian's data in `data/dialogs.bif`, conversation
+  `handmaiden.dlg`). The executable plays that data as it is. Aspyr's
+  Steam release for macOS also has a corrected copy of this conversation,
+  `handmaiden.DLG`, in the game's `override` folder. kjk reads that folder,
+  so an install with the corrected copy never meets this block. An install
+  without it, or whose `override` folder was emptied, plays the data in
+  `dialogs.bif`.
+- Behaviour:  when the party first enters the Telos academy (`262tel`), the
+  Handmaiden says "Lay down your weapons and you shall not be harmed."
+  (entry 310). One of the player's replies is "All right - we mean no
+  harm." (reply 464, talk-table line 132352). That reply runs
+  `a_262imprison` with its first parameter at 0, a step the script does
+  nothing for, and it links to no entry. The conversation then ends. The
+  two other replies that give up the weapons, "Very well. I did not come
+  here to do battle." (reply 467) and "I'll play along... for now."
+  (reply 470), run the script's step 1 (a fade out) and lead to entry 314.
+  That entry runs step 2. Step 2 puts Atton and Kreia in their cells and
+  sets the global `262TEL_Atton_Talk` to 1. Its silent reply runs step 3,
+  in which Atton starts his conversation `262atton`. After reply 464 none
+  of this happens. `262TEL_Atton_Talk` stays 0, so Atton's conversation
+  only offers its two "[Cheat Node]" replies. Kreia's conversation in the
+  prison (`262kreia`) begins only when `262TEL_Atton_Talk` is 2, and it is
+  the only way to free the party (`262TEL_CNPC_Freed`). The Ebon Hawk's
+  ramp refuses to take off without the party ("You'll need your companions
+  to fly the ship."). The game cannot go on.
+- Expected:   reply 464 imprisons the party as replies 467 and 470 do.
+  In Aspyr's corrected copy, this reply calls `a_262imprison` at step 1,
+  keeps its light-side point and links to entry 314. TSLRCM's copy of
+  `handmaiden.dlg` does the same.
+- Status:     proposed, waiting on the owner's approval. kjk copies the
+  script call and the link of reply 467 onto reply 464, as Aspyr's and
+  TSLRCM's copies do. The reply keeps its light-side point (`a_givelight`). The
+  change is made only on a conversation named `handmaiden` whose replies
+  464 and 467 and entry 314 have the talk-table lines, scripts and links
+  described above. Aspyr's copy, TSLRCM's copy and any other mod's file
+  under that name keep their own data.
+- Ours:       `sim::script::dialogue::fixes` (`surrender_leads_to_imprisonment`),
+  applied by `Library::with_dialogues`
+- Evidence:   `kjk sim probes --only "academy surrender"`, and the approved
+  test `academy_surrender`. In `handmaiden`, the reply leads to entry 314
+  and the imprisonment runs its steps 1, 2 and 3. Under another name the
+  conversation ends after the reply with step 0. Discord report
+  1583052303894847599 (17 December 2026): the player's save has no
+  `262TEL_Atton_Talk` and no `262TEL_CNPC_Freed` among its globals,
+  Atton offers only the "[Cheat Node]" replies, and the party is empty.
+  Players of the original game report the same block on the Obsidian
+  forums and on Steam.

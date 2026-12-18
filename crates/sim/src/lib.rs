@@ -118,6 +118,8 @@ pub use snapshot::{
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
+pub use world::academy_surrender_probes;
+#[cfg(feature = "probes")]
 pub use world::aim_probes;
 pub use world::arena;
 #[cfg(feature = "probes")]
