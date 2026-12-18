@@ -433,7 +433,8 @@ fn remake_walls(scene: &SceneContent) -> Option<Stage> {
         let Some(rock) = area_data.rock()? else {
             return Ok(None);
         };
-        if let Some(fresh) = walls.with_rock(rock) {
+        let bark = area_data.bark()?;
+        if let Some(fresh) = walls.with_rock(rock).and_then(|w| w.with_bark(bark)) {
             return Ok(Some(fresh));
         }
         let fresh = (area_data.walls())

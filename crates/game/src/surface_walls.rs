@@ -116,6 +116,8 @@ pub const WALL_SURFACES_PBR: Handle<Image> = uuid_handle!("6b0a4c3e-8d5f-4a9c-9e
 struct FileToml {
     #[serde(default)]
     rock: Vec<RockToml>,
+    #[serde(default)]
+    bark: Vec<crate::surface_bark::BarkToml>,
 }
 
 #[derive(Deserialize)]
@@ -352,6 +354,8 @@ pub fn takes(textures: &[String], except: &[String], texture: Option<&str>, node
 pub struct Materials {
     pub file: PathBuf,
     pub rocks: Vec<Rock>,
+    /// Its barks (`surface_bark`).
+    pub barks: Vec<crate::surface_bark::Bark>,
 }
 
 /// The material file under the mod folder `root`.
@@ -421,9 +425,15 @@ impl Materials {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let barks = parsed
+            .bark
+            .into_iter()
+            .map(|b| b.read(folder))
+            .collect::<Result<Vec<_>, String>>()?;
         Ok(Materials {
             file: file.to_path_buf(),
             rocks,
+            barks,
         })
     }
 }
@@ -451,6 +461,9 @@ pub struct AreaWalls {
     /// lit by that glow, as those floors are, not by the walls' baked
     /// light. The scene loader fills it in.
     pub floor_glow: Option<[f32; 3]>,
+    /// The area's bark (`surface_bark`), loaded with the rock, when the
+    /// file has one and its pictures read.
+    pub bark: Option<Arc<crate::surface_bark::AreaBark>>,
 }
 
 /// A picture file of a rock, with its size and time when it reads.
@@ -491,6 +504,20 @@ impl AreaWalls {
         })
     }
 
+    /// These walls with `bark`'s numbers, when the bark is the same picture
+    /// files as before, unchanged on disk, or there was and is no bark.
+    pub fn with_bark(&self, bark: Option<crate::surface_bark::Bark>) -> Option<AreaWalls> {
+        let bark = match (&self.bark, bark) {
+            (None, None) => None,
+            (Some(held), Some(bark)) => Some(Arc::new(held.with_bark(bark)?)),
+            _ => return None,
+        };
+        Some(AreaWalls {
+            bark,
+            ..self.clone()
+        })
+    }
+
     /// The first rock of `materials` with its pictures, when it has one
     /// and its pictures read.
     pub fn load(materials: &Materials) -> Result<Option<AreaWalls>, String> {
@@ -505,6 +532,28 @@ impl AreaWalls {
                 rock.name
             );
         }
+        let mut walls = AreaWalls::load_rock(rock)?;
+        if let Some(bark) = materials.barks.first() {
+            if materials.barks.len() > 1 {
+                bevy::log::warn!(
+                    "surface: {} has {} barks; only the first, `{}`, is drawn for now",
+                    materials.file.display(),
+                    materials.barks.len(),
+                    bark.rock.name
+                );
+            }
+            match crate::surface_bark::AreaBark::load(bark) {
+                Ok(bark) => walls.bark = Some(Arc::new(bark)),
+                Err(why) => {
+                    bevy::log::warn!("surface: bark `{}` is not drawn: {why}", bark.rock.name)
+                }
+            }
+        }
+        Ok(Some(walls))
+    }
+
+    /// `rock` with its pictures, when they read.
+    pub fn load_rock(rock: &Rock) -> Result<AreaWalls, String> {
         let pictures = picture_stamps(rock);
         let read = |path: &PathBuf| {
             image::open(path)
@@ -567,7 +616,7 @@ impl AreaWalls {
             let pbr = crate::ground::with_mips(pbrs, size, mips, [128, 128, 224, 255]);
             (colour.join().expect("a mipmap thread panicked"), pbr)
         });
-        Ok(Some(AreaWalls {
+        Ok(AreaWalls {
             rock: rock.clone(),
             has_macro: macro_layer.is_some(),
             moss_layer,
@@ -582,13 +631,14 @@ impl AreaWalls {
             pictures,
             shapes: None,
             floor_glow: None,
-        }))
+            bark: None,
+        })
     }
 
     /// Its params. Of the ground's views only KOTOR's own texture
     /// (`GroundView::Kotor`) applies to walls; the others are the floor
     /// mask's.
-    fn params(&self, view: GroundView) -> GroundParams {
+    pub(crate) fn params(&self, view: GroundView) -> GroundParams {
         let view = if view == GroundView::Kotor {
             view
         } else {

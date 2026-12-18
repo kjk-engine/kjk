@@ -394,6 +394,17 @@ impl AreaData {
         Ok(materials.rocks.first().cloned())
     }
 
+    /// The bark of the trunks (`surface_bark`): the first bark of the latest
+    /// mod's material file, without its pictures, or none when it has none.
+    pub fn bark(&self) -> Result<Option<crate::surface_bark::Bark>, String> {
+        let Some(file) = self.walls.file.as_ref() else {
+            return Ok(None);
+        };
+        let materials = crate::surface_walls::Materials::read(file)
+            .map_err(|why| format!("{}: {why}", file.display()))?;
+        Ok(materials.barks.first().cloned())
+    }
+
     /// The water map and the area's water file (`water_files`), when a mod
     /// has either and they parse.
     pub fn water(&self) -> Option<Arc<crate::water_files::WaterFiles>> {
@@ -410,6 +421,12 @@ impl AreaData {
     /// that has one.
     pub fn floor_bake_file(&self) -> Option<&Path> {
         self.walls.floor_bake.as_deref()
+    }
+
+    /// The area's bake of its trees' shapes (`bark_bake`), in the latest
+    /// mod folder that has one.
+    pub fn bark_bake_file(&self) -> Option<&Path> {
+        self.walls.bark_bake.as_deref()
     }
 
     /// The file that replaces room (`is_room`) or model `name`
@@ -687,6 +704,8 @@ struct WallsPart {
     bake: Option<PathBuf>,
     /// The area's floor shape bake (`floor_bake`).
     floor_bake: Option<PathBuf>,
+    /// The area's bark shape bake (`bark_bake`).
+    bark_bake: Option<PathBuf>,
     print: u64,
     problem: Option<String>,
 }
@@ -713,8 +732,17 @@ impl Part for WallsPart {
             };
             Some(crate::floor_bake::file_in(root, area)).filter(|path| path.is_file())
         });
+        let bark_bake = mods.iter().rev().find_map(|source| {
+            let ModSource::Dir(root) = source else {
+                return None;
+            };
+            Some(crate::bark_bake::file_in(root, area)).filter(|path| path.is_file())
+        });
         let mut hasher = DefaultHasher::new();
         if let Some(bake) = &bake {
+            stamp_path(bake, &mut hasher);
+        }
+        if let Some(bake) = &bark_bake {
             stamp_path(bake, &mut hasher);
         }
         if let Some(bake) = &floor_bake {
@@ -750,6 +778,7 @@ impl Part for WallsPart {
             file,
             bake,
             floor_bake,
+            bark_bake,
             print: hasher.finish(),
             problem,
         }

@@ -25,6 +25,7 @@ compile_error!(
 pub mod anim_audit;
 // The commands that take the most flags, each with its own: a new flag
 // touches its command's file alone.
+mod bark_trunks_cli;
 mod cli_host;
 mod cli_join;
 pub mod cli_mod;
@@ -58,6 +59,7 @@ mod talk_run;
 mod texture_export;
 mod floor_bake_cli;
 mod hanging_bake_cli;
+mod bark_bake_cli;
 mod wall_bake_cli;
 mod wall_room_cli;
 
@@ -613,6 +615,21 @@ enum Command {
         #[arg(long)]
         out: std::path::PathBuf,
     },
+    /// Shape the trees of a module's area that its bark takes (the bark's
+    /// `outline_m` in `surface/materials.toml`) and write the bake the game
+    /// draws them from, `surface/shapes/<area>-bark.bin`, into the mod
+    /// folder of the material file or `--out`. Give the mods with
+    /// `--profile`. Opens no window.
+    BakeBark {
+        /// Module, e.g. 401dxn
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// The mod folder to write `surface/shapes/` into
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// Shape the rock walls of a module's area (the shape numbers of
     /// `surface/materials.toml`) and write the bake the game draws them
     /// from, `surface/shapes/<area>.bin`, into the mod folder of the rock
@@ -680,6 +697,17 @@ enum Command {
     /// the rock. Give the mods with `--profile`. Opens no window.
     WallRoom {
         /// Module, e.g. 402dxn
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+    },
+    /// Measure the tree meshes an area's bark takes (`surface_bark`): their
+    /// corners, triangles, lightmaps, height, the metres one unit of their
+    /// texture coordinates covers, and their hard edges. Give the mods with
+    /// `--profile`. Opens no window.
+    BarkTrunks {
+        /// Module, e.g. 401dxn
         module: String,
         /// k1 or tsl
         #[arg(long, default_value = "tsl")]
@@ -2044,6 +2072,18 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             gap,
             out,
         }) => floor_unwrap::run(&discover(), &game, &module, &textures, gap, &out),
+        Some(Command::BakeBark { module, game, out }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            bark_bake_cli::run(
+                &discover(),
+                (&game, &module),
+                profile.as_deref(),
+                out.as_deref(),
+            )
+        }
         Some(Command::BakeWalls { module, game, out }) => {
             let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
                 Ok(loaded) => loaded,
@@ -2106,6 +2146,13 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 Err(code) => return code,
             };
             wall_room_cli::run(&discover(), (&game, &module), profile.as_deref())
+        }
+        Some(Command::BarkTrunks { module, game }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            bark_trunks_cli::run(&discover(), (&game, &module), profile.as_deref())
         }
         Some(Command::ExportModel {
             models,
