@@ -10775,7 +10775,15 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 25] = [
+const PREPASS_READERS: [(&str, &str); 27] = [
+    (
+        "hiz.rs",
+        "The depth pyramid that the reflections march through reads the depth, only on views with `SsrEnabled`. `ssr::mark` declares `ssr` (`PrepassNeeds`) with full depth for those views.",
+    ),
+    (
+        "odyssey_water_reflect.wesl",
+        "See-through water's reflections read the depth, only when the view has a depth prepass and no MSAA (`DEPTH_PREPASS`, `MULTISAMPLED`), and they march only while SSR is on (`SSR_BIT`). `ssr::mark` declares `ssr` (`PrepassNeeds`) for them, and `rolloff::mark` declares the depth prepass for modern water.",
+    ),
     (
         "odyssey_water_river.wesl",
         "Flowing rivers and streams read the depth prepass for riverbed refraction depth, foreground depth guarding, soft bank feathering, and moving caustics. `rolloff::mark` declares the depth prepass for Enhanced lighting.",

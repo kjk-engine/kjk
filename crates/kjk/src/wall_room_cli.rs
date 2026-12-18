@@ -87,7 +87,9 @@ fn measure(
 
     // The edge of the walkable ground: the edges only one walkable face has.
     let weld = |p: Vec3| (p * 1000.0).round().as_ivec3().to_array();
-    let mut edges: HashMap<([i32; 3], [i32; 3]), (u32, Vec3, Vec3)> = HashMap::new();
+    // How many walkable faces share an edge, then the edge's two ends.
+    type SharedEdge = (u32, Vec3, Vec3);
+    let mut edges: HashMap<crate::rock_seams_cli::WeldedEdge, SharedEdge> = HashMap::new();
     for t in scene.rooms.iter().flat_map(|r| r.floor.iter()) {
         let p = t.map(Vec3::from_array);
         for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {

@@ -6568,7 +6568,7 @@ pub fn hidden_for_test(texture: &str) -> bool {
     HIDDEN
         .get_or_init(|| {
             std::env::var("KJK_HIDE_TEXTURES")
-                .unwrap_or_default()
+                .unwrap_or(String::new())
                 .split(',')
                 .map(|name| name.trim().to_ascii_lowercase())
                 .filter(|name| !name.is_empty())

@@ -672,7 +672,7 @@ fn pack_mesh(e: &Entry) -> Option<Vec<u8>> {
             .all(|&v| fits(v, LIGHTMAP_STEPS))
         && e.contact.iter().all(|&c| (0.0..=1.0).contains(&c))
         && e.normals.iter().all(unit)
-        && e.indices.len() % 3 == 0
+        && e.indices.len().is_multiple_of(3)
         && e.indices.iter().all(|&i| (i as usize) < n);
     if !ok {
         return None;
@@ -682,8 +682,8 @@ fn pack_mesh(e: &Entry) -> Option<Vec<u8>> {
         .map(|i| {
             let [x, y] = octahedral(Vec3::from_array(e.normals[i]));
             let p = e.positions[i];
-            let uv1 = e.uv1.get(i).copied().unwrap_or_default();
-            let uv2 = e.uv2.get(i).copied().unwrap_or_default();
+            let uv1 = e.uv1.get(i).copied().unwrap_or([0.0; 2]);
+            let uv2 = e.uv2.get(i).copied().unwrap_or([0.0; 2]);
             PackedCorner {
                 at: p.map(|v| step(v, POSITION_STEPS)),
                 normal: [(x * 32767.0).round() as i16, (y * 32767.0).round() as i16],
