@@ -56,6 +56,8 @@ pub const WATER_CELL_M: f32 = 0.1;
 const HOLD: f32 = 0.2;
 /// How deep the trickle down the runnel's line is, in metres.
 const TRICKLE_M: f32 = 0.01;
+/// How far under the trodden centre a dam's top stands, in metres.
+const DAM_UNDER_M: f32 = 0.025;
 
 /// How the floor is shaped: a ground file's `[shape]` table. Every length
 /// is in metres.
@@ -351,7 +353,9 @@ impl FloorField {
         let basin_at = |q: Vec2| fbm2(q / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3);
         let blob = basin_at(p);
         let on_track = 1.0 - smooth(0.5, 1.4, t);
-        let basin = smooth(self.basin_from, self.basin_full, blob) * on_track;
+        // The basins keep clear of the ruts, so their pools stay apart.
+        let clear = smooth(1.3 * w, 2.0 * w, (t - s.rut_apart).abs());
+        let basin = smooth(self.basin_from, self.basin_full, blob) * on_track * clear;
         h -= s.basin_depth * basin;
         // On sloping ground a basin keeps its water behind a berm of mud
         // pushed up on its downhill rim: the side of the rim from which
@@ -370,8 +374,8 @@ impl FloorField {
         // `dam_rise` metres of height and at most 1.2 m apart, so their
         // water stands in a chain of short pools behind them. Each dam sits
         // up to a quarter of the spacing off its place and bows in plan, and
-        // its rounded top stands 1.5 cm under the trodden centre, so the
-        // pools stay in the hollows.
+        // its rounded top stands `DAM_UNDER_M` under the trodden centre, so
+        // the pools stay in the hollows.
         let hollow = rut.max(runnel).max(basin);
         let sloping = smooth(0.025, 0.05, slope.length());
         if s.dam_rise > 0.0 && sloping > 0.0 {
@@ -382,7 +386,7 @@ impl FloorField {
             let off = phase - k + 0.5 * (hash2(k as i32, 7) - 0.5);
             let across = off.abs() * rise / slope.length().max(1.0e-3);
             let dam = gauss(across / 0.09) * sloping * hollow;
-            h += (s.base - 0.015 - h).max(0.0) * dam;
+            h += (s.base - DAM_UNDER_M - h).max(0.0) * dam;
         }
         // Trampled lumps, stronger towards the edges.
         let lumps = (fbm2(p / s.lump_size.max(0.02) + Vec2::new(71.0, 29.0), 3) - 0.5) * 2.0;
