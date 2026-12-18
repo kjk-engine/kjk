@@ -6,6 +6,7 @@
 //! `Field` (`flora/<area>.hanging.field.bin`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -17,9 +18,9 @@ use crate::area_data::AreaData;
 use crate::floor_bake::FloorShapes;
 use crate::flora_rules::smooth;
 use crate::hanging::{
-    Field, FieldKey, FieldSample, HangingRules, HostSource, M_CREASE, M_DROP, M_FLOOR, M_GIRTH,
-    M_HEIGHT, M_LEDGE, M_LIP, M_ROOF, M_SHADE, M_SKY, M_TOP, M_TRUNK, M_UP, M_WALK, M_WATER,
-    MEASURES,
+    BakeKey, Field, FieldKey, FieldSample, HangingBake, HangingRules, HostSource, LoadedHanging,
+    M_CREASE, M_DROP, M_FLOOR, M_GIRTH, M_HEIGHT, M_LEDGE, M_LIP, M_ROOF, M_SHADE, M_SKY, M_TOP,
+    M_TRUNK, M_UP, M_WALK, M_WATER, MEASURES, PlacedHold,
 };
 use crate::viewer::{Placed, RoomView};
 use crate::wall_bake::{Key, WallShapes, hash_mesh, room_meshes};
@@ -139,6 +140,12 @@ pub fn bake_field(
         idx
     };
 
+    let sky_rooms: Vec<String> = inputs
+        .area_data
+        .look()
+        .and_then(|look| crate::look_file::Look::area(Some(&look)).map(|a| a.sky_rooms.clone()))
+        .unwrap_or_default();
+
     let mut host_tris: Vec<HostTri> = Vec::new();
     let mut rock_tris: Vec<[Vec3; 3]> = Vec::new();
     let mut floor_tris: Vec<[Vec3; 3]> = Vec::new();
@@ -148,9 +155,16 @@ pub fn bake_field(
 
     for (room_idx, room) in inputs.rooms.iter().enumerate() {
         room_names.push(room.name.to_ascii_lowercase());
+        if sky_rooms
+            .iter()
+            .any(|sky| sky.eq_ignore_ascii_case(&room.name))
+        {
+            continue;
+        }
         let Some(model_idx) = room.model else {
             continue;
         };
+        let room_walkable = !room.floor.is_empty();
         let placed = &inputs.models[model_idx];
         let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
         let frame = crate::scene::placement(placed);
@@ -211,11 +225,22 @@ pub fn bake_field(
                         continue;
                     }
                     let corners = [p0, p1, p2];
+                    let face_n = cross.normalize();
                     rock_tris.push(corners);
                     solid_tris.push(corners);
+                    let contact = if has_contact {
+                        [entry.contact[i0], entry.contact[i1], entry.contact[i2]]
+                    } else {
+                        [1.0; 3]
+                    };
+                    let avg_contact = (contact[0] + contact[1] + contact[2]) / 3.0;
+                    // The wall bake's flat floor/soil apron (`contact < 0.35`)
+                    // is ground beside the cliff, so include it in `floor_tris`.
+                    if avg_contact < 0.35 && face_n.z > 0.55 {
+                        floor_tris.push(corners);
+                    }
 
                     if let Some(host) = wall_host {
-                        let face_n = cross.normalize();
                         let xform_n = |idx: usize| {
                             let n = entry
                                 .normals
@@ -228,11 +253,6 @@ pub fn bake_field(
                             [entry.uv2[i0], entry.uv2[i1], entry.uv2[i2]]
                         } else {
                             [[0.0; 2]; 3]
-                        };
-                        let contact = if has_contact {
-                            [entry.contact[i0], entry.contact[i1], entry.contact[i2]]
-                        } else {
-                            [1.0; 3]
                         };
                         host_tris.push(HostTri {
                             corners,
@@ -332,11 +352,16 @@ pub fn bake_field(
                 }
                 let corners = [p0, p1, p2];
                 let face_n = cross.normalize();
-                solid_tris.push(corners);
-                // Non-rock upward-ish room meshes act as floor fallback where no
-                // floor bake exists.
-                if matched_host.is_none() && face_n.z > 0.35 {
-                    floor_tris.push(corners);
+                // Unlightmapped meshes of non-walkable rooms are sky domes and
+                // far backdrops (`detail_bake`); leave them out of occluders.
+                let is_sky_or_backdrop = !room_walkable && part.lightmap.is_none();
+                if !is_sky_or_backdrop {
+                    solid_tris.push(corners);
+                    // Non-rock upward-ish room meshes act as floor fallback
+                    // where no floor bake exists.
+                    if matched_host.is_none() && face_n.z > 0.35 {
+                        floor_tris.push(corners);
+                    }
                 }
                 if let Some((host, is_trunk)) = matched_host {
                     let xform_n = |idx: usize| {
@@ -469,7 +494,7 @@ pub fn bake_field(
 
     // 3D grid of area-uniform samples (0.5 m cells) for `up`, `crease`, `lip`.
     let sample_grid = SampleGrid::build(&raw_samples, 0.5);
-    let sky_dirs = fibonacci_hemisphere(16);
+    let sky_dirs = fibonacci_hemisphere(24);
 
     // Resolve lightmap lookup table for `shade`.
     let lm_textures: Vec<Option<&TextureIr>> = lm_table
@@ -496,24 +521,24 @@ pub fn bake_field(
         let probe = p + n * 0.03;
         let horiz = Vec2::new(n.x, n.y).try_normalize().unwrap_or(Vec2::ZERO);
         let floor_hit = floor_grid2d
-            .ray_down(probe.x, probe.y, probe.z + 0.15, MAX_DIST_M + 0.15)
+            .ray_down(probe.x, probe.y, probe.z + 0.50, MAX_DIST_M + 0.50)
             .or_else(|| {
                 (horiz.length_squared() > 0.0)
                     .then(|| {
                         let q = p.truncate() + horiz * 0.65;
-                        floor_grid2d.ray_down(q.x, q.y, probe.z + 0.15, MAX_DIST_M + 0.15)
+                        floor_grid2d.ray_down(q.x, q.y, probe.z + 0.50, MAX_DIST_M + 0.50)
                     })
                     .flatten()
             })
             .or_else(|| {
                 (horiz.length_squared() > 0.0)
                     .then(|| {
-                        let q = p.truncate() + horiz * 1.35;
-                        floor_grid2d.ray_down(q.x, q.y, probe.z + 0.15, MAX_DIST_M + 0.15)
+                        let q = p.truncate() + horiz * 1.50;
+                        floor_grid2d.ray_down(q.x, q.y, probe.z + 0.50, MAX_DIST_M + 0.50)
                     })
                     .flatten()
             })
-            .or_else(|| floor_grid2d.nearest_below_z(p, 2.5));
+            .or_else(|| floor_grid2d.nearest_below_z(p, 8.0, 0.50));
         let floor_d = floor_hit.map_or(MAX_DIST_M, |hit_z| (p.z - hit_z).clamp(0.0, MAX_DIST_M));
 
         let drop_d = solid_grid2d
@@ -622,11 +647,15 @@ pub fn bake_field(
         })
         .collect();
 
-    // Pass 2: rasterize upward-facing host triangles onto a 0.10 m voxel grid
-    // and measure connected ledge width (`ledge`, in metres).
-    let ledge_grid = LedgeGrid::build(&host_tris);
+    // Pass 2: rasterize upward-facing elevated rock triangles (`contact >= 0.45`
+    // and at least 0.45 m above the floor) onto a 0.10 m voxel grid and measure
+    // connected ledge width (`ledge`, in metres). Floor banks are kept out.
+    let ledge_grid = LedgeGrid::build(&host_tris, &floor_grid2d);
     let ledges = on_all_cores(samples.len(), 512, |idx| {
         let s = &samples[idx];
+        if s.contact < 0.45 || s.measures[M_FLOOR] < 0.45 {
+            return 0.0;
+        }
         let up = s.measures[M_UP];
         let lip = s.measures[M_LIP];
         if up <= 0.55 && lip <= 0.20 {
@@ -672,6 +701,499 @@ pub fn bake_field(
         samples,
     };
     Ok((field, report))
+}
+
+/// Summary of a hold-placement pass (`place_holds`).
+#[derive(Clone, Debug)]
+pub struct HoldsReport {
+    pub total_holds: usize,
+    pub per_kind: Vec<(String, usize)>,
+    pub per_layer: Vec<(String, usize)>,
+    pub max_gap_m: f32,
+    pub took_ms: u64,
+}
+
+fn wall_shapes_key(
+    rooms: &[RoomView],
+    models: &[Placed],
+    area_data: &AreaData,
+    wall_shapes: Option<&WallShapes>,
+) -> Key {
+    let Some(ws) = wall_shapes.filter(|w| w.baked()) else {
+        return [0u8; 32];
+    };
+    let mut wall_mesh_keys: Vec<Key> = Vec::new();
+    for room in rooms {
+        let Some(model_idx) = room.model else {
+            continue;
+        };
+        let placed = &models[model_idx];
+        let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
+        let frame = crate::scene::placement(placed);
+        let replaced = crate::replacement::draw_meshes(area_data, &placed.ir, true);
+        let parts: &[MeshIr] = replaced.as_deref().unwrap_or(&placed.ir.meshes);
+        for part in parts {
+            if part.skinned || part.positions.is_empty() || part.indices.len() < 3 {
+                continue;
+            }
+            let node_name = placed
+                .ir
+                .nodes
+                .get(part.node)
+                .map_or("", |n| n.name.as_str());
+            if !ws.shapes(part, node_name) {
+                continue;
+            }
+            let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+            if let Some((mkey, _)) = ws.entry_of(part, to_game) {
+                wall_mesh_keys.push(mkey);
+            }
+        }
+    }
+    wall_mesh_keys.sort();
+    let mut h = blake3::Hasher::new();
+    h.update(&ws.area_key().all());
+    for k in &wall_mesh_keys {
+        h.update(k);
+    }
+    *h.finalize().as_bytes()
+}
+
+fn floor_shapes_key(floor_shapes: Option<&FloorShapes>) -> Key {
+    floor_shapes
+        .filter(|fs| fs.baked())
+        .map_or([0u8; 32], |fs| fs.area_key().all())
+}
+
+fn rooms_key(rooms: &[RoomView], models: &[Placed]) -> Key {
+    let mut h = blake3::Hasher::new();
+    for rm in room_meshes(rooms, models) {
+        hash_mesh(&mut h, &rm);
+    }
+    *h.finalize().as_bytes()
+}
+
+/// Computes the expected `FieldKey` for an area's current inputs so `kjk
+/// bake-hanging` can reuse a cached `flora/<area>.hanging.field.bin` when only
+/// the rules changed.
+pub fn field_key(
+    rules: &HangingRules,
+    rooms: &[RoomView],
+    models: &[Placed],
+    area_data: &AreaData,
+    wall_shapes: Option<&WallShapes>,
+    floor_shapes: Option<&FloorShapes>,
+) -> FieldKey {
+    FieldKey {
+        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes),
+        floor_shapes: floor_shapes_key(floor_shapes),
+        hosts: rules.field_hosts_key(),
+        rooms: rooms_key(rooms, models),
+    }
+}
+
+/// Computes the expected `BakeKey` for an area's current inputs.
+pub fn bake_key(
+    rules: &HangingRules,
+    rooms: &[RoomView],
+    models: &[Placed],
+    area_data: &AreaData,
+    wall_shapes: Option<&WallShapes>,
+    floor_shapes: Option<&FloorShapes>,
+) -> BakeKey {
+    BakeKey {
+        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes),
+        floor_shapes: floor_shapes_key(floor_shapes),
+        rules: rules.bake_rules_key(),
+        rooms: rooms_key(rooms, models),
+    }
+}
+
+/// Loads and validates `flora/<area>.hanging.bin` against the area's current
+/// rules, wall bake, floor bake and rooms. Returns `None` (logging one clear
+/// warning) when the bake is missing, unreadable or stale.
+pub fn load_bake(
+    rules: &HangingRules,
+    bake_file: Option<&Path>,
+    rooms: &[RoomView],
+    models: &[Placed],
+    area_data: &AreaData,
+    wall_shapes: Option<&WallShapes>,
+    floor_shapes: Option<&FloorShapes>,
+) -> Option<LoadedHanging> {
+    let area = area_data.area();
+    let Some(file) = bake_file else {
+        bevy::log::warn!(
+            "hanging: {area} has flora/{area}.hanging.toml, but no flora/{area}.hanging.bin; run `kjk bake-hanging {area} --profile PROFILE.toml`"
+        );
+        return None;
+    };
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(why) => {
+            bevy::log::warn!(
+                "hanging: could not read {}: {why}; run `kjk bake-hanging {area} --profile PROFILE.toml`",
+                file.display()
+            );
+            return None;
+        }
+    };
+    let bake = match HangingBake::decode(&bytes) {
+        Ok(b) => b,
+        Err(why) => {
+            bevy::log::warn!(
+                "hanging: {}: {why}; run `kjk bake-hanging {area} --profile PROFILE.toml`",
+                file.display()
+            );
+            return None;
+        }
+    };
+    let expected = bake_key(rules, rooms, models, area_data, wall_shapes, floor_shapes);
+    if bake.key != expected {
+        let changed = expected.changes(&bake.key).join(", ");
+        bevy::log::warn!(
+            "hanging: {} is stale ({changed} changed); run `kjk bake-hanging {area} --profile PROFILE.toml`",
+            file.display()
+        );
+        return None;
+    }
+    let note = format!(
+        "hanging: {area}: loaded {} holds across {} kinds from {} (max surface gap {:.2} mm)",
+        bake.holds.len(),
+        bake.kind_names.len(),
+        file.display(),
+        bake.max_gap_m * 1000.0
+    );
+    bevy::log::info!("{note}");
+    Some(LoadedHanging {
+        rules: rules.clone(),
+        bake,
+        note,
+    })
+}
+
+/// Evaluates `rules.layers` over a cached `field` to produce placed holds and
+/// verifies every hold's 3D distance to the shaped host triangles.
+pub fn place_holds(
+    rules: &HangingRules,
+    field: &Field,
+    inputs: &HangingInputs,
+) -> Result<(HangingBake, HoldsReport), String> {
+    let started = Instant::now();
+    let mut holds: Vec<PlacedHold> = Vec::new();
+    let mut per_kind_counts = vec![0usize; rules.kinds.len()];
+    let mut per_layer: Vec<(String, usize)> = Vec::with_capacity(rules.layers.len());
+
+    for (layer_idx, layer) in rules.layers.iter().enumerate() {
+        let kind = &rules.kinds[layer.kind];
+        let mut accepted: Vec<(u32, usize, u32)> = on_all_cores(field.samples.len(), 512, |idx| {
+            let s = &field.samples[idx];
+            if let Some(h) = layer.host
+                && usize::from(s.host) != h
+            {
+                return None;
+            }
+            if s.contact < layer.min_contact {
+                return None;
+            }
+            if layer.clearance_m > 0.0
+                && s.measures[M_WALK] < 0.25
+                && s.measures[M_FLOOR] < layer.clearance_m
+            {
+                return None;
+            }
+            let pos = Vec3::from_array(s.position);
+            let slots = rules.eval_vars(&s.measures, pos);
+            let weight = layer.when.eval_3d(&slots, pos).clamp(0.0, 1.0);
+            if weight <= 0.0 {
+                return None;
+            }
+            let prob = (weight * layer.density / rules.sample_density).clamp(0.0, 1.0);
+            let q = (pos * 100.0).round().as_ivec3();
+            let seed = hash_u32(
+                (q.x as u32).wrapping_mul(0x8da6_b343)
+                    ^ (q.y as u32).wrapping_mul(0xd816_3841)
+                    ^ (q.z as u32).wrapping_mul(0x517c_c1b7)
+                    ^ (idx as u32).wrapping_mul(0x9e37_79b9)
+                    ^ layer.seed.wrapping_mul(0x85eb_ca6b)
+                    ^ (layer_idx as u32).wrapping_mul(0x27d4_eb2d),
+            );
+            if rand01(seed) >= prob {
+                return None;
+            }
+            let priority = hash_u32(seed ^ 0x517c_c1b7);
+            Some((priority, idx, seed))
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+
+        // Sort deterministically by hash priority so spacing rejection never
+        // introduces streaks along triangle order.
+        accepted.sort_unstable_by_key(|&(prio, idx, _)| (prio, idx));
+
+        let spacing = layer.spacing_m.max(0.05);
+        let spacing_sq = spacing * spacing;
+        let mut grid: HashMap<[i32; 3], Vec<Vec3>> = HashMap::new();
+        let mut kept = 0usize;
+
+        for (_, idx, seed) in accepted {
+            let s = &field.samples[idx];
+            let p = Vec3::from_array(s.position);
+            let cx = (p.x / spacing).floor() as i32;
+            let cy = (p.y / spacing).floor() as i32;
+            let cz = (p.z / spacing).floor() as i32;
+            let mut too_close = false;
+            'check: for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(list) = grid.get(&[cx + dx, cy + dy, cz + dz]) {
+                            for &other in list {
+                                if p.distance_squared(other) < spacing_sq {
+                                    too_close = true;
+                                    break 'check;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if too_close {
+                continue;
+            }
+            grid.entry([cx, cy, cz]).or_default().push(p);
+
+            let n = Vec3::from_array(s.normal)
+                .try_normalize()
+                .unwrap_or(Vec3::Z);
+            let up = if kind.lean >= 0.0 {
+                n.lerp(Vec3::Z, kind.lean)
+            } else {
+                n.lerp(-Vec3::Z, -kind.lean)
+            }
+            .try_normalize()
+            .unwrap_or(if kind.lean < 0.0 { -Vec3::Z } else { Vec3::Z });
+
+            let r_scale = rand01(seed ^ 0x1b87_3593);
+            let r_len = rand01(seed ^ 0x2c1b_3c6d);
+            let r_yaw = rand01(seed ^ 0x3a5d_7e2b);
+            let scale = kind.scale[0] + (kind.scale[1] - kind.scale[0]) * r_scale;
+            let length_m = kind.length_m[0] + (kind.length_m[1] - kind.length_m[0]) * r_len;
+            let yaw = r_yaw * std::f32::consts::TAU;
+
+            holds.push(PlacedHold {
+                position: s.position,
+                normal: n.to_array(),
+                up: up.to_array(),
+                standoff_m: kind.standoff_m,
+                scale,
+                length_m,
+                yaw,
+                kind: layer.kind as u16,
+                host: s.host,
+                room: s.room,
+                lightmap: s.lightmap,
+                uv2: s.uv2,
+                sky: s.measures[M_SKY],
+                surface_gap_m: 0.0,
+                seed,
+            });
+            kept += 1;
+        }
+        per_kind_counts[layer.kind] += kept;
+        per_layer.push((layer.name.clone(), kept));
+    }
+
+    let max_gap_m = verify_hold_gaps(&mut holds, rules, inputs);
+    let key = BakeKey {
+        wall_shapes: field.key.wall_shapes,
+        floor_shapes: field.key.floor_shapes,
+        rules: rules.bake_rules_key(),
+        rooms: field.key.rooms,
+    };
+    let took_ms = started.elapsed().as_millis() as u64;
+    let per_kind: Vec<(String, usize)> = rules
+        .kinds
+        .iter()
+        .zip(per_kind_counts)
+        .map(|(k, c)| (k.name.clone(), c))
+        .collect();
+    let kind_names: Vec<String> = rules.kinds.iter().map(|k| k.name.clone()).collect();
+    let report = HoldsReport {
+        total_holds: holds.len(),
+        per_kind,
+        per_layer,
+        max_gap_m,
+        took_ms,
+    };
+    let bake = HangingBake {
+        key,
+        took_ms,
+        rooms: field.rooms.clone(),
+        lightmaps: field.lightmaps.clone(),
+        kind_names,
+        holds,
+        max_gap_m,
+    };
+    Ok((bake, report))
+}
+
+/// Streams every host triangle against a 3D spatial hash of placed holds to
+/// record each hold's exact Euclidean distance to the shaped host mesh.
+fn verify_hold_gaps(
+    holds: &mut [PlacedHold],
+    rules: &HangingRules,
+    inputs: &HangingInputs,
+) -> f32 {
+    if holds.is_empty() {
+        return 0.0;
+    }
+    const CELL: f32 = 0.25;
+    let mut best_sq = vec![f32::INFINITY; holds.len()];
+    let mut hold_grid: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+    for (i, h) in holds.iter().enumerate() {
+        let key = [
+            (h.position[0] / CELL).floor() as i32,
+            (h.position[1] / CELL).floor() as i32,
+            (h.position[2] / CELL).floor() as i32,
+        ];
+        hold_grid.entry(key).or_default().push(i as u32);
+    }
+
+    let wall_shapes = inputs.wall_shapes.as_deref();
+    let wall_host = rules
+        .hosts
+        .iter()
+        .position(|h| h.from == HostSource::WallBake)
+        .map(|i| i as u16);
+
+    let mut check_tri = |tri: [Vec3; 3], host: u16| {
+        let pad = Vec3::splat(0.05);
+        let bmin = tri[0].min(tri[1]).min(tri[2]) - pad;
+        let bmax = tri[0].max(tri[1]).max(tri[2]) + pad;
+        let x0 = (bmin.x / CELL).floor() as i32;
+        let x1 = (bmax.x / CELL).floor() as i32;
+        let y0 = (bmin.y / CELL).floor() as i32;
+        let y1 = (bmax.y / CELL).floor() as i32;
+        let z0 = (bmin.z / CELL).floor() as i32;
+        let z1 = (bmax.z / CELL).floor() as i32;
+        for cx in x0..=x1 {
+            for cy in y0..=y1 {
+                for cz in z0..=z1 {
+                    let Some(list) = hold_grid.get(&[cx, cy, cz]) else {
+                        continue;
+                    };
+                    for &h_idx in list {
+                        let i = h_idx as usize;
+                        if holds[i].host != host {
+                            continue;
+                        }
+                        let p = Vec3::from_array(holds[i].position);
+                        let c = closest_3d(p, &tri);
+                        let d2 = p.distance_squared(c);
+                        if d2 < best_sq[i] {
+                            best_sq[i] = d2;
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    for room in &inputs.rooms {
+        let Some(model_idx) = room.model else {
+            continue;
+        };
+        let placed = &inputs.models[model_idx];
+        let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
+        let frame = crate::scene::placement(placed);
+        let replaced = crate::replacement::draw_meshes(&inputs.area_data, &placed.ir, true);
+        let parts: &[MeshIr] = replaced.as_deref().unwrap_or(&placed.ir.meshes);
+
+        for part in parts {
+            if part.skinned || part.positions.is_empty() || part.indices.len() < 3 {
+                continue;
+            }
+            let node_name = placed
+                .ir
+                .nodes
+                .get(part.node)
+                .map_or("", |n| n.name.as_str());
+            let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+
+            if let Some(host) = wall_host
+                && let Some(ws) = wall_shapes
+                && ws.baked()
+                && ws.shapes(part, node_name)
+                && let Some((_, entry)) = ws.entry_of(part, to_game)
+            {
+                for tri in entry.indices.as_chunks::<3>().0 {
+                    let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                    if i0 < entry.positions.len()
+                        && i1 < entry.positions.len()
+                        && i2 < entry.positions.len()
+                    {
+                        check_tri(
+                            [
+                                to_game.transform_point3(Vec3::from_array(entry.positions[i0])),
+                                to_game.transform_point3(Vec3::from_array(entry.positions[i1])),
+                                to_game.transform_point3(Vec3::from_array(entry.positions[i2])),
+                            ],
+                            host,
+                        );
+                    }
+                }
+                continue;
+            }
+
+            let tex_lower = part.texture.as_deref().map(str::to_ascii_lowercase);
+            let is_transparent = part.dangly.is_some()
+                || part.alpha < 0.99
+                || tex_lower
+                    .as_deref()
+                    .is_some_and(|t| inputs.transparent_textures.contains(t));
+            if is_transparent {
+                continue;
+            }
+            let matched_host = rules
+                .hosts
+                .iter()
+                .enumerate()
+                .find(|(_, h)| {
+                    h.from == HostSource::Mesh
+                        && h.matches_mesh(part.texture.as_deref(), node_name)
+                })
+                .map(|(i, _)| i as u16);
+            if let Some(host) = matched_host {
+                for tri in part.indices.as_chunks::<3>().0 {
+                    let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                    if i0 < part.positions.len()
+                        && i1 < part.positions.len()
+                        && i2 < part.positions.len()
+                    {
+                        check_tri(
+                            [
+                                to_game.transform_point3(Vec3::from_array(part.positions[i0])),
+                                to_game.transform_point3(Vec3::from_array(part.positions[i1])),
+                                to_game.transform_point3(Vec3::from_array(part.positions[i2])),
+                            ],
+                            host,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let mut max_gap = 0.0f32;
+    for (hold, d2) in holds.iter_mut().zip(best_sq) {
+        let gap = if d2.is_finite() { d2.sqrt() } else { 99.0 };
+        hold.surface_gap_m = gap;
+        if gap > max_gap {
+            max_gap = gap;
+        }
+    }
+    max_gap
 }
 
 fn hash_u32(mut x: u32) -> u32 {
@@ -841,13 +1363,26 @@ struct LedgeGrid {
 }
 
 impl LedgeGrid {
-    fn build(host_tris: &[HostTri]) -> LedgeGrid {
+    fn build(host_tris: &[HostTri], floor_grid: &Grid2D) -> LedgeGrid {
         let mut columns: HashMap<(i32, i32), Vec<f32>> = HashMap::new();
         for tri in host_tris {
+            let avg_contact = (tri.contact[0] + tri.contact[1] + tri.contact[2]) / 3.0;
+            if avg_contact < 0.45 {
+                continue;
+            }
             let n = (tri.normals[0] + tri.normals[1] + tri.normals[2])
                 .try_normalize()
                 .unwrap_or(Vec3::ZERO);
             if n.z <= 0.55 {
+                continue;
+            }
+            let c = (tri.corners[0] + tri.corners[1] + tri.corners[2]) * (1.0 / 3.0);
+            let floor_hit = floor_grid
+                .ray_down(c.x, c.y, c.z + 0.50, 2.0)
+                .or_else(|| floor_grid.nearest_below_z(c, 2.0, 0.50));
+            if let Some(fz) = floor_hit
+                && c.z - fz < 0.45
+            {
                 continue;
             }
             let lo_x = tri.corners[0].x.min(tri.corners[1].x).min(tri.corners[2].x);
@@ -1061,39 +1596,54 @@ impl Grid2D {
         best
     }
 
-    /// Z of the nearest floor triangle horizontally within `radius` that lies
-    /// below `p.z + 0.15`.
-    fn nearest_below_z(&self, p: Vec3, radius: f32) -> Option<f32> {
+    /// Z of the horizontally nearest floor triangle within `radius` that lies
+    /// below `p.z + above_tol` (expanding ring search so wide radii stay fast).
+    fn nearest_below_z(&self, p: Vec3, radius: f32, above_tol: f32) -> Option<f32> {
         let p2 = p.truncate();
         let cx = (p.x / self.cell).floor() as i32;
         let cy = (p.y / self.cell).floor() as i32;
-        let r_cells = (radius / self.cell).ceil() as i32;
-        let mut best: Option<(f32, f32)> = None;
-        let r2 = radius * radius;
-        let mut test = |idx: u32| {
+        let max_ring = (radius / self.cell).ceil() as i32;
+        let max_z = p.z + above_tol;
+        let mut best_d2 = radius * radius;
+        let mut best_z: Option<f32> = None;
+        for &idx in &self.large {
             let t = &self.tris[idx as usize];
             let q = closest_3d(p, t);
-            if q.z > p.z + 0.15 {
-                return;
+            if q.z <= max_z {
+                let d2 = q.truncate().distance_squared(p2);
+                if d2 <= best_d2 {
+                    best_d2 = d2;
+                    best_z = Some(q.z);
+                }
             }
-            let d2 = q.truncate().distance_squared(p2);
-            if d2 <= r2 && best.is_none_or(|(bd2, _)| d2 < bd2) {
-                best = Some((d2, q.z));
+        }
+        for ring in 0..=max_ring {
+            let min_possible = ((ring - 1).max(0) as f32) * self.cell;
+            if min_possible * min_possible >= best_d2 && best_z.is_some() {
+                break;
             }
-        };
-        for dx in -r_cells..=r_cells {
-            for dy in -r_cells..=r_cells {
-                if let Some(list) = self.cells.get(&(cx + dx, cy + dy)) {
-                    for &idx in list {
-                        test(idx);
+            for dx in -ring..=ring {
+                for dy in -ring..=ring {
+                    if ring > 0 && dx.abs() != ring && dy.abs() != ring {
+                        continue;
+                    }
+                    if let Some(list) = self.cells.get(&(cx + dx, cy + dy)) {
+                        for &idx in list {
+                            let t = &self.tris[idx as usize];
+                            let q = closest_3d(p, t);
+                            if q.z <= max_z {
+                                let d2 = q.truncate().distance_squared(p2);
+                                if d2 <= best_d2 {
+                                    best_d2 = d2;
+                                    best_z = Some(q.z);
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        for &idx in &self.large {
-            test(idx);
-        }
-        best.map(|(_, z)| z)
+        best_z
     }
 
     /// Highest Z of any triangle coming within `radius` horizontally of `(x, y)`.

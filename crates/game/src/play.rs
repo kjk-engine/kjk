@@ -400,6 +400,7 @@ pub fn compose(
     let mut ground = None;
     let mut walls = None;
     let mut floor_shapes = None;
+    let mut hanging = None;
     let (mut water_sdf, mut surroundings, mut look) = (None, None, None);
     let mut builds = crate::area_builds::AreaBuilds::default();
     let mut name = body.label.clone();
@@ -452,6 +453,7 @@ pub fn compose(
         ground = module.ground;
         walls = module.walls;
         floor_shapes = module.floor_shapes;
+        hanging = module.hanging;
         look = module.look;
         builds = module.builds;
     }
@@ -514,6 +516,7 @@ pub fn compose(
         ground,
         walls,
         floor_shapes,
+        hanging,
         look,
         builds,
         entry: None,

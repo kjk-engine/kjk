@@ -540,7 +540,7 @@ impl Link {
                             }
                             None => {
                                 self.link_state.record_error(line);
-                                "hanging view takes a measure name (up, floor, drop, lip, top, roof, crease, ledge, sky, shade, water, walk, trunk, height, girth) or off".to_string()
+                                "hanging view takes holds, a measure name (up, floor, drop, lip, top, roof, crease, ledge, sky, shade, water, walk, trunk, height, girth) or off".to_string()
                             }
                         }
                     }

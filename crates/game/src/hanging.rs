@@ -1,7 +1,7 @@
 //! Hanging plants on walls and tree trunks: the rules file
 //! (`flora/<area>.hanging.toml`), the surface measures and field cache
-//! (`flora/<area>.hanging.field.bin`), and the helpers shared between the
-//! offline bake (`hanging_bake`) and the runtime.
+//! (`flora/<area>.hanging.field.bin`), and the placed bake
+//! (`flora/<area>.hanging.bin`).
 //!
 //! Hanging plants are the top layer of the flora family. The system runs only
 //! when a mod folder supplies `flora/<area>.hanging.toml` and its bake; an
@@ -17,9 +17,13 @@ use crate::wall_bake::Key;
 
 /// The version of the field cache's format. Raise it with any change to the
 /// measures' definitions or the sample layout so older caches rebuild.
-pub const FIELD_FORMAT: &str = "kjk hanging field 1";
+pub const FIELD_FORMAT: &str = "kjk hanging field 2";
+/// The version of the hanging bake's format. Raise it with any change to the
+/// placed record layout so older bakes turn stale.
+pub const BAKE_FORMAT: &str = "kjk hanging bake 1";
 
 const FIELD_MAGIC: &[u8; 8] = b"KJKHFLD1";
+const BAKE_MAGIC: &[u8; 8] = b"KJKHANG1";
 
 /// The 15 surface measures every hanging rule expression can read, in the
 /// order `FieldSample::measures` stores them.
@@ -51,15 +55,17 @@ pub fn measure_index(name: &str) -> Option<usize> {
         .position(|m| m.eq_ignore_ascii_case(name.trim()))
 }
 
-/// Live debug view of the hanging plants' surface measure field.
-/// Always `Off` during normal play; kjk Studio's `hanging view <measure|off>`
-/// switches measures in place without reloading the area.
+/// Live debug view of the hanging plants' surface measure field or placed holds.
+/// Always `Off` during normal play; kjk Studio's `hanging view <measure|holds|off>`
+/// switches views in place without reloading the area.
 #[derive(bevy::prelude::Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HangingView {
     #[default]
     Off,
     /// Show one surface measure (`MEASURES` index) over host walls and trunks.
     Measure(usize),
+    /// Show a 3D colour-coded marker pin at every placed hold (`Step 2`).
+    Holds,
 }
 
 impl HangingView {
@@ -67,6 +73,8 @@ impl HangingView {
         let t = text.trim();
         if t.eq_ignore_ascii_case("off") || t.eq_ignore_ascii_case("plants") {
             Some(HangingView::Off)
+        } else if t.eq_ignore_ascii_case("holds") {
+            Some(HangingView::Holds)
         } else {
             measure_index(t).map(HangingView::Measure)
         }
@@ -76,6 +84,7 @@ impl HangingView {
         match self {
             HangingView::Off => "off",
             HangingView::Measure(i) => MEASURES.get(i).copied().unwrap_or("off"),
+            HangingView::Holds => "holds",
         }
     }
 }
@@ -130,9 +139,7 @@ impl HostSpec {
     /// this `Mesh` host's patterns.
     pub fn matches_mesh(&self, texture: Option<&str>, node: &str) -> bool {
         let tex = texture.unwrap_or("");
-        if !self.textures.is_empty()
-            && !self.textures.iter().any(|p| glob_match(p, tex))
-        {
+        if !self.textures.is_empty() && !self.textures.iter().any(|p| glob_match(p, tex)) {
             return false;
         }
         if self.except_textures.iter().any(|p| glob_match(p, tex)) {
@@ -146,6 +153,66 @@ impl HostSpec {
         }
         true
     }
+}
+
+/// How a hanging kind is built and drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KindShape {
+    /// Code-grown strand of joints (vines, curtains, hanging roots, trunk lianas).
+    Strand,
+    /// Oriented 3D flora mesh (ferns in cracks, clinging ivy, moss cushions, fungi).
+    #[default]
+    Mesh,
+    /// Oriented card (moss beards, rim spill).
+    Card,
+}
+
+/// One kind of hanging or wall-clinging plant (`[[kinds]]`).
+#[derive(Clone, Debug)]
+pub struct HangingKind {
+    pub name: String,
+    pub shape: KindShape,
+    /// Marker and map colour (linear RGB).
+    pub map: [f32; 3],
+    /// Outward offset along the host normal in metres (negative sinks the root
+    /// into the rock).
+    pub standoff_m: f32,
+    /// Stem radius (for strands) or foot radius (for cushions and fungi), in metres.
+    pub radius_m: f32,
+    /// Min and max strand length in metres (for `Strand`).
+    pub length_m: [f32; 2],
+    /// Min and max instance scale (for `Mesh` and `Card`).
+    pub scale: [f32; 2],
+    /// How the plant's up axis blends from the host normal (`0.0`) toward
+    /// world `+Z` (`1.0`) or world `-Z` hanging straight down (`-1.0`).
+    pub lean: f32,
+    pub mesh: Option<String>,
+    pub picture: Option<String>,
+    pub normal_map: Option<String>,
+    pub roughness_map: Option<String>,
+}
+
+/// One placement rule layer (`[[layers]]`).
+#[derive(Clone, Debug)]
+pub struct HangingLayer {
+    pub name: String,
+    pub kind: usize,
+    /// Optional host index filter (`None` matches any host).
+    pub host: Option<usize>,
+    /// 3D rule expression returning placement probability weight in `0..1`.
+    pub when: Expr,
+    /// Target holds per square metre where `when == 1.0`.
+    pub density: f32,
+    /// Minimum 3D distance between placed holds of this layer, in metres.
+    pub spacing_m: f32,
+    /// Minimum wall-bake `contact` (default `0.45` keeps rock plants above the
+    /// foot's soil bank).
+    pub min_contact: f32,
+    /// Minimum height above walkable ground when within `0.25 m` horizontally
+    /// of the walkmesh, in metres.
+    pub clearance_m: f32,
+    pub seed: u32,
 }
 
 /// Case-insensitive glob match supporting `*` wildcards.
@@ -183,6 +250,8 @@ pub struct HangingRules {
     pub sample_density: f32,
     pub hosts: Vec<HostSpec>,
     pub vars: Vec<(String, Expr)>,
+    pub kinds: Vec<HangingKind>,
+    pub layers: Vec<HangingLayer>,
     pub names: Names,
     /// Raw TOML text (of the resolved target file when `same_as` is used),
     /// hashed into the bake key.
@@ -198,6 +267,10 @@ struct HangingFileToml {
     hosts: Vec<HostToml>,
     #[serde(default)]
     vars: Vec<String>,
+    #[serde(default)]
+    kinds: Vec<KindToml>,
+    #[serde(default)]
+    layers: Vec<LayerToml>,
 }
 
 #[derive(Deserialize)]
@@ -216,8 +289,41 @@ struct HostToml {
     trunk: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KindToml {
+    name: String,
+    #[serde(default)]
+    shape: KindShape,
+    map: Option<[f32; 3]>,
+    standoff_m: Option<f32>,
+    sink_m: Option<f32>,
+    radius_m: Option<f32>,
+    length_m: Option<[f32; 2]>,
+    scale: Option<[f32; 2]>,
+    lean: Option<f32>,
+    mesh: Option<String>,
+    picture: Option<String>,
+    normal_map: Option<String>,
+    roughness_map: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerToml {
+    name: String,
+    kind: String,
+    host: Option<String>,
+    when: String,
+    density: Option<f32>,
+    spacing_m: Option<f32>,
+    min_contact: Option<f32>,
+    clearance_m: Option<f32>,
+    seed: Option<u32>,
+}
+
 impl HangingRules {
-    /// Reads and parses `file` (following one `same_as` link inside `root`).
+    /// Reads and parses `file` (following up to four `same_as` links inside `root`).
     pub fn read(root: &Path, file: &Path) -> Result<HangingRules, String> {
         let mut current = file.to_path_buf();
         let mut hops = 0;
@@ -248,7 +354,7 @@ impl HangingRules {
                 current.display()
             ));
         }
-        let sample_density = parsed.sample_density.unwrap_or(12.0).clamp(1.0, 64.0);
+        let sample_density = parsed.sample_density.unwrap_or(10.0).clamp(1.0, 64.0);
         let hosts: Vec<HostSpec> = parsed
             .hosts
             .into_iter()
@@ -286,11 +392,89 @@ impl HangingRules {
             names.define(name);
             vars.push((name.to_string(), expr));
         }
+
+        let kinds: Vec<HangingKind> = parsed
+            .kinds
+            .into_iter()
+            .map(|k| {
+                let radius_m = k.radius_m.unwrap_or(0.012).clamp(0.002, 1.0);
+                let standoff_m = match (k.standoff_m, k.sink_m) {
+                    (Some(s), _) => s,
+                    (None, Some(sink)) => -sink.abs(),
+                    (None, None) => match k.shape {
+                        KindShape::Strand => radius_m + 0.01,
+                        KindShape::Mesh | KindShape::Card => 0.01,
+                    },
+                };
+                let length_m = k.length_m.unwrap_or([1.5, 4.5]);
+                let length_m = [length_m[0].max(0.1), length_m[1].max(length_m[0].max(0.1))];
+                let scale = k.scale.unwrap_or([0.85, 1.15]);
+                let scale = [scale[0].max(0.05), scale[1].max(scale[0].max(0.05))];
+                let lean = k
+                    .lean
+                    .unwrap_or(match k.shape {
+                        KindShape::Strand => -1.0,
+                        KindShape::Mesh | KindShape::Card => 0.0,
+                    })
+                    .clamp(-1.0, 1.0);
+                HangingKind {
+                    name: k.name,
+                    shape: k.shape,
+                    map: k.map.unwrap_or([0.2, 0.85, 0.3]),
+                    standoff_m,
+                    radius_m,
+                    length_m,
+                    scale,
+                    lean,
+                    mesh: k.mesh,
+                    picture: k.picture,
+                    normal_map: k.normal_map,
+                    roughness_map: k.roughness_map,
+                }
+            })
+            .collect();
+
+        let mut layers = Vec::with_capacity(parsed.layers.len());
+        for (idx, l) in parsed.layers.into_iter().enumerate() {
+            let kind = kinds
+                .iter()
+                .position(|k| k.name == l.kind)
+                .ok_or_else(|| format!("layer `{}`: unknown kind `{}`", l.name, l.kind))?;
+            let host = match &l.host {
+                Some(hname) => Some(
+                    hosts
+                        .iter()
+                        .position(|h| h.name == *hname)
+                        .ok_or_else(|| format!("layer `{}`: unknown host `{hname}`", l.name))?,
+                ),
+                None => None,
+            };
+            let when = Expr::parse(l.when.trim(), &names)
+                .map_err(|e| format!("layer `{}` `when`: {e}", l.name))?;
+            let default_clearance = match kinds[kind].shape {
+                KindShape::Strand => 2.3,
+                KindShape::Mesh | KindShape::Card => 0.0,
+            };
+            layers.push(HangingLayer {
+                name: l.name,
+                kind,
+                host,
+                when,
+                density: l.density.unwrap_or(1.0).clamp(0.0, 50.0),
+                spacing_m: l.spacing_m.unwrap_or(0.35).clamp(0.05, 20.0),
+                min_contact: l.min_contact.unwrap_or(0.45).clamp(0.0, 1.0),
+                clearance_m: l.clearance_m.unwrap_or(default_clearance).clamp(0.0, 10.0),
+                seed: l.seed.unwrap_or(idx as u32 + 1),
+            });
+        }
+
         Ok(HangingRules {
             file: current,
             sample_density,
             hosts,
             vars,
+            kinds,
+            layers,
             names,
             text,
         })
@@ -336,6 +520,14 @@ impl HangingRules {
         }
         *h.finalize().as_bytes()
     }
+
+    /// BLAKE3 hash of the rules file text and bake format version.
+    pub fn bake_rules_key(&self) -> Key {
+        let mut h = blake3::Hasher::new();
+        h.update(BAKE_FORMAT.as_bytes());
+        h.update(self.text.as_bytes());
+        *h.finalize().as_bytes()
+    }
 }
 
 fn put_str(h: &mut blake3::Hasher, s: &str) {
@@ -356,6 +548,36 @@ pub struct FieldKey {
     pub hosts: Key,
     /// Hash of all room meshes in game space.
     pub rooms: Key,
+}
+
+/// Inputs that determine whether a hanging bake (`HangingBake`) is still valid
+/// for an area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BakeKey {
+    pub wall_shapes: Key,
+    pub floor_shapes: Key,
+    pub rules: Key,
+    pub rooms: Key,
+}
+
+impl BakeKey {
+    /// The parts of `self` that differ from `other`, in plain words.
+    pub fn changes(&self, other: &BakeKey) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.wall_shapes != other.wall_shapes {
+            out.push("the wall shape bake");
+        }
+        if self.floor_shapes != other.floor_shapes {
+            out.push("the floor shape bake");
+        }
+        if self.rules != other.rules {
+            out.push("the hanging rules file");
+        }
+        if self.rooms != other.rooms {
+            out.push("the area's room meshes");
+        }
+        out
+    }
 }
 
 /// One sampled point on a host rock wall or tree trunk, with its 15 measures.
@@ -391,6 +613,63 @@ pub struct Field {
     pub samples: Vec<FieldSample>,
 }
 
+/// One placed hold on a shaped wall or tree trunk, produced by `kjk bake-hanging`.
+#[derive(Clone, Copy, Debug)]
+pub struct PlacedHold {
+    /// Exact foot point on the shaped host triangle (before `standoff_m`), game space.
+    pub position: [f32; 3],
+    /// Unit normal of the shaped host triangle, game space.
+    pub normal: [f32; 3],
+    /// Plant's chosen up axis (blended from `normal` toward `+Z` or `-Z` by `lean`).
+    pub up: [f32; 3],
+    /// Planned outward offset along `normal` (negative = sink into rock), in metres.
+    pub standoff_m: f32,
+    /// Instance scale (for meshes/cards) or width multiplier (for strands).
+    pub scale: f32,
+    /// Strand target length in metres (for strands).
+    pub length_m: f32,
+    /// Random turn about `up`, in radians.
+    pub yaw: f32,
+    /// Index into `HangingRules::kinds`.
+    pub kind: u16,
+    /// Index into `HangingRules::hosts`.
+    pub host: u16,
+    /// Room index in `HangingBake::rooms`.
+    pub room: u16,
+    /// Lightmap index in `HangingBake::lightmaps`, or `u16::MAX` if unlightmapped.
+    pub lightmap: u16,
+    /// Lightmap UV2 at the hold.
+    pub uv2: [f32; 2],
+    /// Sky visibility at the hold (`0..1`), used to shelter wind sway.
+    pub sky: f32,
+    /// Verified distance from `position` to the shaped host triangle, in metres.
+    pub surface_gap_m: f32,
+    /// Deterministic per-hold seed.
+    pub seed: u32,
+}
+
+/// Baked hanging plant holds (and later strands) for one area
+/// (`flora/<area>.hanging.bin`).
+#[derive(Clone, Debug)]
+pub struct HangingBake {
+    pub key: BakeKey,
+    pub took_ms: u64,
+    pub rooms: Vec<String>,
+    pub lightmaps: Vec<String>,
+    pub kind_names: Vec<String>,
+    pub holds: Vec<PlacedHold>,
+    /// Largest `surface_gap_m` across every placed hold, in metres.
+    pub max_gap_m: f32,
+}
+
+/// An area's validated hanging rules and bake, loaded with `LoadedScene`.
+#[derive(Clone)]
+pub struct LoadedHanging {
+    pub rules: HangingRules,
+    pub bake: HangingBake,
+    pub note: String,
+}
+
 impl Field {
     /// Encodes `self` into a compact deflate-compressed binary blob.
     pub fn encode(&self) -> Vec<u8> {
@@ -402,7 +681,7 @@ impl Field {
         out.extend_from_slice(&self.key.rooms);
         out.extend_from_slice(&self.took_ms.to_le_bytes());
 
-        let mut payload = Vec::with_capacity(self.samples.len() * 64);
+        let mut payload = Vec::with_capacity(self.samples.len() * 102);
         payload.extend_from_slice(&(self.rooms.len() as u32).to_le_bytes());
         for room in &self.rooms {
             write_bytes(&mut payload, room.as_bytes());
@@ -503,6 +782,149 @@ impl Field {
     }
 }
 
+impl HangingBake {
+    /// Encodes `self` into a deflate-compressed binary bake file.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = BAKE_MAGIC.to_vec();
+        write_bytes(&mut out, BAKE_FORMAT.as_bytes());
+        out.extend_from_slice(&self.key.wall_shapes);
+        out.extend_from_slice(&self.key.floor_shapes);
+        out.extend_from_slice(&self.key.rules);
+        out.extend_from_slice(&self.key.rooms);
+        out.extend_from_slice(&self.took_ms.to_le_bytes());
+        out.extend_from_slice(&self.max_gap_m.to_le_bytes());
+
+        let mut payload = Vec::with_capacity(self.holds.len() * 80 + 256);
+        payload.extend_from_slice(&(self.rooms.len() as u32).to_le_bytes());
+        for room in &self.rooms {
+            write_bytes(&mut payload, room.as_bytes());
+        }
+        payload.extend_from_slice(&(self.lightmaps.len() as u32).to_le_bytes());
+        for lm in &self.lightmaps {
+            write_bytes(&mut payload, lm.as_bytes());
+        }
+        payload.extend_from_slice(&(self.kind_names.len() as u32).to_le_bytes());
+        for name in &self.kind_names {
+            write_bytes(&mut payload, name.as_bytes());
+        }
+        payload.extend_from_slice(&(self.holds.len() as u32).to_le_bytes());
+        for h in &self.holds {
+            for v in h.position {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in h.normal {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in h.up {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            payload.extend_from_slice(&h.standoff_m.to_le_bytes());
+            payload.extend_from_slice(&h.scale.to_le_bytes());
+            payload.extend_from_slice(&h.length_m.to_le_bytes());
+            payload.extend_from_slice(&h.yaw.to_le_bytes());
+            payload.extend_from_slice(&h.kind.to_le_bytes());
+            payload.extend_from_slice(&h.host.to_le_bytes());
+            payload.extend_from_slice(&h.room.to_le_bytes());
+            payload.extend_from_slice(&h.lightmap.to_le_bytes());
+            for v in h.uv2 {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            payload.extend_from_slice(&h.sky.to_le_bytes());
+            payload.extend_from_slice(&h.surface_gap_m.to_le_bytes());
+            payload.extend_from_slice(&h.seed.to_le_bytes());
+        }
+        let compressed = miniz_oxide::deflate::compress_to_vec(&payload, 6);
+        write_bytes(&mut out, &compressed);
+        out
+    }
+
+    /// Decodes a hanging bake written by `HangingBake::encode`.
+    pub fn decode(bytes: &[u8]) -> Result<HangingBake, String> {
+        let body = bytes
+            .strip_prefix(BAKE_MAGIC)
+            .ok_or("not a hanging plants bake")?;
+        let mut r = Reader { bytes: body, at: 0 };
+        let format = String::from_utf8_lossy(r.bytes()?).into_owned();
+        if format != BAKE_FORMAT {
+            return Err(format!(
+                "made by another hanging bake format (`{format}`; expected `{BAKE_FORMAT}`)"
+            ));
+        }
+        let key = BakeKey {
+            wall_shapes: r.key()?,
+            floor_shapes: r.key()?,
+            rules: r.key()?,
+            rooms: r.key()?,
+        };
+        let took_ms = r.u64()?;
+        let max_gap_m = r.f32()?;
+        let compressed = r.bytes()?;
+        let raw = miniz_oxide::inflate::decompress_to_vec(compressed)
+            .map_err(|e| format!("hanging bake does not decompress: {e:?}"))?;
+        let mut p = Reader { bytes: &raw, at: 0 };
+        let room_count = p.u32()? as usize;
+        let mut rooms = Vec::with_capacity(room_count);
+        for _ in 0..room_count {
+            rooms.push(String::from_utf8_lossy(p.bytes()?).into_owned());
+        }
+        let lm_count = p.u32()? as usize;
+        let mut lightmaps = Vec::with_capacity(lm_count);
+        for _ in 0..lm_count {
+            lightmaps.push(String::from_utf8_lossy(p.bytes()?).into_owned());
+        }
+        let kind_count = p.u32()? as usize;
+        let mut kind_names = Vec::with_capacity(kind_count);
+        for _ in 0..kind_count {
+            kind_names.push(String::from_utf8_lossy(p.bytes()?).into_owned());
+        }
+        let hold_count = p.u32()? as usize;
+        let mut holds = Vec::with_capacity(hold_count);
+        for _ in 0..hold_count {
+            let position = [p.f32()?, p.f32()?, p.f32()?];
+            let normal = [p.f32()?, p.f32()?, p.f32()?];
+            let up = [p.f32()?, p.f32()?, p.f32()?];
+            let standoff_m = p.f32()?;
+            let scale = p.f32()?;
+            let length_m = p.f32()?;
+            let yaw = p.f32()?;
+            let kind = p.u16()?;
+            let host = p.u16()?;
+            let room = p.u16()?;
+            let lightmap = p.u16()?;
+            let uv2 = [p.f32()?, p.f32()?];
+            let sky = p.f32()?;
+            let surface_gap_m = p.f32()?;
+            let seed = p.u32()?;
+            holds.push(PlacedHold {
+                position,
+                normal,
+                up,
+                standoff_m,
+                scale,
+                length_m,
+                yaw,
+                kind,
+                host,
+                room,
+                lightmap,
+                uv2,
+                sky,
+                surface_gap_m,
+                seed,
+            });
+        }
+        Ok(HangingBake {
+            key,
+            took_ms,
+            rooms,
+            lightmaps,
+            kind_names,
+            holds,
+            max_gap_m,
+        })
+    }
+}
+
 fn write_bytes(w: &mut Vec<u8>, data: &[u8]) {
     w.extend_from_slice(&(data.len() as u32).to_le_bytes());
     w.extend_from_slice(data);
@@ -519,7 +941,7 @@ impl<'a> Reader<'a> {
             .at
             .checked_add(n)
             .filter(|&end| end <= self.bytes.len())
-            .ok_or("field cache is cut short")?;
+            .ok_or("hanging binary is cut short")?;
         let slice = &self.bytes[self.at..end];
         self.at = end;
         Ok(slice)
@@ -595,8 +1017,46 @@ mod tests {
         assert_eq!(decoded.rooms, field.rooms);
         assert_eq!(decoded.lightmaps, field.lightmaps);
         assert_eq!(decoded.samples.len(), 1);
-        let s = &decoded.samples[0];
-        assert_eq!(s.position, field.samples[0].position);
-        assert_eq!(s.measures, field.samples[0].measures);
+        assert_eq!(decoded.samples[0].position, field.samples[0].position);
+        assert_eq!(decoded.samples[0].measures, field.samples[0].measures);
+    }
+
+    #[test]
+    fn bake_round_trips_losslessly() {
+        let bake = HangingBake {
+            key: BakeKey {
+                wall_shapes: [1; 32],
+                floor_shapes: [2; 32],
+                rules: [3; 32],
+                rooms: [4; 32],
+            },
+            took_ms: 85,
+            rooms: vec!["402dxny".into()],
+            lightmaps: vec!["402dxny_lm0".into()],
+            kind_names: vec!["curtain-vine".into()],
+            holds: vec![PlacedHold {
+                position: [1.0, 2.0, 3.0],
+                normal: [0.0, 1.0, 0.0],
+                up: [0.0, 0.0, -1.0],
+                standoff_m: 0.022,
+                scale: 1.0,
+                length_m: 3.5,
+                yaw: 1.25,
+                kind: 0,
+                host: 0,
+                room: 0,
+                lightmap: 0,
+                uv2: [0.4, 0.6],
+                sky: 0.35,
+                surface_gap_m: 0.0002,
+                seed: 42,
+            }],
+            max_gap_m: 0.0002,
+        };
+        let decoded = HangingBake::decode(&bake.encode()).expect("bake decodes");
+        assert_eq!(decoded.key, bake.key);
+        assert_eq!(decoded.holds.len(), 1);
+        assert_eq!(decoded.holds[0].position, bake.holds[0].position);
+        assert_eq!(decoded.max_gap_m, bake.max_gap_m);
     }
 }

@@ -363,6 +363,10 @@ pub struct LoadedScene {
     /// The floors' shapes and the water their basins hold (`floor_bake`),
     /// when the ground file has a `[shape]` table.
     pub floor_shapes: Option<Arc<crate::floor_bake::FloorShapes>>,
+    /// The area's validated hanging plants rules and bake (`hanging`), when
+    /// a mod of the profile supplies `flora/<area>.hanging.toml` and a
+    /// matching `flora/<area>.hanging.bin`.
+    pub hanging: Option<Arc<crate::hanging::LoadedHanging>>,
     /// The area's look file (`look_file::Look`), when a mod of the profile
     /// has one (`area_data`).
     pub look: Option<Arc<crate::look_file::Look>>,
@@ -5088,6 +5092,19 @@ pub fn module_scene_with(
         Some(Arc::new(shapes))
     });
     laps.lap("floor shapes");
+    let hanging = area_data.hanging_rules().and_then(|rules| {
+        crate::hanging_bake::load_bake(
+            &rules,
+            area_data.hanging_bake_file(),
+            &rooms,
+            &models,
+            &area_data,
+            walls.as_deref().and_then(|w| w.shapes.as_deref()),
+            floor_shapes.as_deref(),
+        )
+        .map(Arc::new)
+    });
+    laps.lap("hanging");
     let stored = Stored {
         resolver,
         lightmaps: &stored_lightmaps,
@@ -5144,6 +5161,7 @@ pub fn module_scene_with(
         ground,
         walls,
         floor_shapes,
+        hanging,
         look: area_data.look(),
         builds: Default::default(),
         default_envmap: creatures.default_envmap,
