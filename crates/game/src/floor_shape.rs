@@ -397,16 +397,16 @@ impl FloorField {
     }
 
     fn track(&self, p: Vec2) -> f32 {
-        let t = self.grid.sample(&self.grid.track, p).unwrap_or(f32::INFINITY);
-        self.open(t)
+        self.grid.sample(&self.grid.track, p).map_or(f32::INFINITY, |t| self.open(t))
     }
 
-    /// With `open_floor`, walkable floor beyond the reach counts as lying
-    /// a metre inside it, so it takes the open floor's basins. Ground that
-    /// no walkable face covers stays out.
+    /// With `open_floor`, walkable floor beyond the reach, or with no track
+    /// measure at all, counts as lying a metre inside the reach, so it takes
+    /// the open floor's basins. `t` must be a walkable cell's measure:
+    /// ground that no walkable face covers stays out.
     fn open(&self, t: f32) -> f32 {
         let s = &self.shape;
-        if s.open_floor > 0.5 && t.is_finite() { t.min(s.reach - 1.0) } else { t }
+        if s.open_floor > 0.5 { t.min(s.reach - 1.0) } else { t }
     }
 
     /// How far over the walkmesh the floor stands at `p` (game space,
