@@ -73,11 +73,14 @@ struct SsrParams {
     /// the probes' pictures hold (`AreaSurroundings::probe_exposure`). zw:
     /// unused.
     area: Vec4,
+    /// xyz: the sky the area's bake lit it with, w: its horizon gain
+    /// (`AreaSurroundings::sky`), or zero.
+    sky: Vec4,
 }
 
 /// The size of `SsrParams` in the uniform buffer. Its fields are whole
 /// 16-byte vectors, so it has no padding, and `pass` writes them in order.
-const PARAMS_BYTES: usize = 96;
+const PARAMS_BYTES: usize = 112;
 const _: () = assert!(std::mem::size_of::<SsrParams>() == PARAMS_BYTES);
 
 fn debug_mode() -> u32 {
@@ -753,6 +756,7 @@ fn pass(
             0.0,
             0.0,
         ),
+        sky: surroundings.as_deref().map_or(Vec4::ZERO, |area| area.sky),
     };
     let mut param_bytes = [0u8; PARAMS_BYTES];
     for (idx, word) in (params.bounds.to_array())
@@ -762,6 +766,7 @@ fn pass(
         .chain(params.surroundings.to_array().map(f32::to_bits))
         .chain(params.surroundings_sphere.to_array().map(f32::to_bits))
         .chain(params.area.to_array().map(f32::to_bits))
+        .chain(params.sky.to_array().map(f32::to_bits))
         .enumerate()
     {
         param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());

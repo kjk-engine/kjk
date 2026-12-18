@@ -40,6 +40,19 @@ struct SsrParams {
     // `water_fresnel`). y: how many times their light the probes' pictures
     // hold (`exposure`). zw: unused.
     area: vec4<f32>,
+    // xyz: the sky the area's bake lit it with, the light a level surface
+    // under the whole sky takes; w: its brightness at the horizon over
+    // straight up (the look file's `sky_light` and `sky_horizon`). Zero
+    // without one.
+    sky: vec4<f32>,
+}
+
+// The light of the bake's sky the way `toward` looks, as the bake has it:
+// `h + (1 - h) z` over its mean on a level surface, `h + (1 - h) 2/3`.
+fn bake_sky(toward: vec3<f32>) -> vec3<f32> {
+    let h = ssr.sky.w;
+    let shine = (h + (1.0 - h) * clamp(toward.y, 0.0, 1.0)) / (h + (1.0 - h) * 2.0 / 3.0);
+    return ssr.sky.rgb * shine;
 }
 
 // How much a surface reflects seen from straight above. By default a
@@ -416,9 +429,21 @@ fn rt_reflection_fallback(
     let hit = rayQueryGetCommittedIntersection(&q);
 
     // A ray that hits nothing within 36 m fades out entirely by its
-    // distance, so it counts as a miss.
+    // distance, so it counts as a miss. Where the look file gives the sky
+    // the bake lit the area with, the ray goes on to 600 m, past the room
+    // that draws the sky, and one that meets nothing there sees that sky.
+    var sky_seen = false;
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
-        return RtReflection(false, vec4<f32>(0.0));
+        if ssr.sky.w <= 0.0 {
+            return RtReflection(false, vec4<f32>(0.0));
+        }
+        var far: ray_query;
+        rayQueryInitialize(&far, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_WALLS, 36.0, 600.0, origin, refl_dir));
+        _ = rayQueryProceed(&far);
+        if rayQueryGetCommittedIntersection(&far).kind != RAY_QUERY_INTERSECTION_NONE {
+            return RtReflection(false, vec4<f32>(0.0));
+        }
+        sky_seen = true;
     }
     var hit_col = vec3<f32>(0.0);
     var hit_t = 36.0;
@@ -427,10 +452,15 @@ fn rt_reflection_fallback(
     // baked light, as the main pass draws it, and no longer the light
     // probes' guess with no colour.
     var lit = vec4<f32>(0.0);
-    if ssr.surroundings.z > 0.0 {
+    if sky_seen {
+        lit = vec4<f32>(min(bake_sky(refl_dir), vec3<f32>(4.0)), 1.0);
+    } else if ssr.surroundings.z > 0.0 {
         lit = lit_room_hit(hit.instance_custom_data, hit.geometry_index, hit.primitive_index, hit.barycentrics);
     }
-    if lit.w > 0.5 {
+    if sky_seen {
+        hit_t = 0.0;
+        hit_col = lit.rgb;
+    } else if lit.w > 0.5 {
         hit_t = hit.t;
         hit_col = min(lit.rgb * ssr.surroundings.z, vec3<f32>(4.0));
     } else {

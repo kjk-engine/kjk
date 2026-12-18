@@ -106,6 +106,10 @@ pub struct Surroundings {
     /// when unset). Probes shot without tone mapping and at half the
     /// exposure, so that light up to 2 fits their pictures, take 2.
     pub probe_exposure: f32,
+    /// The sky its bake lit the area with, from the look file
+    /// (`look_file::AreaLook::sky_light` in xyz, `sky_horizon` in w), or
+    /// zero. A traced reflection that meets nothing then shows that sky.
+    pub sky: Vec4,
 }
 
 /// The pictures of an area's surroundings shot at several places, each read
@@ -140,6 +144,8 @@ pub struct AreaSurroundings {
     pub water_fresnel: f32,
     /// `Surroundings::probe_exposure`.
     pub probe_exposure: f32,
+    /// `Surroundings::sky`.
+    pub sky: Vec4,
 }
 
 pub struct SurroundingsPlugin;
@@ -191,6 +197,7 @@ fn show_on_scene(
             occlusion: surroundings.occlusion,
             water_fresnel: surroundings.water_fresnel,
             probe_exposure: surroundings.probe_exposure,
+            sky: surroundings.sky,
         },
         None => AreaSurroundings::default(),
     };
@@ -224,6 +231,22 @@ pub fn read(
 /// The area's surroundings from its one picture `file` and its probe file
 /// `probes` (`env/<module>.toml`), which the area's remaster data found,
 /// tuned by the look file `look`. None when neither gives a picture.
+/// The sky the look file `look` gives (`sky_light` and `sky_horizon`):
+/// its light in xyz and its horizon gain in w, or zero without one.
+fn sky_of(look: Option<&toml_edit::Table>) -> Vec4 {
+    let Some(table) = look else {
+        return Vec4::ZERO;
+    };
+    let Some(light) = crate::look_file::vec3(table, "sky_light") else {
+        return Vec4::ZERO;
+    };
+    let horizon = table
+        .get("sky_horizon")
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+        .unwrap_or(1.0) as f32;
+    Vec3::from_array(light).max(Vec3::ZERO).extend(horizon.clamp(0.05, 16.0))
+}
+
 pub fn read_area(
     file: Option<&crate::level_data::ModFileRef>,
     probes: Option<&crate::level_data::ModFileRef>,
@@ -242,6 +265,7 @@ pub fn read_area(
             occlusion: keys.occlusion,
             water_fresnel: keys.water_fresnel,
             probe_exposure: keys.exposure,
+            sky: sky_of(look),
             ..one
         }),
         (None, probes) => Some(Surroundings {
@@ -253,6 +277,7 @@ pub fn read_area(
             occlusion: keys.occlusion,
             water_fresnel: keys.water_fresnel,
             probe_exposure: keys.exposure,
+            sky: sky_of(look),
         }),
     }
 }
@@ -609,6 +634,7 @@ fn decode(
         occlusion: 0.0,
         water_fresnel: 0.0,
         probe_exposure: 1.0,
+        sky: sky_of(look),
     })
 }
 
