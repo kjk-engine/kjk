@@ -1573,6 +1573,10 @@ impl Stack {
     /// neither opens nor is swapped to here, whichever screen's button,
     /// tab or key asked for it. The refusal goes to `frame.refusals`. A
     /// screen the game itself opens (`Stack::open`) is not checked.
+    ///
+    /// `step` is the only caller in play. The method is public so that the
+    /// probes (`kjk sim probes`, group "in-game screens") can run a screen's
+    /// intents through the same code without a window or a frame.
     pub fn follow(&mut self, intents: Vec<Intent>, vm: &ViewModel, frame: &mut Frame) {
         for intent in intents {
             match intent {

@@ -752,8 +752,11 @@ Running and checking:
     repeats of Escape. That filter covers kjk's screens and the summary
     box. The console and photo mode read the keyboard themselves and do
     not go through it. Escape during a conversation sends the message
-    too, so the game decides what Escape does there. The HUD's options
-    button stays shown, because its click asks for the game's menu.
+    too, so the game decides what Escape does there. A press of Escape or
+    Start sends the message only when no screen is open. It sends nothing
+    in photo mode, while the console is open, or during a movie or the
+    startup splash. The HUD's options button stays shown, because its
+    click asks for the game's menu.
   - kjk also sends `MenuKeyPressed` while the game's own menu is open,
     because kjk cannot see that menu. Escape and the HUD's options button
     send it the same way as before. A game should treat the message as a
@@ -777,9 +780,12 @@ Running and checking:
   - On the HUD, a menu button for a screen left out is hidden. The
     minimap and the leader's portrait stay shown, because they show the
     area and the leader. When their screen is left out, they do not light
-    up under the pointer, make no sound, and open nothing. Any HUD button
-    that a view mod makes with `@hud:open:<screen>` follows the setting
-    too. The decision for each HUD click is one function,
+    up under the pointer, make no sound, and open nothing. A button that a
+    view mod makes with `@hud:open:<screen>` is different. It stays drawn
+    and still lights up under the pointer, because kjk does not know which
+    of a view mod's controls open a screen. Only its click follows the
+    setting, and a click on it for a screen left out opens nothing and
+    makes no sound. The decision for each HUD click is one function,
     `ui_view::hud_click`, which says whether the click opens a screen,
     asks for the game's menu, or does nothing.
   - A screen's key still closes the screen when the screen is open.
@@ -796,7 +802,9 @@ Running and checking:
   - The Escape that skips a movie sends nothing, with or without the
     resource. This also changes kjk's own game. Before, the Escape that
     skipped a movie also reached play and opened kjk's menu behind the
-    movie. Now it only skips the movie.
+    movie. Now it only skips the movie. While a movie or the startup
+    splash plays, Back is removed for every screen, not only for play, so
+    a screen that is open at that moment does not get Back either.
   - The probes are `kjk sim probes`, group "in-game screens".
 - Breaks and ready checks (`game::party_calls`, `PARTY.md`): Z calls
   or ends a break (during another's, it asks and is told it is not its

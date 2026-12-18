@@ -2144,13 +2144,16 @@ pub fn opens_shut(tag: &str, vm: &ViewModel) -> bool {
 
 /// Which top-right quick-menu button (`MENU_BUTTONS`) `point` lies on,
 /// returning the screen name from [`crate::screens::tabs::TABS`]. Returns
-/// `None` when "Hide Quick Menu Buttons" is enabled.
+/// `None` when "Hide Quick Menu Buttons" is enabled. A button for a screen
+/// that a game built on kjk leaves out is hidden (`state`), so it is not
+/// found here either (`opens_shut`).
 pub fn menu_button_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<&'static str> {
     if crate::feedback::on(&vm.settings, crate::feedback::HIDE_MENU_BUTTONS) {
         return None;
     }
     crate::screens::tabs::TABS
         .iter()
+        .filter(|&&(tag, _, _)| !opens_shut(tag, vm))
         .find_map(|&(tag, _, screen)| {
             gui.find(tag)
                 .is_some_and(|control| within(rect_of(control), point))

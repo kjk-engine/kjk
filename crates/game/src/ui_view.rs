@@ -344,11 +344,15 @@ type InGame<'w> = (
 ///
 /// A screen left out does not open from its key or from the HUD. The
 /// HUD's minimap, its menu buttons and the leader's portrait follow the
-/// setting, and so does any HUD button that a view mod makes with
-/// `@hud:open:<screen>` for one of these screens. The HUD hides its menu
-/// buttons for the screens left out. The minimap and the leader's portrait
-/// stay shown, but they no longer light up or make a sound when the
-/// pointer is over them.
+/// setting. The HUD hides its menu buttons for the screens left out. The
+/// minimap and the leader's portrait stay shown, but they no longer light
+/// up or make a sound when the pointer is over them.
+///
+/// A button that a view mod makes with `@hud:open:<screen>` is different.
+/// It stays drawn and still lights up under the pointer, because kjk does
+/// not know which of a view mod's controls open a screen. Only its click
+/// follows the setting. A click on it for a screen left out opens nothing
+/// and makes no sound.
 ///
 /// A screen left out also does not open from another of kjk's screens.
 /// The stack refuses every open and every swap to it that a screen asks
@@ -379,7 +383,9 @@ pub struct InGameScreens {
     /// Instead, each press of Escape or Start and each click on the HUD's
     /// options button sends `MenuKeyPressed` once. Escape during a
     /// conversation sends the message too, so the game decides what Escape
-    /// does there. The Escape that skips a movie sends nothing.
+    /// does there. A press sends the message only when no screen is open.
+    /// It sends nothing in photo mode, while the console is open, or during
+    /// a movie or the startup splash.
     pub menu: bool,
     /// The screens that may open. A screen not in this set opens neither
     /// from its key nor from the HUD, and has no tab on the bar.
@@ -525,7 +531,9 @@ fn hud_click(screens: Option<&InGameScreens>, click: &ui::hud_layer::Click) -> H
 /// open, or clicked the HUD's options button, while `InGameScreens::menu`
 /// keeps kjk's menu from opening. A game built on kjk that draws its own
 /// menu opens it on this message. It is sent once per press or click, and
-/// also for a press during a conversation.
+/// also for a press during a conversation. A press of Escape or Start sends
+/// it only when no screen is open. It sends nothing in photo mode, while the
+/// console is open, or during a movie or the startup splash.
 ///
 /// kjk cannot tell whether the game's own menu is open, so it also sends
 /// the message for a press while that menu is open. The game should treat
@@ -1612,9 +1620,11 @@ fn step(
     }
     // The Escape that skips a movie is the movie's (`movie_view`, which
     // runs after this). It neither opens kjk's menu nor asks for the
-    // game's. This holds with or without `InGameScreens`, so in kjk's own
-    // game too the Escape that skips a movie no longer opens the menu
-    // behind it.
+    // game's. Back is removed for every screen while a movie or the startup
+    // splash plays, not only for play, so a screen that is open at that
+    // moment does not get Back either. This holds with or without
+    // `InGameScreens`, so in kjk's own game too the Escape that skips a
+    // movie no longer opens the menu behind it.
     if movie {
         input.keys.retain(|key| *key != ui::input::Key::Back);
     }
@@ -3708,7 +3718,9 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
             map_expected[0] = HudClick::Silent;
             map_expected[1] = HudClick::Silent;
             let mut menu_expected = opens.clone();
-            *menu_expected.last_mut().unwrap_or(&mut HudClick::Other) = HudClick::AskMenu;
+            if let Some(last) = menu_expected.last_mut() {
+                *last = HudClick::AskMenu;
+            }
             // A screen with no key opens. A click that opens no screen is
             // left to `step`.
             let store = hud_click(
@@ -3731,11 +3743,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
         }),
         ("the HUD hides its buttons for the screens left out", {
             use ui::screens::hud;
-            let control = |tag: &str| fmt_odyssey::gui::Control {
-                tag: tag.to_string(),
-                ..fmt_odyssey::gui::Control::default()
-            };
-            let hidden = |vm: &ViewModel, tag: &str| hud::state(&control(tag), vm).hidden;
+            let hidden = |vm: &ViewModel, tag: &str| hud::state(&button(tag), vm).hidden;
             let tags = ["BTN_MAP", "BTN_JOU", "BTN_OPT"];
             let shown = |vm: &ViewModel| tags.map(|tag| hidden(vm, tag));
             let all = shown(&vm_of(None));
@@ -3753,14 +3761,48 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                 ..InGameScreens::default()
             }));
             let portrait = hud::opens_shut("BTN_CHAR1", &character_out);
+            // A click on the place of a button hidden for a screen left out
+            // finds no button, so it is not eaten as a click on the HUD
+            // (`menu_button_at`). The options button is still found with
+            // kjk's menu left out, because its click asks for the game's
+            // menu. Three buttons sit side by side, 10 pixels wide each.
+            let gui = fmt_odyssey::gui::Gui {
+                tag: "top".to_string(),
+                extent: fmt_odyssey::gui::Rect::default(),
+                border: None,
+                color: None,
+                alpha: None,
+                controls: ["BTN_MAP", "BTN_JOU", "BTN_OPT"]
+                    .iter()
+                    .enumerate()
+                    .map(|(n, tag)| fmt_odyssey::gui::Control {
+                        extent: fmt_odyssey::gui::Rect {
+                            left: n as i32 * 10,
+                            top: 0,
+                            width: 10,
+                            height: 10,
+                        },
+                        ..button(tag)
+                    })
+                    .collect(),
+                unread: Vec::new(),
+            };
+            let found = |vm: &ViewModel| {
+                [[5.0, 5.0], [15.0, 5.0], [25.0, 5.0]]
+                    .map(|point| hud::menu_button_at(&gui, vm, point))
+            };
+            let found_all = found(&vm_of(None));
+            let found_left_out = found(&map_menu);
             sim::probe::check(
                 all == [false, false, false]
                     && left_out == [true, false, false]
                     && quiet == [true, false, false]
                     && !portrait
-                    && hud::opens_shut("BTN_CHAR1", &vm_of(Some(&InGameScreens::none()))),
+                    && hud::opens_shut("BTN_CHAR1", &vm_of(Some(&InGameScreens::none())))
+                    && found_all == [Some("map"), Some("journal"), Some("options_in_game")]
+                    && found_left_out == [None, Some("journal"), Some("options_in_game")],
                 format!(
-                    "hidden by default {all:?}, with the map and menu left out {left_out:?}, quiet {quiet:?}, the portrait with only the character allowed {portrait}"
+                    "hidden by default {all:?}, with the map and menu left out {left_out:?}, quiet {quiet:?}, the portrait with only the character allowed {portrait}, buttons found by default {found_all:?}, with the map and menu left out {found_left_out:?}"
                 ),
             )
         }),
