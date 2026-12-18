@@ -48,6 +48,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
+@if(GROUND_LAYERS && ROCK_WALL && BARK) import kjk::odyssey_rock_wall::{bark_frame, bark_shadow};
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
 import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr};
@@ -568,8 +569,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // ground shader as the floor.
 @if(ROCK_WALL) {
         var contact = 1.0;
-@if(VERTEX_TANGENTS) {
+@if(VERTEX_TANGENTS && !BARK) {
         contact = in.world_tangent.w;
+}
+@if(VERTEX_TANGENTS && BARK) {
+        // A tree's tangent carries its bark's scale and its height over the
+        // tree's foot (`surface_bark`).
+        contact = bark_frame(in.world_tangent, uv);
 }
 @if(OWN_SURFACE) {
         // A stone, slab or root of the ground's pieces (`ground_stones`):
@@ -2244,6 +2250,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if wall_foot_share > 0.001 {
             contact_vis = contact_vis * mix(1.0, ground_shadow(normalize(ground_light)), wall_foot_share);
         }
+@if(BARK) {
+        // A trunk's ridges shade its furrows from the same light.
+        contact_vis = contact_vis * mix(bark_shadow(normalize(ground_light)), 1.0, wall_foot_share);
+}
 } @else {
         contact_vis = contact_vis * ground_shadow(normalize(ground_light));
 }

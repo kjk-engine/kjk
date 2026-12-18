@@ -25,6 +25,7 @@ compile_error!(
 pub mod anim_audit;
 // The commands that take the most flags, each with its own: a new flag
 // touches its command's file alone.
+mod bark_trunks_cli;
 mod cli_host;
 mod cli_join;
 pub mod cli_mod;
@@ -665,6 +666,17 @@ enum Command {
     /// the rock. Give the mods with `--profile`. Opens no window.
     WallRoom {
         /// Module, e.g. 402dxn
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+    },
+    /// Measure the tree meshes an area's bark takes (`surface_bark`): their
+    /// corners, triangles, lightmaps, height, the metres one unit of their
+    /// texture coordinates covers, and their hard edges. Give the mods with
+    /// `--profile`. Opens no window.
+    BarkTrunks {
+        /// Module, e.g. 401dxn
         module: String,
         /// k1 or tsl
         #[arg(long, default_value = "tsl")]
@@ -2079,6 +2091,13 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 Err(code) => return code,
             };
             wall_room_cli::run(&discover(), (&game, &module), profile.as_deref())
+        }
+        Some(Command::BarkTrunks { module, game }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            bark_trunks_cli::run(&discover(), (&game, &module), profile.as_deref())
         }
         Some(Command::ExportModel {
             models,

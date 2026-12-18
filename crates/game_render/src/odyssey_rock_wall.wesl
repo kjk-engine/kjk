@@ -40,9 +40,13 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     let along = dpdy(flat_game) * sharp;
     let s = select(vec3<f32>(-1.0), vec3<f32>(1.0), face >= vec3<f32>(0.0));
     let slope = pow(abs(face), vec3<f32>(wall.wall.y));
-@if(OWN_SURFACE) {
+@if(BARK) {
+    let rock = bark_layer(world, face, eye, sharp);
+}
+@if(!BARK && OWN_SURFACE) {
     let rock = wall_own;
-} @else {
+}
+@if(!BARK && !OWN_SURFACE) {
     let rock = wall_layer(world, dx, dy, s, slope, 0, wall.tiles.x, wall.wall_macro.w, wall.wall.w, 7.0);
 }
     var out = GroundPixel(rock.colour, vec2<f32>(0.0), rock.roughness, rock.occlusion);
@@ -121,7 +125,14 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     // across, filling the rock's hollows before it covers its bumps.
     var normal = shaded;
     if wall.wall_wet.z > 0.0 {
+@if(BARK) {
+        // On a trunk, moss grows thick at the foot and thins out up to
+        // `shade[0].z` metres over it, and grows on the faces that look up.
+        let low = 1.0 - smoothstep(0.15 * wall.shade[0].z, wall.shade[0].z, bark_rise);
+        let up = 0.3 * smoothstep(0.0, 0.6, shaded.y) + 0.7 * low;
+} @else {
         let up = smoothstep(0.25, 0.6, shaded.y) * smoothstep(-0.25, 0.2, face.y) * mix(1.0, 0.4, height);
+}
         let clumps = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.8 + vec2<f32>(world.y * 0.7, 3.1)));
         let moss = wall_layer(world, dx, dy, s, slope, i32(wall.wall_wet.w), wall.tiles.z, 1.0, 1.0, 5.0);
         let want = wall.wall_wet.z * (up * clumps + 0.2 * dirt) * (1.0 - foot);
@@ -306,5 +317,204 @@ fn wall_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: i32, hex: f32,
 fn wall_tangent_normal(pbr: vec4<f32>) -> vec3<f32> {
     let xy = pbr.rg * 2.0 - 1.0;
     return vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+}
+@if(BARK) {
+// A tree's bark at the pixel (`surface_bark`): KOTOR's texture coordinates,
+// how many repeats of the bark one unit of them covers, and how many metres
+// the pixel stands over the tree's foot.
+var<private> bark_uv: vec2<f32> = vec2<f32>(0.0);
+var<private> bark_scale: f32 = 1.0;
+var<private> bark_rise: f32 = 8.0;
+// Where the parallax march stopped (`bark_layer`): its uv, how deep under
+// the surface as a share of `shade[0].x`, and how much of the march counts
+// (0 far away or seen edge on). Then the frame it marched in, and the uv's
+// gradients, for the shadow toward the light (`bark_shadow`).
+var<private> bark_hit: vec4<f32> = vec4<f32>(0.0);
+var<private> bark_t: vec3<f32> = vec3<f32>(1.0, 0.0, 0.0);
+var<private> bark_b: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
+var<private> bark_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
+var<private> bark_ddx: vec2<f32> = vec2<f32>(0.0);
+var<private> bark_ddy: vec2<f32> = vec2<f32>(0.0);
+// `surface_bark::BARK_RISE_M`, `RISE_FROM`, `RISE_SHARE` and `SCALE_STEPS`.
+const BARK_RISE_M: f32 = 8.0;
+const BARK_RISE_FROM: f32 = 0.001;
+const BARK_RISE_SHARE: f32 = 0.997;
+const BARK_SCALE_STEPS: f32 = 64.0;
+// The parallax march's steps seen straight on and edge on.
+const BARK_STEPS_FACING: f32 = 10.0;
+const BARK_STEPS_GRAZING: f32 = 28.0;
+const BARK_SHADOW_STEPS: f32 = 10.0;
+
+// Reads the tree's bark frame from a corner's tangent and texture
+// coordinates (`surface_bark::shaped`), and gives the pixel's `contact` for
+// the soil at the foot.
+fn bark_frame(tangent: vec4<f32>, uv: vec2<f32>) -> f32 {
+    let w = abs(tangent.w);
+    bark_uv = uv;
+    bark_scale = max(floor(w), 1.0) / BARK_SCALE_STEPS;
+    bark_rise = clamp((fract(w) - BARK_RISE_FROM) / BARK_RISE_SHARE, 0.0, 1.0) * BARK_RISE_M;
+    return clamp(bark_rise / (2.0 * max(wall.shade[0].w, 0.02)), 0.0, 1.0);
+}
+
+// The hexagons of the bark's picture at `uv`, `hex` repeats across. They do
+// not turn, so the grain keeps its direction.
+struct BarkCells {
+    st0: vec2<f32>,
+    st1: vec2<f32>,
+    st2: vec2<f32>,
+    bary: vec3<f32>,
+}
+fn bark_cells(uv: vec2<f32>, hex: f32) -> BarkCells {
+    let g = uv / max(hex, 0.05);
+    let skewed = vec2<f32>(g.x, -0.57735027 * g.x + 1.15470054 * g.y);
+    let base = floor(skewed);
+    var f = vec3<f32>(fract(skewed), 0.0);
+    f.z = 1.0 - f.x - f.y;
+    let s = step(0.0, -f.z);
+    let s2 = 2.0 * s - 1.0;
+    let bary = vec3<f32>(-f.z * s2, s - f.y * s2, s - f.x * s2);
+    let verts = array<vec2<f32>, 3>(base + vec2<f32>(s, s), base + vec2<f32>(s, 1.0 - s), base + vec2<f32>(1.0 - s, s));
+    var st: array<vec2<f32>, 3>;
+    for (var i = 0; i < 3; i++) {
+        let v = verts[i];
+        let shift = fract(sin(vec2<f32>(dot(v, vec2<f32>(127.1, 311.7)), dot(v, vec2<f32>(269.5, 183.3)))) * 43758.5453);
+        st[i] = uv + shift;
+    }
+    return BarkCells(st[0], st[1], st[2], bary);
+}
+
+// The hexagons' weights, the higher bark winning where they meet.
+fn bark_weights(bary: vec3<f32>, heights: vec3<f32>) -> vec3<f32> {
+    var w = bary * mix(vec3<f32>(1.0), heights, 0.9);
+    w = pow(max(w, vec3<f32>(0.0)), vec3<f32>(7.0));
+    return w / max(w.x + w.y + w.z, 1.0e-6);
+}
+
+// The bark's height at `uv`, from 0 in its deepest furrow to 1 on its ridges.
+fn bark_height(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
+    if wall.wall.w < 0.0 {
+        return textureSampleGrad(wall_surfaces, ground_surface_sampler, uv, 0, ddx, ddy).a;
+    }
+    let c = bark_cells(uv, wall.wall_macro.w);
+    let h = vec3<f32>(
+        textureSampleGrad(wall_surfaces, ground_surface_sampler, c.st0, 0, ddx, ddy).a,
+        textureSampleGrad(wall_surfaces, ground_surface_sampler, c.st1, 0, ddx, ddy).a,
+        textureSampleGrad(wall_surfaces, ground_surface_sampler, c.st2, 0, ddx, ddy).a);
+    return dot(bark_weights(c.bary, h), h);
+}
+
+// The bark's colour and data at `uv`.
+fn bark_texel(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> WallTexel {
+    if wall.wall.w < 0.0 {
+        return WallTexel(
+            textureSampleGrad(wall_surfaces, ground_surface_sampler, uv, 0, ddx, ddy),
+            textureSampleGrad(wall_surfaces_pbr, ground_surface_sampler, uv, 0, ddx, ddy));
+    }
+    let c = bark_cells(uv, wall.wall_macro.w);
+    let c0 = textureSampleGrad(wall_surfaces, ground_surface_sampler, c.st0, 0, ddx, ddy);
+    let c1 = textureSampleGrad(wall_surfaces, ground_surface_sampler, c.st1, 0, ddx, ddy);
+    let c2 = textureSampleGrad(wall_surfaces, ground_surface_sampler, c.st2, 0, ddx, ddy);
+    let w = bark_weights(c.bary, vec3<f32>(c0.a, c1.a, c2.a));
+    let p0 = textureSampleGrad(wall_surfaces_pbr, ground_surface_sampler, c.st0, 0, ddx, ddy);
+    let p1 = textureSampleGrad(wall_surfaces_pbr, ground_surface_sampler, c.st1, 0, ddx, ddy);
+    let p2 = textureSampleGrad(wall_surfaces_pbr, ground_surface_sampler, c.st2, 0, ddx, ddy);
+    return WallTexel(c0 * w.x + c1 * w.y + c2 * w.z, p0 * w.x + p1 * w.y + p2 * w.z);
+}
+
+// The bark's picture read along the tree's texture coordinates, with the
+// view's march through its height map (parallax occlusion mapping,
+// Tatarchuk 2006) so its furrows sink into the trunk, refined with one
+// secant step. `face` is the tree's smoothed normal. The tangent frame comes
+// from the coordinates' change across the pixel (Schüler 2013).
+fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> WallLayer {
+    let tile = wall.tiles.x;
+    let stretch = max(wall.shade[1].x, 0.1);
+    let uv0 = bark_uv * bark_scale * vec2<f32>(1.0, 1.0 / stretch);
+    let raw_dx = dpdx(uv0);
+    let raw_dy = dpdy(uv0);
+    let dp1 = dpdx(world);
+    let dp2 = dpdy(world);
+    let dp2_perp = cross(dp2, face);
+    let dp1_perp = cross(face, dp1);
+    let t_raw = dp2_perp * raw_dx.x + dp1_perp * raw_dy.x;
+    let b_raw = dp2_perp * raw_dx.y + dp1_perp * raw_dy.y;
+    let t = bark_dir(t_raw - face * dot(t_raw, face), vec3<f32>(1.0, 0.0, 0.0));
+    let b = bark_dir(b_raw - face * dot(b_raw, face), cross(face, t));
+    let ddx = raw_dx * sharp;
+    let ddy = raw_dy * sharp;
+    // The bark's repeats over a metre along `t` and along `b`.
+    let per_m = vec2<f32>(tile, tile / stretch);
+    let ve = vec3<f32>(dot(eye, t), dot(eye, b), dot(eye, face));
+    bark_t = t;
+    bark_b = b;
+    bark_n = face;
+    bark_ddx = ddx;
+    bark_ddy = ddy;
+    // The march fades out where the view grazes the bark, and where a pixel
+    // covers more than a few of the picture's texels.
+    let dims = f32(textureDimensions(wall_surfaces).x);
+    let texels = max(length(ddx), length(ddy)) * dims;
+    let fade = smoothstep(0.08, 0.3, ve.z) * (1.0 - smoothstep(4.0, 12.0, texels))
+        * step(0.0001, wall.shade[0].x);
+    var uv = uv0;
+    var hit = 0.0;
+    if fade > 0.001 {
+        let delta = -ve.xy / max(ve.z, 0.08) * per_m * wall.shade[0].x * fade;
+        let steps = mix(BARK_STEPS_GRAZING, BARK_STEPS_FACING, ve.z);
+        let step_t = 1.0 / steps;
+        var t_at = 0.0;
+        var gap = -(1.0 - bark_height(uv0, ddx, ddy));
+        if gap < 0.0 {
+            for (var i = 0; i < 32; i++) {
+                if f32(i) >= steps {
+                    break;
+                }
+                let before = gap;
+                t_at += step_t;
+                gap = t_at - (1.0 - bark_height(uv0 + delta * t_at, ddx, ddy));
+                if gap >= 0.0 {
+                    t_at -= step_t * gap / max(gap - before, 1.0e-5);
+                    break;
+                }
+            }
+            hit = clamp(t_at, 0.0, 1.0);
+        }
+        uv = uv0 + delta * hit;
+    }
+    bark_hit = vec4<f32>(uv, hit, fade);
+    let texel = bark_texel(uv, ddx, ddy);
+    let n = wall_tangent_normal(texel.pbr);
+    // The normal map's Y points up its picture, against the coordinates' V.
+    return WallLayer(texel.colour.rgb, texel.pbr.b, texel.pbr.a, texel.colour.a, t * n.x - b * n.y);
+}
+
+fn bark_dir(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let l = length(v);
+    return select(fallback, v / l, l > 1.0e-6);
+}
+
+// How much of the light from `light` reaches the point the march found,
+// past the bark's ridges between it and the light: 1 in the open, darker
+// in a furrow under a ridge.
+fn bark_shadow(light: vec3<f32>) -> f32 {
+    let strength = wall.shade[0].y * bark_hit.w;
+    let lt = vec3<f32>(dot(light, bark_t), dot(light, bark_b), dot(light, bark_n));
+    let depth = bark_hit.z;
+    if strength < 0.001 || lt.z <= 0.02 || depth < 0.002 {
+        return 1.0;
+    }
+    let stretch = max(wall.shade[1].x, 0.1);
+    let per_m = vec2<f32>(wall.tiles.x, wall.tiles.x / stretch);
+    let rise = max(lt.z, 0.15);
+    let dir = lt.xy / rise * per_m * wall.shade[0].x * bark_hit.w;
+    var blocked = 0.0;
+    for (var i = 1.0; i <= BARK_SHADOW_STEPS; i += 1.0) {
+        let up = depth * i / BARK_SHADOW_STEPS;
+        let over = (depth - up) - (1.0 - bark_height(bark_hit.xy + dir * up, bark_ddx, bark_ddy));
+        blocked = max(blocked, over / max(up, 0.02));
+    }
+    let lit = 1.0 - smoothstep(0.0, 1.0, blocked * 1.5);
+    return mix(1.0, lit, 0.7 * strength * smoothstep(0.02, 0.2, lt.z));
+}
 }
 }

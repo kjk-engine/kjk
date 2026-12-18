@@ -364,6 +364,17 @@ impl AreaData {
         Ok(materials.rocks.first().cloned())
     }
 
+    /// The bark of the trunks (`surface_bark`): the first bark of the latest
+    /// mod's material file, without its pictures, or none when it has none.
+    pub fn bark(&self) -> Result<Option<crate::surface_bark::Bark>, String> {
+        let Some(file) = self.walls.file.as_ref() else {
+            return Ok(None);
+        };
+        let materials = crate::surface_walls::Materials::read(file)
+            .map_err(|why| format!("{}: {why}", file.display()))?;
+        Ok(materials.barks.first().cloned())
+    }
+
     /// The water map and the area's water file (`water_files`), when a mod
     /// has either and they parse.
     pub fn water(&self) -> Option<Arc<crate::water_files::WaterFiles>> {
