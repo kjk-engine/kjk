@@ -1110,7 +1110,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // convex crests, basal wicking, and stemflow (bypassing
                     // uncoupled wall drip beads that caused pinpoint glitter).
                     let film = bark_wet_film(wet) * dry;
-                    let bark_film_r = clamp(pbr.roughness * 0.78, 0.22, 0.55);
+                    let bark_film_r = clamp(pbr.roughness * 0.72, 0.18, 0.46);
 } @else {
                     let film = ws.film * dry * (1.0 - 0.6 * stand);
 }
@@ -1968,10 +1968,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if baked_room && pbr_on && has_normal {
             let sun_vis = lightmap_texel.a * unshadowed * fitted_kept;
             if sun_vis > 0.01 && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
+@if(BARK) {
+                pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(bark_wet_normal, view_dir, probe_list.sun_way.xyz, max(pbr.roughness, 0.22), pbr.f0) * sun_vis;
+} @else {
                 pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
+}
             }
             if sun_vis > 0.01 && probe_list.sun2_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
+@if(BARK) {
+                pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(bark_wet_normal, view_dir, probe_list.sun2_way.xyz, max(pbr.roughness, 0.22), pbr.f0) * sun_vis;
+} @else {
                 pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
+}
             }
             if !is_room_emissive && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.01 {
                 var dir_share = dir_str * 0.35;
@@ -3053,7 +3061,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 } else {
                     ssr_refl = max(ssr_refl, film_refl);
                 }
+@if(GROUND_LAYERS && ROCK_WALL && BARK) {
+                ssr_rough = min(ssr_rough, wet_film.y);
+} @else {
                 ssr_rough = min(ssr_rough, wet_film.y + 0.06);
+}
             }
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 var r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
