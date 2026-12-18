@@ -117,8 +117,14 @@ fn bake(
     write_atomic(&bake_file, &bytes)?;
     let written = writing.elapsed().as_secs_f64();
     println!(
-        "bake-hanging: {area}: placed {} holds in {:.2} s (max surface gap {:.3} mm), wrote {} ({:.2} MB) in {:.2} s. Total {:.2} s.",
+        "bake-hanging: {area}: placed {} holds and grew {} strands ({} joints: {} touching, {} free; avg {:.2} m, max {:.2} m) in {:.2} s (max surface gap {:.3} mm), wrote {} ({:.2} MB) in {:.2} s. Total {:.2} s.",
         holds_report.total_holds,
+        holds_report.strands,
+        holds_report.joints,
+        holds_report.touching_joints,
+        holds_report.free_joints,
+        holds_report.avg_strand_m,
+        holds_report.max_strand_m,
         holds_report.took_ms as f64 / 1000.0,
         holds_report.max_gap_m * 1000.0,
         bake_file.display(),

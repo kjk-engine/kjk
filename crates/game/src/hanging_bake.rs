@@ -18,9 +18,9 @@ use crate::area_data::AreaData;
 use crate::floor_bake::FloorShapes;
 use crate::flora_rules::smooth;
 use crate::hanging::{
-    BakeKey, Field, FieldKey, FieldSample, HangingBake, HangingRules, HostSource, LoadedHanging,
-    M_CREASE, M_DROP, M_FLOOR, M_GIRTH, M_HEIGHT, M_LEDGE, M_LIP, M_ROOF, M_SHADE, M_SKY, M_TOP,
-    M_TRUNK, M_UP, M_WALK, M_WATER, MEASURES, PlacedHold,
+    BakeKey, Field, FieldKey, FieldSample, HangingBake, HangingRules, HostSource, KindShape,
+    LoadedHanging, M_CREASE, M_DROP, M_FLOOR, M_GIRTH, M_HEIGHT, M_LEDGE, M_LIP, M_ROOF, M_SHADE,
+    M_SKY, M_TOP, M_TRUNK, M_UP, M_WALK, M_WATER, MEASURES, PlacedHold, PlacedStrand, StrandJoint,
 };
 use crate::viewer::{Placed, RoomView};
 use crate::wall_bake::{Key, WallShapes, hash_mesh, room_meshes};
@@ -703,13 +703,19 @@ pub fn bake_field(
     Ok((field, report))
 }
 
-/// Summary of a hold-placement pass (`place_holds`).
+/// Summary of a hold-placement and strand-growth pass (`place_holds`).
 #[derive(Clone, Debug)]
 pub struct HoldsReport {
     pub total_holds: usize,
     pub per_kind: Vec<(String, usize)>,
     pub per_layer: Vec<(String, usize)>,
     pub max_gap_m: f32,
+    pub strands: usize,
+    pub joints: usize,
+    pub touching_joints: usize,
+    pub free_joints: usize,
+    pub avg_strand_m: f32,
+    pub max_strand_m: f32,
     pub took_ms: u64,
 }
 
@@ -1005,6 +1011,7 @@ pub fn place_holds(
     }
 
     let max_gap_m = verify_hold_gaps(&mut holds, rules, inputs);
+    let (strands, joints, strand_stats) = grow_strands(rules, &holds, inputs);
     let key = BakeKey {
         wall_shapes: field.key.wall_shapes,
         floor_shapes: field.key.floor_shapes,
@@ -1024,6 +1031,12 @@ pub fn place_holds(
         per_kind,
         per_layer,
         max_gap_m,
+        strands: strands.len(),
+        joints: joints.len(),
+        touching_joints: strand_stats.0,
+        free_joints: strand_stats.1,
+        avg_strand_m: strand_stats.2,
+        max_strand_m: strand_stats.3,
         took_ms,
     };
     let bake = HangingBake {
@@ -1033,9 +1046,446 @@ pub fn place_holds(
         lightmaps: field.lightmaps.clone(),
         kind_names,
         holds,
+        strands,
+        joints,
         max_gap_m,
     };
     Ok((bake, report))
+}
+
+/// 3D spatial hash of shaped rock triangles near strand holds for fast
+/// gravity-draping collision tests.
+struct RockGrid3D {
+    cell: f32,
+    tris: Vec<([Vec3; 3], Vec3)>,
+    cells: HashMap<[i32; 3], Vec<u32>>,
+}
+
+impl RockGrid3D {
+    fn nearest(&self, p: Vec3, max_dist: f32) -> Option<(Vec3, Vec3, f32)> {
+        let cx = (p.x / self.cell).floor() as i32;
+        let cy = (p.y / self.cell).floor() as i32;
+        let cz = (p.z / self.cell).floor() as i32;
+        let mut best_d2 = max_dist * max_dist;
+        let mut best: Option<(Vec3, Vec3)> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = self.cells.get(&[cx + dx, cy + dy, cz + dz]) else {
+                        continue;
+                    };
+                    for &idx in list {
+                        let (tri, n) = &self.tris[idx as usize];
+                        let q = closest_3d(p, tri);
+                        let d2 = p.distance_squared(q);
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            best = Some((q, *n));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(q, n)| (q, n, best_d2.sqrt()))
+    }
+}
+
+/// Grows every downward-hanging `KindShape::Strand` hold under gravity,
+/// draping over the shaped rock and stopping above the floor and walkways.
+fn grow_strands(
+    rules: &HangingRules,
+    holds: &[PlacedHold],
+    inputs: &HangingInputs,
+) -> (Vec<PlacedStrand>, Vec<StrandJoint>, (usize, usize, f32, f32)) {
+    let strand_holds: Vec<usize> = holds
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, h)| {
+            let k = rules.kinds.get(usize::from(h.kind))?;
+            (k.shape == KindShape::Strand && k.lean < 0.0).then_some(idx)
+        })
+        .collect();
+    if strand_holds.is_empty() {
+        return (Vec::new(), Vec::new(), (0, 0, 0.0, 0.0));
+    }
+
+    // Mark 1.0 m XY columns within 1.5 m of any strand hold so we only index
+    // rock triangles that strands can actually touch.
+    const COL_CELL: f32 = 1.0;
+    let mut active_cols: HashMap<(i32, i32), (f32, f32)> = HashMap::new();
+    for &h_idx in &strand_holds {
+        let h = &holds[h_idx];
+        let z_hi = h.position[2] + 0.8;
+        let z_lo = h.position[2] - h.length_m - 1.2;
+        let cx = (h.position[0] / COL_CELL).floor() as i32;
+        let cy = (h.position[1] / COL_CELL).floor() as i32;
+        for dx in -2..=2 {
+            for dy in -2..=2 {
+                active_cols
+                    .entry((cx + dx, cy + dy))
+                    .and_modify(|(lo, hi)| {
+                        *lo = lo.min(z_lo);
+                        *hi = hi.max(z_hi);
+                    })
+                    .or_insert((z_lo, z_hi));
+            }
+        }
+    }
+
+    let sky_rooms: Vec<String> = inputs
+        .area_data
+        .look()
+        .and_then(|look| crate::look_file::Look::area(Some(&look)).map(|a| a.sky_rooms.clone()))
+        .unwrap_or_default();
+    let wall_shapes = inputs.wall_shapes.as_deref();
+    const ROCK_CELL: f32 = 0.50;
+    let mut rock_tris: Vec<([Vec3; 3], Vec3)> = Vec::new();
+    let mut rock_cells: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+    let mut floor_tris: Vec<[Vec3; 3]> = inputs.walk_faces.clone();
+
+    let mut insert_rock = |corners: [Vec3; 3], face_n: Vec3| {
+        let bmin = corners[0].min(corners[1]).min(corners[2]);
+        let bmax = corners[0].max(corners[1]).max(corners[2]);
+        let cx0 = (bmin.x / COL_CELL).floor() as i32;
+        let cx1 = (bmax.x / COL_CELL).floor() as i32;
+        let cy0 = (bmin.y / COL_CELL).floor() as i32;
+        let cy1 = (bmax.y / COL_CELL).floor() as i32;
+        let mut overlaps = false;
+        'col: for cx in cx0..=cx1 {
+            for cy in cy0..=cy1 {
+                if let Some(&(zlo, zhi)) = active_cols.get(&(cx, cy))
+                    && bmax.z >= zlo
+                    && bmin.z <= zhi
+                {
+                    overlaps = true;
+                    break 'col;
+                }
+            }
+        }
+        if !overlaps {
+            return;
+        }
+        let x0 = (bmin.x / ROCK_CELL).floor() as i32;
+        let x1 = (bmax.x / ROCK_CELL).floor() as i32;
+        let y0 = (bmin.y / ROCK_CELL).floor() as i32;
+        let y1 = (bmax.y / ROCK_CELL).floor() as i32;
+        let z0 = (bmin.z / ROCK_CELL).floor() as i32;
+        let z1 = (bmax.z / ROCK_CELL).floor() as i32;
+        if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 128 {
+            return;
+        }
+        let idx = rock_tris.len() as u32;
+        rock_tris.push((corners, face_n));
+        for rx in x0..=x1 {
+            for ry in y0..=y1 {
+                for rz in z0..=z1 {
+                    rock_cells.entry([rx, ry, rz]).or_default().push(idx);
+                }
+            }
+        }
+    };
+
+    for room in &inputs.rooms {
+        if sky_rooms
+            .iter()
+            .any(|sky| sky.eq_ignore_ascii_case(&room.name))
+        {
+            continue;
+        }
+        let Some(model_idx) = room.model else {
+            continue;
+        };
+        let room_walkable = !room.floor.is_empty();
+        let placed = &inputs.models[model_idx];
+        let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
+        let frame = crate::scene::placement(placed);
+        let replaced = crate::replacement::draw_meshes(&inputs.area_data, &placed.ir, true);
+        let parts: &[MeshIr] = replaced.as_deref().unwrap_or(&placed.ir.meshes);
+
+        for part in parts {
+            if part.skinned || part.positions.is_empty() || part.indices.len() < 3 {
+                continue;
+            }
+            let node_name = placed
+                .ir
+                .nodes
+                .get(part.node)
+                .map_or("", |n| n.name.as_str());
+            let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+
+            if let Some(ws) = wall_shapes
+                && ws.baked()
+                && ws.shapes(part, node_name)
+                && let Some((_, entry)) = ws.entry_of(part, to_game)
+            {
+                let has_contact = entry.contact.len() == entry.positions.len();
+                for tri in entry.indices.as_chunks::<3>().0 {
+                    let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                    if i0 >= entry.positions.len()
+                        || i1 >= entry.positions.len()
+                        || i2 >= entry.positions.len()
+                    {
+                        continue;
+                    }
+                    let p0 = to_game.transform_point3(Vec3::from_array(entry.positions[i0]));
+                    let p1 = to_game.transform_point3(Vec3::from_array(entry.positions[i1]));
+                    let p2 = to_game.transform_point3(Vec3::from_array(entry.positions[i2]));
+                    let cross = (p1 - p0).cross(p2 - p0);
+                    let len = cross.length();
+                    if len < 2.0e-6 {
+                        continue;
+                    }
+                    let face_n = cross / len;
+                    let corners = [p0, p1, p2];
+                    insert_rock(corners, face_n);
+                    if has_contact {
+                        let avg_c =
+                            (entry.contact[i0] + entry.contact[i1] + entry.contact[i2]) / 3.0;
+                        if avg_c < 0.35 && face_n.z > 0.55 {
+                            floor_tris.push(corners);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if let Some(fs) = inputs.floor_shapes.as_deref()
+                && fs.baked()
+                && fs.shapes(part)
+                && let Some(entry) = fs.entry_of(part, to_game)
+            {
+                for tri in entry.indices.as_chunks::<3>().0 {
+                    let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                    if i0 < entry.positions.len()
+                        && i1 < entry.positions.len()
+                        && i2 < entry.positions.len()
+                    {
+                        let p0 = to_game.transform_point3(Vec3::from_array(entry.positions[i0]));
+                        let p1 = to_game.transform_point3(Vec3::from_array(entry.positions[i1]));
+                        let p2 = to_game.transform_point3(Vec3::from_array(entry.positions[i2]));
+                        floor_tris.push([p0, p1, p2]);
+                    }
+                }
+                continue;
+            }
+
+            if !room_walkable && part.lightmap.is_none() {
+                continue;
+            }
+            let tex_lower = part.texture.as_deref().map(str::to_ascii_lowercase);
+            let is_transparent = part.dangly.is_some()
+                || part.alpha < 0.99
+                || tex_lower
+                    .as_deref()
+                    .is_some_and(|t| inputs.transparent_textures.contains(t));
+            if is_transparent {
+                continue;
+            }
+            for tri in part.indices.as_chunks::<3>().0 {
+                let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                if i0 >= part.positions.len()
+                    || i1 >= part.positions.len()
+                    || i2 >= part.positions.len()
+                {
+                    continue;
+                }
+                let p0 = to_game.transform_point3(Vec3::from_array(part.positions[i0]));
+                let p1 = to_game.transform_point3(Vec3::from_array(part.positions[i1]));
+                let p2 = to_game.transform_point3(Vec3::from_array(part.positions[i2]));
+                let cross = (p1 - p0).cross(p2 - p0);
+                let len = cross.length();
+                if len < 2.0e-6 {
+                    continue;
+                }
+                let face_n = cross / len;
+                let corners = [p0, p1, p2];
+                insert_rock(corners, face_n);
+                if face_n.z > 0.35 {
+                    floor_tris.push(corners);
+                }
+            }
+        }
+    }
+
+    let rock_grid = RockGrid3D {
+        cell: ROCK_CELL,
+        tris: rock_tris,
+        cells: rock_cells,
+    };
+    let floor_grid2d = Grid2D::build(&floor_tris, 1.0);
+    let walk_grid2d = Grid2D::build(&inputs.walk_faces, 2.0);
+
+    const STEP: f32 = 0.16;
+    let grown: Vec<Option<(PlacedStrand, Vec<StrandJoint>)>> =
+        on_all_cores(strand_holds.len(), 128, |i| {
+            let hold_idx = strand_holds[i];
+            let h = &holds[hold_idx];
+            let kind = &rules.kinds[usize::from(h.kind)];
+            let radius = (kind.radius_m * h.scale).clamp(0.004, 0.08);
+            let clearance = radius + 0.015;
+            let is_root = kind.name.to_ascii_lowercase().contains("root");
+            let n0 = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Z);
+            let max_steps = ((h.length_m / STEP).round() as usize).clamp(3, 63);
+
+            let p0 = Vec3::from_array(h.position) + n0 * clearance;
+            let horiz_n = Vec2::new(n0.x, n0.y).try_normalize().unwrap_or(Vec2::ZERO);
+            let lip_kick = if n0.z > 0.05 { 0.15 } else { 0.045 };
+            let mut vel_xy = horiz_n * lip_kick;
+
+            let phase_x = rand01(h.seed ^ 0x41a7_39b1) * std::f32::consts::TAU;
+            let phase_y = rand01(h.seed ^ 0x6c2f_8d13) * std::f32::consts::TAU;
+            let wander_amp = if is_root { 0.036 } else { 0.016 };
+            let wander_freq = if is_root { 1.45 } else { 0.72 };
+
+            let mut joints = Vec::with_capacity(max_steps + 1);
+            joints.push(StrandJoint {
+                position: p0.to_array(),
+                normal: n0.to_array(),
+                along: 0.0,
+                touching: 1.0,
+            });
+
+            let mut cur = p0;
+            let mut prev_n = n0;
+            let mut total_len = 0.0f32;
+            let mut stall = 0u32;
+
+            for step_i in 1..=max_steps {
+                let s = step_i as f32;
+                let wx = (s * wander_freq + phase_x).sin() * wander_amp;
+                let wy = (s * wander_freq * 1.23 + phase_y).cos() * wander_amp;
+                let desired = Vec3::new(vel_xy.x + wx, vel_xy.y + wy, -STEP)
+                    .try_normalize()
+                    .unwrap_or(-Vec3::Z)
+                    * STEP;
+                let mut next = cur + desired;
+                vel_xy *= if is_root { 0.80 } else { 0.72 };
+
+                let (touching, joint_n, near_rock) =
+                    if let Some((closest, tri_n, dist)) = rock_grid.nearest(next, 0.25) {
+                        let signed = (next - closest).dot(tri_n);
+                        if dist < clearance || (dist < 0.14 && signed < clearance) {
+                            next = closest + tri_n * clearance;
+                            let seg = next - cur;
+                            let seg_len = seg.length();
+                            if seg_len > STEP * 1.45 {
+                                next = cur + seg * (STEP * 1.45 / seg_len);
+                            }
+                            let hn = Vec2::new(tri_n.x, tri_n.y);
+                            let into = vel_xy.dot(hn);
+                            if into < 0.0 {
+                                vel_xy -= hn * into;
+                            }
+                            // Gentle outward nudge to drape over convex rock bulges.
+                            vel_xy += hn * 0.015;
+                            (1.0, tri_n, true)
+                        } else {
+                            (smooth(0.22, clearance + 0.02, dist), tri_n, true)
+                        }
+                    } else {
+                        (0.0, prev_n, false)
+                    };
+
+                if cur.z - next.z < 0.025 {
+                    stall += 1;
+                    if stall >= 3 {
+                        break;
+                    }
+                } else {
+                    stall = 0;
+                }
+
+                // Stop 15 cm above the floor.
+                if let Some(fz) = floor_grid2d.ray_down(next.x, next.y, next.z + 0.25, 2.0)
+                    && next.z <= fz + 0.15
+                {
+                    break;
+                }
+                // Stop 2.3 m above walkable ground unless within 25 cm of the rock.
+                if !near_rock
+                    && let Some(wz) = walk_grid2d.ray_down(next.x, next.y, next.z + 0.25, 4.0)
+                    && next.z <= wz + 2.30
+                {
+                    break;
+                }
+
+                total_len += cur.distance(next);
+                joints.push(StrandJoint {
+                    position: next.to_array(),
+                    normal: joint_n.to_array(),
+                    along: 0.0,
+                    touching,
+                });
+                cur = next;
+                prev_n = joint_n;
+            }
+
+            if joints.len() < 3 || total_len < 0.30 {
+                return None;
+            }
+            let denom = (joints.len() - 1) as f32;
+            let mut bmin = Vec3::splat(f32::INFINITY);
+            let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+            for (idx, j) in joints.iter_mut().enumerate() {
+                j.along = idx as f32 / denom;
+                let jp = Vec3::from_array(j.position);
+                bmin = bmin.min(jp);
+                bmax = bmax.max(jp);
+            }
+            let center = (bmin + bmax) * 0.5;
+            let bound_radius = (bmax - center).length() + radius + 0.15;
+
+            let strand = PlacedStrand {
+                hold: hold_idx as u32,
+                first_joint: 0,
+                joint_count: joints.len() as u16,
+                radius_m: radius,
+                length_m: total_len,
+                kind: h.kind,
+                room: h.room,
+                lightmap: h.lightmap,
+                uv2: h.uv2,
+                sky: h.sky,
+                seed: h.seed,
+                center: center.to_array(),
+                bound_radius,
+            };
+            Some((strand, joints))
+        });
+
+    let mut strands = Vec::new();
+    let mut all_joints = Vec::new();
+    let mut touching_joints = 0usize;
+    let mut free_joints = 0usize;
+    let mut sum_len = 0.0f64;
+    let mut max_len = 0.0f32;
+    for item in grown.into_iter().flatten() {
+        let (mut strand, js) = item;
+        strand.first_joint = all_joints.len() as u32;
+        sum_len += f64::from(strand.length_m);
+        if strand.length_m > max_len {
+            max_len = strand.length_m;
+        }
+        for j in &js {
+            if j.touching >= 0.5 {
+                touching_joints += 1;
+            } else {
+                free_joints += 1;
+            }
+        }
+        all_joints.extend(js);
+        strands.push(strand);
+    }
+    let avg_len = if strands.is_empty() {
+        0.0
+    } else {
+        (sum_len / strands.len() as f64) as f32
+    };
+    (
+        strands,
+        all_joints,
+        (touching_joints, free_joints, avg_len, max_len),
+    )
 }
 
 /// Streams every host triangle against a 3D spatial hash of placed holds to

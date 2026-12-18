@@ -114,6 +114,7 @@ use kjk_game::viewer::{LoadedScene, SceneGrass};
 mod flora_cull;
 mod flora_shadow;
 mod hanging_debug;
+mod hanging_strands;
 
 /// Each vertex's share of the sway: 0 at the bottom edge, 1 at the top.
 const SWAY: MeshVertexAttribute =
@@ -126,6 +127,10 @@ const BASE: MeshVertexAttribute =
 /// lightmap (`ground_light`), the same on its four vertices.
 pub const GROUND: MeshVertexAttribute =
     MeshVertexAttribute::new("GrassGround", 988_540_919, VertexFormat::Float32x3);
+/// Per-vertex strand metadata `(touching, length_m, seed_phase, kind)` for
+/// hanging strands (`hanging_strands`).
+pub const STRAND_INFO: MeshVertexAttribute =
+    MeshVertexAttribute::new("StrandInfo", 988_540_920, VertexFormat::Float32x4);
 
 /// A room's grass mesh: the room's index in `LoadedScene::rooms`. Each also
 /// carries the game's `scene::RoomPart`, which the room culling reads.
@@ -203,7 +208,12 @@ pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrat
     shaders: SHADERS,
     // The grass is spawned from the area as loaded (`SceneGrass`).
     area_builders: &[],
-    vertex_attributes: &[("sway", SWAY), ("base", BASE), ("ground", GROUND)],
+    vertex_attributes: &[
+        ("sway", SWAY),
+        ("base", BASE),
+        ("ground", GROUND),
+        ("strand_info", STRAND_INFO),
+    ],
     probes: PROBES,
 };
 
@@ -276,6 +286,7 @@ fn stand_in(words: &[&str], entity: Entity, world: &mut World) {
                     motion,
                     contact,
                     shaped: None,
+                    strand: false,
                     relief: None,
                     leaf_maps: None,
                 });
@@ -323,7 +334,7 @@ impl Plugin for GrassPlugin {
             // Before the warm-up, which reads the patches' meshes.
             // It also runs when the lighting changes between Classic
             // and Enhanced, and does nothing in other frames.
-            (spawn, hanging_debug::sync_debug)
+            (spawn, hanging_debug::sync_debug, hanging_strands::sync_strands)
                 .after(scene::SceneSpawn)
                 .before(kjk_game::pipelines::WarmupStart),
         )
@@ -440,6 +451,8 @@ pub struct GrassMaterial {
     /// A shaped patch's tuft list and shape list (`grass_blades`), which
     /// its vertices are pulled from.
     pub shaped: Option<(Handle<ShaderBuffer>, Handle<ShaderBuffer>)>,
+    /// Drawn as hanging plant strands (`hanging_strands`).
+    pub strand: bool,
     /// The relief of a shaped patch's leaves (`grass_blades::Shapes::relief`).
     pub relief: Option<Handle<Image>>,
     /// The maps of a shaped patch's leaves (`grass_blades::Shapes::maps`).
@@ -611,6 +624,7 @@ pub struct GrassKey {
     vertex_lit: bool,
     contact: bool,
     shaped: bool,
+    strand: bool,
 }
 
 impl From<&GrassMaterial> for GrassKey {
@@ -620,6 +634,7 @@ impl From<&GrassMaterial> for GrassKey {
             vertex_lit: (material.params.shape.w as u32 & VERTEX_LIT) != 0,
             contact: material.contact,
             shaped: material.shaped.is_some(),
+            strand: material.strand,
         }
     }
 }
@@ -691,6 +706,7 @@ impl Material for GrassMaterial {
             .shader_defs
             .contains(&"PREPASS_PIPELINE".into());
         let shaped = key.bind_group_data.shaped;
+        let strand = key.bind_group_data.strand;
         // The sun's shadow pass (`flora_shadow`): Bevy draws a directional
         // light's shadow with an orthographic, unclipped depth key, which a
         // camera's prepass never has.
@@ -705,7 +721,26 @@ impl Material for GrassMaterial {
                 fragment.shader_defs.push("GRASS_SHADOW".into());
             }
         }
-        let mut attrs = if shaped {
+        let mut attrs = if strand {
+            for defs in [
+                Some(&mut descriptor.vertex.shader_defs),
+                descriptor.fragment.as_mut().map(|f| &mut f.shader_defs),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                defs.push("GRASS_STRAND".into());
+            }
+            vec![
+                Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+                Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
+                Mesh::ATTRIBUTE_TANGENT.at_shader_location(2),
+                Mesh::ATTRIBUTE_UV_0.at_shader_location(3),
+                Mesh::ATTRIBUTE_UV_1.at_shader_location(4),
+                Mesh::ATTRIBUTE_COLOR.at_shader_location(5),
+                STRAND_INFO.at_shader_location(6),
+            ]
+        } else if shaped {
             // A shaped patch's vertices are pulled from its lists.
             for defs in [
                 Some(&mut descriptor.vertex.shader_defs),
@@ -732,14 +767,14 @@ impl Material for GrassMaterial {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("GRASS_GROUND".into());
             }
-        } else if layout.0.contains(GROUND) {
+        } else if !strand && layout.0.contains(GROUND) {
             attrs.push(GROUND.at_shader_location(6));
             descriptor.vertex.shader_defs.push("GRASS_GROUND".into());
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("GRASS_GROUND".into());
             }
         }
-        if key.bind_group_data.vertex_lit {
+        if key.bind_group_data.vertex_lit && !strand {
             if !shaped {
                 attrs.push(Mesh::ATTRIBUTE_COLOR.at_shader_location(5));
             }
@@ -1324,6 +1359,7 @@ fn spawn(
             motion: false,
             contact: contact.0,
             shaped: None,
+            strand: false,
             relief: None,
             leaf_maps: None,
         };
@@ -2205,6 +2241,7 @@ fn kept_bounds_probe() -> Result<String, String> {
             motion: false,
             contact: false,
             shaped: None,
+            strand: false,
             relief: None,
             leaf_maps: None,
         });

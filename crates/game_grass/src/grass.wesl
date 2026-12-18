@@ -384,7 +384,7 @@ fn judged_from() -> vec3<f32> {
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage, read> rain_map_params: rain_map::RainMapParams;
 }
 
-@if(!GRASS_SHAPED) {
+@if(!GRASS_SHAPED && !GRASS_STRAND) {
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
     @location(0) position: vec3<f32>,
@@ -421,7 +421,8 @@ fn vertex_of(a: Attributes) -> Vertex {
     v.lean = 1.0;
     return v;
 }
-} @else {
+}
+@if(GRASS_SHAPED) {
 // A shaped patch (`grass_blades`): the patch's tufts and the shapes a tuft
 // takes, which every vertex is pulled from by its number in the mesh.
 struct ShapeVertex {
@@ -859,6 +860,7 @@ fn art_at(uv: vec2<f32>) -> vec4<f32> {
 // (`GRASS_DEPTH_EQUAL`). Without `@invariant` the two pipelines may compute the position with
 // different rounding, and whole tufts then went missing from the main pass,
 // showing the clear colour.
+@if(!GRASS_STRAND) {
 @if(PREPASS_PIPELINE) {
 struct Varyings {
     @builtin(position) @invariant position: vec4<f32>,
@@ -887,6 +889,7 @@ struct Varyings {
     @if(GRASS_SHAPED) @location(13) rounded: vec3<f32>,
     @if(GRASS_SHAPED) @location(14) @interpolate(flat) light_way: vec3<f32>,
     @if(GRASS_SHAPED) @location(15) @interpolate(flat) change: f32,
+}
 }
 }
 
@@ -1205,6 +1208,7 @@ fn kept(alpha: f32, fade: f32, change: f32, pixel: vec2<f32>) -> bool {
     return alpha > ALPHA_TEST && alpha * fade > dither && card;
 }
 
+@if(!GRASS_STRAND) {
 /// The far card's change of the texel `in` (`card_change`), -1 for every
 /// other plant and for KOTOR's own grass.
 fn change_in(in: Varyings) -> f32 {
@@ -1214,8 +1218,88 @@ fn change_in(in: Varyings) -> f32 {
 }
     return change;
 }
+}
+
+@if(GRASS_STRAND) {
+// Hanging plant strands (`hanging_strands.rs`): camera-facing ribbons with
+// rounded cylindrical tube normals and a minimum ~1.3 px screen width.
+struct Attributes {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) tangent_dir: vec3<f32>,
+    @location(2) rock_radius: vec4<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) uv_b: vec2<f32>,
+    @location(5) color_sky: vec4<f32>,
+    @location(6) info: vec4<f32>,
+}
 
 @if(PREPASS_PIPELINE) {
+struct Varyings {
+    @builtin(position) @invariant position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @if(MOTION_VECTOR_PREPASS) @location(1) world_position: vec3<f32>,
+    @if(MOTION_VECTOR_PREPASS) @location(2) previous_world_position: vec3<f32>,
+    @location(3) fade: f32,
+}
+} @else {
+struct Varyings {
+    @builtin(position) @invariant position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) uv_b: vec2<f32>,
+    @location(2) world_position: vec3<f32>,
+    @location(3) fade: f32,
+    @location(4) side: vec3<f32>,
+    @location(5) front: vec3<f32>,
+    @location(6) color: vec3<f32>,
+    @location(7) @interpolate(flat) origin: vec3<f32>,
+    @location(8) info: vec4<f32>,
+}
+}
+
+struct StrandRibbon {
+    world: vec3<f32>,
+    side: vec3<f32>,
+    front: vec3<f32>,
+    fade: f32,
+}
+
+fn strand_ribbon(world_from_local: mat4x4<f32>, a: Attributes, eye: vec3<f32>, seconds: f32) -> StrandRibbon {
+    // `seconds` is unused in Step 3 (bare strands without sway) and drives
+    // wind sway in Step 5 with identical math in prepass and main pass.
+    let _unused_t = seconds;
+    let center = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(a.position, 1.0),
+    ).xyz;
+    let raw_t = (world_from_local * vec4<f32>(a.tangent_dir, 0.0)).xyz;
+    let tangent = select(vec3<f32>(0.0, -1.0, 0.0), normalize(raw_t), dot(raw_t, raw_t) > 1e-8);
+    let to_eye_v = eye - center;
+    let dist = max(length(to_eye_v), 0.05);
+    let to_eye = to_eye_v / dist;
+    var raw_side = cross(tangent, to_eye);
+    if dot(raw_side, raw_side) < 1e-6 {
+        raw_side = cross(tangent, vec3<f32>(1.0, 0.0, 0.0));
+    }
+    let side = normalize(raw_side);
+    let front = normalize(cross(side, tangent));
+
+    // Taper smoothly toward the tip and clamp to at least ~1.3 px wide on
+    // screen so thin stems never shimmer or break up at medium distance.
+    let taper = mix(1.0, 0.40, a.uv.y);
+    let proj_y = max(abs(view.clip_from_view[1][1]), 0.5);
+    let viewport_h = max(view.viewport.w, 480.0);
+    let px_world = (2.0 * dist) / (viewport_h * proj_y);
+    let half_w = max(abs(a.rock_radius.w) * taper, 0.65 * px_world);
+    let edge_sign = select(-1.0, 1.0, a.rock_radius.w >= 0.0);
+    let world = center + side * (edge_sign * half_w);
+    let fade = 1.0 - smoothstep(38.0, 52.0, dist);
+    return StrandRibbon(world, side, front, fade);
+}
+}
+
+@if(PREPASS_PIPELINE) {
+@if(!GRASS_STRAND) {
 
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
@@ -1297,8 +1381,60 @@ fn fragment(in: Varyings) {
     }
 }
 }
+} @else {
+
+@vertex
+fn vertex(attributes: Attributes) -> Varyings {
+    let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
+    let r = strand_ribbon(world_from_local, attributes, judged_from(), clock_list.now.x);
+    var out: Varyings;
+    if r.fade <= 0.0 {
+        out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
+    out.position = position_world_to_clip(r.world);
+    out.uv = attributes.uv;
+    out.fade = r.fade;
+@if(MOTION_VECTOR_PREPASS) {
+    out.world_position = r.world;
+    let previous_from_local = mesh_functions::get_previous_world_from_local(attributes.instance_index);
+    let last_view = previous_view_uniforms.view_from_world;
+    let turn = mat3x3<f32>(last_view[0].xyz, last_view[1].xyz, last_view[2].xyz);
+    let last_eye = -(transpose(turn) * last_view[3].xyz);
+    let prev = strand_ribbon(previous_from_local, attributes, last_eye, clock_list.now.y);
+    out.previous_world_position = prev.world;
+}
+    return out;
+}
+
+@if(MOTION_VECTOR_PREPASS) {
+struct Motion {
+    @location(1) motion_vector: vec2<f32>,
+}
+
+@fragment
+fn fragment(in: Varyings) -> Motion {
+    if !kept(1.0, in.fade, -1.0, in.position.xy) {
+        discard;
+    }
+    let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
+    let then = previous_view_uniforms.clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
+    var out: Motion;
+    out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
+    return out;
+}
+} @else {
+@fragment
+fn fragment(in: Varyings) {
+    if !kept(1.0, in.fade, -1.0, in.position.xy) {
+        discard;
+    }
+}
+}
+}
 
 } @else {
+@if(!GRASS_STRAND) {
 
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
@@ -1344,6 +1480,7 @@ fn vertex(attributes: Attributes) -> Varyings {
     ).xyz;
 }
     return out;
+}
 }
 
 @if(GRASS_CONTACT && DEPTH_PREPASS) {
@@ -1729,6 +1866,7 @@ fn room_fog(colour: vec3<f32>, world: vec3<f32>, linear: bool) -> vec3<f32> {
 }
 }
 
+@if(!GRASS_STRAND) {
 /// The motion twin's main pass: every corner at one point, nothing drawn
 /// (it draws only in the prepass).
 @vertex
@@ -2015,6 +2153,137 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     return vec4<f32>(colour, 1.0);
 } @else {
     return vec4<f32>(colour, texel.a * in.fade);
+}
+}
+} @else {
+
+@vertex
+fn vertex(attributes: Attributes) -> Varyings {
+    let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
+    let r = strand_ribbon(world_from_local, attributes, view.world_position, clock_list.now.x);
+    var out: Varyings;
+    if r.fade <= 0.0 {
+        out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
+    out.position = position_world_to_clip(r.world);
+    out.uv = attributes.uv;
+    out.uv_b = attributes.uv_b;
+    out.world_position = r.world;
+    out.fade = r.fade;
+    out.side = r.side;
+    out.front = r.front;
+    out.color = attributes.color_sky.rgb;
+    out.origin = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(grass.origin.xyz, 1.0),
+    ).xyz;
+    out.info = attributes.info;
+    return out;
+}
+
+@vertex
+fn hidden(attributes: Attributes) -> Varyings {
+    var out: Varyings;
+    out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fragment(in: Varyings) -> @location(0) vec4<f32> {
+    if !kept(1.0, in.fade, -1.0, in.position.xy) {
+        discard;
+    }
+    let flags = u32(grass.shape.w);
+    let has_lightmap = (flags & LIGHTMAPPED) != 0u;
+    let is_linear_lightmap = has_lightmap && (flags & LINEAR_LIGHTMAP) != 0u;
+    let linear_main = clock_list.now.z > 0.5;
+
+    // Rounded cylindrical tube normal across the camera-facing ribbon.
+    let s = clamp(in.uv.x * 2.0 - 1.0, -1.0, 1.0);
+    let z = sqrt(max(1.0 - s * s, 0.08));
+    let tube_n = normalize(normalize(in.side) * s + normalize(in.front) * z);
+    let eye_way = normalize(in.world_position - view.world_position);
+
+    // Subtle organic woody bark striping and per-strand tone variation so
+    // bare stems read as living vines and roots rather than flat cylinders.
+    let v_m = in.uv.y * max(in.info.y, 0.5);
+    let grain = 0.90 + 0.14 * sin(in.uv.x * 18.0 + sin(v_m * 9.0 + in.info.z * 6.283) * 1.5);
+    let node_ring = 1.0 - 0.12 * smoothstep(0.92, 1.0, abs(sin(v_m * 11.0 + in.info.z * 12.0)));
+    let stem_vary = 0.86 + 0.28 * fract(in.info.z * 7.31);
+    let root_ao = mix(0.76, 1.0, smoothstep(0.0, 0.15, in.uv.y));
+    let albedo = clamp(in.color * grain * node_ring * stem_vary * root_ao, vec3<f32>(0.01), vec3<f32>(1.0));
+
+    var mapped = vec3<f32>(0.35);
+    if has_lightmap {
+        mapped = textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0).rgb;
+    }
+    var lit = vec3<f32>(0.0);
+    if grass.flash_at.w > 0.0 {
+        lit = flash(in.world_position, grass.flash_at, grass.flash_colour.rgb);
+    }
+
+    // Cylindrical directional shading + wet jungle rim sheen.
+    let shape_val = shaped(tube_n, eye_way);
+    var colour: vec3<f32>;
+    if is_linear_lightmap {
+        var lightmap = max(mapped, vec3<f32>(0.0)) * decode_22(vec3<f32>(shape_val));
+        if grass.flash_at.w > 0.0 {
+            lightmap = lightmap + decode_22(lit);
+        }
+        let linear_colour = decode_22(albedo) * lightmap;
+        colour = select(pow(max(linear_colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), linear_colour, linear_main);
+    } else {
+        let gain = select(1.0, BAKED_GAIN, (flags & BAKED) != 0u);
+        var lightmap = select(mapped, mapped * gain, has_lightmap);
+        if !has_lightmap {
+            lightmap = vec3<f32>(0.25) * shape_val
+                + list_light(in.world_position, in.origin, tube_n, eye_way);
+            colour = albedo * min(lightmap + lit, vec3<f32>(1.0));
+        } else {
+            colour = albedo * min(lightmap * shape_val + lit, vec3<f32>(1.0));
+        }
+        if linear_main {
+            colour = decode_22(colour);
+        }
+    }
+
+    // Subtle wet grazing sheen along the rounded stem edge.
+    let fresnel = pow(1.0 - max(dot(tube_n, -eye_way), 0.0), 3.0);
+    let up_catch = smoothstep(-0.2, 0.8, tube_n.y);
+    colour = colour + colour * (0.35 * fresnel * up_catch);
+
+@if(GRASS_CONTACT && DEPTH_PREPASS) {
+    let light = grass_contact_light();
+    let shadow = grass_contact(in.world_position, tube_n, light.xyz, in.position.xy, CONTACT_REACH, CONTACT_DARK);
+    colour = colour * mix(1.0, shadow, light.w);
+}
+@if(GRASS_CONTACT) {
+    if plant_lights.n_directional_lights > 0u {
+        let plant_z = (view.view_from_world * vec4<f32>(in.world_position, 1.0)).z;
+        let plant_lit = fetch_directional_shadow(0u, vec4<f32>(in.world_position, 1.0), tube_n, plant_z, in.position.xy);
+        let plant_dark = clamp(plant_lights.directional_lights[0].color.r, 0.0, 1.0);
+        colour = colour * mix(1.0, plant_lit, plant_dark);
+    }
+}
+@if(GRASS_BOUNCE) {
+    if linear_main {
+        let fight = fight_bounce(in.world_position, tube_n, -eye_way);
+        colour = colour + decode_22(albedo) * fight.rgb * fight.w;
+    }
+}
+    if (flags & FOGGED) != 0u {
+@if(GRASS_CONTACT) {
+        colour = room_fog(colour, in.world_position, linear_main);
+} @else {
+        var fog_col = grass.fog_color.rgb;
+        if linear_main {
+            fog_col = decode_22(fog_col);
+        }
+        colour = fog(colour, in.world_position, grass.fog_range, fog_col);
+}
+    }
+    return vec4<f32>(colour, 1.0);
 }
 }
 

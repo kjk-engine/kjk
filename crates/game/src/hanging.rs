@@ -20,7 +20,7 @@ use crate::wall_bake::Key;
 pub const FIELD_FORMAT: &str = "kjk hanging field 2";
 /// The version of the hanging bake's format. Raise it with any change to the
 /// placed record layout so older bakes turn stale.
-pub const BAKE_FORMAT: &str = "kjk hanging bake 1";
+pub const BAKE_FORMAT: &str = "kjk hanging bake 2";
 
 const FIELD_MAGIC: &[u8; 8] = b"KJKHFLD1";
 const BAKE_MAGIC: &[u8; 8] = b"KJKHANG1";
@@ -175,6 +175,9 @@ pub struct HangingKind {
     pub shape: KindShape,
     /// Marker and map colour (linear RGB).
     pub map: [f32; 3],
+    /// Base stem or plant colour (sRGB `0..1`, used for bare strands before
+    /// bark/leaf textures are attached).
+    pub color: [f32; 3],
     /// Outward offset along the host normal in metres (negative sinks the root
     /// into the rock).
     pub standoff_m: f32,
@@ -296,6 +299,7 @@ struct KindToml {
     #[serde(default)]
     shape: KindShape,
     map: Option<[f32; 3]>,
+    color: Option<[f32; 3]>,
     standoff_m: Option<f32>,
     sink_m: Option<f32>,
     radius_m: Option<f32>,
@@ -417,10 +421,16 @@ impl HangingRules {
                         KindShape::Mesh | KindShape::Card => 0.0,
                     })
                     .clamp(-1.0, 1.0);
+                let default_color = if k.name.to_ascii_lowercase().contains("root") {
+                    [0.26, 0.20, 0.13]
+                } else {
+                    [0.19, 0.27, 0.13]
+                };
                 HangingKind {
                     name: k.name,
                     shape: k.shape,
                     map: k.map.unwrap_or([0.2, 0.85, 0.3]),
+                    color: k.color.unwrap_or(default_color),
                     standoff_m,
                     radius_m,
                     length_m,
@@ -648,7 +658,53 @@ pub struct PlacedHold {
     pub seed: u32,
 }
 
-/// Baked hanging plant holds (and later strands) for one area
+/// One joint along a grown hanging strand (`Step 3`).
+#[derive(Clone, Copy, Debug)]
+pub struct StrandJoint {
+    /// Joint position in game space (Z up).
+    pub position: [f32; 3],
+    /// Outward rock normal at or near this joint (used for lighting and sway
+    /// wall-clamping so a strand never swings into the rock).
+    pub normal: [f32; 3],
+    /// Fraction along the strand (`0.0` at the hold, `1.0` at the tip).
+    pub along: f32,
+    /// `1.0` when resting against the rock (held still in wind), `0.0` when
+    /// hanging free.
+    pub touching: f32,
+}
+
+/// One grown strand from a `KindShape::Strand` hold.
+#[derive(Clone, Copy, Debug)]
+pub struct PlacedStrand {
+    /// Index into `HangingBake::holds`.
+    pub hold: u32,
+    /// First joint index in `HangingBake::joints`.
+    pub first_joint: u32,
+    /// Number of joints in `HangingBake::joints` (`>= 2`).
+    pub joint_count: u16,
+    /// Stem base radius in metres (after `hold.scale`).
+    pub radius_m: f32,
+    /// Total grown length in metres.
+    pub length_m: f32,
+    /// Index into `HangingRules::kinds`.
+    pub kind: u16,
+    /// Room index in `HangingBake::rooms`.
+    pub room: u16,
+    /// Lightmap index in `HangingBake::lightmaps`, or `u16::MAX` if unlightmapped.
+    pub lightmap: u16,
+    /// Lightmap UV2 at the hold.
+    pub uv2: [f32; 2],
+    /// Sky visibility at the hold (`0..1`).
+    pub sky: f32,
+    /// Deterministic per-strand seed.
+    pub seed: u32,
+    /// Tight culling sphere center in game space.
+    pub center: [f32; 3],
+    /// Tight culling sphere radius in metres.
+    pub bound_radius: f32,
+}
+
+/// Baked hanging plant holds and grown strands for one area
 /// (`flora/<area>.hanging.bin`).
 #[derive(Clone, Debug)]
 pub struct HangingBake {
@@ -658,6 +714,8 @@ pub struct HangingBake {
     pub lightmaps: Vec<String>,
     pub kind_names: Vec<String>,
     pub holds: Vec<PlacedHold>,
+    pub strands: Vec<PlacedStrand>,
+    pub joints: Vec<StrandJoint>,
     /// Largest `surface_gap_m` across every placed hold, in metres.
     pub max_gap_m: f32,
 }
@@ -794,7 +852,9 @@ impl HangingBake {
         out.extend_from_slice(&self.took_ms.to_le_bytes());
         out.extend_from_slice(&self.max_gap_m.to_le_bytes());
 
-        let mut payload = Vec::with_capacity(self.holds.len() * 80 + 256);
+        let mut payload = Vec::with_capacity(
+            self.holds.len() * 80 + self.strands.len() * 56 + self.joints.len() * 32 + 256,
+        );
         payload.extend_from_slice(&(self.rooms.len() as u32).to_le_bytes());
         for room in &self.rooms {
             write_bytes(&mut payload, room.as_bytes());
@@ -832,6 +892,37 @@ impl HangingBake {
             payload.extend_from_slice(&h.sky.to_le_bytes());
             payload.extend_from_slice(&h.surface_gap_m.to_le_bytes());
             payload.extend_from_slice(&h.seed.to_le_bytes());
+        }
+        payload.extend_from_slice(&(self.strands.len() as u32).to_le_bytes());
+        for s in &self.strands {
+            payload.extend_from_slice(&s.hold.to_le_bytes());
+            payload.extend_from_slice(&s.first_joint.to_le_bytes());
+            payload.extend_from_slice(&s.joint_count.to_le_bytes());
+            payload.extend_from_slice(&s.radius_m.to_le_bytes());
+            payload.extend_from_slice(&s.length_m.to_le_bytes());
+            payload.extend_from_slice(&s.kind.to_le_bytes());
+            payload.extend_from_slice(&s.room.to_le_bytes());
+            payload.extend_from_slice(&s.lightmap.to_le_bytes());
+            for v in s.uv2 {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            payload.extend_from_slice(&s.sky.to_le_bytes());
+            payload.extend_from_slice(&s.seed.to_le_bytes());
+            for v in s.center {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            payload.extend_from_slice(&s.bound_radius.to_le_bytes());
+        }
+        payload.extend_from_slice(&(self.joints.len() as u32).to_le_bytes());
+        for j in &self.joints {
+            for v in j.position {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in j.normal {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            payload.extend_from_slice(&j.along.to_le_bytes());
+            payload.extend_from_slice(&j.touching.to_le_bytes());
         }
         let compressed = miniz_oxide::deflate::compress_to_vec(&payload, 6);
         write_bytes(&mut out, &compressed);
@@ -913,6 +1004,52 @@ impl HangingBake {
                 seed,
             });
         }
+        let strand_count = p.u32()? as usize;
+        let mut strands = Vec::with_capacity(strand_count);
+        for _ in 0..strand_count {
+            let hold = p.u32()?;
+            let first_joint = p.u32()?;
+            let joint_count = p.u16()?;
+            let radius_m = p.f32()?;
+            let length_m = p.f32()?;
+            let kind = p.u16()?;
+            let room = p.u16()?;
+            let lightmap = p.u16()?;
+            let uv2 = [p.f32()?, p.f32()?];
+            let sky = p.f32()?;
+            let seed = p.u32()?;
+            let center = [p.f32()?, p.f32()?, p.f32()?];
+            let bound_radius = p.f32()?;
+            strands.push(PlacedStrand {
+                hold,
+                first_joint,
+                joint_count,
+                radius_m,
+                length_m,
+                kind,
+                room,
+                lightmap,
+                uv2,
+                sky,
+                seed,
+                center,
+                bound_radius,
+            });
+        }
+        let joint_count = p.u32()? as usize;
+        let mut joints = Vec::with_capacity(joint_count);
+        for _ in 0..joint_count {
+            let position = [p.f32()?, p.f32()?, p.f32()?];
+            let normal = [p.f32()?, p.f32()?, p.f32()?];
+            let along = p.f32()?;
+            let touching = p.f32()?;
+            joints.push(StrandJoint {
+                position,
+                normal,
+                along,
+                touching,
+            });
+        }
         Ok(HangingBake {
             key,
             took_ms,
@@ -920,6 +1057,8 @@ impl HangingBake {
             lightmaps,
             kind_names,
             holds,
+            strands,
+            joints,
             max_gap_m,
         })
     }
@@ -1051,11 +1190,42 @@ mod tests {
                 surface_gap_m: 0.0002,
                 seed: 42,
             }],
+            strands: vec![PlacedStrand {
+                hold: 0,
+                first_joint: 0,
+                joint_count: 2,
+                radius_m: 0.012,
+                length_m: 1.5,
+                kind: 0,
+                room: 0,
+                lightmap: 0,
+                uv2: [0.4, 0.6],
+                sky: 0.35,
+                seed: 42,
+                center: [1.0, 2.0, 2.25],
+                bound_radius: 0.8,
+            }],
+            joints: vec![
+                StrandJoint {
+                    position: [1.0, 2.0, 3.0],
+                    normal: [0.0, 1.0, 0.0],
+                    along: 0.0,
+                    touching: 1.0,
+                },
+                StrandJoint {
+                    position: [1.0, 2.0, 1.5],
+                    normal: [0.0, 1.0, 0.0],
+                    along: 1.0,
+                    touching: 0.0,
+                },
+            ],
             max_gap_m: 0.0002,
         };
         let decoded = HangingBake::decode(&bake.encode()).expect("bake decodes");
         assert_eq!(decoded.key, bake.key);
         assert_eq!(decoded.holds.len(), 1);
+        assert_eq!(decoded.strands.len(), 1);
+        assert_eq!(decoded.joints.len(), 2);
         assert_eq!(decoded.holds[0].position, bake.holds[0].position);
         assert_eq!(decoded.max_gap_m, bake.max_gap_m);
     }
