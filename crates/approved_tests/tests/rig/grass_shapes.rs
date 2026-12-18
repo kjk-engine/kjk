@@ -473,6 +473,7 @@ fn dxun_file_gives_the_plants_the_code_gave() {
             ],
             at: points[i],
             covered: 0.0,
+            green: 0.0,
             barred: f.submerged,
         });
         let cell = flora

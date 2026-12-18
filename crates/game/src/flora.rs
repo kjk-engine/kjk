@@ -41,6 +41,10 @@ pub const NONE: u8 = 255;
 /// measures (`Place::covered`).
 const COVERED: usize = MEASURES.len();
 
+/// The slot of `green`, the ground's green edge measure, which every
+/// layer's rules may read after `covered` (`Place::green`).
+const GREEN: usize = MEASURES.len() + 1;
+
 /// How high a layer's plants stand. It sets the colour of the layer in the
 /// map pictures (`grass.wesl`'s flat colours) and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -448,6 +452,12 @@ pub struct Flora {
     pub kinds: Vec<Kind>,
     pub layers: Vec<Layer>,
     pub wind: Wind,
+    /// The area's ground file's green edge measure (`ground::Green`), which
+    /// the rules read as `green`: 0 on the bare mud, 1 where the ground is
+    /// fully green. With none, `green` reads 0.
+    pub green: Option<crate::ground::Green>,
+    /// Whether any rule reads `green`.
+    pub reads_green: bool,
 }
 
 /// How the plants move in the wind at a distance. The motion of a plant
@@ -768,6 +778,9 @@ impl Flora {
         let mut shared = Names::new();
         let covered = shared.define("covered");
         debug_assert_eq!(covered, COVERED);
+        let green = shared.define("green");
+        debug_assert_eq!(green, GREEN);
+        let mut reads_green = false;
         let mut shared_vars = Vec::new();
         for line in &t.vars {
             shared_vars.push(definition(line, &mut shared)?);
@@ -847,6 +860,11 @@ impl Flora {
                 let reads_covered = grow.iter().any(|(_, when)| reads(when))
                     || keep.iter().flatten().any(reads)
                     || matches!(&pick, Pick::Strongest { cover, .. } if reads(cover));
+                let on_green = |e: &Expr| e.reads(&|s| s == GREEN);
+                reads_green |= vars.iter().any(|(_, e)| on_green(e))
+                    || grow.iter().any(|(_, when)| on_green(when))
+                    || keep.iter().flatten().any(on_green)
+                    || matches!(&pick, Pick::Strongest { cover, .. } if on_green(cover));
                 Ok(Layer {
                     name: l.name,
                     reads_covered,
@@ -884,6 +902,8 @@ impl Flora {
             kinds,
             layers,
             wind: t.wind.wind(),
+            green: None,
+            reads_green,
         })
     }
 
@@ -999,6 +1019,9 @@ pub struct Place {
     /// layer (`Layer::height`) hide the soil at its point, from 0 to 1
     /// (`Flora::covers`). The rules read it as `covered`.
     pub covered: f32,
+    /// The ground's green edge measure at its point (`Flora::green`). The
+    /// rules read it as `green`.
+    pub green: f32,
     /// No plant grows here: under drawn water, or a beside layer's tuft over
     /// the walkmesh.
     pub barred: bool,
@@ -1067,6 +1090,7 @@ impl Layer {
         let mut slots = vec![0.0; self.slots];
         slots[..MEASURES.len()].copy_from_slice(&place.measures);
         slots[COVERED] = place.covered;
+        slots[GREEN] = place.green;
         for (slot, expr) in &self.vars {
             slots[*slot] = expr.eval(&slots, at);
         }
