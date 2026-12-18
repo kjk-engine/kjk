@@ -294,7 +294,6 @@ fn draw(
                 },
             ],
         );
-        let encoder = ctx.command_encoder();
         tiles.truncate(MOST_TILES);
         let header = [
             frame.side as f32,
