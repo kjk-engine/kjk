@@ -892,18 +892,27 @@ fn walk_trails(stamps: &Stamps, rule: &Trail, k: usize, m: &CellMeasures, out: &
                 let scale = random.range(rule.scale);
                 let mut walked = 0.0;
                 let mut left = random.next() & 1 == 1;
+                // Steps taken where the track measure finds no bare ground,
+                // such as a stretch of the corridor whose walkmesh counts as
+                // grass. The trail keeps its heading over up to eight.
+                let mut lost = 0;
                 while walked < length {
                     let Some(t) = track_of(p) else {
                         break;
                     };
                     if t > offset.abs() + 1.5 {
-                        break;
+                        lost += 1;
+                        if lost > 8 {
+                            break;
+                        }
+                    } else {
+                        lost = 0;
                     }
                     // Along the track, keeping the heading's sense, and
                     // drawn back toward the trail's own line. On the middle
                     // line itself the track measure has no slope, and the
                     // trail keeps its heading.
-                    if let Some(g) = gradient(p) {
+                    if let Some(g) = gradient(p).filter(|_| lost == 0) {
                         let mut along = Vec2::new(-g.y, g.x);
                         if along.dot(heading) < 0.0 {
                             along = -along;

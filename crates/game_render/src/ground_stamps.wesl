@@ -64,7 +64,7 @@ fn stamp_piece(out: ptr<function, StampsAt>, uv: vec2<f32>, slice: u32, dx: vec2
             // Three mipmaps blurrier: about an eighth of the picture's
             // square around the piece.
             let halo = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx * 8.0, dy * 8.0).a;
-            (*out).around = max((*out).around, min(2.0 * halo, 1.0));
+            (*out).around = max((*out).around, min(2.5 * halo, 1.0));
         }
         return;
     }
@@ -157,7 +157,7 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool)
                 // ground's, flatter as the print is shallower.
                 let n = d.rg * 2.0 - 1.0;
                 let back = transpose(m) * half;
-                out.tilt += (back * n) * clamp(metres / 0.015, 0.2, 1.5) * (1.0 - 0.5 * extra);
+                out.tilt += (back * n) * clamp(metres / 0.015, 0.2, 1.0) * 0.75 * (1.0 - 0.5 * extra);
             }
         } else {
             stamp_piece(&out, uv, slice, dx, dy, m, c, half, metres, extra, colour);

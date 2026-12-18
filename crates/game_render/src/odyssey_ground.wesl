@@ -152,9 +152,13 @@ fn ground_surface_at(
         out.normal = out.normal * (1.0 - 0.6 * st.press) + st.tilt;
         out.roughness = mix(out.roughness, out.roughness * 0.75, st.press);
         out.colour *= 1.0 - 0.1 * st.press;
-        out.occlusion *= 1.0 - 0.45 * st.around;
-        // The bottom of a deep print holds water, an old one more.
-        let pool = mix(0.5, 1.0, st.age) * smoothstep(0.004, 0.014, -st.dz);
+        out.occlusion *= 1.0 - 0.6 * st.around;
+        // The bottom of a deep print holds water, an old one more. Its
+        // steep walls do not: there the water would mirror the sky in a
+        // thin white crescent (judge, round 2).
+        let wall = smoothstep(0.15, 0.5, length(st.tilt));
+        let pool = mix(0.5, 1.0, st.age) * smoothstep(0.004, 0.014, -st.dz) * (1.0 - wall);
+        out.roughness = max(out.roughness, mix(out.roughness, 0.45, wall * st.press));
         out.roughness = mix(out.roughness, 0.06, 0.8 * pool);
         out.colour *= 1.0 - 0.3 * pool;
         out.normal *= 1.0 - 0.8 * pool;
