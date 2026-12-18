@@ -15,8 +15,8 @@
 # in the area's folder, and levels-<label>.txt there holds the levels used.
 # A module with a sun in data/lights/bake.toml is baked with it.
 # Its `even`, `fill`, `least`, `most`, `floor`, `sky_horizon`, `sky_mist`, `sky_least`,
-# `sky_least_walls`, `sky_bounces`, `sky_bounce_gain`, `open_sky` and `sky_rooms` there
-# become detail-bake's flags.
+# `sky_least_walls`, `sky_mist_gain`, `sky_bounces`, `sky_bounce_gain`, `open_sky` and
+# `sky_rooms` there become detail-bake's flags.
 # The bake has the placeables block rays and lights them at their vertices,
 # as the shipped bakes are made. canon/canon.sh bakes every module of a game
 # for the lighting download, with the same flags.
@@ -63,7 +63,7 @@ if entry.get('open_sky'):
     flags.append('--open-sky')
 if entry.get('sky_rooms'):
     flags += ['--sky-rooms', ','.join(entry['sky_rooms'])]
-for key in ('least', 'most', 'floor', 'sky_horizon', 'sky_mist', 'sky_least', 'sky_least_walls', 'sky_bounces', 'sky_bounce_gain'):
+for key in ('least', 'most', 'floor', 'sky_horizon', 'sky_mist', 'sky_least', 'sky_least_walls', 'sky_mist_gain', 'sky_bounces', 'sky_bounce_gain'):
     if key in entry:
         flags += ['--' + key.replace('_', '-'), str(entry[key])]
 print(' '.join(flags))

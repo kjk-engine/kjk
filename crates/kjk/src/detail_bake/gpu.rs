@@ -308,6 +308,14 @@ pub(crate) struct Sun {
     /// walls of a roofed canyon lit only from its openings fell almost
     /// black, darker than the references' slate (2026-12-18).
     pub least_walls: f32,
+    /// How bright the lit mist is against the sky, 1 the same. A ray
+    /// that meets a surface far off brings this much more of the mist's
+    /// light (`--sky-mist`). The mist seen through a cave's mouth can then
+    /// glow brighter than the sky above without a horizon gain, which also
+    /// lit every upright surface under the open sky, the main character
+    /// and the props among them, twice as brightly as the ground
+    /// (2026-12-18).
+    pub mist_gain: f32,
 }
 
 impl Sun {
@@ -317,7 +325,7 @@ impl Sun {
     /// weighted by `2 z`: `h + (1 - h) 2/3`.
     fn sky_shape(&self) -> [f32; 8] {
         let h = self.horizon;
-        [h, h + (1.0 - h) * 2.0 / 3.0, self.mist, self.least, self.least_walls, 0.0, 0.0, 0.0]
+        [h, h + (1.0 - h) * 2.0 / 3.0, self.mist, self.least, self.least_walls, self.mist_gain, 0.0, 0.0]
     }
 
     /// The light that falls on a level surface under the open sky, linear.
