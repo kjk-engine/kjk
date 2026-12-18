@@ -892,20 +892,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // The floor shape bake's basins (`floor_bake`) hold water by
             // their own shape, under cover too, where runoff gathers.
             var baked_water = -1.0;
-            // Today's rain-map puddles stay for floors without a floor shape
-            // bake only.
-            var baked_map = false;
 @if(GROUND_LAYERS) {
             if ground_on {
                 baked_water = ground_water_depth(in.world_position.xyz, weather.area.x);
-                baked_map = ground.water_look.y > 0.5;
             }
 }
             if deck_band > 0.001 {
                 let exp_rain = rain_exposure(in.world_position.xyz);
                 cached_rain_exp = exp_rain;
                 let baked = baked_water > -0.95;
-                if (exp_rain > 0.001 && !baked_map) || baked {
+                if exp_rain > 0.001 || baked {
                     var pd = vec2<f32>(0.0);
                     if baked_water > -0.5 {
                         // Under water within 2 mm of its edge, and damp
