@@ -405,7 +405,7 @@ impl FloorField {
         let lumps = (fbm2(p / s.lump_size.max(0.02) + Vec2::new(71.0, 29.0), 3) - 0.5) * 2.0;
         h += s.lumps * lumps * (0.5 + 0.5 * smooth(0.2, 1.0, t));
         let top = ABOVE_M + (ABOVE_EDGE_M - ABOVE_M) * near_obstacle;
-        let h = h.clamp(-BELOW_M, top);
+        let h = soft_clamp(h, -BELOW_M, top, 0.007);
         let fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
         // The trickle keeps to the middle of each rut and of the runnel.
         let rut_core = (1.0 - smooth(0.2 * w, 0.5 * w, (t - s.rut_apart).abs())) * smooth(0.3, 0.6, rut);
@@ -816,6 +816,17 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
         relief,
         slope,
     })
+}
+
+/// `x` kept within `low` and `high` by a smooth minimum and maximum that
+/// bend over `knee` metres, so the floor does not fold where a limit
+/// starts to bite.
+fn soft_clamp(x: f32, low: f32, high: f32, knee: f32) -> f32 {
+    let smin = |a: f32, b: f32| {
+        let h = (knee - (a - b).abs()).max(0.0) / knee;
+        a.min(b) - h * h * knee * 0.25
+    };
+    -smin(-smin(x, high), -low)
 }
 
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
