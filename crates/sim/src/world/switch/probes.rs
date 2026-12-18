@@ -338,6 +338,17 @@ fn switch_world_in(
     member: bool,
 ) -> Result<(SimWorld, Level, SimId), String> {
     let (level, number) = ground(game)?;
+    switch_world_on(level, number, seats, member)
+}
+
+/// `switch_world` on `level`, a ground (`ground`) whose standing companion
+/// is object `number`.
+fn switch_world_on(
+    level: Level,
+    number: u32,
+    seats: u8,
+    member: bool,
+) -> Result<(SimWorld, Level, SimId), String> {
     let config = WorldConfig {
         seats,
         guests: Guests::Companions,
@@ -522,6 +533,7 @@ pub fn probes() -> crate::probe::Checks {
     checks.push(("back_where_its_game_puts_it", back_where_its_game_puts_it()));
     checks.push(("played_made_from_the_object", played_made_from_the_object()));
     checks.push(("played_crosses_modules", played_crosses_modules()));
+    checks.push(("carried_keeps_its_portrait", carried_keeps_its_portrait()));
     checks.push(("tsl_switch_sends_party_to_base", party_sent_to_base()));
     checks.push(("guest_drives_its_companion_again", guest_back_after_base()));
     checks.push(("party_table_keeps_a_companion", kept()));
@@ -1593,6 +1605,94 @@ fn played_crosses_modules() -> Result<String, String> {
         held &= ok;
         seen.push(format!(
             "{name}: seat 0 plays {:?}, its facts' tag {facts:?}",
+            body.map(|entity| entity.id)
+        ));
+    }
+    check(held, seen.join("; "))
+}
+
+/// TSL's Telos plays B-4D4 from 204TEL, whose `n_b4d4` names the droid's
+/// portrait. 203TEL and 209TEL ship their own `n_b4d4`, whose portrait row
+/// is empty, and the docks (201TEL) ship none. The droid played
+/// (`probe_droid`) is carried into a module whose library ships a template
+/// of its name with the empty row, then into one that ships none, then into
+/// one whose template names its portrait again. In each module the creature
+/// seat 0 plays has the portrait of the creature the party table kept (the
+/// HUD's portrait is read from it), as the original game loads the whole
+/// kept creature. Where the module ships the template, every other fact is
+/// the module's own template's.
+fn carried_keeps_its_portrait() -> Result<String, String> {
+    /// B-4D4's `portraits.2da` row in TSL.
+    const KEPT: u16 = 61;
+    /// The empty row that 203TEL's and 209TEL's `n_b4d4` name.
+    const EMPTY: u16 = 0;
+    let droid = TEMPLATES[1].1;
+    let with_portrait = |row: u16| ObjectData {
+        portrait: Some(row),
+        ..companion(droid, [0.0; 3])
+    };
+    // The ground with the droid's template naming `row`, or none, and the
+    // standing droid gone unless `standing`.
+    let ground_with = |name: &str, row: Option<u16>, standing: bool| {
+        let (level, number) = ground(Some("tsl"))?;
+        let mut data = (**level.module().ok_or("the ground has no module")?).clone();
+        data.name = name.into();
+        if standing {
+            let Some(Placement::Own(facts)) = data.placements.last_mut() else {
+                return Err("the ground has no standing droid".to_string());
+            };
+            facts.portrait = row;
+        } else {
+            data.placements.pop();
+        }
+        let mut creatures: std::collections::BTreeMap<String, Arc<ObjectData>> = TEMPLATES[..1]
+            .iter()
+            .map(|(_, template)| {
+                (
+                    template.to_string(),
+                    Arc::new(companion(template, [0.0; 3])),
+                )
+            })
+            .collect();
+        if let Some(row) = row {
+            creatures.insert(droid.to_string(), Arc::new(with_portrait(row)));
+        }
+        let library = library().with_creatures(creatures);
+        Ok::<_, String>((level.with_module(data).with_scripts(library), number))
+    };
+    let (level, number) = ground_with("probe_west", Some(KEPT), true)?;
+    let (mut world, _, standing) = switch_world_on(level, number, 1, false)?;
+    let mut state = world.script_state().clone();
+    state.party.available.remove(&STANDING);
+    world.set_script_state(state);
+    queue(&mut world, "probe_droid");
+    run(&mut world, 1, 0);
+    let played = run(&mut world, 1, 0).body(Seat(0)).map(|entity| entity.id);
+    let mut seen = vec![format!("plays {played:?} (the droid {standing:?})")];
+    let mut held = played.is_some() && played != Some(standing);
+    for (name, row) in [
+        ("probe_east", Some(EMPTY)),
+        ("probe_docks", None),
+        ("probe_west", Some(KEPT)),
+    ] {
+        let (level, _) = ground_with(name, row, false)?;
+        world
+            .install(level, None)
+            .map_err(|error| error.to_string())?;
+        let after = run(&mut world, 1, 0);
+        let body = after.body(Seat(0));
+        let instances = crate::Instances::in_snapshot(world.level(), &after);
+        let portrait = body
+            .and_then(|entity| instances.of_entity(entity))
+            .map(|facts| facts.portrait);
+        // Where the module ships the template, every fact but the portrait
+        // is that template's.
+        let made = world.level().template(ObjectKind::Creature, droid);
+        let as_own = row.is_none() || made.as_deref() == Some(&with_portrait(KEPT));
+        let ok = body.map(|entity| entity.id) == played && portrait == Some(Some(KEPT)) && as_own;
+        held &= ok;
+        seen.push(format!(
+            "{name} (its template's portrait {row:?}): seat 0 plays {:?}, its portrait {portrait:?}, the module's own facts but the portrait {as_own}",
             body.map(|entity| entity.id)
         ));
     }

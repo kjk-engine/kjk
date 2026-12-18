@@ -34,8 +34,8 @@ pub struct Level {
     pub(super) minigame: Option<Arc<crate::minigame::Rules>>,
     /// A combat arena's rules, if it is one (`arena`).
     pub(super) arena: Option<arena::Rules>,
-    /// The party table's companions' templates its scripts lack, by name
-    /// (`with_companions`): not the module's, so not in its digest.
+    /// The party table's companions' templates, by name (`with_companions`).
+    /// They are not the module's, so they are not in its digest.
     pub(super) companions: Arc<BTreeMap<String, Arc<ObjectData>>>,
     /// The mod styles of its scripts' library, each bound to the number of
     /// its own stance set (`ModStyles::bind`). Empty without mod styles.
@@ -361,9 +361,10 @@ impl Level {
     }
 
     /// This level with `companions`, the party table's kept templates
-    /// (`script::party::Npc::template_data`) its scripts lack: a companion
-    /// made available by another module's own template is made and carried
-    /// in as itself (`template`), as KOTOR's table keeps the creature.
+    /// (`script::party::Npc::template_data`), which `template` reads before
+    /// the scripts' library. A companion made available by another module's
+    /// own template is made and carried in as itself, as KOTOR's table keeps
+    /// the creature (`install::with_party_templates`).
     pub fn with_companions(self, companions: BTreeMap<String, Arc<ObjectData>>) -> Level {
         Level {
             companions: Arc::new(companions),
@@ -619,8 +620,10 @@ impl Level {
         &self.placed
     }
 
-    /// The facts an instance of `template` made in play has: a creature's,
-    /// a placeable's, a waypoint's and a store's from the script library's templates; the dead's
+    /// The facts an instance of `template` made in play has: a creature's
+    /// from the party table's kept templates (`with_companions`), else from
+    /// the script library's; a placeable's, a waypoint's and a store's from
+    /// the script library's templates; the dead's
     /// remains (`remains::bag_template`) from their `bodybag.2da` row; a
     /// mine laid in play (`traps::laid_template`) from its `traps.2da` row:
     /// its row's script and trap, no outline (its area is the square round
@@ -628,11 +631,8 @@ impl Level {
     /// are the scripts' state's.
     pub fn template(&self, kind: ObjectKind, template: &str) -> Option<Arc<ObjectData>> {
         match kind {
-            ObjectKind::Creature => self
-                .scripts()?
-                .creature(template)
-                .or_else(|| self.companions.get(template))
-                .cloned(),
+            ObjectKind::Creature => (self.companions.get(template).cloned())
+                .or_else(|| self.scripts()?.creature(template).cloned()),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
                 remains::bag_facts(self.module()?, template).map(Arc::new)
             }

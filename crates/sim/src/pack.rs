@@ -360,6 +360,13 @@ fn encode_creature(facts: &ObjectData, out: &mut Writer, versions: Versions) {
     out.u8(u8::from(facts.interruptable));
     out.u8(u8::from(facts.not_reorienting));
     out.u8(u8::from(facts.will_not_render));
+    match facts.portrait {
+        Some(row) => {
+            out.u8(1);
+            out.u16(row);
+        }
+        None => out.u8(0),
+    }
 }
 
 fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
@@ -473,6 +480,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         interruptable: true,
         not_reorienting: false,
         will_not_render: false,
+        portrait: None,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -485,6 +493,16 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         input.since(crate::since::pack::FIX_1003_NOT_REORIENTING) && input.u8()? != 0;
     facts.will_not_render =
         input.since(crate::since::pack::TRUE_SITH_ASSASSINS) && input.u8()? != 0;
+    // The portrait its template names, kept since this bump. A template
+    // from before has none, and the views read it from the template's file.
+    if input.since(crate::since::pack::FIX_B4D4_PORTRAIT) {
+        let at = input.at();
+        facts.portrait = match input.u8()? {
+            0 => None,
+            1 => Some(input.u16()?),
+            _ => return Err(input.invalid("portrait flag", at)),
+        };
+    }
     Ok(facts)
 }
 

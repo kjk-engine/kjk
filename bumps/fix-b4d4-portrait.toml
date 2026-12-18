@@ -1,0 +1,12 @@
+# A creature template carries the portrait its UTC names. A party member
+# carried into a module that ships its own template of the same name keeps
+# the portrait of the creature the party table kept, because the original
+# games keep the whole creature. Without this, TSL's B-4D4 showed no
+# portrait in 203TEL and 209TEL, whose own n_b4d4 templates name an empty
+# portrait row.
+
+[formats]
+pack = "a creature template carries the `portraits.2da` row its UTC names (`ObjectData::portrait`)."
+
+[migrations]
+pack = "old packs read no portrait. A kept companion's template in an old save shows the portrait of the template's file, as before. The import step writes the store's packs again"

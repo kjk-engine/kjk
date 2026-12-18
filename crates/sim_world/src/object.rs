@@ -407,6 +407,12 @@ pub struct ObjectData {
     pub interruptable: bool,
     pub not_reorienting: bool,
     pub will_not_render: bool,
+    /// The `portraits.2da` row a creature's template names (`PortraitId`).
+    /// It is `None` for an object that is not a creature, for a template
+    /// without the field, and for a companion's template that a save from
+    /// before the field keeps. Only the views read it: the sim never does,
+    /// so it is not part of the module's digest.
+    pub portrait: Option<u16>,
     pub pitch_variation: f32,
     pub encounter: Option<Box<Encounter>>,
     pub spared_locks: Vec<String>,
@@ -531,6 +537,7 @@ impl ObjectData {
             interruptable: true,
             not_reorienting: false,
             will_not_render: false,
+            portrait: None,
             pitch_variation: 0.0,
             encounter: None,
             spared_locks: Vec::new(),

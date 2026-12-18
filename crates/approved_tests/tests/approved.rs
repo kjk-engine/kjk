@@ -8367,11 +8367,16 @@ fn item_properties() {
 /// when switching back (TSL's prologue, added 2026-11-24, awaiting
 /// approval); a creature added by object without joining the party keeps
 /// its own experience instead of inheriting the party's pool (TSL's B-4D4
-/// and Bao-Dur's Remote, added 2026-12-02); the sim alone.
+/// and Bao-Dur's Remote, added 2026-12-02); the creature played carried
+/// into a module that ships its own template of the same name with another
+/// portrait, one that ships none, and one whose template matches, with the
+/// portrait the party table kept in all three and the module's own facts
+/// otherwise (TSL's B-4D4 in 203TEL and 209TEL, added 2026-12-18, awaiting
+/// approval); the sim alone.
 #[test]
 fn switch_player_character() {
     approved_tests::init_stage_plugins();
-    probed("switch", &sim::switch::probes(), 31);
+    probed("switch", &sim::switch::probes(), 32);
 }
 
 /// Encounters count the drivers (I31): `sim::scaling::probes`, and
