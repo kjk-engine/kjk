@@ -147,6 +147,11 @@ pub struct FloorShape {
     /// floor keeps its own triangles and only its water is baked, so wide
     /// open floors get their pools without a much larger bake.
     pub cut_reach: f32,
+    /// 1 to shape the walkable floor beyond the reach too, as open floor at
+    /// the reach's edge: basins, berms and lumps but no ruts, and no cut
+    /// mesh beyond `cut_reach`. For wide clearings whose floor lies far
+    /// from any track's middle line. 0 shapes only within the reach.
+    pub open_floor: f32,
 }
 
 impl Default for FloorShape {
@@ -186,6 +191,7 @@ impl Default for FloorShape {
             dam_under: 0.0,
             trickle_width: 0.0,
             cut_reach: 0.0,
+            open_floor: 0.0,
         }
     }
 }
@@ -208,6 +214,7 @@ impl FloorShape {
             self.dam_under,
             self.trickle_width,
             self.cut_reach,
+            self.open_floor,
         ];
         let mut numbers = vec![
             self.base,
@@ -377,7 +384,16 @@ impl FloorField {
     }
 
     fn track(&self, p: Vec2) -> f32 {
-        self.grid.sample(&self.grid.track, p).unwrap_or(f32::INFINITY)
+        let t = self.grid.sample(&self.grid.track, p).unwrap_or(f32::INFINITY);
+        self.open(t)
+    }
+
+    /// With `open_floor`, walkable floor beyond the reach counts as lying
+    /// a metre inside it, so it takes the open floor's basins. Ground that
+    /// no walkable face covers stays out.
+    fn open(&self, t: f32) -> f32 {
+        let s = &self.shape;
+        if s.open_floor > 0.5 && t.is_finite() { t.min(s.reach - 1.0) } else { t }
     }
 
     /// How far over the walkmesh the floor stands at `p` (game space,
@@ -883,7 +899,7 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
     let mut lo = Vec2::splat(f32::MAX);
     let mut hi = Vec2::splat(f32::MIN);
     for i in 0..grid.z.len() {
-        if grid.z[i].is_nan() || grid.track[i] >= reach {
+        if grid.z[i].is_nan() || field.open(grid.track[i]) >= reach {
             continue;
         }
         let at = grid.min
