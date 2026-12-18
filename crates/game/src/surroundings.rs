@@ -101,6 +101,11 @@ pub struct Surroundings {
     /// strength then says how much of it the water covers, no longer how
     /// much it shines like metal.
     pub water_fresnel: f32,
+    /// How many times its light the probes' pictures hold, so a reflection
+    /// shows them that much brighter (`env/<module>.toml`'s `exposure`, 1
+    /// when unset). Probes shot without tone mapping and at half the
+    /// exposure, so that light up to 2 fits their pictures, take 2.
+    pub probe_exposure: f32,
 }
 
 /// The pictures of an area's surroundings shot at several places, each read
@@ -133,6 +138,8 @@ pub struct AreaSurroundings {
     pub occlusion: f32,
     /// `Surroundings::water_fresnel`.
     pub water_fresnel: f32,
+    /// `Surroundings::probe_exposure`.
+    pub probe_exposure: f32,
 }
 
 pub struct SurroundingsPlugin;
@@ -183,6 +190,7 @@ fn show_on_scene(
             lit_hits: surroundings.lit_hits,
             occlusion: surroundings.occlusion,
             water_fresnel: surroundings.water_fresnel,
+            probe_exposure: surroundings.probe_exposure,
         },
         None => AreaSurroundings::default(),
     };
@@ -233,6 +241,7 @@ pub fn read_area(
             lit_hits: keys.lit_hits,
             occlusion: keys.occlusion,
             water_fresnel: keys.water_fresnel,
+            probe_exposure: keys.exposure,
             ..one
         }),
         (None, probes) => Some(Surroundings {
@@ -243,6 +252,7 @@ pub fn read_area(
             lit_hits: keys.lit_hits,
             occlusion: keys.occlusion,
             water_fresnel: keys.water_fresnel,
+            probe_exposure: keys.exposure,
         }),
     }
 }
@@ -301,6 +311,10 @@ struct ProbeFile {
     /// Left out, not at all.
     #[serde(default)]
     water_fresnel: f32,
+    /// How many times their light the pictures hold
+    /// (`Surroundings::probe_exposure`). Left out, 1.
+    #[serde(default)]
+    exposure: Option<f32>,
     /// How many times brighter than the mean of the texels around it a
     /// texel of a probe may be. A brighter one is brought down to that, so
     /// a small highlight that the camera made where it stood does not
@@ -318,6 +332,7 @@ struct FileKeys {
     lit_hits: f32,
     occlusion: f32,
     water_fresnel: f32,
+    exposure: f32,
 }
 
 /// The probes of the probe file `file`, with their pictures from the same
@@ -376,6 +391,7 @@ fn read_probes(
         lit_hits: parsed.lit_hits.max(0.0),
         occlusion: parsed.occlusion.clamp(0.0, 1.0),
         water_fresnel: parsed.water_fresnel.clamp(0.0, 1.0),
+        exposure: parsed.exposure.unwrap_or(1.0).clamp(0.0, 16.0),
     };
     if keys.lit_hits > 0.0 {
         info!(
@@ -592,6 +608,7 @@ fn decode(
         lit_hits: 0.0,
         occlusion: 0.0,
         water_fresnel: 0.0,
+        probe_exposure: 1.0,
     })
 }
 

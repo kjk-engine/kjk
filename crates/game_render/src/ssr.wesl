@@ -37,7 +37,8 @@ struct SsrParams {
     // missed reflection is read on (0 for infinitely far).
     surroundings_sphere: vec4<f32>,
     // x: how much the area's reflections are water's (`surroundings.rs`'s
-    // `water_fresnel`). yzw: unused.
+    // `water_fresnel`). y: how many times their light the probes' pictures
+    // hold (`exposure`). zw: unused.
     area: vec4<f32>,
 }
 
@@ -725,7 +726,7 @@ fn probes_reflection(origin: vec3<f32>, refl_dir: vec3<f32>, roughness: f32) -> 
         let place = probe_list.probes[min(i * 2u, 31u)];
         let reach = probe_list.probes[min(i * 2u + 1u, 31u)];
         let dir = sphere_exit(origin, refl_dir, place);
-        colour += probe_sample(i, dir, roughness) * (w * reach.z);
+        colour += probe_sample(i, dir, roughness) * (w * reach.z * ssr.area.y);
         strength += w * reach.z;
     }
 @if(SSR_SURROUNDINGS) {
@@ -969,8 +970,11 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
     let max_weight = fresnel * refl_str * rough_fade * cam_fade * str_scale;
-    let weight_fade = select(smoothstep(0.010, 0.025, max_weight), 1.0, is_water_ssr);
-    if !is_water_ssr && max_weight < 0.010 {
+    let weight_fade = select(smoothstep(least_weight, least_weight * 2.5, max_weight), 1.0, is_water_ssr);
+    // Water reflects 2% from straight above, so under `water_fresnel` a
+    // faint reflection is still drawn: a puddle's must not be dropped.
+    let least_weight = mix(0.010, 0.002, clamp(ssr.area.x, 0.0, 1.0));
+    if !is_water_ssr && max_weight < least_weight {
         return ssr_miss(src, half_mode);
     }
 

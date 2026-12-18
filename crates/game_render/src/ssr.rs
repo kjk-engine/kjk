@@ -69,7 +69,9 @@ struct SsrParams {
     surroundings: Vec4,
     surroundings_sphere: Vec4,
     /// x: how much the area's reflections are water's
-    /// (`AreaSurroundings::water_fresnel`). yzw: unused.
+    /// (`AreaSurroundings::water_fresnel`). y: how many times their light
+    /// the probes' pictures hold (`AreaSurroundings::probe_exposure`). zw:
+    /// unused.
     area: Vec4,
 }
 
@@ -747,7 +749,7 @@ fn pass(
         surroundings_sphere,
         area: Vec4::new(
             surroundings.as_deref().map_or(0.0, |area| area.water_fresnel),
-            0.0,
+            surroundings.as_deref().map_or(1.0, |area| area.probe_exposure),
             0.0,
             0.0,
         ),
