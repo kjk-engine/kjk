@@ -297,10 +297,10 @@ fn wet_surface(
     // the dull and the slick ground do not merge under one glaze.
     let follows = weather.rain.w * top;
     out.film *= 1.0 - follows * smoothstep(6.0, 15.0, cam_d) * smoothstep(0.3, 0.4, pbr.roughness);
-    // Far away (from 6 m to 15 m on) such a film also lies thinner in the
+    // Away from the camera (from 3 m to 8 m on) such a film also lies thinner in the
     // occluded hollows' walls, so they do not glaze at a grazing view. Near
     // the camera the troughs keep their whole film.
-    out.film *= mix(1.0, pbr.cavity * pbr.cavity, follows * smoothstep(6.0, 15.0, cam_d));
+    out.film *= mix(1.0, pbr.cavity * pbr.cavity, follows * smoothstep(3.0, 8.0, cam_d));
     // On the ground the film only fills the pores, so it reflects a soft
     // sheen; only standing water (the puddles) mirrors.
     // On top, the film may take the roughness of the surface under it
@@ -312,8 +312,12 @@ fn wet_surface(
     // A film that takes the surface's roughness was widened with it already.
     out.film_rough = min(sqrt(out.film_rough * out.film_rough + 0.5 * (1.0 - follows) * normal_px * normal_px), 0.6);
 
-    // Water levels the small bumps under it, more on top than on a wall.
-    var n = normalize(mix(shade_normal, geom_normal, wet * mix(0.45 + 0.3 * streak, 0.6, top)));
+    // Water levels the small bumps under it, more on top than on a wall. A
+    // film that follows the surface levels them more from 3 m to 5 m away,
+    // where its fine relief would break into foil-like glints, and keeps
+    // the clods' own glints near the camera.
+    let level = mix(0.6, 0.8, follows * smoothstep(3.0, 5.0, cam_d));
+    var n = normalize(mix(shade_normal, geom_normal, wet * mix(0.45 + 0.3 * streak, level, top)));
     // A drop bulges out of the wall.
     if drip.x > 0.01 {
         n = normalize(n + vec3<f32>(0.0, drip.y * 0.6, 0.0));
