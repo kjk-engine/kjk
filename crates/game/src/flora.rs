@@ -255,6 +255,11 @@ pub struct Shading {
     pub shadow_reach: f32,
     /// How dark that shadow is at most, from 0 (none) to 1 (black).
     pub shadow: f32,
+    /// How bright the plant is against its own colours, from 0 to 4: 1
+    /// keeps them, 0.7 makes the plant 30% darker under the same light.
+    /// Dxun's corridor (402dxn) dims its grass so that it does not glow
+    /// brighter than the soil it grows on, which takes the same light.
+    pub bright: f32,
 }
 
 impl Default for Shading {
@@ -272,6 +277,7 @@ impl Default for Shading {
             back_tint: [1.0; 3],
             shadow_reach: 1.5,
             shadow: 0.7,
+            bright: 1.0,
         }
     }
 }
@@ -293,6 +299,7 @@ struct ShadingToml {
     back_tint: Option<[f32; 3]>,
     shadow_reach: Option<f32>,
     shadow: Option<f32>,
+    bright: Option<f32>,
 }
 
 impl ShadingToml {
@@ -320,6 +327,7 @@ impl ShadingToml {
                 .unwrap_or(under.shadow_reach)
                 .clamp(0.1, 6.0),
             shadow: self.shadow.unwrap_or(under.shadow).clamp(0.0, 1.0),
+            bright: self.bright.unwrap_or(under.bright).clamp(0.0, 4.0),
         }
     }
 }
