@@ -4334,7 +4334,7 @@ fn shoulder_pitch_under_ceiling() -> Result<String, String> {
     let mut prev = [0.0; 3];
     for frame in 0..32 {
         let (pitch, shown) = step(&at);
-        worst_pitch = worst_pitch.max((pitch - 45.0).abs());
+        worst_pitch = worst_pitch.max(angles::wrap_180(pitch - 45.0).abs());
         if frame >= 2 {
             worst_move = worst_move.max(apart(shown, prev));
         }
@@ -4386,9 +4386,9 @@ fn camera_pitch_follows_view() -> Result<String, String> {
         at.view = [wanted, 0.0, 0.0];
         step(&mut camera, &at);
         let got = camera.looking()[0];
-        worst_err = worst_err.max((got - wanted).abs());
+        worst_err = worst_err.max(angles::wrap_180(got - wanted).abs());
         if let Some(prev) = prev_pitch {
-            let delta = got - prev;
+            let delta = angles::wrap_180(got - prev);
             min_delta = min_delta.min(delta);
             max_delta = max_delta.max(delta);
         }
