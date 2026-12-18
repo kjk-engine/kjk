@@ -138,6 +138,10 @@ pub struct FloorShape {
     /// How far under the trodden centre a dam's top stands, in metres; 0
     /// for `DAM_UNDER_M`. A higher dam holds a deeper pool behind it.
     pub dam_under: f32,
+    /// How much of a rut's width, from its middle line out, carries the
+    /// trickle, as a share of the rut's width; 0 for 0.2 (the middle
+    /// fifth either way).
+    pub trickle_width: f32,
 }
 
 impl Default for FloorShape {
@@ -175,6 +179,7 @@ impl Default for FloorShape {
             hollow_step: 0.0,
             trickle: 0.0,
             dam_under: 0.0,
+            trickle_width: 0.0,
         }
     }
 }
@@ -195,6 +200,7 @@ impl FloorShape {
             self.hollow_step,
             self.trickle,
             self.dam_under,
+            self.trickle_width,
         ];
         let mut numbers = vec![
             self.base,
@@ -496,7 +502,8 @@ impl FloorField {
         let h = soft_clamp(h, -BELOW_M, top, 0.007);
         let fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
         // The trickle keeps to the middle of each rut and of the runnel.
-        let rut_core = (1.0 - smooth(0.2 * w, 0.5 * w, ruts.off)) * smooth(0.3, 0.6, rut);
+        let k = if s.trickle_width > 0.0 { s.trickle_width } else { 0.2 };
+        let rut_core = (1.0 - smooth(k * w, (k + 0.3) * w, ruts.off)) * smooth(0.3, 0.6, rut);
         (h * fade, hollow * fade, smooth(0.6, 0.9, line).max(rut_core) * fade)
     }
 
