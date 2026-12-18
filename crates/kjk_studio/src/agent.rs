@@ -293,14 +293,20 @@ impl Link {
         ui: &mut crate::ui::UiState,
         cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
         camera_request: &mut console::CameraRequest,
-        char_state: Option<&crate::character::CharacterState>,
+        mut char_state: Option<&mut crate::character::CharacterState>,
     ) {
         if self.last.elapsed() < EVERY {
             return;
         }
         self.last = Instant::now();
-        self.run_inbox(state, ui, cameras, camera_request);
-        self.write_state(state, cameras, char_state);
+        self.run_inbox(
+            state,
+            ui,
+            cameras,
+            camera_request,
+            char_state.as_deref_mut(),
+        );
+        self.write_state(state, cameras, char_state.as_deref());
     }
 
     fn run_inbox(
@@ -309,6 +315,7 @@ impl Link {
         ui: &mut crate::ui::UiState,
         cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
         camera_request: &mut console::CameraRequest,
+        mut char_state: Option<&mut crate::character::CharacterState>,
     ) {
         let inbox = self.folder.join("inbox.txt");
         // Taken first, so lines the agent writes meanwhile wait for the
@@ -346,6 +353,25 @@ impl Link {
                             (*name).into(),
                         ]);
                         format!("ok: camera preset {name}")
+                    }
+                    ["char", ..] if state.character_mode => {
+                        if let Some(cs) = char_state.as_deref_mut() {
+                            match crate::character::run_builder_command(
+                                &words,
+                                state,
+                                cs,
+                                Some(&self.folder),
+                            ) {
+                                Ok(msg) => msg,
+                                Err(why) => {
+                                    self.link_state.record_error(line);
+                                    why
+                                }
+                            }
+                        } else {
+                            self.link_state.record_error(line);
+                            "char commands require Character Preview mode".to_string()
+                        }
                     }
                     ["lighting", ..]
                     | ["light_yaw", ..]
@@ -504,13 +530,12 @@ impl Link {
                         } else {
                             match picture_words(rest) {
                                 Ok((raw_name, size)) => {
-                                    let name = if raw_name == "view.png"
-                                        && !rest.iter().any(|w| *w == "view.png")
-                                    {
-                                        "triptych.png".to_string()
-                                    } else {
-                                        raw_name
-                                    };
+                                    let name =
+                                        if raw_name == "view.png" && !rest.contains(&"view.png") {
+                                            "triptych.png".to_string()
+                                        } else {
+                                            raw_name
+                                        };
                                     let (w, h) = size.unwrap_or((1536, 512));
                                     if w < 3 || h < 1 {
                                         self.link_state.record_error(line);
@@ -946,6 +971,17 @@ impl Link {
                 "stats": cs.stats,
                 "available_clips": cs.available_clips.len(),
                 "reload_history": reload_history,
+                "builder": {
+                    "name": cs.builder_recipe.name,
+                    "recipe_hash": cs.builder_recipe.recipe_hash(),
+                    "skin_swatch": cs.builder_recipe.skin_swatch.name(),
+                    "skin_texture": cs.builder_recipe.skin_swatch.shared_texture_stem(),
+                    "hair_style": cs.builder_recipe.hair_style.name(),
+                    "hair_mode": cs.builder_recipe.hair_mode.name(),
+                    "eye_color": cs.builder_recipe.eye_color.name(),
+                    "equipment": cs.builder_equip.map(|e| e.name()),
+                    "last_export": cs.builder_last_export,
+                },
             })
         });
         let live = serde_json::json!({

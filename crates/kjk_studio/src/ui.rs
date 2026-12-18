@@ -925,6 +925,7 @@ fn panels(
                         | "light_yaw"
                         | "stage"
                         | "character"
+                        | "char"
                         | "clip"
                         | "talk"
                         | "speech"
@@ -979,7 +980,7 @@ fn panels(
             ui,
             &cameras,
             &mut camera_request,
-            char_state.as_deref(),
+            char_state.as_deref_mut(),
         );
         if !link.off {
             ui.link = Some(link);

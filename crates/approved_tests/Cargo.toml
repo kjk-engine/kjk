@@ -29,6 +29,7 @@ naga = { version = "30.0.1", features = ["wgsl-in"] }
 audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true
+character_gen.workspace = true
 collision = { workspace = true, features = ["probes"] }
 combat_action = { workspace = true, features = ["probes"] }
 combat_api.workspace = true
@@ -161,6 +162,11 @@ required-features = ["rig"]
 # Slice 1 character LODs, whole-mip texture capping, settings presets, and real-time skin shader maps (`--features rig`).
 [[test]]
 name = "character_slice1"
+required-features = ["rig"]
+
+# Phase 3 crowd cloth cap (`loose_parts`) and VFS mod-compatibility gate (`--features rig`).
+[[test]]
+name = "character_phase3_rig"
 required-features = ["rig"]
 
 # The save editor's window for importing saves of the original games: only

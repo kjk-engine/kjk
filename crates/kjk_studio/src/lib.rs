@@ -561,6 +561,7 @@ fn run_character(cli: &Cli) -> ExitCode {
     };
     let mut char_state =
         character::CharacterState::new(game, spec, cli.stage.to_ascii_lowercase(), at, yaw_deg);
+    char_state.mounted_mods = watch_dirs.clone();
     let scene =
         match character::build_character_scene(&resolver, &install, &mut char_state, light_view) {
             Ok(scene) => scene,

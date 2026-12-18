@@ -18,6 +18,7 @@ publish = false
 vfs = { path = "crates/vfs" }
 fmt_odyssey = { path = "crates/fmt_odyssey" }
 odyssey_mdl = { path = "crates/odyssey_mdl" }
+character_gen = { path = "crates/character_gen" }
 fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }

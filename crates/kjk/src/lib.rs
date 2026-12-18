@@ -25,6 +25,7 @@ compile_error!(
 pub mod anim_audit;
 // The commands that take the most flags, each with its own: a new flag
 // touches its command's file alone.
+pub mod cli_char;
 mod cli_host;
 mod cli_join;
 pub mod cli_mdl;
@@ -342,6 +343,16 @@ enum Command {
         /// Check one folder for a game instead: `--check k1 <folder>`
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
+    },
+    /// Generate parametric MHR characters (`.char.toml` -> `.mdl`/`.mdx` + LODs + `.tpc`). Opens no window.
+    Char {
+        #[command(subcommand)]
+        cmd: cli_char::CharCommand,
+    },
+    /// Conform modular equipment (`.kjkequip.toml`) onto parametric body shapes. Opens no window.
+    Equip {
+        #[command(subcommand)]
+        cmd: cli_char::EquipCommand,
     },
     /// Compile, unpack, validate, and convert Odyssey `.mdl`/`.mdx`/`.tpc` models. Opens no window.
     Mdl {
@@ -1833,6 +1844,8 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         }) => anim_audit::cases::run(&args),
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
+        Some(Command::Char { cmd }) => cli_char::run_char(cmd),
+        Some(Command::Equip { cmd }) => cli_char::run_equip(cmd),
         Some(Command::Mdl { cmd }) => cli_mdl::run(cmd),
         Some(Command::Mod { cmd }) => cli_mod::run(cmd),
         Some(Command::Save { cmd }) => cli_save::run(cmd),

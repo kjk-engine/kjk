@@ -1143,6 +1143,16 @@ pub fn apply(
                         open_verts = Some(ov);
                     }
                 }
+            } else if let Some(ov) = aux
+                .solving
+                .as_deref()
+                .and_then(|s| s.skirt_open_mask(body_root, parent.parent(), data.positions.len()))
+            {
+                if ov.iter().all(|&b| b) {
+                    is_open_sheet = true;
+                } else {
+                    open_verts = Some(ov);
+                }
             } else if let Some(dng) = dangly {
                 let shown = dng.shown();
                 if shown.len() == data.positions.len() {

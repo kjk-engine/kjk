@@ -26,6 +26,7 @@ clap.workspace = true
 vfs.workspace = true
 fmt_odyssey.workspace = true
 odyssey_mdl.workspace = true
+character_gen.workspace = true
 script_ncs.workspace = true
 patcher.workspace = true
 record.workspace = true

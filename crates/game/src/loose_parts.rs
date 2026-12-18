@@ -41,13 +41,15 @@
 //! their keys on every loose bone.
 //!
 //! The options' Cloth physics (`ClothPhysics`) chooses which bodies the
-//! solver moves. At Off, it moves none. At Low, it moves only the players'
-//! own characters. At Medium, it moves the bodies near the camera at the
-//! full rate and those farther away at `REDUCED_RATE`, and leaves those far
-//! away or out of view to their clips (`Tier`). At High, it moves every
-//! body at the full rate. A body that starts or stops being moved blends
-//! between its clips and the solver over `BLEND_SECONDS`. Every level
-//! changes in play, Off included, because a body on its clips draws its
+//! solver moves. At Off, it moves none. At Low, it moves every player's
+//! own character (never capped, even in co-op). At Medium, it moves every
+//! player plus closest in-view NPCs up to `MAX_ACTIVE_MEDIUM` total bodies
+//! (full rate within `FULL_WITHIN`, `REDUCED_RATE` out to `REDUCED_WITHIN`).
+//! At High, it moves every player plus closest NPCs up to `MAX_ACTIVE_HIGH`
+//! total bodies at the full rate. Demoted or out-of-range bodies stop
+//! stepping immediately (never exceeding the active cap) and smoothly settle
+//! from their last solved pose back to their clips over `BLEND_SECONDS`. Every
+//! level changes in play, Off included, because a body on its clips draws its
 //! model as the game's data has it.
 //!
 //! Each loader keeps the solvers it made once per model name
@@ -125,7 +127,7 @@ impl ClothPhysics {
 
 /// How a body's robe moves this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Tier {
+pub enum Tier {
     /// Stepped at the solver's full rate, 240 substeps a second while the
     /// body moves fast and fewer otherwise (`loose::Settings::rate`).
     Full,
@@ -179,6 +181,78 @@ const REDUCED_RATE: f32 = 120.0;
 /// so two bodies already gain. The cast poses a character in much less, and
 /// starts later (`cast::PARALLEL_FROM`).
 const PARALLEL_FROM: usize = 2;
+
+/// Global active-character cap for `loose_wear` cloth/hair simulation per
+/// `ClothPhysics` tier, keeping 20-30 character cantina crowds within budget.
+/// Players' own characters are NEVER capped (even in 64-seat co-op); overflow
+/// NPC bodies stop stepping immediately and smoothly blend from their last
+/// solved pose back to their clips over `BLEND_SECONDS`.
+pub const MAX_ACTIVE_LOW: usize = 4;
+pub const MAX_ACTIVE_MEDIUM: usize = 6;
+pub const MAX_ACTIVE_HIGH: usize = 12;
+
+/// Maximum simultaneously simulated `loose_wear` characters for `level`
+/// (excluding any extra players beyond the cap, since players are never capped).
+pub const fn max_active_cloth_bodies(level: ClothPhysics) -> usize {
+    match level {
+        ClothPhysics::Off => 0,
+        ClothPhysics::Low => MAX_ACTIVE_LOW,
+        ClothPhysics::Medium => MAX_ACTIVE_MEDIUM,
+        ClothPhysics::High => MAX_ACTIVE_HIGH,
+    }
+}
+
+/// One candidate body evaluated for the global `loose_wear` active-character cap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdCandidate {
+    pub root: Entity,
+    pub player: bool,
+    pub distance: f32,
+    pub was_active: bool,
+    pub tier: Tier,
+}
+
+/// Applies the global active-character cap for `level` in place, demoting
+/// overflow NPC bodies to `Tier::Animated` and returning the number demoted.
+///
+/// Priority order:
+/// 1. Players' own characters are NEVER capped (exempt even if active players > cap).
+/// 2. Higher simulation tier (`Full` before `Reduced`).
+/// 3. Closer effective distance (`TIER_MARGIN` hysteresis bonus for bodies
+///    already active last frame so equal-distance NPCs never thrash).
+/// 4. Deterministic entity bit tie-break.
+pub fn apply_crowd_cap(level: ClothPhysics, candidates: &mut [CrowdCandidate]) -> usize {
+    let cap = max_active_cloth_bodies(level);
+    let active_players = candidates
+        .iter()
+        .filter(|c| c.player && c.tier != Tier::Animated)
+        .count();
+    let npc_budget = cap.saturating_sub(active_players);
+    let mut npc_indices: Vec<usize> = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, c)| (!c.player && c.tier != Tier::Animated).then_some(idx))
+        .collect();
+    if npc_indices.len() <= npc_budget {
+        return 0;
+    }
+    npc_indices.sort_by(|&a, &b| {
+        let ca = candidates[a];
+        let cb = candidates[b];
+        let da = (ca.distance - if ca.was_active { TIER_MARGIN } else { 0.0 }).max(0.0);
+        let db = (cb.distance - if cb.was_active { TIER_MARGIN } else { 0.0 }).max(0.0);
+        ca.tier
+            .cmp(&cb.tier)
+            .then_with(|| da.total_cmp(&db))
+            .then_with(|| ca.root.to_bits().cmp(&cb.root.to_bits()))
+    });
+    let mut capped = 0;
+    for &idx in &npc_indices[npc_budget..] {
+        candidates[idx].tier = Tier::Animated;
+        capped += 1;
+    }
+    capped
+}
 
 /// At Medium, a body counts as in view while a sphere this large (metres)
 /// around its middle touches the camera's view. A body just past the
@@ -454,6 +528,26 @@ impl Turned {
         }
     }
 
+    /// Blends from the current clip pose toward the last solved pose by `weight`
+    /// without stepping the solver (used when a capped or out-of-range body
+    /// smoothly settles back onto its clips).
+    fn blend_keep(&mut self, weight: f32, transforms: &mut Query<&mut Transform>) {
+        if weight <= 0.0 {
+            self.clips.clear();
+            self.solved.clear();
+            return;
+        }
+        let mut next_clips = Vec::with_capacity(self.solved.len());
+        for &(entity, solved_t, solved_r) in &self.solved {
+            if let Ok(mut transform) = transforms.get_mut(entity) {
+                next_clips.push((entity, transform.translation, transform.rotation));
+                transform.translation = transform.translation.lerp(solved_t, weight);
+                transform.rotation = transform.rotation.slerp(solved_r, weight);
+            }
+        }
+        self.clips = next_clips;
+    }
+
     /// Puts back the solved poses `undo` took off this frame, for a body the
     /// solver did not step: a ragdoll lying still, or a body out of the
     /// cast's posing. Its robe keeps its shape instead of snapping to the
@@ -492,7 +586,10 @@ impl State {
 
     /// Moves the body to `tier` for the frame posed at `ms`, and its weight
     /// toward the tier's by the game time since it was last posed. Returns
-    /// whether the solver steps it this frame.
+    /// whether the solver actively steps this frame (`tier != Tier::Animated`).
+    /// Demoted bodies (`Tier::Animated`) do NOT step; they smoothly settle from
+    /// their last solved pose via `Turned::blend_keep`, so active job count
+    /// never exceeds the crowd cap!
     fn enter(&mut self, tier: Tier, ms: f64) -> bool {
         let seconds = self.posed.map_or(0.0, |was| ((ms - was) / 1000.0) as f32);
         self.posed = Some(ms);
@@ -508,7 +605,7 @@ impl State {
         if self.wearing.rate() != rate {
             self.wearing.set_rate(rate);
         }
-        self.kept()
+        self.tier != Tier::Animated
     }
 
     /// A step to the game time of `worn` in frame `frame`. The points go
@@ -673,6 +770,10 @@ pub struct Solving {
     cut: bool,
     seen: Option<Seen>,
     states: HashMap<Entity, State>,
+    /// All known skirt wearers by body root (including capped/Off/Low NPCs), so
+    /// waist dismemberment can build `open_verts` from the model's skirt mask
+    /// even when no live GPU drape is active.
+    skirt_wearers: HashMap<Entity, Wearer>,
     frame: u64,
     totals: Totals,
     /// The character whose posed time timed the blades' moves last frame
@@ -711,6 +812,34 @@ impl Solving {
 
     /// Stops the cloth/strand solver for a severed body so its robe freezes
     /// in its cut-frame billowed shape and never re-drapes over sliced meshes.
+    /// Returns a per-vertex open-cloth mask for a skinned skirt mesh under
+    /// `mesh_parent` on `body_root`, even when the body is capped or cloth
+    /// physics is off and no live GPU drape is attached.
+    pub fn skirt_open_mask(
+        &self,
+        body_root: Entity,
+        mesh_parent: Entity,
+        vertex_count: usize,
+    ) -> Option<Vec<bool>> {
+        let wearer = self.skirt_wearers.get(&body_root)?;
+        let skirt = wearer.model.sheet()?;
+        for (sheet, &(node, count)) in skirt.sheets.iter().enumerate() {
+            if count == vertex_count && wearer.nodes.get(node).copied() == Some(mesh_parent) {
+                let drawn = skirt.pattern.drawn_of(sheet);
+                if !drawn.is_empty() {
+                    let mut mask = vec![false; vertex_count];
+                    for &v in drawn {
+                        if let Some(slot) = mask.get_mut(v as usize) {
+                            *slot = true;
+                        }
+                    }
+                    return Some(mask);
+                }
+            }
+        }
+        None
+    }
+
     pub fn freeze_severed(&mut self, root: Entity) {
         self.states.remove(&root);
         self.worn.retain(|w| w.root != root);
@@ -768,6 +897,7 @@ struct Totals {
     reduced: u64,
     blending: u64,
     animated: u64,
+    capped: u64,
 }
 
 /// The area's wind on cloth, against the wind manager's own numbers. A
@@ -845,17 +975,42 @@ pub(crate) fn solve(
         );
     }
     let states = &mut solving.states;
+    let skirt_wearers = &mut solving.skirt_wearers;
     states.retain(|&root, _| transforms.contains(root));
-    let mut index: HashMap<Entity, (&Worn, Tier)> = HashMap::with_capacity(worn.len());
-    let mut animated = 0;
-    for one in &worn {
+    skirt_wearers.retain(|&root, _| transforms.contains(root));
+    let mut candidates: Vec<(usize, CrowdCandidate)> = Vec::with_capacity(worn.len());
+    for (wi, one) in worn.iter().enumerate() {
+        if one.wearer.model.sheet().is_some() {
+            skirt_wearers.insert(one.root, one.wearer.clone());
+        }
         let Ok(placed) = transforms.get(one.root) else {
             continue;
         };
         let was = states
             .get(&one.root)
             .map_or(Tier::Animated, |state| state.tier);
-        let tier = tier(*level, (one.player, placed.translation), seen.as_ref(), was);
+        let t = tier(*level, (one.player, placed.translation), seen.as_ref(), was);
+        let distance = seen
+            .as_ref()
+            .map_or(0.0, |s| placed.translation.distance(s.eye));
+        candidates.push((
+            wi,
+            CrowdCandidate {
+                root: one.root,
+                player: one.player,
+                distance,
+                was_active: was != Tier::Animated,
+                tier: t,
+            },
+        ));
+    }
+    let mut flat: Vec<CrowdCandidate> = candidates.iter().map(|&(_, c)| c).collect();
+    let capped = apply_crowd_cap(*level, &mut flat);
+    let mut index: HashMap<Entity, (&Worn, Tier)> = HashMap::with_capacity(flat.len());
+    let mut animated = 0;
+    for ((wi, _), cand) in candidates.iter().zip(flat.iter()) {
+        let one = &worn[*wi];
+        let tier = cand.tier;
         if tier == Tier::Animated && !states.contains_key(&one.root) {
             animated += 1;
             continue;
@@ -923,6 +1078,7 @@ pub(crate) fn solve(
         totals.blending += u64::from(state.weight < 1.0);
     }
     totals.animated += animated;
+    totals.capped += capped as u64;
     if let Some((one, state)) = jobs.first().filter(|_| crate::loose_view::overlaid())
         && let Some(solver) = &state.wearing.solver
     {
@@ -935,12 +1091,18 @@ pub(crate) fn solve(
             .filter_map(|&(node, solved)| Some((*nodes.get(node)?, solved)));
         (state.turned).turn(turns, state.weight, &mut transforms);
     }
-    // A body the solver did not step keeps its last solved shape. A body
+    // A body the solver did not step either blends smoothly from its last
+    // solved pose back to its clips (`Tier::Animated` while `weight > 0`), or
+    // keeps its last solved shape (e.g. ragdoll lying still / unposed). A body
     // whose solver is dropped stays on its clips.
     states.retain(|_, state| {
         let kept = state.kept();
         if kept && !state.stepped {
-            state.turned.keep(&mut transforms);
+            if state.tier == Tier::Animated {
+                state.turned.blend_keep(state.weight, &mut transforms);
+            } else {
+                state.turned.keep(&mut transforms);
+            }
         }
         kept
     });
@@ -961,6 +1123,8 @@ pub(crate) fn solve(
                 "reduced_sum": totals.reduced,
                 "blending_sum": totals.blending,
                 "animated_sum": totals.animated,
+                "capped_sum": totals.capped,
+                "cap": max_active_cloth_bodies(*level),
                 "level": level.name(),
             }),
         );

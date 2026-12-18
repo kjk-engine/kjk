@@ -6,7 +6,7 @@
 //! - `G`: tangent-space Y slope (`dh/dy`, `0.5` = flat)
 //! - `B`: micro-cavity / pore ambient occlusion (`0.72..1.0`)
 //! - `A`: LEADR / Toksvig slope variance (`E[sx^2 + sy^2] - |E[s]|^2`) for
-//!        distance-stable roughness widening in `odyssey_skin.wesl`
+//!   distance-stable roughness widening in `odyssey_skin.wesl`
 //!
 //! Two-scale periodic Voronoi sulci-cutis skin furrow network + oriented pore
 //! pits with raised rims adapted from `azakhary/humanoit` `scripts/skin/micro.mjs`

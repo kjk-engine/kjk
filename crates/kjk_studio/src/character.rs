@@ -250,6 +250,16 @@ pub(crate) struct CharacterState {
     pub(crate) stage_input: String,
     /// Rolling hot-reload latency samples (ms) for live benchmark reporting.
     pub(crate) reload_history_ms: Vec<(u64, &'static str, f64)>,
+    /// Active parametric character builder recipe (`char controls|preset|set|equip|export`).
+    pub(crate) builder_recipe: character_gen::recipe::CharacterRecipe,
+    /// Optional starter equipment selected in the builder (`robe` / `armor`).
+    pub(crate) builder_equip: Option<character_gen::recipe::EquipKind>,
+    /// Optional `.mhrpack` path configured via `char mhr <path>` or `KJK_MHRPACK`.
+    pub(crate) builder_mhrpack: Option<PathBuf>,
+    /// Last `char export` structured summary reported in `live.json`.
+    pub(crate) builder_last_export: Option<serde_json::Value>,
+    /// Mounted mod directories for live re-mounting after `char export`.
+    pub(crate) mounted_mods: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -316,6 +326,11 @@ impl CharacterState {
             hook_mdl_input: String::new(),
             stage_input: String::new(),
             reload_history_ms: Vec::new(),
+            builder_recipe: character_gen::recipe::CharacterRecipe::default(),
+            builder_equip: None,
+            builder_mhrpack: std::env::var_os("KJK_MHRPACK").map(PathBuf::from),
+            builder_last_export: None,
+            mounted_mods: Vec::new(),
         }
     }
 
@@ -2547,7 +2562,271 @@ pub(crate) fn handle_command(
                 Err(why) => Some(why),
             }
         }
+        ["char", ..] => match run_builder_command(words, state, cs, None) {
+            Ok(msg) => Some(msg),
+            Err(why) => Some(why),
+        },
         _ => None,
+    }
+}
+
+/// Executes parametric character builder commands (`char controls`, `char preset`,
+/// `char set`, `char equip`, `char mhr`, `char export`) synchronously so both the
+/// `KJK_EDITOR_LINK` inbox and Studio UI get immediate validated answers.
+pub(crate) fn run_builder_command(
+    words: &[&str],
+    state: &mut EditorState,
+    cs: &mut CharacterState,
+    link_folder: Option<&Path>,
+) -> Result<String, String> {
+    use character_gen::mhr::MhrPack;
+    use character_gen::recipe::{CharacterRecipe, EquipKind, EquipManifest, HairMode};
+    use character_gen::{GenerateOptions, bind_equipment_mod, generate_head_mod};
+
+    match words {
+        ["char", "controls"] => {
+            let specs = CharacterRecipe::control_specs();
+            let payload = serde_json::json!({
+                "presets": CharacterRecipe::PRESET_NAMES,
+                "equipment": ["robe", "armor", "none"],
+                "controls": specs,
+                "active_recipe": {
+                    "name": cs.builder_recipe.name,
+                    "recipe_hash": cs.builder_recipe.recipe_hash(),
+                    "skin_swatch": cs.builder_recipe.skin_swatch.name(),
+                    "skin_texture": cs.builder_recipe.skin_swatch.shared_texture_stem(),
+                    "hair_style": cs.builder_recipe.hair_style.name(),
+                    "hair_mode": cs.builder_recipe.hair_mode.name(),
+                    "eye_color": cs.builder_recipe.eye_color.name(),
+                    "equipment": cs.builder_equip.map(|e| e.name()),
+                }
+            });
+            if let Some(dir) = link_folder {
+                let text = serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("serializing char_controls.json: {e}"))?;
+                let path = dir.join("char_controls.json");
+                let tmp = dir.join("char_controls.json.new");
+                std::fs::write(&tmp, text)
+                    .and_then(|()| std::fs::rename(&tmp, &path))
+                    .map_err(|e| format!("writing {}: {e}", path.display()))?;
+                Ok(format!(
+                    "ok: char_controls.json written ({} controls, {} presets)",
+                    specs.len(),
+                    CharacterRecipe::PRESET_NAMES.len()
+                ))
+            } else {
+                Ok(format!(
+                    "ok: {} controls, presets=[{}]",
+                    specs.len(),
+                    CharacterRecipe::PRESET_NAMES.join(", ")
+                ))
+            }
+        }
+        ["char", "preset", name] => {
+            let recipe = CharacterRecipe::preset(name)?;
+            let hash = recipe.recipe_hash();
+            let swatch = recipe.skin_swatch.name();
+            cs.builder_recipe = recipe;
+            Ok(format!("ok: preset {name} (hash={hash}, skin={swatch})"))
+        }
+        ["char", "set", param, value] => {
+            cs.builder_recipe.set_control(param, value)?;
+            Ok(format!(
+                "ok: set {param} = {value} (hash={})",
+                cs.builder_recipe.recipe_hash()
+            ))
+        }
+        ["char", "mhr", path] => {
+            cs.builder_mhrpack = Some(PathBuf::from(path));
+            Ok(format!("ok: mhrpack = {path}"))
+        }
+        ["char", "equip", kind, rest @ ..] => {
+            let equip = match kind.to_ascii_lowercase().as_str() {
+                "none" | "off" => None,
+                other => Some(EquipKind::parse(other)?),
+            };
+            if let Some(hm_str) = rest.first() {
+                cs.builder_recipe.hair_mode = HairMode::parse(hm_str)?;
+            }
+            cs.builder_equip = equip;
+            Ok(format!(
+                "ok: equip {} (hair_mode={})",
+                cs.builder_equip.map_or("none", EquipKind::name),
+                cs.builder_recipe.hair_mode.name()
+            ))
+        }
+        ["char", "export", out_dir_str, rest @ ..] => {
+            let out_dir = PathBuf::from(out_dir_str);
+            // Safety guard (M11): refuse to overwrite an existing mod folder that was not
+            // created by `kjk character_gen` (no `.kjk_char_gen.json` marker and non-empty `override/`).
+            let marker_path = out_dir.join(".kjk_char_gen.json");
+            if out_dir.join("override").exists() && !marker_path.exists() {
+                return Err(format!(
+                    "refusing to overwrite existing hand-authored mod folder {} (missing .kjk_char_gen.json marker)",
+                    out_dir.display()
+                ));
+            }
+            let mhr_arg = rest
+                .first()
+                .map(PathBuf::from)
+                .or_else(|| cs.builder_mhrpack.clone())
+                .or_else(|| std::env::var_os("KJK_MHRPACK").map(PathBuf::from));
+            let pack = match mhr_arg.as_deref() {
+                Some(p) if p.as_os_str() == "synthetic" => MhrPack::synthetic_test_fixture(),
+                Some(p) => MhrPack::load(p)?,
+                None => {
+                    return Err(
+                        "char export requires a .mhrpack path (pass as 4th arg, via 'char mhr <path>', or KJK_MHRPACK; pass 'synthetic' for offline testing)"
+                            .into(),
+                    );
+                }
+            };
+
+            let ref_head_name = cs
+                .spec
+                .head
+                .clone()
+                .or_else(|| cs.stats.head_model.clone())
+                .unwrap_or_else(|| "p_bastilah".to_string());
+            let ref_body_name = cs
+                .spec
+                .body
+                .clone()
+                .or_else(|| {
+                    (!cs.stats.body_model.is_empty()).then(|| cs.stats.body_model.clone())
+                })
+                .unwrap_or_else(|| "p_bastilaba".to_string());
+
+            let ref_tmp = out_dir.join(".work_studio_ref");
+            std::fs::create_dir_all(&ref_tmp)
+                .map_err(|e| format!("creating {}: {e}", ref_tmp.display()))?;
+
+            let dump_ref = |resref: &str| -> Result<PathBuf, String> {
+                let mdl = state
+                    .setup
+                    .resolver
+                    .read(resref, ResType::MDL)
+                    .ok_or_else(|| format!("reference model {resref:?}.mdl not found in active VFS"))?;
+                let mdx = state
+                    .setup
+                    .resolver
+                    .read(resref, ResType::MDX)
+                    .unwrap_or_else(Vec::new);
+                let mdl_path = ref_tmp.join(format!("{}.mdl", resref.to_ascii_lowercase()));
+                let mdx_path = ref_tmp.join(format!("{}.mdx", resref.to_ascii_lowercase()));
+                std::fs::write(&mdl_path, mdl)
+                    .map_err(|e| format!("writing {}: {e}", mdl_path.display()))?;
+                std::fs::write(&mdx_path, mdx)
+                    .map_err(|e| format!("writing {}: {e}", mdx_path.display()))?;
+                Ok(mdl_path)
+            };
+
+            let ref_head_path = dump_ref(&ref_head_name)?;
+            let opts = GenerateOptions {
+                generate_lods: true,
+                mhr_license_path: mhr_arg
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(|p| p.join("LICENSE.txt"))
+                    .filter(|p| p.exists()),
+            };
+
+            let head_summary =
+                generate_head_mod(&pack, &cs.builder_recipe, &ref_head_path, &out_dir, &opts)?;
+
+            let equip_summary = if let Some(kind) = cs.builder_equip {
+                let ref_body_path = dump_ref(&ref_body_name)?;
+                let hash6 = &cs.builder_recipe.recipe_hash()[..6];
+                let manifest = match kind {
+                    // Use `pfbj*` prefix for Jedi Robes so `loose_wear` simulates the skirt natively!
+                    EquipKind::Robe => EquipManifest::starter_jedi_robe(&format!("pfbj_{hash6}")),
+                    EquipKind::Armor => {
+                        EquipManifest::starter_republic_armor(&format!("pfbm_{hash6}"))
+                    }
+                };
+                Some(bind_equipment_mod(
+                    &pack,
+                    &cs.builder_recipe,
+                    &manifest,
+                    &ref_body_path,
+                    &out_dir,
+                    &opts,
+                )?)
+            } else {
+                None
+            };
+
+            let _ = std::fs::remove_dir_all(&ref_tmp);
+            let _ = std::fs::write(
+                out_dir.join("recipe.char.toml"),
+                cs.builder_recipe.to_toml(),
+            );
+            let _ = std::fs::write(
+                &marker_path,
+                serde_json::json!({
+                    "generator": "kjk character_gen",
+                    "head": head_summary.model_name,
+                    "recipe_hash": head_summary.recipe_hash,
+                })
+                .to_string(),
+            );
+
+            // Remount the exported mod directory into Studio's live VFS so the preview updates immediately.
+            let canon_out = std::fs::canonicalize(&out_dir).unwrap_or_else(|_| out_dir.clone());
+            if !cs.mounted_mods.iter().any(|p| p == &canon_out) {
+                cs.mounted_mods.push(canon_out);
+            }
+            let (new_install, _) = open_character_install(cs.game, &cs.mounted_mods, None)?;
+            let new_resolver = new_install.resolver(None)?;
+            kjk_game::viewer::forget_all();
+            state.setup.install = Some(new_install);
+            state.setup.resolver = new_resolver;
+
+            cs.spec.head = Some(head_summary.model_name.clone());
+            cs.spec.head_tex = None;
+            if let Some(ref eq) = equip_summary {
+                cs.spec.body = Some(eq.model_name.clone());
+                cs.spec.body_tex = None;
+                cs.spec.armor = None;
+            }
+            cs.pending_reload = Some(PendingAction::CharacterOnly);
+
+            let export_json = serde_json::json!({
+                "out_dir": out_dir,
+                "head": head_summary,
+                "equipment": equip_summary,
+            });
+            cs.builder_last_export = Some(export_json.clone());
+            if let Some(dir) = link_folder
+                && let Ok(text) = serde_json::to_string_pretty(&export_json)
+            {
+                let path = dir.join("char_export.json");
+                let tmp = dir.join("char_export.json.new");
+                let _ = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path));
+            }
+
+            let eq_note = equip_summary
+                .as_ref()
+                .map(|eq| {
+                    format!(
+                        " + equip={} (clearance={:.1}mm, drift={:.4}mm)",
+                        eq.model_name, eq.min_clearance_mm, eq.max_bone_drift_mm
+                    )
+                })
+                .unwrap_or_else(String::new);
+            Ok(format!(
+                "ok: exported head={} (drift={:.4}mm, lods={}){} -> {}",
+                head_summary.model_name,
+                head_summary.max_bone_drift_mm,
+                head_summary.lod_count,
+                eq_note,
+                out_dir.display()
+            ))
+        }
+        _ => Err(
+            "char takes: controls | preset <name> | set <param> <value> | equip <robe|armor|none> [hair_mode] | mhr <path> | export <out_dir> [mhrpack]"
+                .into(),
+        ),
     }
 }
 

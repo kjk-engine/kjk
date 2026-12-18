@@ -100,8 +100,8 @@ pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
                 .then(|| resolver.mod_file(&format!("models/{base}.toml")))
                 .flatten()
         })?;
-    if !owned_by_mod(resolver, &name, &owner)
-        && !(base != name && owned_by_mod(resolver, &base, &owner))
+    if !owned_by_mod(resolver, &name, owner)
+        && !(base != name && owned_by_mod(resolver, &base, owner))
     {
         return None;
     }
@@ -120,16 +120,16 @@ pub fn load_lod_names(resolver: &Resolver, model: &str) -> LodNames {
         return LodNames::default();
     };
     let mut names = parse_lod(text);
-    let base_owned = owned_by_mod(resolver, &base, &owner);
+    let base_owned = owned_by_mod(resolver, &base, owner);
     if let Some(ref lod1) = names.lod1
         && !base_owned
-        && !owned_by_mod(resolver, lod1, &owner)
+        && !owned_by_mod(resolver, lod1, owner)
     {
         names.lod1 = None;
     }
     if let Some(ref lod2) = names.lod2
         && !base_owned
-        && !owned_by_mod(resolver, lod2, &owner)
+        && !owned_by_mod(resolver, lod2, owner)
     {
         names.lod2 = None;
     }

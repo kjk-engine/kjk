@@ -445,8 +445,8 @@ pub const CLOTH_HELP: &str = "Sets which characters' robes and capes swing and f
 
 Off: robes and capes move as in the original game.
 Low: only your own character's robe or cape moves with physics. In co-op, each player's character does.
-Medium: your own character, and characters within 12 metres of the camera, move with physics. Characters from 12 to 25 metres away move with physics at half the rate. Characters farther away or out of view move as in the original game.
-High: every character moves with physics. This costs the most on the processor.";
+Medium: every player's character, plus the closest in-view characters up to 6 active bodies total (full rate within 12 metres, half rate from 12 to 25 metres). Farther or overflow crowd characters smoothly settle onto their clips.
+High: every player's character, plus the closest characters up to 12 active bodies total at full rate. Overflow background crowd characters smoothly settle onto their clips.";
 pub const CHARACTER_DETAIL: &str = "Character Detail";
 pub const CHARACTER_DETAIL_LOW: &str = "Low";
 pub const CHARACTER_DETAIL_MEDIUM: &str = "Medium";

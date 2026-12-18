@@ -1105,7 +1105,7 @@ pub fn simplify_prepared_mesh(
     let mut dangly_constraints = Vec::new();
     let mut triangles = Vec::with_capacity(simplified_indices.len() / 3);
 
-    for tri in simplified_indices.chunks_exact(3) {
+    for tri in simplified_indices.as_chunks::<3>().0 {
         let mut out_tri = [0u32; 3];
         let mut valid = true;
         for (slot, &old_idx) in tri.iter().enumerate() {
