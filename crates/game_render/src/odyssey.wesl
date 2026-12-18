@@ -929,11 +929,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     base = vec4<f32>(base.rgb * wet_darken, base.a);
                     if baked_water > 0.0 {
                         // Muddy water: seen straight down, the mud under it
-                        // shows through a brown cloud, lighter than the mud,
-                        // that thickens with depth; at a grazing angle the
-                        // reflection wins.
+                        // shows through a dark brown cloud that thickens with
+                        // depth; at a grazing angle the reflection wins.
                         let murk = 1.0 - exp(-baked_water / 0.012);
-                        base = vec4<f32>(mix(base.rgb, vec3<f32>(0.30, 0.25, 0.17), murk * 0.75 * puddle_mask), base.a);
+                        base = vec4<f32>(mix(base.rgb, vec3<f32>(0.13, 0.115, 0.09), murk * 0.6 * puddle_mask), base.a);
                     }
                     // A pool is flat but for 12% of the texture's bumps and
                     // the rings of the drops landing in it.
