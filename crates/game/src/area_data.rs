@@ -300,6 +300,21 @@ impl AreaData {
             .ok()
     }
 
+    /// The area's roots' and stones' rules (`floor_pieces`), or none when no
+    /// mod has them. A file that does not read is logged.
+    pub fn ground_pieces(&self) -> Option<crate::floor_pieces::PieceRules> {
+        let file = self.ground.pieces.as_ref()?;
+        crate::floor_pieces::PieceRules::read(file)
+            .inspect_err(|why| bevy::log::warn!("floor pieces: {why}"))
+            .ok()
+    }
+
+    /// The text of the area's roots' and stones' rules, which the floor
+    /// bake's key holds, or none when no mod has them.
+    pub fn ground_pieces_text(&self) -> Option<String> {
+        std::fs::read_to_string(self.ground.pieces.as_ref()?).ok()
+    }
+
     /// The rock walls (`surface_walls`): the first rock of the latest mod's
     /// material file, with its pictures, or none when no mod has one. A file
     /// that does not read is logged, and the walls draw as before.
@@ -514,6 +529,9 @@ struct GroundPart {
     file: Option<PathBuf>,
     /// The stamps file (`ground_stamps`), read only with a ground file.
     stamps: Option<PathBuf>,
+    /// The roots' and stones' rules (`floor_pieces`), read only with a
+    /// ground file.
+    pieces: Option<PathBuf>,
     print: u64,
     problem: Option<String>,
 }
@@ -536,8 +554,16 @@ impl Part for GroundPart {
                 crate::ground_stamps::file_of(root, area)
             })
         });
+        let pieces = file.as_ref().and_then(|_| {
+            mods.iter().rev().find_map(|source| {
+                let ModSource::Dir(root) = source else {
+                    return None;
+                };
+                crate::floor_pieces::file_of(root, area)
+            })
+        });
         let mut hasher = DefaultHasher::new();
-        for file in file.iter().chain(&stamps) {
+        for file in file.iter().chain(&stamps).chain(&pieces) {
             file.hash(&mut hasher);
             std::fs::read(file).ok().hash(&mut hasher);
         }
@@ -549,6 +575,7 @@ impl Part for GroundPart {
         GroundPart {
             file,
             stamps,
+            pieces,
             print: hasher.finish(),
             problem,
         }

@@ -36,12 +36,16 @@ const MEASURE_CELL_M: f32 = 0.25;
 /// up to 6.4 cm.
 pub const WATER_STEP_M: f32 = 0.00025;
 
-/// A stamp of the floor shaping code, `floor_shape.rs`, as
+/// A stamp of the floor shaping code, `floor_shape.rs` and
+/// `floor_pieces.rs`, as
 /// `wall_bake::shaping_code` is of the walls'.
 pub fn shaping_code() -> Key {
     static CODE: std::sync::LazyLock<Key> = std::sync::LazyLock::new(|| {
         let mut code = blake3::Hasher::new();
-        for line in include_str!("floor_shape.rs").lines() {
+        for line in include_str!("floor_shape.rs")
+            .lines()
+            .chain(include_str!("floor_pieces.rs").lines())
+        {
             let line = line.split_once("//").map_or(line, |(code, _)| code).trim();
             if !line.is_empty() {
                 code.update(line.as_bytes());
@@ -77,6 +81,7 @@ pub fn water_files(file: &Path) -> (PathBuf, PathBuf) {
 /// The key of shaping with `shape` the floor of `textures` among `rooms`.
 pub fn area_key<'a>(
     shape: &FloorShape,
+    pieces: Option<&str>,
     textures: &[String],
     rooms: impl Iterator<Item = RoomMesh<'a>>,
 ) -> AreaKey {
@@ -84,6 +89,12 @@ pub fn area_key<'a>(
     numbers.update(FORMAT.as_bytes());
     for n in shape.numbers() {
         numbers.update(&n.to_bits().to_le_bytes());
+    }
+    // The roots' and stones' rules (`floor_pieces`), when the area has
+    // them: a bake without them keeps its old key.
+    if let Some(pieces) = pieces {
+        numbers.update(b"pieces");
+        numbers.update(pieces.as_bytes());
     }
     let mut names = blake3::Hasher::new();
     names.update(&(textures.len() as u64).to_le_bytes());
@@ -114,6 +125,9 @@ pub struct WalkInputs {
 
 /// What `bake` did.
 pub struct Report {
+    /// The roots and pieces placed (`floor_pieces`), when the area has
+    /// their rules.
+    pub placed: Option<crate::floor_pieces::Placed>,
     pub meshes: usize,
     pub corners: u64,
     pub wet_cells: usize,
@@ -137,7 +151,13 @@ pub fn bake(
         .shape
         .ok_or("the ground file has no [shape] table, so the floor asks for no shaping")?;
     let textures: Vec<String> = ground.textures.iter().map(|t| t.to_ascii_lowercase()).collect();
-    let key = area_key(&shape, &textures, room_meshes(rooms, models).into_iter());
+    let rules = area_data.ground_pieces();
+    let key = area_key(
+        &shape,
+        rules.as_ref().map(|r| r.text.as_str()),
+        &textures,
+        room_meshes(rooms, models).into_iter(),
+    );
     let all = candidates(rooms, models, area_data, &textures);
     let mut seen = std::collections::HashSet::new();
     let unique: Vec<(Key, &crate::wall_bake::Candidate)> = all
@@ -170,7 +190,29 @@ pub fn bake(
         MEASURE_CELL_M,
     )
     .ok_or("the area has no walkable face")?;
-    let field = FloorField::new(shape, grid, &floor);
+    let mut field = FloorField::new(shape, grid, &floor);
+    let placed = match &rules {
+        Some(rules) => {
+            // The rooms' steep faces near the shaped floor, so a piece that
+            // asks for rock behind it finds it.
+            let rock = crate::floor_pieces::Rock::new(room_meshes(rooms, models).iter().flat_map(|m| {
+                let n = m.part.positions.len();
+                let at = |i: u32| m.to_game.transform_point3(Vec3::from_array(m.part.positions[i as usize]));
+                m.part
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(move |t| t.iter().all(|&i| (i as usize) < n))
+                    .map(move |t| [at(t[0]), at(t[1]), at(t[2])])
+                    .collect::<Vec<_>>()
+            }));
+            let placed = crate::floor_pieces::place(rules, &field, &rock)?;
+            field.pieces = Some(crate::floor_pieces::Pieces::new(placed.clone()));
+            Some(placed)
+        }
+        None => None,
+    };
     let shaped = crate::wall_shape::on_all_cores(unique.len(), 1, |i| {
         let c = unique[i].1;
         crate::floor_shape::shape_mesh(&field, &c.part, c.to_game)
@@ -202,6 +244,7 @@ pub fn bake(
     let wet_cells = water.depth.iter().filter(|&&d| d > 0.0005).count();
     let deepest_m = water.depth.iter().copied().fold(0.0, f32::max);
     let report = Report {
+        placed,
         meshes: entries.len(),
         corners,
         wet_cells,
@@ -284,6 +327,8 @@ pub struct FloorShapes {
     bake: Option<Bake>,
     /// The water its basins hold when full.
     pub water: Option<Water>,
+    /// The roots and pieces the bake placed (`floor_pieces`).
+    pub placed: Option<std::sync::Arc<crate::floor_pieces::Placed>>,
     /// The line the log shows about the bake.
     pub note: String,
     missed: AtomicUsize,
@@ -296,6 +341,7 @@ impl FloorShapes {
     pub fn load(
         area: &str,
         shape: Option<&FloorShape>,
+        pieces: Option<&str>,
         textures: &[String],
         rooms: &[RoomView],
         models: &[Placed],
@@ -304,7 +350,7 @@ impl FloorShapes {
         let started = Instant::now();
         let shape = shape?;
         let textures: Vec<String> = textures.iter().map(|t| t.to_ascii_lowercase()).collect();
-        let key = area_key(shape, &textures, room_meshes(rooms, models).into_iter());
+        let key = area_key(shape, pieces, &textures, room_meshes(rooms, models).into_iter());
         let again = format!("Bake them with `kjk bake-floor {area} --profile PROFILE.toml`.");
         let (bake, note) = match file {
             None => (
@@ -337,6 +383,17 @@ impl FloorShapes {
             },
         };
         let water = bake.is_some().then(|| file.and_then(read_water)).flatten();
+        // What the bake placed, read only when the bake is drawn and the
+        // area has the rules it was placed from.
+        let placed = (bake.is_some() && pieces.is_some())
+            .then(|| {
+                let file = crate::floor_pieces::placed_file(file?);
+                crate::floor_pieces::Placed::read(&file)
+                    .map_err(|why| bevy::log::warn!("floor pieces: {why}"))
+                    .ok()
+            })
+            .flatten()
+            .map(std::sync::Arc::new);
         let note = format!(
             "{note}{} ({:.0} ms)",
             match &water {
@@ -350,6 +407,7 @@ impl FloorShapes {
             key,
             bake,
             water,
+            placed,
             note,
             missed: AtomicUsize::new(0),
         })

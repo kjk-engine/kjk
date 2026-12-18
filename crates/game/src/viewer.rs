@@ -4824,9 +4824,11 @@ pub fn module_scene_with(
     });
     laps.lap("wall shapes");
     let floor_shapes = ground.as_ref().and_then(|g| {
+        let pieces = area_data.ground_pieces_text();
         let shapes = crate::floor_bake::FloorShapes::load(
             area_data.area(),
             g.ground.shape.as_ref(),
+            pieces.as_deref(),
             &g.ground.textures,
             &rooms,
             &models,

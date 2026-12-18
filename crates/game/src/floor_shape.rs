@@ -176,6 +176,10 @@ pub struct ShapeGrid {
     pub z: Vec<f32>,
     pub track: Vec<f32>,
     pub obstacle: Vec<f32>,
+    /// 0 where the cell's highest walkmesh face is walkable, and more
+    /// where it is one no one walks on (the top of a rock, a steep bank),
+    /// which is a covered cell too.
+    pub walk: Vec<f32>,
 }
 
 impl ShapeGrid {
@@ -275,6 +279,8 @@ pub struct FloorField {
     /// the level where a basin reaches its full depth.
     basin_from: f32,
     basin_full: f32,
+    /// The roots and stones the bake placed (`floor_pieces`), once placed.
+    pub pieces: Option<crate::floor_pieces::Pieces>,
 }
 
 impl FloorField {
@@ -297,6 +303,7 @@ impl FloorField {
             open: OpenEdges::new(floor),
             basin_from,
             basin_full,
+            pieces: None,
         }
     }
 
@@ -404,12 +411,20 @@ impl FloorField {
         // Trampled lumps, stronger towards the edges.
         let lumps = (fbm2(p / s.lump_size.max(0.02) + Vec2::new(71.0, 29.0), 3) - 0.5) * 2.0;
         h += s.lumps * lumps * (0.5 + 0.5 * smooth(0.2, 1.0, t));
+        // Roots' ridges and the beds of mud round stones (`floor_pieces`).
+        // Their troughs are relief like any other; their rise is added
+        // after the relief fades, so a root still climbs out of a wall's
+        // foot where the relief keeps flat.
+        let piece = self.pieces.as_ref().map_or(0.0, |pieces| pieces.height(p));
+        h += piece.min(0.0);
         let top = ABOVE_M + (ABOVE_EDGE_M - ABOVE_M) * near_obstacle;
         let h = soft_clamp(h, -BELOW_M, top, 0.007);
-        let fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
+        let edges = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
+        let fade = edges;
+        let shaped = soft_clamp(h * fade + piece.max(0.0) * edges, -BELOW_M, top, 0.007);
         // The trickle keeps to the middle of each rut and of the runnel.
         let rut_core = (1.0 - smooth(0.2 * w, 0.5 * w, (t - s.rut_apart).abs())) * smooth(0.3, 0.6, rut);
-        (h * fade, hollow * fade, smooth(0.6, 0.9, line).max(rut_core) * fade)
+        (shaped, hollow * fade, smooth(0.6, 0.9, line).max(rut_core) * fade)
     }
 
     /// The longest an edge whose middle is at `p` may stay uncut.
@@ -420,7 +435,8 @@ impl FloorField {
             return f32::INFINITY;
         }
         let grow = smooth(1.2, s.reach, t);
-        s.step + (s.far_step - s.step) * grow
+        let finer = self.pieces.as_ref().map_or(f32::INFINITY, |pieces| pieces.step_at(p));
+        (s.step + (s.far_step - s.step) * grow).min(finer)
     }
 
     /// The floor's slope at `p`, as the change of its height per metre
@@ -902,6 +918,7 @@ mod tests {
             z,
             track,
             obstacle,
+            walk: vec![0.0; width * height],
         };
         FloorField::new(shape, grid, &[])
     }

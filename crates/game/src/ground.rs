@@ -716,6 +716,15 @@ pub fn shape_grid(
     let width = ((hi.x - lo.x + 2.0 * margin) / cell).ceil() as usize;
     let height = ((hi.y - lo.y + 2.0 * margin) / cell).ceil() as usize;
     let covered = raster(faces, min, cell, width, height);
+    // The cells whose highest face is one someone walks on.
+    let walked: Vec<(u32, [[f32; 3]; 3])> = faces
+        .iter()
+        .filter(|(m, _)| {
+            surfaces.is_none_or(|s| s.rows.get(*m as usize).is_some_and(|row| row.walk))
+        })
+        .copied()
+        .collect();
+    let on_walk = raster(&walked, min, cell, width, height);
     let map = FieldMap::new(faces, surfaces, gates);
     let centre =
         |i: usize| min + (Vec2::new((i % width) as f32, (i / width) as f32) + 0.5) * cell;
@@ -728,11 +737,16 @@ pub fn shape_grid(
         let (z, up) = covered[i]?;
         let at = centre(i);
         let f = map.fields_at([at.x, at.y, z], up, &track);
-        Some((z, f.track, f.obstacle))
+        let walk = match on_walk[i] {
+            Some((w, _)) if w >= z - 0.05 => 0.0,
+            _ => f.walk.max(0.1),
+        };
+        Some((z, f.track, f.obstacle, walk))
     });
     let z = cells.iter().map(|c| c.map_or(f32::NAN, |c| c.0)).collect();
     let track = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.1)).collect();
     let obstacle = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.2)).collect();
+    let walk = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.3)).collect();
     Some(crate::floor_shape::ShapeGrid {
         min,
         cell,
@@ -741,6 +755,7 @@ pub fn shape_grid(
         z,
         track,
         obstacle,
+        walk,
     })
 }
 

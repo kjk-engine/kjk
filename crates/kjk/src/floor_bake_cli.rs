@@ -54,6 +54,24 @@ fn bake(
     std::fs::write(&fresh, &bytes).map_err(|e| format!("{}: {e}", fresh.display()))?;
     std::fs::rename(&fresh, &file).map_err(|e| format!("{}: {e}", file.display()))?;
     floor_bake::write_water(&file, &water)?;
+    // The roots and pieces it placed, for the stamps and the meshes; an
+    // older list goes when the area has no rules any more.
+    let placed_file = kjk_game::floor_pieces::placed_file(&file);
+    match &report.placed {
+        Some(placed) => {
+            placed.write(&placed_file)?;
+            println!(
+                "bake-floor: placed {} root lines and {} pieces into {}.",
+                placed.root.len(),
+                placed.piece.len(),
+                placed_file.display()
+            );
+        }
+        None if placed_file.is_file() => {
+            std::fs::remove_file(&placed_file).map_err(|e| format!("{}: {e}", placed_file.display()))?;
+        }
+        None => {}
+    }
     // KJK_FLOOR_DEBUG names a picture of the shape seen from above: red the
     // floor's height from 2 cm under the walkmesh (0) to 6 cm over it (255),
     // green the walkmesh's slope (255 at 1 in 4), blue the water's depth
