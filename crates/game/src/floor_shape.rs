@@ -142,6 +142,11 @@ pub struct FloorShape {
     /// trickle, as a share of the rut's width; 0 for 0.2 (the middle
     /// fifth either way).
     pub trickle_width: f32,
+    /// How far from the track's middle line the floor's mesh is cut into
+    /// pieces, in metres; 0 for `reach`. Beyond it, out to `reach`, the
+    /// floor keeps its own triangles and only its water is baked, so wide
+    /// open floors get their pools without a much larger bake.
+    pub cut_reach: f32,
 }
 
 impl Default for FloorShape {
@@ -180,6 +185,7 @@ impl Default for FloorShape {
             trickle: 0.0,
             dam_under: 0.0,
             trickle_width: 0.0,
+            cut_reach: 0.0,
         }
     }
 }
@@ -201,6 +207,7 @@ impl FloorShape {
             self.trickle,
             self.dam_under,
             self.trickle_width,
+            self.cut_reach,
         ];
         let mut numbers = vec![
             self.base,
@@ -511,10 +518,10 @@ impl FloorField {
     fn step_at(&self, p: Vec2) -> f32 {
         let s = &self.shape;
         let t = self.track(p);
-        if t >= s.reach + 0.5 {
+        if t >= s.reach + 0.5 || (s.cut_reach > 0.0 && t >= s.cut_reach + 0.5) {
             return f32::INFINITY;
         }
-        let grow = smooth(1.2, s.reach, t);
+        let grow = smooth(1.2, if s.cut_reach > 0.0 { s.cut_reach.min(s.reach) } else { s.reach }, t);
         let step = s.step + (s.far_step - s.step) * grow;
         if s.hollow_step > 0.0 && t < s.reach {
             // Finer within a rut's or a basin's slope, so its interpolated
