@@ -2759,6 +2759,22 @@ impl View<'_> {
             Target::Point(at, yaw) => Some((at, yaw)),
         }
     }
+
+    /// Whether a player's body `who` stands close enough to strike the door
+    /// or placeable `target` that a script's attack told it to strike
+    /// (`Action::Attack`). That is within a conversation's range of it, the
+    /// farthest the player may have chosen the reply that told it from. The
+    /// sim never walks a player's body, so farther away the attack waits
+    /// until the player walks up to the object.
+    pub(crate) fn strikes_object(
+        &self,
+        who: &Thing,
+        target: ObjectId,
+        book: &rules::RuleBook,
+    ) -> bool {
+        self.place(Target::Object(target))
+            .is_some_and(|(at, _)| flat(who.position, at) <= book.scripts.talk.conversation_range)
+    }
 }
 
 /// What a step's scripts change in the world, for `world::scripts` to
@@ -4283,9 +4299,8 @@ impl Step<'_> {
                                 }
                             }
                             let near = match self.view.place(Target::Object(target)) {
-                                Some((at, _)) if player => {
-                                    flat(thing.position, at)
-                                        <= self.book.scripts.talk.conversation_range
+                                Some(_) if player => {
+                                    self.view.strikes_object(thing, target, self.book)
                                 }
                                 Some(_) => self.within_reach(id, thing, false, target, |_| {}),
                                 None => false,
