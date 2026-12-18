@@ -295,12 +295,12 @@ pub(crate) struct Sun {
     /// rock within a few metres.
     pub mist: f32,
     /// The least share of the sky's light a ray toward the sky brings when
-    /// it meets a surface, 0 for none. It is a fill in the sky's colour
-    /// that keeps its direction: a floor takes it from every ray of its
-    /// upper half, a wall from half of them, and a roof, which faces down,
-    /// from almost none. The references of Dxun's canyon corridor light
-    /// its floor nearly as brightly as the open bank outside, with a dark
-    /// roof.
+    /// it meets a floor, 0 for none. A wall and a roof take none of it, and
+    /// a slope a share between. It is a fill in the sky's colour for the
+    /// floors of a roofed canyon: the references of Dxun's canyon corridor
+    /// light its floor nearly as brightly as the open bank outside, with a
+    /// dark roof and walls lit from the openings. The Neon judge of
+    /// 2026-12-18 found the walls flat when they took it too.
     pub least: f32,
 }
 
