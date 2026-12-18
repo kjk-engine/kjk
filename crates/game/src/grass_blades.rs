@@ -2479,10 +2479,11 @@ pub struct Fields {
     /// plants off small values leaves a worn track down the middle of a
     /// path.
     pub track: f32,
-    /// How far across the walkable ground it stands, from 0 on the middle
-    /// line between the walkable ground's edges (non-walkable faces and the
-    /// walkmesh's open edges) to 1 at an edge, whatever the faces' surface
-    /// (`track_field`). 1 off the walkable ground. A narrow corridor and a
+    /// How far across the ground between the obstacles it stands, from 0 on
+    /// the middle line between them to 1 at an obstacle, whatever the
+    /// faces' surface (`track_field`). The obstacles are those of
+    /// `obstacle`: rocks, walls and the walkmesh's open edges. 1 on an
+    /// obstacle or water face. A narrow corridor and a
     /// wide clearing both run from 0 to 1, so a rule on it keeps the same
     /// share of any path's width.
     pub across: f32,
@@ -2684,7 +2685,7 @@ pub struct FieldMap {
     walkmesh: FaceGrid,
     edges_of: SegmentGrid,
     bare_faces: SegmentGrid,
-    /// The walkable ground's edges and its triangles (`Fields::across`).
+    /// The obstacles' edges and the other faces' triangles (`Fields::across`).
     walk_edges: SegmentGrid,
     walk_faces: SegmentGrid,
 }
@@ -2720,15 +2721,14 @@ impl FieldMap {
             if *material != DRAWN_WATER {
                 walkmesh.add(*corners);
                 let flat = corners.map(|c| Vec2::new(c[0], c[1]));
-                if surfaces
-                    .and_then(|s| s.rows.get(*material as usize))
-                    .is_some_and(|row| row.walk)
-                {
-                    walk_faces.add_triangle(flat);
-                } else {
-                    for i in 0..3 {
-                        walk_edges.add(flat[i], flat[(i + 1) % 3]);
+                match ground {
+                    Ground::Obstacle => {
+                        for i in 0..3 {
+                            walk_edges.add(flat[i], flat[(i + 1) % 3]);
+                        }
                     }
+                    Ground::Water => {}
+                    _ => walk_faces.add_triangle(flat),
                 }
                 if surfaces
                     .and_then(|s| s.rows.get(*material as usize))
