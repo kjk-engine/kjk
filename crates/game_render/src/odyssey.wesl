@@ -49,7 +49,8 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     wall, wall_foot_share, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
 @if(GROUND_LAYERS && ROCK_WALL && BARK) import kjk::odyssey_rock_wall::{
-    bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_sheen, bark_wet, bark_wet_roughness
+    bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp, bark_sky_sheen,
+    bark_ssr_strength, bark_wet, bark_wet_roughness
 };
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
@@ -1092,9 +1093,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // weathered oak bark stays rich dark umber instead of
                     // turning mustard-yellow when soaked.
                     bark_wet = wet;
+                    bark_sky_exp = select(1.0, clamp(exp_rain, 0.0, 1.0), exp_rain >= 0.0);
                     let wet_lin = decode_22(base.rgb);
                     let wet_luma = dot(wet_lin, LUMA);
-                    let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.80, wet));
+                    let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.66, wet))
+                        * mix(vec3<f32>(1.0), vec3<f32>(0.92, 0.96, 1.06), wet);
                     base = vec4<f32>(encode_22(max(wet_calm, vec3<f32>(0.0))), base.a);
                     pbr.roughness = bark_wet_roughness(ws.roughness, wet, shade_normal, normal_px);
                     shade_normal = normalize(mix(ws.normal, shade_normal, 0.90));
@@ -1167,7 +1170,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let ndotl_geom = max(dot(geom_normal, dom_dir), 0.15);
             let ndotl_shade = max(dot(shade_normal, dom_dir), 0.0);
 @if(BARK) {
-            dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.25, 2.0), clamp(dir_str * 1.15, 0.25, 0.92));
+            dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.25, 1.65), clamp(dir_str * 1.15, 0.25, 0.92));
 } @else {
             dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.35, 1.85), dir_str * 0.85);
 }
@@ -1976,7 +1979,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rock_film_glint = rock_film_sky_glint;
 }
 @if(BARK) {
-                pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.16), pbr.f0) * dir_baked;
+                let dir_luma = dot(dir_baked, LUMA);
+                let bark_dir_spec = mix(dir_baked, vec3<f32>(dir_luma) * vec3<f32>(0.84, 0.94, 1.10), 0.78);
+                pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.16), pbr.f0) * bark_dir_spec;
 } @else {
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
 }
@@ -2295,8 +2300,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             contact_vis = contact_vis * mix(1.0, ground_shadow(normalize(ground_light)), wall_foot_share);
         }
 @if(BARK) {
-        // A trunk's ridges shade its furrows from the same light.
-        contact_vis = contact_vis * mix(bark_shadow(normalize(ground_light)), 1.0, wall_foot_share);
+        // A trunk's plates cast soft shadows into its furrows from both the
+        // baked lightmap's dominant direction (and the sun where sunlit) and
+        // the overcast sky hemisphere.
+        let bark_sun_vis = select(
+            0.0,
+            select(1.0, smoothstep(0.02, 0.28, lightmap_texel.a), (params.flags & HAS_LIGHTMAP) != 0u),
+            probe_list.sun_way.w > 0.5,
+        );
+        let bark_dom = select(vec3<f32>(0.25, 0.94, 0.22), dom_dir, dir_str > 0.05);
+        contact_vis = contact_vis * mix(
+            bark_shadow(normalize(bark_dom), dir_str, normalize(probe_list.sun_way.xyz), bark_sun_vis),
+            1.0,
+            wall_foot_share,
+        );
 }
 } @else {
         contact_vis = contact_vis * ground_shadow(normalize(ground_light));
@@ -2378,7 +2395,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if surface_vis < 0.999 {
             let keep_glow = min(self_lit, colour);
             let cs_gamma = pow(max(surface_vis, 1e-4), 1.0 / 2.2);
+@if(BARK) {
+            colour = keep_glow + (colour - keep_glow) * mix(1.0, cs_gamma, 0.95);
+} @else {
             colour = keep_glow + (colour - keep_glow) * mix(1.0, cs_gamma, 0.78);
+}
         }
         let combat_diffuse = select(1.0, (1.0 - pbr.metalness * 0.35) * pbr.cavity, pbr_on);
         if linear_output {
@@ -2600,7 +2621,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // env map.
             if pbr_on && ground_on {
                 let bark_light = decode_22(min(lighting, vec3<f32>(1.0)));
-                extra = extra + bark_sky_sheen(shade_normal, geom_normal, view_dir, pbr.roughness, bark_light)
+                let bark_fog = decode_22(params.fog_color.rgb);
+                extra = extra + bark_sky_sheen(shade_normal, geom_normal, view_dir, pbr.roughness, bark_light, bark_fog)
                     + decode_22(base.rgb) * bark_moss_sheen(shade_normal, view_dir, bark_light) * 4.0;
             }
 }
@@ -3005,7 +3027,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if paint_coat <= 0.4 && wet_film.x > 0.0 && puddle_deck <= 0.1 {
                 // A rough surface reflects only through its film, however
                 // metal its `_rm` map says it is.
-                let film_refl = wet_film.x * WET_SSR;
+                var film_refl = wet_film.x * WET_SSR;
+@if(GROUND_LAYERS && ROCK_WALL && BARK) {
+                if ground_on {
+                    film_refl = max(film_refl, bark_ssr_strength());
+                }
+}
                 if ssr_rough >= 0.34 {
                     ssr_refl = film_refl;
                 } else {
