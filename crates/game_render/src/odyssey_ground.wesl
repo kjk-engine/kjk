@@ -150,19 +150,24 @@ fn ground_surface_at(
             }
         }
     }
+    // From 6 m to 15 m away, a ground file's `far_fade` (`wander.z`) halves
+    // the hollows' darkening, flattens the fine tilt and widens the wander,
+    // so the relief does not turn into a gravel speckle at a distance.
+    let far = smoothstep(6.0, 15.0, distance(world, view.world_position)) * ground.wander.z;
     if !covered {
         // The height where the ray met the relief, 1 at its top.
         let top = clamp(1.0 + ground_hit.z / max(ground.blend.w * ground_hit.w, 1.0e-4), 0.0, 1.0);
         // (Off the cover's pieces the field is the surfaces' relief alone.)
         // The hollows are darker, and wet: glossier and a little darker
         // still.
-        out.occlusion *= 1.0 - ground.look.y * (1.0 - top);
+        out.occlusion *= 1.0 - ground.look.y * (1.0 - top) * (1.0 - 0.5 * far);
         let wet = ground.look.w * (1.0 - smoothstep(0.08, 0.4, top));
         // Water in the hollows smooths a rough surface toward 0.3, and never
         // roughens one that is glossier already.
         out.roughness = mix(out.roughness, min(out.roughness, 0.3), wet);
-        out.colour *= 1.0 - 0.25 * wet;
+        out.colour *= 1.0 - 0.25 * wet * (1.0 - 0.5 * far);
     }
+    out.normal *= 1.0 - 0.4 * far;
     // Over tens of metres the colour and the roughness wander, so the
     // repeats do not line up far away.
     // Over tens of metres (`wander.x` of 9 m), or over the patches a ground
@@ -170,7 +175,7 @@ fn ground_surface_at(
     let wander_freq = 9.0 / max(ground.wander.x, 0.5);
     let wander = ground_wander(flat_game * wander_freq) * 2.0 - 1.0;
     let drift = ground_wander(flat_game * wander_freq * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
-    out.colour *= 1.0 + ground.look.z * wander;
+    out.colour *= 1.0 + ground.look.z * (1.0 + 0.25 * far) * wander;
     out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
     out.roughness = clamp(out.roughness + ground.wander.y * wander, 0.05, 1.0);
     return out;

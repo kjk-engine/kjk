@@ -195,6 +195,8 @@ struct FileToml {
     #[serde(default = "default_variation_m")]
     variation_m: f32,
     variation_rough: Option<f32>,
+    #[serde(default)]
+    far_fade: f32,
 }
 
 fn default_variation_m() -> f32 {
@@ -346,6 +348,10 @@ pub struct Ground {
     /// the slicker ones, as on a trodden, wet track.
     pub variation_m: f32,
     pub variation_rough: f32,
+    /// How much the relief fades from 6 to 15 m away, from 0 (not at all,
+    /// the default) to 1: the hollows darken half as much, the fine tilt
+    /// flattens by 40% and the wander grows by a quarter.
+    pub far_fade: f32,
 }
 
 /// The ground file of area `area` under the mod folder `root`.
@@ -436,6 +442,7 @@ impl Ground {
                 .variation_rough
                 .unwrap_or(0.4 * parsed.variation.clamp(0.0, 0.5))
                 .clamp(-0.3, 0.3),
+            far_fade: parsed.far_fade.clamp(0.0, 1.0),
         })
     }
 
@@ -1050,7 +1057,12 @@ impl AreaGround {
             }
         }
         params.hex_look = Vec4::new(self.ground.hex_turn, self.ground.hex_contrast, 0.0, 0.0);
-        params.wander = Vec4::new(self.ground.variation_m, self.ground.variation_rough, 0.0, 0.0);
+        params.wander = Vec4::new(
+            self.ground.variation_m,
+            self.ground.variation_rough,
+            self.ground.far_fade,
+            0.0,
+        );
         params
     }
 }
@@ -1114,7 +1126,8 @@ pub struct GroundParams {
     pub hex_look: Vec4,
     /// x the metres of the patches over which the colour and the roughness
     /// wander (`Ground::variation_m`), y how far the roughness wanders
-    /// (`Ground::variation_rough`).
+    /// (`Ground::variation_rough`), z how much the relief fades far away
+    /// (`Ground::far_fade`).
     pub wander: Vec4,
 }
 
