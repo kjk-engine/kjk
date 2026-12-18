@@ -10,7 +10,7 @@
 //! as it reads the game's library.
 
 use glam::{Vec2, Vec3};
-use kjk_game::floor_pieces::{Pieces, PieceRules, Placed, Rock, place};
+use kjk_game::floor_pieces::{PieceRules, Pieces, Placed, Rock, place};
 use kjk_game::floor_shape::{ABOVE_EDGE_M, BELOW_M, FloorField, FloorShape, ShapeGrid};
 
 /// A flat corridor along X, 4 m wide (Y from -2 to 2) and 10 m long, in
@@ -30,8 +30,16 @@ fn corridor() -> (ShapeGrid, Vec<[Vec3; 3]>) {
         }
     }
     let floor = vec![
-        [Vec3::new(0.0, -2.0, 0.0), Vec3::new(10.0, -2.0, 0.0), Vec3::new(10.0, 2.0, 0.0)],
-        [Vec3::new(0.0, -2.0, 0.0), Vec3::new(10.0, 2.0, 0.0), Vec3::new(0.0, 2.0, 0.0)],
+        [
+            Vec3::new(0.0, -2.0, 0.0),
+            Vec3::new(10.0, -2.0, 0.0),
+            Vec3::new(10.0, 2.0, 0.0),
+        ],
+        [
+            Vec3::new(0.0, -2.0, 0.0),
+            Vec3::new(10.0, 2.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ],
     ];
     (
         ShapeGrid {
@@ -105,9 +113,19 @@ fn roots_start_at_the_walls_and_grow_out() {
         let last = root.points.last().unwrap();
         // A main root starts within 0.35 m of a wall; a side root starts on
         // its main root, nearer the middle.
-        assert!(first[1].abs() > 1.2, "a root starts {} m from the middle line", first[1].abs());
-        assert!(last[1].abs() < first[1].abs() + 0.05, "a root grows back toward the wall");
-        assert!(last[4] < 1.0e-3, "a root's ridge does not dive into the mud at its end");
+        assert!(
+            first[1].abs() > 1.2,
+            "a root starts {} m from the middle line",
+            first[1].abs()
+        );
+        assert!(
+            last[1].abs() < first[1].abs() + 0.05,
+            "a root grows back toward the wall"
+        );
+        assert!(
+            last[4] < 1.0e-3,
+            "a root's ridge does not dive into the mud at its end"
+        );
     }
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -125,12 +143,18 @@ fn the_ridges_keep_the_floor_within_its_limits() {
     let on_root = Vec2::new(mid[0], mid[1]);
     let without = field.height(on_root);
     field.pieces = Some(Pieces::new(placed.clone()));
-    assert!(field.height(on_root) > without + 0.004, "the floor does not rise along a root");
+    assert!(
+        field.height(on_root) > without + 0.004,
+        "the floor does not rise along a root"
+    );
     // Every place keeps within the limits, the ridges' tops included.
     for i in 0..4000 {
         let p = Vec2::new(1.0 + (i % 80) as f32 * 0.1, -1.95 + (i / 80) as f32 * 0.078);
         let h = field.height(p);
-        assert!(h <= ABOVE_EDGE_M + 1.0e-4 && h >= -BELOW_M - 1.0e-4, "the floor stands {h} m over the walkmesh");
+        assert!(
+            h <= ABOVE_EDGE_M + 1.0e-4 && h >= -BELOW_M - 1.0e-4,
+            "the floor stands {h} m over the walkmesh"
+        );
     }
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -147,10 +171,16 @@ fn stones_sink_and_keep_apart() {
         // The mesh is 0.12 m high at a scale of 1 and sinks by 60%.
         let sunk = s.floor[2] - s.at[2];
         let expected = 0.6 * 0.12 * s.scale;
-        assert!((sunk - expected).abs() < 0.01, "a stone sinks {sunk} m, not {expected} m");
+        assert!(
+            (sunk - expected).abs() < 0.01,
+            "a stone sinks {sunk} m, not {expected} m"
+        );
         for t in &placed.piece[i + 1..] {
             let d = Vec2::new(s.floor[0] - t.floor[0], s.floor[1] - t.floor[1]).length();
-            assert!(d >= 0.9 * (s.radius_m + t.radius_m) - 1.0e-4, "two stones overlap");
+            assert!(
+                d >= 0.9 * (s.radius_m + t.radius_m) - 1.0e-4,
+                "two stones overlap"
+            );
         }
     }
     std::fs::remove_dir_all(&dir).ok();

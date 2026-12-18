@@ -88,8 +88,8 @@ use std::path::{Path, PathBuf};
 use bevy::math::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::flora_rules::{Expr, MEASURES, Names};
 use crate::floor_shape::{FloorField, ShapeGrid};
+use crate::flora_rules::{Expr, MEASURES, Names};
 
 /// The step between two points of a root's line, in metres.
 const ROOT_STEP_M: f32 = 0.04;
@@ -278,7 +278,8 @@ impl PieceRules {
     }
 
     pub fn parse(text: &str, file: &Path) -> Result<PieceRules, String> {
-        let parsed: FileToml = toml::from_str(text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let parsed: FileToml =
+            toml::from_str(text).map_err(|e| format!("{}: {e}", file.display()))?;
         let mut names = Names::new();
         let mut vars = Vec::new();
         for var in &parsed.vars {
@@ -309,7 +310,9 @@ impl PieceRules {
             .collect::<Result<Vec<_>, String>>()?;
         let folder = file.parent().unwrap_or(Path::new("."));
         let sizes = (parsed.meshes.iter())
-            .map(|m| mesh_size(&folder.join(&m.obj)).map_err(|why| format!("mesh `{}`: {why}", m.name)))
+            .map(|m| {
+                mesh_size(&folder.join(&m.obj)).map_err(|why| format!("mesh `{}`: {why}", m.name))
+            })
             .collect::<Result<Vec<_>, String>>()?;
         let stones = (parsed.stones.iter())
             .map(|s| {
@@ -399,7 +402,12 @@ fn measure(grid: &ShapeGrid, p: Vec2) -> Option<(f32, f32, f32)> {
 fn up_at(grid: &ShapeGrid, p: Vec2) -> f32 {
     let e = grid.cell;
     let z = |q: Vec2| measure(grid, q).map(|m| m.2);
-    match (z(p - Vec2::X * e), z(p + Vec2::X * e), z(p - Vec2::Y * e), z(p + Vec2::Y * e)) {
+    match (
+        z(p - Vec2::X * e),
+        z(p + Vec2::X * e),
+        z(p - Vec2::Y * e),
+        z(p + Vec2::Y * e),
+    ) {
         (Some(x0), Some(x1), Some(y0), Some(y1)) => {
             let g = Vec2::new(x1 - x0, y1 - y0) / (2.0 * e);
             1.0 / (1.0 + g.length_squared()).sqrt()
@@ -412,8 +420,11 @@ fn up_at(grid: &ShapeGrid, p: Vec2) -> f32 {
 fn away_at(grid: &ShapeGrid, p: Vec2) -> Vec2 {
     let e = grid.cell;
     let o = |q: Vec2| measure(grid, q).map_or(0.0, |m| m.1.min(12.0));
-    Vec2::new(o(p + Vec2::X * e) - o(p - Vec2::X * e), o(p + Vec2::Y * e) - o(p - Vec2::Y * e))
-        .normalize_or_zero()
+    Vec2::new(
+        o(p + Vec2::X * e) - o(p - Vec2::X * e),
+        o(p + Vec2::Y * e) - o(p - Vec2::Y * e),
+    )
+    .normalize_or_zero()
 }
 
 /// The size of the mesh in the OBJ file `path`.
@@ -446,7 +457,11 @@ pub struct ObjMesh {
 /// Reads every object of the OBJ file `path` as one mesh.
 pub fn read_obj(path: &Path) -> Result<ObjMesh, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (mut v, mut vt, mut vn) = (Vec::<[f32; 3]>::new(), Vec::<[f32; 2]>::new(), Vec::<[f32; 3]>::new());
+    let (mut v, mut vt, mut vn) = (
+        Vec::<[f32; 3]>::new(),
+        Vec::<[f32; 2]>::new(),
+        Vec::<[f32; 3]>::new(),
+    );
     let mut mesh = ObjMesh::default();
     let mut seen: HashMap<(usize, usize, usize), u32> = HashMap::new();
     for line in text.lines() {
@@ -483,19 +498,27 @@ pub fn read_obj(path: &Path) -> Result<ObjMesh, String> {
                     .filter_map(|w| {
                         let mut parts = w.split('/');
                         let p = index(parts.next()?, v.len())?;
-                        let t = parts.next().and_then(|t| index(t, vt.len())).unwrap_or(usize::MAX);
-                        let n = parts.next().and_then(|n| index(n, vn.len())).unwrap_or(usize::MAX);
+                        let t = parts
+                            .next()
+                            .and_then(|t| index(t, vt.len()))
+                            .unwrap_or(usize::MAX);
+                        let n = parts
+                            .next()
+                            .and_then(|n| index(n, vn.len()))
+                            .unwrap_or(usize::MAX);
                         let key = (p, t, n);
                         Some(*seen.entry(key).or_insert_with(|| {
                             mesh.positions.push(v[p]);
                             mesh.uvs.push(vt.get(t).copied().unwrap_or([0.0; 2]));
-                            mesh.normals.push(vn.get(n).copied().unwrap_or([0.0, 0.0, 1.0]));
+                            mesh.normals
+                                .push(vn.get(n).copied().unwrap_or([0.0, 0.0, 1.0]));
                             (mesh.positions.len() - 1) as u32
                         }))
                     })
                     .collect();
                 for k in 1..corners.len().saturating_sub(1) {
-                    mesh.indices.extend([corners[0], corners[k], corners[k + 1]]);
+                    mesh.indices
+                        .extend([corners[0], corners[k], corners[k + 1]]);
                 }
             }
             _ => {}
@@ -701,7 +724,10 @@ impl Pieces {
         let mut dh = 0.0;
         if let Some((d, half, ridge)) = self.nearest_root(p) {
             let up = ridge_profile(d, half) * ridge;
-            let trough = TROUGH * ridge * smooth(0.5 * half, half, d) * (1.0 - smooth(half, TROUGH_REACH * half, d));
+            let trough = TROUGH
+                * ridge
+                * smooth(0.5 * half, half, d)
+                * (1.0 - smooth(half, TROUGH_REACH * half, d));
             dh += up - trough;
         }
         for &i in self.pieces_in.get(&cell_of(p)).into_iter().flatten() {
@@ -793,8 +819,12 @@ impl Rock {
             if n.z.abs() > 0.8 {
                 continue;
             }
-            let lo = (t[0].min(t[1]).min(t[2]).truncate() / Self::CELL).floor().as_ivec2();
-            let hi = (t[0].max(t[1]).max(t[2]).truncate() / Self::CELL).floor().as_ivec2();
+            let lo = (t[0].min(t[1]).min(t[2]).truncate() / Self::CELL)
+                .floor()
+                .as_ivec2();
+            let hi = (t[0].max(t[1]).max(t[2]).truncate() / Self::CELL)
+                .floor()
+                .as_ivec2();
             if (hi - lo).max_element() > 60 {
                 continue;
             }
@@ -810,9 +840,11 @@ impl Rock {
     /// Whether a steep face passes within `near` metres of `p`.
     fn near(&self, p: Vec3, near: f32) -> bool {
         let c = (p.truncate() / Self::CELL).floor().as_ivec2();
-        self.cells
-            .get(&[c.x, c.y])
-            .is_some_and(|faces| faces.iter().any(|t| closest_on(*t, p).distance_squared(p) < near * near))
+        self.cells.get(&[c.x, c.y]).is_some_and(|faces| {
+            faces
+                .iter()
+                .any(|t| closest_on(*t, p).distance_squared(p) < near * near)
+        })
     }
 
     /// Whether rock rises within `reach` metres of the floor point `p`,
@@ -820,7 +852,9 @@ impl Rock {
     /// over the floor.
     fn behind(&self, p: Vec3, away: Vec2, reach: f32) -> bool {
         let ways: Vec<Vec2> = if away == Vec2::ZERO {
-            (0..8).map(|k| Vec2::from_angle(k as f32 * std::f32::consts::FRAC_PI_4)).collect()
+            (0..8)
+                .map(|k| Vec2::from_angle(k as f32 * std::f32::consts::FRAC_PI_4))
+                .collect()
         } else {
             vec![-away]
         };
@@ -828,7 +862,9 @@ impl Rock {
             let steps = (reach / 0.05).ceil().max(1.0) as usize;
             (1..=steps).any(|i| {
                 let q = p.truncate() + *w * (i as f32 * 0.05).min(reach);
-                [0.05, 0.2, 0.35].iter().any(|h| self.near(q.extend(p.z + h), 0.08))
+                [0.05, 0.2, 0.35]
+                    .iter()
+                    .any(|h| self.near(q.extend(p.z + h), 0.08))
             })
         })
     }
@@ -903,10 +939,14 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                     continue;
                 };
                 let mean = rule.starts_per_m2.eval(&slots, c).max(0.0) * cell * cell;
-                let mut rng = Random::new(x as u64, y as u64, (u64::from(rule.seed) << 8) | k as u64);
+                let mut rng =
+                    Random::new(x as u64, y as u64, (u64::from(rule.seed) << 8) | k as u64);
                 for _ in 0..rng.poisson(mean) {
                     let p = c + (Vec2::new(rng.unit(), rng.unit()) - 0.5) * cell;
-                    if !covered(p) || up_at(grid, p) < LEVEL_ENOUGH || starts.iter().any(|s| s.distance(p) < 0.35) {
+                    if !covered(p)
+                        || up_at(grid, p) < LEVEL_ENOUGH
+                        || starts.iter().any(|s| s.distance(p) < 0.35)
+                    {
                         continue;
                     }
                     starts.push(p);
@@ -920,7 +960,17 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                     };
                     let seed = rng.next() as u32;
                     let ridge = rng.range(rule.ridge_m);
-                    let line = grow(rules, rule, field, p, dir, length, rule.width_m, ridge, seed);
+                    let line = grow(
+                        rules,
+                        rule,
+                        field,
+                        p,
+                        dir,
+                        length,
+                        rule.width_m,
+                        ridge,
+                        seed,
+                    );
                     let branches = rng.poisson(rule.branches);
                     let mut lines = vec![line];
                     for b in 0..branches {
@@ -931,7 +981,8 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                         let at = (rng.range([0.2, 0.65]) * main.points.len() as f32) as usize;
                         let from = main.points[at];
                         let next = main.points[(at + 1).min(main.points.len() - 1)];
-                        let along = Vec2::new(next[0] - from[0], next[1] - from[1]).normalize_or(dir);
+                        let along =
+                            Vec2::new(next[0] - from[0], next[1] - from[1]).normalize_or(dir);
                         let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
                         let bdir = Vec2::from_angle(side * rng.range([0.4, 0.9])).rotate(along);
                         let left = length * (1.0 - at as f32 / main.points.len() as f32);
@@ -955,7 +1006,9 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                         }
                     }
                     if placed.root.len() > MOST_ROOTS {
-                        return Err(format!("the roots' rules place more than {MOST_ROOTS} roots"));
+                        return Err(format!(
+                            "the roots' rules place more than {MOST_ROOTS} roots"
+                        ));
                     }
                 }
             }
@@ -975,7 +1028,11 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                     continue;
                 };
                 let mean = rule.per_m2.eval(&slots, c).max(0.0) * cell * cell;
-                let mut rng = Random::new(x as u64, y as u64, (u64::from(rule.seed) << 8) | 0x80 | k as u64);
+                let mut rng = Random::new(
+                    x as u64,
+                    y as u64,
+                    (u64::from(rule.seed) << 8) | 0x80 | k as u64,
+                );
                 for _ in 0..rng.poisson(mean) {
                     let p = c + (Vec2::new(rng.unit(), rng.unit()) - 0.5) * cell;
                     if up_at(grid, p) < LEVEL_ENOUGH {
@@ -990,7 +1047,10 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                     // sunk by half shows its widest girth.
                     let girth = (1.0 - (2.0 * sink - 1.0).powi(2)).max(0.3).sqrt();
                     let radius = 0.5 * across * girth;
-                    if taken.iter().any(|(q, r)| q.distance(p) < 0.9 * (r + radius)) {
+                    if taken
+                        .iter()
+                        .any(|(q, r)| q.distance(p) < 0.9 * (r + radius))
+                    {
                         continue;
                     }
                     if !rule.away
@@ -1003,7 +1063,11 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                         continue;
                     };
                     if rule.rock_m > 0.0 {
-                        let away = if rule.away { away_at(grid, p) } else { Vec2::ZERO };
+                        let away = if rule.away {
+                            away_at(grid, p)
+                        } else {
+                            Vec2::ZERO
+                        };
                         if !rock.behind(Vec3::new(p.x, p.y, z), away, rule.rock_m + radius) {
                             continue;
                         }
@@ -1017,7 +1081,8 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                     ];
                     let normal = match zs {
                         [Some(x1), Some(x0), Some(y1), Some(y0)] => {
-                            Vec3::new(-(x1 - x0) / (2.0 * e), -(y1 - y0) / (2.0 * e), 1.0).normalize()
+                            Vec3::new(-(x1 - x0) / (2.0 * e), -(y1 - y0) / (2.0 * e), 1.0)
+                                .normalize()
                         }
                         _ => Vec3::Z,
                     };
@@ -1033,7 +1098,8 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                         Vec3::new(rng.unit() - 0.5, rng.unit() - 0.5, 0.0).normalize_or(Vec3::X),
                         rng.unit() * rule.tilt,
                     );
-                    let turn = Quat::from_rotation_arc(Vec3::Z, up) * lean * Quat::from_rotation_z(yaw);
+                    let turn =
+                        Quat::from_rotation_arc(Vec3::Z, up) * lean * Quat::from_rotation_z(yaw);
                     let at = Vec3::new(p.x, p.y, z) - turn * Vec3::Z * (sink * size.height * scale);
                     taken.push((p, radius));
                     placed.piece.push(PlacedPiece {
@@ -1050,7 +1116,9 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
                         bed_reach_m: rule.bed_reach_m,
                     });
                     if placed.piece.len() > MOST_PIECES {
-                        return Err(format!("the stones' rules place more than {MOST_PIECES} pieces"));
+                        return Err(format!(
+                            "the stones' rules place more than {MOST_PIECES} pieces"
+                        ));
                     }
                 }
             }
@@ -1082,7 +1150,8 @@ fn grow(
     let mut heading = dir.to_angle();
     for s in 0..steps {
         let along = s as f32 * ROOT_STEP_M;
-        heading += (noise1(along / 0.6, seed) - 0.5) * rule.wander * 0.6 + (noise1(along / 0.15, seed ^ 0x55) - 0.5) * rule.wander * 0.25;
+        heading += (noise1(along / 0.6, seed) - 0.5) * rule.wander * 0.6
+            + (noise1(along / 0.15, seed ^ 0x55) - 0.5) * rule.wander * 0.25;
         // Roots grow round what blocks them rather than into it.
         let away = away_at(grid, p);
         if let Some((_, o, _)) = measure(grid, p)
@@ -1090,7 +1159,8 @@ fn grow(
             && away != Vec2::ZERO
         {
             let a = away.to_angle();
-            let diff = (a - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            let diff = (a - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
             heading += diff * 0.25;
         }
         let next = p + Vec2::from_angle(heading) * ROOT_STEP_M;
