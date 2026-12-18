@@ -192,20 +192,21 @@ walker going round a body it overlapped stopped and started step by step). `moti
   Jedi Academy, Over the Shoulder, KOTOR (`camerastyle.2da`'s 3.2 m and
   55°), Close. They stand in a window, or headless with `KJK_SETTINGS`;
   other headless runs keep JA's camera.
-- Every camera default is v0.25.0's camera. The camera overhaul of v0.26.0
-  added choices that the player turns on: Always Face Forward off, Camera
-  Sway off, Camera Follow on Tight, Camera Glide on Steady, and Interaction
-  Stepping (UI.md). A settings file of a v0.26.0 release candidate holds
-  the overhaul's defaults. On its first load, each value that equals the
-  overhaul's default is dropped, so that v0.25.0's default stands, and the
-  file is saved with `camera.revision`
-  (`camera_tune::retire_overhaul_defaults`).
-- Camera Sway (`camera.sway`, on by default) keeps v0.25.0's turn. The
-  camera's place chases the view's, so the camera trails a turn and swings
-  round after it, as far as Camera Follow lets it. With Camera Sway off,
-  the camera turns with the view at once. After a wall has pulled the
-  camera in, it then eases back out instead of jumping back (`kept_out`).
-  While locked on, the camera always eases back out.
+- The defaults are the camera overhaul's (#942): Camera Glide on Steady,
+  Camera Sway off, Camera Follow on Tight, and Interaction Stepping on
+  (UI.md). Always Face Forward is the exception and stays on, as in
+  v0.25.0. v0.25.0's camera remains available as options: Camera Glide
+  On, Camera Sway on, and Camera Follow Loose. A settings file saved
+  under older defaults migrates once on load: each value matching the
+  defaults of the version that saved it is dropped so today's defaults
+  stand, and the file is saved with `camera.revision = 2`
+  (`camera_tune::retire_old_defaults`).
+- Camera Sway (`camera.sway`, off by default) turns the camera with the
+  view at once. After a wall has pulled the camera in, it then eases back
+  out instead of jumping back (`kept_out`). With Camera Sway on, it keeps
+  v0.25.0's turn: the camera's place chases the view's, so the camera
+  trails a turn and swings round after it, as far as Camera Follow lets
+  it. While locked on, the camera always eases back out.
 - There are three cameras: the default camera, the melee camera and the
   guns' camera. The default camera is used while the watched character's
   weapons are put away. The melee camera is used while a lightsaber, a
@@ -247,8 +248,8 @@ walker going round a body it overlapped stopped and started step by step). `moti
   and a run holds the movement keys with `ui key hold forward`
   (`backward`, `left`, `right`).
 - The Camera Glide button on the camera page (`camera.glide`,
-  `camera_tune::Glide`) has three choices: On (`true`, the default),
-  Steady (`steady`) and Off (`false`).
+  `camera_tune::Glide`) has three choices: Steady (`steady`, the
+  default), On (`true`) and Off (`false`).
 - With Camera Glide On, the camera glides as v0.25.0's did. When the
   watched character readies a weapon whose camera has its own settings,
   the camera glides to that camera's framing over 0.3 seconds. As soon as
@@ -260,8 +261,8 @@ walker going round a body it overlapped stopped and started step by step). `moti
   0.3 seconds toward the guns' camera and over 1.2 seconds toward the
   melee camera. The steady glide below still decides the crosshair and
   the character's facing.
-- The rest of this list is Camera Glide Steady, the camera overhaul's
-  glide. When the watched character readies a weapon whose camera has its own
+- The rest of this list is Camera Glide Steady (the default), the camera
+  overhaul's glide. When the watched character readies a weapon whose camera has its own
   settings, the camera glides to that camera's framing over 0.5 seconds.
   When the weapon is put away, the camera glides back to the default
   camera over the time of a single-bladed lightsaber's put-away

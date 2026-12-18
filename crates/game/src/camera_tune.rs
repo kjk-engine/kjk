@@ -18,11 +18,12 @@
 //! still with its weapons put away while the mouse turns the camera around
 //! it, and turns to face where the camera looks once it moves.
 //!
-//! Every default is v0.25.0's camera. What the camera overhaul (#942) added
-//! is a choice the player turns on: Always Face Forward off, Camera Sway
-//! off, Camera Follow on Tight, Camera Glide on Steady, and Interaction
-//! Stepping on. A file that a v0.26.0 release candidate saved goes back to
-//! these defaults once (`retire_overhaul_defaults`).
+//! The defaults are the camera overhaul's (#942): Camera Glide Steady,
+//! Camera Sway off, Camera Follow Tight and Interaction Stepping on. Always
+//! Face Forward is the exception: it is on, as in v0.25.0. v0.25.0's camera
+//! is a choice the player turns on: Camera Glide On, Camera Sway on and
+//! Camera Follow Loose. A file saved under older defaults moves to these
+//! once (`retire_old_defaults`).
 
 use bevy::prelude::*;
 
@@ -96,9 +97,9 @@ pub(crate) const BODY_FADE: &str = "camera.body_fade";
 /// How the camera moves between the default, melee and guns cameras
 /// (`Glide`): `true`, `steady` or `false`.
 pub(crate) const GLIDE: &str = "camera.glide";
-/// Whether the camera sways after a turn, as v0.25.0's camera did (`true`,
-/// the default, also while unset): its place chases the view's, trailing a
-/// turn and swinging round after it stops. Off (`false`), it turns with the
+/// Whether the camera sways after a turn, as v0.25.0's camera did (`true`):
+/// its place chases the view's, trailing a turn and swinging round after it
+/// stops. Off (`false`, the default, also while unset), it turns with the
 /// view at once, and eases back out after the level pulls it in
 /// (`play_view::follow_camera`).
 pub(crate) const SWAY: &str = "camera.sway";
@@ -272,9 +273,9 @@ pub(crate) fn slider_of(key: &str) -> Option<&'static Profile> {
 /// The camera page's Default button puts all of them back.
 pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
     [
-        (GLIDE, "true"),
-        (TRACKING, "ja"),
-        (SWAY, "true"),
+        (GLIDE, "steady"),
+        (TRACKING, "tight"),
+        (SWAY, "false"),
         (BODY_FADE, "true"),
     ]
     .into_iter()
@@ -282,42 +283,52 @@ pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// The key of the camera defaults a settings file was saved under, and the
-/// revision now. A file without it was saved before the defaults went back
-/// to v0.25.0's camera (`retire_overhaul_defaults`).
-pub(crate) const REVISION: (&str, &str) = ("camera.revision", "1");
+/// revision now (`retire_old_defaults`). A file without it was saved by
+/// v0.25.0 or a v0.26.0 release candidate. Revision 1 had v0.25.0's camera
+/// as its defaults. Revision 2 has the camera overhaul's, with Always Face
+/// Forward on.
+pub(crate) const REVISION: (&str, &str) = ("camera.revision", "2");
 
-/// The defaults that the camera overhaul (#942) saved and that v0.25.0's
-/// camera replaced, each with its setting. The v0.26.0 release candidates
-/// wrote every setting whenever one changed, so a player who never chose
-/// these has them in their file.
-const OVERHAUL_DEFAULTS: [(&str, &str); 4] = [
-    (TRACKING, "tight"),
-    (SWAY, "false"),
-    (FACE_FORWARD, "false"),
-    (ui::draw::INTERACTION_STEPPING, "true"),
+/// v0.25.0's defaults that differ from today's. v0.25.0 had no Camera
+/// Glide, Camera Sway or Always Face Forward setting.
+const V0_25_DEFAULTS: [(&str, &str); 1] = [(TRACKING, "ja")];
+
+/// The v0.26.0 release candidates' defaults that differ from today's. Their
+/// Camera Glide `true` is today's Steady.
+const CANDIDATE_DEFAULTS: [(&str, &str); 2] = [(GLIDE, "true"), (FACE_FORWARD, "false")];
+
+/// Revision 1's defaults (v0.25.0's camera) that differ from today's.
+const REVISION_1_DEFAULTS: [(&str, &str); 4] = [
+    (GLIDE, "true"),
+    (TRACKING, "ja"),
+    (SWAY, "true"),
+    (ui::draw::INTERACTION_STEPPING, "false"),
 ];
 
-/// Drops the camera overhaul's defaults (`OVERHAUL_DEFAULTS`) from a file
-/// that a version with the overhaul saved before `REVISION` existed, so
-/// that v0.25.0's defaults stand. Such a file names Camera Sway, which no
-/// version before the overhaul wrote. A file without it holds v0.25.0's own
-/// values and keeps them. Each value is dropped on its own, so a value that
-/// differs from the overhaul's default is the player's choice and stays.
-/// True for every file without the revision, so that it is saved with it
-/// and is not looked at again.
-pub(crate) fn retire_overhaul_defaults(
-    read: &mut std::collections::BTreeMap<String, String>,
-) -> bool {
-    if read.contains_key(REVISION.0) {
-        return false;
-    }
-    if read.contains_key(SWAY) {
-        for (key, overhaul) in OVERHAUL_DEFAULTS {
-            if read.get(key).is_some_and(|value| value == overhaul) {
-                read.remove(key);
-            }
+/// Drops the defaults of the camera that saved a file from it, where they
+/// differ from today's, so that today's defaults stand. Every version wrote
+/// every setting whenever one changed, so a player who never chose these
+/// has them in their file. Which camera saved it: `REVISION`'s revision
+/// says, and a file without one was saved by a v0.26.0 release candidate
+/// when it names Camera Sway, which only the candidates wrote without the
+/// revision, else by v0.25.0. Each value is dropped on its own, so a value
+/// that differs from the old default is the player's choice and stays.
+/// True for every file without today's revision, which it is given, so
+/// that it is saved with it and is not looked at again.
+pub(crate) fn retire_old_defaults(read: &mut std::collections::BTreeMap<String, String>) -> bool {
+    let old: &[(&str, &str)] = match read.get(REVISION.0).map(String::as_str) {
+        Some(revision) if revision == REVISION.1 => return false,
+        Some("1") => &REVISION_1_DEFAULTS,
+        Some(_) => return false,
+        None if read.contains_key(SWAY) => &CANDIDATE_DEFAULTS,
+        None => &V0_25_DEFAULTS,
+    };
+    for (key, was) in old {
+        if read.get(*key).is_some_and(|value| value == was) {
+            read.remove(*key);
         }
     }
+    read.insert(REVISION.0.into(), REVISION.1.into());
     true
 }
 
@@ -340,12 +351,12 @@ pub(crate) fn retire_same(read: &mut std::collections::BTreeMap<String, String>)
     true
 }
 
-/// How closely the camera follows: JA's damping (the default), a stiffer
-/// one, or none.
+/// How closely the camera follows: JA's damping, a stiffer one (the
+/// default), or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tracking {
-    #[default]
     Ja,
+    #[default]
     Tight,
     Off,
 }
@@ -353,9 +364,9 @@ pub enum Tracking {
 impl Tracking {
     fn named(name: &str) -> Tracking {
         match name {
-            "tight" => Tracking::Tight,
+            "ja" => Tracking::Ja,
             "off" => Tracking::Off,
-            _ => Tracking::Ja,
+            _ => Tracking::Tight,
         }
     }
 
@@ -375,15 +386,15 @@ impl Tracking {
 /// the watched character readies, swaps and puts away weapons (`GLIDE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Glide {
-    /// v0.25.0's glide (`true`, also while unset): into a weapon's camera
-    /// briskly and back out at leisure, only while the weapon is readied
+    /// v0.25.0's glide (`true`): into a weapon's camera briskly and back
+    /// out at leisure, only while the weapon is readied
     /// (`play_view::glide_in_out`).
-    #[default]
     On,
-    /// The camera overhaul's glide (`steady`): into a weapon's camera and
-    /// back out in step with the weapon's put-away animation, straight from
-    /// one weapon's camera to the other's, and kept through a grenade, an
-    /// item in use or a lock picked.
+    /// The camera overhaul's glide (`steady`, also while unset): into a
+    /// weapon's camera and back out in step with the weapon's put-away
+    /// animation, straight from one weapon's camera to the other's, and
+    /// kept through a grenade, an item in use or a lock picked.
+    #[default]
     Steady,
     /// No glide (`false`): the camera jumps to where the steady glide would
     /// end, at the moment it would start.
@@ -393,9 +404,9 @@ pub enum Glide {
 impl Glide {
     fn named(name: &str) -> Glide {
         match name {
-            "steady" => Glide::Steady,
+            "true" => Glide::On,
             "false" => Glide::Off,
-            _ => Glide::On,
+            _ => Glide::Steady,
         }
     }
 }
@@ -499,8 +510,8 @@ pub struct CameraTune {
     /// while the camera turns around it, with its weapons put away, until
     /// it moves.
     pub face_forward: bool,
-    /// Whether the camera sways after a turn (`SWAY`, on unless set to
-    /// `false`).
+    /// Whether the camera sways after a turn (`SWAY`, off unless set to
+    /// `true`).
     pub sway: bool,
 }
 
@@ -519,11 +530,11 @@ impl CameraTune {
             gun: GUNS
                 .own_framing(&value)
                 .filter(|_| value(GUN) != Some(SAME)),
-            glide: Glide::named(value(GLIDE).unwrap_or("true")),
-            tracking: Tracking::named(value(TRACKING).unwrap_or("ja")),
+            glide: Glide::named(value(GLIDE).unwrap_or("steady")),
+            tracking: Tracking::named(value(TRACKING).unwrap_or("tight")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
             face_forward: value(FACE_FORWARD).is_none_or(|on| on != "false"),
-            sway: value(SWAY).is_none_or(|on| on != "false"),
+            sway: value(SWAY) == Some("true"),
         }
     }
 }

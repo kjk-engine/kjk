@@ -828,10 +828,12 @@ const CAMERA_PRESETS: &[(&str, &str)] = &[
 ];
 
 /// How closely the camera follows: JA's damping, a stiffer one, none.
+/// Tight first, since the first choice shows while unset. Pressed, it
+/// cycles Tight, Locked, Loose.
 const CAMERA_FOLLOW: &[(&str, &str)] = &[
-    ("ja", strings::CAMERA_LAG_JA),
     ("tight", strings::CAMERA_LAG_TIGHT),
     ("off", strings::CAMERA_LAG_OFF),
+    ("ja", strings::CAMERA_LAG_JA),
 ];
 
 /// The setting of Collision (`session::Collision`), on the gameplay page.
@@ -868,18 +870,19 @@ const ON_OFF: &[(&str, &str)] = &[
 ];
 
 /// How the camera moves between the default, melee and guns cameras
-/// (`camera_tune::Glide`), On while unset.
+/// (`camera_tune::Glide`), Steady while unset. Pressed, it cycles Steady,
+/// On, Off.
 const CAMERA_GLIDE: &[(&str, &str)] = &[
-    ("true", strings::CAMERA_GLIDE_ON),
     ("steady", strings::CAMERA_GLIDE_STEADY),
+    ("true", strings::CAMERA_GLIDE_ON),
     ("false", strings::CAMERA_GLIDE_OFF),
 ];
 
-/// Whether the camera sways after a turn (`camera_tune::SWAY`), on while
+/// Whether the camera sways after a turn (`camera_tune::SWAY`), off while
 /// unset.
 const CAMERA_SWAY: &[(&str, &str)] = &[
-    ("true", strings::CAMERA_SWAY_ON),
     ("false", strings::CAMERA_SWAY_OFF),
+    ("true", strings::CAMERA_SWAY_ON),
 ];
 
 /// Whether the character always faces where the camera looks with its
@@ -2018,7 +2021,7 @@ const HEALTH_FX: [Line; 3] = [
 ];
 
 /// The Reticle Settings page's rows, which the camera page's Reticle
-/// Settings button opens. The first row is Interaction Stepping (off while
+/// Settings button opens. The first row is Interaction Stepping (on while
 /// unset). Next come the interaction reticle round a target that is not
 /// hostile (on while unset), how it is drawn (`INTERACT_RETICLE_STYLES`,
 /// Vanilla while unset). Then come the interaction reticle round a hostile target (off while unset), how it is
@@ -2030,7 +2033,7 @@ const HEALTH_FX: [Line; 3] = [
 /// way and a grenade (`draw::RETICLES`, whose defaults these rows show
 /// while unset).
 const RETICLES: [Line; 13] = [
-    ticked_by(
+    ticked_on_by(
         INTERACTION_STEPPING,
         strings::INTERACTION_STEPPING,
         strings::INTERACTION_STEPPING_HELP,

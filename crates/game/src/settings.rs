@@ -1460,7 +1460,7 @@ const DEFAULTS: [(&str, &str); 93] = [
     (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
     (ui::draw::STIM_EFFECT, "true"),
     (ui::draw::FORCE_VIGNETTE, "true"),
-    (ui::draw::INTERACTION_STEPPING, "false"),
+    (ui::draw::INTERACTION_STEPPING, "true"),
     (ui::draw::INTERACT_RETICLE, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
     (ui::draw::INTERACT_RETICLE_STYLE, "vanilla"),
@@ -1698,8 +1698,9 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// old Medium (15%, the default then) on the new default, 13%
 /// (`dead_zone_percent`). It put the ADS look speed in whole percents
 /// too, 0% to 150% (`ads_percent`). The release candidates of v0.26.0 also
-/// moved Camera Follow from Loose to Tight here. Loose is the default again,
-/// and `camera_tune::retire_overhaul_defaults` takes such a file back to it.
+/// moved Camera Follow from Loose to Tight here. Tight is the default, and
+/// `camera_tune::retire_old_defaults` moves a file of v0.25.0 still on
+/// Loose to it.
 /// Layout 15 gave LB with the D-pad's right to Kick, as `main` binds it,
 /// and moved Saber style off it onto the camera's orbit chord, LB with the
 /// D-pad's left, which the two share (`ADDED_15`).
@@ -2108,7 +2109,7 @@ impl Settings {
                         | retire_v0_24_0_effects(&mut read)
                         | retire_coop_unpause(&mut read);
                     changed |= camera_tune::retire_same(&mut read)
-                        | camera_tune::retire_overhaul_defaults(&mut read);
+                        | camera_tune::retire_old_defaults(&mut read);
                     settings.values.extend(read);
                     changed |= settings.refresh_preset();
                     settings.name_aim_preset();

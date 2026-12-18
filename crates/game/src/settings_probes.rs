@@ -38,19 +38,23 @@ pub(super) fn checks() -> sim::probe::Checks {
     ]
 }
 
-/// The camera's defaults are v0.25.0's (`camera_tune::retire_overhaul_defaults`):
-/// Camera Follow Loose, Camera Sway on, Always Face Forward on, Camera Glide
-/// On and Interaction Stepping off. A file that a v0.26.0 release candidate
-/// saved names Camera Sway and holds the camera overhaul's defaults. It loads
-/// with v0.25.0's camera and is saved with the camera's revision. A value in
-/// it that differs from the overhaul's default, such as Camera Follow
-/// Locked, is the player's and is kept. A file of v0.25.0 has no Camera Sway
-/// and keeps its Camera Follow, Loose or Tight. A file saved with the
-/// revision keeps every value, Camera Sway off and Camera Follow Tight too.
-fn camera_v0_25_defaults() -> Result<String, String> {
+/// The camera's defaults are the camera overhaul's (#942) with Always Face
+/// Forward on (`camera_tune::retire_old_defaults`): Camera Follow Tight,
+/// Camera Sway off, Always Face Forward on, Camera Glide Steady and
+/// Interaction Stepping on. Each older format drops only the values that
+/// matched its own defaults, keeps player overrides, and is saved with
+/// `camera.revision = 2`:
+/// - v0.26.0 release candidates (no revision, names Camera Sway)
+/// - v0.25.0 (no revision, no Camera Sway)
+/// - revision 1 (v0.25.0's camera restored in #1282)
+///
+/// A file already at revision 2 keeps every value.
+fn camera_defaults() -> Result<String, String> {
     use crate::camera_tune::{Glide, REVISION, Tracking};
     use ui::draw::INTERACTION_STEPPING;
-    let shown = |settings: &Settings| {
+    type File<'a> = &'a [(&'a str, &'a str)];
+    type State = (Tracking, bool, bool, Glide, bool);
+    let shown = |settings: &Settings| -> State {
         let camera = settings.camera();
         let stepping = settings.value(INTERACTION_STEPPING) == Some("true");
         (
@@ -61,58 +65,94 @@ fn camera_v0_25_defaults() -> Result<String, String> {
             stepping,
         )
     };
-    let candidate = |tracking| {
-        [
-            ("keys.layout", "15"),
-            ("camera.glide", "true"),
-            ("camera.tracking", tracking),
-            ("camera.sway", "false"),
-            ("camera.face_forward", "false"),
-            (INTERACTION_STEPPING, "true"),
-        ]
-    };
-    // Each file, and the Camera Follow and Camera Sway it loads with.
-    type File<'a> = &'a [(&'a str, &'a str)];
-    let files: [(File<'_>, Tracking, bool); 5] = [
-        (&candidate("tight"), Tracking::Ja, true),
-        (&candidate("off"), Tracking::Off, true),
+    let files: [(File<'_>, State); 7] = [
+        // 1. v0.26 release candidate defaults
+        (
+            &[
+                ("keys.layout", "15"),
+                ("camera.glide", "true"),
+                ("camera.tracking", "tight"),
+                ("camera.sway", "false"),
+                ("camera.face_forward", "false"),
+                (INTERACTION_STEPPING, "true"),
+            ],
+            (Tracking::Tight, false, true, Glide::Steady, true),
+        ),
+        // 2. v0.26 release candidate with player overrides
+        (
+            &[
+                ("keys.layout", "15"),
+                ("camera.glide", "false"),
+                ("camera.tracking", "off"),
+                ("camera.sway", "true"),
+                ("camera.face_forward", "false"),
+                (INTERACTION_STEPPING, "false"),
+            ],
+            (Tracking::Off, true, true, Glide::Off, false),
+        ),
+        // 3. v0.25.0 file
         (
             &[("keys.layout", "8"), ("camera.tracking", "ja")],
-            Tracking::Ja,
-            true,
+            (Tracking::Tight, false, true, Glide::Steady, true),
         ),
+        // 4. v0.25.0 file with player override
         (
-            &[("keys.layout", "8"), ("camera.tracking", "tight")],
-            Tracking::Tight,
-            true,
+            &[("keys.layout", "8"), ("camera.tracking", "off")],
+            (Tracking::Off, false, true, Glide::Steady, true),
         ),
+        // 5. Revision 1 file with revision 1 defaults
+        (
+            &[
+                ("keys.layout", "15"),
+                (REVISION.0, "1"),
+                ("camera.glide", "true"),
+                ("camera.tracking", "ja"),
+                ("camera.sway", "true"),
+                ("camera.face_forward", "true"),
+                (INTERACTION_STEPPING, "false"),
+            ],
+            (Tracking::Tight, false, true, Glide::Steady, true),
+        ),
+        // 6. Revision 1 file with player overrides
+        (
+            &[
+                ("keys.layout", "15"),
+                (REVISION.0, "1"),
+                ("camera.glide", "false"),
+                ("camera.tracking", "off"),
+                ("camera.sway", "false"),
+                ("camera.face_forward", "false"),
+                (INTERACTION_STEPPING, "true"),
+            ],
+            (Tracking::Off, false, false, Glide::Off, true),
+        ),
+        // 7. Revision 2 file with explicit v0.25/candidate choices
         (
             &[
                 ("keys.layout", "15"),
                 (REVISION.0, REVISION.1),
-                ("camera.tracking", "tight"),
-                ("camera.sway", "false"),
+                ("camera.glide", "true"),
+                ("camera.tracking", "ja"),
+                ("camera.sway", "true"),
+                ("camera.face_forward", "false"),
+                (INTERACTION_STEPPING, "false"),
             ],
-            Tracking::Tight,
-            false,
+            (Tracking::Ja, true, false, Glide::On, false),
         ),
     ];
     let wrong: Vec<String> = files
         .iter()
         .enumerate()
-        .filter_map(|(at, (file, tracking, sway))| {
-            let (settings, saved) = loaded(&format!("camera-v0-25-{at}"), file);
+        .filter_map(|(at, (file, wanted_state))| {
+            let (settings, saved) = loaded(&format!("camera-defaults-{at}"), file);
             let got = (shown(&settings), saved.get(REVISION.0).cloned());
-            let wanted = (
-                (*tracking, *sway, true, Glide::On, false),
-                Some(REVISION.1.to_string()),
-            );
+            let wanted = (*wanted_state, Some(REVISION.1.to_string()));
             (got != wanted).then(|| format!("file {at}: {got:?}, not {wanted:?}"))
         })
         .collect();
     let defaults = shown(&Settings::defaults());
     check(
-        wrong.is_empty() && defaults == (Tracking::Ja, true, true, Glide::On, false),
+        wrong.is_empty() && defaults == (Tracking::Tight, false, true, Glide::Steady, true),
         format!("defaults {defaults:?}; {wrong:?}"),
     )
 }
@@ -962,7 +1002,7 @@ pub(super) fn file_checks() -> sim::probe::Checks {
         ("old_mda_setting_retired", old_mda_retired()),
         ("stance_sets_setting", stance_sets_setting()),
         ("targeted_blocks_setting_ignored", targeted_blocks_ignored()),
-        ("camera_defaults_of_v0_25_0", camera_v0_25_defaults()),
+        ("camera_defaults", camera_defaults()),
     ]);
     checks
 }
