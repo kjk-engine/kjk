@@ -3721,10 +3721,32 @@ fn own_planning(
             first_person::stepped(&view.history, me, (shown_ms, ms))
         }),
         dt,
-        tumbling: at.alive && sim::motion::tumbles(&at.state),
+        tumbling: rides_head(&at, ms),
         sighted: figure.map_or(0.0, cast::Figure::sighted),
         gun: figure.is_some_and(cast::Figure::gun),
     })
+}
+
+/// Whether the eye the player looks through rides the drawn head all the
+/// way (`first_person::Planning::tumbling`) for the body `at`, as blended at
+/// `ms` (sim ms). It does when the body rolls, flips or cartwheels
+/// (`sim::motion::tumbles`). It also does when the body spins low with a
+/// spin attack of two lightsabers, a double-bladed lightsaber or Tavion's
+/// style, and when the body kneels to set, disarm or recover a mine or plays
+/// another clip that hides its weapons (`acting::hides_items`: an injection
+/// and Security on a door or a container too). Otherwise the eye would stay
+/// at eye height through a spin attack and a mine, and the player would see
+/// the headless body crouched below the view.
+fn rides_head(at: &cast::Blended, ms: f64) -> bool {
+    use sim::motion::Anim;
+    let spins = matches!(
+        at.state.torso.anim,
+        Anim::BOTH_SPINATTACK6 | Anim::BOTH_SPINATTACK7 | Anim::BOTH_ALORA_SPIN_SLASH
+    );
+    let kneels = (at.fighter.as_ref())
+        .and_then(|fighter| fighter.acting)
+        .is_some_and(|acting| crate::acting::hides_items(&acting, ms));
+    at.alive && (sim::motion::tumbles(&at.state) || spins || kneels)
 }
 
 /// The own character's shooting as the own time shows it, and that time.

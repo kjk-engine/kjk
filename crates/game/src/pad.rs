@@ -707,6 +707,15 @@ const ATTACKS: [Action; 2] = [Action::Attack, Action::AltAttack];
 /// and a stick pushed left is rarely without some forward, which rolled
 /// forward, or pushed forward without some side, which cartwheeled.
 ///
+/// A stick pushed all the way asks for a full run at any angle: the longer
+/// of the two axes carries the push, and the shorter one keeps the angle.
+/// The sim moves a body at the speed its longer axis asks for. If both
+/// axes were the stick's own, a stick pushed all the way along a diagonal
+/// would give each axis 90 out of 127. The body would then run at 71% of
+/// its speed, and a crouch from that run would start no roll, because a
+/// roll needs nearly the full run speed. The roll would work only with the
+/// stick dead on forward, left or right.
+///
 /// The attack buttons (`ATTACKS`) snap the stick the same way, except
 /// while `blaster` says a blaster is in hand. The alternate attack's
 /// button then aims (`Action::Aim`), and a character who aims and fires
@@ -750,7 +759,16 @@ pub fn step(actions: &Actions, walk: bool, blaster: impl FnOnce() -> bool) -> (i
         stick = Vec2::new(snap(x), snap(y));
     }
     let scale = (LEAST_STEP + (1.0 - LEAST_STEP) * length) / length;
-    let axis = |value: f32| (value * scale * 127.0).round().clamp(-127.0, 127.0) as i8;
+    // The longer axis carries the push, at any angle. The sim moves a body
+    // by its longer axis (`walk::pushed_speed`), so the shorter axis only
+    // says which way.
+    let longest = stick.x.abs().max(stick.y.abs());
+    let square = if longest > 0.0 { length / longest } else { 1.0 };
+    let axis = |value: f32| {
+        (value * scale * square * 127.0)
+            .round()
+            .clamp(-127.0, 127.0) as i8
+    };
     (axis(stick.y), axis(stick.x))
 }
 
