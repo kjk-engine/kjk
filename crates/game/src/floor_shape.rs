@@ -253,16 +253,32 @@ pub struct FloorField {
     pub shape: FloorShape,
     pub grid: ShapeGrid,
     open: OpenEdges,
+    /// The basin noise's level that `basin_share` of the plane passes, and
+    /// the level where a basin reaches its full depth.
+    basin_from: f32,
+    basin_full: f32,
 }
 
 impl FloorField {
     /// The field of `shape` over `grid`, whose floor faces (game space)
     /// are `floor`.
     pub fn new(shape: FloorShape, grid: ShapeGrid, floor: &[[Vec3; 3]]) -> FloorField {
+        // The noise's levels, from a sample of it on a grid that does not
+        // line up with its own cells.
+        let mut sample: Vec<f32> = (0..64 * 64)
+            .map(|i| fbm2(Vec2::new((i % 64) as f32, (i / 64) as f32) * 0.37 + Vec2::new(11.0, 3.0), 3))
+            .collect();
+        sample.sort_by(f32::total_cmp);
+        let level = |share: f32| sample[((1.0 - share.clamp(0.0, 1.0)) * (sample.len() - 1) as f32) as usize];
+        let basin_from = level(shape.basin_share);
+        // Each basin dips to its full depth over its outer third.
+        let basin_full = level(shape.basin_share * 0.66).max(basin_from + 1.0e-3);
         FloorField {
             shape,
             grid,
             open: OpenEdges::new(floor),
+            basin_from,
+            basin_full,
         }
     }
 
@@ -301,7 +317,7 @@ impl FloorField {
         h -= s.runnel_depth * runnel;
         // Basins on the track.
         let blob = fbm2(p / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3);
-        let basin = smooth(1.0 - s.basin_share, 1.0, blob) * (1.0 - smooth(0.5, 1.4, t));
+        let basin = smooth(self.basin_from, self.basin_full, blob) * (1.0 - smooth(0.5, 1.4, t));
         h -= s.basin_depth * basin;
         // Trampled lumps, stronger towards the edges.
         let lumps = (fbm2(p / s.lump_size.max(0.02) + Vec2::new(71.0, 29.0), 3) - 0.5) * 2.0;
