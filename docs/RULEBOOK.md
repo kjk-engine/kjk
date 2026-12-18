@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `ff3d63a9f0a18d86`.
+Edition `c55802027e75c43f`.
 
 ## Contents
 
@@ -14124,9 +14124,15 @@ A blow that hits lets the striker swing again sooner.
 
 <a id="duel-hits-confirm"></a>**Hit Confirm** = **×0.5** · `duel.hits.confirm`
 
-A blow that hits cuts the striker's wait before their next swing to 0.5 times the normal wait, but never below 50 ms. A blow on an enemy who is winding up a swing cancels that swing.
+A blow that hits cuts the striker's wait before their next swing to 0.5 times the time left in the swing, but never below 50 ms. The cut is limited by Hit Confirm Limit. A blow on an enemy who is winding up a swing cancels that swing.
 
 <sub>Source: docs/SABER-RULES.md 4.7. Code: `sim::world::sabers`.</sub>
+
+<a id="duel-hits-confirm-tail"></a>**Hit Confirm Limit** = **25%** · `duel.hits.confirm_tail`
+
+A hit can cut only the last 25% of the striker's swing. The rest of the swing always plays before the striker can swing again. When one swing hits several enemies, only the first hit cuts the wait.
+
+<sub>Source: the owner's decision (2026-12-17) after a report of Flurry swings cut short. Code: `sim::world::sabers`.</sub>
 
 <a id="duel-hits-confirm-least"></a>**Hit Confirm Minimum** = **0.05 seconds** (`50 ms`) · `duel.hits.confirm_least`
 

@@ -28,18 +28,13 @@ impl Stance<'_> {
 
 /// Real-time pose playback helpers on [`Posed`].
 pub trait PosedActionExt {
-    fn follow(
-        &mut self,
-        ps: &MotionState,
-        torso_speed: f32,
-        anims: &AnimTable,
-        stance: Option<Stance<'_>>,
-        now: u64,
-    );
+    fn follow(&mut self, ps: &MotionState, anims: &AnimTable, stance: Option<Stance<'_>>, now: u64);
+    /// The legs and the torso take up what `ps` plays, each at the speed
+    /// the sim started its clip at (`Part::speed`), so a part's clip ends
+    /// as its timer runs out.
     fn follow_with_rules(
         &mut self,
         ps: &MotionState,
-        torso_speed: f32,
         anims: &AnimTable,
         stance: Option<Stance<'_>>,
         now: u64,
@@ -57,21 +52,13 @@ pub trait PosedActionExt {
 }
 
 impl PosedActionExt for Posed {
-    fn follow(
-        &mut self,
-        ps: &MotionState,
-        torso_speed: f32,
-        anims: &AnimTable,
-        stance: Option<Stance>,
-        now: u64,
-    ) {
-        self.follow_with_rules(ps, torso_speed, anims, stance, now, &rules::DEFAULTS);
+    fn follow(&mut self, ps: &MotionState, anims: &AnimTable, stance: Option<Stance>, now: u64) {
+        self.follow_with_rules(ps, anims, stance, now, &rules::DEFAULTS);
     }
 
     fn follow_with_rules(
         &mut self,
         ps: &MotionState,
-        torso_speed: f32,
         anims: &AnimTable,
         stance: Option<Stance>,
         now: u64,
@@ -127,12 +114,18 @@ impl PosedActionExt for Posed {
                 plays,
             });
         };
-        set(&mut self.legs, ps.legs.anim, ps.legs.flip, 1.0, wanted[0]);
+        set(
+            &mut self.legs,
+            ps.legs.anim,
+            ps.legs.flip,
+            ps.legs.speed,
+            wanted[0],
+        );
         set(
             &mut self.torso,
             ps.torso.anim,
             ps.torso.flip,
-            torso_speed,
+            ps.torso.speed,
             wanted[1],
         );
     }

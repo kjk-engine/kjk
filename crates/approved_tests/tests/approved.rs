@@ -5448,7 +5448,7 @@ fn duel_rules() {
     approved_tests::init_stage_plugins();
     let mut checks = sim::trace::duel_probes::probes();
     checks.extend(combat_action::sabers::probes::duel_probes());
-    probed("duel rules", &checks, 71);
+    probed("duel rules", &checks, 73);
 }
 
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a

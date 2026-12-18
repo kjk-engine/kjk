@@ -4593,6 +4593,7 @@ fn encode_part(part: &Part, out: &mut Writer) {
     out.u16(part.anim.index());
     out.u32(part.timer as u32);
     out.u8(u8::from(part.flip));
+    out.f32(part.speed);
 }
 
 fn decode_part(input: &mut Reader) -> Result<Part, DecodeError> {
@@ -4605,7 +4606,17 @@ fn decode_part(input: &mut Reader) -> Result<Part, DecodeError> {
         1 => true,
         _ => return Err(input.invalid("animation flip", at)),
     };
-    Ok(Part { anim, timer, flip })
+    let speed = if input.since(crate::since::snapshot::SABER_POSE_SPEED) {
+        input.f32()?
+    } else {
+        1.0
+    };
+    Ok(Part {
+        anim,
+        timer,
+        flip,
+        speed,
+    })
 }
 
 fn encode_player(player: &MotionState, out: &mut Writer) {
