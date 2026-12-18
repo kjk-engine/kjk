@@ -970,10 +970,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                     // A pool is flat but for 12% of the texture's bumps (4% in
                     // a baked basin) and the rings of the drops landing in it.
-                    // A baked basin's water is level, whatever the tilt of the
-                    // mud's triangles under it, under `wet_sheen`
-                    // (`weather.light.y`), so it mirrors as one flat sheet.
-                    let still_up = select(geom_normal, vec3<f32>(0.0, 1.0, 0.0), baked && weather.light.y > 0.0);
+                    // A baked basin's still water is level, whatever the
+                    // tilt of the mud's triangles under it, under
+                    // `wet_sheen` (`weather.light.y`), so it mirrors as one
+                    // flat sheet. Water running down a slope steeper than
+                    // about 1 in 20 keeps the slope, as the trickles do.
+                    let run_ny = clamp(geom_normal.y, 0.2, 1.0);
+                    let still = 1.0 - smoothstep(0.05, 0.25, sqrt(1.0 - run_ny * run_ny) / run_ny);
+                    let still_up = select(geom_normal, normalize(mix(geom_normal, vec3<f32>(0.0, 1.0, 0.0), still)), baked && weather.light.y > 0.0);
                     var pool_n = normalize(mix(shade_normal, still_up, puddle_mask * select(0.88, select(0.96, 0.99, weather.light.y > 0.0), baked)));
                     var ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
                     if baked {
@@ -2869,9 +2873,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // thins far away and in the hollows. On the steep walls of
                     // ruts and the lips of hollows its mirror would run across
                     // the floor in streaks and pixel teeth, so it fades out
-                    // there, from a slope of about 18 degrees to 39.
+                    // there, from a slope of about 28 degrees to 45.
                     let thin = select(0.0, clamp(1.0 - wet_film.x / max(wet_sheen_share, 1e-4), 0.0, 1.0), wet_sheen_share > 0.0);
-                    let level = smoothstep(0.78, 0.95, shade_normal.y);
+                    let level = smoothstep(0.70, 0.88, shade_normal.y);
                     let film_all = wet_sheen_share * WET_FILM_COVER * mix(1.0, sheen, thin) * level;
                     if puddle_refl < ssr_refl {
                         ssr_refl = puddle_refl;
