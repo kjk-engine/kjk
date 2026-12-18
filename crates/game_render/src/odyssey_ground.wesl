@@ -208,7 +208,11 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
         return -1.0;
     }
     let level = full - (1.0 - clamp(fill, 0.0, 1.0)) * ground.water_look.z;
-    return level + ground.blend.w * (0.45 - ground_hit_top);
+    let depth = level + ground.blend.w * (0.45 - ground_hit_top);
+    // The relief's ray can miss at a grazing view; a depth that is not a
+    // number counts as no water, or it would spread through the frame's
+    // history.
+    return select(-1.0, clamp(depth, -0.1, 0.1), depth == depth);
 }
 // A smooth noise from 0 to 1 over the ground at `game`: two value noises,
 // one with cells of 9 m and one of 23 m.
