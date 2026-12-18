@@ -161,6 +161,19 @@ const MOD: &str = "a mod name";
 const PROFILE: &str = "a profile";
 const NAME: &str = "a name";
 
+/// The words `<mod> before <mod>` or `<mod> after <mod>` after the command
+/// word, as the first mod and its place beside the other mod. A line with
+/// another second word answers `None`.
+fn beside(line: &Line) -> Result<Option<(String, Place)>> {
+    let place: fn(String) -> Place = match line.word(2) {
+        "before" => Place::Before,
+        "after" => Place::After,
+        _ => return Ok(None),
+    };
+    let [name, _, other] = line.fixed(1, [MOD, "before or after", "a second mod name"])?;
+    Ok(Some((name, place(other))))
+}
+
 /// The command of a line's words.
 pub fn parse_words(words: &[String]) -> Result<ModCommand> {
     let line = Line::split(words)?;
@@ -194,18 +207,9 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
             (cmd, &[])
         }
         "move" => {
-            let (name, to) = match line.word(2) {
-                "before" => {
-                    let [name, _, other] =
-                        line.fixed(1, [MOD, "before", "the mod to move before"])?;
-                    (name, Place::Before(other))
-                }
-                "after" => {
-                    let [name, _, other] =
-                        line.fixed(1, [MOD, "after", "the mod to move after"])?;
-                    (name, Place::After(other))
-                }
-                "top" | "bottom" => {
+            let (name, to) = match (beside(&line)?, line.word(2)) {
+                (Some(found), _) => found,
+                (None, "top" | "bottom") => {
                     let [name, to] = line.fixed(1, [MOD, "top or bottom"])?;
                     let to = if to == "top" {
                         Place::Top
@@ -221,6 +225,18 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
                 }
             };
             (ModCommand::Move { name, to }, &[])
+        }
+        "keep" => {
+            let (first, then) = match beside(&line)? {
+                Some((name, Place::Before(other))) => (name, other),
+                Some((name, Place::After(other))) => (other, name),
+                _ => {
+                    return Err(Error::bad(
+                        "keep needs a mod name, then before <mod> or after <mod>",
+                    ));
+                }
+            };
+            (ModCommand::Keep { first, then }, &[])
         }
         "option" => {
             let [name, key, value] = line.fixed(1, [MOD, "an option name", "a value"])?;

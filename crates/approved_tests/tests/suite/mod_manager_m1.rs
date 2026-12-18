@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use mod_manager::bus::DEFAULT_ACTOR;
 use mod_manager::import::{self, Limits, ModKind};
+use mod_manager::issues::{self, Issue, Severity};
 use mod_manager::serve::{self, Out};
 use mod_manager::{
     ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, fsio, live, query, slug,
@@ -17,7 +18,7 @@ use mod_manager::{
 };
 use serde_json::{Value, json};
 use vfs::Game;
-use vfs::profile::{LayerKind, Profile};
+use vfs::profile::{LayerKind, OrderRule, Profile};
 
 /// A new empty folder for one test, removed again when the test ends.
 struct Temp(PathBuf);
@@ -186,6 +187,13 @@ fn add(path: impl Into<PathBuf>) -> ModCommand {
 
 fn disable(name: &str) -> ModCommand {
     ModCommand::Disable { name: name.into() }
+}
+
+fn keep(first: &str, then: &str) -> ModCommand {
+    ModCommand::Keep {
+        first: first.into(),
+        then: then.into(),
+    }
 }
 
 fn names(list: &[(&str, bool)]) -> Vec<(String, bool)> {
@@ -686,6 +694,91 @@ fn prefer_works_in_both_directions() {
     assert_eq!(hidden(&kjk), [Vec::<String>::new(), Vec::new()]);
 }
 
+/// "Keep this order" saves an order rule and ignores the warnings that
+/// the later mod replaces files of the earlier mod, until either mod changes
+/// (plan sections 8.2 and 8.3).
+#[test]
+fn keeping_an_order_hides_its_warnings_until_a_mod_changes() {
+    let kjk = kjk("keep");
+    kjk.add("alpha");
+    kjk.add("beta");
+    // Each warning as its code and its mods. The last one names the two mods
+    // in the other order, so it is about the other order.
+    let all = [
+        "M202 alpha,beta",
+        "M208 alpha,beta",
+        "M207 alpha,beta",
+        "M202 beta,alpha",
+    ];
+    let shown = |kjk: &Kjk| -> Vec<String> {
+        let mut found: Vec<Issue> = Vec::from(all.map(|key| {
+            let (code, mods) = key.split_once(' ').expect("a code and mods");
+            Issue {
+                code,
+                severity: Severity::Warning,
+                title: String::new(),
+                mods: mods.split(',').map(String::from).collect(),
+                paused: None,
+                file: Some("appearance.2da".into()),
+                fixes: Vec::new(),
+            }
+        }));
+        issues::drop_ignored(&kjk.profile(), &mut found);
+        (found.iter())
+            .map(|issue| format!("{} {}", issue.code, issue.mods.join(",")))
+            .collect()
+    };
+    assert_eq!(shown(&kjk), all);
+
+    let from_json: ModCommand =
+        serde_json::from_value(json!({ "cmd": "keep", "first": "alpha", "then": "beta" }))
+            .expect("reads the JSON command");
+    assert_eq!(from_json, keep("alpha", "beta"));
+    let reply = kjk.run(vec![from_json]);
+    assert!(reply.changed);
+    let manager = kjk.profile().manager;
+    assert_eq!(
+        manager.order_rules,
+        [OrderRule {
+            first: "alpha".into(),
+            then: "beta".into(),
+        }]
+    );
+    let codes: Vec<&str> = manager
+        .ignored
+        .iter()
+        .map(|ignored| ignored.code.as_str())
+        .collect();
+    assert_eq!(codes, issues::ORDER_WARNINGS);
+    assert_eq!(shown(&kjk), ["M207 alpha,beta", "M202 beta,alpha"]);
+
+    // The same order again changes nothing, in either spelling.
+    for line in ["keep beta after alpha", "keep alpha before beta"] {
+        let again = kjk.run(vec![text::parse(line).expect(line)]);
+        assert!(!again.changed, "{line}");
+        assert_eq!(again.rev, reply.rev, "{line}");
+    }
+    // kjk refuses an order that the list does not have, a mod beside
+    // itself, a part of the game and a missing mod.
+    for (first, then) in [
+        ("beta", "alpha"),
+        ("alpha", "alpha"),
+        ("override", "beta"),
+        ("alpha", "gamma"),
+    ] {
+        let refused = kjk.send(vec![keep(first, then)], true, None);
+        assert!(refused.is_err(), "{first} {then}");
+    }
+
+    // A new version of beta is a change, so every warning comes back.
+    write_files(
+        &kjk.download("beta"),
+        &[("override/extra.2da", b"new".as_slice())],
+    );
+    assert!(kjk.add("beta").changed);
+    assert_eq!(shown(&kjk), all);
+}
+
 /// Review finding 14: a change of the active profile while kjk runs
 /// applies on the next start, and `live.json` says that kjk runs.
 #[test]
@@ -985,6 +1078,8 @@ fn text_commands_read_words_and_refuse_leftovers() {
             },
         ),
         ("restore 4", ModCommand::Restore { rev: 4 }),
+        ("keep k1r after k1cp", keep("k1cp", "k1r")),
+        ("keep k1cp before k1r", keep("k1cp", "k1r")),
         (
             "add --off x.zip --option Full --at end",
             ModCommand::Add {
@@ -1023,6 +1118,10 @@ fn text_commands_read_words_and_refuse_leftovers() {
         "enable --bogus a",
         "enable a --off",
         "add",
+        "keep a",
+        "keep a top",
+        "keep a after",
+        "keep a after b c",
     ] {
         assert!(text::parse(bad).is_err(), "{bad}");
     }
@@ -1339,12 +1438,14 @@ mod game_profiles {
     use kjk_game::net_join::{JoinWay, next_way, way_for};
     use kjk_game::profile::LoadedProfile;
     use kjk_game::session_flow::RunContext;
+    use mod_manager::issues::{self, DigestCache};
+    use mod_manager::text;
     use net::handshake::Refusal;
     use record::trust::{TofuStore, TrustRing};
     use vfs::Game;
     use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
-    use super::{Temp, manifest, write_files};
+    use super::{Kjk, Temp, kjk, manifest, write_files};
 
     /// A profile of `game` that loads more than the game alone.
     fn loaded(game: Game) -> Arc<LoadedProfile> {
@@ -1536,5 +1637,51 @@ mod game_profiles {
             .map(|solved| solved.manifest.id.as_str())
             .collect();
         assert_eq!(ids, ["good"]);
+    }
+
+    /// The shadow report of the active KOTOR II profile of `kjk` on the
+    /// synthetic install of `discovery`. Patchers write their output in the
+    /// test's folder.
+    fn shadow_report(kjk: &Kjk, discovery: &vfs::Discovery) -> Vec<issues::Issue> {
+        let file = kjk.paths().profile("default-tsl");
+        let loaded = LoadedProfile::from_file(&file).expect("loads the profile");
+        let patches = ::store::Store::at(kjk.temp.0.join("patches"));
+        let install = kjk_game::installs::open_with_profile_in_store(
+            discovery,
+            Game::Kotor2,
+            &loaded,
+            None,
+            &patches,
+        )
+        .expect("opens the install");
+        let base = install.base().expect("the install's resolver");
+        let mount = install.profile_mount().expect("the profile's mount");
+        issues::shadow_report(base, mount, &loaded.profile, &mut DigestCache::default())
+    }
+
+    /// The shadow report of a real install offers "Keep this order" as a
+    /// command, and after that command it no longer shows the warning.
+    #[test]
+    fn the_shadow_report_hides_a_kept_order() {
+        approved_tests::init_stage_plugins();
+        let kjk = kjk("keep-report");
+        kjk.add("alpha");
+        kjk.add("beta");
+        let discovery = discovery(&kjk.temp);
+        let report = || shadow_report(&kjk, &discovery);
+        let found = report();
+        let [warning] = found.as_slice() else {
+            panic!("one warning: {found:?}");
+        };
+        assert_eq!(warning.code, "M202");
+        assert_eq!(warning.mods, ["alpha", "beta"]);
+        let fix = (warning.fixes.iter())
+            .find(|fix| fix.label == "Keep this order")
+            .expect("the warning offers to keep the order");
+        let commands = (fix.commands.iter())
+            .map(|line| text::parse(line).expect(line))
+            .collect();
+        assert!(kjk.run(commands).changed);
+        assert!(report().is_empty());
     }
 }

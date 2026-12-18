@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use vfs::profile::{InstallPurity, LayerKind, Profile, ProfileMount};
+use vfs::profile::{InstallPurity, LayerKind, Profile, ProfileLayer, ProfileMount};
 
 use crate::text::quote;
 
@@ -126,6 +126,56 @@ impl Health {
     }
 }
 
+/// The warnings that "Keep this order" answers. `M202` means that one mod
+/// replaces a file of another mod. `M208` means that two mods ship different
+/// compiled scripts with the same name.
+pub const ORDER_WARNINGS: [&str; 2] = ["M202", "M208"];
+
+/// A short digest of what a layer loads: its kind, its path and its install
+/// option. When `add` updates a mod, the new version gets its own folder in
+/// the library, so the stamp changes.
+pub fn layer_stamp(layer: &ProfileLayer) -> String {
+    let path = layer
+        .path
+        .as_ref()
+        .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
+    let text = format!(
+        "{}\n{path}\n{}",
+        layer.kind.as_str(),
+        layer.namespace.as_deref().unwrap_or("")
+    );
+    blake3::hash(text.as_bytes()).to_hex()[..16].to_string()
+}
+
+/// The stamp of each layer `mods` of `profile`, or `None` when the profile
+/// has no layer of one of the names.
+pub fn stamps_of(profile: &Profile, mods: &[String]) -> Option<Vec<String>> {
+    mods.iter()
+        .map(|name| {
+            (profile.layers.iter())
+                .rfind(|layer| layer.name == *name)
+                .map(layer_stamp)
+        })
+        .collect()
+}
+
+/// Whether the player ignored the warning `issue` in `profile`, and neither
+/// of its mods changed since.
+fn is_ignored(profile: &Profile, issue: &Issue) -> bool {
+    issue.severity == Severity::Warning
+        && profile.manager.ignored.iter().any(|ignored| {
+            ignored.code == issue.code
+                && ignored.mods == issue.mods
+                && stamps_of(profile, &issue.mods).is_some_and(|stamps| stamps == ignored.stamps)
+        })
+}
+
+/// Drops the warnings that the player chose to ignore (plan section 8.2).
+/// A warning comes back when either of its mods changes.
+pub fn drop_ignored(profile: &Profile, found: &mut Vec<Issue>) {
+    found.retain(|issue| !is_ignored(profile, issue));
+}
+
 fn resolve(base_dir: &Path, raw: &Path) -> PathBuf {
     if raw.is_absolute() {
         raw.to_path_buf()
@@ -137,7 +187,8 @@ fn resolve(base_dir: &Path, raw: &Path) -> PathBuf {
 /// The issues that kjk finds from the profile and the mods' files alone,
 /// without opening a game install: missing layers (`M109`), the solver's
 /// problems (`M101` to `M106`), record conflicts (`M201`) and client-only
-/// mods (`M206`). `base_dir` is the profiles folder.
+/// mods (`M206`). It leaves out the warnings that the player ignored.
+/// `base_dir` is the profiles folder.
 pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut entries = Vec::new();
@@ -257,6 +308,7 @@ pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
             ));
         }
     }
+    drop_ignored(profile, &mut issues);
     issues
 }
 
@@ -485,11 +537,16 @@ fn mod_layer_of(layer: &vfs::resolver::Layer) -> Option<&str> {
 /// The profile-aware shadow report: `M202`, `M207` and `M208` for each
 /// file that a later mod layer replaces with different bytes. Two copies
 /// with the same size and the same digest are the same and raise nothing.
+/// The report leaves out the warnings that the player ignored in
+/// `profile`, which is the profile as the mod manager stores it. The game
+/// reuses an opened install while the profile's layers stay the same, so
+/// the copy of the profile in `mount` can be older.
 /// `resolver` is the install's resolver with the profile's layers, and
 /// `mount` tells which layers are `tsl_patch` layers.
 pub fn shadow_report(
     resolver: &vfs::resolver::Resolver,
     mount: &ProfileMount,
+    profile: &Profile,
     cache: &mut DigestCache,
 ) -> Vec<Issue> {
     let kinds: BTreeMap<&str, LayerKind> = mount
@@ -558,10 +615,14 @@ pub fn shadow_report(
                         &[format!("prefer {} {}", quote(loser), quote(&file))],
                     );
                 }
-                issue = issue.fix("Keep this order", &[]);
+                issue = issue.fix(
+                    "Keep this order",
+                    &[format!("keep {} after {}", quote(winner), quote(loser))],
+                );
             }
             issues.push(issue);
         }
     }
+    drop_ignored(profile, &mut issues);
     issues
 }

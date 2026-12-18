@@ -146,6 +146,19 @@ pub enum ManageCommand {
         #[command(flatten)]
         flags: Flags,
     },
+    /// Keep the order of two mods: `keep b after a` or `keep a before b`.
+    /// kjk saves an order rule, so that sorting never swaps the two mods. It
+    /// also hides the warnings that the later mod replaces files of the
+    /// earlier mod. The warnings come back when either mod changes.
+    Keep {
+        name: String,
+        #[arg(value_parser = ["before", "after"])]
+        place: String,
+        /// The other mod.
+        other: String,
+        #[command(flatten)]
+        flags: Flags,
+    },
     /// Switch a part of the game on or off: ja, override or workshop.
     Foundation {
         #[arg(value_parser = ["ja", "override", "workshop"])]
@@ -471,16 +484,11 @@ fn issues_text(found: &[Issue]) -> String {
             ));
         }
         for fix in &issue.fixes {
-            // A fix without commands keeps the profile as it is, so there is no command to show.
-            if fix.commands.is_empty() {
-                lines.push(format!("  {}. No command is needed.", fix.label));
-            } else {
-                lines.push(format!(
-                    "  {}: kjk mod {}",
-                    fix.label,
-                    fix.commands.join(" ; kjk mod ")
-                ));
-            }
+            lines.push(format!(
+                "  {}: kjk mod {}",
+                fix.label,
+                fix.commands.join(" ; kjk mod ")
+            ));
         }
     }
     lines.join("\n")
@@ -489,6 +497,11 @@ fn issues_text(found: &[Issue]) -> String {
 pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
     use ManageCommand as C;
     let one = |flags: &Flags, command: ModCommand| apply(flags, profile, vec![command]);
+    // A command whose words the text parser reads, as `kjk mod batch` does.
+    let by_words = |flags: &Flags, words: &[String]| match text::parse_words(words) {
+        Ok(command) => one(flags, command),
+        Err(error) => finish::<Reply>(flags, Err(error), |_| String::new()),
+    };
     match cmd {
         C::Status { flags } => finish(
             &flags,
@@ -643,11 +656,14 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
         C::Pin { name, flags } => one(&flags, ModCommand::Pin { name }),
         C::Unpin { name, flags } => one(&flags, ModCommand::Unpin { name }),
         C::Prefer { name, file, flags } => one(&flags, ModCommand::Prefer { name, file }),
+        C::Keep {
+            name,
+            place,
+            other,
+            flags,
+        } => by_words(&flags, &["keep".into(), name, place, other]),
         C::Foundation { part, state, flags } => {
-            match text::parse_words(&["foundation".into(), part, state]) {
-                Ok(command) => one(&flags, command),
-                Err(error) => finish::<Reply>(&flags, Err(error), |_| String::new()),
-            }
+            by_words(&flags, &["foundation".into(), part, state])
         }
         C::Library {
             words,
@@ -881,7 +897,12 @@ fn deep_issues(paths: &Paths, slug: &str) -> mod_manager::Result<Vec<Issue>> {
     found.extend(issues::purity(&install.purity()));
     if let (Ok(base), Some(mount)) = (install.base(), install.profile_mount()) {
         let mut cache = DigestCache::load(paths.cache().join("digests.json"));
-        found.extend(issues::shadow_report(base, mount, &mut cache));
+        found.extend(issues::shadow_report(
+            base,
+            mount,
+            &loaded.profile,
+            &mut cache,
+        ));
         cache.save();
     }
     Ok(found)

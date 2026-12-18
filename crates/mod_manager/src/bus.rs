@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use vfs::Game;
-use vfs::profile::{LayerKind, Profile, ProfileLayer};
+use vfs::profile::{IgnoredIssue, LayerKind, OrderRule, Profile, ProfileLayer};
 
 use crate::import::{self, Limits, Progress};
 use crate::issues::{self, Health, Issue};
@@ -109,6 +109,14 @@ pub enum ModCommand {
     Prefer {
         name: String,
         file: String,
+    },
+    /// Keeps the mod `then` after the mod `first`. It saves an order rule, so
+    /// that sorting never swaps the two mods, and it ignores the warnings
+    /// that `then` replaces files of `first`. The warnings come back when
+    /// either mod changes.
+    Keep {
+        first: String,
+        then: String,
     },
     Foundation {
         part: Part,
@@ -537,6 +545,7 @@ pub fn describe(cmd: &ModCommand) -> String {
         ModCommand::Pin { name } => format!("Pinned {name}."),
         ModCommand::Unpin { name } => format!("Unpinned {name}."),
         ModCommand::Prefer { name, file } => format!("Made {name}'s copy of {file} win."),
+        ModCommand::Keep { first, then } => format!("Kept {then} after {first}."),
         ModCommand::Foundation { part, on } => format!(
             "Turned {} {}.",
             if *on { "on" } else { "off" },
@@ -897,6 +906,7 @@ impl<'a> Work<'a> {
                 let base = self.paths.profiles();
                 changed(self.edit(|p| prefer(p, &base, name, file))?)
             }
+            ModCommand::Keep { first, then } => changed(self.edit(|p| keep_order(p, first, then))?),
             ModCommand::Foundation { part, on } => changed(self.edit(|p| {
                 set_foundation(p, *part, *on);
                 Ok(())
@@ -1278,6 +1288,64 @@ fn prefer(profile: &mut Profile, base: &Path, name: &str, file: &str) -> Result<
             }
         }
         layer.hidden_files.sort();
+    }
+    Ok(())
+}
+
+/// Keeps the mod `then` after the mod `first` (plan section 8.3). It saves
+/// the order rule, and it ignores the warnings about replaced files for the
+/// two mods in this order.
+fn keep_order(profile: &mut Profile, first: &str, then: &str) -> Result<()> {
+    let (early, late) = (find_layer(profile, first)?, find_layer(profile, then)?);
+    if let Some(part) = [early, late]
+        .into_iter()
+        .find(|index| profile.layers[*index].kind.is_foundation())
+    {
+        return Err(Error::bad(format!(
+            "{} is part of the game, and the parts of the game always load before every mod.",
+            profile.layers[part].name
+        )));
+    }
+    if early == late {
+        return Err(Error::bad("keep needs two different mods"));
+    }
+    let mods = vec![
+        profile.layers[early].name.clone(),
+        profile.layers[late].name.clone(),
+    ];
+    let [first, then] = [&mods[0], &mods[1]];
+    if early > late {
+        return Err(Error::bad(format!(
+            "{first} loads after {then} now, so kjk cannot keep {then} after it."
+        ))
+        .hint(format!(
+            "kjk mod move {} after {}",
+            crate::text::quote(then),
+            crate::text::quote(first)
+        )));
+    }
+    let stamps = issues::stamps_of(profile, &mods).expect("both mods are in the profile");
+    let manager = &mut profile.manager;
+    manager
+        .order_rules
+        .retain(|rule| !(rule.first == *then && rule.then == *first));
+    let rule = OrderRule {
+        first: first.clone(),
+        then: then.clone(),
+    };
+    if !manager.order_rules.contains(&rule) {
+        manager.order_rules.push(rule);
+    }
+    for code in issues::ORDER_WARNINGS {
+        let ignored = IgnoredIssue {
+            code: code.to_string(),
+            mods: mods.clone(),
+            stamps: stamps.clone(),
+        };
+        match (manager.ignored.iter_mut()).find(|old| old.code == code && old.mods == mods) {
+            Some(old) => *old = ignored,
+            None => manager.ignored.push(ignored),
+        }
     }
     Ok(())
 }

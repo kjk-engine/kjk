@@ -136,8 +136,12 @@ pub struct OrderRule {
 pub struct IgnoredIssue {
     /// The issue code, such as `M202`.
     pub code: String,
-    /// The layer names the warning is about, sorted.
+    /// The layer names the warning is about, in the order that the warning
+    /// names them.
     pub mods: Vec<String>,
+    /// A stamp of each layer in `mods` when the player ignored the warning.
+    /// The mod manager shows the warning again when a layer's stamp changes.
+    pub stamps: Vec<String>,
 }
 
 /// The mod manager's own data for a profile (`[manager]`). None of it
@@ -646,6 +650,7 @@ fn parse_manager(tbl: &Table) -> Result<Manager, String> {
             Ok(IgnoredIssue {
                 code: required_str(entry, "code", what)?,
                 mods: optional_strings(entry, "mods", what)?.unwrap_or_else(Vec::new),
+                stamps: optional_strings(entry, "stamps", what)?.unwrap_or_else(Vec::new),
             })
         })?,
         notes,
@@ -678,6 +683,9 @@ fn push_manager(out: &mut String, manager: &Manager) {
         out.push_str("\n[[manager.ignored]]\n");
         push_toml_key(out, "code", &ignored.code);
         push_toml_list(out, "mods", &ignored.mods);
+        if !ignored.stamps.is_empty() {
+            push_toml_list(out, "stamps", &ignored.stamps);
+        }
     }
     if !manager.notes.is_empty() {
         out.push_str("\n[manager.notes]\n");
