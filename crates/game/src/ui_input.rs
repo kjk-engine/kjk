@@ -170,6 +170,12 @@ pub(crate) fn gather(
             }
             continue;
         }
+        // A held Escape goes back once. The operating system repeats it,
+        // and each repeat would close another screen, or open kjk's menu
+        // again, or ask the game for its own menu again.
+        if event.repeat && event.key_code == KeyCode::Escape {
+            continue;
+        }
         if let Some(key) = key_of(event.key_code, shift) {
             input.keys.push(key);
             continue;

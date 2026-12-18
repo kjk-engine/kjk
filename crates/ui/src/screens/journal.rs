@@ -132,6 +132,9 @@ impl Page for Journal {
             "BTN_FILTER_NAME" => self.sort_button(Sort::Name, None),
             "BTN_FILTER_PLANET" => self.sort_button(Sort::Planet, Some(lines::PLANET)),
             "BTN_FILTER_PRIORITY" => hidden(),
+            // A game built on kjk that leaves the messages out hides their
+            // button.
+            "BTN_MESSAGES" if vm.shut("messages") => hidden(),
             _ => ControlState::default(),
         }
     }

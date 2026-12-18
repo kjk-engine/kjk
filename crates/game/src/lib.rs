@@ -233,7 +233,7 @@ pub use ragdolls::{
     resolve_blade_local_plane,
 };
 #[cfg(feature = "probes")]
-pub use ui_view::{hide_probes, world_rest_probes};
+pub use ui_view::{hide_probes, in_game_screens_probes, world_rest_probes};
 pub mod catalogue_view;
 pub mod story_watch;
 

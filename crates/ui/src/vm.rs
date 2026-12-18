@@ -2080,6 +2080,23 @@ pub struct ViewModel {
     /// (View ABI v2, projected in `PostUpdate` before `ui_view::Floated`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub world_markers: Vec<WorldMarkerView>,
+    /// The in-game screens, by name, that a game built on kjk leaves out
+    /// (`kjk_game::ui_view::InGameScreens`). No screen's button, tab or key
+    /// opens or switches to one of them (`ViewModel::shut`), and the bar
+    /// at the top of the in-game screens and the HUD show no button for
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shut_screens: Vec<String>,
+}
+
+impl ViewModel {
+    /// Whether the screen `name` is one that a game built on kjk leaves
+    /// out (`shut_screens`). A name with words after a colon
+    /// (`inventory:7`) counts as the screen before the colon.
+    pub fn shut(&self, name: &str) -> bool {
+        let name = name.split(':').next().unwrap_or(name);
+        self.shut_screens.iter().any(|shut| shut == name)
+    }
 }
 
 /// One projected screen-space marker emitted by a `[view_wasm]` mod.

@@ -76,6 +76,7 @@ const GROUPS: &[Group] = &[
     ("power_wheel", game_action_hud::wheel_view::probes::probes),
     ("bindings", kjk_game::settings::binding_probes),
     ("hide interface", kjk_game::hide_probes),
+    ("in-game screens", kjk_game::in_game_screens_probes),
     ("world beside a menu", kjk_game::world_rest_probes),
     ("console overlay", kjk_game::console_view::probes::probes),
     ("photo mode", kjk_game::photo_mode::probes),
