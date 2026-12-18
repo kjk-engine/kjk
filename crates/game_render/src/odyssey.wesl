@@ -905,31 +905,36 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let exp_rain = rain_exposure(in.world_position.xyz);
                 cached_rain_exp = exp_rain;
                 let baked = baked_water > -0.95;
-                if (exp_rain > 0.001 && !baked_map) || baked {
+                if exp_rain > 0.001 || baked {
                     var pd = vec2<f32>(0.0);
+                    // Rain fills the joints, slots and pits (low cavity)
+                    // first, even between the pools.
+                    let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
                     if baked_water > -0.5 {
                         // Under water within 2 mm of its edge, and damp
                         // within 6 mm above it.
                         pd = vec2<f32>(smoothstep(0.0, 0.002, baked_water), smoothstep(-0.006, 0.0, baked_water));
-                        puddle_mask = pd.x * deck_band;
+                        puddle_mask = max(pd.x * deck_band, groove * mix(0.7, 1.0, pd.y) * exp_rain);
                     } else if baked {
                         // The wet margin within about 10 cm of the water.
                         pd = vec2<f32>(0.0, (baked_water + 0.9) / 0.3 * deck_band);
+                        puddle_mask = groove * mix(0.7, 1.0, pd.y) * exp_rain;
+                    } else if baked_map {
+                        // The pools are the bake's; the rain still fills
+                        // the pits.
+                        puddle_mask = groove * 0.7 * exp_rain;
                     } else {
                         // The cavity and the bright raised ribs break the
                         // puddles' edges, so the water does not lie over them.
                         let surf_luma = dot(base.rgb, LUMA);
                         let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
                         pd = puddle_at(in.world_position.xz, relief, rain_map::puddles_now(rain_map_params, weather.area.x)) * deck_band * exp_rain;
-                        // Rain fills the joints, slots and pits (low cavity)
-                        // first, even between the pools.
-                        let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
                         puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * exp_rain;
                     }
                     let damp = pd.y;
                     // Water darkens what lies under it a little. Its look
                     // comes from what it reflects.
-                    let wet_darken = mix(1.0, select(0.66, 0.75, baked), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
+                    let wet_darken = mix(1.0, select(0.66, 0.75, baked_water > 0.0), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
                     base = vec4<f32>(base.rgb * wet_darken, base.a);
                     if baked_water > 0.0 {
                         // Muddy water: seen straight down, the mud under it
