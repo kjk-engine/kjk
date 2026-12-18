@@ -128,14 +128,14 @@ pub fn run(
     out: &Path,
 ) -> ExitCode {
     let module = module.to_ascii_lowercase();
-    let (game, install) = match install_with(discovery, &module, game, profile) {
+    let (_game, install) = match install_with(discovery, &module, game, profile) {
         Ok(found) => found,
         Err(error) => {
             eprintln!("detail-bake: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match bake_module(game, &install, &module, lights, options, out) {
+    match bake_module(&install, &module, lights, options, out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("detail-bake: {error}");
@@ -150,7 +150,6 @@ pub fn default_out() -> PathBuf {
 }
 
 fn bake_module(
-    game: Game,
     install: &Install,
     module: &str,
     lights: &Path,
@@ -169,7 +168,7 @@ fn bake_module(
         let folder = out.join(&area.resref);
         std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let report = gpu::bake_lights(
-            (&mut reader, &resolver, game, install.level_data()),
+            (&mut reader, &resolver, install.level_data()),
             area,
             (&fitted, &far),
             options,
@@ -614,7 +613,7 @@ impl Still {
 /// The placeables of `area` with a mesh the bake may light, as the game
 /// finds them (`kjk_game::placeable_light`). Each model's report says how
 /// many of its meshes keep still, and why each other one moves.
-pub(crate) fn still_placeables(reader: &mut Reader, resolver: &Resolver, area: &AreaIr, game: Game) -> Vec<Still> {
+pub(crate) fn still_placeables(reader: &mut Reader, resolver: &Resolver, area: &AreaIr) -> Vec<Still> {
     let mut cache: BTreeMap<String, Option<asset_odyssey::model::ModelIr>> = BTreeMap::new();
     let mut lit_of: HashMap<String, Vec<bool>> = HashMap::new();
     let mut found = Vec::new();
@@ -629,7 +628,7 @@ pub(crate) fn still_placeables(reader: &mut Reader, resolver: &Resolver, area: &
             continue;
         };
         let lit = lit_of.entry(name.clone()).or_insert_with(|| {
-            let clips = kjk_game::placeable_light::clips(&mut cache, resolver, game, &model.ir);
+            let clips = kjk_game::placeable_light::clips(&mut cache, resolver, &model.ir);
             let motions = kjk_game::placeable_light::motions(&model.ir, &clips);
             let lit = kjk_game::placeable_light::lit_meshes(&model.ir);
             let why: std::collections::BTreeSet<&str> = motions.iter().flatten().map(String::as_str).collect();

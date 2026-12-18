@@ -5965,6 +5965,7 @@ fn batching_probe_model(
 ) -> Placed {
     let mut placed = Placed::at(
         asset_odyssey::model::ModelIr {
+            id: 0,
             name: "probe_model".into(),
             supermodel: None,
             nodes,

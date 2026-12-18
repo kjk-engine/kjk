@@ -12968,6 +12968,7 @@ fn rigid_rest_keys_hold_only_rigid_nodes() {
 
     fn model(name: &str, nodes: Vec<NodeIr>, meshes: Vec<MeshIr>) -> ModelIr {
         ModelIr {
+            id: 0,
             name: name.into(),
             supermodel: None,
             nodes,
@@ -13508,6 +13509,7 @@ fn borrowed_clip_rigid_mesh_compatibility() {
 
     fn model(name: &str, nodes: Vec<NodeIr>, meshes: Vec<MeshIr>) -> ModelIr {
         ModelIr {
+            id: 0,
             name: name.to_string(),
             supermodel: Some("s_male02".to_string()),
             nodes,

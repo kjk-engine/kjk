@@ -560,6 +560,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     let mut hook = node(HOOK, Some(1), [0.0, 0.0, 1.0]);
     hook.world[2][3] = 1.0;
     let ir = ModelIr {
+        id: 0,
         name: "track".into(),
         supermodel: None,
         nodes: vec![
