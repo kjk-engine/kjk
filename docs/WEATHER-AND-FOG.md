@@ -26,6 +26,7 @@ These keys sit at the top level of the file.
 | `height_fog_floor_y` | 0 | The height in Bevy's Y, metres, under which that fog lies. |
 | `sky_fog_start`, `sky_fog_end` | none | Past `sky_fog_start` metres from the camera, the fog of low ground gives way to a thinner fog, and past `sky_fog_end` only that thinner fog is left. Set both to use it. Without them the fog of low ground thickens with distance everywhere. |
 | `sky_fog_most` | 1 | The most fog the far sky keeps past `sky_fog_end`, from 0 to 1. |
+| `sky_mist` | 0 | How much the sky drawn on the area's sky rooms (`sky_rooms`, lit by `sky_light`) gives way to the distance fog's colour near the horizon, from 0 to 1. A sky room takes no fog of its own, so without it the low sky glares at twice the sky's mean (under `sky_horizon` 4) through every far opening. In rain, the camera sees the low sky through kilometres of mist. At 1 the horizon shows the fog's colour, and the share falls off as e^(-6 z) toward the zenith, where z is the height of the view's way over the horizon. 0 draws as before. |
 
 ## Puddles and wet surfaces
 
@@ -39,6 +40,7 @@ These keys sit at the top level of the file.
 | `wet_darken` | 0.40 | The share of its colour the most porous surface keeps when wet, from 0.1 to 1. |
 | `wet_highlight` | 4.0 | How bright the lights' highlights on the film of water are, from 0 to 16. |
 | `wet_streaks` | 1.0 | How strongly water runs down walls and hulls in streaks, from 0 to 2. |
+| `wet_sheen` | 0 | How strongly wet ground keeps a broad, blurred reflection where its film of water thins, from 0 to 1. Under `wet_film_follows`, the film thins on rough ground from 6 m away and in the hollows from 3 m away, so far mud loses its gloss. With `wet_sheen`, that ground still mirrors what lies along a grazing view, such as a lit cave mouth, blurred as a roughness of 0.3 blurs it and with no highlights. The water standing in a print's bottom then mirrors as a puddle does. With it, the puddles and the film also ask the reflections for the share of the surface their water covers, and leave the rise toward grazing angles to the water's Fresnel term of the area's reflection file (`env/<area>.toml`'s `water_fresnel`), so it is not counted twice. Set both together. 0 draws as before. |
 
 When the area loads, the game draws a top-down map of every roof, awning and parked ship, so that nothing under cover gets wet or rained on.
 

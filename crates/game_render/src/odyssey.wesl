@@ -38,11 +38,11 @@ import kjk::odyssey_bindings::{
 @if(RAY_QUERIES) import kjk::odyssey_bindings::{ddgi, rt_direct};
 import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr, view_distance};
 @if(!PARTICLE_SURFACE && WET_SURFACE) import kjk::odyssey_weather::{
-    PUDDLE_TAG, WET_DECK_SSR_ROUGH, WET_SSR, plain_reflection, puddle_at, wet_surface
+    PUDDLE_TAG, WET_DECK_SSR_ROUGH, WET_FILM_COVER, WET_SHEEN_ROUGH, WET_SSR, plain_reflection, puddle_at, wet_surface
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_bed, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
+    GroundPixel, ground_bed, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -134,6 +134,9 @@ fn sky_bin(pixel: vec2<f32>, known: bool, sky_seen: f32) -> u32 {
 // Rain's film of water between the puddles (`wet_surface`): x its share,
 // y its roughness, z the paint's own coat under it. Zero where it is dry.
 var<private> wet_film: vec3<f32>;
+// The film's share before it thins with distance and in the hollows
+// (`WetSurface::film_whole`), for the broad sheen of wet ground.
+var<private> wet_sheen_share: f32;
 }
 
 @if(PARTICLE_SURFACE) {
@@ -967,7 +970,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                     // A pool is flat but for 12% of the texture's bumps (4% in
                     // a baked basin) and the rings of the drops landing in it.
-                    var pool_n = normalize(mix(shade_normal, geom_normal, puddle_mask * select(0.88, 0.96, baked)));
+                    // A baked basin's still water is level, whatever the
+                    // tilt of the mud's triangles under it, under
+                    // `wet_sheen` (`weather.light.y`), so it mirrors as one
+                    // flat sheet. Water running down a slope steeper than
+                    // about 1 in 20 keeps the slope, as the trickles do.
+                    let run_ny = clamp(geom_normal.y, 0.2, 1.0);
+                    let still = 1.0 - smoothstep(0.05, 0.25, sqrt(1.0 - run_ny * run_ny) / run_ny);
+                    let still_up = select(geom_normal, normalize(mix(geom_normal, vec3<f32>(0.0, 1.0, 0.0), still)), baked && weather.light.y > 0.0);
+                    var pool_n = normalize(mix(shade_normal, still_up, puddle_mask * select(0.88, select(0.96, 0.99, weather.light.y > 0.0), baked)));
                     var ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
                     if baked {
                         // Drops ring only where rain falls, and only on water
@@ -987,11 +998,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     let dry_rough = max(pbr.roughness * mix(1.0, 0.76, damp), weather.area.y);
                     // The bake's water runs down a slope and roughens with
                     // it: 0.045 standing still under 1 in 20, 0.15 from
-                    // about 1 in 4.
-                    var water_rough = 0.045;
+                    // about 1 in 4. Under `wet_sheen`, a running sheet 1 cm
+                    // deep or more roughens only to 0.07, so it mirrors as
+                    // water, in streaks, and not as wet mud.
+                    var water_rough = select(0.045, 0.025, baked && weather.light.y > 0.0);
                     if baked_water > 0.0 {
                         let ny = clamp(geom_normal.y, 0.2, 1.0);
-                        water_rough = mix(0.045, 0.15, smoothstep(0.05, 0.25, sqrt(1.0 - ny * ny) / ny));
+                        let sheet = select(0.0, smoothstep(0.006, 0.010, baked_water), weather.light.y > 0.0);
+                        water_rough = mix(water_rough, mix(0.15, 0.07, sheet), smoothstep(0.05, 0.25, sqrt(1.0 - ny * ny) / ny));
                     }
                     pbr.roughness = mix(dry_rough, water_rough, puddle_mask);
                     pbr.f0 = mix(pbr.f0, vec3<f32>(0.04), puddle_mask * 0.75);
@@ -1035,6 +1049,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
                     let film = ws.film * dry * (1.0 - 0.6 * stand);
                     wet_film = vec3<f32>(film, ws.film_rough, coat.x);
+                    wet_sheen_share = ws.film_whole * dry * (1.0 - 0.6 * stand);
                     // Paint already has its clear coat: the water on it
                     // keeps that coat rather than adding a second mirror.
                     if film > coat.x {
@@ -2752,6 +2767,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let mean = dot(decode_22(textureSampleLevel(base_texture, base_sampler, uv, 16.0).rgb), LUMA);
         let pattern = dot(decode_22(base.rgb), LUMA) / max(mean, 1e-3);
         colour = weather.sky_light.rgb * (shine * pattern);
+        // A look file's `sky_mist` (`weather.light.w`): near the horizon the
+        // camera sees the sky through kilometres of rain's mist, so the
+        // sky gives way to the fog's colour, whole at the horizon and
+        // falling off as e^(-6 z) up toward the zenith.
+        let mist = clamp(weather.light.w, 0.0, 1.0) * exp(-6.0 * clamp(toward.y, 0.0, 1.0));
+        if mist > 0.0 {
+            colour = mix(colour, decode_22(fog_colour_now()), mist);
+        }
     }
 }
     let finished = finish_surface(
@@ -2816,17 +2839,60 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // Rain roughens the water, which scatters part of what
                     // it mirrors.
                     let unrest = 1.0 - 0.3 * min(select(0.0, rain_map::drops_now(rain_map_params, weather.rain.xy), weather.rain.y > 0.5), 1.0);
-                    ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86 * unrest, 0.0, 0.84);
+                    // Under `wet_sheen` (`weather.light.y`), the area's
+                    // reflection file applies water's Fresnel term
+                    // (`water_fresnel`), and the strength is the share of
+                    // the surface the water covers. The rise toward
+                    // grazing is then not counted twice.
+                    let pd_rise = select(pd_fresnel, 1.0, weather.light.y > 0.0);
+                    ssr_refl = clamp(puddle_mask * pd_rise * 0.86 * unrest, 0.0, 0.84);
                     puddle_refl = ssr_refl;
                 }
                 // The film between the puddles gives a dimmer, blurred
                 // reflection, strongest at a grazing view.
                 if wet_film.x > 0.0 {
                     let film_ndotv = max(dot(geom_normal, view_dir), 0.0);
-                    let film_refl = wet_film.x * (0.16 + 0.45 * pow(1.0 - film_ndotv, 3.0));
+                    let film_rise = select(0.16 + 0.45 * pow(1.0 - film_ndotv, 3.0), WET_FILM_COVER, weather.light.y > 0.0);
+                    let film_refl = wet_film.x * film_rise;
                     if film_refl > ssr_refl {
                         ssr_refl = film_refl;
                         ssr_rough = WET_DECK_SSR_ROUGH;
+                    }
+                }
+                // A look file's `wet_sheen` (`weather.light.y`): the water
+                // in a print's bottom mirrors as a puddle does, and where
+                // the film thins far away and in the hollows, the wet ground
+                // still gives a broad, blurred sheen at a grazing view, with
+                // no highlights, so it never breaks into glints.
+                let sheen = weather.light.y;
+                if sheen > 0.0 {
+                    var print_pool = 0.0;
+@if(GROUND_LAYERS) {
+                    print_pool = select(0.0, ground_pool_out, ground_on);
+}
+                    let pool_refl = clamp(print_pool * 0.86 * sheen, 0.0, 0.84);
+                    // One film, with no seam where it thins: sharp where it
+                    // is whole, blurring toward the sheen's roughness as it
+                    // thins far away and in the hollows. On the steep walls of
+                    // ruts and the lips of hollows its mirror would run across
+                    // the floor in streaks and pixel teeth, so it fades out
+                    // there, from a slope of about 28 degrees to 45.
+                    let thin = select(0.0, clamp(1.0 - wet_film.x / max(wet_sheen_share, 1e-4), 0.0, 1.0), wet_sheen_share > 0.0);
+                    let level = smoothstep(0.70, 0.88, shade_normal.y);
+                    let film_all = wet_sheen_share * WET_FILM_COVER * mix(1.0, sheen, thin) * level;
+                    if puddle_refl < ssr_refl {
+                        ssr_refl = puddle_refl;
+                        ssr_rough = pbr.roughness;
+                    }
+                    if pool_refl > ssr_refl {
+                        ssr_refl = pool_refl;
+                        ssr_rough = 0.03;
+                        // A print's water is a puddle to the reflections.
+                        puddle_refl = pool_refl;
+                    }
+                    if film_all > ssr_refl {
+                        ssr_refl = film_all;
+                        ssr_rough = mix(WET_DECK_SSR_ROUGH, WET_SHEEN_ROUGH, thin);
                     }
                 }
             } else {

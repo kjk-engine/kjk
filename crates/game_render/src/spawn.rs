@@ -1271,7 +1271,7 @@ fn weather_of(
         wet,
         rain,
         sky: look.sky_fog.extend(look.puddle_band),
-        light: Vec4::new(look.aimed_highlights, 0.0, 0.0, 0.0),
+        light: Vec4::new(look.aimed_highlights, look.wet_sheen, 0.0, look.sky_mist),
         sky_light: match look.sky_light {
             Some(sky) if sky_room => Vec3::from_array(sky).max(Vec3::ZERO).extend(look.sky_horizon),
             _ => Vec4::ZERO,

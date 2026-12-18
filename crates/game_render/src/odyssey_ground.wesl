@@ -55,6 +55,9 @@ var<private> ground_hit_share: f32;
 // stands out of the rain's film, which then keeps its shape
 // (`odyssey.wesl`).
 var<private> ground_stamp_out: f32;
+// How much water a print's bottom holds at the pixel (`stamps_at`), from 0 to
+// 1, for the reflections' request (`odyssey.wesl`).
+var<private> ground_pool_out: f32;
 // Where the view's ray met the relief (`ground_surface_at`), from 0 at its
 // lowest to 1 at its top; 1 on a cover's piece.
 var<private> ground_hit_top: f32;
@@ -187,6 +190,7 @@ fn ground_surface_at(
         out.roughness = mix(out.roughness, 0.06, 0.8 * pool);
         out.colour *= 1.0 - 0.3 * pool;
         out.normal *= 1.0 - 0.8 * pool;
+        ground_pool_out = pool * st.press;
         ground_hit.z = pressed * drawn;
         var top = -1.0e9;
         if st.piece_cover > 0.0 {
