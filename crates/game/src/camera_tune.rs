@@ -588,6 +588,13 @@ pub struct Orbit {
     /// runs forward that way, never backward or aside (`PlayerInput::read`
     /// sends their push as forward only).
     pub(crate) running: bool,
+    /// A walk to a target, or a revive's hold, steers the character in the
+    /// player's place while it may stand and no key or stick moves it
+    /// (`target_view::steer`). The walk turns the character itself, so the
+    /// orbit hands it no turn. The orbit takes the camera's real turn from
+    /// the view instead, as the walk turns the view
+    /// (`play_view::settle_orbit`).
+    pub(crate) walking: bool,
     /// The orbit's turn belongs to standing or running (`may_stand`), and
     /// goes to the character once it may stand no longer.
     loose: bool,
@@ -709,6 +716,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     let wheel = crate::hud_api::wheel_turned(&mut input.wheel);
     orbit.hand = Vec2::ZERO;
     orbit.turned = Vec2::ZERO;
+    orbit.walking = false;
     if let Some(to) = orbit.scripted {
         let most = SCRIPT_TURN * time.delta_secs();
         orbit.held = true;
@@ -842,7 +850,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         // from where the camera looks, and runs forward that way
         // (`running`, `PlayerInput::read`): never backward or aside. The
         // camera turns around it as far the other way, so it stays put; the
-        // mouse turns both. A walk to a target faces where the camera looks.
+        // mouse turns both.
         let way = going(actions);
         orbit.running = way.is_some();
         // While lock-on brings the camera back behind the character, the
@@ -853,7 +861,17 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         if input.lock.as_deref().is_some_and(|lock| lock.recentring) {
             return;
         }
-        let way = way.unwrap_or(0.0);
+        // A walk to a target with no key or stick held steers the character
+        // in the player's place, and its own turn replaces any turn handed
+        // to the character (`target_view::steer`). The orbit hands it
+        // nothing and keeps the camera where it is. The camera's real turn
+        // from the view the walk turns reaches the orbit meanwhile
+        // (`play_view::settle_orbit`), so a key pressed during the walk or
+        // just after it aims from where the camera looks.
+        let Some(way) = way else {
+            orbit.walking = true;
+            return;
+        };
         let turn = around(way + orbit.yaw);
         // The camera stays put by turning back only as far as the character
         // was turned. A turn too small to hand over is kept, so a slow sweep
@@ -997,6 +1015,7 @@ fn orbit_fact(
             "may_stand": orbit.may_stand,
             "standing": orbit.standing,
             "running": orbit.running,
+            "walking": orbit.walking,
         }),
     );
 }
@@ -1047,3 +1066,10 @@ impl<M: crate::view_material::ViewMaterial> Plugin for BodyFadePlugin<M> {
         );
     }
 }
+
+#[cfg(feature = "probes")]
+#[path = "camera_tune_probes.rs"]
+mod probes;
+
+#[cfg(feature = "probes")]
+pub use probes::orbit_probes;

@@ -228,7 +228,11 @@ walker going round a body it overlapped stopped and started step by step). `moti
   the way the movement keys or the left stick point from where the camera
   looks, and runs forward that way: never backward or aside (back runs
   toward the camera, left runs to the camera's left). It stops facing the
-  way it ran. A walk to a target starts facing where the camera looks.
+  way it ran. A walk to a target turns the character toward the target,
+  and the camera stays where it is. A movement key pressed during the walk,
+  or as it ends, turns the character to face the way the key points from
+  where the camera looks, as it does from a stand. The camera keeps its
+  tilt through the walk.
   The camera stays put throughout, turning only with the mouse: it holds
   its heading while the view it follows catches up with each turn
   (`View::pay_owed`), so it neither flicks back for a frame nor drags.
@@ -240,7 +244,7 @@ walker going round a body it overlapped stopped and started step by step). `moti
   the melee and guns' cameras always face forward, even when
   they use the default camera's settings. A headless run keeps JA's
   behaviour unless it names a settings file. `dump` writes an `orbit` fact
-  (its turn, `held`, `may_stand`, `standing`, `running`) and the camera's heading,
+  (its turn, `held`, `may_stand`, `standing`, `running`, `walking`) and the camera's heading,
   what it still owes and its blend in `play` (`camera_looking`,
   `camera_owed`, `camera_armed`, `camera_gun`) and its framing in
   `camera_frame`, whether the crosshair looks and shows in `crosshair`,

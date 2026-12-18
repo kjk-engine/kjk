@@ -2446,16 +2446,19 @@ fn follow_keys(
     }
 }
 
-/// While the character stands with its weapons away and Always Face Forward
-/// off, the orbit the movement keys aim by (`camera_tune::Orbit::yaw`)
-/// takes how far the camera's own heading really lies from the view
-/// (`View::free_orbit`). Something may turn the view without the camera
-/// turning with it, such as a script facing the character, or the view
-/// snapped to where the character stands. Without this, the next push of
-/// [Forward] would run the character the way it faces, not the way the
-/// camera looks, so it would run off sideways on the screen.
-fn settle_orbit(orbit: &mut crate::camera_tune::Orbit, free_orbit: Option<f32>) {
-    if let Some(yaw) = free_orbit.filter(|_| orbit.may_stand && orbit.standing) {
+/// While the character's weapons are away and Always Face Forward is off,
+/// the orbit the movement keys aim by (`camera_tune::Orbit::yaw`) takes how
+/// far the camera's own heading really lies from the view
+/// (`View::free_orbit`). It does so while the character stands, and while a
+/// walk to a target moves it with no key held (`Orbit::walking`).
+/// Something may turn the view without the camera turning with it. A walk
+/// to a target turns the character toward the target, a script may face
+/// the character another way, and the view may snap to where the character
+/// stands. Without this, the next push of [Forward] would run the character
+/// the way it faces, not the way the camera looks. It would run off
+/// sideways on the screen until the key was let go.
+pub(crate) fn settle_orbit(orbit: &mut crate::camera_tune::Orbit, free_orbit: Option<f32>) {
+    if let Some(yaw) = free_orbit.filter(|_| orbit.may_stand && (orbit.standing || orbit.walking)) {
         orbit.yaw = yaw;
     }
 }
