@@ -16,8 +16,17 @@ use crate::screens::filter::{self, Filter};
 use crate::screens::tab::{Page, disabled, enabled, hidden, image, rows, signed, skin_line, text};
 use crate::vm::{CharacterView, Entry, Owned, Preview, SceneView, ViewModel};
 
-fn character(vm: &ViewModel) -> CharacterView {
-    vm.character.clone().unwrap_or(CharacterView::default())
+/// The member a page shows, or an empty one while none is shown.
+///
+/// It is lent, not copied. A copy of the member holds every item the party
+/// carries, with each item's name and description and its numbers on the
+/// equip page. A page has a few dozen controls, and each of them reads the
+/// member every frame. The debug arena's player carries one of every item,
+/// so copying the member for each control made the menus stutter there.
+fn character(vm: &ViewModel) -> &CharacterView {
+    static NONE: std::sync::LazyLock<CharacterView> =
+        std::sync::LazyLock::new(CharacterView::default);
+    vm.character.as_ref().unwrap_or(&NONE)
 }
 
 /// A description shown as the rows of a list fitted to it.
@@ -416,7 +425,7 @@ impl Page for Equip {
                 // The "None" row tells what it would take off.
                 let row = self.chosen.unwrap_or(self.pointed);
                 let worn = |slot| me.worn.iter().find(|(at, _)| *at == slot);
-                let listed = self.listed(&me, vm).into_iter().nth(row);
+                let listed = self.listed(me, vm).into_iter().nth(row);
                 let item = match &listed {
                     Some(Listed::Carried(owned) | Listed::Worn(owned)) => Some(owned.clone()),
                     Some(Listed::Off) => self
@@ -433,10 +442,10 @@ impl Page for Equip {
                     .and_then(|(owned, (_, slot))| {
                         owned.previews.iter().find(|preview| preview.slot == slot)
                     })
-                    .map_or(Vec::new(), |then| preview_lines(&me, then));
+                    .map_or(Vec::new(), |then| preview_lines(me, then));
                 // Why only for a row that would put it on.
                 let refused = match (&listed, self.slot) {
-                    (Some(Listed::Carried(owned)), Some((_, slot))) => why_red(&me, slot, owned),
+                    (Some(Listed::Carried(owned)), Some((_, slot))) => why_red(me, slot, owned),
                     _ => item.as_ref().and_then(|owned| owned.refused.clone()),
                 };
                 return described_refused(
@@ -467,7 +476,7 @@ impl Page for Equip {
             return image(Some(
                 worn.or(hand)
                     .and_then(|entry| entry.icon.clone())
-                    .unwrap_or_else(|| empty_icon(&me, empty)),
+                    .unwrap_or_else(|| empty_icon(me, empty)),
             ));
         }
         // A locked slot's button in red, as TSL's equip screen draws it.
@@ -488,7 +497,7 @@ impl Page for Equip {
             // The slot chosen or looked at, as KOTOR 2 names the slot under
             // the pointer.
             "LBL_SLOTNAME" => ControlState {
-                strref: self.shown().and_then(|(slot, _)| slot_name(&me, slot)),
+                strref: self.shown().and_then(|(slot, _)| slot_name(me, slot)),
                 skin_strref: true,
                 text: self.shown().is_none().then(Vec::new),
                 ..ControlState::default()
@@ -509,8 +518,8 @@ impl Page for Equip {
                 // In red, as both games' `CSWGuiInGameItemEntry::SetCanUse`
                 // draws one the member may not wear, or (K1's) an off hand's
                 // that does not go with its main hand's weapon.
-                let refused = |owned: &Owned| why_red(&me, slot, owned).is_some();
-                let (entries, red): (Vec<Entry>, Vec<bool>) = Equip::fits(slot, &me, vm)
+                let refused = |owned: &Owned| why_red(me, slot, owned).is_some();
+                let (entries, red): (Vec<Entry>, Vec<bool>) = Equip::fits(slot, me, vm)
                     .into_iter()
                     .map(|row| match row {
                         Listed::Carried(owned) => (owned.entry.clone(), refused(&owned)),
@@ -542,7 +551,7 @@ impl Page for Equip {
             "LBL_ATKL" => text(&me.damage[1]),
             "LBL_TOHITR" => text(shown(me.attack[0])),
             "LBL_TOHITL" => text(shown(me.attack[1])),
-            "BTN_EQUIP" => enabled(dresses(vm) && self.choice(&me, vm).is_some()),
+            "BTN_EQUIP" => enabled(dresses(vm) && self.choice(me, vm).is_some()),
             _ => ControlState::default(),
         }
     }
@@ -569,7 +578,7 @@ impl Page for Equip {
             self.chosen = None;
         } else if tag == "BTN_EQUIP" && dresses(vm) {
             let me = character(vm);
-            if let (Some((_, slot)), Some(choice)) = (self.slot, self.choice(&me, vm)) {
+            if let (Some((_, slot)), Some(choice)) = (self.slot, self.choice(me, vm)) {
                 // K1's equip screen: an item worn, `Inventory_Select`; one
                 // taken off, `Inventory_Drop`.
                 out.push(Intent::Sound(if choice.is_some() {
@@ -625,7 +634,7 @@ impl Page for Equip {
     fn double(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         let me = character(vm);
         if SLOTS.iter().any(|(_, button, ..)| *button == tag)
-            && self.listed(&me, vm).first() == Some(&Listed::Off)
+            && self.listed(me, vm).first() == Some(&Listed::Off)
         {
             self.chosen = Some(0);
             self.press("BTN_EQUIP", vm, out);
@@ -817,17 +826,23 @@ impl Page for Inventory {
         if let Some(state) = self.filter.state(tag) {
             return state;
         }
-        let items: Vec<Entry> = self
-            .filter
-            .shown(&me.owned, |owned| &owned.entry)
-            .into_iter()
-            .map(|owned| owned.entry.clone())
-            .collect();
+        // Only the list and the description read the items, so only they
+        // gather them, not every control of the page.
+        let shown = || self.filter.shown(&me.owned, |owned| &owned.entry);
         match tag {
-            "LB_ITEMS" => rows(&items, self.chosen(&me)),
-            "LB_DESCRIPTION" => described(items.get(self.chosen(&me).unwrap_or(self.pointed)), &[]),
+            "LB_ITEMS" => {
+                let items: Vec<Entry> = shown()
+                    .into_iter()
+                    .map(|owned| owned.entry.clone())
+                    .collect();
+                rows(&items, self.chosen(me))
+            }
+            "LB_DESCRIPTION" => {
+                let at = self.chosen(me).unwrap_or(self.pointed);
+                described(shown().get(at).map(|owned| &owned.entry), &[])
+            }
             "LBL_CREDITS_VALUE" => text(me.credits),
-            "BTN_USEITEM" => enabled(self.usable(vm, &me).is_some()),
+            "BTN_USEITEM" => enabled(self.usable(vm, me).is_some()),
             _ => ControlState::default(),
         }
     }
@@ -840,7 +855,7 @@ impl Page for Inventory {
             self.anew = true;
         } else if tag == "BTN_USEITEM" {
             let me = character(vm);
-            if let Some(item) = self.usable(vm, &me) {
+            if let Some(item) = self.usable(vm, me) {
                 out.push(Intent::Game(GameAction::UseItem { who: me.id, item }));
             }
         }
@@ -867,7 +882,7 @@ impl Page for Inventory {
         if self.placed || self.wanted.is_none() {
             return None;
         }
-        let row = self.chosen(&character(vm))?;
+        let row = self.chosen(character(vm))?;
         self.placed = true;
         Some(("LB_ITEMS", row))
     }
@@ -1109,8 +1124,8 @@ impl Page for Character {
                     },
                     // The name alone where "Stance: name" does not fit in
                     // half the row (beside AI Style).
-                    shorter: vec![Character::stance_name(&me).as_bytes().to_vec()],
-                    ..text(Character::stance(&me))
+                    shorter: vec![Character::stance_name(me).as_bytes().to_vec()],
+                    ..text(Character::stance(me))
                 },
                 None => hidden(),
             },
@@ -1119,7 +1134,7 @@ impl Page for Character {
                 shorter: vec![Character::ai_style_name(style).into_bytes()],
                 ..text(Character::ai_style(style))
             }),
-            "LBL_VITALITY_STAT" => text(vitality(&me)),
+            "LBL_VITALITY_STAT" => text(vitality(me)),
             "LBL_DEFENSE_STAT" => text(me.defence.to_string()),
             "LBL_FORCE_STAT" => text(format!("{}/{}", me.fp.0, me.fp.1)),
             "LBL_FORTITUDE_STAT" => text(signed(me.saves[0])),
@@ -1136,7 +1151,7 @@ impl Page for Character {
         }
         if tag == STANCE
             && Character::stances_on(vm)
-            && let Some(key) = character(vm).stance_setting
+            && let Some(key) = character(vm).stance_setting.clone()
         {
             let (at, choices) = Character::picks(vm, &key);
             let next = choices[(at + 1) % choices.len()];
@@ -1154,7 +1169,7 @@ impl Page for Character {
         }
         if tag == "BTN_AUTO"
             && let me = character(vm)
-            && let Some(auto) = me.auto_level
+            && let Some(auto) = me.auto_level.clone()
         {
             out.push(Intent::Game(GameAction::LevelUp {
                 who: me.id,
@@ -1363,7 +1378,7 @@ impl Page for Abilities {
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let me = character(vm);
-        let entries = self.entries(&me);
+        let entries = self.entries(me);
         let chosen = (self.selected.filter(|_| self.shown)).and_then(|at| entries.get(at));
         // The chosen skill's own ranks and its total (the skills list is in
         // `skills.2da` order), as KOTOR 2's skills page shows them with the
