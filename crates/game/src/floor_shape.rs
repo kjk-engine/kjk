@@ -152,6 +152,11 @@ pub struct FloorShape {
     /// mesh beyond `cut_reach`. For wide clearings whose floor lies far
     /// from any track's middle line. 0 shapes only within the reach.
     pub open_floor: f32,
+    /// How deep a sheet of running water stands at least over every hollow
+    /// cut to hold water (the basins as well as the ruts and the runnel),
+    /// in metres, where its water would otherwise run off down a slope. 0
+    /// for none, the default.
+    pub sheet: f32,
 }
 
 impl Default for FloorShape {
@@ -192,6 +197,7 @@ impl Default for FloorShape {
             trickle_width: 0.0,
             cut_reach: 0.0,
             open_floor: 0.0,
+            sheet: 0.0,
         }
     }
 }
@@ -215,6 +221,7 @@ impl FloorShape {
             self.trickle_width,
             self.cut_reach,
             self.open_floor,
+            self.sheet,
         ];
         let mut numbers = vec![
             self.base,
@@ -919,13 +926,19 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
     // whether its water soaks away: only the basins, the ruts and the
     // runnel hold water, so a flat clearing or a stretch of track between
     // raised edges does not fill from edge to edge.
+    let trickle = if field.shape.trickle > 0.0 { field.shape.trickle } else { TRICKLE_M };
+    // The sheet's depth as a share of the trickle's, which the line below
+    // carries (`trickle * line`).
+    let sheet_share = (field.shape.sheet / trickle).clamp(0.0, 1.0);
     let cells = crate::wall_shape::on_all_cores(width * height, 4096, |i| {
         let p = centre(i);
         let t = field.track(p);
         match (grid.sample(&grid.z, p), t < reach) {
             (Some(z), true) => {
                 let (h, hollow, line) = field.shape_at(p);
-                (z + h, hollow < HOLD, h, line)
+                // A sheet of running water over the hollows, where asked.
+                let sheet = smooth(HOLD, 0.6, hollow);
+                (z + h, hollow < HOLD, h, line.max(sheet * sheet_share))
             }
             _ => (f32::NAN, false, f32::NAN, 0.0),
         }
@@ -979,8 +992,7 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
         }
     }
     // The runnel's and the ruts' lines carry at least a trickle where their
-    // water runs on down the slope.
-    let trickle = if field.shape.trickle > 0.0 { field.shape.trickle } else { TRICKLE_M };
+    // water runs on down the slope, and with `sheet` every hollow a sheet.
     let depth = surface
         .iter()
         .zip(&level)
