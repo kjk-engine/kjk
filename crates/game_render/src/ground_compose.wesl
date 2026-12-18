@@ -58,6 +58,8 @@ struct GroundParams {
     hex: vec4<f32>,
     hex_look: vec4<f32>,
     wander: vec4<f32>,
+    water: vec4<f32>,
+    water_look: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(52) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(53) var ground_sampler: sampler;

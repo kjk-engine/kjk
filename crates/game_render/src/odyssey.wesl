@@ -42,7 +42,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_shading_normal, ground_shadow, ground_surface
+    GroundPixel, ground_shading_normal, ground_shadow, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -889,28 +889,56 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let band = weather.sky.w;
             let deck_band = select(1.0, 1.0 - smoothstep(0.45 * band, band, abs(in.world_position.y - weather.area.w)), band > 0.0);
             puddle_deck = deck_band;
+            // The floor shape bake's basins (`floor_bake`) hold water by
+            // their own shape, under cover too, where runoff gathers.
+            var baked_water = -1.0;
+@if(GROUND_LAYERS) {
+            if ground_on {
+                baked_water = ground_water_depth(in.world_position.xyz, weather.area.x);
+            }
+}
             if deck_band > 0.001 {
                 let exp_rain = rain_exposure(in.world_position.xyz);
                 cached_rain_exp = exp_rain;
-                if exp_rain > 0.001 {
-                    // The cavity and the bright raised ribs break the
-                    // puddles' edges, so the water does not lie over them.
-                    let surf_luma = dot(base.rgb, LUMA);
-                    let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
-                    let pd = puddle_at(in.world_position.xz, relief, rain_map::puddles_now(rain_map_params, weather.area.x)) * deck_band * exp_rain;
-                    // Rain fills the joints, slots and pits (low cavity)
-                    // first, even between the pools.
-                    let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
-                    puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * exp_rain;
+                if exp_rain > 0.001 || baked_water > -0.5 {
+                    var pd = vec2<f32>(0.0);
+                    if baked_water > -0.5 {
+                        // Under water within 2 mm of its edge, and damp
+                        // within 6 mm above it.
+                        pd = vec2<f32>(smoothstep(0.0, 0.002, baked_water), smoothstep(-0.006, 0.0, baked_water));
+                        puddle_mask = pd.x * deck_band;
+                    } else {
+                        // The cavity and the bright raised ribs break the
+                        // puddles' edges, so the water does not lie over them.
+                        let surf_luma = dot(base.rgb, LUMA);
+                        let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
+                        pd = puddle_at(in.world_position.xz, relief, rain_map::puddles_now(rain_map_params, weather.area.x)) * deck_band * exp_rain;
+                        // Rain fills the joints, slots and pits (low cavity)
+                        // first, even between the pools.
+                        let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
+                        puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * exp_rain;
+                    }
                     let damp = pd.y;
                     // Water darkens what lies under it a little. Its look
                     // comes from what it reflects.
                     let wet_darken = mix(1.0, 0.66, puddle_mask) * mix(1.0, 0.88, damp * (1.0 - puddle_mask));
                     base = vec4<f32>(base.rgb * wet_darken, base.a);
+                    if baked_water > 0.0 {
+                        // Muddy water: seen straight down, the mud under it
+                        // shows through a brown cloud that thickens with
+                        // depth; at a grazing angle the reflection wins.
+                        let murk = 1.0 - exp(-baked_water / 0.012);
+                        base = vec4<f32>(mix(base.rgb, vec3<f32>(0.20, 0.17, 0.12), murk * 0.75 * puddle_mask), base.a);
+                    }
                     // A pool is flat but for 12% of the texture's bumps and
                     // the rings of the drops landing in it.
                     var pool_n = normalize(mix(shade_normal, geom_normal, puddle_mask * 0.88));
-                    let ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
+                    var ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
+                    if baked_water > -0.5 {
+                        // Drops ring only where rain falls, and only on water
+                        // deeper than about 5 mm, not on wet mud.
+                        ripple_fade *= exp_rain * smoothstep(0.004, 0.006, baked_water);
+                    }
                     if ripple_fade > 0.005 {
                         let drops = rain_map::drops_now(rain_map_params, weather.rain.xy);
                         let rip = rain_ripples::rings_lod(in.world_position.xz, globals.time, drops, cam_d_rain) * ripple_fade;

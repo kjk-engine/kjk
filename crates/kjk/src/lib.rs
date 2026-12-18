@@ -55,6 +55,7 @@ mod show;
 #[cfg(feature = "editor_tools")]
 mod talk_run;
 mod texture_export;
+mod floor_bake_cli;
 mod wall_bake_cli;
 mod wall_room_cli;
 
@@ -602,6 +603,21 @@ enum Command {
         #[arg(long, default_value = "tsl")]
         game: String,
         /// The mod folder to write `surface/shapes/` into
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Shape the floors a module's ground file takes over (its `[shape]`
+    /// table) into a bake the game draws them from,
+    /// `ground/<area>.shape.bin`, with the water its basins hold,
+    /// `ground/<area>.water.png`, in the mod folder of the ground file or
+    /// `--out`. Give the mods with `--profile`. Opens no window.
+    BakeFloor {
+        /// Module, e.g. 402dxn
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// The mod folder to write `ground/` into
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
@@ -1992,6 +2008,18 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 Err(code) => return code,
             };
             wall_bake_cli::run(
+                &discover(),
+                (&game, &module),
+                profile.as_deref(),
+                out.as_deref(),
+            )
+        }
+        Some(Command::BakeFloor { module, game, out }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            floor_bake_cli::run(
                 &discover(),
                 (&game, &module),
                 profile.as_deref(),

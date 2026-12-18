@@ -163,7 +163,7 @@ fn put_str(h: &mut blake3::Hasher, s: &str) {
     h.update(s.as_bytes());
 }
 
-fn hash_mesh(h: &mut blake3::Hasher, mesh: &RoomMesh) {
+pub(crate) fn hash_mesh(h: &mut blake3::Hasher, mesh: &RoomMesh) {
     for v in mesh.to_game.to_cols_array() {
         h.update(&v.to_bits().to_le_bytes());
     }

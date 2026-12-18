@@ -399,6 +399,7 @@ pub fn compose(
     let mut stored_lightmaps = BTreeMap::new();
     let mut ground = None;
     let mut walls = None;
+    let mut floor_shapes = None;
     let (mut water_sdf, mut surroundings, mut look) = (None, None, None);
     let mut builds = crate::area_builds::AreaBuilds::default();
     let mut name = body.label.clone();
@@ -450,6 +451,7 @@ pub fn compose(
         surroundings = module.surroundings;
         ground = module.ground;
         walls = module.walls;
+        floor_shapes = module.floor_shapes;
         look = module.look;
         builds = module.builds;
     }
@@ -511,6 +513,7 @@ pub fn compose(
         surroundings,
         ground,
         walls,
+        floor_shapes,
         look,
         builds,
         entry: None,

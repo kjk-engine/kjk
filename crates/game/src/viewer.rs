@@ -360,6 +360,9 @@ pub struct LoadedScene {
     /// when a mod of the profile has a material file. Read off the main
     /// thread.
     pub walls: Option<Arc<crate::surface_walls::AreaWalls>>,
+    /// The floors' shapes and the water their basins hold (`floor_bake`),
+    /// when the ground file has a `[shape]` table.
+    pub floor_shapes: Option<Arc<crate::floor_bake::FloorShapes>>,
     /// The area's look file (`look_file::Look`), when a mod of the profile
     /// has one (`area_data`).
     pub look: Option<Arc<crate::look_file::Look>>,
@@ -3328,6 +3331,28 @@ pub fn module_rooms(
     module: &str,
     profile: Option<&crate::profile::LoadedProfile>,
 ) -> Result<AreaRooms, String> {
+    module_rooms_and_walk(discovery, game, module, profile, false).map(|(rooms, _)| rooms)
+}
+
+/// `module_rooms`, with the walkable faces, the surfaces' table and the
+/// doors and trigger zones the floor shaping reads (`floor_bake`).
+pub fn module_floor_rooms(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Result<(AreaRooms, crate::floor_bake::WalkInputs), String> {
+    let (rooms, walk) = module_rooms_and_walk(discovery, game, module, profile, true)?;
+    Ok((rooms, walk.ok_or("the area's walkable faces did not load")?))
+}
+
+fn module_rooms_and_walk(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    profile: Option<&crate::profile::LoadedProfile>,
+    want_walk: bool,
+) -> Result<(AreaRooms, Option<crate::floor_bake::WalkInputs>), String> {
     let game = game_of(game)?;
     let install = match profile.filter(|loaded| loaded.profile.game == game) {
         Some(loaded) => crate::installs::open_with_profile(discovery, game, loaded, None)?,
@@ -3386,11 +3411,26 @@ pub fn module_rooms(
             floor_error: floor.err(),
         });
     }
-    Ok(AreaRooms {
-        rooms,
-        models,
-        area_data,
-    })
+    let walk = want_walk.then(|| {
+        let water = DrawnWater::new(&resolver, &area_data);
+        let walks = par_map(&area.rooms, |room| {
+            parsed_or_left_out_arc(&resolver, &room.model)
+                .map(|parsed| room_walk(&parsed, room, &water))
+        });
+        crate::floor_bake::WalkInputs {
+            faces: walks.into_iter().flatten().flatten().collect(),
+            surfaces: Surfaces::read(&ResolverSource(&resolver)),
+            gates: area_gates(area),
+        }
+    });
+    Ok((
+        AreaRooms {
+            rooms,
+            models,
+            area_data,
+        },
+        walk,
+    ))
 }
 
 /// A room model's own clips: its `animloop…` clips in the model's order,
@@ -4766,6 +4806,23 @@ pub fn module_scene_with(
         walls
     });
     laps.lap("wall shapes");
+    let floor_shapes = ground.as_ref().and_then(|g| {
+        let shapes = crate::floor_bake::FloorShapes::load(
+            area_data.area(),
+            g.ground.shape.as_ref(),
+            &g.ground.textures,
+            &rooms,
+            &models,
+            area_data.floor_bake_file(),
+        )?;
+        if shapes.baked() {
+            bevy::log::info!("{}", shapes.note);
+        } else {
+            bevy::log::warn!("{}", shapes.note);
+        }
+        Some(Arc::new(shapes))
+    });
+    laps.lap("floor shapes");
     let stored = Stored {
         resolver,
         lightmaps: &stored_lightmaps,
@@ -4821,6 +4878,7 @@ pub fn module_scene_with(
         surroundings: None,
         ground,
         walls,
+        floor_shapes,
         look: area_data.look(),
         builds: Default::default(),
         default_envmap: creatures.default_envmap,

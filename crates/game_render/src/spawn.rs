@@ -1048,6 +1048,9 @@ pub(crate) struct Spawner<'t> {
     /// The rock walls' real relief, from the area's bake (`wall_bake`),
     /// when the rock asks for it.
     pub(crate) wall_shapes: Option<std::sync::Arc<kjk_game::wall_bake::WallShapes>>,
+    /// The floors' shapes (`kjk_game::floor_bake`), for the room meshes of
+    /// the ground's textures.
+    pub(crate) floor_shapes: Option<std::sync::Arc<kjk_game::floor_bake::FloorShapes>>,
     /// The area's water files, when the water system draws its water
     /// (`kjk_game::water_field`): a texture's role there decides whether its
     /// mesh is a sea, a shore or no water at all.
@@ -1274,6 +1277,7 @@ impl<'t> Spawner<'t> {
             fall_bodies: Vec::new(),
             water: None,
             wall_shapes: None,
+            floor_shapes: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -1583,6 +1587,14 @@ impl<'t> Spawner<'t> {
                 None => walls.and_then(|shapes| shapes.kept(part, to_game())),
             };
             let part = shaped.as_ref().map_or(part, |(mesh, _)| mesh);
+            // A floor of the ground's textures is drawn as the floor bake
+            // shaped it, unless it carries a light per corner.
+            let floor = (is_room && light.is_none() && !flat_lit)
+                .then_some(self.floor_shapes.as_deref())
+                .flatten()
+                .filter(|shapes| shapes.shapes(part))
+                .and_then(|shapes| shapes.shaped(part, to_game()));
+            let part = floor.as_ref().unwrap_or(part);
             // A fall's sheet, and the water round a fall's foot, bend and
             // heave under Enhanced lighting (`fall_body.wesl`), which wants
             // vertices closer together than the original's.
@@ -3092,6 +3104,7 @@ pub(crate) fn spawn_scene(
         .builds
         .get::<kjk_game::water_field::WaterField>()
         .and_then(|_| loaded.area_data.water());
+    spawner.floor_shapes = loaded.floor_shapes.clone();
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
         spawner.wall_shapes = walls.shapes.clone();

@@ -50,6 +50,12 @@ var<private> ground_hit_along: vec2<f32>;
 var<private> ground_hit_face: vec3<f32>;
 // The cover's share at the pixel.
 var<private> ground_hit_share: f32;
+// Where the view's ray met the relief (`ground_surface_at`), from 0 at its
+// lowest to 1 at its top; 1 on a cover's piece.
+var<private> ground_hit_top: f32;
+// The water the floor shape bake's basins hold when full
+// (`ground::GROUND_WATER`), one depth a cell seen from above.
+@group(constants::MATERIAL_BIND_GROUP) @binding(73) var ground_water: texture_2d<f32>;
 // The ground's surfaces at a pixel: the colour, the normal's X and Y along
 // game X and Y, the roughness and the occlusion.
 struct GroundPixel {
@@ -92,6 +98,7 @@ fn ground_surface_at(
     ground_hit_face = face;
     let cover_layer = i32(ground.cover.x);
     ground_hit_share = 0.0;
+    ground_hit_top = 1.0;
     if cover_layer >= 0 {
         ground_hit_share = clamp(w[u32(cover_layer)], 0.0, 1.0);
     }
@@ -157,6 +164,7 @@ fn ground_surface_at(
     if !covered {
         // The height where the ray met the relief, 1 at its top.
         let top = clamp(1.0 + ground_hit.z / max(ground.blend.w * ground_hit.w, 1.0e-4), 0.0, 1.0);
+        ground_hit_top = top;
         // (Off the cover's pieces the field is the surfaces' relief alone.)
         // The hollows are darker, and wet: glossier and a little darker
         // still.
@@ -179,6 +187,28 @@ fn ground_surface_at(
     out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
     out.roughness = clamp(out.roughness + ground.wander.y * wander, 0.05, 1.0);
     return out;
+}
+// How deep the floor shape bake's water stands over this pixel's relief at
+// `world`, in metres, when the basins are `fill` full (0 to 1): under 0
+// where the relief stands above the water. -1 where no water map is bound
+// or no basin lies. Run after `ground_surface`, whose ray sets
+// `ground_hit_top`: the relief's middle stands at the floor's face, so a
+// puddle's edge follows every lump of the mud.
+fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
+    if ground.water_look.y < 0.5 {
+        return -1.0;
+    }
+    let game = vec2<f32>(world.x, -world.z);
+    let uv = (game - ground.water.xy) * ground.water.zw;
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return -1.0;
+    }
+    let full = textureSampleLevel(ground_water, ground_sampler, uv, 0.0).r * ground.water_look.x;
+    if full < 0.0003 {
+        return -1.0;
+    }
+    let level = full - (1.0 - clamp(fill, 0.0, 1.0)) * ground.water_look.z;
+    return level + ground.blend.w * (0.45 - ground_hit_top);
 }
 // A smooth noise from 0 to 1 over the ground at `game`: two value noises,
 // one with cells of 9 m and one of 23 m.

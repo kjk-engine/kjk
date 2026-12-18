@@ -1010,6 +1010,9 @@ pub struct GroundBound {
     canvas: Handle<Image>,
     #[storage(72, read_only)]
     canvas_params: Handle<ShaderBuffer>,
+    /// The floor shape bake's water map (`ground::GROUND_WATER`).
+    #[texture(73)]
+    water: Handle<Image>,
 }
 
 /// What a rock wall face binds alongside `GroundBound` (`OdysseyMaterial::wall`),
@@ -1197,7 +1200,7 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
 /// `GroundBound`'s bindings, read by the fragment stage alone. The ground
 /// canvas's update pass (`ground_canvas`) binds the first eight, those of
 /// the ground's own pictures, in a layout of its own.
-pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 10] {
+pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 11] {
     let array = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
@@ -1262,6 +1265,16 @@ pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 10] {
                 ty: BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
                 min_binding_size: None,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 73,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
             },
             count: None,
         },
@@ -1479,6 +1492,7 @@ impl OdysseyMaterial {
             cover_data: kjk_game::ground::GROUND_COVER_DATA,
             canvas: kjk_game::ground::GROUND_CANVAS,
             canvas_params: kjk_game::ground::GROUND_CANVAS_PARAMS,
+            water: kjk_game::ground::GROUND_WATER,
         })
     }
 

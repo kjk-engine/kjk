@@ -129,6 +129,8 @@ pub mod grapple_view;
 pub mod grass_blades;
 pub mod grass_load;
 mod grenade_view;
+pub mod floor_bake;
+pub mod floor_shape;
 pub mod ground;
 mod ground_lean;
 pub mod grunts;
