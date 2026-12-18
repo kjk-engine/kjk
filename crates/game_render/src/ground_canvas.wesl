@@ -5,6 +5,7 @@
 // looked straight down at the level's resolution.
 
 import kjk::ground_compose::{ground, ground_cover_piece, ground_height, ground_weights_at};
+import kjk::ground_stamps::{stamp_piece_top, stamps_at, stamps_on};
 
 // `info`: x the texels across a level, y the finest level's texel in
 // metres, z how many tiles the list holds, w unused. Each tile: x its
@@ -47,6 +48,25 @@ fn draw(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) l
             }
         }
     }
+    var relief_height = height;
+    if stamps_on() {
+        // The prints press the mud down and flatten it; the pieces lie on
+        // it. G then counts in the stamps' scale (`ground.stamps.y`).
+        let relief = max(ground.blend.w, 1.0e-4);
+        let mud = -(1.0 - height) * relief;
+        let rest = -0.5 * relief;
+        let st = stamps_at(game, across, along, false);
+        let pressed = mud + (rest - mud) * 0.85 * st.press + st.dz;
+        relief_height = clamp(1.0 + pressed / relief, 0.0, 1.0);
+        let scale = ground.stamps.y;
+        piece_height *= ground.cover_look.w / scale;
+        if st.piece_cover > 0.5 {
+            let top = stamp_piece_top(st, w);
+            if top > pressed {
+                piece_height = max(piece_height, clamp((top - pressed) / scale, 0.0, 1.0));
+            }
+        }
+    }
     let wrapped = ((at % side) + side) % side;
-    textureStore(canvas_out, wrapped, level, vec4<f32>(height, piece_height, 0.0, 0.0));
+    textureStore(canvas_out, wrapped, level, vec4<f32>(relief_height, piece_height, 0.0, 0.0));
 }

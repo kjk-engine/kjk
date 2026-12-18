@@ -31,6 +31,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::shader::ShaderDefVal;
 
+use kjk_game::ground_stamps::{GROUND_STAMP_DATA, GROUND_STAMP_PICTURES, GROUND_STAMPS};
 use kjk_game::ground::{
     CANVAS_TILE, GROUND_CANVAS, GROUND_CANVAS_PARAMS, GROUND_COVER, GROUND_COVER_DATA,
     GROUND_MASK, GROUND_PARAMS, GROUND_SURFACES, GROUND_SURFACES_PBR, GroundCanvasFrame,
@@ -80,7 +81,7 @@ struct Pipeline {
 struct Drawn {
     corners: Option<Vec<IVec2>>,
     from: Vec<TextureId>,
-    from_params: Option<BufferId>,
+    from_params: Option<(BufferId, BufferId)>,
     generation: u32,
     /// The tile list, grown as needed.
     tiles: Option<Buffer>,
@@ -105,7 +106,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>) {
     // read here by the compute stage.
     let entries: Vec<_> = crate::material::ground_entries()
         .into_iter()
-        .filter(|e| (52..=59).contains(&e.binding))
+        .filter(|e| (52..=59).contains(&e.binding) || (74..=76).contains(&e.binding))
         .map(|mut e| {
             e.visibility = ShaderStages::COMPUTE;
             e
@@ -190,10 +191,13 @@ fn draw(
         GROUND_SURFACES_PBR,
         GROUND_COVER,
         GROUND_COVER_DATA,
+        GROUND_STAMP_PICTURES,
+        GROUND_STAMP_DATA,
     ];
-    let (Some(canvas), Some(ground_params), Some(pictures)) = (
+    let (Some(canvas), Some(ground_params), Some(stamps), Some(pictures)) = (
         images.get(&GROUND_CANVAS),
         buffers.get(&GROUND_PARAMS),
+        buffers.get(&GROUND_STAMPS),
         pictures
             .iter()
             .map(|h| images.get(h))
@@ -209,7 +213,7 @@ fn draw(
     let from: Vec<TextureId> = std::iter::once(canvas.texture.id())
         .chain(pictures.iter().map(|p| p.texture.id()))
         .collect();
-    let from_params = Some(ground_params.buffer.id());
+    let from_params = Some((ground_params.buffer.id(), stamps.buffer.id()));
     let again = drawn.corners.is_none()
         || drawn.from != from
         || drawn.from_params != from_params
@@ -253,8 +257,10 @@ fn draw(
             &cache.get_bind_group_layout(&pipeline.empty),
             &[],
         );
-        let [mask, surfaces, surfaces_pbr, cover, cover_data] = pictures[..] else {
-            unreachable!("five pictures");
+        let [mask, surfaces, surfaces_pbr, cover, cover_data, stamp_pictures, stamp_data] =
+            pictures[..]
+        else {
+            unreachable!("seven pictures");
         };
         let ground = device.create_bind_group(
             "ground_canvas_ground",
@@ -291,6 +297,18 @@ fn draw(
                 BindGroupEntry {
                     binding: 59,
                     resource: BindingResource::TextureView(&cover_data.texture_view),
+                },
+                BindGroupEntry {
+                    binding: 74,
+                    resource: stamps.buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 75,
+                    resource: BindingResource::TextureView(&stamp_pictures.texture_view),
+                },
+                BindGroupEntry {
+                    binding: 76,
+                    resource: BindingResource::TextureView(&stamp_data.texture_view),
                 },
             ],
         );
