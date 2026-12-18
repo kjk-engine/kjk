@@ -85,6 +85,9 @@ pub struct FloorShape {
     /// The trampled lumps: how high, and how many metres across.
     pub lumps: f32,
     pub lump_size: f32,
+    /// From how far from the track's middle line water soaks away into the
+    /// soil and the grass, instead of pooling (`water`).
+    pub soak_from: f32,
     /// How far from the track's middle line the floor is shaped. The
     /// relief fades out over the last half metre.
     pub reach: f32,
@@ -112,6 +115,7 @@ impl Default for FloorShape {
             basin_share: 0.3,
             lumps: 0.008,
             lump_size: 0.3,
+            soak_from: 0.6,
             reach: 3.0,
             step: 0.06,
             far_step: 0.18,
@@ -121,7 +125,7 @@ impl Default for FloorShape {
 
 impl FloorShape {
     /// Its numbers, for the bake's key.
-    pub fn numbers(&self) -> [f32; 20] {
+    pub fn numbers(&self) -> [f32; 21] {
         [
             self.base,
             self.rise,
@@ -139,6 +143,7 @@ impl FloorShape {
             self.basin_share,
             self.lumps,
             self.lump_size,
+            self.soak_from,
             self.reach,
             self.step,
             self.far_step,
@@ -624,8 +629,8 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
     let height = ((hi.y - lo.y + 2.0 * grid.cell) / cell).ceil() as usize + 1;
     let centre = |i: usize| min + (Vec2::new((i % width) as f32, (i / width) as f32) + 0.5) * cell;
     // The floor's height at each cell, NaN off the shaped part, and
-    // whether its water soaks away: past `rise_from` the edges rise, and
-    // water that reaches them runs off sideways into the soil and the
+    // whether its water soaks away: past `soak_from` the water that
+    // reaches the rising edges runs off sideways into the soil and the
     // grass, so a flat stretch of track does not fill from edge to edge.
     let cells = crate::wall_shape::on_all_cores(width * height, 4096, |i| {
         let p = centre(i);
@@ -633,7 +638,7 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
         match (grid.sample(&grid.z, p), t < reach) {
             (Some(z), true) => {
                 let h = field.height(p);
-                (z + h, t >= field.shape.rise_from, h)
+                (z + h, t >= field.shape.soak_from, h)
             }
             _ => (f32::NAN, false, f32::NAN),
         }
