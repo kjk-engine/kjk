@@ -54,8 +54,9 @@ struct Params {
     // the sky a blocked ray brings, 0 for none.
     sky: vec4<f32>,
     // More of the sky's shape: x the share of `sky.w` that a wall or a
-    // roof takes (`least_for`), 0 for none, and y how bright the lit mist
-    // is against the sky (`sky_ray`), 1 the same.
+    // roof takes (`least_for`), 0 for none, y how bright the lit mist
+    // is against the sky (`sky_ray`), 1 the same, and z 1 when the least
+    // share adds nothing to the main light's direction (`sky_dir`).
     sky2: vec4<f32>,
 }
 
@@ -458,7 +459,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 if direction.z > 0.0 {
                     let shine = sky_ray(at, direction, least_for(face));
                     free += shine;
-                    sky_dir += direction * shine;
+                    // Under `--sky-least-undirected` the way takes only the
+                    // light the ray brings itself, not the least share.
+                    var toward = shine;
+                    if params.sky2.z > 0.5 {
+                        toward = sky_ray(at, direction, 0.0);
+                    }
+                    sky_dir += direction * toward;
                 }
             }
             sky = free / f32(params.rays);
