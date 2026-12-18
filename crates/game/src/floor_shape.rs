@@ -55,7 +55,7 @@ pub const WATER_CELL_M: f32 = 0.1;
 /// water rather than let it soak away.
 const HOLD: f32 = 0.2;
 /// How deep the trickle down the runnel's line is, in metres.
-const TRICKLE_M: f32 = 0.015;
+const TRICKLE_M: f32 = 0.01;
 
 /// How the floor is shaped: a ground file's `[shape]` table. Every length
 /// is in metres.
@@ -390,7 +390,9 @@ impl FloorField {
         let top = ABOVE_M + (ABOVE_EDGE_M - ABOVE_M) * near_obstacle;
         let h = h.clamp(-BELOW_M, top);
         let fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
-        (h * fade, hollow * fade, line.max(rut) * fade)
+        // The trickle keeps to the middle of each rut and of the runnel.
+        let rut_core = (1.0 - smooth(0.2 * w, 0.5 * w, (t - s.rut_apart).abs())) * smooth(0.3, 0.6, rut);
+        (h * fade, hollow * fade, smooth(0.6, 0.9, line).max(rut_core) * fade)
     }
 
     /// The longest an edge whose middle is at `p` may stay uncut.
@@ -786,7 +788,7 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
         .iter()
         .zip(&level)
         .zip(&cells)
-        .map(|((s, l), c)| if s.is_nan() { 0.0 } else { (l - s).max(TRICKLE_M * smooth(0.4, 0.8, c.3)) })
+        .map(|((s, l), c)| if s.is_nan() { 0.0 } else { (l - s).max(TRICKLE_M * c.3) })
         .collect();
     Some(WaterMap {
         min,
