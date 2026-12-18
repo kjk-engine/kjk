@@ -2884,6 +2884,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     if pool_refl > ssr_refl {
                         ssr_refl = pool_refl;
                         ssr_rough = 0.03;
+                        // A print's water is a puddle to the reflections.
+                        puddle_refl = pool_refl;
                     }
                     if film_all > ssr_refl {
                         ssr_refl = film_all;

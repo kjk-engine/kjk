@@ -106,6 +106,8 @@ pub struct Surroundings {
     /// when unset). Probes shot without tone mapping and at half the
     /// exposure, so that light up to 2 fits their pictures, take 2.
     pub probe_exposure: f32,
+    /// How the rain's puddles mirror (`Pools`).
+    pub pools: Pools,
     /// The sky its bake lit the area with, from the look file
     /// (`look_file::AreaLook::sky_light` in xyz, `sky_horizon` in w), or
     /// zero. A traced reflection that meets nothing then shows that sky.
@@ -144,6 +146,8 @@ pub struct AreaSurroundings {
     pub water_fresnel: f32,
     /// `Surroundings::probe_exposure`.
     pub probe_exposure: f32,
+    /// `Surroundings::pools`.
+    pub pools: Pools,
     /// `Surroundings::sky`.
     pub sky: Vec4,
 }
@@ -197,6 +201,7 @@ fn show_on_scene(
             occlusion: surroundings.occlusion,
             water_fresnel: surroundings.water_fresnel,
             probe_exposure: surroundings.probe_exposure,
+            pools: surroundings.pools,
             sky: surroundings.sky,
         },
         None => AreaSurroundings::default(),
@@ -265,6 +270,7 @@ pub fn read_area(
             occlusion: keys.occlusion,
             water_fresnel: keys.water_fresnel,
             probe_exposure: keys.exposure,
+            pools: keys.pools,
             sky: sky_of(look),
             ..one
         }),
@@ -277,6 +283,7 @@ pub fn read_area(
             occlusion: keys.occlusion,
             water_fresnel: keys.water_fresnel,
             probe_exposure: keys.exposure,
+            pools: keys.pools,
             sky: sky_of(look),
         }),
     }
@@ -347,6 +354,18 @@ struct ProbeFile {
     /// opening keeps its level. Left out, nothing is brought down.
     #[serde(default)]
     glare_clamp: f32,
+    /// How far a puddle open to the sky mirrors what stands above it
+    /// (`Pools::mirror_above`). Left out, not at all.
+    #[serde(default)]
+    pools_mirror_above: f32,
+    /// How many times brighter a puddle under a roof mirrors what it sees
+    /// (`Pools::gain`). Left out, 1.
+    #[serde(default)]
+    pools_gain: Option<f32>,
+    /// How much of the bake's sky a puddle under a roof takes as a sheen of
+    /// the misty daylight (`Pools::mist`). Left out, none.
+    #[serde(default)]
+    pools_mist: f32,
     #[serde(default)]
     probe: Vec<ProbeEntry>,
 }
@@ -358,6 +377,37 @@ struct FileKeys {
     occlusion: f32,
     water_fresnel: f32,
     exposure: f32,
+    pools: Pools,
+}
+
+/// How the rain's puddles mirror, from a probe file's `pools_*` keys. A
+/// puddle is a floor's water that the main pass tags as one (`odyssey.wesl`'s
+/// `PUDDLE_TAG`), in an area with a rain map, which also says how open the
+/// puddle is to the sky straight above it. Each key is off by default, so a
+/// puddle mirrors what its reflected ray meets, as any surface does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pools {
+    /// From 0 to 1: how far a puddle open to the sky has its reflected ray
+    /// turned up toward straight above, so it mirrors the sky over it rather
+    /// than a bank or cliff in front of it. A puddle under a roof keeps its
+    /// ray.
+    pub mirror_above: f32,
+    /// How many times brighter a puddle under a roof mirrors what its ray
+    /// meets, such as the lit mouth of a cave and the walls near it.
+    pub gain: f32,
+    /// How much of the bake's sky (`Surroundings::sky`) a puddle under a
+    /// roof adds to what it mirrors, as a sheen of the daylight in the mist.
+    pub mist: f32,
+}
+
+impl Default for Pools {
+    fn default() -> Self {
+        Pools {
+            mirror_above: 0.0,
+            gain: 1.0,
+            mist: 0.0,
+        }
+    }
 }
 
 /// The probes of the probe file `file`, with their pictures from the same
@@ -417,7 +467,15 @@ fn read_probes(
         occlusion: parsed.occlusion.clamp(0.0, 1.0),
         water_fresnel: parsed.water_fresnel.clamp(0.0, 1.0),
         exposure: parsed.exposure.unwrap_or(1.0).clamp(0.0, 16.0),
+        pools: Pools {
+            mirror_above: parsed.pools_mirror_above.clamp(0.0, 1.0),
+            gain: parsed.pools_gain.unwrap_or(1.0).clamp(0.0, 8.0),
+            mist: parsed.pools_mist.clamp(0.0, 4.0),
+        },
     };
+    if keys.pools != Pools::default() {
+        info!("surroundings {place}: puddles mirror as {:?}", keys.pools);
+    }
     if keys.lit_hits > 0.0 {
         info!(
             "surroundings {place}: traced reflections show the hits' colour and baked light at {}",
@@ -634,6 +692,7 @@ fn decode(
         occlusion: 0.0,
         water_fresnel: 0.0,
         probe_exposure: 1.0,
+        pools: Pools::default(),
         sky: sky_of(look),
     })
 }
