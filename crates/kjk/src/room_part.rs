@@ -10,10 +10,11 @@
 //! (`replaces`). Its meshes are in the room's model space, as `kjk
 //! export-room` writes it, with their texture as their material and their
 //! own lightmap layout (UV2). The part hides every mesh of that node and
-//! adds the file's meshes, each with the node's first mesh as its template.
-//! The added meshes of a room share one new lightmap, `<room>_tr`, which
-//! only a bake lights (`kjk detail-bake`). Each file gets its own rectangle
-//! of it, all at one texel size.
+//! adds the file's meshes, each with the node's first mesh as its template
+//! and its own extras kept. The added meshes of a room's part share one new
+//! lightmap, which only a bake lights (`kjk detail-bake`): `<room>_tr` for
+//! the part `trunks`, and `<room>_<part>` for any other. Each mesh gets its
+//! own rectangle of it, all at one texel size.
 //!
 //! `--hide <room>:<node>` hides every mesh of that node and adds nothing in
 //! its place. Each part goes with `<part>.part.json` beside it, which lists
@@ -73,6 +74,9 @@ fn write_parts(discovery: &Discovery, asked: &Asked) -> Result<(), String> {
     if part.is_empty() || !part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
         return Err("give the part a name of letters, digits, `_` and `-` with --part".into());
     }
+    // The trunks' lightmap is `<room>_tr`, as the plan names it. Any other
+    // part gets a lightmap named after itself, so two parts never share one.
+    let suffix = if part == "trunks" { "tr".to_string() } else { part.clone() };
     let mut by_room: BTreeMap<String, (Vec<String>, Vec<Stand>)> = BTreeMap::new();
     for spec in asked.hide {
         let (room, node) = spec
@@ -111,7 +115,7 @@ fn write_parts(discovery: &Discovery, asked: &Asked) -> Result<(), String> {
     for (room, (hide, stands)) in &by_room {
         let (ir, _) = viewer::room_for_export(&resolver, room)?;
         let ir = ir.ok_or_else(|| format!("{room}: the room's model does not read"))?;
-        let made = part_of_room(&ir, room, hide, stands, asked.gap_m)?;
+        let made = part_of_room(&ir, room, &suffix, hide, stands, asked.gap_m)?;
         let folder = asked.out.join("rooms").join(room);
         let path = folder.join(format!("{part}.glb"));
         refuse_foreign(&path)?;
@@ -170,7 +174,15 @@ pub struct Made {
 /// The part of room `ir` (named `room`) that hides the meshes of the nodes
 /// `hide` and puts `stands` in the place of theirs, with `gap_m` metres
 /// between two files' rectangles of the new lightmap.
-pub fn part_of_room(ir: &ModelIr, room: &str, hide: &[String], stands: &[Stand], gap_m: f32) -> Result<Made, String> {
+pub fn part_of_room(
+    ir: &ModelIr,
+    room: &str,
+    suffix: &str,
+    hide: &[String],
+    stands: &[Stand],
+    gap_m: f32,
+) -> Result<Made, String> {
+    let lightmap = &format!("{room}_{suffix}");
     let node_name = |node: usize| ir.nodes.get(node).map_or("", |node| node.name.as_str());
     let meshes_of = |node: &str| -> Result<Vec<usize>, String> {
         let found: Vec<usize> = (ir.meshes.iter().enumerate())
@@ -188,7 +200,6 @@ pub fn part_of_room(ir: &ModelIr, room: &str, hide: &[String], stands: &[Stand],
         }
         Ok(found)
     };
-    let lightmap = format!("{room}_tr");
     let mut out = Vec::new();
     let mut hidden: Vec<usize> = Vec::new();
     let mut listed = Vec::new();
@@ -213,37 +224,56 @@ pub fn part_of_room(ir: &ModelIr, room: &str, hide: &[String], stands: &[Stand],
         let found = hide_node(node, &mut out)?;
         listed.push(json!({"node": node, "hidden": found, "added": []}));
     }
-    // Each file's rectangle of the lightmap, in metres: its layout's box
-    // times the metres one unit of its layout covers.
-    let mut boxes = Vec::new();
-    for stand in stands {
-        let (low, high, metres) = layout_scale(stand)?;
-        boxes.push((low, high, metres));
+    // Each added mesh's rectangle of the lightmap, in metres: its layout's
+    // box times the metres one unit of its layout covers. Every mesh gets
+    // its own, so two meshes of one file may each use the whole layout.
+    let mut drawn: Vec<(usize, usize, Layout)> = Vec::new();
+    for (s, stand) in stands.iter().enumerate() {
+        for (k, mesh) in stand.meshes.iter().enumerate() {
+            if mesh.indices.is_empty() {
+                continue;
+            }
+            drawn.push((s, k, layout_of(stand, mesh)?));
+        }
     }
-    let sizes: Vec<[f32; 2]> = (boxes.iter())
-        .map(|(low, high, metres)| [(high[0] - low[0]) * metres, (high[1] - low[1]) * metres])
+    let sizes: Vec<[f32; 2]> = (drawn.iter())
+        .map(|(_, _, l)| [(l.high[0] - l.low[0]) * l.metres, (l.high[1] - l.low[1]) * l.metres])
         .collect();
     let (corners, side) = shelf_pack(&sizes, gap_m);
     let mut added = 0;
     let mut triangles = 0;
-    for ((stand, (low, _, metres)), corner) in stands.iter().zip(&boxes).zip(&corners) {
+    for (s, stand) in stands.iter().enumerate() {
         let found = hide_node(&stand.replaces, &mut out)?;
         let template = found[0];
         let mut names = Vec::new();
-        for (k, mesh) in stand.meshes.iter().enumerate() {
+        for ((_, k, l), corner) in drawn.iter().zip(&corners).filter(|((of, _, _), _)| *of == s) {
+            let mesh = &stand.meshes[*k];
             let texture = mesh.material.split_once('|').map_or(mesh.material.as_str(), |(texture, _)| texture);
             if texture.is_empty() {
                 return Err(format!("{}: mesh {} names no texture", stand.file, mesh.name));
             }
             let uv2 = (mesh.uv2.iter())
-                .map(|t| [((t[0] - low[0]) * metres + corner[0]) / side, ((t[1] - low[1]) * metres + corner[1]) / side])
+                .map(|t| {
+                    [
+                        ((t[0] - l.low[0]) * l.metres + corner[0]) / side,
+                        ((t[1] - l.low[1]) * l.metres + corner[1]) / side,
+                    ]
+                })
                 .collect();
-            let name = format!("kjk:{template:03}:{}_tr{k}", stand.replaces);
-            names.push(name.clone());
+            let name = format!("kjk:{template:03}:{}_{suffix}{k}", stand.replaces);
+            names.push(json!({"mesh": name, "metres_per_unit": l.metres}));
+            // The mesh's own extras are kept, for the systems that read the
+            // facts a generator wrote on it.
+            let mut extras = if mesh.extras.is_object() { mesh.extras.clone() } else { json!({}) };
+            extras["kjk_add"] = json!(true);
+            extras["template"] = json!(template);
+            if let Some(extras) = extras.as_object_mut() {
+                extras.remove("kjk_index");
+            }
             out.push(GlbMesh {
                 name,
-                material: model_glb::material_name(Some(texture), Some(&lightmap)),
-                extras: json!({"kjk_add": true, "template": template}),
+                material: model_glb::material_name(Some(texture), Some(lightmap)),
+                extras,
                 positions: mesh.positions.clone(),
                 normals: mesh.normals.clone(),
                 uv1: mesh.uv1.clone(),
@@ -258,46 +288,52 @@ pub fn part_of_room(ir: &ModelIr, room: &str, hide: &[String], stands: &[Stand],
             "from": stand.file,
             "hidden": found,
             "added": names,
-            "metres_per_unit": metres,
         }));
     }
     let report = json!({
         "room": room,
-        "lightmap": (!stands.is_empty()).then_some(&lightmap),
-        "side_m": (!stands.is_empty()).then_some(side),
+        "lightmap": (!drawn.is_empty()).then_some(lightmap),
+        "side_m": (!drawn.is_empty()).then_some(side),
         "nodes": listed,
     });
     Ok(Made { meshes: out, report, hidden: hidden.len(), added, triangles })
 }
 
-/// The box of a file's lightmap layout, and how many metres one unit of it
-/// covers, from its triangles' areas in the room and in the layout.
-fn layout_scale(stand: &Stand) -> Result<([f32; 2], [f32; 2], f32), String> {
+/// A mesh's lightmap layout: its box, and how many metres one unit of it
+/// covers.
+struct Layout {
+    low: [f32; 2],
+    high: [f32; 2],
+    metres: f32,
+}
+
+/// The lightmap layout of `mesh` of the file `stand`, from its triangles'
+/// areas in the room and in the layout.
+fn layout_of(stand: &Stand, mesh: &GlbMesh) -> Result<Layout, String> {
+    let n = mesh.positions.len();
+    if mesh.uv2.len() != n {
+        return Err(format!("{}: mesh {} has no lightmap layout (UV2)", stand.file, mesh.name));
+    }
+    if !mesh.indices.len().is_multiple_of(3) || mesh.indices.iter().any(|&i| i as usize >= n) {
+        return Err(format!("{}: mesh {} has bad indices", stand.file, mesh.name));
+    }
     let (mut world, mut layout) = (0.0f64, 0.0f64);
     let mut low = [f32::MAX; 2];
     let mut high = [f32::MIN; 2];
-    for mesh in &stand.meshes {
-        if mesh.indices.is_empty() {
-            continue;
-        }
-        if mesh.uv2.len() != mesh.positions.len() {
-            return Err(format!("{}: mesh {} has no lightmap layout (UV2)", stand.file, mesh.name));
-        }
-        for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
-            let [pa, pb, pc] = [a, b, c].map(|i| bevy::math::Vec3::from_array(mesh.positions[i as usize]));
-            let [ta, tb, tc] = [a, b, c].map(|i| bevy::math::Vec2::from_array(mesh.uv2[i as usize]));
-            world += f64::from((pb - pa).cross(pc - pa).length());
-            layout += f64::from((tb - ta).perp_dot(tc - ta).abs());
-            for t in [ta, tb, tc] {
-                low = [low[0].min(t.x), low[1].min(t.y)];
-                high = [high[0].max(t.x), high[1].max(t.y)];
-            }
+    for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+        let [pa, pb, pc] = [a, b, c].map(|i| bevy::math::Vec3::from_array(mesh.positions[i as usize]));
+        let [ta, tb, tc] = [a, b, c].map(|i| bevy::math::Vec2::from_array(mesh.uv2[i as usize]));
+        world += f64::from((pb - pa).cross(pc - pa).length());
+        layout += f64::from((tb - ta).perp_dot(tc - ta).abs());
+        for t in [ta, tb, tc] {
+            low = [low[0].min(t.x), low[1].min(t.y)];
+            high = [high[0].max(t.x), high[1].max(t.y)];
         }
     }
     if layout <= 0.0 {
-        return Err(format!("{}: no triangle covers any of its lightmap layout", stand.file));
+        return Err(format!("{}: mesh {} covers none of its lightmap layout", stand.file, mesh.name));
     }
-    Ok((low, high, (world / layout).sqrt() as f32))
+    Ok(Layout { low, high, metres: (world / layout).sqrt() as f32 })
 }
 
 /// Refuses to write over a part that this command did not write.
