@@ -55,6 +55,12 @@ const COAT_F0: f32 = 0.04;
 const COAT_LIGHT_ROUGH: f32 = 0.16;
 // How strongly a full coat asks the reflections to reflect (`ssr.wesl`).
 const COAT_SSR: f32 = 0.55;
+// On a rock wall the rain's film follows bumps far smaller than the rock's
+// maps show, so it spreads a light's highlight at least this wide. A film
+// as smooth as the one on a smooth wall made each bump of the wet rock
+// glint, and the rock looked like plastic. The film's reflections of the
+// surroundings keep their own roughness.
+const ROCK_FILM_LIGHT_ROUGH: f32 = 0.55;
 
 // The paint's specular `spec` under its clear coat, from `ggx_spec`'s dot
 // products and its Fresnel term `omh5` ((1 - v.h)^5). The coat lets through
@@ -63,7 +69,10 @@ fn coat_spec(spec: vec3<f32>, ndotv: f32, ndotl: f32, ndoth: f32, omh5: f32) -> 
     let omv = 1.0 - ndotv;
     let omv2 = omv * omv;
     let coat_f = COAT_F0 + (1.0 - COAT_F0) * (omv2 * omv2 * omv);
-    let cr = max(coat.y, COAT_LIGHT_ROUGH);
+    var cr = max(coat.y, COAT_LIGHT_ROUGH);
+@if(ROCK_WALL) {
+    cr = max(cr, ROCK_FILM_LIGHT_ROUGH);
+}
     let ca = cr * cr;
     let ca2 = max(ca * ca, 1e-4);
     let cdenom = ndoth * ndoth * (ca2 - 1.0) + 1.0;

@@ -1919,7 +1919,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let aimed = clamp((dir_str - 2.0 / 3.0) * 3.0, 0.0, 1.0);
                 dir_share = mix(dir_share, aimed * 0.35, weather.light.x);
 }
-                let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_share * unshadowed * fitted_kept);
+                var dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_share * unshadowed * fitted_kept);
+@if(ROCK_WALL) {
+                // The baked light is the sky the rock mirrors, so a crack
+                // or a bump that hides the sky hides its highlight too.
+                dir_baked = dir_baked * surface_open.z;
+}
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
             }
         }
