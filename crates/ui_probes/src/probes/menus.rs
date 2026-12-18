@@ -5447,7 +5447,7 @@ pub(super) fn interface_options() -> Vec<Check> {
 /// crosshair shows with the weapons away, a melee weapon, a
 /// blaster, a blaster aimed down its sights, a Force power and a grenade, and
 /// whether first person shows the crosshair whatever is in hand.
-/// With nothing set, the non-enemies reticle, both rows of the games' look, the two blaster rows and the grenade's are ticked and the others not (`draw::RETICLES`), and the
+/// With nothing set, Interaction Stepping, the non-enemies reticle, both rows of the games' look, the two blaster rows and the grenade's are ticked and the others not (`draw::RETICLES`), and the
 /// game reads them so (`draw::reticle_on`). Activating each row turns its
 /// setting the other way, and Default puts the page back.
 pub(super) fn reticle_options() -> Vec<Check> {
@@ -5469,7 +5469,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.checked))
         .collect();
     let rows = [
-        (crate::strings::INTERACTION_STEPPING, false),
+        (crate::strings::INTERACTION_STEPPING, true),
         (crate::strings::INTERACT_RETICLE, true),
         (crate::strings::INTERACT_RETICLE_STYLE, false),
         (crate::strings::ENEMY_RETICLE, false),
@@ -5522,7 +5522,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         activated.extend(settings_of(&raised));
     }
     let wanted = [
-        (INTERACTION_STEPPING, "true"),
+        (INTERACTION_STEPPING, "false"),
         (INTERACT_RETICLE, "false"),
         (INTERACT_RETICLE_STYLE, "glow"),
         (ENEMY_RETICLE, "true"),
@@ -5586,8 +5586,8 @@ pub(super) fn reticle_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the reticle on non-enemies is on, and stepping and the reticle on enemies are off, while unset: {interaction:?}"),
-                interaction == (false, true, false),
+                &format!("stepping and the reticle on non-enemies are on, and the one on enemies off, while unset: {interaction:?}"),
+                interaction == (true, true, false),
             )
         })
         .and_then(|()| {
@@ -5616,8 +5616,9 @@ pub(super) fn reticle_options() -> Vec<Check> {
 /// Camera, and Guns Camera. With nothing set, the melee camera uses the
 /// default camera's settings (its sliders and preset grayed), and the
 /// guns camera uses its own settings (its sliders and preset enabled).
-/// With nothing set, the camera options are v0.25.0's camera: Camera Glide
-/// On, Camera Follow Loose, Camera Sway On and Always Face Forward On.
+/// With nothing set, the camera options are the camera overhaul's (#942)
+/// with Always Face Forward on: Camera Glide Steady, Camera Follow Tight,
+/// Camera Sway Off and Always Face Forward On.
 /// Camera Glide steps through its three choices.
 pub(super) fn camera_options() -> Vec<Check> {
     let mut assets = Fake::new();
@@ -5673,14 +5674,14 @@ pub(super) fn camera_options() -> Vec<Check> {
         &opened("options_camera_default", &mut assets, &vm),
         "BTN_SAME",
     );
-    let v0_25 = [
-        crate::strings::CAMERA_GLIDE_ON,
-        crate::strings::CAMERA_LAG_JA,
-        crate::strings::CAMERA_SWAY_ON,
+    let unset_defaults = [
+        crate::strings::CAMERA_GLIDE_STEADY,
+        crate::strings::CAMERA_LAG_TIGHT,
+        crate::strings::CAMERA_SWAY_OFF,
     ]
     .map(|words| Some(words.to_string()));
-    // Camera Glide steps from On to Steady, to Off and back to On.
-    let glides: Vec<_> = ["true", "steady", "false"]
+    // Camera Glide steps from Steady to On, to Off and back to Steady.
+    let glides: Vec<_> = ["steady", "true", "false"]
         .into_iter()
         .map(|glide| {
             let vm = settings_vm(&[("camera.glide", glide)]);
@@ -5688,7 +5689,7 @@ pub(super) fn camera_options() -> Vec<Check> {
             settings_of(&press(&mut camera, &mut assets, &vm, "BTN_GLIDE"))
         })
         .collect();
-    let stepped = ["steady", "false", "true"]
+    let stepped = ["true", "false", "steady"]
         .map(|next| vec![("camera.glide".to_string(), next.to_string())]);
     vec![check("camera_options", {
         expect(
@@ -5716,18 +5717,18 @@ pub(super) fn camera_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("unset, the camera is v0.25.0's: {unset:?}, {face_forward:?}"),
-                unset == v0_25
+                &format!("unset, the camera is the overhaul's with Always Face Forward on: {unset:?}, {face_forward:?}"),
+                unset == unset_defaults
                     && face_forward.as_deref() == Some(crate::strings::FACE_FORWARD_ON),
             )
         })
         .and_then(|()| {
             expect(
-                &format!("Camera Glide steps On, Steady, Off: {glides:?}"),
+                &format!("Camera Glide steps Steady, On, Off: {glides:?}"),
                 glides == stepped,
             )
         })
-        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default, v0.25.0's camera unset, glide steps".into())
+        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default, the overhaul's camera unset, glide steps".into())
     })]
 }
 

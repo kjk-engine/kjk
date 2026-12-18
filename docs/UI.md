@@ -1082,14 +1082,14 @@ Running and checking:
   interaction reticle, its look and the off-screen arrow follow. Each row after
   them says whether the crosshair shows for what the player's character
   uses (`play_view::Hands`, `ui::draw::RETICLES`):
-  - Interaction Stepping (`display.interaction_stepping`): it starts off,
-    and an unset setting counts as off (`draw::interaction_stepping`). On,
+  - Interaction Stepping (`display.interaction_stepping`): it starts on,
+    and an unset setting counts as on (`draw::interaction_stepping`). On,
     Swap to previous and next interaction and the mouse wheel step past the
     target's interactions to other objects ("Targeting and use", "The
     block"). Off, they only move through the target's own interactions
     and go round again, as in v0.25.0. With no target, they do nothing.
-    A v0.26.0 release candidate saved it on, and its first load drops that
-    value (`camera_tune::retire_overhaul_defaults`, `MOVEMENT.md`).
+    A revision 1 settings file saved it off, and its first load drops that
+    value (`camera_tune::retire_old_defaults`, `MOVEMENT.md`).
   - Interaction reticle on non-enemies (`display.interact_reticle`): the
     reticle round a target that is not hostile ("Targeting and use",
     "The reticle"). It starts on, and an unset setting counts as on

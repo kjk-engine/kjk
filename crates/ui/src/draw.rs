@@ -638,13 +638,14 @@ pub fn interact_reticle(settings: &std::collections::BTreeMap<String, String>) -
 /// `false` turns off stepping from the target to the other objects in
 /// reach with Swap to previous and next interaction and the mouse wheel.
 /// The keys then only move through the target's own interactions, as they
-/// did in v0.25.0. It is off unless the setting says `true`
+/// did in v0.25.0. It is on unless the setting says `false`
 /// (`interaction_stepping`).
 pub const INTERACTION_STEPPING: &str = "display.interaction_stepping";
 
-/// Whether "Interaction Stepping" is on in `settings` (`kjk_option`).
+/// Whether "Interaction Stepping" is on in `settings`: on unless its
+/// setting says `false`.
 pub fn interaction_stepping(settings: &std::collections::BTreeMap<String, String>) -> bool {
-    kjk_option(settings, INTERACTION_STEPPING)
+    settings.get(INTERACTION_STEPPING).map(String::as_str) != Some("false")
 }
 
 /// The setting of kjk's Reticle option "Non-enemy reticle style": `vanilla`
@@ -668,9 +669,9 @@ pub fn interact_dot(settings: &std::collections::BTreeMap<String, String>) -> bo
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is
 /// off unless its setting says `true`, so that an unset setting behaves as
 /// KOTOR 2 does. kjk's settings file starts with all of them on but
-/// `ENEMY_RETICLE` and `INTERACTION_STEPPING` (`settings::DEFAULTS` in the
-/// game), as it suits its real-time play. `INTERACT_RETICLE` is read the
-/// other way (`interact_reticle`).
+/// `ENEMY_RETICLE` (`settings::DEFAULTS` in the game), as it suits its
+/// real-time play. `INTERACT_RETICLE` and `INTERACTION_STEPPING` are read
+/// the other way (`interact_reticle`, `interaction_stepping`).
 pub fn kjk_option(settings: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
     settings.get(key).map(String::as_str) == Some("true")
 }

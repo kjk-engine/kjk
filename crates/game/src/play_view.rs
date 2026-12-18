@@ -1623,9 +1623,8 @@ fn follow_camera(
     // neither lags nor sways back after it stops. Camera Follow only sets
     // how closely the pivot keeps up with the character as it moves (the
     // place's damp: JA 30%, Tight 65% each 50 ms, Off at once).
-    // With Camera Sway on (the default), the place chases the view's as
-    // v0.25.0's camera did (below): it trails a turn and swings round after
-    // it stops.
+    // With Camera Sway on, the place chases the view's as v0.25.0's camera
+    // did (below): it trails a turn and swings round after it stops.
     if !quirks && !sway {
         let keep = (1.0 - place_damp).powf(frame_ms / DAMP_INTERVAL_MS);
         let pivot = chase(aim, camera.target, keep);
@@ -3776,12 +3775,12 @@ pub fn shoulder_probes() -> sim::probe::Checks {
 
 /// A trace that grazes the level on every other frame (the camera pulled
 /// 15 units in, then free) at 60 frames a second. Eased (Camera Sway off,
-/// or locked on), the shown camera is pulled in at once and stays in, never
+/// the default, or locked on), the shown camera is pulled in at once and stays in, never
 /// more than a third of the 15 units out of the pulled place, instead of
 /// jumping 15 units out and back each frame (`kept_out`). Once the level
 /// lets go for good it is back out within 0.25 seconds. Not eased (Camera
-/// Sway on, the default), it goes the whole 15 units back out on each free
-/// frame, as v0.25.0's camera did.
+/// Sway on), it goes the whole 15 units back out on each free frame, as
+/// v0.25.0's camera did.
 #[cfg(feature = "probes")]
 fn grazing_kept_out() -> Result<String, String> {
     let (eased_out, back_ms) = grazed(true);
@@ -3833,10 +3832,10 @@ const SHOULDER_STRIDE: f32 = 2.0;
 const SHOULDER_JUMP_MOST: f32 = 1.0;
 
 /// How the shoulder probes' camera follows (`follow_camera`): without the
-/// quirks, with Camera Sway on and no easing out of the level, as the
+/// quirks, with Camera Sway off and so easing out of the level, as the
 /// default options set it.
 #[cfg(feature = "probes")]
-const PROBED_FOLLOW: (bool, bool, bool) = (false, true, false);
+const PROBED_FOLLOW: (bool, bool, bool) = (false, false, true);
 
 /// The framing of the "shoulder" preset, which the reporter of
 /// https://github.com/kjk-engine/kjk/issues/868 used.
@@ -4056,9 +4055,9 @@ fn sway_lag(sway: bool) -> Result<(f32, f32), String> {
     Ok((moved, last))
 }
 
-/// Camera Sway off: once a sharp turn of the view stops, the camera stops
-/// with it (it moves under 0.01 units in the second after). On (the
-/// default): it goes on moving after the turn (more than 1 unit over that
+/// Camera Sway off (the default): once a sharp turn of the view stops, the
+/// camera stops with it (it moves under 0.01 units in the second after).
+/// On: it goes on moving after the turn (more than 1 unit over that
 /// second), as v0.25.0's camera did, and settles (under 0.01 units in the
 /// second's last frame).
 #[cfg(feature = "probes")]
