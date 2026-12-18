@@ -42,7 +42,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_shading_normal, ground_shadow, ground_surface
+    GroundPixel, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -952,10 +952,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
                     let ws = wet_surface(in.world_position.xyz, base.rgb, geom_normal, shade_normal, pbr, paint_share, cam_d_rain, normal_px, wet);
                     let dry = 1.0 - puddle_mask;
+                    // A stamp's piece, a pebble or a leaf, stands out of the
+                    // ground's film: wet and dark, but it keeps its own
+                    // shape, under a thinner film.
+                    var stand = 0.0;
+@if(GROUND_LAYERS) {
+                    stand = ground_stamp_out;
+}
                     base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), ws.colour, dry), base.a);
                     pbr.roughness = mix(ws.roughness, pbr.roughness, puddle_mask);
-                    shade_normal = normalize(mix(ws.normal, shade_normal, puddle_mask));
-                    let film = ws.film * dry;
+                    shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
+                    let film = ws.film * dry * (1.0 - 0.6 * stand);
                     wet_film = vec3<f32>(film, ws.film_rough, coat.x);
                     // Paint already has its clear coat: the water on it
                     // keeps that coat rather than adding a second mirror.
