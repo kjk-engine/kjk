@@ -3874,8 +3874,20 @@ fn area_ground(
         &gates,
         plants,
     )?;
+    // The roots the floor shape bake placed (`floor_pieces`), when the area
+    // has their rules and the bake wrote them.
+    let roots = area_data
+        .ground_pieces_text()
+        .and(area_data.floor_bake_file())
+        .map(crate::floor_pieces::placed_file)
+        .filter(|file| file.is_file())
+        .and_then(|file| {
+            crate::floor_pieces::Placed::read(&file)
+                .map_err(|why| bevy::log::warn!("floor pieces: {why}"))
+                .ok()
+        });
     let stamps = area_data.ground_stamps().and_then(|stamps| {
-        crate::ground_stamps::StampSet::place(&stamps, &measures)
+        crate::ground_stamps::StampSet::place(&stamps, &measures, roots.as_ref())
             .map_err(|why| bevy::log::warn!("ground stamps: {why}"))
             .ok()
     });

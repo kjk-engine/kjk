@@ -54,6 +54,22 @@
 //! sink = 0.25
 //! seed = 12
 //!
+//! # Bark along the roots the floor shape bake placed (`floor_pieces`):
+//! # pieces laid end to end on each root's ridge, as wide as the ridge,
+//! # sinking deeper toward the root's end, where it dives into the mud.
+//! [[along]]
+//! name = "bark"
+//! tags = ["bark"]
+//! # The root rules it paints; all of them when left out.
+//! roots = ["wall-roots"]
+//! # How wide the root its pictures show is, at the pictures' own size.
+//! width_m = 0.06
+//! # From one piece to the next, as a share of a piece's length.
+//! every = 0.45
+//! # How deep the pieces sit at the root's start and at its end.
+//! sink = [0.6, 1.0]
+//! seed = 7
+//!
 //! [[trail]]
 //! name = "boots"
 //! tags = ["boot"]
@@ -127,6 +143,32 @@ struct FileToml {
     trail: Vec<TrailToml>,
     #[serde(default)]
     sow: Vec<ScatterToml>,
+    #[serde(default)]
+    along: Vec<AlongToml>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlongToml {
+    name: String,
+    tags: Vec<String>,
+    #[serde(default)]
+    roots: Vec<String>,
+    width_m: f32,
+    #[serde(default = "default_every")]
+    every: f32,
+    #[serde(default = "default_along_sink")]
+    sink: [f32; 2],
+    #[serde(default)]
+    seed: u32,
+}
+
+fn default_every() -> f32 {
+    0.45
+}
+
+fn default_along_sink() -> [f32; 2] {
+    [0.6, 1.0]
 }
 
 fn default_index() -> f32 {
@@ -232,6 +274,18 @@ pub struct Trail {
     pub seed: u32,
 }
 
+/// An along rule: bark laid along the roots the floor shape bake placed.
+#[derive(Clone, Debug)]
+pub struct Along {
+    pub name: String,
+    pub pictures: Vec<usize>,
+    pub roots: Vec<String>,
+    pub width_m: f32,
+    pub every: f32,
+    pub sink: [f32; 2],
+    pub seed: u32,
+}
+
 /// An area's stamps file, with its pictures' list.
 #[derive(Clone, Debug)]
 pub struct Stamps {
@@ -248,6 +302,7 @@ pub struct Stamps {
     pub trails: Vec<Trail>,
     /// The sown rules (`StampSet::buffer`), at most `MOST_SOWN`.
     pub sow: Vec<Scatter>,
+    pub along: Vec<Along>,
 }
 
 /// The most sown rules a stamps file may have: their densities share one
@@ -341,8 +396,25 @@ impl Stamps {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let along = (parsed.along.iter())
+            .map(|a| {
+                if !(0.005..=0.5).contains(&a.width_m) {
+                    return Err(format!("`{}`: `width_m` is from 0.005 to 0.5", a.name));
+                }
+                Ok(Along {
+                    pictures: pick(&a.name, &a.tags)?,
+                    roots: a.roots.clone(),
+                    width_m: a.width_m,
+                    every: a.every.clamp(0.1, 2.0),
+                    sink: a.sink,
+                    seed: a.seed,
+                    name: a.name.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         Ok(Stamps {
             file: file.to_path_buf(),
+            along,
             index_m: parsed.index_m,
             rest_m: parsed.rest_m.clamp(-0.05, 0.05),
             vars,
@@ -554,9 +626,14 @@ impl Random {
 }
 
 impl StampSet {
-    /// Places every stamp of `stamps` over the cells `measures`, and reads
-    /// the pictures.
-    pub fn place(stamps: &Stamps, measures: &CellMeasures) -> Result<StampSet, String> {
+    /// Places every stamp of `stamps` over the cells `measures`, with bark
+    /// along the roots `roots` the floor shape bake placed, and reads the
+    /// pictures.
+    pub fn place(
+        stamps: &Stamps,
+        measures: &CellMeasures,
+        roots: Option<&crate::floor_pieces::Placed>,
+    ) -> Result<StampSet, String> {
         let clock = std::time::Instant::now();
         let (colour, data) = stamps.atlas()?;
         // The spread of each measure over the walkable cells, so a rule can
@@ -613,6 +690,19 @@ impl StampSet {
             let before = out.len();
             walk_trails(stamps, rule, k, measures, &mut out);
             counts.push(format!("{} {}", rule.name, out.len() - before));
+        }
+        for (k, rule) in stamps.along.iter().enumerate() {
+            let before = out.len();
+            for root in roots.iter().flat_map(|r| &r.root) {
+                if !rule.roots.is_empty() && !rule.roots.contains(&root.rule) {
+                    continue;
+                }
+                lay_along(stamps, rule, k, root, &mut out);
+            }
+            counts.push(format!("{} {}", rule.name, out.len() - before));
+            if out.len() > MOST_STAMPS {
+                return Err(format!("more than {MOST_STAMPS} stamps"));
+            }
         }
         // The sown rules: their chance in each cell of the mask.
         let sown: Vec<Sown> = (stamps.sow.iter())
@@ -954,6 +1044,60 @@ fn walk_trails(stamps: &Stamps, rule: &Trail, k: usize, m: &CellMeasures, out: &
 
 /// Two values as half floats in one word, the first in the low half, as
 /// WGSL's `unpack2x16float` reads them.
+/// Lays `rule`'s bark along `root`: one piece every `every` of a piece's
+/// length, each as wide as the root there and turned along it.
+fn lay_along(stamps: &Stamps, rule: &Along, k: usize, root: &crate::floor_pieces::PlacedRoot, out: &mut Vec<Stamp>) {
+    let points = &root.points;
+    if points.len() < 2 {
+        return;
+    }
+    // Lengths along the line.
+    let mut along = vec![0.0f32];
+    for w in points.windows(2) {
+        let d = Vec2::new(w[1][0] - w[0][0], w[1][1] - w[0][1]).length();
+        along.push(along.last().copied().unwrap_or(0.0) + d);
+    }
+    let total = *along.last().unwrap_or(&0.0);
+    if total <= 0.0 {
+        return;
+    }
+    let first = points[0];
+    let mut random = Random::new(
+        (first[0] * 1000.0) as i64 as u64,
+        (first[1] * 1000.0) as i64 as u64,
+        (rule.seed as u64) << 8 | 0x40 | k as u64,
+    );
+    let mut s = 0.0f32;
+    let mut i = 0usize;
+    while s <= total {
+        while i + 2 < along.len() && along[i + 1] < s {
+            i += 1;
+        }
+        let span = (along[i + 1] - along[i]).max(1.0e-6);
+        let f = ((s - along[i]) / span).clamp(0.0, 1.0);
+        let (a, b) = (points[i], points[i + 1]);
+        let at = Vec2::new(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f);
+        let half = a[3] + (b[3] - a[3]) * f;
+        let t = s / total;
+        let picture = rule.pictures[(random.next() % rule.pictures.len() as u64) as usize];
+        let p = &stamps.pictures[picture];
+        let scale = (2.0 * half / rule.width_m).max(0.05);
+        let length = p.size_m * scale;
+        let dir = Vec2::new(b[0] - a[0], b[1] - a[1]);
+        let sink = rule.sink[0] + (rule.sink[1] - rule.sink[0]) * t * t;
+        out.push(Stamp {
+            centre: at,
+            half: 0.5 * length,
+            turn: dir.y.atan2(dir.x),
+            mirrored: random.next() & 1 == 1,
+            picture,
+            height_m: p.height_m * scale,
+            sink_or_age: sink,
+        });
+        s += (length * rule.every).max(0.005);
+    }
+}
+
 fn half_pair(a: f32, b: f32) -> u32 {
     f32_to_f16(a) as u32 | (f32_to_f16(b) as u32) << 16
 }
