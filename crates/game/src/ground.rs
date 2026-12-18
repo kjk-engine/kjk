@@ -342,7 +342,8 @@ pub struct Ground {
     pub hex_contrast: f32,
     /// The metres of the patches over which the colour and the roughness
     /// wander, and how far the roughness wanders (by default 0.4 times
-    /// `variation`).
+    /// `variation`). A negative `variation_rough` makes the darker patches
+    /// the slicker ones, as on a trodden, wet track.
     pub variation_m: f32,
     pub variation_rough: f32,
 }
@@ -434,7 +435,7 @@ impl Ground {
             variation_rough: parsed
                 .variation_rough
                 .unwrap_or(0.4 * parsed.variation.clamp(0.0, 0.5))
-                .clamp(0.0, 0.3),
+                .clamp(-0.3, 0.3),
         })
     }
 
