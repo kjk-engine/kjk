@@ -57,5 +57,12 @@ released under CC0 1.0 (public domain). It was made from "Camera Shutter
 Sound" (https://archive.org/details/CameraShutterSound), also CC0. kjk
 converted it from Ogg Vorbis to FLAC and changed nothing else.
 
+Procedural skin micro-relief
+----------------------------
+crates/game/src/skin_micro.rs adapts the procedural Voronoi sulci-cutis and
+pore micro-relief synthesis algorithm from humanoit
+(https://github.com/azakhary/humanoit, scripts/skin/micro.mjs), licensed under
+the MIT License.
+
 Binary releases include THIRD-PARTY-LICENSES.html for the Rust crates they
 are built from.

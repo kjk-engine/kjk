@@ -522,6 +522,10 @@ impl Plugin for OdysseyMaterialPlugin {
             kjk_game::water_spectrum::load_or_build_ocean_spectrum_image(),
         );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &kjk_game::skin_micro::SKIN_MICRO,
+            kjk_game::skin_micro::load_or_build_skin_micro_image(),
+        );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &kjk_game::water_sdf::WATER_FOAM,
             kjk_game::water_sdf::load_or_build_cellular_foam_image(),
         );
@@ -900,6 +904,8 @@ pub struct MapsBound {
     height: Option<Handle<Image>>,
     #[texture(35)]
     height_aux: Option<Handle<Image>>,
+    #[texture(42)]
+    skin_detail: Handle<Image>,
 }
 
 /// What a material of an area whose look file sets its fog or its rain
@@ -977,7 +983,7 @@ fn extended(
 }
 
 /// `MapsBound`'s bindings, read by the fragment stage alone.
-fn maps_entries() -> [BindGroupLayoutEntry; 4] {
+fn maps_entries() -> [BindGroupLayoutEntry; 5] {
     let texture = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
@@ -1002,6 +1008,7 @@ fn maps_entries() -> [BindGroupLayoutEntry; 4] {
         texture(33),
         texture(34),
         texture(35),
+        texture(42),
     ]
 }
 
@@ -1166,6 +1173,7 @@ impl OdysseyMaterial {
             emissive: maps.emissive.clone(),
             height: maps.height.clone(),
             height_aux: maps.height_aux.clone(),
+            skin_detail: kjk_game::skin_micro::SKIN_MICRO,
         })
     }
 

@@ -13,6 +13,30 @@ pub struct Settings {
     pub speech: bool,
 }
 
+/// Optional explicit LOD model stems from `[lod]` in `models/<base>.toml`,
+/// used when `<base>` is longer than 11 characters (so `<base>_lod1` would
+/// exceed Odyssey's 16-character ResRef limit) or when a mod chooses custom
+/// LOD names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LodNames {
+    pub lod1: Option<String>,
+    pub lod2: Option<String>,
+}
+
+/// Strips a `_lod1` or `_lod2` suffix from a model stem (case-insensitively),
+/// returning the lowercase base stem.
+pub fn base_model_name(model: &str) -> String {
+    let lower = model.to_ascii_lowercase();
+    for suffix in ["_lod1", "_lod2"] {
+        if let Some(stem) = lower.strip_suffix(suffix)
+            && !stem.is_empty()
+        {
+            return stem.to_string();
+        }
+    }
+    lower
+}
+
 #[derive(Clone, Copy)]
 pub struct LidGain {
     gain: f32,
@@ -38,14 +62,78 @@ pub fn parse(text: &str) -> Option<Settings> {
     Some(Settings { eyelids, speech })
 }
 
+pub fn parse_lod(text: &str) -> LodNames {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return LodNames::default();
+    };
+    let Some(table) = doc.get("lod").and_then(|item| item.as_table()) else {
+        return LodNames::default();
+    };
+    let read_name = |key: &str| {
+        table
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s.len() <= 16)
+    };
+    LodNames {
+        lod1: read_name("lod1"),
+        lod2: read_name("lod2"),
+    }
+}
+
+fn owned_by_mod(resolver: &Resolver, model: &str, owner: &str) -> bool {
+    let Some(found) = resolver.find(model, ResType::MDL) else {
+        return false;
+    };
+    found.layer.name == format!("mod/{owner}/override")
+        || found.layer.name == format!("mod/{owner}")
+}
+
 pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
     let name = model.to_ascii_lowercase();
-    let (owner, bytes) = resolver.mod_file(&format!("models/{name}.toml"))?;
-    let layer = &resolver.find(&name, ResType::MDL)?.layer.name;
-    if layer != &format!("mod/{owner}/override") && layer != &format!("mod/{owner}") {
+    let base = base_model_name(&name);
+    let (owner, bytes) = resolver
+        .mod_file(&format!("models/{name}.toml"))
+        .or_else(|| {
+            (base != name)
+                .then(|| resolver.mod_file(&format!("models/{base}.toml")))
+                .flatten()
+        })?;
+    if !owned_by_mod(resolver, &name, &owner)
+        && !(base != name && owned_by_mod(resolver, &base, &owner))
+    {
         return None;
     }
     parse(std::str::from_utf8(&bytes.ok()?).ok()?)
+}
+
+pub fn load_lod_names(resolver: &Resolver, model: &str) -> LodNames {
+    let base = base_model_name(model);
+    let Some((owner, bytes)) = resolver.mod_file(&format!("models/{base}.toml")) else {
+        return LodNames::default();
+    };
+    let Ok(bytes) = bytes else {
+        return LodNames::default();
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return LodNames::default();
+    };
+    let mut names = parse_lod(text);
+    let base_owned = owned_by_mod(resolver, &base, &owner);
+    if let Some(ref lod1) = names.lod1
+        && !base_owned
+        && !owned_by_mod(resolver, lod1, &owner)
+    {
+        names.lod1 = None;
+    }
+    if let Some(ref lod2) = names.lod2
+        && !base_owned
+        && !owned_by_mod(resolver, lod2, &owner)
+    {
+        names.lod2 = None;
+    }
+    names
 }
 
 impl LidGain {

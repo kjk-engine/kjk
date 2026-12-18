@@ -72,6 +72,15 @@ pub enum MdlCommand {
         /// Skip compiling `[[textures]]` entries declared in the sidecar.
         #[arg(long)]
         no_textures: bool,
+        /// Generate sibling `<name>_lod1` and `<name>_lod2` LOD models validated against LOD0.
+        #[arg(long)]
+        lods: bool,
+        /// Optional LOD1 target triangle ratio (`0.05..=1.0`; default 0.45 heads, 0.50 bodies).
+        #[arg(long)]
+        lod1_ratio: Option<f32>,
+        /// Optional LOD2 target triangle ratio (`0.05..=1.0`; default 0.22 heads, 0.25 bodies).
+        #[arg(long)]
+        lod2_ratio: Option<f32>,
         /// Print structured JSON summary.
         #[arg(long)]
         json: bool,
@@ -177,6 +186,9 @@ pub fn run(cmd: MdlCommand) -> ExitCode {
             allow_dangly_fallback,
             skip_check,
             no_textures,
+            lods,
+            lod1_ratio,
+            lod2_ratio,
             json,
         } => run_pack(
             input,
@@ -192,6 +204,9 @@ pub fn run(cmd: MdlCommand) -> ExitCode {
             allow_dangly_fallback,
             skip_check,
             no_textures,
+            lods,
+            lod1_ratio,
+            lod2_ratio,
             json,
         ),
         MdlCommand::Check {
@@ -305,6 +320,9 @@ fn run_pack(
     allow_dangly_fallback: bool,
     skip_check: bool,
     no_textures: bool,
+    lods: bool,
+    lod1_ratio: Option<f32>,
+    lod2_ratio: Option<f32>,
     as_json: bool,
 ) -> ExitCode {
     let parsed_game = match game.as_deref().map(parse_game).transpose() {
@@ -326,6 +344,10 @@ fn run_pack(
         allow_dangly_fallback,
         skip_check,
         compile_textures: !no_textures,
+        generate_lods: lods,
+        lod1_ratio,
+        lod2_ratio,
+        simplify: None,
     };
     match pack_file(&input, &sidecar_path, &out, &opts) {
         Ok(res) => {
@@ -337,6 +359,8 @@ fn run_pack(
                         "mdl": res.mdl_path,
                         "mdx": res.mdx_path,
                         "textures": res.textures_written,
+                        "lods": res.lods_written,
+                        "model_toml": res.model_toml_written,
                         "elapsed_ms": res.elapsed_ms,
                         "skin_splits": res.skin_splits,
                         "dangly_fallback_vertices": res.dangly_fallback_vertices,
@@ -345,7 +369,7 @@ fn run_pack(
                 );
             } else {
                 outln!(
-                    "packed {} -> {} + {} in {:.1} ms (skin splits: {}, dangly fallback verts: {}, textures: {})",
+                    "packed {} -> {} + {} in {:.1} ms (skin splits: {}, dangly fallback verts: {}, textures: {}, lods: {})",
                     input.display(),
                     res.mdl_path.display(),
                     res.mdx_path.display(),
@@ -353,7 +377,20 @@ fn run_pack(
                     res.skin_splits,
                     res.dangly_fallback_vertices,
                     res.textures_written.len(),
+                    res.lods_written.len(),
                 );
+                for lod in &res.lods_written {
+                    outln!(
+                        "  LOD{}: {} ({} verts, {} tris)",
+                        lod.level,
+                        lod.mdl_path.display(),
+                        lod.vertices,
+                        lod.triangles,
+                    );
+                }
+                if let Some(toml) = &res.model_toml_written {
+                    outln!("  LOD map: {}", toml.display());
+                }
                 if let Some(report) = &res.check_report {
                     for warn in &report.warnings {
                         match &warn.node {

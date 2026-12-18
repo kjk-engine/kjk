@@ -416,6 +416,7 @@ struct MapParams {
     height_light: vec4<f32>,
     paint: vec4<f32>,
     height_bounds: vec4<f32>,
+    skin: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(32) var<uniform> maps: MapParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(33) var emissive_texture: texture_2d<f32>;
@@ -426,6 +427,9 @@ struct MapParams {
 // R the occlusion of the whole reach, G the near occlusion, B the 3x3
 // dilated highest height of each mip, A the 3x3 dilated lowest.
 @group(constants::MATERIAL_BIND_GROUP) @binding(35) var height_aux_texture: texture_2d<f32>;
+// Startup-generated tileable skin micro-relief + LEADR variance mip pyramid (`skin_micro::SKIN_MICRO`).
+// Sampled with repeating linear-mipmap `water_spectrum_sampler` via `textureSampleGrad`.
+@group(constants::MATERIAL_BIND_GROUP) @binding(42) var skin_detail_texture: texture_2d<f32>;
 }
 // The area's weather (`material::WeatherBound`), bound only for a material
 // of an area whose look file sets its fog or its rain.

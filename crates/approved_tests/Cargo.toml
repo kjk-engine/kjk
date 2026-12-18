@@ -158,6 +158,11 @@ required-features = ["rig"]
 name = "character_hot_reload"
 required-features = ["rig"]
 
+# Slice 1 character LODs, whole-mip texture capping, settings presets, and real-time skin shader maps (`--features rig`).
+[[test]]
+name = "character_slice1"
+required-features = ["rig"]
+
 # The save editor's window for importing saves of the original games: only
 # with the editor's API, like `save_edits`.
 [[test]]

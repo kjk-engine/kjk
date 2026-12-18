@@ -66,6 +66,7 @@ rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
 replay_corpus = { path = "crates/replay_corpus" }
 glam = "0.33.2"
+meshopt = "0.7"
 ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
 loose_wear = { path = "crates/loose_wear" }

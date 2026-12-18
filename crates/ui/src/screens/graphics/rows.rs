@@ -107,7 +107,7 @@ pub(super) const DISPLAY: [Row; 6] = [
     )),
 ];
 
-pub(super) const QUALITY: [Row; 14] = [
+pub(super) const QUALITY: [Row; 16] = [
     row(
         "display.preset",
         strings::GRAPHICS_PRESET,
@@ -191,6 +191,18 @@ pub(super) const QUALITY: [Row; 14] = [
         strings::CLOTH,
         strings::CLOTH_HELP,
         Kind::Step(Values::Choice(CLOTH, "medium")),
+    ),
+    row(
+        CHARACTER_DETAIL_KEY,
+        strings::CHARACTER_DETAIL,
+        strings::CHARACTER_DETAIL_HELP,
+        Kind::Step(Values::Choice(CHARACTER_DETAIL, "high")),
+    ),
+    row(
+        TEXTURE_DETAIL_KEY,
+        strings::TEXTURE_DETAIL,
+        strings::TEXTURE_DETAIL_HELP,
+        Kind::Step(Values::Choice(TEXTURE_DETAIL, "high")),
     ),
 ];
 
@@ -412,6 +424,20 @@ pub(super) const CLOTH: &[(&str, &str)] = &[
     ("low", strings::CLOTH_LOW),
     ("medium", strings::CLOTH_MEDIUM),
     ("high", strings::CLOTH_HIGH),
+];
+
+/// Character Detail: character geometry LOD selection.
+pub(super) const CHARACTER_DETAIL: &[(&str, &str)] = &[
+    ("low", strings::CHARACTER_DETAIL_LOW),
+    ("medium", strings::CHARACTER_DETAIL_MEDIUM),
+    ("high", strings::CHARACTER_DETAIL_HIGH),
+];
+
+/// Texture Detail: 3D scene diffuse and companion PBR mip capping.
+pub(super) const TEXTURE_DETAIL: &[(&str, &str)] = &[
+    ("low", strings::TEXTURE_DETAIL_LOW),
+    ("medium", strings::TEXTURE_DETAIL_MEDIUM),
+    ("high", strings::TEXTURE_DETAIL_HIGH),
 ];
 
 pub(super) const TONEMAPS: &[(&str, &str)] = &[

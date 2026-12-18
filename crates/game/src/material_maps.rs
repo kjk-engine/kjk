@@ -47,6 +47,10 @@ pub struct MapParams {
     /// the prepared map is than the height map. w is unused. The shader knows
     /// a prepared map is bound from `HAS_PACKED_HEIGHT`.
     pub height_bounds: Vec4,
+    /// Real-time skin micro-relief & sebum oil dual-lobe specular parameters:
+    /// x: `skin_micro_scale` (`1..=80`), y: `skin_micro_strength` (`0..=1.5`),
+    /// z: `skin_oil_roughness` (`0.12..=0.65`), w: `skin_oil_strength` (`0..=1.5`).
+    pub skin: Vec4,
 }
 
 /// A material's maps (`OdysseyMaterial::maps`).
@@ -102,6 +106,14 @@ pub struct MaterialLook {
     pub skin_sss: f32,
     /// Grazing velvet peach-fuzz rim sheen on skin, from 0 (off) to 1.
     pub skin_sheen: f32,
+    /// UV tiling repeat for the procedural sulci-cutis/pore micro-relief texture (`1..=80`).
+    pub skin_micro_scale: f32,
+    /// Strength of micro-pore normal perturbation and LEADR roughness widening (`0..=1.5`).
+    pub skin_micro_strength: f32,
+    /// Roughness of the secondary sebum oil specular lobe (`0.12..=0.65`).
+    pub skin_oil_roughness: f32,
+    /// Strength of the secondary sebum oil specular lobe (`0..=1.5`).
+    pub skin_oil_strength: f32,
 }
 
 impl Default for MaterialLook {
@@ -122,13 +134,17 @@ impl Default for MaterialLook {
             clear_coat_highlight: 1.0,
             skin_sss: 0.0,
             skin_sheen: 0.0,
+            skin_micro_scale: 22.0,
+            skin_micro_strength: 0.42,
+            skin_oil_roughness: 0.28,
+            skin_oil_strength: 0.45,
         }
     }
 }
 
 /// The keys of `MaterialLook`, as a look file and a companion map's TXI
 /// write them.
-pub const KEYS: [&str; 15] = [
+pub const KEYS: [&str; 19] = [
     "emissive_strength",
     "parallax_depth",
     "parallax_shadow",
@@ -144,6 +160,10 @@ pub const KEYS: [&str; 15] = [
     "clear_coat_highlight",
     "skin_sss",
     "skin_sheen",
+    "skin_micro_scale",
+    "skin_micro_strength",
+    "skin_oil_roughness",
+    "skin_oil_strength",
 ];
 
 /// Numbers that tune how one texture is drawn, as key (one of `KEYS`) and
@@ -221,6 +241,12 @@ impl MaterialLook {
             clear_coat_highlight: get("clear_coat_highlight", base.clear_coat_highlight).max(0.0),
             skin_sss: unit("skin_sss", base.skin_sss),
             skin_sheen: unit("skin_sheen", base.skin_sheen),
+            skin_micro_scale: get("skin_micro_scale", base.skin_micro_scale).clamp(1.0, 80.0),
+            skin_micro_strength: get("skin_micro_strength", base.skin_micro_strength)
+                .clamp(0.0, 1.5),
+            skin_oil_roughness: get("skin_oil_roughness", base.skin_oil_roughness)
+                .clamp(0.12, 0.65),
+            skin_oil_strength: get("skin_oil_strength", base.skin_oil_strength).clamp(0.0, 1.5),
         }
     }
 
@@ -245,6 +271,16 @@ impl MaterialLook {
             self.clear_coat_roughness,
             self.paint_roughen,
             self.clear_coat_highlight,
+        )
+    }
+
+    /// The skin micro-detail and oil lobe values (`MapParams::skin`).
+    pub fn skin(&self) -> Vec4 {
+        Vec4::new(
+            self.skin_micro_scale,
+            self.skin_micro_strength,
+            self.skin_oil_roughness,
+            self.skin_oil_strength,
         )
     }
 }
@@ -427,9 +463,17 @@ impl AreaMaps {
             }
         }
         if coat {
-            params.paint = look.paint();
-            params.glow.z = look.skin_sss;
-            params.glow.w = look.skin_sheen;
+            if look.skin_sss > 0.0 || look.skin_sheen > 0.0 {
+                // Living skin replaces the default `clear_coat = 1.0` car-paint
+                // layer with the dual-lobe sebum oil specular model so skin never
+                // receives waxy varnish or mirror SSR.
+                params.paint = Vec4::ZERO;
+                params.glow.z = look.skin_sss;
+                params.glow.w = look.skin_sheen;
+                params.skin = look.skin();
+            } else {
+                params.paint = look.paint();
+            }
         }
         Some(MaterialMaps {
             params,

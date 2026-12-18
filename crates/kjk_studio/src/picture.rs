@@ -19,7 +19,7 @@ pub(crate) struct Asked {
 #[derive(Default)]
 pub(crate) struct Panels {
     /// The tickets of the pictures of the view alone not yet taken.
-    bare: Vec<u64>,
+    pub(crate) bare: Vec<u64>,
     /// The picture next in the queue, and for how many frames it has been.
     next: Option<u64>,
     next_frames: u8,

@@ -214,6 +214,7 @@ pub mod report_perf;
 mod rulebook_text;
 pub mod screens;
 pub mod scripted_input;
+pub mod skin_micro;
 pub mod splash;
 pub mod sun;
 pub mod surface;

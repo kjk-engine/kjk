@@ -951,3 +951,209 @@ fn welded_components(wpts: &[[f32; 3]], triangles: &[[u32; 3]], weld_m: f32) -> 
     }
     comps
 }
+
+/// Facial speech & blink bones verified against `game::face` and `game::speech`.
+/// Vertices weighted to any of these bones are locked during `meshopt` LOD
+/// simplification so dialogue lip-sync, jaw opening, and eyelid closure stay
+/// watertight and artifact-free even at LOD2.
+pub const FACIAL_LOCK_BONES: &[&str] = &[
+    "eyellid",
+    "eyerlid",
+    "f_um_g",
+    "f_llm_g",
+    "f_rlm_g",
+    "f_lmc_g",
+    "f_rmc_g",
+    "f_jaw_g",
+    "f_tonguetip_g",
+    "f_lns_g",
+    "f_rns_g",
+];
+
+/// Configuration for `simplify_prepared_mesh`.
+#[derive(Debug, Clone, Copy)]
+pub struct SimplifyConfig {
+    /// Target triangle fraction (`0.0..=1.0`, e.g. `0.50` for LOD1, `0.25` for LOD2).
+    pub target_ratio: f32,
+    /// Maximum allowed absolute geometric error in metres (`SimplifyOptions::ErrorAbsolute`).
+    pub target_error_m: f32,
+    /// Meshes with fewer triangles than this threshold are kept untouched.
+    pub min_triangles: usize,
+}
+
+/// Simplifies a deduplicated `PreparedMesh` via `meshopt::simplify::simplify_with_attributes_and_locks`
+/// while preserving UV-seam coincidence, open boundaries (neck, wrists, ankles, hair edges),
+/// facial speech/blink vertices, pinned dangly rims, normals, UVs, and skin weights.
+pub fn simplify_prepared_mesh(
+    mesh: &PreparedMesh,
+    locked_bone_nodes: &HashSet<u16>,
+    is_dangly: bool,
+    config: SimplifyConfig,
+) -> PreparedMesh {
+    let tri_count = mesh.triangles.len();
+    let vert_count = mesh.positions.len();
+    if vert_count == 0
+        || tri_count < config.min_triangles
+        || !config.target_ratio.is_finite()
+        || config.target_ratio >= 0.999
+    {
+        return mesh.clone();
+    }
+
+    // Snap near-coincident UV-seam / hard-normal duplicate vertices to exact
+    // bit-identical positions so meshoptimizer's spatial position hash treats
+    // interior UV seams as topological interior edges while `LockBorder` locks
+    // only true open geometric boundaries (neck seam, wrists, ankles, hair rim).
+    const INV_SNAP_EPS: f32 = 1e5;
+    let mut pos_reps: HashMap<[i32; 3], [f32; 3]> = HashMap::with_capacity(vert_count);
+    let mut snapped_positions: Vec<[f32; 3]> = Vec::with_capacity(vert_count);
+    for &p in &mesh.positions {
+        let key = [
+            quant(p[0], INV_SNAP_EPS),
+            quant(p[1], INV_SNAP_EPS),
+            quant(p[2], INV_SNAP_EPS),
+        ];
+        let rep = *pos_reps.entry(key).or_insert(p);
+        snapped_positions.push(rep);
+    }
+
+    // Pack snapped positions as tightly-packed `[f32; 3]` bytes (stride = 12).
+    let mut pos_bytes = Vec::with_capacity(vert_count * 12);
+    for p in &snapped_positions {
+        for c in p {
+            pos_bytes.extend_from_slice(&c.to_ne_bytes());
+        }
+    }
+    let Ok(adapter) = meshopt::VertexDataAdapter::new(&pos_bytes, 12, 0) else {
+        return mesh.clone();
+    };
+
+    // Pack `[nx, ny, nz, u, v]` attribute stream (5 f32s = 20 bytes stride).
+    const ATTR_FLOATS: usize = 5;
+    const ATTR_STRIDE: usize = ATTR_FLOATS * std::mem::size_of::<f32>();
+    const ATTR_WEIGHTS: [f32; ATTR_FLOATS] = [0.5, 0.5, 0.5, 1.0, 1.0];
+    assert!(
+        ATTR_STRIDE <= 256 && ATTR_WEIGHTS.len() <= 32,
+        "meshopt attribute limits exceeded"
+    );
+    let mut attrs = Vec::with_capacity(vert_count * ATTR_FLOATS);
+    for i in 0..vert_count {
+        let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
+        let uv = mesh.uv1.get(i).copied().unwrap_or([0.0, 0.0]);
+        attrs.extend_from_slice(&[n[0], n[1], n[2], uv[0], uv[1]]);
+    }
+
+    // Build per-vertex lock slice (`&[bool]`): lock facial speech/blink bone
+    // vertices and pinned dangly rim vertices (`constraint == 0.0`).
+    let has_skin =
+        mesh.skin_node_indices.len() == vert_count && mesh.skin_weights.len() == vert_count;
+    let has_dangly = mesh.dangly_constraints.len() == vert_count;
+    let mut locks = vec![false; vert_count];
+    for (i, locked) in locks.iter_mut().enumerate() {
+        if has_skin && !locked_bone_nodes.is_empty() {
+            let nodes = mesh.skin_node_indices[i];
+            let weights = mesh.skin_weights[i];
+            if (0..4).any(|k| weights[k] > 0.01 && locked_bone_nodes.contains(&nodes[k])) {
+                *locked = true;
+            }
+        }
+        if is_dangly && has_dangly && mesh.dangly_constraints[i] <= 0.001 {
+            *locked = true;
+        }
+    }
+
+    let mut indices = Vec::with_capacity(tri_count * 3);
+    for &[a, b, c] in &mesh.triangles {
+        indices.push(a);
+        indices.push(b);
+        indices.push(c);
+    }
+
+    let target_tris = ((tri_count as f32) * config.target_ratio.clamp(0.05, 1.0))
+        .round()
+        .max(12.0) as usize;
+    let target_indices = (target_tris * 3).min(indices.len());
+    let options = meshopt::SimplifyOptions::LockBorder | meshopt::SimplifyOptions::ErrorAbsolute;
+
+    let simplified_indices = meshopt::simplify_with_attributes_and_locks(
+        &indices,
+        &adapter,
+        &attrs,
+        &ATTR_WEIGHTS,
+        ATTR_STRIDE,
+        &locks,
+        target_indices,
+        config.target_error_m.max(1e-5),
+        options,
+        None,
+    );
+    if simplified_indices.len() < 3 || simplified_indices.len() >= indices.len() {
+        return mesh.clone();
+    }
+
+    // Compact vertex buffers to only vertices referenced by surviving triangles.
+    // `meshopt` indexes into the original vertex array, so skin weights,
+    // dangly constraints, normals, and UVs remain exact without renormalization.
+    let has_uv2 = mesh.uv2.len() == vert_count;
+    let mut remap = vec![u32::MAX; vert_count];
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uv1 = Vec::new();
+    let mut uv2 = Vec::new();
+    let mut skin_node_indices = Vec::new();
+    let mut skin_weights = Vec::new();
+    let mut dangly_constraints = Vec::new();
+    let mut triangles = Vec::with_capacity(simplified_indices.len() / 3);
+
+    for tri in simplified_indices.chunks_exact(3) {
+        let mut out_tri = [0u32; 3];
+        let mut valid = true;
+        for (slot, &old_idx) in tri.iter().enumerate() {
+            let old = old_idx as usize;
+            if old >= vert_count {
+                valid = false;
+                break;
+            }
+            let mapped = if remap[old] != u32::MAX {
+                remap[old]
+            } else {
+                let next = positions.len() as u32;
+                remap[old] = next;
+                positions.push(snapped_positions[old]);
+                normals.push(mesh.normals.get(old).copied().unwrap_or([0.0, 0.0, 1.0]));
+                uv1.push(mesh.uv1.get(old).copied().unwrap_or([0.0, 0.0]));
+                if has_uv2 {
+                    uv2.push(mesh.uv2[old]);
+                }
+                if has_skin {
+                    skin_node_indices.push(mesh.skin_node_indices[old]);
+                    skin_weights.push(mesh.skin_weights[old]);
+                }
+                if has_dangly {
+                    dangly_constraints.push(mesh.dangly_constraints[old]);
+                }
+                next
+            };
+            out_tri[slot] = mapped;
+        }
+        if valid && out_tri[0] != out_tri[1] && out_tri[1] != out_tri[2] && out_tri[2] != out_tri[0]
+        {
+            triangles.push(out_tri);
+        }
+    }
+
+    if triangles.is_empty() {
+        return mesh.clone();
+    }
+
+    PreparedMesh {
+        positions,
+        normals,
+        uv1,
+        uv2,
+        triangles,
+        skin_node_indices,
+        skin_weights,
+        dangly_constraints,
+    }
+}

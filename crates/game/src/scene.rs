@@ -31,7 +31,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 /// The frame size of a headless run unless `--size` says otherwise.
 pub const HEADLESS_SIZE: (u32, u32) = (1280, 720);
@@ -772,6 +772,116 @@ static ANISOTROPY: AtomicU16 = AtomicU16::new(16);
 /// (off), 2, 4, 8 or 16.
 pub(crate) fn set_anisotropy(samples: u16) {
     ANISOTROPY.store(samples, Ordering::Relaxed);
+}
+
+/// Quality tier shared by `display.character_detail` (character LOD selection)
+/// and `display.texture_detail` (3D scene texture mip capping).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DetailTier {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
+impl DetailTier {
+    pub fn named(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "low" => Self::Low,
+            "medium" | "med" => Self::Medium,
+            _ => Self::High,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        match self {
+            Self::Low => 0,
+            Self::Medium => 1,
+            Self::High => 2,
+        }
+    }
+
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Low,
+            1 => Self::Medium,
+            _ => Self::High,
+        }
+    }
+
+    /// Maximum longest side for 3D diffuse/bump textures, or `None` when uncapped.
+    pub fn diffuse_cap(self) -> Option<u32> {
+        match self {
+            Self::Low => Some(1024),
+            Self::Medium => Some(2048),
+            Self::High => None,
+        }
+    }
+
+    /// Maximum longest side for companion PBR maps (`_n`, `_rm`, `_h`, `_g`),
+    /// or `None` when uncapped.
+    pub fn companion_cap(self) -> Option<u32> {
+        match self {
+            Self::Low => Some(512),
+            Self::Medium => Some(1024),
+            Self::High => None,
+        }
+    }
+}
+
+static CHARACTER_DETAIL: AtomicU8 = AtomicU8::new(2);
+static TEXTURE_DETAIL: AtomicU8 = AtomicU8::new(2);
+
+/// Current character geometry detail tier (`display.character_detail`).
+pub fn character_detail() -> DetailTier {
+    DetailTier::from_u8(CHARACTER_DETAIL.load(Ordering::Relaxed))
+}
+
+/// Sets the character geometry detail tier for subsequent area/character loads.
+pub fn set_character_detail(tier: DetailTier) {
+    CHARACTER_DETAIL.store(tier.as_u8(), Ordering::Relaxed);
+}
+
+/// Current 3D texture mip detail tier (`display.texture_detail`).
+pub fn texture_detail() -> DetailTier {
+    DetailTier::from_u8(TEXTURE_DETAIL.load(Ordering::Relaxed))
+}
+
+/// Sets the 3D texture mip detail tier for subsequent area/character loads.
+pub fn set_texture_detail(tier: DetailTier) {
+    TEXTURE_DETAIL.store(tier.as_u8(), Ordering::Relaxed);
+}
+
+/// Applies the current `display.texture_detail` whole-mip cap to a 3D scene
+/// texture, skipping lightmaps and cube maps.
+pub fn cap_scene_texture(texture: TextureIr, is_lightmap: bool) -> TextureIr {
+    if is_lightmap || texture.cube {
+        return texture;
+    }
+    match texture_detail().diffuse_cap() {
+        Some(limit) => texture.cap_mips(limit).unwrap_or(texture),
+        None => texture,
+    }
+}
+
+/// Applies the current `display.texture_detail` whole-mip cap to a companion
+/// PBR data map (`_n`, `_rm`, `_h`, `_g`).
+pub fn cap_companion_texture(texture: TextureIr) -> TextureIr {
+    if texture.cube {
+        return texture;
+    }
+    match texture_detail().companion_cap() {
+        Some(limit) => texture.cap_mips(limit).unwrap_or(texture),
+        None => texture,
+    }
 }
 
 /// `texture` for any material: a DXT1 with holes is decoded (its holes

@@ -450,6 +450,7 @@ pub fn unpack_model(
             game,
             anim_scale: model.animation_scale,
         },
+        lod: None,
         nodes: sidecar_nodes,
         meshes: sidecar_meshes,
         animations: sidecar_anims,

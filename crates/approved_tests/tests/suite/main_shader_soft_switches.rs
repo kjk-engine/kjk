@@ -64,6 +64,11 @@ const SETS: &[(&str, &str, &str)] = &[
         "",
     ),
     (
+        "skin material",
+        "MATERIAL_MAPS VERTEX_TANGENTS HAS_PAINT_COAT HAS_PBR_RM_TEX ENHANCED_LIGHTING",
+        "",
+    ),
+    (
         "material maps with a height map",
         "MATERIAL_MAPS VERTEX_TANGENTS HAS_HEIGHT_MAP HAS_EMISSIVE_MAP HAS_PACKED_HEIGHT \
          HAS_PAINT_COAT",

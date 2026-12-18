@@ -14,10 +14,22 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 #[derive(Debug, Clone)]
 pub struct Sidecar {
     pub model: ModelMeta,
+    pub lod: Option<LodMeta>,
     pub nodes: Vec<NodeMeta>,
     pub meshes: Vec<MeshMeta>,
     pub animations: Vec<AnimMeta>,
     pub textures: Vec<TextureMeta>,
+}
+
+/// Optional `[lod]` overrides controlling `kjk mdl pack --lods`.
+#[derive(Debug, Clone, Default)]
+pub struct LodMeta {
+    pub lod1_ratio: Option<f32>,
+    pub lod2_ratio: Option<f32>,
+    pub lod1_name: Option<String>,
+    pub lod2_name: Option<String>,
+    pub head_mode: Option<bool>,
+    pub lod2_keep_dangly: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -223,6 +235,29 @@ impl Sidecar {
         let _ = writeln!(s, "affected_by_fog = {}", self.model.affected_by_fog);
         let _ = writeln!(s, "game = {}", quote(game_str(self.model.game)));
         let _ = writeln!(s, "anim_scale = {}", fmt_f32(self.model.anim_scale));
+
+        if let Some(lod) = &self.lod {
+            let _ = writeln!(s);
+            let _ = writeln!(s, "[lod]");
+            if let Some(r) = lod.lod1_ratio {
+                let _ = writeln!(s, "lod1_ratio = {}", fmt_f32(r));
+            }
+            if let Some(r) = lod.lod2_ratio {
+                let _ = writeln!(s, "lod2_ratio = {}", fmt_f32(r));
+            }
+            if let Some(n) = &lod.lod1_name {
+                let _ = writeln!(s, "lod1_name = {}", quote(n));
+            }
+            if let Some(n) = &lod.lod2_name {
+                let _ = writeln!(s, "lod2_name = {}", quote(n));
+            }
+            if let Some(h) = lod.head_mode {
+                let _ = writeln!(s, "head_mode = {h}");
+            }
+            if let Some(k) = lod.lod2_keep_dangly {
+                let _ = writeln!(s, "lod2_keep_dangly = {k}");
+            }
+        }
 
         for mesh in &self.meshes {
             let _ = writeln!(s);
@@ -434,8 +469,18 @@ impl Sidecar {
             }
         }
 
+        let lod = doc.get("lod").and_then(Item::as_table).map(|tbl| LodMeta {
+            lod1_ratio: opt_f32(tbl, "lod1_ratio"),
+            lod2_ratio: opt_f32(tbl, "lod2_ratio"),
+            lod1_name: opt_str(tbl, "lod1_name").filter(|s| !s.is_empty()),
+            lod2_name: opt_str(tbl, "lod2_name").filter(|s| !s.is_empty()),
+            head_mode: opt_bool(tbl, "head_mode"),
+            lod2_keep_dangly: opt_bool(tbl, "lod2_keep_dangly"),
+        });
+
         Ok(Sidecar {
             model,
+            lod,
             nodes,
             meshes,
             animations,

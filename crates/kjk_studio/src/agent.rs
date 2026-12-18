@@ -351,6 +351,7 @@ impl Link {
                     | ["light_yaw", ..]
                     | ["stage", ..]
                     | ["character", ..]
+                    | ["lod", ..]
                     | ["clip", ..]
                     | ["talk", ..]
                     | ["speech", ..]
@@ -492,6 +493,46 @@ impl Link {
                                 Err(why) => why,
                             },
                             None => format!("the project has no conversation {name}"),
+                        }
+                    }
+                    // Stitched 3-angle character triptych (`yaw+0°`, `yaw+35°`, `yaw+90°`)
+                    // with final dimensions `WxH` (`W/3 x H` per panel, default `1536x512`).
+                    ["shot", "triptych", rest @ ..] => {
+                        if !state.character_mode {
+                            self.link_state.record_error(line);
+                            "shot triptych is only available in Character Preview mode".to_string()
+                        } else {
+                            match picture_words(rest) {
+                                Ok((raw_name, size)) => {
+                                    let name = if raw_name == "view.png"
+                                        && !rest.iter().any(|w| *w == "view.png")
+                                    {
+                                        "triptych.png".to_string()
+                                    } else {
+                                        raw_name
+                                    };
+                                    let (w, h) = size.unwrap_or((1536, 512));
+                                    if w < 3 || h < 1 {
+                                        self.link_state.record_error(line);
+                                        "shot triptych size must be at least 3x1".to_string()
+                                    } else {
+                                        let path = self.folder.join(&name);
+                                        state.pending_char_commands.push(vec![
+                                            "__triptych".into(),
+                                            path.to_string_lossy().into_owned(),
+                                            w.to_string(),
+                                            h.to_string(),
+                                        ]);
+                                        format!(
+                                            "ok: triptych {name} ({w}x{h}) queued across 3 angles"
+                                        )
+                                    }
+                                }
+                                Err(why) => {
+                                    self.link_state.record_error(line);
+                                    why
+                                }
+                            }
                         }
                     }
                     // A picture of the view alone, with no panel over it
@@ -900,6 +941,8 @@ impl Link {
                 "active_clip": cs.active_clip,
                 "debug": cs.debug.label(),
                 "compare_vanilla": cs.compare_vanilla,
+                "lod": cs.lod_override,
+                "last_triptych": cs.last_triptych,
                 "stats": cs.stats,
                 "available_clips": cs.available_clips.len(),
                 "reload_history": reload_history,

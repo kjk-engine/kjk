@@ -397,6 +397,8 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::character::run_pending_commands
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::tick_hot_reload,
+            crate::character::tick_triptych
+                .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::tick_character_motion
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::orbit_camera

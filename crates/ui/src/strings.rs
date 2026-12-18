@@ -447,6 +447,20 @@ Off: robes and capes move as in the original game.
 Low: only your own character's robe or cape moves with physics. In co-op, each player's character does.
 Medium: your own character, and characters within 12 metres of the camera, move with physics. Characters from 12 to 25 metres away move with physics at half the rate. Characters farther away or out of view move as in the original game.
 High: every character moves with physics. This costs the most on the processor.";
+pub const CHARACTER_DETAIL: &str = "Character Detail";
+pub const CHARACTER_DETAIL_LOW: &str = "Low";
+pub const CHARACTER_DETAIL_MEDIUM: &str = "Medium";
+pub const CHARACTER_DETAIL_HIGH: &str = "High";
+pub const CHARACTER_DETAIL_HELP: &str = "Sets the mesh detail level for high-resolution character models that ship LOD variants. Lower values cut vertex count on slower graphics cards while keeping speech and facial animation intact.
+
+A change applies when the next area loads.";
+pub const TEXTURE_DETAIL: &str = "Texture Detail";
+pub const TEXTURE_DETAIL_LOW: &str = "Low";
+pub const TEXTURE_DETAIL_MEDIUM: &str = "Medium";
+pub const TEXTURE_DETAIL_HIGH: &str = "High";
+pub const TEXTURE_DETAIL_HELP: &str = "Sets the maximum mip level kept for 3D scene and character textures. Medium caps diffuse textures at 2K and PBR maps at 1K; Low caps diffuse at 1K and PBR maps at 512. Menus, HUD and lightmaps always stay full resolution.
+
+A change applies when the next area loads.";
 pub const OVERLAY_KEY: &str = "External Overlay Key";
 pub const OVERLAY_OFF: &str = "Off";
 pub const OVERLAY_INSERT: &str = "Insert";

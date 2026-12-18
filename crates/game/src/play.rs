@@ -1746,20 +1746,24 @@ pub(crate) fn dress(
     wear: &Wear,
     (at, area_envmap): ([f32; 3], Option<&str>),
 ) -> Result<Dressed, String> {
-    let (body_name, head_name) = (wear.body.as_str(), wear.head.as_str());
-    let mut body =
-        viewer::cached(cache, resolver, body_name)?.ok_or(format!("{body_name}.mdl: not found"))?;
+    let detail = crate::scene::character_detail();
+    let (body_name, body_opt) = viewer::load_lod_model(cache, resolver, &wear.body, detail)?;
+    let mut body = body_opt.ok_or_else(|| format!("{body_name}.mdl: not found"))?;
     viewer::retexture(&mut body, wear.texture.as_deref());
-    let head = match head_name.eq_ignore_ascii_case("none") {
-        true => None,
+    let (resolved_head_name, head) = match wear.head.eq_ignore_ascii_case("none") {
+        true => (wear.head.clone(), None),
         false => {
-            let mut head = viewer::cached(cache, resolver, head_name)?
-                .ok_or(format!("{head_name}.mdl: not found"))?;
+            let (head_name, head_opt) =
+                viewer::load_lod_model(cache, resolver, &wear.head, detail)?;
+            let mut head = head_opt.ok_or_else(|| format!("{head_name}.mdl: not found"))?;
             viewer::retexture_head(&mut head, wear.head_texture.as_deref());
             let hook_node = body
                 .node_index(hooks::HEAD_HOOK)
                 .ok_or("headhook: not in the body")?;
-            Some((head, hook_node, body.nodes[hook_node].world))
+            (
+                head_name,
+                Some((head, hook_node, body.nodes[hook_node].world)),
+            )
         }
     };
     let head_rigid = match &head {
@@ -1776,7 +1780,11 @@ pub(crate) fn dress(
     }
     // What the engine plays on a player (`acting::clips`: a mine's disarm).
     let acted = viewer::scripted_clips(cache, resolver, (Game::Kotor1, false), &body)?;
-    let loose = crate::loose_parts::worn((cache, made), resolver, (&body, Some(head_name)))?;
+    let loose = crate::loose_parts::worn(
+        (cache, made),
+        resolver,
+        (&body, Some(resolved_head_name.as_str())),
+    )?;
     let envmap = Some(viewer::WornEnvMap(wear.envmap.resolve(area_envmap)));
     let mut models = vec![Placed {
         envmap: envmap.clone(),

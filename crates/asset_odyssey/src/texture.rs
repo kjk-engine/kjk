@@ -446,6 +446,53 @@ impl TextureIr {
         Some(fitted)
     }
 
+    /// Drops whole stored mip levels from the top until the longest side is at
+    /// most `max_side`, without ever decoding compressed BC textures to RGBA8.
+    /// Returns `None` when the texture already fits, has only one mip level, or
+    /// dropping another level would break 4x4 BC block alignment.
+    pub fn cap_mips(&self, max_side: u32) -> Option<TextureIr> {
+        let limit = max_side.max(1);
+        if self.width.max(self.height) <= limit || self.mips.len() <= 1 {
+            return None;
+        }
+        let is_bc = !matches!(self.encoding, Encoding::Rgba8 | Encoding::Rgba16Float);
+        let min_chain_len = std::iter::once(self.mips.len())
+            .chain(self.faces.iter().map(Vec::len))
+            .chain(self.frame_mips.iter().map(Vec::len))
+            .min()
+            .unwrap_or(0);
+        if min_chain_len <= 1 {
+            return None;
+        }
+        let mut width = self.width;
+        let mut height = self.height;
+        let mut drop = 0usize;
+        while width.max(height) > limit && drop + 1 < min_chain_len {
+            let next_w = (width >> 1).max(1);
+            let next_h = (height >> 1).max(1);
+            if is_bc && (!next_w.is_multiple_of(4) || !next_h.is_multiple_of(4)) {
+                break;
+            }
+            width = next_w;
+            height = next_h;
+            drop += 1;
+        }
+        if drop == 0 {
+            return None;
+        }
+        Some(TextureIr {
+            width,
+            height,
+            encoding: self.encoding,
+            mips: self.mips[drop..].to_vec(),
+            cube: self.cube,
+            frames: self.frames,
+            facts: self.facts.clone(),
+            faces: self.faces.iter().map(|c| c[drop..].to_vec()).collect(),
+            frame_mips: self.frame_mips.iter().map(|c| c[drop..].to_vec()).collect(),
+        })
+    }
+
     /// `change` on the mip chain of the image, each cube face and each
     /// flip-book frame.
     fn each_chain(&mut self, mut change: impl FnMut(&mut Vec<Vec<u8>>)) {

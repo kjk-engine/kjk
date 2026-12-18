@@ -51,8 +51,9 @@ use crate::paint::{ControlState, ListView, Look, Row as ListRow};
 use crate::screen::{Pointer, Remembered, Screen, ScreenId, Visit};
 use crate::screens::key_mapping;
 use crate::screens::options::{
-    ANISOTROPY_KEY, ANTIALIAS, AO_KEY, BAKED, CLOTH_KEY, FRAME_LIMIT, LIGHTING_KEY, SHADOWS_KEY,
-    SHARPENING, ULTRA, Values, antialias_label, offered, set_or, setting,
+    ANISOTROPY_KEY, ANTIALIAS, AO_KEY, BAKED, CHARACTER_DETAIL_KEY, CLOTH_KEY, FRAME_LIMIT,
+    LIGHTING_KEY, SHADOWS_KEY, SHARPENING, TEXTURE_DETAIL_KEY, ULTRA, Values, antialias_label,
+    offered, set_or, setting,
 };
 use crate::skin::Source;
 use crate::strings;

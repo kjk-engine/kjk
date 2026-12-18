@@ -122,8 +122,28 @@ pub(crate) struct CharacterStats {
     pub(crate) dangly_meshes: usize,
     pub(crate) dangly_vertices: usize,
     pub(crate) textures: usize,
+    pub(crate) texture_bytes: usize,
+    pub(crate) lod: String,
     pub(crate) body_model: String,
     pub(crate) head_model: Option<String>,
+}
+
+/// Stateful 3-angle triptych capture (`yaw+0°`, `yaw+35°`, `yaw+90°`).
+/// Keeps `CharacterState::is_busy() == true` until all 3 panels are written to
+/// disk (`pictures.outcome`), stitched into `out_path` (`W x H`), and the
+/// camera pose is restored.
+#[derive(Debug, Clone)]
+pub(crate) struct TriptychCapture {
+    pub(crate) out_path: PathBuf,
+    pub(crate) final_size: (u32, u32),
+    pub(crate) panel_size: (u32, u32),
+    pub(crate) panel_paths: [PathBuf; 3],
+    pub(crate) saved_target: [f32; 3],
+    pub(crate) saved_distance: f32,
+    pub(crate) saved_yaw_deg: f32,
+    pub(crate) saved_pitch_deg: f32,
+    pub(crate) step: usize,
+    pub(crate) pending_ticket: Option<u64>,
 }
 
 /// Active speech preview state (Phase 3 `.lip` + `.wav` + coarticulation).
@@ -201,6 +221,12 @@ pub(crate) struct CharacterState {
     pub(crate) compare_vanilla: bool,
     /// Live mesh/skeleton/dangly stats.
     pub(crate) stats: CharacterStats,
+    /// Active Studio LOD override label (`"auto"`, `"high"`, `"medium"`, `"low"`).
+    pub(crate) lod_override: String,
+    /// In-flight 3-angle stitched triptych capture.
+    pub(crate) triptych: Option<TriptychCapture>,
+    /// Last completed triptych output path (or error message) for `live.json`.
+    pub(crate) last_triptych: Option<String>,
     /// Pending manual reload or character-spec rebuild request.
     pub(crate) pending_reload: Option<PendingAction>,
     /// True once initial `spawn_scene` has spawned the initial character entities
@@ -232,6 +258,8 @@ pub(crate) enum PendingAction {
     Assets(Option<WatchChange>),
     /// Rebuild ONLY the character (equipment/mannequin/compare change).
     CharacterOnly,
+    /// Switch character LOD & texture detail tier, re-capping all character textures.
+    CharacterLod,
     /// Rebuild the whole stage (`--stage` switch or light rig rotation).
     FullStage,
 }
@@ -271,6 +299,9 @@ impl CharacterState {
             channel_backup: BTreeMap::new(),
             compare_vanilla: false,
             stats: CharacterStats::default(),
+            lod_override: "auto".into(),
+            triptych: None,
+            last_triptych: None,
             pending_reload: None,
             initial_entities_bound: false,
             orbit_target: [at[0], at[1], at[2] + 1.05],
@@ -289,7 +320,7 @@ impl CharacterState {
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.pending_reload.is_some()
+        self.pending_reload.is_some() || self.triptych.is_some()
     }
 }
 
@@ -489,10 +520,22 @@ pub(crate) fn compute_stats(
     models: &[Placed],
     body_idx: Option<usize>,
     head_idx: Option<usize>,
-    texture_count: usize,
+    textures: &BTreeMap<String, TextureIr>,
+    lod_label: &str,
 ) -> CharacterStats {
+    let mut texture_bytes = 0usize;
+    let mut texture_count = 0usize;
+    for (name, tex) in textures {
+        if name == "kjk_studio_neutral_floor" {
+            continue;
+        }
+        texture_count += 1;
+        texture_bytes += tex.mips_byte_size();
+    }
     let mut stats = CharacterStats {
         textures: texture_count,
+        texture_bytes,
+        lod: lod_label.to_string(),
         body_model: body_idx
             .and_then(|i| models.get(i))
             .map_or_else(String::new, |m| m.ir.name.clone()),
@@ -681,7 +724,6 @@ pub(crate) fn build_character_scene(
 
     let (char_textures, missing) =
         kjk_game::viewer::textures(resolver, &scene.models[char_state.stage_model_count..]);
-    let tex_count = char_textures.len();
     scene.textures.extend(char_textures);
     scene.textures.extend(stock_textures);
     scene.missing.extend(missing);
@@ -698,7 +740,8 @@ pub(crate) fn build_character_scene(
         &scene.models[char_state.stage_model_count..],
         Some(body_idx - char_state.stage_model_count),
         head_idx.map(|h| h - char_state.stage_model_count),
-        tex_count,
+        &scene.textures,
+        &char_state.lod_override,
     );
     char_state.head_rigid = view.head_rigid.clone();
     scene.creature_views.push(view);
@@ -797,11 +840,12 @@ fn try_tier1_texture_reload(
             else {
                 return Err(format!("companion texture {lower} failed to decode"));
             };
+            let tex = kjk_game::scene::cap_companion_texture((*tex).clone());
             if !scene.images.replace_variants(key, &tex, images) {
                 return Ok(None);
             }
-            // Remove stale CPU copy (cache holds Arc<TextureIr>) to avoid a 22 MB memcpy.
-            scene.textures.remove(key);
+            // Keep capped CPU metadata accurate for `texture_bytes`.
+            scene.textures.insert(key.clone(), tex);
             updated += 1;
         } else {
             let key = scene
@@ -817,10 +861,11 @@ fn try_tier1_texture_reload(
             let Some(tex) = kjk_game::viewer::texture_arc(resolver, &lower) else {
                 return Err(format!("texture {lower} failed to decode"));
             };
+            let tex = kjk_game::scene::cap_scene_texture((*tex).clone(), false);
             if !scene.images.replace_variants(&key, &tex, images) {
                 return Ok(None);
             }
-            scene.textures.remove(&key);
+            scene.textures.insert(key, tex);
             updated += 1;
         }
     }
@@ -937,7 +982,8 @@ fn run_tier2_character_respawn(
             &scene.models[stage_base..],
             Some(body_idx - stage_base),
             Some(head_idx - stage_base),
-            scene.textures.len(),
+            &scene.textures,
+            &char_state.lod_override,
         );
         char_state.speech = None;
         return Ok("tier2_head_only");
@@ -1095,7 +1141,8 @@ fn run_tier2_character_respawn(
         &scene.models[stage_base..],
         Some(body_local),
         head_idx.map(|h| h - stage_base),
-        scene.textures.len(),
+        &scene.textures,
+        &char_state.lod_override,
     );
     char_state.speech = None;
     char_state.initial_entities_bound = true;
@@ -1263,6 +1310,76 @@ pub(crate) fn tick_hot_reload(
                 Err(why) => {
                     state.reload_error = Some(why.clone());
                     state.say(format!("Stage rebuild failed: {why}"));
+                }
+            }
+        }
+        PendingAction::CharacterLod => {
+            let Some(scene_root) = roots.iter().next() else {
+                return;
+            };
+            let Some(mut content) = content else { return };
+            let scene = &mut *content.bypass_change_detection().0;
+            let models_dyn = <Hub as RenderHub>::Models::models(&mut models_param);
+            // Mark every character texture (and companion map) dirty so
+            // `textures_incremental` reloads and re-caps them under the new
+            // `display.texture_detail` tier and swaps GPU images in place.
+            let mut dirty_stems: BTreeSet<String> = BTreeSet::new();
+            let mut stale_keys: Vec<String> = Vec::new();
+            for key in scene.textures.keys() {
+                if key == "kjk_studio_neutral_floor" {
+                    continue;
+                }
+                let lower = key.to_ascii_lowercase();
+                if let Some((base, suffix)) = lower.split_once(".kjk_") {
+                    dirty_stems.insert(format!("{base}_{suffix}"));
+                    stale_keys.push(key.clone());
+                } else {
+                    dirty_stems.insert(lower.clone());
+                    for sfx in ["_n", "_rm", "_e", "_h"] {
+                        dirty_stems.insert(format!("{lower}{sfx}"));
+                    }
+                    stale_keys.push(key.clone());
+                }
+            }
+            for placed in &scene.models[cs.stage_model_count.min(scene.models.len())..] {
+                for mesh in &placed.ir.meshes {
+                    if let Some(tex) = &mesh.texture {
+                        let lower = tex.to_ascii_lowercase();
+                        dirty_stems.insert(lower.clone());
+                        for sfx in ["_n", "_rm", "_e", "_h"] {
+                            dirty_stems.insert(format!("{lower}{sfx}"));
+                        }
+                    }
+                }
+            }
+            for key in stale_keys {
+                scene.textures.remove(&key);
+            }
+            match run_tier2_character_respawn(
+                &mut commands,
+                &state.setup.resolver,
+                &install,
+                cs,
+                scene,
+                scene_root,
+                models_dyn,
+                &mut lives,
+                &scene_models,
+                &dirty_stems,
+            ) {
+                Ok(tier) => {
+                    let ms = started.elapsed().as_secs_f64() * 1000.0;
+                    state.reload_generation += 1;
+                    state.last_reload_ms = ms;
+                    state.last_reload_tier = tier.into();
+                    state.reload_error = None;
+                    cs.reload_history_ms
+                        .push((state.reload_generation, tier, ms));
+                    info!(target: "studio", "LOD switch [{} / {tier}] in {:.1} ms", cs.lod_override, ms);
+                }
+                Err(why) => {
+                    state.reload_error = Some(why.clone());
+                    state.say(format!("Character LOD switch failed: {why}"));
                 }
             }
         }
@@ -2225,6 +2342,51 @@ pub(crate) fn handle_command(
                 if cs.compare_vanilla { "on" } else { "off" }
             ))
         }
+        ["lod", level] | ["character", "lod", level] => {
+            let norm = level.to_ascii_lowercase();
+            let (label, tier) = match norm.as_str() {
+                "high" | "lod0" => ("high", kjk_game::scene::DetailTier::High),
+                "med" | "medium" | "lod1" => ("medium", kjk_game::scene::DetailTier::Medium),
+                "low" | "lod2" => ("low", kjk_game::scene::DetailTier::Low),
+                "auto" => ("auto", kjk_game::scene::DetailTier::High),
+                _ => return Some("lod takes one of: high, med, low, auto".into()),
+            };
+            kjk_game::scene::set_character_detail(tier);
+            kjk_game::scene::set_texture_detail(tier);
+            cs.lod_override = label.to_string();
+            cs.pending_reload = Some(PendingAction::CharacterLod);
+            Some(format!("ok: lod {label}"))
+        }
+        ["__triptych", out_path, w_str, h_str] => {
+            let (Ok(w), Ok(h)) = (w_str.parse::<u32>(), h_str.parse::<u32>()) else {
+                return Some("triptych: invalid size".into());
+            };
+            let out = PathBuf::from(out_path);
+            let panel_w = (w / 3).max(1);
+            let stem = out
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "triptych".into());
+            let dir = out.parent().unwrap_or_else(|| Path::new("."));
+            let panel_paths = [
+                dir.join(format!(".{stem}_panel0.png")),
+                dir.join(format!(".{stem}_panel1.png")),
+                dir.join(format!(".{stem}_panel2.png")),
+            ];
+            cs.triptych = Some(TriptychCapture {
+                out_path: out,
+                final_size: (w, h),
+                panel_size: (panel_w, h),
+                panel_paths,
+                saved_target: cs.orbit_target,
+                saved_distance: cs.orbit_distance,
+                saved_yaw_deg: cs.orbit_yaw_deg,
+                saved_pitch_deg: cs.orbit_pitch_deg,
+                step: 0,
+                pending_ticket: None,
+            });
+            Some(format!("ok: triptych started ({w}x{h})"))
+        }
         ["clip", "play"] => {
             cs.clip_playing = true;
             Some("ok: clip playing".into())
@@ -2473,15 +2635,33 @@ pub(crate) fn character_panel(
                 );
                 ui.label(
                     egui::RichText::new(format!(
-                        "{} tris • {} meshes • {} bones • {} dangly • {} tex",
+                        "{} tris • {} meshes • {} bones • {} dangly • {} tex ({:.1} MB) • LOD {}",
                         cs.stats.triangles,
                         cs.stats.meshes,
                         cs.stats.bones,
                         cs.stats.dangly_meshes,
-                        cs.stats.textures
+                        cs.stats.textures,
+                        cs.stats.texture_bytes as f64 / (1024.0 * 1024.0),
+                        cs.stats.lod,
                     ))
                     .small(),
                 );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("LOD:");
+                    for (arg, title) in [
+                        ("high", "High"),
+                        ("med", "Med"),
+                        ("low", "Low"),
+                        ("auto", "Auto"),
+                    ] {
+                        if ui.small_button(title).clicked() {
+                            state.pending_commands.push(format!("lod {arg}"));
+                        }
+                    }
+                    if ui.small_button("Triptych").clicked() {
+                        state.pending_commands.push("shot triptych".into());
+                    }
+                });
 
                 ui.separator();
                 ui.collapsing("Mannequin & Equipment", |ui| {
@@ -2780,4 +2960,168 @@ pub(crate) fn open_character_install(
         None => kjk_game::installs::open(&discovery, game)?,
     };
     Ok((install, watch_dirs))
+}
+
+/// System: drives an active 3-angle `shot triptych` capture (`yaw+0°`, `yaw+35°`, `yaw+90°`).
+/// Waits until any pending reload finishes, captures each panel one at a time,
+/// waits for `pictures.outcome(ticket)` so the PNG is guaranteed written to disk,
+/// restores the prior camera pose, stitches the 3 panels into `W x H`, and updates
+/// `state.pictures` and `cs.last_triptych`.
+pub(crate) fn tick_triptych(
+    mut state: ResMut<EditorState>,
+    mut cs: ResMut<CharacterState>,
+    mut camera_request: ResMut<console::CameraRequest>,
+    mut pictures: ResMut<console::Pictures>,
+) {
+    if cs.pending_reload.is_some() || !cs.initial_entities_bound {
+        return;
+    }
+    let Some(mut trip) = cs.triptych.take() else {
+        return;
+    };
+
+    const YAW_OFFSETS: [f32; 3] = [0.0, 35.0, 90.0];
+
+    match trip.pending_ticket {
+        None => {
+            let yaw = (trip.saved_yaw_deg + YAW_OFFSETS[trip.step]).rem_euclid(360.0);
+            cs.orbit_target = trip.saved_target;
+            cs.orbit_distance = trip.saved_distance;
+            cs.orbit_yaw_deg = yaw;
+            cs.orbit_pitch_deg = trip.saved_pitch_deg;
+            camera_request.0 = Some(orbit_to_camera_pose(
+                cs.orbit_target,
+                cs.orbit_distance,
+                cs.orbit_yaw_deg,
+                cs.orbit_pitch_deg,
+            ));
+            let ticket = pictures.ask(console::PictureRequest {
+                path: trip.panel_paths[trip.step].clone(),
+                of: None,
+                size: Some(trip.panel_size),
+                settle: console::Settle::View,
+            });
+            state.panels.bare.push(ticket);
+            trip.pending_ticket = Some(ticket);
+            cs.triptych = Some(trip);
+        }
+        Some(ticket) => {
+            let Some(outcome) = pictures.outcome(ticket) else {
+                // Still rendering or writing this panel PNG to disk.
+                cs.triptych = Some(trip);
+                return;
+            };
+            if let Some(err) = outcome.error {
+                restore_triptych_camera(&mut cs, &trip, &mut camera_request);
+                cleanup_triptych_panels(&trip.panel_paths);
+                let msg = format!("triptych panel {} failed: {err}", trip.step);
+                cs.last_triptych = Some(format!("error: {msg}"));
+                state.pictures.push(console::Outcome {
+                    path: trip.out_path,
+                    error: Some(msg.clone()),
+                    note: Some("triptych".into()),
+                });
+                state.say(msg);
+                return;
+            }
+            trip.step += 1;
+            trip.pending_ticket = None;
+            if trip.step < 3 {
+                // Queue next angle on the next frame (stays busy!).
+                cs.triptych = Some(trip);
+                return;
+            }
+            // All 3 panels are written to disk: restore camera and stitch!
+            restore_triptych_camera(&mut cs, &trip, &mut camera_request);
+            match stitch_triptych_png(&trip.panel_paths, &trip.out_path, trip.final_size) {
+                Ok(()) => {
+                    cleanup_triptych_panels(&trip.panel_paths);
+                    let out_path_str = trip.out_path.display().to_string();
+                    cs.last_triptych = Some(out_path_str.clone());
+                    state.pictures.push(console::Outcome {
+                        path: trip.out_path,
+                        error: None,
+                        note: Some("triptych".into()),
+                    });
+                    info!(
+                        target: "studio",
+                        "stitched triptych {} ({}x{})",
+                        out_path_str,
+                        trip.final_size.0,
+                        trip.final_size.1
+                    );
+                }
+                Err(why) => {
+                    cleanup_triptych_panels(&trip.panel_paths);
+                    cs.last_triptych = Some(format!("error: {why}"));
+                    state.pictures.push(console::Outcome {
+                        path: trip.out_path,
+                        error: Some(why.clone()),
+                        note: Some("triptych".into()),
+                    });
+                    state.say(format!("Triptych stitch failed: {why}"));
+                }
+            }
+        }
+    }
+}
+
+fn restore_triptych_camera(
+    cs: &mut CharacterState,
+    trip: &TriptychCapture,
+    camera_request: &mut console::CameraRequest,
+) {
+    cs.orbit_target = trip.saved_target;
+    cs.orbit_distance = trip.saved_distance;
+    cs.orbit_yaw_deg = trip.saved_yaw_deg;
+    cs.orbit_pitch_deg = trip.saved_pitch_deg;
+    camera_request.0 = Some(orbit_to_camera_pose(
+        cs.orbit_target,
+        cs.orbit_distance,
+        cs.orbit_yaw_deg,
+        cs.orbit_pitch_deg,
+    ));
+}
+
+fn cleanup_triptych_panels(paths: &[PathBuf; 3]) {
+    for p in paths {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn stitch_triptych_png(
+    panels: &[PathBuf; 3],
+    out_path: &Path,
+    (final_w, final_h): (u32, u32),
+) -> Result<(), String> {
+    let base_w = (final_w / 3).max(1);
+    let widths = [base_w, base_w, final_w.saturating_sub(base_w * 2).max(1)];
+    let mut canvas = image::RgbaImage::new(final_w, final_h);
+    let mut x_off = 0u32;
+    for (i, path) in panels.iter().enumerate() {
+        let img = image::open(path)
+            .map_err(|e| format!("reading panel {} ({}): {e}", i, path.display()))?
+            .to_rgba8();
+        let target_w = widths[i];
+        let panel = if img.width() == target_w && img.height() == final_h {
+            img
+        } else {
+            image::imageops::resize(
+                &img,
+                target_w,
+                final_h,
+                image::imageops::FilterType::Lanczos3,
+            )
+        };
+        image::imageops::overlay(&mut canvas, &panel, i64::from(x_off), 0);
+        x_off += target_w;
+    }
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    canvas
+        .save(out_path)
+        .map_err(|e| format!("writing {}: {e}", out_path.display()))
 }

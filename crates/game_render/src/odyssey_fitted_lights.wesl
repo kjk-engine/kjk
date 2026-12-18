@@ -15,7 +15,7 @@ import kjk::odyssey_casters::{
 };
 import kjk::odyssey_shadows::{LEAST_SOURCE, SUN_RADIUS, box_occlusion, capsule_occlusion};
 import kjk::odyssey_brdf::{ggx_spec};
-@if(HAS_PAINT_COAT) import kjk::odyssey_brdf::{skin_diffuse_n, skin_diffuse_weight, skin_params};
+@if(HAS_PAINT_COAT) import kjk::odyssey_skin::{skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_params};
 
 // Where each room's set `b` direct-light receiving scale starts (`fitted_lights::SCALES_AT`),
 // where the grid's cells start (`fitted_lights::CELLS_AT`), and the strongest colour a list holds.
@@ -284,7 +284,7 @@ fn fitted_lights(
         var given = colour * (falloff * facing * cone * sun_mask);
 @if(HAS_PAINT_COAT) {
         if skin_params.x > 0.001 && has_normal {
-            let s_w = skin_diffuse_weight(skin_diffuse_n, toward, view_dir, wrap, skin_params.x);
+            let s_w = skin_diffuse_weight(skin_diffuse_n, toward, view_dir, wrap, skin_params.x, skin_curv);
             given = colour * s_w * (falloff * cone * sun_mask);
         }
 }
