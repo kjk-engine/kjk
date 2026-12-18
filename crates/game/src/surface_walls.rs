@@ -21,6 +21,10 @@
 //! name = "dxun_wet_rock"
 //! # The KOTOR textures whose room faces it takes over.
 //! textures = ["dxn_clif2", "dxn_clif3", "dxn_clif4"]
+//! # Optional: the meshes it leaves alone among those faces, by their node
+//! # names, where `*` stands for any run of letters. KOTOR draws some tree
+//! # trunks with a cliff texture; they keep their own look and shape.
+//! except_meshes = ["*tree*"]
 //! # Next to the file: its colour, and its height in alpha.
 //! picture = "rock/dxun_wet_rock.png"
 //! # Its normal's X and Y (OpenGL) in RG, its roughness in B and its
@@ -119,6 +123,8 @@ struct FileToml {
 struct RockToml {
     name: String,
     textures: Vec<String>,
+    #[serde(default)]
+    except_meshes: Vec<String>,
     picture: String,
     pbr: String,
     tile_m: f32,
@@ -258,6 +264,9 @@ pub struct Rock {
     pub name: String,
     /// The KOTOR textures it takes over, in lower case.
     pub textures: Vec<String>,
+    /// The node names of the meshes among those it leaves alone, in lower
+    /// case, `*` standing for any run of letters (`except_meshes`).
+    pub except: Vec<String>,
     pub picture: PathBuf,
     pub pbr: PathBuf,
     pub tile_m: f32,
@@ -305,6 +314,39 @@ pub struct Rock {
     pub bank_height_m: f32,
 }
 
+/// Whether the node name `node` matches one of `except`'s patterns (lower
+/// case, `*` standing for any run of letters): a mesh the rock leaves alone.
+pub fn excepted(except: &[String], node: &str) -> bool {
+    let node = node.to_ascii_lowercase();
+    except.iter().any(|pattern| glob_matches(pattern, &node))
+}
+
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or("");
+    let Some(mut rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else {
+        return rest.is_empty();
+    };
+    for part in middle {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
+/// Whether a room mesh with `texture` and the node name `node` is a rock
+/// wall of the rock with `textures` and `except`.
+pub fn takes(textures: &[String], except: &[String], texture: Option<&str>, node: &str) -> bool {
+    texture.is_some_and(|t| textures.iter().any(|w| w.eq_ignore_ascii_case(t)))
+        && !excepted(except, node)
+}
+
 /// The file of rock materials.
 #[derive(Clone, Debug)]
 pub struct Materials {
@@ -345,6 +387,7 @@ impl Materials {
                 }
                 Ok(Rock {
                     textures: r.textures.iter().map(|t| t.to_ascii_lowercase()).collect(),
+                    except: r.except_meshes.iter().map(|t| t.to_ascii_lowercase()).collect(),
                     picture: folder.join(&r.picture),
                     pbr: folder.join(&r.pbr),
                     tile_m: r.tile_m,

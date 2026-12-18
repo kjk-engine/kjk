@@ -84,7 +84,13 @@ fn find(
         .collect();
     // A room with a replacement lists the same mesh twice: keep the last.
     let mut meshes =
-        wall_bake::candidates(&scene.rooms, &scene.models, &scene.area_data, &textures);
+        wall_bake::candidates(
+            &scene.rooms,
+            &scene.models,
+            &scene.area_data,
+            &textures,
+            &rock.except,
+        );
     let mut seen = std::collections::HashSet::new();
     meshes.reverse();
     meshes.retain(|c| seen.insert((c.room.clone(), c.mesh)));

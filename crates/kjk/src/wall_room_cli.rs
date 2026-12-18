@@ -58,7 +58,13 @@ fn measure(
         .map(|t| t.to_ascii_lowercase())
         .collect();
     let mut meshes =
-        wall_bake::candidates(&scene.rooms, &scene.models, &scene.area_data, &textures);
+        wall_bake::candidates(
+            &scene.rooms,
+            &scene.models,
+            &scene.area_data,
+            &textures,
+            &rock.except,
+        );
     let mut seen = std::collections::HashSet::new();
     meshes.reverse();
     meshes.retain(|c| seen.insert((c.room.clone(), c.mesh)));

@@ -234,18 +234,15 @@ impl Candidate {
 }
 
 /// Every mesh of the rooms with one of `textures` (lower case), drawn as
-/// the room's own or as its replacement.
+/// the room's own or as its replacement, but those whose node name matches
+/// one of `except`'s patterns (`surface_walls::excepted`).
 pub fn candidates(
     rooms: &[RoomView],
     models: &[Placed],
     area_data: &crate::area_data::AreaData,
     textures: &[String],
+    except: &[String],
 ) -> Vec<Candidate> {
-    let rock = |part: &MeshIr| {
-        part.texture
-            .as_deref()
-            .is_some_and(|t| textures.iter().any(|w| w.eq_ignore_ascii_case(t)))
-    };
     let mut out = Vec::new();
     for placed in rooms
         .iter()
@@ -255,6 +252,10 @@ pub fn candidates(
         let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
         let frame = crate::scene::placement(placed);
         let replaced = crate::replacement::draw_meshes(area_data, &placed.ir, true);
+        let rock = |part: &MeshIr| {
+            let node = placed.ir.nodes.get(part.node).map_or("", |n| n.name.as_str());
+            crate::surface_walls::takes(textures, except, part.texture.as_deref(), node)
+        };
         let lists = std::iter::once(placed.ir.meshes.as_slice())
             .chain(replaced.as_deref().map(Vec::as_slice));
         for meshes in lists {
@@ -314,6 +315,7 @@ pub struct Report {
 struct Inputs<'a> {
     shape: Shape,
     textures: Vec<String>,
+    except: Vec<String>,
     floor: Vec<String>,
     rooms: Vec<RoomMesh<'a>>,
     candidates: Vec<Candidate>,
@@ -339,8 +341,9 @@ impl<'a> Inputs<'a> {
             shape,
             floor: area_data.ground().map_or_else(Vec::new, |g| g.textures),
             rooms: room_meshes(rooms, models),
-            candidates: candidates(rooms, models, area_data, &textures),
+            candidates: candidates(rooms, models, area_data, &textures, &rock.except),
             textures: rock.textures,
+            except: rock.except,
         })
     }
 
@@ -349,7 +352,12 @@ impl<'a> Inputs<'a> {
             part: r.part,
             to_game: r.to_game,
         });
-        AreaKey::of(self.shape, &self.textures, &self.floor, rooms)
+        AreaKey::of(
+            self.shape,
+            &keyed(&self.textures, &self.except),
+            &self.floor,
+            rooms,
+        )
     }
 
     /// The candidates by their key, each key once, in order.
@@ -361,6 +369,15 @@ impl<'a> Inputs<'a> {
             .filter(|(k, _)| seen.insert(*k))
             .collect()
     }
+}
+
+/// The rock's textures as the bake's key holds them: its `textures`, then
+/// each of its `except` patterns behind a `!`. A rock without exceptions
+/// keeps the key it had before they existed.
+pub fn keyed(textures: &[String], except: &[String]) -> Vec<String> {
+    (textures.iter().cloned())
+        .chain(except.iter().map(|e| format!("!{e}")))
+        .collect()
 }
 
 /// The floor's textures: the ground system's, which the foot of a wall
@@ -986,6 +1003,8 @@ impl<'a> Reader<'a> {
 pub struct WallShapes {
     /// The rock's textures, in lower case.
     textures: Vec<String>,
+    /// The node name patterns of the meshes the rock leaves alone.
+    except: Vec<String>,
     key: AreaKey,
     bake: Option<Bake>,
     /// The line the log and kjk Studio show about the bake.
@@ -1016,7 +1035,7 @@ impl WallShapes {
             .collect();
         let key = AreaKey::of(
             shape,
-            &rock.textures,
+            &keyed(&rock.textures, &rock.except),
             floor,
             room_meshes(rooms, models).into_iter(),
         );
@@ -1042,7 +1061,7 @@ impl WallShapes {
                     ),
                     Ok(bake) => {
                         let changes = key.changes(&bake.key);
-                        let missing = candidates(rooms, models, area_data, &textures)
+                        let missing = candidates(rooms, models, area_data, &textures, &rock.except)
                             .iter()
                             .filter(|c| !bake.entries.contains_key(&mesh_key(&key, &c.room_mesh())))
                             .count();
@@ -1090,6 +1109,7 @@ impl WallShapes {
         }
         Some(WallShapes {
             textures,
+            except: rock.except.clone(),
             key,
             bake,
             note,
@@ -1099,7 +1119,7 @@ impl WallShapes {
 
     /// The shapes of `bake`, made in the running program (`redo`) for the
     /// rooms of `area` and its rock's `textures`.
-    pub fn of_bake(area: &str, textures: &[String], bake: Bake) -> WallShapes {
+    pub fn of_bake(area: &str, textures: &[String], except: &[String], bake: Bake) -> WallShapes {
         let note = format!(
             "walls: the rock walls of {area} were shaped in the running program: {}",
             bake.summary()
@@ -1107,6 +1127,7 @@ impl WallShapes {
         bevy::log::info!("{note}");
         WallShapes {
             textures: textures.iter().map(|t| t.to_ascii_lowercase()).collect(),
+            except: except.to_vec(),
             key: bake.key,
             bake: Some(bake),
             note,
@@ -1114,11 +1135,10 @@ impl WallShapes {
         }
     }
 
-    /// Whether `part` is a rock wall the rock asks to shape.
-    pub fn shapes(&self, part: &MeshIr) -> bool {
-        part.texture
-            .as_deref()
-            .is_some_and(|t| self.textures.iter().any(|w| w.eq_ignore_ascii_case(t)))
+    /// Whether `part`, of the node named `node`, is a rock wall the rock
+    /// asks to shape.
+    pub fn shapes(&self, part: &MeshIr, node: &str) -> bool {
+        crate::surface_walls::takes(&self.textures, &self.except, part.texture.as_deref(), node)
     }
 
     fn entry(&self, part: &MeshIr, to_game: Mat4) -> Option<&Entry> {

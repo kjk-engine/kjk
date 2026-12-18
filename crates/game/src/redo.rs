@@ -482,6 +482,7 @@ fn shape_walls(scene: &SceneContent) -> Result<Stage, String> {
         Ok(crate::wall_bake::WallShapes::of_bake(
             &area,
             &rock.textures,
+            &rock.except,
             bake,
         ))
     });

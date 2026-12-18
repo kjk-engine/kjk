@@ -1241,7 +1241,8 @@ pub(crate) fn apply_area_change(
             (Some(drawn), Some(rock)) => {
                 redos.ask(RedoKind::Materials);
                 walls |= shape_numbers(&drawn.rock) != shape_numbers(&rock)
-                    || drawn.rock.textures != rock.textures;
+                    || drawn.rock.textures != rock.textures
+                    || drawn.rock.except != rock.except;
             }
             (_, None) => {
                 redos.ask(RedoKind::Materials);

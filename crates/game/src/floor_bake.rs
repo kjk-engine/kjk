@@ -158,7 +158,7 @@ pub fn bake(
         &textures,
         room_meshes(rooms, models).into_iter(),
     );
-    let all = candidates(rooms, models, area_data, &textures);
+    let all = candidates(rooms, models, area_data, &textures, &[]);
     let mut seen = std::collections::HashSet::new();
     let unique: Vec<(Key, &crate::wall_bake::Candidate)> = all
         .iter()

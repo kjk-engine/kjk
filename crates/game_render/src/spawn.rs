@@ -49,6 +49,11 @@ use kjk_game::viewer::Placed;
 /// world's origin, outside any box its model's size can give it.
 const WHOLE_WEIGHT: f32 = 0.01;
 
+/// The name of the node `part` hangs from in `placed`'s model.
+fn node_name<'a>(placed: &'a Placed, part: &asset_odyssey::model::MeshIr) -> &'a str {
+    placed.ir.nodes.get(part.node).map_or("", |n| n.name.as_str())
+}
+
 /// The tag a mesh of room `room` carries. It is the room's index plus 1,
 /// so a mesh with no tag (0) is in no room (`odyssey_light_list.wesl` `mesh_room`).
 fn room_tag(room: usize) -> bevy::mesh::MeshTag {
@@ -1129,6 +1134,9 @@ pub(crate) struct Spawner<'t> {
     /// The textures whose room faces the rock walls take over
     /// (`surface_walls::Rock::textures`). Empty without a rock.
     pub(crate) walls: Vec<String>,
+    /// The node name patterns of the meshes among them the rock leaves
+    /// alone (`surface_walls::Rock::except`).
+    pub(crate) walls_except: Vec<String>,
     /// The textures of the falls' layers (`water_falls`), with each one's
     /// rank among its fall's layers. Empty in an area with no falls.
     pub(crate) falls: Vec<(String, usize, f32)>,
@@ -1377,6 +1385,7 @@ impl<'t> Spawner<'t> {
             area_data: None,
             ground: Vec::new(),
             walls: Vec::new(),
+            walls_except: Vec::new(),
             falls: Vec::new(),
             fall_feet: Vec::new(),
             fall_bodies: Vec::new(),
@@ -1677,7 +1686,7 @@ impl<'t> Spawner<'t> {
             let walls = is_room
                 .then_some(self.wall_shapes.as_deref())
                 .flatten()
-                .filter(|shapes| shapes.shapes(part));
+                .filter(|shapes| shapes.shapes(part, node_name(placed, part)));
             let to_game = || {
                 placement(placed)
                     * rest_xforms
@@ -2343,7 +2352,15 @@ impl<'t> Spawner<'t> {
                     ))
                     .pbr_rm(rm_handle)
                     .ground(is_room && texture.is_some_and(|t| self.ground.iter().any(|g| g == t)))
-                    .wall(is_room && texture.is_some_and(|t| self.walls.iter().any(|g| g == t)))
+                    .wall(
+                        is_room
+                            && kjk_game::surface_walls::takes(
+                                &self.walls,
+                                &self.walls_except,
+                                texture,
+                                node_name(placed, part),
+                            ),
+                    )
                     .own_surface(
                         self.stones.is_some()
                             && texture.is_some_and(kjk_game::ground_stones::GroundStones::is_piece),
@@ -3259,6 +3276,7 @@ pub(crate) fn spawn_scene(
     spawner.stones = loaded.builds.shared::<kjk_game::ground_stones::GroundStones>();
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
+        spawner.walls_except = walls.rock.except.clone();
         spawner.wall_shapes = walls.shapes.clone();
         // A scene spawned again from the same shapes counts its own misses.
         if let Some(shapes) = &walls.shapes {
