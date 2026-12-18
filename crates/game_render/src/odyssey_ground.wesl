@@ -292,9 +292,9 @@ fn ground_water_full(uv: vec2<f32>) -> f32 {
 // How deep the floor shape bake's water stands over this pixel's relief at
 // `world`, in metres, when the basins hold `fill` (0 to 1) of their water at
 // the brim: under 0 where the relief stands above the water. -1 where no
-// water map is bound or no water lies within about 10 cm. Under -0.5 and
-// above -1 where water lies within about 5 cm but not here, from -0.9 at
-// 5 cm to -0.6 at its edge, for the wet margin. Run after
+// water map is bound or no water lies within about 12 cm. Under -0.5 and
+// above -1 where water lies within about 12 cm but not here, from -0.9 at
+// 12 cm to -0.6 at its edge, for the wet margin. Run after
 // `ground_surface`, whose ray sets `ground_hit_top`: the relief's middle
 // stands at the floor's face, so a puddle's edge follows every lump of the
 // mud.
@@ -308,8 +308,8 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
         return -1.0;
     }
     let full = ground_water_full(uv);
-    // The margin: the most water within 5 cm (half a cell) either way.
-    let cell = 0.5 / ground.water_look.zw;
+    // The margin: the most water within 12 cm (1.2 cells) either way.
+    let cell = 1.2 / ground.water_look.zw;
     let near = max(
         max(textureSampleLevel(ground_water, ground_sampler, uv + vec2<f32>(cell.x, 0.0), 0.0).r,
             textureSampleLevel(ground_water, ground_sampler, uv - vec2<f32>(cell.x, 0.0), 0.0).r),
@@ -330,7 +330,11 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
     // Deep water stands level over the lumps of its bed, so a pool reads
     // as one sheet: the relief counts in full at the shore and by a quarter
     // where the pool is 3.5 cm deep.
-    let depth = level + ground.blend.w * (0.45 - top) * mix(0.5, 0.25, smoothstep(0.015, 0.035, full));
+    // A shore runs across the map's 10 cm cells, and a fine noise of 8 mm
+    // breaks the cells' steps along it into an organic edge; deep water is
+    // left level.
+    let jitter = (ground_value_noise(game / 0.045) - 0.5) * 0.008 * (1.0 - smoothstep(0.01, 0.03, full));
+    let depth = level + jitter + ground.blend.w * (0.45 - top) * mix(0.5, 0.25, smoothstep(0.015, 0.035, full));
     // The relief's ray can miss at a grazing view; a depth that is not a
     // number counts as no water, or it would spread through the frame's
     // history.

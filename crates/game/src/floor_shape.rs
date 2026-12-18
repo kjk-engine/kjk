@@ -157,6 +157,10 @@ pub struct FloorShape {
     /// in metres, where its water would otherwise run off down a slope. 0
     /// for none, the default.
     pub sheet: f32,
+    /// Within how many metres of an obstacle (a wall or a rock) the relief
+    /// fades to nothing, so the floor never pulls away from a wall's foot
+    /// and shows a gap. 0 for no fade, the default.
+    pub wall_fade: f32,
 }
 
 impl Default for FloorShape {
@@ -198,6 +202,7 @@ impl Default for FloorShape {
             cut_reach: 0.0,
             open_floor: 0.0,
             sheet: 0.0,
+            wall_fade: 0.0,
         }
     }
 }
@@ -222,6 +227,7 @@ impl FloorShape {
             self.cut_reach,
             self.open_floor,
             self.sheet,
+            self.wall_fade,
         ];
         let mut numbers = vec![
             self.base,
@@ -476,7 +482,7 @@ impl FloorField {
         let blob = basin_at(p);
         // On the track, and where `basin_open` asks, on the open floor away
         // from the walls too.
-        let open = s.basin_open * smooth(0.6, 1.5, o) * (1.0 - smooth(s.reach - 1.0, s.reach - 0.5, t));
+        let open = s.basin_open * smooth(0.25, 0.8, o) * (1.0 - smooth(s.reach - 1.0, s.reach - 0.5, t));
         let on_track = (1.0 - smooth(0.5, 1.4, t)).max(open);
         // The basins keep 25 to 35 cm clear of the ruts' middle lines, at
         // least 14 cm from a rut's edge, so their pools stay apart.
@@ -512,7 +518,8 @@ impl FloorField {
             // no dam crosses a hollow in a straight line.
             let phase = z / rise
                 + 0.3 * (value2(p / 0.9 + Vec2::new(41.0, 13.0)) - 0.5)
-                + 0.6 * v * (fbm2(p / 0.32 + Vec2::new(9.0, 47.0), 2) - 0.5);
+                + 1.0 * v * (fbm2(p / 0.32 + Vec2::new(9.0, 47.0), 2) - 0.5)
+                + 0.4 * v * (value2(p / 0.15 + Vec2::new(83.0, 11.0)) - 0.5);
             let k = phase.round();
             let off = phase - k + 0.5 * (hash2(k as i32, 7) - 0.5);
             let across = off.abs() * rise / slope.length().max(1.0e-3);
@@ -530,7 +537,10 @@ impl FloorField {
         h += s.lumps * lumps * (0.5 + 0.5 * smooth(0.2, 1.0, t));
         let top = ABOVE_M + (ABOVE_EDGE_M - ABOVE_M) * near_obstacle;
         let h = soft_clamp(h, -BELOW_M, top, 0.007);
-        let fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
+        let mut fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
+        if s.wall_fade > 0.0 {
+            fade *= smooth(0.02, s.wall_fade, o);
+        }
         // The trickle keeps to the middle of each rut and of the runnel.
         let k = if s.trickle_width > 0.0 { s.trickle_width } else { 0.2 };
         let rut_core = (1.0 - smooth(k * w, (k + 0.3) * w, ruts.off)) * smooth(0.3, 0.6, rut);
@@ -569,7 +579,10 @@ impl FloorField {
         if s.rut_wander > 0.0 {
             // Each rut wanders on its own (the two lie 0.6 m apart, about
             // half the noise's cell), and here and there both run into one.
-            let swing = (fbm2(p / 1.3 + Vec2::new(3.0, 61.0), 2) - 0.5) * 2.5;
+            // A slow wander, and a meander about 0.35 m long on top of it,
+            // so no stretch of rut runs straight.
+            let swing = (fbm2(p / 1.3 + Vec2::new(3.0, 61.0), 2) - 0.5) * 2.5
+                + (value2(p / 0.35 + Vec2::new(47.0, 29.0)) - 0.5) * 1.2;
             let merge = smooth(0.66, 0.78, value2(p / 4.5 + Vec2::new(23.0, 5.0)));
             apart = ((apart + s.rut_wander * swing) * (1.0 - 0.9 * merge)).max(0.0);
         }
