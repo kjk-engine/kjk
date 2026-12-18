@@ -49,7 +49,8 @@ merges it. What has gone wrong before, and the rule that prevents it:
 * **The gate before every commit**, run from the worktree root:
   `cargo fmt --all -- --check && cargo clippy -q --workspace --all-targets
   --all-features -- -D warnings`, then `cargo test --release -p approved_tests
-  --test approved` (the owner-approved scenarios; `--features rig` adds the
+  --test approved --test suite` (the owner-approved scenarios and the other
+  tests that need no feature; `--features rig` adds the
   timeline jolt ceilings, which need the game installs). The tests build the
   layers with `probes`, and the default `kjk` builds them without it, so the
   two builds don't share the sim. CI runs the plain `-p approved_tests`.
