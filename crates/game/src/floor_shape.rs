@@ -216,12 +216,16 @@ struct OpenEdges {
     cells: HashMap<[i32; 2], Vec<[Vec2; 2]>>,
 }
 
+/// An edge by its two welded corners, lower first, and how many faces use
+/// it, with its ends seen from above.
+type EdgeUses = HashMap<([i32; 3], [i32; 3]), (u32, Vec2, Vec2)>;
+
 impl OpenEdges {
     const CELL: f32 = 1.0;
 
     fn new(floor: &[[Vec3; 3]]) -> OpenEdges {
         let key = |p: Vec3| (p / WELD_M).round().as_ivec3().to_array();
-        let mut count: HashMap<([i32; 3], [i32; 3]), (u32, Vec2, Vec2)> = HashMap::new();
+        let mut count = EdgeUses::new();
         for t in floor {
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
