@@ -12537,6 +12537,105 @@ fn door_zero_open_ms_does_not_block() {
     assert!(active.blocking_opening(1000));
 }
 
+/// A door's `open_ms` (`session::door_open_ms`) runs to the first event of
+/// its `opening1` clip that swaps the door's walkmesh in the games (`door`,
+/// or `done` followed by an opening or closing clip's name, in any case),
+/// or to the clip's end when it has none. Issue #1259: Manaan's heavy
+/// doors play a 4.1 s clip whose `door` event comes at 0.9 s.
+#[test]
+fn door_opens_at_its_door_event() {
+    use fmt_odyssey::mdl::Timing;
+    let clip = |name: &str, length: f32, events: &[(f32, &str)]| Timing {
+        name: name.to_string(),
+        length,
+        events: (events.iter())
+            .map(|&(at, event)| (at, event.to_string()))
+            .collect(),
+    };
+    let manaan = clip(
+        "opening1",
+        4.1,
+        &[
+            (0.0, "ManaanDoor01_03"),
+            (0.833, "ManaanDoor01_03"),
+            (0.9, "door"),
+        ],
+    );
+    let cases: [(&str, Vec<Timing>, u16); 8] = [
+        ("Manaan's heavy door", vec![manaan], 900),
+        ("no event", vec![clip("opening1", 3.233, &[])], 3233),
+        (
+            "a sound event only",
+            vec![clip("Opening1", 0.667, &[(0.0, "snd")])],
+            667,
+        ),
+        (
+            "the event in capitals",
+            vec![clip("opening1", 2.0, &[(1.567, "DOOR")])],
+            1567,
+        ),
+        (
+            "a done event",
+            vec![clip("opening1", 2.0, &[(1.2, "doneopening1")])],
+            1200,
+        ),
+        (
+            "an event past the end",
+            vec![clip("opening1", 1.0, &[(1.5, "door")])],
+            1000,
+        ),
+        (
+            "the model's own clip first",
+            vec![
+                clip("closing1", 1.0, &[(0.1, "door")]),
+                clip("opening1", 1.0, &[]),
+                clip("opening1", 2.0, &[(0.5, "door")]),
+            ],
+            1000,
+        ),
+        ("no opening clip", vec![clip("closing1", 1.0, &[])], 0),
+    ];
+    for (case, clips, ms) in cases {
+        assert_eq!(session::door_open_ms(&clips), ms, "{case}");
+    }
+}
+
+/// Issue #1259: the doors of Manaan's underwater facility (`manm28ac`,
+/// generic door 13, model `dor_lma01`) let a body through 0.9 s after they
+/// start to open, at their clip's `door` event, as in K1. They used to
+/// block for three quarters of their 4.1 s clip, about 3.1 s.
+#[test]
+fn manaan_facility_doors_open_at_their_door_event() {
+    approved_tests::init_stage_plugins();
+    let discovery = discovery();
+    let source = match module_source(&discovery, vfs::Game::Kotor1, "manm28ac") {
+        Ok(source) => source,
+        Err(why) => {
+            println!("skipped: {why}");
+            return;
+        }
+    };
+    let request = session::Request::new("k1", "manm28ac", None, 1);
+    let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
+    let plan = session::plan(&source, &request, anims).expect("manm28ac plans");
+    let open_ms: Vec<u16> = (plan.level.placed().iter())
+        .filter(|facts| facts.tag == "man28ac_door01")
+        .map(|facts| facts.open_ms)
+        .collect();
+    assert_eq!(open_ms, [900; 3], "the three facility doors");
+    let opening = sim::ObjectState {
+        state: 1,
+        opening_ms: 900,
+        ..sim::ObjectState::GONE
+    };
+    let after = |ms: u16| sim::ObjectState {
+        opening_ms: opening.opening_ms.saturating_sub(ms),
+        ..opening
+    };
+    assert!(after(890).blocking_opening(900));
+    assert!(!after(900).blocking_opening(900));
+}
+
 #[test]
 fn dual_wield_baton_hits() {
     approved_tests::init_stage_plugins();
