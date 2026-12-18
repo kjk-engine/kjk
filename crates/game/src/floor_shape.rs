@@ -132,6 +132,12 @@ pub struct FloorShape {
     /// The longest a piece's edge may be within a rut, a basin or a dam,
     /// in metres, so their slopes are cut finely; 0 for `step`.
     pub hollow_step: f32,
+    /// How deep the trickle down the middle of the ruts and the runnel
+    /// is, in metres; 0 for `TRICKLE_M`.
+    pub trickle: f32,
+    /// How far under the trodden centre a dam's top stands, in metres; 0
+    /// for `DAM_UNDER_M`. A higher dam holds a deeper pool behind it.
+    pub dam_under: f32,
 }
 
 impl Default for FloorShape {
@@ -167,6 +173,8 @@ impl Default for FloorShape {
             basin_warp: 0.0,
             basin_open: 0.0,
             hollow_step: 0.0,
+            trickle: 0.0,
+            dam_under: 0.0,
         }
     }
 }
@@ -185,6 +193,8 @@ impl FloorShape {
             self.basin_warp,
             self.basin_open,
             self.hollow_step,
+            self.trickle,
+            self.dam_under,
         ];
         let mut numbers = vec![
             self.base,
@@ -475,7 +485,7 @@ impl FloorField {
             // length.
             let kept = 1.0 - smooth(1.0 - 0.3 * v, 1.0 - 0.3 * v + 0.05, hash2(k as i32, 23));
             let wide = 0.09 * (1.0 + v * (hash2(k as i32, 31) - 0.5)) * (1.0 + 0.6 * v * (value2(p / 0.4 + Vec2::new(2.0, 71.0)) - 0.5));
-            let under = DAM_UNDER_M + 0.012 * v * (hash2(k as i32, 37) - 0.5);
+            let under = if s.dam_under > 0.0 { s.dam_under } else { DAM_UNDER_M } + 0.012 * v * (hash2(k as i32, 37) - 0.5);
             let dam = gauss(across / wide.max(0.02)) * sloping * hollow * kept;
             h += (s.base - under - h).max(0.0) * dam;
         }
@@ -940,11 +950,12 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
     }
     // The runnel's and the ruts' lines carry at least a trickle where their
     // water runs on down the slope.
+    let trickle = if field.shape.trickle > 0.0 { field.shape.trickle } else { TRICKLE_M };
     let depth = surface
         .iter()
         .zip(&level)
         .zip(&cells)
-        .map(|((s, l), c)| if s.is_nan() { 0.0 } else { (l - s).max(TRICKLE_M * c.3) })
+        .map(|((s, l), c)| if s.is_nan() { 0.0 } else { (l - s).max(trickle * c.3) })
         .collect();
     Some(WaterMap {
         min,
