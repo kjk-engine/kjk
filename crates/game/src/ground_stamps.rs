@@ -66,6 +66,9 @@
 //! apart_m = 0.09
 //! # How far the trail's line keeps from the track's middle line.
 //! offset_m = [-0.3, 0.3]
+//! # How far, at most, that distance drifts from one print to the next,
+//! # within offset_m, so a trail wanders across the track (0 by default).
+//! drift_m = 0.05
 //! # How deep the prints are, as a share of their pictures' depth.
 //! depth = [0.6, 1.0]
 //! # Older trails are shallower, softer and hold more water (0 new, 1 old).
@@ -166,6 +169,8 @@ struct TrailToml {
     apart_m: f32,
     #[serde(default)]
     offset_m: [f32; 2],
+    #[serde(default)]
+    drift_m: f32,
     #[serde(default = "default_scale")]
     depth: [f32; 2],
     #[serde(default)]
@@ -226,6 +231,7 @@ pub struct Trail {
     pub stride_m: [f32; 2],
     pub apart_m: f32,
     pub offset_m: [f32; 2],
+    pub drift_m: f32,
     pub depth: [f32; 2],
     pub age: [f32; 2],
     pub scale: [f32; 2],
@@ -333,6 +339,7 @@ impl Stamps {
                     stride_m: [t.stride_m[0].max(0.1), t.stride_m[1].max(0.1)],
                     apart_m: t.apart_m,
                     offset_m: t.offset_m,
+                    drift_m: t.drift_m.max(0.0),
                     depth: t.depth,
                     age: t.age,
                     scale: t.scale,
@@ -886,7 +893,7 @@ fn walk_trails(stamps: &Stamps, rule: &Trail, k: usize, m: &CellMeasures, out: &
                     heading = -heading;
                 }
                 let length = random.range(rule.length_m);
-                let offset = random.range(rule.offset_m);
+                let mut offset = random.range(rule.offset_m);
                 let age = random.range(rule.age);
                 let depth = random.range(rule.depth) * (1.0 - 0.5 * age);
                 let scale = random.range(rule.scale);
@@ -941,6 +948,12 @@ fn walk_trails(stamps: &Stamps, rule: &Trail, k: usize, m: &CellMeasures, out: &
                         sink_or_age: age,
                     });
                     left = !left;
+                    // The trail's line drifts across the track, so its prints
+                    // do not keep to one rut or to one side.
+                    if rule.drift_m > 0.0 {
+                        let (lo, hi) = (rule.offset_m[0].min(rule.offset_m[1]), rule.offset_m[0].max(rule.offset_m[1]));
+                        offset = (offset + rule.drift_m * (2.0 * random.unit() - 1.0)).clamp(lo, hi);
+                    }
                     p += heading * stride;
                     walked += stride;
                     if out.len() > MOST_STAMPS {
