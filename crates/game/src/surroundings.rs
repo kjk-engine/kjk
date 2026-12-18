@@ -382,7 +382,8 @@ struct FileKeys {
 
 /// How the puddles mirror, from a probe file's `pools_*` keys. A puddle is
 /// a level floor that asks the reflections for a mirror sharper than a
-/// roughness of 0.05 and is not live water. How open it is to the sky comes
+/// roughness of about 0.09 (still pools, prints and running sheets of water)
+/// and is not live water. The wet film between them asks for 0.10 or more. How open it is to the sky comes
 /// from the main pass: the rain map's openness straight above, or else the
 /// bake's share of the sun (`odyssey.wesl`'s `sky_bin`). Each key is off by
 /// default, so a puddle mirrors what its reflected ray meets, as any surface

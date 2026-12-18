@@ -1009,7 +1009,8 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
         }
     }
     // A puddle (`ssr.pools`) is a level floor that asks for a mirror
-    // sharper than a roughness of 0.05 and is not live water. One that the
+    // sharper than a roughness of about 0.09 and is not live water: still
+    // pools, prints and the sheets of water that run down a slope. One that the
     // main pass finds open to the sky (`sky_level`: the rain map's
     // openness straight above, or else the bake's share of the sun) turns
     // its ray up toward the zenith, so it mirrors the sky over it rather than
@@ -1018,7 +1019,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     // brighter or with a sheen as `pool_light` makes it.
     var pool_open = -1.0;
     if ssr.pools.x > 0.0 || ssr.pools.y != 1.0 || ssr.pools.z > 0.0 {
-        if !is_water_ssr && r_bin <= 1u && s_bin < 15u && base_n.y > 0.85 && sky_level > 0u {
+        if !is_water_ssr && r_bin <= 2u && s_bin < 15u && base_n.y > 0.85 && sky_level > 0u {
             pool_open = f32(sky_level - 1u) / 5.0;
         }
     }
