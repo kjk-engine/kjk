@@ -1111,7 +1111,8 @@ pub struct WeatherParams {
     /// keeps a broad sheen where its film thins, and the water in a print
     /// mirrors (`AreaLook::wet_sheen`). z: how much see-through water
     /// mirrors its own surroundings in place of the cube map
-    /// (`AreaLook::water_mirror`). w: unused.
+    /// (`AreaLook::water_mirror`). w: on a sky room, how much the sky gives
+    /// way to the fog's colour near the horizon (`AreaLook::sky_mist`).
     pub light: Vec4,
     /// On a room that is the area's sky (`look_file::AreaLook::sky_rooms`):
     /// xyz the light a level surface under the whole sky takes, w the sky's

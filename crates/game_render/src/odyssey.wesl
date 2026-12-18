@@ -2756,6 +2756,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let mean = dot(decode_22(textureSampleLevel(base_texture, base_sampler, uv, 16.0).rgb), LUMA);
         let pattern = dot(decode_22(base.rgb), LUMA) / max(mean, 1e-3);
         colour = weather.sky_light.rgb * (shine * pattern);
+        // A look file's `sky_mist` (`weather.light.w`): near the horizon the
+        // camera sees the sky through kilometres of rain's mist, so the
+        // sky gives way to the fog's colour, whole at the horizon and
+        // falling off as e^(-6 z) up toward the zenith.
+        let mist = clamp(weather.light.w, 0.0, 1.0) * exp(-6.0 * clamp(toward.y, 0.0, 1.0));
+        if mist > 0.0 {
+            colour = mix(colour, decode_22(fog_colour_now()), mist);
+        }
     }
 }
     let finished = finish_surface(

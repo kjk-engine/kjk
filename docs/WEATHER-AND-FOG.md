@@ -26,6 +26,7 @@ These keys sit at the top level of the file.
 | `height_fog_floor_y` | 0 | The height in Bevy's Y, metres, under which that fog lies. |
 | `sky_fog_start`, `sky_fog_end` | none | Past `sky_fog_start` metres from the camera, the fog of low ground gives way to a thinner fog, and past `sky_fog_end` only that thinner fog is left. Set both to use it. Without them the fog of low ground thickens with distance everywhere. |
 | `sky_fog_most` | 1 | The most fog the far sky keeps past `sky_fog_end`, from 0 to 1. |
+| `sky_mist` | 0 | How much the sky drawn on the area's sky rooms (`sky_rooms`, lit by `sky_light`) gives way to the distance fog's colour near the horizon, from 0 to 1. A sky room takes no fog of its own, so without it the low sky glares at twice the sky's mean (under `sky_horizon` 4) through every far opening. In rain, the camera sees the low sky through kilometres of mist. At 1 the horizon shows the fog's colour, and the share falls off as e^(-6 z) toward the zenith, where z is the height of the view's way over the horizon. 0 draws as before. |
 
 ## Puddles and wet surfaces
 
