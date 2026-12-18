@@ -52,6 +52,7 @@ use sim::motion::AnimTable;
 use sim::{Announcement, InstallError, Level, Mismatch, SimWorld, WorldConfig};
 
 pub use area_additions::AreaAdditions;
+pub use doors::door_open_ms;
 pub use items::item_catalog;
 pub use library::{
     clip_names, clip_probes, dialog_animations, gather_probes, health_regeneration,
