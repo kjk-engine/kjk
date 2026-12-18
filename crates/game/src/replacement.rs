@@ -19,7 +19,8 @@
 //! unwrap-floors`) and the trees (`kjk room-part`). The parts are read
 //! with the same rules, after the room's own file, in the order of their
 //! names. When two files replace or hide the same mesh, the later one wins,
-//! and this is reported.
+//! and this is reported. A file that gives a mesh back unchanged, as a
+//! whole room written by `kjk export-room` does, does not count.
 //!
 //! A room's replacement may hold at most four times the room's own
 //! triangles, and never more than 60,000. The meshes that the area's bark
@@ -242,7 +243,10 @@ impl<'a> Fit<'a> {
         let mut added = self.added.clone();
         let slots = fit_file(self.ir, bytes, &mut own, &mut added)?;
         self.check_caps(&own, &added)?;
-        for slot in slots {
+        // A file that gives a mesh back unchanged, as a whole room written
+        // by `kjk export-room` does, does not claim it.
+        let changed = |slot: &usize| !same_shape(&own[*slot], &self.ir.meshes[*slot]);
+        for slot in slots.into_iter().filter(changed) {
             let Some(before) = self.by.insert(slot, label.to_string()) else {
                 continue;
             };
@@ -259,6 +263,19 @@ impl<'a> Fit<'a> {
         self.fitted += 1;
         Ok(())
     }
+}
+
+/// Whether two meshes draw the same triangles at the same places, within a
+/// tenth of a millimetre, with the same texture coordinates.
+fn same_shape(a: &MeshIr, b: &MeshIr) -> bool {
+    let near = |x: &[f32], y: &[f32]| x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 1e-4);
+    a.indices == b.indices
+        && a.positions.len() == b.positions.len()
+        && a.uv1.len() == b.uv1.len()
+        && a.uv2.len() == b.uv2.len()
+        && near(a.positions.as_flattened(), b.positions.as_flattened())
+        && near(a.uv1.as_flattened(), b.uv1.as_flattened())
+        && near(a.uv2.as_flattened(), b.uv2.as_flattened())
 }
 
 /// Fits the meshes of the file `bytes` to the model `ir`: each mesh with
