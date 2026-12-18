@@ -229,8 +229,8 @@ fn ground_water_full(uv: vec2<f32>) -> f32 {
 // `world`, in metres, when the basins hold `fill` (0 to 1) of their water at
 // the brim: under 0 where the relief stands above the water. -1 where no
 // water map is bound or no water lies within about 10 cm. Under -0.5 and
-// above -1 where water lies within about 10 cm but not here, from -0.9 at
-// 10 cm to -0.6 at its edge, for the wet margin. Run after
+// above -1 where water lies within about 5 cm but not here, from -0.9 at
+// 5 cm to -0.6 at its edge, for the wet margin. Run after
 // `ground_surface`, whose ray sets `ground_hit_top`: the relief's middle
 // stands at the floor's face, so a puddle's edge follows every lump of the
 // mud.
@@ -244,8 +244,8 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
         return -1.0;
     }
     let full = ground_water_full(uv);
-    // The margin: the most water within 10 cm (one cell) either way.
-    let cell = 1.0 / ground.water_look.zw;
+    // The margin: the most water within 5 cm (half a cell) either way.
+    let cell = 0.5 / ground.water_look.zw;
     let near = max(
         max(textureSampleLevel(ground_water, ground_sampler, uv + vec2<f32>(cell.x, 0.0), 0.0).r,
             textureSampleLevel(ground_water, ground_sampler, uv - vec2<f32>(cell.x, 0.0), 0.0).r),

@@ -911,7 +911,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         pd = vec2<f32>(smoothstep(0.0, 0.002, baked_water), smoothstep(-0.006, 0.0, baked_water));
                         puddle_mask = pd.x * deck_band;
                     } else if baked {
-                        // The wet margin within about 10 cm of the water.
+                        // The wet margin within about 5 cm of the water.
                         pd = vec2<f32>(0.0, (baked_water + 0.9) / 0.3 * deck_band);
                     } else {
                         // The cavity and the bright raised ribs break the
@@ -929,11 +929,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         // Silt in the water blurs the bed's detail toward
                         // its mean colour: 70% from 1.5 cm deep, none at the
                         // water's edge.
-                        base = vec4<f32>(mix(base.rgb, bed, 0.7 * smoothstep(0.0, 0.015, baked_water) * puddle_mask), base.a);
+                        let silt = 0.7 * smoothstep(0.0, 0.015, baked_water) * puddle_mask;
+                        base = vec4<f32>(mix(base.rgb, bed, silt), base.a);
+                        // And the bed's hollows no longer shade it.
+                        pbr.cavity = mix(pbr.cavity, 1.0, silt);
                     }
                     // Water darkens what lies under it a little. Its look
                     // comes from what it reflects.
-                    let wet_darken = mix(1.0, select(0.66, 0.62, baked_water > 0.0), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
+                    let wet_darken = mix(1.0, select(0.66, 0.5, baked_water > 0.0), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
                     base = vec4<f32>(base.rgb * wet_darken, base.a);
                     if baked_water > 0.0 {
                         // Muddy water: seen straight down, the mud under it
