@@ -4506,6 +4506,26 @@ fn persuade_roll() {
     probed("persuade roll", &sim::persuade_roll_probes::probes(), 5);
 }
 
+/// TSL's Handmaiden at the door of the Telos academy
+/// (`sim::academy_surrender_probes`, also `kjk sim probes --only "academy
+/// surrender"`, `QUIRKS.md` "The Handmaiden's surrender reply leads to the
+/// imprisonment"), on the proving ground with a conversation shaped as
+/// `handmaiden` is. In `handmaiden`, the reply "All right - we mean no
+/// harm." leads to the imprisonment entry, and the imprisonment script
+/// runs its steps 1, 2 and 3. The same conversation under another name
+/// ends after the reply, with the script run at step 0. A `handmaiden`
+/// whose reply has another talk-table line is left as it is. Proposed
+/// 2026-12-18, awaiting approval. The sim alone.
+#[test]
+fn academy_surrender() {
+    approved_tests::init_stage_plugins();
+    probed(
+        "academy surrender",
+        &sim::academy_surrender_probes::probes(),
+        3,
+    );
+}
+
 /// A save against a module whose placements changed: where each old number
 /// stands in the new list, the roster's encoding, and saves loaded and
 /// modules left entered again on the proving ground after a placement was

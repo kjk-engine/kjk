@@ -571,12 +571,17 @@ crates/sim/src/script/dialogue.rs WAIT_ANIMS  # bit flag: the DLG's WaitFlags
 crates/sim/src/script/dialogue.rs WAIT_FADE  # bit flag: WaitFlags
 crates/sim/src/script/dialogue.rs WAIT_VOICE  # bit flag: the DLG's WaitFlags
 crates/sim/src/script/dialogue/fixes.rs ENTRY_FAILURE  # an entry's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs ENTRY_IMPRISON  # an entry's index in TSL's handmaiden.dlg
 crates/sim/src/script/dialogue/fixes.rs ENTRY_RAHASIA  # an entry's index in dan14_cutscene.dlg
 crates/sim/src/script/dialogue/fixes.rs ENTRY_STRREFS  # talk-table strrefs that identify dan14_cutscene.dlg's entries
 crates/sim/src/script/dialogue/fixes.rs ENTRY_SUCCESS  # an entry's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs NO_HARM_STRREF  # talk-table strref that identifies a reply of TSL's handmaiden.dlg
 crates/sim/src/script/dialogue/fixes.rs PERSUADE_STRREF  # talk-table strref that identifies dan14_cutscene.dlg's persuade reply
+crates/sim/src/script/dialogue/fixes.rs REPLY_NO_HARM  # a reply's index in TSL's handmaiden.dlg
 crates/sim/src/script/dialogue/fixes.rs REPLY_PERSUADE  # a reply's index in dan14_cutscene.dlg
 crates/sim/src/script/dialogue/fixes.rs REPLY_SILENT  # a reply's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs REPLY_VERY_WELL  # a reply's index in TSL's handmaiden.dlg
+crates/sim/src/script/dialogue/fixes.rs VERY_WELL_STRREF  # talk-table strref that identifies a reply of TSL's handmaiden.dlg
 crates/sim_world/src/combat/force.rs ALL  # enum order for the wire encoding
 crates/sim_world/src/combat/blows.rs GUARD  # animation code space offset, an id
 crates/sim_world/src/combat/blows.rs HURT  # animation code space offset, an id
