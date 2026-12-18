@@ -1208,7 +1208,7 @@ pub struct GroundParams {
     /// height in metres. All 0 without one.
     pub water: Vec4,
     /// x the metres of water a texel of 1 stands for, y 1 where a water map
-    /// is bound.
+    /// is bound, z and w its width and height in cells.
     pub water_look: Vec4,
 }
 
@@ -1545,7 +1545,7 @@ fn update_ground(
             1.0 / (p.cell_m * p.width as f32),
             1.0 / (p.cell_m * p.height as f32),
         );
-        params.water_look = Vec4::new(p.step_m * 255.0, 1.0, 0.0, 0.0);
+        params.water_look = Vec4::new(p.step_m * 255.0, 1.0, p.width as f32, p.height as f32);
     }
     if let Some(mut buffer) = buffers.get_mut(&GROUND_PARAMS) {
         crate::shader_data::set(&mut buffer, &params);

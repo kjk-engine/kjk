@@ -55,7 +55,7 @@ pub const WATER_CELL_M: f32 = 0.1;
 /// water rather than let it soak away.
 const HOLD: f32 = 0.2;
 /// How deep the trickle down the runnel's line is, in metres.
-const TRICKLE_M: f32 = 0.01;
+const TRICKLE_M: f32 = 0.015;
 
 /// How the floor is shaped: a ground file's `[shape]` table. Every length
 /// is in metres.
@@ -90,6 +90,9 @@ pub struct FloorShape {
     /// How high the berm of mud on a basin's downhill rim stands, on
     /// sloping ground, in metres.
     pub berm: f32,
+    /// How many metres of height lie between two dams across the hollows
+    /// on steep ground; 0 for none.
+    pub dam_rise: f32,
     /// The trampled lumps: how high, and how many metres across.
     pub lumps: f32,
     pub lump_size: f32,
@@ -119,6 +122,7 @@ impl Default for FloorShape {
             basin_size: 1.6,
             basin_share: 0.3,
             berm: 0.03,
+            dam_rise: 0.15,
             lumps: 0.008,
             lump_size: 0.3,
             reach: 3.0,
@@ -130,7 +134,7 @@ impl Default for FloorShape {
 
 impl FloorShape {
     /// Its numbers, for the bake's key.
-    pub fn numbers(&self) -> [f32; 21] {
+    pub fn numbers(&self) -> [f32; 22] {
         [
             self.base,
             self.rise,
@@ -147,6 +151,7 @@ impl FloorShape {
             self.basin_size,
             self.basin_share,
             self.berm,
+            self.dam_rise,
             self.lumps,
             self.lump_size,
             self.reach,
@@ -314,9 +319,26 @@ impl FloorField {
             .unwrap_or(f32::INFINITY);
         let near_obstacle = 1.0 - smooth(0.0, s.lip_reach, o);
         let mut h = s.base + s.rise * smooth(s.rise_from, s.rise_to, t) + s.lip * near_obstacle;
-        // Two ruts either side of the middle line, broken into lengths.
+        // The walkmesh's slope, as the change of its height per metre.
+        let e = 0.05;
+        let z_at = |q: Vec2| self.grid.sample(&self.grid.z, q);
+        let slope = match (
+            z_at(p - Vec2::X * e),
+            z_at(p + Vec2::X * e),
+            z_at(p - Vec2::Y * e),
+            z_at(p + Vec2::Y * e),
+        ) {
+            (Some(x0), Some(x1), Some(y0), Some(y1)) => Vec2::new(x1 - x0, y1 - y0) / (2.0 * e),
+            _ => Vec2::ZERO,
+        };
+        let steep = smooth(0.06, 0.1, slope.length());
+        // Two flat-bottomed ruts either side of the middle line, broken into
+        // lengths on level ground and unbroken where the ground is steep, so
+        // they carry the water down.
         let along = value2(p / 1.7 + Vec2::new(31.0, 7.0));
-        let rut = gauss((t - s.rut_apart) / s.rut_width.max(1.0e-3)) * smooth(0.3, 0.6, along);
+        let w = s.rut_width.max(1.0e-3);
+        let rut = (1.0 - smooth(0.5 * w, 1.2 * w, (t - s.rut_apart).abs()))
+            * (smooth(0.3, 0.6, along) + (1.0 - smooth(0.3, 0.6, along)) * steep);
         h -= s.rut_depth * rut;
         // The runnel on the middle line: a chain of deeper lengths that hold
         // pools, joined by a shallow groove that carries a trickle down the
@@ -334,24 +356,25 @@ impl FloorField {
         // On sloping ground a basin keeps its water behind a berm of mud
         // pushed up on its downhill rim: the side of the rim from which
         // the basin's middle lies uphill.
-        let e = 0.05;
-        let z_at = |q: Vec2| self.grid.sample(&self.grid.z, q);
-        if let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
-            z_at(p - Vec2::X * e),
-            z_at(p + Vec2::X * e),
-            z_at(p - Vec2::Y * e),
-            z_at(p + Vec2::Y * e),
-        ) {
-            let slope = Vec2::new(x1 - x0, y1 - y0) / (2.0 * e);
-            let inward = Vec2::new(
-                basin_at(p + Vec2::X * e) - basin_at(p - Vec2::X * e),
-                basin_at(p + Vec2::Y * e) - basin_at(p - Vec2::Y * e),
-            )
-            .normalize_or_zero();
-            let rim = smooth(self.basin_from - 0.6 * (self.basin_full - self.basin_from), self.basin_from, blob)
-                * (1.0 - smooth(self.basin_from, self.basin_full, blob));
-            let downhill = smooth(0.0, 0.6, inward.dot(slope.normalize_or_zero())) * smooth(0.01, 0.06, slope.length());
-            h += s.berm * rim * downhill * on_track;
+        let inward = Vec2::new(
+            basin_at(p + Vec2::X * e) - basin_at(p - Vec2::X * e),
+            basin_at(p + Vec2::Y * e) - basin_at(p - Vec2::Y * e),
+        )
+        .normalize_or_zero();
+        let rim = smooth(self.basin_from - 0.6 * (self.basin_full - self.basin_from), self.basin_from, blob)
+            * (1.0 - smooth(self.basin_from, self.basin_full, blob));
+        let downhill = smooth(0.0, 0.6, inward.dot(slope.normalize_or_zero())) * smooth(0.01, 0.06, slope.length());
+        h += s.berm * rim * downhill * on_track;
+        // On steep ground, dams of mud cross the ruts, the runnel and the
+        // basins along the walkmesh's contour lines, every `dam_rise` metres
+        // of height, so their water stands in a chain of short pools behind
+        // them. Each dam's top is the trodden centre's height.
+        let hollow = rut.max(runnel).max(basin);
+        if s.dam_rise > 0.0 && steep > 0.0 {
+            let z = z_at(p).unwrap_or(0.0);
+            let across = (((z / s.dam_rise) + 0.5).fract() - 0.5).abs() * s.dam_rise / slope.length().max(1.0e-3);
+            let dam = gauss(across / 0.06) * steep * hollow;
+            h += (s.base - h).max(0.0) * dam;
         }
         // Trampled lumps, stronger towards the edges.
         let lumps = (fbm2(p / s.lump_size.max(0.02) + Vec2::new(71.0, 29.0), 3) - 0.5) * 2.0;
@@ -359,7 +382,7 @@ impl FloorField {
         let top = ABOVE_M + (ABOVE_EDGE_M - ABOVE_M) * near_obstacle;
         let h = h.clamp(-BELOW_M, top);
         let fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
-        (h * fade, rut.max(runnel).max(basin) * fade, line.max(rut) * fade)
+        (h * fade, hollow * fade, line.max(rut) * fade)
     }
 
     /// The longest an edge whose middle is at `p` may stay uncut.

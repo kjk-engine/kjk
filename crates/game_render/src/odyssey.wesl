@@ -900,13 +900,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if deck_band > 0.001 {
                 let exp_rain = rain_exposure(in.world_position.xyz);
                 cached_rain_exp = exp_rain;
-                if exp_rain > 0.001 || baked_water > -0.5 {
+                let baked = baked_water > -0.95;
+                if exp_rain > 0.001 || baked {
                     var pd = vec2<f32>(0.0);
                     if baked_water > -0.5 {
                         // Under water within 2 mm of its edge, and damp
                         // within 6 mm above it.
                         pd = vec2<f32>(smoothstep(0.0, 0.002, baked_water), smoothstep(-0.006, 0.0, baked_water));
                         puddle_mask = pd.x * deck_band;
+                    } else if baked {
+                        // The wet margin within about 10 cm of the water.
+                        pd = vec2<f32>(0.0, (baked_water + 0.9) / 0.3 * deck_band);
                     } else {
                         // The cavity and the bright raised ribs break the
                         // puddles' edges, so the water does not lie over them.
@@ -921,20 +925,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     let damp = pd.y;
                     // Water darkens what lies under it a little. Its look
                     // comes from what it reflects.
-                    let wet_darken = mix(1.0, 0.66, puddle_mask) * mix(1.0, 0.88, damp * (1.0 - puddle_mask));
+                    let wet_darken = mix(1.0, 0.66, puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
                     base = vec4<f32>(base.rgb * wet_darken, base.a);
                     if baked_water > 0.0 {
                         // Muddy water: seen straight down, the mud under it
-                        // shows through a brown cloud that thickens with
-                        // depth; at a grazing angle the reflection wins.
+                        // shows through a brown cloud, lighter than the mud,
+                        // that thickens with depth; at a grazing angle the
+                        // reflection wins.
                         let murk = 1.0 - exp(-baked_water / 0.012);
-                        base = vec4<f32>(mix(base.rgb, vec3<f32>(0.20, 0.17, 0.12), murk * 0.75 * puddle_mask), base.a);
+                        base = vec4<f32>(mix(base.rgb, vec3<f32>(0.30, 0.25, 0.17), murk * 0.75 * puddle_mask), base.a);
                     }
                     // A pool is flat but for 12% of the texture's bumps and
                     // the rings of the drops landing in it.
                     var pool_n = normalize(mix(shade_normal, geom_normal, puddle_mask * 0.88));
                     var ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
-                    if baked_water > -0.5 {
+                    if baked {
                         // Drops ring only where rain falls, and only on water
                         // deeper than about 5 mm, not on wet mud.
                         ripple_fade *= exp_rain * smoothstep(0.004, 0.006, baked_water);

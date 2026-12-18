@@ -188,12 +188,38 @@ fn ground_surface_at(
     out.roughness = clamp(out.roughness + ground.wander.y * wander, 0.05, 1.0);
     return out;
 }
+// The floor shape bake's water depth at `uv` on its map, in metres, by a
+// cubic B-spline over its cells (four blended taps), so the water's edge
+// curves smoothly between the cells instead of running in straight pieces.
+fn ground_water_full(uv: vec2<f32>) -> f32 {
+    let size = ground.water_look.zw;
+    let p = uv * size - 0.5;
+    let i = floor(p);
+    let f = p - i;
+    let w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+    let w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    let w3 = f * f * f / 6.0;
+    let w2 = 1.0 - w0 - w1 - w3;
+    let g0 = w0 + w1;
+    let g1 = w2 + w3;
+    let a = (i + vec2<f32>(-0.5) + w1 / g0) / size;
+    let b = (i + vec2<f32>(1.5) + w3 / g1) / size;
+    let t00 = textureSampleLevel(ground_water, ground_sampler, vec2<f32>(a.x, a.y), 0.0).r;
+    let t10 = textureSampleLevel(ground_water, ground_sampler, vec2<f32>(b.x, a.y), 0.0).r;
+    let t01 = textureSampleLevel(ground_water, ground_sampler, vec2<f32>(a.x, b.y), 0.0).r;
+    let t11 = textureSampleLevel(ground_water, ground_sampler, vec2<f32>(b.x, b.y), 0.0).r;
+    return (g0.y * (g0.x * t00 + g1.x * t10) + g1.y * (g0.x * t01 + g1.x * t11)) * ground.water_look.x;
+}
+
 // How deep the floor shape bake's water stands over this pixel's relief at
 // `world`, in metres, when the basins hold `fill` (0 to 1) of their water at
-// the brim: under 0 where the relief stands above the water. -1 where no water map is bound
-// or no basin lies. Run after `ground_surface`, whose ray sets
-// `ground_hit_top`: the relief's middle stands at the floor's face, so a
-// puddle's edge follows every lump of the mud.
+// the brim: under 0 where the relief stands above the water. -1 where no
+// water map is bound or no water lies within about 10 cm. Under -0.5 and
+// above -1 where water lies within about 10 cm but not here, from -0.9 at
+// 10 cm to -0.6 at its edge, for the wet margin. Run after
+// `ground_surface`, whose ray sets `ground_hit_top`: the relief's middle
+// stands at the floor's face, so a puddle's edge follows every lump of the
+// mud.
 fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
     if ground.water_look.y < 0.5 {
         return -1.0;
@@ -203,8 +229,16 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
     if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
         return -1.0;
     }
-    let full = textureSampleLevel(ground_water, ground_sampler, uv, 0.0).r * ground.water_look.x;
-    if full < 0.0003 {
+    let full = ground_water_full(uv);
+    // The margin: the most water within 10 cm (one cell) either way.
+    let cell = 1.0 / ground.water_look.zw;
+    let near = max(
+        max(textureSampleLevel(ground_water, ground_sampler, uv + vec2<f32>(cell.x, 0.0), 0.0).r,
+            textureSampleLevel(ground_water, ground_sampler, uv - vec2<f32>(cell.x, 0.0), 0.0).r),
+        max(textureSampleLevel(ground_water, ground_sampler, uv + vec2<f32>(0.0, cell.y), 0.0).r,
+            textureSampleLevel(ground_water, ground_sampler, uv - vec2<f32>(0.0, cell.y), 0.0).r),
+    ) * ground.water_look.x;
+    if max(full, near) < 0.0003 {
         return -1.0;
     }
     let level = full * clamp(fill, 0.0, 1.0);
@@ -214,8 +248,15 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
     // The relief's ray can miss at a grazing view; a depth that is not a
     // number counts as no water, or it would spread through the frame's
     // history.
-    return select(-1.0, clamp(depth, -0.1, 0.1), depth == depth);
+    if !(depth == depth) {
+        return -1.0;
+    }
+    if depth > 0.0 || full > 0.0003 {
+        return clamp(depth, -0.1, 0.1);
+    }
+    return -0.9 + 0.3 * smoothstep(0.0003, 0.004, near);
 }
+
 // A smooth noise from 0 to 1 over the ground at `game`: two value noises,
 // one with cells of 9 m and one of 23 m.
 fn ground_wander(game: vec2<f32>) -> f32 {
