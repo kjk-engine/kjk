@@ -54,6 +54,21 @@ fn bake(
     std::fs::write(&fresh, &bytes).map_err(|e| format!("{}: {e}", fresh.display()))?;
     std::fs::rename(&fresh, &file).map_err(|e| format!("{}: {e}", file.display()))?;
     floor_bake::write_water(&file, &water)?;
+    // KJK_FLOOR_DEBUG names a picture of the shape seen from above: red the
+    // floor's height from 2 cm under the walkmesh (0) to 6 cm over it (255),
+    // blue the water's depth (4 mm a step), black off the shaped part; its
+    // first row is the lowest Y.
+    if let Ok(debug) = std::env::var("KJK_FLOOR_DEBUG") {
+        let mut pixels = Vec::with_capacity(water.depth.len() * 3);
+        for (h, d) in water.relief.iter().zip(&water.depth) {
+            let red = if h.is_nan() { 0 } else { ((h + 0.02) / 0.08 * 255.0).clamp(1.0, 255.0) as u8 };
+            pixels.extend_from_slice(&[red, 0, (d / 0.0004).clamp(0.0, 255.0) as u8]);
+        }
+        image::RgbImage::from_raw(water.width as u32, water.height as u32, pixels)
+            .ok_or("the debug picture's size")?
+            .save(&debug)
+            .map_err(|e| format!("{debug}: {e}"))?;
+    }
     println!(
         "bake-floor: {area}: shaped {} meshes into {} corners in {:.1} s, and filled {} cells of {:.0} cm with water, the deepest {:.1} cm deep. Wrote {} ({:.1} MB) and its water map {} by {} cells. Loading the rooms took {loaded:.1} s, and all of it {:.1} s.",
         report.meshes,
