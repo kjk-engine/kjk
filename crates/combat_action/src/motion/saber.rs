@@ -440,6 +440,15 @@ impl Step<'_, '_> {
     /// ends. A new press opens a new full window. Held
     /// while running, without walk or attack, it blocks only with the
     /// running block's points in the meter (`duel_rules::runs_blocking`).
+    ///
+    /// A player's character may block at its last hit point
+    /// (`duel_rules::LAST_HEALTH`), unlike in Movie Duels. In KOTOR a
+    /// character often stays at exactly 1 HP: a script's protection keeps
+    /// it there (the Endar Spire keeps the player at 1 HP or more), and a
+    /// companion that was knocked out gets up with 1 HP. Without this, such
+    /// a character could not block again until it was healed. A creature
+    /// the AI fights for still stops guarding at its last hit point
+    /// (`sabers::duel`), so a script that ends a fight there still runs.
     fn duel_block(&mut self, arms: &mut Arms, blade: Blade) {
         let now = self.time_ms;
         let fighter = &*arms.fighter;
@@ -459,7 +468,6 @@ impl Step<'_, '_> {
             || current.attack()
             || current.kick()
             || roll_playing(self.ps, self.ps.legs.anim)
-            || fighter.hp <= duel_rules::LAST_HEALTH
             || self.cmd.buttons & others != 0;
         let hold = duel_rules::Hold {
             blade: saber.thrown.is_none(),

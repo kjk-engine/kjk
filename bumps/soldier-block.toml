@@ -1,0 +1,5 @@
+# A player's character holds a block at its last hit point (1 HP), as at
+# any other. Before, a character that a script kept at 1 HP or more, such
+# as the player on the Endar Spire, could not block again until it was
+# healed. A creature the AI fights for still stops guarding at 1 HP.
+sim = "a player's held block is no longer refused at the last hit point (`duel_rules::LAST_HEALTH`)"
