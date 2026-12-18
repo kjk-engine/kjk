@@ -45,6 +45,11 @@ struct SsrParams {
     // straight up (the look file's `sky_light` and `sky_horizon`). Zero
     // without one.
     sky: vec4<f32>,
+    // How the rain's puddles mirror (`surroundings.rs`'s `Pools`): x how far
+    // one open to the sky turns its ray up toward straight above, y how many
+    // times brighter one under a roof mirrors, z the share of the bake's sky
+    // one under a roof adds as a sheen of the misty daylight. w: unused.
+    pools: vec4<f32>,
 }
 
 // The light of the bake's sky the way `toward` looks, as the bake has it:
@@ -53,6 +58,17 @@ fn bake_sky(toward: vec3<f32>) -> vec3<f32> {
     let h = ssr.sky.w;
     let shine = (h + (1.0 - h) * clamp(toward.y, 0.0, 1.0)) / (h + (1.0 - h) * 2.0 / 3.0);
     return ssr.sky.rgb * shine;
+}
+
+// What a puddle under a roof mirrors, from what its ray met, `hit`: by
+// `ssr.pools`, brighter by `y`, with a share `z` of the bake's sky added as a
+// sheen of the misty daylight. `roofed` is 1 for a puddle wholly under a
+// roof, 0 for one open to the sky and for any other surface.
+fn pool_light(hit: vec3<f32>, roofed: f32) -> vec3<f32> {
+    if roofed <= 0.0 {
+        return hit;
+    }
+    return hit * mix(1.0, ssr.pools.y, roofed) + ssr.sky.rgb * (ssr.pools.z * roofed);
 }
 
 // How much a surface reflects seen from straight above. By default a
@@ -420,6 +436,7 @@ fn rt_reflection_fallback(
     is_water_ssr: bool,
     cam_dist: f32,
     half_mode: bool,
+    roofed: f32,
 ) -> RtReflection {
     let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
     if !is_water_ssr && roughness > 0.36 {
@@ -532,6 +549,7 @@ fn rt_reflection_fallback(
         }
     }
 
+    hit_col = pool_light(hit_col, roofed);
     let hit_luma = dot(hit_col, vec3<f32>(0.299, 0.587, 0.114));
     // A dark hit is not a guess: it is the dark wall the ray met, and it
     // takes its whole weight.
@@ -990,6 +1008,26 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
             refl_dir = tilted;
         }
     }
+    // A puddle (`ssr.pools`) is a level floor that asks for a mirror
+    // sharper than a roughness of about 0.09 and is not live water: still
+    // pools, prints and the sheets of water that run down a slope. One that the
+    // main pass finds open to the sky (`sky_level`: the rain map's
+    // openness straight above, or else the bake's share of the sun) turns
+    // its ray up toward the zenith, so it mirrors the sky over it rather than
+    // a bank or a cliff in front of it, as a puddle seen from higher up
+    // would. One under a roof keeps its ray, and mirrors what is around it,
+    // brighter or with a sheen as `pool_light` makes it.
+    var pool_open = -1.0;
+    if ssr.pools.x > 0.0 || ssr.pools.y != 1.0 || ssr.pools.z > 0.0 {
+        if !is_water_ssr && r_bin <= 2u && s_bin < 15u && base_n.y > 0.85 && sky_level > 0u {
+            pool_open = f32(sky_level - 1u) / 5.0;
+        }
+    }
+    if pool_open >= 0.0 && ssr.pools.x > 0.0 {
+        let lift = ssr.pools.x * smoothstep(0.55, 0.95, pool_open);
+        refl_dir = normalize(mix(refl_dir, vec3<f32>(0.0, 1.0, 0.0), lift));
+    }
+    let roofed = select(0.0, 1.0 - smoothstep(0.45, 0.8, pool_open), pool_open >= 0.0);
     if is_water_ssr {
         refl_dir.y = max(refl_dir.y, 0.012);
         refl_dir = select(vec3<f32>(0.0, 1.0, 0.0), normalize(refl_dir), dot(refl_dir, refl_dir) > 1e-8);
@@ -1084,6 +1122,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
                 is_water_ssr,
                 cam_dist,
                 half_mode,
+                roofed,
             );
             if traced.found {
                 if ssr.frame_debug.y == 3u {
@@ -1146,11 +1185,15 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
         }
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
-    let max_refl = mix(4.0, 1.4, smoothstep(0.05, 0.52, roughness));
-    let hit_col = sanitize_hdr(min(
+    // Under `water_fresnel`, wet ground that is not live water mirrors
+    // nothing brighter than white: a glossy film's blurred rays that now
+    // and then meet a glare orb or a lamp's flare would leave white specks.
+    let any_max = mix(4.0, 1.4, smoothstep(0.05, 0.52, roughness));
+    let max_refl = select(any_max, min(any_max, 1.0), !is_water_ssr && ssr.area.x > 0.0);
+    let hit_col = pool_light(sanitize_hdr(min(
         textureSampleLevel(scene_tex, linear_sampler, sample_texel / whole_size, 0.0).rgb,
         vec3<f32>(max_refl),
-    ));
+    )), roofed);
 
     // Reject hits whose surface faces away from our incoming reflection vector slightly.
     let hit_raw_n = textureLoad(normal_tex, hit_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
