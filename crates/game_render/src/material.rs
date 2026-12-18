@@ -777,6 +777,10 @@ pub struct OdysseyMaterial {
     /// With `ground`: a rock wall face (`surface_walls`), drawn by the
     /// ground's path with the rock's params and pictures.
     pub wall: bool,
+    /// With `wall`: a stone, slab or root of the ground's pieces
+    /// (`ground_stones`), whose own texture and maps take the rock's place
+    /// (`OWN_SURFACE`).
+    pub own_surface: bool,
     /// A layer of a fall's sheet (`water_falls`), drawn under Enhanced
     /// lighting by `odyssey_water_fall.wesl`: 0 for none, else its rank
     /// among its fall's layers plus 1 (`FALL_SHEET`, `FALL_LAYER`).
@@ -2006,6 +2010,16 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Draws it as a ground piece (`ground_stones`): a rock wall face whose
+    /// own texture and maps are its rock, or as before.
+    pub fn own_surface(mut self, own: bool) -> OdysseyMaterial {
+        self.own_surface = own;
+        if own {
+            self = self.wall(true);
+        }
+        self
+    }
+
     /// Draws it with its area's weather (`WeatherBound`), or as before with
     /// none.
     pub fn weather(mut self, weather: Option<WeatherParams>) -> OdysseyMaterial {
@@ -2145,6 +2159,7 @@ impl OdysseyMaterial {
             weather: None,
             ground: false,
             wall: false,
+            own_surface: false,
             fall: 0,
             fall_feet: false,
             water_wet: false,
@@ -2255,6 +2270,7 @@ impl OdysseyMaterial {
         self.weather = None;
         self.ground = false;
         self.wall = false;
+        self.own_surface = false;
         self.fall = 0;
         self.fall_feet = false;
         self.water_wet = false;
@@ -2364,6 +2380,7 @@ impl OdysseyMaterial {
         self.weather = None;
         self.ground = false;
         self.wall = false;
+        self.own_surface = false;
         self.fall = 0;
         self.fall_feet = false;
         self.water_wet = false;
@@ -3835,6 +3852,9 @@ pub struct OdysseyKey {
     /// Its ground is a rock wall (`OdysseyMaterial::wall`), and its variant
     /// holds the rock wall's code and not the floor's (`ROCK_WALL`).
     rock_wall: bool,
+    /// Its rock is its own texture (`OdysseyMaterial::own_surface`,
+    /// `OWN_SURFACE`).
+    own_surface: bool,
     /// Rain wets it or fills puddles on it, under Enhanced lighting
     /// (`WET_SURFACE`).
     wet: bool,
@@ -3959,6 +3979,7 @@ impl OdysseyKey {
             weather: material.weather.is_some(),
             ground: enhanced && !particles && material.ground,
             rock_wall: enhanced && !particles && material.ground && material.wall,
+            own_surface: enhanced && !particles && material.ground && material.wall && material.own_surface,
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
             fall: material.fall,
             fall_feet: material.fall_feet,
@@ -4528,6 +4549,9 @@ impl Material for OdysseyMaterial {
             }
             if key.rock_wall {
                 fragment.shader_defs.push("ROCK_WALL".into());
+            }
+            if key.own_surface {
+                fragment.shader_defs.push("OWN_SURFACE".into());
             }
             if key.fall != 0 {
                 fragment.shader_defs.push("FALL_SHEET".into());

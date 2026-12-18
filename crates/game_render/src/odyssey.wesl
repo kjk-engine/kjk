@@ -46,7 +46,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
-    wall, wall_foot_share, wall_hit_normal, wall_surface
+    wall, wall_foot_share, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
@@ -565,6 +565,28 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         var contact = 1.0;
 @if(VERTEX_TANGENTS) {
         contact = in.world_tangent.w;
+}
+@if(OWN_SURFACE) {
+        // A stone, slab or root of the ground's pieces (`ground_stones`):
+        // its own texture and maps are the rock, and the wall's code gives
+        // it moss on top and the floor's surface at its foot.
+        let own_bump = textureSampleBias(bump_normal_texture, base_sampler, uv, view.mip_bias);
+        let own_normal = compute_shading_normal(
+            face,
+            uv,
+            own_bump,
+            dpdx(in.world_position.xyz),
+            dpdy(in.world_position.xyz),
+            dpdx(uv),
+            dpdy(uv),
+        );
+        var own_rm = vec4<f32>(0.82, 0.0, 1.0, 1.0);
+@if(HAS_PBR_RM_TEX) {
+        if (params.flags & HAS_PBR_RM) != 0u {
+            own_rm = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
+        }
+}
+        wall_own = WallLayer(texel.rgb, clamp(own_rm.r, 0.05, 1.0), clamp(own_rm.b, 0.1, 1.0), 0.5, own_normal - face);
 }
         ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
 } @else {

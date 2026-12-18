@@ -1144,6 +1144,10 @@ pub(crate) struct Spawner<'t> {
     /// The floors' shapes (`kjk_game::floor_bake`), for the room meshes of
     /// the ground's textures.
     pub(crate) floor_shapes: Option<std::sync::Arc<kjk_game::floor_bake::FloorShapes>>,
+    /// The ground's stones, slabs and roots (`kjk_game::ground_stones`):
+    /// their meshes are drawn through the rock walls' path with their own
+    /// textures, and carry how far each corner is from the floor.
+    pub(crate) stones: Option<std::sync::Arc<kjk_game::ground_stones::GroundStones>>,
     /// The area's water files, when the water system draws its water
     /// (`kjk_game::water_field`): a texture's role there decides whether its
     /// mesh is a sea, a shore or no water at all.
@@ -1379,6 +1383,7 @@ impl<'t> Spawner<'t> {
             water: None,
             wall_shapes: None,
             floor_shapes: None,
+            stones: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -1687,6 +1692,13 @@ impl<'t> Spawner<'t> {
                 Some((_, tangents)) => Some(tangents.clone()),
                 None => walls.and_then(|shapes| shapes.kept(part, to_game())),
             };
+            // A ground piece's corners carry how far each is from the floor.
+            let contact = contact.or_else(|| {
+                let stones = self.stones.as_deref()?;
+                let texture = part.texture.as_deref()?;
+                let tangents = stones.contact.get(texture)?;
+                (tangents.len() == part.positions.len()).then(|| tangents.clone())
+            });
             let part = shaped.as_ref().map_or(part, |(mesh, _)| mesh);
             // A floor of the ground's textures is drawn as the floor bake
             // shaped it, unless it carries a light per corner.
@@ -2333,6 +2345,10 @@ impl<'t> Spawner<'t> {
                     .pbr_rm(rm_handle)
                     .ground(is_room && texture.is_some_and(|t| self.ground.iter().any(|g| g == t)))
                     .wall(is_room && texture.is_some_and(|t| self.walls.iter().any(|g| g == t)))
+                    .own_surface(
+                        self.stones.is_some()
+                            && texture.is_some_and(kjk_game::ground_stones::GroundStones::is_piece),
+                    )
                     .fall_layer(fall_rank.filter(|_| enhanced && is_room))
                     .fall_feet(enhanced && water_opt.is_some() && !self.falls.is_empty())
                     // The falls keep ground wet in the water field, and the
@@ -3241,6 +3257,7 @@ pub(crate) fn spawn_scene(
         .get::<kjk_game::water_field::WaterField>()
         .and_then(|_| loaded.area_data.water());
     spawner.floor_shapes = loaded.floor_shapes.clone();
+    spawner.stones = loaded.builds.shared::<kjk_game::ground_stones::GroundStones>();
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
         spawner.wall_shapes = walls.shapes.clone();

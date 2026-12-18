@@ -22,6 +22,8 @@ import kjk::odyssey_micro_shadow::{surface_open};
 // of the area's ground shader (`ground_surface_at`) covers the pixel so
 // `odyssey.wesl` applies `ground_shadow` to the soil bank too.
 var<private> wall_hit_normal: vec3<f32>;
+// A ground piece's own surface (`OWN_SURFACE`), which takes the rock's place.
+var<private> wall_own: WallLayer;
 var<private> wall_foot_share: f32;
 // The floor's soil fallback when an area has no ground file.
 const WALL_FOOT_SOIL: vec3<f32> = vec3<f32>(0.0185, 0.0131, 0.0055);
@@ -38,13 +40,23 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     let along = dpdy(flat_game) * sharp;
     let s = select(vec3<f32>(-1.0), vec3<f32>(1.0), face >= vec3<f32>(0.0));
     let slope = pow(abs(face), vec3<f32>(wall.wall.y));
+@if(OWN_SURFACE) {
+    let rock = wall_own;
+} @else {
     let rock = wall_layer(world, dx, dy, s, slope, 0, wall.tiles.x, wall.wall_macro.w, wall.wall.w, 7.0);
+}
     var out = GroundPixel(rock.colour, vec2<f32>(0.0), rock.roughness, rock.occlusion);
     var bent = rock.bent;
     // The rock's hollows see less of the sky.
     out.occlusion *= mix(0.5, 1.0, rock.height);
     var height = rock.height;
-    if wall.wall_macro.x > 0.5 {
+    // A ground piece has its own detail at its own scale: no cliff joints.
+@if(OWN_SURFACE) {
+    let big_joints = false;
+} @else {
+    let big_joints = wall.wall_macro.x > 0.5;
+}
+    if big_joints {
         let big = wall_layer(world, dx, dy, s, slope, 1, wall.tiles.y, 1.0, 0.1 * wall.wall.w, 2.0);
         out.colour *= mix(vec3<f32>(1.0), 2.0 * big.colour, wall.wall_macro.y);
         out.occlusion *= mix(1.0, big.occlusion, wall.wall_macro.y);
@@ -67,7 +79,12 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     // Stains: where rain has run down the steep faces for years, the rock
     // is darker in long thin streaks, wet or dry, most in its hollows. The
     // water itself comes from the area's weather (`wet_surface`).
+@if(OWN_SURFACE) {
+    // No rain runs down a stone for metres.
+    let streak = 0.0;
+} @else {
     let streak = wall_streaks(world, face) * (1.0 - smoothstep(0.5, 0.85, abs(face.y)));
+}
     let stain = wall.wall_wet.y * streak * mix(1.0, 0.6, height);
     out.colour *= mix(vec3<f32>(1.0), vec3<f32>(0.5, 0.47, 0.43), stain);
     // Soil up the wall: it gathers on the faces that look up, in clumps,
@@ -75,7 +92,13 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     // of it in its streaks.
     let ledge = smoothstep(0.3, 0.7, shaded.y) * mix(0.5, 1.0, 1.0 - height);
     let patches = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.1 + vec2<f32>(world.y * 0.6, 8.7)));
+@if(OWN_SURFACE) {
+    // A stone's top is its own rock with moss, and only a little soil in
+    // patches: soil over a whole top read as a lump of mud.
+    let dirt = clamp(0.2 * ledge * patches, 0.0, 1.0);
+} @else {
     let dirt = clamp(ledge * patches + 0.25 * streak * patches, 0.0, 1.0);
+}
     out.colour = mix(out.colour, soil.colour, 0.85 * dirt);
     out.roughness = mix(out.roughness, soil.roughness, dirt);
     // Lichen: pale grey-green crusts in round patches a hand to half a

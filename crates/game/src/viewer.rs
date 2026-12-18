@@ -4328,6 +4328,25 @@ pub fn module_scene_with(
             room_glow: false,
         });
     }
+    // The stones, slabs and roots the floor shape bake placed as meshes
+    // (`ground_stones`), as one model drawn with the rooms.
+    let stones = ground_stones(&area_data);
+    if let Some(stones) = &stones {
+        models.push(Placed {
+            ir: stones.model.clone(),
+            offset: [0.0; 3],
+            facing: 0.0,
+            // Lit as an object, by the light probes: a static model takes
+            // only the lightmap's light, which the pieces have none of.
+            is_static: false,
+            attach: None,
+            hook: None,
+            hook_local: None,
+            clip: None,
+            envmap: None,
+            room_glow: false,
+        });
+    }
     if grass_setup.shaped()
         && let Some(drawn) = grass.as_mut()
     {
@@ -4772,6 +4791,10 @@ pub fn module_scene_with(
         textures.extend(sky.textures.clone());
         missing.retain(|name| !sky.textures.contains_key(name));
     }
+    if let Some(stones) = &stones {
+        textures.extend(stones.textures.iter().cloned());
+        missing.retain(|name| !crate::ground_stones::GroundStones::is_piece(name));
+    }
     for room in &own_fx {
         crate::model_fx::add_textures(resolver, (&room.fx, &room.chunks), &mut textures);
     }
@@ -4994,8 +5017,52 @@ pub fn module_scene_with(
         scene.look.as_deref().map(|look| &look.table),
     );
     laps.lap("surroundings");
+    if let Some(stones) = stones {
+        scene.builds.insert(Arc::new(stones));
+    }
     crate::area_builds::run(&mut scene, game, &mut laps);
     Ok(scene)
+}
+
+/// The ground's pieces of `area_data`'s area (`ground_stones`), when it has
+/// the rules and the floor shape bake placed some. A placed file or a mesh
+/// that does not read is logged, and the area draws without them.
+fn ground_stones(area_data: &crate::area_data::AreaData) -> Option<crate::ground_stones::GroundStones> {
+    area_data.ground_pieces_text()?;
+    let file = crate::floor_pieces::placed_file(area_data.floor_bake_file()?);
+    if !file.is_file() {
+        bevy::log::warn!(
+            "floor pieces: the area has rules for roots and stones but no {}; bake its floor again",
+            file.display()
+        );
+        return None;
+    }
+    let started = std::time::Instant::now();
+    let placed = crate::floor_pieces::Placed::read(&file)
+        .map_err(|why| bevy::log::warn!("floor pieces: {why}"))
+        .ok()?;
+    if placed.piece.is_empty() {
+        return None;
+    }
+    let folder = file.parent()?;
+    match crate::ground_stones::build(&placed, folder) {
+        Ok(stones) => {
+            bevy::log::info!(
+                "floor pieces: {} pieces of {} meshes, {} triangles, and {} root lines from {} ({:.0} ms)",
+                stones.pieces,
+                stones.model.meshes.len(),
+                stones.triangles,
+                placed.root.len(),
+                file.display(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            Some(stones)
+        }
+        Err(why) => {
+            bevy::log::warn!("floor pieces: {why}");
+            None
+        }
+    }
 }
 
 /// A body model wearing `texture` (`appearance.2da`'s, when the install
