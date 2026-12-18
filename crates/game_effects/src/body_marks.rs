@@ -630,7 +630,7 @@ fn mark(
     }
     for (entity, mark, material, ..) in &marks {
         if gone.contains(&mark.0) || dark.contains(&material.id()) {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
     }
     if !facts.wanted() {
@@ -848,7 +848,7 @@ impl Bodies<'_, '_, '_> {
         std::iter::once(root)
             .chain(self.children.iter_descendants(root))
             .filter_map(|entity| {
-                let (mesh3d, _, skin, _, fixed_box, aabb, dyn_bounds) =
+                let (mesh3d, _, skin, _, fixed_box, aabb, dyn_bounds, _) =
                     self.scene_meshes.get(entity).ok()?;
                 let source_bound = fixed_box.map(|b| b.0).or_else(|| aabb.copied());
                 let follow_bones = dyn_bounds.is_some() && skin.is_some();

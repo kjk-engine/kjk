@@ -98,6 +98,10 @@ fn cloaks(
     roots: Res<BodyRoots>,
     made: Res<Made>,
     (children, meshes): (Query<&Children>, SceneMeshes),
+    (mesh_assets, shapes): (
+        Res<Assets<Mesh>>,
+        Option<Res<game_render::mesh_shapes::Shapes>>,
+    ),
     (odyssey, mut materials): (Res<Assets<OdysseyMaterial>>, ResMut<Assets<GlowMaterial>>),
     mut cloaks: ResMut<Cloaks>,
     mut commands: Commands,
@@ -142,7 +146,7 @@ fn cloaks(
         };
         glow.cover(
             root,
-            (&children, &meshes),
+            (&children, &meshes, &mesh_assets, shapes.as_deref()),
             (&odyssey, &mut materials),
             &mut commands,
         );
