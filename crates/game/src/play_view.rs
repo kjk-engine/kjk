@@ -4363,9 +4363,9 @@ fn camera_pitch_follows_view() -> Result<String, String> {
     at.origin = [0.0; 3];
     at.view = [-75.0, 0.0, 0.0];
     let mut camera = ThirdPerson::default();
-    let mut step = |at: &cast::Blended| {
+    let step = |camera: &mut ThirdPerson, at: &cast::Blended| {
         follow_camera(
-            &mut camera,
+            camera,
             (at, &LONG_SHOULDER_FRAMING, damps, [0.0; 2]),
             LONG_SHOULDER_FRAMING.shoulder,
             PROBED_FOLLOW,
@@ -4374,17 +4374,17 @@ fn camera_pitch_follows_view() -> Result<String, String> {
         );
     };
     for _ in 0..62 {
-        step(&at);
+        step(&mut camera, &at);
     }
     let mut worst_err = 0.0f32;
     let mut min_delta = f32::MAX;
     let mut max_delta = 0.0f32;
     let mut worst_turn = 0.0f32;
-    let mut prev_pitch = None;
+    let mut prev_pitch: Option<f32> = None;
     for deg in -75..=75 {
         let wanted = deg as f32;
         at.view = [wanted, 0.0, 0.0];
-        step(&at);
+        step(&mut camera, &at);
         let got = camera.looking()[0];
         worst_err = worst_err.max((got - wanted).abs());
         if let Some(prev) = prev_pitch {
@@ -4440,7 +4440,7 @@ fn camera_low_tunnel() -> Result<String, String> {
         at.origin = [0.0; 3];
         at.view = [0.0; 3];
         let mut camera = ThirdPerson::default();
-        let mut prev_dist = None;
+        let mut prev_dist: Option<f32> = None;
         for deg in 0..=45 {
             at.view = [deg as f32, 0.0, 0.0];
             follow_camera(
@@ -4470,8 +4470,7 @@ fn camera_low_tunnel() -> Result<String, String> {
                 && (dist - prev).abs() > 15.0
             {
                 bad.push(format!(
-                    "over={over} deg={deg}: dist jumped {:.2} -> {dist:.2}",
-                    prev
+                    "over={over} deg={deg}: dist jumped {prev:.2} -> {dist:.2}"
                 ));
             }
             prev_dist = Some(dist);
