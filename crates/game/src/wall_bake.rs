@@ -374,25 +374,46 @@ pub fn floor_textures(ground: Option<&crate::ground::AreaGround>) -> Vec<String>
 /// lightmap of their own: their self-illumination, averaged by triangles.
 /// KOTOR left some floors unbaked, such as `402dxn`'s corridor, and lit
 /// them by that glow, while the rock walls around them have a lightmap.
-pub fn floor_glow(floor: &[String], rooms: &[RoomView], models: &[Placed]) -> Option<[f32; 3]> {
+/// `drawn` gives the meshes a room is drawn with where they are not its
+/// model's own: a replacement that gives such floors a lightmap of their
+/// own, drawn under a bake that lights it (`replacement::new_lightmaps`).
+/// Those floors then count as baked. Counted by the model's own meshes,
+/// they kept the soil bank at the walls' foot on the floors' dim glow,
+/// and it showed as a dark trench beside the baked floor (Neon judge,
+/// 2026-12-18).
+pub fn floor_glow(
+    floor: &[String],
+    rooms: &[RoomView],
+    models: &[Placed],
+    drawn: &dyn Fn(&Placed) -> Option<std::sync::Arc<Vec<MeshIr>>>,
+) -> Option<[f32; 3]> {
     let (mut baked, mut unbaked) = (0usize, 0usize);
     let mut glow = [0.0f64; 3];
-    for mesh in room_meshes(rooms, models) {
-        let part = mesh.part;
-        let is_floor = part
-            .texture
+    let placed_rooms = rooms
+        .iter()
+        .filter_map(|room| room.model)
+        .map(|index| &models[index]);
+    for placed in placed_rooms {
+        let replaced = drawn(placed);
+        let parts = replaced
             .as_deref()
-            .is_some_and(|t| floor.iter().any(|f| f.eq_ignore_ascii_case(t)));
-        if !is_floor {
-            continue;
-        }
-        let triangles = part.indices.len() / 3;
-        if part.lightmap.is_some() && part.uv2.len() == part.positions.len() {
-            baked += triangles;
-        } else {
-            unbaked += triangles;
-            for (sum, c) in glow.iter_mut().zip(part.self_illum) {
-                *sum += f64::from(c) * triangles as f64;
+            .map_or(placed.ir.meshes.as_slice(), |meshes| meshes.as_slice());
+        for part in parts {
+            let is_floor = part
+                .texture
+                .as_deref()
+                .is_some_and(|t| floor.iter().any(|f| f.eq_ignore_ascii_case(t)));
+            if !is_floor {
+                continue;
+            }
+            let triangles = part.indices.len() / 3;
+            if part.lightmap.is_some() && part.uv2.len() == part.positions.len() {
+                baked += triangles;
+            } else {
+                unbaked += triangles;
+                for (sum, c) in glow.iter_mut().zip(part.self_illum) {
+                    *sum += f64::from(c) * triangles as f64;
+                }
             }
         }
     }

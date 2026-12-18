@@ -571,7 +571,7 @@ files in its mod folder or packed `.kjkmod` archive:
   texture and fixture.
 - **`bakes/<module>/`** (requires `capabilities.lighting = true`): ships baked
   lightmaps (`.klm`, `.dir.png`, `fill.txt`, `floor.txt`, `unlit.txt`,
-  `props.txt`, `probes-hybrid.bin`). Packed bakes are read directly from
+  `props.txt`, `placeables.txt`, `probes-hybrid.bin`). Packed bakes are read directly from
   `.kjkmod` archives without unpacking to disk.
 - **Co-op lobby sync and copied-room checks:** A packed Studio `.kjkmod`
   archive that changes the simulation and sets `redistributable = true` can be

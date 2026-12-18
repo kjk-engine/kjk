@@ -34,6 +34,7 @@ mod cli_play;
 mod cli_profile;
 pub mod cli_save;
 mod commands_verb;
+mod floor_unwrap;
 mod golden_verbs;
 mod headless_net;
 mod installs_report;
@@ -591,6 +592,25 @@ enum Command {
         /// A `.glb` file (one room) or a folder
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+    },
+    /// Give the floors of a module's rooms that have no lightmap a new one,
+    /// seen from above, so that `detail-bake` lights them: writes
+    /// `rooms/<room>.glb` replacements into a mod folder. Opens no window.
+    UnwrapFloors {
+        /// Module, e.g. 402dxn
+        module: String,
+        /// The floors' textures, with commas between, e.g. dxn_grs6,dxn_dirt2
+        #[arg(long, value_delimiter = ',')]
+        textures: Vec<String>,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// The metres between two meshes' rectangles on a lightmap
+        #[arg(long, default_value_t = 3.0)]
+        gap: f32,
+        /// The mod folder to write `rooms/` into
+        #[arg(long)]
+        out: std::path::PathBuf,
     },
     /// Shape the rock walls of a module's area (the shape numbers of
     /// `surface/materials.toml`) and write the bake the game draws them
@@ -2002,6 +2022,13 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             game,
             out,
         }) => room_export::run(&discover(), &game, &module, &rooms, out),
+        Some(Command::UnwrapFloors {
+            module,
+            textures,
+            game,
+            gap,
+            out,
+        }) => floor_unwrap::run(&discover(), &game, &module, &textures, gap, &out),
         Some(Command::BakeWalls { module, game, out }) => {
             let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
                 Ok(loaded) => loaded,

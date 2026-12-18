@@ -2282,8 +2282,10 @@ impl Shapes {
             0.0,
         ]);
         for k in &self.kinds {
-            put(&[k.low.x, k.low.y, k.low.z, k.height]);
-            put(&[k.high.x, k.high.y, k.high.z, f32::from_bits(k.top_cell)]);
+            // The kind's colours carry its brightness (`Shading::bright`).
+            let (low, high) = (k.low * k.shading.bright, k.high * k.shading.bright);
+            put(&[low.x, low.y, low.z, k.height]);
+            put(&[high.x, high.y, high.z, f32::from_bits(k.top_cell)]);
             put(&[k.map.x, k.map.y, k.map.z, k.tier]);
             put(&[
                 f32::from_bits(k.cell),
