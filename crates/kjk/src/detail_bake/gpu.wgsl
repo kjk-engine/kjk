@@ -191,13 +191,11 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
 // out a long way, glows, and the light falls off inside, where every ray
 // meets rock within a few metres.
 //
-// A ray that meets a surface brings at least `params.sky.w` of the sky's
-// light (`--sky-least`): a fill in the sky's colour that a floor takes
-// from every ray of its upper half, a wall from half of them and a roof,
-// which faces down, from almost none.
-fn sky_seen(origin: vec3<f32>, toward: vec3<f32>) -> f32 {
+// A ray that meets a surface brings at least `least` of the sky's light
+// (`--sky-least`, `least_for`).
+fn sky_seen(origin: vec3<f32>, toward: vec3<f32>, least: f32) -> f32 {
     if params.sky.z <= 0.0 {
-        return select(1.0, params.sky.w, hit_any(origin, toward, SKY_REACH, BLOCKERS));
+        return select(1.0, least, hit_any(origin, toward, SKY_REACH, BLOCKERS));
     }
     var query: ray_query;
     rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, BLOCKERS, 0.0, SKY_REACH, origin, toward));
@@ -206,7 +204,17 @@ fn sky_seen(origin: vec3<f32>, toward: vec3<f32>) -> f32 {
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
         return 1.0;
     }
-    return max(1.0 - exp(-hit.t / params.sky.z), params.sky.w);
+    return max(1.0 - exp(-hit.t / params.sky.z), least);
+}
+
+// The least share of the sky a blocked ray brings to a surface facing
+// `normal`: the whole of `params.sky.w` on a floor, none on a wall or a
+// roof, and a share between on a slope. It is a fill in the sky's colour
+// for the floors of a roofed canyon, which the references light nearly as
+// brightly as the open ground. The walls and recesses keep only the light
+// that comes in at the openings, so it falls off from the mouths inward.
+fn least_for(normal: vec3<f32>) -> f32 {
+    return params.sky.w * smoothstep(0.2, 0.9, normal.z);
 }
 
 // The first triangle a ray meets within `reach`. The query lives in its own
@@ -437,7 +445,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let d = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(1.0 - u1));
                 let direction = sky_side * d.x + sky_up * d.y + normal * d.z;
                 if direction.z > 0.0 {
-                    let shine = mix(params.sky.x, 1.0, direction.z) / params.sky.y * sky_seen(at, direction);
+                    let shine = mix(params.sky.x, 1.0, direction.z) / params.sky.y
+                        * sky_seen(at, direction, least_for(normal));
                     free += shine;
                     sky_dir += direction * shine;
                 }

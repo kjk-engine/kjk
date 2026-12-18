@@ -170,7 +170,8 @@ pub(crate) struct DetailBakeArgs {
     #[arg(long, default_value_t = 0.0)]
     pub(crate) sky_mist: f32,
     /// With --sun, the least share of the sky's light a sky ray brings
-    /// when it meets a surface (0 when left out, none)
+    /// to a floor when it meets a surface (0 when left out, none). Walls
+    /// and roofs take none of it
     #[arg(long, default_value_t = 0.0)]
     pub(crate) sky_least: f32,
     /// With --sun, no room counts as under a roof: a floor that sees
