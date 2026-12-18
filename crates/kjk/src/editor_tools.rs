@@ -182,6 +182,10 @@ pub(crate) struct DetailBakeArgs {
     /// sky (1 when left out, the same)
     #[arg(long, default_value_t = 1.0)]
     pub(crate) sky_mist_gain: f32,
+    /// With --sun and --sky-least, the least share lights a texel but adds
+    /// nothing to its main light's direction in the directional lightmaps
+    #[arg(long)]
+    pub(crate) sky_least_undirected: bool,
     /// With --sun, no room counts as under a roof: a floor that sees
     /// little sky takes only that sky and the light that bounces in
     #[arg(long)]
@@ -247,6 +251,7 @@ pub(crate) fn detail_bake(
         sky_least,
         sky_least_walls,
         sky_mist_gain,
+        sky_least_undirected,
         open_sky,
         sky_rooms,
         sky_bounces,
@@ -294,6 +299,7 @@ pub(crate) fn detail_bake(
                 least: sky_least.clamp(0.0, 2.0),
                 least_walls: sky_least_walls.clamp(0.0, 1.0),
                 mist_gain: sky_mist_gain.clamp(0.0, 8.0),
+                least_undirected: sky_least_undirected,
             })
         }
         Some(_) => {

@@ -316,6 +316,14 @@ pub(crate) struct Sun {
     /// and the props among them, twice as brightly as the ground
     /// (2026-12-18).
     pub mist_gain: f32,
+    /// Whether the least share (`least`) lights a texel without adding to
+    /// its main light's direction (`--sky-least-undirected`). The share
+    /// comes from every way at once, so on a covered floor it turned the
+    /// directional lightmap's way straight up, with little strength. The
+    /// wet film of Dxun's canyon corridor reads that way for its glints,
+    /// which the references show toward the cave mouths (ground plan step 2,
+    /// 2026-12-18). Off, the direction counts it, as before.
+    pub least_undirected: bool,
 }
 
 impl Sun {
@@ -325,7 +333,16 @@ impl Sun {
     /// weighted by `2 z`: `h + (1 - h) 2/3`.
     fn sky_shape(&self) -> [f32; 8] {
         let h = self.horizon;
-        [h, h + (1.0 - h) * 2.0 / 3.0, self.mist, self.least, self.least_walls, self.mist_gain, 0.0, 0.0]
+        [
+            h,
+            h + (1.0 - h) * 2.0 / 3.0,
+            self.mist,
+            self.least,
+            self.least_walls,
+            self.mist_gain,
+            f32::from(u8::from(self.least_undirected)),
+            0.0,
+        ]
     }
 
     /// The light that falls on a level surface under the open sky, linear.
