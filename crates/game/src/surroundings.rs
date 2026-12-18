@@ -380,11 +380,13 @@ struct FileKeys {
     pools: Pools,
 }
 
-/// How the rain's puddles mirror, from a probe file's `pools_*` keys. A
-/// puddle is a floor's water that the main pass tags as one (`odyssey.wesl`'s
-/// `PUDDLE_TAG`), in an area with a rain map, which also says how open the
-/// puddle is to the sky straight above it. Each key is off by default, so a
-/// puddle mirrors what its reflected ray meets, as any surface does.
+/// How the puddles mirror, from a probe file's `pools_*` keys. A puddle is
+/// a level floor that asks the reflections for a mirror sharper than a
+/// roughness of 0.05 and is not live water. How open it is to the sky comes
+/// from the main pass: the rain map's openness straight above, or else the
+/// bake's share of the sun (`odyssey.wesl`'s `sky_bin`). Each key is off by
+/// default, so a puddle mirrors what its reflected ray meets, as any surface
+/// does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pools {
     /// From 0 to 1: how far a puddle open to the sky has its reflected ray
