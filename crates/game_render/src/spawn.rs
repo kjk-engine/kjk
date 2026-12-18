@@ -1696,8 +1696,7 @@ impl<'t> Spawner<'t> {
             let contact = contact.or_else(|| {
                 let stones = self.stones.as_deref()?;
                 let texture = part.texture.as_deref()?;
-                let tangents = stones.contact.get(texture)?;
-                (tangents.len() == part.positions.len()).then(|| tangents.clone())
+                stones.contact(texture, &part.positions).map(<[_]>::to_vec)
             });
             let part = shaped.as_ref().map_or(part, |(mesh, _)| mesh);
             // A floor of the ground's textures is drawn as the floor bake

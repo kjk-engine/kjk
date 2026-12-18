@@ -32,8 +32,9 @@ pub const PREFIX: &str = "kjkpiece_";
 pub struct GroundStones {
     pub model: ModelIr,
     pub textures: Vec<(String, TextureIr)>,
-    /// By texture name: the tangents of that texture's mesh, one a corner.
-    pub contact: HashMap<String, Vec<[f32; 4]>>,
+    /// By texture name and first corner: the tangents of a mesh, one a
+    /// corner (`contact`).
+    contact: HashMap<(String, [u32; 3]), Vec<[f32; 4]>>,
     /// How many pieces, and how many triangles in all.
     pub pieces: usize,
     pub triangles: usize,
@@ -44,7 +45,21 @@ impl GroundStones {
     pub fn is_piece(texture: &str) -> bool {
         texture.starts_with(PREFIX)
     }
+
+    /// The tangents of the model's mesh with `texture` and `positions`, one
+    /// a corner, whose `w` is how far the corner is from the floor.
+    pub fn contact(&self, texture: &str, positions: &[[f32; 3]]) -> Option<&[[f32; 4]]> {
+        let first = positions.first()?.map(f32::to_bits);
+        let tangents = self.contact.get(&(texture.to_owned(), first))?;
+        (tangents.len() == positions.len()).then_some(tangents.as_slice())
+    }
 }
+
+/// The side in metres of the square tiles each mesh's pieces are merged
+/// in: one merged mesh over all of an area's pieces could pass the largest
+/// buffer a graphics card takes (wgpu's default is 256 MiB), and a tile out
+/// of view is not drawn.
+const TILE_M: f32 = 16.0;
 
 /// `contact` as the rock wall's shader reads it (`wall_surface`): its foot
 /// is all floor under a contact of 0.45, and none over 0.78. A corner
@@ -76,7 +91,10 @@ fn texture_of(rgba: image::RgbaImage) -> TextureIr {
         let next = image::RgbaImage::from_fn(lw, lh, |x, y| {
             let mut sum = [0u32; 4];
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let p = above.get_pixel((2 * x + dx).min(above.width() - 1), (2 * y + dy).min(above.height() - 1));
+                let p = above.get_pixel(
+                    (2 * x + dx).min(above.width() - 1),
+                    (2 * y + dy).min(above.height() - 1),
+                );
                 for c in 0..4 {
                     sum[c] += u32::from(p[c]);
                 }
@@ -105,63 +123,83 @@ pub fn build(placed: &Placed, folder: &Path) -> Result<GroundStones, String> {
     let mut meshes = Vec::new();
     let mut textures = Vec::new();
     let mut contact = HashMap::new();
-    let mut by_mesh: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut by_mesh: BTreeMap<&str, BTreeMap<[i32; 2], Vec<usize>>> = BTreeMap::new();
     for (i, piece) in placed.piece.iter().enumerate() {
-        by_mesh.entry(piece.mesh.as_str()).or_default().push(i);
+        let tile = [
+            (piece.floor[0] / TILE_M).floor() as i32,
+            (piece.floor[1] / TILE_M).floor() as i32,
+        ];
+        by_mesh
+            .entry(piece.mesh.as_str())
+            .or_default()
+            .entry(tile)
+            .or_default()
+            .push(i);
     }
     let mut triangles = 0;
-    for (name, pieces) in by_mesh {
+    for (name, tiles) in by_mesh {
         let Some(files) = placed.meshes.iter().find(|m| m.name == name) else {
-            return Err(format!("the placed pieces name a mesh `{name}` that the file does not list"));
+            return Err(format!(
+                "the placed pieces name a mesh `{name}` that the file does not list"
+            ));
         };
         let obj = read_obj(&folder.join(&files.obj))?;
         let texture = format!("{PREFIX}{}", name.to_ascii_lowercase());
-        let mut mesh = MeshIr {
-            node: 0,
-            positions: Vec::new(),
-            normals: Vec::new(),
-            uv1: Vec::new(),
-            uv2: Vec::new(),
-            indices: Vec::new(),
-            texture: Some(texture.clone()),
-            lightmap: None,
-            transparency_hint: 0,
-            skinned: false,
-            shadow: true,
-            self_illum: [0.0; 3],
-            alpha: 1.0,
-            ambient: [1.0; 3],
-            diffuse: [1.0; 3],
-            uv_scroll: None,
-            skin: None,
-            dangly: None,
-            referenced: false,
-        };
-        let mut tangents = Vec::new();
-        for &i in &pieces {
-            let piece = &placed.piece[i];
-            let turn = Quat::from_array(piece.turn).normalize();
-            let at = Vec3::from_array(piece.at);
-            let floor = Vec3::from_array(piece.floor);
-            let up = Vec3::from_array(piece.floor_up).normalize_or(Vec3::Z);
-            let base = mesh.positions.len() as u32;
-            for (k, p) in obj.positions.iter().enumerate() {
-                let world = at + turn * (Vec3::from_array(*p) * piece.scale);
-                mesh.positions.push(world.to_array());
-                let n = turn * Vec3::from_array(obj.normals[k]);
-                mesh.normals.push(n.normalize_or(Vec3::Z).to_array());
-                // KOTOR's texture rows run down the picture.
-                let [u, v] = obj.uvs[k];
-                mesh.uv1.push([u, 1.0 - v]);
-                let over = (world - floor).dot(up);
-                tangents.push([1.0, 0.0, 0.0, contact_of(over, piece.foot_m)]);
+        for pieces in tiles.values() {
+            let mut mesh = MeshIr {
+                node: 0,
+                positions: Vec::new(),
+                normals: Vec::new(),
+                uv1: Vec::new(),
+                uv2: Vec::new(),
+                indices: Vec::new(),
+                texture: Some(texture.clone()),
+                lightmap: None,
+                transparency_hint: 0,
+                skinned: false,
+                shadow: true,
+                self_illum: [0.0; 3],
+                alpha: 1.0,
+                ambient: [1.0; 3],
+                diffuse: [1.0; 3],
+                uv_scroll: None,
+                skin: None,
+                dangly: None,
+                referenced: false,
+            };
+            let mut tangents = Vec::new();
+            for &i in pieces {
+                let piece = &placed.piece[i];
+                let turn = Quat::from_array(piece.turn).normalize();
+                let at = Vec3::from_array(piece.at);
+                let floor = Vec3::from_array(piece.floor);
+                let up = Vec3::from_array(piece.floor_up).normalize_or(Vec3::Z);
+                let base = mesh.positions.len() as u32;
+                for (k, p) in obj.positions.iter().enumerate() {
+                    let world = at + turn * (Vec3::from_array(*p) * piece.scale);
+                    mesh.positions.push(world.to_array());
+                    let n = turn * Vec3::from_array(obj.normals[k]);
+                    mesh.normals.push(n.normalize_or(Vec3::Z).to_array());
+                    // KOTOR's texture rows run down the picture.
+                    let [u, v] = obj.uvs[k];
+                    mesh.uv1.push([u, 1.0 - v]);
+                    let over = (world - floor).dot(up);
+                    tangents.push([1.0, 0.0, 0.0, contact_of(over, piece.foot_m)]);
+                }
+                mesh.indices.extend(obj.indices.iter().map(|&i| base + i));
+                triangles += obj.indices.len() / 3;
             }
-            mesh.indices.extend(obj.indices.iter().map(|&i| base + i));
-            triangles += obj.indices.len() / 3;
+            if let Some(first) = mesh.positions.first() {
+                contact.insert((texture.clone(), first.map(f32::to_bits)), tangents);
+                meshes.push(mesh);
+            }
         }
         // The colour, then the normal map, then roughness in red and
         // occlusion in blue, as a `_rm` map has them.
-        textures.push((texture.clone(), texture_of(picture(&folder.join(&files.picture), false)?)));
+        textures.push((
+            texture.clone(),
+            texture_of(picture(&folder.join(&files.picture), false)?),
+        ));
         if let Some(normal) = &files.normal {
             let mut n = picture(&folder.join(normal), false)?;
             for px in n.pixels_mut() {
@@ -170,8 +208,16 @@ pub fn build(placed: &Placed, folder: &Path) -> Result<GroundStones, String> {
             textures.push((format!("{texture}_n"), texture_of(n)));
         }
         if files.roughness.is_some() || files.occlusion.is_some() {
-            let rough = files.roughness.as_ref().map(|r| picture(&folder.join(r), true)).transpose()?;
-            let occ = files.occlusion.as_ref().map(|o| picture(&folder.join(o), true)).transpose()?;
+            let rough = files
+                .roughness
+                .as_ref()
+                .map(|r| picture(&folder.join(r), true))
+                .transpose()?;
+            let occ = files
+                .occlusion
+                .as_ref()
+                .map(|o| picture(&folder.join(o), true))
+                .transpose()?;
             let (w, h) = rough
                 .as_ref()
                 .or(occ.as_ref())
@@ -193,8 +239,6 @@ pub fn build(placed: &Placed, folder: &Path) -> Result<GroundStones, String> {
             });
             textures.push((format!("{texture}_rm"), texture_of(rm)));
         }
-        contact.insert(texture, tangents);
-        meshes.push(mesh);
     }
     let model = ModelIr {
         name: "kjk_ground_pieces".into(),
