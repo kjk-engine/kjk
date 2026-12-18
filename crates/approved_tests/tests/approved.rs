@@ -9589,6 +9589,76 @@ fn off_hand_rifle_not_held() {
     assert_eq!(look.left_weapon, None, "nothing in his off hand");
 }
 
+/// A creature speaks with the sound set recorded for its own body when its
+/// template names a set recorded for another kind of body
+/// (`asset_odyssey::creature::body_sound_set`, `QUIRKS.md` Q-0362). A
+/// player reported on Discord on 17 December 2026 that the insane Selkath
+/// in K1's Hrakert Station sound like droids. Their templates name the war
+/// droid's set, and kjk played it, as KOTOR's executable does.
+///
+/// With a K1 install (else skipped), every insane Selkath speaks with the
+/// Selkath's set: its pain grunts are the Selkath's, and it dies with the
+/// Selkath's death cry. The war droid beside them, whose template names
+/// the sentry droid's set, speaks with the war droid's set. A Selkath whose
+/// template names the Selkath's set keeps it. With a TSL install (else
+/// skipped), Kelborn, a Mandalorian whose template names a dark Jedi's set,
+/// keeps that human voice (proposed 2026-12-18, Discord report).
+#[test]
+fn creatures_speak_with_their_own_bodys_set() {
+    approved_tests::init_stage_plugins();
+    use asset_odyssey::creature::{resolve_with, sets_spoken, sound_set_line};
+    use fmt_odyssey::ssf::slots::PAIN_GRUNTS;
+    let discovery = discovery();
+    let installed = |game: vfs::Game, module: &str| {
+        let source = discovery
+            .get(game)
+            .map(|_| module_source(&discovery, game, module).expect("it opens"));
+        if source.is_none() {
+            println!("{module} skipped: no {} install", game.key());
+        }
+        source
+    };
+    if let Some(source) = installed(vfs::Game::Kotor1, "manm28aa") {
+        let insane = [
+            "man28_inssel",
+            "man28_inssel001",
+            "man28_inssel002",
+            "man28_inssel003",
+            "man28_inssel004",
+            "man28_inssel005",
+            "man28_inssel006",
+            "man28_inssel02",
+            "man28_inssel03",
+            "man28_inssel04",
+        ];
+        for (template, set) in insane.iter().zip(sets_spoken(&source, &insane)) {
+            assert_eq!(set.as_deref(), Some("n_selkath"), "{template}");
+        }
+        let tables = &mut asset_odyssey::tables::Tables::default();
+        let look = resolve_with(&source, "man28_inssel", tables).expect("it resolves");
+        let row = look.sound_set.expect("a sound set");
+        let pain = PAIN_GRUNTS.map(|slot| sound_set_line(&source, row, slot, tables));
+        assert_eq!(
+            pain,
+            [Some("n_selkath_hit1".into()), Some("n_selkath_hit2".into())],
+            "pain grunts"
+        );
+        assert_eq!(look.death_sound.as_deref(), Some("n_selkath_dead"));
+        assert_eq!(
+            sets_spoken(&source, &["man28_pdroid", "n_selkath"]),
+            [Some("c_drdwar".into()), Some("n_selkath".into())],
+            "the war droid and a Selkath"
+        );
+    }
+    if let Some(source) = installed(vfs::Game::Kotor2, "003ebo") {
+        assert_eq!(
+            sets_spoken(&source, &["npc_kelborn"]),
+            [Some("n_darkjedim".into())],
+            "Kelborn"
+        );
+    }
+}
+
 /// A model's reference node carries the model it names, as the games draw
 /// one (`fmt_odyssey::mdl::Model::attach_references`): Lightsaber Hilt
 /// Variety's hilts are a blade and a `ref_hilt` node naming the hilt's
