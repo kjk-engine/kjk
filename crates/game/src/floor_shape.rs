@@ -55,7 +55,7 @@ pub const WATER_CELL_M: f32 = 0.1;
 /// water rather than let it soak away.
 const HOLD: f32 = 0.2;
 /// How deep the trickle down the runnel's line is, in metres.
-const TRICKLE_M: f32 = 0.003;
+const TRICKLE_M: f32 = 0.01;
 
 /// How the floor is shaped: a ground file's `[shape]` table. Every length
 /// is in metres.
@@ -87,6 +87,9 @@ pub struct FloorShape {
     pub basin_depth: f32,
     pub basin_size: f32,
     pub basin_share: f32,
+    /// How high the berm of mud on a basin's downhill rim stands, on
+    /// sloping ground, in metres.
+    pub berm: f32,
     /// The trampled lumps: how high, and how many metres across.
     pub lumps: f32,
     pub lump_size: f32,
@@ -115,6 +118,7 @@ impl Default for FloorShape {
             basin_depth: 0.03,
             basin_size: 1.6,
             basin_share: 0.3,
+            berm: 0.03,
             lumps: 0.008,
             lump_size: 0.3,
             reach: 3.0,
@@ -126,7 +130,7 @@ impl Default for FloorShape {
 
 impl FloorShape {
     /// Its numbers, for the bake's key.
-    pub fn numbers(&self) -> [f32; 20] {
+    pub fn numbers(&self) -> [f32; 21] {
         [
             self.base,
             self.rise,
@@ -142,6 +146,7 @@ impl FloorShape {
             self.basin_depth,
             self.basin_size,
             self.basin_share,
+            self.berm,
             self.lumps,
             self.lump_size,
             self.reach,
@@ -321,9 +326,33 @@ impl FloorField {
         let runnel = line * sill;
         h -= s.runnel_depth * runnel;
         // Basins on the track.
-        let blob = fbm2(p / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3);
-        let basin = smooth(self.basin_from, self.basin_full, blob) * (1.0 - smooth(0.5, 1.4, t));
+        let basin_at = |q: Vec2| fbm2(q / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3);
+        let blob = basin_at(p);
+        let on_track = 1.0 - smooth(0.5, 1.4, t);
+        let basin = smooth(self.basin_from, self.basin_full, blob) * on_track;
         h -= s.basin_depth * basin;
+        // On sloping ground a basin keeps its water behind a berm of mud
+        // pushed up on its downhill rim: the side of the rim from which
+        // the basin's middle lies uphill.
+        let e = 0.05;
+        let z_at = |q: Vec2| self.grid.sample(&self.grid.z, q);
+        if let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
+            z_at(p - Vec2::X * e),
+            z_at(p + Vec2::X * e),
+            z_at(p - Vec2::Y * e),
+            z_at(p + Vec2::Y * e),
+        ) {
+            let slope = Vec2::new(x1 - x0, y1 - y0) / (2.0 * e);
+            let inward = Vec2::new(
+                basin_at(p + Vec2::X * e) - basin_at(p - Vec2::X * e),
+                basin_at(p + Vec2::Y * e) - basin_at(p - Vec2::Y * e),
+            )
+            .normalize_or_zero();
+            let rim = smooth(self.basin_from - 0.6 * (self.basin_full - self.basin_from), self.basin_from, blob)
+                * (1.0 - smooth(self.basin_from, self.basin_full, blob));
+            let downhill = smooth(0.0, 0.6, inward.dot(slope.normalize_or_zero())) * smooth(0.01, 0.06, slope.length());
+            h += s.berm * rim * downhill * on_track;
+        }
         // Trampled lumps, stronger towards the edges.
         let lumps = (fbm2(p / s.lump_size.max(0.02) + Vec2::new(71.0, 29.0), 3) - 0.5) * 2.0;
         h += s.lumps * lumps * (0.5 + 0.5 * smooth(0.2, 1.0, t));
