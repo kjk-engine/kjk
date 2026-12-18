@@ -112,6 +112,22 @@ import kjk::odyssey_lightmap::{sample_lightmap_bicubic};
 var<private> detail_normal: vec3<f32>;
 }
 
+// The reflections' code in the frame's alpha (`ssr.wesl`) holds, above its
+// roughness and strength bins, how much sky this texel sees: 0 where that
+// is not known, else 1 to 6 for none to all of it. It is the share of the
+// sun the bake found reaching the texel (a `.klm` lightmap's alpha), whose
+// sun stands high, so it tells a floor under a roof from one under the sky.
+// The reflection pass reads it only where the area's reflection file asks
+// for specular occlusion. A dither between two levels, new each frame,
+// spreads the six levels into a smooth fade under TAA.
+fn sky_bin(pixel: vec2<f32>, known: bool, sun_seen: f32) -> u32 {
+    if !known {
+        return 0u;
+    }
+    let dither = fract(dot(pixel, vec2<f32>(0.7548777, 0.5698403)) + f32(globals.frame_count % 64u) * 0.618034);
+    return 1u + u32(clamp(floor(clamp(sun_seen, 0.0, 1.0) * 5.0 + dither), 0.0, 5.0));
+}
+
 @if(WET_SURFACE) {
 // Rain's film of water between the puddles (`wet_surface`): x its share,
 // y its roughness, z the paint's own coat under it. Zero where it is dry.
@@ -2680,6 +2696,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             alpha = 17.0;
         } else if pbr_on && !is_room_emissive {
             var ssr_refl = 0.0;
+            // How much of the sky above the baked light says this texel sees
+            // (`sky_bin`), for the reflections' specular occlusion.
+            let sky = 256.0 * f32(sky_bin(in.position.xy, baked_room && is_linear_lm, lightmap_texel.a));
 @if(WET_SURFACE) {
             var ssr_rough = pbr.roughness;
             // The least roughness bin and the most strength bin a reflection
@@ -2752,7 +2771,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     r_bin += PUDDLE_TAG;
                 }
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, s_max));
-                alpha = 2.0 + f32(r_bin * 16u + s_bin);
+                alpha = 2.0 + f32(r_bin * 16u + s_bin) + sky;
             } else {
                 alpha = 1.0;
             }
@@ -2775,7 +2794,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 let r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), 0.0, 15.0));
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 15.0));
-                alpha = 2.0 + f32(r_bin * 16u + s_bin);
+                alpha = 2.0 + f32(r_bin * 16u + s_bin) + sky;
             } else {
                 alpha = 1.0;
             }

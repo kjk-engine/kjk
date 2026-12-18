@@ -255,6 +255,12 @@ impl AreaData {
         self.look.surroundings.as_ref()
     }
 
+    /// The probe file of the area's surroundings (`env/<area>.toml`,
+    /// `surroundings`), when a mod has one.
+    pub fn probes_file(&self) -> Option<&ModFileRef> {
+        self.look.probes.as_ref()
+    }
+
     /// The text of the area's light file (`fitted_lights`), when a mod has
     /// one.
     pub fn light_file(&self) -> Option<&str> {
@@ -601,13 +607,15 @@ impl Part for WallsPart {
     }
 }
 
-/// The look file (`looks/<area>.toml`, `look_file`) and the picture of the
+/// The look file (`looks/<area>.toml`, `look_file`), the picture of the
 /// area's surroundings (`env/<area>.png`, `surroundings`), which the look
-/// file tunes.
+/// file tunes, and the probe file of pictures shot along the area
+/// (`env/<area>.toml`).
 #[derive(Clone, Default)]
 struct LookPart {
     look: Option<Arc<Look>>,
     surroundings: Option<ModFileRef>,
+    probes: Option<ModFileRef>,
     print: u64,
     problem: Option<String>,
 }
@@ -632,9 +640,24 @@ impl Part for LookPart {
         if let Some(file) = &surroundings {
             stamp(file, &mut hasher);
         }
+        let probes = latest_file(mods, "env", area, "toml");
+        if let Some(file) = &probes {
+            file.read().ok().hash(&mut hasher);
+            let folder = format!("env/{area}");
+            for name in file.source.list_subdir(&folder, "png").unwrap_or_default() {
+                stamp(
+                    &ModFileRef {
+                        source: file.source.clone(),
+                        path: name,
+                    },
+                    &mut hasher,
+                );
+            }
+        }
         LookPart {
             look,
             surroundings,
+            probes,
             print: hasher.finish(),
             problem,
         }

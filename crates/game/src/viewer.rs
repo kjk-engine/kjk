@@ -4898,9 +4898,12 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
-    scene.surroundings = area_data.surroundings_file().and_then(|file| {
-        crate::surroundings::read_file(file, scene.look.as_deref().map(|look| &look.table))
-    });
+    scene.surroundings = crate::surroundings::read_area(
+        area_data.surroundings_file(),
+        area_data.probes_file(),
+        module,
+        scene.look.as_deref().map(|look| &look.table),
+    );
     laps.lap("surroundings");
     crate::area_builds::run(&mut scene, game, &mut laps);
     Ok(scene)

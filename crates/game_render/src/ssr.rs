@@ -27,7 +27,7 @@ use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
     acceleration_structure, sampler, storage_buffer_read_only, storage_buffer_read_only_sized,
-    texture_2d, texture_depth_2d, uniform_buffer,
+    texture_2d, texture_2d_array, texture_depth_2d, uniform_buffer, uniform_buffer_sized,
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
@@ -179,6 +179,13 @@ struct Pipeline {
     /// normal, the picture of the surroundings (`surroundings`) and the
     /// depth pyramid.
     surroundings_layout: BindGroupLayoutDescriptor,
+    /// Group 1 of the trace in an area with probes (`surroundings::Probes`)
+    /// and no one picture: the shading normal, the depth pyramid, the
+    /// probes' pictures and their spheres.
+    probes_layout: BindGroupLayoutDescriptor,
+    /// Group 1 of the trace in an area with both its one picture and
+    /// probes.
+    both_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
     /// The trace pipelines (`TraceKey`).
@@ -194,8 +201,11 @@ struct TraceKey {
     format: Option<TextureFormat>,
     /// Whether the reflections that miss are ray traced.
     rt: bool,
-    /// Whether the area has surroundings (`surroundings`).
+    /// Whether the area has its one picture of the surroundings
+    /// (`surroundings`).
     surroundings: bool,
+    /// Whether the area has probes (`surroundings::Probes`).
+    probes: bool,
     /// Whether the area has rain (`rain::RainArea`), whose rings bend the
     /// puddles' reflections (`RAIN_RINGS`).
     rain: bool,
@@ -208,14 +218,33 @@ struct PipelineId {
     half_composite: Option<CachedRenderPipelineId>,
 }
 
-type SsrTraceBindKey = ([TextureViewId; 4], BufferId, Option<BufferId>, bool);
+/// The frame's, depth's, normals' and waves' views, the view uniform, the
+/// lights, whether rays are traced, and the rooms' triangle tables.
+type SsrTraceBindKey = (
+    [TextureViewId; 4],
+    BufferId,
+    Option<BufferId>,
+    bool,
+    Option<[BufferId; 3]>,
+);
 type SsrCompBindKey = [TextureViewId; 2];
-/// The shading normal's view, the surroundings' view, if any, and the
-/// depth pyramid's view.
-type SsrSurfaceBindKey = (TextureViewId, Option<TextureViewId>, TextureViewId);
+/// The shading normal's view, the surroundings' view, if any, the depth
+/// pyramid's view, and the probes' view, if any.
+type SsrSurfaceBindKey = (
+    TextureViewId,
+    Option<TextureViewId>,
+    TextureViewId,
+    Option<TextureViewId>,
+);
+
+/// The probes' uniform (`ssr.wesl`'s `ProbeList`): a head of four words
+/// (the count of probes, then three unused), then two vectors for each of
+/// `MOST_PROBES` probes.
+const PROBES_BYTES: usize = 16 + kjk_game::surroundings::MOST_PROBES * 32;
 
 struct ViewSsrCache {
     param_buf: Buffer,
+    probe_buf: Buffer,
     half_target: Option<(Texture, TextureView, UVec2)>,
     trace_bind_groups: Vec<(SsrTraceBindKey, BindGroup)>,
     comp_bind_groups: Vec<(SsrCompBindKey, BindGroup)>,
@@ -276,6 +305,9 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
                     acceleration_structure(),
                     storage_buffer_read_only_sized(false, NonZero::new(crate::rt_gi::VOLUME_BYTES)),
                     storage_buffer_read_only::<LightList>(false),
+                    storage_buffer_read_only_sized(false, None),
+                    storage_buffer_read_only_sized(false, None),
+                    storage_buffer_read_only_sized(false, None),
                 ),
             ),
         )
@@ -319,6 +351,41 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ),
         ),
     );
+    let probes_size = NonZero::new(PROBES_BYTES as u64);
+    let probes_layout = BindGroupLayoutDescriptor::new(
+        "ssr_surface_probes",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (
+                    0,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
+                (
+                    2,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
+                (
+                    3,
+                    texture_2d_array(TextureSampleType::Float { filterable: true }),
+                ),
+                (4, uniform_buffer_sized(false, probes_size)),
+            ),
+        ),
+    );
+    let both_layout = BindGroupLayoutDescriptor::new(
+        "ssr_surface_surroundings_probes",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d_array(TextureSampleType::Float { filterable: true }),
+                uniform_buffer_sized(false, probes_size),
+            ),
+        ),
+    );
     let sampler = device.create_sampler(&SamplerDescriptor {
         label: Some("ssr_linear"),
         mag_filter: FilterMode::Linear,
@@ -331,6 +398,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         composite_layout,
         surface_layout,
         surroundings_layout,
+        probes_layout,
+        both_layout,
         sampler,
         fullscreen: fullscreen.clone(),
         trace_ids: HashMap::new(),
@@ -355,11 +424,17 @@ fn trace_pipeline(
     if key.rain {
         shader_defs.push(ShaderDefVal::from("RAIN_RINGS"));
     }
-    let surface_layout = if key.surroundings {
+    if key.surroundings {
         shader_defs.push(ShaderDefVal::from("SSR_SURROUNDINGS"));
-        pipeline.surroundings_layout.clone()
-    } else {
-        pipeline.surface_layout.clone()
+    }
+    if key.probes {
+        shader_defs.push(ShaderDefVal::from("SSR_PROBES"));
+    }
+    let surface_layout = match (key.surroundings, key.probes) {
+        (true, true) => pipeline.both_layout.clone(),
+        (true, false) => pipeline.surroundings_layout.clone(),
+        (false, true) => pipeline.probes_layout.clone(),
+        (false, false) => pipeline.surface_layout.clone(),
     };
     if ss_opt {
         shader_defs.push(ShaderDefVal::from("SS_OPT"));
@@ -411,6 +486,18 @@ fn surroundings_on_gpu<'a>(
         .and_then(|image| gpu_images.get(image))
 }
 
+/// Whether the area's probes' pictures are on the GPU, as
+/// `surroundings_on_gpu` asks for the one picture.
+fn probes_on_gpu<'a>(
+    surroundings: Option<&kjk_game::surroundings::AreaSurroundings>,
+    gpu_images: &'a RenderAssets<GpuImage>,
+) -> Option<&'a GpuImage> {
+    surroundings
+        .filter(|area| !area.probes.is_empty())
+        .and_then(|area| area.probe_image.as_ref())
+        .and_then(|image| gpu_images.get(image))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     mut commands: Commands,
@@ -427,6 +514,7 @@ fn prepare(
 ) {
     let pipeline = &mut *pipeline;
     let env = surroundings_on_gpu(surroundings.as_deref(), &gpu_images).is_some();
+    let probes = probes_on_gpu(surroundings.as_deref(), &gpu_images).is_some();
     let visual = kjk_game::visual_settings::active(visual.as_deref());
     let half_mode = visual.ssr_quality == kjk_game::visual_settings::SsrQuality::Half;
     let ss_opt = kjk_game::visual_settings::ss_opt_enabled();
@@ -442,6 +530,7 @@ fn prepare(
             format: (!half_mode).then_some(format),
             rt: use_rt,
             surroundings: env,
+            probes,
             rain: rings,
         };
         let trace = trace_pipeline(pipeline, &cache, trace, ss_opt);
@@ -595,8 +684,25 @@ fn pass(
         surroundings_on_gpu(surroundings.as_deref(), &gpu_images),
     ) {
         (Some(area), Some(gpu)) => (Some(&gpu.texture_view), area.strength, area.sphere),
+        (Some(area), None) => (None, area.strength, Vec4::ZERO),
         _ => (None, 0.0, Vec4::ZERO),
     };
+    let probes_view = probes_on_gpu(surroundings.as_deref(), &gpu_images).map(|gpu| &gpu.texture_view);
+    let mut probe_bytes = [0u8; PROBES_BYTES];
+    if probes_view.is_some()
+        && let Some(area) = surroundings.as_deref()
+    {
+        let count = area.probes.len().min(kjk_game::surroundings::MOST_PROBES);
+        probe_bytes[0..4].copy_from_slice(&(count as u32).to_le_bytes());
+        for (index, pair) in area.probes.iter().take(count).enumerate() {
+            for (half, vector) in pair.iter().enumerate() {
+                for (lane, value) in vector.to_array().into_iter().enumerate() {
+                    let at = 16 + index * 32 + half * 16 + lane * 4;
+                    probe_bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+    }
     let tex_size = target.main_texture().size();
     let bounds = match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
         Some(vp) => UVec4::new(
@@ -632,8 +738,8 @@ fn pass(
             } else {
                 0.0
             },
-            0.0,
-            0.0,
+            surroundings.as_deref().map_or(0.0, |area| area.lit_hits),
+            surroundings.as_deref().map_or(0.0, |area| area.occlusion),
         ),
         surroundings_sphere,
     };
@@ -657,12 +763,21 @@ fn pass(
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            probe_buf: device.create_buffer(&BufferDescriptor {
+                label: Some("ssr_probes"),
+                size: PROBES_BYTES as u64,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             half_target: None,
             trace_bind_groups: Vec::with_capacity(4),
             comp_bind_groups: Vec::with_capacity(4),
             surface_bind_group: None,
         });
     queue.write_buffer(&entry.param_buf, 0, &param_bytes);
+    if probes_view.is_some() {
+        queue.write_buffer(&entry.probe_buf, 0, &probe_bytes);
+    }
 
     if half_mode {
         let vp_w = bounds.z.saturating_sub(bounds.x).max(1);
@@ -689,6 +804,13 @@ fn pass(
         view_buf_id,
         lights_buf.map(|b| b.buffer.id()),
         rt_refl_on,
+        structures.as_deref().filter(|_| rt_refl_on).map(|structures| {
+            [
+                structures.room_geoms().id(),
+                structures.room_tris().id(),
+                structures.room_tri_light().id(),
+            ]
+        }),
     );
     if let Some(pos) = entry
         .trace_bind_groups
@@ -725,6 +847,9 @@ fn pass(
                     structures.tlas().as_binding(),
                     rt_gi.volume().as_entire_binding(),
                     lights_buf.buffer.as_entire_binding(),
+                    structures.room_geoms().as_entire_binding(),
+                    structures.room_tris().as_entire_binding(),
+                    structures.room_tri_light().as_entire_binding(),
                 )),
             )
         } else {
@@ -751,19 +876,42 @@ fn pass(
         normals_view.id(),
         surroundings_view.map(|view| view.id()),
         pyramid_view.id(),
+        probes_view.map(|view| view.id()),
     );
     if entry
         .surface_bind_group
         .as_ref()
         .is_none_or(|(key, _)| *key != surface_key)
     {
-        let group = match surroundings_view {
-            Some(picture) => device.create_bind_group(
+        let probe_binding = entry.probe_buf.as_entire_binding();
+        let group = match (surroundings_view, probes_view) {
+            (Some(picture), Some(probes)) => device.create_bind_group(
+                "ssr_surface_surroundings_probes",
+                &cache.get_bind_group_layout(&pipeline.both_layout),
+                &BindGroupEntries::sequential((
+                    normals_view,
+                    picture,
+                    pyramid_view,
+                    probes,
+                    probe_binding,
+                )),
+            ),
+            (Some(picture), None) => device.create_bind_group(
                 "ssr_surface_surroundings",
                 &cache.get_bind_group_layout(&pipeline.surroundings_layout),
                 &BindGroupEntries::sequential((normals_view, picture, pyramid_view)),
             ),
-            None => device.create_bind_group(
+            (None, Some(probes)) => device.create_bind_group(
+                "ssr_surface_probes",
+                &cache.get_bind_group_layout(&pipeline.probes_layout),
+                &BindGroupEntries::with_indices((
+                    (0, normals_view),
+                    (2, pyramid_view),
+                    (3, probes),
+                    (4, probe_binding),
+                )),
+            ),
+            (None, None) => device.create_bind_group(
                 "ssr_surface",
                 &cache.get_bind_group_layout(&pipeline.surface_layout),
                 &BindGroupEntries::with_indices(((0, normals_view), (2, pyramid_view))),
@@ -927,7 +1075,7 @@ pub(crate) fn unpack_alpha(alpha: f32) -> Option<(f32, f32)> {
         return None;
     }
     let packed = (alpha - 2.0).round().max(0.0) as u32;
-    let r_bin = (packed >> 4).min(15);
-    let s_bin = (packed & 15).min(15);
+    let r_bin = (packed >> 4) & 15;
+    let s_bin = packed & 15;
     Some(((r_bin as f32 / 15.0) * 0.52, s_bin as f32 / 15.0))
 }

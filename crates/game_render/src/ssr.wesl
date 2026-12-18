@@ -26,7 +26,12 @@ struct SsrParams {
     // x: the share of the area's surroundings a missed reflection takes
     // (`surroundings.rs`). y: 1 when the water system draws the area's sea,
     // which then writes its own normal from the live waves where the
-    // shaded normals are (`kjk_game::water_field::WaterLive`). zw: unused.
+    // shaded normals are (`kjk_game::water_field::WaterLive`). z: how
+    // bright a traced hit on a room's triangle shows its colour and baked
+    // light, or 0 for the light probes' guess (`surroundings::lit_hits`).
+    // w: how strongly the sky a surface's bake says it cannot see is kept
+    // out of the surroundings it mirrors, 0 for not at all
+    // (`surroundings::occlusion`).
     surroundings: vec4<f32>,
     // xyz: where the surroundings were shot, w: the radius of the sphere a
     // missed reflection is read on (0 for infinitely far).
@@ -102,6 +107,25 @@ fn view_distance(depth: f32) -> f32 {
 // stacked top to bottom, Bevy's +X, -X, +Z, -Z, +Y and -Y, each lightly
 // blurred on the left half and broadly on the right half.
 @group(1) @binding(1) var surroundings_tex: texture_2d<f32>;
+}
+@if(SSR_PROBES) {
+// The pictures of the surroundings shot along the area
+// (`surroundings::Probes`), one layer each, laid out as `surroundings_tex`.
+@group(1) @binding(3) var probes_tex: texture_2d_array<f32>;
+
+const MOST_PROBES: u32 = 16u;
+
+struct ProbeList {
+    // x: how many probes there are. yzw: unused.
+    head: vec4<u32>,
+    // Two vectors for each probe: its centre and the radius of the sphere
+    // its rays are read on, then the distance up to which it has its whole
+    // weight, the distance over which its weight falls to nothing, its
+    // strength and one unused.
+    probes: array<vec4<f32>, 32>,
+}
+
+@group(1) @binding(4) var<uniform> probe_list: ProbeList;
 }
 
 fn decode_detail_normal(e: vec2<f32>) -> vec3<f32> {
@@ -186,6 +210,68 @@ struct LightList {
 @group(0) @binding(8) var scene_rays: acceleration_structure;
 @group(0) @binding(9) var<storage, read> ddgi: DdgiVolume;
 @group(0) @binding(10) var<storage, read> lights: LightList;
+
+// The rooms' triangles (`ray_structures.rs`): each merged geometry's first
+// triangle and count, each triangle's colour, glow and normal, and the
+// light its lightmap gives its three corners.
+const RAY_ROOM: u32 = 0x40000u;
+
+struct RayTri {
+    w0: u32,
+    w1: u32,
+    w2: u32,
+}
+
+struct RayTriLight {
+    a: u32,
+    b: u32,
+    c: u32,
+}
+
+@group(0) @binding(11) var<storage, read> ray_geoms: array<vec2<u32>>;
+@group(0) @binding(12) var<storage, read> ray_tris: array<RayTri>;
+@group(0) @binding(13) var<storage, read> ray_tri_light: array<RayTriLight>;
+
+fn unpack_rgb9e5(v: u32) -> vec3<f32> {
+    if v == 0u {
+        return vec3<f32>(0.0);
+    }
+    let scale = exp2(f32(i32((v >> 27u) & 31u) - 24));
+    return vec3<f32>(f32(v & 511u), f32((v >> 9u) & 511u), f32((v >> 18u) & 511u)) * scale;
+}
+
+// What a ray that hit a room's triangle sees of it: its colour times the
+// light its lightmap gives the point hit, plus its glow, in linear light.
+// `w` is 0 where the hit is not on a room's triangle with a lightmap.
+fn lit_room_hit(custom_data: u32, geom_idx: u32, prim_idx: u32, bary: vec2<f32>) -> vec4<f32> {
+    if (custom_data & RAY_ROOM) == 0u {
+        return vec4<f32>(0.0);
+    }
+    let n_geoms = arrayLength(&ray_geoms);
+    let n_tris = min(arrayLength(&ray_tris), arrayLength(&ray_tri_light));
+    let geom_slot = (custom_data & 0xffffu) + geom_idx;
+    if n_geoms == 0u || n_tris == 0u || geom_slot >= n_geoms {
+        return vec4<f32>(0.0);
+    }
+    let gm = ray_geoms[min(geom_slot, n_geoms - 1u)];
+    let tri_count = gm.y >> 8u;
+    if tri_count == 0u {
+        return vec4<f32>(0.0);
+    }
+    let tri_idx = min(gm.x + min(prim_idx, tri_count - 1u), n_tris - 1u);
+    let corners = ray_tri_light[tri_idx];
+    if corners.a == 0u && corners.b == 0u && corners.c == 0u {
+        return vec4<f32>(0.0);
+    }
+    let light = unpack_rgb9e5(corners.a) * (1.0 - bary.x - bary.y)
+        + unpack_rgb9e5(corners.b) * bary.x
+        + unpack_rgb9e5(corners.c) * bary.y;
+    let tri = ray_tris[tri_idx];
+    let srgb = vec3<f32>(f32(tri.w0 & 0xffu), f32((tri.w0 >> 8u) & 0xffu), f32((tri.w0 >> 16u) & 0xffu)) / 255.0;
+    let albedo = pow(srgb, vec3<f32>(2.2));
+    let glow = select(vec3<f32>(0.0), unpack_rgb9e5(tri.w1), ((tri.w0 >> 24u) & 1u) != 0u);
+    return vec4<f32>(albedo * light + glow, 1.0);
+}
 
 fn rt_ddgi_sample_cascade(is_far: bool, world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let origin = select(ddgi.header.near_origin_flags.xyz, ddgi.header.far_origin_unused.xyz, is_far);
@@ -322,7 +408,18 @@ fn rt_reflection_fallback(
     }
     var hit_col = vec3<f32>(0.0);
     var hit_t = 36.0;
-    {
+    // In an area whose reflection file asks for it (`surroundings.rs`), a
+    // hit on a room's triangle with a lightmap shows its colour and its
+    // baked light, as the main pass draws it, and no longer the light
+    // probes' guess with no colour.
+    var lit = vec4<f32>(0.0);
+    if ssr.surroundings.z > 0.0 {
+        lit = lit_room_hit(hit.instance_custom_data, hit.geometry_index, hit.primitive_index, hit.barycentrics);
+    }
+    if lit.w > 0.5 {
+        hit_t = hit.t;
+        hit_col = min(lit.rgb * ssr.surroundings.z, vec3<f32>(4.0));
+    } else {
         hit_t = hit.t;
         let hit_pos = origin + refl_dir * hit.t;
         let hit_n_raw = -refl_dir + vec3<f32>(0.0, 0.15, 0.0);
@@ -390,7 +487,9 @@ fn rt_reflection_fallback(
     }
 
     let hit_luma = dot(hit_col, vec3<f32>(0.299, 0.587, 0.114));
-    let lit_conf = smoothstep(0.003, 0.035, hit_luma);
+    // A dark hit is not a guess: it is the dark wall the ray met, and it
+    // takes its whole weight.
+    let lit_conf = select(smoothstep(0.003, 0.035, hit_luma), 1.0, lit.w > 0.5);
     let dist_fade = 1.0 - smoothstep(18.0, 36.0, hit_t);
     let cam_fade = select(1.0, 1.0 - smoothstep(85.0, 145.0, cam_dist), is_water_ssr);
     let rough_fade = 1.0 - smoothstep(0.06, 0.36, roughness);
@@ -460,11 +559,10 @@ fn world_from_screen(frame_uv: vec2<f32>, depth_val: f32) -> vec3<f32> {
     return world_h.xyz / (max(abs(world_h.w), 1e-6) * w_sign);
 }
 
-@if(SSR_SURROUNDINGS) {
-// The surroundings seen along `dir`: the lightly blurred copy for glossy
-// surfaces, the broadly blurred one past `roughness` 0.22, and a mix of
-// the two between 0.04 and 0.22.
-fn surroundings_sample(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+@if(SSR_SURROUNDINGS || SSR_PROBES) {
+// Where `dir` meets a picture of the surroundings: x and y within its
+// view, z its view's number.
+fn surroundings_texel(dir: vec3<f32>, side: u32) -> vec3<f32> {
     let a = abs(dir);
     var face: u32;
     var depth: f32;
@@ -490,13 +588,47 @@ fn surroundings_sample(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
         v_num = dir.y;
     }
     let inv_depth = 0.5 / max(depth, 1e-4);
-    let half_px = 0.5 / f32(textureDimensions(surroundings_tex).y / 6u);
+    let half_px = 0.5 / f32(side);
     let uv = clamp(
         vec2<f32>(0.5 + u_num * inv_depth, 0.5 - v_num * inv_depth),
         vec2<f32>(half_px),
         vec2<f32>(1.0 - half_px),
     );
-    let v = (f32(face) + uv.y) / 6.0;
+    return vec3<f32>(uv, f32(face));
+}
+
+// The direction from the centre of a picture's sphere `sphere` (its centre
+// and radius) to where the ray from `origin` along `refl_dir` leaves it, so
+// nearby lights land where they stand. A ray that never leaves the sphere
+// ahead of it, from a surface outside the sphere, reads the picture as
+// infinitely far.
+fn sphere_exit(origin: vec3<f32>, refl_dir: vec3<f32>, sphere: vec4<f32>) -> vec3<f32> {
+    var dir = refl_dir;
+    let radius = sphere.w;
+    if radius > 0.0 {
+        let oc = origin - sphere.xyz;
+        let b = dot(oc, refl_dir);
+        let disc = b * b - dot(oc, oc) + radius * radius;
+        if disc > 0.0 {
+            let t = -b + sqrt(disc);
+            let exit = oc + refl_dir * t;
+            if t > 0.0 && dot(exit, exit) > 1e-6 {
+                dir = normalize(exit);
+            }
+        }
+    }
+    return dir;
+}
+}
+
+@if(SSR_SURROUNDINGS) {
+// The surroundings seen along `dir`: the lightly blurred copy for glossy
+// surfaces, the broadly blurred one past `roughness` 0.22, and a mix of
+// the two between 0.04 and 0.22.
+fn surroundings_sample(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let at = surroundings_texel(dir, textureDimensions(surroundings_tex).y / 6u);
+    let uv = at.xy;
+    let v = (at.z + uv.y) / 6.0;
     if roughness <= 0.04 {
         return textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(uv.x * 0.5, v), 0.0).rgb;
     }
@@ -507,7 +639,102 @@ fn surroundings_sample(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
     let broad = textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(0.5 + uv.x * 0.5, v), 0.0).rgb;
     return mix(sharp, broad, smoothstep(0.04, 0.22, roughness));
 }
+}
 
+@if(SSR_PROBES) {
+// The probe `layer` seen along `dir`, as `surroundings_sample` reads the
+// one picture.
+fn probe_sample(layer: u32, dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let at = surroundings_texel(dir, textureDimensions(probes_tex).y / 6u);
+    let uv = at.xy;
+    let v = (at.z + uv.y) / 6.0;
+    let layer_i = i32(layer);
+    if roughness <= 0.04 {
+        return textureSampleLevel(probes_tex, linear_sampler, vec2<f32>(uv.x * 0.5, v), layer_i, 0.0).rgb;
+    }
+    if roughness >= 0.22 {
+        return textureSampleLevel(probes_tex, linear_sampler, vec2<f32>(0.5 + uv.x * 0.5, v), layer_i, 0.0).rgb;
+    }
+    let sharp = textureSampleLevel(probes_tex, linear_sampler, vec2<f32>(uv.x * 0.5, v), layer_i, 0.0).rgb;
+    let broad = textureSampleLevel(probes_tex, linear_sampler, vec2<f32>(0.5 + uv.x * 0.5, v), layer_i, 0.0).rgb;
+    return mix(sharp, broad, smoothstep(0.04, 0.22, roughness));
+}
+
+// What the surroundings give a reflection from `origin` along `refl_dir`:
+// rgb their colour, a their strength. A point takes the two probes whose
+// spheres of influence reach it most, by their weights. Where they reach
+// with less than a whole weight, the area's one picture fills the rest, or
+// without one the two are made whole. Where no sphere reaches, the probe
+// whose sphere is nearest gives it all.
+fn probes_reflection(origin: vec3<f32>, refl_dir: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let count = min(probe_list.head.x, MOST_PROBES);
+    var best = vec2<f32>(0.0);
+    var best_i = vec2<u32>(0u);
+    var nearest = 1e30;
+    var nearest_i = 0u;
+    for (var i = 0u; i < count; i++) {
+        let place = probe_list.probes[min(i * 2u, 31u)];
+        let reach = probe_list.probes[min(i * 2u + 1u, 31u)];
+        let d = distance(origin, place.xyz);
+        let past = d - reach.x - reach.y;
+        if past < nearest {
+            nearest = past;
+            nearest_i = i;
+        }
+        let w = clamp((reach.x + reach.y - d) / max(reach.y, 0.01), 0.0, 1.0);
+        if w > best.x {
+            best = vec2<f32>(w, best.x);
+            best_i = vec2<u32>(i, best_i.x);
+        } else if w > best.y {
+            best.y = w;
+            best_i.y = i;
+        }
+    }
+    var colour = vec3<f32>(0.0);
+    var strength = 0.0;
+    var total = best.x + best.y;
+    if total <= 1e-4 {
+@if(SSR_SURROUNDINGS) {
+        let dir = sphere_exit(origin, refl_dir, ssr.surroundings_sphere);
+        return vec4<f32>(surroundings_sample(dir, roughness), ssr.surroundings.x);
+} @else {
+        best = vec2<f32>(1.0, 0.0);
+        best_i = vec2<u32>(nearest_i, 0u);
+        total = 1.0;
+}
+    }
+    for (var k = 0u; k < 2u; k++) {
+        let w = best[k];
+        if w <= 1e-4 {
+            continue;
+        }
+        let i = best_i[k];
+        let place = probe_list.probes[min(i * 2u, 31u)];
+        let reach = probe_list.probes[min(i * 2u + 1u, 31u)];
+        let dir = sphere_exit(origin, refl_dir, place);
+        colour += probe_sample(i, dir, roughness) * (w * reach.z);
+        strength += w * reach.z;
+    }
+@if(SSR_SURROUNDINGS) {
+    if total < 1.0 {
+        let rest = 1.0 - total;
+        let dir = sphere_exit(origin, refl_dir, ssr.surroundings_sphere);
+        colour += surroundings_sample(dir, roughness) * (rest * ssr.surroundings.x);
+        strength += rest * ssr.surroundings.x;
+    } else {
+        colour /= total;
+        strength /= total;
+    }
+} @else {
+    colour /= total;
+    strength /= total;
+}
+    // The colour is given at a strength of 1, and the strength apart.
+    return vec4<f32>(colour / max(strength, 1e-4), strength);
+}
+}
+
+@if(SSR_SURROUNDINGS || SSR_PROBES) {
 // How much of the surroundings a surface reflects, from its Fresnel
 // reflectance `f0`, roughness and view angle (Karis's fit of the split-sum
 // lookup, "Physically Based Shading on Mobile"). A rough surface seen at a
@@ -524,33 +751,28 @@ fn surroundings_brdf(f0: f32, roughness: f32, ndotv: f32) -> f32 {
 // A reflection that found nothing on screen takes the area's surroundings,
 // weighted as a screen hit would be, times their share. The ray from
 // `origin` is read where it leaves the sphere around the point the picture
-// was shot from, so nearby lights land where they stand.
+// was shot from, so nearby lights land where they stand. With probes, the
+// probes near `origin` give the picture and its share (`probes_reflection`).
 fn surroundings_reflection(src: vec4<f32>, origin: vec3<f32>, refl_dir: vec3<f32>, base_weight: f32, weight_cap: f32, atten_base: f32, roughness: f32, half_mode: bool) -> vec4<f32> {
     // Below the horizon the surroundings are the ground, which is on screen
     // or seen from the wrong place in the picture: a surface facing down
     // would mirror the lit floor in stripes.
     let above = smoothstep(-0.05, 0.15, refl_dir.y);
+@if(SSR_PROBES) {
+    let seen = probes_reflection(origin, refl_dir, roughness);
+    let weight = clamp(base_weight * seen.a * above, 0.0, weight_cap);
+    if weight <= 1e-4 {
+        return ssr_miss(src, half_mode);
+    }
+    let refl = sanitize_hdr(seen.rgb * weight);
+} @else {
     let weight = clamp(base_weight * ssr.surroundings.x * above, 0.0, weight_cap);
     if weight <= 1e-4 {
         return ssr_miss(src, half_mode);
     }
-    // A ray that never leaves the sphere ahead of it, from a surface
-    // outside the sphere, reads the picture as infinitely far.
-    var dir = refl_dir;
-    let radius = ssr.surroundings_sphere.w;
-    if radius > 0.0 {
-        let oc = origin - ssr.surroundings_sphere.xyz;
-        let b = dot(oc, refl_dir);
-        let disc = b * b - dot(oc, oc) + radius * radius;
-        if disc > 0.0 {
-            let t = -b + sqrt(disc);
-            let exit = oc + refl_dir * t;
-            if t > 0.0 && dot(exit, exit) > 1e-6 {
-                dir = normalize(exit);
-            }
-        }
-    }
+    let dir = sphere_exit(origin, refl_dir, ssr.surroundings_sphere);
     let refl = sanitize_hdr(surroundings_sample(dir, roughness) * weight);
+}
     if half_mode {
         let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
         return vec4<f32>(refl, select(clamp(weight * atten_base, 0.0, 1.0), 1.0, debug_isolated));
@@ -603,11 +825,14 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     let packed = u32(max(round(src.a - 2.0), 0.0));
     // In an area with rain, a puddle's roughness bin comes tagged
     // (`odyssey.wesl`'s `PUDDLE_TAG`): bins 11 to 15 are a puddle's 1 to 5.
-    @if(RAIN_RINGS) let tagged_r = min(packed >> 4u, 15u);
+    @if(RAIN_RINGS) let tagged_r = (packed >> 4u) & 15u;
     @if(RAIN_RINGS) let puddle_tag = tagged_r >= 11u;
     @if(RAIN_RINGS) let r_bin = select(tagged_r, tagged_r - 10u, puddle_tag);
-    @else let r_bin = min(packed >> 4u, 15u);
+    @else let r_bin = (packed >> 4u) & 15u;
     let s_bin = min(packed & 15u, 15u);
+    // How much sky the baked light says the surface sees (`odyssey.wesl`'s
+    // `sky_bin`): 0 where it is not known.
+    let sky_level = min(packed >> 8u, 6u);
     if s_bin == 0u {
         return ssr_miss(src, half_mode);
     }
@@ -778,7 +1003,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     let found = marched.kind == MARCH_HIT && !rays_for_water;
     let hit_uv = marched.uv;
     let hi_t = marched.t;
-@if(SSR_SURROUNDINGS) {
+@if(SSR_SURROUNDINGS || SSR_PROBES) {
     // The ray passed behind something drawn in front of it, so it cannot
     // see the area's surroundings either.
     let blocked = marched.passed || marched.kind != MARCH_MISS;
@@ -804,13 +1029,27 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
             }
         }
 }
-@if(SSR_SURROUNDINGS) {
+@if(SSR_SURROUNDINGS || SSR_PROBES) {
         if !blocked {
+            // Specular occlusion: a surface the bake found under a roof does
+            // not mirror the sky of the pictures in its steep reflections,
+            // which meet the roof. Where rays were traced, a ray that found
+            // nothing has seen the sky, so it keeps it.
+            var sky_vis = 1.0;
+            var traced = false;
+@if(RAY_QUERIES) {
+            traced = ssr.frame_debug.z != 0u && (is_water_ssr || roughness <= 0.36);
+}
+            if ssr.surroundings.w > 0.0 && sky_level > 0u && !traced {
+                let seen = f32(sky_level - 1u) / 5.0;
+                let steep = smoothstep(0.1, 0.55, refl_dir.y);
+                sky_vis = mix(1.0, seen, clamp(ssr.surroundings.w, 0.0, 1.0) * steep);
+            }
             let surroundings_weight = select(
                 surroundings_brdf(f0, roughness, ndotv) * refl_str * cam_fade * str_scale,
                 max_weight,
                 is_water_ssr,
-            );
+            ) * sky_vis;
             return surroundings_reflection(
                 src,
                 origin,
