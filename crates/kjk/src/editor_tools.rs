@@ -170,10 +170,14 @@ pub(crate) struct DetailBakeArgs {
     #[arg(long, default_value_t = 0.0)]
     pub(crate) sky_mist: f32,
     /// With --sun, the least share of the sky's light a sky ray brings
-    /// to a floor when it meets a surface (0 when left out, none). Walls
-    /// and roofs take none of it
+    /// to a floor when it meets a surface (0 when left out, none, and 2
+    /// at most). Walls and roofs take --sky-least-walls of it
     #[arg(long, default_value_t = 0.0)]
     pub(crate) sky_least: f32,
+    /// With --sun, the share of --sky-least that a wall or a roof takes
+    /// (0 when left out, none)
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) sky_least_walls: f32,
     /// With --sun, no room counts as under a roof: a floor that sees
     /// little sky takes only that sky and the light that bounces in
     #[arg(long)]
@@ -237,6 +241,7 @@ pub(crate) fn detail_bake(
         sky_horizon,
         sky_mist,
         sky_least,
+        sky_least_walls,
         open_sky,
         sky_rooms,
         sky_bounces,
@@ -281,7 +286,8 @@ pub(crate) fn detail_bake(
                 width,
                 horizon: sky_horizon,
                 mist: sky_mist.max(0.0),
-                least: sky_least.clamp(0.0, 1.0),
+                least: sky_least.clamp(0.0, 2.0),
+                least_walls: sky_least_walls.clamp(0.0, 1.0),
             })
         }
         Some(_) => {
