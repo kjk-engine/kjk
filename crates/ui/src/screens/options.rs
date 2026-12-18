@@ -867,27 +867,28 @@ const ON_OFF: &[(&str, &str)] = &[
     ("false", strings::BODY_FADE_OFF),
 ];
 
-/// Whether the camera glides between the default, melee and guns cameras
-/// (`camera_tune::GLIDE`).
+/// How the camera moves between the default, melee and guns cameras
+/// (`camera_tune::Glide`), On while unset.
 const CAMERA_GLIDE: &[(&str, &str)] = &[
     ("true", strings::CAMERA_GLIDE_ON),
+    ("steady", strings::CAMERA_GLIDE_STEADY),
     ("false", strings::CAMERA_GLIDE_OFF),
 ];
 
-/// Whether the camera sways after a turn (`camera_tune::SWAY`), off while
+/// Whether the camera sways after a turn (`camera_tune::SWAY`), on while
 /// unset.
 const CAMERA_SWAY: &[(&str, &str)] = &[
-    ("false", strings::CAMERA_SWAY_OFF),
     ("true", strings::CAMERA_SWAY_ON),
+    ("false", strings::CAMERA_SWAY_OFF),
 ];
 
 /// Whether the character always faces where the camera looks with its
-/// weapons put away (`camera_tune::FACE_FORWARD`), or stands still while
-/// the camera turns around it until it moves.
+/// weapons put away (`camera_tune::FACE_FORWARD`), on while unset, or
+/// stands still while the camera turns around it until it moves.
 const FACE_FORWARD: &str = "camera.face_forward";
 const FACE_FORWARD_CHOICES: &[(&str, &str)] = &[
-    ("false", strings::FACE_FORWARD_OFF),
     ("true", strings::FACE_FORWARD_ON),
+    ("false", strings::FACE_FORWARD_OFF),
 ];
 
 /// Whether the melee or guns camera uses the default camera's settings.
@@ -2017,7 +2018,7 @@ const HEALTH_FX: [Line; 3] = [
 ];
 
 /// The Reticle Settings page's rows, which the camera page's Reticle
-/// Settings button opens. The first row is Interaction Stepping (on while
+/// Settings button opens. The first row is Interaction Stepping (off while
 /// unset). Next come the interaction reticle round a target that is not
 /// hostile (on while unset), how it is drawn (`INTERACT_RETICLE_STYLES`,
 /// Vanilla while unset). Then come the interaction reticle round a hostile target (off while unset), how it is
@@ -2029,7 +2030,7 @@ const HEALTH_FX: [Line; 3] = [
 /// way and a grenade (`draw::RETICLES`, whose defaults these rows show
 /// while unset).
 const RETICLES: [Line; 13] = [
-    ticked_on_by(
+    ticked_by(
         INTERACTION_STEPPING,
         strings::INTERACTION_STEPPING,
         strings::INTERACTION_STEPPING_HELP,

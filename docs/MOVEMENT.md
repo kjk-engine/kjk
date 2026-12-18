@@ -192,6 +192,20 @@ walker going round a body it overlapped stopped and started step by step). `moti
   Jedi Academy, Over the Shoulder, KOTOR (`camerastyle.2da`'s 3.2 m and
   55°), Close. They stand in a window, or headless with `KJK_SETTINGS`;
   other headless runs keep JA's camera.
+- Every camera default is v0.25.0's camera. The camera overhaul of v0.26.0
+  added choices that the player turns on: Always Face Forward off, Camera
+  Sway off, Camera Follow on Tight, Camera Glide on Steady, and Interaction
+  Stepping (UI.md). A settings file of a v0.26.0 release candidate holds
+  the overhaul's defaults. On its first load, each value that equals the
+  overhaul's default is dropped, so that v0.25.0's default stands, and the
+  file is saved with `camera.revision`
+  (`camera_tune::retire_overhaul_defaults`).
+- Camera Sway (`camera.sway`, on by default) keeps v0.25.0's turn. The
+  camera's place chases the view's, so the camera trails a turn and swings
+  round after it, as far as Camera Follow lets it. With Camera Sway off,
+  the camera turns with the view at once. After a wall has pulled the
+  camera in, it then eases back out instead of jumping back (`kept_out`).
+  While locked on, the camera always eases back out.
 - There are three cameras: the default camera, the melee camera and the
   guns' camera. The default camera is used while the watched character's
   weapons are put away. The melee camera is used while a lightsaber, a
@@ -205,8 +219,8 @@ walker going round a body it overlapped stopped and started step by step). `moti
   grayed. The melee camera uses the default camera's settings by default.
   The guns' camera has its own settings by default, over the shoulder.
 - The default camera's page has an "Always Face Forward" button
-  (`camera.face_forward`, off by default). While it is on, the character
-  always turns with the camera, as in JA. While it is off and the watched
+  (`camera.face_forward`, on by default). While it is on, the character
+  always turns with the camera, as in JA and v0.25.0. While it is off and the watched
   character stands still with its weapons put away, the mouse (a pad's
   right stick, a run's `ui look`) turns the camera around the character,
   not the character, so the player can look at it from any side. The
@@ -232,7 +246,22 @@ walker going round a body it overlapped stopped and started step by step). `moti
   `camera_frame`, whether the crosshair looks and shows in `crosshair`,
   and a run holds the movement keys with `ui key hold forward`
   (`backward`, `left`, `right`).
-- When the watched character readies a weapon whose camera has its own
+- The Camera Glide button on the camera page (`camera.glide`,
+  `camera_tune::Glide`) has three choices: On (`true`, the default),
+  Steady (`steady`) and Off (`false`).
+- With Camera Glide On, the camera glides as v0.25.0's did. When the
+  watched character readies a weapon whose camera has its own settings,
+  the camera glides to that camera's framing over 0.3 seconds. As soon as
+  the weapon no longer counts as readied, the camera glides back to the
+  default camera over 1.2 seconds. That happens when the weapon is put
+  away, and also while the weapon is hidden for a grenade or for a clip
+  that hides the weapons, such as Security on a lock (`acting::hides_weapons`). A swap between a melee weapon
+  and a blaster, both with cameras of their own, glides the framing over
+  0.3 seconds toward the guns' camera and over 1.2 seconds toward the
+  melee camera. The steady glide below still decides the crosshair and
+  the character's facing.
+- The rest of this list is Camera Glide Steady, the camera overhaul's
+  glide. When the watched character readies a weapon whose camera has its own
   settings, the camera glides to that camera's framing over 0.5 seconds.
   When the weapon is put away, the camera glides back to the default
   camera over the time of a single-bladed lightsaber's put-away
@@ -263,9 +292,8 @@ walker going round a body it overlapped stopped and started step by step). `moti
   glide is eased in and out (smootherstep)
   and the camera stays damped as ever, so neither end snaps. The zoom
   moves the range of the camera in use.
-- The Camera Glide button on the camera page (`camera.glide`, on by
-  default) turns the glides off. The camera then jumps to where each
-  glide would end, at the moment the glide would start. A lightsaber's
+- With Camera Glide Off, the camera jumps to where each steady glide
+  would end, at the moment the glide would start. A lightsaber's
   put-away, for example, moves the camera back to the default camera as
   the animation starts.
   The swap key (the middle mouse button) puts the shoulder on the other

@@ -1460,7 +1460,7 @@ const DEFAULTS: [(&str, &str); 93] = [
     (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
     (ui::draw::STIM_EFFECT, "true"),
     (ui::draw::FORCE_VIGNETTE, "true"),
-    (ui::draw::INTERACTION_STEPPING, "true"),
+    (ui::draw::INTERACTION_STEPPING, "false"),
     (ui::draw::INTERACT_RETICLE, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
     (ui::draw::INTERACT_RETICLE_STYLE, "vanilla"),
@@ -1697,8 +1697,9 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// put the controller's stick dead zone in whole percents, 0% to 100%, the
 /// old Medium (15%, the default then) on the new default, 13%
 /// (`dead_zone_percent`). It put the ADS look speed in whole percents
-/// too, 0% to 150% (`ads_percent`). And it moved Camera Follow from Loose, its
-/// default then, to Tight.
+/// too, 0% to 150% (`ads_percent`). The release candidates of v0.26.0 also
+/// moved Camera Follow from Loose to Tight here. Loose is the default again,
+/// and `camera_tune::retire_overhaul_defaults` takes such a file back to it.
 /// Layout 15 gave LB with the D-pad's right to Kick, as `main` binds it,
 /// and moved Saber style off it onto the camera's orbit chord, LB with the
 /// D-pad's left, which the two share (`ADDED_15`).
@@ -2063,6 +2064,10 @@ impl Settings {
             values.insert(format!("key.{name}"), key);
         }
         values.insert(KEY_LAYOUT.0.into(), KEY_LAYOUT.1.into());
+        values.insert(
+            camera_tune::REVISION.0.into(),
+            camera_tune::REVISION.1.into(),
+        );
         values
     }
 
@@ -2102,7 +2107,8 @@ impl Settings {
                         | migrate_ambient_occlusion(&mut read)
                         | retire_v0_24_0_effects(&mut read)
                         | retire_coop_unpause(&mut read);
-                    changed |= camera_tune::retire_same(&mut read);
+                    changed |= camera_tune::retire_same(&mut read)
+                        | camera_tune::retire_overhaul_defaults(&mut read);
                     settings.values.extend(read);
                     changed |= settings.refresh_preset();
                     settings.name_aim_preset();
@@ -3446,14 +3452,6 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     if saved < 14 {
         dead_zone_percent(read);
         ads_percent(read);
-        // Camera Follow's default moved from Loose to Tight when follow
-        // stopped smoothing turns: a file still on Loose takes Tight.
-        if read
-            .get(crate::camera_tune::TRACKING)
-            .is_some_and(|value| value == "ja")
-        {
-            read.insert(crate::camera_tune::TRACKING.into(), "tight".into());
-        }
     }
     if saved < 15 {
         // Each still on its old default chord takes its new one, Saber style

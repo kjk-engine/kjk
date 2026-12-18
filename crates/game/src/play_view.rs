@@ -46,6 +46,7 @@ use sim::{Instances, SimId, Snapshot};
 use crate::anim_audit_log::{self, AuditLog};
 use crate::armory::Rearms;
 use crate::blade_fx::ClashShake;
+use crate::camera_tune::Glide;
 use crate::cast::{
     self, BodyHeads, BodyHeights, BodyRig, BodyRoots, Cast, Guns, Hitboxes, Own, Rig,
 };
@@ -187,9 +188,11 @@ struct ThirdPerson {
     /// How far the camera is from the default camera's framing into the
     /// weapon's (`armed`), and how far the weapon's framing is from the
     /// melee camera's into the guns' (`gun`), each 0 to 1 (`GLIDE_MS`); and
-    /// the framing it had this frame.
+    /// the framing it had this frame. Camera Glide On moves its own pair of
+    /// the two (`glide_on`, `glide_in_out`), and frames by them instead.
     armed: f32,
     gun: f32,
+    glide_on: [f32; 2],
     framing: crate::camera_tune::Framing,
     last_yaw: f32,
     started: bool,
@@ -217,6 +220,16 @@ impl ThirdPerson {
             angles[1] = self.last_yaw;
         }
         angles
+    }
+
+    /// How far the camera is into the weapon's framing and how far that
+    /// framing is toward the guns' (`armed`, `gun`), as `glide` frames by
+    /// them.
+    fn blends(&self, glide: Glide) -> (f32, f32) {
+        match glide {
+            Glide::On => (self.glide_on[0], self.glide_on[1]),
+            Glide::Steady | Glide::Off => (self.armed, self.gun),
+        }
     }
 }
 
@@ -249,10 +262,24 @@ const OWED_RETURN: f32 = 6.0;
 /// Within this (degrees) the view has arrived, and nothing is owed.
 const OWED_DONE: f32 = 0.5;
 
+/// With Camera Glide On, as v0.25.0's guns camera did, how long the camera
+/// takes into a weapon's camera (ms; Movie Duels' aiming camera takes 250),
+/// and back out of it once the weapon is put away, slower: the fight is
+/// over.
+const GLIDE_IN_MS: f32 = 300.0;
+const GLIDE_OUT_MS: f32 = 1200.0;
+
 /// `blend` (0 to 1) moved toward 1 while `toward` holds, else toward 0,
 /// over `GLIDE_MS`. A frame of no time (a restart) puts it at its end.
 fn glide(blend: f32, toward: bool, frame_ms: f32) -> f32 {
     glide_over(blend, toward, frame_ms, GLIDE_MS)
+}
+
+/// `glide` as Camera Glide On moves it: toward 1 over `GLIDE_IN_MS`, toward
+/// 0 over `GLIDE_OUT_MS`.
+fn glide_in_out(blend: f32, toward: bool, frame_ms: f32) -> f32 {
+    let over_ms = if toward { GLIDE_IN_MS } else { GLIDE_OUT_MS };
+    glide_over(blend, toward, frame_ms, over_ms)
 }
 
 /// `glide`, its whole way taking `over_ms`.
@@ -1523,7 +1550,9 @@ fn lock_reach(
 /// `quirks` the shoulder is added after the chase and traced on its own
 /// (`shoulder_aside`), and the camera keeps JA's own faults: it backs off
 /// from the aim point as if no ceiling were in the way (Q-0016), traces
-/// straight to its place, and lags sideways as well.
+/// straight to its place, and lags sideways as well. Without them,
+/// `eased_out` eases the shown place back out after the level pulled it in
+/// (`kept_out`), where it otherwise goes back out at once.
 fn follow_camera(
     camera: &mut ThirdPerson,
     (at, framing, damps, orbit): (
@@ -1533,7 +1562,7 @@ fn follow_camera(
         [f32; 2],
     ),
     shoulder: f32,
-    (quirks, sway): (bool, bool),
+    (quirks, sway, eased_out): (bool, bool, bool),
     frame_ms: f32,
     trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
 ) {
@@ -1588,14 +1617,15 @@ fn follow_camera(
         return;
     }
 
-    // Without the quirks, and with Camera Sway off (the default), the
-    // camera turns with the view at once, in every Camera Follow mode: its place is the view's own offset from a pivot
-    // that trails the character, so a turn neither lags nor sways back
-    // after it stops. Camera Follow only sets how closely the pivot keeps up
-    // with the character as it moves (the place's damp: JA 30%, Tight 65%
-    // each 50 ms, Off at once).
-    // With Camera Sway on, the place chases the view's as `main`'s camera
-    // did (below): it trails a turn and swings round after it stops.
+    // Without the quirks, and with Camera Sway off, the camera turns with
+    // the view at once, in every Camera Follow mode: its place is the
+    // view's own offset from a pivot that trails the character, so a turn
+    // neither lags nor sways back after it stops. Camera Follow only sets
+    // how closely the pivot keeps up with the character as it moves (the
+    // place's damp: JA 30%, Tight 65% each 50 ms, Off at once).
+    // With Camera Sway on (the default), the place chases the view's as
+    // v0.25.0's camera did (below): it trails a turn and swings round after
+    // it stops.
     if !quirks && !sway {
         let keep = (1.0 - place_damp).powf(frame_ms / DAMP_INTERVAL_MS);
         let pivot = chase(aim, camera.target, keep);
@@ -1605,7 +1635,12 @@ fn follow_camera(
         camera.location = put(camera.target, wanted);
         camera.shown = put(camera.target, aside(wanted));
         camera.last_yaw = yaw;
-        kept_out(camera, apart(aside(wanted), camera.target), frame_ms);
+        kept_out(
+            camera,
+            apart(aside(wanted), camera.target),
+            frame_ms,
+            eased_out,
+        );
         return;
     }
 
@@ -1658,7 +1693,12 @@ fn follow_camera(
         camera.shown = shoulder_aside(camera, trace);
     }
     if !quirks {
-        kept_out(camera, apart(aside(wanted), camera.target), frame_ms);
+        kept_out(
+            camera,
+            apart(aside(wanted), camera.target),
+            frame_ms,
+            eased_out,
+        );
     }
 }
 
@@ -1689,9 +1729,15 @@ const KEPT_OUT_MS: f32 = 50.0;
 /// that one frame and back. Only what the level takes off the place's
 /// distance from the aim point (`free`, untraced, less where it was traced
 /// to) is eased: in the open nothing is, and the camera moves as before.
-fn kept_out(camera: &mut ThirdPerson, free: f32, frame_ms: f32) {
+/// Not `eased`, the place goes back out at once, as v0.25.0's did, and only
+/// the level's pull is kept for when the ease starts.
+fn kept_out(camera: &mut ThirdPerson, free: f32, frame_ms: f32, eased: bool) {
     let reach = apart(camera.shown, camera.target);
     let short = (free - reach).max(0.0);
+    if !eased {
+        camera.short = short;
+        return;
+    }
     let kept = if short >= camera.short {
         short
     } else {
@@ -1861,10 +1907,12 @@ impl View {
         self.pay_owed(at.view, frame_ms);
         let walls = (&self.level, self.doors.as_deref());
         let trace = |from, to| stop_short(walls, from, to);
-        // A weapon readied in the watched hand (drawn for a fight, not only
-        // carried), or the fists raised, glides the camera from the default
-        // camera to the weapon's framing: the guns' for a gun, the melee
-        // camera's for anything else. Once the weapon is put away the
+        // The steady glide (Camera Glide Steady, and Off without its glides;
+        // Camera Glide On frames by its own glide, below): a weapon readied
+        // in the watched hand (drawn for a fight, not only carried), or the
+        // fists raised, glides the camera from the default camera to the
+        // weapon's framing: the guns' for a gun, the melee camera's for
+        // anything else. Once the weapon is put away the
         // camera glides back to the default camera (`GLIDE_MS`, eased in
         // and out: smootherstep). A lightsaber is the exception on the way
         // back: the camera starts back as its put-away animation starts
@@ -1945,7 +1993,7 @@ impl View {
                 glide(self.camera.gun, gun, frame_ms)
             };
         } else if holstered_grenade {
-            self.camera.gun = if self.camera.armed <= 0.0 || !self.tune.glide {
+            self.camera.gun = if self.camera.armed <= 0.0 || self.tune.glide == Glide::Off {
                 0.0
             } else {
                 glide(self.camera.gun, false, frame_ms)
@@ -1995,14 +2043,38 @@ impl View {
         // With Camera Glide off the camera jumps to where each glide would
         // end, at the moment it would start: a lightsaber's put-away moves
         // it back to the default camera as the animation starts.
-        if !self.tune.glide {
+        if self.tune.glide == Glide::Off {
             let out = armed && holstering.is_none();
             self.camera.armed = f32::from(u8::from(out));
             if let Some(id) = readied {
                 self.camera.gun = f32::from(u8::from(self.cast.gun_readied(id)));
             }
         }
-        let blends = (self.camera.armed, self.camera.gun);
+        // With Camera Glide On, as v0.25.0's camera did, only a weapon
+        // readied whose camera has its own settings takes the camera there
+        // (`GLIDE_IN_MS`), and the camera glides back (`GLIDE_OUT_MS`) as
+        // soon as it is not readied: put away, swapped, or hidden for a
+        // grenade or a lock (`acting::hides_weapons`). The weapon's framing
+        // follows that weapon alone, so a weapon whose camera is the default
+        // one leaves the glide back as it was. The steady glide above still
+        // runs for the crosshair (`Hands`) and the character's facing.
+        let own_camera = readied.map(|id| self.cast.gun_readied(id)).filter(|&gun| {
+            if gun {
+                self.tune.gun.is_some()
+            } else {
+                self.tune.melee.is_some()
+            }
+        });
+        let [into, toward_gun] = &mut self.camera.glide_on;
+        if let Some(gun) = own_camera {
+            *toward_gun = if *into <= 0.0 {
+                f32::from(u8::from(gun))
+            } else {
+                glide_in_out(*toward_gun, gun, frame_ms)
+            };
+        }
+        *into = glide_in_out(*into, own_camera.is_some(), frame_ms);
+        let blends = self.camera.blends(self.tune.glide);
         // Looking through the own eyes, a gun special narrows the view as
         // [Aim] does, since it raises the gun as [Aim] does
         // (`aim_pose::lift`).
@@ -2073,11 +2145,16 @@ impl View {
         // A turn onto an object stepped to: straight to where it should be
         // (`snap_camera`).
         let frame_ms = if self.snap_camera { 0.0 } else { frame_ms };
+        // The camera eases back out after the level pulls it in with Camera
+        // Sway off, and while locked on, whose camera turns a little every
+        // frame (`kept_out`). With Camera Sway on, as v0.25.0's camera did,
+        // it goes back out at once.
+        let eased_out = !self.tune.sway || self.locked;
         follow_camera(
             &mut self.camera,
             (&at, &framing, damps, orbit),
             shoulder,
-            (self.cast.rig.quirks, self.tune.sway),
+            (self.cast.rig.quirks, self.tune.sway, eased_out),
             frame_ms,
             &trace,
         );
@@ -2197,6 +2274,7 @@ impl View {
             side: self.camera.side,
             armed: self.camera.armed,
             gun: self.camera.gun,
+            glide_on: self.camera.glide_on,
             ..ThirdPerson::default()
         };
         self.first.restart();
@@ -2456,8 +2534,8 @@ fn view_keys(
     // camera's while a melee weapon or the fists are, else the default
     // camera's. A weapon's camera that uses the default camera's settings
     // zooms the default camera.
-    let armed = view.camera.armed >= 0.5;
-    let range = match (armed, view.camera.gun >= 0.5) {
+    let (armed, gun) = view.camera.blends(view.tune.glide);
+    let range = match (armed >= 0.5, gun >= 0.5) {
         (true, true) if view.tune.gun.is_some() => crate::camera_tune::GUN_RANGE_KEY,
         (true, false) if view.tune.melee.is_some() => crate::camera_tune::MELEE_RANGE_KEY,
         _ => crate::camera_tune::RANGE_KEY,
@@ -3697,20 +3775,37 @@ pub fn shoulder_probes() -> sim::probe::Checks {
 }
 
 /// A trace that grazes the level on every other frame (the camera pulled
-/// 15 units in, then free) at 60 frames a second: the shown camera is
-/// pulled in at once and stays in, never more than a third of the 15
-/// units out of the pulled place, instead of jumping 15 units out and back each frame
-/// (`kept_out`). Once the level lets go for good it is back out within
-/// 0.25 seconds.
+/// 15 units in, then free) at 60 frames a second. Eased (Camera Sway off,
+/// or locked on), the shown camera is pulled in at once and stays in, never
+/// more than a third of the 15 units out of the pulled place, instead of
+/// jumping 15 units out and back each frame (`kept_out`). Once the level
+/// lets go for good it is back out within 0.25 seconds. Not eased (Camera
+/// Sway on, the default), it goes the whole 15 units back out on each free
+/// frame, as v0.25.0's camera did.
 #[cfg(feature = "probes")]
 fn grazing_kept_out() -> Result<String, String> {
+    let (eased_out, back_ms) = grazed(true);
+    let (plain_out, _) = grazed(false);
+    sim::probe::check(
+        eased_out <= 5.0 && back_ms <= 250.0 && plain_out >= 14.9,
+        format!(
+            "grazing eased, at most {eased_out:.1} units out of the pulled place, and let go, back out in {back_ms:.0} ms; not eased, {plain_out:.1} units out"
+        ),
+    )
+}
+
+/// The grazing of `grazing_kept_out`, `eased` or not: the most the shown
+/// camera stood out of the pulled place (units), and how long it took to
+/// go back out once the level let go for good (ms).
+#[cfg(feature = "probes")]
+fn grazed(eased: bool) -> (f32, f32) {
     let mut camera = ThirdPerson::default();
     let free = 100.0;
     let mut most_out: f32 = 0.0;
     for frame in 0..60 {
         let traced = if frame % 2 == 0 { 85.0 } else { free };
         camera.shown = [traced, 0.0, 0.0];
-        kept_out(&mut camera, free, 16.7);
+        kept_out(&mut camera, free, 16.7, eased);
         if frame > 0 {
             most_out = most_out.max(camera.shown[0] - 85.0);
         }
@@ -3718,16 +3813,10 @@ fn grazing_kept_out() -> Result<String, String> {
     let mut free_for = 0;
     while camera.shown[0] < free - 0.5 && free_for < 60 {
         camera.shown = [free, 0.0, 0.0];
-        kept_out(&mut camera, free, 16.7);
+        kept_out(&mut camera, free, 16.7, eased);
         free_for += 1;
     }
-    let back_ms = free_for as f32 * 16.7;
-    sim::probe::check(
-        most_out <= 5.0 && back_ms <= 250.0,
-        format!(
-            "grazing, at most {most_out:.1} units out of the pulled place; let go, back out in {back_ms:.0} ms"
-        ),
-    )
+    (most_out, free_for as f32 * 16.7)
 }
 
 /// One frame of the shoulder walk (ms), as a 60 Hz view takes it.
@@ -3742,6 +3831,12 @@ const SHOULDER_STRIDE: f32 = 2.0;
 /// the shoulder walk.
 #[cfg(feature = "probes")]
 const SHOULDER_JUMP_MOST: f32 = 1.0;
+
+/// How the shoulder probes' camera follows (`follow_camera`): without the
+/// quirks, with Camera Sway on and no easing out of the level, as the
+/// default options set it.
+#[cfg(feature = "probes")]
+const PROBED_FOLLOW: (bool, bool, bool) = (false, true, false);
 
 /// The framing of the "shoulder" preset, which the reporter of
 /// https://github.com/kjk-engine/kjk/issues/868 used.
@@ -3822,7 +3917,7 @@ fn shoulder_walk(level: &sim::Level) -> Result<Vec<[f32; 3]>, String> {
             &mut camera,
             (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            (false, false),
+            PROBED_FOLLOW,
             SHOULDER_FRAME_MS,
             &trace,
         );
@@ -3920,10 +4015,11 @@ fn shoulder_leaving_ceiling() -> Result<String, String> {
 }
 
 /// How far (units) the shown camera moves after a turn has stopped, on an
-/// open floor with the default Camera Follow (Tight) at 60 Hz: once
-/// settled, the view turns 90 degrees in one frame and holds. The first
-/// number is the whole way it moves over the next second, the second the
-/// way it moves in that second's last frame. `sway` is Camera Sway.
+/// open floor with Camera Follow on Tight at 60 Hz: once settled, the view
+/// turns 90 degrees in one frame and holds. The first number is the whole
+/// way it moves over the next second, the second the way it moves in that
+/// second's last frame. `sway` is Camera Sway, which eases the camera out
+/// of the level while off, as the game does.
 #[cfg(feature = "probes")]
 fn sway_lag(sway: bool) -> Result<(f32, f32), String> {
     use collision::BoxWorld;
@@ -3939,7 +4035,7 @@ fn sway_lag(sway: bool) -> Result<(f32, f32), String> {
             camera,
             (at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            (false, sway),
+            (false, sway, !sway),
             SHOULDER_FRAME_MS,
             &trace,
         );
@@ -3960,10 +4056,10 @@ fn sway_lag(sway: bool) -> Result<(f32, f32), String> {
     Ok((moved, last))
 }
 
-/// Camera Sway off (the default): once a sharp turn of the view stops, the
-/// camera stops with it (it moves under 0.01 units in the second after).
-/// On: it goes on moving after the turn (more than 1 unit over that
-/// second), as `main`'s camera did, and settles (under 0.01 units in the
+/// Camera Sway off: once a sharp turn of the view stops, the camera stops
+/// with it (it moves under 0.01 units in the second after). On (the
+/// default): it goes on moving after the turn (more than 1 unit over that
+/// second), as v0.25.0's camera did, and settles (under 0.01 units in the
 /// second's last frame).
 #[cfg(feature = "probes")]
 fn camera_sway() -> Result<String, String> {
@@ -4019,7 +4115,7 @@ fn behind_beside_wall(frame_ms: f32, seconds: f32) -> Result<(f32, f32), String>
             &mut camera,
             (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            (false, false),
+            PROBED_FOLLOW,
             frame_ms,
             &trace,
         );
@@ -4064,7 +4160,7 @@ fn shoulder_pitch_in_the_open() -> Result<String, String> {
             &mut camera,
             (at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            (false, false),
+            PROBED_FOLLOW,
             SHOULDER_FRAME_MS,
             &trace,
         );
@@ -4297,7 +4393,7 @@ fn aim_frames() -> Result<Vec<(crate::camera_tune::Framing, ThirdPerson)>, Strin
             &mut camera,
             (&at, &framing, damps, [0.0; 2]),
             framing.shoulder,
-            (false, false),
+            PROBED_FOLLOW,
             frame_ms,
             &open,
         );
