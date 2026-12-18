@@ -167,9 +167,9 @@ fn ground_surface_at(
     // repeats do not line up far away.
     // Over tens of metres (`wander.x` of 9 m), or over the patches a ground
     // file asks for, the colour and the roughness wander.
-    let scale = 9.0 / max(ground.wander.x, 0.5);
-    let wander = ground_wander(flat_game * scale) * 2.0 - 1.0;
-    let drift = ground_wander(flat_game * scale * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
+    let wander_freq = 9.0 / max(ground.wander.x, 0.5);
+    let wander = ground_wander(flat_game * wander_freq) * 2.0 - 1.0;
+    let drift = ground_wander(flat_game * wander_freq * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
     out.colour *= 1.0 + ground.look.z * wander;
     out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
     out.roughness = clamp(out.roughness + ground.wander.y * wander, 0.05, 1.0);
