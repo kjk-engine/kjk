@@ -6629,11 +6629,16 @@ fn dialogue_coop() {
 /// base on Taris) awaits approval. The check that a non-player's lines naming
 /// no listener, in a conversation another non-player started with it, are said
 /// to that other non-player and not to the host (`partner_listens`, Mira and
-/// the refugee in Nar Shaddaa's `ref_mira`) awaits approval.
+/// the refugee in Nar Shaddaa's `ref_mira`) awaits approval. The check that
+/// a player's own conversation moves to the player's own character when a
+/// script of that conversation hands the lead back from the companion who
+/// started it, and that the screen the script blacked out clears again
+/// (`lead_handed_back_in_talk`, Canderous in the Taris cantina, issue
+/// 1210), awaits approval.
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();
-    probed("scene", &sim::scene_probes::all(), 165);
+    probed("scene", &sim::scene_probes::all(), 166);
 }
 
 /// The party's calls (I31): `sim::party::probes`, among them in combat,
