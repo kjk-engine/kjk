@@ -279,6 +279,7 @@ pub fn part_of_room(
                 uv1: mesh.uv1.clone(),
                 uv2,
                 indices: mesh.indices.clone(),
+                rise_m: mesh.rise_m.clone(),
             });
             added += 1;
             triangles += mesh.indices.len() / 3;

@@ -53,14 +53,64 @@ pub const BARK_TRIANGLES_PER_TREE: usize = 40_000;
 
 /// A built replacement, by when each of the files it was built from last
 /// changed and the print of the walls' files, whose bark sets its cap.
-type Built = (Vec<Option<std::time::SystemTime>>, u64, Option<Arc<Vec<MeshIr>>>);
+type Built = (Vec<Option<std::time::SystemTime>>, u64, Option<Drawn>);
+
+/// A replacement's meshes, and the generated trunks among them by the same
+/// index.
+type Drawn = (Arc<Vec<MeshIr>>, Arc<Vec<Option<Trunk>>>);
+
+/// A tree trunk that a generator made, as its mesh's extras (`kjk_trunk`)
+/// and its corners (`_KJK_RISE_M`) describe it. The bark reads its texture
+/// coordinates by these (`surface_bark::shaped`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trunk {
+    /// The length in metres of the trunk's ring at 1.3 m over its foot.
+    /// Its U runs from 0 to 1 once around every ring.
+    pub girth_m: f32,
+    /// How many units of its V make a metre along the trunk.
+    pub v_per_m: f32,
+    /// Each corner's height in metres over the ground under it, or empty
+    /// when the file gave none.
+    pub rise_m: Vec<f32>,
+}
+
+impl Trunk {
+    /// The trunk that the mesh `g` of a file describes, if any.
+    fn of(g: &crate::model_glb::GlbMesh) -> Result<Option<Trunk>, String> {
+        let facts = &g.extras["kjk_trunk"];
+        if facts.is_null() {
+            return Ok(None);
+        }
+        let girth_m = facts["girth_m"].as_f64().unwrap_or(0.0) as f32;
+        if !(girth_m > 0.05 && girth_m < 100.0) {
+            return Err(format!("{}: kjk_trunk needs a girth_m from 0.05 to 100 metres", g.name));
+        }
+        let v_per_m = facts["v_per_m"].as_f64().unwrap_or(1.0) as f32;
+        if !(v_per_m > 0.001 && v_per_m < 1000.0) {
+            return Err(format!("{}: kjk_trunk's v_per_m is from 0.001 to 1000", g.name));
+        }
+        let rise_m = if g.rise_m.len() == g.positions.len() {
+            g.rise_m.clone()
+        } else {
+            Vec::new()
+        };
+        Ok(Some(Trunk { girth_m, v_per_m, rise_m }))
+    }
+}
 
 /// The meshes the room or model `ir` is drawn with, when a mod replaces it:
 /// its own meshes with the files' in their place, and the files' added
 /// meshes after them. `None` draws the model's own. A result is kept until
 /// one of its files changes, so the loader thread can build it first.
 pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
-    built(area_data, ir, is_room, true)
+    built(area_data, ir, is_room, true).map(|(meshes, _)| meshes)
+}
+
+/// The generated trunks among the meshes `draw_meshes` gives for room `ir`,
+/// by the same index, or `None` when it has none.
+pub fn generated_trunks(area_data: &AreaData, ir: &ModelIr) -> Option<Arc<Vec<Option<Trunk>>>> {
+    let (_, trunks) = built(area_data, ir, true, true)?;
+    trunks.iter().any(Option::is_some).then_some(trunks)
 }
 
 /// The meshes room or model `ir` is drawn with where no bake lights the
@@ -68,12 +118,12 @@ pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<
 /// own file alone. A room's parts never apply there, so Classic lighting
 /// draws a room as KOTOR did, or as its own file says.
 pub fn unbaked_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
-    built(area_data, ir, is_room, false)
+    built(area_data, ir, is_room, false).map(|(meshes, _)| meshes)
 }
 
 /// The meshes of room or model `ir` from its files, with the room's parts
 /// when `with_parts`.
-fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) -> Option<Arc<Vec<MeshIr>>> {
+fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) -> Option<Drawn> {
     let parts = if is_room && with_parts {
         area_data.room_parts(&ir.name)
     } else {
@@ -115,14 +165,14 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
             Err(why) => warn!("replacement: {label}: {why}, so it is left out"),
         }
     }
-    let result = fit.done().map(|meshes| {
+    let result = fit.done().map(|(meshes, trunks)| {
         info!(
             "replacement: the {kind} {} draws {} meshes from {}",
             ir.name,
             meshes.len(),
             fitted.join(", ")
         );
-        Arc::new(meshes)
+        (Arc::new(meshes), Arc::new(trunks))
     });
     if result.is_none() {
         warn!("replacement: no file of the {kind} {} fits, so the original is drawn", ir.name);
@@ -186,6 +236,8 @@ struct Fit<'a> {
     own: Vec<MeshIr>,
     /// The meshes the files add.
     added: Vec<MeshIr>,
+    /// The generated trunks among `own` and among `added`, by index.
+    trunks: (Vec<Option<Trunk>>, Vec<Option<Trunk>>),
     /// The file that replaced or hid each of the model's own meshes.
     by: HashMap<usize, String>,
     /// How many files fitted.
@@ -200,16 +252,20 @@ impl<'a> Fit<'a> {
             bark,
             own: ir.meshes.clone(),
             added: Vec::new(),
+            trunks: (vec![None; ir.meshes.len()], Vec::new()),
             by: HashMap::new(),
             fitted: 0,
         }
     }
 
-    /// The meshes drawn, or `None` when no file fitted.
-    fn done(self) -> Option<Vec<MeshIr>> {
+    /// The meshes drawn and the generated trunks among them, or `None` when
+    /// no file fitted.
+    fn done(self) -> Option<(Vec<MeshIr>, Vec<Option<Trunk>>)> {
         let mut out = self.own;
         out.extend(self.added);
-        (self.fitted > 0).then_some(out)
+        let (mut trunks, added) = self.trunks;
+        trunks.extend(added);
+        (self.fitted > 0).then_some((out, trunks))
     }
 
     /// The name of the node of mesh `mesh`.
@@ -259,7 +315,8 @@ impl<'a> Fit<'a> {
     fn apply(&mut self, bytes: &[u8], label: &str) -> Result<(), String> {
         let mut own = self.own.clone();
         let mut added = self.added.clone();
-        let slots = fit_file(self.ir, bytes, &mut own, &mut added)?;
+        let mut trunks = self.trunks.clone();
+        let slots = fit_file(self.ir, bytes, (&mut own, &mut added), &mut trunks)?;
         self.check_caps(&own, &added)?;
         // A file that gives a mesh back unchanged, as a whole room written
         // by `kjk export-room` does, does not claim it. A later file that
@@ -279,6 +336,7 @@ impl<'a> Fit<'a> {
         }
         self.own = own;
         self.added = added;
+        self.trunks = trunks;
         self.fitted += 1;
         Ok(())
     }
@@ -302,12 +360,13 @@ fn same_shape(a: &MeshIr, b: &MeshIr) -> bool {
 /// Fits the meshes of the file `bytes` to the model `ir`: each mesh with
 /// `kjk_index` takes the place of its mesh in `own`, and each with
 /// `kjk_add` goes on the end of `added`. Gives the indices of the meshes
-/// of `own` it replaced or hid.
+/// of `own` it replaced or hid. A generated trunk's facts go in `trunks`,
+/// by the same index as its mesh.
 fn fit_file(
     ir: &ModelIr,
     bytes: &[u8],
-    own: &mut [MeshIr],
-    added: &mut Vec<MeshIr>,
+    (own, added): (&mut [MeshIr], &mut Vec<MeshIr>),
+    trunks: &mut (Vec<Option<Trunk>>, Vec<Option<Trunk>>),
 ) -> Result<Vec<usize>, String> {
     use crate::model_glb::{read_glb, transform_dir, transform_point};
     use asset_odyssey::model::invert_rigid;
@@ -394,8 +453,10 @@ fn fit_file(
             mesh.self_illum = [0.0; 3];
             mesh.uv_scroll = None;
             added.push(mesh);
+            trunks.1.push(Trunk::of(g)?);
         } else {
             own[slot] = mesh;
+            trunks.0[slot] = Trunk::of(g)?;
             slots.push(slot);
         }
     }
