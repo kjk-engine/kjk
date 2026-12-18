@@ -161,6 +161,10 @@ pub struct FloorShape {
     /// fades to nothing, so the floor never pulls away from a wall's foot
     /// and shows a gap. 0 for no fade, the default.
     pub wall_fade: f32,
+    /// How many metres the trickle's edge in a rut softens on either side,
+    /// so a rut running across the water map's 10 cm cells bakes a smooth
+    /// shore, not a staircase. 0 for the sharp edge, the default.
+    pub shore_soft: f32,
 }
 
 impl Default for FloorShape {
@@ -203,6 +207,7 @@ impl Default for FloorShape {
             open_floor: 0.0,
             sheet: 0.0,
             wall_fade: 0.0,
+            shore_soft: 0.0,
         }
     }
 }
@@ -228,6 +233,7 @@ impl FloorShape {
             self.open_floor,
             self.sheet,
             self.wall_fade,
+            self.shore_soft,
         ];
         let mut numbers = vec![
             self.base,
@@ -543,7 +549,8 @@ impl FloorField {
         }
         // The trickle keeps to the middle of each rut and of the runnel.
         let k = if s.trickle_width > 0.0 { s.trickle_width } else { 0.2 };
-        let rut_core = (1.0 - smooth(k * w, (k + 0.3) * w, ruts.off)) * smooth(0.3, 0.6, rut);
+        let soft = s.shore_soft.max(0.0);
+        let rut_core = (1.0 - smooth(k * w - soft, (k + 0.3) * w + soft, ruts.off)) * smooth(0.3, 0.6, rut);
         (h * fade, hollow * fade, smooth(0.6, 0.9, line).max(rut_core) * fade)
     }
 
