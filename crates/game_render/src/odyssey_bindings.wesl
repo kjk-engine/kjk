@@ -448,6 +448,10 @@ struct WeatherParams {
     rain: vec4<f32>,
     sky: vec4<f32>,
     light: vec4<f32>,
+    // On a room that is the area's sky: xyz the light a level surface under
+    // the whole sky takes, w its brightness at the horizon over straight up.
+    // All 0 elsewhere (the look file's `sky_light`).
+    sky_light: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(36) var<uniform> weather: WeatherParams;
 // The area's rain occlusion map (`kjk::rain_map`).

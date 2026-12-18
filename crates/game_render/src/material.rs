@@ -1098,6 +1098,10 @@ pub struct WeatherParams {
     /// is kept to the light that comes from one way
     /// (`look_file::AreaLook::aimed_highlights`). yzw: unused.
     pub light: Vec4,
+    /// On a room that is the area's sky (`look_file::AreaLook::sky_rooms`):
+    /// xyz the light a level surface under the whole sky takes, w the sky's
+    /// brightness at the horizon over straight up. All 0 elsewhere.
+    pub sky_light: Vec4,
 }
 
 impl WeatherParams {

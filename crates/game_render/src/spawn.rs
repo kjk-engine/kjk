@@ -1076,6 +1076,9 @@ pub(crate) struct Spawner<'t> {
     /// acceleration structure, which stops a fight's light under Ultra
     /// (`ray_structures::RayRoom`).
     pub walled: bool,
+    /// The room spawned now is one of the area's sky rooms
+    /// (`look_file::AreaLook::sky_rooms`), drawn with the bake's sky.
+    pub sky_room: bool,
     /// The model the meshes spawned now are part of, for their tag
     /// (`owner_tag`). A head or a weapon hung on a body is part of the
     /// body, including multi-hop attachments such as headgear on a head.
@@ -1232,6 +1235,7 @@ fn weather_of(
     is_room: bool,
     not_water: bool,
     has_rm: bool,
+    sky_room: bool,
 ) -> Option<crate::material::WeatherParams> {
     let look = look?;
     let water = if is_room && not_water {
@@ -1265,6 +1269,10 @@ fn weather_of(
         rain,
         sky: look.sky_fog.extend(look.puddle_band),
         light: Vec4::new(look.aimed_highlights, 0.0, 0.0, 0.0),
+        sky_light: match look.sky_light {
+            Some(sky) if sky_room => Vec3::from_array(sky).max(Vec3::ZERO).extend(look.sky_horizon),
+            _ => Vec4::ZERO,
+        },
     })
 }
 
@@ -1345,6 +1353,7 @@ impl<'t> Spawner<'t> {
             tally: Tally::default(),
             room: None,
             walled: false,
+            sky_room: false,
             owner: None,
             owners: BTreeMap::new(),
             solid: false,
@@ -2307,6 +2316,7 @@ impl<'t> Spawner<'t> {
                         is_room,
                         water_opt.is_none() && !liquid_surface && !liquid_solid,
                         rm_handle.is_some(),
+                        self.sky_room,
                     ))
                     .pbr_rm(rm_handle)
                     .ground(is_room && texture.is_some_and(|t| self.ground.iter().any(|g| g == t)))
@@ -3472,6 +3482,11 @@ pub(crate) fn spawn_scene(
         spawner.walled = room.is_some_and(|room| {
             !loaded.rooms[room].floor.is_empty() || loaded.rooms[room].floor_error.is_some()
         });
+        spawner.sky_room = room.is_some_and(|room| {
+            let name = loaded.rooms[room].name.to_ascii_lowercase();
+            kjk_game::look_file::Look::area(spawner.look.as_deref())
+                .is_some_and(|look| look.sky_rooms.iter().any(|sky| name.starts_with(sky.as_str())))
+        });
         spawner.solid = false;
         spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
         spawner.merge_prop = !is_room && placeables.contains(&index) && !doors.contains(&index);
@@ -3518,6 +3533,7 @@ pub(crate) fn spawn_scene(
     }
     spawner.room = None;
     spawner.walled = false;
+    spawner.sky_room = false;
     spawner.merge_prop = false;
     spawner.room_referenced = false;
     spawner.vertex_light = None;

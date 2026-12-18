@@ -46,7 +46,8 @@ pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut>
 /// The keys and tables of a look file that give its area air or weather.
 /// A file with none of them, such as one that tunes only texture maps
 /// (`docs/TEXTURE-MAPS.md`), leaves the area's air and weather alone.
-const WEATHER_KEYS: [&str; 21] = [
+const WEATHER_KEYS: [&str; 22] = [
+    "sky_light",
     "fog_color",
     "fog_colour",
     "fog_near",
@@ -344,6 +345,20 @@ pub struct AreaLook {
     /// thirds. At 1, a surface whose strength is that or less has no such
     /// highlight, and its gloss comes from the reflections alone.
     pub aimed_highlights: f32,
+    /// The sky that the area's bake lit it with, drawn on the rooms that
+    /// are its sky (`sky_light`, `sky_horizon`, `sky_rooms`). `sky_light`
+    /// is the light a level surface under the whole sky takes, as the bake's
+    /// `--sun` gives the sky's colour. `sky_horizon` is the sky's brightness
+    /// at the horizon over its brightness straight up (the bake's
+    /// `--sky-horizon`). A sky room's texel then shows its texture's
+    /// brightness against the texture's mean, times the sky's light in the
+    /// way the camera looks, so the sky that is seen and mirrored is the
+    /// sky that lit the floors. None keeps the rooms' own light.
+    pub sky_light: Option<[f32; 3]>,
+    pub sky_horizon: f32,
+    /// The names, or their beginnings, of the rooms that are the area's sky
+    /// (`sky_rooms`, as the bake's `--sky-rooms`).
+    pub sky_rooms: Vec<String>,
     /// The rain the look file is tuned for (`[rain]`'s `rain_intensity`),
     /// from 0 (stopped) to 1 (a downpour). 1 when unset. The counts of the
     /// rain, `wet` and `water_amount` are made for it, and the weather
@@ -440,6 +455,18 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
         damp: get("damp").unwrap_or(0.0).clamp(0.0, 1.0),
         wet_film_follows: get("wet_film_follows").unwrap_or(0.0).clamp(0.0, 1.0),
         aimed_highlights: get("aimed_highlights").unwrap_or(0.0).clamp(0.0, 1.0),
+        sky_light: vec3(table, "sky_light"),
+        sky_horizon: get("sky_horizon").unwrap_or(1.0).clamp(0.05, 16.0),
+        sky_rooms: table
+            .get("sky_rooms")
+            .and_then(|v| v.as_array())
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_ascii_lowercase))
+                    .collect()
+            })
+            .unwrap_or(Vec::new()),
         rain_intensity: rain
             .as_ref()
             .and_then(|(rain, _)| number(rain, "rain_intensity"))

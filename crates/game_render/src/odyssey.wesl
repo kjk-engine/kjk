@@ -2679,6 +2679,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
     }
 }
+@if(MATERIAL_WEATHER) {
+    // A room that is the area's sky shows the sky its bake lit the area
+    // with: the texture's brightness against its mean, times the sky's
+    // light the way the camera looks. As the bake has it, that light is
+    // `h + (1 - h) z` over its mean on a level surface, `h + (1 - h) 2/3`,
+    // with z the height of the way over the horizon and h `sky_light.w`.
+    if weather.sky_light.w > 0.0 && linear_output {
+        let toward = safe_normalize(in.world_position.xyz - view.world_position, vec3<f32>(0.0, 1.0, 0.0));
+        let h = weather.sky_light.w;
+        let shine = (h + (1.0 - h) * clamp(toward.y, 0.0, 1.0)) / (h + (1.0 - h) * 2.0 / 3.0);
+        let mean = dot(decode_22(textureSampleLevel(base_texture, base_sampler, uv, 16.0).rgb), LUMA);
+        let pattern = dot(decode_22(base.rgb), LUMA) / max(mean, 1e-3);
+        colour = weather.sky_light.rgb * (shine * pattern);
+    }
+}
     let finished = finish_surface(
         in,
         colour,
