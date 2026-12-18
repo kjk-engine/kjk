@@ -1702,7 +1702,7 @@ impl<'t> Spawner<'t> {
             let barked = self
                 .bark_takes(placed, part, is_room)
                 .filter(|_| light.is_none() && !flat_lit)
-                .and_then(|bark| kjk_game::surface_bark::shaped(&bark.bark, part, to_game()));
+                .and_then(|bark| kjk_game::surface_bark::shaped(bark, part, to_game()));
             let walls = is_room
                 .then_some(self.wall_shapes.as_deref())
                 .flatten()

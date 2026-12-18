@@ -54,7 +54,7 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     // The rock's hollows see less of the sky.
 @if(BARK) {
     // The bark's raised plates see the whole sky; only its furrows darken.
-    out.occlusion *= mix(0.6, 1.0, smoothstep(0.0, 0.5, rock.height));
+    out.occlusion *= mix(0.12, 1.0, smoothstep(0.05, 0.5, rock.height));
 } @else {
     out.occlusion *= mix(0.5, 1.0, rock.height);
 }
@@ -373,6 +373,10 @@ var<private> bark_uv0: vec2<f32> = vec2<f32>(0.0);
 // covers, and how strongly its normal counts.
 const BARK_MACRO_SCALE: f32 = 2.2;
 const BARK_MACRO_RELIEF: f32 = 1.3;
+// How much brighter the sky the bark mirrors is than the light on it.
+const BARK_SKY_RADIANCE: f32 = 3.0;
+// How strongly the fine bark's normal counts.
+const BARK_FINE_RELIEF: f32 = 1.6;
 // Where the march fades out with the camera's distance, in metres.
 const BARK_MARCH_NEAR: f32 = 5.0;
 const BARK_MARCH_FAR: f32 = 12.0;
@@ -436,9 +440,7 @@ fn bark_weights(bary: vec3<f32>, heights: vec3<f32>) -> vec3<f32> {
 fn bark_height(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
     if wall.wall.w < 0.0 {
         // Plain, with the large relief of the same picture under it.
-        let fine = textureSampleGrad(wall_surfaces, ground_surface_sampler, uv, 0, ddx, ddy).a;
-        let big = textureSampleGrad(wall_surfaces, ground_surface_sampler, uv / BARK_MACRO_SCALE + vec2<f32>(0.37, 0.61), 0, ddx / BARK_MACRO_SCALE, ddy / BARK_MACRO_SCALE).a;
-        return smoothstep(0.05, 0.95, 0.6 * fine + 0.4 * big);
+        return textureSampleGrad(wall_surfaces, ground_surface_sampler, uv, 0, ddx, ddy).a;
     }
     let c = bark_cells(uv, wall.wall_macro.w);
     let h = vec3<f32>(
@@ -470,17 +472,17 @@ fn bark_texel(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> WallTexel {
 // view's march through its height map (parallax occlusion mapping,
 // Tatarchuk 2006) so its furrows sink into the trunk, refined with one
 // secant step. `face` is the tree's smoothed normal. The tangent frame comes
-// from the coordinates' change across the pixel (Schüler 2013). A gentle
-// warp along the grain keeps its repeats from lining up without cutting its
-// fissures, and the same picture at `BARK_MACRO_SCALE` times its size lays
-// large ribs under the fine bark (their normals reoriented onto each other,
+// from the coordinates' change across the pixel (Schüler 2013). The normal
+// of the same picture at `BARK_MACRO_SCALE` times its size lays large ribs
+// under the fine bark (their normals reoriented onto each other,
 // Barré-Brisebois and Hill 2012). The march fades out from
 // `BARK_MARCH_NEAR` to `BARK_MARCH_FAR` metres and seen edge on.
 fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> WallLayer {
     let tile = wall.tiles.x;
     let stretch = max(wall.shade[1].x, 0.1);
-    var uv0 = bark_uv * bark_scale * vec2<f32>(1.0, 1.0 / stretch);
-    uv0.x += 0.08 * (ground_value_noise(vec2<f32>(uv0.y * 0.45, 3.7)) - 0.5);
+    // The bake that shapes the trees (`bark_shape`) reads the heights at
+    // these same coordinates, so the picture lies on the shaped relief.
+    let uv0 = bark_uv * bark_scale * vec2<f32>(1.0, 1.0 / stretch);
     bark_uv0 = uv0;
     let raw_dx = dpdx(uv0);
     let raw_dy = dpdy(uv0);
@@ -508,7 +510,10 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
     var uv = uv0;
     var hit = 0.0;
     if fade > 0.001 {
-        let delta = -ve.xy / max(ve.z, 0.08) * per_m * wall.shade[0].x * fade;
+        // Offset limiting (Welsh 2004): seen edge on, the march reaches no
+        // further than about three times the depth, so the bark does not
+        // smear into streaks toward the trunk's edges.
+        let delta = -ve.xy / max(ve.z, 0.33) * per_m * wall.shade[0].x * fade;
         let steps = mix(BARK_STEPS_GRAZING, BARK_STEPS_FACING, ve.z);
         let step_t = 1.0 / steps;
         var t_at = 0.0;
@@ -533,6 +538,7 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
     bark_hit = vec4<f32>(uv, hit, fade);
     let texel = bark_texel(uv, ddx, ddy);
     var n = wall_tangent_normal(texel.pbr);
+    n = normalize(vec3<f32>(n.xy * BARK_FINE_RELIEF, n.z));
     var height = texel.colour.a;
     if wall.wall.w < 0.0 {
         let big_uv = uv / BARK_MACRO_SCALE + vec2<f32>(0.37, 0.61);
@@ -544,7 +550,6 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
         let tb = big_n + vec3<f32>(0.0, 0.0, 1.0);
         let ub = n * vec3<f32>(-1.0, -1.0, 1.0);
         n = normalize(tb * dot(tb, ub) / tb.z - ub);
-        height = smoothstep(0.05, 0.95, 0.6 * height + 0.4 * big_c.a);
     }
     // The normal map's Y points up its picture, against the coordinates' V.
     // The tilt keeps the normal's own Z, so steep furrow walls stay steep.
@@ -670,7 +675,10 @@ fn bark_sky_sheen(n: vec3<f32>, v: vec3<f32>, roughness: f32, light: vec3<f32>) 
     let f0 = 0.04;
     let f = f0 + (max(1.0 - roughness, f0) - f0) * (oma2 * oma2 * oma);
     let r = reflect(-v, n);
-    let sky = smoothstep(-0.25, 0.6, r.y) * surface_open.z;
+    // The canyon's open sky and its mist fill the view from the horizon
+    // up, BARK_SKY_RADIANCE times as bright as the light a shaded trunk
+    // gets (its irradiance spread over the half sphere).
+    let sky = mix(0.35, 1.0, smoothstep(-0.3, 0.7, r.y)) * surface_open.z * BARK_SKY_RADIANCE;
     let grey = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
     let cool = mix(light, grey * vec3<f32>(0.86, 0.96, 1.1), 0.6);
     let wet = mix(0.25, 1.0, bark_wet) * (1.0 - bark_px_moss);

@@ -42,7 +42,7 @@ fn measure(
         bark.rock.name, bark.rock.textures, bark.meshes, bark.rock.tile_m
     );
     println!(
-        "room\tnode\tcorners\ttriangles\tlightmap\tfoot_z\theight_m\tm_per_u\tm_per_v\ttrunk_v_up\thard_corners\tlongest_edge_m\tcut_triangles"
+        "room\tnode\tcorners\ttriangles\tlightmap\tfoot_z\theight_m\tm_per_u\tm_per_v\ttrunk_v_up\thard_corners\tlongest_edge_m"
     );
     let mut trees = 0;
     let mut others = Vec::new();
@@ -80,12 +80,10 @@ fn measure(
                 );
                 continue;
             };
-            let cut = surface_bark::shaped(&bark, part, to_game)
-                .map_or(0, |(mesh, _)| mesh.indices.len() / 3);
             let foot = to_game.transform_point3(Vec3::ZERO).z + m.low;
             trees += 1;
             println!(
-                "{}\t{node}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{}",
+                "{}\t{node}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}",
                 placed.ir.name,
                 part.positions.len(),
                 part.indices.len() / 3,
@@ -97,7 +95,6 @@ fn measure(
                 m.v_up,
                 m.hard,
                 m.longest,
-                cut,
             );
         }
     }
