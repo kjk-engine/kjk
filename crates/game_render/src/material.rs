@@ -1087,7 +1087,8 @@ pub struct WeatherParams {
     /// The rain falling on it: x how much, 1 in heavy rain and 2.5 in a
     /// downpour, which sets how many drops ring the puddles, y 1 where the
     /// look file has rain, z the least wetness the surface keeps whatever
-    /// the weather (`look_file::AreaLook::damp`).
+    /// the weather (`look_file::AreaLook::damp`), w how much the film on
+    /// top takes the surface's roughness (`AreaLook::wet_film_follows`).
     pub rain: Vec4,
     /// xyz: where the fog of low ground thins over the far sky, and the
     /// most fog that sky keeps (`look_file::AreaLook::sky_fog`). w: how far

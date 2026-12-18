@@ -1160,9 +1160,9 @@ fn weather_of(
         0.0
     };
     let rain = if look.rain.is_some() && wet != Vec4::ZERO {
-        Vec4::new(look.rain_amount(), 1.0, damp, 0.0)
+        Vec4::new(look.rain_amount(), 1.0, damp, look.wet_film_follows)
     } else {
-        Vec4::new(0.0, 0.0, damp, 0.0)
+        Vec4::new(0.0, 0.0, damp, look.wet_film_follows)
     };
     Some(crate::material::WeatherParams {
         area: Vec4::new(

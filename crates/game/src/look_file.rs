@@ -46,7 +46,7 @@ pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut>
 /// The keys and tables of a look file that give its area air or weather.
 /// A file with none of them, such as one that tunes only texture maps
 /// (`docs/TEXTURE-MAPS.md`), leaves the area's air and weather alone.
-const WEATHER_KEYS: [&str; 19] = [
+const WEATHER_KEYS: [&str; 20] = [
     "fog_color",
     "fog_colour",
     "fog_near",
@@ -55,6 +55,7 @@ const WEATHER_KEYS: [&str; 19] = [
     "water_amount",
     "wetness",
     "damp",
+    "wet_film_follows",
     "rain",
     "rain_zone",
     "rain_splashes",
@@ -330,6 +331,11 @@ pub struct AreaLook {
     /// weather and under cover too, such as in a damp cave (`damp`). The
     /// rain only makes a surface wetter than this.
     pub damp: f32,
+    /// How much the water film on top of a surface takes the roughness of
+    /// the surface under it, from 0 (the film's own, 0.24) to 1, so wet mud
+    /// is glossy in its hollows and satin on its clods
+    /// (`wet_film_follows`).
+    pub wet_film_follows: f32,
     /// The rain the look file is tuned for (`[rain]`'s `rain_intensity`),
     /// from 0 (stopped) to 1 (a downpour). 1 when unset. The counts of the
     /// rain, `wet` and `water_amount` are made for it, and the weather
@@ -424,6 +430,7 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
             get("wet_streaks").unwrap_or(1.0).clamp(0.0, 2.0),
         ),
         damp: get("damp").unwrap_or(0.0).clamp(0.0, 1.0),
+        wet_film_follows: get("wet_film_follows").unwrap_or(0.0).clamp(0.0, 1.0),
         rain_intensity: rain
             .as_ref()
             .and_then(|(rain, _)| number(rain, "rain_intensity"))

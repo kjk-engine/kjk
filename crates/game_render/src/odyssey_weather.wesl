@@ -294,7 +294,9 @@ fn wet_surface(
     out.film = clamp(wet * reach * max(film_cov, drip.x), 0.0, 1.0);
     // On the ground the film only fills the pores, so it reflects a soft
     // sheen; only standing water (the puddles) mirrors.
-    out.film_rough = mix(mix(0.16, 0.09, streak), 0.24, top);
+    // On top, the film may take the roughness of the surface under it
+    // (`look_file::AreaLook::wet_film_follows`).
+    out.film_rough = mix(mix(0.16, 0.09, streak), mix(0.24, pbr.roughness, weather.rain.w), top);
     out.film_rough = mix(out.film_rough, 0.05, drip.x);
     // Bumps smaller than a pixel widen the film's mirror, or its highlights
     // break into single bright pixels.
