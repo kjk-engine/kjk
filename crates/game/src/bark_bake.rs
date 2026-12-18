@@ -157,12 +157,17 @@ fn trees(
         let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
         let frame = crate::scene::placement(placed);
         let replaced = crate::replacement::draw_meshes(area_data, &placed.ir, true);
-        let lists = std::iter::once(placed.ir.meshes.as_slice())
-            .chain(replaced.as_deref().map(Vec::as_slice));
-        for meshes in lists {
+        // A trunk a generator made has its outline in its mesh already.
+        let generated = crate::replacement::generated_trunks(area_data, &placed.ir);
+        let lists = std::iter::once((placed.ir.meshes.as_slice(), None))
+            .chain(replaced.as_deref().map(|meshes| (meshes.as_slice(), generated.as_deref())));
+        for (meshes, trunks) in lists {
             for (mesh, part) in meshes.iter().enumerate() {
                 let node = placed.ir.nodes.get(part.node).map_or("", |n| n.name.as_str());
                 if !bark.takes(part.texture.as_deref(), node) {
+                    continue;
+                }
+                if trunks.is_some_and(|trunks| trunks.get(mesh).is_some_and(Option::is_some)) {
                     continue;
                 }
                 out.push(Tree {

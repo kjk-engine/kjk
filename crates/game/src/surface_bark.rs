@@ -16,6 +16,13 @@
 //! the texture coordinates covers, and how high the corner stands over the
 //! tree's foot (`BARK_RISE_M`).
 //!
+//! A trunk that a tree generator made, and a room's part put in place of
+//! KOTOR's (`replacement::Trunk`), is drawn by its own texture coordinates
+//! instead: its U runs once around every ring and is scaled by a whole
+//! number of repeats, its V counts metres and is scaled to `tile_up_m`, and
+//! each corner's height is its height over the ground under it, which the
+//! generator measured. Its outline and normals are its own.
+//!
 //! The trees' outline comes from a bake (`kjk bake-bark`, `bark_bake`,
 //! `bark_shape`): the trunk is cut finely where the camera can come close,
 //! near the walkable ground, and pushed out by the bark's own height
@@ -526,7 +533,15 @@ fn game_up(to_game: Mat4) -> Vec3 {
 /// It is shaped from the area's bake (`bark_bake`) when the bake holds it,
 /// else KOTOR's mesh with its normals smoothed (`round`). None when the
 /// mesh has no texture coordinates.
-pub fn shaped(bark: &AreaBark, part: &MeshIr, to_game: Mat4) -> Option<(MeshIr, Vec<[f32; 4]>)> {
+pub fn shaped(
+    bark: &AreaBark,
+    part: &MeshIr,
+    to_game: Mat4,
+    trunk: Option<&crate::replacement::Trunk>,
+) -> Option<(MeshIr, Vec<[f32; 4]>)> {
+    if let Some(trunk) = trunk {
+        return shaped_trunk(&bark.bark, part, to_game, trunk);
+    }
     let up = game_up(to_game);
     let steps = repeats_per_unit(&bark.bark, part, to_game)? * SCALE_STEPS;
     let w = |rise: f32| steps + RISE_FROM + RISE_SHARE * rise.clamp(0.0, 1.0);
@@ -562,6 +577,44 @@ pub fn shaped(bark: &AreaBark, part: &MeshIr, to_game: Mat4) -> Option<(MeshIr, 
         .map(|p| {
             let rise = (Vec3::from_array(*p).dot(up) - low) / BARK_RISE_M;
             [up.x, up.y, up.z, w(rise)]
+        })
+        .collect();
+    Some((mesh, tangents))
+}
+
+/// A trunk a generator made (`replacement::Trunk`), as the bark draws it.
+/// Its U runs once around every ring, so it is scaled by the whole number
+/// of the bark's repeats nearest to its girth over `tile_m`, which hides
+/// the line where U wraps. Its V counts `v_per_m` units to a metre, so it
+/// is scaled to the bark's repeats up. Its outline and its normals are its
+/// own, so the bake and `round` leave it alone. Each corner's height over
+/// the foot is its height over the ground under it, as the generator gave
+/// it, else its height over the trunk's lowest corner.
+pub fn shaped_trunk(
+    bark: &Bark,
+    part: &MeshIr,
+    to_game: Mat4,
+    trunk: &crate::replacement::Trunk,
+) -> Option<(MeshIr, Vec<[f32; 4]>)> {
+    if part.uv1.len() != part.positions.len() || part.positions.is_empty() {
+        return None;
+    }
+    let up = game_up(to_game);
+    let around = (trunk.girth_m / bark.rock.tile_m).round().max(1.0);
+    let up_scale = 1.0 / (trunk.v_per_m * bark.rock.tile_m);
+    let mut mesh = part.clone();
+    for t in &mut mesh.uv1 {
+        *t = [t[0] * around, t[1] * up_scale];
+    }
+    let heights: Vec<f32> = (part.positions.iter())
+        .map(|p| Vec3::from_array(*p).dot(up))
+        .collect();
+    let low = heights.iter().copied().fold(f32::MAX, f32::min);
+    let tangents = (heights.iter().enumerate())
+        .map(|(i, height)| {
+            let metres = trunk.rise_m.get(i).copied().unwrap_or(height - low);
+            let rise = (metres / BARK_RISE_M).clamp(0.0, 1.0);
+            [up.x, up.y, up.z, SCALE_STEPS + RISE_FROM + RISE_SHARE * rise]
         })
         .collect();
     Some((mesh, tangents))

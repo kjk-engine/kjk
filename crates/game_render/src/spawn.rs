@@ -1662,6 +1662,11 @@ impl<'t> Spawner<'t> {
         let draw: &[asset_odyssey::model::MeshIr] = replaced
             .as_deref()
             .map_or(&placed.ir.meshes, |meshes| meshes.as_slice());
+        // The trunks among them that a generator made, which the bark draws
+        // by their own texture coordinates (`surface_bark::shaped`).
+        let trunks = (self.area_data.as_deref())
+            .filter(|_| is_room && self.area.baked && replaced.is_some())
+            .and_then(|area_data| kjk_game::replacement::generated_trunks(area_data, &placed.ir));
         let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
             crate::room_flat_light::light(&placed.ir, draw, self.irs)
         } else {
@@ -1706,7 +1711,12 @@ impl<'t> Spawner<'t> {
             let barked = self
                 .bark_takes(placed, part, is_room)
                 .filter(|_| light.is_none() && !flat_lit)
-                .and_then(|bark| kjk_game::surface_bark::shaped(bark, part, to_game()));
+                .and_then(|bark| {
+                    let trunk = (trunks.as_deref())
+                        .and_then(|trunks| trunks.get(part_index))
+                        .and_then(Option::as_ref);
+                    kjk_game::surface_bark::shaped(bark, part, to_game(), trunk)
+                });
             let walls = is_room
                 .then_some(self.wall_shapes.as_deref())
                 .flatten()
