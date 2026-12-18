@@ -320,7 +320,9 @@ fn index_holds(templates: &[Vec<ShapeVertex>], lengths: &[usize], index: &ShapeI
                 && records.get(k) == Some(&wanted[k])
         });
         let given: Option<Vec<Triangle>> = own
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 Some(turned([
                     *records.get(t[0] as usize)?,
@@ -333,8 +335,10 @@ fn index_holds(templates: &[Vec<ShapeVertex>], lengths: &[usize], index: &ShapeI
             return false;
         };
         let mut asked: Vec<Triangle> = wanted[from.min(length)..]
-            .chunks_exact(3)
-            .map(|t| turned([t[0], t[1], t[2]]))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&t| turned(t))
             .collect();
         given.sort();
         asked.sort();
@@ -1120,7 +1124,7 @@ fn top_views(
         let samples = TOP_VIEW_TEXELS * TOP_VIEW_SAMPLES;
         let mut seen = vec![f32::MIN; samples * samples];
         let mut colour = vec![[0.0f32; 4]; samples * samples];
-        for t in template.chunks_exact(3) {
+        for t in template.as_chunks::<3>().0 {
             let p: Vec<Vec2> = t
                 .iter()
                 .map(|v| (v.place.truncate() - low) / size * samples as f32)

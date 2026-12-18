@@ -42,8 +42,9 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground, ground_shading_normal, ground_shadow, ground_surface
+    GroundPixel, ground_shading_normal, ground_shadow, ground_surface
 };
+@if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_hit_normal, wall_surface
 };
@@ -844,7 +845,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         pbr = derive_pbr(base.rgb, texel.a, rm_texel);
 @if(GROUND_LAYERS) {
         if ground_on {
-            pbr.roughness = clamp(ground_px.roughness, 0.05, 1.0);
+            // Where a ground file asks for it (`specular_aa`), bumps smaller
+            // than a pixel widen the glints into a sheen (specular
+            // anti-aliasing), or a glossy mud sparkles like foil. More where
+            // the view grazes the ground, which packs more bumps into each
+            // pixel.
+            let ground_np = length(fwidth(shade_normal));
+            let ground_r = ground_px.roughness;
+            let steep = smoothstep(0.2, 0.6, abs(dot(shade_normal, view_dir)));
+            let aa = min(mix(0.6, 0.25, steep) * ground_np * ground_np, mix(0.07, 0.03, steep)) * ground.wander.w;
+            pbr.roughness = clamp(sqrt(ground_r * ground_r + aa), 0.05, 1.0);
             pbr.metalness = 0.0;
             pbr.f0 = vec3<f32>(0.04);
             pbr.cavity = clamp(ground_px.occlusion, 0.1, 1.0);

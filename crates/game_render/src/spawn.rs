@@ -1160,9 +1160,9 @@ fn weather_of(
         0.0
     };
     let rain = if look.rain.is_some() && wet != Vec4::ZERO {
-        Vec4::new(look.rain_amount(), 1.0, damp, 0.0)
+        Vec4::new(look.rain_amount(), 1.0, damp, look.wet_film_follows)
     } else {
-        Vec4::new(0.0, 0.0, damp, 0.0)
+        Vec4::new(0.0, 0.0, damp, look.wet_film_follows)
     };
     Some(crate::material::WeatherParams {
         area: Vec4::new(
@@ -6588,7 +6588,7 @@ pub fn hidden_for_test(texture: &str) -> bool {
     HIDDEN
         .get_or_init(|| {
             std::env::var("KJK_HIDE_TEXTURES")
-                .unwrap_or_default()
+                .unwrap_or(String::new())
                 .split(',')
                 .map(|name| name.trim().to_ascii_lowercase())
                 .filter(|name| !name.is_empty())

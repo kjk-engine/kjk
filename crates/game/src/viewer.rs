@@ -3382,7 +3382,7 @@ pub fn module_rooms(
             model,
             visible: room.visible.clone(),
             sees_all: false,
-            floor: floor.as_ref().cloned().unwrap_or_default(),
+            floor: floor.as_ref().cloned().unwrap_or(Vec::new()),
             floor_error: floor.err(),
         });
     }

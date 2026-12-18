@@ -40,6 +40,12 @@
 //! pbr = "402dxn/track_pbr.png"
 //! # The metres one repeat of the picture covers.
 //! tile_m = 2.5
+//! # Optional: hex tiling, so the repeats do not line up, with hexagons this
+//! # many repeats of the picture across. The file's `hex_turn` (default 1)
+//! # says how far each hexagon may turn, as a share of a full turn, and
+//! # `hex_contrast` (default 4) how sharply the higher picture wins where
+//! # hexagons meet.
+//! hex = 0.5
 //! ```
 //!
 //! Where the surfaces meet, the one standing higher wins: each surface's
@@ -50,7 +56,9 @@
 //! casts its own shadows away from the main light, as dark as `shadow`
 //! (0.8). Its hollows are darker by `cavity` (0.4) and wet and glossy by
 //! `wet_hollows` (0.5). The colour and the roughness wander by `variation`
-//! (0.12) over tens of metres.
+//! (0.12) over tens of metres: over patches of `variation_m` (9) metres,
+//! with the roughness wandering by `variation_rough` (0.4 times
+//! `variation`).
 //!
 //! A cover layer's pieces, such as dead leaves, are drawn from pictures
 //! rendered at a few levels, each showing the pieces that fell first:
@@ -72,6 +80,13 @@
 //! mask: shade comes from the lightmap in the shader instead. The ground
 //! has one measure of its own, `plants`: the distance in metres to the
 //! nearest plant of the flora above its first layer, up to `PLANTS_FAR_M`.
+//!
+//! The ground canvas (`GroundCanvasFrame`) holds the floor's relief seen from
+//! above around the camera, in levels whose texel doubles from one to the
+//! next, drawn on the graphics card as the camera moves
+//! (`game_render::ground_canvas`). The floor's parallax and the relief's
+//! shadows read it instead of the surfaces' pictures. Its design is in
+//! docs/research/2026-12-17-ground-canvas.md.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -101,6 +116,33 @@ pub const GROUND_SURFACES_PBR: Handle<Image> = uuid_handle!("be5f7194-a06c-4dc8-
 /// Where the mask lies and how its layers are drawn (`GroundParams`).
 pub const GROUND_PARAMS: Handle<ShaderBuffer> =
     uuid_handle!("9c3d5f72-8e4a-4ba6-81d7-3f2a0e9b8c65");
+/// The ground canvas's levels, one layer each (`GroundCanvasFrame`).
+pub const GROUND_CANVAS: Handle<Image> = uuid_handle!("3e8b61c4-5d27-4f90-a1b3-6c2d9e7f0a18");
+/// Where the canvas's levels lie (`CanvasParams`). Only the render world
+/// writes it, in place, in the frame it draws the levels.
+pub const GROUND_CANVAS_PARAMS: Handle<ShaderBuffer> =
+    uuid_handle!("47c9d2e5-6f38-4a01-b2c4-7d3e0f8a1b29");
+
+/// The side of the canvas's finest texel, in metres: about the texel of
+/// today's surface pictures.
+pub const CANVAS_TEXEL_M: f32 = 0.002;
+/// How far from the camera the canvas must reach, in metres: the relief
+/// fades out by 16 m (`ground_surface_at` in `odyssey_ground.wesl`).
+const CANVAS_REACH_M: f32 = 16.4;
+/// The texels across one of the canvas's levels.
+const CANVAS_SIDE: u32 = 2048;
+/// The most levels the canvas may have (`CanvasParams::levels`).
+pub const CANVAS_MAX_LEVELS: usize = 6;
+/// How far a point must stay from a level's edge to read it, in metres: the
+/// farthest the parallax moves a point (4 cm of relief seen at the lowest
+/// angle it runs at).
+pub const CANVAS_MARGIN_M: f32 = 0.5;
+/// How far ahead of the camera each level's centre moves, as a share of
+/// the level's reach, when the camera looks along the floor.
+pub const CANVAS_AHEAD: f32 = 0.75;
+/// The canvas is drawn in tiles of this many texels a side, and its levels
+/// move in steps of this many texels.
+pub const CANVAS_TILE: u32 = 32;
 
 /// The share of a cover each of its two tiles shows: a little over half,
 /// so together they cover it all.
@@ -146,6 +188,29 @@ struct FileToml {
     variation: f32,
     #[serde(default = "default_wet_hollows")]
     wet_hollows: f32,
+    #[serde(default = "default_hex_turn")]
+    hex_turn: f32,
+    #[serde(default = "default_hex_contrast")]
+    hex_contrast: f32,
+    #[serde(default = "default_variation_m")]
+    variation_m: f32,
+    variation_rough: Option<f32>,
+    #[serde(default)]
+    far_fade: f32,
+    #[serde(default)]
+    specular_aa: f32,
+}
+
+fn default_variation_m() -> f32 {
+    9.0
+}
+
+fn default_hex_turn() -> f32 {
+    1.0
+}
+
+fn default_hex_contrast() -> f32 {
+    4.0
 }
 
 fn default_shadow() -> f32 {
@@ -200,6 +265,7 @@ struct LayerToml {
     height_m: Option<f32>,
     #[serde(default = "default_tile")]
     tile_m: f32,
+    hex: Option<f32>,
 }
 
 /// How a layer draws: blended with the others by height, or on top of them.
@@ -240,6 +306,10 @@ pub struct Layer {
     pub height_m: f32,
     /// The metres one repeat of the picture covers.
     pub tile_m: f32,
+    /// A surface's hexagons, in repeats of its picture, so its repeats do
+    /// not line up (`ground_hex` in `ground_compose.wesl`); none samples it
+    /// plainly.
+    pub hex: Option<f32>,
 }
 
 /// An area's ground file.
@@ -269,6 +339,25 @@ pub struct Ground {
     pub variation: f32,
     /// How wet and glossy the relief's hollows are, from 0 to 1.
     pub wet_hollows: f32,
+    /// How far each hexagon of a hex tiled layer may turn, as a share of a
+    /// full turn, and how sharply the higher picture wins where hexagons
+    /// meet.
+    pub hex_turn: f32,
+    pub hex_contrast: f32,
+    /// The metres of the patches over which the colour and the roughness
+    /// wander, and how far the roughness wanders (by default 0.4 times
+    /// `variation`). A negative `variation_rough` makes the darker patches
+    /// the slicker ones, as on a trodden, wet track.
+    pub variation_m: f32,
+    pub variation_rough: f32,
+    /// How much the relief fades from 6 to 15 m away, from 0 (not at all,
+    /// the default) to 1: the hollows darken half as much, the fine tilt
+    /// flattens by 40% and the wander grows by a quarter.
+    pub far_fade: f32,
+    /// How much the ground's glints widen into a sheen where its relief
+    /// changes faster than a pixel (specular anti-aliasing), from 0 (not at
+    /// all, the default) to 1.
+    pub specular_aa: f32,
 }
 
 /// The ground file of area `area` under the mod folder `root`.
@@ -324,6 +413,7 @@ impl Ground {
                     roughness: l.roughness.unwrap_or(0.6).clamp(0.05, 1.0),
                     height_m: l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
                     tile_m: l.tile_m,
+                    hex: l.hex.filter(|h| *h > 0.0).map(|h| h.clamp(0.1, 4.0)),
                     when: Expr::parse(&l.when, &names)
                         .map_err(|why| format!("layer `{}`: {why}", l.name))?,
                     name: l.name,
@@ -351,6 +441,15 @@ impl Ground {
             cavity: parsed.cavity.clamp(0.0, 1.0),
             variation: parsed.variation.clamp(0.0, 0.5),
             wet_hollows: parsed.wet_hollows.clamp(0.0, 1.0),
+            hex_turn: parsed.hex_turn.clamp(0.0, 1.0),
+            hex_contrast: parsed.hex_contrast.clamp(1.0, 12.0),
+            variation_m: parsed.variation_m.clamp(1.0, 50.0),
+            variation_rough: parsed
+                .variation_rough
+                .unwrap_or(0.4 * parsed.variation.clamp(0.0, 0.5))
+                .clamp(-0.3, 0.3),
+            far_fade: parsed.far_fade.clamp(0.0, 1.0),
+            specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
         })
     }
 
@@ -960,7 +1059,17 @@ impl AreaGround {
                 params.shade[i] = Vec4::new(a, b, 1.0, 0.0);
             }
             params.tiles[i] = 1.0 / layer.tile_m;
+            if layer.kind == Kind::Surface {
+                params.hex[i] = layer.hex.unwrap_or(0.0);
+            }
         }
+        params.hex_look = Vec4::new(self.ground.hex_turn, self.ground.hex_contrast, 0.0, 0.0);
+        params.wander = Vec4::new(
+            self.ground.variation_m,
+            self.ground.variation_rough,
+            self.ground.far_fade,
+            self.ground.specular_aa,
+        );
         params
     }
 }
@@ -1015,6 +1124,177 @@ pub struct GroundParams {
     /// ledges, w which surface the moss is (`tiles.z` its repeats a metre).
     /// All 0 on floors.
     pub wall_wet: Vec4,
+    /// Each layer's hexagons, in repeats of its picture (`Layer::hex`), 0
+    /// for a picture sampled plainly.
+    pub hex: Vec4,
+    /// x how far each hexagon may turn, as a share of a full turn
+    /// (`Ground::hex_turn`), y how sharply the higher picture wins where
+    /// hexagons meet (`Ground::hex_contrast`).
+    pub hex_look: Vec4,
+    /// x the metres of the patches over which the colour and the roughness
+    /// wander (`Ground::variation_m`), y how far the roughness wanders
+    /// (`Ground::variation_rough`), z how much the relief fades far away
+    /// (`Ground::far_fade`), w how much its glints widen with the pixel's
+    /// footprint (`Ground::specular_aa`).
+    pub wander: Vec4,
+}
+
+/// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct CanvasParams {
+    /// x how many levels there are (0 with no canvas), y the texels across a
+    /// level, z the margin in metres a point keeps from a level's edge.
+    pub info: Vec4,
+    /// Each level: xy the game X and Y of its square's corner, z its
+    /// texel's side in metres, w one over the metres it covers.
+    pub levels: [Vec4; CANVAS_MAX_LEVELS],
+}
+
+/// What the canvas's update pass needs from the main world each frame
+/// (`game_render::ground_canvas`).
+#[derive(Resource, Clone, Debug, Default, bevy::render::extract_resource::ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct GroundCanvasFrame {
+    /// Whether the floor reads a canvas: the area has a ground whose
+    /// surfaces have pictures, and none of its layers grows only in shade.
+    pub on: bool,
+    /// The texels across a level, and how many levels there are.
+    pub side: u32,
+    pub levels: u32,
+    /// The camera's place seen from above (game X and Y), and its direction
+    /// seen from above, as long as the cosine of its pitch.
+    pub camera: Vec2,
+    pub ahead: Vec2,
+    /// Counts the ground's uploads, so the levels are drawn again after one.
+    pub generation: u32,
+}
+
+impl GroundCanvasFrame {
+    /// The finest level's texel and the coarser ones', in metres.
+    pub fn texel(level: u32) -> f32 {
+        CANVAS_TEXEL_M * (1u32 << level) as f32
+    }
+
+    /// The corner of level `level`'s square, in that level's texels of the
+    /// world: its centre lies ahead of the camera (`CANVAS_AHEAD`), snapped
+    /// to steps of `CANVAS_TILE` texels.
+    pub fn corner(&self, level: u32) -> IVec2 {
+        let texel = Self::texel(level);
+        let half = 0.5 * self.side as f32 * texel;
+        let centre = self.camera + self.ahead * (CANVAS_AHEAD * half);
+        let tile = CANVAS_TILE as f32;
+        let corner = (centre / texel - Vec2::splat(0.5 * self.side as f32)) / tile;
+        corner.floor().as_ivec2() * CANVAS_TILE as i32
+    }
+
+    /// The params the floor reads for levels with corners `corners`.
+    pub fn params(&self, corners: &[IVec2]) -> CanvasParams {
+        let mut params = CanvasParams {
+            info: Vec4::new(
+                corners.len() as f32,
+                self.side as f32,
+                CANVAS_MARGIN_M,
+                0.0,
+            ),
+            ..CanvasParams::default()
+        };
+        for (level, corner) in corners.iter().enumerate() {
+            let texel = Self::texel(level as u32);
+            params.levels[level] = Vec4::new(
+                corner.x as f32 * texel,
+                corner.y as f32 * texel,
+                texel,
+                1.0 / (self.side as f32 * texel),
+            );
+        }
+        params
+    }
+}
+
+/// The texels across a level of the canvas, 0 for none, and how many levels
+/// reach `CANVAS_REACH_M`.
+fn canvas_size() -> (u32, u32) {
+    // A debug switch: `KJK_GROUND_CANVAS=1024`, `2048` or `off`.
+    let side = match std::env::var("KJK_GROUND_CANVAS").as_deref() {
+        Ok("off" | "0") => 0,
+        Ok("1024") => 1024,
+        Ok("2048") => 2048,
+        _ => CANVAS_SIDE,
+    };
+    if side == 0 {
+        return (0, 0);
+    }
+    let mut levels = 1;
+    while 0.5 * side as f32 * GroundCanvasFrame::texel(levels - 1) < CANVAS_REACH_M
+        && (levels as usize) < CANVAS_MAX_LEVELS
+    {
+        levels += 1;
+    }
+    (side, levels)
+}
+
+impl AreaGround {
+    /// Whether the floor may read a canvas: its surfaces have pictures, and
+    /// no layer grows only in shade, which the canvas's pass, seeing the
+    /// floor from above, cannot read from the rooms' lightmaps.
+    pub fn canvas_allowed(&self) -> bool {
+        self.surfaces.is_some() && self.ground.layers.iter().all(|l| l.shade.is_none())
+    }
+}
+
+/// The canvas's levels as one array image, or one texel when there is none.
+fn canvas_image(side: u32, levels: u32) -> Image {
+    use bevy::render::render_resource::TextureUsages;
+    let (side, levels) = if side == 0 { (1, 1) } else { (side, levels) };
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: levels,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
+        | TextureUsages::STORAGE_BINDING
+        | TextureUsages::COPY_DST;
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..default()
+    });
+    image
+}
+
+/// Where the camera is for the canvas, and the canvas's image when its size
+/// changes. Runs once the camera's transform is final for the frame.
+fn plan_canvas(
+    scene: Option<Res<crate::scene::SceneContent>>,
+    cameras: Query<&GlobalTransform, With<crate::scene::FlyCamera>>,
+    mut frame: ResMut<GroundCanvasFrame>,
+    mut images: ResMut<Assets<Image>>,
+    mut made: Local<Option<(u32, u32)>>,
+) {
+    let allowed = scene
+        .as_ref()
+        .and_then(|s| s.0.ground.as_ref())
+        .is_some_and(|g| g.canvas_allowed());
+    let (side, levels) = if allowed { canvas_size() } else { (0, 0) };
+    if *made != Some((side, levels)) {
+        let _ = images.insert(&GROUND_CANVAS, canvas_image(side, levels));
+        *made = Some((side, levels));
+    }
+    let camera = cameras.iter().next();
+    frame.on = side > 0 && camera.is_some();
+    frame.side = side;
+    frame.levels = levels;
+    if let Some(camera) = camera {
+        // Seen from above: game X is Bevy X, game Y is Bevy -Z.
+        let at = camera.translation();
+        let forward = camera.forward();
+        frame.camera = Vec2::new(at.x, -at.z);
+        frame.ahead = Vec2::new(forward.x, -forward.z);
+    }
 }
 
 /// How the floors the ground takes over are drawn.
@@ -1111,12 +1391,17 @@ fn update_ground(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut uploaded: Local<Uploaded<AreaGround>>,
     uploads: Option<Res<crate::redo::AreaUploads>>,
+    mut canvas: ResMut<GroundCanvasFrame>,
 ) {
     let again = scene.is_changed() || uploads.is_some_and(|uploads| uploads.is_changed());
     if !(again || view.is_changed()) {
         return;
     }
     let ground: Option<&Arc<AreaGround>> = scene.0.ground.as_ref();
+    if again {
+        // The canvas is drawn again from what is uploaded now.
+        canvas.generation = canvas.generation.wrapping_add(1);
+    }
     if again && uploaded.renew(ground) {
         let image = ground.map_or_else(empty_image, |g| g.mask.image());
         let _ = images.insert(&GROUND_MASK, image);
@@ -1171,9 +1456,29 @@ impl Plugin for GroundPlugin {
                 &GROUND_PARAMS,
                 crate::shader_data::buffer_of(&GroundParams::default()),
             );
-        app.init_resource::<GroundView>().add_systems(
-            Update,
-            update_ground.run_if(resource_exists::<crate::scene::SceneContent>),
-        );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &GROUND_CANVAS_PARAMS,
+                crate::shader_data::buffer_of(&CanvasParams::default()),
+            );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&GROUND_CANVAS, canvas_image(0, 0));
+        app.init_resource::<GroundView>()
+            .init_resource::<GroundCanvasFrame>()
+            .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
+                GroundCanvasFrame,
+            >::default())
+            .add_systems(
+                Update,
+                update_ground.run_if(resource_exists::<crate::scene::SceneContent>),
+            )
+            .add_systems(
+                PostUpdate,
+                plan_canvas.after(bevy::transform::TransformSystems::Propagate),
+            );
     }
 }

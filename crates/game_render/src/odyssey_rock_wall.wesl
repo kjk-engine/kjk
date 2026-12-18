@@ -3,8 +3,10 @@
 
 import kjk::odyssey_bindings::{LUMA};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_ground::{
-    GroundParams, GroundPixel, ground, ground_shading_normal, ground_surface_at,
-    ground_surface_sampler, ground_value_noise, ground_wander
+    GroundPixel, ground_shading_normal, ground_surface_at, ground_value_noise, ground_wander
+};
+@if(GROUND_LAYERS && ROCK_WALL) import kjk::ground_compose::{
+    GroundParams, ground, ground_surface_sampler
 };
 import kjk::odyssey_micro_shadow::{surface_open};
 

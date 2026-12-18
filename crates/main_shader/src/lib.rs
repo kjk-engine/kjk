@@ -25,6 +25,7 @@ pub const HOME: &str = "kjk::odyssey_bindings";
 /// `crates/game_render/src`.
 /// The root imports each one as `kjk::<file name without .wesl>`.
 pub const MODULES: &[&str] = &[
+    "ground_compose.wesl",
     "odyssey_ambient.wesl",
     "odyssey_bindings.wesl",
     "odyssey_brdf.wesl",

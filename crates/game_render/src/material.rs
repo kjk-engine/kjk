@@ -577,6 +577,7 @@ impl Plugin for OdysseyMaterialPlugin {
             );
         kjk_game::dangly::init_sway(app);
         app.add_plugins(kjk_game::ground::GroundPlugin);
+        app.add_plugins(crate::ground_canvas::GroundCanvasPlugin);
         app.add_plugins(kjk_game::surface_walls::SurfaceWallsPlugin);
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
@@ -1004,6 +1005,11 @@ pub struct GroundBound {
     cover: Handle<Image>,
     #[texture(59, dimension = "2d_array")]
     cover_data: Handle<Image>,
+    /// The ground canvas's levels and where they lie (`ground::GROUND_CANVAS`).
+    #[texture(71, dimension = "2d_array")]
+    canvas: Handle<Image>,
+    #[storage(72, read_only)]
+    canvas_params: Handle<ShaderBuffer>,
 }
 
 /// What a rock wall face binds alongside `GroundBound` (`OdysseyMaterial::wall`),
@@ -1081,7 +1087,8 @@ pub struct WeatherParams {
     /// The rain falling on it: x how much, 1 in heavy rain and 2.5 in a
     /// downpour, which sets how many drops ring the puddles, y 1 where the
     /// look file has rain, z the least wetness the surface keeps whatever
-    /// the weather (`look_file::AreaLook::damp`).
+    /// the weather (`look_file::AreaLook::damp`), w how much the film on
+    /// top takes the surface's roughness (`AreaLook::wet_film_follows`).
     pub rain: Vec4,
     /// xyz: where the fog of low ground thins over the far sky, and the
     /// most fog that sky keeps (`look_file::AreaLook::sky_fog`). w: how far
@@ -1187,8 +1194,10 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
     ]
 }
 
-/// `GroundBound`'s bindings, read by the fragment stage alone.
-fn ground_entries() -> [BindGroupLayoutEntry; 8] {
+/// `GroundBound`'s bindings, read by the fragment stage alone. The ground
+/// canvas's update pass (`ground_canvas`) binds the first eight, those of
+/// the ground's own pictures, in a layout of its own.
+pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 10] {
     let array = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
@@ -1245,6 +1254,17 @@ fn ground_entries() -> [BindGroupLayoutEntry; 8] {
         array(57),
         array(58),
         array(59),
+        array(71),
+        BindGroupLayoutEntry {
+            binding: 72,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
     ]
 }
 
@@ -1446,19 +1466,26 @@ impl OdysseyMaterial {
         })
     }
 
+    /// The ground's bindings, where the material's key draws the ground
+    /// (`OdysseyKey::ground`). Under Classic lighting the pipelines' layout
+    /// has none, so the bind group must have none either.
     fn ground_bound(&self) -> Option<GroundBound> {
-        self.ground.then_some(GroundBound {
+        OdysseyKey::from(self).ground.then_some(GroundBound {
             mask: kjk_game::ground::GROUND_MASK,
             params: kjk_game::ground::GROUND_PARAMS,
             surfaces: kjk_game::ground::GROUND_SURFACES,
             surfaces_pbr: kjk_game::ground::GROUND_SURFACES_PBR,
             cover: kjk_game::ground::GROUND_COVER,
             cover_data: kjk_game::ground::GROUND_COVER_DATA,
+            canvas: kjk_game::ground::GROUND_CANVAS,
+            canvas_params: kjk_game::ground::GROUND_CANVAS_PARAMS,
         })
     }
 
+    /// The rock wall's bindings, where the material's key draws the rock
+    /// wall (`OdysseyKey::rock_wall`), as `ground_bound`.
     fn wall_bound(&self) -> Option<WallBound> {
-        self.wall.then_some(WallBound {
+        OdysseyKey::from(self).rock_wall.then_some(WallBound {
             params: kjk_game::surface_walls::WALL_PARAMS,
             surfaces: kjk_game::surface_walls::WALL_SURFACES,
             surfaces_pbr: kjk_game::surface_walls::WALL_SURFACES_PBR,

@@ -68,6 +68,10 @@ struct Tri {
     texture: Option<usize>,
 }
 
+/// A water triangle with its role, its liquid's index, its texture's name in
+/// lower case, and the flow it scrolls with, if any.
+type WaterTri = (Tri, Role, Option<usize>, String, Option<Vec2>);
+
 /// What a mesh is to the field.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -87,7 +91,7 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
     let liquid_names: Vec<String> = files.liquids.keys().take(MAX_LIQUIDS).cloned().collect();
     let liquid_index = |name: &str| liquid_names.iter().position(|n| n == name);
 
-    let mut water: Vec<(Tri, Role, Option<usize>, String, Option<Vec2>)> = Vec::new();
+    let mut water: Vec<WaterTri> = Vec::new();
     let mut solids: Vec<Tri> = Vec::new();
     let mut walk_min = Vec2::splat(f32::MAX);
     let mut walk_max = Vec2::splat(f32::MIN);
@@ -592,7 +596,7 @@ fn kind_of(
 
 /// The bodies of the water triangles: buckets by role, liquid and height.
 fn bodies_of(
-    water: &[(Tri, Role, Option<usize>, String, Option<Vec2>)],
+    water: &[WaterTri],
     liquids: &[String],
 ) -> Vec<Body> {
     struct Bucket {
@@ -849,7 +853,7 @@ fn inside(v: &[Vec3; 3], p: Vec2) -> Option<[f32; 3]> {
 
 struct Layers<'a> {
     bodies: &'a [Body],
-    water: &'a [(Tri, Role, Option<usize>, String, Option<Vec2>)],
+    water: &'a [WaterTri],
     solids: &'a [Tri],
     textures: &'a [FloorTexture],
     /// The floor textures' names, for the log.
