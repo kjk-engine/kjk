@@ -1006,6 +1006,12 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
         max_steps,
     );
     let found = marched.kind == MARCH_HIT && !rays_for_water;
+    // `KJK_SSR_DEBUG=3` paints where each reflection comes from: red from
+    // the screen, green from a traced ray, blue from the pictures of the
+    // surroundings (brighter by their weight), black where none is drawn.
+    if ssr.frame_debug.y == 3u && found {
+        return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    }
     let hit_uv = marched.uv;
     let hi_t = marched.t;
 @if(SSR_SURROUNDINGS || SSR_PROBES) {
@@ -1030,6 +1036,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
                 half_mode,
             );
             if traced.found {
+                if ssr.frame_debug.y == 3u {
+                    return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+                }
                 return traced.colour;
             }
         }
@@ -1055,6 +1064,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
                 max_weight,
                 is_water_ssr,
             ) * sky_vis;
+            if ssr.frame_debug.y == 3u {
+                return vec4<f32>(0.0, 0.0, clamp(0.25 + surroundings_weight * 3.0, 0.0, 1.0), 1.0);
+            }
             return surroundings_reflection(
                 src,
                 origin,
