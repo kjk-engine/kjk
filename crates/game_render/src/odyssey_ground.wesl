@@ -146,7 +146,7 @@ fn ground_surface_at(
         let relief = ground.blend.w;
         let mud = -(1.0 - mud_height) * relief;
         let rest = -0.5 * relief;
-        let st = stamps_at(game, across, along, true);
+        var st = stamps_at(game, across, along, true);
         let pressed = mud + (rest - mud) * 0.85 * st.press + st.dz;
         let drawn = ground_hit.w;
         out.normal = out.normal * (1.0 - 0.6 * st.press) + st.tilt;
@@ -162,6 +162,14 @@ fn ground_surface_at(
         var top = -1.0e9;
         if st.piece_cover > 0.0 {
             top = stamp_piece_top(st, w);
+        }
+        if ground.stamps.w > 1.5 && st.piece_cover > 0.0 {
+            top = max(top, pressed + 0.01);
+        } else if ground.stamps.w > 0.5 {
+            // The debug view: prints red, each slice of pieces its own hue.
+            out.colour = mix(out.colour, vec3<f32>(1.0, 0.0, 0.0), st.press);
+            let k = f32(st.piece_slice);
+            st.piece_colour = 0.5 + 0.5 * cos(6.2831853 * (k * 0.13 + vec3<f32>(0.0, 0.33, 0.67)));
         }
         if top > pressed {
             let c = st.piece_cover * smoothstep(0.0, 0.0015, top - pressed);

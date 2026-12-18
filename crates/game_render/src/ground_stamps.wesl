@@ -37,6 +37,8 @@ struct StampsAt {
     piece_colour: vec3<f32>,
     piece_normal: vec2<f32>,
     piece_rough: f32,
+    // The debug view's colour of the piece's slice (`ground.stamps.w`).
+    piece_slice: u32,
     // How close the pixel is to a piece's edge, from its picture's blurred
     // cover: the mud there is darker, in the piece's contact shadow.
     around: f32,
@@ -55,7 +57,7 @@ fn stamps_on() -> bool {
 // by `along`. With `colour` false only the heights are read, as the canvas's
 // pass needs.
 fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool) -> StampsAt {
-    var out = StampsAt(0.0, 0.0, vec2<f32>(0.0), 0.0, -1.0e9, vec2<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), vec2<f32>(0.0), 0.5, 0.0);
+    var out = StampsAt(0.0, 0.0, vec2<f32>(0.0), 0.0, -1.0e9, vec2<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), vec2<f32>(0.0), 0.5, 0u, 0.0);
     let width = stamps[0];
     let height = stamps[1];
     let cell = stamp_f(2u);
@@ -127,6 +129,7 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool)
                 out.piece_half = half;
                 out.piece_cover = pic.a;
                 if colour {
+                    out.piece_slice = slice;
                     out.piece_colour = pic.rgb;
                     let n = d.rg * 2.0 - 1.0;
                     out.piece_normal = (transpose(m) * half) * n;

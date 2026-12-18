@@ -1081,7 +1081,13 @@ impl AreaGround {
                         .max(s.piece_top_m + s.rest_m.max(0.0) + 0.5 * self.ground.relief_m)
                         .max(1.0e-3),
                     s.rest_m,
-                    0.0,
+                    // A debug view: `KJK_GROUND_STAMPS_DEBUG=1` paints each
+                    // stamp in a bright colour by its slice of the atlas, and
+                    // `2` draws every piece over the mud, none covered.
+                    std::env::var("KJK_GROUND_STAMPS_DEBUG")
+                        .ok()
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .unwrap_or(0.0),
                 ),
                 _ => Vec4::ZERO,
             },
