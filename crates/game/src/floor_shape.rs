@@ -301,7 +301,7 @@ impl FloorField {
 
     /// The floor's height over the walkmesh at `p`; how much of it is a
     /// hollow cut to hold water (a basin, a rut or the runnel), from 0 to 1;
-    /// and how near it is to the runnel's line, from 0 to 1.
+    /// and how near it is to the runnel's or a rut's line, from 0 to 1.
     fn shape_at(&self, p: Vec2) -> (f32, f32, f32) {
         let s = &self.shape;
         let t = self.track(p);
@@ -359,7 +359,7 @@ impl FloorField {
         let top = ABOVE_M + (ABOVE_EDGE_M - ABOVE_M) * near_obstacle;
         let h = h.clamp(-BELOW_M, top);
         let fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
-        (h * fade, rut.max(runnel).max(basin) * fade, line * fade)
+        (h * fade, rut.max(runnel).max(basin) * fade, line.max(rut) * fade)
     }
 
     /// The longest an edge whose middle is at `p` may stay uncut.
@@ -749,7 +749,8 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
             queue.push(Spill(level[n], n as u32));
         }
     }
-    // The runnel's line carries at least a trickle where its water runs on.
+    // The runnel's and the ruts' lines carry at least a trickle where their
+    // water runs on down the slope.
     let depth = surface
         .iter()
         .zip(&level)

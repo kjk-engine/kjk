@@ -208,7 +208,9 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
         return -1.0;
     }
     let level = full * clamp(fill, 0.0, 1.0);
-    let depth = level + ground.blend.w * (0.45 - ground_hit_top);
+    // The relief's lumps break through shallow water less than its full
+    // height, so a trickle reads as a line of water, not as wet pits.
+    let depth = level + ground.blend.w * (0.45 - ground_hit_top) * mix(0.4, 1.0, smoothstep(0.0, 0.02, full));
     // The relief's ray can miss at a grazing view; a depth that is not a
     // number counts as no water, or it would spread through the frame's
     // history.
