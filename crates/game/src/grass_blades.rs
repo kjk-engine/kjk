@@ -2700,9 +2700,10 @@ impl FieldMap {
         gates: &[Gate],
     ) -> FieldMap {
         let key = |p: [f32; 3]| ((p[0] * 50.0).round() as i64, (p[1] * 50.0).round() as i64);
-        // Each edge by its two corners: how many faces share it, and its ends.
         type Corner = (i64, i64);
-        let mut edges: std::collections::HashMap<(Corner, Corner), (u32, Vec2, Vec2)> =
+        // Each edge by its two corners: how many faces share it, its ends and
+        // its middle's height.
+        let mut edges: std::collections::HashMap<(Corner, Corner), (u32, Vec2, Vec2, f32)> =
             Default::default();
         let mut water = PointGrid(Default::default());
         let mut obstacle = PointGrid(Default::default());
@@ -2772,6 +2773,7 @@ impl FieldMap {
                     1,
                     flat[i],
                     flat[(i + 1) % 3],
+                    0.5 * (corners[i][2] + corners[(i + 1) % 3][2]),
                 ));
             }
         }
@@ -2785,11 +2787,21 @@ impl FieldMap {
             *labels.entry(label).or_default() += 1;
         }
         bevy::log::info!("grass fields: walkmesh faces by surface {labels:?}");
-        for (count, a, b) in edges.values() {
+        for (count, a, b, z) in edges.values() {
             if *count == 1 {
                 obstacle.add_segment(*a, *b);
                 edges_of.add(*a, *b);
-                walk_edges.add(*a, *b);
+                // A seam where two rooms' walkmeshes meet without sharing
+                // corners has faces on both sides. It is not the ground's
+                // edge for `Fields::across`.
+                let middle = 0.5 * (*a + *b);
+                let side = (*b - *a).perp().normalize_or_zero() * 0.08;
+                let seam = [middle + side, middle - side]
+                    .iter()
+                    .all(|p| walkmesh.covers([p.x, p.y, *z]));
+                if !seam {
+                    walk_edges.add(*a, *b);
+                }
             }
         }
         let mut zones: Vec<Vec<Vec2>> = Vec::new();
