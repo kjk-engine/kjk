@@ -422,12 +422,6 @@ impl CellMeasures {
         self.cells[y as usize * self.width + x as usize].as_ref()
     }
 
-    /// The measures at `p` (game X and Y): its cell's.
-    fn at(&self, p: Vec2) -> Option<&[f32; MEASURES.len() + 1]> {
-        let c = ((p - self.min) / self.cell).floor();
-        self.at_cell(c.x as i64, c.y as i64)
-    }
-
     /// The `track` measure at `p`, bilinear between the cells' centres, or
     /// none off the walkable floor.
     fn track(&self, p: Vec2) -> Option<f32> {
@@ -960,7 +954,7 @@ fn f32_to_f16(v: f32) -> u16 {
     let bits = v.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
     let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-    let mant = bits & 0x7f_ffff;
+    let mant = bits & ((1u32 << 23) - 1);
     if exp <= 0 {
         return sign;
     }
