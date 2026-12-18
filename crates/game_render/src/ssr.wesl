@@ -1146,7 +1146,11 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
         }
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
-    let max_refl = mix(4.0, 1.4, smoothstep(0.05, 0.52, roughness));
+    // Under `water_fresnel`, wet ground that is not live water mirrors
+    // nothing brighter than white: a glossy film's blurred rays that now
+    // and then meet a glare orb or a lamp's flare would leave white specks.
+    let any_max = mix(4.0, 1.4, smoothstep(0.05, 0.52, roughness));
+    let max_refl = select(any_max, min(any_max, 1.0), !is_water_ssr && ssr.area.x > 0.0);
     let hit_col = sanitize_hdr(min(
         textureSampleLevel(scene_tex, linear_sampler, sample_texel / whole_size, 0.0).rgb,
         vec3<f32>(max_refl),
