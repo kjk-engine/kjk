@@ -46,7 +46,7 @@ pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut>
 /// The keys and tables of a look file that give its area air or weather.
 /// A file with none of them, such as one that tunes only texture maps
 /// (`docs/TEXTURE-MAPS.md`), leaves the area's air and weather alone.
-const WEATHER_KEYS: [&str; 20] = [
+const WEATHER_KEYS: [&str; 21] = [
     "fog_color",
     "fog_colour",
     "fog_near",
@@ -56,6 +56,7 @@ const WEATHER_KEYS: [&str; 20] = [
     "wetness",
     "damp",
     "wet_film_follows",
+    "aimed_highlights",
     "rain",
     "rain_zone",
     "rain_splashes",
@@ -336,6 +337,13 @@ pub struct AreaLook {
     /// is glossy in its hollows and satin on its clods
     /// (`wet_film_follows`).
     pub wet_film_follows: f32,
+    /// How much a baked room's highlight from its directional lightmap is
+    /// kept to the share of its light that comes from one way, from 0 (as
+    /// before) to 1 (`aimed_highlights`). A sky that lights a surface
+    /// evenly from every way above it gives the lightmap a strength of two
+    /// thirds. At 1, a surface whose strength is that or less has no such
+    /// highlight, and its gloss comes from the reflections alone.
+    pub aimed_highlights: f32,
     /// The rain the look file is tuned for (`[rain]`'s `rain_intensity`),
     /// from 0 (stopped) to 1 (a downpour). 1 when unset. The counts of the
     /// rain, `wet` and `water_amount` are made for it, and the weather
@@ -431,6 +439,7 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
         ),
         damp: get("damp").unwrap_or(0.0).clamp(0.0, 1.0),
         wet_film_follows: get("wet_film_follows").unwrap_or(0.0).clamp(0.0, 1.0),
+        aimed_highlights: get("aimed_highlights").unwrap_or(0.0).clamp(0.0, 1.0),
         rain_intensity: rain
             .as_ref()
             .and_then(|(rain, _)| number(rain, "rain_intensity"))

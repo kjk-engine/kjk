@@ -1094,6 +1094,10 @@ pub struct WeatherParams {
     /// most fog that sky keeps (`look_file::AreaLook::sky_fog`). w: how far
     /// from the floor's height puddles still form, 0 at any height.
     pub sky: Vec4,
+    /// x: how much a baked room's highlight from its directional lightmap
+    /// is kept to the light that comes from one way
+    /// (`look_file::AreaLook::aimed_highlights`). yzw: unused.
+    pub light: Vec4,
 }
 
 impl WeatherParams {

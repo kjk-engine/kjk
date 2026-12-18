@@ -439,12 +439,15 @@ struct MapParams {
 // rain and 2.5 in a downpour, y 1 where the look file has rain, z the least
 // wetness the surface keeps whatever the weather (the look file's `damp`). sky xyz
 // where the low fog thins over the far sky and the most fog it keeps there,
-// w how far from the floor's height puddles form.
+// w how far from the floor's height puddles form. light x how much a baked
+// room's highlight from its directional lightmap is kept to the light that
+// comes from one way (the look file's `aimed_highlights`).
 struct WeatherParams {
     area: vec4<f32>,
     wet: vec4<f32>,
     rain: vec4<f32>,
     sky: vec4<f32>,
+    light: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(36) var<uniform> weather: WeatherParams;
 // The area's rain occlusion map (`kjk::rain_map`).

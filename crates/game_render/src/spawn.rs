@@ -1264,6 +1264,7 @@ fn weather_of(
         wet,
         rain,
         sky: look.sky_fog.extend(look.puddle_band),
+        light: Vec4::new(look.aimed_highlights, 0.0, 0.0, 0.0),
     })
 }
 

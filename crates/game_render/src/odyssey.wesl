@@ -1812,7 +1812,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
             }
             if !is_room_emissive && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.01 {
-                let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_str * 0.35 * unshadowed * fitted_kept);
+                var dir_share = dir_str * 0.35;
+@if(MATERIAL_WEATHER) {
+                // An even sky over the surface gives a strength of 2/3: only
+                // the light beyond it comes from one way and makes a
+                // highlight. The rest is left to the reflections.
+                let aimed = clamp((dir_str - 2.0 / 3.0) * 3.0, 0.0, 1.0);
+                dir_share = mix(dir_share, aimed * 0.35, weather.light.x);
+}
+                let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_share * unshadowed * fitted_kept);
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
             }
         }
