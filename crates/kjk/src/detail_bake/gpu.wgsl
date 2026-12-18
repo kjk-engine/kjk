@@ -54,7 +54,8 @@ struct Params {
     // the sky a blocked ray brings, 0 for none.
     sky: vec4<f32>,
     // More of the sky's shape: x the share of `sky.w` that a wall or a
-    // roof takes (`least_for`), 0 for none.
+    // roof takes (`least_for`), 0 for none, and y how bright the lit mist
+    // is against the sky (`sky_ray`), 1 the same.
     sky2: vec4<f32>,
 }
 
@@ -191,7 +192,8 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
 // way, `shine` (brighter toward the horizon, `params.sky.x`). Without mist
 // (`params.sky.z` 0), a ray that meets anything brings none. With mist, a
 // ray that meets a surface `t` metres away brings the light of the lit
-// mist on its way, `shine * (1 - exp(-t / mist))`: a cave's mouth or a
+// mist on its way, `shine * gain * (1 - exp(-t / mist))`, with the mist's
+// gain `params.sky2.y`: a cave's mouth or a
 // canyon's opening, which looks out a long way, glows, and the light falls
 // off inside, where every ray meets rock within a few metres.
 //
@@ -212,7 +214,7 @@ fn sky_ray(origin: vec3<f32>, toward: vec3<f32>, least: f32) -> f32 {
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
         return shine;
     }
-    return max(shine * (1.0 - exp(-hit.t / params.sky.z)), least);
+    return max(shine * params.sky2.y * (1.0 - exp(-hit.t / params.sky.z)), least);
 }
 
 // The least share of the sky a blocked ray brings to a surface facing
