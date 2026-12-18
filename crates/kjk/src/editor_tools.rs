@@ -159,6 +159,49 @@ pub(crate) struct DetailBakeArgs {
     /// lightmaps (0.0 leaves areas dark where 3-bounce GI reaches zero)
     #[arg(long, default_value_t = 0.0)]
     pub(crate) ambient_floor: f32,
+    /// With --sun, the sky's brightness at the horizon over its
+    /// brightness straight up (1 when left out, one brightness; 0.33 is
+    /// the standard overcast sky; over 1 the low sky is the brightest)
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) sky_horizon: f32,
+    /// With --sun, the reach of the lit mist in metres (0 when left out,
+    /// none): a sky ray that meets a surface far away still brings the
+    /// light of the mist on its way
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) sky_mist: f32,
+    /// With --sun, the least share of the sky's light a sky ray brings
+    /// to a floor when it meets a surface (0 when left out, none, and 2
+    /// at most). Walls and roofs take --sky-least-walls of it
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) sky_least: f32,
+    /// With --sun, the share of --sky-least that a wall or a roof takes
+    /// (0 when left out, none)
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) sky_least_walls: f32,
+    /// With --sun and --sky-mist, how bright the lit mist is against the
+    /// sky (1 when left out, the same)
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) sky_mist_gain: f32,
+    /// With --sun and --sky-least, the least share lights a texel but adds
+    /// nothing to its main light's direction in the directional lightmaps
+    #[arg(long)]
+    pub(crate) sky_least_undirected: bool,
+    /// With --sun, no room counts as under a roof: a floor that sees
+    /// little sky takes only that sky and the light that bounces in
+    #[arg(long)]
+    pub(crate) open_sky: bool,
+    /// The rooms that are the area's sky, by their model's name, with
+    /// commas or spaces between. They are not baked and block no ray
+    #[arg(long)]
+    pub(crate) sky_rooms: Option<String>,
+    /// With --sun, how many times the sun's and the sky's light
+    /// bounces (3 when left out)
+    #[arg(long)]
+    pub(crate) sky_bounces: Option<usize>,
+    /// With --sun, what each bounce of the sun's and the sky's light
+    /// keeps over what the surfaces' colours keep (1 when left out)
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) sky_bounce_gain: f32,
     /// Bake nothing. Print the fingerprint of each of the module's
     /// areas in the game files as they are now: the format, and the
     /// digests of the rooms and of the placeables. The game compares it
@@ -203,6 +246,16 @@ pub(crate) fn detail_bake(
         placeables,
         placeable_light,
         ambient_floor,
+        sky_horizon,
+        sky_mist,
+        sky_least,
+        sky_least_walls,
+        sky_mist_gain,
+        sky_least_undirected,
+        open_sky,
+        sky_rooms,
+        sky_bounces,
+        sky_bounce_gain,
         fingerprint,
         stamp,
         out,
@@ -241,6 +294,12 @@ pub(crate) fn detail_bake(
                 sky: three(6),
                 second: (v.len() == 15).then(|| (three(9).normalize_or_zero(), three(12))),
                 width,
+                horizon: sky_horizon,
+                mist: sky_mist.max(0.0),
+                least: sky_least.clamp(0.0, 2.0),
+                least_walls: sky_least_walls.clamp(0.0, 1.0),
+                mist_gain: sky_mist_gain.clamp(0.0, 8.0),
+                least_undirected: sky_least_undirected,
             })
         }
         Some(_) => {
@@ -272,6 +331,14 @@ pub(crate) fn detail_bake(
         placeables: placeables || placeable_light,
         placeable_light,
         ambient_floor,
+        open_sky,
+        sky_rooms: (sky_rooms.iter())
+            .flat_map(|names| names.split(|c: char| c == ',' || c.is_whitespace()))
+            .filter(|name| !name.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect(),
+        sky_bounces,
+        sky_bounce_gain,
     };
     detail_bake::run(
         &discover(),

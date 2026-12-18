@@ -46,6 +46,18 @@ struct Params {
     // The way to the sun, for `MODE_SKY`. `w` is half the sun's width where
     // the area gives one, and 0 for `SUN_WIDTH`.
     sun: vec4<f32>,
+    // The sky's shape, for `MODE_SKY` (`Sky` in `gpu.rs`): x its brightness
+    // at the horizon over its brightness straight up, y what a level
+    // surface under the whole sky sees of that shape, which the light is
+    // divided by. A sky of one brightness has 1 and 1. z is the mist's
+    // reach in metres (`sky_ray`), 0 for none, and w the least share of
+    // the sky a blocked ray brings, 0 for none.
+    sky: vec4<f32>,
+    // More of the sky's shape: x the share of `sky.w` that a wall or a
+    // roof takes (`least_for`), 0 for none, y how bright the lit mist
+    // is against the sky (`sky_ray`), 1 the same, and z 1 when the least
+    // share adds nothing to the main light's direction (`sky_dir`).
+    sky2: vec4<f32>,
 }
 
 @group(0) @binding(0) var scene: acceleration_structure;
@@ -174,6 +186,47 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
     _ = rayQueryProceed(&query);
     let hit = rayQueryGetCommittedIntersection(&query);
     return hit.kind != RAY_QUERY_INTERSECTION_NONE;
+}
+
+// The light a sky ray toward `toward` brings, against the sky's mean.
+// A ray that meets nothing within `SKY_REACH` brings the sky's light that
+// way, `shine` (brighter toward the horizon, `params.sky.x`). Without mist
+// (`params.sky.z` 0), a ray that meets anything brings none. With mist, a
+// ray that meets a surface `t` metres away brings the light of the lit
+// mist on its way, `shine * gain * (1 - exp(-t / mist))`, with the mist's
+// gain `params.sky2.y`: a cave's mouth or a
+// canyon's opening, which looks out a long way, glows, and the light falls
+// off inside, where every ray meets rock within a few metres.
+//
+// A ray that meets a surface brings at least `least` (`--sky-least`,
+// `least_for`), whatever its way, so the share does not take the
+// horizon's gain. It may be over 1: a covered floor then takes more than
+// an open one, as the references' corridor floor shows, while open ground
+// keeps the sky's own light.
+fn sky_ray(origin: vec3<f32>, toward: vec3<f32>, least: f32) -> f32 {
+    let shine = mix(params.sky.x, 1.0, toward.z) / params.sky.y;
+    if params.sky.z <= 0.0 {
+        return select(shine, least, hit_any(origin, toward, SKY_REACH, BLOCKERS));
+    }
+    var query: ray_query;
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, BLOCKERS, 0.0, SKY_REACH, origin, toward));
+    _ = rayQueryProceed(&query);
+    let hit = rayQueryGetCommittedIntersection(&query);
+    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+        return shine;
+    }
+    return max(shine * params.sky2.y * (1.0 - exp(-hit.t / params.sky.z)), least);
+}
+
+// The least share of the sky a blocked ray brings to a surface facing
+// `normal`: the whole of `params.sky.w` on a floor, the share
+// `params.sky2.x` of it on a wall or a roof, and a share between on a
+// slope. It is a fill in the sky's colour
+// for the floors of a roofed canyon, which the references light nearly as
+// brightly as the open ground. The walls and recesses keep only the light
+// that comes in at the openings, so it falls off from the mouths inward.
+fn least_for(normal: vec3<f32>) -> f32 {
+    return params.sky.w * mix(params.sky2.x, 1.0, smoothstep(-0.3, 0.9, normal.z));
 }
 
 // The first triangle a ray meets within `reach`. The query lives in its own
@@ -395,7 +448,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let sky_up = cross(normal, sky_side);
             let sky_across = u32(round(sqrt(f32(params.rays))));
             let sky_shift = vec2<f32>(random(&seed), random(&seed));
-            var free = 0u;
+            var free = 0.0;
             for (var k = 0u; k < params.rays; k++) {
                 let u1 = fract((f32(k / sky_across) + 0.5) / f32(sky_across) + sky_shift.x);
                 let u2 = fract((f32(k % sky_across) + 0.5) / f32(sky_across) + sky_shift.y);
@@ -403,12 +456,19 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let phi = TAU * u2;
                 let d = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(1.0 - u1));
                 let direction = sky_side * d.x + sky_up * d.y + normal * d.z;
-                if direction.z > 0.0 && !hit_any(at, direction, SKY_REACH, BLOCKERS) {
-                    free += 1u;
-                    sky_dir += direction;
+                if direction.z > 0.0 {
+                    let shine = sky_ray(at, direction, least_for(face));
+                    free += shine;
+                    // Under `--sky-least-undirected` the way takes only the
+                    // light the ray brings itself, not the least share.
+                    var toward = shine;
+                    if params.sky2.z > 0.5 {
+                        toward = sky_ray(at, direction, 0.0);
+                    }
+                    sky_dir += direction * toward;
                 }
             }
-            sky = f32(free) / f32(params.rays);
+            sky = free / f32(params.rays);
             sky_dir = sky_dir / f32(params.rays);
         }
         results[4u * index] = vec4<f32>(sun, sky, 0.0, 0.0);

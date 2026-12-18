@@ -218,6 +218,35 @@ pub(crate) struct GpuOptions {
     /// Each vertex of each such mesh is a place of the passes, lit as a
     /// texel is, and set `b` gets `placeables.txt` (`write_placeables`).
     pub placeable_light: bool,
+    /// The rooms that are the area's sky, by their model's name in lower
+    /// case. They are not baked, and their meshes block no ray. Dxun's
+    /// jungle (402dxn) draws its sky as the walls of a box, 402dxnz, about
+    /// 400 m from the middle of the area. The box has two walkable faces,
+    /// so the bake read its walls as solid ground, and they shaded every
+    /// texel from the low sky and from the sun.
+    pub sky_rooms: Vec<String>,
+    /// How many times the sun's and the sky's light bounces, where it is
+    /// not `BOUNCES`. In a cave or a roofed canyon, the only light is what
+    /// comes in at the mouths and bounces along the walls, and each bounce
+    /// carries it a few metres further in. With more bounces the light
+    /// fades with the depth instead of stopping near the mouth.
+    pub sky_bounces: Option<usize>,
+    /// What each bounce of the sun's and the sky's light keeps, over what
+    /// the surfaces' colours keep (1 is the surfaces' own). KOTOR's
+    /// jungle textures are dark, and each bounce kept a tenth or so of the
+    /// light, so the light that came in at a cave's mouth died within a
+    /// few metres. Over 1, each bounce keeps more, as wet rock would, and
+    /// the light reaches further in, fading with the depth.
+    pub sky_bounce_gain: f32,
+    /// No room counts as under a roof. A room whose floor sees little sky
+    /// is otherwise lit as if a skylight sent the light of the open sky
+    /// down into it (`ROOF_GAIN`), which suits a hall with a ceiling and
+    /// openings in it. A canyon or a cave seen from outside is the
+    /// opposite: its floor sees a thin strip of sky, and with the gain the
+    /// deep part of it is lit almost as brightly as its mouth. With this
+    /// option such a floor takes only the sky it sees and the light that
+    /// bounces in.
+    pub open_sky: bool,
     /// Minimum linear radiance floor in deep crevices for set `b` `.klm`
     /// lightmaps (0.0 leaves unlit dark corners as 3-bounce GI leaves them).
     pub ambient_floor: f32,
@@ -249,9 +278,73 @@ pub(crate) struct Sun {
     /// scattered at the edge?", "shadow here looks blocky like a staircase"
     /// and "why is no shadow cast from that tower?".
     pub width: Option<f32>,
+    /// The sky's brightness at the horizon over its brightness straight up.
+    /// Between the two it changes with the sine of the height over the
+    /// horizon. 1 is a sky of one brightness, the same as before. 1/3 is
+    /// the standard overcast sky of the CIE, three times as bright
+    /// straight up as at the horizon. Over 1, the low sky that shows
+    /// through a canyon's openings is the brightest. `sky` stays what a
+    /// level surface under the whole sky sees, whatever the shape.
+    pub horizon: f32,
+    /// The reach of the lit mist in metres, 0 for none. A ray toward the
+    /// sky that meets a surface `t` metres away still brings the share
+    /// `1 - exp(-t / mist)` of the sky's light, the light of the mist on
+    /// its way. Dxun's canyon corridor is a roofed cave whose floor sees
+    /// almost no sky. With mist its mouths and the canyon's openings glow,
+    /// and the light falls off into shade inside, where every ray meets
+    /// rock within a few metres.
+    pub mist: f32,
+    /// The least share of the sky's light a ray toward the sky brings when
+    /// it meets a floor, 0 for none. A wall and a roof take none of it, and
+    /// a slope a share between. It is a fill in the sky's colour for the
+    /// floors of a roofed canyon: the references of Dxun's canyon corridor
+    /// light its floor nearly as brightly as the open bank outside, with a
+    /// dark roof and walls lit from the openings. The Neon judge of
+    /// 2026-12-18 found the walls flat when they took it too.
+    /// It may be over 1, up to 2: a covered floor then takes more than the
+    /// open sky gives, as the references' wet cave floor shows.
+    pub least: f32,
+    /// The share of `least` that a wall or a roof takes, 0 for none. The
+    /// walls of a roofed canyon lit only from its openings fell almost
+    /// black, darker than the references' slate (2026-12-18).
+    pub least_walls: f32,
+    /// How bright the lit mist is against the sky, 1 the same. A ray
+    /// that meets a surface far off brings this much more of the mist's
+    /// light (`--sky-mist`). The mist seen through a cave's mouth can then
+    /// glow brighter than the sky above without a horizon gain, which also
+    /// lit every upright surface under the open sky, the main character
+    /// and the props among them, twice as brightly as the ground
+    /// (2026-12-18).
+    pub mist_gain: f32,
+    /// Whether the least share (`least`) lights a texel without adding to
+    /// its main light's direction (`--sky-least-undirected`). The share
+    /// comes from every way at once, so on a covered floor it turned the
+    /// directional lightmap's way straight up, with little strength. The
+    /// wet film of Dxun's canyon corridor reads that way for its glints,
+    /// which the references show toward the cave mouths (ground plan step 2,
+    /// 2026-12-18). Off, the direction counts it, as before.
+    pub least_undirected: bool,
 }
 
 impl Sun {
+    /// `Params::sky` in the shader: the horizon's share, and what a level
+    /// surface under the whole sky sees of it. Its rays come about the
+    /// normal by the cosine, so it sees the mean of `h + (1 - h) z` with z
+    /// weighted by `2 z`: `h + (1 - h) 2/3`.
+    fn sky_shape(&self) -> [f32; 8] {
+        let h = self.horizon;
+        [
+            h,
+            h + (1.0 - h) * 2.0 / 3.0,
+            self.mist,
+            self.least,
+            self.least_walls,
+            self.mist_gain,
+            f32::from(u8::from(self.least_undirected)),
+            0.0,
+        ]
+    }
+
     /// The light that falls on a level surface under the open sky, linear.
     fn on_level_ground(&self) -> Vec3 {
         let second = self
@@ -477,6 +570,9 @@ struct Passes<'g> {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     params: wgpu::Buffer,
+    /// The sky's shape, for `Params::sky` and `Params::sky2`
+    /// (`Sun::sky_shape`).
+    sky: [f32; 8],
     field_a: wgpu::Buffer,
     field_b: wgpu::Buffer,
     tri_light: wgpu::Buffer,
@@ -547,6 +643,7 @@ impl Passes<'_> {
             params.extend(0.0f32.to_le_bytes());
             params.extend(LIFT.to_le_bytes());
             params.extend(four(toward, width).iter().flat_map(|value| value.to_le_bytes()));
+            params.extend(self.sky.iter().flat_map(|value| value.to_le_bytes()));
             self.gpu.queue.write_buffer(&self.params, 0, &params);
             let mut encoder = self
                 .gpu
@@ -655,6 +752,7 @@ pub(super) fn bake_lights(
         level_data,
         area,
         options.sun.is_some() || options.every_room || !options.stored_backdrop,
+        &options.sky_rooms,
         &occluders,
         binding_most,
     )?;
@@ -991,7 +1089,7 @@ pub(super) fn bake_lights(
     let cell_light_buffer = gpu.storage("detail_bake_cell_lights", &word_bytes(&cell_lights));
     let params = gpu.buffer(
         "detail_bake_params",
-        &[0u8; 48],
+        &[0u8; 80],
         wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     );
     let wall_buffer = gpu.storage("detail_bake_wall_dirs", &float_bytes(&wall_dirs));
@@ -1101,6 +1199,7 @@ pub(super) fn bake_lights(
         pipeline,
         group,
         params,
+        sky: options.sun.map_or([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], |sun| sun.sky_shape()),
         field_a,
         field_b,
         tri_light,
@@ -1263,7 +1362,7 @@ pub(super) fn bake_lights(
                 .map(|map| {
                     let (all, open) = floors.get(&room_name(map)).copied().unwrap_or((0.0, 0.0));
                     let share = ((open / all.max(1.0) - ROOFED_FROM) / (ROOFED_TO - ROOFED_FROM)).clamp(0.0, 1.0);
-                    1.0 - share * share * (3.0 - 2.0 * share)
+                    if options.open_sky { 0.0 } else { 1.0 - share * share * (3.0 - 2.0 * share) }
                 })
                 .collect();
             let mut listed: Vec<(String, f32, f32)> = (maps.iter().zip(&roofed))
@@ -1300,7 +1399,9 @@ pub(super) fn bake_lights(
                 let probe_sides = 6 * probes.len();
                 for (j, light) in probe_sky.iter_mut().enumerate() {
                     let [sun_seen, sky_seen] = seen[j];
-                    let roof = if j < probe_sides {
+                    let roof = if options.open_sky {
+                        0.0
+                    } else if j < probe_sides {
                         // Index 2 of `PROBE_AXES` is `Vec3::Z` (up in game space).
                         let up_sky = seen[(j / 6) * 6 + 2][1];
                         probe_maps[j].map_or(
@@ -1430,16 +1531,18 @@ pub(super) fn bake_lights(
         gpu.queue
             .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_sun));
         let mut bounced = vec![Vec3::ZERO; count];
-        for pass in 0..BOUNCES {
+        let sky_bounces = options.sky_bounces.unwrap_or(BOUNCES).max(1);
+        for pass in 0..sky_bounces {
             let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
             let gathered = gather(&from, &from, MODE_BOUNCE_NEW, 30 + pass as u32)?;
+            let gain = options.sky_bounce_gain;
             bounced = smooth_values(
                 &maps,
                 &points,
                 &counts,
-                &gathered.iter().map(|[_, b, _, _]| *b).collect::<Vec<_>>(),
+                &gathered.iter().map(|[_, b, _, _]| *b * gain).collect::<Vec<_>>(),
             );
-            if pass + 1 == BOUNCES {
+            if pass + 1 == sky_bounces {
                 sun_bounce_dir = gathered.iter().map(|[_, _, _, dir]| *dir).collect();
             }
             lap(format!("the sun's bounce {}", pass + 1), &mut times);

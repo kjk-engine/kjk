@@ -326,7 +326,8 @@ fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, hit_room: u32, max_eval: u3
         }
         let win = 1.0 - edge * edge;
         let falloff = win * win / (1.0 + edge / (FIGHT_CORE * FIGHT_CORE));
-        let col = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u));
+        let col = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u))
+            * f32(1u << (2u * (rest.x >> 30u)));
         let contrib = col * (falloff * ndotl * cone);
         let phat = luma3(contrib);
         if phat <= 1e-5 {

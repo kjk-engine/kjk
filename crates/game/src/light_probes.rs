@@ -1740,6 +1740,10 @@ struct ProbeState {
     mesh_ambient: serde_json::Value,
     /// Models numbered past `PROBE_SLOTS` this frame.
     past_slots: usize,
+    /// The entry of each room's mesh lit as an object (`RoomObject`).
+    room_slots: HashMap<Entity, usize>,
+    /// How many of the last entries those meshes hold.
+    room_slots_used: usize,
 }
 
 impl ProbeState {
@@ -1792,6 +1796,37 @@ impl Plugin for LightProbesPlugin {
                 .after(bevy::transform::TransformSystems::Propagate)
                 .after(crate::shadows::Uploaded),
         );
+    }
+}
+
+/// A room's mesh that the games light as an object, under a bake: a mesh
+/// hung under the room's animated node or a referenced model, or one the
+/// bake found no lightmap's plane for (`game_render::spawn`). It has no
+/// model of its own, so without an entry it takes the area's flat ambient
+/// light and the live lamps, and none of the bake's light. Dxun's bamboo at
+/// 402dxn's fern bank (room 402dxnn's `dxn_flora1`) stood so, and no placed
+/// light lit it (Neon judges, rounds 4 and 5 of 2026-12-18).
+/// `light_objects` gives each such mesh a probe entry of its own, read at
+/// the middle of its vertices, and the mesh carries that entry's number in
+/// its tag. The entries are numbered down from the last of `PROBE_SLOTS`,
+/// so they never meet a model's.
+#[derive(Component)]
+pub struct RoomObject {
+    /// The room it belongs to.
+    pub room: usize,
+    /// The middle of its vertices' box, in the mesh's own space.
+    pub centre: Vec3,
+}
+
+impl RoomObject {
+    /// The mesh of room `room` whose vertices are `positions`.
+    pub fn of(room: usize, positions: &[[f32; 3]]) -> RoomObject {
+        let (low, high) = positions.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(low, high), at| (low.min(Vec3::from_array(*at)), high.max(Vec3::from_array(*at))),
+        );
+        let centre = if low.cmple(high).all() { 0.5 * (low + high) } else { Vec3::ZERO };
+        RoomObject { room, centre }
     }
 }
 
@@ -1869,6 +1904,76 @@ pub fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
     (suns.next(), suns.next())
 }
 
+/// Works `entry` out again for a model or a room's mesh at `origin`, read
+/// from the probes at `sample` in room `room`. Whether the shader's list
+/// changed.
+fn work_entry(
+    entry: &mut Entry,
+    loaded: &crate::viewer::LoadedScene,
+    lamps: &[GpuLight],
+    (origin, sample): (Vec3, Vec3),
+    room: Option<usize>,
+    is_static: bool,
+) -> bool {
+    let mut changed = false;
+    entry.worked = true;
+    entry.at = origin;
+    entry.room = room.map_or(crate::lights::VIS_ROOMS as u32, |r| r as u32);
+    match loaded.probes.light_at(&loaded.rooms, room, to_game(sample)) {
+        Ok(probed) => {
+            if entry.hybrid != probed.hybrid {
+                entry.hybrid = probed.hybrid;
+                entry.valid = false;
+            }
+            entry.raw = probed.light;
+            entry.direct_scale_target = probed.direct_scale;
+            entry.sun_target = probed.sun;
+            entry.sun2_target = probed.sun2;
+            // Under the baked trial the lightmaps hold the fitted
+            // lights, the sun and the sky, and none of the game's
+            // lamps, so no lamp is taken out — except for rooms whose
+            // probes were rebuilt from a fallback/stored lightmap
+            // (`probed.rescued`), which already contains the vanilla
+            // lamps. The game's lamp with a reach of 5000 metres in
+            // unk_m44ac emptied the light from above of every model,
+            // so a model in the floor's shade stayed bright. The owner
+            // said on 21 November 2026: "plasteel cylinder in the shade
+            // is too bright".
+            entry.target = if loaded.baked && !probed.rescued {
+                probed.light
+            } else {
+                without_lamps(
+                    probed.light,
+                    lamps,
+                    (origin, sample),
+                    is_static,
+                )
+            };
+            entry.room_target = match room_shadow() {
+                RoomShadow::Probes => room_light(&entry.raw),
+                RoomShadow::LampsOut => room_light(&entry.target),
+                RoomShadow::Up => Vec4::ZERO,
+            };
+            if !entry.valid {
+                entry.now = entry.target;
+                entry.direct_scale_now = entry.direct_scale_target;
+                entry.sun_now = entry.sun_target;
+                entry.sun2_now = entry.sun2_target;
+                entry.room_now = entry.room_target;
+                entry.valid = true;
+                changed = true;
+            }
+            entry.why = None;
+        }
+        Err(why) => {
+            changed |= entry.valid;
+            entry.valid = false;
+            entry.why = Some(why);
+        }
+    }
+    changed
+}
+
 #[allow(clippy::too_many_arguments)]
 fn light_objects(
     placed: Query<(&SceneModel, &GlobalTransform)>,
@@ -1884,6 +1989,10 @@ fn light_objects(
     mut last_sun: Local<Option<[Vec4; 5]>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<DumpFacts>,
+    (room_objects, mut commands): (
+        Query<(Entity, &RoomObject, &GlobalTransform, Option<&MeshTag>)>,
+        Commands,
+    ),
 ) {
     let Some(scene) = scene else { return };
     let loaded = &scene.0;
@@ -1946,67 +2055,47 @@ fn light_objects(
             if entry.worked && !lamps_changed && origin.distance(entry.at) <= MOVED {
                 continue;
             }
-            entry.worked = true;
-            entry.at = origin;
             let height = state
                 .sample_heights
                 .get(index)
                 .copied()
                 .unwrap_or(SAMPLE_HEIGHT);
-            let sample = origin + Vec3::Y * height;
             let room = culling.fight.room_of(&loaded.rooms, to_game(origin));
-            entry.room = room.map_or(crate::lights::VIS_ROOMS as u32, |r| r as u32);
-            match loaded.probes.light_at(&loaded.rooms, room, to_game(sample)) {
-                Ok(probed) => {
-                    if entry.hybrid != probed.hybrid {
-                        entry.hybrid = probed.hybrid;
-                        entry.valid = false;
+            let at = (origin, origin + Vec3::Y * height);
+            changed |= work_entry(entry, loaded, &state.lamps, at, room, model_placed.is_static);
+        }
+        // Under a bake, the rooms' meshes lit as objects, each read at its
+        // own middle. A mesh past the models' numbers keeps the flat light.
+        if loaded.baked {
+            for (mesh, object, at, tag) in &room_objects {
+                let index = match state.room_slots.get(&mesh) {
+                    Some(&index) => index,
+                    None => {
+                        let index = PROBE_SLOTS.saturating_sub(state.room_slots_used + 1);
+                        if index < loaded.models.len() {
+                            state.past_slots += 1;
+                            continue;
+                        }
+                        state.room_slots_used += 1;
+                        state.room_slots.insert(mesh, index);
+                        index
                     }
-                    entry.raw = probed.light;
-                    entry.direct_scale_target = probed.direct_scale;
-                    entry.sun_target = probed.sun;
-                    entry.sun2_target = probed.sun2;
-                    // Under the baked trial the lightmaps hold the fitted
-                    // lights, the sun and the sky, and none of the game's
-                    // lamps, so no lamp is taken out — except for rooms whose
-                    // probes were rebuilt from a fallback/stored lightmap
-                    // (`probed.rescued`), which already contains the vanilla
-                    // lamps. The game's lamp with a reach of 5000 metres in
-                    // unk_m44ac emptied the light from above of every model,
-                    // so a model in the floor's shade stayed bright. The owner
-                    // said on 21 November 2026: "plasteel cylinder in the shade
-                    // is too bright".
-                    entry.target = if loaded.baked && !probed.rescued {
-                        probed.light
-                    } else {
-                        without_lamps(
-                            probed.light,
-                            &state.lamps,
-                            (origin, sample),
-                            model_placed.is_static,
-                        )
-                    };
-                    entry.room_target = match room_shadow() {
-                        RoomShadow::Probes => room_light(&entry.raw),
-                        RoomShadow::LampsOut => room_light(&entry.target),
-                        RoomShadow::Up => Vec4::ZERO,
-                    };
-                    if !entry.valid {
-                        entry.now = entry.target;
-                        entry.direct_scale_now = entry.direct_scale_target;
-                        entry.sun_now = entry.sun_target;
-                        entry.sun2_now = entry.sun2_target;
-                        entry.room_now = entry.room_target;
-                        entry.valid = true;
-                        changed = true;
-                    }
-                    entry.why = None;
+                };
+                let want = crate::shadows::OWNER_TAG | index as u32;
+                if tag.map(|tag| tag.value) != Some(want) {
+                    commands.entity(mesh).insert(MeshTag::new(want));
                 }
-                Err(why) => {
-                    changed |= entry.valid;
-                    entry.valid = false;
-                    entry.why = Some(why);
+                if state.entries.len() <= index {
+                    state.entries.resize(index + 1, Entry::default());
                 }
+                let entry = &mut state.entries[index];
+                entry.seen = true;
+                let origin = at.transform_point(object.centre);
+                if entry.worked && !lamps_changed && origin.distance(entry.at) <= MOVED {
+                    continue;
+                }
+                let room = Some(object.room).filter(|room| *room < loaded.rooms.len());
+                changed |= work_entry(entry, loaded, &state.lamps, (origin, origin), room, true);
             }
         }
         let ease = 1.0 - (-time.delta_secs() * 4.0 / EASE_SECONDS).exp();

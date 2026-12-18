@@ -198,7 +198,8 @@ fn eval_fitted_entry(base_word: u32, pos: vec3<f32>, surf_n: vec3<f32>, len_word
     }
     let win = 1.0 - edge * edge;
     let falloff = win * win / (1.0 + edge / (FIGHT_CORE * FIGHT_CORE));
-    let col = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u));
+    let col = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u))
+            * f32(1u << (2u * (rest.x >> 30u)));
     let scale = FITTED_COLOUR_MOST / 1023.0;
     return LightEval(col * (falloff * ndotl * cone * scale), toward, dist);
 }
