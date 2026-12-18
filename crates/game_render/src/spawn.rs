@@ -2612,6 +2612,14 @@ impl<'t> Spawner<'t> {
             }
             if let Some(room) = self.room {
                 commands.entity(child).insert(room_tag(room));
+                // Under a bake, a room's mesh lit as an object takes the
+                // probes' light where it stands, as a placeable does
+                // (`light_probes::RoomObject`).
+                if hung && self.area.baked && self.area.probed && !self.area.dark_unlit {
+                    commands
+                        .entity(child)
+                        .insert(kjk_game::light_probes::RoomObject::of(room, &part.positions));
+                }
                 // A solid room mesh stops a fight's light under Ultra. A mesh
                 // cut by a texture (a grate, a fence, leaves) is left out, as
                 // a ray cannot read the texture and would be stopped by the
