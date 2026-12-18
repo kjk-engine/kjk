@@ -936,7 +936,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                     // Water darkens what lies under it a little. Its look
                     // comes from what it reflects.
-                    let wet_darken = mix(1.0, select(0.66, 0.5, baked_water > 0.0), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
+                    let wet_darken = mix(1.0, select(0.66, 0.42, baked_water > 0.0), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
                     base = vec4<f32>(base.rgb * wet_darken, base.a);
                     if baked_water > 0.0 {
                         // Muddy water: seen straight down, the mud under it
