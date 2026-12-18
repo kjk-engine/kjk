@@ -1013,11 +1013,17 @@ texture is a flip-book of 4 frames that plays at 8 frames a second. kjk
 always has the frame copy the first look needs, so it shows the second
 look only when the environment variable `KJK_STEALTH_SHELL=1` is set for
 the run.
-**Laying a mine** (O, `buttons::LAY_MINE`) sets the deadliest trap kit the
-party carries that the character can set, in 2 s, standing still. A
-character can set a kit when its best possible check reaches the kit's
-`setdc` (`traps::lay_reach`). If it can set none, the deadliest kit is
-tried. A hostile trap the party has
+**Laying a mine** (O, `buttons::LAY_MINE`) sets a trap kit the party
+carries, in 2 s, standing still. Both games' mine menu lists each kind of
+kit the party carries, and the player lays the one they choose, even one
+the character cannot set. kjk does the same with an arc on the power
+wheel's mines entry, which sends `Action::PickMine` and keeps the choice on
+the character's sheet (`Picks::mine`). The lay sets the chosen kind while
+the party carries a kit of it (`traps::chosen_kit`). With no choice, or
+once the chosen kind is used up, the lay sets the deadliest kit the
+character can set. A character can set a kit when its best possible check
+reaches the kit's `setdc` (`traps::lay_reach`). If it can set none, the
+deadliest kit is tried. A hostile trap the party has
 detected (Awareness), and any trap of the party's faction or a faction
 friendly to it, is drawn as its `traps.2da` model posed as its own
 `detect` clip ends, with the dome over its 1.5 m trigger raised

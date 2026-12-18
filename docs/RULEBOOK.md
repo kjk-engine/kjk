@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `2e86751bfad98c1b`.
+Edition `15e25d2ac1d3c209`.
 
 ## Contents
 
@@ -906,8 +906,13 @@ If the player presses neither, the character gets up on its own.
 
 [Stealth mode] requires a stealth unit and ranks in the Stealth skill, and
 works only out of combat. Attacking ends Stealth Mode. A mines slot on the
-action bar, or the mines entry on the power wheel, lays the best mine in the
-inventory. It works only while the character stands still.
+action bar, or the mines entry on the power wheel, lays a mine. It works only
+while the character stands still. When the party carries two or more kinds of
+mine, the mines entry on the power wheel opens an arc that lists each kind,
+and the player chooses which kind to lay. The character keeps laying the
+chosen kind until the party has none of it left. Until the player chooses,
+and after the chosen kind runs out, the character lays the best mine in the
+inventory.
 Holding [Use] over an unconscious party member revives them.
 
 ## <a id="combat"></a>Combat
