@@ -3867,8 +3867,19 @@ fn area_ground(
     let ground = area_data.ground()?;
     let surfaces = Surfaces::read(&ResolverSource(resolver));
     let gates = area_gates(area);
-    let mask =
-        crate::ground::GroundMask::build(&ground, area_walk, surfaces.as_ref(), &gates, plants)?;
+    let (mask, measures) = crate::ground::GroundMask::build_measured(
+        &ground,
+        area_walk,
+        surfaces.as_ref(),
+        &gates,
+        plants,
+    )?;
+    let stamps = area_data.ground_stamps().and_then(|stamps| {
+        crate::ground_stamps::StampSet::place(&stamps, &measures)
+            .map_err(|why| bevy::log::warn!("ground stamps: {why}"))
+            .ok()
+    });
+    drop(measures);
     let surfaces = ground
         .surfaces()
         .map_err(|why| bevy::log::warn!("ground: {why}"))
@@ -3884,6 +3895,7 @@ fn area_ground(
         mask,
         surfaces,
         cover,
+        stamps,
     }))
 }
 
@@ -4961,9 +4973,12 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
-    scene.surroundings = area_data.surroundings_file().and_then(|file| {
-        crate::surroundings::read_file(file, scene.look.as_deref().map(|look| &look.table))
-    });
+    scene.surroundings = crate::surroundings::read_area(
+        area_data.surroundings_file(),
+        area_data.probes_file(),
+        module,
+        scene.look.as_deref().map(|look| &look.table),
+    );
     laps.lap("surroundings");
     crate::area_builds::run(&mut scene, game, &mut laps);
     Ok(scene)

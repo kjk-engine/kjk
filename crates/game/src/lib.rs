@@ -132,6 +132,7 @@ mod grenade_view;
 pub mod floor_bake;
 pub mod floor_shape;
 pub mod ground;
+pub mod ground_stamps;
 mod ground_lean;
 pub mod grunts;
 pub mod gui_scene;

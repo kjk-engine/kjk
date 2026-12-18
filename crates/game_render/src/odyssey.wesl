@@ -42,7 +42,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_bed, ground_shading_normal, ground_shadow, ground_surface, ground_water_depth
+    GroundPixel, ground_bed, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -110,6 +110,24 @@ import kjk::odyssey_lightmap::{sample_lightmap_bicubic};
 // The normal the surface is shaded with, for the reflections
 // (`detail_normals.rs`). Zero where the surface has none.
 var<private> detail_normal: vec3<f32>;
+}
+
+// The reflections' code in the frame's alpha (`ssr.wesl`) holds, above its
+// roughness and strength bins, how much sky this texel sees: 0 where that
+// is not known, else 1 to 6 for none to all of it. In an area with a rain
+// map it is how open the texel is to the sky straight above it, as the rain
+// falls (`rain_exposure`): a floor in a shaded canyon sees the sky, a floor
+// under a roof does not. Elsewhere it is the share of the sun the bake found
+// reaching the texel (a `.klm` lightmap's alpha). The reflection pass reads
+// it only where the area's reflection file asks for specular occlusion. A
+// dither between two levels, new each frame, spreads the six levels into a
+// smooth fade under TAA.
+fn sky_bin(pixel: vec2<f32>, known: bool, sky_seen: f32) -> u32 {
+    if !known {
+        return 0u;
+    }
+    let dither = fract(dot(pixel, vec2<f32>(0.7548777, 0.5698403)) + f32(globals.frame_count % 64u) * 0.618034);
+    return 1u + u32(clamp(floor(clamp(sky_seen, 0.0, 1.0) * 5.0 + dither), 0.0, 5.0));
 }
 
 @if(WET_SURFACE) {
@@ -1005,10 +1023,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
                     let ws = wet_surface(in.world_position.xyz, base.rgb, geom_normal, shade_normal, pbr, paint_share, cam_d_rain, normal_px, wet);
                     let dry = 1.0 - puddle_mask;
+                    // A stamp's piece, a pebble or a leaf, stands out of the
+                    // ground's film: wet and dark, but it keeps its own
+                    // shape, under a thinner film.
+                    var stand = 0.0;
+@if(GROUND_LAYERS) {
+                    stand = ground_stamp_out;
+}
                     base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), ws.colour, dry), base.a);
                     pbr.roughness = mix(ws.roughness, pbr.roughness, puddle_mask);
-                    shade_normal = normalize(mix(ws.normal, shade_normal, puddle_mask));
-                    let film = ws.film * dry;
+                    shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
+                    let film = ws.film * dry * (1.0 - 0.6 * stand);
                     wet_film = vec3<f32>(film, ws.film_rough, coat.x);
                     // Paint already has its clear coat: the water on it
                     // keeps that coat rather than adding a second mirror.
@@ -1849,7 +1874,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
             }
             if !is_room_emissive && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.01 {
-                let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_str * 0.35 * unshadowed * fitted_kept);
+                var dir_share = dir_str * 0.35;
+@if(MATERIAL_WEATHER) {
+                // An even sky over the surface gives a strength of 2/3: only
+                // the light beyond it comes from one way and makes a
+                // highlight. The rest is left to the reflections.
+                let aimed = clamp((dir_str - 2.0 / 3.0) * 3.0, 0.0, 1.0);
+                dir_share = mix(dir_share, aimed * 0.35, weather.light.x);
+}
+                let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_share * unshadowed * fitted_kept);
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
             }
         }
@@ -2706,6 +2739,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
     }
 }
+@if(MATERIAL_WEATHER) {
+    // A room that is the area's sky shows the sky its bake lit the area
+    // with: the texture's brightness against its mean, times the sky's
+    // light the way the camera looks. As the bake has it, that light is
+    // `h + (1 - h) z` over its mean on a level surface, `h + (1 - h) 2/3`,
+    // with z the height of the way over the horizon and h `sky_light.w`.
+    if weather.sky_light.w > 0.0 && linear_output {
+        let toward = safe_normalize(in.world_position.xyz - view.world_position, vec3<f32>(0.0, 1.0, 0.0));
+        let h = weather.sky_light.w;
+        let shine = (h + (1.0 - h) * clamp(toward.y, 0.0, 1.0)) / (h + (1.0 - h) * 2.0 / 3.0);
+        let mean = dot(decode_22(textureSampleLevel(base_texture, base_sampler, uv, 16.0).rgb), LUMA);
+        let pattern = dot(decode_22(base.rgb), LUMA) / max(mean, 1e-3);
+        colour = weather.sky_light.rgb * (shine * pattern);
+    }
+}
     let finished = finish_surface(
         in,
         colour,
@@ -2733,6 +2781,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             alpha = 17.0;
         } else if pbr_on && !is_room_emissive {
             var ssr_refl = 0.0;
+            // How much of the sky above the baked light says this texel sees
+            // (`sky_bin`), for the reflections' specular occlusion.
+            var sky_known = baked_room && is_linear_lm;
+            var sky_seen = lightmap_texel.a;
+@if(MATERIAL_WEATHER) {
+            if rain_map_params.info.z > 0.5 {
+                sky_known = true;
+                sky_seen = rain_exposure(in.world_position.xyz);
+            }
+}
+            let sky = 256.0 * f32(sky_bin(in.position.xy, sky_known, sky_seen));
 @if(WET_SURFACE) {
             var ssr_rough = pbr.roughness;
             // The least roughness bin and the most strength bin a reflection
@@ -2805,7 +2864,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     r_bin += PUDDLE_TAG;
                 }
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, s_max));
-                alpha = 2.0 + f32(r_bin * 16u + s_bin);
+                alpha = 2.0 + f32(r_bin * 16u + s_bin) + sky;
             } else {
                 alpha = 1.0;
             }
@@ -2828,7 +2887,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 let r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), 0.0, 15.0));
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 15.0));
-                alpha = 2.0 + f32(r_bin * 16u + s_bin);
+                alpha = 2.0 + f32(r_bin * 16u + s_bin) + sky;
             } else {
                 alpha = 1.0;
             }

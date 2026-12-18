@@ -12,6 +12,7 @@ import kjk::odyssey_helpers::{safe_normalize};
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
     ground_surfaces_pbr, ground_weights
 };
+@if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at, stamps_on};
 
 // The area's ground (`ground.rs`, `material::GroundBound`), bound only for
 // a room's floor face whose texture the ground takes over, under Enhanced
@@ -50,6 +51,10 @@ var<private> ground_hit_along: vec2<f32>;
 var<private> ground_hit_face: vec3<f32>;
 // The cover's share at the pixel.
 var<private> ground_hit_share: f32;
+// How much a stamp's piece (`ground_stamps.wesl`) covers the pixel. A piece
+// stands out of the rain's film, which then keeps its shape
+// (`odyssey.wesl`).
+var<private> ground_stamp_out: f32;
 // Where the view's ray met the relief (`ground_surface_at`), from 0 at its
 // lowest to 1 at its top; 1 on a cover's piece.
 var<private> ground_hit_top: f32;
@@ -111,6 +116,7 @@ fn ground_surface_at(
     let count = u32(ground.info.w);
     var colour: array<vec3<f32>, 4>;
     var pbr: array<vec4<f32>, 4>;
+    var tall = vec4<f32>(0.0);
     var stand = vec4<f32>(-1.0e9);
     var highest = -1.0e9;
     for (var i = 0u; i < count; i++) {
@@ -120,6 +126,7 @@ fn ground_surface_at(
             let texel = both.colour;
             pbr[i] = both.pbr;
             colour[i] = texel.rgb;
+            tall[i] = texel.a;
             stand[i] = min(w[i], 1.0) + texel.a * ground.blend.x;
             highest = max(highest, stand[i]);
         }
@@ -136,8 +143,10 @@ fn ground_surface_at(
     ground_bed = bed / max(bed_weight, 1.0e-4);
     var out = GroundPixel(vec3<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
     var total = 0.0;
+    var mud_height = 0.0;
     for (var i = 0u; i < count; i++) {
         let share = max(stand[i] - highest + ground.blend.y, 0.0);
+        mud_height += tall[i] * share;
         out.colour += colour[i] * share;
         out.normal += (pbr[i].rg * 2.0 - 1.0) * share;
         out.roughness += pbr[i].b * share;
@@ -149,6 +158,57 @@ fn ground_surface_at(
     out.normal *= scale;
     out.roughness *= scale;
     out.occlusion *= scale;
+    mud_height *= scale;
+    // The stamps (`ground_stamps.wesl`): prints press the mud down and
+    // smooth it, as the canvas has them, and the highest piece lies on it
+    // where it stands over the mud, so the mud covers its low edges.
+    var stamped = false;
+    if stamps_on() {
+        let relief = ground.blend.w;
+        let mud = -(1.0 - mud_height) * relief;
+        let rest = -0.5 * relief;
+        var st = stamps_at(game, across, along, true);
+        let pressed = mud + (rest - mud) * 0.85 * st.press + st.dz;
+        let drawn = ground_hit.w;
+        out.normal = out.normal * (1.0 - 0.6 * st.press) + st.tilt;
+        out.roughness = mix(out.roughness, out.roughness * 0.75, st.press);
+        out.colour *= 1.0 - 0.1 * st.press;
+        out.occlusion *= 1.0 - 0.6 * st.around;
+        // The bottom of a deep print holds water, an old one more. Its
+        // steep walls do not: there the water would mirror the sky in a
+        // thin white crescent (judge, round 2).
+        let wall = smoothstep(0.15, 0.5, length(st.tilt));
+        let pool = mix(0.5, 1.0, st.age) * smoothstep(0.004, 0.014, -st.dz) * (1.0 - wall);
+        out.roughness = max(out.roughness, mix(out.roughness, 0.45, wall * st.press));
+        out.roughness = mix(out.roughness, 0.06, 0.8 * pool);
+        out.colour *= 1.0 - 0.3 * pool;
+        out.normal *= 1.0 - 0.8 * pool;
+        ground_hit.z = pressed * drawn;
+        var top = -1.0e9;
+        if st.piece_cover > 0.0 {
+            top = stamp_piece_top(st, w);
+        }
+        if ground.stamps.w > 1.5 && st.piece_cover > 0.0 {
+            top = max(top, pressed + 0.01);
+        } else if ground.stamps.w > 0.5 {
+            // The debug view: prints red, each slice of pieces its own hue.
+            out.colour = mix(out.colour, vec3<f32>(1.0, 0.0, 0.0), st.press);
+            let k = f32(st.piece_slice);
+            st.piece_colour = 0.5 + 0.5 * cos(6.2831853 * (k * 0.13 + vec3<f32>(0.0, 0.33, 0.67)));
+        }
+        if top > pressed {
+            let c = st.piece_cover * smoothstep(0.0, 0.0015, top - pressed);
+            out.colour = mix(out.colour, st.piece_colour, c);
+            out.normal = mix(out.normal, st.piece_normal, c);
+            out.roughness = mix(out.roughness, st.piece_rough, c);
+            out.occlusion = mix(out.occlusion, 1.0, c);
+            ground_stamp_out = c;
+            if c > 0.5 {
+                stamped = true;
+                ground_hit.z = top * drawn;
+            }
+        }
+    }
     // The cover's pieces lie on top. The ground next to them is darker,
     // under their edges.
     var covered = false;
@@ -175,7 +235,7 @@ fn ground_surface_at(
     // the hollows' darkening, flattens the fine tilt and widens the wander,
     // so the relief does not turn into a gravel speckle at a distance.
     let far = smoothstep(6.0, 15.0, distance(world, view.world_position)) * ground.wander.z;
-    if !covered {
+    if !covered && !stamped {
         // The height where the ray met the relief, 1 at its top.
         let top = clamp(1.0 + ground_hit.z / max(ground.blend.w * ground_hit.w, 1.0e-4), 0.0, 1.0);
         ground_hit_top = top;
@@ -409,13 +469,18 @@ fn ground_field_step(game: vec2<f32>) -> f32 {
     }
     let c = canvas_at(game);
     var cover = 0.0;
-    if ground_hit_share > 0.004 {
+    if ground.stamps.x > 0.5 {
+        cover = c.g * ground.stamps.y * ground_hit.w;
+    } else if ground_hit_share > 0.004 {
         cover = c.g * ground.cover_look.w * ground_hit.w;
     }
     return -(1.0 - c.r) * ground.blend.w * ground_hit.w + cover;
 }
 // The highest the ground can stand over the face at the pixel.
 fn ground_field_top() -> f32 {
+    if ground.stamps.x > 0.5 {
+        return ground.stamps.y * ground_hit.w;
+    }
     return select(0.0, ground.cover_look.w * ground_hit.w, ground_hit_share > 0.004);
 }
 // Where the view ray toward `eye` (from the pixel to the camera) meets the

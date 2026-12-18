@@ -337,7 +337,7 @@ fn dressed(at: vec3<f32>, texel: vec2<i32>, n: vec3<f32>, age: f32, seed: u32, d
     var puddle = 0.0;
     if tag > 2.5 {
         let packed = u32(round(tag - 2.0));
-        let r_bin = packed >> 4u;
+        let r_bin = (packed >> 4u) & 15u;
         let s_bin = packed & 15u;
         puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), r_bin >= 11u);
     }

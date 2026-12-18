@@ -133,6 +133,10 @@ const INITIAL_ROOM_TRIS: usize = 131_072;
 /// Bytes per GPU triangle record (`RayTri`: 3 x `u32` = 12 bytes).
 const ROOM_TRI_BYTES: u64 = 12;
 
+/// Bytes per triangle of the corner light table (`room_tri_light`: the
+/// lightmap's light at each of the three corners, as rgb9e5).
+const ROOM_TRI_LIGHT_BYTES: u64 = 12;
+
 /// The doors' numbers start here in the numbers buffer. The placeables'
 /// come before them.
 const DOOR_NUMBERS_FROM: usize = 6144;
@@ -234,6 +238,10 @@ pub struct RayTriLocal {
     pub albedo_flags: u32,
     pub emissive_rgb9e5: u32,
     pub local_normal: [f32; 3],
+    /// The light the mesh's lightmap gives each corner, in linear light, as
+    /// rgb9e5, or zeros for a mesh without a lightmap. A ray-traced
+    /// reflection that hits the triangle is lit by it (`ssr.wesl`).
+    pub corner_light: [u32; 3],
 }
 
 /// Attached alongside `RayRoom` so `settle_rooms` can upload per-triangle albedo,
@@ -649,6 +657,9 @@ pub struct RayStructures {
     room_tris: Buffer,
     /// Allocated triangle capacity of `room_tris`.
     room_tris_cap: usize,
+    /// Per-triangle lightmap light at the three corners (`RayTriLocal::corner_light`),
+    /// in the order of `room_tris`, with the same capacity.
+    room_tri_light: Buffer,
     posed: HashMap<PosedKey, Posed>,
     swayed: HashMap<PosedKey, Posed>,
     last_skinned: Option<BufferId>,
@@ -694,6 +705,11 @@ impl RayStructures {
     pub(crate) fn room_tris(&self) -> &Buffer {
         &self.room_tris
     }
+
+    /// Per-triangle lightmap light at the corners (`ssr.wesl`).
+    pub(crate) fn room_tri_light(&self) -> &Buffer {
+        &self.room_tri_light
+    }
 }
 
 /// Makes the top-level structure, the empty stand-in structure, and the
@@ -730,6 +746,12 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    let room_tri_light = device.create_buffer(&BufferDescriptor {
+        label: Some("ray_structures_room_tri_light"),
+        size: (INITIAL_ROOM_TRIS as u64) * ROOM_TRI_LIGHT_BYTES,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("ray_structures_first"),
     });
@@ -742,6 +764,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
         room_geoms,
         room_tris,
         room_tris_cap: INITIAL_ROOM_TRIS,
+        room_tri_light,
         posed: HashMap::new(),
         swayed: HashMap::new(),
         last_skinned: None,
@@ -1426,7 +1449,7 @@ fn settle_rooms(
     (frame, per, metal): (u32, usize, bool),
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
     (device, queue): (&RenderDevice, &RenderQueue),
-    surfaces: (&Buffer, &mut Buffer, &mut usize),
+    surfaces: (&Buffer, &mut Buffer, &mut usize, &mut Buffer),
 ) -> Option<Vec<Input>> {
     if merged.seen != generation {
         merged.seen = generation;
@@ -1467,15 +1490,17 @@ fn settle_rooms(
     merged.built = Some(wanted);
 
     // Upload per-geometry headers and per-triangle surface records in exact `inputs` order.
-    let (room_geoms, room_tris, room_tris_cap) = surfaces;
+    let (room_geoms, room_tris, room_tris_cap, room_tri_light) = surfaces;
     let geom_count = kept_rooms.len().min(ROOM_GEOMS);
     let mut geom_bytes = Vec::with_capacity(geom_count * 8);
     let mut tri_bytes = Vec::new();
+    let mut light_bytes = Vec::new();
     let mut tri_cursor = 0u32;
     for room in kept_rooms.iter().take(geom_count) {
         let first_tri = tri_cursor;
         let tri_count = if let Some(tris) = room.tris.as_deref() {
             tri_bytes.reserve(tris.len() * ROOM_TRI_BYTES as usize);
+            light_bytes.reserve(tris.len() * ROOM_TRI_LIGHT_BYTES as usize);
             for t in tris.iter() {
                 let wn = room
                     .placed
@@ -1485,6 +1510,9 @@ fn settle_rooms(
                 tri_bytes.extend_from_slice(&t.albedo_flags.to_le_bytes());
                 tri_bytes.extend_from_slice(&t.emissive_rgb9e5.to_le_bytes());
                 tri_bytes.extend_from_slice(&packed_n.to_le_bytes());
+                for corner in t.corner_light {
+                    light_bytes.extend_from_slice(&corner.to_le_bytes());
+                }
             }
             let n = tris.len().min(0x00ff_ffff) as u32;
             tri_cursor = tri_cursor.saturating_add(n);
@@ -1508,10 +1536,17 @@ fn settle_rooms(
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        *room_tri_light = device.create_buffer(&BufferDescriptor {
+            label: Some("ray_structures_room_tri_light"),
+            size: (new_cap as u64) * ROOM_TRI_LIGHT_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         *room_tris_cap = new_cap;
     }
     if !tri_bytes.is_empty() {
         queue.write_buffer(room_tris, 0, &tri_bytes);
+        queue.write_buffer(room_tri_light, 0, &light_bytes);
     }
 
     if !inputs.is_empty() {
@@ -1779,6 +1814,7 @@ pub(crate) fn build(
             &structures.room_geoms,
             &mut structures.room_tris,
             &mut structures.room_tris_cap,
+            &mut structures.room_tri_light,
         ),
     );
     for (at, part) in structures.merged_rooms.parts.iter().enumerate() {

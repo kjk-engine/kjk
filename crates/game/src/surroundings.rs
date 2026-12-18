@@ -26,6 +26,17 @@
 //! without one, or whose look file sets `env_strength` to 0, draws plain
 //! screen-space reflections, as Core does: the reflection pass is built
 //! without the surroundings, and binds no picture.
+//!
+//! A long area, such as a canyon that runs from a bright opening into a dark
+//! cave, needs more than one picture: a puddle deep in the cave must not
+//! mirror the opening's sky. The probe file `env/<module>.toml` lists
+//! pictures shot at several places along the area (`Probes`), each in
+//! `env/<module>/<picture>.png` of the same mod, with the same six views.
+//! Each probe has a sphere of influence. A surface takes the probe it lies
+//! in, and between two probes a blend of the two whose spheres reach it
+//! most. Where no sphere reaches, it takes the nearest probe. Where the
+//! area also has its one picture, that picture fills what the probes'
+//! spheres leave. An area without a probe file draws as before.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
@@ -57,17 +68,61 @@ const SHARP_BLUR: f32 = 1.5;
 /// at most 1024 by 3072 texels, which every graphics card can hold.
 const MOST_SIDE: u32 = 512;
 
+/// The most probes an area may have (`ssr.wesl`'s `MOST_PROBES`).
+pub const MOST_PROBES: usize = 16;
+
 /// An area's surroundings, read and blurred off the main thread.
 #[derive(Clone)]
 pub struct Surroundings {
     /// Each view twice side by side, lightly blurred on the left for glossy
-    /// surfaces and broadly on the right for semi-gloss ones.
-    pub image: Image,
+    /// surfaces and broadly on the right for semi-gloss ones. None when the
+    /// area has probes alone.
+    pub image: Option<Image>,
     /// How much of the picture a missed reflection takes.
     pub strength: f32,
     /// The sphere's centre in Bevy space and its radius (0 for infinitely
     /// far).
     pub sphere: Vec4,
+    /// The pictures shot along the area (`env/<module>.toml`), if any.
+    pub probes: Option<Probes>,
+    /// How bright a ray-traced reflection's hit on a room's triangle shows
+    /// the triangle's colour times its lightmap's light, or 0 to keep the
+    /// light probes' guess with no colour (`env/<module>.toml`'s
+    /// `lit_hits`).
+    pub lit_hits: f32,
+    /// How strongly a surface whose bake says it sees no sky keeps the
+    /// sky of the pictures out of its steep reflections, from 0 (not at
+    /// all) to 1 (`env/<module>.toml`'s `occlusion`).
+    pub occlusion: f32,
+    /// How much the area's reflections are those of water, from 0 (as
+    /// before) to 1 (`env/<module>.toml`'s `water_fresnel`). At 1, a
+    /// surface reflects 2% of what it mirrors when seen from straight above
+    /// and more toward grazing angles, as water does. Its reflection
+    /// strength then says how much of it the water covers, no longer how
+    /// much it shines like metal.
+    pub water_fresnel: f32,
+    /// How many times its light the probes' pictures hold, so a reflection
+    /// shows them that much brighter (`env/<module>.toml`'s `exposure`, 1
+    /// when unset). Probes shot without tone mapping and at half the
+    /// exposure, so that light up to 2 fits their pictures, take 2.
+    pub probe_exposure: f32,
+    /// The sky its bake lit the area with, from the look file
+    /// (`look_file::AreaLook::sky_light` in xyz, `sky_horizon` in w), or
+    /// zero. A traced reflection that meets nothing then shows that sky.
+    pub sky: Vec4,
+}
+
+/// The pictures of an area's surroundings shot at several places, each read
+/// by the surfaces near where it was shot.
+#[derive(Clone)]
+pub struct Probes {
+    /// One layer for each probe, laid out as `Surroundings::image`.
+    pub image: Image,
+    /// For each probe, in Bevy space: its centre and the radius of the
+    /// sphere its rays are read on (0 for infinitely far), then the distance
+    /// up to which it has its whole weight, the distance over which its
+    /// weight then falls to nothing, and its strength.
+    pub spheres: Vec<[Vec4; 2]>,
 }
 
 /// The surroundings of the area that is drawn, for the reflection pass.
@@ -77,6 +132,20 @@ pub struct AreaSurroundings {
     pub image: Option<Handle<Image>>,
     pub strength: f32,
     pub sphere: Vec4,
+    /// The probes' pictures, one layer each, and their spheres
+    /// (`Probes::spheres`).
+    pub probe_image: Option<Handle<Image>>,
+    pub probes: Vec<[Vec4; 2]>,
+    /// `Surroundings::lit_hits`.
+    pub lit_hits: f32,
+    /// `Surroundings::occlusion`.
+    pub occlusion: f32,
+    /// `Surroundings::water_fresnel`.
+    pub water_fresnel: f32,
+    /// `Surroundings::probe_exposure`.
+    pub probe_exposure: f32,
+    /// `Surroundings::sky`.
+    pub sky: Vec4,
 }
 
 pub struct SurroundingsPlugin;
@@ -97,8 +166,10 @@ fn show_on_scene(
     mut area: ResMut<AreaSurroundings>,
 ) {
     let Some(scene) = scene else {
-        if let Some(old) = area.image.take() {
-            images.remove(&old);
+        if area.image.is_some() || area.probe_image.is_some() {
+            for old in [area.image.take(), area.probe_image.take()].into_iter().flatten() {
+                images.remove(&old);
+            }
             *area = AreaSurroundings::default();
         }
         return;
@@ -106,14 +177,27 @@ fn show_on_scene(
     if !scene.is_changed() {
         return;
     }
-    if let Some(old) = area.image.take() {
+    for old in [area.image.take(), area.probe_image.take()].into_iter().flatten() {
         images.remove(&old);
     }
     *area = match &scene.0.surroundings {
         Some(surroundings) => AreaSurroundings {
-            image: Some(images.add(surroundings.image.clone())),
+            image: surroundings.image.clone().map(|image| images.add(image)),
             strength: surroundings.strength,
             sphere: surroundings.sphere,
+            probe_image: surroundings
+                .probes
+                .as_ref()
+                .map(|probes| images.add(probes.image.clone())),
+            probes: surroundings
+                .probes
+                .as_ref()
+                .map_or(Vec::new(), |probes| probes.spheres.clone()),
+            lit_hits: surroundings.lit_hits,
+            occlusion: surroundings.occlusion,
+            water_fresnel: surroundings.water_fresnel,
+            probe_exposure: surroundings.probe_exposure,
+            sky: surroundings.sky,
         },
         None => AreaSurroundings::default(),
     };
@@ -142,6 +226,330 @@ pub fn read(
     }
     let (name, bytes) = resolver.mod_file(&relative)?;
     decode(&format!("mod/{name}/{relative}"), bytes, look)
+}
+
+/// The area's surroundings from its one picture `file` and its probe file
+/// `probes` (`env/<module>.toml`), which the area's remaster data found,
+/// tuned by the look file `look`. None when neither gives a picture.
+/// The sky the look file `look` gives (`sky_light` and `sky_horizon`):
+/// its light in xyz and its horizon gain in w, or zero without one.
+fn sky_of(look: Option<&toml_edit::Table>) -> Vec4 {
+    let Some(table) = look else {
+        return Vec4::ZERO;
+    };
+    let Some(light) = crate::look_file::vec3(table, "sky_light") else {
+        return Vec4::ZERO;
+    };
+    let horizon = table
+        .get("sky_horizon")
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+        .unwrap_or(1.0) as f32;
+    Vec3::from_array(light).max(Vec3::ZERO).extend(horizon.clamp(0.05, 16.0))
+}
+
+pub fn read_area(
+    file: Option<&crate::level_data::ModFileRef>,
+    probes: Option<&crate::level_data::ModFileRef>,
+    module: &str,
+    look: Option<&toml_edit::Table>,
+) -> Option<Surroundings> {
+    let one = file.and_then(|file| read_file(file, look));
+    let (probes, keys) = probes
+        .and_then(|file| read_probes(file, module))
+        .unwrap_or((None, FileKeys::default()));
+    match (one, probes) {
+        (None, None) if keys.lit_hits <= 0.0 => None,
+        (Some(one), probes) => Some(Surroundings {
+            probes,
+            lit_hits: keys.lit_hits,
+            occlusion: keys.occlusion,
+            water_fresnel: keys.water_fresnel,
+            probe_exposure: keys.exposure,
+            sky: sky_of(look),
+            ..one
+        }),
+        (None, probes) => Some(Surroundings {
+            image: None,
+            strength: strength_of(look),
+            sphere: Vec4::ZERO,
+            probes,
+            lit_hits: keys.lit_hits,
+            occlusion: keys.occlusion,
+            water_fresnel: keys.water_fresnel,
+            probe_exposure: keys.exposure,
+            sky: sky_of(look),
+        }),
+    }
+}
+
+/// One probe of a probe file.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbeEntry {
+    /// The picture's name: `env/<module>/<picture>.png` in the probe file's
+    /// mod.
+    picture: String,
+    /// Where the picture was shot, in the game's coordinates.
+    at: [f32; 3],
+    /// The distance from `at`, in metres, up to which the probe has its
+    /// whole weight.
+    reach: f32,
+    /// The distance beyond `reach` over which its weight falls to nothing.
+    #[serde(default = "default_fade")]
+    fade: f32,
+    /// The radius of the sphere around `at` that its rays are read on, so
+    /// nearby walls land where they stand. 0 reads it as infinitely far.
+    #[serde(default)]
+    radius: f32,
+    /// How much of the picture a missed reflection takes.
+    #[serde(default = "default_strength")]
+    strength: f32,
+}
+
+fn default_fade() -> f32 {
+    4.0
+}
+
+fn default_strength() -> f32 {
+    1.0
+}
+
+/// A probe file (`env/<module>.toml`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbeFile {
+    /// The blur of the pictures' sharp copies, in percent of a view's side
+    /// (1.5 when unset), as `env_blur` sets it for the one picture.
+    #[serde(default)]
+    blur: Option<f32>,
+    /// How bright a ray-traced reflection's hit on a room's triangle shows
+    /// its colour and its lightmap's light (`Surroundings::lit_hits`). Left
+    /// out, the hits keep the light probes' guess.
+    #[serde(default)]
+    lit_hits: f32,
+    /// How strongly the sky a surface's bake says it cannot see is kept
+    /// out of what it mirrors (`Surroundings::occlusion`). Left out, not
+    /// at all.
+    #[serde(default)]
+    occlusion: f32,
+    /// How much the reflections are water's (`Surroundings::water_fresnel`).
+    /// Left out, not at all.
+    #[serde(default)]
+    water_fresnel: f32,
+    /// How many times their light the pictures hold
+    /// (`Surroundings::probe_exposure`). Left out, 1.
+    #[serde(default)]
+    exposure: Option<f32>,
+    /// How many times brighter than the mean of the texels around it a
+    /// texel of a probe may be. A brighter one is brought down to that, so
+    /// a small highlight that the camera made where it stood does not
+    /// shine in every reflection, while a large bright area such as an
+    /// opening keeps its level. Left out, nothing is brought down.
+    #[serde(default)]
+    glare_clamp: f32,
+    #[serde(default)]
+    probe: Vec<ProbeEntry>,
+}
+
+/// The keys of a probe file that are not probes.
+#[derive(Default)]
+struct FileKeys {
+    lit_hits: f32,
+    occlusion: f32,
+    water_fresnel: f32,
+    exposure: f32,
+}
+
+/// The probes of the probe file `file`, with their pictures from the same
+/// mod, and its other keys. A probe whose picture does not read is reported
+/// and left out. All the pictures are made the same size, the smallest of
+/// them.
+fn read_probes(
+    file: &crate::level_data::ModFileRef,
+    module: &str,
+) -> Option<(Option<Probes>, FileKeys)> {
+    let place = file.label();
+    let text = file
+        .read()
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string()));
+    let parsed = text.and_then(|text| toml::from_str::<ProbeFile>(&text).map_err(|e| e.to_string()));
+    let parsed = match parsed {
+        Ok(parsed) => parsed,
+        Err(why) => {
+            warn!("surroundings {place}: {why}");
+            return None;
+        }
+    };
+    let module = module.trim().to_ascii_lowercase();
+    let mut pictures = Vec::new();
+    for entry in parsed.probe.iter().take(MOST_PROBES) {
+        let picture = crate::level_data::ModFileRef {
+            source: file.source.clone(),
+            path: format!("env/{module}/{}.png", entry.picture.to_ascii_lowercase()),
+        };
+        let decoded = picture
+            .read()
+            .and_then(|bytes| image::load_from_memory(&bytes).map_err(|error| error.to_string()));
+        match decoded {
+            Ok(decoded) => {
+                let decoded = decoded.to_rgba8();
+                let (width, height) = decoded.dimensions();
+                if width == 0 || width.checked_mul(6) != Some(height) {
+                    warn!(
+                        "surroundings {}: {width}x{height} is not six square views stacked",
+                        picture.label()
+                    );
+                    continue;
+                }
+                pictures.push((entry, decoded));
+            }
+            Err(why) => warn!("surroundings {}: {why}", picture.label()),
+        }
+    }
+    if parsed.probe.len() > MOST_PROBES {
+        warn!(
+            "surroundings {place}: {} probes, only the first {MOST_PROBES} are read",
+            parsed.probe.len()
+        );
+    }
+    let keys = FileKeys {
+        lit_hits: parsed.lit_hits.max(0.0),
+        occlusion: parsed.occlusion.clamp(0.0, 1.0),
+        water_fresnel: parsed.water_fresnel.clamp(0.0, 1.0),
+        exposure: parsed.exposure.unwrap_or(1.0).clamp(0.0, 16.0),
+    };
+    if keys.lit_hits > 0.0 {
+        info!(
+            "surroundings {place}: traced reflections show the hits' colour and baked light at {}",
+            keys.lit_hits
+        );
+    }
+    if pictures.is_empty() {
+        return Some((None, keys));
+    }
+    let blur = parsed.blur.unwrap_or(SHARP_BLUR).max(0.0);
+    let smallest = pictures
+        .iter()
+        .map(|(_, picture)| picture.width())
+        .min()
+        .unwrap_or(1);
+    let side = side_for(smallest, blur);
+    let mut data = Vec::new();
+    let mut spheres = Vec::new();
+    for (entry, picture) in &mut pictures {
+        let width = picture.width();
+        if parsed.glare_clamp > 0.0 {
+            clamp_glare(picture, width, parsed.glare_clamp);
+        }
+        let layer = blurred(
+            picture,
+            width,
+            side,
+            blur * side as f32 / 100.0,
+            BROAD_BLUR * side as f32 / 100.0,
+        );
+        data.extend_from_slice(layer.as_raw());
+        let centre = crate::scene::game_to_bevy() * Vec3::from_array(entry.at);
+        spheres.push([
+            centre.extend(entry.radius.max(0.0)),
+            Vec4::new(
+                entry.reach.max(0.0),
+                entry.fade.max(0.01),
+                entry.strength.max(0.0),
+                0.0,
+            ),
+        ]);
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: side * 2,
+            height: side * 6,
+            depth_or_array_layers: pictures.len() as u32,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_view_descriptor = Some(bevy::render::render_resource::TextureViewDescriptor {
+        dimension: Some(bevy::render::render_resource::TextureViewDimension::D2Array),
+        ..default()
+    });
+    info!(
+        "surroundings {place}: {} probes, missed reflections take the nearest",
+        pictures.len()
+    );
+    Some((Some(Probes { image, spheres }), keys))
+}
+
+/// Brings down every texel of each view of `picture` (views `side` texels
+/// across, stacked) that is more than `ratio` times as bright as the mean
+/// of the texels around it, in linear light, to that brightness. The
+/// window is an eighth of a view's side each way, wide enough that a
+/// small highlight barely raises its own mean.
+fn clamp_glare(picture: &mut image::RgbaImage, side: u32, ratio: f32) {
+    let to_linear = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let to_srgb = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0 + 0.5) as u8
+    };
+    let side = side as usize;
+    let reach = (side / 8).max(2);
+    for face in 0..6usize {
+        let top = face * side;
+        let luma: Vec<f32> = (0..side * side)
+            .map(|i| {
+                let p = picture.get_pixel((i % side) as u32, (top + i / side) as u32).0;
+                0.2126 * to_linear(p[0]) + 0.7152 * to_linear(p[1]) + 0.0722 * to_linear(p[2])
+            })
+            .collect();
+        // A summed-area table gives each texel's window mean at once.
+        let mut sums = vec![0.0f64; (side + 1) * (side + 1)];
+        for y in 0..side {
+            let mut row = 0.0f64;
+            for x in 0..side {
+                row += f64::from(luma[y * side + x]);
+                sums[(y + 1) * (side + 1) + x + 1] = sums[y * (side + 1) + x + 1] + row;
+            }
+        }
+        for y in 0..side {
+            for x in 0..side {
+                let (x0, x1) = (x.saturating_sub(reach), (x + reach + 1).min(side));
+                let (y0, y1) = (y.saturating_sub(reach), (y + reach + 1).min(side));
+                let total = sums[y1 * (side + 1) + x1] - sums[y0 * (side + 1) + x1]
+                    - sums[y1 * (side + 1) + x0]
+                    + sums[y0 * (side + 1) + x0];
+                let mean = (total / ((x1 - x0) * (y1 - y0)) as f64) as f32;
+                let most = mean * ratio;
+                let here = luma[y * side + x];
+                if here > most && here > 1e-4 {
+                    let scale = most / here;
+                    let pixel = picture.get_pixel_mut(x as u32, (top + y) as u32);
+                    for c in 0..3 {
+                        pixel.0[c] = to_srgb(to_linear(pixel.0[c]) * scale);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The side of a view on the GPU for a picture whose views are `width`
+/// across, blurred by `blur` percent. Blurred views have nothing finer than
+/// a 128-texel view can hold, so they are made smaller before the blur,
+/// which is then 16 times cheaper to sample and 60 times quicker to make.
+fn side_for(width: u32, blur: f32) -> u32 {
+    if blur >= 1.0 {
+        width.min(128)
+    } else if blur >= 0.5 {
+        width.min(256)
+    } else {
+        width.min(MOST_SIDE)
+    }
 }
 
 /// The surroundings in the picture `file`, which the area's remaster data
@@ -191,16 +599,7 @@ fn decode(
         return None;
     }
     let blur = number("env_blur").unwrap_or(SHARP_BLUR).max(0.0);
-    // Blurred views have nothing finer than a 128-texel view can hold, so
-    // they are made smaller before the blur, which is then 16 times cheaper
-    // to sample and 60 times quicker to make.
-    let side = if blur >= 1.0 {
-        width.min(128)
-    } else if blur >= 0.5 {
-        width.min(256)
-    } else {
-        width.min(MOST_SIDE)
-    };
+    let side = side_for(width, blur);
     let picture = blurred(
         &picture,
         width,
@@ -227,9 +626,15 @@ fn decode(
     };
     info!("surroundings {place}: missed reflections take them at strength {strength}");
     Some(Surroundings {
-        image,
+        image: Some(image),
         strength,
         sphere,
+        probes: None,
+        lit_hits: 0.0,
+        occlusion: 0.0,
+        water_fresnel: 0.0,
+        probe_exposure: 1.0,
+        sky: sky_of(look),
     })
 }
 
