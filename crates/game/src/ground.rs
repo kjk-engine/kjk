@@ -56,7 +56,9 @@
 //! casts its own shadows away from the main light, as dark as `shadow`
 //! (0.8). Its hollows are darker by `cavity` (0.4) and wet and glossy by
 //! `wet_hollows` (0.5). The colour and the roughness wander by `variation`
-//! (0.12) over tens of metres.
+//! (0.12) over tens of metres: over patches of `variation_m` (9) metres,
+//! with the roughness wandering by `variation_rough` (0.4 times
+//! `variation`).
 //!
 //! A cover layer's pieces, such as dead leaves, are drawn from pictures
 //! rendered at a few levels, each showing the pieces that fell first:
@@ -190,6 +192,13 @@ struct FileToml {
     hex_turn: f32,
     #[serde(default = "default_hex_contrast")]
     hex_contrast: f32,
+    #[serde(default = "default_variation_m")]
+    variation_m: f32,
+    variation_rough: Option<f32>,
+}
+
+fn default_variation_m() -> f32 {
+    9.0
 }
 
 fn default_hex_turn() -> f32 {
@@ -331,6 +340,11 @@ pub struct Ground {
     /// meet.
     pub hex_turn: f32,
     pub hex_contrast: f32,
+    /// The metres of the patches over which the colour and the roughness
+    /// wander, and how far the roughness wanders (by default 0.4 times
+    /// `variation`).
+    pub variation_m: f32,
+    pub variation_rough: f32,
 }
 
 /// The ground file of area `area` under the mod folder `root`.
@@ -416,6 +430,11 @@ impl Ground {
             wet_hollows: parsed.wet_hollows.clamp(0.0, 1.0),
             hex_turn: parsed.hex_turn.clamp(0.0, 1.0),
             hex_contrast: parsed.hex_contrast.clamp(1.0, 12.0),
+            variation_m: parsed.variation_m.clamp(1.0, 50.0),
+            variation_rough: parsed
+                .variation_rough
+                .unwrap_or(0.4 * parsed.variation.clamp(0.0, 0.5))
+                .clamp(0.0, 0.3),
         })
     }
 
@@ -1030,6 +1049,7 @@ impl AreaGround {
             }
         }
         params.hex_look = Vec4::new(self.ground.hex_turn, self.ground.hex_contrast, 0.0, 0.0);
+        params.wander = Vec4::new(self.ground.variation_m, self.ground.variation_rough, 0.0, 0.0);
         params
     }
 }
@@ -1091,6 +1111,10 @@ pub struct GroundParams {
     /// (`Ground::hex_turn`), y how sharply the higher picture wins where
     /// hexagons meet (`Ground::hex_contrast`).
     pub hex_look: Vec4,
+    /// x the metres of the patches over which the colour and the roughness
+    /// wander (`Ground::variation_m`), y how far the roughness wanders
+    /// (`Ground::variation_rough`).
+    pub wander: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).

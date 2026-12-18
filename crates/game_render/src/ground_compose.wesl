@@ -35,7 +35,8 @@
 // tiles are across. hex: each layer's hexagons, in repeats of its picture
 // (0 samples it plainly). hex_look: x how far each hexagon may turn, as a
 // share of a full turn, y how sharply the higher picture wins where
-// hexagons meet. wall_wet: x how wet the whole rock is, y how much more
+// hexagons meet. wander: x the metres of the colour's and the roughness's
+// wandering patches, y how far the roughness wanders. wall_wet: x how wet the whole rock is, y how much more
 // the streaks where rain runs down are, z how much moss grows on its ledges,
 // w which surface the moss is (its picture `tiles.z` repeats a metre).
 struct GroundParams {
@@ -54,6 +55,7 @@ struct GroundParams {
     wall_wet: vec4<f32>,
     hex: vec4<f32>,
     hex_look: vec4<f32>,
+    wander: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(52) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(53) var ground_sampler: sampler;

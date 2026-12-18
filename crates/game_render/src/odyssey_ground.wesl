@@ -158,16 +158,21 @@ fn ground_surface_at(
         // still.
         out.occlusion *= 1.0 - ground.look.y * (1.0 - top);
         let wet = ground.look.w * (1.0 - smoothstep(0.08, 0.4, top));
-        out.roughness = mix(out.roughness, 0.3, wet);
+        // Water in the hollows smooths a rough surface toward 0.3, and never
+        // roughens one that is glossier already.
+        out.roughness = mix(out.roughness, min(out.roughness, 0.3), wet);
         out.colour *= 1.0 - 0.25 * wet;
     }
     // Over tens of metres the colour and the roughness wander, so the
     // repeats do not line up far away.
-    let wander = ground_wander(flat_game) * 2.0 - 1.0;
-    let drift = ground_wander(flat_game * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
+    // Over tens of metres (`wander.x` of 9 m), or over the patches a ground
+    // file asks for, the colour and the roughness wander.
+    let scale = 9.0 / max(ground.wander.x, 0.5);
+    let wander = ground_wander(flat_game * scale) * 2.0 - 1.0;
+    let drift = ground_wander(flat_game * scale * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
     out.colour *= 1.0 + ground.look.z * wander;
     out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
-    out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
+    out.roughness = clamp(out.roughness + ground.wander.y * wander, 0.05, 1.0);
     return out;
 }
 // A smooth noise from 0 to 1 over the ground at `game`: two value noises,
