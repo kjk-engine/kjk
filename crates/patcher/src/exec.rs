@@ -11,7 +11,7 @@ use fmt_odyssey::tlk::Tlk;
 use fmt_odyssey::twoda::TwoDa;
 use fmt_odyssey::{ArchiveEntry, ResType};
 use script_ncs::Catalog;
-use script_ncs::compile::compile as compile_nss;
+use script_ncs::compile::{compile_items, defines_entry, items as script_items};
 use serde::{Deserialize, Serialize};
 use vfs::profile::ProfileMount;
 use vfs::resolver::{Rank, Resolver};
@@ -2655,16 +2655,26 @@ fn exec_compile_list(
             .and_then(|loc| loc.read().ok())
         };
 
-        let compiled = compile_nss(
+        let failed = |err: script_ncs::compile::Error| PatchError::ScriptCompile {
+            script: src_file.to_string(),
+            detail: err.to_string(),
+        };
+        let items = script_items(
             &out_resref,
             &code_page_bytes(&expanded_src),
             &include_reader,
-            catalog,
         )
-        .map_err(|err| PatchError::ScriptCompile {
-            script: src_file.to_string(),
-            detail: err.to_string(),
-        })?;
+        .map_err(failed)?;
+        // A script without main or StartingConditional is an include file.
+        // nwnnsscomp, the compiler that TSLPatcher runs, skips such a file
+        // without an error, and HoloPatcher does the same.
+        if !defines_entry(&out_resref, &items) {
+            state.log(format!(
+                "Skipped {src_file}: it has no main or StartingConditional, so it is an include file."
+            ));
+            continue;
+        }
+        let compiled = compile_items(&out_resref, &items, catalog, &[]).map_err(failed)?;
 
         state.write_target(base, &dest, &out_name_lower, compiled.write(), replace)?;
     }
