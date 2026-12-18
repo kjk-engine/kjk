@@ -320,7 +320,15 @@ impl FloorField {
             .sample(&self.grid.obstacle, p)
             .unwrap_or(f32::INFINITY);
         let near_obstacle = 1.0 - smooth(0.0, s.lip_reach, o);
-        let mut h = s.base + s.rise * smooth(s.rise_from, s.rise_to, t) + s.lip * near_obstacle;
+        // The edges rise with a blurred distance from the middle line (0.25
+        // m either way), so they do not fold where the line bends or ends.
+        let blurred = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
+            .iter()
+            .map(|d| self.track(p + *d * 0.25).min(s.reach))
+            .sum::<f32>()
+            * 0.125
+            + 0.5 * t;
+        let mut h = s.base + s.rise * smooth(s.rise_from, s.rise_to, blurred) + s.lip * near_obstacle;
         // The walkmesh's slope, as the change of its height per metre.
         let e = 0.05;
         let z_at = |q: Vec2| self.grid.sample(&self.grid.z, q);
@@ -353,8 +361,9 @@ impl FloorField {
         let basin_at = |q: Vec2| fbm2(q / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3);
         let blob = basin_at(p);
         let on_track = 1.0 - smooth(0.5, 1.4, t);
-        // The basins keep clear of the ruts, so their pools stay apart.
-        let clear = smooth(1.3 * w, 2.0 * w, (t - s.rut_apart).abs());
+        // The basins keep 20 to 30 cm clear of the ruts' middle lines, so
+        // their pools stay apart.
+        let clear = smooth(0.2, 0.3, (t - s.rut_apart).abs());
         let basin = smooth(self.basin_from, self.basin_full, blob) * on_track * clear;
         h -= s.basin_depth * basin;
         // On sloping ground a basin keeps its water behind a berm of mud

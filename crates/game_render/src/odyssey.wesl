@@ -955,7 +955,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // (`look_file::AreaLook::dry_floor_roughness`), and a
                     // puddle is smooth (0.045) but never as smooth as water.
                     let dry_rough = max(pbr.roughness * mix(1.0, 0.76, damp), weather.area.y);
-                    pbr.roughness = mix(dry_rough, 0.045, puddle_mask);
+                    // The bake's water runs down a slope and roughens with
+                    // it: 0.045 standing still under 1 in 20, 0.15 from
+                    // about 1 in 4.
+                    var water_rough = 0.045;
+                    if baked_water > 0.0 {
+                        let ny = clamp(geom_normal.y, 0.2, 1.0);
+                        water_rough = mix(0.045, 0.15, smoothstep(0.05, 0.25, sqrt(1.0 - ny * ny) / ny));
+                    }
+                    pbr.roughness = mix(dry_rough, water_rough, puddle_mask);
                     pbr.f0 = mix(pbr.f0, vec3<f32>(0.04), puddle_mask * 0.75);
                     pbr.shiny = select(pbr.shiny, puddle_mask * 0.78, deck_band > 0.1);
                 } else if weather.area.y > 0.0 {
