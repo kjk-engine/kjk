@@ -915,21 +915,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         // within 6 mm above it.
                         pd = vec2<f32>(smoothstep(0.0, 0.002, baked_water), smoothstep(-0.006, 0.0, baked_water));
                         puddle_mask = max(pd.x * deck_band, groove * mix(0.7, 1.0, pd.y) * exp_rain);
+                    } else if baked {
+                        // The wet margin within about 10 cm of the water.
+                        pd = vec2<f32>(0.0, (baked_water + 0.9) / 0.3 * deck_band);
+                        puddle_mask = groove * mix(0.7, 1.0, pd.y) * exp_rain;
+                    } else if baked_map {
+                        // The pools are the bake's; the rain still fills
+                        // the pits.
+                        puddle_mask = groove * 0.7 * exp_rain;
                     } else {
                         // The cavity and the bright raised ribs break the
                         // puddles' edges, so the water does not lie over them.
                         let surf_luma = dot(base.rgb, LUMA);
                         let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
                         pd = puddle_at(in.world_position.xz, relief, rain_map::puddles_now(rain_map_params, weather.area.x)) * deck_band * exp_rain;
-                        if baked_map {
-                            // The pools are the bake's: the rain map keeps
-                            // only its damp patches, and the wet margin
-                            // within about 10 cm of the bake's water.
-                            pd.x = 0.0;
-                            if baked {
-                                pd.y = max(pd.y, (baked_water + 0.9) / 0.3 * deck_band);
-                            }
-                        }
                         puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * exp_rain;
                     }
                     let damp = pd.y;
