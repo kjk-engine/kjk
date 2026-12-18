@@ -2479,6 +2479,14 @@ pub struct Fields {
     /// plants off small values leaves a worn track down the middle of a
     /// path.
     pub track: f32,
+    /// How far across the walkable ground it stands, from 0 on its middle
+    /// line to 1 at its edge, whatever the faces' surface (`track_field`).
+    /// The edge is a face that cannot be walked on (a rock, a wall's foot,
+    /// a grass bank, water) or the walkmesh's open edge, but not a seam
+    /// between two rooms' walkmeshes. 1 off the walkable ground. A narrow corridor and a
+    /// wide clearing both run from 0 to 1, so a rule on it keeps the same
+    /// share of any path's width.
+    pub across: f32,
     /// The tuft stands under drawn water (`water_faces`): no plant grows
     /// there, so none covers the water.
     pub submerged: bool,
@@ -2677,6 +2685,9 @@ pub struct FieldMap {
     walkmesh: FaceGrid,
     edges_of: SegmentGrid,
     bare_faces: SegmentGrid,
+    /// The walkable ground's edges and its triangles (`Fields::across`).
+    walk_edges: SegmentGrid,
+    walk_faces: SegmentGrid,
 }
 
 impl FieldMap {
@@ -2689,9 +2700,10 @@ impl FieldMap {
         gates: &[Gate],
     ) -> FieldMap {
         let key = |p: [f32; 3]| ((p[0] * 50.0).round() as i64, (p[1] * 50.0).round() as i64);
-        // Each edge by its two corners: how many faces share it, and its ends.
         type Corner = (i64, i64);
-        let mut edges: std::collections::HashMap<(Corner, Corner), (u32, Vec2, Vec2)> =
+        // Each edge by its two corners: how many faces share it, its ends and
+        // its middle's height.
+        let mut edges: std::collections::HashMap<(Corner, Corner), (u32, Vec2, Vec2, f32)> =
             Default::default();
         let mut water = PointGrid(Default::default());
         let mut obstacle = PointGrid(Default::default());
@@ -2702,16 +2714,28 @@ impl FieldMap {
         // of grass and obstacle faces (`track_field`).
         let mut edges_of = SegmentGrid::default();
         let mut bare_faces = SegmentGrid::default();
+        let mut walk_edges = SegmentGrid::default();
+        let mut walk_faces = SegmentGrid::default();
         let mut walkmesh = FaceGrid::default();
         for (material, corners) in faces {
             let ground = ground_of(surfaces, *material);
             if *material != DRAWN_WATER {
                 walkmesh.add(*corners);
+                let flat = corners.map(|c| Vec2::new(c[0], c[1]));
+                let walks = surfaces
+                    .and_then(|s| s.rows.get(*material as usize))
+                    .is_some_and(|row| row.walk);
+                if walks && ground != Ground::Water {
+                    walk_faces.add_triangle(flat);
+                } else {
+                    for i in 0..3 {
+                        walk_edges.add(flat[i], flat[(i + 1) % 3]);
+                    }
+                }
                 if surfaces
                     .and_then(|s| s.rows.get(*material as usize))
                     .is_some_and(|row| row.walk)
                 {
-                    let flat = corners.map(|c| Vec2::new(c[0], c[1]));
                     for i in 0..3 {
                         walkable.add_segment(flat[i], flat[(i + 1) % 3]);
                     }
@@ -2750,6 +2774,7 @@ impl FieldMap {
                     1,
                     flat[i],
                     flat[(i + 1) % 3],
+                    0.5 * (corners[i][2] + corners[(i + 1) % 3][2]),
                 ));
             }
         }
@@ -2763,10 +2788,21 @@ impl FieldMap {
             *labels.entry(label).or_default() += 1;
         }
         bevy::log::info!("grass fields: walkmesh faces by surface {labels:?}");
-        for (count, a, b) in edges.values() {
+        for (count, a, b, z) in edges.values() {
             if *count == 1 {
                 obstacle.add_segment(*a, *b);
                 edges_of.add(*a, *b);
+                // A seam where two rooms' walkmeshes meet without sharing
+                // corners has faces on both sides. It is not the ground's
+                // edge for `Fields::across`.
+                let middle = 0.5 * (*a + *b);
+                let side = (*b - *a).perp().normalize_or_zero() * 0.08;
+                let seam = [middle + side, middle - side]
+                    .iter()
+                    .all(|p| walkmesh.covers([p.x, p.y, *z]));
+                if !seam {
+                    walk_edges.add(*a, *b);
+                }
             }
         }
         let mut zones: Vec<Vec<Vec2>> = Vec::new();
@@ -2798,13 +2834,20 @@ impl FieldMap {
             walkmesh,
             edges_of,
             bare_faces,
+            walk_edges,
+            walk_faces,
         }
     }
 
     /// The distance from the middle line of the bare ground, on a grid of
     /// `TRACK_CELL_M` over the cells of `points` (`track_field`).
     pub fn track(&self, points: &[Vec2]) -> TrackField {
-        track_field(points, &self.edges_of, &self.bare_faces)
+        let mut field = track_field(points, &self.edges_of, &self.bare_faces);
+        field.1 = peak_field(points, &self.walk_edges, &self.walk_faces, true)
+            .into_iter()
+            .map(|(c, (peak, own))| (c, if own > 0.0 { (peak - own) / peak } else { 1.0 }))
+            .collect();
+        field
     }
 
     /// The measures at `at` (game space), on ground as upright as `up`,
@@ -2818,6 +2861,7 @@ impl FieldMap {
             up,
             walk: self.walkable.nearest(flat),
             track: track.at(flat),
+            across: track.across_at(flat),
             gate: if self.zones.iter().any(|z| inside(z, flat)) {
                 0.0
             } else {
@@ -2992,7 +3036,12 @@ const TRACK_REACH_M: f32 = 4.0;
 /// Each cell's distance from the middle line of the bare ground (the
 /// tufts' `Fields::track`), on a grid of `TRACK_CELL_M` over the cells
 /// that hold tufts and those within `TRACK_REACH_M` of them.
-pub struct TrackField(std::collections::HashMap<(i32, i32), f32>);
+/// Its second map is each cell's `Fields::across`, empty when the field was
+/// made by `track_field` alone.
+pub struct TrackField(
+    std::collections::HashMap<(i32, i32), f32>,
+    std::collections::HashMap<(i32, i32), f32>,
+);
 
 impl TrackField {
     fn cell(p: Vec2) -> (i32, i32) {
@@ -3004,6 +3053,11 @@ impl TrackField {
 
     pub fn at(&self, p: Vec2) -> f32 {
         self.0.get(&Self::cell(p)).copied().unwrap_or(FIELD_REACH_M)
+    }
+
+    /// `Fields::across` at `p`.
+    pub fn across_at(&self, p: Vec2) -> f32 {
+        self.1.get(&Self::cell(p)).copied().unwrap_or(1.0)
     }
 }
 
@@ -3017,6 +3071,25 @@ impl TrackField {
 /// distance to its middle line.
 #[doc(hidden)]
 pub fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> TrackField {
+    let field = peak_field(points, edges, bare, false)
+        .into_iter()
+        .map(|(c, (peak, own))| (c, if own > 0.0 { peak - own } else { FIELD_REACH_M }))
+        .collect();
+    TrackField(field, Default::default())
+}
+
+/// For each of `points`' cells, the highest edge distance within
+/// `TRACK_REACH_M` and the cell's own (`track_field`), the own 0 where the
+/// cell's middle is not on one of `bare`'s triangles. With `local`, a cell
+/// looks for the peak only as far as twice its own edge distance and 0.75 m
+/// more (1 to `TRACK_REACH_M`), so on a narrow passage beside a wider one it
+/// finds its own passage's middle line (`Fields::across`).
+fn peak_field(
+    points: &[Vec2],
+    edges: &SegmentGrid,
+    bare: &SegmentGrid,
+    local: bool,
+) -> std::collections::HashMap<(i32, i32), (f32, f32)> {
     let reach = (TRACK_REACH_M / TRACK_CELL_M).ceil() as i32;
     let mut wanted: std::collections::HashSet<(i32, i32)> = Default::default();
     for p in points {
@@ -3057,14 +3130,17 @@ pub fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> 
         let (x, y) = wanted[i];
         let own = edge.get(&(x, y)).copied().unwrap_or(0.0);
         if own <= 0.0 {
-            return ((x, y), FIELD_REACH_M);
+            return ((x, y), (0.0, 0.0));
         }
         let mut peak = own;
+        let most = if local {
+            (2.0 * own + 0.75).clamp(1.0, TRACK_REACH_M)
+        } else {
+            TRACK_REACH_M
+        };
         for dx in -reach..=reach {
             for dy in -reach..=reach {
-                if ((dx * dx + dy * dy) as f32) * TRACK_CELL_M * TRACK_CELL_M
-                    > TRACK_REACH_M * TRACK_REACH_M
-                {
+                if ((dx * dx + dy * dy) as f32) * TRACK_CELL_M * TRACK_CELL_M > most * most {
                     continue;
                 }
                 if let Some(e) = edge.get(&(x + dx, y + dy)) {
@@ -3072,11 +3148,11 @@ pub fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> 
                 }
             }
         }
-        ((x, y), peak - own)
+        ((x, y), (peak, own))
     })
     .into_iter()
     .collect();
-    TrackField(field)
+    field
 }
 
 /// Grass covers the ground every metre from `from` to `to` (one gap of a

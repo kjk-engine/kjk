@@ -68,6 +68,7 @@ fn place(path: f32, light: f32, i: usize) -> Place {
         measures,
         at: [(i % 100) as f32 * 0.37, (i / 100) as f32 * 0.41, 0.0],
         covered: 0.0,
+        green: 0.0,
         barred: false,
     }
 }
@@ -277,4 +278,34 @@ grow = [
     );
     assert!((f.covers(fern, 1.5) - 1.2).abs() < 1e-5);
     assert_eq!(f.covers(trampled, 1.0), 0.0);
+}
+
+/// A layer that reads the ground's green edge (`flora::Flora::green`) grows
+/// nothing on the bare mud and everywhere where the ground is fully green.
+#[test]
+fn a_rule_reads_the_green_edge() {
+    let text = FILE.replace(
+        r#"grow = [{ kind = "fern", when = "1 - smooth(0.2, 0.5, light)" }]"#,
+        r#"grow = [{ kind = "fern", when = "green" }]"#,
+    );
+    let f = Flora::parse(
+        Path::new("/r"),
+        PathBuf::from("/r/flora/x.toml"),
+        &text,
+        1.0,
+    )
+    .unwrap();
+    assert!(f.reads_green);
+    assert!(!flora(1.0).reads_green);
+    let grows = |green: f32| {
+        (0..500)
+            .filter(|&i| {
+                let mut p = place(12.0, 1.0, i);
+                p.green = green;
+                f.layers[1].choose(&p) != NONE
+            })
+            .count()
+    };
+    assert_eq!(grows(0.0), 0);
+    assert_eq!(grows(1.0), 500);
 }
