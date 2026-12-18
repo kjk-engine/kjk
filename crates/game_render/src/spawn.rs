@@ -1139,6 +1139,9 @@ pub(crate) struct Spawner<'t> {
     pub(crate) walls_except: Vec<String>,
     /// The textures of the falls' layers (`water_falls`), with each one's
     /// rank among its fall's layers. Empty in an area with no falls.
+    /// The area's bark (`kjk_game::surface_bark`), which takes over the
+    /// trunk meshes it names. None without one.
+    pub(crate) bark: Option<std::sync::Arc<kjk_game::surface_bark::AreaBark>>,
     pub(crate) falls: Vec<(String, usize, f32)>,
     /// Where each fall lands (Bevy space), and how far round it the water
     /// heaves (`refined_for_falls`).
@@ -1390,6 +1393,7 @@ impl<'t> Spawner<'t> {
             fall_feet: Vec::new(),
             fall_bodies: Vec::new(),
             water: None,
+            bark: None,
             wall_shapes: None,
             floor_shapes: None,
             stones: None,
@@ -1683,10 +1687,6 @@ impl<'t> Spawner<'t> {
             // corners'. Either way it carries how far each corner is from
             // the floor, for the blend of its foot into the soil.
             let flat_lit = room_flat_light.get(part_index).is_some_and(Option::is_some);
-            let walls = is_room
-                .then_some(self.wall_shapes.as_deref())
-                .flatten()
-                .filter(|shapes| shapes.shapes(part, node_name(placed, part)));
             let to_game = || {
                 placement(placed)
                     * rest_xforms
@@ -1694,9 +1694,25 @@ impl<'t> Spawner<'t> {
                         .copied()
                         .unwrap_or(Mat4::IDENTITY)
             };
-            let shaped = walls
+            // A tree of the area's bark has its normals smoothed and its
+            // triangles cut and rounded, and its corners carry the bark's
+            // scale and their height over the tree's foot
+            // (`surface_bark::shaped`), unless it carries a light per corner.
+            // The rock leaves it alone.
+            let barked = self
+                .bark_takes(placed, part, is_room)
                 .filter(|_| light.is_none() && !flat_lit)
-                .and_then(|shapes| shapes.shaped(part, to_game()));
+                .and_then(|bark| kjk_game::surface_bark::shaped(bark, part, to_game()));
+            let walls = is_room
+                .then_some(self.wall_shapes.as_deref())
+                .flatten()
+                .filter(|_| barked.is_none())
+                .filter(|shapes| shapes.shapes(part, node_name(placed, part)));
+            let shaped = barked.or_else(|| {
+                walls
+                    .filter(|_| light.is_none() && !flat_lit)
+                    .and_then(|shapes| shapes.shaped(part, to_game()))
+            });
             let contact = match &shaped {
                 Some((_, tangents)) => Some(tangents.clone()),
                 None => walls.and_then(|shapes| shapes.kept(part, to_game())),
@@ -1882,6 +1898,19 @@ impl<'t> Spawner<'t> {
         first
     }
 
+    /// The area's bark, when `part` of `placed` is a room's trunk it takes.
+    fn bark_takes(
+        &self,
+        placed: &Placed,
+        part: &asset_odyssey::model::MeshIr,
+        is_room: bool,
+    ) -> Option<&kjk_game::surface_bark::AreaBark> {
+        let bark = self.bark.as_deref().filter(|_| is_room)?;
+        bark.bark
+            .takes(part.texture.as_deref(), node_name(placed, part))
+            .then_some(bark)
+    }
+
     /// One mesh of a model, hung from its node. Gives each spawned mesh's
     /// entity, mesh asset id, material handle and whether it has a skin (usually
     /// one mesh, or two when a mixed head+body skinned mesh is split for
@@ -1896,6 +1925,18 @@ impl<'t> Spawner<'t> {
         merge: Option<StaticMerge>,
     ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
         let fall_rank = self.fall_rank(part);
+        // A trunk of the bark, and a face of the rock, take materials of
+        // their own, though they share a texture and a lightmap with the
+        // faces around them.
+        let barked = contact.is_some() && self.bark_takes(placed, part, is_room).is_some();
+        let walled = is_room
+            && !barked
+            && kjk_game::surface_walls::takes(
+                &self.walls,
+                &self.walls_except,
+                part.texture.as_deref(),
+                node_name(placed, part),
+            );
         let tally = &mut self.tally;
         let textures = &self.textures;
         let usage = mesh_usage(placed, part, self.bakes);
@@ -2184,6 +2225,8 @@ impl<'t> Spawner<'t> {
         // A mesh with baked light draws with a material of its own, which
         // reads the light from its vertex colours.
         let mut bits = lighting.bits();
+        bits[10] |= u32::from(barked) << 8;
+        bits[10] |= u32::from(walled) << 9;
         bits[10] |= u32::from(light.is_some()) << 4;
         // A prop's glow that stands in for the room's light
         // (`Placed::room_glow`) takes a material of its own too.
@@ -2352,15 +2395,8 @@ impl<'t> Spawner<'t> {
                     ))
                     .pbr_rm(rm_handle)
                     .ground(is_room && texture.is_some_and(|t| self.ground.iter().any(|g| g == t)))
-                    .wall(
-                        is_room
-                            && kjk_game::surface_walls::takes(
-                                &self.walls,
-                                &self.walls_except,
-                                texture,
-                                node_name(placed, part),
-                            ),
-                    )
+                    .wall(walled)
+                    .bark(barked)
                     .own_surface(
                         self.stones.is_some()
                             && texture.is_some_and(kjk_game::ground_stones::GroundStones::is_piece),
@@ -3281,6 +3317,7 @@ pub(crate) fn spawn_scene(
         // A scene spawned again from the same shapes counts its own misses.
         if let Some(shapes) = &walls.shapes {
             shapes.forget_missed();
+        spawner.bark = walls.bark.clone();
         }
     }
     spawner.default_envmap = loaded.default_envmap.as_deref();

@@ -579,6 +579,7 @@ impl Plugin for OdysseyMaterialPlugin {
         app.add_plugins(kjk_game::ground::GroundPlugin);
         app.add_plugins(crate::ground_canvas::GroundCanvasPlugin);
         app.add_plugins(kjk_game::surface_walls::SurfaceWallsPlugin);
+        app.add_plugins(kjk_game::surface_bark::SurfaceBarkPlugin);
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
             .add_systems(Last, upload_animated)
@@ -781,6 +782,10 @@ pub struct OdysseyMaterial {
     /// (`ground_stones`), whose own texture and maps take the rock's place
     /// (`OWN_SURFACE`).
     pub own_surface: bool,
+    /// With `wall`: a tree trunk of the area's bark (`surface_bark`), drawn
+    /// by the rock wall's path with the bark's params and pictures in the
+    /// trunk's own frame (`BARK`).
+    pub bark: bool,
     /// A layer of a fall's sheet (`water_falls`), drawn under Enhanced
     /// lighting by `odyssey_water_fall.wesl`: 0 for none, else its rank
     /// among its fall's layers plus 1 (`FALL_SHEET`, `FALL_LAYER`).
@@ -1538,10 +1543,21 @@ impl OdysseyMaterial {
     /// The rock wall's bindings, where the material's key draws the rock
     /// wall (`OdysseyKey::rock_wall`), as `ground_bound`.
     fn wall_bound(&self) -> Option<WallBound> {
-        OdysseyKey::from(self).rock_wall.then_some(WallBound {
-            params: kjk_game::surface_walls::WALL_PARAMS,
-            surfaces: kjk_game::surface_walls::WALL_SURFACES,
-            surfaces_pbr: kjk_game::surface_walls::WALL_SURFACES_PBR,
+        let key = OdysseyKey::from(self);
+        key.rock_wall.then(|| {
+            if key.bark {
+                WallBound {
+                    params: kjk_game::surface_bark::BARK_PARAMS,
+                    surfaces: kjk_game::surface_bark::BARK_SURFACES,
+                    surfaces_pbr: kjk_game::surface_bark::BARK_SURFACES_PBR,
+                }
+            } else {
+                WallBound {
+                    params: kjk_game::surface_walls::WALL_PARAMS,
+                    surfaces: kjk_game::surface_walls::WALL_SURFACES,
+                    surfaces_pbr: kjk_game::surface_walls::WALL_SURFACES_PBR,
+                }
+            }
         })
     }
 
@@ -2013,6 +2029,16 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Draws it as a tree trunk of the area's bark (`surface_bark`): a rock
+    /// wall face whose rock is the bark, in the trunk's frame, or as before.
+    pub fn bark(mut self, bark: bool) -> OdysseyMaterial {
+        self.bark = bark;
+        if bark {
+            self = self.wall(true);
+        }
+        self
+    }
+
     /// Draws it as a ground piece (`ground_stones`): a rock wall face whose
     /// own texture and maps are its rock, or as before.
     pub fn own_surface(mut self, own: bool) -> OdysseyMaterial {
@@ -2163,6 +2189,7 @@ impl OdysseyMaterial {
             ground: false,
             wall: false,
             own_surface: false,
+            bark: false,
             fall: 0,
             fall_feet: false,
             water_wet: false,
@@ -2274,6 +2301,7 @@ impl OdysseyMaterial {
         self.ground = false;
         self.wall = false;
         self.own_surface = false;
+        self.bark = false;
         self.fall = 0;
         self.fall_feet = false;
         self.water_wet = false;
@@ -2384,6 +2412,7 @@ impl OdysseyMaterial {
         self.ground = false;
         self.wall = false;
         self.own_surface = false;
+        self.bark = false;
         self.fall = 0;
         self.fall_feet = false;
         self.water_wet = false;
@@ -3858,6 +3887,9 @@ pub struct OdysseyKey {
     /// Its rock is its own texture (`OdysseyMaterial::own_surface`,
     /// `OWN_SURFACE`).
     own_surface: bool,
+    /// Its rock is the area's bark, read in the trunk's frame
+    /// (`OdysseyMaterial::bark`, `BARK`).
+    bark: bool,
     /// Rain wets it or fills puddles on it, under Enhanced lighting
     /// (`WET_SURFACE`).
     wet: bool,
@@ -3982,7 +4014,12 @@ impl OdysseyKey {
             weather: material.weather.is_some(),
             ground: enhanced && !particles && material.ground,
             rock_wall: enhanced && !particles && material.ground && material.wall,
-            own_surface: enhanced && !particles && material.ground && material.wall && material.own_surface,
+            own_surface: enhanced
+                && !particles
+                && material.ground
+                && material.wall
+                && material.own_surface,
+            bark: enhanced && !particles && material.ground && material.wall && material.bark,
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
             fall: material.fall,
             fall_feet: material.fall_feet,
@@ -4555,6 +4592,9 @@ impl Material for OdysseyMaterial {
             }
             if key.own_surface {
                 fragment.shader_defs.push("OWN_SURFACE".into());
+            }
+            if key.bark {
+                fragment.shader_defs.push("BARK".into());
             }
             if key.fall != 0 {
                 fragment.shader_defs.push("FALL_SHEET".into());

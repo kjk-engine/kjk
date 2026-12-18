@@ -48,6 +48,10 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
+@if(GROUND_LAYERS && ROCK_WALL && BARK) import kjk::odyssey_rock_wall::{
+    bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp, bark_sky_sheen,
+    bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
+};
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
 import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr};
@@ -568,8 +572,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // ground shader as the floor.
 @if(ROCK_WALL) {
         var contact = 1.0;
-@if(VERTEX_TANGENTS) {
+@if(VERTEX_TANGENTS && !BARK) {
         contact = in.world_tangent.w;
+}
+@if(VERTEX_TANGENTS && BARK) {
+        // A tree's tangent carries its bark's scale and its height over the
+        // tree's foot (`surface_bark`).
+        contact = bark_frame(in.world_tangent, uv, length(view.world_position - in.world_position.xyz));
 }
 @if(OWN_SURFACE) {
         // A stone, slab or root of the ground's pieces (`ground_stones`):
@@ -595,7 +604,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
 @if(HAS_PAINT_COAT || WET_SURFACE) {
+@if(BARK) {
+        rock_film_sky_glint = 0.45;
+} @else {
         rock_film_sky_glint = rock_film_glint_at(length(view.world_position - in.world_position.xyz));
+}
         rock_film_glint = ROCK_FILM_LAMP_GLINT * rock_film_sky_glint;
 }
 } @else {
@@ -1073,18 +1086,52 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     stand = ground_stamp_out;
 }
                     base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), ws.colour, dry), base.a);
+@if(BARK) {
+                    // Water coats a tree's bark without levelling its
+                    // furrows, and gathers on its plates and in its streaks
+                    // (`bark_wet_roughness`). Counter wet chroma inflation so
+                    // weathered oak bark stays cool grey-brown / dark umber
+                    // instead of turning brassy ochre when soaked.
+                    bark_wet = wet;
+                    bark_sky_exp = select(1.0, clamp(exp_rain, 0.0, 1.0), exp_rain >= 0.0);
+                    let wet_lin = decode_22(base.rgb);
+                    let wet_luma = dot(wet_lin, LUMA);
+                    let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.72, wet))
+                        * mix(vec3<f32>(1.0), vec3<f32>(0.95, 0.95, 1.00), wet);
+                    base = vec4<f32>(encode_22(max(wet_calm, vec3<f32>(0.0))), base.a);
+                    pbr.roughness = bark_wet_roughness(ws.roughness, wet, shade_normal, normal_px);
+                    shade_normal = normalize(mix(ws.normal, shade_normal, 0.90));
+} @else {
                     pbr.roughness = mix(ws.roughness, pbr.roughness, puddle_mask);
                     shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
+}
+@if(BARK) {
+                    // Drive bark's wet clearcoat strictly from bark height,
+                    // convex crests, basal wicking, and stemflow (bypassing
+                    // uncoupled wall drip beads that caused pinpoint glitter).
+                    let film = bark_wet_film(wet) * dry;
+                    let bark_film_r = clamp(pbr.roughness * 0.72, 0.18, 0.46);
+} @else {
                     let film = ws.film * dry * (1.0 - 0.6 * stand);
+}
+@if(BARK) {
+                    wet_film = vec3<f32>(film, bark_film_r, coat.x);
+} @else {
                     wet_film = vec3<f32>(film, ws.film_rough, coat.x);
+}
                     wet_sheen_share = ws.film_whole * dry * (1.0 - 0.6 * stand);
                     // Paint already has its clear coat: the water on it
                     // keeps that coat rather than adding a second mirror.
                     if film > coat.x {
                         let painted = coat.x > 0.0;
+@if(BARK) {
+                        let fr = bark_film_r;
+} @else {
+                        let fr = ws.film_rough;
+}
                         coat = vec3<f32>(
                             film,
-                            select(ws.film_rough, min(coat.y, ws.film_rough), painted),
+                            select(fr, min(coat.y, fr), painted),
                             select(weather.wet.z, max(coat.z, weather.wet.z), painted),
                         );
                     }
@@ -1134,8 +1181,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             dom_dir = normalize(dir_lm_texel.rgb * 2.0 - vec3<f32>(1.0));
             let ndotl_geom = max(dot(geom_normal, dom_dir), 0.15);
             let ndotl_shade = max(dot(shade_normal, dom_dir), 0.0);
+@if(BARK) {
+            dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.25, 1.65), clamp(dir_str * 1.15, 0.25, 0.92));
+} @else {
             dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.35, 1.85), dir_str * 0.85);
+}
         }
+@if(BARK) {
+        // Overhead overcast sky vs dark forest floor hemisphere sculpting on
+        // bark plate bevels, balanced around the trunk cylinder normal.
+        let sky_delta = clamp(shade_normal.y - geom_normal.y, -0.85, 0.85);
+        dir_mod *= clamp(1.0 + 0.55 * sky_delta, 0.48, 1.48);
+}
     }
 }
 } @else {
@@ -1911,10 +1968,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if baked_room && pbr_on && has_normal {
             let sun_vis = lightmap_texel.a * unshadowed * fitted_kept;
             if sun_vis > 0.01 && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
+@if(BARK) {
+                pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(bark_wet_normal, view_dir, probe_list.sun_way.xyz, max(pbr.roughness, 0.22), pbr.f0) * sun_vis;
+} @else {
                 pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
+}
             }
             if sun_vis > 0.01 && probe_list.sun2_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
+@if(BARK) {
+                pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(bark_wet_normal, view_dir, probe_list.sun2_way.xyz, max(pbr.roughness, 0.22), pbr.f0) * sun_vis;
+} @else {
                 pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
+}
             }
             if !is_room_emissive && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.01 {
                 var dir_share = dir_str * 0.35;
@@ -1922,14 +1987,24 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 // An even sky over the surface gives a strength of 2/3: only
                 // the light beyond it comes from one way and makes a
                 // highlight. The rest is left to the reflections.
+@if(BARK) {
+                dir_share = dir_str * 0.42;
+} @else {
                 let aimed = clamp((dir_str - 2.0 / 3.0) * 3.0, 0.0, 1.0);
                 dir_share = mix(dir_share, aimed * 0.35, weather.light.x);
+}
 }
                 let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_share * unshadowed * fitted_kept);
 @if(ROCK_WALL && (HAS_PAINT_COAT || WET_SURFACE)) {
                 rock_film_glint = rock_film_sky_glint;
 }
+@if(BARK) {
+                let dir_luma = dot(dir_baked, LUMA);
+                let bark_dir_spec = mix(dir_baked, vec3<f32>(dir_luma) * vec3<f32>(0.90, 0.95, 1.04), 0.85);
+                pbr_spec = pbr_spec + ggx_spec(bark_wet_normal, view_dir, dom_dir, max(pbr.roughness, 0.22), pbr.f0) * bark_dir_spec;
+} @else {
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
+}
 @if(ROCK_WALL && (HAS_PAINT_COAT || WET_SURFACE)) {
                 rock_film_glint = ROCK_FILM_LAMP_GLINT * rock_film_sky_glint;
 }
@@ -2244,6 +2319,22 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if wall_foot_share > 0.001 {
             contact_vis = contact_vis * mix(1.0, ground_shadow(normalize(ground_light)), wall_foot_share);
         }
+@if(BARK) {
+        // A trunk's plates cast soft shadows into its furrows from both the
+        // baked lightmap's dominant direction (and the sun where sunlit) and
+        // the overcast sky hemisphere.
+        let bark_sun_vis = select(
+            0.0,
+            select(1.0, smoothstep(0.02, 0.28, lightmap_texel.a), (params.flags & HAS_LIGHTMAP) != 0u),
+            probe_list.sun_way.w > 0.5,
+        );
+        let bark_dom = select(vec3<f32>(0.25, 0.94, 0.22), dom_dir, dir_str > 0.05);
+        contact_vis = contact_vis * mix(
+            bark_shadow(normalize(bark_dom), dir_str, normalize(probe_list.sun_way.xyz), bark_sun_vis),
+            1.0,
+            wall_foot_share,
+        );
+}
 } @else {
         contact_vis = contact_vis * ground_shadow(normalize(ground_light));
 }
@@ -2323,8 +2414,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         if surface_vis < 0.999 {
             let keep_glow = min(self_lit, colour);
+@if(BARK) {
+            // Colored multi-bounce self-shadowing: deep furrow shadows keep
+            // subtle dark espresso-umber bounce instead of turning dead black.
+            let cs_rgb = pow(vec3<f32>(max(surface_vis, 1e-4)), vec3<f32>(0.42, 0.455, 0.50));
+            colour = keep_glow + (colour - keep_glow) * mix(vec3<f32>(1.0), cs_rgb, 0.94);
+} @else {
             let cs_gamma = pow(max(surface_vis, 1e-4), 1.0 / 2.2);
             colour = keep_glow + (colour - keep_glow) * mix(1.0, cs_gamma, 0.78);
+}
         }
         let combat_diffuse = select(1.0, (1.0 - pbr.metalness * 0.35) * pbr.cavity, pbr_on);
         if linear_output {
@@ -2541,6 +2639,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     extra = extra + fight_spec;
                 }
             }
+@if(GROUND_LAYERS && ROCK_WALL && BARK) {
+            // A tree's wet bark mirrors the sky, though KOTOR gave it no
+            // env map.
+            if pbr_on && ground_on {
+                let bark_light = decode_22(min(lighting, vec3<f32>(1.0)));
+                let bark_fog = decode_22(params.fog_color.rgb);
+                extra = extra + bark_sky_sheen(shade_normal, geom_normal, view_dir, pbr.roughness, bark_light, bark_fog)
+                    + decode_22(base.rgb) * bark_moss_sheen(shade_normal, view_dir, bark_light) * 4.0;
+            }
+}
             if linear_output {
                 colour = decode_22(colour) * diffuse_scale + extra;
             } else if max3(extra) > 0.0 || diffuse_scale < 0.999 {
@@ -2942,13 +3050,22 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if paint_coat <= 0.4 && wet_film.x > 0.0 && puddle_deck <= 0.1 {
                 // A rough surface reflects only through its film, however
                 // metal its `_rm` map says it is.
-                let film_refl = wet_film.x * WET_SSR;
+                var film_refl = wet_film.x * WET_SSR;
+@if(GROUND_LAYERS && ROCK_WALL && BARK) {
+                if ground_on {
+                    film_refl = max(film_refl, bark_ssr_strength());
+                }
+}
                 if ssr_rough >= 0.34 {
                     ssr_refl = film_refl;
                 } else {
                     ssr_refl = max(ssr_refl, film_refl);
                 }
+@if(GROUND_LAYERS && ROCK_WALL && BARK) {
+                ssr_rough = min(ssr_rough, wet_film.y);
+} @else {
                 ssr_rough = min(ssr_rough, wet_film.y + 0.06);
+}
             }
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 var r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));

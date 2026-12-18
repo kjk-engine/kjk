@@ -5069,6 +5069,17 @@ pub fn module_scene_with(
                 area_data.wall_bake_file(),
             )
             .map(Arc::new);
+            if let Some(bark) = own.bark.as_mut().and_then(Arc::get_mut) {
+                bark.shapes = crate::bark_bake::BarkShapes::load(
+                    area_data.area(),
+                    &bark.bark,
+                    &rooms,
+                    &models,
+                    &area_data,
+                    area_data.bark_bake_file(),
+                )
+                .map(Arc::new);
+            }
         }
         walls
     });
