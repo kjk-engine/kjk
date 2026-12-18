@@ -91,10 +91,11 @@ pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<
     };
     let kind = if is_room { "room" } else { "model" };
     let mut fit = Fit::new(ir, is_room, bark.as_ref());
+    let mut fitted = Vec::new();
     for (file, label) in files.iter().zip(&labels) {
-        let fitted = file.read().and_then(|bytes| fit.apply(&bytes, label));
-        if let Err(why) = fitted {
-            warn!("replacement: {label}: {why}, so it is left out");
+        match file.read().and_then(|bytes| fit.apply(&bytes, label)) {
+            Ok(()) => fitted.push(label.as_str()),
+            Err(why) => warn!("replacement: {label}: {why}, so it is left out"),
         }
     }
     let result = fit.done().map(|meshes| {
@@ -102,7 +103,7 @@ pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<
             "replacement: the {kind} {} draws {} meshes from {}",
             ir.name,
             meshes.len(),
-            labels.join(", ")
+            fitted.join(", ")
         );
         Arc::new(meshes)
     });
@@ -244,7 +245,8 @@ impl<'a> Fit<'a> {
         let slots = fit_file(self.ir, bytes, &mut own, &mut added)?;
         self.check_caps(&own, &added)?;
         // A file that gives a mesh back unchanged, as a whole room written
-        // by `kjk export-room` does, does not claim it.
+        // by `kjk export-room` does, does not claim it. A later file that
+        // gives a changed mesh back as it was is not reported either.
         let changed = |slot: &usize| !same_shape(&own[*slot], &self.ir.meshes[*slot]);
         for slot in slots.into_iter().filter(changed) {
             let Some(before) = self.by.insert(slot, label.to_string()) else {
@@ -266,14 +268,16 @@ impl<'a> Fit<'a> {
 }
 
 /// Whether two meshes draw the same triangles at the same places, within a
-/// tenth of a millimetre, with the same texture coordinates.
+/// tenth of a millimetre, with the same normals and texture coordinates.
 fn same_shape(a: &MeshIr, b: &MeshIr) -> bool {
     let near = |x: &[f32], y: &[f32]| x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 1e-4);
     a.indices == b.indices
         && a.positions.len() == b.positions.len()
+        && a.normals.len() == b.normals.len()
         && a.uv1.len() == b.uv1.len()
         && a.uv2.len() == b.uv2.len()
         && near(a.positions.as_flattened(), b.positions.as_flattened())
+        && near(a.normals.as_flattened(), b.normals.as_flattened())
         && near(a.uv1.as_flattened(), b.uv1.as_flattened())
         && near(a.uv2.as_flattened(), b.uv2.as_flattened())
 }
