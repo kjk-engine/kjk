@@ -600,8 +600,10 @@ pub struct WaterMap {
     pub height: usize,
     pub depth: Vec<f32>,
     /// How far over the walkmesh the floor stands at each cell, NaN off the
-    /// shaped part, for `kjk bake-floor`'s debug picture.
+    /// shaped part, and the walkmesh's slope (rise over run), for `kjk
+    /// bake-floor`'s debug picture.
     pub relief: Vec<f32>,
+    pub slope: Vec<f32>,
 }
 
 /// A place in the priority flood's queue: the lowest level first.
@@ -667,6 +669,16 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
     });
     let surface: Vec<f32> = cells.iter().map(|c| c.0).collect();
     let relief: Vec<f32> = cells.iter().map(|c| c.2).collect();
+    let slope: Vec<f32> = (0..width * height)
+        .map(|i| {
+            let p = centre(i);
+            let d = |o: Vec2| grid.sample(&grid.z, p + o).zip(grid.sample(&grid.z, p - o)).map(|(a, b)| (a - b) / (2.0 * o.length()));
+            match (d(Vec2::new(cell, 0.0)), d(Vec2::new(0.0, cell))) {
+                (Some(x), Some(y)) => Vec2::new(x, y).length(),
+                _ => 0.0,
+            }
+        })
+        .collect();
     let mut level = surface.clone();
     let mut done = vec![false; width * height];
     let mut queue = BinaryHeap::new();
@@ -715,6 +727,7 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
         height,
         depth,
         relief,
+        slope,
     })
 }
 
