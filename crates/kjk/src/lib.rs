@@ -57,6 +57,7 @@ mod show;
 mod talk_run;
 mod texture_export;
 mod floor_bake_cli;
+mod hanging_bake_cli;
 mod wall_bake_cli;
 mod wall_room_cli;
 
@@ -638,6 +639,20 @@ enum Command {
         #[arg(long, default_value = "tsl")]
         game: String,
         /// The mod folder to write `ground/` into
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Compute the 3D wall and trunk surface measures for hanging plants
+    /// (`flora/<area>.hanging.toml`) and write the field cache
+    /// (`flora/<area>.hanging.field.bin`) into the rules' mod folder or `--out`.
+    /// Give the mods with `--profile`. Opens no window.
+    BakeHanging {
+        /// Module, e.g. 402dxn
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// The mod folder to write `flora/` into
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
@@ -2047,6 +2062,18 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 Err(code) => return code,
             };
             floor_bake_cli::run(
+                &discover(),
+                (&game, &module),
+                profile.as_deref(),
+                out.as_deref(),
+            )
+        }
+        Some(Command::BakeHanging { module, game, out }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            hanging_bake_cli::run(
                 &discover(),
                 (&game, &module),
                 profile.as_deref(),

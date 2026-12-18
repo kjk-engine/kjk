@@ -258,6 +258,36 @@ impl AreaData {
         }
     }
 
+    /// The area's hanging rules file (`flora/<area>.hanging.toml`), with its
+    /// mod root, when a mod has one.
+    pub fn hanging_file(&self) -> Option<(&Path, &Path)> {
+        self.flora
+            .hanging
+            .as_ref()
+            .map(|(root, file)| (root.as_path(), file.as_path()))
+    }
+
+    /// Parses the area's hanging rules file (`hanging`), or none when no mod
+    /// has one.
+    pub fn hanging_rules(&self) -> Option<crate::hanging::HangingRules> {
+        let (root, file) = self.hanging_file()?;
+        crate::hanging::HangingRules::read(root, file)
+            .inspect_err(|why| bevy::log::warn!("hanging: {why}"))
+            .ok()
+    }
+
+    /// The area's hanging field cache (`flora/<area>.hanging.field.bin`), in
+    /// the latest mod folder that has one.
+    pub fn hanging_field_file(&self) -> Option<&Path> {
+        self.flora.hanging_field.as_deref()
+    }
+
+    /// The area's hanging bake (`flora/<area>.hanging.bin`), in the latest mod
+    /// folder that has one.
+    pub fn hanging_bake_file(&self) -> Option<&Path> {
+        self.flora.hanging_bake.as_deref()
+    }
+
     /// The area's look file (`look_file`), when it has one that parses.
     pub fn look(&self) -> Option<Arc<Look>> {
         self.look.look.clone()
@@ -486,6 +516,12 @@ fn stamp_path(path: &Path, hasher: &mut DefaultHasher) {
 struct FloraPart {
     /// The mod folder and the file.
     file: Option<(PathBuf, PathBuf)>,
+    /// The mod folder and `flora/<area>.hanging.toml`, when present.
+    hanging: Option<(PathBuf, PathBuf)>,
+    /// The latest `flora/<area>.hanging.field.bin`, when present.
+    hanging_field: Option<PathBuf>,
+    /// The latest `flora/<area>.hanging.bin`, when present.
+    hanging_bake: Option<PathBuf>,
     print: u64,
     problem: Option<String>,
 }
@@ -501,6 +537,26 @@ impl Part for FloraPart {
                 return None;
             };
             crate::flora::file_of(root, area, variant.as_deref()).map(|file| (root.clone(), file))
+        });
+        let hanging = mods.iter().rev().find_map(|source| {
+            let ModSource::Dir(root) = source else {
+                return None;
+            };
+            crate::hanging::file_of(root, area).map(|file| (root.clone(), file))
+        });
+        let hanging_field = mods.iter().rev().find_map(|source| {
+            let ModSource::Dir(root) = source else {
+                return None;
+            };
+            let path = crate::hanging::field_file_in(root, area);
+            path.is_file().then_some(path)
+        });
+        let hanging_bake = mods.iter().rev().find_map(|source| {
+            let ModSource::Dir(root) = source else {
+                return None;
+            };
+            let path = crate::hanging::bake_file_in(root, area);
+            path.is_file().then_some(path)
         });
         let mut hasher = DefaultHasher::new();
         let mut problem = None;
@@ -519,8 +575,26 @@ impl Part for FloraPart {
                 Err(why) => problem = Some(format!("{}: {why}", file.display())),
             }
         }
+        if let Some((root, hfile)) = &hanging {
+            hfile.hash(&mut hasher);
+            std::fs::read(hfile).ok().hash(&mut hasher);
+            if problem.is_none()
+                && let Err(why) = crate::hanging::HangingRules::read(root, hfile)
+            {
+                problem = Some(why);
+            }
+        }
+        if let Some(f) = &hanging_field {
+            stamp_path(f, &mut hasher);
+        }
+        if let Some(f) = &hanging_bake {
+            stamp_path(f, &mut hasher);
+        }
         FloraPart {
             file,
+            hanging,
+            hanging_field,
+            hanging_bake,
             print: hasher.finish(),
             problem,
         }

@@ -14,7 +14,7 @@
 //! - `step(edge, x)`: 0 below `edge`, 1 from it on.
 //! - `min(a, b, ...)`, `max(a, b, ...)`, `clamp(x, low, high)`.
 
-use bevy::math::Vec2;
+use bevy::math::{Vec2, Vec3};
 
 /// The measures every expression can read, in the order `Measures` holds
 /// them.
@@ -57,7 +57,13 @@ pub struct Names(Vec<String>);
 
 impl Names {
     pub fn new() -> Names {
-        Names(MEASURES.iter().map(|m| (*m).to_string()).collect())
+        Names::from_measures(&MEASURES)
+    }
+
+    /// Names seeded with a custom list of measure names (for example, the
+    /// hanging plants' 3D wall and trunk measures).
+    pub fn from_measures(measures: &[&str]) -> Names {
+        Names(measures.iter().map(|m| (*m).to_string()).collect())
     }
 
     /// Adds a defined value; its slot is returned.
@@ -100,6 +106,13 @@ impl Expr {
     /// values defined so far (`Names`'s order).
     pub fn eval(&self, slots: &[f32], at: Vec2) -> f32 {
         eval(&self.0, slots, at)
+    }
+
+    /// The expression's value at a 3D point, where `drift` and `group` sample
+    /// smooth 3D noise (`drift3`) so vertical walls do not show vertical
+    /// stripes.
+    pub fn eval_3d(&self, slots: &[f32], at: Vec3) -> f32 {
+        eval_3d(&self.0, slots, at)
     }
 
     /// Whether the expression reads any slot for which `read` is true.
@@ -182,6 +195,76 @@ pub fn drift(p: Vec2, scale_m: f32, seed: u32) -> f32 {
     let top = a + (b - a) * s.x;
     let bottom = c + (d - c) * s.x;
     top + (bottom - top) * s.y
+}
+
+fn eval_3d(node: &Node, slots: &[f32], at: Vec3) -> f32 {
+    match node {
+        Node::Number(n) => *n,
+        Node::Slot(s) => slots.get(*s).copied().unwrap_or(0.0),
+        Node::Add(a, b) => eval_3d(a, slots, at) + eval_3d(b, slots, at),
+        Node::Sub(a, b) => eval_3d(a, slots, at) - eval_3d(b, slots, at),
+        Node::Mul(a, b) => eval_3d(a, slots, at) * eval_3d(b, slots, at),
+        Node::Div(a, b) => {
+            let d = eval_3d(b, slots, at);
+            if d == 0.0 {
+                0.0
+            } else {
+                eval_3d(a, slots, at) / d
+            }
+        }
+        Node::Neg(a) => -eval_3d(a, slots, at),
+        Node::Call(call, args) => {
+            let v = |i: usize| eval_3d(&args[i], slots, at);
+            match call {
+                Call::Smooth => smooth(v(0), v(1), v(2)),
+                Call::Drift => drift3(at, v(0), v(1) as u32),
+                Call::Group => {
+                    let edge = 1.0 - v(2);
+                    smooth(edge - 0.06, edge + 0.06, drift3(at, v(1), v(0) as u32))
+                }
+                Call::Step => {
+                    if v(1) >= v(0) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                Call::Min => (1..args.len()).fold(v(0), |m, i| m.min(v(i))),
+                Call::Max => (1..args.len()).fold(v(0), |m, i| m.max(v(i))),
+                Call::Clamp => v(0).clamp(v(1), v(2).max(v(1))),
+            }
+        }
+    }
+}
+
+/// A smooth noise from 0 to 1 in 3D space, `scale_m` metres to a wave.
+pub fn drift3(p: Vec3, scale_m: f32, seed: u32) -> f32 {
+    let scale = scale_m.max(1.0e-4);
+    let q = p / scale;
+    let (i, f) = (q.floor(), q - q.floor());
+    let corner = |x: f32, y: f32, z: f32| {
+        let h = ((x as i32 as u32).wrapping_mul(0x8da6_b343)
+            ^ (y as i32 as u32).wrapping_mul(0xd816_3841)
+            ^ (z as i32 as u32).wrapping_mul(0x517c_c1b7)
+            ^ seed.wrapping_mul(0xcb1a_b31f))
+        .wrapping_mul(0x9e37_79b9);
+        (h >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let s = f * f * (Vec3::splat(3.0) - 2.0 * f);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let c000 = corner(i.x, i.y, i.z);
+    let c100 = corner(i.x + 1.0, i.y, i.z);
+    let c010 = corner(i.x, i.y + 1.0, i.z);
+    let c110 = corner(i.x + 1.0, i.y + 1.0, i.z);
+    let c001 = corner(i.x, i.y, i.z + 1.0);
+    let c101 = corner(i.x + 1.0, i.y, i.z + 1.0);
+    let c011 = corner(i.x, i.y + 1.0, i.z + 1.0);
+    let c111 = corner(i.x + 1.0, i.y + 1.0, i.z + 1.0);
+    let x00 = lerp(c000, c100, s.x);
+    let x10 = lerp(c010, c110, s.x);
+    let x01 = lerp(c001, c101, s.x);
+    let x11 = lerp(c011, c111, s.x);
+    lerp(lerp(x00, x10, s.y), lerp(x01, x11, s.y), s.z)
 }
 
 fn tokens(text: &str) -> Result<Vec<String>, String> {

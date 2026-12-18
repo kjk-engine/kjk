@@ -128,6 +128,8 @@ pub mod graphics_guard;
 pub mod grapple_view;
 pub mod grass_blades;
 pub mod grass_load;
+pub mod hanging;
+pub mod hanging_bake;
 mod grenade_view;
 pub mod floor_bake;
 pub mod floor_pieces;

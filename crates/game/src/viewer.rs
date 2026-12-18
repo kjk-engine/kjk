@@ -3346,6 +3346,217 @@ pub fn module_floor_rooms(
     Ok((rooms, walk.ok_or("the area's walkable faces did not load")?))
 }
 
+/// Everything `hanging_bake::bake_field` needs for `module`: rooms, drawn
+/// models, walkable and water faces, room lightmaps (stock, replacement and
+/// baked), wall shapes and floor shapes.
+pub fn module_hanging_inputs(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Result<crate::hanging_bake::HangingInputs, String> {
+    let game = game_of(game)?;
+    let install = match profile.filter(|loaded| loaded.profile.game == game) {
+        Some(loaded) => crate::installs::open_with_profile(discovery, game, loaded, None)?,
+        None => crate::installs::open(discovery, game)?,
+    };
+    let resolver = install.resolver(Some(module))?;
+    let ir = ModuleIr::build(module, &ResolverSource(&resolver))
+        .map_err(|refusal| format!("{module}: {refusal:?}"))?;
+    let area = ir
+        .areas
+        .iter()
+        .find(|area| area.resref == ir.entry_area)
+        .or(ir.areas.first())
+        .ok_or(format!("{module}: no area"))?;
+    let level_data = install.level_data();
+    let area_data = Arc::new(crate::area_data::AreaData::load(level_data, &ir.name));
+    let walkable = walkable_surfaces(&resolver);
+    let water = DrawnWater::new(&resolver, &area_data);
+
+    let built = par_map(&area.rooms, |room| {
+        let parsed = parsed_or_left_out_arc(&resolver, &room.model);
+        let ir = parsed.as_ref().map(|parsed| {
+            let ir = ModelIr::from_model(parsed);
+            let _ = crate::replacement::draw_meshes(&area_data, &ir, true);
+            ir
+        });
+        let floor = floor(&resolver, &room.model, &walkable);
+        let water_tris: Vec<[Vec3; 3]> = parsed
+            .as_ref()
+            .map(|parsed| {
+                asset_odyssey::grass::water_faces(parsed, &|tex, falls| water.is_water(tex, falls))
+                    .into_iter()
+                    .map(|corners| {
+                        corners.map(|c| {
+                            Vec3::new(
+                                c[0] + room.position[0],
+                                c[1] + room.position[1],
+                                c[2] + room.position[2],
+                            )
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (ir, floor, water_tris)
+    });
+
+    let mut rooms = Vec::new();
+    let mut models = Vec::new();
+    let mut walk_faces = Vec::new();
+    let mut water_faces = Vec::new();
+    for (room, (ir, floor, wtris)) in area.rooms.iter().zip(built) {
+        let model = ir.map(|ir| {
+            models.push(Placed {
+                ir,
+                offset: room.position,
+                facing: 0.0,
+                is_static: true,
+                attach: None,
+                hook: None,
+                hook_local: None,
+                clip: None,
+                envmap: None,
+                room_glow: false,
+            });
+            models.len() - 1
+        });
+        let room_floor = floor.unwrap_or_default();
+        walk_faces.extend(room_floor.iter().map(|t| t.map(Vec3::from_array)));
+        water_faces.extend(wtris);
+        rooms.push(RoomView {
+            name: room.model.clone(),
+            model,
+            visible: room.visible.clone(),
+            sees_all: false,
+            floor: room_floor,
+            floor_error: None,
+        });
+    }
+
+    // Gather diffuse textures to identify transparent/cutout and water meshes,
+    // plus room lightmaps (stock, replacement, and baked).
+    let mut diffuse_names: BTreeSet<String> = BTreeSet::new();
+    for placed in &models {
+        let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
+        let frame = crate::scene::placement(placed);
+        let replaced = crate::replacement::draw_meshes(&area_data, &placed.ir, true);
+        let parts = replaced.as_deref().unwrap_or(&placed.ir.meshes);
+        for part in parts {
+            if let Some(t) = &part.texture {
+                let lower = t.to_ascii_lowercase();
+                if water.is_water(&lower, part.uv_scroll.is_some()) {
+                    let to_game =
+                        frame * rest.get(part.node).copied().unwrap_or(bevy::math::Mat4::IDENTITY);
+                    for tri in part.indices.as_chunks::<3>().0 {
+                        let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                        if i0 < part.positions.len()
+                            && i1 < part.positions.len()
+                            && i2 < part.positions.len()
+                        {
+                            water_faces.push([
+                                to_game.transform_point3(Vec3::from_array(part.positions[i0])),
+                                to_game.transform_point3(Vec3::from_array(part.positions[i1])),
+                                to_game.transform_point3(Vec3::from_array(part.positions[i2])),
+                            ]);
+                        }
+                    }
+                }
+                diffuse_names.insert(lower);
+            }
+        }
+    }
+    let mut transparent_textures: std::collections::HashSet<String> = Default::default();
+    for name in diffuse_names {
+        if water.is_water(&name, false) {
+            transparent_textures.insert(name);
+            continue;
+        }
+        if let Some(parsed) = resolver.texture(&name) {
+            let txi = texture_txi(Some(&parsed), |rt| resolver.read(&name, rt));
+            let facts = asset_odyssey::texture::TextureFacts::from_txi(
+                txi.as_ref().unwrap_or(&parsed.txi),
+                parsed.has_alpha(),
+            );
+            let cutout_or_blend = facts.blending != asset_odyssey::texture::Blending::Default
+                || facts.decal
+                || (facts.alpha
+                    && facts.alpha_mean != Some(1.0)
+                    && facts.envmap.is_none()
+                    && facts.bumpmap.is_none());
+            if cutout_or_blend {
+                transparent_textures.insert(name);
+            }
+        }
+    }
+
+    let mut lm_names = room_lightmaps(&rooms, &models);
+    let mut lightmaps: BTreeMap<String, TextureIr> = BTreeMap::new();
+    for name in &lm_names {
+        if let Some(tex) = texture(&resolver, name) {
+            lightmaps.insert(name.clone(), tex);
+        }
+    }
+    for new in new_room_lightmaps(&area_data, &rooms, &models) {
+        lightmaps
+            .entry(new.name.clone())
+            .or_insert_with(|| new_lightmap_picture(&new));
+        lm_names.insert(new.name);
+    }
+    let bake_candidates =
+        candidate_bakes_for(&ir.name, &area.resref, level_data, None, true, false);
+    let used = resolve_used_bakes(&resolver, area, bake_candidates);
+    let _ = baked_lightmaps(&used, &lm_names, &mut lightmaps);
+
+    let floor_tex = area_data
+        .ground()
+        .map_or_else(Vec::new, |g| g.textures);
+    let wall_shapes = area_data
+        .rock()
+        .ok()
+        .flatten()
+        .and_then(|rock| {
+            crate::wall_bake::WallShapes::load(
+                area_data.area(),
+                &rock,
+                &floor_tex,
+                &rooms,
+                &models,
+                &area_data,
+                area_data.wall_bake_file(),
+            )
+        })
+        .map(Arc::new);
+    let floor_shapes = area_data
+        .ground()
+        .and_then(|g| {
+            let pieces = area_data.ground_pieces_text();
+            crate::floor_bake::FloorShapes::load(
+                area_data.area(),
+                g.shape.as_ref(),
+                pieces.as_deref(),
+                &g.textures,
+                &rooms,
+                &models,
+                area_data.floor_bake_file(),
+            )
+        })
+        .map(Arc::new);
+
+    Ok(crate::hanging_bake::HangingInputs {
+        rooms,
+        models,
+        area_data,
+        walk_faces,
+        water_faces,
+        lightmaps,
+        transparent_textures,
+        wall_shapes,
+        floor_shapes,
+    })
+}
+
 fn module_rooms_and_walk(
     discovery: &Discovery,
     game: &str,

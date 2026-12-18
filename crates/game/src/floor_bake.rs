@@ -442,6 +442,19 @@ impl FloorShapes {
         self.bake.is_some()
     }
 
+    /// The area key the floor shapes were built or loaded against.
+    pub fn area_key(&self) -> &AreaKey {
+        &self.key
+    }
+
+    /// The shaped bake entry of `part` (`to_game` taking it to the game's
+    /// space), or none when unbaked or absent.
+    pub fn entry_of(&self, part: &MeshIr, to_game: Mat4) -> Option<&Entry> {
+        let bake = self.bake.as_ref()?;
+        bake.entries
+            .get(&mesh_key(&self.key, &RoomMesh { part, to_game }))
+    }
+
     /// How many meshes the spawn looked for in the bake and did not find.
     pub fn missed(&self) -> usize {
         self.missed.load(Ordering::Relaxed)

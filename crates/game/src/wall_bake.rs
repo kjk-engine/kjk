@@ -141,7 +141,7 @@ impl AreaKey {
         changed
     }
 
-    fn all(&self) -> Key {
+    pub fn all(&self) -> Key {
         let mut h = blake3::Hasher::new();
         for part in [&self.numbers, &self.textures, &self.rooms] {
             h.update(part);
@@ -1179,6 +1179,19 @@ impl WallShapes {
     /// Whether the walls are drawn from a bake.
     pub fn baked(&self) -> bool {
         self.bake.is_some()
+    }
+
+    /// The area key the wall shapes were built or loaded against.
+    pub fn area_key(&self) -> &AreaKey {
+        &self.key
+    }
+
+    /// The shaped bake entry and mesh key of `part` (`to_game` taking it to
+    /// the game's space), or none when unbaked or absent.
+    pub fn entry_of(&self, part: &MeshIr, to_game: Mat4) -> Option<(Key, &Entry)> {
+        let bake = self.bake.as_ref()?;
+        let key = mesh_key(&self.key, &RoomMesh { part, to_game });
+        bake.entries.get(&key).map(|entry| (key, entry))
     }
 
     /// How many meshes the spawn looked for in the bake and did not find.
