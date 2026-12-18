@@ -146,6 +146,10 @@ const WET_DECK_SSR_ROUGH: f32 = 0.10;
 // rough enough that it never breaks into glints, smooth enough that the
 // reflection pass still draws it (under 0.34).
 const WET_SHEEN_ROUGH: f32 = 0.30;
+// How much of the ground the film's mirror covers under `wet_sheen`, as the
+// strength the reflection pass reads with water's Fresnel term. The film
+// only fills the pores, so its mirror covers part of the surface.
+const WET_FILM_COVER: f32 = 0.6;
 // What a puddle adds to its roughness bin in the SSR tag. Every other
 // surface asks for a bin of 10 or less (roughness under 0.34), so bins 11
 // to 15 mean a puddle with bin 1 to 5 (`ssr.wesl`, `rain_splashes.wesl`).

@@ -38,7 +38,7 @@ import kjk::odyssey_bindings::{
 @if(RAY_QUERIES) import kjk::odyssey_bindings::{ddgi, rt_direct};
 import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr, view_distance};
 @if(!PARTICLE_SURFACE && WET_SURFACE) import kjk::odyssey_weather::{
-    PUDDLE_TAG, WET_DECK_SSR_ROUGH, WET_SHEEN_ROUGH, WET_SSR, plain_reflection, puddle_at, wet_surface
+    PUDDLE_TAG, WET_DECK_SSR_ROUGH, WET_FILM_COVER, WET_SHEEN_ROUGH, WET_SSR, plain_reflection, puddle_at, wet_surface
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
@@ -2828,14 +2828,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // Rain roughens the water, which scatters part of what
                     // it mirrors.
                     let unrest = 1.0 - 0.3 * min(select(0.0, rain_map::drops_now(rain_map_params, weather.rain.xy), weather.rain.y > 0.5), 1.0);
-                    ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86 * unrest, 0.0, 0.84);
+                    // Under `wet_sheen` (`weather.light.y`), the area's
+                    // reflection file applies water's Fresnel term
+                    // (`water_fresnel`), and the strength is the share of
+                    // the surface the water covers. The rise toward
+                    // grazing is then not counted twice.
+                    let pd_rise = select(pd_fresnel, 1.0, weather.light.y > 0.0);
+                    ssr_refl = clamp(puddle_mask * pd_rise * 0.86 * unrest, 0.0, 0.84);
                     puddle_refl = ssr_refl;
                 }
                 // The film between the puddles gives a dimmer, blurred
                 // reflection, strongest at a grazing view.
                 if wet_film.x > 0.0 {
                     let film_ndotv = max(dot(geom_normal, view_dir), 0.0);
-                    let film_refl = wet_film.x * (0.16 + 0.45 * pow(1.0 - film_ndotv, 3.0));
+                    let film_rise = select(0.16 + 0.45 * pow(1.0 - film_ndotv, 3.0), WET_FILM_COVER, weather.light.y > 0.0);
+                    let film_refl = wet_film.x * film_rise;
                     if film_refl > ssr_refl {
                         ssr_refl = film_refl;
                         ssr_rough = WET_DECK_SSR_ROUGH;
@@ -2848,17 +2855,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 // no highlights, so it never breaks into glints.
                 let sheen = weather.light.y;
                 if sheen > 0.0 {
-                    let sh_ndotv = max(dot(geom_normal, view_dir), 0.0);
                     var print_pool = 0.0;
 @if(GROUND_LAYERS) {
                     print_pool = select(0.0, ground_pool_out, ground_on);
 }
-                    let pool_refl = clamp(print_pool * (0.20 + 0.80 * pow(1.0 - sh_ndotv, 3.4)) * 0.86 * sheen, 0.0, 0.84);
+                    let pool_refl = clamp(print_pool * 0.86 * sheen, 0.0, 0.84);
                     if pool_refl > ssr_refl {
                         ssr_refl = pool_refl;
                         ssr_rough = 0.06;
                     }
-                    let sheen_refl = wet_sheen_share * sheen * (0.16 + 0.45 * pow(1.0 - sh_ndotv, 3.0));
+                    let sheen_refl = wet_sheen_share * sheen * WET_FILM_COVER;
                     if sheen_refl > ssr_refl {
                         ssr_refl = sheen_refl;
                         ssr_rough = WET_SHEEN_ROUGH;
