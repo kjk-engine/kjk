@@ -1436,6 +1436,10 @@ impl State {
         self.redress(catalog, bare, &[], &self.worn(who))
     }
 
+    pub(crate) fn undressed(&self, catalog: &Catalog, who: u32, sheet: Sheet) -> Sheet {
+        self.redress(catalog, sheet, &self.worn(who), &[])
+    }
+
     /// `sheet` dressed anew for what was worn `before` now being `after`.
     pub(crate) fn redress(
         &self,

@@ -217,14 +217,31 @@ pub(in crate::world) fn apply(
         // made before it; none found, where it was put. An arena's foe
         // also needs room for its whole body (`install::ARENA`).
         let space = crate::world::strikes::humanoid_space(made.facts.personal_space);
-        let free = level.0.with(states.as_deref(), |world| {
-            crate::install::stand_among(&level.0, world, made.at, &stood, (space, made.reach))
-        });
-        let origin = free.unwrap_or_else(|| {
+        let at_mark = || {
             let mut origin = scale(made.at, 1.0 / collision::UNIT);
-            origin[2] += 0.125 - crate::motion::SOLE_Z;
+            origin[2] += collision::CONTACT_GAP / collision::UNIT - crate::motion::SOLE_Z;
             origin
-        });
+        };
+        let origin = if made.reach == crate::install::SANDBOX_AIM {
+            at_mark()
+        } else {
+            level
+                .0
+                .with(states.as_deref(), |world| {
+                    crate::install::stand_among(
+                        &level.0,
+                        world,
+                        made.at,
+                        &stood,
+                        (space, made.reach),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    let mut origin = scale(made.at, 1.0 / collision::UNIT);
+                    origin[2] += 0.125 - crate::motion::SOLE_Z;
+                    origin
+                })
+        };
         // A scaled creature stands whole, as TSL's executable leaves it.
         let whole = crate::combat::Fighter::of(&sheet);
         let mut fighter = match balance {
@@ -963,6 +980,16 @@ pub(in crate::world) fn apply(
                     );
                     fighter.hp = i32::from(now.max_hp) * script::HUNDREDTHS;
                     fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
+                }
+            }
+            Change::SandboxFlinch { who } => {
+                if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
+                    crate::motion::react(
+                        &mut player.0,
+                        &level.0.anims,
+                        crate::motion::Anim::BOTH_PAIN1,
+                        true,
+                    );
                 }
             }
             Change::CancelCombat { who } => {

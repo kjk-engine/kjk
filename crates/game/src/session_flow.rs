@@ -236,6 +236,7 @@ pub(crate) struct Flow {
     /// only when the session succeeds (`None` means keep current `Played`,
     /// e.g. across `Warp`).
     pending_played: Option<Option<u64>>,
+    previous_sandbox: Option<vfs::Game>,
     /// A save's story offered (`story_restore`), its question the
     /// session's error until the box closes.
     asking: bool,
@@ -317,7 +318,16 @@ impl Plugin for SessionFlowPlugin {
                     .after(crate::save_view::Acted),
             )
             .add_systems(Startup, |mut ui: ResMut<Ui>| {
-                ui.vm.campaigns = crate::installs::campaigns(&crate::discover());
+                let discovery = crate::discover();
+                ui.vm.campaigns = crate::installs::campaigns(&discovery);
+                ui.vm.sandbox_tsl_modules = crate::installs::open(&discovery, vfs::Game::Kotor2)
+                    .ok()
+                    .map(|install| {
+                        vfs::resolver::Resolver::modules_of_install(&install.index)
+                            .into_iter()
+                            .map(|module| module.to_ascii_lowercase())
+                            .collect()
+                    });
             });
         add_session_transition(app);
         if let Some(id) = take(&LOAD_AT_START) {
@@ -608,6 +618,47 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                     )
                 })
             }
+            SessionIntent::SandboxNew {
+                game,
+                destination,
+                character,
+            } => {
+                let stage = format!(
+                    "{}{}/{destination}",
+                    crate::stage::SANDBOX_PREFIX,
+                    game.key()
+                );
+                let label = ui::sandbox::destination_by_id(destination)
+                    .map_or(destination, |entry| entry.label);
+                status(format!("Loading {label} Sandbox"));
+                solo_options(&stage, &context).and_then(|options| {
+                    let options = play::Options {
+                        made: Some(crate::persona::Made::Desc(&character)),
+                        ..options
+                    };
+                    play::load(&discovery, &options)
+                })
+            }
+            SessionIntent::SandboxSaved {
+                game,
+                destination,
+                id,
+                from_sandbox,
+            } => {
+                let stage = format!(
+                    "{}{}/{destination}",
+                    crate::stage::SANDBOX_PREFIX,
+                    game.key()
+                );
+                status("Loading saved character into Sandbox".into());
+                crate::save_view::sandbox_character(game, &id, from_sandbox).and_then(|character| {
+                    let options = play::Options {
+                        made: Some(crate::persona::Made::Saved(&character)),
+                        ..solo_options(&stage, &context)?
+                    };
+                    play::load(&discovery, &options)
+                })
+            }
             SessionIntent::Sandbox => {
                 status("Loading the combat sandbox".into());
                 solo_options(crate::arena::SANDBOX, &context).and_then(|options| {
@@ -764,9 +815,10 @@ fn start(
         Option<Res<crate::sim_host::OwnSeat>>,
         Option<Res<crate::sim_host::WorldHere>>,
     ),
-    (mut reload, mut warp_mark): (
+    (mut reload, mut warp_mark, mut travel): (
         ResMut<crate::sim_host::ReloadRequest>,
         Option<ResMut<crate::console_view::WarpMark>>,
+        Option<ResMut<console::ModuleRequest>>,
     ),
 ) {
     // The story's question goes with its box: Cancel or Back leaves no
@@ -778,6 +830,21 @@ fn start(
     let mut rest = Vec::new();
     for intent in std::mem::take(&mut intents.0) {
         match intent {
+            Intent::SandboxTravel(id) => {
+                if let (Some(request), Some(destination)) =
+                    (travel.as_deref_mut(), ui::sandbox::destination_by_id(id))
+                    && crate::save_view::sandbox()
+                    && here.as_ref().is_some_and(|here| here.alone)
+                    && ui.stack.has("sandbox_travel")
+                {
+                    request.pending = Some((
+                        destination.module.into(),
+                        destination.arrival.map(str::to_string),
+                    ));
+                    ui.stack.pop();
+                    ui.stack.pop();
+                }
+            }
             Intent::Session(SessionIntent::ToMenu) => {
                 if !headless.0 && flow.can_return_to_menu() {
                     info!(target: "session", "back to the main menu (in-process)");
@@ -847,6 +914,28 @@ fn start(
                 {
                     made.id = Some(new_character_id());
                 }
+                if playing.is_some()
+                    && (crate::save_view::sandbox()
+                        || matches!(
+                            session,
+                            SessionIntent::Sandbox
+                                | SessionIntent::SandboxNew { .. }
+                                | SessionIntent::SandboxSaved { .. }
+                        ))
+                {
+                    ui.vm
+                        .feedback
+                        .push("Return to the main menu before starting another session.".into());
+                    continue;
+                }
+                let sandbox = match &session {
+                    SessionIntent::Sandbox => Some(vfs::Game::Kotor1),
+                    SessionIntent::SandboxNew { game, .. }
+                    | SessionIntent::SandboxSaved { game, .. } => Some(*game),
+                    _ => None,
+                };
+                flow.previous_sandbox = crate::save_view::set_sandbox(sandbox);
+                crate::save_view::refresh(&mut ui);
                 info!(target: "session", ?session, "starting");
                 flow.pending_played = match &session {
                     SessionIntent::Join { .. } | SessionIntent::Sandbox => Some(None),
@@ -865,6 +954,7 @@ fn start(
                 );
                 // A guest keeps what the host gives: nothing made here.
                 made.0 = match &session {
+                    SessionIntent::SandboxNew { character, .. } => Some(character.clone()),
                     SessionIntent::Solo { character, .. }
                     | SessionIntent::Host { character, .. } => character.clone(),
                     _ => None,
@@ -876,6 +966,11 @@ fn start(
                     }
                     SessionIntent::Sandbox => {
                         Some(format!("load_{}", crate::arena::SANDBOX_MODULE))
+                    }
+                    SessionIntent::SandboxNew { destination, .. }
+                    | SessionIntent::SandboxSaved { destination, .. } => {
+                        ui::sandbox::destination_by_id(destination)
+                            .map(|entry| format!("load_{}", entry.module))
                     }
                     SessionIntent::Warp { module, .. } => Some(format!("load_{module}")),
                     SessionIntent::Solo { save, campaign, .. }
@@ -967,7 +1062,13 @@ fn finish(world: &mut World) {
     let from_save = std::mem::take(&mut world.resource_mut::<Flow>().from_save);
     let pending_played = world.resource_mut::<Flow>().pending_played.take();
     world.resource_mut::<Flow>().job = None;
-    match result.and_then(|loaded| install(world, loaded)) {
+    let result = result.and_then(|loaded| install(world, loaded));
+    if result.is_err() {
+        let previous = world.resource::<Flow>().previous_sandbox;
+        crate::save_view::set_sandbox(previous);
+        crate::save_view::refresh(&mut world.resource_mut::<Ui>());
+    }
+    match result {
         Ok(()) => {
             if let Some(then) = pending_played
                 && let Some(mut played) = world.get_resource_mut::<crate::save_view::Played>()

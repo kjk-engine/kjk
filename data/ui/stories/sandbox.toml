@@ -1,0 +1,7 @@
+# Screen catalogue for crates/ui/src/screens/sandbox.rs.
+status = "not started"
+notes = "The game supplies installed destinations and the saved character list."
+
+[[story]]
+name = "Choose a map and module"
+screen = "sandbox_destination"

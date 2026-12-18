@@ -35,6 +35,12 @@ cheat commands via `kjkconsole.2da` (`docs/MODS.md`); list them with
 
 ## General
 
+### `noclip`
+
+Toggle player flight through collision in Sandbox or with cheats enabled.
+
+Available: in-game. Example: `noclip`
+
 ### `help [NAME]`
 
 List available commands. Use "help <command>" for details, or "help all" to include unavailable commands.

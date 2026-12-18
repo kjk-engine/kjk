@@ -1712,6 +1712,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
 #[derive(SystemParam)]
 pub(crate) struct PlayerInput<'w, 's> {
     actions: Option<Res<'w, Actions>>,
+    keys: Option<Res<'w, ButtonInput<KeyCode>>>,
     motion: Option<Res<'w, AccumulatedMouseMotion>>,
     headless: Res<'w, Headless>,
     windows: Query<'w, 's, &'static CursorOptions, With<PrimaryWindow>>,
@@ -1814,12 +1815,32 @@ impl PlayerInput<'_, '_> {
         let held = self.movie_up()
             || self.screens.as_ref().is_some_and(|open| open.0)
             || self.photo().is_some();
+        let spawning = !self.movie_up()
+            && self.photo().is_none()
+            && self.screens.as_ref().is_some_and(|open| open.1);
+        if spawning {
+            let mut actions = Actions::default();
+            actions.noclip = self.actions.as_ref().is_some_and(|actions| actions.noclip);
+            if let Some(keys) = &self.keys {
+                let held = |key| f32::from(u8::from(keys.pressed(key)));
+                actions.stick = Vec2::new(
+                    held(KeyCode::KeyD) - held(KeyCode::KeyA),
+                    held(KeyCode::KeyW) - held(KeyCode::KeyS),
+                )
+                .clamp_length_max(1.0);
+            }
+            return Read {
+                actions: Some(actions),
+                turn: None,
+            };
+        }
         let grabbed = !self.movie_up() && grabbed(self.windows.iter());
         let actions = self
             .actions
             .as_deref()
             .filter(|_| {
                 !headless
+                    || self.actions.as_ref().is_some_and(|actions| actions.noclip)
                     || self
                         .scripted
                         .as_ref()
@@ -2166,7 +2187,7 @@ impl Controls {
 /// through the character's own eyes, so a gun raised to the eye fires along
 /// its sights.
 #[derive(Resource, Default)]
-pub struct CameraAim(pub [i8; 3], pub u16);
+pub struct CameraAim(pub [i8; 3], pub u16, pub Option<sim::target::Look>);
 
 /// The player's command in `kjk play`: the mouse looks, WASD moves (or the
 /// pad's stick, as far as it is pushed: `pad::step`), space
@@ -2263,6 +2284,18 @@ pub fn player_command(
     } else if own_key {
         // The alternate attack's own key is never the shared button's press.
         command.buttons |= buttons::ALT_ATTACK;
+    }
+    if actions.noclip {
+        command.forward = (actions.stick.y * 127.0) as i8;
+        command.right = (actions.stick.x * 127.0) as i8;
+        command.up = actions.flight_up;
+        command.holds |= sim::holds::NOCLIP;
+        command.buttons &= !buttons::WALKING;
+        if actions.flight_speed == 2 {
+            command.holds |= sim::holds::NOCLIP_FAST;
+        } else if actions.flight_speed == 1 {
+            command.buttons |= buttons::WALKING;
+        }
     }
     command
 }
@@ -2837,6 +2870,8 @@ fn store(
         Some("You cannot save while an area loads.".to_string())
     } else if movie {
         Some("You cannot save during a movie.".to_string())
+    } else if crate::save_view::sandbox() {
+        saves::sandbox_refusal(&snapshot, seat, authority.world.level())
     } else {
         saves::refusal(&snapshot, seat, authority.world.level())
     };
@@ -3231,12 +3266,13 @@ fn autosave(
         commands.remove_resource::<FromSave>();
     }
     let loaded = from_save || authority.installs.last().is_some_and(|last| last.reload);
-    // An arena's level is never saved (`saves::refusal`): none owed there.
+    // Only the persistent Sandbox can autosave an arena level.
     // Read from the scene's level: the world itself may be away, being
     // stepped (`sim_worker`), until `settle` below brings it home.
     let eligible = player.is_some_and(|player| player.0)
         && matches!(authority.source, Source::Live { .. })
-        && swap.is_none_or(|swap| swap.level.arena_rules().is_none())
+        && (crate::save_view::sandbox()
+            || swap.is_none_or(|swap| swap.level.arena_rules().is_none()))
         && settings
             .is_some_and(|settings| settings.value(crate::settings::AUTOSAVE) == Some("true"));
     if due.observe(
@@ -3376,7 +3412,8 @@ fn send_copies(solo: &mut Solo, host: String, id: &str, meta: &saves::Meta, worl
 }
 
 /// Screens that allow stepping to continue while open (`loading` is not a menu).
-const LIVE_SCREENS: [&str; 5] = [
+const LIVE_SCREENS: [&str; 6] = [
+    "sandbox_spawn",
     "pazaak_game",
     "pazaak_setup",
     "pazaak_wager",
@@ -4364,13 +4401,42 @@ fn advance(
             }
             (_, own) => own,
         };
-        // The player's shots go where the middle of its screen looks.
+        // Sandbox placement follows the rendered camera, including in Classic mode.
         let own = match (&authority.source, &authority.driver, own) {
-            (Source::Live { .. }, Driver::Player(_), Some(command)) => Some(Command {
-                aim: camera_aim.0,
-                holds: command.holds | camera_aim.1,
-                ..command
-            }),
+            (Source::Live { .. }, Driver::Player(_), Some(mut command)) => {
+                command.aim = camera_aim.0;
+                command.holds |= camera_aim.1;
+                let picker = ui
+                    .as_deref()
+                    .is_some_and(|ui| ui.stack.has("sandbox_spawn"));
+                if crate::save_view::sandbox()
+                    && (picker || command.buttons & sim::buttons::ATTACK != 0)
+                    && let Some(look) = camera_aim.2
+                    && let Some(body) = authority.last.standing(own_seat)
+                    && (picker
+                        || sim::inventory::slots::SETS[0].into_iter().any(|slot| {
+                            authority.last.worn(body.id.0, slot)
+                                == Some(sim::inventory::TOOL_BLASTER)
+                        }))
+                    && let Some(mut player) = body.player
+                {
+                    let forward = look.forward;
+                    player.view = [
+                        sim::math::atan2_deg(-forward[2], sim::math::flat_length(forward)),
+                        sim::math::atan2_deg(forward[1], forward[0]),
+                        0.0,
+                    ];
+                    command.angles = std::array::from_fn(|axis| {
+                        sim::math::degrees_to_short(player.view[axis])
+                            .wrapping_sub(player.view_offset[axis])
+                    });
+                    command.aim = sim::combat::mind::aim_for(
+                        &player,
+                        look.from.map(|metres| metres / collision::UNIT),
+                    );
+                }
+                Some(command)
+            }
             (_, _, own) => own,
         };
         authority.solo.command(tick, own);
@@ -4746,6 +4812,59 @@ fn advance(
         "sim".into(),
         serde_json::json!({
             "source": source,
+            "sandbox": crate::save_view::sandbox(),
+            "sandbox_doors": crate::save_view::sandbox().then(|| {
+                let objects = sim::Instances::in_snapshot(authority.world.level(), last);
+                last.entities.iter().filter_map(|entity| {
+                    let sim::Kind::Object(sim::module::ObjectKind::Door, index) = entity.kind else {
+                        return None;
+                    };
+                    let door = objects.get(index)?;
+                    let state = entity.object?;
+                    Some(serde_json::json!({
+                        "tag": door.tag,
+                        "state": state.state,
+                        "locked": state.locked(door.opens),
+                        "static": door.is_static_door(),
+                        "exit": door.exit().is_some(),
+                    }))
+                }).collect::<Vec<_>>()
+            }),
+            "sandbox_tool": crate::save_view::sandbox().then(|| {
+                let equipped = last.own(Seat(0))
+                    .and_then(|own| last.worn(own.id.0, sim::inventory::slots::RIGHT_WEAPON));
+                let copies = last.goods.items.iter()
+                    .filter(|(_, item)| item.template == sim::inventory::TOOL_BLASTER)
+                    .count();
+                serde_json::json!({ "equipped": equipped, "copies": copies })
+            }),
+            "sandbox_actors": crate::save_view::sandbox().then(|| {
+                let objects = sim::Instances::in_snapshot(authority.world.level(), last);
+                last.entities.iter().filter_map(|entity| {
+                    if last.in_party(entity) { return None; }
+                    let sheet = entity.sheet.as_ref()?;
+                    let fighter = entity.fighter.as_ref()?;
+                    let facts = objects.of_entity(entity)?;
+                    Some(serde_json::json!({
+                        "id": entity.id.0, "tag": facts.tag, "hp": sheet.max_hp,
+                        "fp": sheet.force_points(), "current_hp": fighter.hp,
+                        "feats": sheet.feats.rows().collect::<Vec<_>>(),
+                        "powers": sheet.powers.rows().collect::<Vec<_>>(), "faction": sheet.faction,
+                        "weapon": last.worn(entity.id.0, sim::inventory::slots::RIGHT_WEAPON),
+                        "off_weapon": last.worn(entity.id.0, sim::inventory::slots::LEFT_WEAPON),
+                    }))
+                }).collect::<Vec<_>>()
+            }),
+            "sandbox_progress": crate::save_view::sandbox().then(|| {
+                let own = last.own(Seat(0));
+                serde_json::json!({
+                    "xp": last.progress.xp,
+                    "career": own.and_then(|entity| last.progress.careers.get(&entity.id.0)),
+                    "alignment": own.and_then(|entity| entity.sheet.as_ref()).map(|sheet| sheet.good_evil),
+                    "items": last.goods.items.len(),
+                })
+            }),
+            "arena": authority.world.level().arena_rules().is_some(),
             "step_async": authority.step_policy.async_queue,
             "hz": authority.setup.rate.hz(),
             "tick": last.tick,

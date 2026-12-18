@@ -737,11 +737,12 @@ fn creature_figure(
     game: Game,
     (appearance, armour, good_evil): (u16, Option<String>, Option<u8>),
     aspect: f32,
+    staged: bool,
 ) -> Task<Result<Ready, String>> {
     AsyncComputeTaskPool::get().spawn(async move {
         let mut models = Vec::new();
         // The stage is read again in `on_stage`, from the models kept.
-        let on_the_stage = viewer::model_arc(&resolver, STAGE)?.is_some();
+        let on_the_stage = staged && viewer::model_arc(&resolver, STAGE)?.is_some();
         // The stage's camera looks from +X.
         let facing = if on_the_stage {
             0.0
@@ -1441,11 +1442,17 @@ fn want_views(
                     appearance,
                     armour,
                     good_evil,
+                }
+                | SceneView::SandboxNpc {
+                    appearance,
+                    armour,
+                    good_evil,
                 } => State::Loading(creature_figure(
                     gui.resolver().clone(),
                     gui.game,
                     (*appearance, armour.clone(), *good_evil),
                     aspect,
+                    matches!(view, SceneView::Dressed { .. }),
                 )),
                 SceneView::Class { portrait, class } => State::Loading(class_figure(
                     gui.resolver().clone(),

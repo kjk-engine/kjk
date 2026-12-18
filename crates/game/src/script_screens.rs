@@ -537,6 +537,19 @@ fn open(
         }
         // A bench for one item opens on its slots.
         let name = match screen {
+            Screen::DebugTerminal
+                if crate::save_view::sandbox()
+                    && swap
+                        .as_ref()
+                        .is_some_and(|swap| crate::stage::isolated_sandbox(&swap.level)) =>
+            {
+                format!(
+                    "sandbox_computer:{}",
+                    crate::save_view::sandbox_game()
+                        .unwrap_or(vfs::Game::Kotor1)
+                        .key()
+                )
+            }
             Screen::Upgrade { item: Some(item) }
             | Screen::Workbench(sim::notice::Bench {
                 item: Some(item),

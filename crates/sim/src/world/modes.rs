@@ -1313,9 +1313,24 @@ pub(super) fn pre_combat_reset(
     mod_components: Res<crate::components::ModComponentTables>,
     mut move_components: ResMut<sim_world::MoveComponents>,
     mut spent: ResMut<super::scripts::Spent>,
+    scripts: Res<super::scripts::Scripts>,
     mut active_exchanges: ResMut<super::ground_nav::ActiveCombatExchanges>,
 ) {
     spent.0.clear();
+    spent.2 = scripts
+        .state
+        .items
+        .values()
+        .filter_map(|item| {
+            (item.template == crate::inventory::TOOL_BLASTER
+                && item
+                    .slot
+                    .is_some_and(|slot| crate::inventory::slots::SETS[0].contains(&slot)))
+            .then_some(SimId(item.holder))
+        })
+        .collect();
+    let active = spent.2.clone();
+    spent.1.retain(|id| active.contains(id));
     active_exchanges.prune_expired(clock.time_ms);
     if saber_move_hooks.mod_indices.is_empty() {
         move_components.clear();

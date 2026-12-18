@@ -281,10 +281,32 @@ impl Armory {
         Some(AsyncComputeTaskPool::get().spawn(async move {
             let started = Instant::now();
             let resolver = resources.get().ok_or("no resources")?;
-            let found = {
+            let owners = worn.each_ref().map(|template| {
+                template
+                    .as_deref()
+                    .and_then(|template| resources.owner(template))
+            });
+            let mut found = {
                 let mut cache = cache.lock().map_err(|_| "the model cache lock")?;
-                weapons::sheet_models(&resolver, &mut cache, &sheet, &worn)?
+                let mut shared = sheet;
+                for (slot, owner) in owners.iter().enumerate() {
+                    if owner.is_some() {
+                        shared.weapons[slot] = None;
+                    }
+                }
+                weapons::sheet_models(&resolver, &mut cache, &shared, &worn)?
             };
+            for (slot, owner) in owners.iter().enumerate() {
+                if let Some(owner) = owner {
+                    let mut own = sheet;
+                    own.weapons[1 - slot] = None;
+                    // Identical model resrefs can name different assets in
+                    // separate modules, so keep this lookup separate.
+                    let mut local_cache = BTreeMap::new();
+                    found[slot] =
+                        weapons::sheet_models(owner, &mut local_cache, &own, &worn)?[slot].take();
+                }
+            }
             if found.iter().all(Option::is_none) && sheet.weapons.iter().any(Option::is_some) {
                 return Err(format!("no weapon model ({worn:?})"));
             }
@@ -303,7 +325,12 @@ impl Armory {
                 &sabers,
                 &mut Vec::new(),
             );
-            let (mut textures, missing) = viewer::textures(&resolver, &models);
+            let (mut textures, mut missing) = viewer::textures(&resolver, &models);
+            for owner in owners.iter().flatten() {
+                let (local, _) = viewer::textures(owner, &models);
+                textures.extend(local);
+            }
+            missing.retain(|name| !textures.contains_key(name));
             textures.extend(blade_textures);
             Ok(Ready {
                 models,

@@ -632,13 +632,22 @@ impl Level {
                 .scripts()?
                 .creature(template)
                 .or_else(|| self.companions.get(template))
-                .cloned(),
+                .cloned()
+                .or_else(|| {
+                    self.arena_rules()?.workbench.as_ref()?;
+                    arena::sandbox_creature(self.scripts()?, template)
+                }),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
                 remains::bag_facts(self.module()?, template).map(Arc::new)
             }
             ObjectKind::Placeable => (self.scripts()?.placeable(template).cloned()).or_else(|| {
-                let terminal = self.arena.as_ref()?.terminal.as_ref()?;
-                (terminal.facts.template == template).then(|| terminal.facts.clone())
+                let arena = self.arena.as_ref()?;
+                arena
+                    .terminal
+                    .iter()
+                    .chain(&arena.workbench)
+                    .find(|terminal| terminal.facts.template == template)
+                    .map(|terminal| terminal.facts.clone())
             }),
             ObjectKind::Waypoint => self.scripts()?.waypoint(template).cloned(),
             ObjectKind::Store => self.scripts()?.store(template).cloned(),

@@ -557,6 +557,31 @@ fn entry_area(ir: &ModuleIr, module: &str) -> Result<usize, PlanError> {
         .ok_or(PlanError::NoArea(module.to_string()))
 }
 
+/// The shared and module-local NPC templates in a resolver.
+pub fn sandbox_creatures(
+    source: &dyn Source,
+    module: Option<&str>,
+) -> std::collections::BTreeMap<String, Arc<sim::module::ObjectData>> {
+    let mut tables = sheets::Tables::new(source);
+    let names = match module {
+        Some(_) => source.own_names(ResType::UTC),
+        None => source.names(ResType::UTC),
+    };
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let mut facts = sheets::creature_template(&mut tables, &name)?;
+            facts.scripts.clear();
+            facts.conversation.clear();
+            facts.will_not_render = false;
+            if let Some(module) = module {
+                facts.template = fmt_odyssey::own_template(&name, module);
+            }
+            Some((facts.template.clone(), Arc::new(facts)))
+        })
+        .collect()
+}
+
 /// Resolves `request` through `source` (a resolver opened with the
 /// module), with the player skeleton's animation lengths.
 pub fn plan(

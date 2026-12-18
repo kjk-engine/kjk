@@ -12,9 +12,25 @@ use ui::vm::{FogView, MapNoteView, MapView, MinimapView};
 /// The area's picture (`lbl_map<area>`), when the campaign's install has
 /// it.
 fn picture(assets: &mut GuiAssets, module: &ModuleData) -> Option<String> {
-    let picture = format!("lbl_map{}", module.area);
+    let game = artwork_game(module);
+    let name = format!("lbl_map{}", module.area);
+    let picture = if game == module.game {
+        name
+    } else {
+        format!("sandbox-{game}:{name}")
+    };
     assets.texture(ui::skin::Source::Campaign, &picture)?;
     Some(picture)
+}
+
+/// Sandbox may play this map with the other campaign's rules.
+fn artwork_game(module: &ModuleData) -> &str {
+    if crate::save_view::sandbox()
+        && let Some(destination) = ui::sandbox::destination_for_module(&module.name, None)
+    {
+        return destination.game.key();
+    }
+    &module.game
 }
 
 /// The share of a map picture's width its map takes: KOTOR 1's the left
@@ -80,7 +96,7 @@ pub(crate) fn minimap(
     // A jammed map (TSL's `DisableMap`) hides the minimap.
     let map = map.filter(|_| !snapshot.screens.map_disabled)?;
     let [across, down] = place(map, body);
-    let used = used_width(&module.game);
+    let used = used_width(artwork_game(module));
     Some(MinimapView {
         picture: picture(assets, module)?,
         at: [across * used, down],
@@ -155,7 +171,7 @@ pub(crate) fn page(
     Some(MapView {
         area,
         picture: picture(assets, module),
-        used: used_width(&module.game),
+        used: used_width(artwork_game(module)),
         player: body.map(|body| (place(map, body), spin(map, body))),
         party: snapshot
             .entities

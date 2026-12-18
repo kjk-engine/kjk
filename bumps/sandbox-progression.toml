@@ -1,0 +1,8 @@
+sim = "Isolate sandbox sessions and add NPC placement, equipment editing, progression and noclip."
+
+[formats]
+save = "Sandbox saves retain the character progression before each level-up."
+replay = "Arena actions can choose a Sandbox Jedi class or rewind Sandbox progression."
+
+[migrations]
+save = "Earlier saves begin without Sandbox level history."

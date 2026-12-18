@@ -26,6 +26,7 @@ fn page() -> Result<String, String> {
     };
     let vm = |restore| ViewModel {
         debug_character: Some(DebugCharacterView {
+            starting_class: None,
             title: b"Edit Character".to_vec(),
             rows: vec![
                 row(b"Strength", b"16"),

@@ -61,6 +61,12 @@ pub struct Installer {
     /// Whether this session runs under a JA-free policy that locks
     /// Odyssey-native combat modes non-switchable on every planned level.
     odyssey_only: AtomicBool,
+    sandbox: std::sync::OnceLock<sim::Level>,
+    sandbox_travel: bool,
+    sandbox_other: Option<Box<Installer>>,
+    sandbox_rules: std::sync::OnceLock<Result<sim::Level, String>>,
+    sandbox_creatures:
+        std::sync::OnceLock<std::collections::BTreeMap<String, Arc<sim::module::ObjectData>>>,
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -341,6 +347,11 @@ impl Installer {
             combat_modes: sim::CombatModeRegistry::new(),
             stage_plugins: None,
             odyssey_only: AtomicBool::new(false),
+            sandbox: std::sync::OnceLock::new(),
+            sandbox_travel: false,
+            sandbox_other: None,
+            sandbox_rules: std::sync::OnceLock::new(),
+            sandbox_creatures: std::sync::OnceLock::new(),
         })
     }
 
@@ -387,6 +398,84 @@ impl Installer {
             bake_folder,
             ..self
         }
+    }
+
+    pub(crate) fn with_sandbox_travel(mut self, other: Option<Installer>) -> Self {
+        self.sandbox_travel = true;
+        self.sandbox_other = other.map(Box::new);
+        self
+    }
+
+    /// The mode's tables and library supply mechanics on a foreign map.
+    fn sandbox_rules_on(&self, level: sim::Level) -> Result<sim::Level, String> {
+        let rules = self
+            .sandbox_rules
+            .get_or_init(|| {
+                let module = if self.game == Game::Kotor2 {
+                    crate::stage::TSL_TERMINAL_MODULE
+                } else {
+                    crate::arena::BASE_MODULE
+                };
+                let ask = self.request(module, None, 1);
+                self.prepare_map(&ask, false, &|_| {})
+                    .map(|prepared| prepared.plan.level)
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let native = rules.module().ok_or("Sandbox mode has no module data")?;
+        let mut map = level
+            .module()
+            .ok_or("Sandbox destination has no module data")?
+            .as_ref()
+            .clone();
+        let library = rules
+            .scripts()
+            .ok_or("Sandbox mode has no rules library")?
+            .clone();
+        map.game = self.key().into();
+        map.repute = native.repute.clone();
+        map.force_costs = native.force_costs.clone();
+        map.force_items = native.force_items.clone();
+        map.globals = native.globals.clone();
+        map.traps = native.traps.clone();
+        map.bags = native.bags.clone();
+        map.ranges = native.ranges;
+        map.encounter_tables = native.encounter_tables.clone();
+        map.force = native.force.clone();
+        map.force.rooms.clear();
+        Ok(level
+            .with_module(map)
+            .with_scripts(library)
+            .with_mods(self.install.mods()?))
+    }
+
+    pub(crate) fn sandbox_creatures(
+        &self,
+    ) -> &std::collections::BTreeMap<String, Arc<sim::module::ObjectData>> {
+        self.sandbox_creatures.get_or_init(|| {
+            let mut shared = self.base_resolver().map_or_else(
+                |_| Default::default(),
+                |resolver| session::sandbox_creatures(&ResolverSource(resolver), None),
+            );
+            let modules = Resolver::modules_of_install(&self.install.index);
+            let by_module = viewer::par_map(&modules, |module| {
+                self.resolver(module)
+                    .map(|resolver| {
+                        session::sandbox_creatures(&ResolverSource(&resolver), Some(module))
+                    })
+                    .unwrap_or(std::collections::BTreeMap::new())
+            });
+            shared.extend(by_module.into_iter().flatten());
+            shared
+        })
+    }
+
+    /// This session may only reload this exact isolated level. Its base
+    /// install and ordinary Story planners remain unchanged.
+    pub(crate) fn lock_sandbox(&self, level: sim::Level) -> Result<(), String> {
+        self.sandbox
+            .set(level)
+            .map_err(|_| "Sandbox level already fixed".to_string())
     }
 
     /// The same, its plans opening the ways the games keep sealed
@@ -531,6 +620,59 @@ impl Installer {
         scene: bool,
         progress: &dyn Fn(f32),
     ) -> Result<Prepared, String> {
+        if let Some(level) = self.sandbox.get()
+            && level
+                .module()
+                .is_none_or(|module| module.name != request.module)
+        {
+            return Err("Sandbox cannot travel into Story modules.".into());
+        }
+        if self.sandbox_travel {
+            let destination =
+                ui::sandbox::destination_for_module(&request.module, request.arrival.as_deref())
+                    .ok_or("That module is outside the Sandbox catalog.")?;
+            let foreign = destination.game != self.game;
+            let source = if foreign {
+                self.sandbox_other
+                    .as_deref()
+                    .ok_or("The destination's game is not installed.")?
+            } else {
+                self
+            };
+            let mut map_request = request.clone();
+            map_request.game = source.key().into();
+            map_request.arrival = destination.arrival.map(str::to_string);
+            let mut prepared = source.prepare_map(&map_request, scene, progress)?;
+            let level = if foreign {
+                self.sandbox_rules_on(prepared.plan.level)?
+            } else {
+                prepared.plan.level
+            };
+            let library = level
+                .scripts()
+                .ok_or("Sandbox's native rules library is missing")?;
+            let library = library
+                .as_ref()
+                .clone()
+                .with_creatures(self.sandbox_creatures().clone());
+            prepared.plan.level = crate::stage::Stage::sandbox_level(
+                self,
+                level.with_scripts(library),
+                map_request.arrival.as_deref(),
+                request.seats,
+            )?;
+            prepared.plan.request.game = self.key().into();
+            return Ok(prepared);
+        }
+        self.prepare_map(request, scene, progress)
+    }
+
+    fn prepare_map(
+        &self,
+        request: &Request,
+        scene: bool,
+        progress: &dyn Fn(f32),
+    ) -> Result<Prepared, String> {
         let started = Instant::now();
         let resolver = self.resolver(&request.module)?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -556,14 +698,18 @@ impl Installer {
             ((plan, plan_ms), scene)
         });
         let mut plan = plan.map_err(|error| error.to_string())?;
-        plan.level = plan
-            .level
-            .clone()
-            .with_mods(self.install.mods()?)
-            .with_combat_modes(self.combat_modes.clone())
-            .with_odyssey_only(self.odyssey_only());
-        if let Some(plugins) = &self.stage_plugins {
-            plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
+        if let Some(level) = self.sandbox.get() {
+            plan.level = level.clone();
+        } else {
+            plan.level = plan
+                .level
+                .clone()
+                .with_mods(self.install.mods()?)
+                .with_combat_modes(self.combat_modes.clone())
+                .with_odyssey_only(self.odyssey_only());
+            if let Some(plugins) = &self.stage_plugins {
+                plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
+            }
         }
         let (scene, scene_ms) = match scene {
             Some(built) => {

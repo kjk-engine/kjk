@@ -641,6 +641,16 @@ impl Story {
         }
     }
 
+    pub fn saved_player(save: &Save) -> Option<StoryCharacter> {
+        let snapshot = &save.snapshot;
+        let seat = sim::Seat(0);
+        let entity = snapshot
+            .entities
+            .iter()
+            .find(|entity| entity.kind == Kind::Avatar(seat))?;
+        Some(player_character(snapshot, &save.script, seat, entity))
+    }
+
     /// The seats the story's players hold: one past the last of theirs, at
     /// least one.
     pub fn seats(&self) -> u8 {
@@ -1130,6 +1140,41 @@ fn locals_of(state: &State, owner: u32) -> Locals {
         .collect()
 }
 
+fn player_character(
+    snapshot: &Snapshot,
+    script: &State,
+    seat: sim::Seat,
+    entity: &sim::EntityState,
+) -> StoryCharacter {
+    let persona = snapshot
+        .personas
+        .iter()
+        .find(|persona| persona.seat == seat);
+    let base = StoryCharacter {
+        seat: Some(seat.0),
+        member: true,
+        leader: seat.0 == 0 && script.party.leader.is_none(),
+        name: persona.map_or_else(String::new, |persona| persona.name.clone()),
+        appearance: persona.map_or(0, |persona| persona.appearance),
+        gender: persona.map_or(0, |persona| persona.gender),
+        portrait: persona.map_or(0, |persona| persona.portrait),
+        xp: script.xp.get(&sim::inventory::PARTY).copied().unwrap_or(0),
+        // No template places a player's character.
+        flags: made_flags(entity, None, script),
+        ..StoryCharacter::default()
+    };
+    character(
+        base,
+        entity.sheet.as_ref(),
+        entity
+            .fighter
+            .as_ref()
+            .map(|fighter| (fighter.hp, fighter.fp)),
+        script,
+        Some(entity.id.0),
+    )
+}
+
 /// The players' characters (by seat) and the party table's companions, of
 /// `level`'s templates.
 fn characters(snapshot: &Snapshot, script: &State, level: &sim::Level) -> Vec<StoryCharacter> {
@@ -1139,33 +1184,7 @@ fn characters(snapshot: &Snapshot, script: &State, level: &sim::Level) -> Vec<St
         let Kind::Avatar(seat) = entity.kind else {
             continue;
         };
-        let persona = snapshot
-            .personas
-            .iter()
-            .find(|persona| persona.seat == seat);
-        let base = StoryCharacter {
-            seat: Some(seat.0),
-            member: true,
-            leader: seat.0 == 0 && party.leader.is_none(),
-            name: persona.map_or_else(String::new, |persona| persona.name.clone()),
-            appearance: persona.map_or(0, |persona| persona.appearance),
-            gender: persona.map_or(0, |persona| persona.gender),
-            portrait: persona.map_or(0, |persona| persona.portrait),
-            xp: script.xp.get(&sim::inventory::PARTY).copied().unwrap_or(0),
-            // No template places a player's character.
-            flags: made_flags(entity, None, script),
-            ..StoryCharacter::default()
-        };
-        out.push(character(
-            base,
-            entity.sheet.as_ref(),
-            entity
-                .fighter
-                .as_ref()
-                .map(|fighter| (fighter.hp, fighter.fp)),
-            script,
-            Some(entity.id.0),
-        ));
+        out.push(player_character(snapshot, script, seat, entity));
     }
     for (&number, npc) in &party.available {
         let entity = npc.object.and_then(|id| snapshot.get(sim::SimId(id)));

@@ -290,7 +290,7 @@ pub struct UiIntents(pub Vec<Intent>);
 
 /// Whether a screen is open (the character idles, the cursor is free).
 #[derive(Resource, Default)]
-pub struct UiOpen(pub bool);
+pub struct UiOpen(pub bool, pub bool);
 
 /// The camera that composites the screens over the world, the window's
 /// size (what the screens are laid out in).
@@ -954,6 +954,8 @@ fn requests(
         mut rtwp_debug,
         mut scripted_ptr,
         mut scripted_q,
+        mut keyboard,
+        mut noclip,
     ): (
         Option<ResMut<crate::console_view::Overlay>>,
         Option<ResMut<crate::console_view::ConsoleLog>>,
@@ -962,6 +964,8 @@ fn requests(
         Option<ResMut<crate::hud_api::RtwpDebugRequests>>,
         Option<ResMut<crate::scripted_input::ScriptedPointer>>,
         Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
+        Option<ResMut<ButtonInput<KeyCode>>>,
+        Option<ResMut<crate::pad::Noclip>>,
     ),
 ) {
     use sim::script::dialogue::Pick;
@@ -974,6 +978,31 @@ fn requests(
     for request in std::mem::take(&mut pending.0) {
         let words: Vec<&str> = request.iter().map(String::as_str).collect();
         match words.as_slice() {
+            ["noclip"] => {
+                if let Some(state) = noclip.as_mut() {
+                    state.toggle = true;
+                }
+            }
+            ["physical", edge @ ("down" | "up"), name] => {
+                let key = match *name {
+                    "Q" => Some(KeyCode::KeyQ),
+                    "N" => Some(KeyCode::KeyN),
+                    "Space" => Some(KeyCode::Space),
+                    "E" => Some(KeyCode::KeyE),
+                    "W" => Some(KeyCode::KeyW),
+                    "A" => Some(KeyCode::KeyA),
+                    "S" => Some(KeyCode::KeyS),
+                    "D" => Some(KeyCode::KeyD),
+                    _ => None,
+                };
+                if let (Some(key), Some(keyboard)) = (key, keyboard.as_mut()) {
+                    if *edge == "down" {
+                        keyboard.press(key);
+                    } else {
+                        keyboard.release(key);
+                    }
+                }
+            }
             ["open", name] => {
                 if !ui.stack.open(name, &ui.vm) {
                     warn!(target: "console", "ui: no screen {name}");
@@ -1300,7 +1329,12 @@ fn step(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<&Camera, With<UiCamera>>,
     time: Res<Time>,
-    (mut held, mut last, mut sized): (Local<Held>, Local<Option<Vec2>>, Local<Option<(Vec2, f32)>>),
+    (mut held, mut last, mut sized, mut spawn_held): (
+        Local<Held>,
+        Local<Option<Vec2>>,
+        Local<Option<(Vec2, f32)>>,
+        Local<bool>,
+    ),
     (mut intents, mut open, mut states, mut kotor_hud, mut switch): (
         ResMut<UiIntents>,
         ResMut<UiOpen>,
@@ -1364,6 +1398,20 @@ fn step(
         Some(kept) if size.x < 1.0 || size.y < 1.0 || scale_factor <= 0.0 => kept,
         _ => *sized.insert((size, scale_factor)),
     };
+    let spawn_down = !blind
+        && presented.is_some()
+        && crate::save_view::sandbox()
+        && !ui.vm.sandbox_npcs.is_empty()
+        && keys
+            .as_ref()
+            .is_some_and(|keys| keys.pressed(KeyCode::KeyQ));
+    if *spawn_held && !spawn_down {
+        ui.stack.close("sandbox_spawn");
+        *spawn_held = false;
+    } else if spawn_down && !ui.stack.is_open() {
+        let view = &mut *ui;
+        *spawn_held = view.stack.open("sandbox_spawn", &view.vm);
+    }
     // KOTOR 2's status summary waiting for its OK, shown over play: it
     // takes the keys, the pads and the pointer (`summary_input`).
     let talking = replies.as_ref().is_some_and(|replies| replies.active);
@@ -1450,7 +1498,7 @@ fn step(
                 .filter(|_| !movie && !waiting && !console),
         );
     }
-    ui.stack.veil_world = presented.is_some();
+    ui.stack.veil_world = presented.is_some() && !ui.stack.has("sandbox_spawn");
     ui.pressed = !input.keys.is_empty()
         || !input.raw.is_empty()
         || !input.text.is_empty()
@@ -1519,6 +1567,44 @@ fn step(
                 "window": [size.x, size.y],
                 "scale_factor": scale_factor,
                 "hud_hidden": ui.hud_hidden,
+                "sandbox_picker": ui.stack.top().filter(|screen| screen.0 == "sandbox_spawn").map(|_| {
+                    ["LBL_PLANETNAME", "LBL_NPC_VARIANT", "LBL_NPC_APPEARANCE", "BTN_NPC_FACTION",
+                     "BTN_NPC_AI", "BTN_NPC_TARGET", "LBL_NPC_LEVEL_HEALTH", "LBL_NPC_FORCE_FEATS"].into_iter().map(|tag| {
+                        ui.stack.text_of(tag, &ui.vm).map(|text| String::from_utf8_lossy(&text).into_owned())
+                    }).collect::<Vec<_>>()
+                }),
+                "covers_world": ui.stack.covers_world(),
+                "combat_debug": ui.vm.arena_panel.is_some(),
+                "sandbox_god": ui.vm.sandbox_god,
+                "sandbox_characters": ui.stack.has("sandbox_character").then(|| ui.vm.sandbox_characters.iter().map(|save| &save.label).collect::<Vec<_>>()),
+                "sandbox_weapon_lists": ui.stack.has("sandbox_spawn").then(|| {
+                    ["LB_NPC_WEAPONS", "LB_NPC_MAIN_HAND", "LB_NPC_OFF_HAND"].into_iter().filter_map(|tag| {
+                        let list = ui.stack.state_of(tag, &ui.vm)?.list?;
+                        Some((tag, list.rows.into_iter().map(|row| {
+                            serde_json::json!([String::from_utf8_lossy(&row.text), row.icon])
+                        }).collect::<Vec<_>>()))
+                    }).collect::<std::collections::BTreeMap<_, _>>()
+                }),
+                "sandbox_weapon_colours": ui.stack.has("sandbox_spawn").then(|| {
+                    ["LBL_NPC_SINGLE_COLOUR", "LBL_NPC_MAIN_COLOUR", "LBL_NPC_OFF_COLOUR"].map(|tag| {
+                        ui.stack.state_of(tag, &ui.vm).filter(|state| !state.hidden)
+                            .and_then(|state| state.text).map(|text| String::from_utf8_lossy(&text).into_owned())
+                    })
+                }),
+                "sandbox_roster_view": ui.stack.top().filter(|screen| screen.0 == "sandbox_spawn").and_then(|_| ui.stack.list_at("LB_GAMES")),
+                "sandbox_roster": ui.stack.has("sandbox_spawn").then(|| {
+                    ui.vm.sandbox_npcs.iter().map(|npc| serde_json::json!({
+                        "name": npc.name,
+                        "template": fmt_odyssey::resref_of(&npc.template),
+                        "source_module": fmt_odyssey::module_of(&npc.template),
+                        "category": format!("{:?}", npc.category),
+                        "faction": npc.faction,
+                        "loadout": npc.loadout,
+                        "combat": npc.combat_key,
+                        "appearance": npc.portrait,
+                        "weapons": npc.weapons,
+                    })).collect::<Vec<_>>()
+                }),
             }),
         );
     }
@@ -1527,7 +1613,13 @@ fn step(
     let mut layer_roles = vec![ui::over_play::LayerRole::Screen; layers.len()];
     // The floating target block holds its place under a free pointer
     // (`hud::FloatHold`).
-    let free = cursors.iter().next().is_some_and(|cursor| cursor.visible) || scripted_free;
+    let spawn_overlay = ui
+        .stack
+        .top()
+        .is_some_and(|screen| screen.0 == "sandbox_spawn");
+    let free = spawn_overlay
+        || cursors.iter().next().is_some_and(|cursor| cursor.visible)
+        || scripted_free;
     ui.over.hud.float.tick(time.delta_secs());
     ui.float_pointer = input.pointer.filter(|_| free);
     let window = (size.x, size.y);
@@ -1628,12 +1720,14 @@ fn step(
     // mouse looks, the cursor held); on its pazaak icon, watching its
     // player's match instead; on the minimap, the map page; on the solo
     // mode button, the end of solo mode. A hidden HUD takes no click.
+    let hud_click =
+        !ui.stack.is_open() || (spawn_overlay && ui.stack.under_pointer(&ui.vm, &input).is_none());
     // A right click or a wheel turn on a HUD control with `on_right_click`,
     // `on_wheel_up` or `on_wheel_down` (UI Data Bus v2) goes the same way.
     hud_events.captured = false;
     let pointing = input
         .pointer
-        .filter(|_| free && composed.hud_shown && !ui.stack.is_open());
+        .filter(|_| free && composed.hud_shown && hud_click);
     if let Some(point) = pointing {
         let right = mouse
             .as_deref()
@@ -1674,6 +1768,7 @@ fn step(
                 ui::hud_layer::Click::Watch(id) => watch.icon = Some(id),
                 ui::hud_layer::Click::Portrait(id) => picked.0 = Some(id),
                 ui::hud_layer::Click::Solo => solo.0 = true,
+                ui::hud_layer::Click::SandboxGod => intents.0.push(Intent::SandboxToggleGod),
                 ui::hud_layer::Click::Map
                 | ui::hud_layer::Click::Hud(ui::bus::HudAction::Minimap) => {
                     ui.stack.open("map", &ui.vm);
@@ -1733,6 +1828,10 @@ fn step(
     // In a window the summary waiting for its OK frees the pointer and
     // holds the player as a screen does, and so does the console.
     open.0 = ui.stack.is_open() || hold.0 || ui.vm.console.is_some();
+    open.1 = ui
+        .stack
+        .top()
+        .is_some_and(|screen| screen.0 == "sandbox_spawn");
     states.0.retain(|key, _| !key.starts_with("ui_"));
     for screen in ui.stack.screens() {
         states.0.insert(format!("ui_{}", screen.0), true);

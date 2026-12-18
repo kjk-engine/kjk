@@ -40,6 +40,7 @@ const TOP: [(&str, &str, &str); 4] = [
 /// The fifth and sixth buttons: Exit on the fifth when one game is
 /// installed, or the campaign switch on the fifth and Exit on the sixth
 /// when both are.
+const SANDBOX: &str = "BTN_SANDBOX";
 const FIFTH: &str = "BTN_OPTIONS";
 const SIXTH: &str = "BTN_EXIT";
 
@@ -86,6 +87,7 @@ fn new_content() -> Control {
 fn unbound(tag: &str, switch: bool) -> bool {
     (tag.starts_with("BTN_") || tag.starts_with("LB_"))
         && !TOP.iter().any(|(button, ..)| *button == tag)
+        && tag != SANDBOX
         && tag != FIFTH
         && !(switch && tag == SIXTH)
 }
@@ -104,6 +106,12 @@ impl Screen for MainMenu {
         if let Some((_, words, _)) = TOP.iter().find(|(button, ..)| *button == tag) {
             return ControlState {
                 text: Some(strings::bytes(words)),
+                ..ControlState::default()
+            };
+        }
+        if tag == SANDBOX {
+            return ControlState {
+                text: Some(strings::bytes(strings::SANDBOX)),
                 ..ControlState::default()
             };
         }
@@ -155,6 +163,10 @@ impl Screen for MainMenu {
             out.push(Intent::Open(opens));
             return;
         }
+        if tag == SANDBOX {
+            out.push(Intent::Open("sandbox_destination"));
+            return;
+        }
         let switch = can_switch(vm);
         if tag == FIFTH {
             if switch {
@@ -171,6 +183,56 @@ impl Screen for MainMenu {
 
     /// Aspyr's notice where the layout has none, so the build shows.
     fn shape(&self, gui: &mut Gui) {
+        // Clone the native button, including its font, borders and hover
+        // treatment. Fit seven entries in the original menu's vertical span.
+        if gui.find(SANDBOX).is_none()
+            && let (Some(first), Some(last)) = (gui.find("BTN_NEWGAME"), gui.find(SIXTH))
+        {
+            let mut button = first.clone();
+            button.id = gui
+                .controls
+                .iter()
+                .map(|control| control.id)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            button.tag = SANDBOX.into();
+            let top = first.extent.top;
+            let span = last.extent.top - top;
+            gui.controls.push(button);
+            let order = [
+                "BTN_NEWGAME",
+                SANDBOX,
+                "BTN_LOADGAME",
+                "BTN_MOVIES",
+                "BTN_MUSIC",
+                FIFTH,
+                SIXTH,
+            ];
+            let ids: Vec<i32> = order
+                .iter()
+                .filter_map(|tag| gui.find(tag).map(|control| control.id))
+                .collect();
+            for (row, tag) in order.iter().enumerate() {
+                if let Some(control) = gui.controls.iter_mut().find(|control| control.tag == *tag) {
+                    control.extent.top = top + span * row as i32 / (order.len() as i32 - 1);
+                    control.moveto = Some(fmt_odyssey::gui::MoveTo {
+                        up: row
+                            .checked_sub(1)
+                            .and_then(|previous| ids.get(previous))
+                            .copied()
+                            .unwrap_or_else(|| ids.last().copied().unwrap_or(-1)),
+                        down: ids
+                            .get(row + 1)
+                            .or_else(|| ids.first())
+                            .copied()
+                            .unwrap_or(-1),
+                        left: -1,
+                        right: -1,
+                    });
+                }
+            }
+        }
         if gui.find(NEW_CONTENT).is_none() {
             gui.controls.push(new_content());
         }

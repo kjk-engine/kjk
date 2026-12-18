@@ -804,6 +804,11 @@ pub fn load_for(
     } else {
         (anims, gla)
     };
+    if let Some((game, _)) = crate::stage::sandbox_destination(options.stage) {
+        crate::save_view::set_sandbox(Some(game));
+    } else if options.stage == crate::arena::SANDBOX {
+        crate::save_view::set_sandbox(Some(vfs::Game::Kotor1));
+    }
     let replay = options.replay.as_ref();
     let saved = options
         .save
@@ -834,6 +839,7 @@ pub fn load_for(
     let gla: &'static fmt_ja::ghoul2::Gla = Box::leak(Box::new(gla));
     let (stage_name, arrive) = match (replay, saved, options.story) {
         (Some(recording), ..) => (recording.level.name.as_str(), options.arrive),
+        (None, Some((_, _, _)), _) if crate::save_view::sandbox() => (crate::arena::SANDBOX, None),
         (None, Some((_, module, _)), _) => (module, None),
         (None, None, Some(story)) => (story.place.module.as_str(), None),
         (None, None, None) => (options.stage, options.arrive),
@@ -1031,30 +1037,42 @@ pub fn load_for(
             if let Some(library) = world.level().scripts().cloned()
                 && world.level().arena_rules().is_some()
             {
-                crate::by_hand::give_items(&mut world, &crate::arena::gear(&library))?;
-                // The guns `--class soldier@ROW,ROW` names, drawn in hand
-                // (`Library::gun_of_row`).
-                let slots = [
-                    sim::inventory::slots::RIGHT_WEAPON,
-                    sim::inventory::slots::LEFT_WEAPON,
-                ];
-                let guns: Vec<(&str, u8)> = options
-                    .sheet
-                    .weapons
-                    .iter()
-                    .zip(slots)
-                    .filter_map(|(weapon, slot)| {
-                        let row = weapon
-                            .filter(|w| matches!(w.delivery, sim::combat::Delivery::Blaster(_)))?
-                            .base_item;
-                        Some((library.gun_of_row(row)?, slot))
-                    })
-                    .collect();
-                if !guns.is_empty() {
-                    world.wear_new_items(sim::Seat(0), &guns)?;
+                let mut gear = crate::arena::gear(&library);
+                if options.made.is_some() && crate::stage::sandbox_destination(stage_name).is_some()
+                {
+                    gear.retain(|(template, _)| template != sim::inventory::TOOL_BLASTER);
+                }
+                crate::by_hand::give_items(&mut world, &gear)?;
+                if crate::stage::sandbox_destination(stage_name).is_none() {
+                    // The guns `--class soldier@ROW,ROW` names, drawn in hand
+                    // (`Library::gun_of_row`).
+                    let slots = [
+                        sim::inventory::slots::RIGHT_WEAPON,
+                        sim::inventory::slots::LEFT_WEAPON,
+                    ];
+                    let guns: Vec<(&str, u8)> = options
+                        .sheet
+                        .weapons
+                        .iter()
+                        .zip(slots)
+                        .filter_map(|(weapon, slot)| {
+                            let row = weapon
+                                .filter(|w| {
+                                    matches!(w.delivery, sim::combat::Delivery::Blaster(_))
+                                })?
+                                .base_item;
+                            Some((library.gun_of_row(row)?, slot))
+                        })
+                        .collect();
+                    if !guns.is_empty() {
+                        world.wear_new_items(sim::Seat(0), &guns)?;
+                    }
                 }
             }
-            if world.level().arena_rules().is_some() && !blaster {
+            if world.level().arena_rules().is_some()
+                && !blaster
+                && crate::stage::sandbox_destination(stage_name).is_none()
+            {
                 world.wear_new_items(sim::Seat(0), &crate::arena::sabers(&options.sheet))?;
             }
             // A companion talked to (`--party`) is there once it joins; any
@@ -1075,6 +1093,33 @@ pub fn load_for(
                     &options.bodies,
                     options.made,
                 )?);
+            }
+            if crate::stage::sandbox_destination(stage_name).is_some()
+                && let Some(library) = world.level().scripts()
+            {
+                let xp = library.classes().max_level_xp();
+                let mut state = world.script_state().clone();
+                state.set_xp(sim::inventory::PARTY, xp);
+                let history = if let Some(crate::persona::Made::Saved(save)) = options.made {
+                    if let Some(source) = save.snapshot.own(sim::Seat(0))
+                        && let Some(target) = world.snapshot().own(sim::Seat(0))
+                        && let Some(&points) = save.script.unspent.get(&source.id.0)
+                    {
+                        state.unspent.insert(target.id.0, points);
+                    }
+                    save.script.sandbox_levels.clone().unwrap_or_else(Vec::new)
+                } else {
+                    Vec::new()
+                };
+                state.sandbox_levels = Some(history);
+                world.set_script_state(state);
+                if options.made.is_some() {
+                    world.wear_new_item(
+                        sim::Seat(0),
+                        sim::inventory::TOOL_BLASTER,
+                        sim::inventory::slots::RIGHT_WEAPON,
+                    )?;
+                }
             }
             crate::by_hand::party(&mut world, options.party, stage.installer.as_deref())?;
             if let Some(talk) = options.talk.as_ref().filter(|_| talk_later) {

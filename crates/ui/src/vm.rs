@@ -291,6 +291,12 @@ pub enum SceneView {
     /// A model by name, looping its `default` clip (the galaxy map's
     /// planet, and its galaxy behind the planets).
     Model(String),
+    /// The Sandbox browser's unstaged creature preview.
+    SandboxNpc {
+        appearance: u16,
+        armour: Option<String>,
+        good_evil: Option<u8>,
+    },
     /// A creature of `appearance.2da` row `appearance`, whole, dressed as
     /// the world dresses it by the item in its body slot, `armour` (an
     /// item template; none: nothing), and for its alignment, `good_evil`
@@ -1147,6 +1153,7 @@ pub struct ComputerView {
 /// character).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DebugCharacterView {
+    pub starting_class: Option<u8>,
     pub title: Vec<u8>,
     pub rows: Vec<OptionRowView>,
     pub restore: bool,
@@ -1962,6 +1969,8 @@ pub struct ViewModel {
     /// (both: the menu asks which, `screens::campaign`).
     #[serde(with = "games")]
     pub campaigns: Vec<vfs::Game>,
+    /// KotOR II modules available in the active installation, when indexed.
+    pub sandbox_tsl_modules: Option<std::collections::BTreeSet<String>>,
     /// In play, what a save made now would be (its name the area's, no id
     /// or time yet); none where this player cannot save (a guest).
     pub here: Option<SaveView>,
@@ -1983,6 +1992,16 @@ pub struct ViewModel {
     /// (`screens::debug_character`).
     #[serde(skip)]
     pub debug_character: Option<DebugCharacterView>,
+    #[serde(skip)]
+    pub sandbox_npcs: Vec<crate::screens::sandbox_spawn::Npc>,
+    #[serde(skip)]
+    pub sandbox_characters: Vec<crate::screens::SavedCharacter>,
+    #[serde(skip)]
+    pub sandbox_feats: Vec<crate::screens::sandbox_spawn::AbilityChoice>,
+    #[serde(skip)]
+    pub sandbox_powers: Vec<crate::screens::sandbox_spawn::AbilityChoice>,
+    #[serde(skip)]
+    pub sandbox_weapons: Vec<crate::screens::sandbox_spawn::WeaponChoice>,
     /// A computer's conversation is on a camera feed (`screens::feed`).
     pub camera_feed: bool,
     /// What the player looks at, for the HUD's target block.
@@ -2033,6 +2052,8 @@ pub struct ViewModel {
     /// The combat arena's panel of keys under the minimap, in the arena
     /// (`screens::arena_panel`).
     pub arena_panel: Option<ArenaPanelView>,
+    /// The current God Mode state, while the Sandbox HUD button is available.
+    pub sandbox_god: Option<bool>,
     /// The console, while it is open (`screens::console`).
     #[serde(skip)]
     pub console: Option<ConsoleView>,

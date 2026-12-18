@@ -716,7 +716,7 @@ fn completion() -> Result<String, String> {
             ("arena sp", names(&["spawn"])),
             ("ARENA sp", names(&["spawn"])),
             ("heal; spa", names(&["spawn"])),
-            ("help cl", names(&["clear", "clearfoes", "clip"])),
+            ("help cl", names(&["clear", "clearfoes", "clip", "noclip"])),
             ("god ", Vec::new()),
         ],
         |text| complete::candidates(text, &facts),
