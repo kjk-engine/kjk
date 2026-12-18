@@ -242,7 +242,7 @@ pub fn segment(name: &str) -> Option<u32> {
 }
 
 /// `parts` deflated into a zip, with a note of those `dropped`.
-fn packed(parts: &[Part], dropped: &[String]) -> Vec<u8> {
+pub fn packed(parts: &[Part], dropped: &[String]) -> Vec<u8> {
     let mut zip = ::zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = ::zip::write::SimpleFileOptions::default()
         .compression_method(::zip::CompressionMethod::Deflated);
@@ -270,7 +270,7 @@ fn packed(parts: &[Part], dropped: &[String]) -> Vec<u8> {
 
 /// A free name in `folder` for a file made now: `<prefix>-<UTC time>.<ext>`,
 /// with `-2`, `-3` and so on after the time when that name is taken.
-fn stamped(folder: &Path, prefix: &str, ext: &str) -> PathBuf {
+pub fn stamped(folder: &Path, prefix: &str, ext: &str) -> PathBuf {
     let now = saves::now();
     let (year, month, day) = saves::civil_from_days((now / 86_400) as i64);
     let seconds = now % 86_400;
@@ -331,7 +331,7 @@ pub fn save(reports: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 /// The machine: the build, OS and CPU, memory, and the window.
-fn system_text(settings: Option<&crate::settings::Settings>) -> String {
+pub fn system_text(settings: Option<&crate::settings::Settings>) -> String {
     let mut system = sysinfo::System::new();
     system.refresh_memory();
     system.refresh_cpu_all();
@@ -952,7 +952,7 @@ pub fn issue_url(note: &str, version: &str, me: &Identity) -> String {
 
 /// The folder holding `file` opened as the system opens one, `file` selected
 /// where the system can (Windows' Explorer, macOS' Finder).
-fn show_file(file: &Path) {
+pub fn show_file(file: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

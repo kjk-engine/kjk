@@ -49,6 +49,17 @@ use std::process::Command;
 use crate::{git, repo_root};
 
 /// What the player reads first, beside the program.
+/// The Windows package's way to start the graphics check (`kjk
+/// graphics-check`) with a double-click. A player can open it in Notepad
+/// and read every line. Windows reads a batch file's lines by CR LF.
+const GRAPHICS_CHECK_BAT: &str = "@echo off\r\n\
+rem kjk's graphics check. It starts kjk once for each graphics setting it\r\n\
+rem tries, takes pictures of the same places, and puts them in zip files\r\n\
+rem for the kjk team. Your own settings and saves are not changed.\r\n\
+cd /d \"%~dp0\"\r\n\
+kjk.exe graphics-check\r\n\
+pause\r\n";
+
 const PLAYERS_README: &str = "\
 kjk
 ========
@@ -484,6 +495,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             None => format!("{PLAYERS_README}{LEGAL_README}"),
         };
         write(&stage.join("README.txt"), &readme)?;
+        if os == "windows" {
+            write(&stage.join("Graphics check.bat"), GRAPHICS_CHECK_BAT)?;
+        }
         copy(&root.join("LICENSE"), &stage.join("LICENSE.txt"))?;
         copy(&root.join("NOTICE"), &stage.join("NOTICE.txt"))?;
     }

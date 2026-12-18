@@ -34,7 +34,9 @@ mod cli_play;
 mod cli_profile;
 pub mod cli_save;
 mod commands_verb;
+mod game_run;
 mod golden_verbs;
+mod graphics_check;
 mod headless_net;
 mod installs_report;
 mod levels;
@@ -332,6 +334,31 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
 enum Command {
     /// Find the KOTOR 1, TSL and Jedi Academy installs and report them.
     Games,
+    /// A check for a graphics card that draws something wrong: the game
+    /// started once for each of about 20 graphics setups, from the
+    /// player's own settings with one thing changed, and pictures of the
+    /// same views in the newest save and two fixed places, packed into
+    /// zips for the team. The player's settings and saves are not changed
+    GraphicsCheck {
+        /// Load this save (its id, e.g. `0003`) in place of the newest
+        #[arg(long)]
+        save: Option<String>,
+        /// Only these places (a comma list): save, peragus, endar-spire
+        #[arg(long, value_delimiter = ',')]
+        scenes: Vec<String>,
+        /// Only these setups (a comma list), e.g. own,aa-off,dx12
+        #[arg(long, value_delimiter = ',')]
+        setups: Vec<String>,
+        /// Another `kjk` to run in place of this one
+        #[arg(long)]
+        exe: Option<std::path::PathBuf>,
+        /// Where the zips go, in place of `graphics-check` here
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Run each time with no window, at `--size`, to try the check
+        #[arg(long)]
+        headless: bool,
+    },
     /// The game folders kjk finds and whether ffmpeg is there, for the
     /// launcher. Opens no window and writes nothing.
     Installs {
@@ -1821,6 +1848,22 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             verb: AnimVerb::Audit(args),
         }) => anim_audit::cases::run(&args),
         Some(Command::Games) => games(),
+        Some(Command::GraphicsCheck {
+            save,
+            scenes,
+            setups,
+            exe,
+            out,
+            headless,
+        }) => graphics_check::graphics_check(graphics_check::Options {
+            exe,
+            save,
+            scenes,
+            setups,
+            out,
+            headless,
+            size,
+        }),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
         Some(Command::Mod { cmd }) => cli_mod::run(cmd),
         Some(Command::Save { cmd }) => cli_save::run(cmd),

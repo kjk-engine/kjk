@@ -9,8 +9,8 @@
 //! beside the results, to see that what is drawn did not change.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -790,48 +790,15 @@ fn run_scene(
         .env("KJK_SAVES", saves)
         .env("KJK_MUTE", "1")
         .env("KJK_MOVIES", "0")
-        .env("KJK_UNCAPPED", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("KJK_UNCAPPED", "1");
     if options.trace {
         command.env("KJK_PERF", "1");
     }
     if options.gpu {
         command.env("KJK_GPU_TIMES", "1");
     }
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
     let limit = Duration::from_secs(u64::from(options.warmup + options.seconds) + 240);
-    let started = Instant::now();
-    // Both pipes read on threads, so a full one never stalls the game.
-    let mut stdout = child.stdout.take().ok_or("no stdout")?;
-    let mut stderr = child.stderr.take().ok_or("no stderr")?;
-    let out = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
-        text
-    });
-    let err = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
-        text
-    });
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            break Some(status);
-        }
-        if started.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    };
-    let text = out.join().unwrap_or_else(|_| String::new()) + &err.join().unwrap_or_else(|_| String::new());
-    let folder = text
-        .lines()
-        .find_map(|line| line.strip_prefix("run folder: "))
-        .map(|folder| PathBuf::from(folder.trim()))
-        .ok_or_else(|| format!("named no run folder (exit {status:?})"))?;
+    let crate::game_run::Ran { folder, status } = crate::game_run::run(command, limit)?;
     let read = |name: &str| -> Option<Value> {
         let bytes = std::fs::read(folder.join(format!("{name}.json"))).ok()?;
         serde_json::from_slice(&bytes).ok()

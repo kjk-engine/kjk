@@ -543,6 +543,15 @@ fn log_render_adapter(adapter: Res<RenderAdapterInfo>, mut facts: ResMut<DumpFac
             "backend": format!("{:?}", adapter.backend),
             "name": adapter.name,
             "driver": adapter.driver_info,
+            // The graphics check (`kjk graphics-check`) reports these too:
+            // which driver of the vendor's it is, the card's ids, and the
+            // sizes of the groups of threads the card runs a shader in.
+            "driver_name": adapter.driver,
+            "vendor": adapter.vendor,
+            "device": adapter.device,
+            "device_type": format!("{:?}", adapter.device_type),
+            "subgroup_min_size": adapter.subgroup_min_size,
+            "subgroup_max_size": adapter.subgroup_max_size,
         }),
     );
 }
