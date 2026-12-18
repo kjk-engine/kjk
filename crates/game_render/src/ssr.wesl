@@ -833,6 +833,11 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     // How much sky the baked light says the surface sees (`odyssey.wesl`'s
     // `sky_bin`): 0 where it is not known.
     let sky_level = min(packed >> 8u, 6u);
+    // `KJK_SSR_DEBUG=2` paints the code each surface wrote: its roughness
+    // bin in red, its strength bin in green and its sky level in blue.
+    if ssr.frame_debug.y == 2u {
+        return vec4<f32>(f32(r_bin) / 15.0, f32(s_bin) / 15.0, f32(sky_level) / 6.0, 1.0);
+    }
     if s_bin == 0u {
         return ssr_miss(src, half_mode);
     }
