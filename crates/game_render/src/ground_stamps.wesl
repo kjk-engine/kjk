@@ -48,9 +48,58 @@ fn stamp_f(i: u32) -> f32 {
     return bitcast<f32>(stamps[i]);
 }
 
-// Whether the floor has stamps.
+// Whether the floor has stamps: placed ones (word 5) or sown ones (word 10).
 fn stamps_on() -> bool {
-    return ground.stamps.x > 0.5 && stamps[5] > 0u;
+    return ground.stamps.x > 0.5 && (stamps[5] > 0u || stamps[10] > 0u);
+}
+
+// A piece's picture at `uv` in `slice`, with footprint `dx` by `dy`, laid
+// into `out` if it stands higher than the piece found so far. `m` turns the
+// ground into the stamp's square, `half` is half its side, `metres` what its
+// height stands for at 1 and `sink` how far it sinks.
+fn stamp_piece(out: ptr<function, StampsAt>, uv: vec2<f32>, slice: u32, dx: vec2<f32>, dy: vec2<f32>, m: mat2x2<f32>, c: vec2<f32>, half: f32, metres: f32, sink: f32, colour: bool) {
+    let pic = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx, dy);
+    if pic.a < 0.05 {
+        if colour {
+            // Three mipmaps blurrier: about an eighth of the picture's
+            // square around the piece.
+            let halo = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx * 8.0, dy * 8.0).a;
+            (*out).around = max((*out).around, min(2.0 * halo, 1.0));
+        }
+        return;
+    }
+    let d = textureSampleGrad(stamp_data, ground_surface_sampler, uv, slice, dx, dy);
+    let rise = (d.b - sink) * metres;
+    if rise > (*out).piece_rise {
+        (*out).piece_rise = rise;
+        (*out).piece_centre = c;
+        (*out).piece_half = half;
+        (*out).piece_cover = pic.a;
+        if colour {
+            (*out).piece_slice = slice;
+            (*out).piece_colour = pic.rgb;
+            let n = d.rg * 2.0 - 1.0;
+            (*out).piece_normal = (transpose(m) * half) * n;
+            (*out).piece_rough = d.a;
+        }
+    }
+}
+
+// Four random numbers from 0 to 1 for the cell `cell` of seed `seed`
+// (Jarzynski and Olano, "Hash Functions for GPU Rendering", JCGT 2020: pcg4d).
+fn stamp_hash(cell: vec2<i32>, seed: u32, draw: u32) -> vec4<f32> {
+    var v = vec4<u32>(bitcast<u32>(cell.x), bitcast<u32>(cell.y), seed, draw);
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    v = v ^ (v >> vec4<u32>(16u));
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    return vec4<f32>(v >> vec4<u32>(8u)) / 16777216.0;
 }
 
 // The stamps at `game` (game X and Y), with the pixel's footprint `across`
@@ -61,16 +110,16 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool)
     let width = stamps[0];
     let height = stamps[1];
     let cell = stamp_f(2u);
-    let at = (game - vec2<f32>(stamp_f(3u), stamp_f(4u))) / cell;
-    if at.x < 0.0 || at.y < 0.0 || at.x >= f32(width) || at.y >= f32(height) {
-        return out;
+    let at = (game - vec2<f32>(stamp_f(3u), stamp_f(4u))) / max(cell, 1.0e-6);
+    var first = 0u;
+    var last = 0u;
+    if width > 0u && at.x >= 0.0 && at.y >= 0.0 && at.x < f32(width) && at.y < f32(height) {
+        let index = u32(at.y) * width + u32(at.x);
+        first = stamps[stamps[6] + index];
+        last = min(stamps[stamps[6] + index + 1u], first + 32u);
     }
-    let index = u32(at.y) * width + u32(at.x);
-    let cells = stamps[6];
     let ids = stamps[7];
     let base = stamps[8];
-    let first = stamps[cells + index];
-    let last = min(stamps[cells + index + 1u], first + 32u);
     for (var k = first; k < last; k++) {
         // A stamp's eight words (`StampSet::buffer`).
         let s = base + stamps[ids + k] * 8u;
@@ -111,30 +160,67 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool)
                 out.tilt += (back * n) * clamp(metres / 0.015, 0.2, 1.5) * (1.0 - 0.5 * extra);
             }
         } else {
-            let pic = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx, dy);
-            if pic.a < 0.05 {
-                if colour {
-                    // Three mipmaps blurrier: about an eighth of the
-                    // picture's square around the piece.
-                    let halo = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx * 8.0, dy * 8.0).a;
-                    out.around = max(out.around, min(2.0 * halo, 1.0));
+            stamp_piece(&out, uv, slice, dx, dy, m, c, half, metres, extra, colour);
+        }
+    }
+    // The sown stamps: on each rule's grid a cell holds at most one, by its
+    // chance in the grid of chances. A stamp is no wider than a cell, so
+    // only the pixel's cell and its three nearest neighbours can reach it.
+    let sown = stamps[10];
+    if sown > 0u {
+        let at_sown = stamps[9];
+        let gw = stamps[at_sown];
+        let gh = stamps[at_sown + 1u];
+        let gcell = stamp_f(at_sown + 2u);
+        let gmin = vec2<f32>(stamp_f(at_sown + 3u), stamp_f(at_sown + 4u));
+        let chances = stamps[11];
+        for (var r = 0u; r < min(sown, 4u); r++) {
+            let rule = at_sown + 5u + r * 8u;
+            let g = stamp_f(rule);
+            let seed = stamps[rule + 1u];
+            let scale_lo = stamp_f(rule + 2u);
+            let scale_hi = stamp_f(rule + 3u);
+            let sink = stamp_f(rule + 4u);
+            let pics = stamps[rule + 5u];
+            let count = stamps[rule + 6u];
+            let byte = stamps[rule + 7u] * 8u;
+            let p = game / g;
+            let home = vec2<i32>(floor(p));
+            let f = p - floor(p);
+            let toward = vec2<i32>(select(1, -1, f.x < 0.5), select(1, -1, f.y < 0.5));
+            for (var n = 0; n < 4; n++) {
+                let cell_at = home + vec2<i32>(select(0, toward.x, (n & 1) == 1), select(0, toward.y, (n & 2) == 2));
+                let h = stamp_hash(cell_at, seed, 0u);
+                let centre = (vec2<f32>(cell_at) + h.yz) * g;
+                // Its chance, from the grid of chances at its centre.
+                let gc = vec2<i32>(floor((centre - gmin) / gcell));
+                if gc.x < 0 || gc.y < 0 || gc.x >= i32(gw) || gc.y >= i32(gh) {
+                    continue;
                 }
-                continue;
-            }
-            let d = textureSampleGrad(stamp_data, ground_surface_sampler, uv, slice, dx, dy);
-            let rise = (d.b - extra) * metres;
-            if rise > out.piece_rise {
-                out.piece_rise = rise;
-                out.piece_centre = c;
-                out.piece_half = half;
-                out.piece_cover = pic.a;
-                if colour {
-                    out.piece_slice = slice;
-                    out.piece_colour = pic.rgb;
-                    let n = d.rg * 2.0 - 1.0;
-                    out.piece_normal = (transpose(m) * half) * n;
-                    out.piece_rough = d.a;
+                let chance = f32((stamps[chances + u32(gc.y) * gw + u32(gc.x)] >> byte) & 0xffu) / 255.0;
+                if h.x >= chance {
+                    continue;
                 }
+                let h2 = stamp_hash(cell_at, seed, 1u);
+                let pic = pics + min(u32(h.w * f32(count)), count - 1u) * 4u;
+                let scale = mix(scale_lo, scale_hi, h2.x);
+                let half = 0.5 * stamp_f(pic + 2u) * scale;
+                let turn = h2.y * 6.2831853;
+                let flip = select(1.0, -1.0, h2.z < 0.5);
+                let cs = cos(turn) / half;
+                let sn = sin(turn) / half;
+                let m = mat2x2<f32>(flip * cs, -sn, flip * sn, cs);
+                let local = m * (game - centre);
+                if abs(local.x) > 1.0 || abs(local.y) > 1.0 {
+                    continue;
+                }
+                let packed = stamps[pic + 1u];
+                let rect = vec3<f32>(unpack2x16unorm(stamps[pic]), f32(packed & 0xffffu) / 65535.0);
+                let slice = (packed >> 16u) & 0xffu;
+                let uv = rect.xy + vec2<f32>(0.5 + 0.5 * local.x, 0.5 - 0.5 * local.y) * rect.z;
+                let k_uv = vec2<f32>(0.5, -0.5) * rect.z;
+                let metres = stamp_f(pic + 3u) * sqrt(scale);
+                stamp_piece(&out, uv, slice, (m * across) * k_uv, (m * along) * k_uv, m, centre, half, metres, sink, colour);
             }
         }
     }

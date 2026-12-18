@@ -42,6 +42,18 @@
 //! sink = 0.4
 //! seed = 3
 //!
+//! # The smallest stamps are sown: no list is kept of them. A sown rule
+//! # gives how many lie on a square metre, as a scatter rule does, and
+//! # the shader finds each one from a hash on a grid as fine as its
+//! # largest picture (`StampSet::buffer`). Up to four sown rules.
+//! [[sow]]
+//! name = "grit"
+//! tags = ["grit"]
+//! per_m2 = "20 * worn"
+//! scale = [0.6, 1.0]
+//! sink = 0.25
+//! seed = 12
+//!
 //! [[trail]]
 //! name = "boots"
 //! tags = ["boot"]
@@ -87,7 +99,7 @@ const HEADER_WORDS: usize = 12;
 /// The words of one stamp in the buffer.
 const STAMP_WORDS: usize = 8;
 /// The most stamps one area may hold.
-const MOST_STAMPS: usize = 2_000_000;
+const MOST_STAMPS: usize = 4_000_000;
 /// The most stamps the shader reads in one cell of the index.
 pub const MOST_IN_A_CELL: usize = 32;
 
@@ -113,6 +125,8 @@ struct FileToml {
     scatter: Vec<ScatterToml>,
     #[serde(default)]
     trail: Vec<TrailToml>,
+    #[serde(default)]
+    sow: Vec<ScatterToml>,
 }
 
 fn default_index() -> f32 {
@@ -232,7 +246,13 @@ pub struct Stamps {
     pub slices: Vec<PathBuf>,
     pub scatter: Vec<Scatter>,
     pub trails: Vec<Trail>,
+    /// The sown rules (`StampSet::buffer`), at most `MOST_SOWN`.
+    pub sow: Vec<Scatter>,
 }
+
+/// The most sown rules a stamps file may have: their densities share one
+/// word a cell.
+pub const MOST_SOWN: usize = 4;
 
 /// The stamps file of area `area` under the mod folder `root`.
 pub(crate) fn file_of(root: &Path, area: &str) -> Option<PathBuf> {
@@ -283,7 +303,8 @@ impl Stamps {
             }
             Ok(found)
         };
-        let scatter = (parsed.scatter.iter())
+        let scatter_of = |list: &[ScatterToml]| {
+            list.iter()
             .map(|s| {
                 Ok(Scatter {
                     pictures: pick(&s.name, &s.tags)?,
@@ -295,7 +316,13 @@ impl Stamps {
                     name: s.name.clone(),
                 })
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>, String>>()
+        };
+        let scatter = scatter_of(&parsed.scatter)?;
+        let sow = scatter_of(&parsed.sow)?;
+        if sow.len() > MOST_SOWN {
+            return Err(format!("a stamps file has at most {MOST_SOWN} sown rules"));
+        }
         let trails = (parsed.trail.iter())
             .map(|t| {
                 Ok(Trail {
@@ -324,6 +351,7 @@ impl Stamps {
             pictures: list.pictures,
             scatter,
             trails,
+            sow,
         })
     }
 
@@ -451,6 +479,33 @@ pub struct StampSet {
     pub data: TextureArray,
     /// The highest a piece stands over the mud, in metres.
     pub piece_top_m: f32,
+    /// The sown rules and, for each cell of the mask, the chance that a
+    /// grid cell of each rule holds a stamp (0 to 255, a byte a rule).
+    pub sown: Vec<Sown>,
+    pub sown_grid: SownGrid,
+}
+
+/// A sown rule as the shader reads it.
+#[derive(Clone, Debug)]
+pub struct Sown {
+    pub name: String,
+    pub pictures: Vec<usize>,
+    /// The side of its grid's cells: its largest stamp's side, so a stamp
+    /// lying in a cell reaches only that cell's neighbours.
+    pub cell_m: f32,
+    pub scale: [f32; 2],
+    pub sink: f32,
+    pub seed: u32,
+}
+
+/// The sown rules' chances, a word a cell of the mask.
+#[derive(Clone, Debug, Default)]
+pub struct SownGrid {
+    pub min: Vec2,
+    pub cell: f32,
+    pub width: usize,
+    pub height: usize,
+    pub chance: Vec<u32>,
 }
 
 /// A small, fast random number generator (SplitMix64), seeded per cell or
@@ -565,6 +620,55 @@ impl StampSet {
             walk_trails(stamps, rule, k, measures, &mut out);
             counts.push(format!("{} {}", rule.name, out.len() - before));
         }
+        // The sown rules: their chance in each cell of the mask.
+        let sown: Vec<Sown> = (stamps.sow.iter())
+            .map(|rule| Sown {
+                name: rule.name.clone(),
+                pictures: rule.pictures.clone(),
+                cell_m: rule
+                    .pictures
+                    .iter()
+                    .map(|&p| stamps.pictures[p].size_m)
+                    .fold(0.0f32, f32::max)
+                    * rule.scale[1].max(rule.scale[0])
+                    * 1.02,
+                scale: rule.scale,
+                sink: rule.sink,
+                seed: rule.seed,
+            })
+            .collect();
+        let mut sown_grid = SownGrid::default();
+        if !sown.is_empty() {
+            sown_grid = SownGrid {
+                min: measures.min,
+                cell: measures.cell,
+                width: measures.width,
+                height: measures.height,
+                chance: vec![0; measures.width * measures.height],
+            };
+            let mut expected = vec![0.0f64; sown.len()];
+            for y in 0..measures.height {
+                for x in 0..measures.width {
+                    let Some(m) = &measures.cells[y * measures.width + x] else {
+                        continue;
+                    };
+                    let centre = measures.min + (Vec2::new(x as f32, y as f32) + 0.5) * measures.cell;
+                    let slots = stamps.slots(m, centre);
+                    let mut word = 0u32;
+                    for (k, (rule, sown)) in stamps.sow.iter().zip(&sown).enumerate() {
+                        let density = rule.per_m2.eval(&slots, centre).max(0.0);
+                        let chance = (density * sown.cell_m * sown.cell_m).clamp(0.0, 1.0);
+                        let byte = (chance * 255.0).round() as u32;
+                        expected[k] += byte as f64 / 255.0 * area as f64 / (sown.cell_m * sown.cell_m) as f64;
+                        word |= byte << (8 * k);
+                    }
+                    sown_grid.chance[y * measures.width + x] = word;
+                }
+            }
+            for (rule, n) in sown.iter().zip(expected) {
+                counts.push(format!("{} about {} sown", rule.name, n.round()));
+            }
+        }
         let piece_top_m = out
             .iter()
             .filter(|s| stamps.pictures[s.picture].kind == StampKind::Piece)
@@ -584,7 +688,15 @@ impl StampSet {
             rest_m: stamps.rest_m,
             colour,
             data,
-            piece_top_m,
+            piece_top_m: sown
+                .iter()
+                .flat_map(|r| r.pictures.iter().map(move |&p| (r, p)))
+                .map(|(r, p)| {
+                    stamps.pictures[p].height_m * r.scale[1].sqrt() * (1.0 - r.sink.min(1.0)).max(0.1)
+                })
+                .fold(piece_top_m, f32::max),
+            sown,
+            sown_grid,
         })
     }
 
@@ -595,7 +707,7 @@ impl StampSet {
     /// entry in the list of numbers, with one more at the end; the list;
     /// and the stamps, `STAMP_WORDS` each.
     pub fn buffer(&self) -> Vec<u8> {
-        if self.stamps.is_empty() {
+        if self.stamps.is_empty() && self.sown.is_empty() {
             return no_stamps();
         }
         let mut lo = Vec2::splat(f32::MAX);
@@ -605,9 +717,13 @@ impl StampSet {
             lo = lo.min(s.centre - r);
             hi = hi.max(s.centre + r);
         }
+        if self.stamps.is_empty() {
+            lo = Vec2::ZERO;
+            hi = Vec2::ZERO;
+        }
         let cell = self.index_m;
-        let width = (((hi.x - lo.x) / cell).ceil() as usize).max(1);
-        let height = (((hi.y - lo.y) / cell).ceil() as usize).max(1);
+        let width = if self.stamps.is_empty() { 0 } else { (((hi.x - lo.x) / cell).ceil() as usize).max(1) };
+        let height = if self.stamps.is_empty() { 0 } else { (((hi.y - lo.y) / cell).ceil() as usize).max(1) };
         let mut lists: Vec<Vec<u32>> = vec![Vec::new(); width * height];
         for (i, s) in self.stamps.iter().enumerate() {
             // The square's corners turned: its box seen from above.
@@ -688,6 +804,54 @@ impl StampSet {
             ]);
         }
         debug_assert_eq!(words.len(), stamps_at + self.stamps.len() * STAMP_WORDS);
+        // The sown rules (`ground_stamps.wesl`): their grid of chances's
+        // header (its cells across and along, its cell's side and its
+        // corner), eight words a rule (its grid's side, its seed, its
+        // scale's least and most, its sink, where its pictures begin, how
+        // many there are, its byte of the chances), four words a picture
+        // (its square's corner as two 16-bit shares; its side, slice and
+        // kind; its size and its height in metres), then the chances.
+        if !self.sown.is_empty() {
+            let unorm = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+            let sown_at = words.len();
+            words[9] = sown_at as u32;
+            words[10] = self.sown.len() as u32;
+            let g = &self.sown_grid;
+            words.extend_from_slice(&[
+                g.width as u32,
+                g.height as u32,
+                g.cell.to_bits(),
+                g.min.x.to_bits(),
+                g.min.y.to_bits(),
+            ]);
+            let rules_at = words.len();
+            let pictures_at = rules_at + self.sown.len() * 8;
+            let mut pictures = Vec::new();
+            for (k, rule) in self.sown.iter().enumerate() {
+                words.extend_from_slice(&[
+                    rule.cell_m.to_bits(),
+                    rule.seed,
+                    rule.scale[0].to_bits(),
+                    rule.scale[1].to_bits(),
+                    rule.sink.to_bits(),
+                    (pictures_at + pictures.len()) as u32,
+                    rule.pictures.len() as u32,
+                    k as u32,
+                ]);
+                for &p in &rule.pictures {
+                    let p = &self.pictures[p];
+                    pictures.extend_from_slice(&[
+                        unorm(p.rect[0]) | unorm(p.rect[1]) << 16,
+                        unorm(p.rect[2]) | (p.slice.min(255)) << 16,
+                        p.size_m.to_bits(),
+                        p.height_m.to_bits(),
+                    ]);
+                }
+            }
+            words.extend_from_slice(&pictures);
+            words[11] = words.len() as u32;
+            words.extend_from_slice(&g.chance);
+        }
         words.iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 }
