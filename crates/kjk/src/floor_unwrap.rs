@@ -116,10 +116,14 @@ struct Unwrapped {
     steep: usize,
 }
 
+/// A floor mesh by its index in the room, with its corners and normals in
+/// the world.
+type FloorMesh = (usize, Vec<[f32; 3]>, Vec<[f32; 3]>);
+
 /// The room `ir`'s floors with a lightmap from above, or `None` when it has
 /// no mesh drawn with `textures` and no lightmap.
 fn unwrap_room(ir: &ModelIr, room: &str, textures: &[String], gap_m: f32) -> Option<Unwrapped> {
-    let floors: Vec<(usize, Vec<[f32; 3]>, Vec<[f32; 3]>)> = (ir.meshes.iter().enumerate())
+    let floors: Vec<FloorMesh> = (ir.meshes.iter().enumerate())
         .filter(|(_, mesh)| is_floor(mesh, textures))
         .map(|(i, mesh)| {
             let world = ir.nodes.get(mesh.node).map_or(IDENTITY, |node| node.world);
@@ -217,7 +221,7 @@ fn used_box(indices: &[u32], positions: &[[f32; 3]]) -> [f32; 4] {
 
 /// How many triangles face less than `STEEP_UP` upward.
 fn steep_triangles(indices: &[u32], positions: &[[f32; 3]]) -> usize {
-    (indices.chunks_exact(3))
+    (indices.as_chunks::<3>().0.iter())
         .filter(|tri| {
             let [a, b, c] = [0, 1, 2].map(|k| bevy::math::Vec3::from_array(positions[tri[k] as usize]));
             let normal = (b - a).cross(c - a);

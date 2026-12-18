@@ -257,6 +257,7 @@ pub(super) fn proving_ground_scene(
         surroundings: None,
         ground: None,
         walls: None,
+        floor_shapes: None,
         look: None,
         builds: Default::default(),
         entry: Some(([0.0, 0.0, 0.0], [0.0, 1.0])),

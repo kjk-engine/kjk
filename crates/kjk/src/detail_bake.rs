@@ -848,6 +848,7 @@ fn bounds(surfaces: &[Surface]) -> (Vec3, Vec3) {
 /// The placeables of `occluders` block rays as well. Their triangles have no
 /// lightmap, so a bounce ray that meets one takes the light at the
 /// triangle's middle, as it does from a room's mesh with no lightmap.
+#[allow(clippy::too_many_arguments)]
 fn texels(
     reader: &mut Reader,
     resolver: &Resolver,
