@@ -41,6 +41,11 @@
 //! # its top is level with the mud's mean height.
 //! sink = 0.4
 //! seed = 3
+//! # Pieces of the rules with `alone` keep apart: a piece is left out
+//! # where it would come within `alone` times the two pieces' half sizes
+//! # of one placed before it (0, no check, by default), so long sticks
+//! # never cross. Not for sown rules.
+//! alone = 0.8
 //!
 //! # The smallest stamps are sown: no list is kept of them. A sown rule
 //! # gives how many lie on a square metre, as a scatter rule does, and
@@ -82,6 +87,9 @@
 //! apart_m = 0.09
 //! # How far the trail's line keeps from the track's middle line.
 //! offset_m = [-0.3, 0.3]
+//! # How far, at most, that distance drifts from one print to the next,
+//! # within offset_m, so a trail wanders across the track (0 by default).
+//! drift_m = 0.05
 //! # How deep the prints are, as a share of their pictures' depth.
 //! depth = [0.6, 1.0]
 //! # Older trails are shallower, softer and hold more water (0 new, 1 old).
@@ -195,6 +203,8 @@ struct ScatterToml {
     sink: f32,
     #[serde(default)]
     seed: u32,
+    #[serde(default)]
+    alone: f32,
 }
 
 #[derive(Deserialize)]
@@ -208,6 +218,8 @@ struct TrailToml {
     apart_m: f32,
     #[serde(default)]
     offset_m: [f32; 2],
+    #[serde(default)]
+    drift_m: f32,
     #[serde(default = "default_scale")]
     depth: [f32; 2],
     #[serde(default)]
@@ -247,6 +259,38 @@ struct PicturesToml {
     pictures: Vec<Picture>,
 }
 
+/// The pieces placed so far by the rules with `alone`, by cells of
+/// `APART_CELL_M`, each as its centre and its reach.
+#[derive(Default)]
+struct Apart {
+    cells: std::collections::HashMap<(i32, i32), Vec<(Vec2, f32)>>,
+    widest: f32,
+}
+
+const APART_CELL_M: f32 = 0.5;
+
+impl Apart {
+    /// Whether a piece reaching `r` from `at` comes within no placed one's
+    /// reach, and if so, keeps it.
+    fn room(&mut self, at: Vec2, r: f32) -> bool {
+        let cell = |v: f32| (v / APART_CELL_M).floor() as i32;
+        let span = ((r + self.widest) / APART_CELL_M).ceil() as i32;
+        let (cx, cy) = (cell(at.x), cell(at.y));
+        for y in cy - span..=cy + span {
+            for x in cx - span..=cx + span {
+                if let Some(list) = self.cells.get(&(x, y)) {
+                    if list.iter().any(|(c, q)| c.distance(at) < r + q) {
+                        return false;
+                    }
+                }
+            }
+        }
+        self.cells.entry((cx, cy)).or_default().push((at, r));
+        self.widest = self.widest.max(r);
+        true
+    }
+}
+
 /// A scatter rule: how many stamps of some pictures lie on a square metre.
 #[derive(Clone, Debug)]
 pub struct Scatter {
@@ -256,6 +300,7 @@ pub struct Scatter {
     pub scale: [f32; 2],
     pub sink: f32,
     pub seed: u32,
+    pub alone: f32,
 }
 
 /// A trail rule: footprints along the middle line of the worn track.
@@ -268,6 +313,7 @@ pub struct Trail {
     pub stride_m: [f32; 2],
     pub apart_m: f32,
     pub offset_m: [f32; 2],
+    pub drift_m: f32,
     pub depth: [f32; 2],
     pub age: [f32; 2],
     pub scale: [f32; 2],
@@ -368,6 +414,7 @@ impl Stamps {
                     scale: s.scale,
                     sink: s.sink,
                     seed: s.seed,
+                    alone: s.alone.max(0.0),
                     name: s.name.clone(),
                 })
             })
@@ -388,6 +435,7 @@ impl Stamps {
                     stride_m: [t.stride_m[0].max(0.1), t.stride_m[1].max(0.1)],
                     apart_m: t.apart_m,
                     offset_m: t.offset_m,
+                    drift_m: t.drift_m.max(0.0),
                     depth: t.depth,
                     age: t.age,
                     scale: t.scale,
@@ -652,6 +700,7 @@ impl StampSet {
         let mut out = Vec::new();
         let area = measures.cell * measures.cell;
         let mut counts = Vec::new();
+        let mut apart = Apart::default();
         for (k, rule) in stamps.scatter.iter().enumerate() {
             let before = out.len();
             for y in 0..measures.height {
@@ -669,9 +718,13 @@ impl StampSet {
                         let picture = rule.pictures[(random.next() % rule.pictures.len() as u64) as usize];
                         let p = &stamps.pictures[picture];
                         let scale = random.range(rule.scale);
+                        let half = 0.5 * p.size_m * scale;
+                        if rule.alone > 0.0 && !apart.room(at, rule.alone * half) {
+                            continue;
+                        }
                         out.push(Stamp {
                             centre: at,
-                            half: 0.5 * p.size_m * scale,
+                            half,
                             turn: random.unit() * std::f32::consts::TAU,
                             mirrored: random.next() & 1 == 1,
                             picture,
@@ -976,7 +1029,7 @@ fn walk_trails(stamps: &Stamps, rule: &Trail, k: usize, m: &CellMeasures, out: &
                     heading = -heading;
                 }
                 let length = random.range(rule.length_m);
-                let offset = random.range(rule.offset_m);
+                let mut offset = random.range(rule.offset_m);
                 let age = random.range(rule.age);
                 let depth = random.range(rule.depth) * (1.0 - 0.5 * age);
                 let scale = random.range(rule.scale);
@@ -1031,6 +1084,12 @@ fn walk_trails(stamps: &Stamps, rule: &Trail, k: usize, m: &CellMeasures, out: &
                         sink_or_age: age,
                     });
                     left = !left;
+                    // The trail's line drifts across the track, so its prints
+                    // do not keep to one rut or to one side.
+                    if rule.drift_m > 0.0 {
+                        let (lo, hi) = (rule.offset_m[0].min(rule.offset_m[1]), rule.offset_m[0].max(rule.offset_m[1]));
+                        offset = (offset + rule.drift_m * (2.0 * random.unit() - 1.0)).clamp(lo, hi);
+                    }
                     p += heading * stride;
                     walked += stride;
                     if out.len() > MOST_STAMPS {

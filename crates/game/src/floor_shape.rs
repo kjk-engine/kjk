@@ -104,6 +104,67 @@ pub struct FloorShape {
     /// The longest a piece's edge may be near the track, and far from it.
     pub step: f32,
     pub far_step: f32,
+    /// How many metres the ruts' lines wander from `rut_apart`, so they do
+    /// not run as two straight grooves. At its strongest the wander pulls
+    /// both ruts into one on the middle line for a few metres. 0 keeps
+    /// them straight.
+    pub rut_wander: f32,
+    /// How much the ruts' width and depth change along them, from 0 to 1.
+    pub rut_vary: f32,
+    /// How many metres the ruts' edges are frayed by, so their lips do not
+    /// run as clean lines.
+    pub rut_ragged: f32,
+    /// From 0 to 1, how much a rut's flat bottom and steep walls turn into
+    /// a rounded trough with sloping walls.
+    pub rut_round: f32,
+    /// How high the lumpy mud pushed out along a rut's sides stands, in
+    /// metres.
+    pub rut_lip: f32,
+    /// From 0 to 1, how irregular the dams are: some are left out, and the
+    /// rest change in place, width and height.
+    pub dam_vary: f32,
+    /// How many metres the basins' noise is pushed about by another noise,
+    /// so their shores wind instead of following one smooth noise.
+    pub basin_warp: f32,
+    /// From 0 to 1, how much of the basins' share also lies on the open
+    /// floor off the track, out to `reach`, away from the walls.
+    pub basin_open: f32,
+    /// The longest a piece's edge may be within a rut, a basin or a dam,
+    /// in metres, so their slopes are cut finely; 0 for `step`.
+    pub hollow_step: f32,
+    /// How deep the trickle down the middle of the ruts and the runnel
+    /// is, in metres; 0 for `TRICKLE_M`.
+    pub trickle: f32,
+    /// How far under the trodden centre a dam's top stands, in metres; 0
+    /// for `DAM_UNDER_M`. A higher dam holds a deeper pool behind it.
+    pub dam_under: f32,
+    /// How much of a rut's width, from its middle line out, carries the
+    /// trickle, as a share of the rut's width; 0 for 0.2 (the middle
+    /// fifth either way).
+    pub trickle_width: f32,
+    /// How far from the track's middle line the floor's mesh is cut into
+    /// pieces, in metres; 0 for `reach`. Beyond it, out to `reach`, the
+    /// floor keeps its own triangles and only its water is baked, so wide
+    /// open floors get their pools without a much larger bake.
+    pub cut_reach: f32,
+    /// 1 to shape the walkable floor beyond the reach too, as open floor at
+    /// the reach's edge: basins, berms and lumps but no ruts, and no cut
+    /// mesh beyond `cut_reach`. For wide clearings whose floor lies far
+    /// from any track's middle line. 0 shapes only within the reach.
+    pub open_floor: f32,
+    /// How deep a sheet of running water stands at least over every hollow
+    /// cut to hold water (the basins as well as the ruts and the runnel),
+    /// in metres, where its water would otherwise run off down a slope. 0
+    /// for none, the default.
+    pub sheet: f32,
+    /// Within how many metres of an obstacle (a wall or a rock) the relief
+    /// fades to nothing, so the floor never pulls away from a wall's foot
+    /// and shows a gap. 0 for no fade, the default.
+    pub wall_fade: f32,
+    /// How many metres the trickle's edge in a rut softens on either side,
+    /// so a rut running across the water map's 10 cm cells bakes a smooth
+    /// shore, not a staircase. 0 for the sharp edge, the default.
+    pub shore_soft: f32,
 }
 
 impl Default for FloorShape {
@@ -130,14 +191,51 @@ impl Default for FloorShape {
             reach: 3.0,
             step: 0.06,
             far_step: 0.18,
+            rut_wander: 0.0,
+            rut_vary: 0.0,
+            rut_ragged: 0.0,
+            rut_round: 0.0,
+            rut_lip: 0.0,
+            dam_vary: 0.0,
+            basin_warp: 0.0,
+            basin_open: 0.0,
+            hollow_step: 0.0,
+            trickle: 0.0,
+            dam_under: 0.0,
+            trickle_width: 0.0,
+            cut_reach: 0.0,
+            open_floor: 0.0,
+            sheet: 0.0,
+            wall_fade: 0.0,
+            shore_soft: 0.0,
         }
     }
 }
 
 impl FloorShape {
-    /// Its numbers, for the bake's key.
-    pub fn numbers(&self) -> [f32; 22] {
-        [
+    /// Its numbers, for the bake's key. The keys added later join only
+    /// when one of them is set, so a bake made before them stays valid.
+    pub fn numbers(&self) -> Vec<f32> {
+        let later = [
+            self.rut_wander,
+            self.rut_vary,
+            self.rut_ragged,
+            self.rut_round,
+            self.rut_lip,
+            self.dam_vary,
+            self.basin_warp,
+            self.basin_open,
+            self.hollow_step,
+            self.trickle,
+            self.dam_under,
+            self.trickle_width,
+            self.cut_reach,
+            self.open_floor,
+            self.sheet,
+            self.wall_fade,
+            self.shore_soft,
+        ];
+        let mut numbers = vec![
             self.base,
             self.rise,
             self.rise_from,
@@ -160,7 +258,11 @@ impl FloorShape {
             self.step,
             self.far_step,
             WATER_CELL_M,
-        ]
+        ];
+        if later.iter().any(|&n| n != 0.0) {
+            numbers.extend(later);
+        }
+        numbers
     }
 }
 
@@ -308,7 +410,16 @@ impl FloorField {
     }
 
     fn track(&self, p: Vec2) -> f32 {
-        self.grid.sample(&self.grid.track, p).unwrap_or(f32::INFINITY)
+        self.grid.sample(&self.grid.track, p).map_or(f32::INFINITY, |t| self.open(t))
+    }
+
+    /// With `open_floor`, walkable floor beyond the reach, or with no track
+    /// measure at all, counts as lying a metre inside the reach, so it takes
+    /// the open floor's basins. `t` must be a walkable cell's measure:
+    /// ground that no walkable face covers stays out.
+    fn open(&self, t: f32) -> f32 {
+        let s = &self.shape;
+        if s.open_floor > 0.5 { t.min(s.reach - 1.0) } else { t }
     }
 
     /// How far over the walkmesh the floor stands at `p` (game space,
@@ -357,10 +468,18 @@ impl FloorField {
         // lengths on level ground and unbroken where the ground is steep, so
         // they carry the water down.
         let along = value2(p / 1.7 + Vec2::new(31.0, 7.0));
-        let w = s.rut_width.max(1.0e-3);
-        let rut = (1.0 - smooth(0.5 * w, 1.2 * w, (t - s.rut_apart).abs()))
-            * (smooth(0.3, 0.6, along) + (1.0 - smooth(0.3, 0.6, along)) * steep);
-        h -= s.rut_depth * rut;
+        let ruts = self.ruts(p, t);
+        let w = ruts.width;
+        let profile = 1.0 - smooth(mix(0.5, 0.08, s.rut_round) * w, mix(1.2, 1.7, s.rut_round) * w, ruts.off);
+        let rut = profile * (smooth(0.3, 0.6, along) + (1.0 - smooth(0.3, 0.6, along)) * steep);
+        h -= ruts.depth * rut;
+        // The mud the wheels and boots pushed out lies in lumps along the
+        // ruts' sides, uneven along them.
+        if s.rut_lip > 0.0 {
+            let side = gauss((ruts.off - 1.9 * w) / (0.6 * w));
+            let lumpy = smooth(0.35, 0.75, fbm2(p / 0.23 + Vec2::new(5.0, 83.0), 3));
+            h += s.rut_lip * side * lumpy * (smooth(0.2, 0.5, along) + (1.0 - smooth(0.2, 0.5, along)) * steep);
+        }
         // The runnel on the middle line: a chain of deeper lengths that hold
         // pools, joined by a shallow groove that carries a trickle down the
         // slope.
@@ -369,12 +488,18 @@ impl FloorField {
         let runnel = line * sill;
         h -= s.runnel_depth * runnel;
         // Basins on the track.
-        let basin_at = |q: Vec2| fbm2(q / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3);
+        let basin_at = |q: Vec2| {
+            let q = q + self.warp(q);
+            fbm2(q / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3)
+        };
         let blob = basin_at(p);
-        let on_track = 1.0 - smooth(0.5, 1.4, t);
+        // On the track, and where `basin_open` asks, on the open floor away
+        // from the walls too.
+        let open = s.basin_open * smooth(0.25, 0.8, o) * (1.0 - smooth(s.reach - 1.0, s.reach - 0.5, t));
+        let on_track = (1.0 - smooth(0.5, 1.4, t)).max(open);
         // The basins keep 25 to 35 cm clear of the ruts' middle lines, at
         // least 14 cm from a rut's edge, so their pools stay apart.
-        let clear = smooth(0.25, 0.35, (t - s.rut_apart).abs());
+        let clear = smooth(0.25, 0.35, ruts.off);
         let basin = smooth(self.basin_from, self.basin_full, blob) * on_track * clear;
         h -= s.basin_depth * basin;
         // On sloping ground a basin keeps its water behind a berm of mud
@@ -401,12 +526,24 @@ impl FloorField {
         if s.dam_rise > 0.0 && sloping > 0.0 {
             let z = z_at(p).unwrap_or(0.0);
             let rise = s.dam_rise.min(1.2 * slope.length()).max(1.0e-3);
-            let phase = z / rise + 0.3 * (value2(p / 0.9 + Vec2::new(41.0, 13.0)) - 0.5);
+            let v = s.dam_vary;
+            // With `dam_vary`, each dam winds on a finer noise as well, so
+            // no dam crosses a hollow in a straight line.
+            let phase = z / rise
+                + 0.3 * (value2(p / 0.9 + Vec2::new(41.0, 13.0)) - 0.5)
+                + 1.0 * v * (fbm2(p / 0.32 + Vec2::new(9.0, 47.0), 2) - 0.5)
+                + 0.4 * v * (value2(p / 0.15 + Vec2::new(83.0, 11.0)) - 0.5);
             let k = phase.round();
             let off = phase - k + 0.5 * (hash2(k as i32, 7) - 0.5);
             let across = off.abs() * rise / slope.length().max(1.0e-3);
-            let dam = gauss(across / 0.09) * sloping * hollow;
-            h += (s.base - DAM_UNDER_M - h).max(0.0) * dam;
+            // Some dams are left out, and each of the rest is wider or
+            // narrower and stands higher or lower, and thins along its
+            // length.
+            let kept = 1.0 - smooth(1.0 - 0.3 * v, 1.0 - 0.3 * v + 0.05, hash2(k as i32, 23));
+            let wide = 0.09 * (1.0 + v * (hash2(k as i32, 31) - 0.5)) * (1.0 + 0.6 * v * (value2(p / 0.4 + Vec2::new(2.0, 71.0)) - 0.5));
+            let under = if s.dam_under > 0.0 { s.dam_under } else { DAM_UNDER_M } + 0.012 * v * (hash2(k as i32, 37) - 0.5);
+            let dam = gauss(across / wide.max(0.02)) * sloping * hollow * kept;
+            h += (s.base - under - h).max(0.0) * dam;
         }
         // Trampled lumps, stronger towards the edges.
         let lumps = (fbm2(p / s.lump_size.max(0.02) + Vec2::new(71.0, 29.0), 3) - 0.5) * 2.0;
@@ -420,10 +557,15 @@ impl FloorField {
         let top = ABOVE_M + (ABOVE_EDGE_M - ABOVE_M) * near_obstacle;
         let h = soft_clamp(h, -BELOW_M, top, 0.007);
         let edges = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
-        let fade = edges;
-        let shaped = soft_clamp(h * fade + piece.max(0.0) * edges, -BELOW_M, top, 0.007);
+        let mut fade = edges;
+        if s.wall_fade > 0.0 {
+            fade *= smooth(0.02, s.wall_fade, o);
+        }
         // The trickle keeps to the middle of each rut and of the runnel.
-        let rut_core = (1.0 - smooth(0.2 * w, 0.5 * w, (t - s.rut_apart).abs())) * smooth(0.3, 0.6, rut);
+        let k = if s.trickle_width > 0.0 { s.trickle_width } else { 0.2 };
+        let soft = s.shore_soft.max(0.0);
+        let rut_core = (1.0 - smooth(k * w - soft, (k + 0.3) * w + soft, ruts.off)) * smooth(0.3, 0.6, rut);
+        let shaped = soft_clamp(h * fade + piece.max(0.0) * edges, -BELOW_M, top, 0.007);
         (shaped, hollow * fade, smooth(0.6, 0.9, line).max(rut_core) * fade)
     }
 
@@ -431,12 +573,64 @@ impl FloorField {
     fn step_at(&self, p: Vec2) -> f32 {
         let s = &self.shape;
         let t = self.track(p);
-        if t >= s.reach + 0.5 {
+        if t >= s.reach + 0.5 || (s.cut_reach > 0.0 && t >= s.cut_reach + 0.5) {
             return f32::INFINITY;
         }
-        let grow = smooth(1.2, s.reach, t);
+        let grow = smooth(1.2, if s.cut_reach > 0.0 { s.cut_reach.min(s.reach) } else { s.reach }, t);
         let finer = self.pieces.as_ref().map_or(f32::INFINITY, |pieces| pieces.step_at(p));
-        (s.step + (s.far_step - s.step) * grow).min(finer)
+        let step = (s.step + (s.far_step - s.step) * grow).min(finer);
+        if s.hollow_step > 0.0 && t < s.reach {
+            // Finer within a rut's or a basin's slope, so its interpolated
+            // normals do not zigzag where its wall is narrower than `step`
+            // (the sawtooth rim, polish judge).
+            let (_, hollow, _) = self.shape_at(p);
+            if hollow > 0.03 && hollow < 0.97 {
+                return step.min(s.hollow_step);
+            }
+        }
+        step
+    }
+
+    /// Where the ruts are at `p`, whose distance from the track's middle
+    /// line is `t`.
+    fn ruts(&self, p: Vec2, t: f32) -> Ruts {
+        let s = &self.shape;
+        let w = s.rut_width.max(1.0e-3);
+        let mut apart = s.rut_apart;
+        let mut width = w;
+        let mut depth = s.rut_depth;
+        if s.rut_wander > 0.0 {
+            // Each rut wanders on its own (the two lie 0.6 m apart, about
+            // half the noise's cell), and here and there both run into one.
+            // A slow wander, and a meander about 0.35 m long on top of it,
+            // so no stretch of rut runs straight.
+            let swing = (fbm2(p / 1.3 + Vec2::new(3.0, 61.0), 2) - 0.5) * 2.5
+                + (value2(p / 0.35 + Vec2::new(47.0, 29.0)) - 0.5) * 1.2;
+            let merge = smooth(0.66, 0.78, value2(p / 4.5 + Vec2::new(23.0, 5.0)));
+            apart = ((apart + s.rut_wander * swing) * (1.0 - 0.9 * merge)).max(0.0);
+        }
+        if s.rut_vary > 0.0 {
+            let v = s.rut_vary;
+            width *= (1.0 + 1.2 * v * (value2(p / 0.9 + Vec2::new(13.0, 19.0)) - 0.5)).clamp(0.4, 1.8);
+            depth *= (1.0 + 1.1 * v * (value2(p / 1.1 + Vec2::new(29.0, 37.0)) - 0.5)).clamp(0.3, 1.6);
+        }
+        let mut off = (t - apart).abs();
+        if s.rut_ragged > 0.0 {
+            off = (off + s.rut_ragged * (fbm2(p / 0.11 + Vec2::new(53.0, 7.0), 2) - 0.5) * 3.0).max(0.0);
+        }
+        Ruts { off, width, depth }
+    }
+
+    /// The basins' noise is read this far from `p`, with `basin_warp`.
+    fn warp(&self, p: Vec2) -> Vec2 {
+        let k = self.shape.basin_warp;
+        if k <= 0.0 {
+            return Vec2::ZERO;
+        }
+        Vec2::new(
+            fbm2(p / 0.7 + Vec2::new(61.0, 2.0), 2) - 0.5,
+            fbm2(p / 0.7 + Vec2::new(17.0, 89.0), 2) - 0.5,
+        ) * (2.5 * k)
     }
 
     /// The floor's slope at `p`, as the change of its height per metre
@@ -448,6 +642,18 @@ impl FloorField {
             self.height(p + Vec2::Y * e) - self.height(p - Vec2::Y * e),
         ) / (2.0 * e)
     }
+}
+
+/// The ruts near a place: how far it is from the nearest rut's middle
+/// line, and that rut's width and depth there.
+struct Ruts {
+    off: f32,
+    width: f32,
+    depth: f32,
+}
+
+fn mix(a: f32, b: f32, k: f32) -> f32 {
+    a + (b - a) * k
 }
 
 /// A corner of a mesh being cut.
@@ -736,7 +942,7 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
     let mut lo = Vec2::splat(f32::MAX);
     let mut hi = Vec2::splat(f32::MIN);
     for i in 0..grid.z.len() {
-        if grid.z[i].is_nan() || grid.track[i] >= reach {
+        if grid.z[i].is_nan() || field.open(grid.track[i]) >= reach {
             continue;
         }
         let at = grid.min
@@ -756,13 +962,19 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
     // whether its water soaks away: only the basins, the ruts and the
     // runnel hold water, so a flat clearing or a stretch of track between
     // raised edges does not fill from edge to edge.
+    let trickle = if field.shape.trickle > 0.0 { field.shape.trickle } else { TRICKLE_M };
+    // The sheet's depth as a share of the trickle's, which the line below
+    // carries (`trickle * line`).
+    let sheet_share = (field.shape.sheet / trickle).clamp(0.0, 1.0);
     let cells = crate::wall_shape::on_all_cores(width * height, 4096, |i| {
         let p = centre(i);
         let t = field.track(p);
         match (grid.sample(&grid.z, p), t < reach) {
             (Some(z), true) => {
                 let (h, hollow, line) = field.shape_at(p);
-                (z + h, hollow < HOLD, h, line)
+                // A sheet of running water over the hollows, where asked.
+                let sheet = smooth(HOLD, 0.6, hollow);
+                (z + h, hollow < HOLD, h, line.max(sheet * sheet_share))
             }
             _ => (f32::NAN, false, f32::NAN, 0.0),
         }
@@ -816,12 +1028,12 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
         }
     }
     // The runnel's and the ruts' lines carry at least a trickle where their
-    // water runs on down the slope.
+    // water runs on down the slope, and with `sheet` every hollow a sheet.
     let depth = surface
         .iter()
         .zip(&level)
         .zip(&cells)
-        .map(|((s, l), c)| if s.is_nan() { 0.0 } else { (l - s).max(TRICKLE_M * c.3) })
+        .map(|((s, l), c)| if s.is_nan() { 0.0 } else { (l - s).max(trickle * c.3) })
         .collect();
     Some(WaterMap {
         min,
