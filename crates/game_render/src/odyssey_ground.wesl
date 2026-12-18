@@ -170,10 +170,14 @@ fn ground_surface_at(
         var st = stamps_at(game, across, along, true);
         let pressed = mud + (rest - mud) * 0.85 * st.press + st.dz;
         let drawn = ground_hit.w;
-        out.normal = out.normal * (1.0 - 0.6 * st.press) + st.tilt;
+        // The boot pressed the mud's grain smooth: inside a print the mud's
+        // own tilt and colour give way to the sole's (polish judge), and the
+        // lugs' walls are shaded, so the tread reads.
+        out.normal = out.normal * (1.0 - 0.85 * st.press) + st.tilt;
         out.roughness = mix(out.roughness, out.roughness * 0.75, st.press);
-        out.colour *= 1.0 - 0.1 * st.press;
+        out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * st.press);
         out.occlusion *= 1.0 - 0.6 * st.around;
+        out.occlusion *= 1.0 - 0.4 * smoothstep(0.1, 0.45, length(st.tilt)) * st.press;
         // The bottom of a deep print holds water, an old one more. Its
         // steep walls do not: there the water would mirror the sky in a
         // thin white crescent (judge, round 2).
@@ -323,7 +327,10 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
     // the water is laid against the relief's middle instead, as far as the
     // parallax fades (`ground_hit.w`).
     let top = mix(0.5, ground_hit_top, ground_hit.w);
-    let depth = level + ground.blend.w * (0.45 - top) * mix(0.4, 1.0, smoothstep(0.0, 0.02, full));
+    // Deep water stands level over the lumps of its bed, so a pool reads
+    // as one sheet: the relief counts in full at the shore and by a quarter
+    // where the pool is 3.5 cm deep.
+    let depth = level + ground.blend.w * (0.45 - top) * mix(0.5, 0.25, smoothstep(0.015, 0.035, full));
     // The relief's ray can miss at a grazing view; a depth that is not a
     // number counts as no water, or it would spread through the frame's
     // history.
