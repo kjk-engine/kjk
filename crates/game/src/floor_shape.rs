@@ -365,16 +365,24 @@ impl FloorField {
             * (1.0 - smooth(self.basin_from, self.basin_full, blob));
         let downhill = smooth(0.0, 0.6, inward.dot(slope.normalize_or_zero())) * smooth(0.01, 0.06, slope.length());
         h += s.berm * rim * downhill * on_track;
-        // On steep ground, dams of mud cross the ruts, the runnel and the
-        // basins along the walkmesh's contour lines, every `dam_rise` metres
-        // of height, so their water stands in a chain of short pools behind
-        // them. Each dam's top is the trodden centre's height.
+        // On sloping ground, from 1 in 40, dams of mud cross the ruts, the
+        // runnel and the basins along the walkmesh's contour lines, every
+        // `dam_rise` metres of height and at most 1.2 m apart, so their
+        // water stands in a chain of short pools behind them. Each dam sits
+        // up to a quarter of the spacing off its place and bows in plan, and
+        // its rounded top stands 1.5 cm under the trodden centre, so the
+        // pools stay in the hollows.
         let hollow = rut.max(runnel).max(basin);
-        if s.dam_rise > 0.0 && steep > 0.0 {
+        let sloping = smooth(0.025, 0.05, slope.length());
+        if s.dam_rise > 0.0 && sloping > 0.0 {
             let z = z_at(p).unwrap_or(0.0);
-            let across = (((z / s.dam_rise) + 0.5).fract() - 0.5).abs() * s.dam_rise / slope.length().max(1.0e-3);
-            let dam = gauss(across / 0.06) * steep * hollow;
-            h += (s.base - h).max(0.0) * dam;
+            let rise = s.dam_rise.min(1.2 * slope.length()).max(1.0e-3);
+            let phase = z / rise + 0.3 * (value2(p / 0.9 + Vec2::new(41.0, 13.0)) - 0.5);
+            let k = phase.round();
+            let off = phase - k + 0.5 * (hash2(k as i32, 7) - 0.5);
+            let across = off.abs() * rise / slope.length().max(1.0e-3);
+            let dam = gauss(across / 0.09) * sloping * hollow;
+            h += (s.base - 0.015 - h).max(0.0) * dam;
         }
         // Trampled lumps, stronger towards the edges.
         let lumps = (fbm2(p / s.lump_size.max(0.02) + Vec2::new(71.0, 29.0), 3) - 0.5) * 2.0;
