@@ -130,6 +130,7 @@ pub mod grass_blades;
 pub mod grass_load;
 mod grenade_view;
 pub mod ground;
+pub mod ground_stamps;
 mod ground_lean;
 pub mod grunts;
 pub mod gui_scene;

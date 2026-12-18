@@ -58,6 +58,10 @@ struct GroundParams {
     hex: vec4<f32>,
     hex_look: vec4<f32>,
     wander: vec4<f32>,
+    // The stamps (`ground_stamps.wesl`): x 1 when the floor has some, y the
+    // metres the canvas's piece height (its G) stands for at 1, z how far
+    // over the mud's mean height the pieces rest.
+    stamps: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(52) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(53) var ground_sampler: sampler;

@@ -26,6 +26,7 @@ pub const HOME: &str = "kjk::odyssey_bindings";
 /// The root imports each one as `kjk::<file name without .wesl>`.
 pub const MODULES: &[&str] = &[
     "ground_compose.wesl",
+    "ground_stamps.wesl",
     "odyssey_ambient.wesl",
     "odyssey_bindings.wesl",
     "odyssey_brdf.wesl",

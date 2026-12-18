@@ -290,6 +290,16 @@ impl AreaData {
             .ok()
     }
 
+    /// The area's stamps file (`ground_stamps`), or none when no mod has one
+    /// or the area has no ground file. A file that does not read is logged,
+    /// and the ground draws without stamps.
+    pub fn ground_stamps(&self) -> Option<crate::ground_stamps::Stamps> {
+        let file = self.ground.stamps.as_ref()?;
+        crate::ground_stamps::Stamps::read(file)
+            .inspect_err(|why| bevy::log::warn!("ground stamps: {}: {why}", file.display()))
+            .ok()
+    }
+
     /// The rock walls (`surface_walls`): the first rock of the latest mod's
     /// material file, with its pictures, or none when no mod has one. A file
     /// that does not read is logged, and the walls draw as before.
@@ -496,6 +506,8 @@ impl Part for FloraPart {
 #[derive(Clone, Default)]
 struct GroundPart {
     file: Option<PathBuf>,
+    /// The stamps file (`ground_stamps`), read only with a ground file.
+    stamps: Option<PathBuf>,
     print: u64,
     problem: Option<String>,
 }
@@ -510,8 +522,16 @@ impl Part for GroundPart {
             };
             crate::ground::file_of(root, area)
         });
+        let stamps = file.as_ref().and_then(|_| {
+            mods.iter().rev().find_map(|source| {
+                let ModSource::Dir(root) = source else {
+                    return None;
+                };
+                crate::ground_stamps::file_of(root, area)
+            })
+        });
         let mut hasher = DefaultHasher::new();
-        if let Some(file) = &file {
+        for file in file.iter().chain(&stamps) {
             file.hash(&mut hasher);
             std::fs::read(file).ok().hash(&mut hasher);
         }
@@ -522,6 +542,7 @@ impl Part for GroundPart {
         });
         GroundPart {
             file,
+            stamps,
             print: hasher.finish(),
             problem,
         }

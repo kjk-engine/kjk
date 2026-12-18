@@ -741,6 +741,18 @@ impl GroundMask {
         gates: &[Gate],
         plants: &[Vec2],
     ) -> Option<GroundMask> {
+        Self::build_measured(ground, faces, surfaces, gates, plants).map(|(mask, _)| mask)
+    }
+
+    /// `build`, with each cell's measures, which the ground's stamps are
+    /// placed from (`ground_stamps`).
+    pub fn build_measured(
+        ground: &Ground,
+        faces: &[(u32, [[f32; 3]; 3])],
+        surfaces: Option<&collision_odyssey::Surfaces>,
+        gates: &[Gate],
+        plants: &[Vec2],
+    ) -> Option<(GroundMask, crate::ground_stamps::CellMeasures)> {
         let clock = std::time::Instant::now();
         let walk: Vec<&(u32, [[f32; 3]; 3])> = faces
             .iter()
@@ -794,11 +806,13 @@ impl GroundMask {
                 f.track,
                 near_plants[i],
             ];
-            Some(ground.weights(measures, at))
+            Some((ground.weights(measures, at), measures))
         });
+        let measured: Vec<Option<[f32; MEASURES.len() + 1]>> =
+            cells.iter().map(|c| c.map(|(_, m)| m)).collect();
         let mut known: Vec<bool> = cells.iter().map(Option::is_some).collect();
         let mut weights: Vec<[f32; MAX_LAYERS]> = (cells.into_iter())
-            .map(|cell| cell.unwrap_or([0.0; MAX_LAYERS]))
+            .map(|cell| cell.map_or([0.0; MAX_LAYERS], |(w, _)| w))
             .collect();
         // The cells past the walkmesh's edge take their nearest known
         // neighbour's weights, so a floor that reaches past it is covered.
@@ -836,13 +850,22 @@ impl GroundMask {
             plants.len(),
             clock.elapsed().as_millis()
         );
-        Some(GroundMask {
-            min,
-            cell,
-            width,
-            height,
-            data,
-        })
+        Some((
+            GroundMask {
+                min,
+                cell,
+                width,
+                height,
+                data,
+            },
+            crate::ground_stamps::CellMeasures {
+                min,
+                cell,
+                width,
+                height,
+                cells: measured,
+            },
+        ))
     }
 
     fn image(&self) -> Image {
@@ -956,7 +979,7 @@ pub struct Cover {
 }
 
 impl TextureArray {
-    fn image(&self) -> Image {
+    pub(crate) fn image(&self) -> Image {
         let mut image = Image::new_uninit(
             Extent3d {
                 width: self.size,
@@ -993,6 +1016,9 @@ pub struct AreaGround {
     pub mask: GroundMask,
     pub surfaces: Option<Surfaces>,
     pub cover: Option<Cover>,
+    /// The stamps pressed into the floor (`ground_stamps`), when a mod has a
+    /// stamps file for the area.
+    pub stamps: Option<crate::ground_stamps::StampSet>,
 }
 
 impl AreaGround {
@@ -1046,6 +1072,25 @@ impl AreaGround {
                 self.ground.variation,
                 self.ground.wet_hollows,
             ),
+            stamps: match &self.stamps {
+                Some(s) if !s.stamps.is_empty() => Vec4::new(
+                    1.0,
+                    self.cover
+                        .as_ref()
+                        .map_or(0.0, |c| c.height_m)
+                        .max(s.piece_top_m + s.rest_m.max(0.0) + 0.5 * self.ground.relief_m)
+                        .max(1.0e-3),
+                    s.rest_m,
+                    // A debug view: `KJK_GROUND_STAMPS_DEBUG=1` paints each
+                    // stamp in a bright colour by its slice of the atlas, and
+                    // `2` draws every piece over the mud, none covered.
+                    std::env::var("KJK_GROUND_STAMPS_DEBUG")
+                        .ok()
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .unwrap_or(0.0),
+                ),
+                _ => Vec4::ZERO,
+            },
             ..GroundParams::default()
         };
         for (i, layer) in self.ground.layers.iter().enumerate() {
@@ -1137,6 +1182,11 @@ pub struct GroundParams {
     /// (`Ground::far_fade`), w how much its glints widen with the pixel's
     /// footprint (`Ground::specular_aa`).
     pub wander: Vec4,
+    /// The stamps (`ground_stamps`): x 1 when the floor has some, y the
+    /// metres the canvas's piece height (its G) stands for at 1, the highest
+    /// of the cover's pieces and the stamps' pieces, z how far over the mud's
+    /// mean height the pieces rest. All 0 without stamps.
+    pub stamps: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).
@@ -1419,6 +1469,19 @@ fn update_ground(
         let pbr = surfaces.map_or_else(empty_surfaces, |s| s.image(&s.pbr));
         let _ = images.insert(&GROUND_SURFACES, colour);
         let _ = images.insert(&GROUND_SURFACES_PBR, pbr);
+        let stamps = ground.and_then(|g| g.stamps.as_ref());
+        let _ = images.insert(
+            &crate::ground_stamps::GROUND_STAMP_PICTURES,
+            stamps.map_or_else(empty_surfaces, |s| s.colour.image()),
+        );
+        let _ = images.insert(
+            &crate::ground_stamps::GROUND_STAMP_DATA,
+            stamps.map_or_else(empty_surfaces, |s| s.data.image()),
+        );
+        if let Some(mut buffer) = buffers.get_mut(&crate::ground_stamps::GROUND_STAMPS) {
+            let bytes = stamps.map_or_else(crate::ground_stamps::no_stamps, |s| s.buffer());
+            let _ = crate::shader_data::replace_bytes(&mut buffer, bytes);
+        }
     }
     let params = ground.map_or_else(GroundParams::default, |g| g.params(*view));
     if let Some(mut buffer) = buffers.get_mut(&GROUND_PARAMS) {
@@ -1443,7 +1506,12 @@ impl Plugin for GroundPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .insert(&GROUND_SURFACES_PBR, empty_surfaces());
-        for handle in [&GROUND_COVER, &GROUND_COVER_DATA] {
+        for handle in [
+            &GROUND_COVER,
+            &GROUND_COVER_DATA,
+            &crate::ground_stamps::GROUND_STAMP_PICTURES,
+            &crate::ground_stamps::GROUND_STAMP_DATA,
+        ] {
             let _ = app
                 .world_mut()
                 .resource_mut::<Assets<Image>>()
@@ -1462,6 +1530,16 @@ impl Plugin for GroundPlugin {
             .insert(
                 &GROUND_CANVAS_PARAMS,
                 crate::shader_data::buffer_of(&CanvasParams::default()),
+            );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &crate::ground_stamps::GROUND_STAMPS,
+                ShaderBuffer::new(
+                    crate::ground_stamps::no_stamps(),
+                    RenderAssetUsages::default(),
+                ),
             );
         let _ = app
             .world_mut()

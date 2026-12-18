@@ -1010,6 +1010,14 @@ pub struct GroundBound {
     canvas: Handle<Image>,
     #[storage(72, read_only)]
     canvas_params: Handle<ShaderBuffer>,
+    /// The ground's stamps, their index and their pictures
+    /// (`ground_stamps::GROUND_STAMPS`).
+    #[storage(74, read_only)]
+    stamps: Handle<ShaderBuffer>,
+    #[texture(75, dimension = "2d_array")]
+    stamp_pictures: Handle<Image>,
+    #[texture(76, dimension = "2d_array")]
+    stamp_data: Handle<Image>,
 }
 
 /// What a rock wall face binds alongside `GroundBound` (`OdysseyMaterial::wall`),
@@ -1204,8 +1212,9 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
 
 /// `GroundBound`'s bindings, read by the fragment stage alone. The ground
 /// canvas's update pass (`ground_canvas`) binds the first eight, those of
-/// the ground's own pictures, in a layout of its own.
-pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 10] {
+/// the ground's own pictures, and the stamps' three (74 to 76), in a layout
+/// of its own.
+pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 13] {
     let array = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
@@ -1273,6 +1282,18 @@ pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 10] {
             },
             count: None,
         },
+        BindGroupLayoutEntry {
+            binding: 74,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        array(75),
+        array(76),
     ]
 }
 
@@ -1487,6 +1508,9 @@ impl OdysseyMaterial {
             cover_data: kjk_game::ground::GROUND_COVER_DATA,
             canvas: kjk_game::ground::GROUND_CANVAS,
             canvas_params: kjk_game::ground::GROUND_CANVAS_PARAMS,
+            stamps: kjk_game::ground_stamps::GROUND_STAMPS,
+            stamp_pictures: kjk_game::ground_stamps::GROUND_STAMP_PICTURES,
+            stamp_data: kjk_game::ground_stamps::GROUND_STAMP_DATA,
         })
     }
 
