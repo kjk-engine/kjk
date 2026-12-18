@@ -153,6 +153,133 @@ impl fmt::Display for SolveError {
 
 impl std::error::Error for SolveError {}
 
+impl SolveError {
+    /// The mod manager's stable issue code for this error (plan section
+    /// 8.2). Two mods with the same ID count as a declared conflict.
+    pub fn code(&self) -> &'static str {
+        match self {
+            SolveError::WrongGame { .. } => "M101",
+            SolveError::MissingDependency { .. } => "M102",
+            SolveError::MissingInterface { .. } => "M103",
+            SolveError::Conflict { .. } | SolveError::DuplicateMod(_) => "M104",
+            SolveError::Cycle(_) => "M105",
+            SolveError::DuplicateProvider { .. } | SolveError::NonOverridableInterface { .. } => {
+                "M106"
+            }
+        }
+    }
+
+    /// The position in `entries` of the mod that the error pauses, or
+    /// `None` for a cycle, which pauses no mod. Of two mods, the error
+    /// pauses the one that comes later in `entries`.
+    fn culprit(&self, entries: &[ModEntry]) -> Option<usize> {
+        let last = |id: &str| entries.iter().rposition(|entry| entry.manifest.id == id);
+        match self {
+            SolveError::WrongGame { mod_id, .. }
+            | SolveError::MissingDependency { mod_id, .. }
+            | SolveError::MissingInterface { mod_id, .. } => last(mod_id),
+            SolveError::DuplicateMod(id) => last(id),
+            SolveError::Conflict { mod_a, mod_b }
+            | SolveError::DuplicateProvider { mod_a, mod_b, .. }
+            | SolveError::NonOverridableInterface {
+                provider: mod_a,
+                overrider: mod_b,
+                ..
+            } => last(mod_a).max(last(mod_b)),
+            SolveError::Cycle(_) => None,
+        }
+    }
+}
+
+/// A problem that [`solve_order_pausing`] worked around.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SolvePause {
+    /// The position in `entries` of the mod that the solve left out. It is
+    /// `None` for a cycle of load-order rules, where the solve left out the
+    /// rules between the mods of the cycle instead and kept every mod.
+    pub entry: Option<usize>,
+    pub error: SolveError,
+}
+
+/// Like [`solve_order`], but a problem pauses one mod instead of failing
+/// the whole solve, and the solve then runs again without it. A mod that
+/// targets the other game, misses a dependency or an interface, or clashes
+/// with an earlier mod is paused. Load-order rules that form a cycle are
+/// left out, and every mod of the cycle stays. A cycle that comes from
+/// requirements, which cannot be left out, pauses the last mod of the cycle
+/// in `entries`. The answer lists each pause in the order the solve found
+/// them.
+pub fn solve_order_pausing(
+    entries: &[ModEntry],
+    expected_game: Option<Game>,
+) -> (SolvedOrder, Vec<SolvePause>) {
+    let mut kept: Vec<Option<ModEntry>> = entries.iter().cloned().map(Some).collect();
+    let mut pauses = Vec::new();
+    loop {
+        let (positions, active): (Vec<usize>, Vec<ModEntry>) = (kept.iter().enumerate())
+            .filter_map(|(index, entry)| Some((index, entry.clone()?)))
+            .unzip();
+        let error = match solve_order(&active, expected_game) {
+            Ok(solved) => return (solved, pauses),
+            Err(error) => error,
+        };
+        let culprit = error.culprit(&active).map(|index| positions[index]);
+        match (&error, culprit) {
+            (SolveError::Cycle(cycle), _) => {
+                let members: BTreeSet<&str> = cycle.iter().map(String::as_str).collect();
+                let mut cleared = false;
+                for entry in kept.iter_mut().flatten() {
+                    if members.contains(entry.manifest.id.as_str()) {
+                        let manifest = &mut entry.manifest;
+                        for rules in [
+                            &mut manifest.after,
+                            &mut manifest.before,
+                            &mut manifest.optional_after,
+                        ] {
+                            let before = rules.len();
+                            rules.retain(|id| !members.contains(id.as_str()));
+                            cleared |= rules.len() != before;
+                        }
+                    }
+                }
+                // A requirement cannot be left out, so the last mod of
+                // the cycle is paused instead.
+                let paused = (!cleared)
+                    .then(|| {
+                        kept.iter().rposition(|entry| {
+                            entry
+                                .as_ref()
+                                .is_some_and(|entry| members.contains(entry.manifest.id.as_str()))
+                        })
+                    })
+                    .flatten();
+                if let Some(index) = paused {
+                    kept[index] = None;
+                }
+                let stuck = !cleared && paused.is_none();
+                pauses.push(SolvePause {
+                    entry: paused,
+                    error,
+                });
+                if stuck {
+                    return (SolvedOrder::default(), pauses);
+                }
+            }
+            (_, Some(index)) => {
+                kept[index] = None;
+                pauses.push(SolvePause {
+                    entry: Some(index),
+                    error,
+                });
+            }
+            (_, None) => {
+                pauses.push(SolvePause { entry: None, error });
+                return (SolvedOrder::default(), pauses);
+            }
+        }
+    }
+}
+
 /// Solves deterministic mod load order across `entries`.
 ///
 /// Edge direction `u -> v` means `u` loads before `v` (so `v` overrides `u` on conflict).

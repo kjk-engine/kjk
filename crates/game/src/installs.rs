@@ -29,6 +29,7 @@ pub struct Install {
     /// log is set up, so a line logged there is lost.
     notes: Vec<String>,
     patch_errors: Vec<String>,
+    patch_failures: Vec<PatchFailure>,
     profile_mount: Option<ProfileMount>,
     /// Sim-only profile digest used for multiplayer join checks and replays.
     sim_profile_digest: Option<[u8; 32]>,
@@ -268,6 +269,12 @@ pub fn campaigns(discovery: &Discovery) -> Vec<Game> {
 /// (whose installer then says the module is missing). No module name is
 /// in both games.
 pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
+    base_game_of_module(discovery, module).unwrap_or(Game::Kotor1)
+}
+
+/// The KOTOR game whose install has module `module`, K1's first. It is
+/// `None` when neither install has it, as for a module that a mod adds.
+pub fn base_game_of_module(discovery: &Discovery, module: &str) -> Option<Game> {
     let has = |game| {
         open(discovery, game).is_ok_and(|install| {
             Resolver::modules_of_install(&install.index)
@@ -278,7 +285,6 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
     [Game::Kotor1, Game::Kotor2]
         .into_iter()
         .find(|game| has(*game))
-        .unwrap_or(Game::Kotor1)
 }
 
 /// The KOTOR game for `module`, preferring `profile`'s declared game when a
@@ -351,7 +357,7 @@ fn opened(
         client_only_mods,
         loaded,
         purity,
-        patch_errors,
+        patch_failures,
         pre_base,
     ) = match profile {
         Some((_, mut mount, loaded, store)) => {
@@ -388,7 +394,7 @@ fn opened(
             // classification and sim overlay hashing reuse the same walk.
             for (_, dir) in mount.overlay_dirs() {
                 if !materialization.built_indices.contains_key(dir) {
-                    let built = DirIndex::of_mod_folder(dir).map_err(|error| error.to_string())?;
+                    let built = mount.folder_index(dir).map_err(|error| error.to_string())?;
                     materialization
                         .built_indices
                         .insert(dir.to_path_buf(), Arc::new(built));
@@ -536,7 +542,7 @@ fn opened(
                 wasm_mods,
                 level_data,
                 client_only_mods,
-                Some(refined),
+                Some(refined.without_failed_patches(&materialization.errors)),
                 purity,
                 materialization.errors,
                 pre_base,
@@ -562,7 +568,7 @@ fn opened(
         .into_iter()
         .flatten()
         .collect();
-    notes.extend(patch_errors.iter().cloned());
+    notes.extend(patch_failures.iter().map(PatchFailure::message));
     notes.extend(level_data.changes.iter().map(ToString::to_string));
     notes.extend(level_data.notes.iter().cloned());
     let install = Arc::new(Install {
@@ -570,7 +576,8 @@ fn opened(
         index,
         index_ms,
         notes,
-        patch_errors,
+        patch_errors: patch_failures.iter().map(PatchFailure::message).collect(),
+        patch_failures,
         profile_mount,
         sim_profile_digest,
         full_profile_digest: OnceLock::new(),
@@ -679,9 +686,29 @@ fn content_stamp(
     *hasher.finalize().as_bytes()
 }
 
+/// A `tsl_patch` layer that failed or panicked while kjk built it. The run
+/// skips the layer (issue `M107`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchFailure {
+    pub layer: String,
+    pub panicked: bool,
+    pub error: String,
+}
+
+impl PatchFailure {
+    /// The note that the run logs for the failure.
+    pub fn message(&self) -> String {
+        let what = if self.panicked { "panicked" } else { "failed" };
+        format!(
+            "tsl_patch layer {:?} {what} and was skipped: {}",
+            self.layer, self.error
+        )
+    }
+}
+
 #[derive(Default)]
 struct PatchMaterialization {
-    errors: Vec<String>,
+    errors: Vec<PatchFailure>,
     built_indices: BTreeMap<PathBuf, Arc<DirIndex>>,
     reusable_pre_base: Option<Resolver>,
 }
@@ -782,7 +809,7 @@ fn materialize_profile_patches(
             patcher::materialize_cached(store, &base, &[step])
         }));
 
-        match outcome {
+        let (panicked, error) = match outcome {
             Ok(Ok(cached)) => {
                 bevy::log::info!(
                     target: "installs",
@@ -796,22 +823,19 @@ fn materialize_profile_patches(
                 );
                 mount.attach_tsl_patch_overlay(active_idx, cached.dir);
                 last_resolver = None;
+                continue;
             }
-            Ok(Err(error)) => {
-                let msg = format!("tsl_patch layer {layer_name:?} failed and was skipped: {error}");
-                bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
-                out.errors.push(msg);
-                mount.profile.layers[profile_idx].enabled = false;
-            }
-            Err(panic_payload) => {
-                let detail = panic_message(&*panic_payload);
-                let msg =
-                    format!("tsl_patch layer {layer_name:?} panicked and was skipped: {detail}");
-                bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
-                out.errors.push(msg);
-                mount.profile.layers[profile_idx].enabled = false;
-            }
-        }
+            Ok(Err(error)) => (false, error.to_string()),
+            Err(panic_payload) => (true, panic_message(&*panic_payload)),
+        };
+        let failure = PatchFailure {
+            layer: layer_name,
+            panicked,
+            error,
+        };
+        bevy::log::warn!(target: "installs", game = game.key(), "{}", failure.message());
+        out.errors.push(failure);
+        mount.profile.layers[profile_idx].enabled = false;
     }
 
     mount
@@ -1292,7 +1316,12 @@ impl Install {
     /// [`Self::full_profile_digest`].
     #[doc(hidden)]
     pub fn full_profile_digest_at_edition(&self, edition: u64) -> Option<[u8; 32]> {
-        let mount = self.profile_mount.as_ref()?;
+        // A profile that loads only the game, such as the mod manager's
+        // Default profile, has no digest, as no profile has none.
+        let mount = self
+            .profile_mount
+            .as_ref()
+            .filter(|mount| !mount.is_stock_equivalent())?;
         let overlay_digest = mount.content_digest().ok().flatten();
         let rec_digest = self.record_db.as_deref().map(record::RecordDB::digest);
         let has_powers = !self.power_shapes.is_empty();
@@ -1454,13 +1483,17 @@ impl Install {
     pub fn fast_world_digest(&self) -> Option<[u8; 32]> {
         let mut world = vfs::fingerprint::fast_world_digest(self.game, &self.index).ok()?;
         let lent = self.base().ok().and_then(Resolver::lent_digest);
-        if lent.is_some() || self.profile_mount.is_some() {
+        // A profile that loads what no profile loads (such as the `Default`
+        // profile) keeps the digest of an unprofiled install, so its caches
+        // are shared with runs without a profile.
+        let profiled = (self.profile_mount.as_ref()).filter(|mount| !mount.is_stock_equivalent());
+        if lent.is_some() || profiled.is_some() {
             let mut hasher = blake3::Hasher::new();
             hasher.update(&world);
             if let Some(lent) = lent {
                 hasher.update(&lent);
             }
-            if let Some(mount) = &self.profile_mount {
+            if let Some(mount) = profiled {
                 hasher.update(b"kjk-profile-v2");
                 hasher.update(&mount.profile.digest());
                 hasher.update(&[
@@ -1468,7 +1501,7 @@ impl Install {
                     u8::from(mount.profile.uses_workshop()),
                 ]);
                 for (layer_name, dir) in mount.overlay_dirs() {
-                    let index = DirIndex::of_mod_folder(dir).ok()?;
+                    let index = mount.folder_index(dir).ok()?;
                     hasher.update(&(layer_name.len() as u64).to_le_bytes());
                     hasher.update(layer_name.as_bytes());
                     for (rel, path, size, modified) in index.iter_with_meta() {
@@ -1572,6 +1605,7 @@ impl Install {
             index_ms: self.index_ms,
             notes: self.notes.clone(),
             patch_errors: self.patch_errors.clone(),
+            patch_failures: self.patch_failures.clone(),
             profile_mount: self.profile_mount.clone(),
             sim_profile_digest: self.sim_profile_digest,
             full_profile_digest: OnceLock::new(),
@@ -1674,6 +1708,10 @@ impl Install {
 
     /// Diagnostics for any `tsl_patch` layers that failed or panicked while
     /// opening this profile and were skipped so the game can still start.
+    pub fn patch_failures(&self) -> &[PatchFailure] {
+        &self.patch_failures
+    }
+
     pub fn patch_errors(&self) -> &[String] {
         &self.patch_errors
     }

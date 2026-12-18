@@ -47,6 +47,30 @@ pub struct LoadedProfile {
     /// Each packed mod is read from disk once, when the profile loads, and
     /// every reader of an install open reads it from here.
     pub sources: record::ModSources,
+    /// The problems that paused a layer while the profile loaded. A paused
+    /// layer is off in [`Self::profile`], so the game starts without it.
+    pub paused: Vec<PausedLayer>,
+    /// Every layer that is on, with the fingerprint of its files that can
+    /// break a save. Each save records the list (`saves::Meta::profile_layers`).
+    pub saved_layers: Vec<saves::ProfileLayerMeta>,
+}
+
+/// The layers of the profile that the running session loaded, which each
+/// save records (`saves::Meta::profile_layers`).
+#[derive(Resource, Clone, Debug, Default)]
+pub struct SavedLayers(pub Vec<saves::ProfileLayerMeta>);
+
+/// A problem with a layer that kjk worked around while it loaded a profile
+/// (plan section 8.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PausedLayer {
+    /// The mod manager's issue code, such as `M102`.
+    pub code: &'static str,
+    /// The name of the layer that kjk turned off for this run. It is `None`
+    /// when kjk left out load-order rules that form a cycle (`M105`) and
+    /// kept every layer.
+    pub layer: Option<String>,
+    pub message: String,
 }
 
 impl LoadedProfile {
@@ -140,7 +164,32 @@ impl LoadedProfile {
         let mut mod_entries = Vec::new();
         let mut plain_folders = Vec::new();
         let mut sources = record::ModSources::default();
+        let mut profile = profile;
+        let mut paused = Vec::new();
+        // A layer whose folder or packed mod is missing pauses (`M109`).
+        for layer in profile.layers.iter_mut().filter(|layer| layer.enabled) {
+            let missing = layer.path.as_ref().is_some_and(|rel| match layer.kind {
+                LayerKind::ModFolder | LayerKind::TslPatch => {
+                    !resolve_path(&base_dir, rel).is_dir()
+                }
+                LayerKind::KjkMod => !resolve_path(&base_dir, rel).is_file(),
+                _ => false,
+            });
+            if missing {
+                layer.enabled = false;
+                paused.push(PausedLayer {
+                    code: "M109",
+                    layer: Some(layer.name.clone()),
+                    message: format!("The files of {} are missing.", layer.name),
+                });
+            }
+        }
 
+        // A mod whose `mod.toml` or packed file kjk cannot read pauses too
+        // (`M109`). A packed mod that fails its signature check still stops
+        // the load, because a bad signature can mean that someone changed
+        // the file.
+        let mut unreadable = Vec::new();
         for (idx, layer) in profile.layers.iter().enumerate() {
             if !layer.enabled {
                 continue;
@@ -151,24 +200,22 @@ impl LoadedProfile {
                         continue;
                     };
                     let folder = resolve_path(&base_dir, rel);
-                    if !folder.is_dir() {
-                        return Err(format!(
-                            "virtual mod_folder {:?} not found: {}",
-                            layer.name,
-                            folder.display()
-                        ));
-                    }
-                    sources.insert(folder.clone(), record::ModSource::Dir(folder.clone()));
                     let manifest_path = folder.join("mod.toml");
-                    if manifest_path.is_file() {
-                        let manifest = record::ModManifest::from_file(&manifest_path)?;
-                        mod_entries.push(record::ModEntry {
-                            manifest,
-                            root: folder,
-                            profile_index: Some(idx),
-                        });
-                    } else {
+                    if !manifest_path.is_file() {
+                        sources.insert(folder.clone(), record::ModSource::Dir(folder.clone()));
                         plain_folders.push((idx, folder));
+                        continue;
+                    }
+                    match record::ModManifest::from_file(&manifest_path) {
+                        Ok(manifest) => {
+                            sources.insert(folder.clone(), record::ModSource::Dir(folder.clone()));
+                            mod_entries.push(record::ModEntry {
+                                manifest,
+                                root: folder,
+                                profile_index: Some(idx),
+                            });
+                        }
+                        Err(error) => unreadable.push((idx, error)),
                     }
                 }
                 LayerKind::KjkMod => {
@@ -176,14 +223,15 @@ impl LoadedProfile {
                         continue;
                     };
                     let archive_path = resolve_path(&base_dir, rel);
-                    let source = record::ModSource::open(&archive_path).map_err(|err| {
-                        format!(
-                            "virtual kjkmod layer {:?} ({}): {err}",
-                            layer.name,
-                            archive_path.display()
-                        )
-                    })?;
-                    let manifest = source.manifest()?;
+                    let opened = record::ModSource::open(&archive_path)
+                        .and_then(|source| Ok((source.manifest()?, source)));
+                    let (manifest, source) = match opened {
+                        Ok(opened) => opened,
+                        Err(error) => {
+                            unreadable.push((idx, error));
+                            continue;
+                        }
+                    };
                     if let record::ModSource::Archive(ref archive) = source {
                         let verdict =
                             record::trust::verify_kjkm(archive, &manifest.id, trust_ring, tofu);
@@ -202,25 +250,39 @@ impl LoadedProfile {
                         profile_index: Some(idx),
                     });
                 }
-                LayerKind::TslPatch => {
-                    let Some(rel) = &layer.path else {
-                        continue;
-                    };
-                    let folder = resolve_path(&base_dir, rel);
-                    if !folder.is_dir() {
-                        return Err(format!(
-                            "virtual tsl_patch folder {:?} not found: {}",
-                            layer.name,
-                            folder.display()
-                        ));
-                    }
-                }
                 _ => {}
             }
         }
+        for (idx, error) in unreadable {
+            let layer = &mut profile.layers[idx];
+            layer.enabled = false;
+            paused.push(PausedLayer {
+                code: "M109",
+                layer: Some(layer.name.clone()),
+                message: format!(
+                    "kjk cannot read the mod {}. The error is: {error}",
+                    layer.name
+                ),
+            });
+        }
 
-        let solved =
-            record::solve_order(&mod_entries, Some(profile.game)).map_err(|err| err.to_string())?;
+        // A problem in the solve pauses the mod with the problem, and the
+        // game starts without it (plan section 8.2).
+        let (solved, pauses) = record::solve_order_pausing(&mod_entries, Some(profile.game));
+        for pause in pauses {
+            let layer = (pause.entry)
+                .and_then(|entry| mod_entries[entry].profile_index)
+                .map(|index| {
+                    let layer = &mut profile.layers[index];
+                    layer.enabled = false;
+                    layer.name.clone()
+                });
+            paused.push(PausedLayer {
+                code: pause.error.code(),
+                layer,
+                message: pause.error.to_string(),
+            });
+        }
         let solved_mods = solved.mods;
         for m in &solved_mods {
             record::check_level_files(&m.manifest, &sources.get(&m.root)?)?;
@@ -305,6 +367,7 @@ impl LoadedProfile {
             applied_rule_count += changed;
         }
 
+        let saved_layers = saved_layers(&profile, &base_dir, &solved_mods);
         Ok(Self {
             profile,
             base_dir,
@@ -323,7 +386,235 @@ impl LoadedProfile {
             applied_rule_count,
             mod_rule_count,
             sources,
+            paused,
+            saved_layers,
         })
+    }
+}
+
+/// The games whose profiles the mod manager keeps.
+const MANAGED: [vfs::Game; 2] = [vfs::Game::Kotor1, vfs::Game::Kotor2];
+
+/// The mod manager's active profiles, at most one per game, that load more
+/// than the game alone (plan sections 5.4 and 25). kjk reads them from
+/// `settings.json` (`mods.profile.k1` and `mods.profile.tsl`) when it starts
+/// without `--profile`. It first makes the Default profiles, so that each
+/// game has an active profile. A profile that loads only the game is left
+/// out, so a player who never touches mods plays exactly as before.
+pub fn active_profiles() -> Vec<(PathBuf, Arc<LoadedProfile>)> {
+    let Some(paths) = mod_manager::Paths::from_env() else {
+        return Vec::new();
+    };
+    if let Err(error) = mod_manager::store::ensure_defaults(&paths, &MANAGED) {
+        eprintln!("kjk could not make the Default profiles: {error}");
+    }
+    let settings =
+        mod_manager::store::read_settings(&paths).unwrap_or_else(|_| serde_json::Map::new());
+    MANAGED
+        .into_iter()
+        .filter_map(|game| {
+            let slug = mod_manager::store::active_in(&settings, game)?;
+            let path = paths.profile(&slug);
+            let loaded = Profile::from_file(&path)
+                .and_then(|profile| {
+                    if profile.game != game || profile.is_stock_equivalent() {
+                        return Ok(None);
+                    }
+                    LoadedProfile::from_profile(profile, path.parent()).map(Some)
+                })
+                .unwrap_or_else(|error| {
+                    eprintln!("kjk starts without the profile {slug}: {error}");
+                    None
+                })?;
+            for pause in &loaded.paused {
+                eprintln!(
+                    "{slug}: {} ({}). The game starts without it.",
+                    pause.message.trim_end_matches('.'),
+                    pause.code
+                );
+            }
+            Some((path, Arc::new(loaded)))
+        })
+        .collect()
+}
+
+/// What a run's manifest records about the mods (`mods`), with the mod
+/// manager's newest revision. A run that plays the profile file `explicit`
+/// records that file. Any other run records the slug of each game's active
+/// profile.
+pub fn run_mods(explicit: Option<&std::path::Path>) -> serde_json::Value {
+    let Some(paths) = mod_manager::Paths::from_env() else {
+        return serde_json::Value::Null;
+    };
+    let rev = mod_manager::store::State::read(&paths)
+        .map(|state| state.rev)
+        .ok();
+    if let Some(file) = explicit {
+        return serde_json::json!({ "file": file.display().to_string(), "rev": rev });
+    }
+    let settings =
+        mod_manager::store::read_settings(&paths).unwrap_or_else(|_| serde_json::Map::new());
+    let profiles: serde_json::Map<String, serde_json::Value> = MANAGED
+        .into_iter()
+        .filter_map(|game| {
+            mod_manager::store::active_in(&settings, game)
+                .map(|slug| (game.key().to_string(), slug.into()))
+        })
+        .collect();
+    serde_json::json!({ "profiles": profiles, "rev": rev })
+}
+
+/// Tells the mod manager that kjk is running, until the answer is dropped
+/// (`mod_manager::live::Running`).
+pub fn hold_running() -> Option<mod_manager::live::Running> {
+    mod_manager::live::Running::hold(&mod_manager::Paths::from_env()?).ok()
+}
+
+/// Whether the file at `rel`, a lower-case path inside a mod of `game`, can
+/// break a save (plan section 8.5). These are the files that co-op compares
+/// (`vfs::sim_entry`), without textures and models, because kjk falls back
+/// to the base model when a model is missing. In a TSLPatcher mod's folder,
+/// the `.ini` files count too, because they say what the patcher changes.
+fn breaks_saves(game: vfs::Game, rel: &str, patcher: bool) -> bool {
+    use fmt_odyssey::ResType;
+    let looks = |restype: ResType| {
+        matches!(
+            restype,
+            ResType::TXI | ResType::TPC | ResType::MDL | ResType::MDX
+        )
+    };
+    if patcher {
+        let ext = rel.rsplit_once('.').map_or("", |(_, ext)| ext);
+        return ext == "ini"
+            || ResType::from_extension(ext)
+                .is_some_and(|restype| fmt_odyssey::is_sim_restype(restype) && !looks(restype));
+    }
+    match vfs::sim_entry(game, rel) {
+        Some(vfs::SimEntry::Override(restype) | vfs::SimEntry::Root(restype)) => !looks(restype),
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// The BLAKE3 hash (hex) of `files`, each a lower-case path and the digest
+/// of its bytes, and of `extra`. It is empty when `files` is empty, because
+/// a mod that changes no file that a save needs cannot break a save.
+fn fingerprint_of(files: impl IntoIterator<Item = (String, [u8; 32])>, extra: &[String]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    let mut any = false;
+    for (rel, digest) in files {
+        any = true;
+        hasher.update(&(rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update(&digest);
+    }
+    if !any {
+        return String::new();
+    }
+    for text in extra {
+        hasher.update(&(text.len() as u64).to_le_bytes());
+        hasher.update(text.as_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// The save fingerprint of the folder `dir`: its files that can break a
+/// save. A mod folder leaves out its hidden files. A patcher's hidden files
+/// name files of its output, so they and its install option go into the
+/// hash instead. It is empty when kjk cannot read the folder.
+fn save_fingerprint(game: vfs::Game, dir: &Path, layer: &vfs::profile::ProfileLayer) -> String {
+    let patcher = layer.kind == LayerKind::TslPatch;
+    let Ok(mut index) = vfs::DirIndex::of_mod_folder(dir) else {
+        return String::new();
+    };
+    let mut extra = Vec::new();
+    if patcher {
+        extra.push(format!(
+            "namespace={}",
+            layer.namespace.as_deref().unwrap_or("")
+        ));
+        let mut hidden: Vec<String> = layer
+            .hidden_files
+            .iter()
+            .map(|file| format!("hidden={}", file.to_ascii_lowercase()))
+            .collect();
+        hidden.sort();
+        extra.extend(hidden);
+    } else {
+        index = index.without_files(layer.hidden_files.iter().map(String::as_str));
+    }
+    let files = index
+        .iter()
+        .filter(|(rel, _)| breaks_saves(game, rel, patcher))
+        .map(|(rel, path)| {
+            (
+                rel.to_string(),
+                vfs::profile::blake3_file(path).unwrap_or([0; 32]),
+            )
+        })
+        .collect::<Vec<_>>();
+    fingerprint_of(files, &extra)
+}
+
+/// The save fingerprint of the `.kjkmod` file `file`: its entries that can
+/// break a save. It is empty when kjk cannot read the file.
+fn kjkmod_fingerprint(game: vfs::Game, file: &Path) -> String {
+    let Ok(archive) = vfs::kjkm::KjkmArchive::open(file) else {
+        return String::new();
+    };
+    // Each entry records the digest of its bytes, so nothing is unpacked.
+    let mut files: Vec<(String, [u8; 32])> = archive
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            let rel = entry.path.replace('\\', "/").to_ascii_lowercase();
+            breaks_saves(game, &rel, false).then_some((rel, entry.file_blake3))
+        })
+        .collect();
+    files.sort();
+    fingerprint_of(files, &[])
+}
+
+/// The layers of `profile` that are on, as a save records them.
+fn saved_layers(
+    profile: &Profile,
+    base_dir: &Path,
+    solved: &[record::SolvedMod],
+) -> Vec<saves::ProfileLayerMeta> {
+    profile
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(_, layer)| layer.enabled)
+        .map(|(index, layer)| {
+            let dir = layer.path.as_deref().map(|rel| resolve_path(base_dir, rel));
+            let fingerprint = match (layer.kind, &dir) {
+                (LayerKind::ModFolder | LayerKind::TslPatch, Some(dir)) => {
+                    save_fingerprint(profile.game, dir, layer)
+                }
+                (LayerKind::KjkMod, Some(file)) => kjkmod_fingerprint(profile.game, file),
+                _ => String::new(),
+            };
+            saves::ProfileLayerMeta {
+                name: layer.name.clone(),
+                kind: layer.kind.as_str().to_string(),
+                version: solved
+                    .iter()
+                    .find(|solved| solved.profile_index == Some(index))
+                    .map(|solved| solved.manifest.version.clone()),
+                fingerprint,
+            }
+        })
+        .collect()
+}
+
+impl LoadedProfile {
+    /// The profile without the save records of the patchers that failed. A
+    /// patcher that failed changed nothing, so a save does not depend on it.
+    pub fn without_failed_patches(mut self, failed: &[crate::installs::PatchFailure]) -> Self {
+        self.saved_layers
+            .retain(|layer| !failed.iter().any(|failure| failure.layer == layer.name));
+        self
     }
 }
 

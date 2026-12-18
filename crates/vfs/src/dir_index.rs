@@ -151,6 +151,16 @@ impl DirIndex {
         }
     }
 
+    /// This index without the files in `hidden`, which are relative paths
+    /// in any case and with either kind of slash. A profile layer's
+    /// `hidden_files` list names the files that staging leaves out.
+    pub fn without_files<'a>(mut self, hidden: impl IntoIterator<Item = &'a str>) -> DirIndex {
+        for relative in hidden {
+            self.files.remove(&normalize(relative));
+        }
+        self
+    }
+
     /// The Workshop items, lowest first: of two holding a file, the last
     /// one's wins (`LoadSteamMods`, journal 2026-11-05-override-precedence).
     pub fn workshop(&self) -> &[WorkshopFolder] {

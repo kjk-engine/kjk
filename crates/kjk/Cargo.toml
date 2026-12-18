@@ -29,6 +29,7 @@ odyssey_mdl.workspace = true
 script_ncs.workspace = true
 patcher.workspace = true
 record.workspace = true
+mod_manager.workspace = true
 level_data.workspace = true
 map_build.workspace = true
 store.workspace = true

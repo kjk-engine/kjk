@@ -183,6 +183,7 @@ fn profile(mods: &[(&str, LayerKind, &Path)]) -> Profile {
         enabled: true,
         path: None,
         namespace: None,
+        hidden_files: Vec::new(),
     });
     Profile {
         schema_version: 1,
@@ -197,8 +198,11 @@ fn profile(mods: &[(&str, LayerKind, &Path)]) -> Profile {
                 enabled: true,
                 path: Some(path.to_path_buf()),
                 namespace: None,
+                hidden_files: Vec::new(),
             }))
             .collect(),
+        foundation: Default::default(),
+        manager: Default::default(),
     }
 }
 

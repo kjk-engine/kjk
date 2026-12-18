@@ -2169,10 +2169,14 @@ impl Settings {
         let Some(path) = &self.path else {
             return;
         };
-        // Written whole beside its place and renamed into it: a program
-        // that stops while writing leaves the old settings, not half of them.
-        let text = serde_json::to_string_pretty(&self.values).expect("strings serialize");
-        if let Err(error) = store::write_atomically(path, text.as_bytes()) {
+        // The file is written whole beside its place and renamed into it, so
+        // a program that stops while writing leaves the old settings. The mod
+        // manager's keys (`mods.`) are kept as the file has them now, because
+        // `kjk profile use` can change them while the game runs.
+        let paths = mod_manager::Paths::from_env();
+        if let Err(error) =
+            mod_manager::store::write_game_settings(paths.as_ref(), path, &self.values)
+        {
             warn!("{}: {error}", path.display());
         }
     }

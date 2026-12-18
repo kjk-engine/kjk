@@ -647,6 +647,7 @@ mod scripts {
             path,
             namespace: None,
             enabled,
+            hidden_files: Vec::new(),
         };
         let mut layers = vec![
             layer("base", LayerKind::Install, None, true),
@@ -683,6 +684,8 @@ mod scripts {
             game,
             layers,
             rules_override: None,
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let mount = ProfileMount::stage(profile, Some(root), install, None)
             .map_err(|err| err.to_string())?;

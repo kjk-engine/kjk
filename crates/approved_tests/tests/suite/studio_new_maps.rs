@@ -522,6 +522,7 @@ assets = true
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "folder-mod".into(),
@@ -529,6 +530,7 @@ assets = true
                 enabled: true,
                 path: Some(mod_folder),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "packed-mod".into(),
@@ -536,8 +538,11 @@ assets = true
                 enabled: true,
                 path: Some(archive_path),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount = ProfileMount::stage(profile, None, &install_root, None).unwrap();
     let base = Resolver::base_with_profile(Game::Kotor1, &index, TextureQuality::High, &mount)
@@ -957,6 +962,7 @@ fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "override".into(),
@@ -964,6 +970,7 @@ fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "workshop".into(),
@@ -971,6 +978,7 @@ fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "room-override-mod".into(),
@@ -978,8 +986,11 @@ fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
                 enabled: true,
                 path: Some(mod_root),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount = ProfileMount::stage(profile, None, &install_root, None).unwrap();
 
@@ -1712,6 +1723,7 @@ mod rig_wiring {
             enabled: true,
             path: None,
             namespace: None,
+            hidden_files: Vec::new(),
         }];
         for (layer_name, kind, path) in layers {
             all.push(ProfileLayer {
@@ -1720,6 +1732,7 @@ mod rig_wiring {
                 enabled: true,
                 path: Some(path.clone()),
                 namespace: None,
+                hidden_files: Vec::new(),
             });
         }
         Profile {
@@ -1728,6 +1741,8 @@ mod rig_wiring {
             game,
             rules_override: None,
             layers: all,
+            foundation: Default::default(),
+            manager: Default::default(),
         }
     }
 

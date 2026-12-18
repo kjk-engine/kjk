@@ -27,6 +27,7 @@ pub mod anim_audit;
 // touches its command's file alone.
 mod cli_host;
 mod cli_join;
+mod cli_manager;
 pub mod cli_mdl;
 pub mod cli_mod;
 pub mod cli_mod_pkg;
@@ -350,7 +351,8 @@ enum Command {
         #[command(subcommand)]
         cmd: cli_mdl::MdlCommand,
     },
-    /// Scaffold, validate, pack, sign, verify, and test mods. Opens no window.
+    /// Manage the player's mods and profiles, and scaffold, validate, pack,
+    /// sign, verify and test mods. Opens no window.
     Mod {
         #[command(subcommand)]
         cmd: cli_mod::ModCommand,
@@ -1735,7 +1737,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 false,
                 size,
                 runtime::Scene::Setup { start: false },
-                profile,
+                (profile, Vec::new()),
                 cli.bake,
             )
         }
@@ -1751,12 +1753,18 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             if let Some(id) = cli.load {
                 session_flow::load_at_start(id);
             }
+            // Without --profile, each game plays its active profile from
+            // the mod manager.
+            let active = match &profile {
+                Some(_) => Vec::new(),
+                None => kjk_game::profile::active_profiles(),
+            };
             play_with_context(
                 cli.cmds.as_deref().unwrap_or(""),
                 cli.headless,
                 size,
                 runtime::Scene::Empty,
-                profile,
+                (profile, active),
                 cli.bake,
             )
         }
@@ -1901,9 +1909,9 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
         Some(Command::Mdl { cmd }) => cli_mdl::run(cmd),
-        Some(Command::Mod { cmd }) => cli_mod::run(cmd),
+        Some(Command::Mod { cmd }) => cli_mod::run(cmd, cli.profile.as_deref()),
         Some(Command::Save { cmd }) => cli_save::run(cmd),
-        Some(Command::Profile { cmd }) => cli_profile::run(cmd),
+        Some(Command::Profile { cmd }) => cli_profile::run(cmd, cli.profile.as_deref()),
         Some(Command::Modules { game, module }) => {
             modules::run(&discover(), &game, module.as_deref())
         }
@@ -2168,7 +2176,7 @@ fn launch(
             headless,
             size,
             runtime::Scene::Launch(launched),
-            profile,
+            (profile, Vec::new()),
             bake,
         )
     })
@@ -2185,18 +2193,21 @@ pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
 }
 
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
-    play_with_context(script, headless, size, scene, None, None)
+    play_with_context(script, headless, size, scene, (None, Vec::new()), None)
 }
+
+/// A loaded profile and the file it came from.
+type ProfileFile = (
+    std::path::PathBuf,
+    std::sync::Arc<kjk_game::profile::LoadedProfile>,
+);
 
 fn play_with_context(
     script: &str,
     headless: bool,
     size: (u32, u32),
     scene: runtime::Scene,
-    profile: Option<(
-        std::path::PathBuf,
-        std::sync::Arc<kjk_game::profile::LoadedProfile>,
-    )>,
+    (profile, active_profiles): (Option<ProfileFile>, Vec<ProfileFile>),
     bake: Option<std::path::PathBuf>,
 ) -> ExitCode {
     let commands = match cmds_script(script) {
@@ -2250,6 +2261,7 @@ fn play_with_context(
         tool_window: None,
         sound: false,
         profile,
+        active_profiles,
         bake,
         combat_modes: builtin_combat_modes(),
     };

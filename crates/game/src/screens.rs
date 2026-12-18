@@ -268,15 +268,27 @@ pub fn back_saves_up() -> Result<(), String> {
 
 /// The games' facts into the manifest the run wrote.
 pub fn add_games(path: &std::path::Path, games: serde_json::Value) {
+    add_to_manifest(path, "games", games);
+}
+
+/// How long the run lasted, in seconds, into the manifest the run wrote
+/// (`elapsed`). The mod manager reads it to tell a run that ended soon after
+/// a change to the mods (plan section 8.6).
+pub fn add_elapsed(path: &std::path::Path, seconds: u64) {
+    add_to_manifest(path, "elapsed", seconds.into());
+}
+
+/// Sets `key` to `value` in the manifest the run wrote.
+fn add_to_manifest(path: &std::path::Path, key: &str, value: serde_json::Value) {
     let Some(mut manifest) = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
     else {
         return;
     };
-    manifest["games"] = games;
+    manifest[key] = value;
     let text = serde_json::to_string_pretty(&manifest).expect("json values serialize");
-    if let Err(error) = std::fs::write(path, text) {
+    if let Err(error) = mod_manager::fsio::write_atomic(path, text.as_bytes()) {
         eprintln!("cannot write {}: {error}", path.display());
     }
 }

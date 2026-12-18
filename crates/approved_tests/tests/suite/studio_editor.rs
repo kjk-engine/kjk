@@ -2358,6 +2358,7 @@ fn studio_ephemeral_test_play_profile_modes() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             vfs::profile::ProfileLayer {
                 name: "other-mod".into(),
@@ -2365,6 +2366,7 @@ fn studio_ephemeral_test_play_profile_modes() {
                 path: Some(other_mod.clone()),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             vfs::profile::ProfileLayer {
                 name: "my-adventure".into(),
@@ -2372,6 +2374,7 @@ fn studio_ephemeral_test_play_profile_modes() {
                 path: Some(root.join("my-adventure.kjkmod")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             vfs::profile::ProfileLayer {
                 name: "custom-alias".into(),
@@ -2379,9 +2382,12 @@ fn studio_ephemeral_test_play_profile_modes() {
                 path: Some(installed_copy.clone()),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     project.test_play = TestPlayMode::BaseProfile("k1cp-base".into());
     let based = build_test_profile(&project, Some(&base_profile), &req_map)
@@ -3571,6 +3577,7 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
         formats: None,
         cheats: false,
         mods: Vec::new(),
+        profile_layers: Vec::new(),
         bookmarked: false,
         party: Vec::new(),
         played: None,

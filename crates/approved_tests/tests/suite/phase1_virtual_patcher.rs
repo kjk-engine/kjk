@@ -1007,8 +1007,11 @@ fn store_cache_manifest_collision_extra_files_and_invalidation() {
             path: None,
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount = ProfileMount::stage(profile, None, &install_dir, None).expect("stage mount");
     let index = DirIndex::build(&install_dir).expect("index");

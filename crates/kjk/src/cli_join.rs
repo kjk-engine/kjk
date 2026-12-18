@@ -131,7 +131,7 @@ pub(crate) fn run(
         remember: player.0,
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},
-        profile,
+        profiles: profile.into_iter().collect(),
         bake,
         combat_modes: crate::builtin_combat_modes(),
     };

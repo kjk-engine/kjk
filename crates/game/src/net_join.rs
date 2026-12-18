@@ -299,6 +299,28 @@ pub fn connect_with_rules_and_client_mods(
     rules: Arc<rules::RuleBook>,
     client_mods: Vec<String>,
 ) -> Result<Joining, String> {
+    connect_once(
+        host,
+        credentials,
+        key,
+        conditions,
+        remember,
+        rules,
+        &client_mods,
+    )
+    .map_err(|failed| failure_text(host, failed, &client_mods))
+}
+
+/// One join, with the seat token kept for `host` when there is one.
+fn connect_once(
+    host: Peer,
+    credentials: net::handshake::Credentials,
+    key: Option<net::handshake::JoinKey>,
+    conditions: Conditions,
+    remember: bool,
+    rules: Arc<rules::RuleBook>,
+    client_mods: &[String],
+) -> Result<Joining, Attempt> {
     // Ephemeral join codes are not persisted in `seats.json` (avoids token
     // collisions on recycled codes and repeated `/join` calls on retry).
     let remember_host = remember && !matches!(host, Peer::Relay(_));
@@ -315,27 +337,137 @@ pub fn connect_with_rules_and_client_mods(
             key,
             conditions,
             Arc::clone(&rules),
-            &client_mods,
+            client_mods,
         ) {
             Err(Attempt::Refused(net::handshake::Refusal::InUse)) => {
                 info!(target: "net", "the seat's kept token is in use: joining as a new player");
-                attempt(host, credentials, key, conditions, rules, &client_mods)
+                attempt(host, credentials, key, conditions, rules, client_mods)
             }
             joined => joined,
         },
-        None => attempt(host, credentials, key, conditions, rules, &client_mods),
+        None => attempt(host, credentials, key, conditions, rules, client_mods),
     };
-    let joining = joined.map_err(|failed| match failed {
-        Attempt::Refused(why) => format!(
-            "{host}: {}",
-            crate::stance_sets::refusal_text_with_client_mods(&why, &client_mods)
-        ),
-        Attempt::Failed(error) => error,
-    })?;
+    let joining = joined?;
     if remember_host && let Some(token) = joining.client().token() {
         crate::seat_tokens::keep(&host, token);
     }
     Ok(joining)
+}
+
+/// What a join that failed says.
+fn failure_text(host: Peer, failed: Attempt, client_mods: &[String]) -> String {
+    match failed {
+        Attempt::Refused(why) => format!(
+            "{host}: {}",
+            crate::stance_sets::refusal_text_with_client_mods(&why, client_mods)
+        ),
+        Attempt::Failed(error) => error,
+    }
+}
+
+/// One way to join a host: the rules and client-only mods of one game's
+/// profile, or of no profile.
+#[derive(Clone)]
+pub struct JoinWay {
+    /// The game of the profile. It is `None` for the way without a profile.
+    pub game: Option<vfs::Game>,
+    pub rules: Arc<rules::RuleBook>,
+    pub client_mods: Vec<String>,
+}
+
+impl JoinWay {
+    /// The way without a profile: the default rules and no client-only mods.
+    pub fn plain() -> JoinWay {
+        JoinWay {
+            game: None,
+            rules: Arc::new(rules::RuleBook::defaults()),
+            client_mods: Vec::new(),
+        }
+    }
+
+    /// Whether a host sees the two ways as the same. That is when they have
+    /// the same rules and the same client-only mods.
+    pub fn same(&self, other: &JoinWay) -> bool {
+        self.rules.handshake_edition() == other.rules.handshake_edition()
+            && self.client_mods == other.client_mods
+    }
+}
+
+/// The way to try after the host refused the way at `tried` with `refusal`.
+/// It is the next way that has the host's rules, or the next way without
+/// client-only mods, as the refusal asks. It is `None` when no later way
+/// can answer the refusal.
+pub fn next_way(
+    ways: &[JoinWay],
+    tried: usize,
+    refusal: &net::handshake::Refusal,
+) -> Option<usize> {
+    use net::handshake::Refusal;
+    ways.iter()
+        .enumerate()
+        .skip(tried + 1)
+        .find(|(_, way)| match refusal {
+            Refusal::RulesEdition { host, .. } => way.rules.handshake_edition() == *host,
+            Refusal::ClientMods { .. } => way.client_mods.is_empty(),
+            _ => false,
+        })
+        .map(|(index, _)| index)
+}
+
+/// The way that plays `game`, the game that the host announced. It is the
+/// way of that game's profile, or else the way without a profile. Without
+/// an announced game, it is `accepted`, the way that the host took.
+pub fn way_for(ways: &[JoinWay], game: Option<vfs::Game>, accepted: usize) -> usize {
+    let Some(game) = game else {
+        return accepted;
+    };
+    ways.iter()
+        .position(|way| way.game == Some(game))
+        .or_else(|| ways.iter().position(|way| way.game.is_none()))
+        .unwrap_or(accepted)
+}
+
+/// Joins `host` with the first of `ways`. When the host refuses a way for
+/// its rules or its client-only mods, the join tries the way that
+/// [`next_way`] names. It answers the joining and the index of the way that
+/// the host took. `credentials` makes the credentials of a way.
+pub fn connect_with_ways(
+    host: Peer,
+    ways: &[JoinWay],
+    credentials: &dyn Fn(&JoinWay) -> net::handshake::Credentials,
+    key: Option<net::handshake::JoinKey>,
+    conditions: Conditions,
+    remember: bool,
+) -> Result<(Joining, usize), String> {
+    let mut tried = 0;
+    loop {
+        let way = ways
+            .get(tried)
+            .ok_or_else(|| "there is no way to join".to_string())?;
+        let failed = match connect_once(
+            host,
+            credentials(way),
+            key,
+            conditions,
+            remember,
+            Arc::clone(&way.rules),
+            &way.client_mods,
+        ) {
+            Ok(joining) => return Ok((joining, tried)),
+            Err(failed) => failed,
+        };
+        let next = match &failed {
+            Attempt::Refused(refusal) => next_way(ways, tried, refusal),
+            Attempt::Failed(_) => None,
+        };
+        match next {
+            Some(next) => {
+                info!(target: "net", "the host refused the rules or mods of one profile: trying the next one");
+                tried = next;
+            }
+            None => return Err(failure_text(host, failed, &way.client_mods)),
+        }
+    }
 }
 
 /// Join attempts with the kept `token`. While the host answers that the

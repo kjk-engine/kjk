@@ -908,15 +908,13 @@ impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
         if assets.is_none() && pending.is_none() {
             warn!("the game's screens cannot be drawn (see above)");
         }
+        // The menu shows the combat options of the profile of the menu's
+        // game.
+        let campaign = assets.as_ref().map(|assets| assets.game);
         let (run_profile, combat_modes) = app
             .world()
             .get_resource::<crate::session_flow::RunContext>()
-            .map(|ctx| {
-                (
-                    ctx.profile.as_ref().map(|(_, p)| p.clone()),
-                    ctx.combat_modes.clone(),
-                )
-            })
+            .map(|ctx| (ctx.loaded_profile(campaign), ctx.combat_modes.clone()))
             .unwrap_or_else(|| (None, sim::CombatModeRegistry::new()));
         let registered_layers = app
             .world()
@@ -944,7 +942,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
             &combat_modes,
             crate::combat_modes::ja_missing(),
         );
-        vm.session.campaign = assets.as_ref().map(|assets| assets.game);
+        vm.session.campaign = campaign;
         if let Some(start) = self.start
             && !stack.open(start, &vm)
         {

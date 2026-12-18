@@ -53,7 +53,9 @@ pub use scripts::{
     Compiler, ModScript, ScriptFile, compile_mod_scripts, compile_mod_scripts_in, is_entry,
     mod_scripts, mod_scripts_in, row_names,
 };
-pub use solver::{ModEntry, SolveError, SolvedMod, SolvedOrder, solve_order};
+pub use solver::{
+    ModEntry, SolveError, SolvePause, SolvedMod, SolvedOrder, solve_order, solve_order_pausing,
+};
 pub use styles::{
     BASE_STYLES, PERMILLE_RANGE, SaberStyle, mod_saber_styles, mod_saber_styles_in,
     parse_style_toml, saber_styles_digest, style_files, styles_allowed,

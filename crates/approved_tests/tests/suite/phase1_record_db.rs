@@ -1181,6 +1181,7 @@ fn loaded_profile_preserves_plain_folder_rules_precedence() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "manifest_mod".into(),
@@ -1188,6 +1189,7 @@ fn loaded_profile_preserves_plain_folder_rules_precedence() {
                 path: Some(PathBuf::from("mods/manifest_mod")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "plain_after".into(),
@@ -1195,8 +1197,11 @@ fn loaded_profile_preserves_plain_folder_rules_precedence() {
                 path: Some(PathBuf::from("mods/plain_after")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let loaded =
@@ -1494,6 +1499,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "pack".into(),
@@ -1501,8 +1507,11 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
                 path: Some(path),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let found = vfs::install_at(Game::Kotor1, &install_dir).expect("install");

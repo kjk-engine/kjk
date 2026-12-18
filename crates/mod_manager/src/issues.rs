@@ -1,0 +1,567 @@
+//! Issues with stable codes (plan section 8.2). A problem (`M1xx`) pauses
+//! the mod that has it, and the game starts without that mod. A warning
+//! (`M2xx`) pauses nothing. The text here names files and layers. Wording in
+//! game terms comes in milestone M7.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use vfs::profile::{InstallPurity, LayerKind, Profile, ProfileMount};
+
+use crate::text::quote;
+
+/// Whether an issue pauses a mod.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// The mod is paused, and the game starts without it.
+    Problem,
+    /// Nothing is paused.
+    Warning,
+}
+
+/// One way to fix an issue: commands for `kjk mod`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Fix {
+    pub label: String,
+    pub commands: Vec<String>,
+}
+
+/// One issue of a profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Issue {
+    /// The stable code, such as `M202`.
+    pub code: &'static str,
+    pub severity: Severity,
+    pub title: String,
+    /// The layer names the issue is about.
+    pub mods: Vec<String>,
+    /// The layer that kjk turns off for the run, for a problem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
+    /// The file the issue is about, for a conflict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub fixes: Vec<Fix>,
+}
+
+impl Issue {
+    fn new(code: &'static str, title: String, mods: Vec<String>) -> Issue {
+        let severity = if code.starts_with("M1") {
+            Severity::Problem
+        } else {
+            Severity::Warning
+        };
+        Issue {
+            code,
+            severity,
+            title,
+            mods,
+            paused: None,
+            file: None,
+            fixes: Vec::new(),
+        }
+    }
+
+    fn fix(mut self, label: impl Into<String>, commands: &[String]) -> Issue {
+        self.fixes.push(Fix {
+            label: label.into(),
+            commands: commands.to_vec(),
+        });
+        self
+    }
+
+    /// The key that tells two issues apart: the code, the mods and the file.
+    pub fn key(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.code,
+            self.mods.join(","),
+            self.file.as_deref().unwrap_or("")
+        )
+    }
+}
+
+/// The one-line summary of a profile's issues (plan section 8.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Health {
+    /// `ready`, or `cant_start` when the game itself cannot load.
+    pub state: &'static str,
+    pub problems: usize,
+    pub warnings: usize,
+    /// The layers that problems pause.
+    pub paused: Vec<String>,
+    /// The line that the launcher shows, such as `Ready · 1 paused`.
+    pub line: String,
+}
+
+impl Health {
+    pub fn of(issues: &[Issue], cant_start: bool) -> Health {
+        let paused: BTreeSet<String> = issues
+            .iter()
+            .filter_map(|issue| issue.paused.clone())
+            .collect();
+        let problems = issues
+            .iter()
+            .filter(|issue| issue.severity == Severity::Problem)
+            .count();
+        let warnings = issues.len() - problems;
+        let state = if cant_start { "cant_start" } else { "ready" };
+        let mut line = if cant_start { "Can't start" } else { "Ready" }.to_string();
+        let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+        if warnings > 0 {
+            line.push_str(&format!(" · {}", plural(warnings, "warning")));
+        }
+        if !paused.is_empty() {
+            line.push_str(&format!(" · {} paused", paused.len()));
+        }
+        Health {
+            state,
+            problems,
+            warnings,
+            paused: paused.into_iter().collect(),
+            line,
+        }
+    }
+}
+
+fn resolve(base_dir: &Path, raw: &Path) -> PathBuf {
+    if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        base_dir.join(raw)
+    }
+}
+
+/// The issues that kjk finds from the profile and the mods' files alone,
+/// without opening a game install: missing layers (`M109`), the solver's
+/// problems (`M101` to `M106`), record conflicts (`M201`) and client-only
+/// mods (`M206`). `base_dir` is the profiles folder.
+pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let mut entries = Vec::new();
+    let mut sources = record::ModSources::default();
+    for (index, layer) in profile.layers.iter().enumerate() {
+        let Some(raw) = layer.path.as_ref().filter(|_| layer.enabled) else {
+            continue;
+        };
+        let path = resolve(base_dir, raw);
+        let present = match layer.kind {
+            LayerKind::ModFolder | LayerKind::TslPatch => path.is_dir(),
+            LayerKind::KjkMod => path.is_file(),
+            _ => true,
+        };
+        if !present {
+            let mut issue = Issue::new(
+                "M109",
+                format!(
+                    "The files of {} are missing at {}.",
+                    layer.name,
+                    path.display()
+                ),
+                vec![layer.name.clone()],
+            )
+            .fix("Remove it", &[format!("remove {}", quote(&layer.name))]);
+            issue.paused = Some(layer.name.clone());
+            issues.push(issue);
+            continue;
+        }
+        let manifest = match layer.kind {
+            LayerKind::ModFolder if path.join("mod.toml").is_file() => {
+                sources.insert(path.clone(), record::ModSource::Dir(path.clone()));
+                record::ModManifest::from_file(&path.join("mod.toml"))
+            }
+            LayerKind::KjkMod => record::ModSource::open(&path).and_then(|source| {
+                let manifest = source.manifest();
+                sources.insert(path.clone(), source);
+                manifest
+            }),
+            _ => continue,
+        };
+        match manifest {
+            Ok(manifest) => entries.push((
+                layer.name.clone(),
+                record::ModEntry {
+                    manifest,
+                    root: path,
+                    profile_index: Some(index),
+                },
+            )),
+            Err(error) => {
+                let mut issue = Issue::new(
+                    "M109",
+                    format!(
+                        "kjk cannot read the mod {}, so it pauses the mod. The error is: {error}",
+                        layer.name
+                    ),
+                    vec![layer.name.clone()],
+                );
+                issue.paused = Some(layer.name.clone());
+                issues.push(issue);
+            }
+        }
+    }
+    let layer_of_id: BTreeMap<String, String> = entries
+        .iter()
+        .map(|(layer, entry)| (entry.manifest.id.clone(), layer.clone()))
+        .collect();
+    let named = |id: &str| {
+        layer_of_id
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_string())
+    };
+    let mod_entries: Vec<record::ModEntry> =
+        entries.iter().map(|(_, entry)| entry.clone()).collect();
+    let (solved, pauses) = record::solve_order_pausing(&mod_entries, Some(profile.game));
+    for pause in pauses {
+        issues.push(solve_issue(&pause, &mod_entries, &named, profile));
+    }
+    if let Ok((_, _, conflicts)) = record::scan_static_conflicts(profile.game, &solved.mods) {
+        let mut seen = BTreeSet::new();
+        for conflict in conflicts {
+            let (earlier, later) = (named(&conflict.previous_mod), named(&conflict.winner_mod));
+            let file = conflict.winner_file.clone();
+            if !seen.insert((earlier.clone(), later.clone(), file.clone())) {
+                continue;
+            }
+            let mut issue = Issue::new(
+                "M201",
+                format!(
+                    "{later} changes field {} of record {} after {earlier} changed it.",
+                    conflict.field, conflict.record
+                ),
+                vec![earlier.clone(), later.clone()],
+            )
+            .fix(
+                format!("Use {earlier}'s value"),
+                &[format!("move {} after {}", quote(&earlier), quote(&later))],
+            );
+            issue.file = Some(file);
+            issues.push(issue);
+        }
+    }
+    let sim: BTreeSet<usize> =
+        record::sim_mod_indices_with_stock(&solved.mods, None, None, &sources)
+            .into_iter()
+            .map(|(_, position)| position)
+            .collect();
+    for (position, solved_mod) in solved.mods.iter().enumerate() {
+        if !sim.contains(&position) {
+            let layer = named(&solved_mod.manifest.id);
+            issues.push(Issue::new(
+                "M206",
+                format!("{layer} changes only what this computer shows, so co-op partners do not get it."),
+                vec![layer],
+            ));
+        }
+    }
+    issues
+}
+
+fn solve_issue(
+    pause: &record::SolvePause,
+    entries: &[record::ModEntry],
+    named: &dyn Fn(&str) -> String,
+    profile: &Profile,
+) -> Issue {
+    use record::SolveError as E;
+    let error = &pause.error;
+    let mods: Vec<String> = match error {
+        E::WrongGame { mod_id, .. }
+        | E::MissingDependency { mod_id, .. }
+        | E::MissingInterface { mod_id, .. }
+        | E::DuplicateMod(mod_id) => vec![named(mod_id)],
+        E::Conflict { mod_a, mod_b } | E::DuplicateProvider { mod_a, mod_b, .. } => {
+            vec![named(mod_a), named(mod_b)]
+        }
+        E::NonOverridableInterface {
+            provider,
+            overrider,
+            ..
+        } => vec![named(provider), named(overrider)],
+        E::Cycle(cycle) => cycle.iter().map(|id| named(id)).collect(),
+    };
+    let paused = pause.entry.map(|entry| named(&entries[entry].manifest.id));
+    let reason = solve_reason(error, named);
+    let title = match &paused {
+        Some(layer) => format!("kjk pauses {layer}. {reason}"),
+        None => reason,
+    };
+    let mut issue = Issue::new(error.code(), title, mods);
+    // A missing mod can be turned on only when the profile has it.
+    if let E::MissingDependency { requires, .. } = error
+        && let Some(layer) = profile
+            .layers
+            .iter()
+            .find(|layer| !layer.enabled && layer.name.eq_ignore_ascii_case(requires))
+    {
+        issue = issue.fix(
+            format!("Turn on {}", layer.name),
+            &[format!("enable {}", quote(&layer.name))],
+        );
+    }
+    if let Some(layer) = &paused {
+        issue = issue.fix(
+            format!("Turn off {layer}"),
+            &[format!("disable {}", quote(layer))],
+        );
+    }
+    issue.paused = paused;
+    issue
+}
+
+/// What the solver found, in plain sentences with the mods' layer names.
+fn solve_reason(error: &record::SolveError, named: &dyn Fn(&str) -> String) -> String {
+    use record::SolveError as E;
+    match error {
+        E::DuplicateMod(id) => format!("Two mods in the profile have the ID {id}."),
+        E::WrongGame {
+            mod_id,
+            found,
+            expected,
+        } => format!(
+            "{} is a mod for {}, and the profile is for {}.",
+            named(mod_id),
+            found.key(),
+            expected.key()
+        ),
+        E::MissingDependency { mod_id, requires } => format!(
+            "{} needs the mod {requires}, which is missing or turned off.",
+            named(mod_id)
+        ),
+        E::MissingInterface { mod_id, interface } => format!(
+            "{} needs a mod that provides {interface}, and no mod in the profile provides it.",
+            named(mod_id)
+        ),
+        E::DuplicateProvider {
+            interface,
+            mod_a,
+            mod_b,
+        } => format!(
+            "{} and {} both provide {interface}, and neither says that it replaces the other.",
+            named(mod_a),
+            named(mod_b)
+        ),
+        E::NonOverridableInterface {
+            interface,
+            provider,
+            overrider,
+        } => format!(
+            "{} tries to replace {interface} of {}, and {} does not allow that.",
+            named(overrider),
+            named(provider),
+            named(provider)
+        ),
+        E::Conflict { mod_a, mod_b } => format!(
+            "{} and {} say that they cannot be used together.",
+            named(mod_a),
+            named(mod_b)
+        ),
+        E::Cycle(cycle) => {
+            let names: Vec<String> = cycle.iter().map(|id| named(id)).collect();
+            format!(
+                "The load-order rules of {} form a cycle, so no order can follow all of them.",
+                names.join(", ")
+            )
+        }
+    }
+}
+
+/// `M205` when the game folder was changed before kjk (`InstallPurity`).
+pub fn purity(purity: &InstallPurity) -> Option<Issue> {
+    let InstallPurity::Dirty { modified, extra } = purity else {
+        return None;
+    };
+    Some(Issue::new(
+        "M205",
+        format!(
+            "The game folder has {} changed and {} extra files from before kjk.",
+            modified.len(),
+            extra.len()
+        ),
+        Vec::new(),
+    ))
+}
+
+/// `M107` for each `tsl_patch` layer that failed or panicked: its name,
+/// whether it panicked, and the error.
+pub fn patch_failures<'a>(
+    failures: impl IntoIterator<Item = (&'a str, bool, &'a str)>,
+) -> Vec<Issue> {
+    failures
+        .into_iter()
+        .map(|(layer, panicked, error)| {
+            let what = if panicked {
+                "stopped with an internal error"
+            } else {
+                "failed"
+            };
+            let mut issue = Issue::new(
+                "M107",
+                format!("The installer of {layer} {what}, so kjk pauses it. The error is: {error}"),
+                vec![layer.to_string()],
+            )
+            .fix(
+                format!("Turn off {layer}"),
+                &[format!("disable {}", quote(layer))],
+            );
+            issue.paused = Some(layer.to_string());
+            issue
+        })
+        .collect()
+}
+
+/// Cached BLAKE3 digests of file contents, keyed by where the bytes are and
+/// when the file changed. The cache lives in `<kjk>/mods/cache/digests.json`.
+#[derive(Default)]
+pub struct DigestCache {
+    path: Option<PathBuf>,
+    digests: BTreeMap<String, String>,
+    changed: bool,
+}
+
+impl DigestCache {
+    /// The cache kept in `file`.
+    pub fn load(file: PathBuf) -> DigestCache {
+        let digests = crate::fsio::read_json(&file)
+            .ok()
+            .flatten()
+            .unwrap_or_else(BTreeMap::new);
+        DigestCache {
+            path: Some(file),
+            digests,
+            changed: false,
+        }
+    }
+
+    fn digest(&mut self, location: &vfs::resolver::Location) -> Option<String> {
+        let stamp = std::fs::metadata(&location.path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        // Two `.kjkmod` archives can have entries with the same path and
+        // size, so an archive entry's key names the archive's digest too.
+        let archive = location
+            .kjkm
+            .as_ref()
+            .map_or_else(String::new, |(archive, entry)| {
+                format!(
+                    "{}:{entry}",
+                    blake3::Hash::from(archive.mod_digest()).to_hex()
+                )
+            });
+        let key = format!(
+            "{}|{}|{}|{stamp}|{archive}",
+            location.path.display(),
+            location.offset,
+            location.size,
+        );
+        if let Some(digest) = self.digests.get(&key) {
+            return Some(digest.clone());
+        }
+        let digest = blake3::hash(&location.read().ok()?).to_hex().to_string();
+        self.digests.insert(key, digest.clone());
+        self.changed = true;
+        Some(digest)
+    }
+
+    /// Writes the cache back, when it learned a digest.
+    pub fn save(&self) {
+        if let (true, Some(path)) = (self.changed, &self.path) {
+            let _ = crate::fsio::write_json(path, &self.digests);
+        }
+    }
+}
+
+/// The name of the profile layer that a resolver layer belongs to. Mod
+/// layers are named `mod/<layer>/…`.
+fn mod_layer_of(layer: &vfs::resolver::Layer) -> Option<&str> {
+    layer.name.strip_prefix("mod/")?.split('/').next()
+}
+
+/// The profile-aware shadow report: `M202`, `M207` and `M208` for each
+/// file that a later mod layer replaces with different bytes. Two copies
+/// with the same size and the same digest are the same and raise nothing.
+/// `resolver` is the install's resolver with the profile's layers, and
+/// `mount` tells which layers are `tsl_patch` layers.
+pub fn shadow_report(
+    resolver: &vfs::resolver::Resolver,
+    mount: &ProfileMount,
+    cache: &mut DigestCache,
+) -> Vec<Issue> {
+    let kinds: BTreeMap<&str, LayerKind> = mount
+        .active_layers
+        .iter()
+        .map(|layer| (layer.name.as_str(), layer.kind))
+        .collect();
+    let patch = |layer: &str| kinds.get(layer) == Some(&LayerKind::TslPatch);
+    // `prefer` hides files only in mod folders and in patchers' output.
+    let hides = |layer: &str| {
+        matches!(
+            kinds.get(layer),
+            Some(LayerKind::ModFolder | LayerKind::TslPatch)
+        )
+    };
+    let mut issues = Vec::new();
+    for ((resref, restype), resolved) in resolver.all() {
+        let Some(winner) = mod_layer_of(resolved.layer) else {
+            continue;
+        };
+        let file = format!("{resref}.{restype}");
+        for (layer, location) in &resolved.shadowed {
+            let Some(loser) = mod_layer_of(layer) else {
+                continue;
+            };
+            // A later patcher ran on the files of the earlier one, so it
+            // merged their changes.
+            if loser == winner || (patch(loser) && patch(winner)) {
+                continue;
+            }
+            let differs = location.size != resolved.location.size
+                || cache.digest(location) != cache.digest(resolved.location);
+            if !differs {
+                continue;
+            }
+            let script = file.to_ascii_lowercase().ends_with(".ncs");
+            let code = if script {
+                "M208"
+            } else if patch(loser) {
+                "M207"
+            } else {
+                "M202"
+            };
+            let title = match code {
+                "M208" => format!(
+                    "{winner} and {loser} ship different compiled scripts named {file}. The game runs the script of {winner}."
+                ),
+                "M207" => format!(
+                    "{winner} replaces {file}, which the installer of {loser} changed. The game uses the copy of {winner}."
+                ),
+                _ => format!(
+                    "{winner} replaces the file {file} of {loser} with different bytes. The game uses the copy of {winner}."
+                ),
+            };
+            let mut issue = Issue::new(code, title, vec![loser.to_string(), winner.to_string()]);
+            issue.file = Some(file.clone());
+            if code == "M207" {
+                issue = issue.fix(
+                    format!("Load {winner} first"),
+                    &[format!("move {} before {}", quote(winner), quote(loser))],
+                );
+            } else {
+                if hides(winner) {
+                    issue = issue.fix(
+                        format!("Use the file of {loser}"),
+                        &[format!("prefer {} {}", quote(loser), quote(&file))],
+                    );
+                }
+                issue = issue.fix("Keep this order", &[]);
+            }
+            issues.push(issue);
+        }
+    }
+    issues
+}

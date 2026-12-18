@@ -741,21 +741,57 @@ pub fn world_data_and_client_mods(
     profile: Option<&profile::LoadedProfile>,
     status: &dyn Fn(String),
 ) -> Result<(Vec<net::handshake::GameFingerprint>, Vec<String>), String> {
-    let mut client_only_mods: Option<Vec<String>> = None;
+    let profiles: Vec<&profile::LoadedProfile> = profile.into_iter().collect();
+    let (fingerprints, mut client_mods) = world_data_by_game(discovery, games, &profiles, status)?;
+    let client_only_mods = profile
+        .map(|loaded| {
+            client_mods
+                .remove(&loaded.profile.game)
+                .unwrap_or_else(|| loaded.client_only_mods())
+        })
+        .unwrap_or_else(Vec::new);
+    Ok((fingerprints, client_only_mods))
+}
+
+/// The name of `game` as players know it.
+fn game_title(game: Game) -> &'static str {
+    match game {
+        Game::Kotor1 => "KOTOR",
+        Game::Kotor2 => "KOTOR 2",
+        Game::JediAcademy => "Jedi Academy",
+    }
+}
+
+/// The client-only mod IDs of each game that opened with a profile.
+pub type ClientModsByGame = std::collections::BTreeMap<Game, Vec<String>>;
+
+/// The fingerprint of each of `games`, each opened with its own profile
+/// among `profiles`, and the client-only mod IDs of each game that opened
+/// with a profile.
+pub fn world_data_by_game(
+    discovery: &vfs::Discovery,
+    games: &[Game],
+    profiles: &[&profile::LoadedProfile],
+    status: &dyn Fn(String),
+) -> Result<(Vec<net::handshake::GameFingerprint>, ClientModsByGame), String> {
+    let mut client_only_mods = std::collections::BTreeMap::new();
     let fingerprints = games
         .iter()
         .filter_map(|&game| discovery.get(game))
         .map(|install| {
             let started = std::time::Instant::now();
             let game = install.game;
-            let matching_profile = profile.filter(|loaded| loaded.profile.game == game);
+            let matching_profile = profiles
+                .iter()
+                .copied()
+                .find(|loaded| loaded.profile.game == game);
             let opened = match matching_profile {
                 Some(loaded) => installs::open_with_profile(discovery, game, loaded, None),
                 None => installs::open(discovery, game),
             }
             .map_err(|error| format!("{}: {error}", install.data_root.display()))?;
             if matching_profile.is_some() {
-                client_only_mods = Some(opened.client_only_mods().to_vec());
+                client_only_mods.insert(game, opened.client_only_mods().to_vec());
             }
             // Told in tenths, so the loading screen shows it moving.
             let mut told = None;
@@ -764,13 +800,9 @@ pub fn world_data_and_client_mods(
                 if told != Some(tenth) {
                     told = Some(tenth);
                     bevy::log::info!(target: "session", game = game.key(), done, total, "checking the game data");
-                    let name = match game {
-                        Game::Kotor1 => "KOTOR",
-                        Game::Kotor2 => "KOTOR 2",
-                        Game::JediAcademy => "Jedi Academy",
-                    };
                     status(format!(
-                        "Checking the {name} game data (only the first time): {}%",
+                        "Checking the {} game data (only the first time): {}%",
+                        game_title(game),
                         tenth * 10
                     ));
                 }
@@ -805,9 +837,6 @@ pub fn world_data_and_client_mods(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let client_only_mods = client_only_mods
-        .or_else(|| profile.map(profile::LoadedProfile::client_only_mods))
-        .unwrap_or_else(Vec::new);
     Ok((fingerprints, client_only_mods))
 }
 
@@ -827,8 +856,11 @@ pub struct JoinSpec<'a> {
     pub remember: bool,
     /// Where what takes a while is told (the loading screen's line).
     pub status: &'a (dyn Fn(String) + Sync),
-    /// Optional validated mod staging profile and runtime rulebook overlay.
-    pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
+    /// The profiles that the join may play, at most one per game: the
+    /// `--profile` file's, or each game's active profile. The game that the
+    /// host plays decides which one plays. Without one for that game, the
+    /// session plays no profile.
+    pub profiles: Vec<std::sync::Arc<profile::LoadedProfile>>,
     /// Optional `--bake <folder>` override for baked lightmaps.
     pub bake: Option<std::path::PathBuf>,
     /// Built-in native combat modes compiled into this build.
@@ -841,20 +873,16 @@ pub fn join_session(
     discovery: &vfs::Discovery,
     spec: JoinSpec<'_>,
 ) -> Result<play::Loaded, String> {
-    let active_rules = spec
-        .profile
-        .as_ref()
-        .map(|loaded| std::sync::Arc::clone(&loaded.rules))
-        .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
     // Every game this machine has: the host's check names the ones its
-    // world needs.
+    // world needs. Each game is fingerprinted with its own profile.
     let games: Vec<Game> = discovery
         .installs
         .iter()
         .map(|install| install.game)
         .collect();
-    let (mut data, client_only_mods) =
-        world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
+    let profiles: Vec<&profile::LoadedProfile> =
+        spec.profiles.iter().map(|loaded| &**loaded).collect();
+    let (mut data, client_mods) = world_data_by_game(discovery, &games, &profiles, spec.status)?;
     // A guest with stance sets names them, for a host under MDA that plays
     // stance sets to compare with its own. Skip when JA is absent.
     if discovery.get(Game::JediAcademy).is_some() && stance_sets::wanted() {
@@ -868,43 +896,83 @@ pub fn join_session(
             });
         }
     }
-    let credentials = solo::credentials_with_rules_and_client_mods(
-        spec.name,
-        data,
-        &active_rules,
-        &client_only_mods,
-    )
-    .with_combat_modes(spec.combat_modes.mode_versions());
+    // The host's game is not known before it answers. The guest offers the
+    // rules and client-only mods of each profile in turn, and then those of
+    // no profile, until the host takes one.
+    let ways: Vec<net_join::JoinWay> = spec
+        .profiles
+        .iter()
+        .map(|loaded| net_join::JoinWay {
+            game: Some(loaded.profile.game),
+            rules: std::sync::Arc::clone(&loaded.rules),
+            client_mods: client_mods
+                .get(&loaded.profile.game)
+                .cloned()
+                .unwrap_or_else(|| loaded.client_only_mods()),
+        })
+        .chain(std::iter::once(net_join::JoinWay::plain()))
+        .collect();
+    let credentials = |way: &net_join::JoinWay| {
+        solo::credentials_with_rules_and_client_mods(
+            spec.name,
+            data.clone(),
+            &way.rules,
+            &way.client_mods,
+        )
+        .with_combat_modes(spec.combat_modes.mode_versions())
+    };
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
         outln!(
             "a dirty build ({}): only the same dirty build can host",
-            credentials.build
+            crate::build_stamp().git_sha
         );
     }
-    let mut joining = net_join::peer(spec.host)
+    let (mut joining, accepted) = net_join::peer(spec.host)
         .and_then(|address| {
             let key = spec.password.map(net::handshake::JoinKey::new);
-            net_join::connect_with_rules_and_client_mods(
+            net_join::connect_with_ways(
                 address,
-                credentials,
+                &ways,
+                &credentials,
                 key,
                 spec.conditions,
                 spec.remember,
-                active_rules,
-                client_only_mods,
             )
         })
         .map_err(|error| format!("join: {error}"))?;
-    let (stage, arrive, seats, players) = match &joining.request {
+    let (stage, arrive, seats, players, announced) = match &joining.request {
         net::session::LevelRequest::Module(announcement) => {
             let install = net::session::InstallRequest::of(announcement);
             let request = net_join::planned(&install);
             let players = Some(request.players);
-            (request.module, request.arrival, request.seats, players)
+            let game = Game::from_key(&install.game);
+            (
+                request.module,
+                request.arrival,
+                request.seats,
+                players,
+                game,
+            )
         }
-        net::session::LevelRequest::Stage(id) => (id.name.clone(), None, joining.seats, None),
+        net::session::LevelRequest::Stage(id) => (id.name.clone(), None, joining.seats, None, None),
     };
+    // The session plays the profile of the host's game. The host took the
+    // rules and mods of one profile, so that profile must agree with them.
+    let way = net_join::way_for(&ways, announced, accepted);
+    if let Some(game) = announced.map(game_title)
+        && !ways[way].same(&ways[accepted])
+    {
+        return Err(format!(
+            "join: the host plays {game} with other mods than your active {game} profile. Make that profile's mods match the host's mods, or switch to a profile without mods, and join again."
+        ));
+    }
+    let profile = ways[way].game.and_then(|game| {
+        spec.profiles
+            .iter()
+            .find(|loaded| loaded.profile.game == game)
+            .cloned()
+    });
     outln!("joined as seat {}: loading {stage}", joining.seat.0);
     joining.plan_delay = spec.plan_delay;
     // The net thread keeps the connection answered while the stage loads;
@@ -913,7 +981,7 @@ pub fn join_session(
         aim: None,
         trace: spec.trace,
         sim_blades: spec.sim_blades,
-        profile: spec.profile,
+        profile,
         bake: spec.bake,
         combat_modes: spec.combat_modes,
         force_stand_in: !joining.ja_assets,

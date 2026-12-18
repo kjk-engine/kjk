@@ -44,15 +44,77 @@ pub struct RunContext {
         std::path::PathBuf,
         std::sync::Arc<crate::profile::LoadedProfile>,
     )>,
+    /// The mod manager's active profiles, at most one per game, that load
+    /// more than the game alone. They are played when `profile` is `None`.
+    pub active: Vec<(
+        std::path::PathBuf,
+        std::sync::Arc<crate::profile::LoadedProfile>,
+    )>,
     pub bake: Option<std::path::PathBuf>,
     pub combat_modes: sim::CombatModeRegistry,
 }
 
 impl RunContext {
-    fn loaded_profile(&self) -> Option<std::sync::Arc<crate::profile::LoadedProfile>> {
-        self.profile
-            .as_ref()
-            .map(|(_, profile)| std::sync::Arc::clone(profile))
+    /// The profile that a session of `game` plays: the `--profile` flag's,
+    /// or else the game's active profile. When the game is not known, it is
+    /// the one active profile, if only one game has one.
+    pub fn loaded_profile(
+        &self,
+        game: Option<vfs::Game>,
+    ) -> Option<std::sync::Arc<crate::profile::LoadedProfile>> {
+        if let Some((_, profile)) = &self.profile {
+            return Some(std::sync::Arc::clone(profile));
+        }
+        let found = match game {
+            Some(game) => self
+                .active
+                .iter()
+                .find(|(_, loaded)| loaded.profile.game == game),
+            None => match self.active.as_slice() {
+                [only] => Some(only),
+                _ => None,
+            },
+        };
+        found.map(|(_, loaded)| std::sync::Arc::clone(loaded))
+    }
+
+    /// The game of a session in `module`: the `--profile` flag's game, or
+    /// else the game whose install has the module. A module that only a
+    /// mod adds belongs to the game of the one active profile, if only one
+    /// game has one.
+    pub fn game_of_module(&self, discovery: &vfs::Discovery, module: &str) -> Option<vfs::Game> {
+        if let Some((_, loaded)) = &self.profile {
+            return Some(loaded.profile.game);
+        }
+        crate::installs::base_game_of_module(discovery, module).or_else(|| {
+            match self.active.as_slice() {
+                [(_, only)] => Some(only.profile.game),
+                _ => None,
+            }
+        })
+    }
+
+    /// The game of a save: the game that the save records, or else the
+    /// game of its module.
+    pub fn game_of_save(
+        &self,
+        discovery: &vfs::Discovery,
+        game: Option<&str>,
+        module: &str,
+    ) -> Option<vfs::Game> {
+        game.and_then(vfs::Game::from_key)
+            .or_else(|| self.game_of_module(discovery, module))
+    }
+
+    /// The profiles that a join may play: the `--profile` flag's, or else
+    /// each game's active profile. The host's game decides which one plays.
+    pub fn join_profiles(&self) -> Vec<std::sync::Arc<crate::profile::LoadedProfile>> {
+        match &self.profile {
+            Some((_, loaded)) => vec![std::sync::Arc::clone(loaded)],
+            None => (self.active.iter())
+                .map(|(_, loaded)| std::sync::Arc::clone(loaded))
+                .collect(),
+        }
     }
 }
 
@@ -401,8 +463,13 @@ fn show_loading(ui: &mut Ui, image: Option<String>) {
     ui.stack.open("loading", &ui.vm);
 }
 
-/// `kjk play`'s options on `stage`, the new game's module, alone.
-fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Options<'a>, String> {
+/// `kjk play`'s options on `stage`, the new game's module, alone. The
+/// session plays `game`'s profile.
+fn solo_options<'a>(
+    stage: &'a str,
+    game: Option<vfs::Game>,
+    context: &RunContext,
+) -> Result<play::Options<'a>, String> {
     Ok(play::Options {
         aim: None,
         stage,
@@ -433,7 +500,7 @@ fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Option
         inexact: None,
         story: None,
         made: None,
-        profile: context.loaded_profile(),
+        profile: context.loaded_profile(game),
         bake: context.bake.clone(),
         combat_modes: context.combat_modes.clone(),
         force_stand_in: false,
@@ -455,29 +522,31 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
             let _ = sender.send(Progress::Status(text));
         };
         let conditions = crate::netem_conditions(None);
-        // A save's world, read here; the character it was made with goes
-        // to the flow (`character::Made`).
-        let read =
-            |id: Option<String>| -> Result<Option<(sim::Save, Vec<saves::SavedModMeta>)>, String> {
-                let Some(id) = id else {
-                    return Ok(None);
-                };
-                let (save, meta) = crate::save_view::read(&id)?;
-                let origin =
-                    crate::save_view::folder().and_then(|root| saves::copies::origin(&root, &id));
-                status(match origin {
-                    Some(copy) => format!(
-                        "Loading {}, a copy from {} (build {})",
-                        meta.name, copy.from, copy.build
-                    ),
-                    None => format!("Loading {}", meta.name),
-                });
-                if let Some(made) = meta.character {
-                    let _ = sender.send(Progress::Made(made));
-                }
-                let _ = sender.send(Progress::Played(meta.played));
-                Ok(Some((save, meta.mods)))
+        // A save's world, read here, with the mods it was saved with and its
+        // game; the character it was made with goes to the flow
+        // (`character::Made`).
+        type Read = Option<(sim::Save, Vec<saves::SavedModMeta>, Option<vfs::Game>)>;
+        let read = |id: Option<String>| -> Result<Read, String> {
+            let Some(id) = id else {
+                return Ok(None);
             };
+            let (save, meta) = crate::save_view::read(&id)?;
+            let origin =
+                crate::save_view::folder().and_then(|root| saves::copies::origin(&root, &id));
+            status(match origin {
+                Some(copy) => format!(
+                    "Loading {}, a copy from {} (build {})",
+                    meta.name, copy.from, copy.build
+                ),
+                None => format!("Loading {}", meta.name),
+            });
+            if let Some(made) = meta.character {
+                let _ = sender.send(Progress::Made(made));
+            }
+            let _ = sender.send(Progress::Played(meta.played));
+            let game = context.game_of_save(&discovery, meta.game.as_deref(), &meta.module);
+            Ok(Some((save, meta.mods, game)))
+        };
         // A save that does not decode, or whose world cannot be made
         // exactly (`sim::Save::world`), offered its story when it has one.
         let offer = |id: &str, why: &str| {
@@ -501,9 +570,15 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                 read(save)
                     .inspect_err(|why| inexact(why))
                     .and_then(|loaded_save| {
-                        let (save, save_mods) = match loaded_save {
-                            Some((save, mods)) => (Some(save), mods),
-                            None => (None, Vec::new()),
+                        // A new game plays its campaign's profile, and a save
+                        // plays the profile of its own game.
+                        let (save, save_mods, game) = match loaded_save {
+                            Some((save, mods, game)) => (Some(save), mods, game),
+                            None => (
+                                None,
+                                Vec::new(),
+                                Some(campaign.unwrap_or(vfs::Game::Kotor1)),
+                            ),
                         };
                         let stage = new_game(campaign);
                         let globals = if save.is_none() {
@@ -518,7 +593,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             inexact: Some(&inexact),
                             made: character.as_ref().map(crate::persona::Made::Desc),
                             globals: &globals,
-                            ..solo_options(stage, &context)?
+                            ..solo_options(stage, game, &context)?
                         };
                         let saved = save.is_some();
                         play::load(&discovery, &options).map_err(|why| {
@@ -532,9 +607,10 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
             }
             SessionIntent::Restore { save: id } => {
                 restore(&id, &status, &sender).and_then(|story| {
+                    let game = vfs::Game::from_key(&story.game);
                     let options = play::Options {
                         story: Some(&story),
-                        ..solo_options(new_game(None), &context)?
+                        ..solo_options(new_game(None), game, &context)?
                     };
                     play::load(&discovery, &options)
                 })
@@ -560,9 +636,10 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                 };
                 let _ = sender.send(Progress::Played(save_played));
                 let saved = save.is_some();
-                let profile = context.loaded_profile();
+                let mut profile = None;
                 let opened = crate::lobby_host::choose(&discovery, save, character, campaign)
                     .and_then(|chosen| {
+                        profile = context.loaded_profile(Some(chosen.game));
                         if let Some(made) = &chosen.character {
                             let _ = sender.send(Progress::Made(made.clone()));
                         }
@@ -600,7 +677,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             trace: None,
                             remember: player,
                             status: &status,
-                            profile: context.loaded_profile(),
+                            profiles: context.join_profiles(),
                             bake: context.bake.clone(),
                             combat_modes: context.combat_modes.clone(),
                         },
@@ -609,7 +686,8 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
             }
             SessionIntent::Sandbox => {
                 status("Loading the combat sandbox".into());
-                solo_options(crate::arena::SANDBOX, &context).and_then(|options| {
+                let game = context.game_of_module(&discovery, crate::arena::SANDBOX);
+                solo_options(crate::arena::SANDBOX, game, &context).and_then(|options| {
                     let options = play::Options {
                         sheet: crate::arena::sheet(),
                         ..options
@@ -619,7 +697,8 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
             }
             SessionIntent::Warp { module, arrival } => {
                 status(format!("Loading {module}"));
-                solo_options(&module, &context).and_then(|options| {
+                let game = context.game_of_module(&discovery, &module);
+                solo_options(&module, game, &context).and_then(|options| {
                     let options = play::Options {
                         arrive: arrival.as_deref(),
                         ..options
@@ -687,7 +766,7 @@ pub(crate) fn host_from_lobby(
                     relay_url: None,
                     status: &status,
                     lobby: Some(net),
-                    profile: context.loaded_profile(),
+                    profile: context.loaded_profile(Some(game)),
                     bake: context.bake.clone(),
                     combat_modes: context.combat_modes.clone(),
                     allow_client_mods: None,

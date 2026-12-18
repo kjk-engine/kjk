@@ -67,6 +67,7 @@ pub fn build_test_profile(
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             });
             layers.push(ProfileLayer {
                 name: "override".to_string(),
@@ -74,6 +75,7 @@ pub fn build_test_profile(
                 path: None,
                 namespace: None,
                 enabled: false,
+                hidden_files: Vec::new(),
             });
             layers.push(ProfileLayer {
                 name: "workshop".to_string(),
@@ -81,6 +83,7 @@ pub fn build_test_profile(
                 path: None,
                 namespace: None,
                 enabled: false,
+                hidden_files: Vec::new(),
             });
         }
         TestPlayMode::BaseProfile(name) => {
@@ -109,6 +112,7 @@ pub fn build_test_profile(
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             });
             layers.push(ProfileLayer {
                 name: "override".to_string(),
@@ -116,6 +120,7 @@ pub fn build_test_profile(
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             });
             layers.push(ProfileLayer {
                 name: "workshop".to_string(),
@@ -123,6 +128,7 @@ pub fn build_test_profile(
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             });
         }
     }
@@ -152,6 +158,7 @@ pub fn build_test_profile(
             path: Some(path.clone()),
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         });
     }
 
@@ -163,6 +170,7 @@ pub fn build_test_profile(
         path: Some(project.folder.clone()),
         namespace: None,
         enabled: true,
+        hidden_files: Vec::new(),
     });
 
     Ok(Profile {
@@ -171,6 +179,8 @@ pub fn build_test_profile(
         game,
         layers,
         rules_override,
+        foundation: Default::default(),
+        manager: Default::default(),
     })
 }
 

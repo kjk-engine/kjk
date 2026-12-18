@@ -291,10 +291,14 @@ pub enum ModCommand {
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
     },
+    #[command(flatten)]
+    Manage(crate::cli_manager::ManageCommand),
 }
 
-pub(crate) fn run(cmd: ModCommand) -> ExitCode {
+/// Runs a `kjk mod` command. `profile` is the global `--profile` flag.
+pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
     let (code, is_json, output) = match cmd {
+        ModCommand::Manage(cmd) => return crate::cli_manager::run(cmd, profile),
         ModCommand::New {
             dir,
             template,
@@ -312,6 +316,7 @@ pub(crate) fn run(cmd: ModCommand) -> ExitCode {
             strict,
         } => {
             let effective = if json { OutputFormat::Json } else { format };
+            let path = crate::cli_manager::check_target(&path);
             let (code, text) = exec_check(&path, effective, strict);
             (code, effective == OutputFormat::Json, text)
         }
@@ -2161,6 +2166,7 @@ pub(crate) fn clean_profile(game: Game, name: &str, folders: &[(&str, &Path)]) -
         path,
         namespace: None,
         enabled,
+        hidden_files: Vec::new(),
     };
     let mut layers = vec![
         layer("base", LayerKind::Install, None, true),
@@ -2178,6 +2184,8 @@ pub(crate) fn clean_profile(game: Game, name: &str, folders: &[(&str, &Path)]) -
         game,
         layers,
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     }
 }
 

@@ -1495,6 +1495,12 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             level.combat_modes(),
         ));
         app.insert_resource(crate::profile::ActiveRules(Arc::clone(&rulebook)));
+        app.insert_resource(crate::profile::SavedLayers(
+            view_profile
+                .as_ref()
+                .map(|loaded| loaded.saved_layers.clone())
+                .unwrap_or_else(Vec::new),
+        ));
         if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
             ui.vm.bus.clear_all_mods();
         }
@@ -2789,6 +2795,29 @@ impl Authority {
     }
 }
 
+/// What a save records beside the world. That is the time played and the
+/// layers of the profile that the session loaded (`saves::Meta::profile_layers`).
+#[derive(bevy::ecs::system::SystemParam)]
+struct SaveRecord<'w> {
+    played: Option<Res<'w, crate::save_view::Played>>,
+    layers: Option<Res<'w, crate::profile::SavedLayers>>,
+}
+
+impl SaveRecord<'_> {
+    /// The time played now, in whole seconds. None when it is unknown.
+    fn played(&self) -> Option<u64> {
+        self.played.as_ref().and_then(|played| played.now())
+    }
+
+    /// The profile's layers. A session without a profile records none.
+    fn layers(&self) -> Vec<saves::ProfileLayerMeta> {
+        self.layers
+            .as_ref()
+            .map(|layers| layers.0.clone())
+            .unwrap_or_else(Vec::new)
+    }
+}
+
 /// A save asked for (`save_view`), made between ticks: the world as it
 /// stands and the script VM's state, written with what the screens show of
 /// it, unless KOTOR would refuse it now (`saves::refusal`, a module
@@ -2797,10 +2826,7 @@ fn save_world(
     mut authority: ResMut<Authority>,
     mut request: ResMut<crate::save_view::SaveRequest>,
     mut outcome: ResMut<crate::save_view::SaveOutcome>,
-    (made, played): (
-        Option<Res<crate::character::Made>>,
-        Option<Res<crate::save_view::Played>>,
-    ),
+    (made, record): (Option<Res<crate::character::Made>>, SaveRecord),
     showing: Option<Res<crate::movie_view::Showing>>,
     own: Option<Res<OwnSeat>>,
     settings: Option<Res<crate::settings::Settings>>,
@@ -2821,8 +2847,9 @@ fn save_world(
         Recorded {
             character,
             party: asked.party,
-            played: played.and_then(|played| played.now()),
+            played: record.played(),
             shot: asked.shot,
+            layers: record.layers(),
         },
         movie,
         seat,
@@ -2879,6 +2906,8 @@ struct Recorded {
     played: Option<u64>,
     /// The screenshot written beside the save (`save_shot`).
     shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
+    /// The profile's layers that were on (`saves::Meta::profile_layers`).
+    layers: Vec<saves::ProfileLayerMeta>,
 }
 
 /// The world saved into `slot`, named `name`, in the area called `area`,
@@ -2938,6 +2967,7 @@ fn store(
             .iter()
             .map(saves::SavedModMeta::from_record)
             .collect(),
+        profile_layers: made.layers,
         ..saves::Meta::default()
     };
     let tick = snapshot.tick;
@@ -3283,10 +3313,7 @@ fn autosave(
         Option<Res<FromSave>>,
         Commands,
     ),
-    (ui, played): (
-        Option<Res<crate::ui_view::Ui>>,
-        Option<Res<crate::save_view::Played>>,
-    ),
+    (ui, record): (Option<Res<crate::ui_view::Ui>>, SaveRecord),
 ) {
     // The newest module came from a save: the game's first, loaded from
     // the menu, or a save loaded in place.
@@ -3350,8 +3377,9 @@ fn autosave(
         Recorded {
             character,
             party,
-            played: played.and_then(|played| played.now()),
+            played: record.played(),
             shot: None,
+            layers: record.layers(),
         },
         movie,
         seat,

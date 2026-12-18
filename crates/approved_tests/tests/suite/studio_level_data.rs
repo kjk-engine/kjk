@@ -861,6 +861,7 @@ mod rig_tests {
             enabled: true,
             path: None,
             namespace: None,
+            hidden_files: Vec::new(),
         });
         Profile {
             schema_version: 1,
@@ -875,8 +876,11 @@ mod rig_tests {
                     enabled: true,
                     path: Some(path.to_path_buf()),
                     namespace: None,
+                    hidden_files: Vec::new(),
                 }))
                 .collect(),
+            foundation: Default::default(),
+            manager: Default::default(),
         }
     }
 

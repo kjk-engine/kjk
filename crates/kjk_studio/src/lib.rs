@@ -320,6 +320,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
                 sound: false,
                 tool_window: Some(NAME),
                 profile: None,
+                active_profiles: Vec::new(),
                 bake: None,
                 combat_modes: sim::CombatModeRegistry::new(),
             });
@@ -352,6 +353,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
             sound: false,
             tool_window: Some(STUDIO_WINDOW),
             profile: None,
+            active_profiles: Vec::new(),
             bake: None,
             combat_modes: sim::CombatModeRegistry::new(),
         });
@@ -438,6 +440,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
         sound: true,
         tool_window: Some(STUDIO_WINDOW),
         profile: None,
+        active_profiles: Vec::new(),
         bake: None,
         combat_modes: sim::CombatModeRegistry::new(),
     })
@@ -691,6 +694,7 @@ fn run_character(cli: &Cli) -> ExitCode {
         sound: true,
         tool_window: Some("kjk Studio — Character Preview"),
         profile: None,
+        active_profiles: Vec::new(),
         bake: None,
         combat_modes: sim::CombatModeRegistry::new(),
     })

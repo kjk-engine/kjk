@@ -36,6 +36,8 @@ pub(crate) enum ProfileCommand {
         #[arg(long)]
         json: bool,
     },
+    #[command(flatten)]
+    Manage(crate::cli_manager::ProfileManage),
 }
 
 /// Shared loader for `--profile` flags across `play`, `host`, `join`, `sim replay`, and `sim view`.
@@ -43,6 +45,7 @@ pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>
     let Some(path) = path else {
         return Ok(None);
     };
+    let path = &slug_path(path);
     match LoadedProfile::from_file(path) {
         Ok(loaded) => Ok(Some(Arc::new(loaded))),
         Err(error) => {
@@ -52,9 +55,23 @@ pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>
     }
 }
 
-pub(crate) fn run(cmd: ProfileCommand) -> ExitCode {
+/// The file of `path`. A bare slug (`mod_manager::slug::named_by`) names a
+/// profile of the mod manager.
+pub(crate) fn slug_path(path: &Path) -> PathBuf {
+    match (
+        mod_manager::slug::named_by(path),
+        mod_manager::Paths::from_env(),
+    ) {
+        (Some(slug), Some(paths)) => paths.profile(&slug),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Runs a `kjk profile` command. `profile` is the global `--profile` flag.
+pub(crate) fn run(cmd: ProfileCommand, profile: Option<&Path>) -> ExitCode {
     match cmd {
-        ProfileCommand::Check { path, json } => run_check(&path, json),
+        ProfileCommand::Manage(cmd) => crate::cli_manager::run_profile(cmd, profile),
+        ProfileCommand::Check { path, json } => run_check(&slug_path(&path), json),
         ProfileCommand::Purity {
             game,
             manifest,

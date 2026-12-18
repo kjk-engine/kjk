@@ -1,0 +1,1393 @@
+//! The command bus (plan section 5.1, part 3). Each change is a
+//! [`ModCommand`]. [`Service::apply`] applies a [`Request`] of one or more
+//! commands as one revision: either every command applies, or none does.
+//! It takes the advisory lock, checks the expected revision, writes the
+//! changed profiles and settings, records the revision in the history, and
+//! rewrites `live.json`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use vfs::Game;
+use vfs::profile::{LayerKind, Profile, ProfileLayer};
+
+use crate::import::{self, Limits, Progress};
+use crate::issues::{self, Health, Issue};
+use crate::library::{self, Entry, Prepared};
+use crate::store::{self, Change, Revision, State};
+use crate::{Error, ErrorCode, Paths, Result, fsio, live};
+
+/// Where `move` puts a mod.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// Just before the named mod, so that the named mod wins over it.
+    Before(String),
+    /// Just after the named mod, so that it wins over the named mod.
+    After(String),
+    /// First among the mods, so that every other mod wins over it.
+    Top,
+    /// Last, so that it wins over every other mod.
+    Bottom,
+}
+
+/// Where `add` puts a new mod.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum At {
+    /// The place that kjk suggests. Until Sort exists (milestone M5), that is
+    /// the end of the list.
+    #[default]
+    Suggested,
+    /// The end of the list.
+    End,
+}
+
+/// A foundation of the game that `foundation` switches on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    /// Jedi Academy's assets (`jedi_academy`).
+    Ja,
+    /// The game folder's Override folder.
+    Override,
+    /// The Steam Workshop items.
+    Workshop,
+}
+
+/// One change to the player's mods (plan section 9.2). In JSON the `cmd`
+/// key names the command, such as `{"cmd": "enable", "name": "tslrcm"}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum ModCommand {
+    /// Adds the archive or folder `path` to the library and to the profile.
+    /// `path` may also name a library entry (`<id>` or `<id>@<version>`).
+    /// When the profile already has a mod with the same ID, the mod is
+    /// updated in place and keeps its position and options.
+    Add {
+        path: PathBuf,
+        /// The install option of a TSLPatcher mod.
+        #[serde(default)]
+        option: Option<String>,
+        /// Adds the mod turned off.
+        #[serde(default)]
+        off: bool,
+        #[serde(default)]
+        at: At,
+    },
+    Enable {
+        name: String,
+    },
+    Disable {
+        name: String,
+    },
+    Move {
+        name: String,
+        to: Place,
+    },
+    /// Sets an option of a mod. M1 knows one key, `namespace`, which is the
+    /// install option of a TSLPatcher mod.
+    Option {
+        name: String,
+        key: String,
+        value: String,
+    },
+    /// Removes a mod from the profile. Its files stay in the library.
+    Remove {
+        name: String,
+    },
+    Pin {
+        name: String,
+    },
+    Unpin {
+        name: String,
+    },
+    /// Makes the mod's copy of `file` win, by hiding the copies of the mods
+    /// after it.
+    Prefer {
+        name: String,
+        file: String,
+    },
+    Foundation {
+        part: Part,
+        on: bool,
+    },
+    /// Turns the playthrough lock on or off. Only a person may turn it off.
+    Lock {
+        on: bool,
+    },
+    /// Makes a profile for `game` (`k1` or `tsl`). It loads what the game
+    /// loads without mods, or a copy of the profile `from`.
+    ProfileNew {
+        name: String,
+        game: String,
+        #[serde(default)]
+        from: Option<String>,
+    },
+    ProfileCopy {
+        from: String,
+        name: String,
+    },
+    /// Makes the profile `slug` the active profile of its game.
+    ProfileUse {
+        slug: String,
+    },
+    /// Changes the profile's name. Its slug stays the same.
+    ProfileRename {
+        slug: String,
+        name: String,
+    },
+    /// Deletes the profile. The history keeps its text, so `undo` brings it
+    /// back.
+    ProfileDelete {
+        slug: String,
+    },
+    /// Deletes a mod's files from the library. Only a person may run it, and
+    /// no profile may use the mod.
+    LibraryDelete {
+        key: String,
+    },
+    /// Takes back the newest change that is not taken back yet.
+    Undo,
+    /// Applies the newest taken-back change again.
+    Redo,
+    /// Puts every profile back as it was at revision `rev`.
+    Restore {
+        rev: u64,
+    },
+}
+
+impl ModCommand {
+    /// Whether the command changes the history stacks itself.
+    fn is_history(&self) -> bool {
+        matches!(
+            self,
+            ModCommand::Undo | ModCommand::Redo | ModCommand::Restore { .. }
+        )
+    }
+}
+
+/// The profile that a request is about: `profile`, or else the active
+/// profile of `game`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// The game key, `k1` or `tsl`.
+    #[serde(default)]
+    pub game: Option<String>,
+}
+
+/// A request to change the mods: one or more commands that apply as one
+/// revision.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub commands: Vec<ModCommand>,
+    #[serde(flatten)]
+    pub target: Target,
+    /// Who makes the change, such as `You`, `Command line` or `Claude Code`.
+    #[serde(default)]
+    pub actor: Option<String>,
+    /// The revision that the sender last saw. When the mods changed since,
+    /// the request is refused with `REV_CONFLICT`.
+    #[serde(default)]
+    pub expect_rev: Option<u64>,
+    /// Answers what would change, and writes nothing.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Whether a person sent the request. Only the service's caller sets
+    /// it, never the request's JSON.
+    #[serde(skip)]
+    pub person: bool,
+}
+
+/// The answer to a request (plan section 9.2).
+#[derive(Clone, Debug, Serialize)]
+pub struct Reply {
+    pub ok: bool,
+    /// Whether anything changed. A command that asks for the state that
+    /// already is answers `false`.
+    pub changed: bool,
+    /// The newest revision after the request.
+    pub rev: u64,
+    /// Whether the change waits for the next start, because kjk is running
+    /// with a changed profile.
+    pub applies_on_next_start: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+    /// The profile the request was about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<Health>,
+    pub issues_added: Vec<Issue>,
+    pub issues_solved: Vec<Issue>,
+    /// One answer per command, such as the slug of a new profile.
+    pub results: Vec<Value>,
+}
+
+/// The default actor of a request without one.
+pub const DEFAULT_ACTOR: &str = "Command line";
+
+/// The mod service on the kjk folder `paths`.
+#[derive(Clone, Debug)]
+pub struct Service {
+    pub paths: Paths,
+}
+
+impl Service {
+    pub fn new(paths: Paths) -> Service {
+        Service { paths }
+    }
+
+    /// Applies `request` as one revision. `progress` hears about long work,
+    /// such as unpacking an archive.
+    pub fn apply(&self, request: &Request, progress: &mut dyn FnMut(Progress)) -> Result<Reply> {
+        self.apply_inner(request, progress)
+            .map_err(|error| error.at_rev(State::read(&self.paths).map(|state| state.rev).ok()))
+    }
+
+    fn apply_inner(&self, request: &Request, progress: &mut dyn FnMut(Progress)) -> Result<Reply> {
+        if request.commands.is_empty() {
+            return Err(Error::bad("the request has no commands"));
+        }
+        if request.commands.len() > 1 && request.commands.iter().any(ModCommand::is_history) {
+            return Err(Error::bad("undo, redo and restore must be sent alone"));
+        }
+        let library_deletes = request
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, ModCommand::LibraryDelete { .. }));
+        if library_deletes && !request.person {
+            return Err(Error::new(
+                ErrorCode::PersonOnly,
+                "only a person may delete a mod's files from the library",
+            )
+            .hint("ask the player to run it"));
+        }
+        // Unpacking and copying a mod can take minutes, so it happens before
+        // the lock is taken. The copy waits in a staging folder, and it moves
+        // into the library only when the whole request applies.
+        let mut adding = Vec::new();
+        for cmd in &request.commands {
+            if let ModCommand::Add { path, .. } = cmd {
+                adding.push(self.library_entry(path, progress)?);
+            }
+        }
+        let _lock = fsio::Lock::acquire(&self.paths.lock())
+            .map_err(|error| Error::io(self.paths.lock().display(), error))?;
+        let state = State::read(&self.paths)?;
+        if let Some(expected) = request.expect_rev.filter(|expected| *expected != state.rev) {
+            return Err(Error::new(
+                ErrorCode::RevConflict,
+                format!(
+                    "the mods changed since revision {expected}. The newest revision is {}.",
+                    state.rev
+                ),
+            )
+            .hint("read the changes with kjk mod history, and send the request again"));
+        }
+        // Each added mod's library entry: one that has the same content, or
+        // a new one that `library::commit` makes below.
+        let mut added = Vec::new();
+        let mut new_entries: Vec<(Prepared, Entry)> = Vec::new();
+        for adding in adding {
+            match adding {
+                Adding::Library(entry) => added.push((entry, true)),
+                Adding::Files(prepared) => {
+                    let pending: Vec<Entry> =
+                        new_entries.iter().map(|(_, entry)| entry.clone()).collect();
+                    let (entry, had) = library::place(&self.paths, &prepared, &pending)?;
+                    added.push((entry.clone(), had));
+                    if !had {
+                        new_entries.push((prepared, entry));
+                    }
+                }
+            }
+        }
+        // A new entry's files are still in staging while kjk checks the
+        // profiles, so the check reads them there.
+        let staged: Vec<(PathBuf, PathBuf)> = new_entries
+            .iter()
+            .filter_map(|(prepared, entry)| {
+                let content = self.paths.relative_to_profiles(&entry.content(&self.paths));
+                Some((content, prepared.staged_content(entry)?))
+            })
+            .collect();
+        let mut work = Work::new(&self.paths, &request.target)?;
+        let target_before = work.target().ok();
+        let issues_before = target_before
+            .as_deref()
+            .map(|slug| work.issues(slug, &staged))
+            .unwrap_or_else(Vec::new);
+        let active_before = active_slugs(&work.settings);
+        let mut results = Vec::new();
+        let mut added = added.into_iter();
+        for cmd in &request.commands {
+            results.push(work.dispatch(cmd, &mut added, &state)?);
+        }
+        let (profiles, settings) = work.changes()?;
+        let target = work.target().ok().filter(|slug| work.exists(slug));
+        let issues_after = target
+            .as_deref()
+            .map(|slug| work.issues(slug, &staged))
+            .unwrap_or_else(Vec::new);
+        let (issues_added, issues_solved) = if target == target_before {
+            diff_issues(&issues_before, &issues_after)
+        } else {
+            (issues_after.clone(), Vec::new())
+        };
+        // The running game plays the profiles that were active when it
+        // started. A change to one of them, or a change of the active
+        // profile, waits for the next start.
+        let running = live::running(&self.paths);
+        let active: BTreeSet<String> = active_before
+            .union(&active_slugs(&work.settings))
+            .cloned()
+            .collect();
+        let mut reply = Reply {
+            ok: true,
+            changed: !profiles.is_empty()
+                || !settings.is_empty()
+                || !work.library_deletes.is_empty(),
+            rev: state.rev,
+            applies_on_next_start: running
+                && (!settings.is_empty() || profiles.keys().any(|slug| active.contains(slug))),
+            dry_run: request.dry_run,
+            health: target.as_ref().map(|_| Health::of(&issues_after, false)),
+            profile: target,
+            issues_added,
+            issues_solved,
+            results,
+        };
+        if !request.person {
+            for (slug, change) in &profiles {
+                let locked = change
+                    .before
+                    .as_deref()
+                    .and_then(|text| Profile::from_toml(text).ok())
+                    .is_some_and(|profile| profile.manager.locked);
+                if locked {
+                    return Err(Error::new(
+                        ErrorCode::ProfileLocked,
+                        format!("the profile {slug:?} is locked for a playthrough"),
+                    )
+                    .hint("ask the player to change it, or to unlock it"));
+                }
+            }
+        }
+        if request.dry_run || !reply.changed {
+            return Ok(reply);
+        }
+        // The new library entries come first, so that no profile ever names
+        // a folder that is not there. They are taken back when the revision
+        // cannot be written.
+        let mut stored = Vec::new();
+        for (prepared, entry) in new_entries {
+            if let Err(error) = library::commit(&self.paths, prepared, &entry) {
+                remove_entries(&self.paths, &stored);
+                return Err(error);
+            }
+            stored.push(entry);
+        }
+        if !profiles.is_empty() || !settings.is_empty() {
+            match self.commit(request, &state, &work, profiles, settings) {
+                Ok(rev) => reply.rev = rev,
+                Err(error) => {
+                    remove_entries(&self.paths, &stored);
+                    return Err(error);
+                }
+            }
+        }
+        // A deleted library entry cannot come back, so the deletes come
+        // last, after the revision is written.
+        for key in &work.library_deletes {
+            library::delete(&self.paths, key)?;
+        }
+        live::write(&self.paths)?;
+        Ok(reply)
+    }
+
+    /// Writes the history file, the profiles, the settings and the state of
+    /// the new revision, and answers its number.
+    fn commit(
+        &self,
+        request: &Request,
+        state: &State,
+        work: &Work,
+        profiles: BTreeMap<String, Change>,
+        settings: BTreeMap<String, Change>,
+    ) -> Result<u64> {
+        let rev = state.rev + 1;
+        let revision = Revision {
+            rev,
+            time: fsio::now(),
+            actor: request
+                .actor
+                .clone()
+                .unwrap_or_else(|| DEFAULT_ACTOR.to_string()),
+            summary: request
+                .commands
+                .iter()
+                .map(describe)
+                .collect::<Vec<_>>()
+                .join(" "),
+            commands: request
+                .commands
+                .iter()
+                .map(|cmd| serde_json::to_value(cmd).unwrap_or(Value::Null))
+                .collect(),
+            profiles,
+            settings,
+            undo_of: work.undo_of,
+            redo_of: work.redo_of,
+        };
+        let file = self.paths.revision(rev);
+        let mut next = state.clone();
+        next.rev = rev;
+        match (work.undo_of, work.redo_of) {
+            (Some(undone), _) => {
+                next.undo.retain(|r| *r != undone);
+                next.redo.push(undone);
+            }
+            (None, Some(redone)) => {
+                next.redo.retain(|r| *r != redone);
+                next.undo.push(rev);
+            }
+            (None, None) => {
+                next.undo.push(rev);
+                next.redo.clear();
+            }
+        }
+        // Each step that worked is remembered, so that a step that fails
+        // puts every file back as it was. The revision then never exists.
+        let mut profiles_written = Vec::new();
+        let mut settings_written = false;
+        let written = (|| -> Result<()> {
+            fsio::write_json(&file, &revision).map_err(|error| Error::io(file.display(), error))?;
+            for (slug, change) in &revision.profiles {
+                write_profile(&self.paths, slug, change.after.as_deref())?;
+                profiles_written.push((slug, change.before.as_deref()));
+            }
+            if !revision.settings.is_empty() {
+                // The game writes other keys of the file, so the file is read
+                // again and only the changed keys are set.
+                let current = store::read_settings(&self.paths)?;
+                let mut changed = current.clone();
+                set_keys(&mut changed, &revision.settings, |change| &change.after);
+                store::write_settings(&self.paths, &changed)?;
+                settings_written = true;
+            }
+            fsio::write_json(&self.paths.state(), &next)
+                .map_err(|error| Error::io(self.paths.state().display(), error))
+        })();
+        if let Err(error) = written {
+            for (slug, before) in profiles_written.into_iter().rev() {
+                let _ = write_profile(&self.paths, slug, before);
+            }
+            if settings_written && let Ok(mut current) = store::read_settings(&self.paths) {
+                set_keys(&mut current, &revision.settings, |change| &change.before);
+                let _ = store::write_settings(&self.paths, &current);
+            }
+            let _ = fsio::remove_file(&file);
+            return Err(error);
+        }
+        Ok(rev)
+    }
+
+    /// What an `add` of `path` adds: the archive or folder `path`, which is
+    /// inspected and copied into a staging folder, or the library entry
+    /// that `path` names (`<id>` or `<id>@<version>`).
+    fn library_entry(&self, path: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Adding> {
+        if path.exists() {
+            let found = import::inspect(&self.paths, path, Limits::default(), progress)?;
+            return library::prepare(&self.paths, found, Limits::default()).map(Adding::Files);
+        }
+        library::find(&self.paths, &path.to_string_lossy()).map(Adding::Library)
+    }
+
+    /// The slug of the profile that `target` names.
+    pub fn resolve(&self, target: &Target) -> Result<String> {
+        Work::new(&self.paths, target)?.target()
+    }
+}
+
+/// The plain sentence that the history shows for a command.
+pub fn describe(cmd: &ModCommand) -> String {
+    match cmd {
+        ModCommand::Add { path, .. } => format!(
+            "Added {}.",
+            path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned()
+            )
+        ),
+        ModCommand::Enable { name } => format!("Turned on {name}."),
+        ModCommand::Disable { name } => format!("Turned off {name}."),
+        ModCommand::Move { name, to } => match to {
+            Place::Before(other) => format!("Moved {name} before {other}."),
+            Place::After(other) => format!("Moved {name} after {other}."),
+            Place::Top => format!("Moved {name} to the top."),
+            Place::Bottom => format!("Moved {name} to the bottom."),
+        },
+        ModCommand::Option { name, key, value } => format!("Set {key} of {name} to {value}."),
+        ModCommand::Remove { name } => format!("Removed {name}."),
+        ModCommand::Pin { name } => format!("Pinned {name}."),
+        ModCommand::Unpin { name } => format!("Unpinned {name}."),
+        ModCommand::Prefer { name, file } => format!("Made {name}'s copy of {file} win."),
+        ModCommand::Foundation { part, on } => format!(
+            "Turned {} {}.",
+            if *on { "on" } else { "off" },
+            match part {
+                Part::Ja => "Jedi Academy",
+                Part::Override => "the Override folder",
+                Part::Workshop => "the Steam Workshop items",
+            }
+        ),
+        ModCommand::Lock { on: true } => "Locked the profile for a playthrough.".to_string(),
+        ModCommand::Lock { on: false } => "Unlocked the profile.".to_string(),
+        ModCommand::ProfileNew { name, .. } => format!("Made the profile {name}."),
+        ModCommand::ProfileCopy { from, name } => format!("Copied the profile {from} as {name}."),
+        ModCommand::ProfileUse { slug } => format!("Started to use the profile {slug}."),
+        ModCommand::ProfileRename { slug, name } => {
+            format!("Renamed the profile {slug} to {name}.")
+        }
+        ModCommand::ProfileDelete { slug } => format!("Deleted the profile {slug}."),
+        ModCommand::LibraryDelete { key } => format!("Deleted {key} from the library."),
+        ModCommand::Undo => "Took back a change.".to_string(),
+        ModCommand::Redo => "Applied a change again.".to_string(),
+        ModCommand::Restore { rev } => {
+            format!("Put the profiles back as they were at revision {rev}.")
+        }
+    }
+}
+
+/// What one `add` brings into the library.
+enum Adding {
+    /// An entry that the library already has.
+    Library(Entry),
+    /// A mod whose files wait in a staging folder.
+    Files(Prepared),
+}
+
+/// The slugs of the active profiles in `settings`.
+fn active_slugs(settings: &serde_json::Map<String, Value>) -> BTreeSet<String> {
+    [Game::Kotor1, Game::Kotor2]
+        .into_iter()
+        .filter_map(|game| store::active_in(settings, game))
+        .collect()
+}
+
+/// Writes the profile `slug` with `text`, or deletes it when `text` is
+/// `None`.
+fn write_profile(paths: &Paths, slug: &str, text: Option<&str>) -> Result<()> {
+    let path = paths.profile(slug);
+    match text {
+        Some(text) => fsio::write_atomic(&path, text.as_bytes()),
+        None => fsio::remove_file(&path),
+    }
+    .map_err(|error| Error::io(path.display(), error))
+}
+
+/// Sets each key of `changes` in `settings` to the value that `pick`
+/// chooses, or removes the key when that value is `None`.
+fn set_keys(
+    settings: &mut serde_json::Map<String, Value>,
+    changes: &BTreeMap<String, Change>,
+    pick: impl Fn(&Change) -> &Option<String>,
+) {
+    for (key, change) in changes {
+        match pick(change) {
+            Some(value) => settings.insert(key.clone(), Value::String(value.clone())),
+            None => settings.remove(key),
+        };
+    }
+}
+
+/// Deletes the library entries that a request stored before it failed.
+fn remove_entries(paths: &Paths, entries: &[Entry]) {
+    for entry in entries {
+        let _ = std::fs::remove_dir_all(entry.dir(paths));
+    }
+}
+
+/// A profile's name, without spaces at its ends. A profile needs a name.
+fn profile_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(Error::bad("a profile needs a name"));
+    }
+    Ok(name.to_string())
+}
+
+/// The issues of `after` that `before` did not have, and the issues of
+/// `before` that `after` no longer has.
+fn diff_issues(before: &[Issue], after: &[Issue]) -> (Vec<Issue>, Vec<Issue>) {
+    let keys = |issues: &[Issue]| issues.iter().map(Issue::key).collect::<BTreeSet<_>>();
+    let (had, has) = (keys(before), keys(after));
+    (
+        after
+            .iter()
+            .filter(|issue| !had.contains(&issue.key()))
+            .cloned()
+            .collect(),
+        before
+            .iter()
+            .filter(|issue| !has.contains(&issue.key()))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// The game of a game key that a profile can be for.
+pub fn game_of(key: &str) -> Result<Game> {
+    Game::from_key(key)
+        .filter(|game| matches!(game, Game::Kotor1 | Game::Kotor2))
+        .ok_or_else(|| Error::bad(format!("{key:?} is not a game key. Use k1 or tsl.")))
+}
+
+/// The profiles and settings as a request changes them, before they are
+/// written.
+struct Work<'a> {
+    paths: &'a Paths,
+    target: Target,
+    /// Each profile that was read or changed, by slug. `None` means that the
+    /// profile does not exist.
+    profiles: BTreeMap<String, Option<String>>,
+    /// The profiles' texts on disk before the request, by slug.
+    disk: BTreeMap<String, Option<String>>,
+    settings: serde_json::Map<String, Value>,
+    settings_disk: serde_json::Map<String, Value>,
+    library_deletes: Vec<String>,
+    undo_of: Option<u64>,
+    redo_of: Option<u64>,
+}
+
+impl<'a> Work<'a> {
+    fn new(paths: &'a Paths, target: &Target) -> Result<Work<'a>> {
+        let settings = store::read_settings(paths)?;
+        Ok(Work {
+            paths,
+            target: target.clone(),
+            profiles: BTreeMap::new(),
+            disk: BTreeMap::new(),
+            settings_disk: settings.clone(),
+            settings,
+            library_deletes: Vec::new(),
+            undo_of: None,
+            redo_of: None,
+        })
+    }
+
+    /// The slug of the profile the request is about.
+    fn target(&self) -> Result<String> {
+        if let Some(slug) = &self.target.profile {
+            return Ok(slug.clone());
+        }
+        let games: Vec<Game> = match &self.target.game {
+            Some(key) => vec![game_of(key)?],
+            None => vec![Game::Kotor1, Game::Kotor2],
+        };
+        let active: Vec<String> = games
+            .iter()
+            .filter_map(|game| store::active_in(&self.settings, *game))
+            .collect();
+        match active.as_slice() {
+            [slug] => Ok(slug.clone()),
+            [] => Err(
+                Error::new(ErrorCode::ProfileNotFound, "no profile is active")
+                    .hint("kjk profile use <slug>, or run kjk once to make the Default profiles"),
+            ),
+            _ => Err(Error::bad("both games have an active profile")
+                .hint("add --game k1, --game tsl or --profile <slug>")),
+        }
+    }
+
+    fn text(&mut self, slug: &str) -> Result<Option<String>> {
+        if let Some(text) = self.profiles.get(slug) {
+            return Ok(text.clone());
+        }
+        if !crate::slug::is_slug(slug) {
+            return Err(Error::new(
+                ErrorCode::ProfileNotFound,
+                format!("{slug:?} is not a profile slug"),
+            )
+            .hint("kjk profile list"));
+        }
+        let text = store::read_profile_text(self.paths, slug)?;
+        self.disk.insert(slug.to_string(), text.clone());
+        self.profiles.insert(slug.to_string(), text.clone());
+        Ok(text)
+    }
+
+    fn exists(&mut self, slug: &str) -> bool {
+        self.text(slug).is_ok_and(|text| text.is_some())
+    }
+
+    fn profile(&mut self, slug: &str) -> Result<Profile> {
+        let text = self.text(slug)?.ok_or_else(|| {
+            Error::new(
+                ErrorCode::ProfileNotFound,
+                format!("there is no profile {slug:?}"),
+            )
+            .hint("kjk profile list")
+        })?;
+        Profile::from_toml(&text).map_err(|error| Error::bad(format!("profile {slug:?}: {error}")))
+    }
+
+    fn put(&mut self, slug: &str, profile: &Profile) -> Result<()> {
+        self.text(slug)?;
+        self.profiles
+            .insert(slug.to_string(), Some(profile.to_toml()));
+        Ok(())
+    }
+
+    /// Applies `edit` to the target profile and answers whether it changed.
+    fn edit(&mut self, edit: impl FnOnce(&mut Profile) -> Result<()>) -> Result<bool> {
+        let slug = self.target()?;
+        let before = self.profile(&slug)?;
+        let mut after = before.clone();
+        edit(&mut after)?;
+        if after == before {
+            return Ok(false);
+        }
+        self.put(&slug, &after)?;
+        Ok(true)
+    }
+
+    /// The issues of the profile `slug` without the game. `staged` pairs
+    /// the layer path of each new library entry with the staging place
+    /// where its files wait, and the check reads the files there.
+    fn issues(&mut self, slug: &str, staged: &[(PathBuf, PathBuf)]) -> Vec<Issue> {
+        let Ok(mut profile) = self.profile(slug) else {
+            return Vec::new();
+        };
+        for layer in &mut profile.layers {
+            let waiting = (layer.path.as_ref())
+                .and_then(|path| staged.iter().find(|(content, _)| content == path));
+            if let Some((_, staging)) = waiting {
+                layer.path = Some(staging.clone());
+            }
+        }
+        issues::offline(&profile, &self.paths.profiles())
+    }
+
+    /// The changed profiles and settings keys, compared with the disk.
+    fn changes(&self) -> Result<(BTreeMap<String, Change>, BTreeMap<String, Change>)> {
+        let profiles = self
+            .profiles
+            .iter()
+            .filter_map(|(slug, after)| {
+                let before = self.disk.get(slug).cloned().flatten();
+                (before != *after).then(|| {
+                    (
+                        slug.clone(),
+                        Change {
+                            before,
+                            after: after.clone(),
+                        },
+                    )
+                })
+            })
+            .collect();
+        let keys: BTreeSet<&String> = self
+            .settings
+            .keys()
+            .chain(self.settings_disk.keys())
+            .collect();
+        let as_text = |value: Option<&Value>| {
+            value.map(|value| {
+                value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_string)
+            })
+        };
+        let settings = keys
+            .into_iter()
+            .filter_map(|key| {
+                let before = as_text(self.settings_disk.get(key));
+                let after = as_text(self.settings.get(key));
+                (before != after).then(|| (key.clone(), Change { before, after }))
+            })
+            .collect();
+        Ok((profiles, settings))
+    }
+
+    /// A slug for the new profile `name` that no profile has yet.
+    fn free_slug(&mut self, name: &str) -> Result<String> {
+        let base = crate::slug::slug(name, "profile");
+        let mut slug = base.clone();
+        let mut n = 2;
+        while self.exists(&slug) {
+            slug = crate::slug::with_suffix(&base, &n.to_string());
+            n += 1;
+        }
+        Ok(slug)
+    }
+
+    fn new_profile(&mut self, name: &str, game: Game, from: Option<&str>) -> Result<Value> {
+        let name = profile_name(name)?;
+        let mut profile = match from {
+            Some(from) => self.profile(from)?,
+            None => Profile::stock(&name, game),
+        };
+        if profile.game != game {
+            return Err(Error::bad(format!(
+                "the profile {:?} is for another game",
+                from.unwrap_or("")
+            )));
+        }
+        let slug = self.free_slug(&name)?;
+        profile.name = name;
+        profile.manager.locked = false;
+        self.put(&slug, &profile)?;
+        Ok(json!({ "profile": slug }))
+    }
+
+    fn dispatch(
+        &mut self,
+        cmd: &ModCommand,
+        added: &mut impl Iterator<Item = (Entry, bool)>,
+        state: &State,
+    ) -> Result<Value> {
+        let changed = |changed: bool| -> Result<Value> { Ok(json!({ "changed": changed })) };
+        match cmd {
+            ModCommand::Add {
+                option, off, at, ..
+            } => {
+                let (entry, already_had) = added.next().expect("each add has a library entry");
+                self.add(&entry, option.as_deref(), *off, *at)
+                    .map(|changed| json!({ "changed": changed, "mod": entry.id, "library": entry.key(), "already_in_library": already_had }))
+            }
+            ModCommand::Enable { name } => changed(self.edit(|p| set_enabled(p, name, true))?),
+            ModCommand::Disable { name } => changed(self.edit(|p| set_enabled(p, name, false))?),
+            ModCommand::Move { name, to } => changed(self.edit(|p| move_layer(p, name, to))?),
+            ModCommand::Option { name, key, value } => {
+                let base = self.paths.profiles();
+                changed(self.edit(|p| set_option(p, &base, name, key, value))?)
+            }
+            ModCommand::Remove { name } => changed(self.edit(|p| {
+                let index = find_layer(p, name)?;
+                if p.layers[index].kind.is_foundation() {
+                    return Err(Error::bad(format!(
+                        "{name} is part of the game, so it cannot be removed"
+                    ))
+                    .hint(format!("kjk mod disable {name}")));
+                }
+                let removed = p.layers.remove(index).name;
+                p.manager.pins.retain(|pin| *pin != removed);
+                Ok(())
+            })?),
+            ModCommand::Pin { name } => changed(self.edit(|p| {
+                let name = p.layers[find_layer(p, name)?].name.clone();
+                if !p.manager.pins.contains(&name) {
+                    p.manager.pins.push(name);
+                    p.manager.pins.sort();
+                }
+                Ok(())
+            })?),
+            ModCommand::Unpin { name } => changed(self.edit(|p| {
+                let name = p.layers[find_layer(p, name)?].name.clone();
+                p.manager.pins.retain(|pin| *pin != name);
+                Ok(())
+            })?),
+            ModCommand::Prefer { name, file } => {
+                let base = self.paths.profiles();
+                changed(self.edit(|p| prefer(p, &base, name, file))?)
+            }
+            ModCommand::Foundation { part, on } => changed(self.edit(|p| {
+                set_foundation(p, *part, *on);
+                Ok(())
+            })?),
+            ModCommand::Lock { on } => changed(self.edit(|p| {
+                p.manager.locked = *on;
+                Ok(())
+            })?),
+            ModCommand::ProfileNew { name, game, from } => {
+                self.new_profile(name, game_of(game)?, from.as_deref())
+            }
+            ModCommand::ProfileCopy { from, name } => {
+                let game = self.profile(from)?.game;
+                self.new_profile(name, game, Some(from))
+            }
+            ModCommand::ProfileUse { slug } => {
+                let game = self.profile(slug)?.game;
+                let key = Paths::active_key(game);
+                let changed =
+                    self.settings.get(&key).and_then(Value::as_str) != Some(slug.as_str());
+                self.settings.insert(key, Value::String(slug.clone()));
+                Ok(json!({ "changed": changed, "profile": slug, "game": game.key() }))
+            }
+            ModCommand::ProfileRename { slug, name } => {
+                let name = profile_name(name)?;
+                let mut profile = self.profile(slug)?;
+                let changed = profile.name != name;
+                profile.name = name;
+                self.put(slug, &profile)?;
+                Ok(json!({ "changed": changed }))
+            }
+            ModCommand::ProfileDelete { slug } => {
+                let game = self.profile(slug)?.game;
+                if store::active_in(&self.settings, game).as_deref() == Some(slug.as_str()) {
+                    return Err(Error::bad(format!(
+                        "{slug} is the active profile of {}",
+                        game.key()
+                    ))
+                    .hint("kjk profile use <another profile>, then delete it"));
+                }
+                self.profiles.insert(slug.clone(), None);
+                Ok(json!({ "changed": true }))
+            }
+            ModCommand::LibraryDelete { key } => {
+                let paths = self.paths;
+                let entry = library::find(paths, key)?;
+                if self.library_deletes.contains(&entry.key()) {
+                    return Ok(json!({ "changed": false, "library": entry.key() }));
+                }
+                let dir = entry.dir(paths);
+                // The profiles on disk, and the profiles that this request
+                // made. A profile that this request deleted uses nothing.
+                let mut slugs: BTreeSet<String> = store::profile_slugs(paths).into_iter().collect();
+                slugs.extend(self.profiles.keys().cloned());
+                let users: Vec<String> = slugs
+                    .into_iter()
+                    .filter(|slug| {
+                        self.profile(slug)
+                            .is_ok_and(|p| uses_dir(&p, &paths.profiles(), &dir))
+                    })
+                    .collect();
+                if !users.is_empty() {
+                    return Err(Error::bad(format!(
+                        "the profiles {} use {}",
+                        users.join(", "),
+                        entry.key()
+                    ))
+                    .hint("remove the mod from those profiles first"));
+                }
+                self.library_deletes.push(entry.key());
+                Ok(json!({ "changed": true, "library": entry.key() }))
+            }
+            ModCommand::Undo => {
+                let rev = *state
+                    .undo
+                    .last()
+                    .ok_or_else(|| Error::bad("there is no change to take back"))?;
+                self.revert(Revision::read(self.paths, rev)?, true)?;
+                self.undo_of = Some(rev);
+                Ok(json!({ "changed": true, "undid": rev }))
+            }
+            ModCommand::Redo => {
+                let rev = *state
+                    .redo
+                    .last()
+                    .ok_or_else(|| Error::bad("there is no taken-back change to apply again"))?;
+                self.revert(Revision::read(self.paths, rev)?, false)?;
+                self.redo_of = Some(rev);
+                Ok(json!({ "changed": true, "redid": rev }))
+            }
+            ModCommand::Restore { rev } => {
+                if *rev > state.rev {
+                    return Err(Error::bad(format!("revision {rev} does not exist yet")));
+                }
+                // The state at `rev` is the `before` of the first later
+                // revision that changed each profile or key.
+                let mut profiles = BTreeMap::new();
+                let mut settings = BTreeMap::new();
+                for later in rev + 1..=state.rev {
+                    let revision = Revision::read(self.paths, later)?;
+                    for (slug, change) in revision.profiles {
+                        profiles.entry(slug).or_insert(change.before);
+                    }
+                    for (key, change) in revision.settings {
+                        settings.entry(key).or_insert(change.before);
+                    }
+                }
+                let mut changed = false;
+                for (slug, text) in profiles {
+                    changed |= self.text(&slug)? != text;
+                    self.profiles.insert(slug, text);
+                }
+                let settings_before = self.settings.clone();
+                self.set_settings(settings);
+                changed |= self.settings != settings_before;
+                Ok(json!({ "changed": changed, "restored": rev }))
+            }
+        }
+    }
+
+    /// Applies `revision` backwards (`undo`) or forwards (`redo`). It is
+    /// refused when the profiles changed since, because that would lose
+    /// those changes.
+    fn revert(&mut self, revision: Revision, undo: bool) -> Result<()> {
+        let pick = |change: Change| {
+            if undo {
+                (change.after, change.before)
+            } else {
+                (change.before, change.after)
+            }
+        };
+        for (slug, change) in revision.profiles {
+            let (now, then) = pick(change);
+            if self.text(&slug)? != now {
+                return Err(Error::bad(format!(
+                    "the profile {slug} changed after revision {}. kjk cannot {} that revision without losing the later change.",
+                    revision.rev,
+                    if undo { "undo" } else { "redo" }
+                ))
+                .hint(format!(
+                    "kjk mod restore {}",
+                    revision.rev.saturating_sub(1)
+                )));
+            }
+            self.profiles.insert(slug, then);
+        }
+        let settings = revision
+            .settings
+            .into_iter()
+            .map(|(key, change)| (key, pick(change).1))
+            .collect();
+        self.set_settings(settings);
+        Ok(())
+    }
+
+    fn set_settings(&mut self, settings: BTreeMap<String, Option<String>>) {
+        for (key, value) in settings {
+            match value {
+                Some(value) => self.settings.insert(key, Value::String(value)),
+                None => self.settings.remove(&key),
+            };
+        }
+    }
+
+    /// Adds the library entry to the target profile, or updates the mod with
+    /// the same ID in place.
+    fn add(&mut self, entry: &Entry, option: Option<&str>, off: bool, at: At) -> Result<bool> {
+        let kind = LayerKind::parse(&entry.layer_kind).map_err(Error::bad)?;
+        let path = self.paths.relative_to_profiles(&entry.content(self.paths));
+        if let Some(option) = option
+            && !entry.options.iter().any(|known| known.name == option)
+        {
+            return Err(
+                Error::bad(format!("{} has no install option {option:?}", entry.id))
+                    .hint(format!("kjk mod inspect {}", entry.key())),
+            );
+        }
+        let namespace = option
+            .map(str::to_string)
+            .or_else(|| match entry.options.as_slice() {
+                [only] => Some(only.name.clone()),
+                _ => None,
+            });
+        self.edit(|profile| {
+            if let Some(game) = entry.game.as_deref().and_then(Game::from_key)
+                && game != profile.game
+            {
+                return Err(Error::bad(format!(
+                    "{} is a mod for {}, and the profile is for {}",
+                    entry.id,
+                    game.key(),
+                    profile.game.key()
+                )));
+            }
+            if let Some(layer) = profile
+                .layers
+                .iter_mut()
+                .find(|layer| !layer.kind.is_foundation() && layer.name == entry.id)
+            {
+                layer.kind = kind;
+                layer.path = Some(path);
+                if option.is_some() {
+                    layer.namespace = namespace;
+                }
+                return Ok(());
+            }
+            let layer = ProfileLayer {
+                name: entry.id.clone(),
+                kind,
+                path: Some(path),
+                namespace,
+                enabled: !off,
+                hidden_files: Vec::new(),
+            };
+            match at {
+                At::Suggested | At::End => profile.layers.push(layer),
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Whether a layer of `profile` points into `dir`.
+pub(crate) fn uses_dir(profile: &Profile, base: &Path, dir: &Path) -> bool {
+    profile
+        .layers
+        .iter()
+        .filter_map(|layer| layer.path.as_ref())
+        .any(|path| crate::query::points_into(base, path, dir))
+}
+
+/// The index of the layer `name`: its exact name, or else its name in any
+/// case.
+pub fn find_layer(profile: &Profile, name: &str) -> Result<usize> {
+    profile
+        .layers
+        .iter()
+        .position(|layer| layer.name == name)
+        .or_else(|| {
+            profile
+                .layers
+                .iter()
+                .position(|layer| layer.name.eq_ignore_ascii_case(name))
+        })
+        .ok_or_else(|| {
+            Error::new(
+                ErrorCode::ModNotFound,
+                format!("the profile {:?} has no mod {name:?}", profile.name),
+            )
+            .hint("kjk mod list")
+        })
+}
+
+fn set_enabled(profile: &mut Profile, name: &str, on: bool) -> Result<()> {
+    let index = find_layer(profile, name)?;
+    profile.layers[index].enabled = on;
+    Ok(())
+}
+
+fn move_layer(profile: &mut Profile, name: &str, to: &Place) -> Result<()> {
+    let from = find_layer(profile, name)?;
+    if profile.layers[from].kind.is_foundation() {
+        return Err(Error::bad(format!(
+            "{name} is part of the game, so it cannot move. The parts of the game always load before every mod."
+        )));
+    }
+    if let Place::Before(other) | Place::After(other) = to
+        && find_layer(profile, other)? == from
+    {
+        return Ok(());
+    }
+    let layer = profile.layers.remove(from);
+    let index = match to {
+        Place::Before(other) | Place::After(other) => {
+            find_layer(profile, other)? + usize::from(matches!(to, Place::After(_)))
+        }
+        Place::Top => profile
+            .layers
+            .iter()
+            .position(|layer| !layer.kind.is_foundation())
+            .unwrap_or(profile.layers.len()),
+        Place::Bottom => profile.layers.len(),
+    };
+    // A mod never loads before the parts of the game.
+    let first_mod = profile
+        .layers
+        .iter()
+        .rposition(|layer| layer.kind.is_foundation())
+        .map_or(0, |index| index + 1);
+    profile.layers.insert(index.max(first_mod), layer);
+    Ok(())
+}
+
+fn set_option(
+    profile: &mut Profile,
+    base: &Path,
+    name: &str,
+    key: &str,
+    value: &str,
+) -> Result<()> {
+    let index = find_layer(profile, name)?;
+    let layer = &mut profile.layers[index];
+    if key != "namespace" {
+        return Err(Error::bad(format!(
+            "kjk does not know the option {key:?} yet. It knows namespace."
+        )));
+    }
+    if layer.kind != LayerKind::TslPatch {
+        return Err(Error::bad(format!(
+            "{name} is not a TSLPatcher mod, so it has no install options"
+        )));
+    }
+    let folder = base.join(layer.path.as_deref().unwrap_or(Path::new("")));
+    let known =
+        patcher::discover_namespaces(&folder).map_err(|error| Error::bad(error.to_string()))?;
+    if !known.iter().any(|namespace| namespace.name == value) {
+        let names: Vec<String> = known
+            .iter()
+            .map(|namespace| crate::text::quote(&namespace.name))
+            .collect();
+        let known = if names.is_empty() {
+            "It has no install options.".to_string()
+        } else {
+            format!("Its install options are {}.", names.join(", "))
+        };
+        return Err(Error::bad(format!(
+            "{name} has no install option {}. {known}",
+            crate::text::quote(value)
+        )));
+    }
+    layer.namespace = Some(value.to_string());
+    Ok(())
+}
+
+/// Hides `file` in each enabled mod after `name` that has the file, so that
+/// `name`'s copy wins. It also shows the file again in `name` itself.
+fn prefer(profile: &mut Profile, base: &Path, name: &str, file: &str) -> Result<()> {
+    let index = find_layer(profile, name)?;
+    let wanted = Wanted::new(file);
+    profile.layers[index]
+        .hidden_files
+        .retain(|key| !wanted.matches(key));
+    for layer in profile
+        .layers
+        .iter_mut()
+        .skip(index + 1)
+        .filter(|layer| layer.enabled)
+    {
+        let Some(folder) = layer.path.as_ref().map(|path| base.join(path)) else {
+            continue;
+        };
+        let hidden: Vec<String> = match layer.kind {
+            LayerKind::ModFolder => vfs::DirIndex::of_mod_folder(&folder)
+                .map(|index| {
+                    index
+                        .iter()
+                        .map(|(key, _)| key.to_string())
+                        .filter(|key| wanted.matches(key))
+                        .collect()
+                })
+                .unwrap_or_else(|_| Vec::new()),
+            LayerKind::TslPatch if patcher_makes(&folder, &wanted) => vec![wanted.patched_key()],
+            LayerKind::KjkMod if kjkmod_ships(&folder, &wanted) => {
+                return Err(Error::bad(format!(
+                    "{} is a .kjkmod file, and kjk cannot hide the files of a .kjkmod yet.",
+                    layer.name
+                ))
+                .hint(format!(
+                    "kjk mod move {} after {}",
+                    crate::text::quote(name),
+                    crate::text::quote(&layer.name)
+                )));
+            }
+            _ => Vec::new(),
+        };
+        for key in hidden {
+            if !layer.hidden_files.contains(&key) {
+                layer.hidden_files.push(key);
+            }
+        }
+        layer.hidden_files.sort();
+    }
+    Ok(())
+}
+
+/// The file that a `prefer` names: a path such as `override/spells.2da`,
+/// or a bare file name that matches the file in any folder.
+struct Wanted {
+    path: String,
+    name: String,
+}
+
+impl Wanted {
+    fn new(file: &str) -> Wanted {
+        let path = file.replace('\\', "/").to_ascii_lowercase();
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        Wanted { path, name }
+    }
+
+    fn bare(&self) -> bool {
+        !self.path.contains('/')
+    }
+
+    /// Whether the file `key`, a path in a mod, is the wanted file.
+    fn matches(&self, key: &str) -> bool {
+        let key = key.replace('\\', "/").to_ascii_lowercase();
+        key == self.path || (self.bare() && key.rsplit('/').next() == Some(self.name.as_str()))
+    }
+
+    /// Where a patcher puts the file. A bare name of a module archive goes
+    /// to `modules/`, and any other bare name goes to `override/`.
+    fn patched_key(&self) -> String {
+        if !self.bare() {
+            return self.path.clone();
+        }
+        let folder = match self.name.rsplit('.').next() {
+            Some("mod" | "rim" | "erf") => "modules",
+            _ => "override",
+        };
+        format!("{folder}/{}", self.name)
+    }
+}
+
+/// Whether the patcher in `folder` makes the file. A patcher makes each
+/// file of its `tslpatchdata` folder. It also makes each file that one of
+/// its `.ini` files names, such as a 2DA file that it edits.
+fn patcher_makes(folder: &Path, wanted: &Wanted) -> bool {
+    let Ok(index) = vfs::DirIndex::of_mod_folder(folder) else {
+        return false;
+    };
+    index.iter().any(|(key, path)| {
+        let Some(inner) = key.strip_prefix("tslpatchdata/") else {
+            return false;
+        };
+        if inner.rsplit('/').next() == Some(wanted.name.as_str()) {
+            return true;
+        }
+        inner.ends_with(".ini")
+            && std::fs::read(path).is_ok_and(|bytes| {
+                String::from_utf8_lossy(&bytes)
+                    .to_ascii_lowercase()
+                    .contains(wanted.name.as_str())
+            })
+    })
+}
+
+/// Whether the `.kjkmod` file `path` ships the file.
+fn kjkmod_ships(path: &Path, wanted: &Wanted) -> bool {
+    vfs::kjkm::KjkmArchive::open(path).is_ok_and(|archive| {
+        archive
+            .entries()
+            .iter()
+            .any(|entry| wanted.matches(&entry.path))
+    })
+}
+
+fn set_foundation(profile: &mut Profile, part: Part, on: bool) {
+    let kind = match part {
+        Part::Ja => {
+            profile.foundation.jedi_academy = Some(on);
+            return;
+        }
+        Part::Override => LayerKind::Override,
+        Part::Workshop => LayerKind::Workshop,
+    };
+    // The last layer of a kind is the one that counts, as in
+    // `Profile::uses_layer`.
+    match profile
+        .layers
+        .iter_mut()
+        .rev()
+        .find(|layer| layer.kind == kind)
+    {
+        Some(layer) => layer.enabled = on,
+        None => {
+            let after_install = profile
+                .layers
+                .iter()
+                .position(|layer| layer.kind == LayerKind::Install)
+                .map_or(0, |index| index + 1);
+            profile.layers.insert(
+                after_install,
+                ProfileLayer {
+                    name: kind.as_str().to_string(),
+                    kind,
+                    path: None,
+                    namespace: None,
+                    enabled: on,
+                    hidden_files: Vec::new(),
+                },
+            );
+        }
+    }
+}
