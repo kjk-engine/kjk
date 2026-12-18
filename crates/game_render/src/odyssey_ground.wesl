@@ -53,6 +53,10 @@ var<private> ground_hit_share: f32;
 // Where the view's ray met the relief (`ground_surface_at`), from 0 at its
 // lowest to 1 at its top; 1 on a cover's piece.
 var<private> ground_hit_top: f32;
+// The mean colour of the surfaces under this pixel, each layer's whole
+// picture (its smallest mip) by its weight, set by `ground_surface`: what
+// muddy water blurs the bed it covers toward.
+var<private> ground_bed: vec3<f32>;
 // The water the floor shape bake's basins hold when full
 // (`ground::GROUND_WATER`), one depth a cell seen from above.
 @group(constants::MATERIAL_BIND_GROUP) @binding(73) var ground_water: texture_2d<f32>;
@@ -120,6 +124,16 @@ fn ground_surface_at(
             highest = max(highest, stand[i]);
         }
     }
+    var bed = vec3<f32>(0.0);
+    var bed_weight = 0.0;
+    for (var i = 0u; i < count; i++) {
+        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
+            let share = min(w[i], 1.0);
+            bed += share * textureSampleLevel(ground_surfaces, ground_surface_sampler, vec2<f32>(0.5), i, 16.0).rgb;
+            bed_weight += share;
+        }
+    }
+    ground_bed = bed / max(bed_weight, 1.0e-4);
     var out = GroundPixel(vec3<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
     var total = 0.0;
     for (var i = 0u; i < count; i++) {

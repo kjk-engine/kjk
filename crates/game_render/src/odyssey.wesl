@@ -42,7 +42,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_shading_normal, ground_shadow, ground_surface, ground_water_depth
+    GroundPixel, ground_bed, ground_shading_normal, ground_shadow, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -892,9 +892,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // The floor shape bake's basins (`floor_bake`) hold water by
             // their own shape, under cover too, where runoff gathers.
             var baked_water = -1.0;
+            var bed = vec3<f32>(0.0);
 @if(GROUND_LAYERS) {
             if ground_on {
                 baked_water = ground_water_depth(in.world_position.xyz, weather.area.x);
+                bed = ground_bed;
             }
 }
             if deck_band > 0.001 {
@@ -923,6 +925,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * exp_rain;
                     }
                     let damp = pd.y;
+                    if baked_water > 0.0 && dot(bed, vec3<f32>(1.0)) > 0.0 {
+                        // Silt in the water blurs the bed's detail toward
+                        // its mean colour: 70% from 1.5 cm deep, none at the
+                        // water's edge.
+                        base = vec4<f32>(mix(base.rgb, bed, 0.7 * smoothstep(0.0, 0.015, baked_water) * puddle_mask), base.a);
+                    }
                     // Water darkens what lies under it a little. Its look
                     // comes from what it reflects.
                     let wet_darken = mix(1.0, select(0.66, 0.62, baked_water > 0.0), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
