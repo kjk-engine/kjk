@@ -68,6 +68,7 @@ crates/sim/src/action.rs NEXT_FEAT  # a player action's wire tag
 crates/sim/src/action.rs OPEN  # a player action's wire tag
 crates/sim/src/action.rs PAZAAK  # a player action's wire tag
 crates/sim/src/action.rs PICK_ITEM  # a player action's wire tag
+crates/sim/src/action.rs PICK_MINE  # a player action's wire tag
 crates/sim/src/action.rs PUT  # a player action's wire tag
 crates/sim/src/action.rs PUT_SOME  # a player action's wire tag
 crates/sim/src/action.rs READY  # a player action's wire tag

@@ -74,7 +74,7 @@ use kjk_game::hud_api::{
     WheelReleased as Released, body_sheet, item_icon, wheel_badges, wheel_turned,
 };
 
-use crate::bar_hud::{Chosen, SHELF_ICONS, Stock, bar_entry, laid_kit};
+use crate::bar_hud::{Chosen, SHELF_ICONS, Stock, bar_entry, bar_icon, bar_name, laid_kit};
 use crate::bar_view::{Means, slot_use, with_bar};
 use crate::pick_view::{Kind, Picking};
 
@@ -463,6 +463,36 @@ pub struct Seen {
     pub interrupt: bool,
 }
 
+/// An arc item the player chose on the wheel, which a use picks before it
+/// goes ahead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// The kind of item the key of a shelf uses: the shelf and the kind's
+    /// `spells.2da` row (`Action::PickItem`).
+    Item(Shelf, u16),
+    /// The mine kit the mine key lays: the kit's `traps.2da` row
+    /// (`Action::PickMine`).
+    Mine(u8),
+}
+
+impl Pick {
+    /// The action that sends the pick to the sim.
+    fn action(self) -> Action {
+        match self {
+            Pick::Item(_, row) => Action::PickItem { row },
+            Pick::Mine(row) => Action::PickMine { row },
+        }
+    }
+
+    /// Whether the character's sheet shows the pick made.
+    fn shown(self, sheet: &sim::combat::Sheet) -> bool {
+        match self {
+            Pick::Item(shelf, row) => sheet.picks.item(shelf) == Some(row),
+            Pick::Mine(row) => sheet.picks.mine == Some(row),
+        }
+    }
+}
+
 /// A use on its way, from the wheel or from an action bar slot. It first
 /// sends the pick of an arc item, if one was chosen. It then waits until
 /// the character can start it, and makes a short press of what the entry
@@ -475,8 +505,8 @@ pub struct Due {
     usable: bool,
     hand: u8,
     target: Option<u32>,
-    /// The arc item to pick before the use: its kind and its row.
-    pick: Option<(Shelf, u16)>,
+    /// The arc item to pick before the use.
+    pick: Option<Pick>,
     /// The pick went out.
     sent: bool,
     /// How long the use has waited for the pick (seconds).
@@ -490,12 +520,7 @@ pub struct Due {
 }
 
 impl Due {
-    pub fn new(
-        content: Content,
-        means: &Means,
-        target: Option<u32>,
-        pick: Option<(Shelf, u16)>,
-    ) -> Due {
+    pub fn new(content: Content, means: &Means, target: Option<u32>, pick: Option<Pick>) -> Due {
         Due {
             content,
             choices: means.choices.clone(),
@@ -531,13 +556,13 @@ impl Due {
     pub fn step(&mut self, seen: Seen, seconds: f32) -> (Vec<Action>, BarUse) {
         let mut sent = Vec::new();
         if !std::mem::replace(&mut self.sent, true)
-            && let Some((_, row)) = self.pick
+            && let Some(pick) = self.pick
         {
-            sent.push(Action::PickItem { row });
+            sent.push(pick.action());
         }
         // A grenade picked from the arc is readied by its pick (the sim's
         // `ready_grenades`). A press would put it away again.
-        if matches!(self.pick, Some((Shelf::Grenade, _))) {
+        if matches!(self.pick, Some(Pick::Item(Shelf::Grenade, _))) {
             self.over = true;
             return (sent, BarUse::default());
         }
@@ -601,23 +626,31 @@ fn carries(kinds: &[Vec<Kind>; Shelf::ALL.len()], shelf: Shelf) -> bool {
 }
 
 /// What the wheel offers the character now: the list, the items of each
-/// kind, and which of them the character uses now.
+/// kind, and which of them the character uses now. The mine entry's arc
+/// lists each kind of mine kit the party carries, as both games' mine menu
+/// does.
 struct Listed {
     list: Vec<Content>,
     /// Each entry's group (`Rules::group`).
     groups: Vec<u8>,
     kinds: [Vec<Kind>; Shelf::ALL.len()],
     chosen: [Option<usize>; Shelf::ALL.len()],
+    /// Each kind of mine kit the party carries, in `traps.2da` row order
+    /// (`sim::carried_mine_kits`).
+    mines: Vec<sim::traps::LaidKit>,
+    /// The kit the mine key lays now (`laid_kit`).
+    mine: Option<sim::traps::LaidKit>,
 }
 
 impl Listed {
     fn new(
         snapshot: &Snapshot,
         (means, rules): (&Means, &Rules),
-        library: Option<&std::sync::Arc<sim::script::Library>>,
+        (level, active): (&sim::Level, Option<&ActiveRules>),
         picking: Option<&Picking>,
     ) -> Listed {
         let (sheet, fighter) = (&means.sheet, means.fighter);
+        let library = level.scripts();
         let kinds = crate::pick_view::kinds(snapshot, means.me, sheet, fighter, library);
         let chosen = Shelf::ALL.map(|shelf| {
             let pending = picking.and_then(|picking| picking.pending(shelf));
@@ -632,7 +665,15 @@ impl Listed {
             list,
             kinds,
             chosen,
+            mines: sim::carried_mine_kits(&snapshot.goods, level),
+            mine: laid_kit(snapshot, level, (sheet, fighter), active),
         }
+    }
+
+    /// Where in `mines` the kit the mine key lays now is.
+    fn mine_at(&self) -> Option<usize> {
+        let row = self.mine.as_ref()?.row;
+        self.mines.iter().position(|kit| kit.row == row)
     }
 
     /// Each entry's arc (`Frame::arcs`).
@@ -644,6 +685,7 @@ impl Listed {
                     let at = *shelf as usize;
                     (self.kinds[at].len(), self.chosen[at].unwrap_or(0))
                 }
+                Content::Mine => (self.mines.len(), self.mine_at().unwrap_or(0)),
                 _ => (0, 0),
             })
             .collect()
@@ -651,12 +693,15 @@ impl Listed {
 
     /// The use `release` asks for: the entry's content, and the pick of an
     /// arc item other than the one the character uses now.
-    fn release(&self, release: Release) -> Option<(Content, Option<(Shelf, u16)>)> {
+    fn release(&self, release: Release) -> Option<(Content, Option<Pick>)> {
         let content = *self.list.get(release.at)?;
         let pick = match (content, release.arc_at) {
             (Content::Item(shelf), Some(item)) if self.chosen[shelf as usize] != Some(item) => {
                 let kind = self.kinds[shelf as usize].get(item)?;
-                Some((shelf, kind.row))
+                Some(Pick::Item(shelf, kind.row))
+            }
+            (Content::Mine, Some(item)) if self.mine_at() != Some(item) => {
+                Some(Pick::Mine(self.mines.get(item)?.row))
             }
             _ => None,
         };
@@ -714,10 +759,11 @@ pub(crate) fn steer(
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
     ),
-    (picking, targeted, mode_caps): (
+    (picking, targeted, mode_caps, active): (
         Option<Res<Picking>>,
         Option<Res<Targeted>>,
         Option<Res<ActiveModeCapabilities>>,
+        Option<Res<ActiveRules>>,
     ),
     (mut wheel, mut wheel_state): (ResMut<Wheel>, Option<ResMut<ActionWheelState>>),
     time: Res<Time<Real>>,
@@ -769,8 +815,8 @@ pub(crate) fn steer(
         let (body, _) = body_sheet(snapshot, own.0, &swap.level)?;
         let alive = body.fighter.as_ref()?.life == Life::Alive;
         listed = with_bar(snapshot, own.0, &swap.level, |means, rules| {
-            let library = swap.level.scripts();
-            Listed::new(snapshot, (means, rules), library, picking.as_deref())
+            let level = (&swap.level, active.as_deref());
+            Listed::new(snapshot, (means, rules), level, picking.as_deref())
         });
         Some((body.id, alive))
     });
@@ -868,7 +914,6 @@ fn let_go(
         .and_then(|((presented, own), swap)| {
             let snapshot = presented.0.current();
             let (body, sheet) = body_sheet(snapshot, own.0, &swap.level)?;
-            let picked = due.pick.and_then(|(shelf, _)| sheet.picks.item(shelf));
             let ready = body
                 .fighter
                 .as_ref()
@@ -880,7 +925,7 @@ fn let_go(
                 .filter(|channel| Content::Power(channel.row) == due.content)
                 .map(|channel| channel.power);
             Some(Seen {
-                confirmed: due.pick.is_some_and(|(_, row)| picked == Some(row)),
+                confirmed: due.pick.is_some_and(|pick| pick.shown(&sheet)),
                 ready,
                 now_ms: snapshot.time_ms,
                 channel,
@@ -909,17 +954,15 @@ fn entries(
     ui: &mut Ui,
     wheel: &Wheel,
     listed: &Listed,
-    (means, snapshot): (&Means, &Snapshot),
-    (level, active): (&sim::Level, Option<&ActiveRules>),
+    means: &Means,
 ) -> (Vec<ui::vm::WheelEntry>, Vec<ui::vm::WheelEntry>) {
     let chosen: Chosen = Shelf::ALL.map(|shelf| {
         let at = shelf as usize;
         listed.chosen[at].and_then(|chosen| listed.kinds[at].get(chosen).cloned())
     });
-    let mine = laid_kit(snapshot, level, (&means.sheet, means.fighter), active);
     let stock = Stock {
         chosen: &chosen,
-        mine: mine.as_ref(),
+        mine: listed.mine.as_ref(),
         devices: &means.devices,
     };
     let shown = listed
@@ -929,6 +972,7 @@ fn entries(
         .map(|(content, group)| {
             let kinds = match content {
                 Content::Item(shelf) => listed.kinds[*shelf as usize].len(),
+                Content::Mine => listed.mines.len(),
                 _ => 0,
             };
             ui::vm::WheelEntry {
@@ -938,34 +982,49 @@ fn entries(
             }
         })
         .collect();
-    let arc_of = wheel
-        .at
-        .and_then(|at| listed.list.get(at))
-        .and_then(|content| match content {
-            Content::Item(shelf) => Some(*shelf as usize),
-            _ => None,
-        })
-        .filter(|at| listed.kinds[*at].len() >= 2);
-    let arc = arc_of.map_or_else(Vec::new, |at| {
-        listed.kinds[at]
+    let arc = match wheel.at.and_then(|at| listed.list.get(at)) {
+        Some(Content::Item(shelf)) if listed.kinds[*shelf as usize].len() >= 2 => {
+            let at = *shelf as usize;
+            listed.kinds[at]
+                .iter()
+                .map(|kind| {
+                    // An item with no template shows a stock item of its kind.
+                    let templates = kind.template.as_deref().into_iter();
+                    let stock = SHELF_ICONS[at].iter().copied();
+                    let icon = ui
+                        .assets
+                        .as_mut()
+                        .and_then(|assets| item_icon(assets, templates.chain(stock)));
+                    ui::vm::WheelEntry {
+                        icon: icon.unwrap_or(String::new()),
+                        name: crate::pick_view::item_name(ui, kind).unwrap_or(Vec::new()),
+                        count: Some(kind.left),
+                        ..ui::vm::WheelEntry::default()
+                    }
+                })
+                .collect()
+        }
+        // Each mine kit shows as the mine entry would if the key laid it.
+        Some(Content::Mine) if listed.mines.len() >= 2 => listed
+            .mines
             .iter()
-            .map(|kind| {
-                // An item with no template shows a stock item of its kind.
-                let templates = kind.template.as_deref().into_iter();
-                let stock = SHELF_ICONS[at].iter().copied();
-                let icon = ui
-                    .assets
-                    .as_mut()
-                    .and_then(|assets| item_icon(assets, templates.chain(stock)));
+            .map(|kit| {
+                let stock = Stock {
+                    mine: Some(kit),
+                    ..stock
+                };
+                let icon = (ui.assets.as_mut())
+                    .and_then(|assets| bar_icon(assets, Content::Mine, &means.sheet, stock));
                 ui::vm::WheelEntry {
                     icon: icon.unwrap_or(String::new()),
-                    name: crate::pick_view::item_name(ui, kind).unwrap_or(Vec::new()),
-                    count: Some(kind.left),
+                    name: bar_name(ui, Content::Mine, &means.sheet, stock),
+                    count: Some(kit.left),
                     ..ui::vm::WheelEntry::default()
                 }
             })
-            .collect()
-    });
+            .collect(),
+        _ => Vec::new(),
+    };
     (shown, arc)
 }
 
@@ -1017,11 +1076,10 @@ pub(crate) fn show(
         return;
     };
     let snapshot = presented.0.current();
-    let library = swap.level.scripts();
     let shown = with_bar(snapshot, own.0, &swap.level, |means, rules| {
-        let listed = Listed::new(snapshot, (means, rules), library, picking.as_deref());
         let level = (&swap.level, active.as_deref());
-        entries(ui, &wheel, &listed, (means, snapshot), level)
+        let listed = Listed::new(snapshot, (means, rules), level, picking.as_deref());
+        entries(ui, &wheel, &listed, means)
     });
     ui.vm.wheel = shown.map(|(entries, arc)| ui::vm::WheelView {
         entries,

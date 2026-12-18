@@ -5125,7 +5125,8 @@ fn security_walk() {
 /// rolls, and on the proving ground a mine detected, sprung on a hostile
 /// (its script run), spared by its own faction, disarmed and recovered,
 /// one laid and sprung, the trap routines, a laid mine kept through a
-/// snapshot; the sim alone.
+/// snapshot; the sim alone. The mine kit the player picks on the power
+/// wheel is the one laid (#1184, `lay_picked_kit`).
 #[test]
 fn traps_lifecycle() {
     approved_tests::init_stage_plugins();
