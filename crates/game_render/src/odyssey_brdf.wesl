@@ -55,12 +55,32 @@ const COAT_F0: f32 = 0.04;
 const COAT_LIGHT_ROUGH: f32 = 0.16;
 // How strongly a full coat asks the reflections to reflect (`ssr.wesl`).
 const COAT_SSR: f32 = 0.55;
-// On a rock wall the rain's film follows bumps far smaller than the rock's
-// maps show, so it spreads a light's highlight at least this wide. A film
-// as smooth as the one on a smooth wall made each bump of the wet rock
+// On a rock wall most of the rain's film follows bumps far smaller than the
+// rock's maps show, so it spreads a light's highlight as wide as this. A
+// film as smooth as the one on a smooth wall made each bump of the wet rock
 // glint, and the rock looked like plastic. The film's reflections of the
 // surroundings keep their own roughness.
 const ROCK_FILM_LIGHT_ROUGH: f32 = 0.55;
+// Where the film lies smooth it still glints sharply. That share of the film
+// grows from ROCK_FILM_GLINT_NEAR within 6 m of the camera to the whole film
+// from 22 m on. Far away a glint covers a few pixels and reads as wet. Up
+// close the same highlight covers whole faces of rock and reads as plastic.
+const ROCK_FILM_GLINT_NEAR: f32 = 0.2;
+const ROCK_FILM_GLINT_FROM_M: f32 = 6.0;
+const ROCK_FILM_GLINT_TO_M: f32 = 22.0;
+// A lamp lights the rock far more strongly than the sky, so its sharp glint
+// takes only this part of the sky's share.
+const ROCK_FILM_LAMP_GLINT: f32 = 0.3;
+// On a rock wall, the share of the film whose highlights stay sharp: for the
+// light being added now (`coat_spec`), and for the baked sky's light.
+var<private> rock_film_glint: f32 = 0.0;
+var<private> rock_film_sky_glint: f32 = 0.0;
+
+// The sky's share of sharp glint on a rock wall `distance` metres from the
+// camera.
+fn rock_film_glint_at(distance: f32) -> f32 {
+    return mix(ROCK_FILM_GLINT_NEAR, 1.0, smoothstep(ROCK_FILM_GLINT_FROM_M, ROCK_FILM_GLINT_TO_M, distance));
+}
 
 // The paint's specular `spec` under its clear coat, from `ggx_spec`'s dot
 // products and its Fresnel term `omh5` ((1 - v.h)^5). The coat lets through
@@ -69,10 +89,17 @@ fn coat_spec(spec: vec3<f32>, ndotv: f32, ndotl: f32, ndoth: f32, omh5: f32) -> 
     let omv = 1.0 - ndotv;
     let omv2 = omv * omv;
     let coat_f = COAT_F0 + (1.0 - COAT_F0) * (omv2 * omv2 * omv);
-    var cr = max(coat.y, COAT_LIGHT_ROUGH);
+    let cr = max(coat.y, COAT_LIGHT_ROUGH);
+    var lobe = coat_lobe(cr, ndotv, ndotl, ndoth, omh5);
 @if(ROCK_WALL) {
-    cr = max(cr, ROCK_FILM_LIGHT_ROUGH);
+    let spread = coat_lobe(max(cr, ROCK_FILM_LIGHT_ROUGH), ndotv, ndotl, ndoth, omh5);
+    lobe = mix(spread, lobe, rock_film_glint);
 }
+    return spec * (1.0 - coat.x * coat_f) + vec3<f32>(lobe * (coat.x * coat.z));
+}
+
+// The coat's own highlight at roughness `cr`.
+fn coat_lobe(cr: f32, ndotv: f32, ndotl: f32, ndoth: f32, omh5: f32) -> f32 {
     let ca = cr * cr;
     let ca2 = max(ca * ca, 1e-4);
     let cdenom = ndoth * ndoth * (ca2 - 1.0) + 1.0;
@@ -81,7 +108,6 @@ fn coat_spec(spec: vec3<f32>, ndotv: f32, ndotl: f32, ndoth: f32, omh5: f32) -> 
     let comk = 1.0 - ck;
     let cvis = 0.25 / max((ndotv * comk + ck) * (ndotl * comk + ck), 1e-4);
     let cfres = COAT_F0 + (1.0 - COAT_F0) * omh5;
-    let lobe = min(vec3<f32>((cd * cvis * ndotl) * cfres), vec3<f32>(PBR_SPEC_CAP));
-    return spec * (1.0 - coat.x * coat_f) + lobe * (coat.x * coat.z);
+    return min((cd * cvis * ndotl) * cfres, PBR_SPEC_CAP);
 }
 }

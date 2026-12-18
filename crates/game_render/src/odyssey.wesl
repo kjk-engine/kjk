@@ -76,7 +76,9 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
     fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
-@if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{COAT_SSR, coat};
+@if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{
+    COAT_SSR, ROCK_FILM_LAMP_GLINT, coat, rock_film_glint, rock_film_glint_at, rock_film_sky_glint
+};
 @if(HAS_HEIGHT_MAP) import kjk::odyssey_parallax::{
     parallax_can_shadow, parallax_hit, parallax_lamp_share, parallax_occlusion, parallax_shadow,
     parallax_uv, parallax_wall, parallax_wall_colour, parallax_wall_level
@@ -592,6 +594,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         wall_own = WallLayer(texel.rgb, clamp(own_rm.r, 0.05, 1.0), clamp(own_rm.b, 0.1, 1.0), 0.5, own_normal - face);
 }
         ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
+@if(HAS_PAINT_COAT || WET_SURFACE) {
+        rock_film_sky_glint = rock_film_glint_at(length(view.world_position - in.world_position.xyz));
+        rock_film_glint = ROCK_FILM_LAMP_GLINT * rock_film_sky_glint;
+}
 } @else {
         ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias, face, eye);
 }
@@ -1919,13 +1925,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let aimed = clamp((dir_str - 2.0 / 3.0) * 3.0, 0.0, 1.0);
                 dir_share = mix(dir_share, aimed * 0.35, weather.light.x);
 }
-                var dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_share * unshadowed * fitted_kept);
-@if(ROCK_WALL) {
-                // The baked light is the sky the rock mirrors, so a crack
-                // or a bump that hides the sky hides its highlight too.
-                dir_baked = dir_baked * surface_open.z;
+                let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_share * unshadowed * fitted_kept);
+@if(ROCK_WALL && (HAS_PAINT_COAT || WET_SURFACE)) {
+                rock_film_glint = rock_film_sky_glint;
 }
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
+@if(ROCK_WALL && (HAS_PAINT_COAT || WET_SURFACE)) {
+                rock_film_glint = ROCK_FILM_LAMP_GLINT * rock_film_sky_glint;
+}
             }
         }
         if enhanced {
