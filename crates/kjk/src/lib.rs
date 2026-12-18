@@ -59,6 +59,7 @@ mod talk_run;
 mod texture_export;
 mod floor_bake_cli;
 mod hanging_bake_cli;
+mod impostor_bake_cli;
 mod bark_bake_cli;
 mod wall_bake_cli;
 mod wall_room_cli;
@@ -670,6 +671,23 @@ enum Command {
         #[arg(long, default_value = "tsl")]
         game: String,
         /// The mod folder to write `flora/` into
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Bake impostor kinds (`impostors/<kind>.toml`) into the pictures the
+    /// tree background draws (`impostors/<kind>.color.png`, `.normal.png`
+    /// and `.bake.toml`), next to each kind file or in `--out`. Give the
+    /// mods with `--profile`. Opens no window.
+    BakeImpostors {
+        /// Module, e.g. 402dxn
+        module: String,
+        /// The one kind to bake
+        #[arg(long)]
+        kind: Option<String>,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// The mod folder to write `impostors/` into
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
@@ -2116,6 +2134,24 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             hanging_bake_cli::run(
                 &discover(),
                 (&game, &module),
+                profile.as_deref(),
+                out.as_deref(),
+            )
+        }
+        Some(Command::BakeImpostors {
+            module,
+            kind,
+            game,
+            out,
+        }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            impostor_bake_cli::run(
+                &discover(),
+                (&game, &module),
+                kind.as_deref(),
                 profile.as_deref(),
                 out.as_deref(),
             )
