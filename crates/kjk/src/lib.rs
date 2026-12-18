@@ -49,7 +49,7 @@ mod resources;
 pub mod rig_measure;
 mod rock_seams_cli;
 mod room_export;
-mod room_part;
+pub mod room_part;
 mod rules_page;
 mod run_folder;
 #[cfg(feature = "editor_tools")]

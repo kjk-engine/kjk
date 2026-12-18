@@ -2,7 +2,10 @@
 //! with no parts draws as its own file says, the parts replace, hide and add
 //! meshes after the room's own file in the order of their names, the later
 //! of two files that replace one mesh wins, a part that does not fit is left
-//! out, and the meshes the bark takes are counted against their own cap.
+//! out, the meshes the bark takes are counted against their own cap, and no
+//! part applies where no bake lights the area, as under Classic lighting.
+//! `kjk room-part` hides a node's meshes and adds a file's meshes in their
+//! place, each with its own rectangle of the part's new lightmap.
 //!
 //! Proposed 2026-12-18, awaiting approval. Built only with `--features
 //! rig`, as it reads the game's library.
@@ -13,7 +16,7 @@ use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
 use kjk_game::area_data::AreaData;
 use kjk_game::level_data::LevelData;
 use kjk_game::model_glb::{GlbMesh, write_glb};
-use kjk_game::replacement::{BARK_TRIANGLES_PER_TREE, draw_meshes, new_lightmaps};
+use kjk_game::replacement::{BARK_TRIANGLES_PER_TREE, draw_meshes, new_lightmaps, unbaked_meshes};
 use record::ModSource;
 use serde_json::{Value, json};
 
@@ -255,4 +258,86 @@ fn bark_meshes_have_their_own_cap() {
     let big = strip("trunk", "dxn_clif3|room_f_tr", json!({"kjk_add": true, "template": 1}), BARK_TRIANGLES_PER_TREE + 1, 0.0);
     over.put("rooms/room_f/trunks.glb", &file(&[hide_tree(), big]));
     assert!(draw_meshes(&over.area_data(), &ir, true).is_none(), "one tree's bark may hold {BARK_TRIANGLES_PER_TREE} triangles");
+}
+
+#[test]
+fn parts_never_apply_without_a_bake() {
+    let ir = room("room_g");
+    let folder = Folder::new("unbaked");
+    folder.put("rooms/room_g.glb", &floor_file());
+    folder.put("rooms/room_g/trunks.glb", &file(&[hide_tree()]));
+    let area_data = folder.area_data();
+    let baked = draw_meshes(&area_data, &ir, true).expect("both files fit");
+    assert!(baked[1].indices.is_empty(), "under a bake, the part hides the tree");
+    let unbaked = unbaked_meshes(&area_data, &ir, true).expect("the room's own file fits");
+    assert_eq!(unbaked[0].positions[0], [5.0, 0.0, 0.0], "the room's own file still applies");
+    assert_eq!(shape(&unbaked[1]), shape(&ir.meshes[1]), "with no bake, the tree stands");
+    let only_part = Folder::new("unbaked-part");
+    only_part.put("rooms/room_g/trunks.glb", &file(&[hide_tree()]));
+    assert!(
+        unbaked_meshes(&only_part.area_data(), &ir, true).is_none(),
+        "a room with only parts is drawn as KOTOR's with no bake"
+    );
+}
+
+/// A file for `kjk room-part --from` that stands in for the tree: a trunk
+/// and its limbs, each laid out over the whole lightmap layout.
+fn stand() -> kjk::room_part::Stand {
+    let laid = |name: &str, x: f32| {
+        let mut mesh = strip(name, "dxn_clif3|", json!({"kjk_trunk": {"seed": 7}}), 2, x);
+        mesh.uv2 = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        mesh
+    };
+    kjk::room_part::Stand {
+        file: "tree.glb".into(),
+        replaces: "bigtree_01".into(),
+        meshes: vec![laid("trunk", 0.0), laid("limbs", 3.0)],
+    }
+}
+
+#[test]
+fn room_part_puts_a_stand_in_place_of_a_node() {
+    let ir = room("room_h");
+    let made = kjk::room_part::part_of_room(&ir, "room_h", "tr", &[], &[stand()], 0.5).expect("the stand fits");
+    assert_eq!(made.hidden, 1);
+    assert_eq!(made.added, 2);
+    assert_eq!(made.meshes.len(), 3);
+    let hide = &made.meshes[0];
+    assert_eq!(hide.extras["kjk_index"], 1, "the tree's mesh is hidden");
+    assert!(hide.indices.is_empty());
+    let (trunk, limbs) = (&made.meshes[1], &made.meshes[2]);
+    for mesh in [trunk, limbs] {
+        assert_eq!(mesh.material, "dxn_clif3|room_h_tr");
+        assert_eq!(mesh.extras["kjk_add"], true);
+        assert_eq!(mesh.extras["template"], 1, "it stands on the tree's node");
+        assert_eq!(mesh.extras["kjk_trunk"]["seed"], 7, "its own extras are kept");
+    }
+    let rect = |mesh: &GlbMesh| {
+        let xs = mesh.uv2.iter().map(|t| t[0]);
+        let ys = mesh.uv2.iter().map(|t| t[1]);
+        [xs.clone().fold(f32::MAX, f32::min), ys.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max), ys.fold(f32::MIN, f32::max)]
+    };
+    let (a, b) = (rect(trunk), rect(limbs));
+    for r in [a, b] {
+        assert!(r[0] >= 0.0 && r[1] >= 0.0 && r[2] <= 1.0 && r[3] <= 1.0, "{r:?} is inside the lightmap");
+    }
+    let apart = a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1];
+    assert!(apart, "the trunk {a:?} and the limbs {b:?} have rectangles of their own");
+    let canopy = kjk::room_part::part_of_room(&ir, "room_h", "canopy", &[], &[stand()], 0.5).unwrap();
+    assert_eq!(canopy.meshes[1].material, "dxn_clif3|room_h_canopy", "another part has another lightmap");
+}
+
+#[test]
+fn room_part_refuses_what_does_not_fit() {
+    let ir = room("room_i");
+    let hidden = kjk::room_part::part_of_room(&ir, "room_i", "tr", &["bigtree_01".into()], &[], 0.5).unwrap();
+    assert_eq!(hidden.meshes.len(), 1, "--hide adds nothing");
+    assert_eq!(hidden.report["lightmap"], Value::Null, "and needs no lightmap");
+    assert!(kjk::room_part::part_of_room(&ir, "room_i", "tr", &["oak_01".into()], &[], 0.5).is_err(), "no node of that name");
+    let twice = kjk::room_part::part_of_room(&ir, "room_i", "tr", &["bigtree_01".into()], &[stand()], 0.5);
+    assert!(twice.is_err(), "a node is hidden only once");
+    let mut broken = stand();
+    broken.meshes[0].indices.push(99);
+    broken.meshes[0].indices.extend([0, 1]);
+    assert!(kjk::room_part::part_of_room(&ir, "room_i", "tr", &[], &[broken], 0.5).is_err(), "bad indices are refused");
 }

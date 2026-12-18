@@ -18,7 +18,10 @@
 //! one room in their own file, such as the floor unwrap (`kjk
 //! unwrap-floors`) and the trees (`kjk room-part`). The parts are read
 //! with the same rules, after the room's own file, in the order of their
-//! names. When two files replace or hide the same mesh, the later one wins,
+//! names. A room's parts apply only where a bake lights the area
+//! (`unbaked_meshes`), so under Classic lighting the room is drawn as KOTOR
+//! did, or as its own file says. When two files replace or hide the same
+//! mesh, the later one wins,
 //! and this is reported. A file that gives a mesh back unchanged, as a
 //! whole room written by `kjk export-room` does, does not count.
 //!
@@ -57,7 +60,21 @@ type Built = (Vec<Option<std::time::SystemTime>>, u64, Option<Arc<Vec<MeshIr>>>)
 /// meshes after them. `None` draws the model's own. A result is kept until
 /// one of its files changes, so the loader thread can build it first.
 pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
-    let parts = if is_room {
+    built(area_data, ir, is_room, true)
+}
+
+/// The meshes room or model `ir` is drawn with where no bake lights the
+/// area, as under Classic lighting: as `draw_meshes`, but with the room's
+/// own file alone. A room's parts never apply there, so Classic lighting
+/// draws a room as KOTOR did, or as its own file says.
+pub fn unbaked_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
+    built(area_data, ir, is_room, false)
+}
+
+/// The meshes of room or model `ir` from its files, with the room's parts
+/// when `with_parts`.
+fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) -> Option<Arc<Vec<MeshIr>>> {
+    let parts = if is_room && with_parts {
         area_data.room_parts(&ir.name)
     } else {
         Vec::new()

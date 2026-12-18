@@ -1647,9 +1647,13 @@ impl<'t> Spawner<'t> {
         // A mod's replacement of the room or the model (`replacement`), drawn
         // only. A room whose replacement gives its meshes new lightmaps is
         // drawn replaced only under a bake, the one thing that can light
-        // them.
+        // them. A room's parts apply only under a bake.
         let replaced = self.area_data.as_deref().and_then(|area_data| {
-            let drawn = kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)?;
+            let drawn = if self.area.baked {
+                kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)
+            } else {
+                kjk_game::replacement::unbaked_meshes(area_data, &placed.ir, is_room)
+            }?;
             (!is_room
                 || self.area.baked
                 || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
