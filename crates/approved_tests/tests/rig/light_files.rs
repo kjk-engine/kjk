@@ -18,6 +18,7 @@ fn lamp(at: Vec3) -> Light {
         aim: Vec3::ZERO,
         cone: 0.0,
         air: 1.0,
+        bright: false,
     }
 }
 

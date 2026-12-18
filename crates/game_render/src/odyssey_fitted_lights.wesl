@@ -284,7 +284,8 @@ fn fitted_lights(
         // `fight_falloff`, from the squares.
         let window = 1.0 - edge * edge;
         let falloff = window * window / (1.0 + edge / (FIGHT_CORE * FIGHT_CORE));
-        let colour = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u));
+        let colour = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u))
+            * f32(1u << (2u * (rest.x >> 30u)));
         let sun_mask = select(1.0, shadow_sunlit, radius >= SUN_RADIUS);
         let given = colour * (falloff * facing * cone * sun_mask);
         sum = sum + given;

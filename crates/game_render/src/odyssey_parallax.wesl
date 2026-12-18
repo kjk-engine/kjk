@@ -431,7 +431,8 @@ fn parallax_lamp_share(position: vec3<f32>, normal: vec3<f32>, room: u32) -> vec
         }
         let window = 1.0 - edge * edge;
         let falloff = window * window / (1.0 + edge / (FIGHT_CORE * FIGHT_CORE));
-        let colour = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u));
+        let colour = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u))
+            * f32(1u << (2u * (rest.x >> 30u)));
         let weight = dot(colour, LUMA) * falloff * facing * cone;
         sum = sum + weight;
         var weakest = 0u;

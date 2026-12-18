@@ -67,6 +67,7 @@ impl Fittings {
                     aim: three(table.get("aim")).unwrap_or(Vec3::ZERO),
                     cone: number(table.get("cone")).unwrap_or(0.0),
                     air: number(table.get("air")).unwrap_or(1.0),
+                    bright: false,
                 })
             })();
             (placed.entry(area.to_ascii_lowercase()).or_default()).extend(light);
@@ -100,6 +101,10 @@ pub struct Light {
     /// How much it lights the air (the volumetrics): 1 for a lamp, less for
     /// a light that a remaster light file places with no lamp to show it.
     pub air: f32,
+    /// Whether its colour may pass `COLOUR_MOST` (`colour_range`): true for
+    /// a light that a remaster light file places, false for the games' own
+    /// fittings, which are held at `COLOUR_MOST` as they always were.
+    pub bright: bool,
 }
 
 /// What a kind of fitting does (an entry of `data/lights/<game>.toml`).
@@ -533,6 +538,7 @@ pub fn placed_for_area(
             aim: Vec3::from_array(light.aim),
             cone: light.cone,
             air: 1.0,
+            bright: false,
         }));
     }
     out
@@ -574,6 +580,7 @@ fn placed_in(text: &str, area: &str) -> Vec<(Light, Option<String>)> {
                 aim: three(table.get("aim")).unwrap_or(Vec3::ZERO),
                 cone: number(table.get("cone")).unwrap_or(0.0),
                 air: number(table.get("air")).unwrap_or(1.0),
+                bright: true,
             };
             let instead =
                 (table.get("instead_of").and_then(toml_edit::Item::as_str)).map(str::to_string);
@@ -773,6 +780,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
                 aim,
                 cone: if aim == Vec3::ZERO { 0.0 } else { kind.cone },
                 air: 1.0,
+                bright: false,
             }
         }));
         return;
@@ -795,6 +803,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
             aim: Vec3::ZERO,
             cone: 0.0,
             air: 1.0,
+            bright: false,
         }));
         return;
     }
@@ -829,6 +838,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
             aim: if faces { facing } else { Vec3::ZERO },
             cone: if faces { kind.cone } else { 0.0 },
             air: 1.0,
+            bright: false,
         });
     }
 }
@@ -1663,6 +1673,7 @@ fn fill(loaded: &LoadedScene, lit_rooms: &BTreeSet<usize>) -> Vec<Light> {
             aim: Vec3::ZERO,
             cone: 0.0,
             air: 1.0,
+            bright: false,
         }));
     }
     bevy::log::info!(
@@ -2373,6 +2384,22 @@ const CELLS_AT: usize = SCALES_AT + kjk_game::lights::VIS_ROOMS;
 const ENTRY_WORDS: usize = 8;
 /// The strongest colour a list can hold. A channel has 10 bits.
 const COLOUR_MOST: f32 = 4.0;
+
+/// The range a light of colour `brightest` (its brightest channel) is packed
+/// in: its colour runs up to `COLOUR_MOST` times 4 to this power, from 0 to
+/// 2 (up to 4, 16 or 64). A brighter light is held at 64: a placed light of
+/// 70 lit the frame's half floats past their most a few metres from it, and
+/// the bloom spread that over the whole picture, which showed black. The shaders read it from the colour word's
+/// two top bits. Before it, every light was held at `COLOUR_MOST`, so a
+/// placed light of a remaster's light file brighter than 4 lit no more than
+/// one of 4. 402dxn's light on the fern bank's bamboo was 6.15 in round 5
+/// and 70 in round 7 of the ground plan's step 1, and neither lit more than
+/// 4 would (2026-12-18).
+fn colour_range(brightest: f32) -> u32 {
+    (0..2)
+        .find(|range| brightest <= COLOUR_MOST * (1u32 << (2 * range)) as f32)
+        .unwrap_or(2)
+}
 /// The smallest cell (metres) and the most cells along one side.
 const CELL: f32 = 1.0;
 const CELLS_ACROSS: usize = 256;
@@ -2396,6 +2423,8 @@ pub struct GridLight {
     pub room: Option<usize>,
     /// How much it lights the air (`Light::air`).
     pub air: f32,
+    /// Whether its colour may pass `COLOUR_MOST` (`Light::bright`).
+    pub bright: bool,
 }
 
 /// The grid with no light in it.
@@ -2449,6 +2478,7 @@ pub(crate) fn prebuild_from_lights(
             aim: (to_bevy * light.aim).normalize_or_zero().extend(light.cone),
             room: fight.room_of(&loaded.rooms, light.at),
             air: light.air,
+            bright: light.bright,
         })
         .collect();
     let rooms = loaded.rooms.len().min(kjk_game::lights::VIS_ROOMS);
@@ -2645,9 +2675,12 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
     scales
 }
 
-const GRID_CACHE_FORMAT: &str = "fitted-lights-v5";
+/// v7: a light's colour word holds its range in the top two bits
+/// (`colour_range`), so a grid of v5 would show its bright lights at 4, and
+/// each placed light keeps `GridLight::bright`.
+const GRID_CACHE_FORMAT: &str = "fitted-lights-v7";
 /// The bytes of one placed light in the grid's cache.
-const PLACED_BYTES: usize = 68;
+const PLACED_BYTES: usize = 72;
 
 fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
     let used = prebuilt
@@ -2671,6 +2704,7 @@ fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
         push_vec4(&mut out, light.aim);
         out.extend_from_slice(&light.room.map_or(u32::MAX, |r| r as u32).to_le_bytes());
         out.extend_from_slice(&light.air.to_le_bytes());
+        out.extend_from_slice(&u32::from(light.bright).to_le_bytes());
     }
     out.extend_from_slice(&prebuilt.grid[..used]);
     out
@@ -2722,6 +2756,7 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
             aim,
             room,
             air: read_f32(c, 64)?,
+            bright: c[68] != 0,
         });
     }
     let mut grid = bytes[body_end..].to_vec();
@@ -3094,7 +3129,8 @@ fn apart(from: Vec2, to: Vec2, low: Vec2, high: Vec2) -> f32 {
 /// - the cells' lists. A light in a list is two `vec4` side by side. The
 ///   first is its place and how far around it anything is lit. A surface
 ///   outside that reads no more of the light. The second is the rest,
-///   packed: its colour (10 bits a channel, up to `COLOUR_MOST`), its
+///   packed: its colour (10 bits a channel, up to `COLOUR_MOST` times its
+///   range, `colour_range`, in the top two bits), its
 ///   radius, the way a strip runs with its cone, and the way it shines
 ///   with its room.
 ///
@@ -3149,10 +3185,20 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
                 .extend(light.position_radius.w + light.way.w)
                 .to_array()
                 .map(f32::to_bits);
-            let channel = |v: f32| ((v / COLOUR_MOST).clamp(0.0, 1.0) * 1023.0).round() as u32;
+            // A remaster's placed light brighter than `COLOUR_MOST` takes a
+            // wider range, written in the two top bits (`colour_range`).
+            // Every other light is packed as before, bit for bit.
+            let range = if light.bright {
+                colour_range(light.colour.max_element())
+            } else {
+                0
+            };
+            let most = COLOUR_MOST * (1u32 << (2 * range)) as f32;
+            let channel = |v: f32| ((v / most).clamp(0.0, 1.0) * 1023.0).round() as u32;
             let colour = channel(light.colour.x)
                 | (channel(light.colour.y) << 10)
-                | (channel(light.colour.z) << 20);
+                | (channel(light.colour.z) << 20)
+                | (range << 30);
             let cone = (light.aim.w.clamp(0.0, 1.0) * 127.0).round() as u32;
             let room = light
                 .room
