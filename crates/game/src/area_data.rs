@@ -227,7 +227,21 @@ impl AreaData {
     pub fn flora(&self, density: f32) -> Option<crate::flora::Flora> {
         let (root, file) = self.flora.file.as_ref()?;
         match crate::flora::Flora::read(root, file, density) {
-            Ok(flora) => {
+            Ok(mut flora) => {
+                if flora.reads_green {
+                    flora.green = self
+                        .ground
+                        .file
+                        .as_ref()
+                        .and_then(|g| crate::ground::Ground::read(g).ok())
+                        .and_then(|g| g.green);
+                    if flora.green.is_none() {
+                        bevy::log::warn!(
+                            "flora: {} reads `green`, but the area has no ground file that defines it, so it reads 0",
+                            flora.file.display()
+                        );
+                    }
+                }
                 bevy::log::info!(
                     "flora: {} from {} ({} kinds, {} layers)",
                     self.area,

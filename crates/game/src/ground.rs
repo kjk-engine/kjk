@@ -81,6 +81,20 @@
 //! has one measure of its own, `plants`: the distance in metres to the
 //! nearest plant of the flora above its first layer, up to `PLANTS_FAR_M`.
 //!
+//! A file may also define the green edge, the band where moss and low
+//! plants grow over the bare mud, as one measure from 0 on the bare mud to
+//! 1 where the ground is fully green (`Green`):
+//!
+//! ```toml
+//! green = "smooth(0.7, 1.6, track + 0.5 * drift(1.5, 7))"
+//! ```
+//!
+//! The vars and the layers read it as `green`, and so does the area's flora
+//! file (`flora::Flora::green`), so the surfaces and the plants follow the
+//! same line. It reads only the measures and the noises, not `light`,
+//! `plants` or the vars, because the flora chooses its plants before the
+//! ground knows where they stand, and ranks its light another way.
+//!
 //! The ground canvas (`GroundCanvasFrame`) holds the floor's relief seen from
 //! above around the camera, in levels whose texel doubles from one to the
 //! next, drawn on the graphics card as the camera moves
@@ -175,6 +189,7 @@ struct FileToml {
     cell_m: f32,
     #[serde(default)]
     vars: Vec<String>,
+    green: Option<String>,
     #[serde(default)]
     layers: Vec<LayerToml>,
     #[serde(default = "default_blend_depth")]
@@ -328,6 +343,9 @@ pub struct Ground {
     /// The values the file defines, in order, each into its slot.
     vars: Vec<(usize, Expr)>,
     slots: usize,
+    /// The green edge measure and its slot, before the vars.
+    pub green: Option<Green>,
+    green_slot: usize,
     pub layers: Vec<Layer>,
     /// How much a surface's height counts against its weight where
     /// surfaces meet.
@@ -368,6 +386,19 @@ pub struct Ground {
     pub shape: Option<crate::floor_shape::FloorShape>,
 }
 
+/// The green edge measure of a ground file (`green`): from 0 on the bare
+/// mud to 1 where the ground is fully green, from the measures alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Green(Expr);
+
+impl Green {
+    /// Its value at `at` (game space), from the measures in the order
+    /// `MEASURES` names them.
+    pub fn at(&self, measures: &[f32; MEASURES.len()], at: Vec2) -> f32 {
+        self.0.eval(measures, at).clamp(0.0, 1.0)
+    }
+}
+
 /// The ground file of area `area` under the mod folder `root`.
 pub(crate) fn file_of(root: &Path, area: &str) -> Option<PathBuf> {
     Some(
@@ -397,6 +428,23 @@ impl Ground {
         }
         let mut names = Names::new();
         let _ = names.define("plants");
+        let green = parsed
+            .green
+            .as_deref()
+            .map(|text| {
+                let expr =
+                    Expr::parse(text, &Names::new()).map_err(|why| format!("`green`: {why}"))?;
+                let light = MEASURES.iter().position(|m| *m == "light");
+                if expr.reads(&|s| Some(s) == light) {
+                    return Err(
+                        "`green` cannot read `light`, which the flora ranks another way"
+                            .to_string(),
+                    );
+                }
+                Ok(Green(expr))
+            })
+            .transpose()?;
+        let green_slot = names.define("green");
         let mut vars = Vec::new();
         for var in &parsed.vars {
             let (name, expr) = var
@@ -441,6 +489,8 @@ impl Ground {
             cell_m: parsed.cell_m,
             vars,
             slots: names.len(),
+            green,
+            green_slot,
             layers,
             blend_depth: parsed.blend_depth,
             blend_soft: parsed.blend_soft.max(0.001),
@@ -603,6 +653,10 @@ impl Ground {
     pub fn weights(&self, measures: [f32; MEASURES.len() + 1], at: Vec2) -> [f32; MAX_LAYERS] {
         let mut slots = vec![0.0; self.slots];
         slots[..measures.len()].copy_from_slice(&measures);
+        if let Some(green) = &self.green {
+            let own: [f32; MEASURES.len()] = std::array::from_fn(|i| measures[i]);
+            slots[self.green_slot] = green.at(&own, at);
+        }
         for (slot, expr) in &self.vars {
             slots[*slot] = expr.eval(&slots, at);
         }
@@ -726,8 +780,7 @@ pub fn shape_grid(
         .collect();
     let on_walk = raster(&walked, min, cell, width, height);
     let map = FieldMap::new(faces, surfaces, gates);
-    let centre =
-        |i: usize| min + (Vec2::new((i % width) as f32, (i / width) as f32) + 0.5) * cell;
+    let centre = |i: usize| min + (Vec2::new((i % width) as f32, (i / width) as f32) + 0.5) * cell;
     let points: Vec<Vec2> = (0..covered.len())
         .filter(|&i| covered[i].is_some())
         .map(centre)
@@ -885,6 +938,7 @@ impl GroundMask {
                 f.walk,
                 f.gate,
                 f.track,
+                f.across,
                 near_plants[i],
             ];
             Some((ground.weights(measures, at), measures))
@@ -1328,12 +1382,7 @@ impl GroundCanvasFrame {
     /// The params the floor reads for levels with corners `corners`.
     pub fn params(&self, corners: &[IVec2]) -> CanvasParams {
         let mut params = CanvasParams {
-            info: Vec4::new(
-                corners.len() as f32,
-                self.side as f32,
-                CANVAS_MARGIN_M,
-                0.0,
-            ),
+            info: Vec4::new(corners.len() as f32, self.side as f32, CANVAS_MARGIN_M, 0.0),
             ..CanvasParams::default()
         };
         for (level, corner) in corners.iter().enumerate() {
@@ -1394,9 +1443,8 @@ fn canvas_image(side: u32, levels: u32) -> Image {
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
-    image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
-        | TextureUsages::STORAGE_BINDING
-        | TextureUsages::COPY_DST;
+    image.texture_descriptor.usage =
+        TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING | TextureUsages::COPY_DST;
     image.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2Array),
         ..default()

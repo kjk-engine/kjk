@@ -510,17 +510,21 @@ fn choose_plants(
             return crate::flora::NONE;
         };
         let tuft = &blades.tufts[i];
+        let measures = [
+            f.water,
+            f.obstacle,
+            f.path,
+            f.up,
+            tuft_ranks[patch][i],
+            f.walk,
+            f.gate,
+            f.track,
+            f.across,
+        ];
+        let at = Vec2::new(tuft.position[0], tuft.position[1]);
         let kind = layer.choose(&crate::flora::Place {
-            measures: [
-                f.water,
-                f.obstacle,
-                f.path,
-                f.up,
-                tuft_ranks[patch][i],
-                f.walk,
-                f.gate,
-                f.track,
-            ],
+            green: flora.green.as_ref().map_or(0.0, |g| g.at(&measures, at)),
+            measures,
             at: tuft.position,
             covered,
             barred: f.submerged || (beside(layer_index) && f.over_walk),
