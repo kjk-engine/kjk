@@ -771,8 +771,7 @@ pub fn shape_grid(
     let height = ((hi.y - lo.y + 2.0 * margin) / cell).ceil() as usize;
     let covered = raster(faces, min, cell, width, height);
     let map = FieldMap::new(faces, surfaces, gates);
-    let centre =
-        |i: usize| min + (Vec2::new((i % width) as f32, (i / width) as f32) + 0.5) * cell;
+    let centre = |i: usize| min + (Vec2::new((i % width) as f32, (i / width) as f32) + 0.5) * cell;
     let points: Vec<Vec2> = (0..covered.len())
         .filter(|&i| covered[i].is_some())
         .map(centre)
@@ -785,8 +784,14 @@ pub fn shape_grid(
         Some((z, f.track, f.obstacle))
     });
     let z = cells.iter().map(|c| c.map_or(f32::NAN, |c| c.0)).collect();
-    let track = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.1)).collect();
-    let obstacle = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.2)).collect();
+    let track = cells
+        .iter()
+        .map(|c| c.map_or(f32::INFINITY, |c| c.1))
+        .collect();
+    let obstacle = cells
+        .iter()
+        .map(|c| c.map_or(f32::INFINITY, |c| c.2))
+        .collect();
     Some(crate::floor_shape::ShapeGrid {
         min,
         cell,
@@ -924,6 +929,7 @@ impl GroundMask {
                 f.walk,
                 f.gate,
                 f.track,
+                f.across,
                 near_plants[i],
             ];
             Some((ground.weights(measures, at), measures))
