@@ -569,6 +569,75 @@ impl SmallTex {
     }
 }
 
+/// A lightmap at a small mip (`<= 256 px`) in linear light, for the light at
+/// the corners of a room's triangles (`RayTriLocal::corner_light`).
+struct LightTex {
+    width: usize,
+    height: usize,
+    rgb: Vec<[f32; 3]>,
+}
+
+impl LightTex {
+    /// `.klm` lightmaps hold linear light. KOTOR's own hold sRGB levels,
+    /// which the room's colour is multiplied by as stored values.
+    fn from_ir(texture: &TextureIr) -> Option<Self> {
+        let size = |level: usize| {
+            (
+                (texture.width as usize >> level).max(1),
+                (texture.height as usize >> level).max(1),
+            )
+        };
+        let level = (0..texture.mips.len())
+            .find(|&level| size(level).0.max(size(level).1) <= 256)
+            .or(texture.mips.len().checked_sub(1))?;
+        let (width, height) = size(level);
+        let data = &texture.mips[level];
+        let rgb: Vec<[f32; 3]> = match texture.encoding {
+            Encoding::Rgba16Float => {
+                asset_odyssey::lightmap::decode_rgba16f_f32(data, width, height)?
+                    .into_iter()
+                    .map(|[r, g, b, _]| [r.max(0.0), g.max(0.0), b.max(0.0)])
+                    .collect()
+            }
+            encoding => {
+                let rgba = match encoding {
+                    Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
+                    Encoding::Bc1 | Encoding::Bc1Holes => {
+                        fmt_odyssey::dxt::decode(data, width, height, false)?
+                    }
+                    Encoding::Bc3 => fmt_odyssey::dxt::decode(data, width, height, true)?,
+                    Encoding::Rgba16Float => return None,
+                };
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|[r, g, b, _]| {
+                        [r, g, b].map(|c| (f32::from(*c) / 255.0).powf(2.2))
+                    })
+                    .collect()
+            }
+        };
+        (rgb.len() >= width * height).then_some(Self { width, height, rgb })
+    }
+
+    /// The light at `uv`, filtered between the four nearest texels.
+    fn sample(&self, uv: [f32; 2]) -> [f32; 3] {
+        let x = uv[0].rem_euclid(1.0) * self.width as f32 - 0.5;
+        let y = uv[1].rem_euclid(1.0) * self.height as f32 - 0.5;
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let at = |dx: f32, dy: f32| {
+            let px = ((x0 + dx).max(0.0) as usize).min(self.width - 1);
+            let py = ((y0 + dy).max(0.0) as usize).min(self.height - 1);
+            self.rgb[py * self.width + px]
+        };
+        let (a, b, c, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0));
+        std::array::from_fn(|k| {
+            (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy
+        })
+    }
+}
+
 /// Fewest triangles `build_ray_tris` gives one thread, so a small mesh
 /// stays on the calling thread.
 const RAY_TRIS_SLICE: usize = 4096;
@@ -614,6 +683,7 @@ fn build_ray_tris(
     indices: &[u32],
     xform: Mat4,
     tex: Option<&SmallTex>,
+    light: Option<(&LightTex, &[[f32; 2]])>,
     self_illum: [f32; 3],
     diffuse: [f32; 3],
     lamp_texels: bool,
@@ -624,7 +694,7 @@ fn build_ray_tris(
             uv1,
             triangles,
             xform,
-            tex,
+            (tex, light),
             (self_illum, diffuse),
             lamp_texels,
         )
@@ -637,7 +707,7 @@ fn ray_tris_of(
     uv1: &[[f32; 2]],
     triangles: &[[u32; 3]],
     xform: Mat4,
-    tex: Option<&SmallTex>,
+    (tex, light): (Option<&SmallTex>, Option<(&LightTex, &[[f32; 2]])>),
     (self_illum, diffuse): ([f32; 3], [f32; 3]),
     lamp_texels: bool,
 ) -> Vec<crate::ray_structures::RayTriLocal> {
@@ -658,6 +728,7 @@ fn ray_tris_of(
                 albedo_flags: crate::ray_structures::pack_albedo_flags([0.42; 3], false),
                 emissive_rgb9e5: 0,
                 local_normal: [0.0, 0.0, 1.0],
+                corner_light: [0; 3],
             });
             continue;
         };
@@ -726,6 +797,21 @@ fn ray_tris_of(
             [0.0; 3]
         };
         let is_emissive = emissive[0].max(emissive[1]).max(emissive[2]) > 0.01;
+        // Each corner's light, read a fifth of the way in toward the
+        // triangle's middle, so a corner on a chart's edge does not read the
+        // texels beyond it. A light of exactly zero would read as no
+        // lightmap, so the darkest corner keeps a trace of light.
+        let corner_light = light.map_or([0; 3], |(lightmap, uv2)| {
+            let corners = [a, b, c].map(|i| uv2.get(i as usize).copied().unwrap_or([0.5, 0.5]));
+            let middle = [
+                (corners[0][0] + corners[1][0] + corners[2][0]) / 3.0,
+                (corners[0][1] + corners[1][1] + corners[2][1]) / 3.0,
+            ];
+            corners.map(|uv| {
+                let at = [0.8 * uv[0] + 0.2 * middle[0], 0.8 * uv[1] + 0.2 * middle[1]];
+                crate::ray_structures::pack_rgb9e5(lightmap.sample(at).map(|c| c.max(1e-4)))
+            })
+        });
         out.push(crate::ray_structures::RayTriLocal {
             albedo_flags: crate::ray_structures::pack_albedo_flags(albedo, is_emissive),
             emissive_rgb9e5: if is_emissive {
@@ -734,6 +820,7 @@ fn ray_tris_of(
                 0
             },
             local_normal: n.to_array(),
+            corner_light,
         });
     }
     out
@@ -964,6 +1051,9 @@ pub(crate) struct Spawner<'t> {
     cutouts: Cutouts<'t>,
     /// Decoded `<= 64 px` diffuse mips cached per spawn for building `RayTriSurface`.
     small_tex: BTreeMap<&'t str, Option<SmallTex>>,
+    /// Decoded `<= 256 px` lightmap mips cached per spawn for the light at the
+    /// corners of `RayTriSurface`'s triangles.
+    light_tex: BTreeMap<&'t str, Option<LightTex>>,
     /// The stored lightmaps that baked ones replace in `irs`
     /// (`LoadedScene::stored_lightmaps`). Empty but for an area's scene.
     stored: &'t BTreeMap<String, TextureIr>,
@@ -1242,6 +1332,7 @@ impl<'t> Spawner<'t> {
             in_scene_textures: false,
             cutouts: Cutouts::default(),
             small_tex: BTreeMap::new(),
+            light_tex: BTreeMap::new(),
             stored: &NO_STORED,
             frames,
             area,
@@ -2410,12 +2501,19 @@ impl<'t> Spawner<'t> {
                         .as_ref()
                 });
                 let xform = merge.rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+                let corner_lightmap = lightmap.and_then(|name| {
+                    self.light_tex
+                        .entry(name)
+                        .or_insert_with(|| self.irs.get(name).and_then(LightTex::from_ir))
+                        .as_ref()
+                });
                 Some(build_ray_tris(
                     &part.positions,
                     &part.uv1,
                     &part.indices,
                     xform,
                     small,
+                    corner_lightmap.map(|lightmap| (lightmap, part.uv2.as_slice())),
                     lighting.self_illum,
                     part.diffuse,
                     switched > 0.0,
@@ -2620,12 +2718,19 @@ impl<'t> Spawner<'t> {
                             .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
                             .as_ref()
                     });
+                    let corner_lightmap = lightmap.and_then(|name| {
+                        self.light_tex
+                            .entry(name)
+                            .or_insert_with(|| self.irs.get(name).and_then(LightTex::from_ir))
+                            .as_ref()
+                    });
                     let tris = build_ray_tris(
                         &part.positions,
                         &part.uv1,
                         &part.indices,
                         Mat4::IDENTITY,
                         small,
+                        corner_lightmap.map(|lightmap| (lightmap, part.uv2.as_slice())),
                         lighting.self_illum,
                         part.diffuse,
                         switched > 0.0,
