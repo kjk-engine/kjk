@@ -94,6 +94,13 @@ pub struct Surroundings {
     /// sky of the pictures out of its steep reflections, from 0 (not at
     /// all) to 1 (`env/<module>.toml`'s `occlusion`).
     pub occlusion: f32,
+    /// How much the area's reflections are those of water, from 0 (as
+    /// before) to 1 (`env/<module>.toml`'s `water_fresnel`). At 1, a
+    /// surface reflects 2% of what it mirrors when seen from straight above
+    /// and more toward grazing angles, as water does. Its reflection
+    /// strength then says how much of it the water covers, no longer how
+    /// much it shines like metal.
+    pub water_fresnel: f32,
 }
 
 /// The pictures of an area's surroundings shot at several places, each read
@@ -124,6 +131,8 @@ pub struct AreaSurroundings {
     pub lit_hits: f32,
     /// `Surroundings::occlusion`.
     pub occlusion: f32,
+    /// `Surroundings::water_fresnel`.
+    pub water_fresnel: f32,
 }
 
 pub struct SurroundingsPlugin;
@@ -173,6 +182,7 @@ fn show_on_scene(
                 .map_or(Vec::new(), |probes| probes.spheres.clone()),
             lit_hits: surroundings.lit_hits,
             occlusion: surroundings.occlusion,
+            water_fresnel: surroundings.water_fresnel,
         },
         None => AreaSurroundings::default(),
     };
@@ -222,6 +232,7 @@ pub fn read_area(
             probes,
             lit_hits: keys.lit_hits,
             occlusion: keys.occlusion,
+            water_fresnel: keys.water_fresnel,
             ..one
         }),
         (None, probes) => Some(Surroundings {
@@ -231,6 +242,7 @@ pub fn read_area(
             probes,
             lit_hits: keys.lit_hits,
             occlusion: keys.occlusion,
+            water_fresnel: keys.water_fresnel,
         }),
     }
 }
@@ -285,6 +297,10 @@ struct ProbeFile {
     /// at all.
     #[serde(default)]
     occlusion: f32,
+    /// How much the reflections are water's (`Surroundings::water_fresnel`).
+    /// Left out, not at all.
+    #[serde(default)]
+    water_fresnel: f32,
     /// How many times brighter than the mean of the texels around it a
     /// texel of a probe may be. A brighter one is brought down to that, so
     /// a small highlight that the camera made where it stood does not
@@ -301,6 +317,7 @@ struct ProbeFile {
 struct FileKeys {
     lit_hits: f32,
     occlusion: f32,
+    water_fresnel: f32,
 }
 
 /// The probes of the probe file `file`, with their pictures from the same
@@ -358,6 +375,7 @@ fn read_probes(
     let keys = FileKeys {
         lit_hits: parsed.lit_hits.max(0.0),
         occlusion: parsed.occlusion.clamp(0.0, 1.0),
+        water_fresnel: parsed.water_fresnel.clamp(0.0, 1.0),
     };
     if keys.lit_hits > 0.0 {
         info!(
@@ -573,6 +591,7 @@ fn decode(
         probes: None,
         lit_hits: 0.0,
         occlusion: 0.0,
+        water_fresnel: 0.0,
     })
 }
 

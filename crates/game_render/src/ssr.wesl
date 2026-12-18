@@ -36,6 +36,19 @@ struct SsrParams {
     // xyz: where the surroundings were shot, w: the radius of the sphere a
     // missed reflection is read on (0 for infinitely far).
     surroundings_sphere: vec4<f32>,
+    // x: how much the area's reflections are water's (`surroundings.rs`'s
+    // `water_fresnel`). yzw: unused.
+    area: vec4<f32>,
+}
+
+// How much a surface reflects seen from straight above. By default a
+// strength near 1 makes it shine like metal. In an area whose reflection
+// file asks for water's (`ssr.area.x`), a surface that is not live water
+// reflects 2% from straight above, as water does, and its strength says how
+// much of it the water covers.
+fn surface_f0(refl_str: f32, is_water_ssr: bool) -> f32 {
+    let own = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
+    return select(mix(own, 0.02, clamp(ssr.area.x, 0.0, 1.0)), own, is_water_ssr);
 }
 
 fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
@@ -494,7 +507,7 @@ fn rt_reflection_fallback(
     let cam_fade = select(1.0, 1.0 - smoothstep(85.0, 145.0, cam_dist), is_water_ssr);
     let rough_fade = 1.0 - smoothstep(0.06, 0.36, roughness);
     let ndotv = max(dot(surf_n, view_dir), 0.0);
-    let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
+    let f0 = surface_f0(refl_str, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let weight = clamp(
         fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65 * select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0)
@@ -952,7 +965,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     let cam_fade = select(1.0, 1.0 - smoothstep(85.0, 145.0, cam_dist), is_water_ssr);
     let rough_fade = 1.0 - smoothstep(0.06, 0.58, roughness);
     let ndotv = max(dot(base_n, view_dir), 0.0);
-    let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
+    let f0 = surface_f0(refl_str, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
     let max_weight = fresnel * refl_str * rough_fade * cam_fade * str_scale;
