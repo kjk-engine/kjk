@@ -58,6 +58,8 @@ struct GroundParams {
     hex: vec4<f32>,
     hex_look: vec4<f32>,
     wander: vec4<f32>,
+    water: vec4<f32>,
+    water_look: vec4<f32>,
     // The stamps (`ground_stamps.wesl`): x 1 when the floor has some, y the
     // metres the canvas's piece height (its G) stands for at 1, z how far
     // over the mud's mean height the pieces rest.

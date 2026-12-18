@@ -42,7 +42,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface
+    GroundPixel, ground_bed, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -110,6 +110,24 @@ import kjk::odyssey_lightmap::{sample_lightmap_bicubic};
 // The normal the surface is shaded with, for the reflections
 // (`detail_normals.rs`). Zero where the surface has none.
 var<private> detail_normal: vec3<f32>;
+}
+
+// The reflections' code in the frame's alpha (`ssr.wesl`) holds, above its
+// roughness and strength bins, how much sky this texel sees: 0 where that
+// is not known, else 1 to 6 for none to all of it. In an area with a rain
+// map it is how open the texel is to the sky straight above it, as the rain
+// falls (`rain_exposure`): a floor in a shaded canyon sees the sky, a floor
+// under a roof does not. Elsewhere it is the share of the sun the bake found
+// reaching the texel (a `.klm` lightmap's alpha). The reflection pass reads
+// it only where the area's reflection file asks for specular occlusion. A
+// dither between two levels, new each frame, spreads the six levels into a
+// smooth fade under TAA.
+fn sky_bin(pixel: vec2<f32>, known: bool, sky_seen: f32) -> u32 {
+    if !known {
+        return 0u;
+    }
+    let dither = fract(dot(pixel, vec2<f32>(0.7548777, 0.5698403)) + f32(globals.frame_count % 64u) * 0.618034);
+    return 1u + u32(clamp(floor(clamp(sky_seen, 0.0, 1.0) * 5.0 + dither), 0.0, 5.0));
 }
 
 @if(WET_SURFACE) {
@@ -889,28 +907,73 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let band = weather.sky.w;
             let deck_band = select(1.0, 1.0 - smoothstep(0.45 * band, band, abs(in.world_position.y - weather.area.w)), band > 0.0);
             puddle_deck = deck_band;
+            // The floor shape bake's basins (`floor_bake`) hold water by
+            // their own shape, under cover too, where runoff gathers.
+            var baked_water = -1.0;
+            var bed = vec3<f32>(0.0);
+@if(GROUND_LAYERS) {
+            if ground_on {
+                baked_water = ground_water_depth(in.world_position.xyz, weather.area.x);
+                bed = ground_bed;
+            }
+}
             if deck_band > 0.001 {
                 let exp_rain = rain_exposure(in.world_position.xyz);
                 cached_rain_exp = exp_rain;
-                if exp_rain > 0.001 {
-                    // The cavity and the bright raised ribs break the
-                    // puddles' edges, so the water does not lie over them.
-                    let surf_luma = dot(base.rgb, LUMA);
-                    let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
-                    let pd = puddle_at(in.world_position.xz, relief, rain_map::puddles_now(rain_map_params, weather.area.x)) * deck_band * exp_rain;
-                    // Rain fills the joints, slots and pits (low cavity)
-                    // first, even between the pools.
-                    let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
-                    puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * exp_rain;
+                let baked = baked_water > -0.95;
+                if exp_rain > 0.001 || baked {
+                    var pd = vec2<f32>(0.0);
+                    if baked_water > -0.5 {
+                        // Under water within 2 mm of its edge, and damp
+                        // within 6 mm above it.
+                        pd = vec2<f32>(smoothstep(0.0, 0.002, baked_water), smoothstep(-0.006, 0.0, baked_water));
+                        puddle_mask = pd.x * deck_band;
+                    } else if baked {
+                        // The wet margin within about 5 cm of the water.
+                        pd = vec2<f32>(0.0, (baked_water + 0.9) / 0.3 * deck_band);
+                    } else {
+                        // The cavity and the bright raised ribs break the
+                        // puddles' edges, so the water does not lie over them.
+                        let surf_luma = dot(base.rgb, LUMA);
+                        let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
+                        pd = puddle_at(in.world_position.xz, relief, rain_map::puddles_now(rain_map_params, weather.area.x)) * deck_band * exp_rain;
+                        // Rain fills the joints, slots and pits (low cavity)
+                        // first, even between the pools.
+                        let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
+                        puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * exp_rain;
+                    }
                     let damp = pd.y;
+                    if baked_water > 0.0 && dot(bed, vec3<f32>(1.0)) > 0.0 {
+                        // Silt in the water blurs the bed's detail toward
+                        // its mean colour: 70% from 1.5 cm deep, none at the
+                        // water's edge.
+                        let silt = 0.7 * smoothstep(0.0, 0.015, baked_water) * puddle_mask;
+                        base = vec4<f32>(mix(base.rgb, bed, silt), base.a);
+                        // And the bed's hollows no longer shade it.
+                        pbr.cavity = mix(pbr.cavity, 1.0, silt);
+                    }
                     // Water darkens what lies under it a little. Its look
                     // comes from what it reflects.
-                    let wet_darken = mix(1.0, 0.66, puddle_mask) * mix(1.0, 0.88, damp * (1.0 - puddle_mask));
+                    let wet_darken = mix(1.0, select(0.66, 0.42, baked_water > 0.0), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
                     base = vec4<f32>(base.rgb * wet_darken, base.a);
-                    // A pool is flat but for 12% of the texture's bumps and
-                    // the rings of the drops landing in it.
-                    var pool_n = normalize(mix(shade_normal, geom_normal, puddle_mask * 0.88));
-                    let ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
+                    if baked_water > 0.0 {
+                        // Muddy water: seen straight down, the mud under it
+                        // shows through an olive-grey cloud that thickens
+                        // with depth, darker than the bare mud beside it
+                        // before any reflection; at a grazing angle the
+                        // reflection wins.
+                        let murk = 1.0 - exp(-baked_water / 0.012);
+                        base = vec4<f32>(mix(base.rgb, base.rgb * vec3<f32>(0.9, 0.9, 0.84), murk * puddle_mask), base.a);
+                    }
+                    // A pool is flat but for 12% of the texture's bumps (4% in
+                    // a baked basin) and the rings of the drops landing in it.
+                    var pool_n = normalize(mix(shade_normal, geom_normal, puddle_mask * select(0.88, 0.96, baked)));
+                    var ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
+                    if baked {
+                        // Drops ring only where rain falls, and only on water
+                        // deeper than about 5 mm, not on wet mud.
+                        ripple_fade *= exp_rain * smoothstep(0.004, 0.006, baked_water);
+                    }
                     if ripple_fade > 0.005 {
                         let drops = rain_map::drops_now(rain_map_params, weather.rain.xy);
                         let rip = rain_ripples::rings_lod(in.world_position.xz, globals.time, drops, cam_d_rain) * ripple_fade;
@@ -922,7 +985,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // (`look_file::AreaLook::dry_floor_roughness`), and a
                     // puddle is smooth (0.045) but never as smooth as water.
                     let dry_rough = max(pbr.roughness * mix(1.0, 0.76, damp), weather.area.y);
-                    pbr.roughness = mix(dry_rough, 0.045, puddle_mask);
+                    // The bake's water runs down a slope and roughens with
+                    // it: 0.045 standing still under 1 in 20, 0.15 from
+                    // about 1 in 4.
+                    var water_rough = 0.045;
+                    if baked_water > 0.0 {
+                        let ny = clamp(geom_normal.y, 0.2, 1.0);
+                        water_rough = mix(0.045, 0.15, smoothstep(0.05, 0.25, sqrt(1.0 - ny * ny) / ny));
+                    }
+                    pbr.roughness = mix(dry_rough, water_rough, puddle_mask);
                     pbr.f0 = mix(pbr.f0, vec3<f32>(0.04), puddle_mask * 0.75);
                     pbr.shiny = select(pbr.shiny, puddle_mask * 0.78, deck_band > 0.1);
                 } else if weather.area.y > 0.0 {
@@ -1803,7 +1874,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
             }
             if !is_room_emissive && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.01 {
-                let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_str * 0.35 * unshadowed * fitted_kept);
+                var dir_share = dir_str * 0.35;
+@if(MATERIAL_WEATHER) {
+                // An even sky over the surface gives a strength of 2/3: only
+                // the light beyond it comes from one way and makes a
+                // highlight. The rest is left to the reflections.
+                let aimed = clamp((dir_str - 2.0 / 3.0) * 3.0, 0.0, 1.0);
+                dir_share = mix(dir_share, aimed * 0.35, weather.light.x);
+}
+                let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_share * unshadowed * fitted_kept);
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
             }
         }
@@ -2660,6 +2739,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
     }
 }
+@if(MATERIAL_WEATHER) {
+    // A room that is the area's sky shows the sky its bake lit the area
+    // with: the texture's brightness against its mean, times the sky's
+    // light the way the camera looks. As the bake has it, that light is
+    // `h + (1 - h) z` over its mean on a level surface, `h + (1 - h) 2/3`,
+    // with z the height of the way over the horizon and h `sky_light.w`.
+    if weather.sky_light.w > 0.0 && linear_output {
+        let toward = safe_normalize(in.world_position.xyz - view.world_position, vec3<f32>(0.0, 1.0, 0.0));
+        let h = weather.sky_light.w;
+        let shine = (h + (1.0 - h) * clamp(toward.y, 0.0, 1.0)) / (h + (1.0 - h) * 2.0 / 3.0);
+        let mean = dot(decode_22(textureSampleLevel(base_texture, base_sampler, uv, 16.0).rgb), LUMA);
+        let pattern = dot(decode_22(base.rgb), LUMA) / max(mean, 1e-3);
+        colour = weather.sky_light.rgb * (shine * pattern);
+    }
+}
     let finished = finish_surface(
         in,
         colour,
@@ -2687,6 +2781,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             alpha = 17.0;
         } else if pbr_on && !is_room_emissive {
             var ssr_refl = 0.0;
+            // How much of the sky above the baked light says this texel sees
+            // (`sky_bin`), for the reflections' specular occlusion.
+            var sky_known = baked_room && is_linear_lm;
+            var sky_seen = lightmap_texel.a;
+@if(MATERIAL_WEATHER) {
+            if rain_map_params.info.z > 0.5 {
+                sky_known = true;
+                sky_seen = rain_exposure(in.world_position.xyz);
+            }
+}
+            let sky = 256.0 * f32(sky_bin(in.position.xy, sky_known, sky_seen));
 @if(WET_SURFACE) {
             var ssr_rough = pbr.roughness;
             // The least roughness bin and the most strength bin a reflection
@@ -2759,7 +2864,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     r_bin += PUDDLE_TAG;
                 }
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, s_max));
-                alpha = 2.0 + f32(r_bin * 16u + s_bin);
+                alpha = 2.0 + f32(r_bin * 16u + s_bin) + sky;
             } else {
                 alpha = 1.0;
             }
@@ -2782,7 +2887,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 let r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), 0.0, 15.0));
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 15.0));
-                alpha = 2.0 + f32(r_bin * 16u + s_bin);
+                alpha = 2.0 + f32(r_bin * 16u + s_bin) + sky;
             } else {
                 alpha = 1.0;
             }

@@ -1974,6 +1974,19 @@ fn work_entry(
     changed
 }
 
+/// A room's meshes that are lit as objects, with the tag their probe
+/// entry gives them.
+type RoomObjects<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static RoomObject,
+        &'static GlobalTransform,
+        Option<&'static MeshTag>,
+    ),
+>;
+
 #[allow(clippy::too_many_arguments)]
 fn light_objects(
     placed: Query<(&SceneModel, &GlobalTransform)>,
@@ -1989,10 +2002,7 @@ fn light_objects(
     mut last_sun: Local<Option<[Vec4; 5]>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<DumpFacts>,
-    (room_objects, mut commands): (
-        Query<(Entity, &RoomObject, &GlobalTransform, Option<&MeshTag>)>,
-        Commands,
-    ),
+    (room_objects, mut commands): (RoomObjects, Commands),
 ) {
     let Some(scene) = scene else { return };
     let loaded = &scene.0;

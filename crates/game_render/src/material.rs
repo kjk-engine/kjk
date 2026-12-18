@@ -1010,6 +1010,9 @@ pub struct GroundBound {
     canvas: Handle<Image>,
     #[storage(72, read_only)]
     canvas_params: Handle<ShaderBuffer>,
+    /// The floor shape bake's water map (`ground::GROUND_WATER`).
+    #[texture(73)]
+    water: Handle<Image>,
     /// The ground's stamps, their index and their pictures
     /// (`ground_stamps::GROUND_STAMPS`).
     #[storage(74, read_only)]
@@ -1102,6 +1105,14 @@ pub struct WeatherParams {
     /// most fog that sky keeps (`look_file::AreaLook::sky_fog`). w: how far
     /// from the floor's height puddles still form, 0 at any height.
     pub sky: Vec4,
+    /// x: how much a baked room's highlight from its directional lightmap
+    /// is kept to the light that comes from one way
+    /// (`look_file::AreaLook::aimed_highlights`). yzw: unused.
+    pub light: Vec4,
+    /// On a room that is the area's sky (`look_file::AreaLook::sky_rooms`):
+    /// xyz the light a level surface under the whole sky takes, w the sky's
+    /// brightness at the horizon over straight up. All 0 elsewhere.
+    pub sky_light: Vec4,
 }
 
 impl WeatherParams {
@@ -1206,7 +1217,7 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
 /// canvas's update pass (`ground_canvas`) binds the first eight, those of
 /// the ground's own pictures, and the stamps' three (74 to 76), in a layout
 /// of its own.
-pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 13] {
+pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 14] {
     let array = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
@@ -1271,6 +1282,16 @@ pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 13] {
                 ty: BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
                 min_binding_size: None,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 73,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
             },
             count: None,
         },
@@ -1500,6 +1521,7 @@ impl OdysseyMaterial {
             cover_data: kjk_game::ground::GROUND_COVER_DATA,
             canvas: kjk_game::ground::GROUND_CANVAS,
             canvas_params: kjk_game::ground::GROUND_CANVAS_PARAMS,
+            water: kjk_game::ground::GROUND_WATER,
             stamps: kjk_game::ground_stamps::GROUND_STAMPS,
             stamp_pictures: kjk_game::ground_stamps::GROUND_STAMP_PICTURES,
             stamp_data: kjk_game::ground_stamps::GROUND_STAMP_DATA,

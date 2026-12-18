@@ -123,6 +123,9 @@ pub const GROUND_MASK: Handle<Image> = uuid_handle!("8b2c4e61-7d3f-4a95-b0c6-2e1
 /// The surfaces' pictures of the loaded area (`Surfaces`).
 pub const GROUND_SURFACES: Handle<Image> = uuid_handle!("ad4e6083-9f5b-4cb7-92e8-4a3b1fac9d76");
 /// The cover's colours and data (`Cover`).
+/// The water the floor shape bake's basins hold when full (`floor_bake`),
+/// one byte of depth a cell seen from above, or a blank cell.
+pub const GROUND_WATER: Handle<Image> = uuid_handle!("5a1c7e93-2b4d-4f86-9e07-8d3b6c1f4a52");
 pub const GROUND_COVER: Handle<Image> = uuid_handle!("cf6a82a5-b17d-4ed9-b40a-6c5d31cebf98");
 pub const GROUND_COVER_DATA: Handle<Image> = uuid_handle!("d07b93b6-c28e-4fea-a51b-7d6e42dfc0a9");
 /// The surfaces' normals, roughness and occlusion (`Surfaces::pbr`).
@@ -214,6 +217,9 @@ struct FileToml {
     far_fade: f32,
     #[serde(default)]
     specular_aa: f32,
+    /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
+    /// when the floor keeps KOTOR's flat faces.
+    shape: Option<crate::floor_shape::FloorShape>,
 }
 
 fn default_variation_m() -> f32 {
@@ -376,6 +382,8 @@ pub struct Ground {
     /// changes faster than a pixel (specular anti-aliasing), from 0 (not at
     /// all, the default) to 1.
     pub specular_aa: f32,
+    /// How `kjk bake-floor` shapes the floor (`floor_shape`), or none.
+    pub shape: Option<crate::floor_shape::FloorShape>,
 }
 
 /// The green edge measure of a ground file (`green`): from 0 on the bare
@@ -500,6 +508,7 @@ impl Ground {
                 .clamp(-0.3, 0.3),
             far_fade: parsed.far_fade.clamp(0.0, 1.0),
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
+            shape: parsed.shape,
         })
     }
 
@@ -730,6 +739,63 @@ fn raster(
         }
     }
     out
+}
+
+/// The walkmesh's measures that shape the floor (`floor_shape`) on a grid
+/// of `cell` metres over its walkable faces (game space, with their
+/// materials): each cell's height, its distance from the track's middle
+/// line and from the nearest obstacle. None when no face is walkable.
+pub fn shape_grid(
+    faces: &[(u32, [[f32; 3]; 3])],
+    surfaces: Option<&collision_odyssey::Surfaces>,
+    gates: &[Gate],
+    cell: f32,
+) -> Option<crate::floor_shape::ShapeGrid> {
+    let mut lo = Vec2::splat(f32::MAX);
+    let mut hi = Vec2::splat(f32::MIN);
+    for (m, t) in faces {
+        if *m == crate::grass_blades::DRAWN_WATER {
+            continue;
+        }
+        for c in t {
+            lo = lo.min(Vec2::new(c[0], c[1]));
+            hi = hi.max(Vec2::new(c[0], c[1]));
+        }
+    }
+    if lo.x > hi.x {
+        return None;
+    }
+    let margin = 2.0 * cell;
+    let min = lo - Vec2::splat(margin);
+    let width = ((hi.x - lo.x + 2.0 * margin) / cell).ceil() as usize;
+    let height = ((hi.y - lo.y + 2.0 * margin) / cell).ceil() as usize;
+    let covered = raster(faces, min, cell, width, height);
+    let map = FieldMap::new(faces, surfaces, gates);
+    let centre =
+        |i: usize| min + (Vec2::new((i % width) as f32, (i / width) as f32) + 0.5) * cell;
+    let points: Vec<Vec2> = (0..covered.len())
+        .filter(|&i| covered[i].is_some())
+        .map(centre)
+        .collect();
+    let track = map.track(&points);
+    let cells = crate::wall_shape::on_all_cores(covered.len(), MASK_CELLS_A_TASK, |i| {
+        let (z, up) = covered[i]?;
+        let at = centre(i);
+        let f = map.fields_at([at.x, at.y, z], up, &track);
+        Some((z, f.track, f.obstacle))
+    });
+    let z = cells.iter().map(|c| c.map_or(f32::NAN, |c| c.0)).collect();
+    let track = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.1)).collect();
+    let obstacle = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.2)).collect();
+    Some(crate::floor_shape::ShapeGrid {
+        min,
+        cell,
+        width,
+        height,
+        z,
+        track,
+        obstacle,
+    })
 }
 
 /// Each cell's distance in metres to the nearest of `points`, up to
@@ -1236,6 +1302,13 @@ pub struct GroundParams {
     /// (`Ground::far_fade`), w how much its glints widen with the pixel's
     /// footprint (`Ground::specular_aa`).
     pub wander: Vec4,
+    /// The floor shape bake's water map (`GROUND_WATER`): x and y the game
+    /// X and Y of its first cell's corner, z and w one over its width and
+    /// height in metres. All 0 without one.
+    pub water: Vec4,
+    /// x the metres of water a texel of 1 stands for, y 1 where a water map
+    /// is bound, z and w its width and height in cells.
+    pub water_look: Vec4,
     /// The stamps (`ground_stamps`): x 1 when the floor has some, y the
     /// metres the canvas's piece height (its G) stands for at 1, the highest
     /// of the cover's pieces and the stamps' pieces, z how far over the mud's
@@ -1435,6 +1508,45 @@ pub(crate) fn empty_surfaces() -> Image {
     .image(&[128; 4])
 }
 
+/// A blank water map.
+fn empty_water() -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(vec![0]);
+    image
+}
+
+/// The floor shape bake's water map as a texture, blended between cells.
+fn water_image(water: &crate::floor_bake::Water) -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: water.place.width,
+            height: water.place.height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(water.depth.clone());
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
+}
+
 /// A placeholder mask: one empty cell.
 pub fn empty_image() -> Image {
     let mut image = Image::new_uninit(
@@ -1531,7 +1643,21 @@ fn update_ground(
             let _ = crate::shader_data::replace_bytes(&mut buffer, bytes);
         }
     }
-    let params = ground.map_or_else(GroundParams::default, |g| g.params(*view));
+    let water = scene.0.floor_shapes.as_ref().and_then(|f| f.water.as_ref());
+    if again {
+        let _ = images.insert(&GROUND_WATER, water.map_or_else(empty_water, water_image));
+    }
+    let mut params = ground.map_or_else(GroundParams::default, |g| g.params(*view));
+    if let Some(w) = water {
+        let p = w.place;
+        params.water = Vec4::new(
+            p.min[0],
+            p.min[1],
+            1.0 / (p.cell_m * p.width as f32),
+            1.0 / (p.cell_m * p.height as f32),
+        );
+        params.water_look = Vec4::new(p.step_m * 255.0, 1.0, p.width as f32, p.height as f32);
+    }
     if let Some(mut buffer) = buffers.get_mut(&GROUND_PARAMS) {
         crate::shader_data::set(&mut buffer, &params);
     }
@@ -1554,6 +1680,10 @@ impl Plugin for GroundPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .insert(&GROUND_SURFACES_PBR, empty_surfaces());
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&GROUND_WATER, empty_water());
         for handle in [
             &GROUND_COVER,
             &GROUND_COVER_DATA,

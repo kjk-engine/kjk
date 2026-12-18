@@ -269,6 +269,12 @@ impl AreaData {
         self.look.surroundings.as_ref()
     }
 
+    /// The probe file of the area's surroundings (`env/<area>.toml`,
+    /// `surroundings`), when a mod has one.
+    pub fn probes_file(&self) -> Option<&ModFileRef> {
+        self.look.probes.as_ref()
+    }
+
     /// The text of the area's light file (`fitted_lights`), when a mod has
     /// one.
     pub fn light_file(&self) -> Option<&str> {
@@ -353,6 +359,12 @@ impl AreaData {
     /// mod folder that has one.
     pub fn wall_bake_file(&self) -> Option<&Path> {
         self.walls.bake.as_deref()
+    }
+
+    /// The area's floor shape bake (`floor_bake`), in the latest mod folder
+    /// that has one.
+    pub fn floor_bake_file(&self) -> Option<&Path> {
+        self.walls.floor_bake.as_deref()
     }
 
     /// The file that replaces room (`is_room`) or model `name`
@@ -572,6 +584,8 @@ impl Part for GroundPart {
 struct WallsPart {
     file: Option<PathBuf>,
     bake: Option<PathBuf>,
+    /// The area's floor shape bake (`floor_bake`).
+    floor_bake: Option<PathBuf>,
     print: u64,
     problem: Option<String>,
 }
@@ -592,9 +606,21 @@ impl Part for WallsPart {
             };
             Some(crate::wall_bake::file_in(root, area)).filter(|path| path.is_file())
         });
+        let floor_bake = mods.iter().rev().find_map(|source| {
+            let ModSource::Dir(root) = source else {
+                return None;
+            };
+            Some(crate::floor_bake::file_in(root, area)).filter(|path| path.is_file())
+        });
         let mut hasher = DefaultHasher::new();
         if let Some(bake) = &bake {
             stamp_path(bake, &mut hasher);
+        }
+        if let Some(bake) = &floor_bake {
+            stamp_path(bake, &mut hasher);
+            let (picture, place) = crate::floor_bake::water_files(bake);
+            stamp_path(&picture, &mut hasher);
+            stamp_path(&place, &mut hasher);
         }
         let mut problem = None;
         if let Some(file) = &file {
@@ -622,6 +648,7 @@ impl Part for WallsPart {
         WallsPart {
             file,
             bake,
+            floor_bake,
             print: hasher.finish(),
             problem,
         }
@@ -636,13 +663,15 @@ impl Part for WallsPart {
     }
 }
 
-/// The look file (`looks/<area>.toml`, `look_file`) and the picture of the
+/// The look file (`looks/<area>.toml`, `look_file`), the picture of the
 /// area's surroundings (`env/<area>.png`, `surroundings`), which the look
-/// file tunes.
+/// file tunes, and the probe file of pictures shot along the area
+/// (`env/<area>.toml`).
 #[derive(Clone, Default)]
 struct LookPart {
     look: Option<Arc<Look>>,
     surroundings: Option<ModFileRef>,
+    probes: Option<ModFileRef>,
     print: u64,
     problem: Option<String>,
 }
@@ -667,9 +696,24 @@ impl Part for LookPart {
         if let Some(file) = &surroundings {
             stamp(file, &mut hasher);
         }
+        let probes = latest_file(mods, "env", area, "toml");
+        if let Some(file) = &probes {
+            file.read().ok().hash(&mut hasher);
+            let folder = format!("env/{area}");
+            for name in file.source.list_subdir(&folder, "png").unwrap_or(Vec::new()) {
+                stamp(
+                    &ModFileRef {
+                        source: file.source.clone(),
+                        path: name,
+                    },
+                    &mut hasher,
+                );
+            }
+        }
         LookPart {
             look,
             surroundings,
+            probes,
             print: hasher.finish(),
             problem,
         }
