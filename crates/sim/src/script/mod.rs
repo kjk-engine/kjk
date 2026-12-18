@@ -5612,7 +5612,16 @@ fn make_of(
 /// Companion `npc` made at `at` facing `yaw` (`SpawnAvailableNPC`, the
 /// party selection's pick): as the party table kept it, when it did (its
 /// items, career and XP moved on from the creature it was, its sheet and
-/// points as they stood), else as its template.
+/// points as they stood, its locals copied from it), else as its template.
+///
+/// KOTOR's party table keeps a companion's whole creature, its local
+/// booleans and numbers with it, and the creature made from the table has
+/// them before its spawn script runs. Conversations remember what a
+/// companion has said through these locals. Without them, TSL's Bao-Dur
+/// greeted the player as a stranger again each time the Ebon Hawk made him
+/// anew, and Atton commented on the player's alignment on every arrival.
+/// The creature the table kept keeps its own locals too, because the
+/// module it stands in may bring it back.
 fn make_npc(
     library: &Library,
     view: &View,
@@ -5663,6 +5672,7 @@ fn make_npc(
         if let Some(style) = state.party.ai_styles.remove(&kept.from) {
             state.party.ai_styles.insert(id.0, style);
         }
+        state.copy_locals(kept.from, id.0);
         if let Some(made) = out.made.last_mut() {
             made.kept = Some(kept);
         }

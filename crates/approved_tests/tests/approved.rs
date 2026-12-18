@@ -8441,11 +8441,15 @@ fn item_properties() {
 /// portrait, one that ships none, and one whose template matches, with the
 /// portrait the party table kept in all three and the module's own facts
 /// otherwise (TSL's B-4D4 in 203TEL and 209TEL, added 2026-12-18, awaiting
-/// approval); the sim alone.
+/// approval); a companion out of the party whose conversations set its
+/// local booleans and numbers keeps them when the party table makes it
+/// again after a module change, and again after that, while the creature
+/// the table kept keeps its own (TSL's Bao-Dur and Atton on the Ebon Hawk,
+/// added 2026-12-18, awaiting approval); the sim alone.
 #[test]
 fn switch_player_character() {
     approved_tests::init_stage_plugins();
-    probed("switch", &sim::switch::probes(), 32);
+    probed("switch", &sim::switch::probes(), 38);
 }
 
 /// Encounters count the drivers (I31): `sim::scaling::probes`, and
