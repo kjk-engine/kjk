@@ -292,6 +292,11 @@ fn wet_surface(
     // The film: whole on top, thin on a wall, whole in a streak or a drop.
     let film_cov = mix(mix(0.25, 0.95, streak), 1.0, top);
     out.film = clamp(wet * reach * max(film_cov, drip.x), 0.0, 1.0);
+    // A film that takes the surface's roughness keeps, from 6 to 15 m away,
+    // only to the slick zones (rougher than 0.3 it fades out), so far away
+    // the dull and the slick ground do not merge under one glaze.
+    let follows = weather.rain.w * top;
+    out.film *= 1.0 - follows * smoothstep(6.0, 15.0, cam_d) * smoothstep(0.3, 0.4, pbr.roughness);
     // On the ground the film only fills the pores, so it reflects a soft
     // sheen; only standing water (the puddles) mirrors.
     // On top, the film may take the roughness of the surface under it
@@ -300,7 +305,8 @@ fn wet_surface(
     out.film_rough = mix(out.film_rough, 0.05, drip.x);
     // Bumps smaller than a pixel widen the film's mirror, or its highlights
     // break into single bright pixels.
-    out.film_rough = min(sqrt(out.film_rough * out.film_rough + 0.5 * normal_px * normal_px), 0.6);
+    // A film that takes the surface's roughness was widened with it already.
+    out.film_rough = min(sqrt(out.film_rough * out.film_rough + 0.5 * (1.0 - follows) * normal_px * normal_px), 0.6);
 
     // Water levels the small bumps under it, more on top than on a wall.
     var n = normalize(mix(shade_normal, geom_normal, wet * mix(0.45 + 0.3 * streak, 0.6, top)));

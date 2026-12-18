@@ -849,7 +849,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // (specular anti-aliasing), or a glossy mud sparkles like foil.
             let ground_np = length(fwidth(shade_normal));
             let ground_r = ground_px.roughness;
-            pbr.roughness = clamp(sqrt(ground_r * ground_r + min(0.5 * ground_np * ground_np, 0.08)), 0.05, 1.0);
+            pbr.roughness = clamp(sqrt(ground_r * ground_r + min(0.25 * ground_np * ground_np, 0.03)), 0.05, 1.0);
             pbr.metalness = 0.0;
             pbr.f0 = vec3<f32>(0.04);
             pbr.cavity = clamp(ground_px.occlusion, 0.1, 1.0);
