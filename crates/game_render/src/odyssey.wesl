@@ -603,7 +603,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
 @if(HAS_PAINT_COAT || WET_SURFACE) {
+@if(BARK) {
+        rock_film_sky_glint = 0.85;
+} @else {
         rock_film_sky_glint = rock_film_glint_at(length(view.world_position - in.world_position.xyz));
+}
         rock_film_glint = ROCK_FILM_LAMP_GLINT * rock_film_sky_glint;
 }
 } @else {
@@ -1084,10 +1088,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(BARK) {
                     // Water coats a tree's bark without levelling its
                     // furrows, and gathers on its plates and in its streaks
-                    // (`bark_wet_roughness`).
+                    // (`bark_wet_roughness`). Tame wet chroma inflation so
+                    // weathered oak bark stays rich dark umber instead of
+                    // turning mustard-yellow when soaked.
                     bark_wet = wet;
-                    pbr.roughness = bark_wet_roughness(ws.roughness, wet);
-                    shade_normal = normalize(mix(ws.normal, shade_normal, 0.85));
+                    let wet_lin = decode_22(base.rgb);
+                    let wet_luma = dot(wet_lin, LUMA);
+                    let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.80, wet));
+                    base = vec4<f32>(encode_22(max(wet_calm, vec3<f32>(0.0))), base.a);
+                    pbr.roughness = bark_wet_roughness(ws.roughness, wet, shade_normal, normal_px);
+                    shade_normal = normalize(mix(ws.normal, shade_normal, 0.90));
 } @else {
                     pbr.roughness = mix(ws.roughness, pbr.roughness, puddle_mask);
                     shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
@@ -1156,8 +1166,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             dom_dir = normalize(dir_lm_texel.rgb * 2.0 - vec3<f32>(1.0));
             let ndotl_geom = max(dot(geom_normal, dom_dir), 0.15);
             let ndotl_shade = max(dot(shade_normal, dom_dir), 0.0);
+@if(BARK) {
+            dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.25, 2.0), clamp(dir_str * 1.15, 0.25, 0.92));
+} @else {
             dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.35, 1.85), dir_str * 0.85);
+}
         }
+@if(BARK) {
+        // Overhead overcast sky vs dark forest floor hemisphere sculpting on
+        // bark plate bevels, balanced around the trunk cylinder normal.
+        let sky_delta = clamp(shade_normal.y - geom_normal.y, -0.85, 0.85);
+        dir_mod *= clamp(1.0 + 0.55 * sky_delta, 0.48, 1.48);
+}
     }
 }
 } @else {
@@ -1944,14 +1964,22 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 // An even sky over the surface gives a strength of 2/3: only
                 // the light beyond it comes from one way and makes a
                 // highlight. The rest is left to the reflections.
+@if(BARK) {
+                dir_share = dir_str * 0.42;
+} @else {
                 let aimed = clamp((dir_str - 2.0 / 3.0) * 3.0, 0.0, 1.0);
                 dir_share = mix(dir_share, aimed * 0.35, weather.light.x);
+}
 }
                 let dir_baked = (decode_22(baked) + baked_linear_hdr) * (dir_share * unshadowed * fitted_kept);
 @if(ROCK_WALL && (HAS_PAINT_COAT || WET_SURFACE)) {
                 rock_film_glint = rock_film_sky_glint;
 }
+@if(BARK) {
+                pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.16), pbr.f0) * dir_baked;
+} @else {
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
+}
 @if(ROCK_WALL && (HAS_PAINT_COAT || WET_SURFACE)) {
                 rock_film_glint = ROCK_FILM_LAMP_GLINT * rock_film_sky_glint;
 }
@@ -2572,7 +2600,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // env map.
             if pbr_on && ground_on {
                 let bark_light = decode_22(min(lighting, vec3<f32>(1.0)));
-                extra = extra + bark_sky_sheen(shade_normal, view_dir, pbr.roughness, bark_light)
+                extra = extra + bark_sky_sheen(shade_normal, geom_normal, view_dir, pbr.roughness, bark_light)
                     + decode_22(base.rgb) * bark_moss_sheen(shade_normal, view_dir, bark_light) * 4.0;
             }
 }
