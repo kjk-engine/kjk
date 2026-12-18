@@ -51,6 +51,9 @@ const SIMPLIFY_NORMAL_WEIGHT: f32 = 0.02;
 const WELD_M: f32 = 0.002;
 /// The side of the water map's cells, in metres.
 pub const WATER_CELL_M: f32 = 0.1;
+/// How much of a hollow (`FloorField::shape_at`) a cell must be to hold
+/// water rather than let it soak away.
+const HOLD: f32 = 0.2;
 
 /// How the floor is shaped: a ground file's `[shape]` table. Every length
 /// is in metres.
@@ -85,9 +88,6 @@ pub struct FloorShape {
     /// The trampled lumps: how high, and how many metres across.
     pub lumps: f32,
     pub lump_size: f32,
-    /// From how far from the track's middle line water soaks away into the
-    /// soil and the grass, instead of pooling (`water`).
-    pub soak_from: f32,
     /// How far from the track's middle line the floor is shaped. The
     /// relief fades out over the last half metre.
     pub reach: f32,
@@ -115,7 +115,6 @@ impl Default for FloorShape {
             basin_share: 0.3,
             lumps: 0.008,
             lump_size: 0.3,
-            soak_from: 0.6,
             reach: 3.0,
             step: 0.06,
             far_step: 0.18,
@@ -125,7 +124,7 @@ impl Default for FloorShape {
 
 impl FloorShape {
     /// Its numbers, for the bake's key.
-    pub fn numbers(&self) -> [f32; 21] {
+    pub fn numbers(&self) -> [f32; 20] {
         [
             self.base,
             self.rise,
@@ -143,7 +142,6 @@ impl FloorShape {
             self.basin_share,
             self.lumps,
             self.lump_size,
-            self.soak_from,
             self.reach,
             self.step,
             self.far_step,
@@ -275,10 +273,16 @@ impl FloorField {
     /// How far over the walkmesh the floor stands at `p` (game space,
     /// seen from above), in metres.
     pub fn height(&self, p: Vec2) -> f32 {
+        self.shape_at(p).0
+    }
+
+    /// The floor's height over the walkmesh at `p`, and how much of it is a
+    /// hollow cut to hold water (a basin, a rut or the runnel), from 0 to 1.
+    fn shape_at(&self, p: Vec2) -> (f32, f32) {
         let s = &self.shape;
         let t = self.track(p);
         if t >= s.reach {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let o = self
             .grid
@@ -290,21 +294,22 @@ impl FloorField {
         let along = value2(p / 1.7 + Vec2::new(31.0, 7.0));
         let rut = gauss((t - s.rut_apart) / s.rut_width.max(1.0e-3)) * smooth(0.3, 0.6, along);
         h -= s.rut_depth * rut;
-        // The runnel on the middle line, whose depth wanders so it forms a
-        // chain of small basins.
-        let sill = 0.55 + 0.45 * value2(p / 0.6 + Vec2::new(5.0, 17.0));
-        h -= s.runnel_depth * gauss(t / s.runnel_width.max(1.0e-3)) * sill;
+        // The runnel on the middle line, broken into a chain of short
+        // lengths, so it holds pools instead of draining the track.
+        let sill = smooth(0.35, 0.65, value2(p / 0.8 + Vec2::new(5.0, 17.0)));
+        let runnel = gauss(t / s.runnel_width.max(1.0e-3)) * sill;
+        h -= s.runnel_depth * runnel;
         // Basins on the track.
         let blob = fbm2(p / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3);
-        let basin = smooth(1.0 - s.basin_share, 1.0, blob);
-        h -= s.basin_depth * basin * (1.0 - smooth(0.5, 1.4, t));
+        let basin = smooth(1.0 - s.basin_share, 1.0, blob) * (1.0 - smooth(0.5, 1.4, t));
+        h -= s.basin_depth * basin;
         // Trampled lumps, stronger towards the edges.
         let lumps = (fbm2(p / s.lump_size.max(0.02) + Vec2::new(71.0, 29.0), 3) - 0.5) * 2.0;
         h += s.lumps * lumps * (0.5 + 0.5 * smooth(0.2, 1.0, t));
         let top = ABOVE_M + (ABOVE_EDGE_M - ABOVE_M) * near_obstacle;
         let h = h.clamp(-BELOW_M, top);
-        h * (1.0 - smooth(s.reach - 0.5, s.reach, t))
-            * smooth(0.02, OPEN_EDGE_M, self.open.distance(p))
+        let fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
+        (h * fade, rut.max(runnel).max(basin) * fade)
     }
 
     /// The longest an edge whose middle is at `p` may stay uncut.
@@ -604,7 +609,8 @@ impl Ord for Spill {
 /// The water the field's basins hold when full: the priority flood
 /// (Barnes, Lehman and Mulla 2014) over the shaped floor, which raises
 /// every place to the lowest level its water must pass to spill off the
-/// shaped part of the floor or to reach the rising edges of the track.
+/// shaped part of the floor or to reach ground that is not a hollow cut to
+/// hold it (`HOLD`), where it soaks away.
 pub fn water(field: &FloorField) -> Option<WaterMap> {
     let grid = &field.grid;
     let reach = field.shape.reach;
@@ -629,16 +635,16 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
     let height = ((hi.y - lo.y + 2.0 * grid.cell) / cell).ceil() as usize + 1;
     let centre = |i: usize| min + (Vec2::new((i % width) as f32, (i / width) as f32) + 0.5) * cell;
     // The floor's height at each cell, NaN off the shaped part, and
-    // whether its water soaks away: past `soak_from` the water that
-    // reaches the rising edges runs off sideways into the soil and the
-    // grass, so a flat stretch of track does not fill from edge to edge.
+    // whether its water soaks away: only the basins, the ruts and the
+    // runnel hold water, so a flat clearing or a stretch of track between
+    // raised edges does not fill from edge to edge.
     let cells = crate::wall_shape::on_all_cores(width * height, 4096, |i| {
         let p = centre(i);
         let t = field.track(p);
         match (grid.sample(&grid.z, p), t < reach) {
             (Some(z), true) => {
-                let h = field.height(p);
-                (z + h, t >= field.shape.soak_from, h)
+                let (h, hollow) = field.shape_at(p);
+                (z + h, hollow < HOLD, h)
             }
             _ => (f32::NAN, false, f32::NAN),
         }
