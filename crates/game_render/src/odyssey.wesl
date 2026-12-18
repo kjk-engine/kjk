@@ -50,7 +50,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(GROUND_LAYERS && ROCK_WALL && BARK) import kjk::odyssey_rock_wall::{
     bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp, bark_sky_sheen,
-    bark_ssr_strength, bark_wet, bark_wet_roughness
+    bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
 };
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
@@ -605,7 +605,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
 @if(HAS_PAINT_COAT || WET_SURFACE) {
 @if(BARK) {
-        rock_film_sky_glint = 0.85;
+        rock_film_sky_glint = 0.45;
 } @else {
         rock_film_sky_glint = rock_film_glint_at(length(view.world_position - in.world_position.xyz));
 }
@@ -1089,15 +1089,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(BARK) {
                     // Water coats a tree's bark without levelling its
                     // furrows, and gathers on its plates and in its streaks
-                    // (`bark_wet_roughness`). Tame wet chroma inflation so
-                    // weathered oak bark stays rich dark umber instead of
-                    // turning mustard-yellow when soaked.
+                    // (`bark_wet_roughness`). Counter wet chroma inflation so
+                    // weathered oak bark stays cool grey-brown / dark umber
+                    // instead of turning brassy ochre when soaked.
                     bark_wet = wet;
                     bark_sky_exp = select(1.0, clamp(exp_rain, 0.0, 1.0), exp_rain >= 0.0);
                     let wet_lin = decode_22(base.rgb);
                     let wet_luma = dot(wet_lin, LUMA);
-                    let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.80, wet))
-                        * mix(vec3<f32>(1.0), vec3<f32>(0.99, 0.97, 0.96), wet);
+                    let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.72, wet))
+                        * mix(vec3<f32>(1.0), vec3<f32>(0.95, 0.95, 1.00), wet);
                     base = vec4<f32>(encode_22(max(wet_calm, vec3<f32>(0.0))), base.a);
                     pbr.roughness = bark_wet_roughness(ws.roughness, wet, shade_normal, normal_px);
                     shade_normal = normalize(mix(ws.normal, shade_normal, 0.90));
@@ -1106,20 +1106,32 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
 }
 @if(BARK) {
-                    // Moss soaks the water up: no film lies on it.
-                    let film = ws.film * dry * (1.0 - bark_px_moss);
+                    // Drive bark's wet clearcoat strictly from bark height,
+                    // convex crests, basal wicking, and stemflow (bypassing
+                    // uncoupled wall drip beads that caused pinpoint glitter).
+                    let film = bark_wet_film(wet) * dry;
+                    let bark_film_r = clamp(pbr.roughness * 0.78, 0.22, 0.55);
 } @else {
                     let film = ws.film * dry * (1.0 - 0.6 * stand);
 }
+@if(BARK) {
+                    wet_film = vec3<f32>(film, bark_film_r, coat.x);
+} @else {
                     wet_film = vec3<f32>(film, ws.film_rough, coat.x);
+}
                     wet_sheen_share = ws.film_whole * dry * (1.0 - 0.6 * stand);
                     // Paint already has its clear coat: the water on it
                     // keeps that coat rather than adding a second mirror.
                     if film > coat.x {
                         let painted = coat.x > 0.0;
+@if(BARK) {
+                        let fr = bark_film_r;
+} @else {
+                        let fr = ws.film_rough;
+}
                         coat = vec3<f32>(
                             film,
-                            select(ws.film_rough, min(coat.y, ws.film_rough), painted),
+                            select(fr, min(coat.y, fr), painted),
                             select(weather.wet.z, max(coat.z, weather.wet.z), painted),
                         );
                     }
@@ -1980,8 +1992,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(BARK) {
                 let dir_luma = dot(dir_baked, LUMA);
-                let bark_dir_spec = mix(dir_baked, vec3<f32>(dir_luma) * vec3<f32>(0.92, 0.96, 1.04), 0.72);
-                pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.18), pbr.f0) * bark_dir_spec;
+                let bark_dir_spec = mix(dir_baked, vec3<f32>(dir_luma) * vec3<f32>(0.90, 0.95, 1.04), 0.85);
+                pbr_spec = pbr_spec + ggx_spec(bark_wet_normal, view_dir, dom_dir, max(pbr.roughness, 0.22), pbr.f0) * bark_dir_spec;
 } @else {
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
 }
@@ -2394,10 +2406,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         if surface_vis < 0.999 {
             let keep_glow = min(self_lit, colour);
-            let cs_gamma = pow(max(surface_vis, 1e-4), 1.0 / 2.2);
 @if(BARK) {
-            colour = keep_glow + (colour - keep_glow) * mix(1.0, cs_gamma, 0.95);
+            // Colored multi-bounce self-shadowing: deep furrow shadows keep
+            // subtle dark espresso-umber bounce instead of turning dead black.
+            let cs_rgb = pow(vec3<f32>(max(surface_vis, 1e-4)), vec3<f32>(0.42, 0.455, 0.50));
+            colour = keep_glow + (colour - keep_glow) * mix(vec3<f32>(1.0), cs_rgb, 0.94);
 } @else {
+            let cs_gamma = pow(max(surface_vis, 1e-4), 1.0 / 2.2);
             colour = keep_glow + (colour - keep_glow) * mix(1.0, cs_gamma, 0.78);
 }
         }
