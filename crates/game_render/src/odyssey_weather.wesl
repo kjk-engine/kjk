@@ -297,6 +297,9 @@ fn wet_surface(
     // the dull and the slick ground do not merge under one glaze.
     let follows = weather.rain.w * top;
     out.film *= 1.0 - follows * smoothstep(6.0, 15.0, cam_d) * smoothstep(0.3, 0.4, pbr.roughness);
+    // Such a film also lies thinner in the occluded hollows' walls, so they
+    // do not glaze at a grazing view.
+    out.film *= mix(1.0, pbr.cavity * pbr.cavity, follows);
     // On the ground the film only fills the pores, so it reflects a soft
     // sheen; only standing water (the puddles) mirrors.
     // On top, the film may take the roughness of the surface under it

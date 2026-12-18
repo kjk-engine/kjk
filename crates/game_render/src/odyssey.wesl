@@ -847,9 +847,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if ground_on {
             // Bumps smaller than a pixel widen the glints into a sheen
             // (specular anti-aliasing), or a glossy mud sparkles like foil.
+            // More where the view grazes the ground, which packs more bumps
+            // into each pixel.
             let ground_np = length(fwidth(shade_normal));
             let ground_r = ground_px.roughness;
-            pbr.roughness = clamp(sqrt(ground_r * ground_r + min(0.25 * ground_np * ground_np, 0.03)), 0.05, 1.0);
+            let steep = smoothstep(0.2, 0.6, abs(dot(shade_normal, view_dir)));
+            let aa = min(mix(0.6, 0.25, steep) * ground_np * ground_np, mix(0.07, 0.03, steep));
+            pbr.roughness = clamp(sqrt(ground_r * ground_r + aa), 0.05, 1.0);
             pbr.metalness = 0.0;
             pbr.f0 = vec3<f32>(0.04);
             pbr.cavity = clamp(ground_px.occlusion, 0.1, 1.0);
