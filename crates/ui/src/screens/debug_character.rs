@@ -24,6 +24,7 @@ const LIST: &str = "LB_OPTIONS";
 const RESTORE: &str = "BTN_DEFAULT";
 
 static NONE: DebugCharacterView = DebugCharacterView {
+    starting_class: None,
     title: Vec::new(),
     rows: Vec::new(),
     restore: false,

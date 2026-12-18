@@ -111,7 +111,13 @@ pub struct Heals(pub Vec<(SimId, i32)>);
 
 /// Item rows spent during combat this step: `(actor_id, spells.2da row)`.
 #[derive(Resource, Default)]
-pub struct Spent(pub Vec<(SimId, u16)>);
+pub struct Spent(
+    pub Vec<(SimId, u16)>,
+    /// Tool presses already animated while the trigger stays held.
+    pub std::collections::BTreeSet<SimId>,
+    /// Actors currently holding a Sandbox tool.
+    pub std::collections::BTreeSet<SimId>,
+);
 
 /// A body's entity number in traces: its `SimId` with the top bit set,
 /// apart from the level's own entities (the module's object indices).

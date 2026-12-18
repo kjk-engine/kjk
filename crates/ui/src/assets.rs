@@ -405,6 +405,7 @@ pub struct GuiAssets {
     /// during play (`components::datapad::Cache`).
     datapad: crate::components::datapad::Cache,
     skin: Option<Skin>,
+    sandbox_k1: Option<Resolver>,
     /// The install's files, its resolver without a module, and the module
     /// whose own files count too.
     index: Arc<DirIndex>,
@@ -611,6 +612,7 @@ impl GuiAssets {
         let mut assets = GuiAssets {
             game,
             skin: None,
+            sandbox_k1: None,
             index,
             module: None,
             items: BTreeMap::new(),
@@ -892,6 +894,11 @@ impl GuiAssets {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    pub fn with_sandbox_k1(mut self, resolver: Option<Resolver>) -> Self {
+        self.sandbox_k1 = resolver;
+        self
     }
 
     /// The screens moved to `game`'s layouts and art (`skin`), read with
@@ -2089,6 +2096,27 @@ impl GuiAssets {
     }
 
     fn look(&mut self, template: &str) -> Option<ItemLook> {
+        if template == "kjk_tool_blaster" {
+            let pistol = if self.game == Game::Kotor2 {
+                "w_blaste_01"
+            } else {
+                "g_w_blstrpstl001"
+            };
+            let mut look = self.look(pistol)?;
+            look.name = b"Tool Blaster".to_vec();
+            look.tag = template.into();
+            look.requirements.clear();
+            look.stats = vec![Stat {
+                upgrade: None,
+                line: b"Damage: 0".to_vec(),
+            }];
+            look.critical = None;
+            look.edges.clear();
+            look.upgrade = None;
+            look.upgrades = 0;
+            look.description = b"Sandbox tool. Copy an NPC from the spawn menu, then fire to place it. Deals no damage.".to_vec();
+            return Some(look);
+        }
         use asset_odyssey::item::{self, item_type, property};
         let resref = fmt_odyssey::resref_of(template);
         let uti = self.uti(template)?;
@@ -2603,8 +2631,8 @@ impl GuiAssets {
         // (`icons::MADE`). A mod's own picture of the datapad wins over
         // kjk's.
         let recoloured = self.recoloured(Source::Skin);
-        let drawn = self
-            .shot(name)
+        let drawn = sandbox_glow(name)
+            .or_else(|| self.shot(name))
             .or_else(|| self.datapad_mod(source, name))
             .or_else(|| self.datapad.made(name, recoloured))
             .or_else(|| crate::icons::made(name, recoloured));
@@ -2835,6 +2863,33 @@ impl Textures for GuiAssets {
     }
 
     fn texture(&mut self, source: Source, name: &str) -> Option<TextureId> {
+        if let Some(preview) = name.strip_prefix("sandbox-k1:") {
+            if self.game == Game::Kotor1 {
+                return self.texture(Source::Campaign, preview);
+            }
+            let key = (Source::Campaign, "k1", false, name.to_owned());
+            if let Some(cached) = self.names.get(&key) {
+                return *cached;
+            }
+            let id = self.sandbox_k1.as_ref().and_then(|resolver| {
+                let texture = resolver.texture(preview)?;
+                self.loaded.push(Some(Loaded {
+                    pixels: Pixels {
+                        width: texture.width() as u32,
+                        height: texture.height() as u32,
+                        shape: false,
+                        rgba: texture.rgba(0, 0)?,
+                    },
+                    additive: false,
+                }));
+                Some(TextureId(self.loaded.len() as u32))
+            });
+            self.names.insert(key, id);
+            return id;
+        }
+        let (source, name) = name
+            .strip_prefix("sandbox-tsl:")
+            .map_or((source, name), |name| (Source::Skin, name));
         let side = self.side(source);
         let key = (
             side,
@@ -2965,4 +3020,24 @@ pub fn strref_or_words(cell: &str) -> Result<Option<u32>, &str> {
         Ok(number) => Ok(u32::try_from(number).ok()),
         Err(_) => Err(cell),
     }
+}
+
+/// An elliptical backlight beneath the transparent sandbox NPC preview.
+fn sandbox_glow(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let color = match name {
+        "sandbox-glow-red" => [255, 44, 40],
+        "sandbox-glow-blue" => [45, 123, 255],
+        _ => return None,
+    };
+    const SIZE: u32 = 64;
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let alpha = (1.0 - dx * dx - dy * dy).max(0.0).powi(2);
+            rgba.extend_from_slice(&[color[0], color[1], color[2], (185.0 * alpha) as u8]);
+        }
+    }
+    Some((SIZE, SIZE, rgba))
 }

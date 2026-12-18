@@ -1290,6 +1290,10 @@ pub fn names_body(appearances: &TwoDa, row: usize, body: &str) -> bool {
 }
 
 fn item_model_in(source: &dyn Source, base_items: &TwoDa, template: &str) -> Option<String> {
+    if template == "kjk_tool_blaster" {
+        return item_model_in(source, base_items, "g_w_blstrpstl001")
+            .or_else(|| item_model_in(source, base_items, "w_blaste_01"));
+    }
     let uti = gff(source, template, ResType::UTI)?;
     weapon_model_in(
         base_items,

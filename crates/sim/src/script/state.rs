@@ -238,6 +238,8 @@ pub struct State {
     pub xp: BTreeMap<u32, i32>,
     /// The classes and levels each character took here, by id
     /// (`script::levelling`), and the levels asked for, not yet taken.
+    /// Present for a persistent player Sandbox, with one checkpoint per level-up.
+    pub sandbox_levels: Option<Vec<(crate::combat::Sheet, crate::levels::Career, u8)>>,
     pub careers: BTreeMap<u32, crate::levels::Career>,
     /// The skill points each character left unspent, by id: its next level
     /// adds its own to them (`CSWCLevelUpStats::AddSkillPointsPerLevel`).
@@ -1210,6 +1212,19 @@ impl State {
         out.u8(self.galaxy.current.unwrap_or(u8::MAX));
         out.u8(u8::from(self.seed_seen_datapads));
         out.u8(u8::from(self.load_from_save));
+        out.u8(u8::from(self.sandbox_levels.is_some()));
+        if let Some(history) = &self.sandbox_levels {
+            out.u8(history.len() as u8);
+            for (sheet, career, banked) in history {
+                crate::snapshot::encode_sheet(sheet, out);
+                out.u8(career.len() as u8);
+                for (class, levels) in career {
+                    out.u8(*class);
+                    out.u8(*levels);
+                }
+                out.u8(*banked);
+            }
+        }
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1578,6 +1593,18 @@ impl State {
         }
         if input.since(crate::since::save::VANILLA_IMPORT_PHASE_2A_STORY) {
             state.load_from_save = input.u8()? != 0;
+        }
+        if input.since(crate::since::save::SANDBOX_PROGRESSION) && input.u8()? != 0 {
+            let mut history = Vec::new();
+            for _ in 0..input.u8()? {
+                let sheet = crate::snapshot::decode_sheet(input)?;
+                let mut career = Vec::new();
+                for _ in 0..input.u8()? {
+                    career.push((input.u8()?, input.u8()?));
+                }
+                history.push((sheet, career, input.u8()?));
+            }
+            state.sandbox_levels = Some(history);
         }
         Ok(state)
     }

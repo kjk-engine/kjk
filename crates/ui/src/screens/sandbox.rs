@@ -1,0 +1,521 @@
+//! Sandbox selectors using KJK's full-screen list and preview layout.
+
+use fmt_odyssey::gui::{Control, Gui, MoveTo};
+
+use crate::intent::Intent;
+use crate::paint::{ControlState, ListView, Row};
+use crate::sandbox::{Destination, MAPS};
+use crate::screen::{Screen, ScreenId};
+use crate::screens::tab::{hidden, image, text};
+use crate::vm::ViewModel;
+
+const MAP_LIST: &str = "LB_MAPS";
+const MODULES: &str = "LB_GAMES";
+const CONTINUE: &str = "BTN_SAVELOAD";
+const BACK: &str = "BTN_BACK";
+const DELETE: &str = "BTN_DELETE";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedCharacter {
+    pub game: vfs::Game,
+    pub id: String,
+    pub label: String,
+    pub from_sandbox: bool,
+    pub portrait_row: Option<(u16, u8)>,
+    pub portrait: Option<String>,
+}
+
+pub struct Page {
+    selected_character: Option<(String, bool)>,
+    character: Option<&'static Destination>,
+    map: usize,
+    module: usize,
+    game: vfs::Game,
+    travel: bool,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        let map = MAPS
+            .iter()
+            .position(|(name, _)| *name == "Tatooine")
+            .unwrap_or(0);
+        let module = MAPS[map]
+            .1
+            .iter()
+            .position(|entry| entry.id == "tat_m18aa")
+            .unwrap_or(0);
+        Self {
+            character: None,
+            selected_character: None,
+            map,
+            module,
+            game: vfs::Game::Kotor1,
+            travel: false,
+        }
+    }
+}
+
+impl Page {
+    pub fn choose(vm: &ViewModel) -> Self {
+        let game = vm
+            .session
+            .campaign
+            .or_else(|| vm.campaigns.first().copied())
+            .unwrap_or(vfs::Game::Kotor1);
+        Self {
+            travel: false,
+            ..Self::travel(game)
+        }
+    }
+
+    fn available(destination: &Destination, vm: &ViewModel) -> bool {
+        (vm.campaigns.is_empty() || vm.campaigns.contains(&destination.game))
+            && (destination.game != vfs::Game::Kotor2
+                || vm
+                    .sandbox_tsl_modules
+                    .as_ref()
+                    .is_none_or(|modules| modules.contains(destination.module)))
+    }
+
+    fn visible_modules<'a>(
+        &'a self,
+        vm: &'a ViewModel,
+    ) -> impl Iterator<Item = (usize, &'static Destination)> + 'a {
+        let mut modules: Vec<_> = MAPS[self.map]
+            .1
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| Self::available(entry, vm))
+            .collect();
+        modules.sort_by_key(|(_, entry)| entry.label.to_ascii_lowercase());
+        modules.into_iter()
+    }
+
+    pub fn travel(game: vfs::Game) -> Self {
+        let mut page = Self {
+            game,
+            travel: true,
+            ..Self::default()
+        };
+        if game == vfs::Game::Kotor2 {
+            page.map = MAPS
+                .iter()
+                .position(|(name, _)| *name == "Peragus")
+                .unwrap_or(0);
+            page.module = 0;
+        }
+        page
+    }
+
+    fn visible_maps<'a>(
+        &'a self,
+        vm: &'a ViewModel,
+    ) -> impl Iterator<Item = (usize, &'static str)> + 'a {
+        let mut maps: Vec<_> = MAPS
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (name, modules))| {
+                modules
+                    .iter()
+                    .any(|entry| Self::available(entry, vm))
+                    .then_some((index, *name))
+            })
+            .collect();
+        maps.sort_by_key(|(_, name)| name.to_ascii_lowercase());
+        maps.into_iter()
+    }
+
+    pub fn character(id: &str, game: vfs::Game) -> Option<Self> {
+        let destination = crate::sandbox::destination_by_id(id)?;
+        Some(Self {
+            character: Some(destination),
+            game,
+            ..Self::default()
+        })
+    }
+
+    fn saved_characters<'a>(&self, vm: &'a ViewModel) -> impl Iterator<Item = &'a SavedCharacter> {
+        let game = self.game;
+        vm.sandbox_characters
+            .iter()
+            .filter(move |save| save.game == game)
+    }
+
+    fn selected<'a>(&self, vm: &'a ViewModel) -> Option<(usize, &'a SavedCharacter)> {
+        let (id, sandbox) = self.selected_character.as_ref()?;
+        self.saved_characters(vm)
+            .enumerate()
+            .find(|(_, save)| save.id == *id && save.from_sandbox == *sandbox)
+    }
+
+    fn destination(&self) -> &Destination {
+        &MAPS[self.map].1[self.module]
+    }
+}
+
+fn list<'a>(names: impl Iterator<Item = &'a str>, selected: usize) -> ControlState {
+    ControlState {
+        list: Some(ListView {
+            rows: names
+                .map(|name| Row {
+                    text: crate::strings::bytes(name),
+                    ..Row::default()
+                })
+                .collect(),
+            selected: Some(selected),
+            ..ListView::default()
+        }),
+        ..ControlState::default()
+    }
+}
+
+fn inset_list(list: &mut Control, top: i32, height: i32, row_height: i32) {
+    list.extent.top += top;
+    list.extent.height = height;
+    list.padding = 2;
+    if let Some(row) = list.proto.as_deref_mut() {
+        row.extent.top = list.extent.top + row_height / 3;
+        row.extent.height = row_height;
+    }
+    if let Some(scrollbar) = list.scrollbar.as_deref_mut() {
+        scrollbar.extent.top += top;
+        scrollbar.extent.height = height;
+    }
+}
+
+impl Screen for Page {
+    fn id(&self) -> ScreenId {
+        ScreenId(if self.character.is_some() {
+            "sandbox_character"
+        } else if self.travel {
+            "sandbox_travel"
+        } else {
+            "sandbox_destination"
+        })
+    }
+
+    fn layout(&self) -> &str {
+        "saveload"
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        match control.tag.as_str() {
+            "LBL_PANELNAME" => text(if self.character.is_some() {
+                "Pick a Character"
+            } else {
+                "Sandbox Destination"
+            }),
+            MAP_LIST => list(
+                self.visible_maps(vm).map(|(_, name)| name),
+                self.visible_maps(vm)
+                    .position(|(map, _)| map == self.map)
+                    .unwrap_or(0),
+            ),
+            MODULES if self.character.is_some() => ControlState {
+                list: Some(ListView {
+                    rows: std::iter::once(Row {
+                        text: crate::strings::bytes("New Character"),
+                        ..Row::default()
+                    })
+                    .chain(self.saved_characters(vm).map(|save| Row {
+                        text: crate::strings::bytes(&save.label),
+                        badge: save.portrait.clone(),
+                        ..Row::default()
+                    }))
+                    .collect(),
+                    selected: Some(self.selected(vm).map_or(0, |(index, _)| index + 1)),
+                    ..ListView::default()
+                }),
+                ..ControlState::default()
+            },
+            MODULES => list(
+                self.visible_modules(vm).map(|(_, entry)| entry.label),
+                self.visible_modules(vm)
+                    .position(|(module, _)| module == self.module)
+                    .unwrap_or(0),
+            ),
+            "LBL_SANDBOX_MAP" => text("Map"),
+            "LBL_SANDBOX_MODULE" => text("Module"),
+            "LBL_PLANETNAME" if self.character.is_none() => text(self.destination().label),
+            "LBL_SCREENSHOT" if self.character.is_none() => {
+                let destination = self.destination();
+                image((!destination.preview.is_empty()).then(|| {
+                    if destination.game == vfs::Game::Kotor2 {
+                        format!("sandbox-tsl:{}", destination.preview)
+                    } else {
+                        format!("sandbox-k1:{}", destination.preview)
+                    }
+                }))
+            }
+            CONTINUE => text(if self.character.is_some() {
+                if self.selected(vm).is_none() {
+                    "Create Character"
+                } else {
+                    "Use Character"
+                }
+            } else if self.travel {
+                "Change Map"
+            } else {
+                "Continue"
+            }),
+            "LBL_BAR4" if self.character.is_some() => hidden(),
+            DELETE if self.selected(vm).is_some_and(|(_, save)| save.from_sandbox) => {
+                text("Delete")
+            }
+            BACK => text("Back"),
+            "LBL_PLANETNAME" | "LBL_SCREENSHOT" | "LBL_AREANAME" | "LBL_TIMEPLAYED" | "LBL_PM1"
+            | "LBL_PM2" | "LBL_PM3" | "LBL_PCNAME" | "CB_CLOUDSAVE" | "BTN_FILTER"
+            | "BTN_DELETE" => hidden(),
+            _ => ControlState::default(),
+        }
+    }
+
+    fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
+        match tag {
+            CONTINUE => match self.character {
+                Some(destination) if self.selected(vm).is_some() => {
+                    if let Some((_, save)) = self.selected(vm) {
+                        out.push(Intent::Session(
+                            crate::intent::SessionIntent::SandboxSaved {
+                                game: self.game,
+                                destination: destination.id,
+                                id: save.id.clone(),
+                                from_sandbox: save.from_sandbox,
+                            },
+                        ));
+                    }
+                }
+                Some(destination) => out.push(Intent::OpenFor(
+                    "chargen",
+                    format!("sandbox:{}:{}", destination.id, self.game.key()),
+                )),
+                None if self.travel => out.push(Intent::SandboxTravel(self.destination().id)),
+                None => out.push(Intent::OpenFor(
+                    "sandbox_character",
+                    format!("{}:{}", self.destination().id, self.game.key()),
+                )),
+            },
+            DELETE => {
+                if let Some((_, save)) = self.selected(vm).filter(|(_, save)| save.from_sandbox) {
+                    out.push(Intent::OpenFor(
+                        "sandbox_delete",
+                        format!("{}:{}", save.game.key(), save.id),
+                    ));
+                }
+            }
+            BACK => out.push(Intent::Close),
+            _ => {}
+        }
+    }
+
+    fn select(&mut self, list: &str, index: usize, vm: &ViewModel) {
+        if self.character.is_some() {
+            if list == MODULES {
+                self.selected_character = index.checked_sub(1).and_then(|index| {
+                    self.saved_characters(vm)
+                        .nth(index)
+                        .map(|save| (save.id.clone(), save.from_sandbox))
+                });
+            }
+            return;
+        }
+        match list {
+            MAP_LIST => {
+                let map = self.visible_maps(vm).nth(index).map(|(map, _)| map);
+                if let Some(map) = map.filter(|map| *map != self.map) {
+                    self.map = map;
+                    let first = self.visible_modules(vm).next().map(|(module, _)| module);
+                    self.module = first.unwrap_or(0);
+                }
+            }
+            MODULES => {
+                let module = self
+                    .visible_modules(vm)
+                    .nth(index)
+                    .map(|(module, _)| module);
+                if let Some(module) = module {
+                    self.module = module;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
+        self.select(list, index, vm);
+    }
+
+    fn primary(&self, list: &str) -> Option<&'static str> {
+        (list == MODULES).then_some(CONTINUE)
+    }
+
+    fn activates_primary(&self, list: &str) -> bool {
+        self.primary(list).is_some()
+    }
+
+    fn shape(&self, gui: &mut Gui) {
+        let (Some(list), Some(title)) = (gui.find(MODULES), gui.find("LBL_PLANETNAME")) else {
+            return;
+        };
+        let mut maps = list.clone();
+        let title = title.clone();
+        let list_id = list.id;
+        let picker_width = gui.find("LBL_BAR4").map_or(0, |panel| {
+            (panel.extent.left + panel.extent.width - list.extent.left - list.extent.width).max(0)
+        });
+        let id = |tag| gui.find(tag).map_or(-1, |control| control.id);
+        let (next, back, delete) = (id(CONTINUE), id(BACK), id(DELETE));
+        let maps_id = gui
+            .controls
+            .iter()
+            .map(|control| control.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let moves = |up, down, left, right| {
+            Some(MoveTo {
+                up,
+                down,
+                left,
+                right,
+            })
+        };
+        if self.character.is_none() {
+            let heading = title.extent.height.max(1);
+            let mut map_label = title.clone();
+            map_label.tag = "LBL_SANDBOX_MAP".into();
+            map_label.id = maps_id + 1;
+            map_label.extent.left = maps.extent.left;
+            map_label.extent.top = maps.extent.top;
+            map_label.extent.width = maps.extent.width;
+            let mut module_label = map_label.clone();
+            module_label.tag = "LBL_SANDBOX_MODULE".into();
+            module_label.id += 1;
+            maps.tag = MAP_LIST.into();
+            maps.id = maps_id;
+            maps.moveto = moves(-1, list_id, -1, list_id);
+            let half = maps.extent.height / 2;
+            inset_list(&mut maps, heading, half - heading, heading);
+            module_label.extent.top = map_label.extent.top + half;
+            for control in &mut gui.controls {
+                if control.tag == MODULES {
+                    let height = control.extent.height - half - heading;
+                    inset_list(control, half + heading, height, heading);
+                }
+            }
+            gui.controls.extend([maps, map_label, module_label]);
+        }
+        for control in &mut gui.controls {
+            match control.tag.as_str() {
+                MODULES => {
+                    if self.character.is_some() {
+                        control.extent.width += picker_width;
+                        if let Some(row) = control.proto.as_mut() {
+                            row.extent.width += picker_width;
+                            if let Some(text) = row.text.as_mut() {
+                                text.alignment =
+                                    fmt_odyssey::gui::align::LEFT | fmt_odyssey::gui::align::MIDDLE;
+                            }
+                        }
+                        if let Some(scrollbar) = control.scrollbar.as_mut() {
+                            scrollbar.extent.left += picker_width;
+                        }
+                    }
+                    control.moveto = moves(
+                        if self.character.is_some() {
+                            -1
+                        } else {
+                            maps_id
+                        },
+                        next,
+                        -1,
+                        next,
+                    )
+                }
+                CONTINUE => {
+                    let right = if self.character.is_some() {
+                        delete
+                    } else {
+                        back
+                    };
+                    control.moveto = moves(list_id, -1, back, right);
+                }
+                BACK => control.moveto = moves(list_id, -1, next, next),
+                DELETE if self.character.is_some() => {
+                    control.moveto = moves(list_id, -1, back, next)
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn first_focus(&self) -> Option<&str> {
+        Some(if self.character.is_some() {
+            MODULES
+        } else {
+            MAP_LIST
+        })
+    }
+}
+
+pub struct Delete {
+    game: vfs::Game,
+    id: String,
+    message: crate::screens::message::Message,
+}
+
+impl Delete {
+    pub fn new(args: &str, vm: &ViewModel) -> Option<Self> {
+        let (game, id) = args.split_once(':')?;
+        let game = vfs::Game::from_key(game)?;
+        let save = vm
+            .sandbox_characters
+            .iter()
+            .find(|save| save.from_sandbox && save.game == game && save.id == id)?;
+        Some(Self {
+            game,
+            id: id.to_string(),
+            message: crate::screens::message::Message::new(&format!("Delete {}?", save.label)),
+        })
+    }
+}
+
+impl Screen for Delete {
+    fn id(&self) -> ScreenId {
+        ScreenId("sandbox_delete")
+    }
+    fn layout(&self) -> &str {
+        "confirm"
+    }
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        match control.tag.as_str() {
+            "LB_MESSAGE" => self.message.state(control, vm),
+            "BTN_OK" => text("Delete"),
+            "BTN_CANCEL" => text("Cancel"),
+            _ => ControlState::default(),
+        }
+    }
+    fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
+        if tag == "BTN_OK" {
+            out.push(Intent::DeleteSandboxCharacter {
+                game: self.game,
+                id: self.id.clone(),
+            });
+        }
+        if matches!(tag, "BTN_OK" | "BTN_CANCEL") {
+            out.push(Intent::Close);
+        }
+    }
+    fn first_focus(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+    fn fit_drawn(
+        &mut self,
+        gui: &mut Gui,
+        textures: &mut dyn crate::draw::Textures,
+        source: crate::skin::Source,
+    ) {
+        self.message.fit_drawn(gui, textures, source);
+    }
+}

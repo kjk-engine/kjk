@@ -937,6 +937,9 @@ pub struct Actions {
     pub feat_under_block: bool,
     /// Held mod input bits currently down (bits 16..64 for `Command::extra`).
     pub mod_extra: u64,
+    pub(crate) noclip: bool,
+    pub(crate) flight_up: i8,
+    pub(crate) flight_speed: u8,
 }
 
 /// Mod inputs (`ModKeyMap::entries` indices) currently held or pressed this
@@ -956,6 +959,11 @@ pub const fn bit(action: Action) -> Bits {
 }
 
 impl Actions {
+    fn suppress(&mut self, action: Action) {
+        self.held &= !bit(action);
+        self.pressed &= !bit(action);
+    }
+
     pub fn held(&self, action: Action) -> bool {
         self.held & bit(action) != 0
     }
@@ -1654,8 +1662,19 @@ pub(crate) fn sample(
     let (mut held, mut down) = (0, 0);
     for (action, on, pressed) in key_map.read_with_extra(desk.keys.as_deref(), mouse, &mod_bindings)
     {
+        if action == Action::Solo
+            && crate::save_view::sandbox()
+            && key_map.key(Action::Solo) == Some(KeyCode::KeyQ)
+        {
+            continue;
+        }
         held |= Bits::from(on) * bit(action);
         down |= Bits::from(pressed) * bit(action);
+    }
+    if let Some(keys) = desk.keys.as_deref() {
+        // The right Shift walks and the left Ctrl crouches too.
+        held |= Bits::from(keys.pressed(KeyCode::ShiftRight)) * bit(Action::Walk);
+        held |= Bits::from(keys.pressed(KeyCode::ControlLeft)) * bit(Action::Crouch);
     }
     // Every key is a binding the player can change: no key walks or
     // crouches unless it is bound to Walk or Crouch.
@@ -2955,6 +2974,87 @@ pub(crate) fn reset_session(world: &mut World) {
 
 pub struct PadPlugin;
 
+#[derive(Resource, Default)]
+pub(crate) struct Noclip {
+    pub(crate) toggle: bool,
+    active: bool,
+    key_down: bool,
+}
+
+fn noclip(
+    mut state: ResMut<Noclip>,
+    mut actions: ResMut<Actions>,
+    map: Res<KeyMap>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    view: Option<Res<crate::sim_host::PresentedSnapshot>>,
+    own: Option<Res<crate::sim_host::OwnSeat>>,
+    open: Option<Res<crate::ui_view::UiOpen>>,
+) {
+    let requested = std::mem::take(&mut state.toggle);
+    let allowed = view.as_ref().zip(own.as_ref()).is_some_and(|(view, own)| {
+        crate::save_view::sandbox()
+            || match view.0.current().cheats.rule {
+                sim::cheats::Rule::All => true,
+                sim::cheats::Rule::Host => own.0.0 == 0,
+                sim::cheats::Rule::Off => false,
+            }
+    });
+    let bound = map.binding(Action::Noclip);
+    let bindings = map.read(keys.as_deref(), None);
+    let down = bindings
+        .iter()
+        .any(|(action, down, _)| *action == Action::Noclip && *down);
+    let was_down = std::mem::replace(&mut state.key_down, down);
+    let pressed = down && !was_down;
+    if !allowed {
+        state.active = false;
+        return;
+    }
+    let menu = open.is_some_and(|open| open.0);
+    if requested || (pressed && !menu) {
+        state.active = !state.active;
+    }
+    if pressed && !menu && bound.is_some() {
+        for (action, _, _) in bindings.iter() {
+            if map.binding(*action) == bound {
+                actions.suppress(*action);
+            }
+        }
+    }
+    actions.noclip = state.active;
+    if !state.active || menu {
+        return;
+    }
+    let inactive_in_flight =
+        |action| matches!(map.key(action), Some(KeyCode::KeyQ | KeyCode::KeyE));
+    for &(action, _, _) in &bindings {
+        if inactive_in_flight(action) {
+            actions.suppress(action);
+        }
+    }
+    let held = |action| {
+        !inactive_in_flight(action) && bindings.iter().any(|(of, down, _)| *of == action && *down)
+    };
+    let key = |key| keys.as_ref().is_some_and(|keys| keys.pressed(key));
+    actions.flight_up = (i8::from(held(Action::Jump)) - i8::from(held(Action::Crouch))) * 127;
+    actions.flight_speed = if key(KeyCode::ShiftLeft) || key(KeyCode::ShiftRight) {
+        2
+    } else if key(KeyCode::ControlLeft) || key(KeyCode::ControlRight) {
+        1
+    } else {
+        0
+    };
+    let axis = |plus, minus| f32::from(i8::from(held(plus)) - i8::from(held(minus)));
+    let x = axis(Action::Right, Action::Left);
+    let y = axis(Action::Forward, Action::Backward);
+    if x != 0.0 {
+        actions.stick.x = x;
+    }
+    if y != 0.0 {
+        actions.stick.y = y;
+    }
+}
+
 impl Plugin for PadPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(SticksPlugin)
@@ -2985,6 +3085,10 @@ impl Plugin for PadPlugin {
                     heard,
                 ),
             );
+        app.init_resource::<Noclip>().add_systems(
+            PreUpdate,
+            noclip.after(Sampled).before(crate::hud_api::Picked),
+        );
         #[cfg(feature = "steam")]
         app.add_systems(Update, on_screen_keyboard.after(crate::ui_view::Stepped));
     }

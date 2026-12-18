@@ -108,3 +108,58 @@ pub fn draw(
     }
     out
 }
+
+/// The Sandbox button's bounds in the placed HUD, shared by drawing and clicks.
+pub fn god_button_rect(hud: &fmt_odyssey::gui::Gui) -> Option<[f32; 4]> {
+    let map = &hud.find(UNDER)?.extent;
+    Some([
+        (map.left + map.width) as f32 + GAP,
+        (map.top as f32).max(GAP),
+        152.0,
+        30.0,
+    ])
+}
+
+pub fn draw_god_button(
+    painter: &mut Painter,
+    hud: &fmt_odyssey::gui::Gui,
+    god: bool,
+) -> Option<DrawList> {
+    let rect = god_button_rect(hud)?;
+    let [x, y, width, height] = rect;
+    let (wide, tall) = hud.frame();
+    let mut out = DrawList {
+        size: (wide as f32, tall as f32),
+        ..DrawList::default()
+    };
+    let [r, g, b] = painter.palette.panel;
+    out.quads.push(Quad::solid(
+        [
+            x + INSET,
+            y + INSET,
+            width - 2.0 * INSET,
+            height - 2.0 * INSET,
+        ],
+        [r, g, b, FILL_ALPHA],
+    ));
+    let base = painter.palette.base;
+    let border = Border {
+        color: Some(base),
+        ..crate::tokens::border::rim().border()
+    };
+    painter.border(&border, rect, [base[0], base[1], base[2], 1.0], &mut out);
+    let [r, g, b] = if god { painter.palette.hilight } else { base };
+    painter.text(
+        FONT,
+        if god {
+            b"God Mode: ON"
+        } else {
+            b"God Mode: OFF"
+        },
+        rect,
+        align::CENTRE | align::MIDDLE,
+        [r, g, b, 1.0],
+        &mut out,
+    );
+    Some(out)
+}

@@ -125,6 +125,10 @@ pub trait Screen: Send + Sync {
     fn quiet(&self) -> bool {
         false
     }
+    /// Whether this screen is drawn directly over the live world.
+    fn live_overlay(&self) -> bool {
+        false
+    }
     /// The sound a click on the button or list `tag` makes: the default
     /// click, unless the game gives that button a sound of its own.
     fn click_sound(&self, _tag: &str) -> GuiSound {
@@ -219,6 +223,10 @@ pub trait Screen: Send + Sync {
     /// stick) always scroll on this screen, whatever has the focus. With
     /// none, they scroll the focused list when it overflows, else the first
     /// read list that does.
+    fn remembered_scroll(&self) -> Option<&'static str> {
+        None
+    }
+
     fn scrolls(&self) -> Option<&str> {
         None
     }
@@ -401,6 +409,7 @@ pub struct Visit {
     pages: std::collections::BTreeSet<&'static str>,
     /// The tab that was open last on each screen with tabs.
     tabs: std::collections::BTreeMap<&'static str, usize>,
+    scroll: BTreeMap<&'static str, usize>,
 }
 
 impl Visit {
@@ -433,6 +442,7 @@ impl Visit {
     fn ended(&self) -> Visit {
         Visit {
             tabs: self.tabs.clone(),
+            scroll: self.scroll.clone(),
             ..Visit::default()
         }
     }
@@ -565,6 +575,7 @@ struct Entry {
     hovered: Option<Hover>,
     nav: bool,
     lists: BTreeMap<String, Cursor>,
+    restore_scroll: Option<usize>,
     /// The last click: its control, row and cell, and when.
     clicked: Option<((String, usize, usize), f32)>,
     /// The list whose scrollbar's thumb the pointer drags, and where on
@@ -1360,6 +1371,7 @@ impl Stack {
     }
 
     pub fn push(&mut self, screen: Box<dyn Screen>) {
+        let restore_scroll = self.visit.scroll.get(screen.id().0).copied();
         self.entries.push(Entry {
             screen,
             gui: None,
@@ -1377,6 +1389,7 @@ impl Stack {
             hovered: None,
             nav: true,
             lists: BTreeMap::new(),
+            restore_scroll,
             clicked: None,
             dragged: None,
             held_arrow: None,
@@ -1795,6 +1808,7 @@ impl Stack {
     fn has_full_screen(&self) -> bool {
         self.entries.iter().any(|entry| {
             !entry.screen.quiet()
+                && !entry.screen.live_overlay()
                 && entry.gui.as_ref().is_some_and(|gui| {
                     let (width, height) = entry.frame(gui);
                     gui.extent.width >= width && gui.extent.height >= height
@@ -2062,9 +2076,21 @@ impl Stack {
                 }
                 Intent::CloseAll => self.clear(),
                 Intent::Remember(chose) => self.visit.remember(chose),
+                Intent::ScrollTo(tag, first) => {
+                    if let Some(entry) = self.entries.last_mut() {
+                        entry.lists.entry(tag.into()).or_default().first = first;
+                    }
+                }
                 Intent::Sound(sound) => frame.sounds.push(sound),
                 other => frame.intents.push(other),
             }
+        }
+        // Save the viewport independently of the highlighted or selected row.
+        if let Some(entry) = self.entries.last()
+            && let Some(tag) = entry.screen.remembered_scroll()
+            && let Some(cursor) = entry.lists.get(tag)
+        {
+            self.visit.scroll.insert(entry.screen.id().0, cursor.first);
         }
         // A screen opened or swapped to this frame is drawn this frame: a
         // tab's swap must not show the world between.
@@ -2171,7 +2197,9 @@ impl Stack {
                 kept_in_frame(&mut out, size);
             }
             // A docked screen has no veil, so the world shows beside it.
-            if let (Some(gui), Some((w, h)), None) = (&entry.gui, size, entry.dock) {
+            if let (Some(gui), Some((w, h)), None) = (&entry.gui, size, entry.dock)
+                && !entry.screen.live_overlay()
+            {
                 // Past the frame, to the window's edges whatever its shape
                 // and size: a frame is drawn at its own size, so a window
                 // can be many frames wide. A popup's veil over a menu with
@@ -3145,7 +3173,12 @@ impl Entry {
                     Some(row) => {
                         let shown = rows_that_fit(control, Some(&view)).max(1);
                         let cursor = self.lists.entry(control.tag.clone()).or_default();
-                        if !existed || cursor.row != row {
+                        if self.screen.remembered_scroll() == Some(control.tag.as_str())
+                            && let Some(first) = self.restore_scroll.take()
+                        {
+                            cursor.row = row;
+                            cursor.first = first.min(count - 1);
+                        } else if !existed || cursor.row != row {
                             cursor.row = row;
                             Entry::keep_in_view(cursor, shown);
                         }

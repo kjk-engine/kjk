@@ -70,6 +70,43 @@ pub fn duel_level(anims: Arc<AnimTable>) -> sim::Level {
         .with_friendly_fire(sim::combat::FriendlyFire::Full)
 }
 
+pub(crate) const SANDBOX_PREFIX: &str = "sandbox@";
+pub(crate) const SANDBOX_TERMINAL_TEMPLATE: &str = "kjk_sb_terminal";
+pub(crate) const SANDBOX_BENCH_TEMPLATE: &str = "kjk_sb_bench";
+pub(crate) const BENCH_SOURCE_MODULE: &str = "tar_m02af";
+pub(crate) const BENCH_SOURCE_TEMPLATE: &str = "reptab002";
+pub(crate) const TSL_TERMINAL_MODULE: &str = "101per";
+pub(crate) const TSL_TERMINAL_TEMPLATE: &str = "comppnl003";
+pub(crate) const TSL_BENCH_MODULE: &str = "203tel";
+pub(crate) const TSL_BENCH_TEMPLATE: &str = "plc_workb_rep";
+
+pub(crate) fn isolated_sandbox(level: &sim::Level) -> bool {
+    crate::save_view::sandbox()
+        && level
+            .arena_rules()
+            .is_some_and(|rules| rules.workbench.is_some())
+}
+
+pub(crate) fn sandbox_destination(
+    name: &str,
+) -> Option<(vfs::Game, &'static ui::sandbox::Destination)> {
+    let id = if name == "sandbox-dune" {
+        "tat_m18aa"
+    } else {
+        name.strip_prefix(SANDBOX_PREFIX)?
+    };
+    if let Some((mode, id)) = id.split_once('/') {
+        let game = vfs::Game::from_key(mode)?;
+        if !matches!(game, vfs::Game::Kotor1 | vfs::Game::Kotor2) {
+            return None;
+        }
+        Some((game, ui::sandbox::destination_by_id(id)?))
+    } else {
+        let destination = ui::sandbox::destination_by_id(id)?;
+        Some((destination.game, destination))
+    }
+}
+
 impl Stage {
     /// The I13 test course (`course`), for `seats` players.
     pub fn course(anims: Arc<AnimTable>, seats: u8) -> Stage {
@@ -228,6 +265,17 @@ impl Stage {
                     .with_combat_modes(combat_modes.clone())
             })
         })?;
+        Self::from_installer(installer, module, arrival, scene, seats, players)
+    }
+
+    fn from_installer(
+        installer: Installer,
+        module: &str,
+        arrival: Option<&str>,
+        scene: bool,
+        seats: u8,
+        players: u8,
+    ) -> Result<Stage, String> {
         let installer = Arc::new(installer);
         let request = installer
             .request(module, arrival, seats)
@@ -418,7 +466,13 @@ impl Stage {
             bake,
             combat_modes,
         )?;
-        let mut data = stage
+        stage = stage.with_arena_rules()?;
+        stage.sheet = crate::arena::sheet_for(&stage.level);
+        Ok(stage)
+    }
+
+    fn with_arena_rules(mut self) -> Result<Stage, String> {
+        let mut data = self
             .level
             .module()
             .ok_or("the module has no data")?
@@ -427,18 +481,18 @@ impl Stage {
         data.module_scripts.clear();
         data.area_scripts.clear();
         let rules = sim::arena::Rules {
-            respawn: stage.spawn,
-            yaw: stage.yaw,
-            pit: stage.spawn[2] - ARENA_PIT_BELOW,
+            respawn: self.spawn,
+            yaw: self.yaw,
+            pit: self.spawn[2] - ARENA_PIT_BELOW,
             respawn_ms: crate::arena::RESPAWN_MS,
             terminal: None,
+            workbench: None,
         };
-        stage.level = stage.level.clone().with_module(data).with_arena(rules);
-        if let Some(plan) = &mut stage.plan {
-            plan.level = stage.level.clone();
+        self.level = self.level.clone().with_module(data).with_arena(rules);
+        if let Some(plan) = &mut self.plan {
+            plan.level = self.level.clone();
         }
-        stage.sheet = crate::arena::sheet_for(&stage.level);
-        Ok(stage)
+        Ok(self)
     }
 
     /// `course`, `duel`, a Jedi Academy level (`ja:t1_sour`), or a KOTOR 1
@@ -517,6 +571,39 @@ impl Stage {
         bake: Option<&std::path::Path>,
         combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
+        if let Some((game, destination)) = sandbox_destination(name) {
+            let other = if game == vfs::Game::Kotor1 {
+                vfs::Game::Kotor2
+            } else {
+                vfs::Game::Kotor1
+            };
+            let map_install = if discovery.get(other).is_some() {
+                Some(Installer::open_with_profile(
+                    discovery,
+                    other,
+                    anims.clone(),
+                    true,
+                    None,
+                )?)
+            } else {
+                None
+            };
+            let installer = Installer::open_with_profile(discovery, game, anims, true, profile)?
+                .with_bake_folder(bake.map(std::path::Path::to_path_buf))
+                .with_combat_modes(combat_modes.clone())
+                .with_sandbox_travel(map_install);
+            return Stage::from_installer(
+                installer,
+                destination.module,
+                destination.arrival,
+                scene,
+                seats,
+                players,
+            );
+        }
+        if name.starts_with(SANDBOX_PREFIX) {
+            return Err(format!("Unknown Sandbox destination: {name}"));
+        }
         let mut stage = match name {
             "course" => Ok(Stage::course(anims, seats)),
             "duel" => Ok(Stage::duel(anims, seats)),
@@ -543,8 +630,11 @@ impl Stage {
                 bake,
                 combat_modes,
             )
-            .map(Stage::without_creatures)
-            .and_then(|stage| stage.with_debug_terminal_with_profile(discovery, profile)),
+            .and_then(|stage| {
+                let installer = stage.installer.clone().ok_or("Sandbox has no installer")?;
+                stage.with_debug_terminal(&installer, false)
+            })
+            .and_then(Stage::isolate_sandbox),
             _ if let Some(level) = name.strip_prefix("ja:") => {
                 Stage::ja_level(discovery, level, anims, seats)
             }
@@ -637,33 +727,210 @@ impl Stage {
         self
     }
 
+    /// Prepare each destination with the same rules as the starting module.
+    pub(crate) fn sandbox_level(
+        installer: &Installer,
+        level: sim::Level,
+        arrival: Option<&str>,
+        seats: u8,
+    ) -> Result<sim::Level, String> {
+        let module = level.module().ok_or("Sandbox has no module")?;
+        let (spot, _) = module.entry_for(arrival);
+        let stage = Stage {
+            name: module.name.clone(),
+            level,
+            spawn: spot.position,
+            yaw: spot.yaw,
+            model: None,
+            scene: None,
+            plan: None,
+            installer: None,
+            seats,
+            sheet: sim::combat::Sheet::dev_soldier(),
+            guests: sim::Guests::Avatars,
+            face_off: None,
+        };
+        let stage = stage.strip_sandbox_events()?.with_arena_rules()?;
+        Ok(stage.with_debug_terminal(installer, true)?.level)
+    }
+
+    /// Keep collision and renderer object IDs fixed, even for removed actors.
+    fn strip_sandbox_events(mut self) -> Result<Stage, String> {
+        let mut module = self
+            .level
+            .module()
+            .ok_or("Sandbox has no module")?
+            .as_ref()
+            .clone();
+        module.module_scripts.clear();
+        module.area_scripts.clear();
+        use sim::combat::sheet::factions::{FRIENDLY_1, HOSTILE_1};
+        for (side, enemy) in [(HOSTILE_1, FRIENDLY_1), (FRIENDLY_1, HOSTILE_1)] {
+            let (side, enemy) = (usize::from(side), usize::from(enemy));
+            while module.repute.rows.len() <= side {
+                module.repute.rows.push(Vec::new());
+            }
+            let row = &mut module.repute.rows[side];
+            if row.len() <= enemy {
+                row.resize(enemy + 1, rules::world::factions::UNLISTED_OTHER);
+            }
+            row[enemy] = 0;
+        }
+        use sim::module::{ObjectData, ObjectKind};
+        for index in 0..module.placements.len() {
+            let Some(object) = module.object_mut(index) else {
+                continue;
+            };
+            if matches!(
+                object.kind,
+                ObjectKind::Creature | ObjectKind::Trigger | ObjectKind::Encounter
+            ) {
+                *object = ObjectData {
+                    kind: ObjectKind::Waypoint,
+                    ..ObjectData::unknown("", object.position, object.yaw)
+                };
+                continue;
+            }
+            object.scripts.clear();
+            object.conversation.clear();
+            object.link = None;
+            if object.kind == sim::module::ObjectKind::Door {
+                // These doors normally depend on an area script or a panel.
+                if object.is_static_door() && object.state == 0 {
+                    object.state = object.opening(None);
+                }
+                object.opens = sim::module::Opens::Yes;
+                object.lock = None;
+            }
+        }
+        self.level = self.level.clone().with_module(module);
+        if let Some(library) = self.level.scripts() {
+            let catalog = library.items();
+            let pistol = match self.level.game() {
+                sim::combat::passive::Game::Tsl => "w_blaste_01",
+                _ => "g_w_blstrpstl001",
+            };
+            if let Some(pistol) = catalog.get(pistol) {
+                let mut tool = pistol.clone();
+                tool.template = sim::inventory::TOOL_BLASTER.into();
+                tool.tag = tool.template.clone();
+                tool.cased_tag = tool.template.clone();
+                tool.name = u32::MAX;
+                tool.needs.clear();
+                tool.limits.clear();
+                tool.droids = None;
+                tool.upgrades.clear();
+                tool.slot_kinds.clear();
+                tool.parts.clear();
+                tool.upgrade_level = 0;
+                for weapon in [&mut tool.weapon, &mut tool.bare].into_iter().flatten() {
+                    weapon.dice = 0;
+                    weapon.bonus_dice = 0;
+                    weapon.damage_bonus = 0;
+                    weapon.proficiency = None;
+                    weapon.specialization = None;
+                }
+                let items = sim::inventory::Catalog::new(catalog.iter().cloned().chain([tool]));
+                self.level = self
+                    .level
+                    .clone()
+                    .with_scripts((**library).clone().with_items(items));
+            }
+        }
+        if let Some(plan) = &mut self.plan {
+            plan.level = self.level.clone();
+        }
+        Ok(self)
+    }
+
+    fn isolate_sandbox(self) -> Result<Stage, String> {
+        let stage = self.strip_sandbox_events()?;
+        stage
+            .installer
+            .as_ref()
+            .ok_or("Sandbox has no installer")?
+            .lock_sandbox(stage.level.clone())?;
+        Ok(stage)
+    }
+
+    /// Pick a visible spot on the arrival's floor, starting with the
+    /// ordinary offset and rotating it in rooms where a wall is in the way.
+    fn station_site(&self, preferred: [f32; 3], other: Option<[f32; 3]>) -> [f32; 3] {
+        let Some(nav) = self.level.nav() else {
+            return preferred;
+        };
+        let [x, y, z] = self.spawn;
+        let sight_height = rules::DEFAULTS.interaction.using.middle_m;
+        let reach = rules::items::containers::REACH;
+        let dx = preferred[0] - x;
+        let dy = preferred[1] - y;
+        for scale in [1.0, 0.65, 0.4] {
+            for degrees in [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0] {
+                let (sin, cos) = sim::math::sin_cos_deg(degrees);
+                let candidate = [
+                    x + (dx * cos - dy * sin) * scale,
+                    y + (dx * sin + dy * cos) * scale,
+                    z,
+                ];
+                let Some(at) =
+                    nav.nearest_point(candidate, (sight_height, sight_height), reach * 0.08, None)
+                else {
+                    continue;
+                };
+                if other.is_some_and(|other| sim::math::flat_distance(at, other) < reach * 0.4) {
+                    continue;
+                }
+                let from = [x, y, z + sight_height];
+                let to = [at[0], at[1], at[2] + sight_height];
+                let sight = self.level.line(None, from, to);
+                if sim::math::flat_distance(self.spawn, at) < reach
+                    && sight.fraction >= 1.0
+                    && !sight.start_solid
+                {
+                    return at;
+                }
+            }
+        }
+        preferred
+    }
+
     /// The stage with the Debug Mode terminal (`arena::terminal`): KOTOR 1's
     /// Rakatan computer (`sim::arena::TERMINAL_TEMPLATE`), read from the
     /// KOTOR 1 install, renamed, with no
     /// scripts, conversation, lock, items or hit points of its own, so that
     /// a use of it opens the character page and nothing else. The arena's
     /// step makes it beside the arrival (`Rules::terminal`).
-    fn with_debug_terminal_with_profile(
+    fn with_debug_terminal(
         mut self,
-        discovery: &Discovery,
-        profile: Option<&crate::profile::LoadedProfile>,
+        installer: &Installer,
+        persistent: bool,
     ) -> Result<Stage, String> {
         let rules = self
             .level
             .arena_rules()
             .cloned()
             .ok_or("the stage has no arena rules")?;
-        let template = sim::arena::TERMINAL_TEMPLATE;
-        let install = match profile.filter(|loaded| loaded.profile.game == vfs::Game::Kotor1) {
-            Some(loaded) => {
-                crate::installs::open_with_profile(discovery, vfs::Game::Kotor1, loaded, None)?
-            }
-            None => crate::installs::open(discovery, vfs::Game::Kotor1)?,
+        let tsl = installer.game == vfs::Game::Kotor2;
+        let terminal_resolver;
+        let (resolver, template) = if tsl {
+            terminal_resolver = installer.resolver(TSL_TERMINAL_MODULE)?;
+            (&terminal_resolver, TSL_TERMINAL_TEMPLATE)
+        } else {
+            (installer.base_resolver()?, sim::arena::TERMINAL_TEMPLATE)
         };
-        let source = crate::modules::ResolverSource(install.base()?);
+        let source = crate::modules::ResolverSource(resolver);
         let facts = session::placeable_facts(&source, template)
-            .ok_or(format!("the KOTOR 1 install has no {template}"))?;
+            .ok_or(format!("the install has no {template}"))?;
+        // Use Sandbox-owned names to keep snapshot resolution from
+        // choosing a same-named placeable from the destination's archives.
+        // Dune Sea retains its existing save layout and resource names.
+        let place_on_walkmesh = persistent && self.name != "tat_m18aa";
         let facts = sim::module::ObjectData {
+            template: if place_on_walkmesh {
+                SANDBOX_TERMINAL_TEMPLATE.into()
+            } else {
+                facts.template.clone()
+            },
             tag: sim::arena::TERMINAL_TAG.into(),
             cased_tag: String::new(),
             name: crate::arena::TERMINAL_NAME.into(),
@@ -676,15 +943,83 @@ impl Stage {
             hit_points: None,
             ..facts
         };
-        let (at, yaw) = crate::arena::terminal(self.spawn, self.yaw);
+        let (mut at, yaw) = crate::arena::terminal(self.spawn, self.yaw);
+        if persistent {
+            // Keep both Sandbox stations within range of the arrival point.
+            let reach = rules::items::containers::REACH;
+            let dx = at[0] - self.spawn[0];
+            let dy = at[1] - self.spawn[1];
+            let scale = (reach * 0.8 / dx.hypot(dy)).min(1.0);
+            at[0] = self.spawn[0] + dx * scale;
+            at[1] = self.spawn[1] + dy * scale;
+        }
+        let reflected_from = at;
+        if place_on_walkmesh {
+            at = self.station_site(at, None);
+        }
         bevy::log::info!("the Debug Mode terminal stands at {at:?}, facing {yaw}");
         let terminal = sim::arena::Terminal {
             at,
             yaw,
             facts: Arc::new(facts),
         };
+        let workbench = if persistent {
+            let (module, template) = if tsl {
+                (TSL_BENCH_MODULE, TSL_BENCH_TEMPLATE)
+            } else {
+                (BENCH_SOURCE_MODULE, BENCH_SOURCE_TEMPLATE)
+            };
+            let bench_resolver = installer.resolver(module)?;
+            let bench_source = crate::modules::ResolverSource(&bench_resolver);
+            let bench = session::placeable_facts(&bench_source, template)
+                .ok_or("Sandbox workbench template is missing")?;
+            let facing = self.yaw;
+            let (sin, cos) = sim::math::sin_cos_deg(facing);
+            let [x, y, z] = self.spawn;
+            let (dx, dy) = (reflected_from[0] - x, reflected_from[1] - y);
+            // Reflect the console offset across the player's forward axis.
+            let forward = dx * cos + dy * sin;
+            let at = [
+                x + 2.0 * forward * cos - dx,
+                y + 2.0 * forward * sin - dy,
+                z,
+            ];
+            let at = if place_on_walkmesh {
+                self.station_site(at, Some(terminal.at))
+            } else {
+                at
+            };
+            let facts = sim::module::ObjectData {
+                template: if place_on_walkmesh {
+                    SANDBOX_BENCH_TEMPLATE.into()
+                } else {
+                    bench.template.clone()
+                },
+                tag: sim::arena::WORKBENCH_TAG.into(),
+                placed_tag: String::new(),
+                cased_tag: String::new(),
+                name: "Upgrade Workbench".into(),
+                scripts: Vec::new(),
+                conversation: String::new(),
+                inventory: Vec::new(),
+                container: false,
+                useable: true,
+                lock: None,
+                hit_points: None,
+                ..bench
+            };
+            bevy::log::info!("the Sandbox workbench stands at {at:?}");
+            Some(sim::arena::Terminal {
+                at,
+                yaw,
+                facts: Arc::new(facts),
+            })
+        } else {
+            None
+        };
         let rules = sim::arena::Rules {
             terminal: Some(terminal),
+            workbench,
             ..rules
         };
         self.level = self.level.clone().with_arena(rules);

@@ -159,6 +159,7 @@ pub enum Action {
     /// Crouch on, or off again (`pad::sample`): the toggle beside Crouch,
     /// which crouches only while held. A jump or a press of Crouch ends it.
     CrouchToggle,
+    Noclip,
 }
 
 /// The action bar's slots, from the first to the tenth.
@@ -279,7 +280,7 @@ pub fn mod_key_binding(raw: &str) -> Option<Binding> {
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 70] = [
     (
         Action::Forward,
         "forward",
@@ -739,6 +740,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
         false,
     ),
     (Action::Console, "console", "Console", None, false),
+    (
+        Action::Noclip,
+        "noclip",
+        "Noclip",
+        Some(Input::Key(KeyCode::KeyN)),
+        false,
+    ),
 ];
 
 /// Keys a binding may name, by the name the screens and the file use.
@@ -3202,6 +3210,13 @@ pub(crate) const SHARES: [[Action; 2]; 8] = [
 
 /// The settings' names of the actions `action` may share a binding with.
 fn shares(action: Action) -> Vec<String> {
+    if action == Action::Noclip {
+        return ACTIONS
+            .iter()
+            .map(|(_, name, ..)| (*name).to_string())
+            .collect();
+    }
+
     SHARES
         .iter()
         .filter(|pair| pair.contains(&action))
@@ -3212,6 +3227,7 @@ fn shares(action: Action) -> Vec<String> {
                 .find(|(action, ..)| action == other)
                 .map(|(_, name, ..)| name.to_string())
         })
+        .chain(std::iter::once("noclip".into()))
         .collect()
 }
 

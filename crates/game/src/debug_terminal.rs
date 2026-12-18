@@ -56,6 +56,8 @@ impl Plugin for DebugTerminalPlugin {
         app.init_resource::<Menu>().add_systems(
             Update,
             (
+                spawn_catalogue.before(crate::ui_view::Stepped),
+                spawn_order.after(crate::ui_view::Stepped),
                 show.in_set(Show).before(crate::ui_view::Stepped),
                 pick.after(crate::ui_view::HudEventsDispatched)
                     .run_if(crate::photo_mode::off),
@@ -80,6 +82,7 @@ pub enum Line {
     /// A skill, by `skills.2da` row.
     Skill(u8),
     Alignment,
+    AlignmentTen,
     /// The feats known, shown and not stepped.
     Feats,
     /// The Force powers known, shown and not stepped.
@@ -98,8 +101,24 @@ pub fn lines() -> Vec<Line> {
     .into_iter()
     .chain((0..6).map(Line::Ability))
     .chain((0..8).map(Line::Skill))
-    .chain([Line::Alignment, Line::Feats, Line::Powers])
+    .chain([Line::Alignment])
+    .chain(crate::save_view::sandbox().then_some(Line::AlignmentTen))
+    .chain([Line::Feats, Line::Powers])
     .collect()
+}
+
+fn terminal_lines(persistent: bool) -> Vec<Line> {
+    if persistent {
+        return vec![
+            Line::Class,
+            Line::Specialization,
+            Line::Level,
+            Line::SpecializationLevel,
+            Line::Alignment,
+            Line::AlignmentTen,
+        ];
+    }
+    lines()
 }
 
 /// What the page keeps between frames: the party member chosen (none: the
@@ -167,6 +186,7 @@ pub type Named = (u8, Vec<u8>);
 /// words.
 #[derive(Debug, Clone)]
 pub struct Facts {
+    persistent: bool,
     pub party: Vec<(SimId, Vec<u8>)>,
     pub who: SimId,
     pub sheet: Sheet,
@@ -217,7 +237,7 @@ impl Facts {
             Line::SpecializationLevel => self.second.map_or(0, |(_, levels)| levels.into()),
             Line::Ability(at) => sheet.abilities[usize::from(at)].into(),
             Line::Skill(at) => sheet.skills[usize::from(at)].into(),
-            Line::Alignment => sheet.good_evil.into(),
+            Line::Alignment | Line::AlignmentTen => sheet.good_evil.into(),
             Line::Feats => self.feats.len() as i32,
             Line::Powers => self.powers.len() as i32,
         }
@@ -240,7 +260,7 @@ impl Facts {
             }
             Line::Ability(_) => (limits::ABILITY_LEAST.into(), limits::ABILITY_MOST.into()),
             Line::Skill(_) => (0, limits::SKILL_MOST.into()),
-            Line::Alignment => (0, limits::ALIGNMENT_MOST.into()),
+            Line::Alignment | Line::AlignmentTen => (0, limits::ALIGNMENT_MOST.into()),
             Line::SpecializationLevel | Line::Feats | Line::Powers => (0, 0),
         }
     }
@@ -292,7 +312,7 @@ fn listed(names: &[Vec<u8>]) -> Vec<u8> {
 pub fn view(menu: &Menu, facts: &Facts) -> DebugCharacterView {
     let w = &facts.words;
     let ours = ui::strings::bytes;
-    let rows = lines()
+    let rows = terminal_lines(facts.persistent)
         .into_iter()
         .map(|line| {
             let value = menu.shown(facts, line);
@@ -315,6 +335,19 @@ pub fn view(menu: &Menu, facts: &Facts) -> DebugCharacterView {
                         .map_or_else(Vec::new, |(_, name)| name.clone()),
                     ours(words::MEMBER_HELP),
                 ),
+                Line::Specialization if facts.persistent => (
+                    ours("Jedi class"),
+                    named(facts.seconds_of(class), words::NONE),
+                    ours("Choose the class for your next level. Undo any Jedi levels before switching."),
+                ),
+                Line::Level if facts.persistent => (
+                    ours("Undo one level"), number(), ours("Use either arrow to undo one level. XP is kept."),
+                ),
+                Line::SpecializationLevel if facts.persistent => (
+                    ours("Reset to level 1"),
+                    ours(&facts.sheet.level.to_string()),
+                    ours("Use either arrow to undo all levels. XP is kept."),
+                ),
                 Line::Class => (
                     w.class.clone(),
                     named(&facts.classes, words::NO_CLASS),
@@ -333,7 +366,21 @@ pub fn view(menu: &Menu, facts: &Facts) -> DebugCharacterView {
                 ),
                 Line::Ability(at) => (w.abilities[usize::from(at)].clone(), number(), range()),
                 Line::Skill(at) => (w.skills[usize::from(at)].clone(), number(), range()),
-                Line::Alignment => (w.alignment.clone(), number(), ours(words::ALIGNMENT_HELP)),
+                Line::Alignment | Line::AlignmentTen if crate::save_view::sandbox() => (
+                    ours(if line == Line::Alignment {
+                        "Alignment (-1 / +1)"
+                    } else {
+                        "Alignment (-10 / +10)"
+                    }),
+                    ours(&menu.shown(facts, Line::Alignment).to_string()),
+                    ours(&format!(
+                        "Dark side: 0. Light side: {}.",
+                        limits::ALIGNMENT_MOST
+                    )),
+                ),
+                Line::Alignment | Line::AlignmentTen => {
+                    (w.alignment.clone(), number(), ours(words::ALIGNMENT_HELP))
+                }
                 Line::Feats => (ours(words::FEATS), number(), listed(&facts.feats)),
                 Line::Powers => (ours(words::POWERS), number(), listed(&facts.powers)),
             };
@@ -341,14 +388,15 @@ pub fn view(menu: &Menu, facts: &Facts) -> DebugCharacterView {
                 name,
                 value,
                 help,
-                fixed: matches!(line, Line::Feats | Line::Powers),
+                fixed: matches!(line, Line::Feats | Line::Powers) || (facts.persistent && line == Line::Class),
             }
         })
         .collect();
     DebugCharacterView {
+        starting_class: facts.class,
         title: ours(words::TITLE),
         rows,
-        restore: facts.restorable,
+        restore: facts.restorable && !facts.persistent,
     }
 }
 
@@ -359,7 +407,50 @@ pub fn view(menu: &Menu, facts: &Facts) -> DebugCharacterView {
 pub fn stepped(menu: &Menu, facts: &Facts, line: Line, back: bool) -> (Menu, Option<ArenaOrder>) {
     let mut menu = menu.clone();
     let who = facts.who;
-    let by = if back { -1 } else { 1 };
+    if facts.persistent {
+        match line {
+            Line::Class => return (menu, None),
+            Line::Level | Line::SpecializationLevel => {
+                menu.pending.clear();
+                return (
+                    menu,
+                    Some(ArenaOrder::SandboxReset {
+                        who,
+                        all: line == Line::SpecializationLevel,
+                    }),
+                );
+            }
+            Line::Specialization => {
+                let class = menu.shown(facts, Line::Class);
+                let available = facts.seconds_of(class);
+                if available.is_empty() || facts.second.is_some_and(|(_, levels)| levels != 0) {
+                    return (menu, None);
+                }
+                let current = menu.shown(facts, line);
+                let next = if current < 0 && back {
+                    available.len() as i32 - 1
+                } else {
+                    (current + if back { -1 } else { 1 }).rem_euclid(available.len() as i32)
+                };
+                menu.hold(line, next);
+                return (
+                    menu,
+                    Some(ArenaOrder::SandboxJedi {
+                        who,
+                        class: available[next as usize].0,
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+    let magnitude = if line == Line::AlignmentTen { 10 } else { 1 };
+    let line = if line == Line::AlignmentTen {
+        Line::Alignment
+    } else {
+        line
+    };
+    let by = if back { -magnitude } else { magnitude };
     let now = menu.shown(facts, line);
     let (least, most) = facts.range(&menu, line);
     if most < least {
@@ -441,7 +532,7 @@ pub fn stepped(menu: &Menu, facts: &Facts, line: Line, back: bool) -> (Menu, Opt
             skill,
             ranks: next as u8,
         },
-        Line::Alignment => ArenaOrder::Alignment {
+        Line::Alignment | Line::AlignmentTen => ArenaOrder::Alignment {
             who,
             good_evil: next as u8,
         },
@@ -523,6 +614,7 @@ fn facts(
     let feats = names(assets, "feat", sheet.feats.rows().collect());
     let powers = names(assets, "spells", sheet.powers.rows().collect());
     Some(Facts {
+        persistent: crate::stage::isolated_sandbox(level),
         party,
         who,
         sheet,
@@ -549,7 +641,7 @@ fn show(
     mut menu: ResMut<Menu>,
 ) {
     let ui = &mut *ui;
-    if !ui.stack.has(SCREEN) {
+    if !ui.stack.has(SCREEN) && !ui.stack.has("sandbox_computer") {
         ui.vm.debug_character = None;
         *menu = Menu::default();
         return;
@@ -580,22 +672,30 @@ fn pick(
     let asked: Vec<Intent> = intents
         .0
         .iter()
-        .filter(|intent| matches!(intent, Intent::DebugStep { .. } | Intent::DebugRestore))
+        .filter(|intent| {
+            matches!(
+                intent,
+                Intent::DebugStep { .. } | Intent::DebugRestore | Intent::SandboxJedi(_)
+            )
+        })
         .cloned()
         .collect();
     if asked.is_empty() {
         return;
     }
-    intents
-        .0
-        .retain(|intent| !matches!(intent, Intent::DebugStep { .. } | Intent::DebugRestore));
+    intents.0.retain(|intent| {
+        !matches!(
+            intent,
+            Intent::DebugStep { .. } | Intent::DebugRestore | Intent::SandboxJedi(_)
+        )
+    });
     let (Some(presented), Some(own), Some(swap), Some(assets)) =
         (presented, own, swap, ui.assets.as_mut())
     else {
         return;
     };
     let snapshot = presented.0.current();
-    let rows = lines();
+    let rows = terminal_lines(crate::stage::isolated_sandbox(&swap.level));
     for intent in asked {
         let Some(facts) = facts(assets, snapshot, own.0, &swap.level, menu.who) else {
             return;
@@ -609,7 +709,11 @@ fn pick(
                 *menu = next;
                 order
             }
-            _ if facts.restorable => {
+            Intent::SandboxJedi(class) => facts.persistent.then_some(ArenaOrder::SandboxJedi {
+                who: facts.who,
+                class: class.unwrap_or(sim::arena::NO_JEDI_CLASS),
+            }),
+            Intent::DebugRestore if facts.restorable => {
                 menu.pending.clear();
                 Some(ArenaOrder::Restore {
                     who: facts.who,
@@ -645,6 +749,7 @@ pub fn probes() -> sim::probe::Checks {
     sheet.abilities[1] = limits::ABILITY_MOST;
     sheet.level = 20;
     let facts = Facts {
+        persistent: false,
         party: vec![(SimId(1), b"Revan".to_vec()), (SimId(2), b"Carth".to_vec())],
         who: SimId(1),
         sheet,
@@ -761,4 +866,316 @@ pub fn probes() -> sim::probe::Checks {
             ),
         ),
     ]
+}
+
+fn spawn_catalogue(
+    swap: Option<Res<SceneSwap>>,
+    mut ui: ResMut<Ui>,
+    mut prior: Local<Option<std::sync::Weak<sim::script::Library>>>,
+) {
+    let Some(library) = swap
+        .as_ref()
+        .filter(|swap| crate::stage::isolated_sandbox(&swap.level))
+        .and_then(|swap| swap.level.scripts())
+    else {
+        ui.vm.sandbox_npcs.clear();
+        ui.vm.sandbox_feats.clear();
+        ui.vm.sandbox_powers.clear();
+        ui.vm.sandbox_weapons.clear();
+        *prior = None;
+        return;
+    };
+    let identity = std::sync::Arc::downgrade(library);
+    if prior.as_ref().is_some_and(|last| last.ptr_eq(&identity)) {
+        return;
+    }
+    let Some(assets) = ui.assets.as_mut() else {
+        return;
+    };
+    use sim::inventory::slots::{BODY, LEFT_WEAPON, RIGHT_WEAPON};
+    use ui::screens::sandbox_spawn::{Category, Npc};
+    let mut entries = Vec::new();
+    for (template, facts) in library.creatures() {
+        let Some(sheet) = facts.sheet else { continue };
+        let name = if facts.name.trim().is_empty() {
+            fmt_odyssey::resref_of(template)
+        } else {
+            facts.name.trim()
+        };
+        let lower = name.to_lowercase();
+        let generic = [
+            "trooper",
+            "vulkar",
+            "hidden bek",
+            "mandalorian",
+            "bounty hunter",
+            "droid",
+            "guard",
+            "soldier",
+            "mercenary",
+            "dark jedi",
+            "assassin",
+            "sith apprentice",
+            "civilian",
+            "thug",
+            "raider",
+            "technician",
+            "officer",
+        ]
+        .iter()
+        .any(|word| lower.contains(word));
+        let category = if sheet.flags & sim::combat::sheet::flags::DROID != 0 {
+            Category::Droids
+        } else if facts
+            .classes
+            .iter()
+            .any(|(class, _)| matches!(class, 3..=5 | 11..=16))
+        {
+            Category::ForceUsers
+        } else if facts.strike.is_some() {
+            Category::Creatures
+        } else if !generic && !facts.name.is_empty() {
+            Category::Named
+        } else {
+            Category::Other
+        };
+        let mut weapons = Vec::new();
+        for item in facts
+            .inventory
+            .iter()
+            .filter(|item| matches!(item.slot, Some(LEFT_WEAPON | RIGHT_WEAPON)))
+        {
+            let weapon = assets
+                .item(&item.template)
+                .map(|art| String::from_utf8_lossy(&art.name).into_owned())
+                .unwrap_or_else(|| fmt_odyssey::resref_of(&item.template).to_string());
+            if !weapons.contains(&weapon) {
+                weapons.push(weapon);
+            }
+        }
+        let armour = facts
+            .inventory
+            .iter()
+            .find(|item| item.slot == Some(BODY))
+            .map(|item| item.template.clone());
+        let mut loadout = sheet
+            .weapons
+            .iter()
+            .flatten()
+            .map(|weapon| weapon.base_item)
+            .collect::<Vec<_>>();
+        loadout.sort_unstable();
+        let faction = npc_faction(&lower, &facts.tag, category);
+        // The sheet describes equipped combat properties independently of
+        // the template resrefs that supply the model and texture.
+        // Drops and module-local item resrefs do not determine a combat variant.
+        let stats = format!(
+            "{sheet:?}/{:?}/{:?}/{}/{:?}",
+            facts.classes, facts.hit_points, facts.multiplier_set, facts.strike
+        );
+        entries.push(Npc {
+            faction,
+            loadout: loadout
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join("/"),
+            combat_key: blake3::hash(stats.as_bytes()).to_hex().to_string(),
+            level: sheet.level,
+            health: sheet.max_hp,
+            force: sheet.force_points(),
+            feats: sheet.feats.rows().collect(),
+            template: template.clone(),
+            name: name.into(),
+            weapons: if !generic && !facts.name.is_empty() {
+                String::new()
+            } else {
+                weapons.join(" / ")
+            },
+            category,
+            portrait: facts.body.map(|body| ui::vm::SceneView::Dressed {
+                appearance: body.appearance,
+                armour,
+                good_evil: Some(sheet.good_evil),
+            }),
+        });
+    }
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.template.cmp(&b.template))
+    });
+    let mut choices = |table, max, icon| {
+        let mut choices: Vec<_> = (0..assets.rows(table).min(usize::from(max)))
+            .filter_map(|row| {
+                let name = assets.cell_text(table, row, "name")?;
+                (!name.is_empty()).then(|| ui::screens::sandbox_spawn::AbilityChoice {
+                    row: row as u16,
+                    name: String::from_utf8_lossy(&name).into_owned(),
+                    icon: assets.cell(table, row, icon),
+                })
+            })
+            .collect();
+        choices.sort_by_cached_key(|choice| choice.name.to_lowercase());
+        choices
+    };
+    let feats = choices("feat", sim::combat::sheet::Feats::ROWS, "icon");
+    let mut powers = choices("spells", sim::combat::sheet::Powers::ROWS, "iconresref");
+    powers.retain(|choice| {
+        let power = library.spell(choice.row);
+        power.shown && power.menu != sim::script::Menu::None
+    });
+    let mut weapons: Vec<_> = library
+        .items()
+        .iter()
+        .filter(|item| {
+            item.weapon.is_some()
+                && item.slots & (1 << RIGHT_WEAPON) != 0
+                && item.template != sim::inventory::TOOL_BLASTER
+        })
+        .filter_map(|item| {
+            let look = assets.item(&item.template)?;
+            let weapon = item.weapon?;
+            let pairs = sim::inventory::pairs(&weapon, &weapon);
+            let off = pairs && item.slots & (1 << LEFT_WEAPON) != 0;
+            let catalog = library.items();
+            let colours = matches!(weapon.delivery, sim::combat::Delivery::Saber(_))
+                .then(|| {
+                    let mut colours: Vec<_> = catalog
+                        .iter()
+                        .filter_map(|crystal| {
+                            let template = catalog.recolour(crystal, item)?;
+                            let look = assets.item(&crystal.template)?;
+                            let name = String::from_utf8_lossy(&look.name);
+                            let colour = match name.trim() {
+                                "Heart of the Guardian" => "Orange-Red",
+                                "Mantle of the Force" => "Cyan",
+                                name => name.strip_prefix("Crystal, ")?.trim(),
+                            };
+                            Some((template.to_string(), colour.to_string()))
+                        })
+                        .collect();
+                    colours.sort_by(|a, b| a.1.cmp(&b.1));
+                    colours.dedup_by(|a, b| a.1.eq_ignore_ascii_case(&b.1));
+                    colours
+                })
+                .unwrap_or_else(Vec::new);
+            Some(ui::screens::sandbox_spawn::WeaponChoice {
+                template: item.template.clone(),
+                name: String::from_utf8_lossy(&look.name).into_owned(),
+                icon: look.icon,
+                dual: pairs.then_some(weapon.delivery.ranged()),
+                off,
+                colours,
+            })
+        })
+        .collect();
+    weapons.retain(|weapon| !weapon.name.trim().is_empty());
+    weapons.sort_by_cached_key(|weapon| weapon.name.to_lowercase());
+    weapons.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    ui.vm.sandbox_feats = feats;
+    ui.vm.sandbox_powers = powers;
+    ui.vm.sandbox_weapons = weapons;
+    ui.vm.sandbox_npcs = entries;
+    *prior = Some(identity);
+}
+
+fn spawn_order(
+    ui: Res<Ui>,
+    swap: Option<Res<SceneSwap>>,
+    mut intents: ResMut<UiIntents>,
+    outgoing: Option<ResMut<crate::loot::Outgoing>>,
+) {
+    let mut outgoing = outgoing;
+    let sandbox = swap.is_some_and(|swap| crate::stage::isolated_sandbox(&swap.level));
+    let allowed = sandbox && ui.stack.has("sandbox_spawn");
+    intents.0.retain(|intent| {
+        if matches!(intent, Intent::SandboxToggleGod) {
+            if sandbox && let Some(outgoing) = outgoing.as_mut() {
+                outgoing.0.push(Action::Arena(ArenaOrder::God));
+            }
+            return false;
+        }
+        let order = match intent {
+            Intent::SandboxSpawn {
+                template,
+                copy_to_tool,
+                hostile,
+                ai,
+                target_player,
+            } if *copy_to_tool => ArenaOrder::SandboxTool {
+                template: template.clone(),
+                options: u8::from(*hostile)
+                    | (u8::from(*ai) << 1)
+                    | (u8::from(*target_player) << 2),
+            },
+            Intent::SandboxSpawn {
+                template,
+                hostile,
+                ai,
+                target_player,
+                ..
+            } => ArenaOrder::SandboxSpawn {
+                template: template.clone(),
+                hostile: *hostile,
+                ai: *ai,
+                target_player: *target_player,
+            },
+            Intent::SandboxClearNpcs => ArenaOrder::SandboxClearNpcs,
+            Intent::SandboxNpcSettings { ai, target_player } => ArenaOrder::SandboxNpcSettings {
+                ai: *ai,
+                target_player: *target_player,
+            },
+            _ => return true,
+        };
+        if allowed && let Some(outgoing) = outgoing.as_mut() {
+            outgoing.0.push(Action::Arena(order));
+        }
+        false
+    });
+}
+
+fn npc_faction(
+    name: &str,
+    tag: &str,
+    category: ui::screens::sandbox_spawn::Category,
+) -> &'static str {
+    use ui::screens::sandbox_spawn::Category;
+    match category {
+        Category::Droids => return "Droids",
+        Category::Creatures => return "Creatures",
+        _ => {}
+    }
+    const FACTIONS: &[(&str, &[&str])] = &[
+        ("Black Vulkar", &["vulkar"]),
+        ("Hidden Bek", &["hidden bek", "bek guard"]),
+        ("Bounty Hunter", &["bounty hunter"]),
+        ("Czerka", &["czerka"]),
+        ("Dark Jedi", &["dark jedi"]),
+        ("Genoharadan", &["genoharadan"]),
+        ("Mandalorian", &["mandalor"]),
+        ("Mercenary", &["mercenary"]),
+        ("Rakata", &["rakata"]),
+        ("Republic", &["republic"]),
+        ("Sand People", &["sand people", "tusken"]),
+        ("Selkath", &["selkath"]),
+        ("Sith", &["sith"]),
+        ("Jedi", &["jedi"]),
+        ("Thugs", &["thug"]),
+        ("Trandoshans", &["trandoshan"]),
+        ("Wookiee", &["wookie"]),
+        ("Gamorrean", &["gamorrean"]),
+        ("Exchange", &["exchange"]),
+        ("Onderon", &["onderon"]),
+        ("Khoonda", &["khoonda"]),
+    ];
+    FACTIONS
+        .iter()
+        .find(|(_, words)| {
+            words
+                .iter()
+                .any(|word| name.contains(word) || tag.contains(word))
+        })
+        .map_or("Miscellaneous", |(faction, _)| *faction)
 }

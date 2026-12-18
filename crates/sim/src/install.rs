@@ -1370,6 +1370,12 @@ pub(crate) const ARENA: Reach = Reach {
     fit: Fit::WholeBody,
     ..JUMP
 };
+/// A Sandbox crosshair hit places at the traced point without a search.
+pub(crate) const SANDBOX_AIM: Reach = Reach {
+    metres: 0.0,
+    walks_back: false,
+    fit: Fit::WholeBody,
+};
 /// The party's members around their leader as they arrive. Each needs room
 /// for its whole body, and no straight walk back. An arrival next to a door
 /// (the elevator into Gadon's room in Taris's hidden Bek base) put a

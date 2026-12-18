@@ -244,7 +244,12 @@ pub fn skinned_with_profile(
             .collect();
         assets.set_surface_replacers(surface, &replacers);
     }
-    Ok(assets.with_skin(vfs::Game::Kotor2, base))
+    let k1 = crate::installs::open(discovery, vfs::Game::Kotor1)
+        .and_then(|install| install.base().cloned())
+        .ok();
+    Ok(assets
+        .with_skin(vfs::Game::Kotor2, base)
+        .with_sandbox_k1(k1))
 }
 
 /// Before a player's game first touches the saves with a new release, the

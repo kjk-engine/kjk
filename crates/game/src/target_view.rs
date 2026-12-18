@@ -2040,6 +2040,20 @@ fn target(
     ui.vm.reticle = looking
         .filter(|_| reticle)
         .and(fire.as_ref().and_then(|fire| fire.reticle));
+    if looking.is_some()
+        && reticle
+        && let Some((presented, own)) = presented.as_ref().zip(own.as_ref())
+        && let Some(body) = presented.0.current().standing(own.0)
+        && sim::inventory::slots::SETS[0].into_iter().any(|slot| {
+            presented.0.current().worn(body.id.0, slot) == Some(sim::inventory::TOOL_BLASTER)
+        })
+    {
+        ui.vm.reticle = Some(ui::vm::ReticleView {
+            family: ui::screens::hud::Family::Tool,
+            cone: 0.0,
+            fov: 0.0,
+        });
+    }
     ui.vm.melee_out = looking.is_some()
         && !crosshair_hidden
         && hands == crate::play_view::Hands::Melee

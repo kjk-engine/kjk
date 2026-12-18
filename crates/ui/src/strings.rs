@@ -9,6 +9,7 @@ pub const DLSS_CREDIT: &str = "with NVIDIA DLSS";
 pub const DLSS_CREDITS: &str =
     "NVIDIA DLSS\n\nNVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.";
 
+pub const SANDBOX: &str = "Sandbox";
 pub const SOLO: &str = "Solo";
 pub const HOST: &str = "Host";
 pub const JOIN: &str = "Join";

@@ -335,6 +335,23 @@ const NO_CLASS: u8 = u8::MAX;
 pub enum ArenaOrder {
     /// A creature of this template, hostile, ahead of the seat's body.
     Spawn(String),
+    /// Update the AI and party targeting of NPCs already made in the Sandbox.
+    SandboxClearNpcs,
+    SandboxNpcSettings {
+        ai: bool,
+        target_player: bool,
+    },
+    /// Place a Sandbox NPC at the seat's crosshair.
+    SandboxSpawn {
+        template: String,
+        hostile: bool,
+        ai: bool,
+        target_player: bool,
+    },
+    SandboxTool {
+        template: String,
+        options: u8,
+    },
     /// Every creature not of the party gone.
     Clear,
     /// The seat's body's god mode (`sheet::flags::IMMORTAL`) on or off.
@@ -381,6 +398,14 @@ pub enum ArenaOrder {
     /// character again (`sheet`), with full hit points and Force points. A
     /// companion is never restored: the terminal keeps no starting state
     /// of its own.
+    SandboxJedi {
+        who: crate::snapshot::SimId,
+        class: u8,
+    },
+    SandboxReset {
+        who: crate::snapshot::SimId,
+        all: bool,
+    },
     Restore {
         who: crate::snapshot::SimId,
         sheet: Box<crate::combat::Sheet>,
@@ -1162,6 +1187,38 @@ impl Action {
                         out.u32(who.0);
                         out.u8(*good_evil);
                     }
+                    ArenaOrder::SandboxJedi { who, class } => {
+                        out.u8(9);
+                        out.u32(who.0);
+                        out.u8(*class);
+                    }
+                    ArenaOrder::SandboxReset { who, all } => {
+                        out.u8(10);
+                        out.u32(who.0);
+                        out.u8(u8::from(*all));
+                    }
+                    ArenaOrder::SandboxClearNpcs => out.u8(14),
+                    ArenaOrder::SandboxTool { template, options } => {
+                        out.u8(13);
+                        out.string(template);
+                        out.u8(*options);
+                    }
+                    ArenaOrder::SandboxNpcSettings { ai, target_player } => {
+                        out.u8(12);
+                        out.u8(u8::from(*ai) | (u8::from(*target_player) << 1));
+                    }
+                    ArenaOrder::SandboxSpawn {
+                        template,
+                        hostile,
+                        ai,
+                        target_player,
+                    } => {
+                        out.u8(11);
+                        out.string(template);
+                        out.u8(u8::from(*hostile)
+                            | (u8::from(*ai) << 1)
+                            | (u8::from(*target_player) << 2));
+                    }
                     ArenaOrder::Restore { who, sheet } => {
                         out.u8(8);
                         out.u32(who.0);
@@ -1455,6 +1512,36 @@ impl Action {
                         who: crate::snapshot::SimId(input.u32()?),
                         good_evil: input.u8()?,
                     },
+                    9 => ArenaOrder::SandboxJedi {
+                        who: crate::snapshot::SimId(input.u32()?),
+                        class: input.u8()?,
+                    },
+                    10 => ArenaOrder::SandboxReset {
+                        who: crate::snapshot::SimId(input.u32()?),
+                        all: input.u8()? != 0,
+                    },
+                    14 => ArenaOrder::SandboxClearNpcs,
+                    13 => ArenaOrder::SandboxTool {
+                        template: input.string()?,
+                        options: input.u8()?,
+                    },
+                    12 => {
+                        let flags = input.u8()?;
+                        ArenaOrder::SandboxNpcSettings {
+                            ai: flags & 1 != 0,
+                            target_player: flags & 2 != 0,
+                        }
+                    }
+                    11 => {
+                        let template = input.string()?;
+                        let flags = input.u8()?;
+                        ArenaOrder::SandboxSpawn {
+                            template,
+                            hostile: flags & 1 != 0,
+                            ai: flags & 2 != 0,
+                            target_player: flags & 4 != 0,
+                        }
+                    }
                     8 => ArenaOrder::Restore {
                         who: crate::snapshot::SimId(input.u32()?),
                         sheet: Box::new(crate::combat::Sheet::decode(input)?),

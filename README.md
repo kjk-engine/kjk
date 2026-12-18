@@ -101,6 +101,15 @@ marks, which its licence asks for.
 (Building from source is only needed for development; see
 [Development](#development).)
 
+## Sandbox
+
+Choose **Sandbox** on the main menu, select a map and module, then make a
+character. The Sandbox starts at level 1 with the debug item catalog and
+enough XP for the K1 level cap. Use the nearby terminal to select Guardian,
+Sentinel, Consular or None, adjust alignment, or rewind progression. Return to
+the main menu to resume Story. See [Sandbox sessions](docs/SANDBOX.md) for
+the current scope and save behavior.
+
 ## Playing together
 
 Up to three players: the host plays the main character, friends play the

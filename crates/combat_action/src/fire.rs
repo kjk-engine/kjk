@@ -169,6 +169,15 @@ pub fn fire(
         } else {
             0
         };
+        if spent.2.contains(&id.0) {
+            if held_buttons & buttons::ATTACK == 0 {
+                spent.1.remove(&id.0);
+            } else if spent.1.insert(id.0) {
+                let shown = sent.0.get(&id.0).copied().unwrap_or(player.0.torso.anim);
+                motion::begin_torso(&mut player.0, &level.anims, motion::gun_shot(true), shown);
+            }
+            continue;
+        }
         let items::Pressed {
             squad,
             used,

@@ -188,6 +188,7 @@ pub fn rules() -> sim::arena::Rules {
         pit: PIT_FLOOR,
         respawn_ms: RESPAWN_MS,
         terminal: None,
+        workbench: None,
     }
 }
 
@@ -458,6 +459,7 @@ fn keys(
         if let Some(ui) = ui.as_mut() {
             ui.vm.arena = None;
             ui.vm.arena_panel = None;
+            ui.vm.sandbox_god = None;
         }
         return;
     };
@@ -520,12 +522,14 @@ fn keys(
     let Some(ui) = ui.as_mut() else {
         return;
     };
+    ui.vm.sandbox_god = crate::stage::isolated_sandbox(&swap.level).then_some(god);
     if swap.level.name() == crate::floor_arena::NAME {
         ui.vm.arena = Some(crate::floor_arena::line(at.unwrap_or([0.0; 3])).into_bytes());
         ui.vm.arena_panel = None;
     } else {
         ui.vm.arena = None;
-        ui.vm.arena_panel = Some(panel(ROSTER[chosen.foe].0, god));
+        ui.vm.arena_panel =
+            (!crate::save_view::sandbox()).then(|| panel(ROSTER[chosen.foe].0, god));
     }
 }
 

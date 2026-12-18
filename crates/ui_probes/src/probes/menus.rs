@@ -86,13 +86,13 @@ pub(super) fn all() -> Vec<Check> {
     let mut path = Vec::new();
     let mut labels = Vec::new();
     stack.step(&mut assets, &vm, &keys(&[]));
-    for step in 0..5 {
+    for step in 0..6 {
         let tag = stack.focused().unwrap_or("none").to_string();
         labels.push(
             String::from_utf8_lossy(&stack.text_of(&tag, &vm).unwrap_or(Vec::new())).into_owned(),
         );
         path.push(tag);
-        if step < 4 {
+        if step < 5 {
             stack.step(&mut assets, &vm, &keys(&[Key::Down]));
         }
     }
@@ -130,7 +130,7 @@ pub(super) fn all() -> Vec<Check> {
     switched.open("main_menu", &both_vm);
     switched.step(&mut assets, &both_vm, &keys(&[]));
     let mut both_labels = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..7 {
         let tag = switched.focused().unwrap_or("none").to_string();
         both_labels.push(
             String::from_utf8_lossy(&switched.text_of(&tag, &both_vm).unwrap_or(Vec::new()))
@@ -153,9 +153,10 @@ pub(super) fn all() -> Vec<Check> {
             expect("opens", opened)
                 .and_then(|()| {
                     expect(
-                        &format!("Solo, Host, Join, Options, Exit in order: {path:?}"),
+                        &format!("Solo, Sandbox, Host, Join, Options, Exit in order: {path:?}"),
                         path == [
                             "BTN_NEWGAME",
+                            "BTN_SANDBOX",
                             "BTN_LOADGAME",
                             "BTN_MOVIES",
                             "BTN_MUSIC",
@@ -166,7 +167,7 @@ pub(super) fn all() -> Vec<Check> {
                 .and_then(|()| {
                     expect(
                         &format!("our labels: {labels:?}"),
-                        labels == ["Solo", "Host", "Join", "Options", "Exit"],
+                        labels == ["Solo", "Sandbox", "Host", "Join", "Options", "Exit"],
                     )
                 })
                 .and_then(|()| expect("warp, the module list and KOTOR 2's exit hidden", hidden))
@@ -190,28 +191,31 @@ pub(super) fn all() -> Vec<Check> {
                         backdrop == Some(crate::vm::SceneView::MainMenu),
                     )
                 })
-                .map(|()| "five buttons, ours, going round at the ends, the model behind".into())
+                .map(|()| "six buttons, ours, going round at the ends, the model behind".into())
         }),
         check("main_menu_campaign_switch", {
             expect(
-                &format!("six buttons with both games installed: {both_labels:?}"),
-                both_labels == ["Solo", "Host", "Join", "Options", "KOTOR 2", "Exit"],
+                &format!("seven buttons with both games installed: {both_labels:?}"),
+                both_labels
+                    == [
+                        "Solo", "Sandbox", "Host", "Join", "Options", "KOTOR 2", "Exit",
+                    ],
             )
             .and_then(|()| {
                 expect(
-                    &format!("fifth button switches to KOTOR 2: {to_k2:?}"),
+                    &format!("sixth button switches to KOTOR 2: {to_k2:?}"),
                     to_k2 == vec![Intent::Campaign(vfs::Game::Kotor2)],
                 )
             })
             .and_then(|()| {
                 expect(
-                    &format!("on KOTOR 2, fifth button offers KOTOR 1: {k2_label:?}"),
+                    &format!("on KOTOR 2, sixth button offers KOTOR 1: {k2_label:?}"),
                     k2_label == "KOTOR 1",
                 )
             })
             .and_then(|()| {
                 expect(
-                    &format!("fifth button switches back to KOTOR 1: {to_k1:?}"),
+                    &format!("sixth button switches back to KOTOR 1: {to_k1:?}"),
                     to_k1 == vec![Intent::Campaign(vfs::Game::Kotor1)],
                 )
             })
@@ -221,7 +225,7 @@ pub(super) fn all() -> Vec<Check> {
                     exit_sixth == vec![Intent::Quit],
                 )
             })
-            .map(|()| "six buttons, toggles K1 <-> TSL, Exit on sixth".into())
+            .map(|()| "seven buttons, toggles K1 <-> TSL, Exit on sixth".into())
         }),
     ]
 }

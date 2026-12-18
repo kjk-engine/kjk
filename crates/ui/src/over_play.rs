@@ -204,6 +204,10 @@ impl OverPlay {
     /// The combat arena's panel of keys for a window of `window` pixels, in
     /// the arena: in the HUD's frame, under its minimap.
     fn arena_panel(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<DrawList> {
+        if let Some(god) = frame.vm.sandbox_god {
+            let hud = self.hud.gui(frame.assets, frame.vm, window)?.gui;
+            return arena_panel::draw_god_button(&mut frame.painter(Source::Skin), &hud, god);
+        }
         let panel = frame.vm.arena_panel.clone()?;
         let hud = self.hud.gui(frame.assets, frame.vm, window)?.gui;
         let (wide, tall) = hud.frame();

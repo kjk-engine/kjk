@@ -203,6 +203,8 @@ struct Module {
 /// the loads' threads).
 type Modules = Arc<Mutex<BTreeMap<String, Arc<Module>>>>;
 
+const BASE_ARCHIVES: &str = "<base archives>";
+
 /// A made creature read and readied off the frame: its models (their
 /// indices, the view's and the hooks', count among themselves), how the
 /// views animate it, its weapons and their blades, its textures.
@@ -378,24 +380,39 @@ impl Made {
             let soles = crate::cast::soles(player.origin).to_array();
             (soles, player.view[1].to_radians())
         });
-        let kept = level
+        let appearance = template.split_once('|').map(|(_, look)| look);
+        let mut kept = level
             .template(ObjectKind::Creature, template)
             .and_then(|facts| viewer::Kept::of(&facts));
+        if let Some((look, kept)) = appearance.zip(kept.as_mut())
+            && let Some(look) = level.template(ObjectKind::Creature, look)
+            && let Some(look) = viewer::Kept::of(&look)
+        {
+            kept.armour = look.armour;
+            kept.headgear = look.headgear;
+            kept.good_evil = look.good_evil;
+        }
         let installer = self.setup.installer.clone();
-        let (has, template) = (template.to_string(), template.to_string());
+        let source_template = appearance.unwrap_or(template);
+        let template_name = fmt_odyssey::resref_of(source_template).to_string();
+        let has = template_name.clone();
+        let composed = appearance.is_some();
         self.read(
             level,
-            template.clone(),
-            move |load, resolver| load.has(resolver, &has),
-            move |load, source, models| match kept {
-                Some(kept) if !load.has(source.0, &template) => {
-                    let owners = kept
-                        .items()
-                        .map(|item| owner_of(installer.as_deref(), item));
-                    let owners = owners.each_ref().map(Option::as_ref);
-                    load.place_kept(source, (index, &template, &kept), owners, at, models)
+            source_template.to_string(),
+            move |load, resolver| composed || load.has(resolver, &has),
+            move |load, source, models| {
+                let template = template_name;
+                match kept {
+                    Some(kept) if composed || !load.has(source.0, &template) => {
+                        let owners = kept
+                            .items()
+                            .map(|item| owner_of(installer.as_deref(), item));
+                        let owners = owners.each_ref().map(Option::as_ref);
+                        load.place_kept(source, (index, &template, &kept), owners, at, models)
+                    }
+                    _ => load.place(source, (index, &template), at, models),
                 }
-                _ => load.place(source, (index, &template), at, models),
             },
         )
     }
@@ -448,7 +465,13 @@ impl Made {
         let modules = self.modules.clone();
         let sabers = self.setup.sabers.clone();
         let blade_textures = self.setup.blade_textures.clone();
-        let names = self.names(level);
+        let names = match fmt_odyssey::module_of(&name) {
+            Some(module) => vec![module.to_string()],
+            // Unqualified templates in the Sandbox roster belong to the
+            // mechanics game's base archives, even on a foreign map.
+            None if crate::stage::isolated_sandbox(level) => vec![BASE_ARCHIVES.into()],
+            None => self.names(level),
+        };
         AsyncComputeTaskPool::get().spawn(async move {
             let started = Instant::now();
             let installer = installer.ok_or("no install to make creatures from")?;
@@ -513,7 +536,28 @@ impl Made {
     ) -> Task<Result<Prop, String>> {
         let installer = self.setup.installer.clone();
         let modules = self.modules.clone();
-        let names = self.names(level);
+        use crate::stage::{
+            BENCH_SOURCE_MODULE, BENCH_SOURCE_TEMPLATE, SANDBOX_BENCH_TEMPLATE,
+            SANDBOX_TERMINAL_TEMPLATE, TSL_BENCH_MODULE, TSL_BENCH_TEMPLATE, TSL_TERMINAL_MODULE,
+            TSL_TERMINAL_TEMPLATE,
+        };
+        let tsl = installer
+            .as_ref()
+            .is_some_and(|installer| installer.game == Game::Kotor2);
+        let (template, source) = match template {
+            SANDBOX_TERMINAL_TEMPLATE if tsl => (TSL_TERMINAL_TEMPLATE, Some(TSL_TERMINAL_MODULE)),
+            SANDBOX_BENCH_TEMPLATE if tsl => (TSL_BENCH_TEMPLATE, Some(TSL_BENCH_MODULE)),
+            SANDBOX_TERMINAL_TEMPLATE => (
+                sim::arena::TERMINAL_TEMPLATE,
+                Some(crate::arena::SANDBOX_MODULE),
+            ),
+            SANDBOX_BENCH_TEMPLATE => (BENCH_SOURCE_TEMPLATE, Some(BENCH_SOURCE_MODULE)),
+            BENCH_SOURCE_TEMPLATE if crate::stage::isolated_sandbox(level) => {
+                (BENCH_SOURCE_TEMPLATE, Some(BENCH_SOURCE_MODULE))
+            }
+            _ => (template, None),
+        };
+        let names = source.map_or_else(|| self.names(level), |module| vec![module.to_string()]);
         let template = template.to_string();
         let bag = level
             .module()
@@ -1371,7 +1415,13 @@ fn module_with(
             .entry(name.clone())
             .or_default()
             .clone();
-        let resolver = module.resolver.get_or_init(|| installer.resolver(name));
+        let resolver = module.resolver.get_or_init(|| {
+            if name == BASE_ARCHIVES {
+                installer.base_resolver().cloned()
+            } else {
+                installer.resolver(name)
+            }
+        });
         let found = match resolver {
             Ok(resolver) => has(&module, resolver)?,
             Err(_) => false,

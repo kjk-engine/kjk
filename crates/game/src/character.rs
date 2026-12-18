@@ -710,28 +710,10 @@ const PREVIEWED: [u8; 3] = [
 /// facts with its upgrades fitted).
 fn previews(
     sheet: &Sheet,
-    goods: &Goods,
-    me: u32,
-    item: &Item,
-    catalog: &Catalog,
+    candidate: &ItemFacts,
+    before: &[(u8, &ItemFacts)],
     game: sim::combat::passive::Game,
 ) -> Vec<Preview> {
-    let facts = |item: &Item| {
-        goods
-            .facts(catalog, &item.template)
-            .map(|facts| facts.fitted(item.upgrades, &item.fitted, catalog, &goods.known))
-    };
-    let Some(candidate) = facts(item) else {
-        return Vec::new();
-    };
-    let worn: Vec<(u8, ItemFacts)> = goods
-        .items
-        .iter()
-        .map(|(_, held)| held)
-        .filter(|held| held.holder == me)
-        .filter_map(|held| Some((held.slot?, facts(held)?)))
-        .collect();
-    let before: Vec<(u8, &ItemFacts)> = worn.iter().map(|(slot, facts)| (*slot, facts)).collect();
     PREVIEWED
         .into_iter()
         .filter(|slot| candidate.slots & 1 << slot != 0)
@@ -740,9 +722,9 @@ fn previews(
                 .iter()
                 .copied()
                 .filter(|(at, _)| *at != slot)
-                .chain([(slot, &candidate)])
+                .chain([(slot, candidate)])
                 .collect();
-            let dressed = sim::inventory::rewear(*sheet, &before, &after);
+            let dressed = sim::inventory::rewear(*sheet, before, &after);
             Preview {
                 slot,
                 attack: [0, 1].map(|hand| attack(&dressed, hand, game)),
@@ -768,6 +750,7 @@ fn view(
         Option<&Wearer>,
         &rules::RuleBook,
     ),
+    (inventory, equipment): (bool, bool),
 ) -> CharacterView {
     let catalog = library.map(|library| library.items());
     let saves = [0, 1, 2].map(|index| sheet.save(index));
@@ -824,22 +807,35 @@ fn view(
             .find(|(_, item)| item.holder == me && item.slot == Some(right))
             .and_then(|(_, item)| weapon_of(assets, item))
     });
-    let carried: Vec<Owned> = goods
+    let fitted = |item: &Item| {
+        let catalog = catalog?;
+        let facts = goods.facts(catalog, &item.template)?;
+        Some(facts.fitted(item.upgrades, &item.fitted, catalog, &goods.known))
+    };
+    let worn_facts: Vec<_> = goods
+        .items
+        .iter()
+        .filter(|(_, item)| equipment && item.holder == me)
+        .filter_map(|(_, item)| Some((item.slot?, fitted(item)?)))
+        .collect();
+    let worn_facts_ref: Vec<_> = worn_facts
+        .iter()
+        .map(|(slot, facts)| (*slot, facts))
+        .collect();
+    let mut carried: Vec<Owned> = goods
         .carried(PARTY)
+        .filter(|_| inventory || equipment)
         .map(|(id, item)| {
-            let off = weapon_of(assets, item);
+            let off = equipment.then(|| weapon_of(assets, item)).flatten();
             // As the sim weighs an equip (`State::wear_with`): the item's
             // facts with its upgrades fitted.
-            let facts = catalog.and_then(|catalog| {
-                let facts = goods.facts(catalog, &item.template)?;
-                Some(facts.fitted(item.upgrades, &item.fitted, catalog, &goods.known))
-            });
+            let facts = equipment.then(|| fitted(item)).flatten();
             let rules = facts.as_ref().zip(wearer);
             Owned {
                 unfit: rules.is_some_and(|(facts, wearer)| !facts.fits(wearer.race)),
                 refused: rules.and_then(|(facts, wearer)| refusal(assets, facts, wearer)),
-                previews: catalog.map_or(Vec::new(), |catalog| {
-                    previews(sheet, goods, me, item, catalog, game)
+                previews: facts.as_ref().map_or_else(Vec::new, |facts| {
+                    previews(sheet, facts, &worn_facts_ref, game)
                 }),
                 unpaired: mains.map(|main| {
                     !main.zip(off).is_some_and(|(main, off)| {
@@ -850,6 +846,9 @@ fn view(
             }
         })
         .collect();
+    if crate::save_view::sandbox() {
+        carried.sort_by_cached_key(|item| item.entry.name.to_ascii_lowercase());
+    }
     let worn = goods
         .items
         .iter()
@@ -1498,6 +1497,7 @@ fn colour_slot(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
@@ -1512,12 +1512,14 @@ fn show(
         Option<Res<crate::profile::ActiveRules>>,
     ),
     mut ui: ResMut<Ui>,
+    mut item_page_frame: Local<Option<(std::sync::Weak<sim::Snapshot>, usize, &'static str)>>,
 ) {
     let ui = &mut *ui;
     let (Some(presented), Some(own), Some(assets)) = (presented, own, ui.assets.as_mut()) else {
         return;
     };
-    let snapshot = presented.0.current();
+    let shared = presented.0.current_shared();
+    let snapshot = shared.as_ref();
     let level = swap.as_ref().map(|swap| &swap.level);
     let open = !shown.0.is_empty() || ui.stack.screens().any(|screen| PAGES.contains(&screen.0));
     // The HUD shows the party alone. The pages also show the companions
@@ -1535,13 +1537,37 @@ fn show(
     if !open {
         return;
     }
+    let inventory = ui.stack.has("inventory");
+    let equipment = ui.stack.has("equip");
+    let item_page = ui.stack.top().map(|screen| screen.0).filter(|screen| {
+        matches!(
+            *screen,
+            "inventory" | "equip" | "upgrade_select" | "upgrade"
+        )
+    });
+    if let Some(page) = item_page.filter(|_| crate::save_view::sandbox()) {
+        let key = std::sync::Arc::downgrade(shared);
+        if item_page_frame
+            .as_ref()
+            .is_some_and(|(last, viewed, screen)| {
+                last.ptr_eq(&key) && *viewed == ui.vm.viewed && *screen == page
+            })
+        {
+            return;
+        }
+        *item_page_frame = Some((key, ui.vm.viewed, page));
+    } else {
+        *item_page_frame = None;
+    }
     let library_now = swap
         .as_ref()
         .and_then(|swap| swap.level.scripts())
         .map(|library| &**library);
     let catalog = library_now.map(|library| library.items());
     let bao_dur_met = snapshot.screens.bao_dur_met;
-    ui.vm.upgrades = upgrades(assets, &snapshot.goods, &party, (catalog, bao_dur_met));
+    if ui.stack.has("upgrade_select") || ui.stack.has("upgrade") {
+        ui.vm.upgrades = upgrades(assets, &snapshot.goods, &party, (catalog, bao_dur_met));
+    }
     ui.vm.workbench = bench.0.as_ref().map(|(bench, shop)| {
         crate::workbench_view::view(assets, (bench, shop), snapshot, library_now)
     });
@@ -1584,6 +1610,7 @@ fn show(
                 Some(&member.wearer),
                 rulebook,
             ),
+            (inventory, equipment),
         )
     });
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());
@@ -1594,7 +1621,7 @@ fn show(
         // lists for its user's own use, for its race
         // (`sim::script::items::spell_for`, the host's own rule).
         let race = party.get(viewed).map(|member| member.sheet.race);
-        for owned in &mut me.owned {
+        for owned in me.owned.iter_mut().filter(|_| inventory) {
             owned.usable = race
                 .zip(
                     snapshot

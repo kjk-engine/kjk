@@ -65,6 +65,17 @@ pub enum SessionIntent {
     /// keys and panel in a partly lit KOTOR hall), played alone; the main
     /// menu options' Debug button.
     Sandbox,
+    SandboxNew {
+        game: vfs::Game,
+        destination: &'static str,
+        character: CharacterDesc,
+    },
+    SandboxSaved {
+        game: vfs::Game,
+        destination: &'static str,
+        id: String,
+        from_sandbox: bool,
+    },
     /// A new game in `module`, played alone with the quick character,
     /// arriving at `arrival` (its entry without): the console's `warp` at
     /// the main menu.
@@ -380,6 +391,7 @@ pub enum Intent {
     /// What the player chose in this visit to the menus, kept until the
     /// last screen closes (`screen::Visit`).
     Remember(crate::screen::Remembered),
+    ScrollTo(&'static str, usize),
     Session(SessionIntent),
     /// Something a player did in the co-op lobby (`screens::lobby`).
     Lobby(LobbyIntent),
@@ -402,6 +414,21 @@ pub enum Intent {
     Leave,
     /// The Debug Mode character page's row `row` (from 0) stepped down
     /// (`back`) or up.
+    SandboxJedi(Option<u8>),
+    SandboxClearNpcs,
+    SandboxToggleGod,
+    SandboxNpcSettings {
+        ai: bool,
+        target_player: bool,
+    },
+    SandboxSpawn {
+        template: String,
+        copy_to_tool: bool,
+        hostile: bool,
+        ai: bool,
+        target_player: bool,
+    },
+    SandboxTravel(&'static str),
     DebugStep {
         row: u8,
         back: bool,
@@ -420,6 +447,10 @@ pub enum Intent {
     BookmarkSave(String, bool),
     /// Give the save with this id (the first) this name (the second).
     RenameSave(String, String),
+    DeleteSandboxCharacter {
+        game: vfs::Game,
+        id: String,
+    },
     /// The party fallen (I30 P13): the host loads its latest save, for
     /// every seat.
     ReloadLatest,

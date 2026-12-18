@@ -3121,6 +3121,8 @@ pub enum Change {
     /// `who` leaves combat: no one to fight, out of it from now
     /// (`CancelCombat`).
     CancelCombat { who: ObjectId },
+    /// A visible acknowledgement of a successful Sandbox customization shot.
+    SandboxFlinch { who: ObjectId },
     /// `who`, a hostile held by a conversation (`dialogue::pass`), fights
     /// no one: no target kept and out of combat from now, its blade as it
     /// was (a conversation puts out no saber).

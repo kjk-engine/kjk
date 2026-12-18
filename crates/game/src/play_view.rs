@@ -3360,11 +3360,17 @@ fn draw(
         let tall = (fov / 2.0).to_radians().tan();
         view.cast.eye_view = [tall, tall * aspect];
     }
+    let tool_in_hand = |id: SimId| {
+        sim::inventory::slots::SETS[0].into_iter().any(|slot| {
+            presented.0.current().worn(id.0, slot) == Some(sim::inventory::TOOL_BLASTER)
+        })
+    };
     // The own gun's kick turns the view with the line its shots leave
     // along (`sim::combat::bloom`).
     let own = view
         .me
         .filter(|_| !watching && talk.is_none())
+        .filter(|me| !tool_in_hand(*me))
         .and_then(|me| own_shooting(view, me));
     // The own blaster's crosshair, through this frame's field of view.
     if let Some(fire) = fire.as_deref_mut() {
@@ -3375,25 +3381,27 @@ fn draw(
         // Looking around through the own eyes, the crosshair is gone: the
         // gun still aims where the body faces.
         let looking_around = first.is_some() && free_look;
-        fire.reticle_input = own.filter(|_| !looking_around).and_then(|(own, ms)| {
-            let ps = own.player?;
-            let now_ms = ms.max(0.0) as u64;
-            let shooting = own
-                .fighter
-                .filter(|fighter| fighter.alive() && !fighter.weapon_away(now_ms))?
-                .shooting;
-            let blaster = match cast::weapon(own, &objects).delivery {
-                sim::combat::Delivery::Blaster(blaster) => blaster,
-                _ => cast::sheet(own, &objects).hybrid_offhand_blaster()?.1,
-            };
-            Some(crate::shots::ReticleInput {
-                ps,
-                shooting,
-                blaster,
-                now_ms,
-                fov,
-            })
-        });
+        fire.reticle_input = own
+            .filter(|(own, _)| !looking_around && !tool_in_hand(own.id))
+            .and_then(|(own, ms)| {
+                let ps = own.player?;
+                let now_ms = ms.max(0.0) as u64;
+                let shooting = own
+                    .fighter
+                    .filter(|fighter| fighter.alive() && !fighter.weapon_away(now_ms))?
+                    .shooting;
+                let blaster = match cast::weapon(own, &objects).delivery {
+                    sim::combat::Delivery::Blaster(blaster) => blaster,
+                    _ => cast::sheet(own, &objects).hybrid_offhand_blaster()?.1,
+                };
+                Some(crate::shots::ReticleInput {
+                    ps,
+                    shooting,
+                    blaster,
+                    now_ms,
+                    fov,
+                })
+            });
         fire.reticle = None;
     }
     let shaken = camera_turn(
@@ -3473,6 +3481,7 @@ fn draw(
     taken_shot.held_view = first.map(|_| first_view);
     taken_shot.grenade_shown = first.and(view.cast.grenade_shown);
     aim.0 = aimed.filter(|_| !watching);
+    camera_aim.2 = aim.0;
     aim.1 = view.hands;
     // Walk mode starts where play's own camera first stands, behind the
     // player. From then on the fly camera has it, as a `camera` command
