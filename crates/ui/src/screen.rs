@@ -1565,6 +1565,49 @@ impl Stack {
         links_among(&entry.focusables(gui, vm))
     }
 
+    /// Carries out the screens' `intents` of one frame. The stack's own
+    /// (open, swap, close, a sound) change the stack or go to `frame`'s
+    /// sounds, and the others go to `frame.intents` for the game.
+    ///
+    /// A screen that a game built on kjk leaves out (`ViewModel::shut`)
+    /// neither opens nor is swapped to here, whichever screen's button,
+    /// tab or key asked for it. The refusal goes to `frame.refusals`. A
+    /// screen the game itself opens (`Stack::open`) is not checked.
+    pub fn follow(&mut self, intents: Vec<Intent>, vm: &ViewModel, frame: &mut Frame) {
+        for intent in intents {
+            match intent {
+                Intent::Open(name) | Intent::Swap(name) if vm.shut(name) => {
+                    frame.refusals.push(format!("screen {name} left out"));
+                }
+                Intent::OpenFor(name, what) if vm.shut(name) => {
+                    frame
+                        .refusals
+                        .push(format!("screen {name} for {what} left out"));
+                }
+                Intent::Open(name) => {
+                    if !self.open(name, vm) {
+                        frame.refusals.push(format!("screen {name}"));
+                    }
+                }
+                Intent::OpenFor(name, what) => {
+                    if !self.open(&format!("{name}:{what}"), vm) {
+                        frame.refusals.push(format!("screen {name} for {what}"));
+                    }
+                }
+                Intent::Close => self.pop(),
+                Intent::Swap(name) => {
+                    if !self.switch(name, vm) {
+                        frame.refusals.push(format!("screen {name}"));
+                    }
+                }
+                Intent::CloseAll => self.clear(),
+                Intent::Remember(chose) => self.visit.remember(chose),
+                Intent::Sound(sound) => frame.sounds.push(sound),
+                other => frame.intents.push(other),
+            }
+        }
+    }
+
     /// Back pressed on the top screen for one frame of `quiet` input. The
     /// stack is left as Back left it.
     pub fn back(&mut self, assets: &mut dyn Assets, vm: &ViewModel, quiet: &UiInput) -> Back {
@@ -2042,30 +2085,7 @@ impl Stack {
                 }
             }
         }
-        for intent in intents {
-            match intent {
-                Intent::Open(name) => {
-                    if !self.open(name, vm) {
-                        frame.refusals.push(format!("screen {name}"));
-                    }
-                }
-                Intent::OpenFor(name, what) => {
-                    if !self.open(&format!("{name}:{what}"), vm) {
-                        frame.refusals.push(format!("screen {name} for {what}"));
-                    }
-                }
-                Intent::Close => self.pop(),
-                Intent::Swap(name) => {
-                    if !self.switch(name, vm) {
-                        frame.refusals.push(format!("screen {name}"));
-                    }
-                }
-                Intent::CloseAll => self.clear(),
-                Intent::Remember(chose) => self.visit.remember(chose),
-                Intent::Sound(sound) => frame.sounds.push(sound),
-                other => frame.intents.push(other),
-            }
-        }
+        self.follow(intents, vm, &mut frame);
         // A screen opened or swapped to this frame is drawn this frame: a
         // tab's swap must not show the world between.
         self.load(assets, vm, placed, &mut frame, false);

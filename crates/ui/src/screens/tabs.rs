@@ -82,10 +82,10 @@ pub fn state(tag: &str, current: &str, vm: &ViewModel) -> Option<ControlState> {
         .or_else(|| icon(tag, current))
 }
 
-/// Whether the tab of `screen` is left out (`ViewModel::shut_tabs`): the
-/// bar shows no button for it and cannot switch to it.
+/// Whether the tab of `screen` is left out (`ViewModel::shut`). The bar
+/// shows no button for it and cannot switch to it.
 fn shut(screen: &str, vm: &ViewModel) -> bool {
-    vm.shut_tabs.iter().any(|shut| shut == screen)
+    vm.shut(screen)
 }
 
 /// The bar's button or icon `tag` hidden, when its tab is left out and is
@@ -186,7 +186,7 @@ pub fn press(tag: &str, current: &str, vm: &ViewModel, out: &mut Vec<Intent>) ->
 
 /// The shoulders: the next or previous tab, around, with the click that a
 /// press on the bar's tab makes. They pass over the tabs left out
-/// (`ViewModel::shut_tabs`), and do nothing when every other tab is.
+/// (`ViewModel::shut`), and do nothing when every other tab is.
 pub fn key(key: Key, current: &str, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
     let step = match key {
         Key::NextTab => 1,

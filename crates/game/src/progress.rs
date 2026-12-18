@@ -689,8 +689,13 @@ pub(crate) fn marks(
         .rev()
         .find(|up| up.datapad.is_some() && now - up.shown < up.stays)
         .and_then(|up| up.datapad);
+    // The journal key reads the datapad only while a game built on kjk
+    // leaves neither the journal nor the inventory out
+    // (`ui_view::InGameScreens`). Otherwise the box shows no prompt.
+    let reads = !ui.vm.shut("journal") && !ui.vm.shut("inventory");
     let prompt = prompts
         .bound_label(crate::settings::Action::Journal)
+        .filter(|_| reads)
         .map(|key| (key, ui::strings::bytes(ui::strings::READ_DATAPAD)));
     // A datapad's box is kjk's own: only the notifications in the corner
     // show it.

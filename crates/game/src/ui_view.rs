@@ -340,13 +340,25 @@ type InGame<'w> = (
 ///
 /// Without the resource, or with its default, every screen opens. The
 /// setting covers the menu that Escape (or a pad's Start) opens, and the
-/// nine screens of `InGameScreen`. A screen left out opens neither from
-/// its key nor from the HUD. The HUD's minimap, its menu buttons and the
-/// leader's portrait follow the setting, and so does any HUD button that a
-/// view mod makes with `@hud:open:<screen>`. A screen left out also has no
-/// tab on the bar at the top of kjk's in-game screens. Neither the bar's
-/// buttons nor its shoulder buttons (a pad's LB and RB) switch to it. With
-/// `menu` false, the bar's options tab is left out in the same way. A key
+/// nine screens of `InGameScreen`.
+///
+/// A screen left out does not open from its key or from the HUD. The
+/// HUD's minimap, its menu buttons and the leader's portrait follow the
+/// setting, and so does any HUD button that a view mod makes with
+/// `@hud:open:<screen>` for one of these screens. The HUD hides its menu
+/// buttons for the screens left out. The minimap and the leader's portrait
+/// stay shown, but they no longer light up or make a sound when the
+/// pointer is over them.
+///
+/// A screen left out also does not open from another of kjk's screens.
+/// The stack refuses every open and every swap to it that a screen asks
+/// for (`ui::screen::Stack::follow`). That covers the bar at the top of
+/// kjk's in-game screens, the journal's Messages button and the abilities
+/// page's Action bar button. The bar and those two buttons hide their
+/// buttons for a screen left out, and the bar's shoulder buttons (a pad's
+/// LB and RB) pass over it. With `menu` false, kjk's menu is left out in
+/// the same way, but the HUD's options button stays shown. Back on the
+/// action bar setup closes it when the abilities page is left out. A key
 /// whose screen is left out still closes that screen when it is open.
 ///
 /// kjk does not clear the keys' presses. `pad::Actions` keeps the screens'
@@ -354,8 +366,11 @@ type InGame<'w> = (
 /// that reads them must check for itself whether kjk's screens are open
 /// (`UiOpen`), a movie plays, or a conversation runs.
 ///
-/// It does not cover the settings screens, the console, conversations,
-/// loading screens, or any screen a script opens.
+/// The setting does not cover any other screen. That includes the
+/// settings screens, the save and load screens, and any other screen that
+/// a view mod's HUD button opens with `@hud:open:<name>`. It also does not
+/// cover the console, conversations, loading screens, or a screen that a
+/// script or the game itself opens.
 #[derive(Resource, Clone, Debug, PartialEq, Eq)]
 pub struct InGameScreens {
     /// Whether Escape (or a pad's Start), with no screen open, opens kjk's
@@ -364,7 +379,7 @@ pub struct InGameScreens {
     /// Instead, each press of Escape or Start and each click on the HUD's
     /// options button sends `MenuKeyPressed` once. Escape during a
     /// conversation sends the message too, so the game decides what Escape
-    /// does there.
+    /// does there. The Escape that skips a movie sends nothing.
     pub menu: bool,
     /// The screens that may open. A screen not in this set opens neither
     /// from its key nor from the HUD, and has no tab on the bar.
@@ -456,17 +471,54 @@ fn is_menu(screen: &str) -> bool {
     screen.split(':').next() == Some("options_in_game")
 }
 
-/// The tabs of the bar at the top of kjk's in-game screens that the
-/// setting leaves out (`ViewModel::shut_tabs`). None without the setting.
-fn shut_tabs(screens: Option<&InGameScreens>) -> Vec<String> {
-    if screens.is_none() {
-        return Vec::new();
+/// The screens that the setting leaves out, by name
+/// (`ViewModel::shut_screens`). They are the screens of `InGameScreen`
+/// that it does not allow, then kjk's menu (`options_in_game`) when
+/// `menu` is false. There are none without the setting.
+fn shut_screens(screens: Option<&InGameScreens>) -> impl Iterator<Item = &'static str> + '_ {
+    let keys: &'static [(crate::settings::Action, InGameScreen, &'static str)] = &HOTKEYS;
+    screens.into_iter().flat_map(move |screens| {
+        (keys.iter())
+            .filter(move |(_, screen, _)| !screens.opens(*screen))
+            .map(|(_, _, name)| *name)
+            .chain((!screens.menu).then_some("options_in_game"))
+    })
+}
+
+/// What a click on the HUD does under the setting (`hud_click`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HudClick {
+    /// The click opens the screen with this name, with the click's sound.
+    Open(String),
+    /// The click is on a button for a screen left out. Nothing opens, and
+    /// no sound plays.
+    Silent,
+    /// The click is on the HUD's options button while kjk's menu is left
+    /// out. It plays the click's sound and sends `MenuKeyPressed` once.
+    AskMenu,
+    /// The click opens no screen, and `step` carries it out with its sound.
+    Other,
+}
+
+/// What the HUD click `click` does under `screens`. The minimap opens the
+/// map. A menu button, the leader's portrait and a view mod's
+/// `@hud:open:<screen>` button open their screen (`HudAction::Open`).
+/// Each of them opens its screen only if `hud_opens` allows it.
+fn hud_click(screens: Option<&InGameScreens>, click: &ui::hud_layer::Click) -> HudClick {
+    use ui::bus::HudAction;
+    use ui::hud_layer::Click;
+    let screen = match click {
+        Click::Map | Click::Hud(HudAction::Minimap) => "map",
+        Click::Hud(HudAction::Open(screen)) => screen.as_str(),
+        _ => return HudClick::Other,
+    };
+    if hud_opens(screens, screen) {
+        HudClick::Open(screen.to_string())
+    } else if is_menu(screen) {
+        HudClick::AskMenu
+    } else {
+        HudClick::Silent
     }
-    (ui::screens::tabs::TABS.iter())
-        .map(|(_, _, screen)| *screen)
-        .filter(|screen| !hud_opens(screens, screen))
-        .map(str::to_string)
-        .collect()
 }
 
 /// The player pressed Escape (or a pad's Start) in play with no screen
@@ -474,6 +526,11 @@ fn shut_tabs(screens: Option<&InGameScreens>) -> Vec<String> {
 /// keeps kjk's menu from opening. A game built on kjk that draws its own
 /// menu opens it on this message. It is sent once per press or click, and
 /// also for a press during a conversation.
+///
+/// kjk cannot tell whether the game's own menu is open, so it also sends
+/// the message for a press while that menu is open. The game should treat
+/// the message as a toggle: it opens its menu when the menu is shut, and
+/// closes it when it is open.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuKeyPressed;
 
@@ -1555,7 +1612,9 @@ fn step(
     }
     // The Escape that skips a movie is the movie's (`movie_view`, which
     // runs after this). It neither opens kjk's menu nor asks for the
-    // game's.
+    // game's. This holds with or without `InGameScreens`, so in kjk's own
+    // game too the Escape that skips a movie no longer opens the menu
+    // behind it.
     if movie {
         input.keys.retain(|key| *key != ui::input::Key::Back);
     }
@@ -1610,10 +1669,11 @@ fn step(
         }
     }
     ui.stack.veil_world = presented.is_some();
-    // The bar's tabs that the setting leaves out.
-    let shut = shut_tabs(screens.as_deref());
-    if ui.vm.shut_tabs != shut {
-        ui.vm.shut_tabs = shut;
+    // The screens that the setting leaves out. The list is compared in
+    // place and rebuilt only when it differs.
+    let shut = || shut_screens(screens.as_deref());
+    if !shut().eq(ui.vm.shut_screens.iter().map(String::as_str)) {
+        ui.vm.shut_screens = shut().map(str::to_string).collect();
     }
     ui.pressed = !input.keys.is_empty()
         || !input.raw.is_empty()
@@ -1835,37 +1895,33 @@ fn step(
             // and makes no sound. The options button with kjk's menu left
             // out asks for the game's own menu instead, once per click,
             // with the click's sound.
-            let shut = match &click {
-                ui::hud_layer::Click::Map
-                | ui::hud_layer::Click::Hud(ui::bus::HudAction::Minimap) => Some("map"),
-                ui::hud_layer::Click::Hud(ui::bus::HudAction::Open(screen)) => {
-                    Some(screen.as_str())
-                }
-                _ => None,
-            }
-            .filter(|screen| !hud_opens(screens.as_deref(), screen))
-            .map(is_menu);
-            if shut == Some(false) {
+            let decided = hud_click(screens.as_deref(), &click);
+            if decided == HudClick::Silent {
                 continue;
             }
             if let Some(heard) = heard.as_deref_mut() {
                 heard.0.push(hud_sound);
             }
-            if shut == Some(true) {
-                menu_key.write(MenuKeyPressed);
-                continue;
+            match decided {
+                HudClick::AskMenu => {
+                    menu_key.write(MenuKeyPressed);
+                    continue;
+                }
+                HudClick::Open(screen) => {
+                    ui.stack.open(&screen, &ui.vm);
+                    continue;
+                }
+                HudClick::Silent | HudClick::Other => {}
             }
             match click {
                 ui::hud_layer::Click::Watch(id) => watch.icon = Some(id),
                 ui::hud_layer::Click::Portrait(id) => picked.0 = Some(id),
                 ui::hud_layer::Click::Solo => solo.0 = true,
+                // Opened above (`hud_click`).
                 ui::hud_layer::Click::Map
-                | ui::hud_layer::Click::Hud(ui::bus::HudAction::Minimap) => {
-                    ui.stack.open("map", &ui.vm);
-                }
-                ui::hud_layer::Click::Hud(ui::bus::HudAction::Open(screen)) => {
-                    ui.stack.open(&screen, &ui.vm);
-                }
+                | ui::hud_layer::Click::Hud(
+                    ui::bus::HudAction::Minimap | ui::bus::HudAction::Open(_),
+                ) => {}
                 ui::hud_layer::Click::Hud(ui::bus::HudAction::Lead(slot)) => {
                     picked.0 = ui.vm.party.get(usize::from(slot)).map(|member| member.id);
                 }
@@ -3481,6 +3537,25 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
         menu: false,
         ..InGameScreens::default()
     };
+    // The view model with the screens that `screens` leaves out, as `step`
+    // writes it.
+    let vm_of = |screens: Option<&InGameScreens>| ViewModel {
+        shut_screens: shut_screens(screens).map(str::to_string).collect(),
+        ..ViewModel::default()
+    };
+    let button = |tag: &str| fmt_odyssey::gui::Control {
+        tag: tag.to_string(),
+        ..fmt_odyssey::gui::Control::default()
+    };
+    // The screen on top after the stack, with `from` open, follows the
+    // intents `out` that a screen asked for (`Stack::follow`).
+    let followed = |from: &str, vm: &ViewModel, out: Vec<Intent>| {
+        let mut stack = Stack::new(ui::screens::open);
+        stack.open(from, vm);
+        let mut frame = ui::screen::Frame::default();
+        stack.follow(out, vm, &mut frame);
+        stack.top().map(|screen| screen.0.to_string())
+    };
     vec![
         ("the default lets every key open its screen", {
             let without = opened(None);
@@ -3587,11 +3662,13 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                 )
             },
         ),
-        ("the HUD's buttons open only the screens allowed", {
-            // The names the HUD's minimap, menu buttons and leader's
-            // portrait open (`step`'s HUD clicks go through `hud_opens`).
+        ("the HUD's clicks open only the screens allowed", {
+            // Each click `step` sends through `hud_click`: the minimap (as
+            // its own click and as `@hud:minimap`), the menu buttons, the
+            // leader's portrait (`@hud:open:character`) and kjk's menu.
+            use ui::bus::HudAction;
+            use ui::hud_layer::Click;
             let names = [
-                "map",
                 "character",
                 "inventory",
                 "equip",
@@ -3600,31 +3677,163 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                 "journal",
                 "options_in_game",
             ];
-            let open = |screens: Option<&InGameScreens>| -> Vec<bool> {
-                names.iter().map(|name| hud_opens(screens, name)).collect()
+            let clicks = || {
+                let mut clicks = vec![Click::Map, Click::Hud(HudAction::Minimap)];
+                clicks.extend(
+                    names
+                        .iter()
+                        .map(|name| Click::Hud(HudAction::Open(name.to_string()))),
+                );
+                clicks
             };
-            let without = open(None);
-            let with = open(Some(&default));
-            let none = open(Some(&InGameScreens::none()));
-            let map_out = open(Some(&no_map));
-            let menu_out = open(Some(&no_menu));
-            let other = hud_opens(Some(&InGameScreens::none()), "store");
-            // A shut button that asks for the game's menu: only the
-            // options button (`step` sends `MenuKeyPressed` for it).
-            let asks: Vec<bool> = names.iter().map(|name| is_menu(name)).collect();
+            let decide = |screens: Option<&InGameScreens>| -> Vec<HudClick> {
+                clicks()
+                    .iter()
+                    .map(|click| hud_click(screens, click))
+                    .collect()
+            };
+            let opens: Vec<HudClick> = ["map", "map"]
+                .iter()
+                .chain(names.iter())
+                .map(|name| HudClick::Open(name.to_string()))
+                .collect();
+            let without = decide(None);
+            let with = decide(Some(&default));
+            let none = decide(Some(&InGameScreens::none()));
+            let map_out = decide(Some(&no_map));
+            let menu_out = decide(Some(&no_menu));
+            let mut none_expected = vec![HudClick::Silent; opens.len() - 1];
+            none_expected.push(HudClick::AskMenu);
+            let mut map_expected = opens.clone();
+            map_expected[0] = HudClick::Silent;
+            map_expected[1] = HudClick::Silent;
+            let mut menu_expected = opens.clone();
+            *menu_expected.last_mut().unwrap_or(&mut HudClick::Other) = HudClick::AskMenu;
+            // A screen with no key opens. A click that opens no screen is
+            // left to `step`.
+            let store = hud_click(
+                Some(&InGameScreens::none()),
+                &Click::Hud(HudAction::Open("store".to_string())),
+            );
+            let other = hud_click(Some(&InGameScreens::none()), &Click::Solo);
             sim::probe::check(
-                without.iter().all(|on| *on)
-                    && with.iter().all(|on| *on)
-                    && none.iter().all(|on| !*on)
-                    && map_out == [false, true, true, true, true, true, true, true]
-                    && menu_out == [true, true, true, true, true, true, true, false]
-                    && other
-                    && asks == [false, false, false, false, false, false, false, true],
+                without == opens
+                    && with == opens
+                    && none == none_expected
+                    && map_out == map_expected
+                    && menu_out == menu_expected
+                    && store == HudClick::Open("store".to_string())
+                    && other == HudClick::Other,
                 format!(
-                    "without {without:?}, default {with:?}, none {none:?}, no map {map_out:?}, no menu {menu_out:?}, another screen {other}, asks for the menu {asks:?}"
+                    "without {without:?}, default {with:?}, none {none:?}, no map {map_out:?}, no menu {menu_out:?}, a store {store:?}, solo {other:?}"
                 ),
             )
         }),
+        ("the HUD hides its buttons for the screens left out", {
+            use ui::screens::hud;
+            let control = |tag: &str| fmt_odyssey::gui::Control {
+                tag: tag.to_string(),
+                ..fmt_odyssey::gui::Control::default()
+            };
+            let hidden = |vm: &ViewModel, tag: &str| hud::state(&control(tag), vm).hidden;
+            let tags = ["BTN_MAP", "BTN_JOU", "BTN_OPT"];
+            let shown = |vm: &ViewModel| tags.map(|tag| hidden(vm, tag));
+            let all = shown(&vm_of(None));
+            let map_menu = vm_of(Some(&InGameScreens {
+                menu: false,
+                ..no_map.clone()
+            }));
+            let left_out = shown(&map_menu);
+            // The minimap and the leader's portrait stay shown, but no
+            // longer light up (`hud::opens_shut` keeps them from the hover).
+            let quiet = ["LBL_MAPBORDER", "BTN_CHAR1", "BTN_OPT"]
+                .map(|tag| hud::opens_shut(tag, &map_menu));
+            let character_out = vm_of(Some(&InGameScreens {
+                screens: [InGameScreen::Character].into_iter().collect(),
+                ..InGameScreens::default()
+            }));
+            let portrait = hud::opens_shut("BTN_CHAR1", &character_out);
+            sim::probe::check(
+                all == [false, false, false]
+                    && left_out == [true, false, false]
+                    && quiet == [true, false, false]
+                    && !portrait
+                    && hud::opens_shut("BTN_CHAR1", &vm_of(Some(&InGameScreens::none()))),
+                format!(
+                    "hidden by default {all:?}, with the map and menu left out {left_out:?}, quiet {quiet:?}, the portrait with only the character allowed {portrait}"
+                ),
+            )
+        }),
+        (
+            "the journal's Messages button opens no messages left out",
+            {
+                let mut no_messages = InGameScreens::default();
+                no_messages.screens.remove(&InGameScreen::Messages);
+                let run = |vm: &ViewModel| {
+                    let mut journal = ui::screens::journal::Journal::default();
+                    let mut out = Vec::new();
+                    journal.press("BTN_MESSAGES", vm, &mut out);
+                    let hidden = journal.state(&button("BTN_MESSAGES"), vm).hidden;
+                    (followed("journal", vm, out), hidden)
+                };
+                let allowed = run(&vm_of(Some(&default)));
+                let shut = run(&vm_of(Some(&no_messages)));
+                sim::probe::check(
+                    allowed == (Some("messages".to_string()), false)
+                        && shut == (Some("journal".to_string()), true),
+                    format!("allowed {allowed:?}, left out {shut:?}"),
+                )
+            },
+        ),
+        (
+            "the abilities page's Action bar button opens no setup left out",
+            {
+                let mut no_bar = InGameScreens::default();
+                no_bar.screens.remove(&InGameScreen::ActionBar);
+                let run = |vm: &ViewModel| {
+                    let mut abilities = ui::screens::pages::Abilities::default();
+                    let mut out = Vec::new();
+                    abilities.press("BTN_ACTIONBAR", vm, &mut out);
+                    let hidden = abilities.state(&button("BTN_ACTIONBAR"), vm).hidden;
+                    (followed("abilities", vm, out), hidden)
+                };
+                let allowed = run(&vm_of(Some(&default)));
+                let shut = run(&vm_of(Some(&no_bar)));
+                sim::probe::check(
+                    allowed == (Some(ActionBar::NAME.to_string()), false)
+                        && shut == (Some("abilities".to_string()), true),
+                    format!("allowed {allowed:?}, left out {shut:?}"),
+                )
+            },
+        ),
+        (
+            "Back on the action bar setup closes it when the abilities are left out",
+            {
+                let mut no_abilities = InGameScreens::default();
+                no_abilities.screens.remove(&InGameScreen::Abilities);
+                let run = |vm: &ViewModel| {
+                    let mut setup = ActionBar::default();
+                    let mut out = Vec::new();
+                    setup.key(ui::input::Key::Back, vm, &mut out);
+                    followed(ActionBar::NAME, vm, out)
+                };
+                let allowed = run(&vm_of(Some(&default)));
+                let shut = run(&vm_of(Some(&no_abilities)));
+                // A swap to the abilities page that a screen asks for is
+                // refused in the stack, whichever screen asks.
+                let swap = followed(
+                    ActionBar::NAME,
+                    &vm_of(Some(&no_abilities)),
+                    vec![Intent::Swap("abilities")],
+                );
+                sim::probe::check(
+                    allowed == Some("abilities".to_string())
+                        && shut.is_none()
+                        && swap == Some(ActionBar::NAME.to_string()),
+                    format!("allowed {allowed:?}, left out {shut:?}, a swap {swap:?}"),
+                )
+            },
+        ),
         ("a held Escape asks for the game's menu once per press", {
             // The keyboard's own presses go through `ui_input::gather`, as
             // in `step`. Frames: the press, three repeats from the
@@ -3693,10 +3902,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
         }),
         ("the bar's tabs pass over the screens left out", {
             use ui::screens::tabs;
-            let shut = |screens: Option<&InGameScreens>| ViewModel {
-                shut_tabs: shut_tabs(screens),
-                ..ViewModel::default()
-            };
+            let shut = vm_of;
             let without = shut(None);
             let all = shut(Some(&default));
             let map_menu = shut(Some(&InGameScreens {
@@ -3740,10 +3946,10 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                 hidden("BTN_JOU"),
             ];
             sim::probe::check(
-                without.shut_tabs.is_empty()
-                    && all.shut_tabs.is_empty()
-                    && map_menu.shut_tabs == ["map", "options_in_game"]
-                    && none.shut_tabs.len() == tabs::TABS.len()
+                without.shut_screens.is_empty()
+                    && all.shut_screens.is_empty()
+                    && map_menu.shut_screens == ["map", "options_in_game"]
+                    && none.shut_screens.len() == HOTKEYS.len() + 1
                     && open
                         == [
                             Some("map"),
@@ -3756,7 +3962,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                     && buttons == [true, true, true, false],
                 format!(
                     "shut {:?}, swaps without the setting {open:?}, with the map and menu left out {left_out:?}, with none {alone:?}, hidden {buttons:?}",
-                    map_menu.shut_tabs
+                    map_menu.shut_screens
                 ),
             )
         }),
