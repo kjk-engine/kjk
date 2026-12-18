@@ -5037,11 +5037,14 @@ fn crosshair_drawn_meshes() {
 /// it is hostile raises its `OnMeleeAttacked` and takes no damage; one that
 /// is not plot is hurt; one a script turned neutral is spared; a blow on a
 /// second tank while the player aims elsewhere is no attack (added and
-/// approved 2026-11-13, issue 366). The sim alone.
+/// approved 2026-11-13, issue 366). A use waits behind a script's attack
+/// only while the player stands close enough to strike its target. Farther
+/// away, the use goes through at once and the attack stays queued (proposed
+/// 2026-12-18, issue 1267). The sim alone.
 #[test]
 fn bash_doors() {
     approved_tests::init_stage_plugins();
-    probed("bash", &sim::objects::probes(), 26);
+    probed("bash", &sim::objects::probes(), 27);
 }
 
 /// Placeables' looks and the visuals on objects (proposed 2026-10-06, the
