@@ -1096,8 +1096,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     bark_sky_exp = select(1.0, clamp(exp_rain, 0.0, 1.0), exp_rain >= 0.0);
                     let wet_lin = decode_22(base.rgb);
                     let wet_luma = dot(wet_lin, LUMA);
-                    let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.66, wet))
-                        * mix(vec3<f32>(1.0), vec3<f32>(0.92, 0.96, 1.06), wet);
+                    let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.80, wet))
+                        * mix(vec3<f32>(1.0), vec3<f32>(0.99, 0.97, 0.96), wet);
                     base = vec4<f32>(encode_22(max(wet_calm, vec3<f32>(0.0))), base.a);
                     pbr.roughness = bark_wet_roughness(ws.roughness, wet, shade_normal, normal_px);
                     shade_normal = normalize(mix(ws.normal, shade_normal, 0.90));
@@ -1980,8 +1980,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(BARK) {
                 let dir_luma = dot(dir_baked, LUMA);
-                let bark_dir_spec = mix(dir_baked, vec3<f32>(dir_luma) * vec3<f32>(0.84, 0.94, 1.10), 0.78);
-                pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.16), pbr.f0) * bark_dir_spec;
+                let bark_dir_spec = mix(dir_baked, vec3<f32>(dir_luma) * vec3<f32>(0.92, 0.96, 1.04), 0.72);
+                pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.18), pbr.f0) * bark_dir_spec;
 } @else {
                 pbr_spec = pbr_spec + ggx_spec(shade_normal, view_dir, dom_dir, max(pbr.roughness, 0.28), pbr.f0) * dir_baked;
 }

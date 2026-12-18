@@ -388,13 +388,16 @@ var<private> bark_px_moss: f32 = 0.0;
 var<private> bark_wet: f32 = 0.0;
 var<private> bark_sky_exp: f32 = 1.0;
 var<private> bark_sky_vis: f32 = 1.0;
+// Clean scanned plate normal without high-frequency micro-fibre jitter, for
+// coherent liquid water-film reflections that bridge over 1-2 mm wood grain.
+var<private> bark_wet_normal: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
 // How far the pixel is from the camera, in metres.
 var<private> bark_cam_d: f32 = 0.0;
 // The bark's coordinates at the pixel, in repeats of its picture, before
 // the march, and their change across it.
 var<private> bark_uv0: vec2<f32> = vec2<f32>(0.0);
 // How strongly the wet meniscus and damp sky wrap mirror the overcast zenith.
-const BARK_SKY_RADIANCE: f32 = 6.2;
+const BARK_SKY_RADIANCE: f32 = 5.2;
 // How strongly the scan's bark normal counts up close and at mid-distance.
 const BARK_FINE_RELIEF: f32 = 1.20;
 const BARK_MID_RELIEF: f32 = 1.48;
@@ -534,16 +537,18 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
     bark_n = face;
     bark_ddx = ddx;
     bark_ddy = ddy;
-    let fade = smoothstep(0.02, 0.16, ve.z)
-        * (1.0 - smoothstep(BARK_MARCH_NEAR, BARK_MARCH_FAR, bark_cam_d))
+    let dist_fade = (1.0 - smoothstep(BARK_MARCH_NEAR, BARK_MARCH_FAR, bark_cam_d))
         * step(0.0001, wall.shade[0].x);
+    // Fade parallax UV offset smoothly before steep grazing silhouettes so
+    // curved trunk flanks never show horizontal slicing lines, while keeping
+    // plate self-shadowing (`shadow_fade`) active all the way around the trunk.
+    let pom_fade = smoothstep(0.14, 0.42, ve.z) * dist_fade;
+    let shadow_fade = smoothstep(0.04, 0.22, ve.z) * dist_fade;
     var uv = uv0;
     var hit = 0.0;
-    if fade > 0.001 {
-        // Offset limiting (Welsh 2004): seen edge on, the march reaches no
-        // further than about three times the depth, so the bark does not
-        // smear into streaks toward the trunk's edges.
-        let delta = -ve.xy / max(ve.z, 0.30) * per_m * wall.shade[0].x * fade;
+    if pom_fade > 0.001 {
+        // Offset limiting (Welsh 2004): safe grazing clamp eliminates slicing.
+        let delta = -ve.xy / max(ve.z, 0.42) * per_m * wall.shade[0].x * pom_fade;
         let steps = mix(BARK_STEPS_GRAZING, BARK_STEPS_FACING, ve.z);
         let step_t = 1.0 / steps;
         var t_at = 0.0;
@@ -567,8 +572,8 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
                 }
             }
             if hit_found {
-                // Two binary refinement steps keep 4K fissure walls crisp without stepping.
-                for (var r = 0; r < 2; r++) {
+                // Three binary refinement steps keep 4K fissure walls razor-clean.
+                for (var r = 0; r < 3; r++) {
                     let mid = 0.5 * (lo_t + hi_t);
                     let mg = mid - (1.0 - bark_height(uv0 + delta * mid, ddx, ddy));
                     if mg >= 0.0 {
@@ -583,11 +588,14 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
         }
         uv = uv0 + delta * hit;
     }
-    bark_hit = vec4<f32>(uv, hit, fade);
+    bark_hit = vec4<f32>(uv, hit, shadow_fade);
     let texel = bark_texel(uv, ddx, ddy);
     var n = wall_tangent_normal(texel.pbr);
     let relief_gain = mix(BARK_FINE_RELIEF, BARK_MID_RELIEF, smoothstep(3.5, 11.0, bark_cam_d));
     n = normalize(vec3<f32>(n.xy * relief_gain, n.z));
+    // Record the coherent macro/meso plate normal before micro-fibre detail so
+    // the liquid wet meniscus bridges over 1-2 mm grain without sparkling.
+    bark_wet_normal = normalize(t * n.x - b * n.y + face * n.z);
     var height = texel.colour.a;
     var col = texel.colour.rgb;
     // Coherent local curvature from a coarser mip at the exact same uv:
@@ -604,26 +612,26 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
         let m_uv = uv * 3.2 + vec2<f32>(0.19, 0.37);
         let m_p = textureSampleGrad(wall_surfaces_pbr, ground_surface_sampler, m_uv, 0, ddx * 3.2, ddy * 3.2);
         let m_n0 = wall_tangent_normal(m_p);
-        let m_n = normalize(vec3<f32>(m_n0.xy * (0.24 * micro_fade), 1.0));
+        let m_n = normalize(vec3<f32>(m_n0.xy * (0.20 * micro_fade), 1.0));
         let tb = n + vec3<f32>(0.0, 0.0, 1.0);
         let ub = m_n * vec3<f32>(-1.0, -1.0, 1.0);
         n = normalize(tb * dot(tb, ub) / tb.z - ub);
     }
-    // Neutralize Jolcham Oak's warm ochre/olive bias toward cool weathered
-    // rainforest grey-brown, while outer convex bark crests weather cooler
-    // and inner concave fissures stay deep dark charcoal-umber.
+    // Pull only Jolcham Oak's excess yellow-ochre/olive cast toward dark
+    // weathered rainforest grey-brown, keeping organic umber wood warmth in
+    // the bark plates and deep dark brown-charcoal in the fissures.
     let c_luma = dot(col, LUMA);
     let ochre = clamp((min(col.r, col.g) - col.b) / max(c_luma, 0.01), 0.0, 1.0);
-    let cool_neutral = vec3<f32>(c_luma) * vec3<f32>(0.95, 0.98, 1.06);
-    col = mix(col, cool_neutral, 0.52 * ochre);
+    let weathered_brown = vec3<f32>(c_luma) * vec3<f32>(1.04, 0.96, 0.88);
+    col = mix(col, weathered_brown, 0.58 * ochre);
     let outer_w = smoothstep(0.45, 0.85, crest) * smoothstep(0.32, 0.72, height);
-    col *= mix(vec3<f32>(0.95, 0.94, 0.93), vec3<f32>(0.86, 0.93, 1.09), outer_w);
-    // Gentle macro colour weathering along the trunk and between trees so
-    // repeats break up naturally without scrambling the bark's ridges.
-    let macro_p = vec2<f32>(uv.x * 0.35, uv.y * 0.22) + world.xz * 0.07;
+    col *= mix(vec3<f32>(0.98, 0.94, 0.90), vec3<f32>(0.94, 0.95, 0.99), outer_w);
+    // Organic low-frequency bark weathering along the trunk and between trees
+    // so repeats disappear across the full height of the trunk.
+    let macro_p = vec2<f32>(uv.x * 0.34, uv.y * 0.20) + world.xz * 0.07;
     let macro_v = ground_value_noise(macro_p + vec2<f32>(2.3, 6.1)) * 2.0 - 1.0;
     let macro_w = ground_value_noise(macro_p * 0.55 + vec2<f32>(11.7, 3.9)) * 2.0 - 1.0;
-    col *= 1.0 + 0.14 * macro_v;
+    col *= 1.0 + 0.20 * macro_v;
     col *= vec3<f32>(1.0 + 0.04 * macro_w, 1.0, 1.0 - 0.05 * macro_w);
     // The normal map's Y points up its picture, against the coordinates' V.
     // The tilt keeps the normal's own Z, so steep furrow walls stay steep.
@@ -784,78 +792,82 @@ fn bark_shadow(dom_dir: vec3<f32>, dir_str: f32, sun_dir: vec3<f32>, sun_vis: f3
 }
 
 // The bark's roughness once `wet` (0 to 1) of rain has soaked it, after
-// Lagarde's wet surfaces: exposed convex plate crests and upward bevels turn
-// glossy (0.18..0.30), stemflow runoff tracks drop to 0.13, sheltered deep
-// fissures stay matte (0.78..0.90), and screen-space normal variance widens
-// the roughness cleanly at distance (Kaplanyan 2016) so 4K bark never sparkles.
+// Lagarde's wet surfaces: satin-wet oak plates (0.28..0.44), slick vertical
+// stemflow runoff tracks (0.15..0.22), drier rough bark patches (0.58..0.76),
+// matte deep fissures (0.84..0.92), and Kaplanyan screen-space specular AA.
 fn bark_wet_roughness(dry: f32, wet: f32, n: vec3<f32>, normal_px: f32) -> f32 {
     let ridge = smoothstep(0.32, 0.80, bark_px_height);
-    let crest_slick = smoothstep(0.45, 0.82, bark_px_crest);
-    let bevel_up = smoothstep(-0.15, 0.45, n.y);
-    // Natural roughness variation across plates so wet bark has damp/slick contrast.
-    let dry_patch = ground_value_noise(bark_uv0 * vec2<f32>(2.7, 1.4) + vec2<f32>(4.9, 2.3));
-    let plate_r = mix(0.38, 0.19, max(bevel_up * 0.75, crest_slick * 0.85));
-    var r = mix(0.86, plate_r, ridge);
-    r = mix(r, min(r + 0.18, 0.90), smoothstep(0.55, 0.85, dry_patch) * (1.0 - bark_px_streak));
-    r = mix(r, 0.13, bark_px_streak * smoothstep(0.14, 0.52, bark_px_height));
+    let crest_slick = smoothstep(0.48, 0.85, bark_px_crest);
+    let bevel_up = smoothstep(-0.10, 0.45, n.y);
+    // Macro wet-vs-damp variation across bark patches so roughness is organic.
+    let dry_patch = ground_value_noise(bark_uv0 * vec2<f32>(2.3, 1.2) + vec2<f32>(4.9, 2.3));
+    let plate_r = mix(0.44, 0.26, max(bevel_up * 0.70, crest_slick * 0.85));
+    var r = mix(0.88, plate_r, ridge);
+    r = mix(r, min(r + 0.24, 0.90), smoothstep(0.48, 0.84, dry_patch) * (1.0 - bark_px_streak));
+    r = mix(r, 0.16, bark_px_streak * smoothstep(0.16, 0.54, bark_px_height));
     r = mix(r, 0.90, bark_px_moss);
     var out_r = mix(dry, min(dry, r), clamp(wet, 0.0, 1.0));
-    let aa = min(0.32 * normal_px * normal_px, 0.075);
-    out_r = clamp(sqrt(out_r * out_r + aa), 0.10, 0.98);
+    let aa = min(0.42 * normal_px * normal_px, 0.09);
+    out_r = clamp(sqrt(out_r * out_r + aa), 0.14, 0.98);
     return out_r;
 }
 
 // How strongly wet bark crests and stemflow tracks opt into the engine's SSR
 // pass, staying zero in dry bark, moss, and deep occluded fissures.
 fn bark_ssr_strength() -> f32 {
-    let plate_open = smoothstep(0.42, 0.82, bark_px_height);
-    let crest_open = smoothstep(0.42, 0.78, bark_px_crest);
-    let slick = max(plate_open * crest_open * 0.24, bark_px_streak * smoothstep(0.20, 0.55, bark_px_height) * 0.38);
-    return bark_wet * (1.0 - bark_px_moss) * surface_open.z * mix(0.35, 1.0, bark_sky_vis) * slick;
+    let plate_open = smoothstep(0.44, 0.84, bark_px_height);
+    let crest_open = smoothstep(0.48, 0.82, bark_px_crest);
+    let slick = max(plate_open * crest_open * 0.22, bark_px_streak * smoothstep(0.20, 0.55, bark_px_height) * 0.36);
+    return bark_wet * (1.0 - bark_px_moss) * surface_open.z * mix(0.30, 1.0, bark_sky_vis) * slick;
 }
 
 // Dual-lobe overcast sky dome specular IBL for wet bark:
-// 1. Crisp outer wet water meniscus on convex plate crests, upward bevels, and
-//    stemflow tracks reflecting the bright cool overcast zenith sky.
-// 2. Broad damp weathered-wood sky wrap across the cylinder flanks that
-//    separates shaded trunks from dark canyon cliffs while keeping fissures dark.
+// 1. Coherent liquid wet water meniscus (using `bark_wet_normal` so water
+//    bridges over 1-2 mm micro-fibres instead of sparkling like glitter) on
+//    convex plate crests, upward bevels, and stemflow tracks.
+// 2. Subtle broad damp weathered-wood sky wrap across the cylinder flanks
+//    using neutral-cool overcast silver so shaded trunks read as wet organic
+//    wood rather than blue-grey stone.
 fn bark_sky_sheen(n: vec3<f32>, face: vec3<f32>, v: vec3<f32>, roughness: f32, light: vec3<f32>, fog_lin: vec3<f32>) -> vec3<f32> {
+    let wn = bark_wet_normal;
+    let ndotv_w = clamp(dot(wn, v), 0.0, 1.0);
+    let oma_w = 1.0 - ndotv_w;
+    let oma_w2 = oma_w * oma_w;
+    let oma_w5 = oma_w2 * oma_w2 * oma_w;
     let ndotv = clamp(dot(n, v), 0.0, 1.0);
     let oma = 1.0 - ndotv;
     let oma2 = oma * oma;
     let oma5 = oma2 * oma2 * oma;
-    let rough2 = roughness * roughness;
-    let sil = mix(0.38, 1.0, smoothstep(0.0, 0.24, max(dot(face, v), 0.0)));
+    let sil = mix(0.35, 1.0, smoothstep(0.0, 0.26, max(dot(face, v), 0.0)));
+    let r_w = reflect(-v, wn);
     let r = reflect(-v, n);
-    let plate_open = smoothstep(0.18, 0.56, bark_px_height);
-    let crest_open = smoothstep(0.42, 0.82, bark_px_crest);
-    let spec_occ = surface_open.z * mix(0.30, 1.0, bark_sky_vis) * mix(0.12, 1.0, plate_open);
-    // Lobe 1: crisp wet water film on convex ridges, upward bevels, and stemflow.
-    let film_r = clamp(roughness * 0.72, 0.11, 0.42);
+    let plate_open = smoothstep(0.20, 0.58, bark_px_height);
+    let crest_open = smoothstep(0.46, 0.84, bark_px_crest);
+    let spec_occ = surface_open.z * mix(0.28, 1.0, bark_sky_vis) * mix(0.10, 1.0, plate_open);
+    // Lobe 1: coherent liquid wet film on convex ridges, upward bevels, and stemflow.
+    let film_r = clamp(roughness * 0.78, 0.14, 0.46);
     let film_r2 = film_r * film_r;
-    let f0_film = mix(0.04, 0.06, max(bark_px_streak, crest_open * 0.5));
-    let f_film = f0_film + (max(1.0 - film_r, f0_film) - f0_film) * oma5;
-    let film_soft = 0.04 + 0.50 * film_r2;
-    let film_up = smoothstep(-0.04 - film_soft, 0.28 + film_soft, r.y);
-    let film_zenith = smoothstep(0.08, 0.76, r.y);
-    let film_dome = mix(0.015, mix(0.55, 2.0, film_zenith), film_up) * mix(1.0, 0.18, film_r2);
-    let film_mask = max(crest_open * smoothstep(0.30, 0.75, bark_px_height), bark_px_streak);
-    // Lobe 2: broad damp wood sky wrap that reads 3D cylinder roundness in shade.
-    let wrap_r = clamp(max(roughness, 0.42), 0.42, 0.90);
+    let f0_film = mix(0.038, 0.055, max(bark_px_streak, crest_open * 0.45));
+    let f_film = f0_film + (max(1.0 - film_r, f0_film) - f0_film) * oma_w5;
+    let film_soft = 0.05 + 0.52 * film_r2;
+    let film_up = smoothstep(-0.02 - film_soft, 0.30 + film_soft, r_w.y);
+    let film_zenith = smoothstep(0.10, 0.78, r_w.y);
+    let film_dome = mix(0.012, mix(0.50, 1.85, film_zenith), film_up) * mix(1.0, 0.20, film_r2);
+    let film_mask = max(crest_open * smoothstep(0.34, 0.78, bark_px_height), bark_px_streak);
+    // Lobe 2: subtle damp wood sky wrap that separates shaded trunks cleanly.
+    let wrap_r = clamp(max(roughness, 0.48), 0.48, 0.92);
     let wrap_r2 = wrap_r * wrap_r;
-    let f_wrap = 0.035 + (max(1.0 - wrap_r, 0.035) - 0.035) * oma5;
-    let wrap_up = smoothstep(-0.25, 0.65, r.y);
-    let wrap_dome = mix(0.03, 0.52, wrap_up) * mix(1.0, 0.35, wrap_r2);
-    // Sky dome colour: combine local baked light with the outdoor overcast sky
-    // canopy (from the area fog colour, gated by rain sky exposure so indoor
-    // or roofed trunks never pick up outdoor sky).
+    let f_wrap = 0.030 + (max(1.0 - wrap_r, 0.030) - 0.030) * oma5;
+    let wrap_up = smoothstep(-0.20, 0.65, r.y);
+    let wrap_dome = mix(0.02, 0.42, wrap_up) * mix(1.0, 0.35, wrap_r2);
+    // Neutral-cool overcast sky colour (no double-blue shift on shaded trunks).
     let grey = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
     let fog_luma = dot(fog_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let outdoor_sky = mix(vec3<f32>(fog_luma), fog_lin, 0.65) * (2.6 * bark_sky_exp);
-    let local_cool = mix(light, max(grey, 0.004) * vec3<f32>(0.82, 0.93, 1.08), 0.78);
-    let sky_col = max(local_cool, outdoor_sky * vec3<f32>(0.86, 0.95, 1.08));
+    let outdoor_sky = mix(vec3<f32>(fog_luma), fog_lin, 0.26) * (vec3<f32>(0.96, 0.99, 1.04) * (1.75 * bark_sky_exp));
+    let local_cool = mix(light, max(grey, 0.004) * vec3<f32>(0.92, 0.96, 1.03), 0.65);
+    let sky_col = max(local_cool, outdoor_sky);
     let wet = mix(0.10, 1.0, bark_wet) * (1.0 - bark_px_moss);
-    let lobes = f_film * film_dome * mix(0.45, 1.25, film_mask) + f_wrap * wrap_dome * 0.75;
+    let lobes = f_film * film_dome * mix(0.35, 1.20, film_mask) + f_wrap * wrap_dome * 0.52;
     return sky_col * (lobes * spec_occ * sil * BARK_SKY_RADIANCE * wet);
 }
 }
