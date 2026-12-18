@@ -1208,8 +1208,7 @@ pub struct GroundParams {
     /// height in metres. All 0 without one.
     pub water: Vec4,
     /// x the metres of water a texel of 1 stands for, y 1 where a water map
-    /// is bound, z how far the water's level drops when the basins are not
-    /// full, in metres.
+    /// is bound.
     pub water_look: Vec4,
 }
 
@@ -1411,11 +1410,6 @@ pub(crate) fn empty_surfaces() -> Image {
     .image(&[128; 4])
 }
 
-/// A placeholder mask: one empty cell.
-/// How far the water's level in the floor shape bake's basins drops when the
-/// look file's `water_amount` is 0, against when it is 1 (full).
-const WATER_DROP_M: f32 = 0.03;
-
 /// A blank water map.
 fn empty_water() -> Image {
     let mut image = Image::new_uninit(
@@ -1455,6 +1449,7 @@ fn water_image(water: &crate::floor_bake::Water) -> Image {
     image
 }
 
+/// A placeholder mask: one empty cell.
 pub fn empty_image() -> Image {
     let mut image = Image::new_uninit(
         Extent3d {
@@ -1550,7 +1545,7 @@ fn update_ground(
             1.0 / (p.cell_m * p.width as f32),
             1.0 / (p.cell_m * p.height as f32),
         );
-        params.water_look = Vec4::new(p.step_m * 255.0, 1.0, WATER_DROP_M, 0.0);
+        params.water_look = Vec4::new(p.step_m * 255.0, 1.0, 0.0, 0.0);
     }
     if let Some(mut buffer) = buffers.get_mut(&GROUND_PARAMS) {
         crate::shader_data::set(&mut buffer, &params);

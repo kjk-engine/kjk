@@ -54,6 +54,8 @@ pub const WATER_CELL_M: f32 = 0.1;
 /// How much of a hollow (`FloorField::shape_at`) a cell must be to hold
 /// water rather than let it soak away.
 const HOLD: f32 = 0.2;
+/// How deep the trickle down the runnel's line is, in metres.
+const TRICKLE_M: f32 = 0.003;
 
 /// How the floor is shaped: a ground file's `[shape]` table. Every length
 /// is in metres.
@@ -292,13 +294,14 @@ impl FloorField {
         self.shape_at(p).0
     }
 
-    /// The floor's height over the walkmesh at `p`, and how much of it is a
-    /// hollow cut to hold water (a basin, a rut or the runnel), from 0 to 1.
-    fn shape_at(&self, p: Vec2) -> (f32, f32) {
+    /// The floor's height over the walkmesh at `p`; how much of it is a
+    /// hollow cut to hold water (a basin, a rut or the runnel), from 0 to 1;
+    /// and how near it is to the runnel's line, from 0 to 1.
+    fn shape_at(&self, p: Vec2) -> (f32, f32, f32) {
         let s = &self.shape;
         let t = self.track(p);
         if t >= s.reach {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0.0);
         }
         let o = self
             .grid
@@ -310,10 +313,12 @@ impl FloorField {
         let along = value2(p / 1.7 + Vec2::new(31.0, 7.0));
         let rut = gauss((t - s.rut_apart) / s.rut_width.max(1.0e-3)) * smooth(0.3, 0.6, along);
         h -= s.rut_depth * rut;
-        // The runnel on the middle line, broken into a chain of short
-        // lengths, so it holds pools instead of draining the track.
-        let sill = smooth(0.35, 0.65, value2(p / 0.8 + Vec2::new(5.0, 17.0)));
-        let runnel = gauss(t / s.runnel_width.max(1.0e-3)) * sill;
+        // The runnel on the middle line: a chain of deeper lengths that hold
+        // pools, joined by a shallow groove that carries a trickle down the
+        // slope.
+        let line = gauss(t / s.runnel_width.max(1.0e-3));
+        let sill = 0.3 + 0.7 * smooth(0.35, 0.65, value2(p / 0.8 + Vec2::new(5.0, 17.0)));
+        let runnel = line * sill;
         h -= s.runnel_depth * runnel;
         // Basins on the track.
         let blob = fbm2(p / s.basin_size.max(0.1) + Vec2::new(11.0, 3.0), 3);
@@ -325,7 +330,7 @@ impl FloorField {
         let top = ABOVE_M + (ABOVE_EDGE_M - ABOVE_M) * near_obstacle;
         let h = h.clamp(-BELOW_M, top);
         let fade = (1.0 - smooth(s.reach - 0.5, s.reach, t)) * smooth(0.02, OPEN_EDGE_M, self.open.distance(p));
-        (h * fade, rut.max(runnel).max(basin) * fade)
+        (h * fade, rut.max(runnel).max(basin) * fade, line * fade)
     }
 
     /// The longest an edge whose middle is at `p` may stay uncut.
@@ -661,10 +666,10 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
         let t = field.track(p);
         match (grid.sample(&grid.z, p), t < reach) {
             (Some(z), true) => {
-                let (h, hollow) = field.shape_at(p);
-                (z + h, hollow < HOLD, h)
+                let (h, hollow, line) = field.shape_at(p);
+                (z + h, hollow < HOLD, h, line)
             }
-            _ => (f32::NAN, false, f32::NAN),
+            _ => (f32::NAN, false, f32::NAN, 0.0),
         }
     });
     let surface: Vec<f32> = cells.iter().map(|c| c.0).collect();
@@ -715,10 +720,12 @@ pub fn water(field: &FloorField) -> Option<WaterMap> {
             queue.push(Spill(level[n], n as u32));
         }
     }
+    // The runnel's line carries at least a trickle where its water runs on.
     let depth = surface
         .iter()
         .zip(&level)
-        .map(|(s, l)| if s.is_nan() { 0.0 } else { (l - s).max(0.0) })
+        .zip(&cells)
+        .map(|((s, l), c)| if s.is_nan() { 0.0 } else { (l - s).max(TRICKLE_M * smooth(0.4, 0.8, c.3)) })
         .collect();
     Some(WaterMap {
         min,

@@ -189,8 +189,8 @@ fn ground_surface_at(
     return out;
 }
 // How deep the floor shape bake's water stands over this pixel's relief at
-// `world`, in metres, when the basins are `fill` full (0 to 1): under 0
-// where the relief stands above the water. -1 where no water map is bound
+// `world`, in metres, when the basins hold `fill` (0 to 1) of their water at
+// the brim: under 0 where the relief stands above the water. -1 where no water map is bound
 // or no basin lies. Run after `ground_surface`, whose ray sets
 // `ground_hit_top`: the relief's middle stands at the floor's face, so a
 // puddle's edge follows every lump of the mud.
@@ -207,7 +207,7 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
     if full < 0.0003 {
         return -1.0;
     }
-    let level = full - (1.0 - clamp(fill, 0.0, 1.0)) * ground.water_look.z;
+    let level = full * clamp(fill, 0.0, 1.0);
     let depth = level + ground.blend.w * (0.45 - ground_hit_top);
     // The relief's ray can miss at a grazing view; a depth that is not a
     // number counts as no water, or it would spread through the frame's
