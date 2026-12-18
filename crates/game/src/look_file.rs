@@ -46,7 +46,7 @@ pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut>
 /// The keys and tables of a look file that give its area air or weather.
 /// A file with none of them, such as one that tunes only texture maps
 /// (`docs/TEXTURE-MAPS.md`), leaves the area's air and weather alone.
-const WEATHER_KEYS: [&str; 22] = [
+const WEATHER_KEYS: [&str; 23] = [
     "sky_light",
     "fog_color",
     "fog_colour",
@@ -58,6 +58,7 @@ const WEATHER_KEYS: [&str; 22] = [
     "damp",
     "wet_film_follows",
     "aimed_highlights",
+    "wet_sheen",
     "rain",
     "rain_zone",
     "rain_splashes",
@@ -345,6 +346,11 @@ pub struct AreaLook {
     /// thirds. At 1, a surface whose strength is that or less has no such
     /// highlight, and its gloss comes from the reflections alone.
     pub aimed_highlights: f32,
+    /// How strongly wet ground keeps a broad, blurred sheen where its film
+    /// thins (far from the camera and in the hollows, under
+    /// `wet_film_follows`), and how strongly the water in a print's bottom
+    /// mirrors, from 0 (as before) to 1 (`wet_sheen`).
+    pub wet_sheen: f32,
     /// The sky that the area's bake lit it with, drawn on the rooms that
     /// are its sky (`sky_light`, `sky_horizon`, `sky_rooms`). `sky_light`
     /// is the light a level surface under the whole sky takes, as the bake's
@@ -455,6 +461,7 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
         damp: get("damp").unwrap_or(0.0).clamp(0.0, 1.0),
         wet_film_follows: get("wet_film_follows").unwrap_or(0.0).clamp(0.0, 1.0),
         aimed_highlights: get("aimed_highlights").unwrap_or(0.0).clamp(0.0, 1.0),
+        wet_sheen: get("wet_sheen").unwrap_or(0.0).clamp(0.0, 1.0),
         sky_light: vec3(table, "sky_light"),
         sky_horizon: get("sky_horizon").unwrap_or(1.0).clamp(0.05, 16.0),
         sky_rooms: table

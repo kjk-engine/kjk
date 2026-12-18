@@ -129,6 +129,9 @@ struct WetSurface {
     film: f32,
     film_rough: f32,
     normal: vec3<f32>,
+    // The film's share before it thins with distance and in the hollows,
+    // for the broad sheen of `look_file::AreaLook::wet_sheen`.
+    film_whole: f32,
 }
 
 // Inside this distance, in metres, the drops sliding down and landing show.
@@ -139,6 +142,10 @@ const WET_SSR: f32 = 0.30;
 // pass blurs a reflection by its roughness, so this stays low enough for
 // the deck to mirror the ship and the lights.
 const WET_DECK_SSR_ROUGH: f32 = 0.10;
+// How blurred the broad sheen of wet ground is (`AreaLook::wet_sheen`):
+// rough enough that it never breaks into glints, smooth enough that the
+// reflection pass still draws it (under 0.34).
+const WET_SHEEN_ROUGH: f32 = 0.30;
 // What a puddle adds to its roughness bin in the SSR tag. Every other
 // surface asks for a bin of 10 or less (roughness under 0.34), so bins 11
 // to 15 mean a puddle with bin 1 to 5 (`ssr.wesl`, `rain_splashes.wesl`).
@@ -226,7 +233,7 @@ fn wet_surface(
     normal_px: f32,
     wet: f32,
 ) -> WetSurface {
-    var out = WetSurface(vec3<f32>(1.0), pbr.roughness, 0.0, 0.3, shade_normal);
+    var out = WetSurface(vec3<f32>(1.0), pbr.roughness, 0.0, 0.3, shade_normal, 0.0);
     if wet < 0.002 {
         return out;
     }
@@ -292,6 +299,7 @@ fn wet_surface(
     // The film: whole on top, thin on a wall, whole in a streak or a drop.
     let film_cov = mix(mix(0.25, 0.95, streak), 1.0, top);
     out.film = clamp(wet * reach * max(film_cov, drip.x), 0.0, 1.0);
+    out.film_whole = out.film;
     // A film that takes the surface's roughness keeps, from 6 to 15 m away,
     // only to the slick zones (rougher than 0.3 it fades out), so far away
     // the dull and the slick ground do not merge under one glaze.

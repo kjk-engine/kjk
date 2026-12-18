@@ -38,11 +38,11 @@ import kjk::odyssey_bindings::{
 @if(RAY_QUERIES) import kjk::odyssey_bindings::{ddgi, rt_direct};
 import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr, view_distance};
 @if(!PARTICLE_SURFACE && WET_SURFACE) import kjk::odyssey_weather::{
-    PUDDLE_TAG, WET_DECK_SSR_ROUGH, WET_SSR, plain_reflection, puddle_at, wet_surface
+    PUDDLE_TAG, WET_DECK_SSR_ROUGH, WET_SHEEN_ROUGH, WET_SSR, plain_reflection, puddle_at, wet_surface
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_bed, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
+    GroundPixel, ground_bed, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -134,6 +134,9 @@ fn sky_bin(pixel: vec2<f32>, known: bool, sky_seen: f32) -> u32 {
 // Rain's film of water between the puddles (`wet_surface`): x its share,
 // y its roughness, z the paint's own coat under it. Zero where it is dry.
 var<private> wet_film: vec3<f32>;
+// The film's share before it thins with distance and in the hollows
+// (`WetSurface::film_whole`), for the broad sheen of wet ground.
+var<private> wet_sheen_share: f32;
 }
 
 @if(PARTICLE_SURFACE) {
@@ -1035,6 +1038,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
                     let film = ws.film * dry * (1.0 - 0.6 * stand);
                     wet_film = vec3<f32>(film, ws.film_rough, coat.x);
+                    wet_sheen_share = ws.film_whole * dry * (1.0 - 0.6 * stand);
                     // Paint already has its clear coat: the water on it
                     // keeps that coat rather than adding a second mirror.
                     if film > coat.x {
@@ -2827,6 +2831,29 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     if film_refl > ssr_refl {
                         ssr_refl = film_refl;
                         ssr_rough = WET_DECK_SSR_ROUGH;
+                    }
+                }
+                // A look file's `wet_sheen` (`weather.light.y`): the water
+                // in a print's bottom mirrors as a puddle does, and where
+                // the film thins far away and in the hollows, the wet ground
+                // still gives a broad, blurred sheen at a grazing view, with
+                // no highlights, so it never breaks into glints.
+                let sheen = weather.light.y;
+                if sheen > 0.0 {
+                    let sh_ndotv = max(dot(geom_normal, view_dir), 0.0);
+                    var print_pool = 0.0;
+@if(GROUND_LAYERS) {
+                    print_pool = select(0.0, ground_pool_out, ground_on);
+}
+                    let pool_refl = clamp(print_pool * (0.20 + 0.80 * pow(1.0 - sh_ndotv, 3.4)) * 0.86 * sheen, 0.0, 0.84);
+                    if pool_refl > ssr_refl {
+                        ssr_refl = pool_refl;
+                        ssr_rough = 0.06;
+                    }
+                    let sheen_refl = wet_sheen_share * sheen * (0.16 + 0.45 * pow(1.0 - sh_ndotv, 3.0));
+                    if sheen_refl > ssr_refl {
+                        ssr_refl = sheen_refl;
+                        ssr_rough = WET_SHEEN_ROUGH;
                     }
                 }
             } else {
