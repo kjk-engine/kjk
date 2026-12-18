@@ -47,6 +47,7 @@ pub(super) fn checks() -> sim::probe::Checks {
 /// - v0.26.0 release candidates (no revision, names Camera Sway)
 /// - v0.25.0 (no revision, no Camera Sway)
 /// - revision 1 (v0.25.0's camera restored in #1282)
+///
 /// A file already at revision 2 keeps every value.
 fn camera_defaults() -> Result<String, String> {
     use crate::camera_tune::{Glide, REVISION, Tracking};
