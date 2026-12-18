@@ -998,11 +998,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     let dry_rough = max(pbr.roughness * mix(1.0, 0.76, damp), weather.area.y);
                     // The bake's water runs down a slope and roughens with
                     // it: 0.045 standing still under 1 in 20, 0.15 from
-                    // about 1 in 4.
+                    // about 1 in 4. Under `wet_sheen`, a running sheet 1 cm
+                    // deep or more roughens only to 0.07, so it mirrors as
+                    // water, in streaks, and not as wet mud.
                     var water_rough = select(0.045, 0.025, baked && weather.light.y > 0.0);
                     if baked_water > 0.0 {
                         let ny = clamp(geom_normal.y, 0.2, 1.0);
-                        water_rough = mix(water_rough, 0.15, smoothstep(0.05, 0.25, sqrt(1.0 - ny * ny) / ny));
+                        let sheet = select(0.0, smoothstep(0.006, 0.010, baked_water), weather.light.y > 0.0);
+                        water_rough = mix(water_rough, mix(0.15, 0.07, sheet), smoothstep(0.05, 0.25, sqrt(1.0 - ny * ny) / ny));
                     }
                     pbr.roughness = mix(dry_rough, water_rough, puddle_mask);
                     pbr.f0 = mix(pbr.f0, vec3<f32>(0.04), puddle_mask * 0.75);
