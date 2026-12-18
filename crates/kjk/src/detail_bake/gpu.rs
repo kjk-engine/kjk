@@ -301,7 +301,13 @@ pub(crate) struct Sun {
     /// light its floor nearly as brightly as the open bank outside, with a
     /// dark roof and walls lit from the openings. The Neon judge of
     /// 2026-12-18 found the walls flat when they took it too.
+    /// It may be over 1, up to 2: a covered floor then takes more than the
+    /// open sky gives, as the references' wet cave floor shows.
     pub least: f32,
+    /// The share of `least` that a wall or a roof takes, 0 for none. The
+    /// walls of a roofed canyon lit only from its openings fell almost
+    /// black, darker than the references' slate (2026-12-18).
+    pub least_walls: f32,
 }
 
 impl Sun {
@@ -309,9 +315,9 @@ impl Sun {
     /// surface under the whole sky sees of it. Its rays come about the
     /// normal by the cosine, so it sees the mean of `h + (1 - h) z` with z
     /// weighted by `2 z`: `h + (1 - h) 2/3`.
-    fn sky_shape(&self) -> [f32; 4] {
+    fn sky_shape(&self) -> [f32; 8] {
         let h = self.horizon;
-        [h, h + (1.0 - h) * 2.0 / 3.0, self.mist, self.least]
+        [h, h + (1.0 - h) * 2.0 / 3.0, self.mist, self.least, self.least_walls, 0.0, 0.0, 0.0]
     }
 
     /// The light that falls on a level surface under the open sky, linear.
@@ -539,8 +545,9 @@ struct Passes<'g> {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     params: wgpu::Buffer,
-    /// The sky's shape, for `Params::sky` (`Sky::shape`).
-    sky: [f32; 4],
+    /// The sky's shape, for `Params::sky` and `Params::sky2`
+    /// (`Sun::sky_shape`).
+    sky: [f32; 8],
     field_a: wgpu::Buffer,
     field_b: wgpu::Buffer,
     tri_light: wgpu::Buffer,
@@ -1057,7 +1064,7 @@ pub(super) fn bake_lights(
     let cell_light_buffer = gpu.storage("detail_bake_cell_lights", &word_bytes(&cell_lights));
     let params = gpu.buffer(
         "detail_bake_params",
-        &[0u8; 64],
+        &[0u8; 80],
         wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     );
     let wall_buffer = gpu.storage("detail_bake_wall_dirs", &float_bytes(&wall_dirs));
@@ -1167,7 +1174,7 @@ pub(super) fn bake_lights(
         pipeline,
         group,
         params,
-        sky: options.sun.map_or([1.0, 1.0, 0.0, 0.0], |sun| sun.sky_shape()),
+        sky: options.sun.map_or([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], |sun| sun.sky_shape()),
         field_a,
         field_b,
         tri_light,

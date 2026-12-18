@@ -53,6 +53,9 @@ struct Params {
     // reach in metres (`sky_seen`), 0 for none, and w the least share of
     // the sky a blocked ray brings, 0 for none.
     sky: vec4<f32>,
+    // More of the sky's shape: x the share of `sky.w` that a wall or a
+    // roof takes (`least_for`), 0 for none.
+    sky2: vec4<f32>,
 }
 
 @group(0) @binding(0) var scene: acceleration_structure;
@@ -191,30 +194,33 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
 // out a long way, glows, and the light falls off inside, where every ray
 // meets rock within a few metres.
 //
-// A ray that meets a surface brings at least `least` of the sky's light
-// (`--sky-least`, `least_for`).
+// Every ray brings at least `least` of the sky's light (`--sky-least`,
+// `least_for`). It may be over 1, and then a ray that meets nothing
+// brings it too, so a floor that sees some open sky is never darker than
+// a covered one.
 fn sky_seen(origin: vec3<f32>, toward: vec3<f32>, least: f32) -> f32 {
     if params.sky.z <= 0.0 {
-        return select(1.0, least, hit_any(origin, toward, SKY_REACH, BLOCKERS));
+        return select(max(1.0, least), least, hit_any(origin, toward, SKY_REACH, BLOCKERS));
     }
     var query: ray_query;
     rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, BLOCKERS, 0.0, SKY_REACH, origin, toward));
     _ = rayQueryProceed(&query);
     let hit = rayQueryGetCommittedIntersection(&query);
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
-        return 1.0;
+        return max(1.0, least);
     }
     return max(1.0 - exp(-hit.t / params.sky.z), least);
 }
 
 // The least share of the sky a blocked ray brings to a surface facing
-// `normal`: the whole of `params.sky.w` on a floor, none on a wall or a
-// roof, and a share between on a slope. It is a fill in the sky's colour
+// `normal`: the whole of `params.sky.w` on a floor, the share
+// `params.sky2.x` of it on a wall or a roof, and a share between on a
+// slope. It is a fill in the sky's colour
 // for the floors of a roofed canyon, which the references light nearly as
 // brightly as the open ground. The walls and recesses keep only the light
 // that comes in at the openings, so it falls off from the mouths inward.
 fn least_for(normal: vec3<f32>) -> f32 {
-    return params.sky.w * smoothstep(0.2, 0.9, normal.z);
+    return params.sky.w * mix(params.sky2.x, 1.0, smoothstep(0.2, 0.9, normal.z));
 }
 
 // The first triangle a ray meets within `reach`. The query lives in its own
