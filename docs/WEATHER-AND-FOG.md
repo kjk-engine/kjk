@@ -40,7 +40,6 @@ These keys sit at the top level of the file.
 | `wet_darken` | 0.40 | The share of its colour the most porous surface keeps when wet, from 0.1 to 1. |
 | `wet_highlight` | 4.0 | How bright the lights' highlights on the film of water are, from 0 to 16. |
 | `wet_streaks` | 1.0 | How strongly water runs down walls and hulls in streaks, from 0 to 2. |
-| `water_mirror` | 0 | How much the area's see-through water mirrors its own surroundings in place of the game's cube map, from 0 to 1. The water mirrors what the screen holds along its reflected ray, as it does in an area with water files. Where the ray leaves the screen, it shows the light of its own bed, which is lit as the rock and the plants around it are. A pool under a roof then mirrors dark rock, not the bright sky of the cube map. 0 draws as before. |
 | `wet_sheen` | 0 | How strongly wet ground keeps a broad, blurred reflection where its film of water thins, from 0 to 1. Under `wet_film_follows`, the film thins on rough ground from 6 m away and in the hollows from 3 m away, so far mud loses its gloss. With `wet_sheen`, that ground still mirrors what lies along a grazing view, such as a lit cave mouth, blurred as a roughness of 0.3 blurs it and with no highlights. The water standing in a print's bottom then mirrors as a puddle does. 0 draws as before. |
 
 When the area loads, the game draws a top-down map of every roof, awning and parked ship, so that nothing under cover gets wet or rained on.

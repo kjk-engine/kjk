@@ -46,7 +46,7 @@ pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut>
 /// The keys and tables of a look file that give its area air or weather.
 /// A file with none of them, such as one that tunes only texture maps
 /// (`docs/TEXTURE-MAPS.md`), leaves the area's air and weather alone.
-const WEATHER_KEYS: [&str; 25] = [
+const WEATHER_KEYS: [&str; 24] = [
     "sky_light",
     "fog_color",
     "fog_colour",
@@ -59,7 +59,6 @@ const WEATHER_KEYS: [&str; 25] = [
     "wet_film_follows",
     "aimed_highlights",
     "wet_sheen",
-    "water_mirror",
     "sky_mist",
     "rain",
     "rain_zone",
@@ -353,11 +352,6 @@ pub struct AreaLook {
     /// `wet_film_follows`), and how strongly the water in a print's bottom
     /// mirrors, from 0 (as before) to 1 (`wet_sheen`).
     pub wet_sheen: f32,
-    /// How much the area's see-through water mirrors its own surroundings,
-    /// from 0 (the game's cube map, as before) to 1 (`water_mirror`): what
-    /// the screen holds along its reflected ray, and its bed's light where
-    /// the ray leaves the screen.
-    pub water_mirror: f32,
     /// How much the sky drawn on the sky rooms gives way to the fog's
     /// colour near the horizon, as rain's mist hides the far sky, from 0
     /// (as before) to 1 (`sky_mist`).
@@ -473,7 +467,6 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
         wet_film_follows: get("wet_film_follows").unwrap_or(0.0).clamp(0.0, 1.0),
         aimed_highlights: get("aimed_highlights").unwrap_or(0.0).clamp(0.0, 1.0),
         wet_sheen: get("wet_sheen").unwrap_or(0.0).clamp(0.0, 1.0),
-        water_mirror: get("water_mirror").unwrap_or(0.0).clamp(0.0, 1.0),
         sky_mist: get("sky_mist").unwrap_or(0.0).clamp(0.0, 1.0),
         sky_light: vec3(table, "sky_light"),
         sky_horizon: get("sky_horizon").unwrap_or(1.0).clamp(0.05, 16.0),

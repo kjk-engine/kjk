@@ -14,7 +14,6 @@ import kjk::odyssey_bindings::{
     water_spectrum_sampler, water_spectrum_texture
 };
 import kjk::odyssey_helpers::{safe_normalize, view_distance};
-@if(MATERIAL_WEATHER) import kjk::odyssey_bindings::{weather};
 import kjk::odyssey_light_list::{mesh_room};
 import kjk::odyssey_shadows::{no_casters};
 import kjk::odyssey_fight_lights::{fight_highlights_pbr};
@@ -525,9 +524,6 @@ fn water_modern_core(
 
     var refr_body = vec3<f32>(0.0);
     var has_refraction = false;
-    // The bed seen through the water, lit as the water's surroundings are,
-    // or -1 where none was read.
-    var bed_lin = vec3<f32>(-1.0);
     if !is_opaque_water {
 @if(DEPTH_PREPASS) {
         let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
@@ -570,7 +566,6 @@ fn water_modern_core(
             }
             let raw_under = water_screen_at(use_uv).rgb;
             var under_lin = select(decode_22(max(raw_under, vec3<f32>(0.0))), raw_under, linear_output);
-            bed_lin = under_lin;
             let caus_mask = smoothstep(0.02, 0.16, use_depth) * exp(-use_depth * 0.50) * (1.0 - waterfall_t);
             if caus_mask > 0.005 && cam_dist < 48.0 {
                 let caus = water_caustics(in.world_position.xz + ws.slope * 0.32, globals.time);
@@ -597,25 +592,10 @@ fn water_modern_core(
     // area with water files, what the screen holds along the reflected ray
     // (`odyssey_water_reflect.wesl`). A sheet of a fall keeps the cube map.
     var refl_lin = env_lin;
-    // A look file's `water_mirror` (`weather.light.z`): see-through water
-    // mirrors what the screen holds along its reflected ray, as in an area
-    // with water files, and where the ray leaves the screen it shows its
-    // own bed's light in place of the game's cube map. The bed is lit as
-    // the rock and the plants around the water are, so a pool under a
-    // roof mirrors dark rock, not a bright sky the cube map was painted
-    // with.
-    var mirror_area = false;
-@if(MATERIAL_WEATHER) {
-    let mirror_share = clamp(weather.light.z, 0.0, 1.0);
-    mirror_area = mirror_share > 0.0 && !is_opaque_water;
-    if mirror_area && bed_lin.x >= 0.0 {
-        refl_lin = mix(env_lin, bed_lin, mirror_share);
-    }
-}
 @if(DEPTH_PREPASS && MODERN_WATER && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) {
-    if !is_opaque_water && linear_output && waterfall_t < 0.5 && (water_field_on() || mirror_area) && water_mirror_on() {
+    if !is_opaque_water && linear_output && waterfall_t < 0.5 && water_field_on() && water_mirror_on() {
         let mirror = water_mirror(in.world_position.xyz, w_normal, v_dir, cam_dist);
-        refl_lin = mix(refl_lin, mirror.colour, mirror.weight * (1.0 - waterfall_t * 2.0));
+        refl_lin = mix(env_lin, mirror.colour, mirror.weight * (1.0 - waterfall_t * 2.0));
     }
 }
 
