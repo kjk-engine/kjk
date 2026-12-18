@@ -95,6 +95,10 @@ const FLOW_ICON: f32 = 0.8;
 /// height, a button's, the room after the last hint, between a hint's
 /// buttons and words, and between hints; their font.
 const HINT_BAR: f32 = 22.0;
+/// The side of a check box's mark in font pixels (`Painter::check_mark`).
+/// KOTOR 2 draws its 32 x 32 mark picture 24 pixels wide when its text is
+/// drawn at the font's own size.
+const CHECK_MARK: f32 = 24.0;
 /// The bar under a row's selected tab (`Look::tab`): its height, and how
 /// far in from each end of the tab it stops, in layout pixels.
 const TAB_BAR: f32 = 2.0;
@@ -294,15 +298,18 @@ pub struct Row {
 pub const ROW_MINUS: usize = 1;
 pub const ROW_PLUS: usize = 2;
 
-/// An arrow's side as a share of its row's height: KOTOR 2's 28 pixel
-/// arrows beside its 36 pixel stepped options.
-const ARROW: f32 = 28.0 / 36.0;
+/// An arrow's side in layout pixels. KOTOR 2's gameplay page has 28 pixel
+/// arrows beside its 36 pixel stepped option. A list's rows can be much
+/// taller than 36 pixels, so the arrows keep this size instead of a share
+/// of the row's height.
+const ARROW: f32 = 28.0;
 
 /// Where a row's minus and plus arrows are drawn: squares at its left and
-/// right ends, centred on its height.
+/// right ends, centred on its height. A row shorter than an arrow has
+/// arrows as tall as the row.
 fn arrow_rects(row: &Control) -> [[f32; 4]; 2] {
     let [l, t, w, h] = rect_of(row);
-    let side = h * ARROW;
+    let side = ARROW.min(h);
     let top = t + (h - side) / 2.0;
     [[l, top, side, side], [l + w - side, top, side, side]]
 }
@@ -1544,19 +1551,22 @@ impl<'a> Painter<'a> {
         self.text_sized((font, size), hint, rect, alignment, rgba(color, 1.0), out);
     }
 
-    /// Where a check box's mark goes in its row `rect`: at the row's left,
-    /// centred down it, half the row tall and three quarters as wide as
-    /// tall, the words across the row. KOTOR 2 at 1280 × 1024 draws
-    /// `uibit_checkbxon` (a 32 × 18 pill on 32 × 32) 24 × 19 pixels in a
-    /// 64-pixel row, nearly round; stretched over the row it is a wide
-    /// ring. A mark with edges keeps the row.
+    /// Where a check box's mark goes in its row `rect`. The mark sits at
+    /// the row's left, centred down it, and the words go across the row.
+    /// KOTOR 2 at 1280 × 1024 draws `uibit_checkbxon` (a pill on a 32 × 32
+    /// picture) as a pill 24 × 19 pixels in a 64-pixel row, with its text at
+    /// the font's own size. The mark is drawn square, so the picture keeps
+    /// its shape, and `CHECK_MARK` font pixels wide, so it grows with the
+    /// text (`Sizing::text`) and not with the row. A wide window or a larger
+    /// text scale makes the mark larger by as much as the words. A mark with
+    /// edges keeps the row.
     fn check_mark(&self, border: &Border, rect: [f32; 4]) -> [f32; 4] {
         let [l, t, w, h] = rect;
         if border.dimension > 0 && !border.edge.is_empty() {
             return rect;
         }
-        let tall = h / 2.0;
-        [l, t + (h - tall) / 2.0, (tall * 0.75).min(w), tall]
+        let side = (CHECK_MARK * self.textures.sizing().text).min(w).min(h);
+        [l, t + (h - side) / 2.0, side, side]
     }
 
     /// A slider's thumb, as thick as the slider, along it by its value: a
