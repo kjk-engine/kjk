@@ -21,8 +21,9 @@ Follow this workflow whenever creating or debugging a Tier-1 `kjk` mod.
 
 1. **Scaffold:**
    ```sh
-   kjk mod new ./mods/my_mod --template tier1-hybrid --game k1
+   kjk mod new my_mod --template tier1-hybrid --game k1
    ```
+   A bare mod ID makes the mod in My mods (`<kjk>/studio/projects/my_mod`). The command prints the folder that it made.
    Choose `tier1-rules` (mechanics/balance only; `k1`, `tsl`, or `ja`), `tier1-records` (2DA/GFF edits only; `k1`/`tsl`), `tier1-hybrid` (both; `k1`/`tsl`), or `studio` (`engine_api = "0.4"` level and lighting files; `k1`/`tsl`).
 
 2. **Author `mod.toml`, `rules/*.toml`, and `records/*.rec.toml`:**
@@ -38,7 +39,7 @@ Follow this workflow whenever creating or debugging a Tier-1 `kjk` mod.
 
 3. **Validate the Mod Offline:**
    ```sh
-   kjk mod check ./mods/my_mod --json
+   kjk mod check my_mod --json
    ```
    Confirm exit code `0` and `"status": "ok"`.
 
@@ -57,7 +58,7 @@ Follow this workflow whenever creating or debugging a Tier-1 `kjk` mod.
    [[layers]]
    name = "my-mod"
    kind = "mod_folder"
-   path = "../mods/my_mod"
+   path = "/abs/path/to/kjk/studio/projects/my_mod"
    enabled = true
    ```
    Validate both the profile and record stack:

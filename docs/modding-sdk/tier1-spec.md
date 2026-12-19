@@ -363,8 +363,8 @@ Opening the profile against an actual game install additionally checks install-d
 
 ## 11. CLI Reference (`kjk mod`)
 
-- `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid|studio> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
-  - Scaffolds a starter Tier-1 mod directory (`studio` scaffolds an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`). Exits `2` if `<dir>` already exists and is non-empty, or if `--game ja` is passed with `tier1-records`, `tier1-hybrid`, or `studio`.
+- `kjk mod new <id-or-dir> --template <tier1-rules|tier1-records|tier1-hybrid|studio> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
+  - Scaffolds a starter Tier-1 mod directory (`studio` scaffolds an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`). A bare mod ID, with no folder in it, makes the mod in My mods (`<kjk>/studio/projects/<id>`). An argument with a folder in it is a folder path. Exits `2` if the folder already exists and is non-empty, or if `--game ja` is passed with `tier1-records`, `tier1-hybrid`, or `studio`.
 - `kjk mod check <mod-or-profile> [--format <text|json> | --json] [--strict]`
   - Validates a mod directory / `mod.toml` or a profile `.toml` offline, compiles the mods' scripts when an install of the game is found, and verifies referenced Jedi Academy assets when Jedi Academy is found.
   - The summary line counts the text lines and the compiled scripts, for example `2 text line(s), 1 script(s) compiled`. The JSON output has the fields `text_lines`, `scripts_compiled` (`null` when nothing was compiled), `ja_assets_checked` (`null` when skipped), `kotor_map_rooms_checked` (`null` when skipped), and `skipped_checks`.

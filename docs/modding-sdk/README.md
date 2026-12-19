@@ -45,18 +45,19 @@ A staging profile (`profiles/<name>.toml`) can mount mod folders (`kind = "mod_f
 ## Quickstart
 
 ```sh
-# 1. Scaffold a starter mod (tier1-rules, tier1-records, tier1-hybrid, or studio)
-kjk mod new ./my-adventure --template studio --game k1
+# 1. Scaffold a starter mod (tier1-rules, tier1-records, tier1-hybrid, or studio).
+#    A bare ID makes the mod in My mods (<kjk>/studio/projects/my-adventure).
+kjk mod new my-adventure --template studio --game k1
 
 # 2. Open and edit the mod folder visually in kjk Studio
 kjk-studio
 
 # 3. Validate a mod folder or an entire profile
-kjk mod check ./my-adventure --json
+kjk mod check my-adventure --json
 kjk profile check ./profiles/my_run.toml --json
 
 # 4. Pack into a redistributable .kjkmod archive and verify it
-kjk mod pack ./my-adventure --out ./my-adventure.kjkmod
+kjk mod pack my-adventure --out ./my-adventure.kjkmod
 kjk mod verify ./my-adventure.kjkmod
 
 # 5. Play with a profile (global --profile flag works with any subcommand)

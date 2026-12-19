@@ -128,7 +128,9 @@ pub enum OutputFormat {
 pub enum ModCommand {
     /// Scaffold a clean Tier-1 starter mod (`engine_api = "0.1"`).
     New {
-        /// Target folder for the new mod (must not already contain files).
+        /// The new mod's ID, such as my-mod, which makes the mod in My mods
+        /// (<kjk>/studio/projects/<id>). A path with a folder in it, such as
+        /// ./my-mod, makes the mod there. The folder must not contain files.
         dir: PathBuf,
         /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`).
         #[arg(long, value_enum)]
@@ -241,7 +243,8 @@ pub enum ModCommand {
     },
     /// Pack a mod folder into a canonical `KJKM` v1 `.kjkmod` archive (optionally signing it).
     Pack {
-        /// Mod folder containing `mod.toml`.
+        /// Mod folder containing `mod.toml`. A bare name that is no folder
+        /// here names a project in My mods, as in `kjk mod check`.
         dir: PathBuf,
         /// Output `.kjkmod` file path (defaults to `<parent>/<id>-<version>.kjkmod`).
         #[arg(long)]
@@ -312,8 +315,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             name,
             actor,
         } => {
-            let full = std::path::absolute(&dir).unwrap_or_else(|_| dir.clone());
-            match crate::cli_manager::contain(actor, &full) {
+            let folder = crate::cli_manager::new_folder(&dir)
+                .and_then(|full| crate::cli_manager::contain(actor, &full));
+            match folder {
                 Ok(folder) => {
                     let (code, text) =
                         exec_new(&folder, template, &game, id.as_deref(), name.as_deref());
@@ -399,6 +403,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             json,
         } => {
             let effective = if json { OutputFormat::Json } else { format };
+            let dir = crate::cli_manager::check_target(&dir);
             let (code, text) = crate::cli_mod_pkg::exec_pack(
                 &dir,
                 out.as_deref(),

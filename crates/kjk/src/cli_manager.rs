@@ -434,6 +434,17 @@ pub(crate) fn contain(actor: Option<String>, path: &Path) -> mod_manager::Result
     Service::new(kjk_paths()?).check_ai_path(path)
 }
 
+/// The folder that `kjk mod new` makes. A bare mod ID, with no folder in
+/// it, names a project in My mods (`<kjk>/studio/projects/<id>`), where kjk
+/// Studio keeps its projects. Any other argument is a folder path, read
+/// from the current folder.
+pub(crate) fn new_folder(dir: &Path) -> mod_manager::Result<PathBuf> {
+    if mod_manager::bus::bare_name(dir) {
+        return Ok(kjk_paths()?.projects.join(dir));
+    }
+    Ok(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()))
+}
+
 /// Whether an AI coding tool runs this command
 /// ([`access::AI_TOOL_VARS`]).
 fn in_ai_tool() -> bool {

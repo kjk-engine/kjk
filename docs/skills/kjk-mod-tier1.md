@@ -8,6 +8,7 @@ kjk mod new my-mod --template tier1-hybrid --game tsl
 # Or for level/lighting edits (engine_api = "0.4"):
 kjk mod new my-level-mod --template studio --game k1
 ```
+A bare mod ID makes the mod in My mods (`<kjk>/studio/projects/<id>`). An argument with a folder in it, such as `./my-mod`, makes the mod in that folder.
 Key `[mod]` fields:
 - `id`: lowercase `[a-z0-9._-]`, `<= 64` bytes.
 - `version`: SemVer string (`"1.0.0"`).
@@ -22,9 +23,9 @@ Key `[mod]` fields:
 
 ## 3. Validate, Pack & Sign
 ```bash
-kjk mod check ./my-mod --json
+kjk mod check my-mod --json
 kjk mod keygen --out ./signing.key.toml
-kjk mod pack ./my-mod --compression deflate --key ./signing.key.toml --json
+kjk mod pack my-mod --out ./my-mod-1.0.0.kjkmod --compression deflate --key ./signing.key.toml --json
 kjk mod verify ./my-mod-1.0.0.kjkmod --json
 ```
 Mount directly in a profile with `kind = "kjkmod"` — zero disk extraction.

@@ -609,7 +609,7 @@ files in its mod folder or packed `.kjkmod` archive:
   global flags on `kjk` and reach the main menu, `--load`, `play`, `host`,
   `join`, `module`, `detail-bake`, `collision audit`, `try-script`,
   `try-conversation`, `sim replay` and `sim view`. Use
-  `kjk mod new <dir> --template studio --game <k1|tsl>` to scaffold a Studio
+  `kjk mod new <id-or-dir> --template studio --game <k1|tsl>` to scaffold a Studio
   mod, and `cargo xtask publish-lights <mod folder>` to copy a mod's lighting
   work into `data/lights/`.
 

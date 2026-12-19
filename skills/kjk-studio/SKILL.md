@@ -30,10 +30,10 @@ Follow this workflow whenever creating, editing, testing, or packing level, map,
 
 ### 1. Create or Open a Studio Mod Folder
 
-Scaffold a starter Studio mod folder without launching Studio:
+Scaffold a starter Studio mod folder without launching Studio. A bare mod ID makes the mod in My mods (`<kjk>/studio/projects/my-adventure`), where kjk Studio finds it. The command prints the folder that it made.
 
 ```sh
-kjk mod new ./my-adventure --template studio --game k1
+kjk mod new my-adventure --template studio --game k1
 ```
 
 Or launch kjk Studio headlessly with the agent link enabled (using an isolated `KJK_HOME` for automated runs):
@@ -113,7 +113,7 @@ enabled = false
 [[layers]]
 name = "my-adventure"
 kind = "mod_folder"
-path = "/abs/path/to/my-adventure"
+path = "/abs/path/to/kjk/studio/projects/my-adventure"
 enabled = true
 ```
 
@@ -134,8 +134,8 @@ kjk --profile ./dev-test.toml try-conversation k1 ebo_m12aa my_dlg --on my_npc -
 ### 4. Validate, Pack, and Verify
 
 ```sh
-kjk mod check ./my-adventure --json
-kjk mod pack ./my-adventure --out ./my-adventure.kjkmod
+kjk mod check my-adventure --json
+kjk mod pack my-adventure --out ./my-adventure.kjkmod
 kjk mod verify ./my-adventure.kjkmod
 ```
 
