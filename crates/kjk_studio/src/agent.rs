@@ -987,6 +987,7 @@ impl Link {
                 "save_ms": state.timings.save_ms.round(),
             },
             "light_view": format!("{:?}", state.light_view),
+            "resting": state.resting,
             "redos": state.redos.0,
             "watch": {
                 "on": state.watch,

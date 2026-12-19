@@ -20,6 +20,8 @@ Nothing listens on the network. Only a local program with write access to the li
 
 If `live.json` is missing or stale, the link is off; ask the user to enable it in the **Agent** workspace.
 
+A headless Studio rests while it has no work. Three seconds after its last work (a command answered, an edit, a picture, a redo, a bake, a change seen by the watcher, or pipelines compiling), the view stops drawing, so an idle Studio leaves the graphics card to other programs. A command written to `inbox.txt` wakes it within about 10 ms, and a picture asked then settles as it would without the rest. `live.json`'s `resting` says whether it rests now. A Studio with a window never rests.
+
 One picture needs no link. `kjk-studio tsl 402dxn --headless --viewer --size 1920x1080 --camera X Y Z YAW PITCH --shot /path/rock.png` opens the level at that camera, takes the picture of the view once it has settled, as `shot view` does, writes it to the file and quits. The exit code says whether the picture was written.
 
 ## Unified Command Bus (`studio_core::bus::CommandBus`)
@@ -51,6 +53,7 @@ Studio writes `live.json` up to four times per second whenever state changes:
 - `markers_hidden` — object kinds whose viewport markers are hidden.
 - `auditing`, `audit` — running status and lines from the latest collision containment audit.
 - `baking`, `bake_shown`, `bake_kept`, `bake_stale`, `light_view` — bake progress, active viewport bake, kept bake under `bakes/<module>/`, staleness flag, and viewport lighting mode (`Off`, `Live`, `LampsOnly`, or `Baked`).
+- `resting` — whether a headless Studio rests now and draws nothing until work arrives.
 - `timings` — `frame_ms`, `frame_worst_ms`, `redraw_ms`, and `save_ms` in milliseconds.
 
 Coordinates use Z-up meters. Facing (`yaw`) is in degrees counterclockwise from `+X`.
