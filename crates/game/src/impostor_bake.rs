@@ -100,7 +100,11 @@ pub fn sources(
                 let normals = part
                     .normals
                     .iter()
-                    .map(|&n| to_game.transform_vector3(Vec3::from_array(n)).normalize_or(Vec3::Z))
+                    .map(|&n| {
+                        to_game
+                            .transform_vector3(Vec3::from_array(n))
+                            .normalize_or(Vec3::Z)
+                    })
                     .collect();
                 let (texture, cut_out) = textures.colour(part.texture.as_deref());
                 let lightmap = if kind.kind.lightmap && part.uv2.len() == part.positions.len() {
@@ -150,8 +154,10 @@ pub fn sources(
             let mut meshes = Vec::new();
             let mut taken = Vec::new();
             for mesh in &glb {
-                let (texture_name, lightmap_name) =
-                    mesh.material.split_once('|').unwrap_or((&mesh.material, ""));
+                let (texture_name, lightmap_name) = mesh
+                    .material
+                    .split_once('|')
+                    .unwrap_or((&mesh.material, ""));
                 let (texture, cut_out) =
                     textures.colour((!texture_name.is_empty()).then_some(texture_name));
                 let lightmap = if kind.kind.lightmap && mesh.uv2.len() == mesh.positions.len() {

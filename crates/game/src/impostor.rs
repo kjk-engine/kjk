@@ -137,7 +137,9 @@ impl Kind {
         let source = match (file.source.model, file.source.module, file.source.room) {
             (Some(path), None, None) => {
                 if path.contains("..") || Path::new(&path).is_absolute() {
-                    return Err(format!("the model `{path}` must be a path inside the mod folder"));
+                    return Err(format!(
+                        "the model `{path}` must be a path inside the mod folder"
+                    ));
                 }
                 Source::Model { path }
             }
@@ -172,7 +174,9 @@ impl Kind {
         }
         let alpha_cut = file.bake.alpha_cut.unwrap_or(ALPHA_CUT);
         if !(0.0..1.0).contains(&alpha_cut) {
-            return Err(format!("`alpha_cut` is {alpha_cut}, and must be from 0 to 1"));
+            return Err(format!(
+                "`alpha_cut` is {alpha_cut}, and must be from 0 to 1"
+            ));
         }
         Ok(Kind {
             name: name.to_ascii_lowercase(),
@@ -195,7 +199,9 @@ impl Kind {
             return false;
         };
         meshes.iter().any(|p| crate::hanging::glob_match(p, node))
-            && !except_meshes.iter().any(|p| crate::hanging::glob_match(p, node))
+            && !except_meshes
+                .iter()
+                .any(|p| crate::hanging::glob_match(p, node))
     }
 
     /// Whether a room mesh of node `node` is the kind's pivot mesh.
@@ -295,12 +301,12 @@ impl BakeInfo {
         toml::from_str(text).map_err(|e| e.message().to_string())
     }
 
-    pub fn text(&self) -> String {
+    pub fn text(&self) -> Result<String, String> {
         let mut text = String::from(
             "# Written by `kjk bake-impostors`. Do not edit: a changed source makes the bake stale.\n",
         );
-        text.push_str(&toml::to_string(self).unwrap_or_default());
-        text
+        text.push_str(&toml::to_string(self).map_err(|e| e.to_string())?);
+        Ok(text)
     }
 }
 
@@ -545,7 +551,12 @@ struct Samples {
 
 /// Bakes `meshes` into an atlas of `frames` by `frames` views, each
 /// `frame_px` pixels square, on all cores.
-pub fn bake(meshes: &[BakeMesh], frames: u32, frame_px: u32, alpha_cut: f32) -> Result<Atlas, String> {
+pub fn bake(
+    meshes: &[BakeMesh],
+    frames: u32,
+    frame_px: u32,
+    alpha_cut: f32,
+) -> Result<Atlas, String> {
     let mut low = Vec3::splat(f32::MAX);
     let mut high = Vec3::splat(f32::MIN);
     for mesh in meshes {
@@ -570,7 +581,14 @@ pub fn bake(meshes: &[BakeMesh], frames: u32, frame_px: u32, alpha_cut: f32) -> 
     let count = (frames * frames) as usize;
     let views = crate::wall_shape::on_all_cores(count, 1, |index| {
         let (i, j) = (index as u32 % frames, index as u32 / frames);
-        view(meshes, view_dir(i, j, frames), centre, radius, frame_px, alpha_cut)
+        view(
+            meshes,
+            view_dir(i, j, frames),
+            centre,
+            radius,
+            frame_px,
+            alpha_cut,
+        )
     });
     let side = (frames * frame_px) as usize;
     let mut color = vec![0u8; side * side * 4];
@@ -624,12 +642,19 @@ fn view(
     };
     for mesh in meshes {
         let screen: Vec<Vec3> = mesh.positions.iter().map(|&p| to_screen(p)).collect();
-        for tri in mesh.indices.chunks_exact(3) {
-            let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [a as usize, b as usize, c as usize];
             if a.max(b).max(c) >= screen.len() {
                 continue;
             }
-            raster(&mut samples, mesh, [a, b, c], [screen[a], screen[b], screen[c]], dir, alpha_cut);
+            raster(
+                &mut samples,
+                mesh,
+                [a, b, c],
+                [screen[a], screen[b], screen[c]],
+                dir,
+                alpha_cut,
+            );
         }
     }
     resolve(&samples, frame_px)
@@ -649,10 +674,30 @@ fn raster(
         return;
     }
     let side = samples.side as f32;
-    let min_x = s.iter().map(|p| p.x).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
-    let max_x = s.iter().map(|p| p.x).fold(f32::MIN, f32::max).ceil().min(side) as usize;
-    let min_y = s.iter().map(|p| p.y).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
-    let max_y = s.iter().map(|p| p.y).fold(f32::MIN, f32::max).ceil().min(side) as usize;
+    let min_x = s
+        .iter()
+        .map(|p| p.x)
+        .fold(f32::MAX, f32::min)
+        .floor()
+        .max(0.0) as usize;
+    let max_x = s
+        .iter()
+        .map(|p| p.x)
+        .fold(f32::MIN, f32::max)
+        .ceil()
+        .min(side) as usize;
+    let min_y = s
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::MAX, f32::min)
+        .floor()
+        .max(0.0) as usize;
+    let max_y = s
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::MIN, f32::max)
+        .ceil()
+        .min(side) as usize;
     let attr = |list: &[[f32; 2]], w: [f32; 3]| {
         if list.len() <= corners.iter().copied().max().unwrap_or(0) {
             return None;
@@ -753,7 +798,16 @@ fn resolve(samples: &Samples, frame_px: u32) -> (Vec<u8>, Vec<u8>) {
                     continue;
                 }
                 let (mut sum, mut n, mut d, mut hits) = ([0.0f32; 3], Vec3::ZERO, 0.0f32, 0u32);
-                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                for (dx, dy) in [
+                    (-1i32, 0i32),
+                    (1, 0),
+                    (0, -1),
+                    (0, 1),
+                    (-1, -1),
+                    (1, -1),
+                    (-1, 1),
+                    (1, 1),
+                ] {
                     let (nx, ny) = (x as i32 + dx, y as i32 + dy);
                     if nx < 0 || ny < 0 || nx >= px as i32 || ny >= px as i32 {
                         continue;
@@ -793,7 +847,10 @@ fn resolve(samples: &Samples, frame_px: u32) -> (Vec<u8>, Vec<u8>) {
             }
             n += normal[i];
         }
-        (sum.map(|s| s / covered.len() as f32), n.normalize_or(Vec3::Z))
+        (
+            sum.map(|s| s / covered.len() as f32),
+            n.normalize_or(Vec3::Z),
+        )
     };
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let mut color_out = vec![0u8; px * px * 4];
@@ -804,7 +861,12 @@ fn resolve(samples: &Samples, frame_px: u32) -> (Vec<u8>, Vec<u8>) {
         } else {
             (mean_rgb, mean_n, 0.0)
         };
-        color_out[i * 4..i * 4 + 4].copy_from_slice(&[byte(c[0]), byte(c[1]), byte(c[2]), byte(cover[i])]);
+        color_out[i * 4..i * 4 + 4].copy_from_slice(&[
+            byte(c[0]),
+            byte(c[1]),
+            byte(c[2]),
+            byte(cover[i]),
+        ]);
         normal_out[i * 4..i * 4 + 4].copy_from_slice(&[
             byte(n.x * 0.5 + 0.5),
             byte(n.y * 0.5 + 0.5),
@@ -862,7 +924,8 @@ pub fn load(kind: &KindFile, mods: &[&Path], area: &str) -> Result<Loaded, Strin
     let color = read(color_file_in(&kind.root, name))?;
     let normal = read(normal_file_in(&kind.root, name))?;
     let side = info.frames * info.frame_px;
-    if color.width != side || color.height != side || normal.width != side || normal.height != side {
+    if color.width != side || color.height != side || normal.width != side || normal.height != side
+    {
         return Err(format!(
             "the pictures of {name} are not {side} pixels square; run `{again}`"
         ));
@@ -875,7 +938,12 @@ pub fn load(kind: &KindFile, mods: &[&Path], area: &str) -> Result<Loaded, Strin
 }
 
 /// Writes an atlas and its numbers into the mod folder `root`.
-pub fn write(root: &Path, kind: &str, atlas: &Atlas, info: &BakeInfo) -> Result<Vec<PathBuf>, String> {
+pub fn write(
+    root: &Path,
+    kind: &str,
+    atlas: &Atlas,
+    info: &BakeInfo,
+) -> Result<Vec<PathBuf>, String> {
     let folder = root.join(FOLDER);
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let side = atlas.side();
@@ -885,14 +953,21 @@ pub fn write(root: &Path, kind: &str, atlas: &Atlas, info: &BakeInfo) -> Result<
         (normal_file_in(root, kind), &atlas.normal),
     ] {
         let fresh = path.with_extension("png.new");
-        image::save_buffer_with_format(&fresh, bytes, side, side, image::ColorType::Rgba8, image::ImageFormat::Png)
-            .map_err(|e| format!("{}: {e}", fresh.display()))?;
+        image::save_buffer_with_format(
+            &fresh,
+            bytes,
+            side,
+            side,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .map_err(|e| format!("{}: {e}", fresh.display()))?;
         std::fs::rename(&fresh, &path).map_err(|e| format!("{}: {e}", path.display()))?;
         written.push(path);
     }
     let path = bake_file_in(root, kind);
     let fresh = path.with_extension("toml.new");
-    std::fs::write(&fresh, info.text()).map_err(|e| format!("{}: {e}", fresh.display()))?;
+    std::fs::write(&fresh, info.text()?).map_err(|e| format!("{}: {e}", fresh.display()))?;
     std::fs::rename(&fresh, &path).map_err(|e| format!("{}: {e}", path.display()))?;
     written.push(path);
     Ok(written)
@@ -950,13 +1025,28 @@ mod tests {
 
     #[test]
     fn a_changed_source_is_named() {
-        let a = vec![Print { what: "the kind file".into(), print: "1".into() }];
+        let a = vec![Print {
+            what: "the kind file".into(),
+            print: "1".into(),
+        }];
         let b = vec![
-            Print { what: "the kind file".into(), print: "2".into() },
-            Print { what: "the room part rooms/r/trunks.glb".into(), print: "3".into() },
+            Print {
+                what: "the kind file".into(),
+                print: "2".into(),
+            },
+            Print {
+                what: "the room part rooms/r/trunks.glb".into(),
+                print: "3".into(),
+            },
         ];
         let changed = changes(&a, &b);
-        assert_eq!(changed, vec!["the kind file changed", "the room part rooms/r/trunks.glb is new"]);
+        assert_eq!(
+            changed,
+            vec![
+                "the kind file changed",
+                "the room part rooms/r/trunks.glb is new"
+            ]
+        );
         assert!(changes(&b, &b).is_empty());
     }
 }
