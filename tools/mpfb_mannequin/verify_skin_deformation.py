@@ -247,7 +247,9 @@ def build_sample_times(clip: str, tracks: dict) -> np.ndarray:
 def _region_of_bone(bn: str) -> str:
     if bn.endswith(("hand_g", "fngrb_g", "fngrt_g", "thumbb_g", "thumbt_g")):
         return "hand_digit"
-    if bn.endswith(("bicep_g", "bicepl_g", "forearm_g", "collar_g")):
+    if bn.endswith(("bicep_g", "collar_g")):
+        return "shoulder_axilla"
+    if bn.endswith(("bicepl_g", "forearm_g")):
         return "arm_elbow"
     if bn in ("pelvis_g", "lthigh_g", "rthigh_g"):
         return "hip_pelvis"
@@ -746,7 +748,8 @@ def validate_model(
             area_rest = 0.5 * np.linalg.norm(n_loc, axis=1)
             total_rest_area_m2 += float(area_rest.sum())
 
-            primary_region = np.array([_region_of_bone(jnames[int(J[v0, 0])]) for v0 in I[:, 0]])
+            primary_joint = np.array([jnames[int(J[v0, 0])] for v0 in I[:, 0]])
+            primary_region = np.array([_region_of_bone(str(jn)) for jn in primary_joint])
 
             for p_w, jrow, wrow in zip(P_rest_w, J, W):
                 wd = {}
@@ -770,7 +773,7 @@ def validate_model(
             l_foot_mask = l_foot_w > 0.50
             r_foot_mask = r_foot_w > 0.50
 
-            parts.append((P_local, P_rest_w, J, W, I, jnodes, ibms, e1_loc, e2_loc, area_rest, primary_region, l_foot_mask, r_foot_mask))
+            parts.append((P_local, P_rest_w, J, W, I, jnodes, ibms, e1_loc, e2_loc, area_rest, primary_region, l_foot_mask, r_foot_mask, primary_joint))
 
     # 1. Coincident vertex / partition-boundary weight parity
     buckets: dict[tuple[int, int, int], list[int]] = defaultdict(list)
@@ -874,6 +877,10 @@ def validate_model(
         worst_flip_area_mm2 = 0.0
         worst_collapsed = 0
         worst_flip_regions: dict[str, int] = {}
+        peak_flip_t = 0.0
+        peak_flip_regions: dict[str, int] = {}
+        peak_flip_bones: dict[str, int] = {}
+        peak_flip_centroid: list[float] | None = None
 
         for i_t, t in enumerate(sample_ts):
             pose_world = eval_skeleton_world(
@@ -888,6 +895,8 @@ def validate_model(
             flip_area_t_m2 = 0.0
             collapsed_t = 0
             regions_t: Counter[str] = Counter()
+            bones_t: Counter[str] = Counter()
+            flip_pos_sum_t = np.zeros(3, dtype=np.float64)
             l_t_min = float("inf")
             r_t_min = float("inf")
             posed_pdefs: list[np.ndarray] = []
@@ -906,6 +915,7 @@ def validate_model(
                 primary_region,
                 l_mask,
                 r_mask,
+                primary_joint,
             ) in parts:
                 skin_mats = np.array([pose_world[jn] @ ibms[k] for k, jn in enumerate(jnodes)])
                 M_v = np.zeros((len(P_local), 3, 4), dtype=np.float64)
@@ -956,6 +966,10 @@ def validate_model(
                     flip_area_t_m2 += float(area_rest[fl_mask].sum())
                     for reg in primary_region[fl_mask]:
                         regions_t[str(reg)] += 1
+                    for jn in primary_joint[fl_mask]:
+                        bones_t[str(jn)] += 1
+                    tri_c = (P_rest_w[I[fl_mask, 0]] + P_rest_w[I[fl_mask, 1]] + P_rest_w[I[fl_mask, 2]]) / 3.0
+                    flip_pos_sum_t += tri_c.sum(axis=0)
                 col_mask = (area_rest > 5e-10) & ((area_def / np.maximum(area_rest, 1e-15)) < 0.05)
                 collapsed_t += int(np.sum(col_mask))
 
@@ -969,7 +983,12 @@ def validate_model(
                 cat = np.concatenate(all_ratios)
                 p999_ratio = max(p999_ratio, float(np.percentile(cat, 99.9)))
             # Track peak global flips, flip area, and per-region flips INDEPENDENTLY across all frames!
-            worst_flipped = max(worst_flipped, flipped_t)
+            if flipped_t > worst_flipped:
+                worst_flipped = flipped_t
+                peak_flip_t = float(t)
+                peak_flip_regions = dict(sorted(regions_t.items(), key=lambda kv: (-kv[1], kv[0])))
+                peak_flip_bones = dict(sorted(bones_t.items(), key=lambda kv: (-kv[1], kv[0]))[:3])
+                peak_flip_centroid = [round(float(x / flipped_t), 4) for x in flip_pos_sum_t]
             worst_flip_area_mm2 = max(worst_flip_area_mm2, flip_area_t_m2 * 1e6)
             for rk, rv in regions_t.items():
                 if rv > worst_flip_regions.get(rk, 0):
@@ -999,6 +1018,10 @@ def validate_model(
             "flip_area_pct": float(100.0 * (worst_flip_area_mm2 / max(total_rest_area_m2 * 1e6, 1e-6))),
             "max_collapsed_tris": int(worst_collapsed),
             "flip_regions": worst_flip_regions,
+            "peak_flip_t": peak_flip_t,
+            "peak_flip_regions": peak_flip_regions,
+            "peak_flip_bones": peak_flip_bones,
+            "peak_flip_centroid": peak_flip_centroid,
             "total_tris": int(total_tris),
         }
 
@@ -1206,6 +1229,14 @@ def main():
                 f"({cr['flip_area_pct']:.2f}% area, collapsed={cr['max_collapsed_tris']}, {regs}) "
                 f"[{cr['worst_edge']}]"
             )
+            if cr["max_flipped_tris"] > 0 and cr.get("peak_flip_centroid") is not None:
+                cx, cy, cz = cr["peak_flip_centroid"]
+                pb = ",".join(f"{k}:{v}" for k, v in cr["peak_flip_bones"].items())
+                pr = ",".join(f"{k}:{v}" for k, v in cr["peak_flip_regions"].items())
+                print(
+                    f"    peak_flip@t={cr['peak_flip_t']:.3f}s centroid=({cx:+.3f},{cy:+.3f},{cz:+.3f}) "
+                    f"regions=[{pr}] bones=[{pb}]"
+                )
 
     if checked == 0:
         print("[FAIL] No models validated.")

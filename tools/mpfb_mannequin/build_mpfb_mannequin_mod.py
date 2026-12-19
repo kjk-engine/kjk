@@ -319,7 +319,14 @@ def blender_to_gltf_norm(n: Vector) -> tuple[float, float, float]:
     return (-float(n.x), float(n.z), float(n.y))
 
 
-def _fit_hip_contour(mesh, mw: Matrix, hip_y: float, is_female: bool) -> None:
+def _fit_hip_contour(
+    mesh,
+    mw: Matrix,
+    hip_y: float,
+    is_female: bool,
+    taper_override: float | None = None,
+    setback_override: float | None = None,
+) -> None:
     """Fit the evaluated upper legs and pelvis around the retail hip sockets, in world metres."""
     # Work on the welded mesh before Blender computes normals and UV splits. The female
     # skeleton swings the thumb much closer to the pelvis than the male skeleton does.
@@ -335,6 +342,10 @@ def _fit_hip_contour(mesh, mw: Matrix, hip_y: float, is_female: bool) -> None:
     # Keep the inner thigh and groin at their original offsets from the leg pivots.
     blend *= _smoothstep(0.055, 0.145, np.abs(x))
     taper, setback = (0.125, 0.016) if is_female else (0.035, 0.006)
+    if taper_override is not None:
+        taper = float(taper_override)
+    if setback_override is not None:
+        setback = float(setback_override)
     offset = np.zeros_like(coords)
     offset[:, 0] = -x * taper * blend
     offset[:, 1] = setback * blend * (1.0 - _smoothstep(-0.045, 0.105, depth))
@@ -368,6 +379,10 @@ def correct_bind_posture(
     lower_arm_slots: set[int],
     is_female: bool,
     prefix: str,
+    *,
+    pelvis_scale: float | None = None,
+    torso_scale: float | None = None,
+    use_armpit_taper: bool = True,
 ) -> None:
     """Removes excess posterior pelvic tilt / swayback introduced by the bind-pose spine chord.
 
@@ -378,23 +393,29 @@ def correct_bind_posture(
     and the `rbicep_g <-> torsoupr_g` armpit seam stays anchored to the shoulder pivot. Rotates
     existing smooth normals by the minimal-arc Rodrigues rotation computed on the welded topology.
     """
+    if pelvis_scale is None:
+        pelvis_scale = 0.5 if is_female else 1.0
+    if torso_scale is None:
+        torso_scale = 0.5 if is_female else 1.0
     V_before = Vw_b.copy()
     x = Vw_b[:, 0].astype(np.float64) * 1000.0
     h = Vw_b[:, 1].astype(np.float64) * 1000.0
     S = _smoothstep
     if is_female:
-        df = (
-            -14.0 * S(505.0, 910.0, h)
-            + 48.0 * S(965.0, 1250.0, h)
-            - 34.0 * S(1320.0, 1435.0, h)
-        )
+        s1 = S(505.0, 910.0, h)
+        s2 = S(965.0, 1250.0, h)
+        s3 = S(1320.0, 1435.0, h)
+        pelvis_bump = -14.0 * s1 * (1.0 - s2)
+        chest_bump = 34.0 * s2 * (1.0 - s3)
+        df = pelvis_scale * pelvis_bump + torso_scale * chest_bump
         mask = 1.0 - S(115.0, 190.0, np.abs(x))
     else:
-        df = (
-            -39.0 * S(540.0, 950.0, h)
-            + 67.0 * S(1040.0, 1325.0, h)
-            - 28.0 * S(1380.0, 1510.0, h)
-        )
+        s1 = S(540.0, 950.0, h)
+        s2 = S(1040.0, 1325.0, h)
+        s3 = S(1380.0, 1510.0, h)
+        pelvis_bump = -39.0 * s1 * (1.0 - s2)
+        chest_bump = 28.0 * s2 * (1.0 - s3)
+        df = pelvis_scale * pelvis_bump + torso_scale * chest_bump
         if lower_arm_slots:
             slot_arr = np.array(sorted(lower_arm_slots), dtype=J4_b.dtype)
             w_lower = np.zeros(len(Vw_b), dtype=np.float64)
@@ -403,7 +424,7 @@ def correct_bind_posture(
             arm_free = np.clip(1.0 - w_lower, 0.0, 1.0)
         else:
             arm_free = 1.0 - S(115.0, 190.0, np.abs(x))
-        armpit_taper = 1.0 - S(1240.0, 1340.0, h) * S(90.0, 160.0, np.abs(x))
+        armpit_taper = (1.0 - S(1240.0, 1340.0, h) * S(90.0, 160.0, np.abs(x))) if use_armpit_taper else 1.0
         mask = arm_free * armpit_taper
     dz = -(df * mask * 0.001)
     Vw_b[:, 2] = (Vw_b[:, 2].astype(np.float64) + dz).astype(Vw_b.dtype)
@@ -422,10 +443,28 @@ def correct_bind_posture(
     fwd_mm = -dz * 1000.0
     max_deg = float(np.degrees(np.arccos(np.clip(c[:, 0], -1.0, 1.0))).max())
     print(
-        f"[{prefix}:posture] fwd_range=({float(fwd_mm.min()):+.1f},{float(fwd_mm.max()):+.1f})mm "
+        f"[{prefix}:posture] pelvis_s={pelvis_scale:.2f} torso_s={torso_scale:.2f} armpit_taper={use_armpit_taper} "
+        f"fwd_range=({float(fwd_mm.min()):+.1f},{float(fwd_mm.max()):+.1f})mm "
         f"max_norm_rot={max_deg:.2f}deg",
         flush=True,
     )
+
+
+def _log_sagittal_sections(prefix: str, stage: str, pts_gltf: np.ndarray, stature_m: float, y0: float) -> None:
+    """Logs central-torso (|x|<0.12m) sagittal forward/back extents in mm (glTF Y-up, -Z forward)."""
+    parts = []
+    for lbl, frac in (("sternum_74", 0.74), ("ribs_68", 0.68), ("waist_65", 0.65), ("navel_61", 0.61)):
+        yc = y0 + frac * stature_m
+        band = 0.015 * stature_m
+        sel = pts_gltf[(np.abs(pts_gltf[:, 1] - yc) <= band) & (np.abs(pts_gltf[:, 0]) < 0.12)]
+        if len(sel) == 0:
+            parts.append(f"{lbl}=NA")
+        else:
+            fwd_mm = float((-sel[:, 2]).max() * 1000.0)
+            back_mm = float(sel[:, 2].max() * 1000.0)
+            depth_mm = fwd_mm + back_mm
+            parts.append(f"{lbl}(fwd={fwd_mm:+.1f},back={back_mm:+.1f},d={depth_mm:.1f})")
+    print(f"[{prefix}:sagittal:{stage}] " + " ".join(parts), flush=True)
 
 
 def extract_blender_mesh_gltf(
@@ -436,13 +475,21 @@ def extract_blender_mesh_gltf(
     return_orig_vi: bool = False,
     allowed_vgroup_names: set[str] | None = None,
     hip_fit: tuple[float, bool] | None = None,
+    hip_taper_override: float | None = None,
+    hip_setback_override: float | None = None,
     return_basis_attrs: bool = False,
 ):
     deps = bpy.context.evaluated_depsgraph_get()
     ev = obj.evaluated_get(deps)
     mesh = ev.to_mesh()
     if hip_fit is not None:
-        _fit_hip_contour(mesh, ev.matrix_world, *hip_fit)
+        _fit_hip_contour(
+            mesh,
+            ev.matrix_world,
+            *hip_fit,
+            taper_override=hip_taper_override,
+            setback_override=hip_setback_override,
+        )
     mesh.calc_loop_triangles()
     mw = ev.matrix_world
     rot_m = mw.to_3x3().normalized()
@@ -694,6 +741,9 @@ def fit_mpfb_rig_to_kotor_bind_pose(
     ref_b_world: list[np.ndarray],
     prefix: str,
     is_female: bool,
+    *,
+    shoulder_cap_mm: float | None = None,
+    arm_uniform_scale: str | None = None,
 ):
     """Articulated source-to-reference bind-pose fitting for MPFB2's `game_engine_with_breast` rig.
 
@@ -701,6 +751,10 @@ def fit_mpfb_rig_to_kotor_bind_pose(
     digit joints, hips, knees, ankles, and feet to KOTOR's preserved retail skeleton while
     keeping `neck_01` and `head` locked at their exact eye-aligned world coordinates.
     """
+    if shoulder_cap_mm is None:
+        shoulder_cap_mm = 92.0 if is_female else 75.0
+    if arm_uniform_scale is None:
+        arm_uniform_scale = "auto" if is_female else "off"
     inv_rig = rig.matrix_world.inverted()
 
     def kpos(name: str) -> Vector | None:
@@ -821,12 +875,28 @@ def fit_mpfb_rig_to_kotor_bind_pose(
         kh = kpos(f"{side}hand_g")
         kb_fit = kb
         sh_capped = False
-        if kb is not None and k_hh is not None:
-            max_sh_z = float(k_hh.z) - (0.092 / rig_s)
+        sh_drop_mm = 0.0
+        max_sh_z_val = None
+        if kb is not None and k_hh is not None and shoulder_cap_mm > 0.0:
+            max_sh_z = float(k_hh.z) - ((shoulder_cap_mm * 0.001) / rig_s)
+            max_sh_z_val = max_sh_z
             if float(kb.z) > max_sh_z:
                 kb_fit = Vector((kb.x, kb.y, max_sh_z))
                 sh_capped = True
-        arm_uni = not sh_capped
+                sh_drop_mm = (float(kb.z) - max_sh_z) * rig_s * 1000.0
+        if arm_uniform_scale == "on":
+            arm_uni = True
+        elif arm_uniform_scale == "off":
+            arm_uni = False
+        else:
+            arm_uni = not sh_capped
+        print(
+            f"[{prefix}:sh_fit:{side}] cap_mm={shoulder_cap_mm:.1f} sh_capped={sh_capped} "
+            f"kb_z={(float(kb.z)*rig_s*1000.0 if kb is not None else -1.0):.1f}mm "
+            f"max_sh_z={(max_sh_z_val*rig_s*1000.0 if max_sh_z_val is not None else -1.0):.1f}mm "
+            f"drop={sh_drop_mm:.1f}mm arm_uni={arm_uni} (mode={arm_uniform_scale})",
+            flush=True,
+        )
         if kb_fit is not None:
             _pose_bone_to_segment(
                 rig,
@@ -4369,7 +4439,10 @@ def build_mannequin(
     ref_cache: dict[str, tuple] | None = None,
     bake_morph_bank: bool = True,
     morph_dir: Path | None = None,
+    work_dir_override: Path | None = None,
+    exp_opts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    exp_opts = exp_opts or {}
     from bl_ext.user_default.mpfb.services.humanservice import HumanService
     from bl_ext.user_default.mpfb.services.targetservice import TargetService
 
@@ -4392,7 +4465,7 @@ def build_mannequin(
         "eye_color", ("brown", "hazel", "green", "blue") if is_female else ("blue", "grey", "brown")
     )
 
-    cwork = WORK_DIR / prefix
+    cwork = (work_dir_override if work_dir_override is not None else WORK_DIR) / prefix
     cwork.mkdir(parents=True, exist_ok=True)
     tex_work = cwork / "tex"
     tex_work.mkdir(parents=True, exist_ok=True)
@@ -4552,12 +4625,27 @@ def build_mannequin(
     _pts0 = np.array([list(_ev0.matrix_world @ v.co) for v in _me0.vertices], dtype=np.float64)
     _ev0.to_mesh_clear()
 
-    fit_mpfb_rig_to_kotor_bind_pose(rig, basemesh, ref_b_ni, ref_b_world, prefix, is_female)
+    fit_mpfb_rig_to_kotor_bind_pose(
+        rig,
+        basemesh,
+        ref_b_ni,
+        ref_b_world,
+        prefix,
+        is_female,
+        shoulder_cap_mm=exp_opts.get("shoulder_cap_mm"),
+        arm_uniform_scale=exp_opts.get("arm_uniform_scale"),
+    )
 
     _ev1 = basemesh.evaluated_get(bpy.context.evaluated_depsgraph_get())
     _me1 = _ev1.to_mesh()
     _pts1 = np.array([list(_ev1.matrix_world @ v.co) for v in _me1.vertices], dtype=np.float64)
     _ev1.to_mesh_clear()
+    _pts0_g = np.column_stack([-_pts0[:, 0], _pts0[:, 2], _pts0[:, 1]])
+    _pts1_g = np.column_stack([-_pts1[:, 0], _pts1[:, 2], _pts1[:, 1]])
+    _stature0 = float(_pts0_g[:, 1].max() - _pts0_g[:, 1].min())
+    _stature1 = float(_pts1_g[:, 1].max() - _pts1_g[:, 1].min())
+    _log_sagittal_sections(prefix, "pre_rig_fit", _pts0_g, _stature0, float(_pts0_g[:, 1].min()))
+    _log_sagittal_sections(prefix, "post_rig_fit_pre_posture", _pts1_g, _stature1, float(_pts1_g[:, 1].min()))
     _head_mask = _pts0[:, 2] > float(ref_eye_world[1] - 0.06)
     _forehead_mask = _pts0[:, 2] > float(ref_eye_world[1] + 0.02)
     if np.any(_head_mask):
@@ -4672,7 +4760,10 @@ def build_mannequin(
     hip_y = sum(float(ref_b_world[ref_b_ni[f"{s}thigh_g"]][1, 3]) for s in ("l", "r")) * 0.5
     ex_body = extract_blender_mesh_gltf(
         basemesh, y_max_filter=neck_y, return_orig_vi=True, allowed_vgroup_names=mpfb_bone_names,
-        hip_fit=(hip_y, is_female), return_basis_attrs=undw_enabled,
+        hip_fit=(hip_y, is_female),
+        hip_taper_override=exp_opts.get("hip_taper"),
+        hip_setback_override=exp_opts.get("hip_setback"),
+        return_basis_attrs=undw_enabled,
     )
     ex_head = extract_blender_mesh_gltf(basemesh, y_min_filter=neck_y, return_orig_vi=True)
     if undw_enabled:
@@ -4707,7 +4798,13 @@ def build_mannequin(
         for bname, ni in ref_b_ni.items()
         if ni in b_j2l and any(k in bname for k in ("bicepl", "forearm", "hand", "fngr", "thumb"))
     }
-    correct_bind_posture(Vw_b, Nw_b, T_b, VI_b, J4_b, W4_b, lower_arm_slots, is_female, prefix)
+    correct_bind_posture(
+        Vw_b, Nw_b, T_b, VI_b, J4_b, W4_b, lower_arm_slots, is_female, prefix,
+        pelvis_scale=exp_opts.get("posture_pelvis_scale"),
+        torso_scale=exp_opts.get("posture_torso_scale"),
+        use_armpit_taper=bool(exp_opts.get("armpit_taper", True)),
+    )
+    _log_sagittal_sections(prefix, "post_posture", Vw_b, _stature1, float(Vw_b[:, 1].min()))
 
     undw_data = None
     undw_prov = None
@@ -5077,7 +5174,7 @@ def load_specs_with_recipe(recipe_path: Path | None) -> list[dict[str, Any]]:
     return result
 
 
-def parse_args() -> tuple[Path | None, Path]:
+def parse_args() -> argparse.Namespace:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     parser = argparse.ArgumentParser(description="Build KOTOR MPFB2 4K Mannequin Mod")
     parser.add_argument(
@@ -5092,14 +5189,25 @@ def parse_args() -> tuple[Path | None, Path]:
         default=str(DEFAULT_MOD_DIR),
         help="Output mod directory",
     )
-    ns = parser.parse_args(argv)
-    recipe_path = Path(ns.recipe).resolve() if ns.recipe else None
-    out_dir = Path(ns.out).resolve()
-    return recipe_path, out_dir
+    parser.add_argument("--tmp-dir", type=str, default=str(WORK_DIR), help="Temporary build directory")
+    parser.add_argument("--only", type=str, default="", help="Only build the specified character prefix (e.g. mpfbm)")
+    parser.add_argument("--no-morph-bank", action="store_true", help="Skip .mpfbm morph bank baking")
+    parser.add_argument("--reuse-textures-from", type=str, default="", help="Copy *.tpc from dir and skip texture compile")
+    parser.add_argument("--shoulder-cap-mm", type=float, default=None, help="Override max_sh_z cap (default: 75M / 92F; <=0 disables)")
+    parser.add_argument("--arm-uniform-scale", choices=("auto", "on", "off"), default=None, help="Override arm uniform scaling (default: off M / auto F)")
+    parser.add_argument("--armpit-taper", choices=("on", "off"), default="on")
+    parser.add_argument("--posture-pelvis-scale", type=float, default=None, help="Override pelvis posture scale (default: 1.0 M / 0.5 F)")
+    parser.add_argument("--posture-torso-scale", type=float, default=None, help="Override torso posture scale (default: 1.0 M / 0.5 F)")
+    parser.add_argument("--hip-taper", type=float, default=None)
+    parser.add_argument("--hip-setback", type=float, default=None)
+    return parser.parse_args(argv)
 
 
 def main():
-    recipe_path, mod_dir = parse_args()
+    ns = parse_args()
+    recipe_path = Path(ns.recipe).resolve() if ns.recipe else None
+    mod_dir = Path(ns.out).resolve()
+    tmp_dir = Path(ns.tmp_dir).resolve()
     init_mpfb()
     if mod_dir.exists():
         shutil.rmtree(mod_dir)
@@ -5107,16 +5215,48 @@ def main():
     models_dir = mod_dir / "models"
     override_dir.mkdir(parents=True, exist_ok=True)
     models_dir.mkdir(parents=True, exist_ok=True)
-    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    dirty_textures = None
+    if ns.reuse_textures_from:
+        src_tex_dir = Path(ns.reuse_textures_from).resolve()
+        for tpc in src_tex_dir.glob("*.tpc"):
+            shutil.copy2(tpc, override_dir / tpc.name)
+        dirty_textures = set()
+
+    exp_opts = {
+        "shoulder_cap_mm": ns.shoulder_cap_mm,
+        "arm_uniform_scale": ns.arm_uniform_scale,
+        "armpit_taper": ns.armpit_taper == "on",
+        "posture_pelvis_scale": ns.posture_pelvis_scale,
+        "posture_torso_scale": ns.posture_torso_scale,
+        "hip_taper": ns.hip_taper,
+        "hip_setback": ns.hip_setback,
+    }
 
     specs = load_specs_with_recipe(recipe_path)
+    if ns.only:
+        only_set = {x.strip() for x in ns.only.split(",") if x.strip()}
+        specs = [s for s in specs if s["prefix"] in only_set]
+        if not specs:
+            raise ValueError(f"--only matched no character specs: {ns.only}")
     summaries = []
     for spec in specs:
         print(
             f"\n=== Building 4K Hero Mannequin Mod: {spec['prefix']} ({spec['head_stem']} + {spec['body_stem']}) ===",
             flush=True,
         )
-        summaries.append(build_mannequin(spec, override_dir, models_dir))
+        summaries.append(
+            build_mannequin(
+                spec,
+                override_dir,
+                models_dir,
+                dirty_textures=dirty_textures,
+                bake_morph_bank=not ns.no_morph_bank,
+                work_dir_override=tmp_dir,
+                exp_opts=exp_opts,
+            )
+        )
 
     print("\n=== BUILD SUMMARY ===", flush=True)
     for s in summaries:
