@@ -274,10 +274,13 @@ fn load_tex_handle(
     Some(handle)
 }
 
-/// The number of leaf clusters a chunk of `count` clusters is drawn as: the
-/// next of eight steps between powers of two, so chunks share their mesh
-/// (`spawn_strands_and_leaves`) and draw at most an eighth more corners,
-/// which collapse to nothing (`grass.wesl`, `hang_leaf_eval`).
+/// The most corners one piece of a leaf chunk draws (`spawn_strands_and_leaves`).
+const LEAF_PIECE_CORNERS: usize = 1 << 21;
+
+/// The number of corners a piece of `count` corners is drawn with: the next
+/// of eight steps between powers of two, so pieces of every kind share
+/// their mesh (`spawn_strands_and_leaves`) and draw at most an eighth more
+/// corners, which collapse to nothing (`grass.wesl`, `hang_leaf_eval`).
 fn leaf_size_class(count: usize) -> usize {
     if count <= 8 {
         return count;
@@ -1048,11 +1051,31 @@ fn spawn_strands_and_leaves(
 
     let mut spawned_leaf_chunks = 0usize;
     // The leaf chunks' meshes hold no data the shader reads: their vertices
-    // only say how many corners to draw. Chunks of one size class share one
-    // mesh, which keeps a few small vertex buffers in place of one per chunk
-    // as long as all its corners (17 GB on Dxun's 402dxn).
+    // only say how many corners to draw. A chunk is drawn in pieces of at
+    // most `LEAF_PIECE_CORNERS` corners, so nearly every piece is as long as
+    // the others, and pieces of one size class share one mesh. Before, each
+    // chunk kept a buffer as long as all its corners (10 GB on Dxun's
+    // 402dxn), then the size classes of whole chunks still kept 2.9 GB.
     let mut blank_leaf_meshes: HashMap<usize, Handle<Mesh>> = HashMap::new();
-    for ((room_idx, lm_idx, kind_u16, _cx, _cy), (instances, bmin, bmax)) in leaf_chunks {
+    let mut leaf_pieces = Vec::with_capacity(leaf_chunks.len());
+    for (key, (instances, _, _)) in leaf_chunks {
+        let max_corners = leaf_assets_by_kind
+            .get(usize::from(key.2))
+            .and_then(Option::as_ref)
+            .map_or(1, |assets| assets.max_corners.max(1));
+        let per_piece = (LEAF_PIECE_CORNERS / max_corners).max(1);
+        for piece in instances.chunks(per_piece) {
+            let (bmin, bmax) = piece.iter().fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(lo, hi), inst| {
+                    let p = Vec3::new(inst.anchor_scale[0], inst.anchor_scale[1], inst.anchor_scale[2]);
+                    (lo.min(p), hi.max(p))
+                },
+            );
+            leaf_pieces.push((key, (piece.to_vec(), bmin, bmax)));
+        }
+    }
+    for ((room_idx, lm_idx, kind_u16, _cx, _cy), (instances, bmin, bmax)) in leaf_pieces {
         let kind_idx = usize::from(kind_u16);
         let Some(kind) = rules.kinds.get(kind_idx) else {
             continue;
@@ -1095,7 +1118,7 @@ fn spawn_strands_and_leaves(
         }
 
         let inst_buf = buffers.add(encode_leaf_instances(&instances));
-        let corner_count = leaf_size_class(instances.len()) * assets.max_corners;
+        let corner_count = leaf_size_class(instances.len() * assets.max_corners);
         let mesh = blank_leaf_meshes
             .entry(corner_count)
             .or_insert_with(|| meshes.add(kjk_game::grass_blades::blank_mesh(corner_count)))
@@ -1166,6 +1189,12 @@ fn spawn_strands_and_leaves(
         spawned_leaf_chunks += 1;
     }
 
+    let blank_corners: usize = blank_leaf_meshes.keys().sum();
+    bevy::log::info!(
+        "hanging leaves: {spawned_leaf_chunks} pieces share {} blank meshes of {} MB in all",
+        blank_leaf_meshes.len(),
+        blank_corners * 4 / (1024 * 1024)
+    );
     (stem_batches, spawned_leaf_chunks, total_leaf_clusters)
 }
 

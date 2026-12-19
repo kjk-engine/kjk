@@ -1386,8 +1386,8 @@ fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32, eye: vec3<f3
     let max_c = max(hang_leaf_shapes.counts.x, 1u);
     let inst_idx = vertex_index / max_c;
     let corner = vertex_index - inst_idx * max_c;
-    // The chunk's mesh is drawn for its size class, so clusters past its
-    // own count collapse to degenerate zero triangles (`leaf_size_class`).
+    // The piece's mesh is drawn for its size class, so corners past its own
+    // clusters collapse to degenerate zero triangles (`leaf_size_class`).
     if inst_idx >= arrayLength(&hang_leaves) {
         return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     }
