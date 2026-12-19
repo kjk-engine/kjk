@@ -376,3 +376,13 @@ fn skin_needs_an_explicit_txi_flag() {
     assert!(!facts(b"kjkskin 0").skin);
     assert!(facts(b"kjkskin 1").skin);
 }
+
+#[test]
+fn the_eye_flag_is_independent_of_skin() {
+    use asset_odyssey::texture::TextureFacts;
+    use fmt_odyssey::txi::Txi;
+
+    let eye = TextureFacts::from_txi(&Txi::parse(b"kjkeye 1"), false);
+    assert!(eye.eye && !eye.skin);
+    assert!(!TextureFacts::from_txi(&Txi::parse(b"kjkskin 1"), false).eye);
+}

@@ -518,6 +518,67 @@ fn skin_light(n: vec3<f32>, smooth_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, ski
     return SurfaceLight(diffuse + through, vec3<f32>(shine));
 }
 
+// Two front projections share the atlas. Each iris spans about 45% of
+// its square. The lid follows the opening in the rest pose.
+struct Eye {
+    colour: vec3<f32>,
+    iris_n: vec3<f32>,
+    cornea: vec3<f32>,
+    exposure: f32,
+    camera_glint: f32,
+}
+
+fn eye_surface(uv: vec2<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> Eye {
+    let dx = dpdx(position);
+    let dy = dpdy(position);
+    let du = dpdx(uv);
+    let dv = dpdy(uv);
+    let orientation = sign(du.x * dv.y - du.y * dv.x);
+    let right = safe_normalize((dx * dv.y - dy * du.y) * orientation, view.world_from_view[0].xyz);
+    let up = safe_normalize((dy * du.x - dx * dv.x) * orientation, view.world_from_view[1].xyz);
+    let centre = vec2<f32>(select(0.25, 0.75, uv.x >= 0.5), 0.422);
+    let radius = vec2<f32>(0.1113, 0.2324);
+    let q = (uv - centre) / radius;
+    let r = length(q);
+    let cap = saturate(1.0 - dot(q, q));
+    // The projected iris recedes most at the pupil. Keep the rim fixed.
+    let slope = vec2<f32>(dot(v, right), dot(v, up)) / max(0.45, dot(n, v));
+    let sample_uv = uv - radius * slope * (0.18 * cap);
+    let iris = textureSampleGrad(base_texture, base_sampler, sample_uv, du, dv).rgb;
+    let blur = textureSampleGrad(base_texture, base_sampler, sample_uv, du * 6.0, dv * 6.0).rgb;
+    let fibres = smoothstep(0.34, 0.42, r) * (1.0 - smoothstep(0.92, 1.0, r));
+    let height = fibres * clamp(dot(iris - blur, LUMA) / max(dot(blur, LUMA), 0.05), -0.5, 0.5);
+    let tx = cross(dy, n);
+    let ty = cross(n, dx);
+    let det = dot(dx, tx);
+    let gradient = (tx * dpdx(height) + ty * dpdy(height)) * sign(det) / max(abs(det), 1e-12);
+    let iris_n = safe_normalize(n - gradient * 0.00016, n);
+    let crescent = smoothstep(0.1, 0.8, -q.y / max(r, 0.001)) * smoothstep(0.48, 0.76, r) * fibres;
+    let lid = 0.47 - 0.11 * q.x * q.x;
+    let top = 1.0 - 0.56 * smoothstep(lid - 0.64, lid + 0.1, q.y);
+    let edge = 1.0 - 0.48 * smoothstep(1.25, 2.45, r);
+    let lower = smoothstep(-1.1, -0.88, q.y - 0.08 * q.x * q.x);
+    let exposure = top * edge * (0.7 + 0.3 * lower);
+    // An oblique view still sees the curved surface beyond the iris rim.
+    let bulge = 0.44 * (1.0 - smoothstep(0.92, 1.65, r));
+    let cornea = safe_normalize(n + (right * q.x + up * q.y) * bulge, n);
+    // Project the camera light onto the cap. Limit its footprint in
+    // iris space so a grazing view cannot stretch it across the lid.
+    let camera_light = normalize(v - 0.35 * view.world_from_view[0].xyz + 0.45 * view.world_from_view[1].xyz);
+    let half_way = normalize(v + camera_light);
+    let offset = vec2<f32>(dot(half_way, right), dot(half_way, up));
+    let delta = q - 0.68 * offset;
+    let glint = exp(-48.0 * dot(delta, delta));
+    return Eye(iris * (1.0 + 0.52 * crescent) * exposure, iris_n, cornea, exposure, glint);
+}
+
+fn eye_reflection(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    let h = safe_normalize(v + l, n);
+    let nh = saturate(dot(n, h));
+    let fresnel = 0.025 + 0.975 * pow(1.0 - saturate(dot(v, h)), 5.0);
+    return fresnel * (15.0 * pow(nh, 590.0) + 1.2 * pow(nh, 52.0)) * saturate(dot(n, l));
+}
+
 fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(OVERDRAW_PRE_DISCARD) {
     return overdraw_colour();
@@ -1378,6 +1439,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let skin_on = enhanced && params.diffuse.w == 2.0;
     var skin = vec3<f32>(0.0);
     var surface_shine = vec3<f32>(0.0);
+    let eye_on = enhanced && params.diffuse.w == 3.0;
+    var eye: Eye;
+    if eye_on {
+        eye = eye_surface(uv, in.world_position.xyz, geom_normal, view_dir);
+        base = vec4<f32>(eye.colour * shade.rgb, base.a);
+        shade_normal = eye.iris_n;
+    }
     if skin_on {
         skin = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias).rgb;
     }
@@ -1680,6 +1748,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         surface_shine += strength * response.shine * kept;
                     } else {
                         diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                        if eye_on {
+                            surface_shine += strength * kept * eye.exposure * eye_reflection(eye.cornea, view_dir, direction);
+                        }
                     }
                 }
             }
@@ -1739,6 +1810,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     surface_shine += strength * response.shine * kept;
                 } else {
                     diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                    if eye_on {
+                        surface_shine += strength * kept * eye.exposure * eye_reflection(eye.cornea, view_dir, direction);
+                    }
                 }
             }
         }
@@ -2483,6 +2557,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
         } else if max3(fight_added) > 0.0 || max3(hybrid_over) > 0.0 {
             extra = decode(base.rgb) * (combat_diffuse * decode(fight_added) + diffuse_scale * hybrid_over);
+        }
+        if eye_on {
+            // The camera reflection fades with the light on the face.
+            let level = smoothstep(0.06, 0.72, dot(lighting, LUMA));
+            surface_shine += vec3<f32>(eye.exposure * mix(0.045, 0.48, level) * eye.camera_glint);
         }
         extra += surface_shine * surface_vis;
         if pbr_on && has_env_shine {

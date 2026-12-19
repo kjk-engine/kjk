@@ -2482,6 +2482,12 @@ impl<'t> Spawner<'t> {
                         material.params.diffuse.w = 2.0;
                         material.pbr_rm = Some(skin);
                         material.dir_lightmap = Some(table);
+                    } else if enhanced
+                        && !is_room
+                        && !any_water
+                        && diffuse.is_some_and(|facts| facts.eye)
+                    {
+                        material.params.diffuse.w = 3.0;
                     }
                     material
                 };
