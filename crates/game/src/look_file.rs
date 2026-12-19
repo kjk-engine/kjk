@@ -122,6 +122,24 @@ impl Look {
         }
     }
 
+    /// The look an area is drawn with. Under Classic lighting the game
+    /// draws KOTOR's own air and weather, so the file's air and weather
+    /// (`area`) and its far plane are left out. Its texture maps and visual
+    /// settings stay, since those apply only under Enhanced lighting
+    /// already. The lighting the area loads with decides, as for its bakes.
+    pub fn drawn(look: Option<Arc<Look>>, classic: bool) -> Option<Arc<Look>> {
+        let look = look?;
+        if !classic || (look.area.is_none() && look.view_far.is_none()) {
+            return Some(look);
+        }
+        Some(Arc::new(Look {
+            table: look.table.clone(),
+            area: None,
+            view_far: None,
+            visual: look.visual,
+        }))
+    }
+
     /// Its air and weather, when it sets them.
     pub fn area(look: Option<&Look>) -> Option<&AreaLook> {
         look?.area.as_ref()

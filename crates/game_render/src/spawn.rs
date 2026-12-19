@@ -3326,20 +3326,28 @@ pub(crate) fn spawn_scene(
         .builds
         .get::<kjk_game::water_field::WaterField>()
         .and_then(|_| loaded.area_data.water());
-    spawner.floor_shapes = loaded.floor_shapes.clone();
+    // Under Classic lighting the rooms keep KOTOR's own shapes: the floor
+    // and wall shape bakes and the bark's trunks apply only under Enhanced
+    // lighting.
+    let enhanced = lighting.is_some_and(|l| l.enhanced());
+    if enhanced {
+        spawner.floor_shapes = loaded.floor_shapes.clone();
+    }
     spawner.stones = loaded.builds.shared::<kjk_game::ground_stones::GroundStones>();
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
         spawner.walls_except = walls.rock.except.clone();
-        spawner.wall_shapes = walls.shapes.clone();
+        if enhanced {
+            spawner.wall_shapes = walls.shapes.clone();
+        }
         // A scene spawned again from the same shapes counts its own misses.
-        if let Some(shapes) = &walls.shapes {
+        if let Some(shapes) = &spawner.wall_shapes {
             shapes.forget_missed();
-        spawner.bark = walls.bark.clone();
+            spawner.bark = walls.bark.clone();
         }
     }
     spawner.default_envmap = loaded.default_envmap.as_deref();
-    spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
+    spawner.prepare_enhanced(enhanced, images);
     spawner.stored = &loaded.stored_lightmaps;
     laps.lap("textures and materials");
     // Lights in Bevy world space: model offset and bearing, then the
