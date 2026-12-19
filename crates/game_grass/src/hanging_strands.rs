@@ -274,6 +274,18 @@ fn load_tex_handle(
     Some(handle)
 }
 
+/// The number of leaf clusters a chunk of `count` clusters is drawn as: the
+/// next of eight steps between powers of two, so chunks share their mesh
+/// (`spawn_strands_and_leaves`) and draw at most an eighth more corners,
+/// which collapse to nothing (`grass.wesl`, `hang_leaf_eval`).
+fn leaf_size_class(count: usize) -> usize {
+    if count <= 8 {
+        return count;
+    }
+    let step = (count.next_power_of_two() / 2) / 8;
+    count.div_ceil(step) * step
+}
+
 fn build_leaf_shape_buffer(
     variants: &[ObjVariant],
     buffers: &mut Assets<ShaderBuffer>,
@@ -1035,6 +1047,11 @@ fn spawn_strands_and_leaves(
     }
 
     let mut spawned_leaf_chunks = 0usize;
+    // The leaf chunks' meshes hold no data the shader reads: their vertices
+    // only say how many corners to draw. Chunks of one size class share one
+    // mesh, which keeps a few small vertex buffers in place of one per chunk
+    // as long as all its corners (17 GB on Dxun's 402dxn).
+    let mut blank_leaf_meshes: HashMap<usize, Handle<Mesh>> = HashMap::new();
     for ((room_idx, lm_idx, kind_u16, _cx, _cy), (instances, bmin, bmax)) in leaf_chunks {
         let kind_idx = usize::from(kind_u16);
         let Some(kind) = rules.kinds.get(kind_idx) else {
@@ -1078,13 +1095,11 @@ fn spawn_strands_and_leaves(
         }
 
         let inst_buf = buffers.add(encode_leaf_instances(&instances));
-        let corner_count = instances.len() * assets.max_corners;
-        let slots: Vec<f32> = (0..corner_count).map(|i| i as f32).collect();
-        let mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(kjk_game::grass_blades::SLOT, slots);
+        let corner_count = leaf_size_class(instances.len()) * assets.max_corners;
+        let mesh = blank_leaf_meshes
+            .entry(corner_count)
+            .or_insert_with(|| meshes.add(kjk_game::grass_blades::blank_mesh(corner_count)))
+            .clone();
 
         let pad = Vec3::splat(0.45);
         let aabb = Aabb::from_min_max(bmin - pad, bmax + pad);
@@ -1140,7 +1155,7 @@ fn spawn_strands_and_leaves(
             HangingStrandMesh(room_idx),
             ChildOf(root),
             scene::RoomPart(room_idx),
-            Mesh3d(meshes.add(mesh)),
+            Mesh3d(mesh),
             MeshMaterial3d(material),
             aabb,
             NoAutoAabb,
