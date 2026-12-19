@@ -555,6 +555,35 @@ pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
             }
             ui.separator();
         }
+        // The Lighting the view is drawn with, as a player's options set it.
+        let lit = kjk_game::rolloff::forced();
+        for (value, label, hint) in [
+            (
+                "classic",
+                "Classic",
+                "Draw the view with the original game's lighting, as a player under Classic sees it.",
+            ),
+            (
+                "enhanced",
+                "Enhanced",
+                "Draw the view with kjk's Enhanced lighting.",
+            ),
+            (
+                kjk_game::lighting_bakes::SETTING_VALUE,
+                "Enhanced Lightmaps",
+                "Draw the view with Enhanced lighting and the downloaded baked lightmaps.",
+            ),
+        ] {
+            if ui
+                .radio(lit == Some(value), label)
+                .on_hover_text(hint)
+                .clicked()
+            {
+                state.pending_commands.push(format!("lighting {value}"));
+                ui.close();
+            }
+        }
+        ui.separator();
         for (mode, label, hint) in [
             (Mode::Off, "Original", "Original game lightmaps."),
             (

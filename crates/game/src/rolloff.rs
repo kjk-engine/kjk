@@ -117,10 +117,36 @@ pub const LIGHTING_VAR: &str = "KJK_LIGHTING";
 pub const LIGHTING_VALUES: [&str; 3] =
     ["classic", "enhanced", crate::lighting_bakes::SETTING_VALUE];
 
-/// The value of `display.lighting` that `LIGHTING_VAR` gives this run. `None`
-/// when the variable is not set or names none of `LIGHTING_VALUES`, which
-/// leaves the options' own value.
+/// The Lighting a program chose while it runs (`force`), which counts before
+/// `LIGHTING_VAR`.
+static CHOSEN: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
+
+/// Lights the rest of the run with `value`, one of `LIGHTING_VALUES`, in
+/// place of `LIGHTING_VAR` and the options, as kjk Studio's `lighting`
+/// command does. The next area drawn shows it. Returns the value as
+/// `LIGHTING_VALUES` writes it.
+pub fn force(value: &str) -> Result<&'static str, String> {
+    let known = LIGHTING_VALUES
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(value.trim()))
+        .ok_or_else(|| format!("{value} names no lighting: give classic, enhanced or baked"))?;
+    *CHOSEN
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(known);
+    Ok(known)
+}
+
+/// The value of `display.lighting` that this run is lit with in place of the
+/// options: the one `force` chose, else the one `LIGHTING_VAR` gives. `None`
+/// when neither chose, or the variable names none of `LIGHTING_VALUES`,
+/// which leaves the options' own value.
 pub fn forced() -> Option<&'static str> {
+    if let Some(chosen) = *CHOSEN
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Some(chosen);
+    }
     static FORCED: std::sync::LazyLock<Option<&'static str>> = std::sync::LazyLock::new(|| {
         let value = std::env::var(LIGHTING_VAR).ok()?;
         let known = LIGHTING_VALUES

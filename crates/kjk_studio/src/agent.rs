@@ -987,6 +987,7 @@ impl Link {
                 "save_ms": state.timings.save_ms.round(),
             },
             "light_view": format!("{:?}", state.light_view),
+            "lighting": kjk_game::rolloff::forced().unwrap_or("options"),
             "resting": state.resting,
             "redos": state.redos.0,
             "watch": {
