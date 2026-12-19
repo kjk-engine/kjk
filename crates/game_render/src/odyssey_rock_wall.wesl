@@ -84,7 +84,17 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     // soil thins out on the rock along a ragged line, highest in the rock's
     // hollows.
     let ragged = ground_wander(world.xz * 2.3 + vec2<f32>(world.y * 1.7, 5.3)) - 0.5;
+@if(BARK) {
+    // On a tree, soil laps up the vertical skirt where the trunk meets the
+    // ground, while the rounded tops of spreading roots keep their own dark
+    // wet bark and moss instead of turning into floor mud 25 cm above ground.
+    let root_top = smoothstep(0.18, 0.62, face.y);
+    let bark_contact = contact * mix(1.0, 4.5, root_top);
+    let foot = 1.0 - smoothstep(0.45, 0.78, bark_contact - 0.2 * ragged - 0.15 * (0.5 - height));
+    bark_foot_share = foot;
+} @else {
     let foot = 1.0 - smoothstep(0.45, 0.78, contact - 0.2 * ragged - 0.15 * (0.5 - height));
+}
     let has_floor = ground.blend.z > 0.5;
     // Fallback soil texture for rock ledges (and for the foot when an area has
     // no ground file).
@@ -398,6 +408,7 @@ var<private> bark_px_crest: f32 = 0.5;
 var<private> bark_px_streak: f32 = 0.0;
 var<private> bark_px_wick: f32 = 0.0;
 var<private> bark_px_moss: f32 = 0.0;
+var<private> bark_foot_share: f32 = 0.0;
 var<private> bark_wet: f32 = 0.0;
 var<private> bark_sky_exp: f32 = 1.0;
 var<private> bark_sky_vis: f32 = 1.0;
@@ -895,7 +906,7 @@ fn bark_ssr_strength() -> f32 {
         plate_open * mix(0.18, 0.36, max(crest_open, bark_px_wick * 0.7)),
         bark_px_streak * smoothstep(0.18, 0.52, bark_px_height) * 0.46,
     );
-    return bark_wet * (1.0 - bark_px_moss) * mix(0.35, 1.0, bark_sky_vis) * slick;
+    return bark_wet * (1.0 - bark_px_moss) * (1.0 - bark_foot_share) * mix(0.35, 1.0, bark_sky_vis) * slick;
 }
 
 // Dual-lobe overcast sky dome specular IBL for wet bark:
@@ -934,7 +945,10 @@ fn bark_sky_sheen(n: vec3<f32>, face: vec3<f32>, v: vec3<f32>, roughness: f32, l
     let f_film = f0_film + (max(1.0 - film_r, f0_film) - f0_film) * oma_w5;
     let film_soft = 0.08 + 0.48 * film_r2;
     let film_up = smoothstep(-0.24 - film_soft, 0.24 + film_soft, r_w.y);
-    let film_zenith = smoothstep(0.0, 0.75, r_w.y);
+    // Low spreading roots lie under the tree's own canopy and grass rather than
+    // mirroring an unobstructed zenith sky dome.
+    let ground_root = smoothstep(0.25, 0.75, face.y) * (1.0 - smoothstep(0.15, 1.10, bark_rise));
+    let film_zenith = smoothstep(0.0, 0.75, r_w.y) * mix(1.0, 0.25, ground_root);
     let film_dome = mix(0.03, mix(0.55, 1.75, film_zenith), film_up) * mix(1.0, 0.22, film_r2);
     let film_mask = max(crest_open * smoothstep(0.32, 0.76, bark_px_height), max(bark_px_streak, bark_px_wick * 0.45));
     // Lobe 2: restrained damp wood grazing wrap so shaded trunks keep rich dark
@@ -952,7 +966,7 @@ fn bark_sky_sheen(n: vec3<f32>, face: vec3<f32>, v: vec3<f32>, roughness: f32, l
     let outdoor_sky = mix(vec3<f32>(fog_luma), fog_lin, 0.24) * (vec3<f32>(0.95, 0.98, 1.04) * (1.55 * sky_reach));
     let local_cool = mix(light, max(grey, 0.004) * vec3<f32>(0.92, 0.96, 1.04), 0.70);
     let sky_col = max(local_cool, outdoor_sky);
-    let wet = mix(0.10, 1.0, bark_wet) * (1.0 - bark_px_moss);
+    let wet = mix(0.10, 1.0, bark_wet) * (1.0 - bark_px_moss) * (1.0 - bark_foot_share) * mix(1.0, 0.42, ground_root);
     let lobes = f_film * film_dome * mix(0.12, 1.20, film_mask) + f_wrap * wrap_dome * 0.28;
     return sky_col * (lobes * spec_occ * sil * BARK_SKY_RADIANCE * wet);
 }
