@@ -3126,7 +3126,7 @@ fn peak_field(
         .into_iter()
         .collect();
     let wanted: Vec<(i32, i32)> = wanted.into_iter().collect();
-    let field = crate::wall_shape::on_all_cores(wanted.len(), FIELDS_A_TASK, |i| {
+    crate::wall_shape::on_all_cores(wanted.len(), FIELDS_A_TASK, |i| {
         let (x, y) = wanted[i];
         let own = edge.get(&(x, y)).copied().unwrap_or(0.0);
         if own <= 0.0 {
@@ -3151,8 +3151,7 @@ fn peak_field(
         ((x, y), (peak, own))
     })
     .into_iter()
-    .collect();
-    field
+    .collect()
 }
 
 /// Grass covers the ground every metre from `from` to `to` (one gap of a

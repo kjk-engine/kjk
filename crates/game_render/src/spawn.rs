@@ -707,12 +707,16 @@ fn build_ray_tris(
 }
 
 /// `build_ray_tris` over `triangles` on the calling thread.
+/// A mesh's texture and its lightmap with the lightmap's coordinates, for
+/// its ray tracing triangles.
+type RayTextures<'a> = (Option<&'a SmallTex>, Option<(&'a LightTex, &'a [[f32; 2]])>);
+
 fn ray_tris_of(
     positions: &[[f32; 3]],
     uv1: &[[f32; 2]],
     triangles: &[[u32; 3]],
     xform: Mat4,
-    (tex, light): (Option<&SmallTex>, Option<(&LightTex, &[[f32; 2]])>),
+    (tex, light): RayTextures,
     (self_illum, diffuse): ([f32; 3], [f32; 3]),
     lamp_texels: bool,
 ) -> Vec<crate::ray_structures::RayTriLocal> {
@@ -1647,9 +1651,13 @@ impl<'t> Spawner<'t> {
         // A mod's replacement of the room or the model (`replacement`), drawn
         // only. A room whose replacement gives its meshes new lightmaps is
         // drawn replaced only under a bake, the one thing that can light
-        // them.
+        // them. A room's parts apply only under a bake.
         let replaced = self.area_data.as_deref().and_then(|area_data| {
-            let drawn = kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)?;
+            let drawn = if self.area.baked {
+                kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)
+            } else {
+                kjk_game::replacement::unbaked_meshes(area_data, &placed.ir, is_room)
+            }?;
             (!is_room
                 || self.area.baked
                 || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
