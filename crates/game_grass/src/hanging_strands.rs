@@ -447,7 +447,7 @@ fn spawn_strands_and_leaves(
         };
         stem_tex_by_kind.push(stem_tex);
 
-        let leaf_assets = if kind.leaf_spacing_m > 0.005
+        let leaf_assets = if (kind.leaf_spacing_m > 0.005 || kind.shape != hanging::KindShape::Strand)
             && let Some(mroot) = mod_root
             && let Some(mesh_rel) = kind.mesh.as_deref()
             && let Some(variants) = hanging::load_obj_variants(&mroot.join(mesh_rel))
@@ -912,6 +912,71 @@ fn spawn_strands_and_leaves(
             });
             total_leaf_clusters += 1;
         }
+    }
+
+    // Plants placed whole at a hold (ivy, bracket fungi, moss beards): one
+    // instance of the kind's mesh each, drawn and shaded like the vine leaves.
+    // Ivy lies flat on its host (the mesh's +Z faces out of it). Fungi and
+    // beards stand upright (+Z up, +Y out of the host).
+    for h in &bake.holds {
+        let kind_idx = usize::from(h.kind);
+        let Some(kind) = rules.kinds.get(kind_idx) else {
+            continue;
+        };
+        if kind.shape == hanging::KindShape::Strand {
+            continue;
+        }
+        let Some(assets) = leaf_assets_by_kind.get(kind_idx).and_then(Option::as_ref) else {
+            continue;
+        };
+        let n = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Z);
+        let flat = kind.name.to_ascii_lowercase().contains("ivy");
+        let (y_dir, z_dir) = if flat {
+            let up_wall = (Vec3::Z - n * n.z)
+                .try_normalize()
+                .unwrap_or_else(|| n.cross(Vec3::X).normalize());
+            let side = n.cross(up_wall).normalize();
+            let turn = (hash_f32(h.seed, 41) - 0.5) * 1.6;
+            let (st, ct) = turn.sin_cos();
+            ((up_wall * ct + side * st).normalize(), n)
+        } else {
+            let out = Vec3::new(n.x, n.y, 0.0)
+                .try_normalize()
+                .unwrap_or(Vec3::X);
+            let side = Vec3::Z.cross(out);
+            let turn = (hash_f32(h.seed, 41) - 0.5) * 0.7;
+            let (st, ct) = turn.sin_cos();
+            ((out * ct + side * st).normalize(), Vec3::Z)
+        };
+        let p = Vec3::from_array(h.position) + n * h.standoff_m;
+        let variant = (hash_u32(h.seed ^ 0x2545_f491) as usize) % assets.variant_count;
+        let sky_packed = h.sky.clamp(0.0, 0.995);
+        let cell_x = (p.x / LEAF_CHUNK_M).floor() as i32;
+        let cell_y = (p.y / LEAF_CHUNK_M).floor() as i32;
+        let entry = leaf_chunks
+            .entry((usize::from(h.room), h.lightmap, h.kind, cell_x, cell_y))
+            .or_insert_with(|| {
+                (
+                    Vec::new(),
+                    Vec3::splat(f32::INFINITY),
+                    Vec3::splat(f32::NEG_INFINITY),
+                )
+            });
+        entry.1 = entry.1.min(p);
+        entry.2 = entry.2.max(p);
+        entry.0.push(GpuLeafInstance {
+            anchor_scale: [p.x, p.y, p.z, h.scale],
+            y_along: [y_dir.x, y_dir.y, y_dir.z, 0.5],
+            z_touch: [z_dir.x, z_dir.y, z_dir.z, if flat { 0.8 } else { 0.3 }],
+            rock_len: [n.x, n.y, n.z, 1.0],
+            meta: [
+                h.uv2[0],
+                h.uv2[1],
+                (h.seed & 0xFFFF) as f32 / 65535.0,
+                variant as f32 + sky_packed,
+            ],
+        });
+        total_leaf_clusters += 1;
     }
 
     let mut spawned_leaf_chunks = 0usize;
