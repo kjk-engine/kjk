@@ -1110,8 +1110,13 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
 /// placed again (`apply_flora`). A change of the look, the light file, the
 /// rock or the ground is applied in the drawn scene by the redo paths
 /// (`apply_area_change`). A changed replacement of a room or a model, a
-/// changed water file, or a changed picture of the area's surroundings,
-/// draws the area again. Answers what it did, as `reload` answers.
+/// changed water file, a changed picture of the area's surroundings, or a
+/// changed model or texture file in a mod's `override/` folder, draws the
+/// area again. For the last, the resolver first serves the mods' model
+/// files as they are now, and the caches forget what was read from the
+/// changed files (`kjk_game::viewer::forget_files`), so a character's
+/// model and its textures are read again. Answers what it did, as `reload`
+/// answers.
 fn apply_reload(
     state: &mut EditorState,
     data: kjk_game::area_data::AreaData,
@@ -1123,11 +1128,20 @@ fn apply_reload(
             .map(|file| (file.label(), file.modified()))
     };
     let surroundings_moved = surroundings(state.area_data.as_deref()) != surroundings(Some(&data));
+    if changed.has(System::ModelFiles) {
+        let paths = data.model_files_changed(state.area_data.as_deref());
+        kjk_game::viewer::forget_files(&paths);
+        state.setup.resolver = data.with_model_files(&state.setup.resolver);
+    }
     // Kept whatever changed, as it holds which broken files were reported.
     state.area_data = Some(std::sync::Arc::new(data));
     let mut answer = if changed.is_empty() {
         "ok: nothing changed".to_string()
-    } else if changed.has(System::Replacements) || changed.has(System::Water) || surroundings_moved {
+    } else if changed.has(System::Replacements)
+        || changed.has(System::Water)
+        || changed.has(System::ModelFiles)
+        || surroundings_moved
+    {
         state.reload_asked = true;
         state.quiet = SETTLE_FRAMES;
         format!("ok: changed {}; the area is drawn again", changed.names())
