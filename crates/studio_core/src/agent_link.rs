@@ -7,7 +7,7 @@
 //! that decide for the author, and it keeps each command's paths to the
 //! folders that command needs.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Per-instance agent-link state (finding 46: `keep_inbox` lives in state,
 /// never in a process-wide environment variable; finding 47: batch tracking
@@ -108,80 +108,9 @@ pub fn refusal(words: &[&str]) -> Option<&'static str> {
     }
 }
 
-/// What a command does with the path it is given. Each use has its own
-/// folders (`Folders::roots`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Use {
-    /// `copy to FILE` writes a file.
-    Write,
-    /// `paste from FILE` and `script text NAME FILE` read a file.
-    Read,
-    /// `export FOLDER` writes a mod into a folder.
-    Export,
-    /// `light view baked FOLDER` shows the bake in a folder.
-    Bake,
-}
-
-/// The folders that the link's commands may name a path in. A folder that
-/// is not known is `None`, and no path is allowed in it.
-#[derive(Clone, Debug, Default)]
-pub struct Folders {
-    /// The link's own folder, such as `editor-link` in kjk's folder.
-    pub link: Option<PathBuf>,
-    /// The folder of the project that is open.
-    pub project: Option<PathBuf>,
-    /// `exports` in kjk's folder, where a bare `export` writes the mod.
-    pub exports: Option<PathBuf>,
-    /// The folder the bakes are made in (`light-kinds`).
-    pub bakes: Option<PathBuf>,
-}
-
-impl Folders {
-    /// The folders a command of the use `of` may name a path in.
-    ///
-    /// - A file is written only in the link's folder.
-    /// - A file is read from the link's folder or the project's folder.
-    /// - A mod is exported only into a folder inside `exports`.
-    /// - A bake is shown from the project's folder, the bakes folder or the
-    ///   link's folder.
-    pub fn roots(&self, of: Use) -> Vec<PathBuf> {
-        let folders = match of {
-            Use::Write => vec![&self.link],
-            Use::Read => vec![&self.link, &self.project],
-            Use::Export => vec![&self.exports],
-            Use::Bake => vec![&self.project, &self.bakes, &self.link],
-        };
-        folders.into_iter().flatten().cloned().collect()
-    }
-}
-
-/// Whether a command of the use `of` that came through the link may use
-/// `path`. Returns the resolved canonical path so callers never follow a
-/// dangling symlink planted inside an allowed folder (finding 3).
-pub fn check_path(path: &Path, of: Use, folders: &Folders) -> Result<PathBuf, String> {
-    let refused = || {
-        format!(
-            "Path {} is outside the folders the agent link may use for this command. Write files \
-             of your own in the link's folder.",
-            path.display()
-        )
-    };
-    let roots = folders.roots(of);
-    let found = crate::inside(path, &roots).map_err(|_| refused())?;
-    let is_a_root = (roots.iter())
-        .filter_map(|root| crate::resolved(root).ok())
-        .any(|root| root == found);
-    if of == Use::Export && is_a_root {
-        return Err(refused());
-    }
-    Ok(found)
-}
-
-/// Whether a command of the use `of` that came through the link may use
-/// `path`.
-pub fn check(path: &Path, of: Use, folders: &Folders) -> Result<(), String> {
-    check_path(path, of, folders).map(|_| ())
-}
+// The path checks live in `agent_guard`, which the mod service uses too
+// (plan section 11.4).
+pub use agent_guard::{Folders, Use, check, check_path};
 
 /// The answer that the link gives as number 0 when it has set aside the
 /// lines written while it was off (`set_aside`).

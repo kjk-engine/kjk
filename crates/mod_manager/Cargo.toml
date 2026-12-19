@@ -8,6 +8,7 @@ publish.workspace = true
 description = "The mod service: the mod library, profile edits through one command bus, history with undo, issues, the importer, live.json and the serve protocol. It uses no Bevy and no egui."
 
 [dependencies]
+agent_guard.workspace = true
 blake3.workspace = true
 notify.workspace = true
 patcher.workspace = true

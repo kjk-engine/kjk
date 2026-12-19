@@ -128,6 +128,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent_guard"
+version = "0.0.0"
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5478,6 +5482,7 @@ version = "0.0.0"
 name = "mod_manager"
 version = "0.0.0"
 dependencies = [
+ "agent_guard",
  "blake3",
  "notify",
  "patcher",
@@ -7928,6 +7933,7 @@ dependencies = [
 name = "studio_core"
 version = "0.0.0"
 dependencies = [
+ "agent_guard",
  "asset_odyssey",
  "blake3",
  "collision",
