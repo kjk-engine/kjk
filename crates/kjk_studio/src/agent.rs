@@ -334,20 +334,26 @@ impl Link {
                 why
             } else {
                 match words.as_slice() {
-                    ["camera", numbers @ ..] if numbers.len() == 5 => {
+                    // A sixth number is the view's height in degrees, as the
+                    // game's photo cameras give it.
+                    ["camera", numbers @ ..] if numbers.len() == 5 || numbers.len() == 6 => {
                         let parsed: Vec<f32> =
                             numbers.iter().filter_map(|n| n.parse().ok()).collect();
-                        if parsed.len() == 5 && parsed.iter().all(|n| n.is_finite()) {
+                        let fov = parsed.get(5).copied();
+                        if parsed.len() == numbers.len()
+                            && parsed.iter().all(|n| n.is_finite())
+                            && fov.is_none_or(|fov| (5.0..=150.0).contains(&fov))
+                        {
                             camera_request.0 = Some(console::CameraPose {
                                 position: [parsed[0], parsed[1], parsed[2]],
                                 yaw: parsed[3],
                                 pitch: parsed[4],
-                                fov: None,
+                                fov,
                             });
                             "ok".to_string()
                         } else {
                             self.link_state.record_error(line);
-                            "camera takes five numbers: X Y Z YAW PITCH".to_string()
+                            "camera takes five numbers, X Y Z YAW PITCH, and a sixth for the view's height in degrees (5 to 150)".to_string()
                         }
                     }
                     // The edits from `begin` to `end` are one undo step (routed through
