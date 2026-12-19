@@ -63,6 +63,7 @@ fn bake(
         &inputs.area_data,
         inputs.wall_shapes.as_deref(),
         inputs.floor_shapes.as_deref(),
+        inputs.bark_ref(),
     );
     let field_file = hanging::field_file_in(&folder, &area);
     let cached_field = [Some(field_file.as_path()), inputs.area_data.hanging_field_file()]
@@ -132,6 +133,19 @@ fn bake(
         written,
         started.elapsed().as_secs_f64()
     );
+    if holds_report.max_gap_m >= 0.01
+        && let Some(worst) = bake
+            .holds
+            .iter()
+            .max_by(|a, b| a.surface_gap_m.total_cmp(&b.surface_gap_m))
+    {
+        let kind = bake.kind_names.get(usize::from(worst.kind)).map_or("?", String::as_str);
+        let room = bake.rooms.get(usize::from(worst.room)).map_or("?", String::as_str);
+        println!(
+            "bake-hanging: the largest gap is a {kind} hold in room {room} at {:.2} {:.2} {:.2}",
+            worst.position[0], worst.position[1], worst.position[2]
+        );
+    }
     if holds_report.max_gap_m >= 0.01 {
         eprintln!(
             "bake-hanging: warning: max surface gap {:.2} mm exceeds 10 mm!",
@@ -143,6 +157,9 @@ fn bake(
     }
     for (name, count) in &holds_report.per_layer {
         println!("  layer {name:<18} {count:>6}");
+    }
+    for (name, count, metres) in &holds_report.strands_per_kind {
+        println!("  grew  {name:<18} {count:>6} strands, {metres:.0} m");
     }
     Ok(())
 }

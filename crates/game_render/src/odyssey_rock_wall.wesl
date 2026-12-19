@@ -162,7 +162,15 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         // over it, and climbs higher in ragged tongues along the grain, on
         // the faces that look up most. It is read along the tree's own
         // coordinates, and fills the furrows before it covers the plates.
-        let moss = bark_moss_layer(i32(wall.wall_wet.w));
+        var moss = bark_moss_layer(i32(wall.wall_wet.w));
+        // In Dxun's dim light a moss darker than the bark reads as soot, so
+        // the moss is a damp olive at least a fifth brighter than the bark it
+        // covers, and shades its furrows only a little.
+        let bark_luma = dot(out.colour, LUMA);
+        let moss_luma = max(dot(moss.colour, LUMA), 1.0e-4);
+        let olive = mix(vec3<f32>(moss_luma), moss.colour, 0.6) * vec3<f32>(0.92, 1.12, 0.62);
+        moss.colour = olive * (max(moss_luma, 1.2 * bark_luma + 0.012) / moss_luma);
+        moss.occlusion = mix(1.0, moss.occlusion, 0.35);
         let reach = bark_moss_reach();
         let want = wall.wall_wet.z * reach * (1.0 - foot);
         let share = smoothstep(0.3, 0.6, want + 0.45 * (moss.height - height) + 0.25 * (0.5 - height));
@@ -726,8 +734,15 @@ fn bark_moss_reach() -> f32 {
     let band = 1.0 - smoothstep(0.6 * top, top, bark_rise);
     let up = smoothstep(-0.1, 0.5, bark_n.y);
     let clumps = smoothstep(0.3, 0.7, ground_value_noise(metres * vec2<f32>(1.7, 0.6) + vec2<f32>(8.3, 2.1)));
-    return 1.2 * band * mix(0.75, 1.0, up) * mix(0.45, 1.0, clumps);
+    // Every trunk has a damp side, where the moss climbs about three times as
+    // high as on the dry side facing away from it.
+    let side = smoothstep(-0.5, 0.7, dot(normalize(bark_n.xz + vec2<f32>(1e-4, 0.0)), BARK_DAMP_SIDE));
+    let damp_band = 1.0 - smoothstep(0.6 * top, top, bark_rise / mix(0.55, 1.6, side));
+    return 1.2 * max(band * mix(0.45, 1.0, side), damp_band) * mix(0.75, 1.0, up) * mix(0.45, 1.0, clumps);
 }
+
+// The way, across the ground, that the damp side of every trunk faces.
+const BARK_DAMP_SIDE: vec2<f32> = vec2<f32>(0.6, -0.8);
 
 // The velvet of moss (after Estevez and Kulla's sheen, 2017): its fibres
 // catch the light the tree is lit by (`light`) along its rim, seen edge on,

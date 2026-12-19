@@ -449,7 +449,7 @@ fn spawn_strands_and_leaves(
         };
         stem_tex_by_kind.push(stem_tex);
 
-        let leaf_assets = if kind.leaf_spacing_m > 0.005
+        let leaf_assets = if (kind.leaf_spacing_m > 0.005 || kind.shape != hanging::KindShape::Strand)
             && let Some(mroot) = mod_root
             && let Some(mesh_rel) = kind.mesh.as_deref()
             && let Some(variants) = hanging::load_obj_variants(&mroot.join(mesh_rel))
@@ -625,13 +625,29 @@ fn spawn_strands_and_leaves(
                 let rn = joints[k].normal;
                 let info = [joints[k].touching, s.length_m, seed_phase, s.kind as f32];
                 let col = [color[0], color[1], color[2], s.sky];
+                // A thick woody stem (a liana) is thickest at its root and thins
+                // toward its tip. Each liana has its own girth, 75% to 135% of
+                // its kind's, slow knots, and short swellings at its nodes about
+                // every 60 cm.
+                let radius = if s.radius_m > 0.012 {
+                    let along = joints[k].along;
+                    let metres = along * s.length_m;
+                    let girth = 0.75 + 0.60 * hash_f32(s.seed, 61);
+                    let knots = 1.0
+                        + 0.10 * (metres * 4.3 + seed_phase * 6.28).sin()
+                        + 0.06 * (metres * 11.7 + seed_phase * 17.0).sin();
+                    let node = (0.5 + 0.5 * (metres * 10.5 + seed_phase * 40.0).sin()).powi(12);
+                    s.radius_m * girth * (1.30 - 0.80 * along.powf(0.8)) * knots * (1.0 + 0.30 * node)
+                } else {
+                    s.radius_m
+                };
 
                 bmin = bmin.min(p);
                 bmax = bmax.max(p);
 
                 positions.push(joints[k].position);
                 normals.push(dir.to_array());
-                tangents.push([rn[0], rn[1], rn[2], -s.radius_m]);
+                tangents.push([rn[0], rn[1], rn[2], -radius]);
                 uv0.push([0.0, joints[k].along]);
                 uv1.push(s.uv2);
                 colors.push(col);
@@ -639,7 +655,7 @@ fn spawn_strands_and_leaves(
 
                 positions.push(joints[k].position);
                 normals.push(dir.to_array());
-                tangents.push([rn[0], rn[1], rn[2], s.radius_m]);
+                tangents.push([rn[0], rn[1], rn[2], radius]);
                 uv0.push([1.0, joints[k].along]);
                 uv1.push(s.uv2);
                 colors.push(col);
@@ -914,6 +930,89 @@ fn spawn_strands_and_leaves(
             });
             total_leaf_clusters += 1;
         }
+    }
+
+    // Plants placed whole at a hold (ivy, bracket fungi, moss beards): one
+    // instance of the kind's mesh each, drawn and shaded like the vine leaves.
+    // Ivy lies flat on its host (the mesh's +Z faces out of it). Fungi and
+    // beards stand upright (+Z up, +Y out of the host).
+    for h in &bake.holds {
+        let kind_idx = usize::from(h.kind);
+        let Some(kind) = rules.kinds.get(kind_idx) else {
+            continue;
+        };
+        if kind.shape == hanging::KindShape::Strand {
+            continue;
+        }
+        let Some(assets) = leaf_assets_by_kind.get(kind_idx).and_then(Option::as_ref) else {
+            continue;
+        };
+        let n = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Z);
+        let flat = kind.name.to_ascii_lowercase().contains("ivy");
+        let (y_dir, z_dir) = if flat {
+            let up_wall = (Vec3::Z - n * n.z)
+                .try_normalize()
+                .unwrap_or_else(|| n.cross(Vec3::X).normalize());
+            let side = n.cross(up_wall).normalize();
+            let turn = (hash_f32(h.seed, 41) - 0.5) * 1.6;
+            let (st, ct) = turn.sin_cos();
+            ((up_wall * ct + side * st).normalize(), n)
+        } else {
+            let out = Vec3::new(n.x, n.y, 0.0)
+                .try_normalize()
+                .unwrap_or(Vec3::X);
+            let side = Vec3::Z.cross(out);
+            let turn = (hash_f32(h.seed, 41) - 0.5) * 0.7;
+            let (st, ct) = turn.sin_cos();
+            let y_dir = (out * ct + side * st).normalize();
+            if kind.lean < 0.0 {
+                // A hanging kind (a moss beard) falls from its hold and away from
+                // the bark or rock by 15 to 30 degrees, instead of lying flat on it.
+                let away = 0.27 + hash_f32(h.seed, 43) * 0.32;
+                let z_dir = (Vec3::Z - y_dir * away).normalize();
+                ((y_dir - z_dir * y_dir.dot(z_dir)).normalize(), z_dir)
+            } else if kind.name.to_ascii_lowercase().contains("fungi") {
+                // A shelf (a bracket fungus) tilts by up to 14 degrees each way
+                // and droops or lifts by up to 10, so that a cluster of them is
+                // not a row of level fins.
+                let roll = (hash_f32(h.seed, 44) - 0.5) * 0.48;
+                let pitch = (hash_f32(h.seed, 45) - 0.5) * 0.36;
+                let x_dir = y_dir.cross(Vec3::Z);
+                let z_dir = (Vec3::Z + x_dir * roll.sin() + y_dir * pitch.sin()).normalize();
+                ((y_dir - z_dir * y_dir.dot(z_dir)).normalize(), z_dir)
+            } else {
+                (y_dir, Vec3::Z)
+            }
+        };
+        let p = Vec3::from_array(h.position) + n * h.standoff_m;
+        let variant = (hash_u32(h.seed ^ 0x2545_f491) as usize) % assets.variant_count;
+        let sky_packed = h.sky.clamp(0.0, 0.995);
+        let cell_x = (p.x / LEAF_CHUNK_M).floor() as i32;
+        let cell_y = (p.y / LEAF_CHUNK_M).floor() as i32;
+        let entry = leaf_chunks
+            .entry((usize::from(h.room), h.lightmap, h.kind, cell_x, cell_y))
+            .or_insert_with(|| {
+                (
+                    Vec::new(),
+                    Vec3::splat(f32::INFINITY),
+                    Vec3::splat(f32::NEG_INFINITY),
+                )
+            });
+        entry.1 = entry.1.min(p);
+        entry.2 = entry.2.max(p);
+        entry.0.push(GpuLeafInstance {
+            anchor_scale: [p.x, p.y, p.z, h.scale],
+            y_along: [y_dir.x, y_dir.y, y_dir.z, 0.5],
+            z_touch: [z_dir.x, z_dir.y, z_dir.z, if flat { 0.8 } else { 0.3 }],
+            rock_len: [n.x, n.y, n.z, 1.0],
+            meta: [
+                h.uv2[0],
+                h.uv2[1],
+                (h.seed & 0xFFFF) as f32 / 65535.0,
+                variant as f32 + sky_packed,
+            ],
+        });
+        total_leaf_clusters += 1;
     }
 
     let mut spawned_leaf_chunks = 0usize;
