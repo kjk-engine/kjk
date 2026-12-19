@@ -173,14 +173,19 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         // the faces that look up most. It is read along the tree's own
         // coordinates, and fills the furrows before it covers the plates.
         var moss = bark_moss_layer(i32(wall.wall_wet.w));
-        // In Dxun's dim light a moss darker than the bark reads as soot, so
-        // the moss is a damp olive at least a fifth brighter than the bark it
-        // covers, and shades its furrows only a little.
-        let bark_luma = dot(out.colour, LUMA);
-        let moss_luma = max(dot(moss.colour, LUMA), 1.0e-4);
-        let olive = mix(vec3<f32>(moss_luma), moss.colour, 0.6) * vec3<f32>(0.92, 1.12, 0.62);
-        moss.colour = olive * (max(moss_luma, 1.2 * bark_luma + 0.012) / moss_luma);
-        moss.occlusion = mix(1.0, moss.occlusion, 0.35);
+        // Grade moss in linear light as a dark, damp rainforest olive so it
+        // reads as wet moss instead of soot without glowing bright lime-green
+        // against dark bark or on upward-facing root tops catching sky light.
+        let bark_lin = decode_22(max(out.colour, vec3<f32>(0.0)));
+        let moss_lin = decode_22(max(moss.colour, vec3<f32>(0.0)));
+        let bark_luma = dot(bark_lin, LUMA);
+        let moss_luma = max(dot(moss_lin, LUMA), 1.0e-4);
+        let olive_lin = mix(vec3<f32>(moss_luma), moss_lin, 0.45) * vec3<f32>(0.78, 0.90, 0.56);
+        let olive_luma = max(dot(olive_lin, LUMA), 1.0e-4);
+        let up_damp = mix(1.0, 0.52, smoothstep(0.18, 0.72, face.y));
+        let target_luma = clamp(moss_luma, 0.45 * bark_luma + 0.0015, 0.85 * bark_luma + 0.004) * up_damp;
+        moss.colour = encode_22(max(olive_lin * (target_luma / olive_luma), vec3<f32>(0.0)));
+        moss.occlusion = mix(1.0, moss.occlusion, 0.72);
         let reach = bark_moss_reach();
         let want = wall.wall_wet.z * reach * (1.0 - foot);
         let share = smoothstep(0.3, 0.6, want + 0.45 * (moss.height - height) + 0.25 * (0.5 - height));
@@ -761,7 +766,7 @@ const BARK_DAMP_SIDE: vec2<f32> = vec2<f32>(0.6, -0.8);
 fn bark_moss_sheen(n: vec3<f32>, v: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
     let ndotv = clamp(dot(n, v), 0.0, 1.0);
     let rim = pow(1.0 - ndotv, 4.0);
-    return light * vec3<f32>(0.55, 0.65, 0.35) * (0.25 * rim * bark_px_moss);
+    return light * vec3<f32>(0.34, 0.40, 0.22) * (0.12 * rim * bark_px_moss);
 }
 
 fn bark_dir(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
