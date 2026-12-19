@@ -915,6 +915,7 @@ pub fn bake_key(
 /// Loads and validates `flora/<area>.hanging.bin` against the area's current
 /// rules, wall bake, floor bake and rooms. Returns `None` (logging one clear
 /// warning) when the bake is missing, unreadable or stale.
+#[allow(clippy::too_many_arguments)]
 pub fn load_bake(
     rules: &HangingRules,
     bake_file: Option<&Path>,
