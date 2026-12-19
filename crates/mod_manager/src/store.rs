@@ -87,10 +87,20 @@ impl Revision {
     }
 }
 
+/// Takes the mods folder's lock (`<kjk>/mods/.lock`). Every program that
+/// writes the mods' state takes it first and keeps it until the write ends.
+pub fn lock(paths: &Paths) -> Result<fsio::Lock> {
+    fsio::Lock::acquire(&paths.lock()).map_err(|error| Error::io(paths.lock().display(), error))
+}
+
 /// The newest revisions, newest first, at most `count` of them.
 pub fn history(paths: &Paths, count: usize) -> Result<Vec<Revision>> {
-    let state = State::read(paths)?;
-    (1..=state.rev)
+    history_at(paths, State::read(paths)?.rev, count)
+}
+
+/// The revisions up to `rev`, newest first, at most `count` of them.
+pub fn history_at(paths: &Paths, rev: u64, count: usize) -> Result<Vec<Revision>> {
+    (1..=rev)
         .rev()
         .take(count)
         .filter(|rev| paths.revision(*rev).is_file())
@@ -235,8 +245,7 @@ pub fn ensure_defaults(paths: &Paths, games: &[Game]) -> Result<()> {
     if needed(&read_settings(paths)?).is_empty() {
         return Ok(());
     }
-    let _lock = fsio::Lock::acquire(&paths.lock())
-        .map_err(|error| Error::io(paths.lock().display(), error))?;
+    let _lock = lock(paths)?;
     let mut settings = read_settings(paths)?;
     let games = needed(&settings);
     for &game in &games {

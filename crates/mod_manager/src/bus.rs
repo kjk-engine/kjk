@@ -315,8 +315,7 @@ impl Service {
             }
         }
         let adds: Vec<String> = adding.iter().map(Adding::stamp).collect();
-        let _lock = fsio::Lock::acquire(&self.paths.lock())
-            .map_err(|error| Error::io(self.paths.lock().display(), error))?;
+        let _lock = store::lock(&self.paths)?;
         let state = State::read(&self.paths)?;
         if let Some(expected) = request.expect_rev.filter(|expected| *expected != state.rev) {
             return Err(Error::new(
@@ -448,7 +447,7 @@ impl Service {
                 && !request.dry_run
             {
                 self.decide(plan, state.rev, now)?;
-                live::write(&self.paths)?;
+                live::write_locked(&self.paths)?;
             }
             return Ok(reply);
         }
@@ -492,7 +491,7 @@ impl Service {
                     rev: None,
                 };
                 pending::write(&self.paths, &plan)?;
-                live::write(&self.paths)?;
+                live::write_locked(&self.paths)?;
                 reply.changed = false;
                 reply.pending = Some(pending::Waiting::of(&self.paths, &plan));
                 return Ok(reply);
@@ -534,7 +533,7 @@ impl Service {
             library::delete(&self.paths, key)?;
         }
         pending::prune(&self.paths, now);
-        live::write(&self.paths)?;
+        live::write_locked(&self.paths)?;
         Ok(reply)
     }
 

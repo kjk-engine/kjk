@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::bus::ModCommand;
-use crate::{Error, ErrorCode, Paths, Result, fsio, live, store};
+use crate::{Error, ErrorCode, Paths, Result, live, store};
 
 /// Who sends a request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -211,8 +211,7 @@ pub fn change(paths: &Paths, change: Change, caller: Caller) -> Result<Access> {
             Change::Pause => {}
         }
     }
-    let _lock = fsio::Lock::acquire(&paths.lock())
-        .map_err(|error| Error::io(paths.lock().display(), error))?;
+    let _lock = store::lock(paths)?;
     let mut settings = store::read_settings(paths)?;
     let (key, value) = match change {
         Change::Mode(mode) => (MODE_KEY, mode.as_str()),
@@ -221,6 +220,6 @@ pub fn change(paths: &Paths, change: Change, caller: Caller) -> Result<Access> {
     };
     settings.insert(key.into(), Value::String(value.into()));
     store::write_settings(paths, &settings)?;
-    live::write(paths)?;
+    live::write_locked(paths)?;
     Ok(Access::of_settings(&settings))
 }

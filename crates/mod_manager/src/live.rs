@@ -131,7 +131,7 @@ pub fn build(paths: &Paths) -> Result<Live> {
             },
         );
     }
-    let history = store::history(paths, HISTORY_LINES)?
+    let history = store::history_at(paths, state.rev, HISTORY_LINES)?
         .into_iter()
         .map(HistoryLine::of)
         .collect();
@@ -145,13 +145,22 @@ pub fn build(paths: &Paths) -> Result<Live> {
         running: running(paths),
         access: Access::of_settings(&settings),
         launcher_open: clients.iter().any(Client::is_launcher),
-        pending: pending::live_list(paths),
+        pending: pending::live_list(paths, state.rev),
         clients,
     })
 }
 
-/// Rewrites `live.json` and answers what it wrote.
+/// Rewrites `live.json` and answers what it wrote. It takes the mods
+/// folder's lock, so that a program that commits a newer revision at the
+/// same time cannot have its `live.json` replaced by an older one.
 pub fn write(paths: &Paths) -> Result<Live> {
+    let _lock = store::lock(paths)?;
+    write_locked(paths)
+}
+
+/// Rewrites `live.json` for a caller that took the mods folder's lock
+/// already. A second lock in the same process would wait for itself.
+pub fn write_locked(paths: &Paths) -> Result<Live> {
     let live = build(paths)?;
     fsio::write_json(&paths.live(), &live)
         .map_err(|error| Error::io(paths.live().display(), error))?;

@@ -273,12 +273,16 @@ impl View {
 
 /// Every plan as the answers show it, oldest first.
 pub fn views(paths: &Paths) -> Result<Vec<View>> {
-    let rev = State::read(paths)?.rev;
+    Ok(views_at(paths, State::read(paths)?.rev))
+}
+
+/// Every plan as it stands at revision `rev`, oldest first.
+fn views_at(paths: &Paths, rev: u64) -> Vec<View> {
     let now = fsio::now();
-    Ok(list(paths)
+    list(paths)
         .into_iter()
         .map(|plan| View::of(paths, plan, rev, now))
-        .collect())
+        .collect()
 }
 
 /// The plan `id` as the answers show it.
@@ -293,8 +297,7 @@ pub fn reject(paths: &Paths, id: &str, caller: Caller, by: &str) -> Result<View>
     if caller != Caller::Person {
         return Err(access::person_only(access::ONLY_YOU_DECIDE));
     }
-    let _lock = fsio::Lock::acquire(&paths.lock())
-        .map_err(|error| Error::io(paths.lock().display(), error))?;
+    let _lock = crate::store::lock(paths)?;
     let mut plan = read(paths, id)?;
     if matches!(plan.status, Status::Approved | Status::Rejected) {
         return Err(Error::bad(format!(
@@ -306,7 +309,7 @@ pub fn reject(paths: &Paths, id: &str, caller: Caller, by: &str) -> Result<View>
     plan.decided = Some(fsio::now());
     plan.decided_by = Some(by.to_string());
     write(paths, &plan)?;
-    live::write(paths)?;
+    live::write_locked(paths)?;
     view(paths, id)
 }
 
@@ -435,10 +438,9 @@ impl Waiting {
     }
 }
 
-/// The JSON of `views`, for `live.json`.
-pub fn live_list(paths: &Paths) -> Vec<Value> {
-    views(paths)
-        .unwrap_or_else(|_| Vec::new())
+/// The JSON of the plans as they stand at revision `rev`, for `live.json`.
+pub fn live_list(paths: &Paths, rev: u64) -> Vec<Value> {
+    views_at(paths, rev)
         .into_iter()
         .map(|view| json!(view))
         .collect()
