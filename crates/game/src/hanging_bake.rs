@@ -58,27 +58,6 @@ pub struct HangingInputs {
     pub wall_shapes: Option<Arc<WallShapes>>,
     /// Shaped floor meshes (`ground/<area>.shape.bin`), when present.
     pub floor_shapes: Option<Arc<FloorShapes>>,
-    /// The bark of the trunks and its shaped trees (`surface/shapes/<area>-bark.bin`),
-    /// when the area has a bark. A tree is drawn with the bark's shape, so the
-    /// plants on it are placed on that shape.
-    pub bark: Option<(crate::surface_bark::Bark, Arc<crate::bark_bake::BarkShapes>)>,
-}
-
-/// The tree `part` as the bark draws it, from the bark's shape bake, when the
-/// bark takes it and the bake holds it.
-fn bark_shaped(inputs: &HangingInputs, part: &MeshIr, node: &str, to_game: Mat4) -> Option<MeshIr> {
-    let (bark, shapes) = inputs.bark.as_ref()?;
-    if !bark.takes(part.texture.as_deref(), node) {
-        return None;
-    }
-    let entry = shapes.entry(bark, part, to_game)?;
-    let mut mesh = part.clone();
-    mesh.positions.clone_from(&entry.positions);
-    mesh.normals.clone_from(&entry.normals);
-    mesh.uv1.clone_from(&entry.uv1);
-    mesh.uv2.clone_from(&entry.uv2);
-    mesh.indices.clone_from(&entry.indices);
-    Some(mesh)
 }
 
 /// Summary of a field bake.
@@ -202,13 +181,6 @@ pub fn bake_field(
                 .get(part.node)
                 .map_or("", |n| n.name.as_str());
             let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
-            let bark_part = bark_shaped(inputs, part, node_name, to_game);
-            if bark_part.is_some()
-                && let Some((_, shapes)) = inputs.bark.as_ref()
-            {
-                wall_mesh_keys.push(shapes.entry_key(part, to_game));
-            }
-            let part = bark_part.as_ref().unwrap_or(part);
             let tex_lower = part.texture.as_deref().map(str::to_ascii_lowercase);
             let is_transparent = part.dangly.is_some()
                 || part.alpha < 0.99
@@ -779,22 +751,11 @@ pub struct HoldsReport {
     pub took_ms: u64,
 }
 
-/// The bark of the trunks and its shaped trees, as the bake's keys read them.
-pub type BarkRef<'a> = Option<(&'a crate::surface_bark::Bark, &'a crate::bark_bake::BarkShapes)>;
-
-impl HangingInputs {
-    /// The bark of the trunks and its shaped trees, for the bake's keys.
-    pub fn bark_ref(&self) -> BarkRef<'_> {
-        self.bark.as_ref().map(|(bark, shapes)| (bark, shapes.as_ref()))
-    }
-}
-
 fn wall_shapes_key(
     rooms: &[RoomView],
     models: &[Placed],
     area_data: &AreaData,
     wall_shapes: Option<&WallShapes>,
-    bark: BarkRef<'_>,
 ) -> Key {
     let Some(ws) = wall_shapes.filter(|w| w.baked()) else {
         return [0u8; 32];
@@ -819,13 +780,6 @@ fn wall_shapes_key(
                 .get(part.node)
                 .map_or("", |n| n.name.as_str());
             let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
-            if let Some((bark, shapes)) = bark
-                && bark.takes(part.texture.as_deref(), node_name)
-                && shapes.entry(bark, part, to_game).is_some()
-            {
-                wall_mesh_keys.push(shapes.entry_key(part, to_game));
-                continue;
-            }
             if !ws.shapes(part, node_name) {
                 continue;
             }
@@ -884,10 +838,9 @@ pub fn field_key(
     area_data: &AreaData,
     wall_shapes: Option<&WallShapes>,
     floor_shapes: Option<&FloorShapes>,
-    bark: BarkRef<'_>,
 ) -> FieldKey {
     FieldKey {
-        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes, bark),
+        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes),
         floor_shapes: floor_shapes_key(floor_shapes),
         hosts: rules.field_hosts_key(),
         rooms: rooms_key(rooms, models, area_data),
@@ -902,10 +855,9 @@ pub fn bake_key(
     area_data: &AreaData,
     wall_shapes: Option<&WallShapes>,
     floor_shapes: Option<&FloorShapes>,
-    bark: BarkRef<'_>,
 ) -> BakeKey {
     BakeKey {
-        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes, bark),
+        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes),
         floor_shapes: floor_shapes_key(floor_shapes),
         rules: rules.bake_rules_key(),
         rooms: rooms_key(rooms, models, area_data),
@@ -915,7 +867,6 @@ pub fn bake_key(
 /// Loads and validates `flora/<area>.hanging.bin` against the area's current
 /// rules, wall bake, floor bake and rooms. Returns `None` (logging one clear
 /// warning) when the bake is missing, unreadable or stale.
-#[allow(clippy::too_many_arguments)]
 pub fn load_bake(
     rules: &HangingRules,
     bake_file: Option<&Path>,
@@ -924,7 +875,6 @@ pub fn load_bake(
     area_data: &AreaData,
     wall_shapes: Option<&WallShapes>,
     floor_shapes: Option<&FloorShapes>,
-    bark: BarkRef<'_>,
 ) -> Option<LoadedHanging> {
     let area = area_data.area();
     let Some(file) = bake_file else {
@@ -953,7 +903,7 @@ pub fn load_bake(
             return None;
         }
     };
-    let expected = bake_key(rules, rooms, models, area_data, wall_shapes, floor_shapes, bark);
+    let expected = bake_key(rules, rooms, models, area_data, wall_shapes, floor_shapes);
     if bake.key != expected {
         let changed = expected.changes(&bake.key).join(", ");
         bevy::log::warn!(
@@ -1464,8 +1414,6 @@ fn grow_strands(
                 .get(part.node)
                 .map_or("", |n| n.name.as_str());
             let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
-            let bark_part = bark_shaped(inputs, part, node_name, to_game);
-            let part = bark_part.as_ref().unwrap_or(part);
             // A tree reshaped by the wall bake still blocks strands, but no
             // creeper climbs it: the trunks get their own dressing.
             let is_tree = node_name.to_ascii_lowercase().contains("tree");
@@ -2341,8 +2289,6 @@ fn verify_hold_gaps(
                 .get(part.node)
                 .map_or("", |n| n.name.as_str());
             let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
-            let bark_part = bark_shaped(inputs, part, node_name, to_game);
-            let part = bark_part.as_ref().unwrap_or(part);
 
             // A tree the wall bake reshapes belongs to its trunk host, as in the field.
             let trunk_host = node_name

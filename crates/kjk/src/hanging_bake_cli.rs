@@ -63,7 +63,6 @@ fn bake(
         &inputs.area_data,
         inputs.wall_shapes.as_deref(),
         inputs.floor_shapes.as_deref(),
-        inputs.bark_ref(),
     );
     let field_file = hanging::field_file_in(&folder, &area);
     let cached_field = [Some(field_file.as_path()), inputs.area_data.hanging_field_file()]

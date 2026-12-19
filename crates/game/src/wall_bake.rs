@@ -580,14 +580,8 @@ impl Bake {
     /// compressed apart, its numbers in byte planes (all first bytes, then
     /// all second bytes, ...), which compress far better than whole numbers.
     pub fn encode(&self) -> Vec<u8> {
-        self.encode_as(MAGIC, FORMAT)
-    }
-
-    /// The file's bytes, as `encode` writes them, under another magic word
-    /// and version: the bark's bake (`bark_bake`) is written this way.
-    pub fn encode_as(&self, magic: &[u8; 8], format: &str) -> Vec<u8> {
-        let mut out = magic.to_vec();
-        put_bytes(&mut out, format.as_bytes());
+        let mut out = MAGIC.to_vec();
+        put_bytes(&mut out, FORMAT.as_bytes());
         for part in [&self.key.numbers, &self.key.textures, &self.key.rooms] {
             out.extend_from_slice(part);
         }
@@ -630,26 +624,14 @@ impl Bake {
 
     /// The bake in `bytes`, or why it does not read.
     pub fn decode(bytes: &[u8]) -> Result<Bake, String> {
-        Bake::decode_as(bytes, MAGIC, FORMAT, "a wall shape bake")
-    }
-
-    /// The bake in `bytes` written by `encode_as` with `magic` and `want`,
-    /// the version this build draws, or why it does not read. `what` names
-    /// the kind of bake in the message.
-    pub fn decode_as(
-        bytes: &[u8],
-        magic: &[u8; 8],
-        want: &str,
-        what: &str,
-    ) -> Result<Bake, String> {
         let body = bytes
-            .strip_prefix(magic)
-            .ok_or_else(|| format!("it is not {what}"))?;
+            .strip_prefix(MAGIC)
+            .ok_or("it is not a wall shape bake")?;
         let mut r = Reader { bytes: body, at: 0 };
         let format = String::from_utf8_lossy(r.bytes()?).into_owned();
-        if format != want {
+        if format != FORMAT {
             return Err(format!(
-                "it was made by another version of the shaping (`{format}`; this build draws `{want}`)"
+                "it was made by another version of the shaping (`{format}`; this build draws `{FORMAT}`)"
             ));
         }
         let key = AreaKey {
