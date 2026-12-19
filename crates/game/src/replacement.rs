@@ -76,6 +76,20 @@ pub struct Trunk {
     /// generator gave them (`root_tips`), in the mesh's own space. The floor
     /// bake starts a painted root at each (`floor_pieces`).
     pub root_tips: Vec<RootTip>,
+    /// Where the trunk stands, as the generator gave it, or none when the
+    /// file gave no foot. The rock shaping keeps KOTOR's rock around it
+    /// (`wall_shape::Hold`).
+    pub foot: Option<TrunkFoot>,
+}
+
+/// The foot of a generated trunk, in the mesh's own space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrunkFoot {
+    pub at: [f32; 3],
+    /// The trunk's axis, of length 1.
+    pub axis: [f32; 3],
+    /// How high the fork is over the foot along the axis, in metres.
+    pub fork_m: f32,
 }
 
 /// The tip of one of a generated trunk's roots or buttresses: where it
@@ -127,7 +141,29 @@ impl Trunk {
             }
             root_tips.push(RootTip { pos, dir, width_m });
         }
-        Ok(Some(Trunk { girth_m, v_per_m, rise_m, root_tips }))
+        let three = |key: &str| -> Option<[f32; 3]> {
+            let list = facts[key].as_array()?;
+            let n = |i: usize| list.get(i).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+            Some([n(0)?, n(1)?, n(2)?])
+        };
+        let foot = match (three("foot"), three("axis")) {
+            (Some(at), Some(axis)) => {
+                let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let fork_m = facts["fork_m"].as_f64().unwrap_or(0.0) as f32;
+                if at.iter().chain(&axis).chain([&fork_m]).any(|v| !v.is_finite())
+                    || !(0.5..=2.0).contains(&length)
+                    || !(0.0..=100.0).contains(&fork_m)
+                {
+                    return Err(format!(
+                        "{}: kjk_trunk's foot, axis or fork_m is out of range (an axis about 1 long, fork_m from 0 to 100 metres)",
+                        g.name
+                    ));
+                }
+                Some(TrunkFoot { at, axis: axis.map(|v| v / length), fork_m })
+            }
+            _ => None,
+        };
+        Ok(Some(Trunk { girth_m, v_per_m, rise_m, root_tips, foot }))
     }
 }
 

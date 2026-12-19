@@ -8,7 +8,9 @@
 //! every corner the very bits the first, slow version gave, on walls that
 //! meet a floor of several faces at their corners, under a sky far larger
 //! than the area, placed off the origin and turned. A bake reads back as it
-//! was written, and its keys change with every input of the shaping.
+//! was written, and its keys change with every input of the shaping. The
+//! rock around the foot of a generated trunk stays where KOTOR put it,
+//! while the rock farther away shapes as it did without the trunk.
 //!
 //! Proposed 2026-12-15, awaiting approval. Built only with `--features rig`,
 //! as it reads the game's library.
@@ -16,7 +18,7 @@
 use asset_odyssey::model::MeshIr;
 use glam::{Mat4, Quat, Vec3};
 use kjk_game::wall_bake::{AreaKey, Bake, Entry, mesh_key};
-use kjk_game::wall_shape::{AreaShape, RoomMesh, SOIL_HEIGHT_M, SOIL_OUT_M, Shape};
+use kjk_game::wall_shape::{AreaShape, Hold, RoomMesh, SOIL_HEIGHT_M, SOIL_OUT_M, Shape};
 
 use crate::wall_shape_reference as reference;
 
@@ -502,5 +504,99 @@ fn a_bake_knows_what_it_was_made_from() {
                 to_game: Mat4::IDENTITY
             }
         )
+    );
+}
+
+/// A trunk 0.4 m thick standing on the top of a wall 8 m long and 6 m
+/// high that faces +X, 0.3 m in front of the wall's face.
+fn rim_trunk() -> Hold {
+    Hold {
+        foot: Vec3::new(0.3, 4.0, 6.0),
+        axis: Vec3::Z,
+        radius: 0.4,
+        fork: 5.0,
+    }
+}
+
+#[test]
+fn the_rock_stays_put_around_a_generated_trunk() {
+    let wall = mesh(
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 8.0, 0.0],
+            [0.0, 8.0, 6.0],
+            [0.0, 0.0, 6.0],
+        ],
+        vec![0, 1, 2, 0, 2, 3],
+        ROCK,
+    );
+    let floor = mesh(
+        vec![
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 8.0, 0.0],
+            [0.0, 8.0, 0.0],
+        ],
+        vec![0, 2, 1, 0, 3, 2],
+        GROUND,
+    );
+    let free = area(shape(0.8), &[&wall, &floor], Mat4::IDENTITY)
+        .shaped(&wall, Mat4::IDENTITY)
+        .mesh;
+    let held = area(shape(0.8), &[&wall, &floor], Mat4::IDENTITY)
+        .holding(vec![rim_trunk()])
+        .shaped(&wall, Mat4::IDENTITY)
+        .mesh;
+    assert_eq!(
+        free.positions.len(),
+        held.positions.len(),
+        "the hold cuts the wall alike"
+    );
+    let foot = rim_trunk().foot;
+    let (mut kept, mut near, mut far) = (0, 0, 0);
+    for (a, b) in free.positions.iter().zip(&held.positions) {
+        let p = Vec3::from_array(*a);
+        let side = Vec3::new(p.x - foot.x, p.y - foot.y, 0.0).length();
+        if side > 0.4 + 1.0 + 1.5 + 0.01 {
+            assert_eq!(
+                a, b,
+                "rock 3 m or more from the trunk's side shapes as without it"
+            );
+            far += 1;
+        } else if side < 0.4 + 1.0 && p.z > foot.z - 2.0 {
+            assert!(
+                b[0].abs() < 1e-4,
+                "rock beside the trunk's foot stays where KOTOR put it, at {b:?}"
+            );
+            near += 1;
+            kept += usize::from(a[0] < -0.01);
+        }
+    }
+    assert!(
+        far > 100 && near > 10,
+        "the wall has corners on both sides ({far} far, {near} near)"
+    );
+    assert!(
+        kept > 0,
+        "the free shaping pushes that rock in, so the hold is what keeps it"
+    );
+    let parts = test_area();
+    let key = key_of(1.0, &parts);
+    assert!(
+        key == key_of(1.0, &parts).holding(&[]),
+        "an area with no generated trunk keeps its key"
+    );
+    let with = key_of(1.0, &parts).holding(&[rim_trunk()]);
+    assert!(
+        with.numbers != key.numbers && with.rooms == key.rooms,
+        "a generated trunk's foot changes the key"
+    );
+    let moved = Hold {
+        foot: rim_trunk().foot + Vec3::X * 0.01,
+        ..rim_trunk()
+    };
+    assert!(
+        key_of(1.0, &parts).holding(&[moved]).numbers != with.numbers,
+        "a moved foot changes it again"
     );
 }
