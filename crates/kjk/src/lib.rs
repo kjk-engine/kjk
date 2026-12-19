@@ -60,7 +60,6 @@ mod talk_run;
 mod texture_export;
 mod floor_bake_cli;
 mod hanging_bake_cli;
-mod bark_bake_cli;
 mod wall_bake_cli;
 mod wall_room_cli;
 
@@ -643,21 +642,6 @@ enum Command {
         /// The mod folder to write `rooms/` into
         #[arg(long)]
         out: std::path::PathBuf,
-    },
-    /// Shape the trees of a module's area that its bark takes (the bark's
-    /// `outline_m` in `surface/materials.toml`) and write the bake the game
-    /// draws them from, `surface/shapes/<area>-bark.bin`, into the mod
-    /// folder of the material file or `--out`. Give the mods with
-    /// `--profile`. Opens no window.
-    BakeBark {
-        /// Module, e.g. 401dxn
-        module: String,
-        /// k1 or tsl
-        #[arg(long, default_value = "tsl")]
-        game: String,
-        /// The mod folder to write `surface/shapes/` into
-        #[arg(long)]
-        out: Option<std::path::PathBuf>,
     },
     /// Shape the rock walls of a module's area (the shape numbers of
     /// `surface/materials.toml`) and write the bake the game draws them
@@ -2121,18 +2105,6 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 out: &out,
             },
         ),
-        Some(Command::BakeBark { module, game, out }) => {
-            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            bark_bake_cli::run(
-                &discover(),
-                (&game, &module),
-                profile.as_deref(),
-                out.as_deref(),
-            )
-        }
         Some(Command::BakeWalls { module, game, out }) => {
             let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
                 Ok(loaded) => loaded,

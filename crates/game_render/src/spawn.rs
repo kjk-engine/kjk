@@ -1707,8 +1707,8 @@ impl<'t> Spawner<'t> {
                         .copied()
                         .unwrap_or(Mat4::IDENTITY)
             };
-            // A tree of the area's bark has its normals smoothed and its
-            // triangles cut and rounded, and its corners carry the bark's
+            // A tree of the area's bark has its normals smoothed, unless a
+            // generator made it, and its corners carry the bark's
             // scale and their height over the tree's foot
             // (`surface_bark::shaped`), unless it carries a light per corner.
             // The rock leaves it alone.

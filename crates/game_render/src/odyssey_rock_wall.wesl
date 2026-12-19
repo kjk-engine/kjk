@@ -529,8 +529,6 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
     let rep_scale = bark_repeat_scale();
     let tile = wall.tiles.x / rep_scale;
     let stretch = max(wall.shade[1].x, 0.1);
-    // The bake that shapes the trees (`bark_shape`) reads the heights at
-    // these same coordinates, so the picture lies on the shaped relief.
     let uv0 = bark_uv * (bark_scale / rep_scale) * vec2<f32>(1.0, 1.0 / stretch);
     bark_uv0 = uv0;
     let raw_dx = dpdx(uv0);
