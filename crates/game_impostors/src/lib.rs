@@ -265,6 +265,10 @@ pub struct ImpostorMaterial {
     /// when the main pass is linear.
     #[storage(4, read_only)]
     pub clock: Handle<ShaderBuffer>,
+    /// The weather's fog now (`rain::RAIN_MAP_PARAMS`), so the band is fogged
+    /// as the area's surfaces are while it rains.
+    #[storage(5, read_only)]
+    pub rain_map_params: Handle<ShaderBuffer>,
 }
 
 impl Material for ImpostorMaterial {
@@ -485,6 +489,7 @@ fn spawn(
             color: images.add(atlas_image(&bake.color, info.frame_px, info.frames)),
             normal: images.add(atlas_image(&bake.normal, info.frame_px, info.frames)),
             clock: clock.clone(),
+            rain_map_params: game_render::rain::RAIN_MAP_PARAMS,
         });
         let mut rooms: Vec<Option<usize>> = area_band
             .trees

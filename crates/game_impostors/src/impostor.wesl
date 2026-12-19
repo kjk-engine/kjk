@@ -22,6 +22,7 @@ import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 @if(!PREPASS_PIPELINE) import kjk::tone::{decode_22, encode_22};
+@if(!PREPASS_PIPELINE) import kjk::rain_map;
 
 struct ImpostorParams {
     grid: vec4<f32>,
@@ -39,6 +40,7 @@ struct ImpostorParams {
 // x the sway's clock (seconds), y its reading the frame before, z 1 when
 // the main pass is linear.
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<storage, read> clock: vec4<f32>;
+@if(!PREPASS_PIPELINE) @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<storage, read> rain_map_params: rain_map::RainMapParams;
 
 const ALPHA_TEST: f32 = 0.5;
 // The sky's way, that a surface facing it is lit more by (game space).
@@ -262,24 +264,26 @@ fn blended(in: Varyings) -> Blend {
 }
 
 /// The band's fog over `colour` at `world`, as the area's surfaces take it
-/// (`room_fog` in `grass.wesl`): mixed with the fog's colour in stored
-/// values, and turned linear again when the frame is, so a dark tree does
-/// not turn pale under an HDR fog colour. A tree takes at most
-/// `fog_range.z` of it.
+/// (`room_fog` in `grass.wesl`): moved by the weather now, mixed with the
+/// fog's colour in stored values, and turned linear again when the frame
+/// is, so a dark tree does not turn pale under an HDR fog colour. A tree
+/// takes at most `fog_range.z` of it.
 @if(!PREPASS_PIPELINE)
 fn band_fog(colour: vec3<f32>, world: vec3<f32>, linear: bool) -> vec3<f32> {
     let distance = length(world - view.world_position);
-    let range = params.fog_range;
-    let amount = (1.0 - clamp((range.y - distance) / max(range.y - range.x, 1e-4), 0.0, 1.0)) * range.z;
+    let range = rain_map::fog_range_now(rain_map_params, params.fog_range.xy);
+    let fog_colour = params.fog_color.rgb
+        + select(vec3<f32>(0.0), rain_map_params.fog_shift.rgb, rain_map_params.weather.w > 0.5);
+    let amount = (1.0 - clamp((range.y - distance) / max(range.y - range.x, 1e-4), 0.0, 1.0)) * params.fog_range.z;
     if amount <= 0.0 {
         return colour;
     }
     if !linear {
-        return mix(colour, params.fog_color.rgb, amount);
+        return mix(colour, fog_colour, amount);
     }
     let base = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
     let over = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
-    return decode_22(mix(encode_22(base), params.fog_color.rgb, amount)) + over * (1.0 - amount);
+    return decode_22(mix(encode_22(base), fog_colour, amount)) + over * (1.0 - amount);
 }
 
 @vertex
