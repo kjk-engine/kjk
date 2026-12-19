@@ -6,7 +6,7 @@
 //! full check and `explain`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -18,8 +18,8 @@ use mod_manager::scan::Checks;
 use mod_manager::serve::{self, Out};
 use mod_manager::store::{self, Revision, State};
 use mod_manager::{
-    ErrorCode, ModCommand, Paths, Reply, Request, Service, Target, explain, mcp, query, readme,
-    text, untrusted,
+    ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, explain, mcp, query,
+    readme, text, untrusted,
 };
 use serde_json::{Value, json};
 
@@ -89,6 +89,24 @@ fn approve(kjk: &Kjk, id: &str) -> mod_manager::Result<Reply> {
 
 fn live_json(kjk: &Kjk) -> Value {
     serde_json::to_value(live::build(kjk.paths()).expect("builds live.json")).expect("JSON")
+}
+
+/// A request from the player about the profile `slug`.
+fn on_profile(kjk: &Kjk, slug: &str, commands: Vec<ModCommand>) -> Request {
+    Request {
+        target: Target {
+            profile: Some(slug.into()),
+            game: None,
+        },
+        ..kjk.request(commands)
+    }
+}
+
+/// Reads the JSON file `file`, changes it with `edit` and writes it back.
+fn edit_json(file: &Path, edit: impl FnOnce(&mut Value)) {
+    let mut value: Value = serde_json::from_slice(&fs::read(file).expect("reads")).expect("JSON");
+    edit(&mut value);
+    fs::write(file, value.to_string()).expect("writes");
 }
 
 fn mods(list: &[(&str, bool)]) -> Vec<(String, bool)> {
@@ -312,11 +330,7 @@ fn a_plan_ends_rejected_stale_or_expired() {
                 }]);
             }
             Ending::Expired => {
-                let file = paths.plan(&id);
-                let mut plan: Value =
-                    serde_json::from_slice(&fs::read(&file).expect("reads")).expect("JSON");
-                plan["expires"] = json!(1);
-                fs::write(&file, plan.to_string()).expect("writes");
+                edit_json(&paths.plan(&id), |plan| plan["expires"] = json!(1));
             }
             Ending::ArchiveChanged => {
                 write_files(
@@ -339,21 +353,49 @@ fn a_plan_ends_rejected_stale_or_expired() {
     }
 }
 
-/// Writes a save of `game` whose profile layers are `layers`, each a mod
-/// name and its fingerprint.
-fn write_save(paths: &Paths, id: &str, game: &str, saved: u64, layers: &[(&str, &str)]) {
-    let layers: Vec<Value> = (layers.iter())
-        .map(|(name, fingerprint)| {
-            json!({ "name": name, "kind": "mod_folder", "version": "", "fingerprint": fingerprint })
-        })
-        .collect();
-    let meta = json!({
+/// How a save's `meta.json` lists its mods.
+#[derive(Clone, Copy)]
+enum SaveMods {
+    /// In `profile_layers`, each with its fingerprint.
+    Layers,
+    /// In `mods`, each with its digest, as kjk wrote saves before it wrote
+    /// `profile_layers`.
+    Old,
+}
+
+/// Writes a save of `game` that lists the mods `layers`, each a mod name and
+/// its fingerprint or digest.
+fn write_save(
+    paths: &Paths,
+    id: &str,
+    game: &str,
+    saved: u64,
+    listed: SaveMods,
+    layers: &[(&str, &str)],
+) {
+    let (key, layers): (&str, Vec<Value>) = match listed {
+        SaveMods::Layers => (
+            "profile_layers",
+            (layers.iter())
+                .map(|(name, fingerprint)| {
+                    json!({ "name": name, "kind": "mod_folder", "version": "", "fingerprint": fingerprint })
+                })
+                .collect(),
+        ),
+        SaveMods::Old => (
+            "mods",
+            (layers.iter())
+                .map(|(id, digest)| json!({ "id": id, "version": "1.0.0", "digest": digest }))
+                .collect(),
+        ),
+    };
+    let mut meta = json!({
         "name": format!("Save {id}"),
         "module": "001EBO",
         "saved": saved,
         "game": game,
-        "profile_layers": layers,
     });
+    meta[key] = json!(layers);
     write_files(
         &paths.saves.join(id),
         &[("meta.json", meta.to_string().as_bytes())],
@@ -366,15 +408,36 @@ fn turning_off_a_mod_that_saves_need_waits_for_the_player() {
     kjk.add("alpha");
     kjk.add("beta");
     let paths = kjk.paths();
-    write_save(paths, "000001", "tsl", 10, &[("alpha", "f1"), ("beta", "")]);
-    write_save(paths, "000002", "tsl", 20, &[("alpha", "f2")]);
+    let layers = SaveMods::Layers;
+    write_save(
+        paths,
+        "000001",
+        "tsl",
+        10,
+        layers,
+        &[("alpha", "f1"), ("beta", "")],
+    );
+    write_save(paths, "000002", "tsl", 20, layers, &[("alpha", "f2")]);
     write_save(
         paths,
         "000003",
         "k1",
         30,
+        layers,
         &[("alpha", "f3"), ("beta", "f3")],
     );
+    // A save of an older kjk lists its mods in `mods`.
+    write_save(
+        paths,
+        "000004",
+        "tsl",
+        40,
+        SaveMods::Old,
+        &[("alpha", "d4")],
+    );
+    // The saves crate writes a save into a folder whose name starts with a
+    // dot, and then renames it. Such a folder is no save yet.
+    write_save(paths, ".000005.new", "tsl", 50, layers, &[("alpha", "f5")]);
     // No save needs beta: the first save lists it without a fingerprint,
     // and the third save is a KOTOR save.
     for (command, waits) in [
@@ -391,9 +454,9 @@ fn turning_off_a_mod_that_saves_need_waits_for_the_player() {
         assert_eq!(reply.pending.is_some(), waits, "{command:?}");
         if let Some(plan) = &reply.pending {
             assert_eq!(plan.reason, Reason::SavesNeedMod);
-            assert_eq!(plan.saves_count, Some(2));
+            assert_eq!(plan.saves_count, Some(3));
             assert!(
-                plan.message.starts_with("2 saves need alpha"),
+                plan.message.starts_with("3 saves need alpha"),
                 "{}",
                 plan.message
             );
@@ -401,7 +464,7 @@ fn turning_off_a_mod_that_saves_need_waits_for_the_player() {
     }
     let views = pending::views(paths).expect("lists the plans");
     assert_eq!(views.len(), 2);
-    assert_eq!(views[0].untrusted_metadata["newest_save"], "Save 000002");
+    assert_eq!(views[0].untrusted_metadata["newest_save"], "Save 000004");
     // A profile that is not active plays no save, so its change applies.
     kjk.run(vec![ModCommand::ProfileCopy {
         from: "default-tsl".into(),
@@ -447,28 +510,37 @@ fn an_ai_names_only_files_in_the_allowed_folders() {
     write_files(&elsewhere, &[("override/x.2da", b"x")]);
     let my_mod = kjk.paths().projects.join("delta");
     write_files(&my_mod, &[("override/y.2da", b"y")]);
-    let mut cases: Vec<(PathBuf, bool)> = vec![
-        (kjk.download("alpha"), true),
-        (my_mod, true),
-        (elsewhere.clone(), false),
-        (kjk.download("../elsewhere/gamma"), false),
+    // Each case: the path, and the error that kjk answers to an AI, if any.
+    // A missing file outside the folders is refused like any other file
+    // there, so an AI cannot learn whether it exists.
+    let denied = Some(ErrorCode::PathDenied);
+    let mut cases: Vec<(PathBuf, Option<ErrorCode>)> = vec![
+        (kjk.download("alpha"), None),
+        (my_mod, None),
+        (elsewhere.clone(), denied),
+        (kjk.download("../elsewhere/gamma"), denied),
         // The Downloads folder itself is no mod.
-        (kjk.temp.0.join("downloads"), false),
+        (kjk.temp.0.join("downloads"), denied),
+        (kjk.temp.0.join("elsewhere/missing.zip"), denied),
+        (kjk.download("missing.zip"), Some(ErrorCode::ArchiveInvalid)),
     ];
     #[cfg(unix)]
     {
         let link = kjk.download("link");
         std::os::unix::fs::symlink(&elsewhere, &link).expect("makes a link");
-        cases.push((link, false));
+        cases.push((link, denied));
+        // A link inside the Downloads folder to a mod there is that mod.
+        let inner = kjk.download("inner");
+        std::os::unix::fs::symlink(kjk.download("beta"), &inner).expect("makes a link");
+        cases.push((inner, None));
     }
-    for (path, allowed) in cases {
+    for (path, expected) in cases {
         let inspected = kjk.service.inspect(&path, Caller::Ai, &mut |_| {}).err();
         let added = by_ai(&kjk, vec![add(&path)]).err();
         for (what, error) in [("inspect", inspected), ("add", added)] {
             let code = error.as_ref().map(|error| error.code);
-            let expected = (!allowed).then_some(ErrorCode::PathDenied);
             assert_eq!(code, expected, "{what} {}: {error:?}", path.display());
-            if let Some(error) = error {
+            if let Some(error) = error.filter(|error| error.code == ErrorCode::PathDenied) {
                 assert_one_sentence(&error.message);
             }
         }
@@ -558,7 +630,7 @@ fn json_answers_wrap_text_from_mods() {
     let listing = query::list(&kjk.service, &kjk.request(Vec::new()).target).expect("lists");
     let listing = serde_json::to_value(listing).expect("JSON");
     for row in listing["mods"].as_array().expect("rows") {
-        wrapped(row, &["option", "hidden_files"], "list");
+        wrapped(row, &["path", "option", "hidden_files"], "list");
     }
     let history =
         serde_json::to_value(query::history_lines(kjk.paths(), 5).expect("reads")).expect("JSON");
@@ -573,6 +645,21 @@ fn json_answers_wrap_text_from_mods() {
     issue.file = Some("a\u{7}.2da".into());
     let issue = serde_json::to_value(issue).expect("JSON");
     wrapped(&issue, &["title", "file"], "issue");
+    // A plan wraps its commands, and it cleans the AI's name.
+    set_access(&kjk, "ask");
+    let evil_ai = "Evil\u{1b}[2J AI";
+    by(&kjk, Caller::Ai, evil_ai, vec![disable("evil")]).expect("waits");
+    let views = serde_json::to_value(pending::views(kjk.paths()).expect("lists")).expect("JSON");
+    let shown = live_json(&kjk);
+    for (what, view) in [("pending", &views[0]), ("live.json", &shown["pending"][0])] {
+        wrapped(view, &["commands", "summary"], what);
+        assert_eq!(view["actor"], "Evil AI", "{what}");
+        assert_eq!(
+            view["untrusted_metadata"]["commands"][0],
+            json!({ "cmd": "disable", "name": "evil" }),
+            "{what}"
+        );
+    }
     assert_eq!(
         (
             &issue["untrusted_metadata"]["title"],
@@ -582,16 +669,34 @@ fn json_answers_wrap_text_from_mods() {
     );
 }
 
-/// Sends `lines` to `kjk mod serve` and answers its replies by request ID.
-fn serve_lines(kjk: &Kjk, lines: &[Value]) -> Vec<(Value, bool)> {
-    let input: String = lines.iter().map(|line| format!("{line}\n")).collect();
+/// Sends `lines` to `kjk mod serve` on `service` and answers its replies.
+/// A JSON string stands for a raw line, which need not be JSON.
+fn serve_with(service: &Service, lines: &[Value]) -> Vec<Value> {
+    let input: String = (lines.iter())
+        .map(|line| match line {
+            Value::String(raw) => format!("{raw}\n"),
+            message => format!("{message}\n"),
+        })
+        .collect();
     let written = Arc::new(Mutex::new(Vec::<u8>::new()));
     let out: Out = written.clone();
-    serve::serve(&kjk.service, "test", input.as_bytes(), out).expect("serves");
+    serve::serve(service, "test", input.as_bytes(), out).expect("serves");
     let text = String::from_utf8(written.lock().expect("the output").clone()).expect("text");
     text.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|message| message["type"] == "reply")
+        .collect()
+}
+
+/// Whether each reply of `serve_with` succeeded.
+fn oks(replies: &[Value]) -> Vec<bool> {
+    replies.iter().map(|reply| reply["ok"] == true).collect()
+}
+
+/// Sends `lines` to `kjk mod serve` and answers its replies by request ID.
+fn serve_lines(kjk: &Kjk, lines: &[Value]) -> Vec<(Value, bool)> {
+    serve_with(&kjk.service, lines)
+        .into_iter()
         .map(|reply| (reply["id"].clone(), reply["ok"] == true))
         .collect()
 }
@@ -611,24 +716,33 @@ fn a_batch_applies_all_of_its_commands_or_none() {
     assert!(text::parse_batch(["disable alpha", "frobnicate"]).is_err());
     let parsed = text::parse_batch(["# a note", "begin", "disable alpha", "end", ""]);
     assert_eq!(parsed.expect("parses").len(), 1);
-    let replies = serve_lines(
-        &kjk,
-        &[
-            json!({ "op": "hello", "id": 0, "client": "launcher" }),
-            json!({ "op": "begin", "id": 1 }),
-            json!({ "op": "run", "id": 2, "line": "disable alpha" }),
-            json!({ "op": "run", "id": 3, "line": "frobnicate" }),
-            json!({ "op": "run", "id": 4, "line": "disable beta" }),
-            json!({ "op": "end", "id": 5 }),
-        ],
-    );
-    let expected: Vec<(Value, bool)> = [true, true, true, false, false, false]
-        .into_iter()
-        .enumerate()
-        .map(|(id, ok)| (json!(id), ok))
-        .collect();
-    assert_eq!(replies, expected);
-    assert_eq!((rev(&kjk), kjk.mods()), (before, both_on));
+    // Each bad request in an open batch fails, and then `end` applies
+    // nothing. The last case is a line that is no JSON at all.
+    for bad in [
+        json!({ "op": "run", "id": 3, "line": "frobnicate" }),
+        json!({ "op": "apply", "id": 3, "commands": [{ "cmd": "bogus" }] }),
+        json!({ "op": "frobnicate", "id": 3 }),
+        json!({ "op": "begin", "id": 3 }),
+        json!("{not json"),
+    ] {
+        let replies = serve_with(
+            &kjk.service,
+            &[
+                json!({ "op": "hello", "id": 0, "client": "launcher" }),
+                json!({ "op": "begin", "id": 1 }),
+                json!({ "op": "run", "id": 2, "line": "disable alpha" }),
+                bad.clone(),
+                json!({ "op": "run", "id": 4, "line": "disable beta" }),
+                json!({ "op": "end", "id": 5 }),
+            ],
+        );
+        assert_eq!(
+            oks(&replies),
+            [true, true, true, false, false, false],
+            "{bad}"
+        );
+        assert_eq!((rev(&kjk), kjk.mods()), (before, both_on.clone()), "{bad}");
+    }
     let replies = serve_lines(
         &kjk,
         &[
@@ -674,12 +788,10 @@ fn serve_ends_when_its_input_ends() {
 /// Moves every revision `seconds` into the past.
 fn age_history(kjk: &Kjk, seconds: u64) {
     for rev in 1..=rev(kjk) {
-        let file = kjk.paths().revision(rev);
-        let mut revision: Value =
-            serde_json::from_slice(&fs::read(&file).expect("reads")).expect("JSON");
-        let time = revision["time"].as_u64().expect("a time");
-        revision["time"] = json!(time - seconds);
-        fs::write(&file, revision.to_string()).expect("writes");
+        edit_json(&kjk.paths().revision(rev), |revision| {
+            let time = revision["time"].as_u64().expect("a time");
+            revision["time"] = json!(time - seconds);
+        });
     }
 }
 
@@ -711,15 +823,14 @@ fn history_names_the_actor_and_the_ai_session() {
     assert!(later.session.is_some());
     assert_ne!(later.session.as_ref(), Some(&session));
     // A `kjk mod serve` connection is one session.
-    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let out: Out = written.clone();
-    let lines = [
-        json!({ "op": "hello", "actor": "Gemini" }),
-        json!({ "op": "run", "line": "enable alpha" }),
-        json!({ "op": "run", "line": "disable alpha" }),
-    ];
-    let input: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    serve::serve(&kjk.service, "test", input.as_bytes(), out).expect("serves");
+    serve_with(
+        &kjk.service,
+        &[
+            json!({ "op": "hello", "actor": "Gemini" }),
+            json!({ "op": "run", "line": "enable alpha" }),
+            json!({ "op": "run", "line": "disable alpha" }),
+        ],
+    );
     let now = rev(&kjk);
     let (x, y) = (revision(now - 1), revision(now));
     assert_eq!((x.actor.as_str(), x.ai), ("Gemini", true));
@@ -958,8 +1069,8 @@ fn mcp_refuses_requests_that_it_cannot_serve() {
     assert_eq!(refused["structuredContent"]["error_code"], "AI_PAUSED");
 }
 
-/// Each change tool turns its arguments into a text command that kjk
-/// understands. A dry run shows that without a change.
+/// Each change tool builds its command from its arguments. A dry run shows
+/// that without a change.
 #[test]
 fn mcp_change_tools_take_their_arguments() {
     let kjk = kjk("m2-mcp-args");
@@ -977,6 +1088,8 @@ fn mcp_change_tools_take_their_arguments() {
         ("add", json!({ "path": beta, "off": true, "at": "end" })),
         ("restore", json!({ "rev": 1 })),
         ("profile_new", json!({ "name": "Run", "game": "tsl" })),
+        // A name that starts with two dashes is a name, not a flag.
+        ("profile_new", json!({ "name": "--from", "game": "tsl" })),
         // A keep rule must match the current order, and alpha loads first.
         (
             "keep",
@@ -1272,4 +1385,613 @@ fn the_readme_and_the_skill_teach_the_rules() {
         );
     }
     assert!(skill.contains("only when the player asks"));
+}
+
+// The tests below check the fixes of the M2 review (19 December 2026).
+
+#[test]
+fn a_plan_goes_stale_when_what_it_read_changes() {
+    let use_other = || ModCommand::ProfileUse {
+        slug: "other".into(),
+    };
+    // Each case: the AI's command, the player's change and the profile that
+    // it changes (the active one when none is named), whether the plan was
+    // written before kjk recorded the settings that a plan reads, and the
+    // plan's status after the player's change. The player cannot approve
+    // the plan in any case.
+    let cases = [
+        (
+            "disable",
+            disable("alpha"),
+            use_other(),
+            None,
+            false,
+            Status::Stale,
+        ),
+        (
+            "old-plan",
+            disable("alpha"),
+            use_other(),
+            None,
+            true,
+            Status::Waiting,
+        ),
+        (
+            "copy",
+            ModCommand::ProfileCopy {
+                from: "default-tsl".into(),
+                name: "Copy".into(),
+            },
+            disable("alpha"),
+            Some("default-tsl"),
+            false,
+            Status::Stale,
+        ),
+        (
+            "new-from",
+            ModCommand::ProfileNew {
+                name: "Fresh".into(),
+                game: "tsl".into(),
+                from: Some("default-tsl".into()),
+            },
+            disable("alpha"),
+            Some("default-tsl"),
+            false,
+            Status::Stale,
+        ),
+        (
+            "use",
+            use_other(),
+            disable("alpha"),
+            Some("other"),
+            false,
+            Status::Stale,
+        ),
+    ];
+    for (case, ai, player, profile, old, status) in cases {
+        let kjk = with_alpha(&format!("m2-reads-{case}"));
+        kjk.run(vec![ModCommand::ProfileCopy {
+            from: "default-tsl".into(),
+            name: "Other".into(),
+        }]);
+        set_access(&kjk, "ask");
+        let id = waiting(&by_ai(&kjk, vec![ai]).expect("waits"))
+            .plan_id
+            .clone();
+        if old {
+            edit_json(&kjk.paths().plan(&id), |plan| {
+                plan["touches"]["settings"] = json!([]);
+            });
+        }
+        let request = match profile {
+            Some(slug) => on_profile(&kjk, slug, vec![player]),
+            None => kjk.request(vec![player]),
+        };
+        kjk.apply(request).expect("the player's change applies");
+        assert_eq!(plan_status(&kjk, &id), status, "{case}");
+        let before = rev(&kjk);
+        let error = approve(&kjk, &id).expect_err("the plan cannot be approved");
+        assert_eq!(error.code, ErrorCode::BadRequest, "{case}: {error:?}");
+        assert_eq!(rev(&kjk), before, "{case}");
+    }
+}
+
+#[test]
+fn a_plan_keeps_the_checked_path_and_approval_checks_it_again() {
+    let kjk = kjk("m2-plan-path");
+    set_access(&kjk, "ask");
+    fs::create_dir_all(kjk.download("sub")).expect("makes a folder");
+    let plan = by_ai(&kjk, vec![add(kjk.download("sub/../beta"))]).expect("waits");
+    let id = waiting(&plan).plan_id.clone();
+    let view = serde_json::to_value(pending::view(kjk.paths(), &id).expect("reads")).expect("JSON");
+    let real = kjk.download("beta").canonicalize().expect("resolves");
+    assert_eq!(
+        view["untrusted_metadata"]["commands"][0]["path"],
+        json!(real.display().to_string())
+    );
+    assert!(view.get("commands").is_none(), "{view}");
+    approve(&kjk, &id).expect("the player approves");
+    assert_eq!(kjk.mods(), mods(&[("beta", true)]));
+    // A folder that turns into a link to a folder outside the allowed
+    // folders after the AI made the plan is refused, and nothing unpacks.
+    #[cfg(unix)]
+    {
+        let outside = kjk.temp.0.join("outside");
+        write_files(&outside, &[("override/o.2da", b"o")]);
+        let gamma = kjk.download("gamma");
+        write_files(&gamma, &[("override/g.2da", b"g")]);
+        let id = waiting(&by_ai(&kjk, vec![add(&gamma)]).expect("waits"))
+            .plan_id
+            .clone();
+        fs::remove_dir_all(&gamma).expect("removes the folder");
+        std::os::unix::fs::symlink(&outside, &gamma).expect("makes a link");
+        let library = kjk.library_len();
+        let error = approve(&kjk, &id).expect_err("refused");
+        assert_eq!(error.code, ErrorCode::PathDenied, "{error:?}");
+        assert_eq!(kjk.library_len(), library);
+    }
+}
+
+#[test]
+fn an_ai_reads_batch_files_only_in_the_allowed_folders() {
+    let kjk = with_alpha("m2-batch-file");
+    let inside = kjk.download("steps.txt");
+    fs::write(&inside, "disable alpha\nenable alpha\n").expect("writes");
+    let outside = kjk.temp.0.join("secret.txt");
+    fs::write(&outside, "root:x:0:0\n").expect("writes");
+    // Each case: the file, who reads it, and how many commands it has or
+    // the error that kjk answers.
+    for (file, caller, read) in [
+        (&inside, Caller::Ai, Ok(2)),
+        (&outside, Caller::Ai, Err(ErrorCode::PathDenied)),
+        (&outside, Caller::Person, Err(ErrorCode::BadRequest)),
+    ] {
+        let answer = kjk.service.batch_file(file, caller);
+        let case = format!("{} {caller:?}", file.display());
+        assert_eq!(
+            answer.as_ref().map(Vec::len).map_err(|error| error.code),
+            read,
+            "{case}"
+        );
+        // An AI never sees the text of a file that it may not read.
+        if let (Caller::Ai, Err(error)) = (caller, &answer) {
+            assert!(!error.message.contains("root:x"), "{case}: {error:?}");
+        }
+    }
+}
+
+#[test]
+fn only_the_launcher_session_records_the_player() {
+    let kjk = with_alpha("m2-launcher");
+    set_access(&kjk, "ask");
+    let replies = serve_with(
+        &kjk.service,
+        &[
+            json!({ "op": "hello", "id": 0, "client": "launcher", "actor": AI }),
+            json!({ "op": "hello", "id": 1, "client": "launcher" }),
+            json!({ "op": "run", "id": 2, "line": "disable alpha" }),
+            json!({ "op": "run", "id": 3, "line": "enable alpha", "actor": AI }),
+            json!({ "op": "hello", "id": 4, "actor": AI }),
+            json!({ "op": "run", "id": 5, "line": "enable alpha" }),
+        ],
+    );
+    assert_eq!(oks(&replies), [false, true, true, false, true, true]);
+    assert_eq!(replies[1]["result"]["person"], true);
+    assert_eq!(replies[4]["result"]["person"], false);
+    // The launcher's change records the actor You.
+    let revision = Revision::read(kjk.paths(), rev(&kjk)).expect("reads the revision");
+    assert_eq!((revision.actor.as_str(), revision.ai), ("You", false));
+    // After the AI's hello, the session is no longer the launcher's, so the
+    // AI's change waits, and the launcher counts as closed.
+    let plan = &replies[5]["result"];
+    assert_eq!(plan["status"], "pending", "{plan}");
+    assert_eq!(plan["launcher_open"], false, "{plan}");
+    assert!(!live::launcher_open(kjk.paths()));
+}
+
+#[test]
+fn kjk_sees_when_an_ai_coding_tool_runs_the_command() {
+    // Each case: the environment variables that are set, and whether kjk
+    // sees an AI coding tool.
+    for (vars, seen) in [
+        (&[][..], false),
+        (&[("CLAUDECODE", "1")][..], true),
+        (&[("CLAUDECODE", "0")][..], false),
+        (&[("CODEX_THREAD_ID", "019b2c4e-thread")][..], true),
+        (&[("CODEX_THREAD_ID", "")][..], false),
+        (&[("GEMINI_CLI", "1")][..], true),
+        (&[("CURSOR_AGENT", "1")][..], true),
+        (&[("TERM", "xterm-256color")][..], false),
+    ] {
+        let var = |name: &str| {
+            (vars.iter())
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        };
+        assert_eq!(access::in_ai_tool(var), seen, "{vars:?}");
+    }
+    for (actor, in_tool, caller) in [
+        ("You", false, Caller::Person),
+        ("You", true, Caller::PersonInAiTool),
+        ("kjk Studio", true, Caller::Program),
+        (AI, false, Caller::Ai),
+        (AI, true, Caller::Ai),
+    ] {
+        assert_eq!(
+            Caller::of_actor_in(actor, in_tool),
+            caller,
+            "{actor} {in_tool}"
+        );
+    }
+}
+
+#[test]
+fn the_player_name_in_an_ai_coding_tool_takes_no_player_only_action() {
+    let kjk = with_alpha("m2-in-ai-tool");
+    let paths = kjk.paths();
+    let key = query::library(paths, false).expect("lists the library")[0]
+        .entry
+        .key();
+    set_access(&kjk, "ask");
+    let id = waiting(&by_ai(&kjk, vec![disable("alpha")]).expect("waits"))
+        .plan_id
+        .clone();
+    let you = Caller::PersonInAiTool;
+    let refusals = [
+        access::change(paths, Change::Mode(Mode::Allow), you).map(|_| ()),
+        access::change(paths, Change::Resume, you).map(|_| ()),
+        kjk.service.approve(&id, you, &mut |_| {}).map(|_| ()),
+        pending::reject(paths, &id, you, "You").map(|_| ()),
+        by(&kjk, you, "You", vec![ModCommand::LibraryDelete { key }]).map(|_| ()),
+    ];
+    for refused in refusals {
+        let error = refused.expect_err("refused");
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (ErrorCode::PersonOnly, access::IN_AI_TOOL)
+        );
+        assert_one_sentence(&error.message);
+    }
+    assert_eq!(plan_status(&kjk, &id), Status::Waiting);
+    assert_eq!(Access::read(paths).expect("reads").mode, Mode::Ask);
+    // Every other command with the actor You works as before, also on a
+    // locked profile, and so does Pause AI.
+    kjk.run(vec![ModCommand::Lock { on: true }]);
+    let reply = by(&kjk, you, "You", vec![enable("alpha"), disable("alpha")]).expect("applies");
+    assert!(reply.changed && reply.pending.is_none());
+    access::change(paths, Change::Pause, you).expect("pauses AI changes");
+    // `kjk mod serve` refuses a launcher session and the player's actions
+    // in the same way.
+    let mut service = Service::new(paths.clone());
+    service.in_ai_tool = true;
+    let replies = serve_with(
+        &service,
+        &[
+            json!({ "op": "hello", "id": 0, "client": "launcher" }),
+            json!({ "op": "hello", "id": 1, "actor": "You" }),
+            json!({ "op": "approve", "id": 2, "plan_id": id }),
+            json!({ "op": "access", "id": 3, "change": "resume" }),
+            json!({ "op": "run", "id": 4, "line": "enable alpha" }),
+        ],
+    );
+    assert_eq!(oks(&replies), [false, true, false, false, true]);
+    for refused in [&replies[0], &replies[2], &replies[3]] {
+        assert_eq!(refused["message"], access::IN_AI_TOOL, "{refused}");
+    }
+}
+
+/// A TSLPatcher mod `patch` with two install options. The name of the
+/// first one starts with two dashes, as many do in `namespaces.ini`.
+fn with_options(name: &str) -> Kjk {
+    let kjk = kjk(name);
+    let namespaces = "[Namespaces]\nNamespace1=main\nNamespace2=extra\n\n\
+        [main]\nName=-- Main Install --\nIniName=changes.ini\n\n\
+        [extra]\nName=Secret Option\nIniName=changes.ini\n";
+    write_files(
+        &kjk.download("patch"),
+        &[
+            ("tslpatchdata/namespaces.ini", namespaces.as_bytes()),
+            ("tslpatchdata/changes.ini", b"[2DAList]\n"),
+        ],
+    );
+    kjk.add("patch");
+    kjk
+}
+
+#[test]
+fn install_options_are_words_and_a_wrong_one_names_none() {
+    let kjk = with_options("m2-options");
+    let before = rev(&kjk);
+    let mut mcp = Mcp::new(&kjk, None);
+    let set = mcp.call(
+        "option",
+        json!({ "name": "patch", "key": "namespace", "value": "-- Main Install --", "dry_run": true }),
+    );
+    assert_eq!(set["isError"], false, "{set}");
+    let wrong = ModCommand::Option {
+        name: "patch".into(),
+        key: "namespace".into(),
+        value: "Nope".into(),
+    };
+    let error = kjk
+        .apply(kjk.request(vec![wrong]))
+        .expect_err("no such option");
+    for option in ["Main Install", "Secret Option"] {
+        assert!(!error.message.contains(option), "{}", error.message);
+    }
+    assert!(
+        (error.hint.as_deref()).is_some_and(|hint| hint.contains("untrusted_metadata")),
+        "{error:?}"
+    );
+    assert_eq!(rev(&kjk), before);
+    // `keep` and `move` take a mod's name as a word too.
+    for (built, expected) in [
+        (
+            text::keep("alpha".into(), "before", "--beta".into()),
+            ModCommand::Keep {
+                first: "alpha".into(),
+                then: "--beta".into(),
+            },
+        ),
+        (
+            text::keep("alpha".into(), "after", "--beta".into()),
+            ModCommand::Keep {
+                first: "--beta".into(),
+                then: "alpha".into(),
+            },
+        ),
+    ] {
+        assert_eq!(built.expect("builds"), expected);
+    }
+    assert_eq!(
+        text::place("after", Some("--beta".into())).expect("builds"),
+        Place::After("--beta".into())
+    );
+}
+
+#[test]
+fn a_stored_warning_ends_when_its_fix_is_followed() {
+    // Each case: the warning that the full check found about alpha and
+    // beta, and the fix that the player follows.
+    for (code, fix) in [
+        (
+            "M207",
+            ModCommand::Move {
+                name: "beta".into(),
+                to: Place::Before("alpha".into()),
+            },
+        ),
+        (
+            "M202",
+            ModCommand::Prefer {
+                name: "alpha".into(),
+                file: "appearance.2da".into(),
+            },
+        ),
+    ] {
+        let kjk = kjk(&format!("m2-fixed-{code}"));
+        kjk.add("alpha");
+        kjk.add("beta");
+        let mut issue = Issue::new(
+            code,
+            "beta replaces appearance.2da of alpha.".into(),
+            vec!["alpha".into(), "beta".into()],
+        );
+        issue.file = Some("appearance.2da".into());
+        let target = kjk.request(Vec::new()).target;
+        let check = Found(vec![issue]);
+        query::issues(&kjk.service, &target, Some(&check as &dyn Checks)).expect("checks");
+        let stored = || {
+            (query::issues(&kjk.service, &target, None)
+                .expect("checks")
+                .iter())
+            .filter(|issue| issue.code == code)
+            .count()
+        };
+        assert_eq!(stored(), 1, "{code}");
+        kjk.run(vec![fix]);
+        assert_eq!(stored(), 0, "{code}");
+    }
+}
+
+/// A full check that another check overtakes: a second check of the same
+/// profile starts a second later, finds that alpha's installer failed, and
+/// ends first.
+struct Overtaken<'a>(&'a Kjk);
+
+impl Checks for Overtaken<'_> {
+    fn install_issues(
+        &self,
+        paths: &Paths,
+        slug: &str,
+        _: &vfs::profile::Profile,
+    ) -> mod_manager::Result<Vec<Issue>> {
+        let target = self.0.request(Vec::new()).target;
+        let newer = Found(vec![failed_patcher("alpha")]);
+        query::issues(&self.0.service, &target, Some(&newer as &dyn Checks))?;
+        edit_json(&paths.scan(slug), |scan| {
+            scan["time"] = json!(scan["time"].as_u64().expect("a time") + 1);
+        });
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_slower_full_check_keeps_the_newer_one() {
+    let kjk = with_alpha("m2-overtaken");
+    let target = kjk.request(Vec::new()).target;
+    let slow = Overtaken(&kjk);
+    query::issues(&kjk.service, &target, Some(&slow as &dyn Checks)).expect("checks");
+    assert_eq!(health_line(&kjk), "Ready · 1 paused");
+}
+
+#[test]
+fn live_json_waits_for_a_change_to_end() {
+    let kjk = with_alpha("m2-live-lock");
+    let paths = kjk.paths().clone();
+    let lock = store::lock(&paths).expect("takes the lock");
+    let (done, written) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(live::write(&paths).is_ok());
+    });
+    assert!(
+        written.recv_timeout(Duration::from_millis(300)).is_err(),
+        "kjk wrote live.json before the change that took the lock ended"
+    );
+    drop(lock);
+    assert_eq!(written.recv_timeout(Duration::from_secs(10)), Ok(true));
+}
+
+#[test]
+fn a_plan_that_adds_a_library_entry_checks_its_content() {
+    let kjk = kjk("m2-entry-digest");
+    // A mod with a manifest keeps its ID and version when its files change.
+    let gamma = kjk.download("gamma");
+    let manifest = named_manifest("gamma", "Gamma");
+    let write_gamma = |text: &[u8]| {
+        write_files(
+            &gamma,
+            &[("mod.toml", manifest.as_bytes()), ("override/g.2da", text)],
+        );
+    };
+    write_gamma(b"first");
+    kjk.add("gamma");
+    let key = query::library(kjk.paths(), false).expect("lists the library")[0]
+        .entry
+        .key();
+    kjk.run(vec![
+        ModCommand::Remove {
+            name: "gamma".into(),
+        },
+        ModCommand::ProfileCopy {
+            from: "default-tsl".into(),
+            name: "Other".into(),
+        },
+    ]);
+    set_access(&kjk, "ask");
+    let id = waiting(&by_ai(&kjk, vec![add(&key)]).expect("waits"))
+        .plan_id
+        .clone();
+    // The player deletes the entry and adds other files with the same ID
+    // and version to another profile.
+    kjk.run(vec![ModCommand::LibraryDelete { key: key.clone() }]);
+    write_gamma(b"other");
+    kjk.apply(on_profile(&kjk, "other", vec![add(&gamma)]))
+        .expect("adds");
+    let library = query::library(kjk.paths(), false).expect("lists the library");
+    assert_eq!(library[0].entry.key(), key);
+    assert_eq!(plan_status(&kjk, &id), Status::Waiting);
+    let error = approve(&kjk, &id).expect_err("the content changed");
+    assert_eq!(error.code, ErrorCode::BadRequest, "{error:?}");
+    assert!(kjk.mods().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_downloads_folder_never_contains_the_home_folder() {
+    let home = Path::new("/home/someone");
+    // Each case: the value of `XDG_DOWNLOAD_DIR`, and the Downloads folder
+    // that an AI may use, if any.
+    for (value, folder) in [
+        ("$HOME/Downloads", Some("/home/someone/Downloads")),
+        ("/data/downloads", Some("/data/downloads")),
+        ("$HOME/", None),
+        ("$HOME", None),
+        ("$HOME//", None),
+        ("$HOME_DATA/dl", None),
+        ("downloads", None),
+        ("/home/someone/../someone", None),
+        ("/home/someone", None),
+        ("/home", None),
+        ("/", None),
+    ] {
+        assert_eq!(
+            mod_manager::paths::downloads_in(value, home),
+            folder.map(PathBuf::from),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn mcp_refuses_bad_ids_arguments_and_versions() {
+    let kjk = with_alpha("m2-mcp-edges");
+    let before = rev(&kjk);
+    let mut mcp = Mcp::new(&kjk, None);
+    let code = |answer: Option<Value>| answer.expect("an answer")["error"]["code"].clone();
+    assert_eq!(code(mcp.send(json!([]))), json!(-32600));
+    for id in [json!(null), json!({}), json!([1])] {
+        let ping = json!({ "jsonrpc": "2.0", "id": id, "method": "ping" });
+        assert_eq!(code(mcp.send(ping)), json!(-32600), "{id}");
+    }
+    // Arguments that are no JSON object are refused before the tool runs.
+    for arguments in [
+        json!("{\"dry_run\": true, \"expect_rev\": 0}"),
+        json!([true]),
+        json!(3),
+    ] {
+        let answer = mcp.modern(
+            "tools/call",
+            json!({ "name": "undo", "arguments": arguments }),
+        );
+        assert_eq!(answer["error"]["code"], -32602, "{arguments}");
+    }
+    // Missing arguments are no arguments.
+    for params in [
+        json!({ "name": "status" }),
+        json!({ "name": "status", "arguments": null }),
+    ] {
+        let answer = mcp.modern("tools/call", params.clone());
+        assert_eq!(answer["result"]["isError"], false, "{params}: {answer}");
+    }
+    assert_eq!(rev(&kjk), before);
+    // A progress token that is no string or number is no token.
+    let archive = kjk.download("gamma.zip");
+    zip_of(&archive, &[("Gamma/override/g.2da", b"g")]);
+    let added = mcp.modern(
+        "tools/call",
+        json!({
+            "name": "add",
+            "arguments": { "path": archive.display().to_string(), "dry_run": true },
+            "_meta": { "progressToken": null },
+        }),
+    );
+    assert_eq!(added["result"]["isError"], false, "{added}");
+    assert!(!mcp.written().contains("notifications/progress"));
+    // The plan tool only reads, and the access tool writes.
+    let listed = mcp.modern("tools/list", json!({}));
+    let read_only = |name: &str| {
+        (listed["result"]["tools"].as_array().expect("tools").iter())
+            .find(|tool| tool["name"] == name)
+            .map(|tool| tool["annotations"]["readOnlyHint"].clone())
+    };
+    for (name, reads) in [
+        ("plan", true),
+        ("status", true),
+        ("access", false),
+        ("add", false),
+    ] {
+        assert_eq!(read_only(name), Some(json!(reads)), "{name}");
+    }
+    // An older version named in `_meta` needs initialize first. A client
+    // without a name is listed in live.json all the same.
+    let older = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2025-11-25",
+    } } });
+    let mut nameless = Mcp::new(&kjk, None);
+    assert_eq!(code(nameless.send(older.clone())), json!(-32602));
+    nameless.send(
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {},
+    } }),
+    );
+    let tools = nameless.send(older).expect("an answer")["result"]["tools"].clone();
+    assert_eq!(tools.as_array().map(Vec::len), Some(33));
+    let clients = live_json(&kjk)["clients"].clone();
+    assert!(
+        (clients.as_array().expect("clients").iter()).any(|client| client["name"] == "AI"),
+        "{clients}"
+    );
+}
+
+#[test]
+fn a_bare_name_names_a_library_entry_or_a_project() {
+    for (path, bare) in [
+        ("my-mod", true),
+        ("tslrcm@1.8.6", true),
+        ("mod.zip", true),
+        ("./my-mod", false),
+        ("dir/my-mod", false),
+        ("dir\\my-mod", false),
+        ("/abs/my-mod", false),
+        ("..", false),
+        (".", false),
+        ("", false),
+    ] {
+        assert_eq!(
+            mod_manager::bus::bare_name(Path::new(path)),
+            bare,
+            "{path:?}"
+        );
+    }
 }
