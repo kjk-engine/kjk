@@ -8,7 +8,10 @@
 //! Those are the bark's shape numbers and the bytes of its picture, the
 //! bark's textures and mesh names, every room mesh in the game's space and
 //! the walkable ground, and the mesh itself. A bake whose keys do not match
-//! what the area loads now is stale. A stale or missing bake is never drawn:
+//! what the area loads now is stale. A tree the bake does not hold, as one a
+//! room part changed, is drawn unshaped while the others are drawn from the
+//! bake, so a part never takes the outline off the area's other trees. A
+//! stale or missing bake is never drawn:
 //! the trees are drawn as KOTOR's meshes with smoothed normals, and one loud
 //! line in the log (and in kjk Studio's agent link) says why and how to bake
 //! them again. A corner's `contact` holds its rise
@@ -157,12 +160,17 @@ fn trees(
         let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
         let frame = crate::scene::placement(placed);
         let replaced = crate::replacement::draw_meshes(area_data, &placed.ir, true);
-        let lists = std::iter::once(placed.ir.meshes.as_slice())
-            .chain(replaced.as_deref().map(Vec::as_slice));
-        for meshes in lists {
+        // A trunk a generator made has its outline in its mesh already.
+        let generated = crate::replacement::generated_trunks(area_data, &placed.ir);
+        let lists = std::iter::once((placed.ir.meshes.as_slice(), None))
+            .chain(replaced.as_deref().map(|meshes| (meshes.as_slice(), generated.as_deref())));
+        for (meshes, trunks) in lists {
             for (mesh, part) in meshes.iter().enumerate() {
                 let node = placed.ir.nodes.get(part.node).map_or("", |n| n.name.as_str());
                 if !bark.takes(part.texture.as_deref(), node) {
+                    continue;
+                }
+                if trunks.is_some_and(|trunks| trunks.get(mesh).is_some_and(Option::is_some)) {
                     continue;
                 }
                 out.push(Tree {
@@ -336,6 +344,7 @@ impl BarkShapes {
         };
         let key = area_key(bark, &shape, &picture, rooms, models);
         let again = format!("Bake them with `kjk bake-bark {area} --profile PROFILE.toml`.");
+        let mut missed = 0;
         let (bake, note) = match file {
             None => (
                 None,
@@ -399,10 +408,11 @@ impl BarkShapes {
                                 ),
                             )
                         } else if missing > 0 {
+                            missed = missing;
                             (
-                                None,
+                                Some(bake),
                                 format!(
-                                    "bark: the bark shape bake {} is stale ({summary}): {missing} trees the area draws are not in it, as a room replacement changed. The trees of {area} are drawn unshaped. {again}",
+                                    "bark: bark shape bake {}: {summary}. {missing} trees the area draws are not in it, as a room replacement changed them, so those trees are drawn unshaped and the others from the bake. {again}",
                                     file.display()
                                 ),
                             )
@@ -414,7 +424,7 @@ impl BarkShapes {
                 }
             }
         };
-        if bake.is_some() {
+        if bake.is_some() && missed == 0 {
             bevy::log::info!("{note} (read in {:.2} s)", started.elapsed().as_secs_f64());
         } else {
             bevy::log::warn!("{note}");

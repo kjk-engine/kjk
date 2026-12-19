@@ -6,7 +6,8 @@
 //!
 //! Layout: one glTF mesh per KOTOR `MeshIr`, one triangle-list primitive each,
 //! with `POSITION`, `NORMAL`, `TEXCOORD_0` (UV1), `TEXCOORD_1` (UV2, the
-//! lightmap UVs) and `u32` indices. Positions are in model space (rest pose,
+//! lightmap UVs), `u32` indices and, on a generated tree's trunk, each
+//! corner's height over the ground (`_KJK_RISE_M`). Positions are in model space (rest pose,
 //! raw KOTOR Z-up); a root node `KJK_ZUP_ROOT` rotates the scene upright for
 //! ordinary glTF viewers, and our own readers ignore node transforms.
 //! Materials are named `texture|lightmap`; mesh extras carry `kjk_index`.
@@ -26,6 +27,10 @@ pub struct GlbMesh {
     pub uv1: Vec<[f32; 2]>,
     pub uv2: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// Each corner's height in metres over the ground under it, which a
+    /// tree generator writes on its trunks (`_KJK_RISE_M`, `surface_bark`).
+    /// Empty when the file has none.
+    pub rise_m: Vec<f32>,
 }
 
 const GLB_MAGIC: u32 = u32::from_le_bytes(*b"glTF");
@@ -117,6 +122,12 @@ pub fn write_glb(meshes: &[GlbMesh], asset_extras: Value) -> Vec<u8> {
             "VEC2",
             None,
         );
+        let mut attributes =
+            json!({"POSITION": pos, "NORMAL": nor, "TEXCOORD_0": t0, "TEXCOORD_1": t1});
+        if mesh.rise_m.len() == n && n > 0 {
+            attributes["_KJK_RISE_M"] =
+                json!(accessor(&mut bin, mesh.rise_m.clone(), "SCALAR", None));
+        }
         let start = bin.len();
         for i in &mesh.indices {
             bin.extend_from_slice(&i.to_le_bytes());
@@ -135,7 +146,7 @@ pub fn write_glb(meshes: &[GlbMesh], asset_extras: Value) -> Vec<u8> {
             "name": mesh.name,
             "extras": mesh.extras,
             "primitives": [{
-                "attributes": {"POSITION": pos, "NORMAL": nor, "TEXCOORD_0": t0, "TEXCOORD_1": t1},
+                "attributes": attributes,
                 "indices": ind,
                 "material": material,
                 "mode": 4
@@ -324,6 +335,7 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
                 uv1: vec2(opt("TEXCOORD_0", 2)?),
                 uv2: vec2(opt("TEXCOORD_1", 2)?),
                 indices,
+                rise_m: opt("_KJK_RISE_M", 1)?.into_iter().map(|v| v as f32).collect(),
             });
         }
     }
@@ -414,6 +426,7 @@ pub fn export_room(
             uv1: mesh.uv1.clone(),
             uv2: mesh.uv2.clone(),
             indices: mesh.indices.clone(),
+            rise_m: Vec::new(),
         });
     }
     let mut walk = GlbMesh {

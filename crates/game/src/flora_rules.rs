@@ -17,9 +17,10 @@
 use bevy::math::{Vec2, Vec3};
 
 /// The measures every expression can read, in the order `Measures` holds
-/// them.
-pub const MEASURES: [&str; 9] = [
-    "water", "obstacle", "path", "up", "light", "walk", "gate", "track", "across",
+/// them. `trunk` is the metres to the nearest foot of a trunk that a
+/// generator made (`grass_blades::Fields::trunk`), 12 where there is none.
+pub const MEASURES: [&str; 10] = [
+    "water", "obstacle", "path", "up", "light", "walk", "gate", "track", "across", "trunk",
 ];
 
 #[derive(Clone, Debug, PartialEq)]

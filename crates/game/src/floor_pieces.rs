@@ -46,6 +46,20 @@
 //! branches = 0.8
 //! seed = 1
 //!
+//! # Roots that carry on from the trunks a generator made: one starts at
+//! # each tip the generator wrote for the trunk's roots and buttresses
+//! # (`replacement::RootTip`), runs on its way, and is as wide as the tip at
+//! # its start. starts_per_m2 is not read.
+//! [[roots]]
+//! name = "trunk-roots"
+//! from = "trunks"
+//! ends = "smooth(0.3, 0.35, 1 - across)"
+//! length_m = [1.0, 2.5]
+//! width_m = [0.2, 0.03]
+//! ridge_m = [0.04, 0.06]
+//! spread_deg = 10
+//! wander = 0.2
+//!
 //! [[meshes]]
 //! name = "stone_01"
 //! # Next to this file: Z up, metres, its lowest point at Z = 0.
@@ -140,6 +154,9 @@ struct FileToml {
 #[serde(deny_unknown_fields)]
 struct RootToml {
     name: String,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default = "never")]
     starts_per_m2: String,
     #[serde(default = "never")]
     ends: String,
@@ -222,6 +239,9 @@ fn default_foot() -> [f32; 2] {
 /// A root rule.
 pub struct RootRule {
     pub name: String,
+    /// The rule starts one root at each root tip of the trunks a generator
+    /// made (`from = "trunks"`), not by `starts_per_m2`.
+    from_trunks: bool,
     starts_per_m2: Expr,
     ends: Expr,
     length_m: [f32; 2],
@@ -294,7 +314,18 @@ impl PieceRules {
         };
         let roots = (parsed.roots.iter())
             .map(|r| {
+                let from_trunks = match r.from.as_deref() {
+                    None => false,
+                    Some("trunks") => true,
+                    Some(other) => {
+                        return Err(format!(
+                            "`{}`: from = \"{other}\" is not known; a root starts from \"trunks\" or by starts_per_m2",
+                            r.name
+                        ));
+                    }
+                };
                 Ok(RootRule {
+                    from_trunks,
                     starts_per_m2: parse(&r.name, &r.starts_per_m2)?,
                     ends: parse(&r.name, &r.ends)?,
                     length_m: r.length_m,
@@ -572,6 +603,10 @@ pub struct Placed {
     pub root: Vec<PlacedRoot>,
     #[serde(default)]
     pub piece: Vec<PlacedPiece>,
+    /// What the bake has to say about the rules it ran, for its report.
+    /// Not written to the file.
+    #[serde(skip)]
+    pub notes: Vec<String>,
 }
 
 /// A mesh's files, under the mod folder's `ground` folder.
@@ -907,10 +942,21 @@ fn closest_on(t: [Vec3; 3], p: Vec3) -> Vec3 {
     a + ab * (vb * denom) + ac * (vc * denom)
 }
 
+/// The tip of a root of a trunk that a generator made, seen from above in
+/// game space: where it meets the ground, the level way it runs on, and
+/// its width there (`replacement::RootTip`).
+#[derive(Clone, Copy, Debug)]
+pub struct TrunkTip {
+    pub at: Vec2,
+    pub dir: Vec2,
+    pub width_m: f32,
+}
+
 /// Places the roots and pieces of `rules` on `field`'s floor, with `rock`
-/// the rooms' steep faces. The field must not hold pieces yet: their
-/// heights are read from it.
-pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Placed, String> {
+/// the rooms' steep faces and `tips` the root tips of the trunks a
+/// generator made. The field must not hold pieces yet: their heights are
+/// read from it.
+pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock, tips: &[TrunkTip]) -> Result<Placed, String> {
     let grid = &field.grid;
     let covered = |p: Vec2| measure(grid, p).is_some();
     let floor_z = |p: Vec2| measure(grid, p).map(|m| m.2 + field.height(p));
@@ -934,6 +980,40 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock) -> Result<Plac
     // Roots.
     let mut starts: Vec<Vec2> = Vec::new();
     for (k, rule) in rules.roots.iter().enumerate() {
+        if rule.from_trunks {
+            let (mut off, mut short) = (0, 0);
+            for (i, tip) in tips.iter().enumerate() {
+                let p = tip.at;
+                if !covered(p) || up_at(grid, p) < LEVEL_ENOUGH || starts.iter().any(|s| s.distance(p) < 0.1) {
+                    off += 1;
+                    continue;
+                }
+                starts.push(p);
+                let mut rng = Random::new(i as u64, 0x7275_6e6b, (u64::from(rule.seed) << 8) | k as u64);
+                let dir = if tip.dir == Vec2::ZERO {
+                    Vec2::from_angle(rng.unit() * std::f32::consts::TAU)
+                } else {
+                    Vec2::from_angle((rng.unit() * 2.0 - 1.0) * rule.spread).rotate(tip.dir.normalize())
+                };
+                let length = rng.range(rule.length_m);
+                let seed = rng.next() as u32;
+                let ridge = rng.range(rule.ridge_m);
+                let width = [tip.width_m.max(rule.width_m[1]), rule.width_m[1]];
+                let line = grow(rules, rule, field, p, dir, length, width, ridge, seed);
+                if line.points.len() >= 6 {
+                    placed.root.push(line);
+                } else {
+                    short += 1;
+                }
+            }
+            placed.notes.push(format!(
+                "{}: {} root tips of generated trunks, {off} off the level shaped floor, {short} too short to keep, {} roots",
+                rule.name,
+                tips.len(),
+                tips.len() - off - short
+            ));
+            continue;
+        }
         for y in 0..grid.height {
             for x in 0..grid.width {
                 let c = centre(x, y);
