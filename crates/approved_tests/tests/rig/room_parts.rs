@@ -384,7 +384,13 @@ fn the_bark_reads_a_generated_trunk_by_its_own_coordinates() {
     let trunk = kjk_game::replacement::Trunk { girth_m: 4.4, v_per_m: 1.0, rise_m: vec![0.2, 0.0, 4.0] };
     let (drawn, tangents) =
         kjk_game::surface_bark::shaped_trunk(bark, &part, glam::Mat4::IDENTITY, &trunk).expect("it has coordinates");
-    assert_eq!(drawn.uv1[1], [2.0, 18.0], "4.4 m around makes 4 whole repeats of a 1 m bark");
+    let repeat = kjk_game::surface_bark::BARK_REPEAT_SCALE;
+    assert_eq!(repeat, 1.25);
+    assert_eq!(
+        drawn.uv1[1],
+        [0.5 * 4.0 * repeat, 18.0],
+        "4.4 m around makes 4 whole repeats of a 1 m bark, which the shader draws 1.25 m wide"
+    );
     assert_eq!(drawn.uv1[2], [0.0, 14.0], "V counts metres, one repeat to a metre");
     assert_eq!(drawn.positions, part.positions, "its outline is its own");
     let w = tangents.iter().map(|t| t[3]).collect::<Vec<_>>();

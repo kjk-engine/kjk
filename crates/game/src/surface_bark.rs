@@ -106,6 +106,10 @@ pub const BARK_SURFACES: Handle<Image> = uuid_handle!("9e3d7f2b-4a5c-4b6e-8f71-2
 /// The bark's normal, roughness and occlusion.
 pub const BARK_SURFACES_PBR: Handle<Image> = uuid_handle!("af4e803c-5b6d-4c7f-9082-3d9e4fa0b126");
 
+/// How many times larger than `tile_m` the shader draws one repeat of the
+/// bark (`bark_repeat_scale` in `odyssey_rock_wall.wesl`, which must match).
+pub const BARK_REPEAT_SCALE: f32 = 1.25;
+
 /// The height over a tree's foot that a corner's tangent W counts up to,
 /// in metres. Higher corners count as this high.
 pub const BARK_RISE_M: f32 = 8.0;
@@ -583,9 +587,9 @@ pub fn shaped(
 }
 
 /// A trunk a generator made (`replacement::Trunk`), as the bark draws it.
-/// Its U runs once around every ring, so it is scaled by the whole number
-/// of the bark's repeats nearest to its girth over `tile_m`, which hides
-/// the line where U wraps. Its V counts `v_per_m` units to a metre, so it
+/// Its U runs once around every ring, so it is scaled to the whole number
+/// of the bark's repeats nearest to its girth over one repeat's width
+/// (`tile_m` times `BARK_REPEAT_SCALE`), which hides the line where U wraps. Its V counts `v_per_m` units to a metre, so it
 /// is scaled to the bark's repeats up. Its outline and its normals are its
 /// own, so the bake and `round` leave it alone. Each corner's height over
 /// the foot is its height over the ground under it, as the generator gave
@@ -600,7 +604,10 @@ pub fn shaped_trunk(
         return None;
     }
     let up = game_up(to_game);
-    let around = (trunk.girth_m / bark.rock.tile_m).round().max(1.0);
+    // The shader draws one repeat over `BARK_REPEAT_SCALE` units, so U is
+    // scaled by a whole number of repeats times that.
+    let repeat = bark.rock.tile_m * BARK_REPEAT_SCALE;
+    let around = (trunk.girth_m / repeat).round().max(1.0) * BARK_REPEAT_SCALE;
     let up_scale = 1.0 / (trunk.v_per_m * bark.rock.tile_m);
     let mut mesh = part.clone();
     for t in &mut mesh.uv1 {
