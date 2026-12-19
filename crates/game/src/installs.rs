@@ -976,14 +976,72 @@ fn log_texture_packs(game: Game, base: &Resolver) {
     }
 }
 
-/// Logs where the story's shared files come from and whether they read:
-/// the journal (`global.jrl`), the global catalogue (`globalcat.2da`) and
-/// the talk table (`dialog.tlk`). A mod's copy of one of them decides what
-/// the journal shows and which globals the scripts may set, so a report
+/// Formats the leading bytes of a file for parse-failure logs (at most 16
+/// bytes, ASCII-escaped so control characters and non-ASCII bytes stay readable).
+fn bytes_head(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return "<empty>".into();
+    }
+    let prefix = &bytes[..bytes.len().min(16)];
+    let mut out = String::with_capacity(prefix.len() + 4);
+    out.push('"');
+    for &b in prefix {
+        for ch in std::ascii::escape_default(b) {
+            out.push(ch as char);
+        }
+    }
+    out.push('"');
+    if bytes.len() > prefix.len() {
+        out.push_str("...");
+    }
+    out
+}
+
+/// Validates a story file's bytes read from `source`: a `2DA` must parse with
+/// `TwoDa::parse`, and a `JRL` must parse with `Gff::parse`. Returns the parsed
+/// `TwoDa` when `restype` is `TWO_DA`, `Ok(None)` for other valid types, or a
+/// human-readable diagnostic describing the read or parse failure.
+pub fn check_story_file(
+    file: &str,
+    restype: fmt_odyssey::ResType,
+    source: &str,
+    read: std::io::Result<Vec<u8>>,
+) -> Result<Option<fmt_odyssey::twoda::TwoDa>, String> {
+    use fmt_odyssey::ResType;
+    let bytes = read.map_err(|error| format!("{file} from {source} could not be read: {error}"))?;
+    match restype {
+        ResType::TWO_DA => fmt_odyssey::twoda::TwoDa::parse(&bytes)
+            .map(Some)
+            .map_err(|error| {
+                format!(
+                    "{file} from {source} ({} bytes, starts with {}) did not parse: {error}",
+                    bytes.len(),
+                    bytes_head(&bytes)
+                )
+            }),
+        ResType::JRL => fmt_odyssey::gff::Gff::parse(&bytes)
+            .map(|_| None)
+            .map_err(|error| {
+                format!(
+                    "{file} from {source} ({} bytes, starts with {}) did not parse: {error}",
+                    bytes.len(),
+                    bytes_head(&bytes)
+                )
+            }),
+        _ => Ok(None),
+    }
+}
+
+/// Logs where the story's shared files come from and whether they read and
+/// parse: the journal (`global.jrl`), the global catalogue (`globalcat.2da`),
+/// `appearance.2da`, `heads.2da`, `baseitems.2da` and the talk table
+/// (`dialog.tlk`). A mod's copy of one of them decides what the journal shows,
+/// which globals the scripts may set and how creatures are drawn, so a report
 /// names the copy that won (the game's own, the override folder's or a
-/// Workshop item's) and the copies it hides.
+/// Workshop item's), the copies it hides, and any read or parse error.
 fn log_story_files(game: Game, base: &Resolver) {
     use fmt_odyssey::ResType;
+    let mut parsed_appearance: Option<(&str, fmt_odyssey::twoda::TwoDa)> = None;
     for (file, name, restype) in [
         ("global.jrl", "global", ResType::JRL),
         ("globalcat.2da", "globalcat", ResType::TWO_DA),
@@ -1006,8 +1064,19 @@ fn log_story_files(game: Game, base: &Resolver) {
             game = game.key(),
             "{file} is read from {source}; it hides {hidden:?}"
         );
+        match check_story_file(file, restype, source, found.location.read()) {
+            Ok(Some(table)) if name == "appearance" => {
+                parsed_appearance = Some((source.as_str(), table));
+            }
+            Ok(_) => {}
+            Err(problem) => {
+                bevy::log::warn!(target: "installs", game = game.key(), "{problem}");
+            }
+        }
     }
-    warn_wrong_game_appearance(game, base);
+    if let Some((source, table)) = parsed_appearance.as_ref() {
+        warn_wrong_game_appearance(game, base, source, table);
+    }
     match base.talk.path() {
         Some(path) if path.is_file() => {
             bevy::log::info!(
@@ -1063,22 +1132,18 @@ pub(crate) fn appearance_2da_mismatch(
     None
 }
 
-fn warn_wrong_game_appearance(game: Game, base: &Resolver) {
+fn warn_wrong_game_appearance(
+    game: Game,
+    base: &Resolver,
+    source: &str,
+    table: &fmt_odyssey::twoda::TwoDa,
+) {
     use fmt_odyssey::ResType;
     if game != Game::Kotor1 {
         return;
     }
-    let Some(found) = base.find("appearance", ResType::TWO_DA) else {
-        return;
-    };
-    let Ok(bytes) = found.location.read() else {
-        return;
-    };
-    let Ok(table) = fmt_odyssey::twoda::TwoDa::parse(&bytes) else {
-        return;
-    };
     let has_p_kreiabb = base.find("p_kreiabb", ResType::MDL).is_some();
-    if let Some(msg) = appearance_2da_mismatch(game, &found.layer.name, &table, has_p_kreiabb) {
+    if let Some(msg) = appearance_2da_mismatch(game, source, table, has_p_kreiabb) {
         bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
     }
 }
