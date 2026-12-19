@@ -4053,9 +4053,18 @@ fn place_flora(
 /// `position`, seen from above in game space: their corners within
 /// `grass_blades::TRUNK_FOOT_M` of the ground under them, or of the trunk's
 /// lowest corner when the generator gave no heights. The flora reads its
-/// distance to them (`grass_blades::Fields::trunk`).
-fn trunk_feet(area_data: &crate::area_data::AreaData, ir: &ModelIr, position: [f32; 3]) -> Vec<Vec2> {
+/// distance to them (`grass_blades::Fields::trunk`). None when the area is
+/// not drawn under a bake (`baked`), as a room's parts apply only there.
+fn trunk_feet(
+    area_data: &crate::area_data::AreaData,
+    ir: &ModelIr,
+    position: [f32; 3],
+    baked: bool,
+) -> Vec<Vec2> {
     let foot = crate::grass_blades::TRUNK_FOOT_M;
+    if !baked {
+        return Vec::new();
+    }
     let Some(trunks) = crate::replacement::generated_trunks(area_data, ir) else {
         return Vec::new();
     };
@@ -4250,6 +4259,9 @@ pub struct FloraJob {
     textures: BTreeMap<String, TextureIr>,
     /// The names of the textures looked for, found or not.
     looked_for: std::collections::BTreeSet<String>,
+    /// Whether the area is drawn under a bake (`LoadedScene::baked`), where
+    /// a room's parts apply.
+    baked: bool,
 }
 
 impl FloraJob {
@@ -4284,6 +4296,7 @@ impl FloraJob {
             area_data,
             textures,
             looked_for,
+            baked: scene.baked,
         })
     }
 
@@ -4306,7 +4319,7 @@ impl FloraJob {
                 } else {
                     Vec::new()
                 };
-                let feet = trunk_feet(area_data, &ir, room.position);
+                let feet = trunk_feet(area_data, &ir, room.position, self.baked);
                 Some((grass, walk, feet))
             });
             bevy::log::info!(
@@ -4501,7 +4514,7 @@ pub fn module_scene_with(
         let index = match built {
             Some((ir, grass_tufts, fx_item, walk)) => {
                 area_walk.extend(walk);
-                area_feet.extend(trunk_feet(&area_data, &ir, room.position));
+                area_feet.extend(trunk_feet(&area_data, &ir, room.position, area_baked));
                 if let (Some((tufts, lightmap, ground, ground_lightmap, blades)), Some(drawn)) =
                     (grass_tufts, grass.as_mut())
                 {
