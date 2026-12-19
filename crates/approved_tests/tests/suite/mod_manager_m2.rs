@@ -1634,12 +1634,21 @@ fn the_player_name_in_an_ai_coding_tool_takes_no_player_only_action() {
     }
     assert_eq!(plan_status(&kjk, &id), Status::Waiting);
     assert_eq!(Access::read(paths).expect("reads").mode, Mode::Ask);
-    // Every other command with the actor You works as before, also on a
-    // locked profile, and so does Pause AI.
-    kjk.run(vec![ModCommand::Lock { on: true }]);
+    // Every other command with the actor You works as before, and so does
+    // Pause AI.
     let reply = by(&kjk, you, "You", vec![enable("alpha"), disable("alpha")]).expect("applies");
     assert!(reply.changed && reply.pending.is_none());
     access::change(paths, Change::Pause, you).expect("pauses AI changes");
+    // A locked profile refuses both a change and an unlock.
+    kjk.run(vec![ModCommand::Lock { on: true }]);
+    for commands in [vec![enable("alpha")], vec![ModCommand::Lock { on: false }]] {
+        let error = by(&kjk, you, "You", commands).expect_err("refused");
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (ErrorCode::PersonOnly, access::IN_AI_TOOL)
+        );
+    }
+    kjk.run(vec![ModCommand::Lock { on: false }]);
     // `kjk mod serve` refuses a launcher session and the player's actions
     // in the same way.
     let mut service = Service::new(paths.clone());

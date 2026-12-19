@@ -442,13 +442,18 @@ impl Service {
             session: session.clone(),
             pending: None,
         };
-        if !request.caller.is_person() {
+        // Only the player outside an AI coding tool may change or unlock a
+        // locked profile.
+        if request.caller != Caller::Person {
             for (slug, change) in &profiles {
                 let locked = change
                     .before
                     .as_deref()
                     .and_then(|text| Profile::from_toml(text).ok())
                     .is_some_and(|profile| profile.manager.locked);
+                if locked && request.caller == Caller::PersonInAiTool {
+                    return Err(crate::access::in_ai_tool_refusal());
+                }
                 if locked {
                     return Err(Error::new(
                         ErrorCode::ProfileLocked,

@@ -12,7 +12,8 @@
 //! an AI's unless its actor is "You", "kjk Studio" or "Steam Workshop". AI
 //! coding tools set an environment variable in the commands that they run
 //! ([`AI_TOOL_VARS`]). When kjk sees one, it refuses the actor "You" for the
-//! actions that only the player may take. These limits prevent accidents.
+//! actions that only the player may take, and for any change to a locked
+//! profile, unlocking included. These limits prevent accidents.
 //! They are not a sandbox, because an AI that may run any shell command can
 //! change files without kjk.
 
