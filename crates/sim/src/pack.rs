@@ -65,7 +65,11 @@ const MAGIC: &[u8; 4] = b"KJKT";
 /// companion templates keep the head arc they were saved with. Every
 /// companion's appearance row sets headtrack to 1 in both games, so their arcs
 /// are the same either way; the import step writes the store's packs again..
-pub const VERSION: u32 = 28 + crate::pending::PACK;
+/// 29: a creature template carries the `portraits.2da` row its UTC names
+/// (`ObjectData::portrait`). Old saves: old packs read no portrait. A kept
+/// companion's template in an old save shows the portrait of the template's
+/// file, as before. The import step writes the store's packs again.
+pub const VERSION: u32 = 29 + crate::pending::PACK;
 
 /// The oldest version read in a save's companions' templates: v0.1.0's
 /// (`crate::since::pack`, `bumps/README.md`).
