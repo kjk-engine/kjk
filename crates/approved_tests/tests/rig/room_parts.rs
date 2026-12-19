@@ -37,11 +37,11 @@ impl Folder {
         std::fs::write(path, bytes).unwrap();
     }
 
+    // LevelData has private fields, so it cannot be built with `..Default::default()`.
+    #[allow(clippy::field_reassign_with_default)]
     fn area_data(&self) -> AreaData {
-        let level_data = LevelData {
-            mods: vec![ModSource::Dir(self.0.clone())],
-            ..Default::default()
-        };
+        let mut level_data = LevelData::default();
+        level_data.mods = vec![ModSource::Dir(self.0.clone())];
         AreaData::load(&level_data, "area")
     }
 }
