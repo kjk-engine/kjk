@@ -778,6 +778,12 @@ fn needed(args: &Map<String, Value>, name: &str) -> Result<String> {
 }
 
 const MOD: Arg = need("name", "The mod's name in the profile, as list shows it.");
+const MODS: Arg = list(
+    "mods",
+    "The mods' names in the profile, as list shows them.",
+    true,
+);
+const GROUP: Arg = need("group", "The group's name, as list shows it.");
 
 const fn change(
     name: &'static str,
@@ -824,7 +830,7 @@ const fn read(
 }
 
 /// Every tool. Each change applies as one revision, and `undo` takes it back.
-static TOOLS: [Tool; 33] = [
+static TOOLS: [Tool; 38] = [
     read(
         "status",
         "Shows the games, their active profiles, their health and the newest revision.",
@@ -1108,6 +1114,58 @@ static TOOLS: [Tool; 33] = [
             Ok(ModCommand::Foundation {
                 part: text::part(&needed(args, "part")?)?,
                 on: text::on_off(&needed(args, "state")?)?,
+            })
+        },
+    ),
+    change(
+        "group_new",
+        "Makes an empty group of mods. Groups sort the launcher's list and never change what the game loads.",
+        &[GROUP],
+        |args| {
+            Ok(ModCommand::GroupNew {
+                name: needed(args, "group")?,
+            })
+        },
+    ),
+    change(
+        "group_rename",
+        "Gives a group a new name.",
+        &[GROUP, need("to", "The new name.")],
+        |args| {
+            Ok(ModCommand::GroupRename {
+                name: needed(args, "group")?,
+                to: needed(args, "to")?,
+            })
+        },
+    ),
+    change(
+        "group_remove",
+        "Removes a group. Its mods stay in the profile, in no group.",
+        &[GROUP],
+        |args| {
+            Ok(ModCommand::GroupRemove {
+                name: needed(args, "group")?,
+            })
+        },
+    ),
+    change(
+        "group_add",
+        "Puts mods into a group. A mod that was in another group leaves that group.",
+        &[GROUP, MODS],
+        |args| {
+            Ok(ModCommand::GroupAdd {
+                name: needed(args, "group")?,
+                mods: strings(args, "mods"),
+            })
+        },
+    ),
+    change(
+        "ungroup",
+        "Takes mods out of their groups.",
+        &[MODS],
+        |args| {
+            Ok(ModCommand::Ungroup {
+                mods: strings(args, "mods"),
             })
         },
     ),

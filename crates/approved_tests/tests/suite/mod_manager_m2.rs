@@ -963,7 +963,7 @@ fn mcp_speaks_the_current_version_without_a_handshake() {
     let names: std::collections::BTreeSet<&str> = (tools.iter())
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!((tools.len(), names.len()), (33, 33));
+    assert_eq!((tools.len(), names.len()), (38, 38));
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(
@@ -1975,7 +1975,7 @@ fn mcp_refuses_bad_ids_arguments_and_versions() {
     } }),
     );
     let tools = nameless.send(older).expect("an answer")["result"]["tools"].clone();
-    assert_eq!(tools.as_array().map(Vec::len), Some(33));
+    assert_eq!(tools.as_array().map(Vec::len), Some(38));
     let clients = live_json(&kjk)["clients"].clone();
     assert!(
         (clients.as_array().expect("clients").iter()).any(|client| client["name"] == "AI"),
@@ -2575,4 +2575,125 @@ fn serve_reads_and_changes_the_mods_folders() {
     served.wait_for("state", "the new folders", |state| {
         state["folders"]["library"] == json!(to) && state["folders"]["keep_downloads"] == true
     });
+}
+
+// The tests below check the service additions for the mod list
+// (19 December 2026).
+
+/// Applies the text command `line` as the player.
+fn line_by_player(kjk: &Kjk, line: &str) -> mod_manager::Result<Reply> {
+    kjk.send(vec![text::parse(line)?], true, None)
+}
+
+/// The list of the active KOTOR II profile.
+fn listing(kjk: &Kjk) -> query::Listing {
+    query::list(&kjk.service, &kjk.request(Vec::new()).target).expect("lists")
+}
+
+/// The groups of the active KOTOR II profile, such as `Fixes[alpha beta]`.
+fn shown_groups(kjk: &Kjk) -> String {
+    (listing(kjk).groups.iter())
+        .map(|group| format!("{}[{}]", group.name, group.mods.join(" ")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn the_player_makes_renames_fills_and_removes_groups() {
+    let kjk = with_alpha("m2-groups");
+    kjk.add("beta");
+    let digest = kjk.profile().digest();
+    // Each text command and the groups after it. A group lists its mods in
+    // load order, and a group's name may be written in any case.
+    for (line, groups) in [
+        ("group new Fixes", "Fixes[]"),
+        (
+            "group new \"Looks and sounds\"",
+            "Fixes[] Looks and sounds[]",
+        ),
+        (
+            "group add fixes beta alpha",
+            "Fixes[alpha beta] Looks and sounds[]",
+        ),
+        (
+            "group add \"Looks and sounds\" beta",
+            "Fixes[alpha] Looks and sounds[beta]",
+        ),
+        (
+            "group rename Fixes Patches",
+            "Patches[alpha] Looks and sounds[beta]",
+        ),
+        ("ungroup alpha", "Patches[] Looks and sounds[beta]"),
+        ("group remove \"looks and sounds\"", "Patches[]"),
+        ("group add Patches alpha", "Patches[alpha]"),
+    ] {
+        let reply = line_by_player(&kjk, line).expect(line);
+        assert!(reply.changed, "{line}");
+        assert_eq!(shown_groups(&kjk), groups, "{line}");
+    }
+    // Groups live in the [manager] table, so the profile's digest stays.
+    assert_eq!(kjk.profile().digest(), digest);
+    let again = line_by_player(&kjk, "group add Patches alpha").expect("the same add");
+    assert!(!again.changed);
+    for line in [
+        "group new patches",
+        "group new \"  \"",
+        "group rename Nope Other",
+        "group rename Patches",
+        "group add Patches gamma",
+        "group add Patches override",
+        "group add Patches",
+        "group remove Nope",
+        "ungroup",
+    ] {
+        assert!(line_by_player(&kjk, line).is_err(), "{line}");
+    }
+    assert_eq!(shown_groups(&kjk), "Patches[alpha]");
+    // A removed mod leaves its group, and undo puts it back.
+    kjk.run(vec![ModCommand::Remove {
+        name: "alpha".into(),
+    }]);
+    assert_eq!(shown_groups(&kjk), "Patches[]");
+    kjk.run(vec![ModCommand::Undo]);
+    assert_eq!(shown_groups(&kjk), "Patches[alpha]");
+
+    // The JSON commands of kjk mod serve, and the groups in its list.
+    let replies = serve_with(
+        &kjk.service,
+        &[
+            json!({ "op": "apply", "id": 1, "game": "tsl", "commands": [
+                { "cmd": "group_add", "name": "Patches", "mods": ["beta"] },
+            ] }),
+            json!({ "op": "list", "id": 2, "game": "tsl" }),
+        ],
+    );
+    assert_eq!(oks(&replies), [true, true]);
+    assert_eq!(
+        replies[1]["result"]["groups"],
+        json!([{ "name": "Patches", "mods": ["alpha", "beta"] }])
+    );
+    // The MCP tools.
+    let mut mcp = Mcp::new(&kjk, None);
+    for (tool, arguments) in [
+        ("group_new", json!({ "group": "Gameplay" })),
+        (
+            "group_add",
+            json!({ "group": "gameplay", "mods": ["alpha"] }),
+        ),
+        (
+            "group_rename",
+            json!({ "group": "Gameplay", "to": "Rules" }),
+        ),
+        ("ungroup", json!({ "mods": ["beta"] })),
+        ("group_remove", json!({ "group": "Patches" })),
+    ] {
+        let mut arguments = arguments;
+        arguments["game"] = json!("tsl");
+        let result = mcp.call(tool, arguments);
+        assert_eq!(
+            result["structuredContent"]["changed"], true,
+            "{tool}: {result}"
+        );
+    }
+    assert_eq!(shown_groups(&kjk), "Rules[alpha]");
 }

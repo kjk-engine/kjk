@@ -70,6 +70,8 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `pin <mod>`, `unpin <mod>` | Pins a mod's place, or lets it move again. |
 | `prefer <mod> <file>` | Makes this mod's copy of one file win. |
 | `keep <mod> after\|before <mod>` | Adds an order rule for two mods. |
+| `group new <name>`, `group rename <name> <new name>`, `group remove <name>` | Makes, renames or removes a group of mods. A removed group's mods stay in the profile. |
+| `group add <name> <mod>...`, `ungroup <mod>...` | Puts mods into a group, or takes them out of their groups. A mod is in at most one group. Groups only sort the launcher's list, and they never change what the game loads. |
 | `foundation ja\|override\|workshop on\|off` | Turns a part of the game on or off for the profile. |
 | `library [--unused]` | Lists the library. |
 | `plan <command>...` | Shows what the commands would change, the health after them and the issues that they add or solve. It writes nothing. |
@@ -81,6 +83,8 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `kjk profile list\|new\|copy\|use\|rename\|delete` | Works with profiles (MCP: `profiles`, `profile_new` and the others). |
 
 Over MCP, `batch` and `plan` take `lines`, one text command per line, such as `"move k1cp after k1r"`. A path in a text command that has spaces goes in double quotes.
+
+Over MCP, the group commands are the tools `group_new`, `group_rename`, `group_remove`, `group_add` and `ungroup`. They take the argument `group` for the group's name, `to` for a new name and `mods` for a list of mods.
 
 ## Files that you may name
 

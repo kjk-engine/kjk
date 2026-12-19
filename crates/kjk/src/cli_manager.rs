@@ -166,6 +166,26 @@ pub enum ManageCommand {
         #[command(flatten)]
         flags: Flags,
     },
+    /// Make, rename, remove or fill a group of mods: `group new <name>`,
+    /// `group rename <name> <new name>`, `group remove <name>` or `group add
+    /// <name> <mod>...`. Groups sort the launcher's list and never change
+    /// what the game loads.
+    Group {
+        #[arg(value_parser = ["new", "rename", "remove", "add"])]
+        verb: String,
+        /// The group, then the new name for rename, or the mods for add.
+        #[arg(required = true)]
+        words: Vec<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Take mods out of their groups.
+    Ungroup {
+        #[arg(required = true)]
+        mods: Vec<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
     /// Switch a part of the game on or off: ja, override or workshop.
     Foundation {
         #[arg(value_parser = ["ja", "override", "workshop"])]
@@ -685,6 +705,11 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                     if let Some(code) = row.paused {
                         line.push_str(&format!(", paused by {code}"));
                     }
+                    if let Some(group) =
+                        (listing.groups.iter()).find(|group| group.mods.contains(&row.name))
+                    {
+                        line.push_str(&format!(", in the group {}", group.name));
+                    }
                     lines.push(line);
                 }
                 lines.join("\n")
@@ -765,6 +790,14 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             other,
             flags,
         } => built(&flags, text::keep(name, &place, other)),
+        C::Group { verb, words, flags } => {
+            let line: Vec<String> = ["group".to_string(), verb]
+                .into_iter()
+                .chain(words)
+                .collect();
+            built(&flags, text::parse_words(&line))
+        }
+        C::Ungroup { mods, flags } => one(&flags, ModCommand::Ungroup { mods }),
         C::Foundation { part, state, flags } => {
             let command = text::part(&part).and_then(|part| {
                 let on = text::on_off(&state)?;

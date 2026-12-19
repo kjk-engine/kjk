@@ -102,6 +102,18 @@ pub struct Listing {
     pub mods: Vec<ModRow>,
     pub health: Health,
     pub issues: Vec<Issue>,
+    /// The profile's groups of mods, in the order that the player made
+    /// them. Each group lists its mods in load order. A mod is in at most
+    /// one group.
+    pub groups: Vec<Group>,
+}
+
+/// A group of mods in `list` (`[[manager.groups]]` in the profile).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Group {
+    pub name: String,
+    /// The layer names of the group's mods.
+    pub mods: Vec<String>,
 }
 
 /// The fields of a mod row that come from the mod. The path names the mod's
@@ -132,6 +144,12 @@ pub fn list(service: &Service, target: &Target) -> Result<Listing> {
         game: profile.game.key(),
         locked: profile.manager.locked,
         rev: State::read(paths)?.rev,
+        groups: (profile.manager.groups.iter())
+            .map(|group| Group {
+                name: group.name.clone(),
+                mods: group.mods.clone(),
+            })
+            .collect(),
         health,
         issues: found,
         profile: slug,

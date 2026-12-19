@@ -128,6 +128,17 @@ impl Line {
         Ok(std::array::from_fn(|n| given[n].clone()))
     }
 
+    /// The words after the first `skip` words, at least one of them. `what`
+    /// says what each word is.
+    fn rest(&self, skip: usize, what: &str) -> Result<Vec<String>> {
+        let given = self.args.get(skip..).unwrap_or(&[]);
+        if given.is_empty() {
+            let command = self.args[..skip.min(self.args.len())].join(" ");
+            return Err(Error::bad(format!("{command} needs {what}")));
+        }
+        Ok(given.to_vec())
+    }
+
     /// Refuses each flag that the command does not take.
     fn only(&self, allowed: &[&str]) -> Result<()> {
         match self
@@ -216,6 +227,7 @@ pub fn at(word: Option<&str>) -> Result<At> {
 const MOD: &str = "a mod name";
 const PROFILE: &str = "a profile";
 const NAME: &str = "a name";
+const GROUP: &str = "a group";
 const BEFORE_OR_AFTER: [&str; 3] = [MOD, "before or after", "a second mod name"];
 
 /// The commands of a batch: one command per line. Empty lines, lines that
@@ -294,6 +306,35 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
                 on: on_off(&on)?,
             };
             (cmd, &[])
+        }
+        "group" => {
+            let cmd = match line.word(1) {
+                "new" => {
+                    let [name] = line.fixed(2, [GROUP])?;
+                    ModCommand::GroupNew { name }
+                }
+                "rename" => {
+                    let [name, to] = line.fixed(2, [GROUP, "a new name"])?;
+                    ModCommand::GroupRename { name, to }
+                }
+                "remove" => {
+                    let [name] = line.fixed(2, [GROUP])?;
+                    ModCommand::GroupRemove { name }
+                }
+                "add" => {
+                    let name = line.args.get(2).cloned().ok_or_else(|| {
+                        Error::bad("group add needs a group, then one or more mods")
+                    })?;
+                    let mods = line.rest(3, "one or more mods")?;
+                    ModCommand::GroupAdd { name, mods }
+                }
+                _ => return Err(Error::bad("group needs new, rename, remove or add")),
+            };
+            (cmd, &[])
+        }
+        "ungroup" => {
+            let mods = line.rest(1, "one or more mods")?;
+            (ModCommand::Ungroup { mods }, &[])
         }
         verb @ ("lock" | "unlock" | "undo" | "redo") => {
             let [] = line.fixed(1, [])?;

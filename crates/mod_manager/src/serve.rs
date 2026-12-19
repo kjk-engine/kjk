@@ -83,12 +83,16 @@ pub fn start_error_line(error: &Error) -> String {
 /// - `playing`: `status` says which game kjk plays, and with which profile.
 /// - `state`: the service sends `state` messages ([`live::LiveState`]).
 /// - `folders`: the `folders` request reads and changes the mods folders.
-pub const FEATURES: [&str; 5] = [
+/// - `groups`: `list` sends the profile's `groups`, and the commands
+///   `group_new`, `group_rename`, `group_remove`, `group_add` and `ungroup`
+///   change them.
+pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
     "playing",
     "state",
     "folders",
+    "groups",
 ];
 
 /// How often the watcher reads the revision, in addition to the file

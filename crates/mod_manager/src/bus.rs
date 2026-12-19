@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use vfs::Game;
-use vfs::profile::{IgnoredIssue, LayerKind, OrderRule, Profile, ProfileLayer};
+use vfs::profile::{IgnoredIssue, LayerKind, ManagerGroup, OrderRule, Profile, ProfileLayer};
 
 use crate::access::{Access, Caller, Mode};
 use crate::import::{self, Limits, Progress};
@@ -123,6 +123,31 @@ pub enum ModCommand {
     Foundation {
         part: Part,
         on: bool,
+    },
+    /// Makes an empty group of mods for the launcher's list (plan section
+    /// 8.4). Groups live in the profile's `[manager]` table, so they never
+    /// change what the game loads.
+    GroupNew {
+        name: String,
+    },
+    /// Gives the group `name` the new name `to`.
+    GroupRename {
+        name: String,
+        to: String,
+    },
+    /// Removes the group `name`. Its mods stay in the profile, in no group.
+    GroupRemove {
+        name: String,
+    },
+    /// Puts the mods `mods` into the group `name`. A mod that was in another
+    /// group leaves that group.
+    GroupAdd {
+        name: String,
+        mods: Vec<String>,
+    },
+    /// Takes the mods `mods` out of their groups.
+    Ungroup {
+        mods: Vec<String>,
     },
     /// Turns the playthrough lock on or off. Only a person may turn it off.
     Lock {
@@ -954,6 +979,13 @@ pub fn describe(cmd: &ModCommand) -> String {
                 Part::Workshop => "the Steam Workshop items",
             }
         ),
+        ModCommand::GroupNew { name } => format!("Made the group {name}."),
+        ModCommand::GroupRename { name, to } => format!("Renamed the group {name} to {to}."),
+        ModCommand::GroupRemove { name } => format!("Removed the group {name}."),
+        ModCommand::GroupAdd { name, mods } => {
+            format!("Put {} into the group {name}.", mods.join(", "))
+        }
+        ModCommand::Ungroup { mods } => format!("Took {} out of their groups.", mods.join(", ")),
         ModCommand::Lock { on: true } => "Locked the profile for a playthrough.".to_string(),
         ModCommand::Lock { on: false } => "Unlocked the profile.".to_string(),
         ModCommand::ProfileNew { name, .. } => format!("Made the profile {name}."),
@@ -1313,6 +1345,7 @@ impl<'a> Work<'a> {
                 }
                 let removed = p.layers.remove(index).name;
                 p.manager.pins.retain(|pin| *pin != removed);
+                leave_groups(p, &removed);
                 Ok(())
             })?),
             ModCommand::Pin { name } => changed(self.edit(|p| {
@@ -1335,6 +1368,52 @@ impl<'a> Work<'a> {
             ModCommand::Keep { first, then } => changed(self.edit(|p| keep_order(p, first, then))?),
             ModCommand::Foundation { part, on } => changed(self.edit(|p| {
                 set_foundation(p, *part, *on);
+                Ok(())
+            })?),
+            ModCommand::GroupNew { name } => changed(self.edit(|p| {
+                let name = group_name(name)?;
+                if let Ok(index) = find_group(p, &name) {
+                    return Err(Error::bad(format!(
+                        "the profile already has the group {}",
+                        p.manager.groups[index].name
+                    )));
+                }
+                p.manager.groups.push(ManagerGroup {
+                    name,
+                    mods: Vec::new(),
+                });
+                Ok(())
+            })?),
+            ModCommand::GroupRename { name, to } => changed(self.edit(|p| {
+                let index = find_group(p, name)?;
+                let to = group_name(to)?;
+                if find_group(p, &to).is_ok_and(|other| other != index) {
+                    return Err(Error::bad(format!(
+                        "the profile already has the group {to}"
+                    )));
+                }
+                p.manager.groups[index].name = to;
+                Ok(())
+            })?),
+            ModCommand::GroupRemove { name } => changed(self.edit(|p| {
+                let index = find_group(p, name)?;
+                p.manager.groups.remove(index);
+                Ok(())
+            })?),
+            ModCommand::GroupAdd { name, mods } => changed(self.edit(|p| {
+                let index = find_group(p, name)?;
+                let names = group_members(p, mods)?;
+                for name in &names {
+                    leave_groups(p, name);
+                }
+                p.manager.groups[index].mods.extend(names);
+                sort_group(p, index);
+                Ok(())
+            })?),
+            ModCommand::Ungroup { mods } => changed(self.edit(|p| {
+                for name in group_members(p, mods)? {
+                    leave_groups(p, &name);
+                }
                 Ok(())
             })?),
             ModCommand::Lock { on } => changed(self.edit(|p| {
@@ -1775,6 +1854,85 @@ fn keep_order(profile: &mut Profile, first: &str, then: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The most characters that a group's name keeps.
+pub const GROUP_NAME_MAX: usize = 64;
+
+/// A group's name without control characters and without spaces at its
+/// ends. A group needs a name of at most [`GROUP_NAME_MAX`] characters.
+fn group_name(name: &str) -> Result<String> {
+    let name = untrusted::clean(name).trim().to_string();
+    if name.is_empty() {
+        return Err(Error::bad("a group needs a name"));
+    }
+    if name.chars().count() > GROUP_NAME_MAX {
+        return Err(Error::bad(format!(
+            "a group's name has at most {GROUP_NAME_MAX} characters"
+        )));
+    }
+    Ok(name)
+}
+
+/// The index of the group `name`: its exact name, or else its name in any
+/// case.
+fn find_group(profile: &Profile, name: &str) -> Result<usize> {
+    let groups = &profile.manager.groups;
+    let name = name.trim();
+    groups
+        .iter()
+        .position(|group| group.name == name)
+        .or_else(|| {
+            (groups.iter()).position(|group| group.name.to_lowercase() == name.to_lowercase())
+        })
+        .ok_or_else(|| {
+            Error::bad(format!(
+                "the profile has no group {}",
+                crate::text::quote(name)
+            ))
+            .hint("kjk mod list --json lists the groups")
+        })
+}
+
+/// The layer names of the mods `names`, each once. A part of the game
+/// belongs to no group.
+fn group_members(profile: &Profile, names: &[String]) -> Result<Vec<String>> {
+    if names.is_empty() {
+        return Err(Error::bad("name at least one mod"));
+    }
+    let mut members: Vec<String> = Vec::new();
+    for name in names {
+        let layer = &profile.layers[find_layer(profile, name)?];
+        if layer.kind.is_foundation() {
+            return Err(Error::bad(format!(
+                "{} is part of the game, so it belongs to no group",
+                layer.name
+            )));
+        }
+        if !members.contains(&layer.name) {
+            members.push(layer.name.clone());
+        }
+    }
+    Ok(members)
+}
+
+/// Takes the mod `name` out of every group.
+fn leave_groups(profile: &mut Profile, name: &str) {
+    for group in &mut profile.manager.groups {
+        group.mods.retain(|member| member != name);
+    }
+}
+
+/// Puts the mods of the group `index` in load order.
+fn sort_group(profile: &mut Profile, index: usize) {
+    let place = |name: &String| {
+        (profile.layers.iter())
+            .position(|layer| layer.name == *name)
+            .unwrap_or(usize::MAX)
+    };
+    let mut mods = profile.manager.groups[index].mods.clone();
+    mods.sort_by_key(place);
+    profile.manager.groups[index].mods = mods;
 }
 
 /// The file that a `prefer` names: a path such as `override/spells.2da`,
