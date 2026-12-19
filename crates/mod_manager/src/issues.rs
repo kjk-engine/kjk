@@ -28,9 +28,17 @@ pub struct Fix {
     pub commands: Vec<String>,
 }
 
+/// How many file names an issue sends in JSON, at most. The issue's
+/// `file_count` says how many files it names in all.
+pub const FILES_SHOWN: usize = 100;
+
+/// How many files the fix "Use the files of" can name. A warning about more
+/// files has no such fix, so the player decides with the load order.
+pub const PREFER_LIMIT: usize = 16;
+
 /// One issue of a profile.
 ///
-/// In JSON, the title and the file go in `untrusted_metadata`, because a
+/// In JSON, the title and the files go in `untrusted_metadata`, because a
 /// title can quote a mod's error text and a file name comes from a mod's
 /// archive (plan section 9.5). The code, the mods and the fixes are kjk's
 /// own: mod names are slugs, and each fix is a command that kjk wrote.
@@ -44,8 +52,10 @@ pub struct Issue {
     pub mods: Vec<String>,
     /// The layer that kjk turns off for the run, for a problem.
     pub paused: Option<String>,
-    /// The file the issue is about, for a conflict.
-    pub file: Option<String>,
+    /// The files the issue is about, sorted. A warning that one mod
+    /// replaces files of another mod lists each of those files, and a record
+    /// conflict lists the files of the later mod that change the records.
+    pub files: Vec<String>,
     pub fixes: Vec<Fix>,
 }
 
@@ -58,6 +68,9 @@ impl Serialize for Issue {
         map.serialize_entry("mods", &self.mods)?;
         if let Some(paused) = &self.paused {
             map.serialize_entry("paused", paused)?;
+        }
+        if !self.files.is_empty() {
+            map.serialize_entry("file_count", &self.files.len())?;
         }
         // A fix command can name a file from a mod's archive, so its text is
         // cleaned too.
@@ -76,7 +89,10 @@ impl Serialize for Issue {
             crate::untrusted::KEY,
             &crate::untrusted::metadata([
                 ("title", self.title.clone().into()),
-                ("file", self.file.clone().into()),
+                // `file` is the first file, as replies before 19 December
+                // 2026 sent it.
+                ("file", self.files.first().cloned().into()),
+                ("files", shown(&self.files)),
             ]),
         )?;
         map.end()
@@ -110,7 +126,7 @@ impl Issue {
             title,
             mods,
             paused: None,
-            file: None,
+            files: Vec::new(),
             fixes: Vec::new(),
         }
     }
@@ -124,15 +140,31 @@ impl Issue {
         self
     }
 
-    /// The key that tells two issues apart: the code, the mods and the file.
+    /// The key that tells two issues apart: the code and the mods. A profile
+    /// has at most one issue with each code for the same mods, because the
+    /// files of one pair of mods share one warning.
     pub fn key(&self) -> String {
-        format!(
-            "{} {} {}",
-            self.code,
-            self.mods.join(","),
-            self.file.as_deref().unwrap_or("")
-        )
+        format!("{} {}", self.code, self.mods.join(","))
     }
+}
+
+/// The first [`FILES_SHOWN`] of `files` as JSON, or `null` when there are
+/// none.
+fn shown(files: &[String]) -> serde_json::Value {
+    if files.is_empty() {
+        return serde_json::Value::Null;
+    }
+    files
+        .iter()
+        .take(FILES_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into()
+}
+
+/// `n` and the word `what`, with an `s` when `n` is not 1, such as `3 files`.
+pub fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// How current the last check that used the game install is (`kjk mod
@@ -368,26 +400,31 @@ pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
         issues.push(solve_issue(&pause, &mod_entries, &named, profile));
     }
     if let Ok((_, _, conflicts)) = record::scan_static_conflicts(profile.game, &solved.mods) {
-        let mut seen = BTreeSet::new();
+        // One warning for each pair of mods, with every value and file that
+        // both change.
+        let mut pairs: BTreeMap<(String, String), Changed> = BTreeMap::new();
         for conflict in conflicts {
-            let (earlier, later) = (named(&conflict.previous_mod), named(&conflict.winner_mod));
-            let file = conflict.winner_file.clone();
-            if !seen.insert((earlier.clone(), later.clone(), file.clone())) {
-                continue;
-            }
+            let pair = (named(&conflict.previous_mod), named(&conflict.winner_mod));
+            let changed = pairs.entry(pair).or_default();
+            changed
+                .values
+                .insert((conflict.record.to_string(), conflict.field.clone()));
+            changed.files.insert(conflict.winner_file.clone());
+        }
+        for ((earlier, later), changed) in pairs {
             let mut issue = Issue::new(
                 "M201",
                 format!(
-                    "{later} changes field {} of record {} after {earlier} changed it.",
-                    conflict.field, conflict.record
+                    "{later} changes {} that {earlier} also changes.",
+                    count(changed.values.len(), "value")
                 ),
                 vec![earlier.clone(), later.clone()],
             )
             .fix(
-                format!("Use {earlier}'s value"),
+                format!("Use the values of {earlier}"),
                 &[format!("move {} after {}", quote(&earlier), quote(&later))],
             );
-            issue.file = Some(file);
+            issue.files = changed.files.into_iter().collect();
             issues.push(issue);
         }
     }
@@ -408,6 +445,14 @@ pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
     }
     drop_ignored(profile, &mut issues);
     issues
+}
+
+/// The values and files that a later mod changes after an earlier mod
+/// changed them (`M201`). A value is a record and one of its fields.
+#[derive(Default)]
+struct Changed {
+    values: BTreeSet<(String, String)>,
+    files: BTreeSet<String>,
 }
 
 fn solve_issue(
@@ -642,9 +687,11 @@ fn plain_file(file: &str) -> bool {
             .all(|byte| byte.is_ascii_graphic() || byte == b' ')
 }
 
-/// The profile-aware shadow report: `M202`, `M207` and `M208` for each
-/// file that a later mod layer replaces with different bytes. Two copies
-/// with the same size and the same digest are the same and raise nothing.
+/// The profile-aware shadow report: `M202`, `M207` and `M208` for the files
+/// that a later mod layer replaces with different bytes. Each pair of mods
+/// has one warning for each code, and the warning lists the files. Two
+/// copies with the same size and the same digest are the same and raise
+/// nothing.
 /// A file in a patcher's output raises a warning only when the patcher
 /// wrote it from the mod's own copy. A file that the patcher edited still
 /// has the changes of the earlier mods.
@@ -692,7 +739,7 @@ pub fn shadow_report(
             Some(LayerKind::ModFolder | LayerKind::TslPatch)
         )
     };
-    let mut issues = Vec::new();
+    let mut found = Vec::new();
     for ((resref, restype), resolved) in resolver.all() {
         let Some(winner) = mod_layer_of(resolved.layer) else {
             continue;
@@ -710,47 +757,98 @@ pub fn shadow_report(
             if !differs {
                 continue;
             }
-            let script = file.to_ascii_lowercase().ends_with(".ncs");
-            let code = if script {
+            let code = if file.to_ascii_lowercase().ends_with(".ncs") {
                 "M208"
             } else if patch(loser) {
                 "M207"
             } else {
                 "M202"
             };
-            let title = match code {
-                "M208" => format!(
-                    "{winner} and {loser} ship different compiled scripts named {file}. The game runs the script of {winner}."
-                ),
-                "M207" => format!(
-                    "{winner} replaces {file}, which the installer of {loser} changed. The game uses the copy of {winner}."
-                ),
-                _ => format!(
-                    "{winner} replaces the file {file} of {loser} with different bytes. The game uses the copy of {winner}."
-                ),
-            };
-            let mut issue = Issue::new(code, title, vec![loser.to_string(), winner.to_string()]);
-            issue.file = Some(file.clone());
-            if code == "M207" {
-                issue = issue.fix(
-                    format!("Load {winner} first"),
-                    &[format!("move {} before {}", quote(winner), quote(loser))],
-                );
-            } else {
-                if hides(winner) && plain_file(&file) {
-                    issue = issue.fix(
-                        format!("Use the file of {loser}"),
-                        &[format!("prefer {} {}", quote(loser), quote(&file))],
-                    );
-                }
-                issue = issue.fix(
-                    "Keep this order",
-                    &[format!("keep {} after {}", quote(winner), quote(loser))],
-                );
-            }
-            issues.push(issue);
+            found.push(Replaced {
+                code,
+                loser: loser.to_string(),
+                winner: winner.to_string(),
+                file: file.clone(),
+            });
         }
     }
+    let mut issues = replacement_warnings(found, hides);
     drop_ignored(profile, &mut issues);
     issues
+}
+
+/// One file that a later mod replaces in an earlier mod, as the shadow
+/// report finds it.
+#[derive(Clone, Debug)]
+pub struct Replaced {
+    /// `M202`, `M207` or `M208`.
+    pub code: &'static str,
+    /// The mod that loads first.
+    pub loser: String,
+    /// The mod that loads later, whose copy the game uses.
+    pub winner: String,
+    pub file: String,
+}
+
+/// The warnings for `found`: one for each code and pair of mods, with each
+/// file of that pair. `hides` says whether `prefer` can hide files of a mod,
+/// which it can in mod folders and in patchers' output.
+pub fn replacement_warnings(
+    found: impl IntoIterator<Item = Replaced>,
+    hides: impl Fn(&str) -> bool,
+) -> Vec<Issue> {
+    let mut pairs: BTreeMap<(&'static str, String, String), BTreeSet<String>> = BTreeMap::new();
+    for each in found {
+        let pair = (each.code, each.loser, each.winner);
+        pairs.entry(pair).or_default().insert(each.file);
+    }
+    (pairs.into_iter())
+        .map(|((code, loser, winner), files)| {
+            let hides = hides(&winner);
+            replaced(code, &loser, &winner, files.into_iter().collect(), hides)
+        })
+        .collect()
+}
+
+/// The warning that the mod `winner` replaces `files` of the mod `loser`.
+fn replaced(
+    code: &'static str,
+    loser: &str,
+    winner: &str,
+    files: Vec<String>,
+    hides: bool,
+) -> Issue {
+    let n = files.len();
+    let title = match code {
+        "M208" => format!(
+            "{winner} replaces {} of {loser}.",
+            count(n, "compiled script")
+        ),
+        "M207" => format!(
+            "{winner} replaces {} that the installer of {loser} changed.",
+            count(n, "file")
+        ),
+        _ => format!("{winner} replaces {} of {loser}.", count(n, "file")),
+    };
+    let mut issue = Issue::new(code, title, vec![loser.to_string(), winner.to_string()]);
+    if code == "M207" {
+        issue = issue.fix(
+            format!("Load {winner} first"),
+            &[format!("move {} before {}", quote(winner), quote(loser))],
+        );
+    } else {
+        if hides && n <= PREFER_LIMIT && files.iter().all(|file| plain_file(file)) {
+            let label = if n == 1 { "file" } else { "files" };
+            let commands: Vec<String> = (files.iter())
+                .map(|file| format!("prefer {} {}", quote(loser), quote(file)))
+                .collect();
+            issue = issue.fix(format!("Use the {label} of {loser}"), &commands);
+        }
+        issue = issue.fix(
+            "Keep this order",
+            &[format!("keep {} after {}", quote(winner), quote(loser))],
+        );
+    }
+    issue.files = files;
+    issue
 }

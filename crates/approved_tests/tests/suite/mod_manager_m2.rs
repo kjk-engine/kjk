@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use mod_manager::access::{self, Access, Caller, Change, Mode};
-use mod_manager::issues::Issue;
+use mod_manager::issues::{self, Issue, Replaced};
 use mod_manager::live::{self, ClientFlag};
 use mod_manager::pending::{self, Reason, Status};
 use mod_manager::scan::Checks;
@@ -646,9 +646,10 @@ fn json_answers_wrap_text_from_mods() {
         "x\u{1b}[2Jy".into(),
         vec!["alpha".into(), "beta".into()],
     );
-    issue.file = Some("a\u{7}.2da".into());
+    issue.files = vec!["a\u{7}.2da".into(), "b.2da".into()];
     let issue = serde_json::to_value(issue).expect("JSON");
-    wrapped(&issue, &["title", "file"], "issue");
+    wrapped(&issue, &["title", "file", "files"], "issue");
+    assert_eq!(issue["file_count"], 2);
     // A plan wraps its commands, and it cleans the AI's name.
     set_access(&kjk, "ask");
     let evil_ai = "Evil\u{1b}[2J AI";
@@ -664,12 +665,10 @@ fn json_answers_wrap_text_from_mods() {
             "{what}"
         );
     }
+    let shown = &issue["untrusted_metadata"];
     assert_eq!(
-        (
-            &issue["untrusted_metadata"]["title"],
-            &issue["untrusted_metadata"]["file"]
-        ),
-        (&json!("xy"), &json!("a.2da"))
+        (&shown["title"], &shown["file"], &shown["files"]),
+        (&json!("xy"), &json!("a.2da"), &json!(["a.2da", "b.2da"]))
     );
 }
 
@@ -1263,8 +1262,18 @@ fn the_health_line_counts_the_last_full_check() {
 #[test]
 fn explain_names_the_copies_and_the_order_and_never_a_fix() {
     let kjk = kjk("m2-explain");
-    kjk.add("alpha");
-    kjk.add("beta");
+    // Both mods ship appearance.2da and feat.2da with different bytes, and
+    // portraits.2da with the same bytes.
+    for (name, text) in [("alpha", "a"), ("beta", "b")] {
+        write_files(
+            &kjk.download(name),
+            &[
+                ("override/feat.2da", text.as_bytes()),
+                ("override/portraits.2da", b"same"),
+            ],
+        );
+        kjk.add(name);
+    }
     let changes = "[2DAList]\nTable0=appearance.2da\n\
         [appearance.2da]\nChangeRow0=change_bastila\nAddRow0=add_gamma\n\
         [change_bastila]\nRowIndex=5\nlabel=BASTILA\n\
@@ -1277,18 +1286,25 @@ fn explain_names_the_copies_and_the_order_and_never_a_fix() {
     let target = kjk.request(Vec::new()).target;
     let mut copied = Issue::new(
         "M202",
-        "beta replaces appearance.2da of alpha.".into(),
+        "beta replaces 4 files of alpha.".into(),
         vec!["alpha".into(), "beta".into()],
     );
     // The file name of an issue can name a folder and use capitals. The
-    // copies are found anyway.
-    copied.file = Some("Override/Appearance.2DA".into());
+    // copies are found anyway. No mod folder has spells.2da.
+    copied.files = [
+        "Override/Appearance.2DA",
+        "feat.2da",
+        "portraits.2da",
+        "spells.2da",
+    ]
+    .map(String::from)
+    .to_vec();
     let mut patched = Issue::new(
         "M207",
         "patch edits appearance.2da.".into(),
         vec!["alpha".into(), "patch".into()],
     );
-    patched.file = Some("appearance.2da".into());
+    patched.files = vec!["appearance.2da".into()];
     let check = Found(vec![copied, patched]);
     query::issues(&kjk.service, &target, Some(&check as &dyn Checks)).expect("checks");
 
@@ -1297,16 +1313,12 @@ fn explain_names_the_copies_and_the_order_and_never_a_fix() {
         vec!["alpha".to_string(), "beta".to_string()],
         vec!["beta".to_string()],
     ] {
-        let found = explain::explain(&kjk.service, &target, "m202", &named).expect("explains");
+        let found =
+            explain::explain(&kjk.service, &target, "m202", &named, None).expect("explains");
         assert_eq!(found.code, "M202");
     }
-    let found = explain::explain(
-        &kjk.service,
-        &target,
-        "M202",
-        &["alpha".into(), "beta".into()],
-    )
-    .expect("explains");
+    let pair = ["alpha".to_string(), "beta".to_string()];
+    let found = explain::explain(&kjk.service, &target, "M202", &pair, None).expect("explains");
     let places: Vec<(&str, usize, bool)> = (found.layers.iter())
         .map(|layer| (layer.name.as_str(), layer.position, layer.enabled))
         .collect();
@@ -1321,17 +1333,63 @@ fn explain_names_the_copies_and_the_order_and_never_a_fix() {
     let copies = found.untrusted_metadata["copies"]
         .as_array()
         .expect("copies");
-    assert_eq!(copies.len(), 2);
-    assert_ne!(copies[0]["blake3"], copies[1]["blake3"]);
+    assert_eq!(copies.len(), 6);
     let facts = found.facts.join(" ");
-    assert!(facts.contains("kjk loads beta after alpha"), "{facts}");
-    assert!(facts.contains("2 different contents"), "{facts}");
+    for fact in [
+        "kjk loads beta after alpha",
+        "The issue names 4 files.",
+        "kjk found copies of 3 of these files in the mods' folders.",
+        "can have the other files.",
+        "2 of these files have copies with different contents.",
+        "1 of these files has copies with the same bytes.",
+    ] {
+        assert!(facts.contains(fact), "{fact}: {facts}");
+    }
     let json = serde_json::to_value(&found).expect("JSON");
     assert!(!json.to_string().to_lowercase().contains("fix"), "{json}");
     assert_eq!(json["untrusted_metadata"]["untrusted"], true);
+    assert_eq!(
+        json["untrusted_metadata"]["files"].as_array().map(Vec::len),
+        Some(4)
+    );
+    // Each case: the one file that the caller asks about, in any case, and
+    // the fact about its copies.
+    for (file, fact) in [
+        (
+            "feat.2da",
+            "The 2 copies of the file have 2 different contents.",
+        ),
+        (
+            "PORTRAITS.2DA",
+            "The 2 copies of the file have the same bytes.",
+        ),
+        (
+            "spells.2da",
+            "kjk found no copy of the file in the mods' folders.",
+        ),
+    ] {
+        let one = explain::explain(&kjk.service, &target, "M202", &pair, Some(file))
+            .expect("explains one file");
+        assert!(
+            one.facts.iter().any(|each| each.contains(fact)),
+            "{file}: {:?}",
+            one.facts
+        );
+        let shown = &one.untrusted_metadata["files"];
+        assert_eq!(shown.as_array().map(Vec::len), Some(1), "{file}");
+        assert!(
+            shown[0]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(file))
+        );
+    }
+    let error = explain::explain(&kjk.service, &target, "M202", &pair, Some("x.2da"))
+        .expect_err("the issue names no x.2da");
+    assert_eq!(error.code, ErrorCode::IssueNotFound);
+    assert_one_sentence(&error.message);
 
     let patch =
-        explain::explain(&kjk.service, &target, "M207", &["patch".into()]).expect("explains");
+        explain::explain(&kjk.service, &target, "M207", &["patch".into()], None).expect("explains");
     let edits = &patch.untrusted_metadata["patch_edits"][0];
     assert_eq!(edits["mod"], "patch");
     let actions = &edits["tables"][0]["actions"];
@@ -1342,7 +1400,8 @@ fn explain_names_the_copies_and_the_order_and_never_a_fix() {
     assert_eq!(actions[1]["action"], "AddRow");
 
     for (code, named) in [("M202", vec!["patch".to_string()]), ("M999", Vec::new())] {
-        let error = explain::explain(&kjk.service, &target, code, &named).expect_err("no issue");
+        let error =
+            explain::explain(&kjk.service, &target, code, &named, None).expect_err("no issue");
         assert_eq!(error.code, ErrorCode::IssueNotFound, "{code}");
         assert_one_sentence(&error.message);
     }
@@ -1770,7 +1829,7 @@ fn a_stored_warning_ends_when_its_fix_is_followed() {
             "beta replaces appearance.2da of alpha.".into(),
             vec!["alpha".into(), "beta".into()],
         );
-        issue.file = Some("appearance.2da".into());
+        issue.files = vec!["appearance.2da".into()];
         let target = kjk.request(Vec::new()).target;
         let check = Found(vec![issue]);
         query::issues(&kjk.service, &target, Some(&check as &dyn Checks)).expect("checks");
@@ -2758,4 +2817,112 @@ fn each_mod_in_the_list_has_its_title() {
             ("delta", &json!("Delta Project"), &json!(query::MOD_TOML)),
         ]
     );
+}
+
+/// One file that `winner` replaces in `loser`, as the shadow report finds
+/// it.
+fn replaced_file(code: &'static str, loser: &str, winner: &str, file: &str) -> Replaced {
+    Replaced {
+        code,
+        loser: loser.into(),
+        winner: winner.into(),
+        file: file.into(),
+    }
+}
+
+/// An issue as one line: its code, mods, title and number of files, and
+/// each fix with its number of commands.
+fn issue_summary(issue: &Issue) -> String {
+    let fixes: Vec<String> = (issue.fixes.iter())
+        .map(|fix| format!("{} ({})", fix.label, fix.commands.len()))
+        .collect();
+    format!(
+        "{} {} | {} | files={} | {}",
+        issue.code,
+        issue.mods.join(","),
+        issue.title,
+        issue.files.len(),
+        fixes.join(", ")
+    )
+}
+
+#[test]
+fn each_pair_of_mods_has_one_replacement_warning() {
+    let many: Vec<String> = (0..=issues::PREFER_LIMIT)
+        .map(|n| format!("f{n:02}.2da"))
+        .collect();
+    let mut found = vec![
+        replaced_file("M202", "alpha", "beta", "b.2da"),
+        replaced_file("M202", "alpha", "beta", "a.2da"),
+        replaced_file("M202", "alpha", "beta", "a.2da"),
+        replaced_file("M208", "alpha", "beta", "k_ai.ncs"),
+        replaced_file("M207", "patch", "beta", "c.2da"),
+        replaced_file("M202", "alpha", "packed", "a.2da"),
+        replaced_file("M202", "odd", "beta", "\u{e9}.2da"),
+    ];
+    found.extend((many.iter()).map(|file| replaced_file("M202", "many", "beta", file)));
+    // `prefer` cannot hide files of the mod `packed`.
+    let warnings = issues::replacement_warnings(found, |layer| layer != "packed");
+    let shown: Vec<String> = warnings.iter().map(issue_summary).collect();
+    assert_eq!(
+        shown,
+        [
+            "M202 alpha,beta | beta replaces 2 files of alpha. | files=2 | Use the files of alpha (2), Keep this order (1)",
+            "M202 alpha,packed | packed replaces 1 file of alpha. | files=1 | Keep this order (1)",
+            "M202 many,beta | beta replaces 17 files of many. | files=17 | Keep this order (1)",
+            "M202 odd,beta | beta replaces 1 file of odd. | files=1 | Keep this order (1)",
+            "M207 patch,beta | beta replaces 1 file that the installer of patch changed. | files=1 | Load beta first (1)",
+            "M208 alpha,beta | beta replaces 1 compiled script of alpha. | files=1 | Use the file of alpha (1), Keep this order (1)",
+        ]
+    );
+    assert_eq!(warnings[0].files, ["a.2da", "b.2da"]);
+    let prefer: Vec<ModCommand> = (warnings[0].fixes[0].commands.iter())
+        .map(|line| text::parse(line).expect(line))
+        .collect();
+    assert_eq!(
+        prefer,
+        ["a.2da", "b.2da"].map(|file| ModCommand::Prefer {
+            name: "alpha".into(),
+            file: file.into(),
+        })
+    );
+    let keys: std::collections::BTreeSet<String> = warnings.iter().map(Issue::key).collect();
+    assert_eq!(keys.len(), warnings.len());
+}
+
+#[test]
+fn record_changes_of_two_mods_make_one_warning() {
+    let kjk = kjk("m2-records");
+    // Both mods change the force points of the same two powers.
+    for (name, value) in [("r1", "10"), ("r2", "20")] {
+        let record = |power: &str| {
+            format!("record = \"tsl:2da/spells/{power}\"\n[fields]\nforcepoints = \"{value}\"\n")
+        };
+        write_files(
+            &kjk.download(name),
+            &[
+                ("mod.toml", named_manifest(name, name).as_bytes()),
+                ("records/one.rec.toml", record("shared_one").as_bytes()),
+                ("records/two.rec.toml", record("shared_two").as_bytes()),
+            ],
+        );
+        kjk.add(name);
+    }
+    let target = kjk.request(Vec::new()).target;
+    let found = query::issues(&kjk.service, &target, None).expect("checks");
+    let conflicts: Vec<&Issue> = found.iter().filter(|issue| issue.code == "M201").collect();
+    let [conflict] = conflicts.as_slice() else {
+        panic!("one record warning: {found:?}");
+    };
+    assert_eq!(
+        issue_summary(conflict),
+        "M201 r1,r2 | r2 changes 2 values that r1 also changes. | files=2 | Use the values of r1 (1)"
+    );
+    assert!(
+        conflict
+            .files
+            .iter()
+            .all(|file| file.ends_with(".rec.toml"))
+    );
+    assert_eq!(conflict.fixes[0].commands, ["move r1 after r2"]);
 }

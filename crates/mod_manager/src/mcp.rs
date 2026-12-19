@@ -861,10 +861,14 @@ static TOOLS: [Tool; 38] = [
     ),
     read(
         "explain",
-        "Shows what kjk can prove about one issue: the mods and their places in the load order, each copy of the file, and the rows and fields that a TSLPatcher mod changes. It never says which copy is right.",
+        "Shows what kjk can prove about one issue: the mods and their places in the load order, each copy of the issue's files, and the rows and fields that a TSLPatcher mod changes. It never says which copy is right.",
         &[
             need("code", "The issue's code, such as M202."),
             list("mods", "The mods that the issue names.", false),
+            maybe(
+                "file",
+                "One file of the issue, as issues lists it. Without it, the answer covers each file of the issue.",
+            ),
         ],
         true,
         |server, args, _| {
@@ -874,6 +878,7 @@ static TOOLS: [Tool; 38] = [
                 &target(args),
                 &code,
                 &strings(args, "mods"),
+                text_arg(args, "file").as_deref(),
             )?)
         },
     ),

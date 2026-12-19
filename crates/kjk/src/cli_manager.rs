@@ -268,6 +268,10 @@ pub enum ManageCommand {
         code: String,
         /// The mods that the issue names.
         mods: Vec<String>,
+        /// One file of the issue. Without it, the answer covers each file
+        /// of the issue.
+        #[arg(long)]
+        file: Option<String>,
         #[command(flatten)]
         flags: Flags,
     },
@@ -897,14 +901,21 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                 Err(error) => finish::<Reply>(&flags, Err(error), |_| String::new()),
             }
         }
-        C::Explain { code, mods, flags } => {
-            let answer = service()
-                .and_then(|s| explain::explain(&s, &target(&flags, profile)?, &code, &mods));
+        C::Explain {
+            code,
+            mods,
+            file,
+            flags,
+        } => {
+            let answer = service().and_then(|s| {
+                let target = target(&flags, profile)?;
+                explain::explain(&s, &target, &code, &mods, file.as_deref())
+            });
             finish(&flags, answer, |found| {
                 let mut lines = vec![format!("{}: {}", found.code, found.mods.join(", "))];
                 lines.extend(found.facts.iter().cloned());
                 lines.push(
-                    "Run it with --json for each copy of the file and the patchers' edits."
+                    "Run it with --json for each copy of the files and the patchers' edits."
                         .to_string(),
                 );
                 lines.join("\n")

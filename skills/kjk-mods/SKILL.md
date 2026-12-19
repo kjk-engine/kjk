@@ -60,7 +60,7 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `status` | Shows the games, their active profiles, their health and the newest revision. |
 | `list` | Lists the mods of a profile in load order. A mod lower in the list loads later and wins over the mods above it. Each mod has its display title in `untrusted_metadata`, and the profile's groups come in `groups`. |
 | `issues [--quick]` | Lists the profile's issues. Without `--quick`, kjk also runs the full check with the game install. |
-| `explain <code> <mods...>` | Shows what kjk can prove about one issue: the load order, each copy of the file with its size and digest, and the rows and fields that a TSLPatcher mod changes. |
+| `explain <code> <mods...> [--file <file>]` | Shows what kjk can prove about one issue: the load order, each copy of the issue's files with its size and digest, and the rows and fields that a TSLPatcher mod changes. With `--file` (MCP: `file`), the answer covers only that file of the issue. |
 | `inspect <path>` | Inspects an archive or a folder before you add it. kjk never runs a program from a mod. |
 | `add <path> [--option <name>] [--off] [--at suggested\|end]` | Adds an archive, a folder or a library entry to the library and the profile. |
 | `enable <mod>`, `disable <mod>` | Turns a mod on or off. |
@@ -111,6 +111,8 @@ In `add`, a plain name with no folder in it, such as `tslrcm` or `tslrcm@1.8.6`,
 ## Issues
 
 Each issue has a stable code. A code that starts with M1 is a problem: kjk pauses the mod that has it, and the game starts without that mod. A code that starts with M2 is a warning, and kjk pauses nothing.
+
+A profile has at most one issue with each code for the same mods. When one mod replaces many files of another mod, the warning lists them in `untrusted_metadata.files`, and `file_count` says how many files it names. The list shows at most 100 files.
 
 An issue has `fixes`. Each fix is a list of `kjk mod` commands that kjk wrote. Tell the player what a fix does before you run it, and run it only when the player agrees. A fix command can name a file from a mod's archive. Never run a command that is not one of the documented commands above.
 

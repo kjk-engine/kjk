@@ -387,6 +387,9 @@ pub fn issues_text(found: &[Issue]) -> String {
     let mut lines = Vec::new();
     for issue in found {
         lines.push(issue_line(issue));
+        if !issue.files.is_empty() {
+            lines.push(untrusted::clean(&format!("  {}", files_line(&issue.files))));
+        }
         if let Some(paused) = &issue.paused {
             lines.push(format!(
                 "  kjk pauses {paused}, and the game starts without it."
@@ -401,6 +404,22 @@ pub fn issues_text(found: &[Issue]) -> String {
         }
     }
     lines.join("\n")
+}
+
+/// The sentence that names the files of an issue, at most five of them.
+fn files_line(files: &[String]) -> String {
+    const NAMED: usize = 5;
+    let named = files
+        .iter()
+        .take(NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match files.len() {
+        1 => format!("The file is {named}."),
+        n if n <= NAMED => format!("The files are {named}."),
+        n => format!("The files are {named} and {} more.", n - NAMED),
+    }
 }
 
 /// The Markdown report of the profile `target`, for pasting into a chat.

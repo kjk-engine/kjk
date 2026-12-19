@@ -2,16 +2,17 @@
 //! section 8.3).
 //!
 //! The answer names the issue's mods with their places in the load order,
-//! each copy of the issue's file that those mods ship, with its size and
+//! each copy of the issue's files that those mods ship, with its size and
 //! BLAKE3 digest, and for a TSLPatcher mod the rows and fields that its
-//! install option changes in that file. It never says what a change means
+//! install option changes in those files. A warning can name many files, so
+//! the caller can ask about one of them. It never says what a change means
 //! or which copy is right, because kjk cannot know what an author meant. The
 //! structural 2DA and GFF diffs come in milestone M7.
 //!
 //! File names, paths and the patcher's `changes.ini` values come from the
 //! mods' archives, so they go in `untrusted_metadata`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -19,15 +20,15 @@ use serde_json::{Map, Value, json};
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
 use crate::bus::{Service, Target};
-use crate::issues::{Issue, Severity};
+use crate::issues::{FILES_SHOWN, Issue, Severity};
 use crate::library;
 use crate::{Error, ErrorCode, Result, scan, store, untrusted};
 
 /// How many folder entries `explain` reads in one mod, at most.
 const WALK_LIMIT: usize = 50_000;
 
-/// How many copies of a file `explain` lists, at most.
-const COPY_LIMIT: usize = 32;
+/// How many copies of the issue's files `explain` lists, at most.
+pub const COPY_LIMIT: usize = 64;
 
 /// What kjk can prove about one issue.
 #[derive(Clone, Debug, Serialize)]
@@ -42,8 +43,8 @@ pub struct Explanation {
     pub layers: Vec<LayerFact>,
     /// Plain sentences that kjk writes from the facts.
     pub facts: Vec<String>,
-    /// The issue's title and file, each copy of the file, and the patchers'
-    /// edits of it.
+    /// The issue's title and files, each copy of the files, and the
+    /// patchers' edits of them.
     pub untrusted_metadata: Value,
 }
 
@@ -63,18 +64,21 @@ pub struct LayerFact {
 
 /// The issue of the profile `target` with the code `code` that names every
 /// mod of `mods`, and what kjk can prove about it. The issues are the quick
-/// ones and those of the last full check (`kjk mod issues`).
+/// ones and those of the last full check (`kjk mod issues`). With `file`,
+/// the answer is only about that file of the issue.
 pub fn explain(
     service: &Service,
     target: &Target,
     code: &str,
     mods: &[String],
+    file: Option<&str>,
 ) -> Result<Explanation> {
     let paths = &service.paths;
     let slug = service.resolve(target)?;
     let profile = store::read_profile(paths, &slug)?;
     let (found, _) = scan::check(paths, &slug, &profile);
     let issue = find(&found, code, mods).ok_or_else(|| not_found(&slug, code, mods))?;
+    let files = asked_files(issue, file)?;
     let entries = library::entries(paths).unwrap_or_else(|_| Vec::new());
     let base = paths.profiles();
     let named: Vec<(usize, &ProfileLayer)> = issue
@@ -98,24 +102,22 @@ pub fn explain(
             }),
         })
         .collect();
-    let file = issue.file.as_deref().map(file_name);
+    let wanted: BTreeSet<String> = files.iter().map(|file| file_name(file)).collect();
     let mut copies = Vec::new();
     let mut edits = Vec::new();
     for (_, layer) in &named {
         let Some(root) = layer.path.as_ref().map(|path| base.join(path)) else {
             continue;
         };
-        if let Some(file) = &file
-            && root.is_dir()
-        {
-            copies.extend(copies_in(&layer.name, &root, file));
+        if !wanted.is_empty() && root.is_dir() {
+            let room = COPY_LIMIT - copies.len();
+            copies.extend(copies_in(&layer.name, &root, &wanted, room));
         }
         if layer.kind == LayerKind::TslPatch {
-            edits.push(patch_edits(layer, &root, file.as_deref()));
+            edits.push(patch_edits(layer, &root, &wanted));
         }
     }
-    copies.truncate(COPY_LIMIT);
-    let facts = facts(&profile, issue, &layers, &copies);
+    let facts = facts(&profile, &layers, &wanted, &copies);
     Ok(Explanation {
         profile: slug,
         code: issue.code,
@@ -126,7 +128,8 @@ pub fn explain(
         facts,
         untrusted_metadata: untrusted::metadata([
             ("title", issue.title.clone().into()),
-            ("file", issue.file.clone().into()),
+            ("file", files.first().cloned().into()),
+            ("files", files.clone().into()),
             (
                 "copies",
                 Value::Array(copies.iter().map(FileCopy::json).collect()),
@@ -159,6 +162,31 @@ fn not_found(slug: &str, code: &str, mods: &[String]) -> Error {
     .hint("kjk mod issues")
 }
 
+/// The files of `issue` that the answer covers: `file` alone when the
+/// caller asked about it, or else each file of the issue, up to
+/// [`issues::FILES_SHOWN`].
+fn asked_files(issue: &Issue, file: Option<&str>) -> Result<Vec<String>> {
+    let Some(file) = file else {
+        return Ok(issue.files.iter().take(FILES_SHOWN).cloned().collect());
+    };
+    let name = file_name(file);
+    (issue.files.iter())
+        .find(|each| file_name(each) == name)
+        .map(|each| vec![each.clone()])
+        .ok_or_else(|| {
+            Error::new(
+                ErrorCode::IssueNotFound,
+                format!(
+                    "The issue {} of {} names no file {}.",
+                    issue.code,
+                    issue.mods.join(" and "),
+                    untrusted::clean(file)
+                ),
+            )
+            .hint("kjk mod issues --json lists the files of each issue")
+        })
+}
+
 /// The last part of a file name or path, in lower case.
 fn file_name(file: &str) -> String {
     file.rsplit(['/', '\\'])
@@ -188,10 +216,11 @@ impl FileCopy {
     }
 }
 
-/// The files named `file` in the folder `root` and its subfolders. Links
-/// are not followed, so a mod cannot point kjk at files outside it.
-fn copies_in(layer: &str, root: &Path, file: &str) -> Vec<FileCopy> {
-    let mut found = Vec::new();
+/// The files in the folder `root` and its subfolders whose names, in lower
+/// case, are in `wanted`, at most `room` of them. Links are not followed, so
+/// a mod cannot point kjk at files outside it.
+fn copies_in(layer: &str, root: &Path, wanted: &BTreeSet<String>, room: usize) -> Vec<FileCopy> {
+    let mut found: Vec<FileCopy> = Vec::new();
     let mut seen = 0;
     let mut folders: Vec<PathBuf> = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -200,7 +229,8 @@ fn copies_in(layer: &str, root: &Path, file: &str) -> Vec<FileCopy> {
         };
         for entry in dir.flatten() {
             seen += 1;
-            if seen > WALK_LIMIT || found.len() >= COPY_LIMIT {
+            if seen > WALK_LIMIT || found.len() >= room {
+                found.sort_by(|a, b| a.path.cmp(&b.path));
                 return found;
             }
             let Ok(kind) = entry.file_type() else {
@@ -210,7 +240,7 @@ fn copies_in(layer: &str, root: &Path, file: &str) -> Vec<FileCopy> {
             if kind.is_dir() {
                 folders.push(path);
             } else if kind.is_file()
-                && entry.file_name().to_string_lossy().to_ascii_lowercase() == file
+                && wanted.contains(&entry.file_name().to_string_lossy().to_ascii_lowercase())
             {
                 let relative = path.strip_prefix(root).unwrap_or(&path);
                 found.push(FileCopy {
@@ -233,10 +263,10 @@ fn digest(path: &Path) -> Option<String> {
     Some(hasher.finalize().to_hex().to_string())
 }
 
-/// What the install option of the TSLPatcher mod `layer` changes in `file`,
-/// or every file that it changes when `file` is `None`. kjk reads the
-/// option's `changes.ini` and runs nothing.
-fn patch_edits(layer: &ProfileLayer, root: &Path, file: Option<&str>) -> Value {
+/// What the install option of the TSLPatcher mod `layer` changes in the
+/// files `wanted`, or every file that it changes when `wanted` is empty.
+/// kjk reads the option's `changes.ini` and runs nothing.
+fn patch_edits(layer: &ProfileLayer, root: &Path, wanted: &BTreeSet<String>) -> Value {
     let selector = layer
         .namespace
         .as_deref()
@@ -260,7 +290,8 @@ fn patch_edits(layer: &ProfileLayer, root: &Path, file: Option<&str>) -> Value {
         .unwrap_or(&option.resolved_ini_path)
         .to_string_lossy()
         .replace('\\', "/");
-    let wanted = |name: &str| file.is_none_or(|file| file_name(name) == file);
+    let every = wanted.is_empty();
+    let wanted = |name: &str| every || wanted.contains(&file_name(name));
     json!({
         "mod": layer.name,
         "option": option.name,
@@ -274,7 +305,7 @@ fn patch_edits(layer: &ProfileLayer, root: &Path, file: Option<&str>) -> Value {
             .filter(|(name, _)| wanted(name))
             .map(|(name, section)| gff_edits(&ini, &name, section))
             .collect::<Vec<_>>(),
-        "tlk_lines": file.is_none_or(|file| file == "dialog.tlk")
+        "tlk_lines": wanted("dialog.tlk")
             .then(|| ini.section("TLKList").map_or(0, |list| {
                 list.entries().iter().filter(|(key, _)| !key.starts_with('!')).count()
             })),
@@ -394,11 +425,12 @@ fn gff_edits(ini: &patcher::IniDoc, name: &str, section: Option<&patcher::IniSec
 }
 
 /// Plain sentences from the facts. They say what loads later and whether
-/// the copies differ. They never say which copy is right.
+/// the copies differ. They never say which copy is right. `wanted` are the
+/// names of the files that the answer covers, in lower case.
 fn facts(
     profile: &Profile,
-    issue: &Issue,
     layers: &[LayerFact],
+    wanted: &BTreeSet<String>,
     copies: &[FileCopy],
 ) -> Vec<String> {
     let mut facts = Vec::new();
@@ -422,18 +454,61 @@ fn facts(
             later.name, earlier.name, later.name
         ));
     }
-    let digests: BTreeSet<&str> = copies
-        .iter()
-        .filter_map(|copy| copy.blake3.as_deref())
-        .collect();
-    match (copies.len(), digests.len()) {
-        (0, _) if issue.file.is_some() => facts.push(
-            "kjk found no copy of the file in the mods' folders. A .kjkmod archive or a patcher's output can have it.".to_string(),
-        ),
-        (0, _) => {}
-        (n, 1) if n > 1 => facts.push(format!("The {n} copies of the file have the same bytes.")),
-        (n, d) if n > 1 => facts.push(format!("The {n} copies of the file have {d} different contents.")),
-        _ => {}
+    // The number of copies of each file, and its different contents.
+    let mut found: BTreeMap<String, (usize, BTreeSet<&str>)> = BTreeMap::new();
+    for copy in copies {
+        let each = found.entry(file_name(&copy.path)).or_default();
+        each.0 += 1;
+        each.1.extend(copy.blake3.as_deref());
+    }
+    if wanted.len() == 1 {
+        let (n, digests) = found.values().next().map_or((0, 0), |(n, d)| (*n, d.len()));
+        match (n, digests) {
+            (0, _) => facts.push(
+                "kjk found no copy of the file in the mods' folders. A .kjkmod archive or a patcher's output can have it.".to_string(),
+            ),
+            (n, 1) if n > 1 => facts.push(format!("The {n} copies of the file have the same bytes.")),
+            (n, d) if n > 1 => facts.push(format!("The {n} copies of the file have {d} different contents.")),
+            _ => {}
+        }
+    } else if wanted.len() > 1 {
+        facts.push(format!("The issue names {} files.", wanted.len()));
+        facts.push(format!(
+            "kjk found copies of {} of these files in the mods' folders.",
+            found.len()
+        ));
+        if found.len() < wanted.len() {
+            facts.push(
+                "A .kjkmod archive or a patcher's output can have the other files.".to_string(),
+            );
+        }
+        let differ = found.values().filter(|(_, d)| d.len() > 1).count();
+        let same = found
+            .values()
+            .filter(|(n, d)| *n > 1 && d.len() == 1)
+            .count();
+        if differ > 0 {
+            facts.push(format!(
+                "{differ} of these files {} copies with different contents.",
+                has(differ)
+            ));
+        }
+        if same > 0 {
+            facts.push(format!(
+                "{same} of these files {} copies with the same bytes.",
+                has(same)
+            ));
+        }
+    }
+    if copies.len() >= COPY_LIMIT {
+        facts.push(format!(
+            "kjk stopped after {COPY_LIMIT} copies, so the real numbers of copies can be higher."
+        ));
     }
     facts
+}
+
+/// The verb "has" for one thing and "have" for any other number.
+fn has(n: usize) -> &'static str {
+    if n == 1 { "has" } else { "have" }
 }

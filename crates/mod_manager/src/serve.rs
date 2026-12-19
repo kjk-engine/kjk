@@ -31,7 +31,8 @@
 //! - `access` with an optional `change`: `allow`, `ask`, `off`, `pause` or
 //!   `resume`.
 //! - `status`, `list`, `library` (`unused`), `profiles`, `history`
-//!   (`count`), `issues`, `explain` (`code`, `mods`) and `inspect` (`path`).
+//!   (`count`), `issues`, `explain` (`code`, `mods` and an optional `file`) and
+//!   `inspect` (`path`).
 //! - `folders` with an optional `library` (a folder to move the library to)
 //!   and `keep_downloads` (`true` or `false`). Only the player may change
 //!   them ([`crate::folders`]).
@@ -88,6 +89,10 @@ pub fn start_error_line(error: &Error) -> String {
 ///   change them.
 /// - `titles`: each row of `list` has the mod's display title in
 ///   `untrusted_metadata`, and `title_from` says where the title comes from.
+/// - `pair_warnings`: a profile has at most one issue with each code for
+///   the same mods. An issue lists its files in `untrusted_metadata.files`,
+///   and `file_count` says how many files it names. `explain` takes an
+///   optional `file`.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -96,6 +101,7 @@ pub const FEATURES: &[&str] = &[
     "folders",
     "groups",
     "titles",
+    "pair_warnings",
 ];
 
 /// How often the watcher reads the revision, in addition to the file
@@ -153,6 +159,9 @@ struct Message {
     code: Option<String>,
     #[serde(default)]
     mods: Vec<String>,
+    /// The file of `explain`.
+    #[serde(default)]
+    file: Option<String>,
     #[serde(default)]
     change: Option<String>,
     #[serde(default)]
@@ -376,6 +385,7 @@ impl Session<'_> {
                     &message.target,
                     code,
                     &message.mods,
+                    message.file.as_deref(),
                 )?)
             }
             "inspect" => {

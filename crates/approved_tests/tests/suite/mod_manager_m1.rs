@@ -726,7 +726,7 @@ fn keeping_an_order_hides_its_warnings_until_a_mod_changes() {
                 title: String::new(),
                 mods: mods.split(',').map(String::from).collect(),
                 paused: None,
-                file: Some("appearance.2da".into()),
+                files: vec!["appearance.2da".into()],
                 fixes: Vec::new(),
             }
         }));
@@ -1740,10 +1740,11 @@ mod game_profiles {
         kjk.add("gamma");
         let discovery = discovery(&kjk.temp);
         let found = shadow_report(&kjk, &discovery);
-        let shown: Vec<(&str, Option<&str>, &[String])> = (found.iter())
-            .map(|issue| (issue.code, issue.file.as_deref(), issue.mods.as_slice()))
+        let shown: Vec<(&str, &[String], &[String])> = (found.iter())
+            .map(|issue| (issue.code, issue.files.as_slice(), issue.mods.as_slice()))
             .collect();
         let mods = ["lower".to_string(), "gamma".to_string()];
-        assert_eq!(shown, [("M202", Some("portraits.2da"), mods.as_slice())]);
+        let files = ["portraits.2da".to_string()];
+        assert_eq!(shown, [("M202", files.as_slice(), mods.as_slice())]);
     }
 }

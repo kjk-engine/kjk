@@ -25,7 +25,12 @@ struct Kept {
     title: String,
     mods: Vec<String>,
     paused: Option<String>,
+    /// The one file of an issue that a check before 19 December 2026
+    /// stored. Such a check has one warning for each file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     file: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<String>,
     fixes: Vec<(String, Vec<String>)>,
 }
 
@@ -53,7 +58,8 @@ impl Scan {
                 let code = issues::known_code(&kept.code)?;
                 let mut issue = Issue::new(code, kept.title.clone(), kept.mods.clone());
                 issue.paused = kept.paused.clone();
-                issue.file = kept.file.clone();
+                issue.files = kept.files.clone();
+                issue.files.extend(kept.file.clone());
                 for (label, commands) in &kept.fixes {
                     issue = issue.fix(label.clone(), commands);
                 }
@@ -126,7 +132,8 @@ pub fn save(
                 title: issue.title.clone(),
                 mods: issue.mods.clone(),
                 paused: issue.paused.clone(),
-                file: issue.file.clone(),
+                file: None,
+                files: issue.files.clone(),
                 fixes: (issue.fixes.iter())
                     .map(|fix| (fix.label.clone(), fix.commands.clone()))
                     .collect(),
