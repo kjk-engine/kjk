@@ -86,6 +86,8 @@ pub fn start_error_line(error: &Error) -> String {
 /// - `groups`: `list` sends the profile's `groups`, and the commands
 ///   `group_new`, `group_rename`, `group_remove`, `group_add` and `ungroup`
 ///   change them.
+/// - `titles`: each row of `list` has the mod's display title in
+///   `untrusted_metadata`, and `title_from` says where the title comes from.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -93,6 +95,7 @@ pub const FEATURES: &[&str] = &[
     "state",
     "folders",
     "groups",
+    "titles",
 ];
 
 /// How often the watcher reads the revision, in addition to the file

@@ -630,11 +630,15 @@ fn json_answers_wrap_text_from_mods() {
     let listing = query::list(&kjk.service, &kjk.request(Vec::new()).target).expect("lists");
     let listing = serde_json::to_value(listing).expect("JSON");
     for row in listing["mods"].as_array().expect("rows") {
-        wrapped(row, &["path", "option", "hidden_files"], "list");
+        wrapped(row, &["path", "option", "hidden_files", "title"], "list");
     }
     let history =
         serde_json::to_value(query::history_lines(kjk.paths(), 5).expect("reads")).expect("JSON");
     wrapped(&history[0], &["summary"], "history");
+    let evil_row = (listing["mods"].as_array().expect("rows").iter())
+        .find(|row| row["name"] == "evil")
+        .expect("the evil mod");
+    assert_eq!(evil_row["untrusted_metadata"]["title"], cleaned);
     let change = serve::change_message(&Revision::read(kjk.paths(), 1).expect("reads"));
     wrapped(&change, &["summary"], "change");
     let mut issue = Issue::new(
@@ -2696,4 +2700,62 @@ fn the_player_makes_renames_fills_and_removes_groups() {
         );
     }
     assert_eq!(shown_groups(&kjk), "Rules[alpha]");
+}
+
+#[test]
+fn each_mod_in_the_list_has_its_title() {
+    let kjk = with_alpha("m2-titles");
+    write_files(
+        &kjk.download("gamma"),
+        &[
+            ("mod.toml", named_manifest("gamma", "Gamma Mod").as_bytes()),
+            ("override/g.2da", b"g"),
+        ],
+    );
+    kjk.add("gamma");
+    // A project in My mods that the profile names by its path.
+    let project = kjk.paths().projects.join("delta");
+    write_files(
+        &project,
+        &[(
+            "mod.toml",
+            named_manifest("delta", "Delta Project").as_bytes(),
+        )],
+    );
+    let mut profile = kjk.profile();
+    profile.layers.push(vfs::profile::ProfileLayer {
+        name: "delta".into(),
+        kind: vfs::profile::LayerKind::ModFolder,
+        path: Some(kjk.paths().relative_to_profiles(&project)),
+        namespace: None,
+        enabled: true,
+        hidden_files: Vec::new(),
+    });
+    fs::write(kjk.paths().profile("default-tsl"), profile.to_toml()).expect("writes");
+    let rows = serde_json::to_value(listing(&kjk)).expect("JSON")["mods"].clone();
+    let titles: Vec<(&str, &Value, &Value)> = (rows.as_array().expect("rows").iter())
+        .map(|row| {
+            let name = row["name"].as_str().expect("a name");
+            (
+                name,
+                &row["untrusted_metadata"]["title"],
+                &row["title_from"],
+            )
+        })
+        .collect();
+    // The parts of the game have no title.
+    let (parts, mods): (Vec<_>, Vec<_>) =
+        (titles.into_iter()).partition(|(name, ..)| !["alpha", "gamma", "delta"].contains(name));
+    assert!(
+        (parts.iter()).all(|(_, title, from)| title.is_null() && from.is_null()),
+        "{parts:?}"
+    );
+    assert_eq!(
+        mods,
+        [
+            ("alpha", &json!("alpha"), &json!(query::FILE_NAME)),
+            ("gamma", &json!("Gamma Mod"), &json!(query::MOD_TOML)),
+            ("delta", &json!("Delta Project"), &json!(query::MOD_TOML)),
+        ]
+    );
 }

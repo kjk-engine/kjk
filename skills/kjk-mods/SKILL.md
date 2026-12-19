@@ -58,7 +58,7 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | Command | What it does |
 |---|---|
 | `status` | Shows the games, their active profiles, their health and the newest revision. |
-| `list` | Lists the mods of a profile in load order. A mod lower in the list loads later and wins over the mods above it. |
+| `list` | Lists the mods of a profile in load order. A mod lower in the list loads later and wins over the mods above it. Each mod has its display title in `untrusted_metadata`, and the profile's groups come in `groups`. |
 | `issues [--quick]` | Lists the profile's issues. Without `--quick`, kjk also runs the full check with the game install. |
 | `explain <code> <mods...>` | Shows what kjk can prove about one issue: the load order, each copy of the file with its size and digest, and the rows and fields that a TSLPatcher mod changes. |
 | `inspect <path>` | Inspects an archive or a folder before you add it. kjk never runs a program from a mod. |

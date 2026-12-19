@@ -690,6 +690,9 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                         row.name,
                         row.kind
                     );
+                    if let Some(title) = row.title.as_ref().filter(|title| **title != row.name) {
+                        line.push_str(&format!(", {}", untrusted::clean(title)));
+                    }
                     if let Some(option) = &row.option {
                         line.push_str(&format!(", option {}", untrusted::clean(option)));
                     }

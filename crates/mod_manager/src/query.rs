@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 use serde_json::json;
 use vfs::Game;
-use vfs::profile::Profile;
+use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
 use crate::bus::{Service, Target};
 use crate::issues::{Health, Issue};
@@ -88,7 +88,21 @@ pub struct ModRow {
     /// The code of the problem that pauses the mod.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<&'static str>,
+    /// The mod's display title ([`title_of`]). In JSON it goes in
+    /// `untrusted_metadata`, because the mod's author wrote it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Where the title comes from: [`MOD_TOML`] or [`FILE_NAME`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_from: Option<&'static str>,
 }
+
+/// A title from the mod's `mod.toml`, or from the manifest inside a
+/// `.kjkmod` file.
+pub const MOD_TOML: &str = "mod_toml";
+/// A title from the name of the archive or the folder that the mod came
+/// from, because the mod has no `mod.toml`.
+pub const FILE_NAME: &str = "file_name";
 
 /// The answer of `list`.
 #[derive(Clone, Debug, Serialize)]
@@ -118,7 +132,7 @@ pub struct Group {
 
 /// The fields of a mod row that come from the mod. The path names the mod's
 /// folder or archive.
-const ROW_TEXT: [&str; 3] = ["path", "option", "hidden_files"];
+const ROW_TEXT: [&str; 4] = ["path", "option", "hidden_files", "title"];
 
 fn wrapped_rows<S: Serializer>(rows: &[ModRow], out: S) -> std::result::Result<S::Ok, S::Error> {
     out.collect_seq(
@@ -194,26 +208,65 @@ fn rows(paths: &Paths, profile: &Profile, found: &[Issue], entries: &[Entry]) ->
     profile
         .layers
         .iter()
-        .map(|layer| ModRow {
-            name: layer.name.clone(),
-            kind: layer.kind.as_str(),
-            enabled: layer.enabled,
-            path: layer.path.as_ref().map(|path| path.display().to_string()),
-            option: layer.namespace.clone(),
-            pinned: profile.manager.pins.contains(&layer.name),
-            hidden_files: layer.hidden_files.clone(),
-            library: layer.path.as_ref().and_then(|path| {
-                entries
+        .map(|layer| {
+            let entry = layer.path.as_ref().and_then(|path| {
+                (entries.iter()).find(|entry| points_into(&base, path, &entry.dir_in(&library)))
+            });
+            let (title, title_from) = title_of(&base, &library, layer, entry).unzip();
+            ModRow {
+                name: layer.name.clone(),
+                kind: layer.kind.as_str(),
+                enabled: layer.enabled,
+                path: layer.path.as_ref().map(|path| path.display().to_string()),
+                option: layer.namespace.clone(),
+                pinned: profile.manager.pins.contains(&layer.name),
+                hidden_files: layer.hidden_files.clone(),
+                library: entry.map(Entry::key),
+                paused: found
                     .iter()
-                    .find(|entry| points_into(&base, path, &entry.dir_in(&library)))
-                    .map(Entry::key)
-            }),
-            paused: found
-                .iter()
-                .find(|issue| issue.paused.as_deref() == Some(layer.name.as_str()))
-                .map(|issue| issue.code),
+                    .find(|issue| issue.paused.as_deref() == Some(layer.name.as_str()))
+                    .map(|issue| issue.code),
+                title,
+                title_from,
+            }
         })
         .collect()
+}
+
+/// The display title of the mod `layer`, and where the title comes from. A
+/// mod in the library has the name that kjk read when the player added it:
+/// the name in its `mod.toml`, or else the name of its archive or folder. A
+/// mod outside the library, such as one in My mods, has the name in its
+/// `mod.toml`. A part of the game has no title. The kjk mod index (plan
+/// section 13.1) does not exist yet, so no title comes from it.
+fn title_of(
+    base: &Path,
+    library: &Path,
+    layer: &ProfileLayer,
+    entry: Option<&Entry>,
+) -> Option<(String, &'static str)> {
+    if layer.kind.is_foundation() {
+        return None;
+    }
+    if let Some(entry) = entry {
+        let manifest = entry.layer_kind == "kjkmod"
+            || entry
+                .dir_in(library)
+                .join("files")
+                .join("mod.toml")
+                .is_file();
+        let from = if manifest { MOD_TOML } else { FILE_NAME };
+        return Some((entry.name.clone(), from));
+    }
+    let path = base.join(layer.path.as_ref()?);
+    let manifest = match layer.kind {
+        LayerKind::ModFolder => record::ModManifest::from_file(&path.join("mod.toml")).ok(),
+        LayerKind::KjkMod => {
+            (record::ModSource::open(&path).ok()).and_then(|source| source.manifest().ok())
+        }
+        _ => None,
+    }?;
+    Some((manifest.name, MOD_TOML))
 }
 
 /// One entry in `library`. In JSON, the mod's name, the name of its archive
