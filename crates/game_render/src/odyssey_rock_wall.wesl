@@ -84,7 +84,17 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     // soil thins out on the rock along a ragged line, highest in the rock's
     // hollows.
     let ragged = ground_wander(world.xz * 2.3 + vec2<f32>(world.y * 1.7, 5.3)) - 0.5;
+@if(BARK) {
+    // On a tree, soil laps up the vertical skirt where the trunk meets the
+    // ground, while the rounded tops of spreading roots keep their own dark
+    // wet bark and moss instead of turning into floor mud 25 cm above ground.
+    let root_top = smoothstep(0.18, 0.62, face.y);
+    let bark_contact = contact * mix(1.0, 4.5, root_top);
+    let foot = 1.0 - smoothstep(0.45, 0.78, bark_contact - 0.2 * ragged - 0.15 * (0.5 - height));
+    bark_foot_share = foot;
+} @else {
     let foot = 1.0 - smoothstep(0.45, 0.78, contact - 0.2 * ragged - 0.15 * (0.5 - height));
+}
     let has_floor = ground.blend.z > 0.5;
     // Fallback soil texture for rock ledges (and for the foot when an area has
     // no ground file).
@@ -163,17 +173,19 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         // the faces that look up most. It is read along the tree's own
         // coordinates, and fills the furrows before it covers the plates.
         var moss = bark_moss_layer(i32(wall.wall_wet.w));
-        // In Dxun's dim light a moss darker than the bark reads as soot, so
-        // on dark bark the moss is a damp olive a fifth brighter than the bark
-        // it covers, and shades its furrows only a little. On pale bark it
-        // is lifted no higher than a damp moss can be (luma 0.11), so that it
-        // stays an olive darker than the bark instead of glowing lime green.
-        let bark_luma = dot(out.colour, LUMA);
-        let moss_luma = max(dot(moss.colour, LUMA), 1.0e-4);
-        let olive = mix(vec3<f32>(moss_luma), moss.colour, 0.6) * vec3<f32>(0.92, 1.12, 0.62);
-        let lifted = min(1.2 * bark_luma + 0.012, max(moss_luma, 0.11));
-        moss.colour = olive * (max(moss_luma, lifted) / moss_luma);
-        moss.occlusion = mix(1.0, moss.occlusion, 0.35);
+        // Grade moss in linear light as a dark, damp rainforest olive so it
+        // reads as wet moss instead of soot without glowing bright lime-green
+        // against dark bark or on upward-facing root tops catching sky light.
+        let bark_lin = decode_22(max(out.colour, vec3<f32>(0.0)));
+        let moss_lin = decode_22(max(moss.colour, vec3<f32>(0.0)));
+        let bark_luma = dot(bark_lin, LUMA);
+        let moss_luma = max(dot(moss_lin, LUMA), 1.0e-4);
+        let olive_lin = mix(vec3<f32>(moss_luma), moss_lin, 0.45) * vec3<f32>(0.78, 0.90, 0.56);
+        let olive_luma = max(dot(olive_lin, LUMA), 1.0e-4);
+        let up_damp = mix(1.0, 0.52, smoothstep(0.18, 0.72, face.y));
+        let target_luma = clamp(moss_luma, 0.45 * bark_luma + 0.0015, 0.85 * bark_luma + 0.004) * up_damp;
+        moss.colour = encode_22(max(olive_lin * (target_luma / olive_luma), vec3<f32>(0.0)));
+        moss.occlusion = mix(1.0, moss.occlusion, 0.72);
         let reach = bark_moss_reach();
         let want = wall.wall_wet.z * reach * (1.0 - foot);
         let share = smoothstep(0.3, 0.6, want + 0.45 * (moss.height - height) + 0.25 * (0.5 - height));
@@ -401,6 +413,7 @@ var<private> bark_px_crest: f32 = 0.5;
 var<private> bark_px_streak: f32 = 0.0;
 var<private> bark_px_wick: f32 = 0.0;
 var<private> bark_px_moss: f32 = 0.0;
+var<private> bark_foot_share: f32 = 0.0;
 var<private> bark_wet: f32 = 0.0;
 var<private> bark_sky_exp: f32 = 1.0;
 var<private> bark_sky_vis: f32 = 1.0;
@@ -532,8 +545,6 @@ fn bark_layer(world: vec3<f32>, face: vec3<f32>, eye: vec3<f32>, sharp: f32) -> 
     let rep_scale = bark_repeat_scale();
     let tile = wall.tiles.x / rep_scale;
     let stretch = max(wall.shade[1].x, 0.1);
-    // The bake that shapes the trees (`bark_shape`) reads the heights at
-    // these same coordinates, so the picture lies on the shaped relief.
     let uv0 = bark_uv * (bark_scale / rep_scale) * vec2<f32>(1.0, 1.0 / stretch);
     bark_uv0 = uv0;
     let raw_dx = dpdx(uv0);
@@ -753,7 +764,7 @@ const BARK_DAMP_SIDE: vec2<f32> = vec2<f32>(0.6, -0.8);
 fn bark_moss_sheen(n: vec3<f32>, v: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
     let ndotv = clamp(dot(n, v), 0.0, 1.0);
     let rim = pow(1.0 - ndotv, 4.0);
-    return light * vec3<f32>(0.55, 0.65, 0.35) * (0.25 * rim * bark_px_moss);
+    return light * vec3<f32>(0.34, 0.40, 0.22) * (0.12 * rim * bark_px_moss);
 }
 
 fn bark_dir(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -898,7 +909,7 @@ fn bark_ssr_strength() -> f32 {
         plate_open * mix(0.18, 0.36, max(crest_open, bark_px_wick * 0.7)),
         bark_px_streak * smoothstep(0.18, 0.52, bark_px_height) * 0.46,
     );
-    return bark_wet * (1.0 - bark_px_moss) * mix(0.35, 1.0, bark_sky_vis) * slick;
+    return bark_wet * (1.0 - bark_px_moss) * (1.0 - bark_foot_share) * mix(0.35, 1.0, bark_sky_vis) * slick;
 }
 
 // Dual-lobe overcast sky dome specular IBL for wet bark:
@@ -939,7 +950,10 @@ fn bark_sky_sheen(n: vec3<f32>, face: vec3<f32>, v: vec3<f32>, roughness: f32, l
     let f_film = f0_film + (max(1.0 - film_r, f0_film) - f0_film) * oma_w5;
     let film_soft = 0.08 + 0.48 * film_r2;
     let film_up = smoothstep(-0.24 - film_soft, 0.24 + film_soft, r_w.y);
-    let film_zenith = smoothstep(0.0, 0.75, r_w.y);
+    // Low spreading roots lie under the tree's own canopy and grass rather than
+    // mirroring an unobstructed zenith sky dome.
+    let ground_root = smoothstep(0.25, 0.75, face.y) * (1.0 - smoothstep(0.15, 1.10, bark_rise));
+    let film_zenith = smoothstep(0.0, 0.75, r_w.y) * mix(1.0, 0.25, ground_root);
     let film_dome = mix(0.03, mix(0.55, 1.75, film_zenith), film_up) * mix(1.0, 0.22, film_r2);
     let film_mask = max(crest_open * smoothstep(0.32, 0.76, bark_px_height), max(bark_px_streak, bark_px_wick * 0.45));
     // Lobe 2: restrained damp wood grazing wrap so shaded trunks keep rich dark
@@ -963,7 +977,7 @@ fn bark_sky_sheen(n: vec3<f32>, face: vec3<f32>, v: vec3<f32>, roughness: f32, l
     let outdoor_sky = mix(vec3<f32>(fog_luma), fog_sky, 0.24) * (vec3<f32>(0.95, 0.98, 1.04) * (1.55 * sky_reach));
     let local_cool = mix(light, max(grey, 0.004) * vec3<f32>(0.92, 0.96, 1.04), 0.70);
     let sky_col = max(local_cool, outdoor_sky);
-    let wet = mix(0.10, 1.0, bark_wet) * (1.0 - bark_px_moss);
+    let wet = mix(0.10, 1.0, bark_wet) * (1.0 - bark_px_moss) * (1.0 - bark_foot_share) * mix(1.0, 0.42, ground_root);
     let lobes = f_film * film_dome * mix(0.12, 1.20, film_mask) + f_wrap * wrap_dome * 0.28;
     return sky_col * (lobes * spec_occ * sil * BARK_SKY_RADIANCE * wet);
 }

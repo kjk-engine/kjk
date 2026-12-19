@@ -49,8 +49,8 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     wall, wall_foot_share, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
 @if(GROUND_LAYERS && ROCK_WALL && BARK) import kjk::odyssey_rock_wall::{
-    bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp, bark_sky_sheen,
-    bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
+    bark_foot_share, bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp,
+    bark_sky_sheen, bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
 };
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
@@ -1098,9 +1098,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     let wet_luma = dot(wet_lin, LUMA);
                     let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.72, wet))
                         * mix(vec3<f32>(1.0), vec3<f32>(0.95, 0.95, 1.00), wet);
-                    base = vec4<f32>(encode_22(max(wet_calm, vec3<f32>(0.0))), base.a);
-                    pbr.roughness = bark_wet_roughness(ws.roughness, wet, shade_normal, normal_px);
-                    shade_normal = normalize(mix(ws.normal, shade_normal, 0.90));
+                    let bark_part = 1.0 - bark_foot_share;
+                    base = vec4<f32>(encode_22(max(mix(wet_lin, wet_calm, bark_part), vec3<f32>(0.0))), base.a);
+                    pbr.roughness = mix(
+                        bark_wet_roughness(ws.roughness, wet, shade_normal, normal_px),
+                        mix(ws.roughness, pbr.roughness, puddle_mask),
+                        bark_foot_share,
+                    );
+                    shade_normal = normalize(mix(ws.normal, shade_normal, mix(0.90, max(puddle_mask, 0.8 * stand), bark_foot_share)));
 } @else {
                     pbr.roughness = mix(ws.roughness, pbr.roughness, puddle_mask);
                     shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
@@ -1108,9 +1113,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(BARK) {
                     // Drive bark's wet clearcoat strictly from bark height,
                     // convex crests, basal wicking, and stemflow (bypassing
-                    // uncoupled wall drip beads that caused pinpoint glitter).
-                    let film = bark_wet_film(wet) * dry;
-                    let bark_film_r = clamp(pbr.roughness * 0.72, 0.18, 0.46);
+                    // uncoupled wall drip beads that caused pinpoint glitter),
+                    // fading out into the ground soil bank at the foot.
+                    let film = mix(bark_wet_film(wet), ws.film * (1.0 - 0.6 * stand), bark_foot_share) * dry;
+                    let bark_film_r = mix(clamp(pbr.roughness * 0.72, 0.18, 0.46), ws.film_rough, bark_foot_share);
 } @else {
                     let film = ws.film * dry * (1.0 - 0.6 * stand);
 }
@@ -2332,7 +2338,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         contact_vis = contact_vis * mix(
             bark_shadow(normalize(bark_dom), dir_str, normalize(probe_list.sun_way.xyz), bark_sun_vis),
             1.0,
-            wall_foot_share,
+            max(wall_foot_share, bark_foot_share),
         );
 }
 } @else {
