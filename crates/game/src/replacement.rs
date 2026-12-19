@@ -103,8 +103,14 @@ pub struct RootTip {
 }
 
 impl Trunk {
-    /// The trunk that the mesh `g` of a file describes, if any.
-    fn of(g: &crate::model_glb::GlbMesh) -> Result<Option<Trunk>, String> {
+    /// The trunk that the mesh `g` of a file describes, if any. The file
+    /// gives its foot and root tips in the room's space, as its corners;
+    /// `to_mesh` takes them into the mesh's own space, as the corners are.
+    fn of(
+        g: &crate::model_glb::GlbMesh,
+        to_mesh: &asset_odyssey::model::Matrix,
+    ) -> Result<Option<Trunk>, String> {
+        use crate::model_glb::{transform_dir, transform_point};
         let facts = &g.extras["kjk_trunk"];
         if facts.is_null() {
             return Ok(None);
@@ -139,7 +145,11 @@ impl Trunk {
             if pos.iter().chain(&dir).any(|v| !v.is_finite()) || !(0.005..=5.0).contains(&width_m) {
                 return Err(format!("{}: a root tip's numbers are out of range (width_m from 0.005 to 5)", g.name));
             }
-            root_tips.push(RootTip { pos, dir, width_m });
+            root_tips.push(RootTip {
+                pos: transform_point(to_mesh, pos),
+                dir: transform_dir(to_mesh, dir),
+                width_m,
+            });
         }
         let three = |key: &str| -> Option<[f32; 3]> {
             let list = facts[key].as_array()?;
@@ -159,7 +169,11 @@ impl Trunk {
                         g.name
                     ));
                 }
-                Some(TrunkFoot { at, axis: axis.map(|v| v / length), fork_m })
+                Some(TrunkFoot {
+                    at: transform_point(to_mesh, at),
+                    axis: transform_dir(to_mesh, axis.map(|v| v / length)),
+                    fork_m,
+                })
             }
             _ => None,
         };
@@ -530,10 +544,10 @@ fn fit_file(
             mesh.self_illum = [0.0; 3];
             mesh.uv_scroll = None;
             added.push(mesh);
-            trunks.1.push(Trunk::of(g)?);
+            trunks.1.push(Trunk::of(g, &inv)?);
         } else {
             own[slot] = mesh;
-            trunks.0[slot] = Trunk::of(g)?;
+            trunks.0[slot] = Trunk::of(g, &inv)?;
             slots.push(slot);
         }
     }
