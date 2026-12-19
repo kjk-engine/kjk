@@ -34,7 +34,7 @@ fn reads_a_file_and_weighs_its_layers() {
     assert_eq!(ground.layers[1].kind, Kind::Cover);
     // On the track's middle line (track 0) the track weighs 1.2.
     let w = ground.weights(
-        [12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 0.0, 0.0, 16.0],
+        [12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 0.0, 0.0, 12.0, 16.0],
         Vec2::ZERO,
     );
     assert!(
@@ -53,14 +53,14 @@ fn reads_the_green_edge_and_weighs_layers_by_it() {
         .replace("when = \"0.5\"", "when = \"lush\"");
     let ground = Ground::parse(&text, Path::new("402dxn.toml")).unwrap();
     let green = ground.green.as_ref().unwrap();
-    let mut measures = [12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 0.0, 0.0];
+    let mut measures = [12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 0.0, 0.0, 12.0];
     assert_eq!(green.at(&measures, Vec2::ZERO), 0.0);
     measures[7] = 1.0;
     assert!((green.at(&measures, Vec2::ZERO) - 0.5).abs() < 1e-5);
     // At 2 m from the track's middle line the ground is fully green, and
     // the cover layer reads it through `lush`.
     let w = ground.weights(
-        [12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 2.0, 0.5, 16.0],
+        [12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 2.0, 0.5, 12.0, 16.0],
         Vec2::ZERO,
     );
     assert!((w[1] - 2.0).abs() < 1e-5, "{w:?}");

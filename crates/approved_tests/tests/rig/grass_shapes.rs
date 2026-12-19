@@ -473,7 +473,7 @@ fn dxun_file_gives_the_plants_the_code_gave() {
         let f = fields[i];
         let chosen = layer.choose(&Place {
             measures: [
-                f.water, f.obstacle, f.path, f.up, lights[i], f.walk, f.gate, f.track, f.across,
+                f.water, f.obstacle, f.path, f.up, lights[i], f.walk, f.gate, f.track, f.across, f.trunk,
             ],
             at: points[i],
             covered: 0.0,
