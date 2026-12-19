@@ -141,12 +141,21 @@ These use only today's game files, so they can run first.
 2. Run `loose-replay profile k1 p_bastilabb02`, to see whether the loose parts finder turns the flaps into one cloth sheet.
 3. Load a rough dense head on her bones through the same route, and look at blinks, glances, `talk` and `tlknorm` in a voiced conversation.
 
-## Open questions for David
+## Rig decisions
 
-1. **Lip sync timing.** Should kjk copy the original game's timing, which shows each mouth shape a little late, or follow the clip's own keys, which close her lips fully on "B", "M" and "P"? The research recommends the keys.
-2. **Corrective shapes.** May her head carry corrective shapes that no other head has? They add no bones and leave every other head alone. The research recommends yes.
-3. **Her blinks.** Should the shared women's blinks be scaled for her, or should her new lid shut fully from about 18 degrees, with a limit so her own 31.9-degree blinks do not push the lid into the eye? The research leans toward the lid.
-4. **Bone positions.** When the sculpt moves a feature a little, may the face bones' rest positions move with it, or must they stay exactly where KOTOR puts them? The research recommends keeping them unless a feature has clearly moved.
+David answered the four rig questions on 2026-12-19.
+
+1. **Lip sync timing.** kjk's timing is left as it is. It is not tweaked for this slice.
+2. **Corrective shapes.** The hero head may carry corrective shapes.
+3. **Her blinks.** Her lids are built to close at her own 31.9 degrees. Whatever the shared women's blinks need is handled inside the mod.
+4. **Bone positions.** Her face bones' rest positions may move with the sculpt.
+
+## Plan and progress
+
+The plan by stage and every step since are recorded on https://github.com/kjk-engine/roadmap/issues/55. Two rules come with it.
+
+- Work that needs taste or an artist's eye (skin, eye, hair and cloth shading, and other look work) goes to Astra through a codex conversation. The rest is done by Claude.
+- The head's shape is built first, with no photoreal pictures, and David judges it in clay in kjk next to her KOTOR head in clay. The pictures come later, for her fine detail and the colour map.
 
 ## Research notes
 
