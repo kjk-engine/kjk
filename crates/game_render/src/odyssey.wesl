@@ -1085,8 +1085,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if ground_on && ground.water_look.y > 0.5 {
             let soak = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out);
             let earth = mix(vec3<f32>(dot(base.rgb, LUMA)), base.rgb, 0.59);
-            base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.76, 0.74, 0.73), soak), base.a);
-            pbr.roughness *= mix(1.0, 0.88, soak);
+            base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.63, 0.62, 0.62), soak), base.a);
+            // Water fills the small pores. Keep the larger changes of
+            // slope in the normal and the litter's own roughness.
+            pbr.roughness = mix(pbr.roughness, min(0.26, pbr.roughness * 0.72), soak);
         }
 }
         var cached_rain_exp = -1.0;
