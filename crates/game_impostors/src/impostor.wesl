@@ -207,6 +207,7 @@ fn card(a: Attributes, eye_world: vec3<f32>, seconds: f32) -> Card {
 struct Seen {
     color: vec4<f32>,
     normal: vec3<f32>,
+    depth: f32,
 }
 
 fn atlas_uv(grid: vec2<f32>, hit: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
@@ -233,13 +234,17 @@ fn seen(grid: vec2<f32>, at: vec3<f32>, eye: vec3<f32>) -> Seen {
     let moved = hit + w * (height / denom);
     let uv = atlas_uv(grid, moved, dir);
     let colour = textureSample(color_atlas, atlas_sampler, uv.xy);
-    let n = textureSample(normal_atlas, atlas_sampler, uv.xy).xyz * 2.0 - 1.0;
-    return Seen(vec4<f32>(colour.rgb, colour.a * uv.z), n);
+    let surface = textureSample(normal_atlas, atlas_sampler, uv.xy);
+    return Seen(vec4<f32>(colour.rgb, colour.a * uv.z), surface.xyz * 2.0 - 1.0, surface.a * 2.0 - 1.0);
 }
 
 struct Blend {
     color: vec4<f32>,
     normal: vec3<f32>,
+    // How far the surface seen stands towards the eye from the tree's middle,
+    // in the bake's radius: about 1 on the crown's near side, below 0 deep
+    // in it.
+    depth: f32,
 }
 
 fn blended(in: Varyings) -> Blend {
@@ -251,7 +256,9 @@ fn blended(in: Varyings) -> Blend {
     let rgb = (a.color.rgb * (a.color.a * w.x) + b.color.rgb * (b.color.a * w.y) + c.color.rgb * (c.color.a * w.z))
         / max(cover, 1e-4);
     let n = a.normal * (a.color.a * w.x) + b.normal * (b.color.a * w.y) + c.normal * (c.color.a * w.z);
-    return Blend(vec4<f32>(rgb, cover), normalize(n + vec3<f32>(0.0, 0.0, 1e-5)));
+    let depth = (a.depth * (a.color.a * w.x) + b.depth * (b.color.a * w.y) + c.depth * (c.color.a * w.z))
+        / max(cover, 1e-4);
+    return Blend(vec4<f32>(rgb, cover), normalize(n + vec3<f32>(0.0, 0.0, 1e-5)), depth);
 }
 
 /// The band's fog over `colour` at `world`, as the area's surfaces take it
@@ -328,7 +335,9 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // The band's light multiplies the colour where the frame is linear, as
     // the area's light does, and the stored colour where it is not.
     let linear_main = clock.z > 0.5;
-    let lit = params.light.rgb * mix(1.0, sky, params.light.w);
+    // Leaves deep in the crown are shaded by the leaves around them.
+    let inside = mix(0.35, 1.0, smoothstep(-0.4, 0.35, look.depth));
+    let lit = params.light.rgb * mix(1.0, sky * inside, params.light.w);
     var colour = look.color.rgb * lit;
     if linear_main {
         colour = decode_22(look.color.rgb) * lit;
