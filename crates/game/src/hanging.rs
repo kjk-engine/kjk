@@ -17,10 +17,10 @@ use crate::wall_bake::Key;
 
 /// The version of the field cache's format. Raise it with any change to the
 /// measures' definitions or the sample layout so older caches rebuild.
-pub const FIELD_FORMAT: &str = "kjk hanging field 2";
+pub const FIELD_FORMAT: &str = "kjk hanging field 3";
 /// The version of the hanging bake's format. Raise it with any change to the
 /// placed record layout so older bakes turn stale.
-pub const BAKE_FORMAT: &str = "kjk hanging bake 2";
+pub const BAKE_FORMAT: &str = "kjk hanging bake 3";
 
 const FIELD_MAGIC: &[u8; 8] = b"KJKHFLD1";
 const BAKE_MAGIC: &[u8; 8] = b"KJKHANG1";
@@ -214,6 +214,10 @@ pub struct HangingKind {
     pub leaf_back: f32,
     /// Wet leaf specular/grazing sheen strength (`0..1.5`, matching flora `Shading::sheen`).
     pub leaf_sheen: f32,
+    /// For a climber on a trunk: how far its path leans from straight up toward
+    /// the trunk's horizontal tangent, in degrees. `0` climbs straight up; a
+    /// positive value winds anticlockwise seen from above, a negative one clockwise.
+    pub spiral_deg: f32,
 }
 
 /// One placement rule layer (`[[layers]]`).
@@ -368,6 +372,7 @@ struct KindToml {
     leaf_tint: Option<[f32; 3]>,
     leaf_back: Option<f32>,
     leaf_sheen: Option<f32>,
+    spiral_deg: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -513,6 +518,7 @@ impl HangingRules {
                     leaf_tint: k.leaf_tint.unwrap_or([1.0, 1.0, 1.0]),
                     leaf_back: k.leaf_back.unwrap_or(0.55).clamp(0.0, 2.0),
                     leaf_sheen: k.leaf_sheen.unwrap_or(0.60).clamp(0.0, 2.0),
+                    spiral_deg: k.spiral_deg.unwrap_or(0.0).clamp(-85.0, 85.0),
                 }
             })
             .collect();

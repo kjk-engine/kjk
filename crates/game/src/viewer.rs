@@ -3547,6 +3547,17 @@ pub fn module_hanging_inputs(
             )
         })
         .map(Arc::new);
+    let bark = area_data.bark().ok().flatten().and_then(|bark| {
+        let shapes = crate::bark_bake::BarkShapes::load(
+            area_data.area(),
+            &bark,
+            &rooms,
+            &models,
+            &area_data,
+            area_data.bark_bake_file(),
+        )?;
+        shapes.baked().then(|| (bark, Arc::new(shapes)))
+    });
 
     Ok(crate::hanging_bake::HangingInputs {
         rooms,
@@ -3558,6 +3569,7 @@ pub fn module_hanging_inputs(
         transparent_textures,
         wall_shapes,
         floor_shapes,
+        bark,
     })
 }
 
@@ -5112,6 +5124,10 @@ pub fn module_scene_with(
             &area_data,
             walls.as_deref().and_then(|w| w.shapes.as_deref()),
             floor_shapes.as_deref(),
+            walls
+                .as_deref()
+                .and_then(|w| w.bark.as_deref())
+                .and_then(|b| b.shapes.as_deref().filter(|s| s.baked()).map(|s| (&b.bark, s))),
         )
         .map(Arc::new)
     });

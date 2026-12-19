@@ -440,6 +440,11 @@ impl BarkShapes {
             .get(&crate::wall_bake::mesh_key(&self.key, &RoomMesh { part, to_game }))
     }
 
+    /// The key under which the bake holds the shaped tree `part`.
+    pub fn entry_key(&self, part: &MeshIr, to_game: Mat4) -> Key {
+        crate::wall_bake::mesh_key(&self.key, &RoomMesh { part, to_game })
+    }
+
     /// Whether the trees are drawn from a bake.
     pub fn baked(&self) -> bool {
         self.bake.is_some()

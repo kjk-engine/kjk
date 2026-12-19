@@ -63,6 +63,7 @@ fn bake(
         &inputs.area_data,
         inputs.wall_shapes.as_deref(),
         inputs.floor_shapes.as_deref(),
+        inputs.bark_ref(),
     );
     let field_file = hanging::field_file_in(&folder, &area);
     let cached_field = [Some(field_file.as_path()), inputs.area_data.hanging_field_file()]
@@ -143,6 +144,9 @@ fn bake(
     }
     for (name, count) in &holds_report.per_layer {
         println!("  layer {name:<18} {count:>6}");
+    }
+    for (name, count, metres) in &holds_report.strands_per_kind {
+        println!("  grew  {name:<18} {count:>6} strands, {metres:.0} m");
     }
     Ok(())
 }

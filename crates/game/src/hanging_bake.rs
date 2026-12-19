@@ -58,6 +58,27 @@ pub struct HangingInputs {
     pub wall_shapes: Option<Arc<WallShapes>>,
     /// Shaped floor meshes (`ground/<area>.shape.bin`), when present.
     pub floor_shapes: Option<Arc<FloorShapes>>,
+    /// The bark of the trunks and its shaped trees (`surface/shapes/<area>-bark.bin`),
+    /// when the area has a bark. A tree is drawn with the bark's shape, so the
+    /// plants on it are placed on that shape.
+    pub bark: Option<(crate::surface_bark::Bark, Arc<crate::bark_bake::BarkShapes>)>,
+}
+
+/// The tree `part` as the bark draws it, from the bark's shape bake, when the
+/// bark takes it and the bake holds it.
+fn bark_shaped(inputs: &HangingInputs, part: &MeshIr, node: &str, to_game: Mat4) -> Option<MeshIr> {
+    let (bark, shapes) = inputs.bark.as_ref()?;
+    if !bark.takes(part.texture.as_deref(), node) {
+        return None;
+    }
+    let entry = shapes.entry(bark, part, to_game)?;
+    let mut mesh = part.clone();
+    mesh.positions.clone_from(&entry.positions);
+    mesh.normals.clone_from(&entry.normals);
+    mesh.uv1.clone_from(&entry.uv1);
+    mesh.uv2.clone_from(&entry.uv2);
+    mesh.indices.clone_from(&entry.indices);
+    Some(mesh)
 }
 
 /// Summary of a field bake.
@@ -181,6 +202,13 @@ pub fn bake_field(
                 .get(part.node)
                 .map_or("", |n| n.name.as_str());
             let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+            let bark_part = bark_shaped(inputs, part, node_name, to_game);
+            if bark_part.is_some()
+                && let Some((_, shapes)) = inputs.bark.as_ref()
+            {
+                wall_mesh_keys.push(shapes.entry_key(part, to_game));
+            }
+            let part = bark_part.as_ref().unwrap_or(part);
             let tex_lower = part.texture.as_deref().map(str::to_ascii_lowercase);
             let is_transparent = part.dangly.is_some()
                 || part.alpha < 0.99
@@ -202,10 +230,35 @@ pub fn bake_field(
                 } else {
                     u16::MAX
                 };
-                let wall_host = rules
-                    .hosts
-                    .iter()
-                    .position(|h| h.from == HostSource::WallBake)
+                // A tree the wall bake reshapes (its bark uses the cliff texture)
+                // is still a trunk host, not rock.
+                let trunk_host = node_name
+                    .to_ascii_lowercase()
+                    .contains("tree")
+                    .then(|| {
+                        rules.hosts.iter().position(|h| {
+                            h.from == HostSource::Mesh
+                                && h.is_trunk
+                                && h.matches_mesh(part.texture.as_deref(), node_name)
+                        })
+                    })
+                    .flatten();
+                let trunk_id = if trunk_host.is_some() {
+                    trunks.push(TrunkStats {
+                        min_z: f32::INFINITY,
+                        bins: HashMap::new(),
+                    });
+                    (trunks.len() - 1) as u32
+                } else {
+                    u32::MAX
+                };
+                let wall_host = trunk_host
+                    .or_else(|| {
+                        rules
+                            .hosts
+                            .iter()
+                            .position(|h| h.from == HostSource::WallBake)
+                    })
                     .map(|i| i as u16);
 
                 for tri in entry.indices.as_chunks::<3>().0 {
@@ -240,6 +293,17 @@ pub fn bake_field(
                         floor_tris.push(corners);
                     }
 
+                    if trunk_id != u32::MAX {
+                        let stats = &mut trunks[trunk_id as usize];
+                        let c = (p0 + p1 + p2) / 3.0;
+                        stats.min_z = stats.min_z.min(p0.z).min(p1.z).min(p2.z);
+                        let bin = (c.z / 0.25).floor() as i32;
+                        let e = stats.bins.entry(bin).or_insert((0.0, 0.0, 0.0));
+                        let w = f64::from(area);
+                        e.0 += f64::from(c.x) * w;
+                        e.1 += f64::from(c.y) * w;
+                        e.2 += w;
+                    }
                     if let Some(host) = wall_host {
                         let xform_n = |idx: usize| {
                             let n = entry
@@ -263,7 +327,7 @@ pub fn bake_field(
                             host,
                             room: room_idx as u16,
                             lightmap: lm,
-                            trunk_id: u32::MAX,
+                            trunk_id,
                         });
                     }
                 }
@@ -709,6 +773,8 @@ pub struct HoldsReport {
     pub total_holds: usize,
     pub per_kind: Vec<(String, usize)>,
     pub per_layer: Vec<(String, usize)>,
+    /// Per kind: how many strands grew and their total length in metres.
+    pub strands_per_kind: Vec<(String, usize, f32)>,
     pub max_gap_m: f32,
     pub strands: usize,
     pub joints: usize,
@@ -719,11 +785,22 @@ pub struct HoldsReport {
     pub took_ms: u64,
 }
 
+/// The bark of the trunks and its shaped trees, as the bake's keys read them.
+pub type BarkRef<'a> = Option<(&'a crate::surface_bark::Bark, &'a crate::bark_bake::BarkShapes)>;
+
+impl HangingInputs {
+    /// The bark of the trunks and its shaped trees, for the bake's keys.
+    pub fn bark_ref(&self) -> BarkRef<'_> {
+        self.bark.as_ref().map(|(bark, shapes)| (bark, shapes.as_ref()))
+    }
+}
+
 fn wall_shapes_key(
     rooms: &[RoomView],
     models: &[Placed],
     area_data: &AreaData,
     wall_shapes: Option<&WallShapes>,
+    bark: BarkRef<'_>,
 ) -> Key {
     let Some(ws) = wall_shapes.filter(|w| w.baked()) else {
         return [0u8; 32];
@@ -747,10 +824,17 @@ fn wall_shapes_key(
                 .nodes
                 .get(part.node)
                 .map_or("", |n| n.name.as_str());
+            let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+            if let Some((bark, shapes)) = bark
+                && bark.takes(part.texture.as_deref(), node_name)
+                && shapes.entry(bark, part, to_game).is_some()
+            {
+                wall_mesh_keys.push(shapes.entry_key(part, to_game));
+                continue;
+            }
             if !ws.shapes(part, node_name) {
                 continue;
             }
-            let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
             if let Some((mkey, _)) = ws.entry_of(part, to_game) {
                 wall_mesh_keys.push(mkey);
             }
@@ -789,9 +873,10 @@ pub fn field_key(
     area_data: &AreaData,
     wall_shapes: Option<&WallShapes>,
     floor_shapes: Option<&FloorShapes>,
+    bark: BarkRef<'_>,
 ) -> FieldKey {
     FieldKey {
-        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes),
+        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes, bark),
         floor_shapes: floor_shapes_key(floor_shapes),
         hosts: rules.field_hosts_key(),
         rooms: rooms_key(rooms, models),
@@ -806,9 +891,10 @@ pub fn bake_key(
     area_data: &AreaData,
     wall_shapes: Option<&WallShapes>,
     floor_shapes: Option<&FloorShapes>,
+    bark: BarkRef<'_>,
 ) -> BakeKey {
     BakeKey {
-        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes),
+        wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes, bark),
         floor_shapes: floor_shapes_key(floor_shapes),
         rules: rules.bake_rules_key(),
         rooms: rooms_key(rooms, models),
@@ -826,6 +912,7 @@ pub fn load_bake(
     area_data: &AreaData,
     wall_shapes: Option<&WallShapes>,
     floor_shapes: Option<&FloorShapes>,
+    bark: BarkRef<'_>,
 ) -> Option<LoadedHanging> {
     let area = area_data.area();
     let Some(file) = bake_file else {
@@ -854,7 +941,7 @@ pub fn load_bake(
             return None;
         }
     };
-    let expected = bake_key(rules, rooms, models, area_data, wall_shapes, floor_shapes);
+    let expected = bake_key(rules, rooms, models, area_data, wall_shapes, floor_shapes, bark);
     if bake.key != expected {
         let changed = expected.changes(&bake.key).join(", ");
         bevy::log::warn!(
@@ -1032,10 +1119,24 @@ pub fn place_holds(
         .map(|(k, c)| (k.name.clone(), c))
         .collect();
     let kind_names: Vec<String> = rules.kinds.iter().map(|k| k.name.clone()).collect();
+    let mut grown = vec![(0usize, 0.0f32); rules.kinds.len()];
+    for strand in &strands {
+        if let Some(g) = grown.get_mut(usize::from(strand.kind)) {
+            g.0 += 1;
+            g.1 += strand.length_m;
+        }
+    }
+    let strands_per_kind = kind_names
+        .iter()
+        .zip(grown)
+        .filter(|(_, (n, _))| *n > 0)
+        .map(|(name, (n, m))| (name.clone(), n, m))
+        .collect();
     let report = HoldsReport {
         total_holds: holds.len(),
         per_kind,
         per_layer,
+        strands_per_kind,
         max_gap_m,
         strands: strands.len(),
         joints: joints.len(),
@@ -1064,22 +1165,41 @@ pub fn place_holds(
 struct RockGrid3D {
     cell: f32,
     tris: Vec<([Vec3; 3], Vec3)>,
-    /// Whether each triangle is the wall bake's shaped rock, and not another mesh.
-    walls: Vec<bool>,
+    /// What each triangle is (`TRI_*`).
+    class: Vec<u8>,
     cells: HashMap<[i32; 3], Vec<u32>>,
 }
 
+/// A mesh that blocks hanging strands and that no climber walks on.
+const TRI_OTHER: u8 = 0;
+/// The wall bake's shaped rock.
+const TRI_WALL: u8 = 1;
+/// A trunk host's triangle that the wall bake reshaped. It blocks hanging strands.
+const TRI_TRUNK_SHAPED: u8 = 2;
+/// A trunk host's own triangle. Only climbers on trunks see it.
+const TRI_TRUNK: u8 = 3;
+
 impl RockGrid3D {
     fn nearest(&self, p: Vec3, max_dist: f32) -> Option<(Vec3, Vec3, f32)> {
-        self.nearest_of(p, max_dist, false)
+        self.nearest_of(p, max_dist, |c| c != TRI_TRUNK)
     }
 
     /// The nearest point of the wall bake's rock alone.
     fn nearest_wall(&self, p: Vec3, max_dist: f32) -> Option<(Vec3, Vec3, f32)> {
-        self.nearest_of(p, max_dist, true)
+        self.nearest_of(p, max_dist, |c| c == TRI_WALL)
     }
 
-    fn nearest_of(&self, p: Vec3, max_dist: f32, walls_only: bool) -> Option<(Vec3, Vec3, f32)> {
+    /// The nearest point of a trunk host alone.
+    fn nearest_trunk(&self, p: Vec3, max_dist: f32) -> Option<(Vec3, Vec3, f32)> {
+        self.nearest_of(p, max_dist, |c| c >= TRI_TRUNK_SHAPED)
+    }
+
+    fn nearest_of(
+        &self,
+        p: Vec3,
+        max_dist: f32,
+        wanted: impl Fn(u8) -> bool,
+    ) -> Option<(Vec3, Vec3, f32)> {
         let cx = (p.x / self.cell).floor() as i32;
         let cy = (p.y / self.cell).floor() as i32;
         let cz = (p.z / self.cell).floor() as i32;
@@ -1092,7 +1212,7 @@ impl RockGrid3D {
                         continue;
                     };
                     for &idx in list {
-                        if walls_only && !self.walls[idx as usize] {
+                        if !wanted(self.class[idx as usize]) {
                             continue;
                         }
                         let (tri, n) = &self.tris[idx as usize];
@@ -1117,12 +1237,23 @@ fn grow_strands(
     holds: &[PlacedHold],
     inputs: &HangingInputs,
 ) -> (Vec<PlacedStrand>, Vec<StrandJoint>, (usize, usize, f32, f32)) {
+    let on_trunk = |h: &PlacedHold| {
+        rules
+            .hosts
+            .get(usize::from(h.host))
+            .is_some_and(|host| host.is_trunk)
+    };
+    let trunk_hosts: Vec<&crate::hanging::HostSpec> = rules
+        .hosts
+        .iter()
+        .filter(|host| host.is_trunk && host.from == HostSource::Mesh)
+        .collect();
     let strand_holds: Vec<usize> = holds
         .iter()
         .enumerate()
         .filter_map(|(idx, h)| {
             let k = rules.kinds.get(usize::from(h.kind))?;
-            (k.shape == KindShape::Strand && k.lean < 0.5).then_some(idx)
+            (k.shape == KindShape::Strand && (k.lean < 0.5 || on_trunk(h))).then_some(idx)
         })
         .collect();
     if strand_holds.is_empty() {
@@ -1164,11 +1295,11 @@ fn grow_strands(
     let wall_shapes = inputs.wall_shapes.as_deref();
     const ROCK_CELL: f32 = 0.50;
     let mut rock_tris: Vec<([Vec3; 3], Vec3)> = Vec::new();
-    let mut rock_walls: Vec<bool> = Vec::new();
+    let mut rock_class: Vec<u8> = Vec::new();
     let mut rock_cells: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
     let mut floor_tris: Vec<[Vec3; 3]> = inputs.walk_faces.clone();
 
-    let mut insert_rock = |corners: [Vec3; 3], face_n: Vec3, wall: bool| {
+    let mut insert_rock = |corners: [Vec3; 3], face_n: Vec3, class: u8| {
         let bmin = corners[0].min(corners[1]).min(corners[2]);
         let bmax = corners[0].max(corners[1]).max(corners[2]);
         let cx0 = (bmin.x / COL_CELL).floor() as i32;
@@ -1201,7 +1332,7 @@ fn grow_strands(
         }
         let idx = rock_tris.len() as u32;
         rock_tris.push((corners, face_n));
-        rock_walls.push(wall);
+        rock_class.push(class);
         for rx in x0..=x1 {
             for ry in y0..=y1 {
                 for rz in z0..=z1 {
@@ -1238,9 +1369,14 @@ fn grow_strands(
                 .get(part.node)
                 .map_or("", |n| n.name.as_str());
             let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+            let bark_part = bark_shaped(inputs, part, node_name, to_game);
+            let part = bark_part.as_ref().unwrap_or(part);
             // A tree reshaped by the wall bake still blocks strands, but no
             // creeper climbs it: the trunks get their own dressing.
             let is_tree = node_name.to_ascii_lowercase().contains("tree");
+            let is_trunk_host = trunk_hosts
+                .iter()
+                .any(|host| host.matches_mesh(part.texture.as_deref(), node_name));
 
             if let Some(ws) = wall_shapes
                 && ws.baked()
@@ -1266,7 +1402,14 @@ fn grow_strands(
                     }
                     let face_n = cross / len;
                     let corners = [p0, p1, p2];
-                    insert_rock(corners, face_n, !is_tree);
+                    let class = if !is_tree {
+                        TRI_WALL
+                    } else if is_trunk_host {
+                        TRI_TRUNK_SHAPED
+                    } else {
+                        TRI_OTHER
+                    };
+                    insert_rock(corners, face_n, class);
                     if has_contact {
                         let avg_c =
                             (entry.contact[i0] + entry.contact[i1] + entry.contact[i2]) / 3.0;
@@ -1302,7 +1445,27 @@ fn grow_strands(
                 continue;
             }
             // Trees are not rock: a strand that touched a trunk would hug it.
+            // Only the climbers on trunks see a trunk's own triangles.
             if is_tree {
+                if is_trunk_host {
+                    for tri in part.indices.as_chunks::<3>().0 {
+                        let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                        if i0 >= part.positions.len()
+                            || i1 >= part.positions.len()
+                            || i2 >= part.positions.len()
+                        {
+                            continue;
+                        }
+                        let p0 = to_game.transform_point3(Vec3::from_array(part.positions[i0]));
+                        let p1 = to_game.transform_point3(Vec3::from_array(part.positions[i1]));
+                        let p2 = to_game.transform_point3(Vec3::from_array(part.positions[i2]));
+                        let cross = (p1 - p0).cross(p2 - p0);
+                        let len = cross.length();
+                        if len >= 2.0e-6 {
+                            insert_rock([p0, p1, p2], cross / len, TRI_TRUNK);
+                        }
+                    }
+                }
                 continue;
             }
             let tex_lower = part.texture.as_deref().map(str::to_ascii_lowercase);
@@ -1332,7 +1495,7 @@ fn grow_strands(
                 }
                 let face_n = cross / len;
                 let corners = [p0, p1, p2];
-                insert_rock(corners, face_n, false);
+                insert_rock(corners, face_n, TRI_OTHER);
                 if face_n.z > 0.35 {
                     floor_tris.push(corners);
                 }
@@ -1343,7 +1506,7 @@ fn grow_strands(
     let rock_grid = RockGrid3D {
         cell: ROCK_CELL,
         tris: rock_tris,
-        walls: rock_walls,
+        class: rock_class,
         cells: rock_cells,
     };
     let floor_grid2d = Grid2D::build(&floor_tris, 1.0);
@@ -1619,6 +1782,10 @@ fn grow_strands(
     // A climber walks over the rock: each step goes along the surface, is pressed
     // back onto it, and turns a little, with a pull upward. It stops where the rock
     // ends or turns under an overhang. It goes over ledges.
+    //
+    // A climber on a trunk walks over the trunk instead. It is steered toward a
+    // path that leans `spiral` radians from straight up toward the trunk's
+    // horizontal tangent, so that a liana winds around the trunk as it climbs.
     const CLIMB_STEP: f32 = 0.11;
     let climb_one = |hold_idx: usize,
                      h: &PlacedHold,
@@ -1627,12 +1794,16 @@ fn grow_strands(
                      start_dir: Vec3,
                      radius: f32,
                      length_m: f32,
-                     seed: u32|
+                     seed: u32,
+                     on_trunk: bool,
+                     spiral: f32|
      -> Option<(PlacedStrand, Vec<StrandJoint>)> {
         let clearance = radius + 0.006;
-        let max_steps = ((length_m / CLIMB_STEP).round() as usize).clamp(3, 90);
+        let max_steps = ((length_m / CLIMB_STEP).round() as usize).clamp(3, 110);
         let turn_freq = 0.18 + rand01(seed ^ 0x2f6b_1d3a) * 0.22;
-        let turn_amp = 0.10 + rand01(seed ^ 0x7c15_9e01) * 0.12;
+        let winds = on_trunk && spiral.abs() > 0.05;
+        let turn_amp = (0.10 + rand01(seed ^ 0x7c15_9e01) * 0.12) * if winds { 0.45 } else { 1.0 };
+        let steer = if winds { 0.55 } else if on_trunk { 0.30 } else { 0.0 };
         let phase = rand01(seed ^ 0x13a9_c7e5) * std::f32::consts::TAU;
         let climb_pull = 0.02 + rand01(seed ^ 0x4d2b_6f17) * 0.10;
 
@@ -1660,12 +1831,24 @@ fn grow_strands(
             let mut d = dir * turn.cos() + side * turn.sin();
             if let Some(up_t) = up_t.try_normalize() {
                 d = (d + up_t * climb_pull).normalize();
+                if steer > 0.0 {
+                    let around = Vec3::Z.cross(n).try_normalize().unwrap_or(side);
+                    let target = up_t * spiral.cos() + around * spiral.sin();
+                    d = (d * (1.0 - steer) + target * steer)
+                        .try_normalize()
+                        .unwrap_or(d);
+                }
             }
             let guess = cur + d * CLIMB_STEP;
             if rules.clears.iter().any(|c| c.holds(guess)) {
                 break;
             }
-            let Some((closest, tri_n, _)) = rock_grid.nearest_wall(guess, 0.32) else {
+            let found = if on_trunk {
+                rock_grid.nearest_trunk(guess, 0.32)
+            } else {
+                rock_grid.nearest_wall(guess, 0.32)
+            };
+            let Some((closest, tri_n, _)) = found else {
                 break;
             };
             if tri_n.z < -0.30 {
@@ -1732,29 +1915,40 @@ fn grow_strands(
             let h = &holds[hold_idx];
             let kind = &rules.kinds[usize::from(h.kind)];
             let radius = (kind.radius_m * h.scale).clamp(0.004, 0.08);
-            if kind.lean >= 0.0 {
+            let trunk = on_trunk(h);
+            if kind.lean >= 0.0 || trunk {
                 // A climber: a main stem up or across the rock, and side shoots
                 // that leave it at 25 to 60 degrees, so that each plant spreads
-                // into a patch.
+                // into a patch. On a trunk the main stem goes up or winds round.
                 let n0 = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Y);
-                if rock_grid
-                    .nearest_wall(Vec3::from_array(h.position), 0.05)
-                    .is_none()
-                {
+                let start = Vec3::from_array(h.position);
+                let on_host = if trunk {
+                    rock_grid.nearest_trunk(start, 0.05)
+                } else {
+                    rock_grid.nearest_wall(start, 0.05)
+                };
+                if on_host.is_none() {
                     return Vec::new();
                 }
-                let p0 = Vec3::from_array(h.position) + n0 * (radius + 0.006);
+                let spiral = kind.spiral_deg.to_radians();
+                let winds = trunk && spiral.abs() > 0.05;
+                let p0 = start + n0 * (radius + 0.006);
                 let up_t = (Vec3::Z - n0 * n0.z).try_normalize().unwrap_or(Vec3::X);
                 let side_t = n0.cross(up_t).normalize();
-                let a0 = (rand01(h.seed ^ 0x5bd1_e995) - 0.5) * 2.9;
+                let spread = if trunk { 1.1 } else { 2.9 };
+                let a0 = (rand01(h.seed ^ 0x5bd1_e995) - 0.5) * spread;
                 let dir0 = up_t * a0.cos() + side_t * a0.sin();
                 let mut out = Vec::new();
-                let Some(main) =
-                    climb_one(hold_idx, h, p0, n0, dir0, radius, h.length_m, h.seed)
-                else {
+                let Some(main) = climb_one(
+                    hold_idx, h, p0, n0, dir0, radius, h.length_m, h.seed, trunk, spiral,
+                ) else {
                     return out;
                 };
-                let shoots = 2 + (rand01(h.seed ^ 0x27d4_eb2f) * 3.0) as u32;
+                let shoots = if winds {
+                    (rand01(h.seed ^ 0x27d4_eb2f) * 2.0) as u32
+                } else {
+                    2 + (rand01(h.seed ^ 0x27d4_eb2f) * 3.0) as u32
+                };
                 for b in 0..shoots {
                     let b_seed = h.seed.wrapping_mul(0x85eb_ca6b) ^ (b + 1).wrapping_mul(0xc2b2_ae35);
                     let frac = 0.15 + rand01(b_seed ^ 0x11) * 0.65;
@@ -1776,9 +1970,11 @@ fn grow_strands(
                         jp,
                         jn,
                         bdir,
-                        (radius * 0.70).max(0.004),
+                        (radius * if winds { 0.45 } else { 0.70 }).max(0.004),
                         b_len.max(0.35),
                         b_seed,
+                        trunk,
+                        if winds { spiral * 0.6 } else { 0.0 },
                     ) {
                         out.push(shoot);
                     }
@@ -2023,6 +2219,8 @@ fn verify_hold_gaps(
                 .get(part.node)
                 .map_or("", |n| n.name.as_str());
             let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+            let bark_part = bark_shaped(inputs, part, node_name, to_game);
+            let part = bark_part.as_ref().unwrap_or(part);
 
             if let Some(host) = wall_host
                 && let Some(ws) = wall_shapes
