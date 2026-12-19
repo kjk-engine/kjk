@@ -257,11 +257,18 @@ pub const DEFAULT_ACTOR: &str = "Command line";
 #[derive(Clone, Debug)]
 pub struct Service {
     pub paths: Paths,
+    /// Whether an AI coding tool runs this program
+    /// ([`crate::access::in_ai_tool`]). `kjk mod serve` then refuses a
+    /// client that says it is the launcher.
+    pub in_ai_tool: bool,
 }
 
 impl Service {
     pub fn new(paths: Paths) -> Service {
-        Service { paths }
+        Service {
+            paths,
+            in_ai_tool: false,
+        }
     }
 
     /// Applies `request` as one revision. `progress` hears about long work,
@@ -435,7 +442,7 @@ impl Service {
             session: session.clone(),
             pending: None,
         };
-        if request.caller != Caller::Person {
+        if !request.caller.is_person() {
             for (slug, change) in &profiles {
                 let locked = change
                     .before
@@ -685,9 +692,7 @@ impl Service {
         caller: Caller,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Reply> {
-        if caller != Caller::Person {
-            return Err(crate::access::person_only(crate::access::ONLY_YOU_DECIDE));
-        }
+        crate::access::only_person(caller, crate::access::ONLY_YOU_DECIDE)?;
         let plan = pending::read(&self.paths, id)?;
         // A plan that no longer waits is refused before its archives are
         // unpacked. The service checks it again under the lock.

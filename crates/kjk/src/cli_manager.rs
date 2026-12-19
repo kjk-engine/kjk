@@ -372,7 +372,9 @@ fn service() -> mod_manager::Result<Service> {
     let paths = kjk_paths()?;
     mod_manager::store::ensure_defaults(&paths, &[vfs::Game::Kotor1, vfs::Game::Kotor2])?;
     mod_manager::readme::write(&paths);
-    Ok(Service::new(paths))
+    let mut service = Service::new(paths);
+    service.in_ai_tool = in_ai_tool();
+    Ok(service)
 }
 
 /// The profile that the global --profile flag and --game name. --profile
@@ -426,16 +428,29 @@ fn actor_named(named: Option<String>) -> String {
 /// person's command, with `--actor You`, may name any path, and it keeps
 /// the path as it is.
 pub(crate) fn contain(actor: Option<String>, path: &Path) -> mod_manager::Result<PathBuf> {
-    if Caller::of_actor(&actor_named(actor)) != Caller::Ai {
+    if caller_of(&actor_named(actor)) != Caller::Ai {
         return Ok(path.to_path_buf());
     }
     Service::new(kjk_paths()?).check_ai_path(path)
 }
 
-/// Who sends a command: the player when the actor is "You", kjk Studio or
-/// the Steam Workshop by their names, and an AI otherwise.
+/// Whether an AI coding tool runs this command
+/// ([`access::AI_TOOL_VARS`]).
+fn in_ai_tool() -> bool {
+    access::in_ai_tool(|name| std::env::var(name).ok())
+}
+
+/// Who sends a command with the actor `actor`: the player when the actor
+/// is "You", kjk Studio or the Steam Workshop by their names, and an AI
+/// otherwise. kjk treats "You" as the player only partly when an AI coding
+/// tool runs the command ([`Caller::PersonInAiTool`]).
+fn caller_of(actor: &str) -> Caller {
+    Caller::of_actor_in(actor, in_ai_tool())
+}
+
+/// Who sends a command with the flags `flags`.
 fn caller(flags: &Flags) -> Caller {
-    Caller::of_actor(&actor(flags))
+    caller_of(&actor(flags))
 }
 
 /// `count` and `noun`, with the noun in the plural unless the count is 1.
@@ -487,7 +502,7 @@ fn apply(flags: &Flags, profile: Option<&Path>, commands: Vec<ModCommand>) -> Ex
         let request = Request {
             commands,
             target: target(flags, profile)?,
-            caller: Caller::of_actor(&actor),
+            caller: caller_of(&actor),
             actor: Some(actor),
             expect_rev: flags.expect_rev,
             dry_run: flags.dry_run,

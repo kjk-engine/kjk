@@ -9,11 +9,12 @@
 //! A request is an object with `op` and an optional `id`:
 //! - `hello` with `client` and `actor`. The launcher sends
 //!   `"client": "launcher"`, and its requests count as the player's, with
-//!   the actor "You". A launcher session refuses any other actor. While the
-//!   launcher is connected, `live.json` says that the launcher is open. Any
-//!   other client counts as an AI unless its actor is "You", "kjk Studio" or
-//!   "Steam Workshop" (plan section 5.5), and the connection is one AI
-//!   session.
+//!   the actor "You". A launcher session refuses any other actor, and
+//!   `serve` refuses the launcher's `hello` when an AI coding tool started
+//!   it. While the launcher is connected, `live.json` says that the
+//!   launcher is open. Any other client counts as an AI unless its actor is
+//!   "You", "kjk Studio" or "Steam Workshop" (plan section 5.5), and the
+//!   connection is one AI session.
 //! - `apply` with `commands` (the JSON of [`ModCommand`]s), and optionally
 //!   `profile`, `game`, `actor`, `expect_rev` and `dry_run`.
 //! - `run` with `line`, one text command such as `enable tslrcm`, and the
@@ -214,6 +215,9 @@ impl Session<'_> {
             "hello" => {
                 let launcher = message.client.as_deref() == Some(live::LAUNCHER);
                 if launcher {
+                    if service.in_ai_tool {
+                        return Err(access::in_ai_tool_refusal());
+                    }
                     if let Some(actor) = (message.actor.as_deref()).filter(|a| *a != access::PERSON)
                     {
                         return Err(Error::bad(format!(
@@ -238,7 +242,7 @@ impl Session<'_> {
                     }
                 }
                 self.launcher = launcher;
-                let person = self.caller_of(None) == Caller::Person;
+                let person = self.caller_of(None).is_person();
                 Ok(json!({ "protocol": PROTOCOL, "person": person, "session": self.session }))
             }
             "apply" => self.apply(&message, commands_of(&message.commands)),
@@ -333,7 +337,7 @@ impl Session<'_> {
         if self.launcher {
             Caller::Person
         } else {
-            Caller::of_actor(actor.unwrap_or(&self.actor))
+            Caller::of_actor_in(actor.unwrap_or(&self.actor), self.service.in_ai_tool)
         }
     }
 

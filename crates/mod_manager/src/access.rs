@@ -9,9 +9,12 @@
 //!
 //! kjk cannot tell a person at the command line from an AI. So every call
 //! through `kjk mod mcp` counts as an AI's, and a command-line call counts as
-//! an AI's unless its actor is "You", "kjk Studio" or "Steam Workshop". These
-//! limits prevent accidents. They are not a sandbox, because an AI that may
-//! run any shell command can change files without kjk.
+//! an AI's unless its actor is "You", "kjk Studio" or "Steam Workshop". AI
+//! coding tools set an environment variable in the commands that they run
+//! ([`AI_TOOL_VARS`]). When kjk sees one, it refuses the actor "You" for the
+//! actions that only the player may take. These limits prevent accidents.
+//! They are not a sandbox, because an AI that may run any shell command can
+//! change files without kjk.
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -25,6 +28,10 @@ use crate::{Error, ErrorCode, Paths, Result, live, store};
 pub enum Caller {
     /// The player: the launcher, or a command whose actor is "You".
     Person,
+    /// A command whose actor is "You", run where an AI coding tool runs
+    /// commands. It counts as the player's, except for the actions that only
+    /// the player may take ([`only_person`]).
+    PersonInAiTool,
     /// kjk Studio or the Steam Workshop, which change mods for the player.
     Program,
     /// An AI: every MCP call, and every other actor at the command line.
@@ -49,6 +56,44 @@ impl Caller {
             Caller::Ai
         }
     }
+
+    /// Who sends a request with the actor `actor`, when `in_ai_tool` says
+    /// whether an AI coding tool runs the command ([`in_ai_tool`]).
+    pub fn of_actor_in(actor: &str, in_ai_tool: bool) -> Caller {
+        match Caller::of_actor(actor) {
+            Caller::Person if in_ai_tool => Caller::PersonInAiTool,
+            caller => caller,
+        }
+    }
+
+    /// Whether kjk treats the caller as the player for ordinary changes,
+    /// such as a change to a locked profile.
+    pub fn is_person(self) -> bool {
+        matches!(self, Caller::Person | Caller::PersonInAiTool)
+    }
+}
+
+/// The environment variables that AI coding tools set in the commands that
+/// they run, each with its value. `None` stands for any value that is not
+/// empty. Claude Code sets `CLAUDECODE`, Codex CLI sets `CODEX_THREAD_ID`,
+/// Gemini CLI sets `GEMINI_CLI`, and Cursor's agent sets `CURSOR_AGENT`.
+/// docs/mod-manager-m2-progress.md names the source of each one.
+pub const AI_TOOL_VARS: [(&str, Option<&str>); 4] = [
+    ("CLAUDECODE", Some("1")),
+    ("CODEX_THREAD_ID", None),
+    ("GEMINI_CLI", Some("1")),
+    ("CURSOR_AGENT", None),
+];
+
+/// Whether an AI coding tool runs this command, by the variables of
+/// [`AI_TOOL_VARS`]. `var` reads one environment variable.
+pub fn in_ai_tool(var: impl Fn(&str) -> Option<String>) -> bool {
+    AI_TOOL_VARS.iter().any(|(name, wanted)| {
+        var(name).is_some_and(|value| match wanted {
+            Some(wanted) => value == *wanted,
+            None => !value.is_empty(),
+        })
+    })
 }
 
 /// The access mode that the player chose for AIs.
@@ -147,6 +192,28 @@ pub fn person_only(message: &str) -> Error {
     Error::new(ErrorCode::PersonOnly, message).hint("ask the player to do it")
 }
 
+/// The message of the refusal of the actor "You" for an action that only
+/// the player may take, when an AI coding tool runs the command.
+pub const IN_AI_TOOL: &str = "kjk refuses the actor You for this action when an AI coding tool runs the command, so use the launcher or a terminal of your own.";
+
+/// Refuses an action that only the player may take, unless `caller` is the
+/// player outside an AI coding tool. `message` says where the player takes
+/// the action.
+pub fn only_person(caller: Caller, message: &str) -> Result<()> {
+    match caller {
+        Caller::Person => Ok(()),
+        Caller::PersonInAiTool => Err(in_ai_tool_refusal()),
+        Caller::Program | Caller::Ai => Err(person_only(message)),
+    }
+}
+
+/// The refusal of the actor "You" when an AI coding tool runs the command.
+pub fn in_ai_tool_refusal() -> Error {
+    Error::new(ErrorCode::PersonOnly, IN_AI_TOOL).hint(
+        "ask the player to do it in the launcher or in a terminal that no AI coding tool started",
+    )
+}
+
 /// The message of the refusal to delete a mod's files.
 pub const ONLY_YOU_DELETE: &str = "Only you can delete a mod's files from the library, with Delete from disk in the launcher's Library or with kjk mod library delete --actor You in a terminal.";
 
@@ -159,14 +226,14 @@ pub const ONLY_YOU_RESUME: &str = "Only you can turn Pause AI off, in the launch
 /// The message of the refusal to approve or reject a plan.
 pub const ONLY_YOU_DECIDE: &str = "Only you can approve or reject a plan, in the launcher's Mods tab or with kjk mod approve or kjk mod reject --actor You in a terminal.";
 
-/// Refuses each command of `commands` that only a person may run, when
-/// `caller` is no person. This rule applies in every access mode.
+/// Refuses each command of `commands` that only the player may run, when
+/// `caller` is not the player. This rule applies in every access mode.
 pub fn check_person_only(commands: &[ModCommand], caller: Caller) -> Result<()> {
     let deletes = commands
         .iter()
         .any(|cmd| matches!(cmd, ModCommand::LibraryDelete { .. }));
-    if deletes && caller != Caller::Person {
-        return Err(person_only(ONLY_YOU_DELETE));
+    if deletes {
+        only_person(caller, ONLY_YOU_DELETE)?;
     }
     Ok(())
 }
@@ -204,12 +271,10 @@ impl Change {
 /// choices are no revision of the mods, so `undo` never changes them. The
 /// change rewrites `live.json`, so that the launcher shows it at once.
 pub fn change(paths: &Paths, change: Change, caller: Caller) -> Result<Access> {
-    if caller != Caller::Person {
-        match change {
-            Change::Mode(_) => return Err(person_only(ONLY_YOU_MODE)),
-            Change::Resume => return Err(person_only(ONLY_YOU_RESUME)),
-            Change::Pause => {}
-        }
+    match change {
+        Change::Mode(_) => only_person(caller, ONLY_YOU_MODE)?,
+        Change::Resume => only_person(caller, ONLY_YOU_RESUME)?,
+        Change::Pause => {}
     }
     let _lock = store::lock(paths)?;
     let mut settings = store::read_settings(paths)?;

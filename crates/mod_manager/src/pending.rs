@@ -296,9 +296,7 @@ pub fn view(paths: &Paths, id: &str) -> Result<View> {
 /// Marks the plan `id` as rejected. Only the player may reject a plan. A
 /// stale or expired plan can be rejected too, which dismisses it.
 pub fn reject(paths: &Paths, id: &str, caller: Caller, by: &str) -> Result<View> {
-    if caller != Caller::Person {
-        return Err(access::person_only(access::ONLY_YOU_DECIDE));
-    }
+    access::only_person(caller, access::ONLY_YOU_DECIDE)?;
     let _lock = crate::store::lock(paths)?;
     let mut plan = read(paths, id)?;
     if matches!(plan.status, Status::Approved | Status::Rejected) {
