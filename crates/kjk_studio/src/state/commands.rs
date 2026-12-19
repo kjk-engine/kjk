@@ -1305,6 +1305,21 @@ pub(super) fn command_words(
             };
             state.apply(Edit::Role(at, role));
         }
+        ["lighting", word] => {
+            let value = kjk_game::rolloff::force(word)?;
+            kjk_game::lighting_bakes::note_picked(
+                value == kjk_game::lighting_bakes::SETTING_VALUE,
+                true,
+            );
+            // Under Classic the game keeps mod lights and bakes off (D23),
+            // so the view shows what a player under Classic sees.
+            if value == "classic" {
+                state.light_view = kjk_game::light_mode::Mode::Off;
+            }
+            state.reload_asked = true;
+            state.quiet = SETTLE_FRAMES;
+            state.say(format!("lighting: {value}; the area is drawn again with it"));
+        }
         ["light", "view", view, rest @ ..] => {
             use kjk_game::light_mode::Mode;
             let next_mode = match *view {

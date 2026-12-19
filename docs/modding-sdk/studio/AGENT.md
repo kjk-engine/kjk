@@ -20,6 +20,8 @@ Nothing listens on the network. Only a local program with write access to the li
 
 If `live.json` is missing or stale, the link is off; ask the user to enable it in the **Agent** workspace.
 
+A headless Studio rests while it has no work. Three seconds after its last work (a command answered, an edit, a picture, a redo, a bake, a change seen by the watcher, or pipelines compiling), the view stops drawing, so an idle Studio leaves the graphics card to other programs. A command written to `inbox.txt` wakes it within about 10 ms, and a picture asked then settles as it would without the rest. `live.json`'s `resting` says whether it rests now. A Studio with a window never rests.
+
 One picture needs no link. `kjk-studio tsl 402dxn --headless --viewer --size 1920x1080 --camera X Y Z YAW PITCH --shot /path/rock.png` opens the level at that camera, takes the picture of the view once it has settled, as `shot view` does, writes it to the file and quits. The exit code says whether the picture was written.
 
 ## Unified Command Bus (`studio_core::bus::CommandBus`)
@@ -50,7 +52,8 @@ Studio writes `live.json` up to four times per second whenever state changes:
 - `lights_own`, `kinds_own`, `levels_own` — whether this level sets `own_lights`, which fitting kinds the mod overrides in `lighting/kinds.toml`, and whether custom room bake targets exist in `.kjk-studio/bake-levels.toml`.
 - `markers_hidden` — object kinds whose viewport markers are hidden.
 - `auditing`, `audit` — running status and lines from the latest collision containment audit.
-- `baking`, `bake_shown`, `bake_kept`, `bake_stale`, `light_view` — bake progress, active viewport bake, kept bake under `bakes/<module>/`, staleness flag, and viewport lighting mode (`Off`, `Live`, `LampsOnly`, or `Baked`).
+- `baking`, `bake_shown`, `bake_kept`, `bake_stale`, `light_view` — bake progress, active viewport bake, kept bake under `bakes/<module>/`, staleness flag, and viewport lighting mode (`Off`, `Live`, `LampsOnly`, or `Baked`). `lighting` is the Lighting the view is drawn with (`classic`, `enhanced`, `baked`, or `options` when the game's options choose it).
+- `resting` — whether a headless Studio rests now and draws nothing until work arrives.
 - `timings` — `frame_ms`, `frame_worst_ms`, `redraw_ms`, and `save_ms` in milliseconds.
 
 Coordinates use Z-up meters. Facing (`yaw`) is in degrees counterclockwise from `+X`.
@@ -142,7 +145,8 @@ Studio's Agent workspace also accepts viewport, inspection, template, conversati
   - `conversation new|screen|say|replies|lead|script|quest|try ...`.
   - `script text <name> <file-in-link-folder>`, `script compile`, `script <event> <name>`, `script try <script> [<tag>]`, `script debug <script> [<tag>]`.
 - **Lighting, testing, and export:**
-  - `light colour|radius|cone|strip|reason ...`, `light view <off|live|lamps|baked [folder]>`.
+  - `light colour|radius|cone|strip|reason ...`, `light view <game|live|lamps|baked [folder]>`.
+  - `lighting <classic|enhanced|baked>` draws the view with that Lighting, as a player's options set it, without a restart: `classic` for the original game's lighting, `enhanced` for kjk's Enhanced lighting, and `baked` for Enhanced Lightmaps. It takes the place of `KJK_LIGHTING` for the rest of the run. The area is drawn again with it, and the view keeps its unsaved edits, its weather and its bake. `classic` also sets the light view to `game`, because under Classic the game keeps mod lights and bakes off. Sent in one write with `light view baked <folder>`, both are drawn in one drawing. `live.json`'s `lighting` names the Lighting chosen, or `options` when the game's options choose it. `light view` is a different choice: it picks which lights the rooms take, while `lighting` also decides the tone mapping, the HDR frame and the Enhanced effects.
   - `bake`, `bake keep`, `bake drop`, `bake renew`, `audit`, `play`, `mod version [<semver>]`, `export [<folder>]`.
 - **Remaster files:**
   - `reload` (or `remaster reload`) reads the drawn area's remaster files again from the project and the profile's mods: the flora file and its sheet of plant pictures, the look file and the picture of the area's surroundings, the light file, and the room and model replacements. The answer names the systems that changed, or says `ok: nothing changed`. A change of the flora file places the plants again. A change of the look file or the light file spawns the area again as `redo scene` does. A change of the rock's material file asks `redo materials`, and `redo walls` as well when the rock's shape numbers or its textures changed. A change of the ground file asks `redo ground`, and `redo walls` as well when the ground's textures changed. None of these draws the area again. A change of a room or model replacement, of a water file (`water/materials.toml` or `water/<area>.toml`), or of the picture of the area's surroundings, draws the area again, and so does a rock file new to an area that had no rock walls. A changed file that does not parse is refused, and the area keeps the last version of that system that parsed. The answer then says which files are refused and why, and a message says it once for each broken version of a file. These files are not saved by Studio, so an agent may write them in the project folder directly before sending `reload`.

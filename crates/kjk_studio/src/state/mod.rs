@@ -313,6 +313,8 @@ pub struct EditorState {
     followed: u64,
     /// Frames since the last edit.
     pub(crate) quiet: u32,
+    /// Whether a headless Studio rests now, drawing nothing (`rest`).
+    pub(crate) resting: bool,
     pub(crate) prop_models: BTreeMap<String, Result<PropModel, String>>,
     /// The lamps the asset picker offers (`lamps`), found a few models a
     /// frame.
@@ -611,6 +613,7 @@ impl EditorState {
             built: u64::MAX,
             followed: u64::MAX,
             quiet: SETTLE_FRAMES,
+            resting: false,
             prop_models: BTreeMap::new(),
             lamp_library: Default::default(),
             creature_talks: BTreeMap::new(),
@@ -746,6 +749,29 @@ impl EditorState {
                 },
             );
         }
+    }
+}
+
+impl EditorState {
+    /// Whether the editor has work of its own in hand: an edit not yet
+    /// drawn, a drawing or a bake asked for, commands waiting, a picture or
+    /// a redo asked and not handed on, a change of the area's files, or a
+    /// script or an audit running. A headless Studio does not rest then
+    /// (`rest`).
+    pub(crate) fn has_work(&self) -> bool {
+        self.quiet < SETTLE_FRAMES
+            || self.reload_asked
+            || self.flora_asked
+            || self.area_change.is_some()
+            || self.bake_request.is_some()
+            || self.bake_job.is_some()
+            || self.script_try.is_some()
+            || self.audit_job.is_some()
+            || !self.pending_commands.is_empty()
+            || !self.pending_ui.is_empty()
+            || !self.pictures_asked.is_empty()
+            || !self.redos_asked.is_empty()
+            || self.dragging
     }
 }
 
