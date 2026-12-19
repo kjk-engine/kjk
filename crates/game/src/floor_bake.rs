@@ -388,6 +388,7 @@ impl FloorShapes {
     /// The shapes of the floors of `area`, whose ground's `[shape]` table
     /// is `shape` over the floor of `textures`, read from `file` when a mod
     /// has one. None when the ground asks for no shaping.
+    #[allow(clippy::too_many_arguments)]
     pub fn load(
         area: &str,
         shape: Option<&FloorShape>,

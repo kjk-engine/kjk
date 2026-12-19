@@ -4040,7 +4040,8 @@ fn place_flora(
     resolver: &Resolver,
     area: &asset_odyssey::module::AreaIr,
     drawn: &mut SceneGrass,
-    (area_walk, trunk_feet): (&[(u32, [[f32; 3]; 3])], &[Vec2]),
+    area_walk: &[(u32, [[f32; 3]; 3])],
+    trunk_feet: &[Vec2],
     flora: Option<crate::flora::Flora>,
 ) {
     let surfaces = Surfaces::read(&ResolverSource(resolver));
@@ -4348,7 +4349,7 @@ impl FloraJob {
                 }
             }
             if setup.shaped() {
-                place_flora(resolver, area, drawn, (&area_walk, &area_feet), setup.flora.take());
+                place_flora(resolver, area, drawn, &area_walk, &area_feet, setup.flora.take());
             }
             bevy::log::info!(
                 "flora timing: placed {} ms (cumulative)",
@@ -4617,7 +4618,7 @@ pub fn module_scene_with(
     if grass_setup.shaped()
         && let Some(drawn) = grass.as_mut()
     {
-        place_flora(resolver, area, drawn, (&area_walk, &area_feet), grass_setup.flora.take());
+        place_flora(resolver, area, drawn, &area_walk, &area_feet, grass_setup.flora.take());
     }
     laps.lap("rooms");
     // Doors and placeables at their GIT position and bearing (as xoreos places them): doors in their rest pose, placeables posed by
