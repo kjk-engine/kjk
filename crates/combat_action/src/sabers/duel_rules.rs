@@ -15,7 +15,9 @@ pub use sim_world::saber::duel::{
 };
 pub use sim_world::saber::{DuelPace as Pace, SaberRules};
 
-/// A fighter's last hit point (hundredths): at this level a saber user cannot block.
+/// A fighter's last hit point (hundredths). At this level a creature the AI
+/// fights for stops guarding. A player's held block still holds
+/// (`motion::saber::duel_block`).
 pub const LAST_HEALTH: i32 = 100;
 
 /// Returns true when a block remains active while running under default rules.
