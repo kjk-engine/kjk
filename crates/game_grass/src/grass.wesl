@@ -2616,12 +2616,12 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     // Venation micro-contrast from the roughness map (veins vs glossy lamina).
     let vein_mod = mix(0.84, 1.16, smoothstep(0.20, 0.58, raw_rough));
     let root_ao = mix(0.72, 1.0, smoothstep(0.0, 0.16, in.shade_along.y));
-    // Grounded rock-contact darkening in shaded crevices without turning living leaves black.
-    let wall_ao = mix(1.0, mix(0.74, 0.95, smoothstep(0.10, 0.70, in.pack.y)), in.pack.w);
+    // Grounded rock-contact darkening in shaded crevices while keeping wall clumps readable in dark canyons.
+    let wall_ao = mix(1.0, mix(0.82, 0.96, smoothstep(0.10, 0.70, in.pack.y)), in.pack.w);
     let raw_albedo = tex.rgb * grass.diffuse.rgb * tint_shift * lum_var * vein_mod * in.shade_along.x * root_ao * wall_ao;
-    // Moderate desaturation toward moody rain-soaked Dxun olive-green so leaves stay rich living jungle flora.
+    // Desaturate slightly toward moody rain-soaked Dxun olive-green (rich, never neon).
     let luma = dot(raw_albedo, vec3<f32>(0.299, 0.587, 0.114));
-    let albedo = clamp(mix(raw_albedo, vec3<f32>(luma), 0.16), vec3<f32>(0.01), vec3<f32>(1.0));
+    let albedo = clamp(mix(raw_albedo, vec3<f32>(luma), 0.17), vec3<f32>(0.01), vec3<f32>(1.0));
 
     var mapped = vec3<f32>(0.35);
     if has_lightmap {
@@ -2672,16 +2672,16 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     let gloss = clamp(1.0 - rough, 0.14, 0.94);
     let wet_patch = gloss * gloss;
     let half_vec = normalize(canyon_dir - eye_way);
-    let spec_power = mix(110.0, 320.0, wet_patch);
+    let spec_power = mix(75.0, 220.0, wet_patch);
     let lobe_spec = pow(max(dot(leaf_n, half_vec), 0.0), spec_power) * wet_patch;
     let sky_half = normalize(vec3<f32>(0.0, 1.0, 0.0) - eye_way);
-    let sky_glint = pow(max(dot(leaf_n, sky_half), 0.0), mix(140.0, 360.0, wet_patch)) * wet_patch * select(0.0, 1.0, front_facing);
-    let sheen_amt = sheen_strength * ((0.008 + 0.18 * fresnel) * wet_patch * up_spec + lobe_spec * 2.4 * select(0.15, 1.0, front_facing)) * (1.0 - 0.30 * in.pack.w)
-        + sheen_strength * sky_glint * 2.2;
+    let sky_glint = pow(max(dot(leaf_n, sky_half), 0.0), mix(100.0, 280.0, wet_patch)) * wet_patch * select(0.0, 1.0, front_facing);
+    let sheen_amt = sheen_strength * ((0.010 + 0.22 * fresnel) * wet_patch * up_spec + lobe_spec * 2.5 * select(0.18, 1.0, front_facing)) * (1.0 - 0.25 * in.pack.w)
+        + sheen_strength * sky_glint * 2.4;
 
-    // Match Dxun's dark wet flora calibration: subtle lift on open-sky cliff walls
-    // (like fern-bank) while keeping dark cave corridors moody and grounded.
-    let hang_bright = mix(mix(0.95, 1.05, in.pack.w), 1.50, sky_gate) * depth_shade;
+    // Match Dxun's dark wet flora calibration: readable deep olive depth inside dark corridors
+    // and open-sky lift on cliff walls (fern-bank, flowers-ridge).
+    let hang_bright = mix(mix(1.14, 1.24, in.pack.w), 1.58, sky_gate) * depth_shade;
 
     var colour: vec3<f32>;
     if is_linear_lightmap {
@@ -2692,8 +2692,8 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
         }
         let lin_albedo = decode_22(albedo);
         let transmitted = lin_albedo * back_tint * base_rad * (trans_amt * 0.85);
-        // Tight sharp rain-wet cuticle glints scaled strictly to local radiance.
-        let wet_spec = base_rad * vec3<f32>(0.88, 0.94, 0.86) * (sheen_amt * mix(0.052, 0.032, in.pack.w));
+        // Tight sharp rain-wet cuticle glints scaled strictly to local radiance (olive-neutral, zero silver frost).
+        let wet_spec = base_rad * vec3<f32>(0.86, 0.94, 0.80) * (sheen_amt * mix(0.068, 0.042, in.pack.w));
         let linear_colour = lin_albedo * lightmap + transmitted + wet_spec;
         colour = select(pow(max(linear_colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), linear_colour, linear_main);
     } else {
