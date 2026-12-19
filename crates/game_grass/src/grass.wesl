@@ -59,6 +59,9 @@ const BAKED: u32 = 4u;
 const LINEAR_LIGHTMAP: u32 = 8u;
 const VERTEX_LIT: u32 = 16u;
 const GROUND_LIGHTMAP: u32 = 32u;
+const HANG_ART: u32 = 256u;
+const HANG_NORMAL: u32 = 512u;
+const HANG_ROUGH: u32 = 1024u;
 // A baked area's room lightmaps are stored at 1 / `BAKED_GAIN` of their
 // level, as in `odyssey.wesl`.
 const BAKED_GAIN: f32 = 2.0;
@@ -384,7 +387,7 @@ fn judged_from() -> vec3<f32> {
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage, read> rain_map_params: rain_map::RainMapParams;
 }
 
-@if(!GRASS_SHAPED && !GRASS_STRAND) {
+@if(!GRASS_SHAPED && !GRASS_STRAND && !GRASS_HANG_LEAF) {
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
     @location(0) position: vec3<f32>,
@@ -860,7 +863,7 @@ fn art_at(uv: vec2<f32>) -> vec4<f32> {
 // (`GRASS_DEPTH_EQUAL`). Without `@invariant` the two pipelines may compute the position with
 // different rounding, and whole tufts then went missing from the main pass,
 // showing the clear colour.
-@if(!GRASS_STRAND) {
+@if(!GRASS_STRAND && !GRASS_HANG_LEAF) {
 @if(PREPASS_PIPELINE) {
 struct Varyings {
     @builtin(position) @invariant position: vec4<f32>,
@@ -1208,7 +1211,7 @@ fn kept(alpha: f32, fade: f32, change: f32, pixel: vec2<f32>) -> bool {
     return alpha > ALPHA_TEST && alpha * fade > dither && card;
 }
 
-@if(!GRASS_STRAND) {
+@if(!GRASS_STRAND && !GRASS_HANG_LEAF) {
 /// The far card's change of the texel `in` (`card_change`), -1 for every
 /// other plant and for KOTOR's own grass.
 fn change_in(in: Varyings) -> f32 {
@@ -1221,6 +1224,9 @@ fn change_in(in: Varyings) -> f32 {
 }
 
 @if(GRASS_STRAND) {
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(13) var leaf_maps_texture: texture_2d<f32>;
+
 // Hanging plant strands (`hanging_strands.rs`): camera-facing ribbons with
 // rounded cylindrical tube normals and a minimum ~1.3 px screen width.
 struct Attributes {
@@ -1284,13 +1290,19 @@ fn strand_ribbon(world_from_local: mat4x4<f32>, a: Attributes, eye: vec3<f32>, s
     let side = normalize(raw_side);
     let front = normalize(cross(side, tangent));
 
-    // Taper smoothly toward the tip and clamp to at least ~1.3 px wide on
-    // screen so thin stems never shimmer or break up at medium distance.
-    let taper = mix(1.0, 0.40, a.uv.y);
+    // Taper smoothly all the way to a delicate tendril tip (zero blunt cut-offs)
+    // with subtle botanical node swells along the stem, and clamp to >= 1.3 px
+    // away from the very tip so thin mid-distance stems never shimmer.
+    let v_m = a.uv.y * max(a.info.y, 0.5);
+    let knot = 1.0 + 0.14 * sin(v_m * 15.0 + a.info.z * 37.0) + 0.08 * sin(v_m * 39.0 + a.info.z * 19.0);
+    let base_taper = mix(1.0, 0.30, smoothstep(0.0, 0.85, a.uv.y));
+    let tip_pinch = 1.0 - smoothstep(0.85, 1.0, a.uv.y);
+    let taper = base_taper * tip_pinch * knot;
     let proj_y = max(abs(view.clip_from_view[1][1]), 0.5);
     let viewport_h = max(view.viewport.w, 480.0);
     let px_world = (2.0 * dist) / (viewport_h * proj_y);
-    let half_w = max(abs(a.rock_radius.w) * taper, 0.65 * px_world);
+    let min_px = 0.65 * px_world * (1.0 - smoothstep(0.90, 1.0, a.uv.y));
+    let half_w = max(abs(a.rock_radius.w) * taper, min_px);
     let edge_sign = select(-1.0, 1.0, a.rock_radius.w >= 0.0);
     let world = center + side * (edge_sign * half_w);
     let fade = 1.0 - smoothstep(38.0, 52.0, dist);
@@ -1298,8 +1310,116 @@ fn strand_ribbon(world_from_local: mat4x4<f32>, a: Attributes, eye: vec3<f32>, s
 }
 }
 
+@if(GRASS_HANG_LEAF) {
+struct HangLeafVert {
+    pos_sway: vec4<f32>,
+    norm_shade: vec4<f32>,
+    uv_pad: vec4<f32>,
+}
+struct HangLeafShapes {
+    counts: vec4<u32>,
+    verts: array<HangLeafVert>,
+}
+struct HangLeafInstance {
+    anchor_scale: vec4<f32>,
+    y_along: vec4<f32>,
+    z_touch: vec4<f32>,
+    rock_len: vec4<f32>,
+    pack: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<storage, read> hang_leaves: array<HangLeafInstance>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var<storage, read> hang_leaf_shapes: HangLeafShapes;
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(13) var leaf_maps_texture: texture_2d<f32>;
+
+struct Attributes {
+    @builtin(instance_index) instance_index: u32,
+    @builtin(vertex_index) vertex_index: u32,
+    @location(0) slot: f32,
+}
+
 @if(PREPASS_PIPELINE) {
-@if(!GRASS_STRAND) {
+struct Varyings {
+    @builtin(position) @invariant position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @if(MOTION_VECTOR_PREPASS) @location(1) world_position: vec3<f32>,
+    @if(MOTION_VECTOR_PREPASS) @location(2) previous_world_position: vec3<f32>,
+    @location(3) fade: f32,
+}
+} @else {
+struct Varyings {
+    @builtin(position) @invariant position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) uv_b: vec2<f32>,
+    @location(2) world_position: vec3<f32>,
+    @location(3) fade: f32,
+    @location(4) normal: vec3<f32>,
+    @location(5) @interpolate(flat) origin: vec3<f32>,
+    @location(6) @interpolate(flat) pack: vec4<f32>,
+    @location(7) shade_along: vec2<f32>,
+}
+}
+
+struct HangLeafPos {
+    world: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    uv_b: vec2<f32>,
+    shade: f32,
+    along: f32,
+    sky: f32,
+    seed: f32,
+    touching: f32,
+    fade: f32,
+}
+
+fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32, eye: vec3<f32>, seconds: f32) -> HangLeafPos {
+    let _unused_t = seconds;
+    let max_c = max(hang_leaf_shapes.counts.x, 1u);
+    let inst_idx = vertex_index / max_c;
+    let corner = vertex_index - inst_idx * max_c;
+    let inst = hang_leaves[inst_idx];
+    let variant = min(u32(floor(inst.pack.w)), max(hang_leaf_shapes.counts.y, 1u) - 1u);
+    let v = hang_leaf_shapes.verts[variant * max_c + corner];
+
+    // Trailing padded corners of shorter variants collapse to degenerate zero triangles.
+    if dot(v.norm_shade.xyz, v.norm_shade.xyz) < 1e-6 {
+        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+
+    let y_dir = normalize(inst.y_along.xyz);
+    let z_dir = normalize(inst.z_touch.xyz);
+    let x_dir = normalize(cross(y_dir, z_dir));
+    let scale = inst.anchor_scale.w;
+    let local_off = (x_dir * v.pos_sway.x + y_dir * v.pos_sway.y + z_dir * v.pos_sway.z) * scale;
+    let local_pos = inst.anchor_scale.xyz + local_off;
+    let local_n = normalize(x_dir * v.norm_shade.x + y_dir * v.norm_shade.y + z_dir * v.norm_shade.z);
+
+    let world = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(local_pos, 1.0),
+    ).xyz;
+    let world_n = normalize((world_from_local * vec4<f32>(local_n, 0.0)).xyz);
+    let dist = length(eye - world);
+    let fade = 1.0 - smoothstep(38.0, 52.0, dist);
+    let sky = fract(inst.pack.w);
+    return HangLeafPos(
+        world,
+        world_n,
+        v.uv_pad.xy,
+        inst.pack.xy,
+        v.norm_shade.w,
+        inst.y_along.w,
+        sky,
+        inst.pack.z,
+        inst.z_touch.w,
+        fade,
+    );
+}
+}
+
+@if(PREPASS_PIPELINE) {
+@if(!GRASS_STRAND && !GRASS_HANG_LEAF) {
 
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
@@ -1381,7 +1501,8 @@ fn fragment(in: Varyings) {
     }
 }
 }
-} @else {
+}
+@if(GRASS_STRAND) {
 
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
@@ -1433,8 +1554,65 @@ fn fragment(in: Varyings) {
 }
 }
 
+@if(GRASS_HANG_LEAF) {
+@vertex
+fn vertex(attributes: Attributes) -> Varyings {
+    let v_idx = u32(attributes.slot + 0.5);
+    let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
+    let eye = select(view.world_position, clock_list.eye.xyz, clock_list.eye.w > 0.5);
+    let h = hang_leaf_eval(world_from_local, v_idx, eye, clock_list.now.x);
+    var out: Varyings;
+    if h.fade <= 0.0 {
+        out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
+    out.position = position_world_to_clip(h.world);
+    out.uv = h.uv;
+    out.fade = h.fade;
+@if(MOTION_VECTOR_PREPASS) {
+    out.world_position = h.world;
+    let previous_from_local = mesh_functions::get_previous_world_from_local(attributes.instance_index);
+    let last_view = previous_view_uniforms.view_from_world;
+    let turn = mat3x3<f32>(last_view[0].xyz, last_view[1].xyz, last_view[2].xyz);
+    let last_eye = -(transpose(turn) * last_view[3].xyz);
+    let prev = hang_leaf_eval(previous_from_local, v_idx, last_eye, clock_list.now.y);
+    out.previous_world_position = prev.world;
+}
+    return out;
+}
+
+@if(MOTION_VECTOR_PREPASS) {
+struct Motion {
+    @location(1) motion_vector: vec2<f32>,
+}
+
+@fragment
+fn fragment(in: Varyings) -> Motion {
+    let flags = u32(grass.shape.w);
+    let alpha = select(1.0, textureSampleBias(art_texture, art_sampler, in.uv, view.mip_bias).a, (flags & HANG_ART) != 0u);
+    if !kept(alpha, in.fade, -1.0, in.position.xy) {
+        discard;
+    }
+    let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
+    let then = previous_view_uniforms.clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
+    var out: Motion;
+    out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
+    return out;
+}
 } @else {
-@if(!GRASS_STRAND) {
+@fragment
+fn fragment(in: Varyings) {
+    let flags = u32(grass.shape.w);
+    let alpha = select(1.0, textureSampleBias(art_texture, art_sampler, in.uv, view.mip_bias).a, (flags & HANG_ART) != 0u);
+    if !kept(alpha, in.fade, -1.0, in.position.xy) {
+        discard;
+    }
+}
+}
+}
+
+} @else {
+@if(!GRASS_STRAND && !GRASS_HANG_LEAF) {
 
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
@@ -1866,7 +2044,7 @@ fn room_fog(colour: vec3<f32>, world: vec3<f32>, linear: bool) -> vec3<f32> {
 }
 }
 
-@if(!GRASS_STRAND) {
+@if(!GRASS_STRAND && !GRASS_HANG_LEAF) {
 /// The motion twin's main pass: every corner at one point, nothing drawn
 /// (it draws only in the prepass).
 @vertex
@@ -2155,7 +2333,8 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     return vec4<f32>(colour, texel.a * in.fade);
 }
 }
-} @else {
+}
+@if(GRASS_STRAND) {
 
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
@@ -2202,17 +2381,39 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // Rounded cylindrical tube normal across the camera-facing ribbon.
     let s = clamp(in.uv.x * 2.0 - 1.0, -1.0, 1.0);
     let z = sqrt(max(1.0 - s * s, 0.08));
-    let tube_n = normalize(normalize(in.side) * s + normalize(in.front) * z);
+    let side_n = normalize(in.side);
+    let front_n = normalize(in.front);
+    let bitan_n = normalize(cross(front_n, side_n));
+    var tube_n = normalize(side_n * s + front_n * z);
     let eye_way = normalize(in.world_position - view.world_position);
 
-    // Subtle organic woody bark striping and per-strand tone variation so
-    // bare stems read as living vines and roots rather than flat cylinders.
+    // Bark texture (Step 4) or procedural woody grain fallback when bare.
     let v_m = in.uv.y * max(in.info.y, 0.5);
-    let grain = 0.90 + 0.14 * sin(in.uv.x * 18.0 + sin(v_m * 9.0 + in.info.z * 6.283) * 1.5);
-    let node_ring = 1.0 - 0.12 * smoothstep(0.92, 1.0, abs(sin(v_m * 11.0 + in.info.z * 12.0)));
     let stem_vary = 0.86 + 0.28 * fract(in.info.z * 7.31);
     let root_ao = mix(0.76, 1.0, smoothstep(0.0, 0.15, in.uv.y));
-    let albedo = clamp(in.color * grain * node_ring * stem_vary * root_ao, vec3<f32>(0.01), vec3<f32>(1.0));
+    var rough = 0.58;
+    var albedo: vec3<f32>;
+    if (flags & HANG_ART) != 0u {
+        let bark_uv = vec2<f32>(in.uv.x, v_m * 2.2 + in.info.z * 3.7);
+        let bark_tex = textureSampleBias(art_texture, art_sampler, bark_uv, view.mip_bias).rgb;
+        // Blend bark picture with kind tone and subtle mossy crevices on damp shaded vines.
+        let moss_wave = 0.5 + 0.5 * sin(v_m * 3.4 + in.info.z * 23.0) * cos(v_m * 7.9 + in.info.z * 11.0);
+        let moss_mask = smoothstep(0.54, 0.84, moss_wave) * smoothstep(-0.15, 0.65, tube_n.y) * 0.45;
+        let base_bark = mix(bark_tex, bark_tex * (in.color * 3.2), 0.72);
+        albedo = clamp(mix(base_bark, vec3<f32>(0.07, 0.11, 0.05), moss_mask) * stem_vary * root_ao, vec3<f32>(0.01), vec3<f32>(1.0));
+        if (flags & HANG_NORMAL) != 0u {
+            let nm = textureSampleBias(relief_texture, art_sampler, bark_uv, view.mip_bias).rgb * 2.0 - 1.0;
+            let tang_n = normalize(side_n * z - front_n * s);
+            tube_n = normalize(tang_n * (nm.x * 1.35) - bitan_n * (nm.y * 1.35) + tube_n * max(nm.z, 0.18));
+        }
+        if (flags & HANG_ROUGH) != 0u {
+            rough = mix(textureSampleBias(leaf_maps_texture, art_sampler, bark_uv, view.mip_bias).r, 0.82, moss_mask);
+        }
+    } else {
+        let grain = 0.90 + 0.14 * sin(in.uv.x * 18.0 + sin(v_m * 9.0 + in.info.z * 6.283) * 1.5);
+        let node_ring = 1.0 - 0.12 * smoothstep(0.92, 1.0, abs(sin(v_m * 11.0 + in.info.z * 12.0)));
+        albedo = clamp(in.color * grain * node_ring * stem_vary * root_ao, vec3<f32>(0.01), vec3<f32>(1.0));
+    }
 
     var mapped = vec3<f32>(0.35);
     if has_lightmap {
@@ -2248,10 +2449,18 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         }
     }
 
-    // Subtle wet grazing sheen along the rounded stem edge.
+    // Wet jungle bark directional + grazing sheen catching overhead light on gnarled ridges.
     let fresnel = pow(1.0 - max(dot(tube_n, -eye_way), 0.0), 3.0);
     let up_catch = smoothstep(-0.2, 0.8, tube_n.y);
-    colour = colour + colour * (0.35 * fresnel * up_catch);
+    let stem_gloss = clamp(1.0 - rough, 0.18, 0.92);
+    let stem_half = normalize(normalize(vec3<f32>(0.20, 0.94, 0.28)) - eye_way);
+    let stem_spec = pow(max(dot(tube_n, stem_half), 0.0), mix(10.0, 44.0, stem_gloss));
+    let stem_rad = max(mapped, vec3<f32>(0.02));
+    if is_linear_lightmap {
+        colour = colour + stem_rad * vec3<f32>(0.84, 0.94, 0.96) * (stem_gloss * (0.04 * fresnel * up_catch + 0.10 * stem_spec));
+    } else {
+        colour = colour + colour * (0.55 * stem_gloss * (fresnel * up_catch + 0.6 * stem_spec));
+    }
 
 @if(GRASS_CONTACT && DEPTH_PREPASS) {
     let light = grass_contact_light();
@@ -2269,6 +2478,241 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 @if(GRASS_BOUNCE) {
     if linear_main {
         let fight = fight_bounce(in.world_position, tube_n, -eye_way);
+        colour = colour + decode_22(albedo) * fight.rgb * fight.w;
+    }
+}
+    if (flags & FOGGED) != 0u {
+@if(GRASS_CONTACT) {
+        colour = room_fog(colour, in.world_position, linear_main);
+} @else {
+        var fog_col = grass.fog_color.rgb;
+        if linear_main {
+            fog_col = decode_22(fog_col);
+        }
+        colour = fog(colour, in.world_position, grass.fog_range, fog_col);
+}
+    }
+    return vec4<f32>(colour, 1.0);
+}
+}
+
+@if(GRASS_HANG_LEAF) {
+@vertex
+fn vertex(attributes: Attributes) -> Varyings {
+    let v_idx = u32(attributes.slot + 0.5);
+    let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
+    let eye = select(view.world_position, clock_list.eye.xyz, clock_list.eye.w > 0.5);
+    let h = hang_leaf_eval(world_from_local, v_idx, eye, clock_list.now.x);
+    var out: Varyings;
+    if h.fade <= 0.0 {
+        out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
+    out.position = position_world_to_clip(h.world);
+    out.uv = h.uv;
+    out.uv_b = h.uv_b;
+    out.world_position = h.world;
+    out.fade = h.fade;
+    out.normal = h.normal;
+    out.origin = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(grass.origin.xyz, 1.0),
+    ).xyz;
+    out.pack = vec4<f32>(h.seed, h.sky, f32(v_idx / max(hang_leaf_shapes.counts.x, 1u)), h.touching);
+    out.shade_along = vec2<f32>(h.shade, h.along);
+    return out;
+}
+
+@vertex
+fn hidden(attributes: Attributes) -> Varyings {
+    let _slot = attributes.slot;
+    var out: Varyings;
+    out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    let flags = u32(grass.shape.w);
+    let has_art = (flags & HANG_ART) != 0u;
+    let tex = select(
+        vec4<f32>(0.22, 0.34, 0.14, 1.0),
+        textureSampleBias(art_texture, art_sampler, in.uv, view.mip_bias),
+        has_art,
+    );
+    if !kept(tex.a, in.fade, -1.0, in.position.xy) {
+        discard;
+    }
+
+    let has_lightmap = (flags & LIGHTMAPPED) != 0u;
+    let is_linear_lightmap = has_lightmap && (flags & LINEAR_LIGHTMAP) != 0u;
+    let linear_main = clock_list.now.z > 0.5;
+
+    var leaf_n = normalize(in.normal);
+    if !front_facing {
+        leaf_n = -leaf_n;
+    }
+    let eye_way = normalize(in.world_position - view.world_position);
+
+    // Perturb leaf normal by OpenGL tangent-space normal map when bound.
+    if (flags & HANG_NORMAL) != 0u {
+        let nm = textureSampleBias(relief_texture, art_sampler, in.uv, view.mip_bias).rgb * 2.0 - 1.0;
+        let dp_dx = dpdx(in.world_position);
+        let dp_dy = dpdy(in.world_position);
+        let duv_dx = dpdx(in.uv);
+        let duv_dy = dpdy(in.uv);
+        let det = duv_dx.x * duv_dy.y - duv_dy.x * duv_dx.y;
+        if abs(det) > 1e-8 {
+            let inv_det = 1.0 / det;
+            let raw_t = (dp_dx * duv_dy.y - dp_dy * duv_dx.y) * inv_det;
+            let raw_b = (dp_dy * duv_dx.x - dp_dx * duv_dy.x) * inv_det;
+            let t_ortho = raw_t - leaf_n * dot(raw_t, leaf_n);
+            let b_ortho = raw_b - leaf_n * dot(raw_b, leaf_n);
+            if dot(t_ortho, t_ortho) > 1e-8 && dot(b_ortho, b_ortho) > 1e-8 {
+                let tn = normalize(t_ortho);
+                let bn = normalize(b_ortho);
+                // Top-down UV +v points downward; OpenGL normal +Y points upward (-bn).
+                // Crisp vein relief (1.40) so close-up leaves show sculpted midribs and veins.
+                leaf_n = normalize(tn * (nm.x * 1.40) - bn * (nm.y * 1.40) + leaf_n * max(nm.z, 0.22));
+            }
+        }
+    }
+
+    var rough = 0.42;
+    if (flags & HANG_ROUGH) != 0u {
+        rough = textureSampleBias(leaf_maps_texture, art_sampler, in.uv, view.mip_bias).r;
+    }
+    // Waxy damp upper cuticle vs slightly rougher, matte, cooler underside.
+    let raw_rough = rough;
+    if front_facing {
+        rough = clamp(rough * 0.82, 0.14, 0.72);
+    } else {
+        rough = clamp(rough * 1.25 + 0.18, 0.48, 0.92);
+    }
+
+    // Per-cluster tone variation + young-tip/weathered-old shifts + vein micro-contrast + wall cavity AO.
+    let h1 = fract(sin(in.pack.z * 12.9898 + in.pack.x * 78.233) * 43758.5453);
+    let h2 = fract(sin(in.pack.z * 39.3468 + in.pack.x * 11.135) * 24634.6345);
+    let lum_var = 0.78 + h1 * 0.38;
+    let tip_young = smoothstep(0.60, 1.0, in.shade_along.y) * 0.18;
+    let old_weathered = smoothstep(0.84, 0.98, h2) * (1.0 - in.shade_along.y * 0.7);
+    var tint_shift = mix(vec3<f32>(0.84, 0.96, 0.82), vec3<f32>(1.08, 0.98, 0.68), h2);
+    tint_shift = mix(tint_shift, vec3<f32>(1.04, 1.12, 0.74), tip_young);
+    tint_shift = mix(tint_shift, vec3<f32>(0.96, 0.80, 0.56), old_weathered * 0.55);
+    if !front_facing {
+        tint_shift = tint_shift * vec3<f32>(0.92, 0.98, 0.90);
+    }
+    // Subtle venation tonal breakup from the roughness map (veins vs lamina).
+    let vein_mod = mix(0.90, 1.10, smoothstep(0.28, 0.62, raw_rough));
+    let root_ao = mix(0.74, 1.0, smoothstep(0.0, 0.16, in.shade_along.y));
+    let wall_ao = mix(1.0, mix(0.58, 0.96, smoothstep(0.10, 0.70, in.pack.y)), in.pack.w);
+    let raw_albedo = tex.rgb * grass.diffuse.rgb * tint_shift * lum_var * vein_mod * in.shade_along.x * root_ao * wall_ao;
+    // Slightly desaturate toward damp slate-olive so leaves match Dxun's dark moody flora.
+    let luma = dot(raw_albedo, vec3<f32>(0.299, 0.587, 0.114));
+    let albedo = clamp(mix(raw_albedo, vec3<f32>(luma), 0.12), vec3<f32>(0.01), vec3<f32>(1.0));
+
+    var mapped = vec3<f32>(0.35);
+    if has_lightmap {
+        mapped = textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0).rgb;
+    }
+    var lit = vec3<f32>(0.0);
+    if grass.flash_at.w > 0.0 {
+        lit = flash(in.world_position, grass.flash_at, grass.flash_colour.rgb);
+    }
+
+    // Combine upward sky shaping with tilted canyon directional wrap so normal-mapped veins
+    // sculpt and shade clearly up close even inside shaded corridors.
+    let canyon_dir = select(
+        normalize(vec3<f32>(0.26, 0.88, 0.38)),
+        normalize(probes.sun_way.xyz),
+        probes.sun_way.w >= 0.5,
+    );
+    // Each strand carries one lightmap value, so the leaf's own facing must give
+    // the light its direction: soft wrapped light from the canyon's light, and
+    // more sky on leaves that face up than on leaves that face down.
+    let wrap_l = max(dot(leaf_n, canyon_dir) * 0.6 + 0.4, 0.0);
+    let vein_wrap = 0.45 + 0.85 * wrap_l * wrap_l;
+    let sky_face = 0.62 + 0.48 * smoothstep(-0.7, 0.9, leaf_n.y);
+    let shape_val = shaped(leaf_n, eye_way) * vein_wrap * sky_face;
+    let back_strength = grass.diffuse.w;
+    let sheen_strength = grass.emissive.x;
+    let sky = in.pack.y;
+    // Gently attenuate bright upper-lip lightmaps as long strands hang down into dark cave shade.
+    let depth_shade = mix(1.0, 0.78, in.shade_along.y * (1.0 - sky));
+
+    // Subdued sky-gated translucency: open-sky leaves and backlit undersides glow soft warm-olive.
+    let top_catch = smoothstep(-0.35, 0.9, abs(leaf_n.y));
+    let view_up = smoothstep(-0.6, 0.6, eye_way.y);
+    let sky_gate = smoothstep(0.10, 0.80, sky);
+    let back_side_boost = select(1.25, 0.92, front_facing);
+    // A leaf seen against the light glows through: more when the eye looks toward it.
+    let against = pow(max(dot(eye_way, canyon_dir), 0.0), 3.0);
+    let trans_amt = back_strength * back_side_boost * (0.28 + 0.50 * top_catch) * (0.55 + 0.45 * sky_gate) * (0.75 + 0.25 * view_up) * (0.70 + 1.60 * against);
+    let back_tint = vec3<f32>(0.74, 0.92, 0.30);
+
+    // Physical wet jungle cuticle: sharp vein-modulated Blinn-Phong highlight + grazing Fresnel coat.
+    let ndv = max(dot(leaf_n, -eye_way), 0.0);
+    let fresnel = pow(1.0 - ndv, 4.0);
+    let up_spec = smoothstep(-0.20, 0.85, leaf_n.y);
+    let gloss = clamp(1.0 - rough, 0.12, 0.92);
+    let half_vec = normalize(canyon_dir - eye_way);
+    let spec_power = mix(28.0, 120.0, gloss * gloss);
+    let lobe_spec = pow(max(dot(leaf_n, half_vec), 0.0), spec_power) * gloss;
+    // Small, sharp glints of the bright sky above on wet upper faces.
+    let sky_half = normalize(vec3<f32>(0.0, 1.0, 0.0) - eye_way);
+    let sky_glint = pow(max(dot(leaf_n, sky_half), 0.0), mix(60.0, 220.0, gloss)) * gloss * select(0.0, 1.0, front_facing);
+    let sheen_amt = sheen_strength * gloss * ((0.08 + 0.92 * fresnel) * up_spec + lobe_spec * 1.30 * select(0.3, 1.0, front_facing)) * (1.0 - 0.50 * in.pack.w)
+        + sheen_strength * sky_glint * 2.2;
+
+    // Match Dxun's dark wet flora calibration: subtle lift on open-sky cliff walls
+    // (like fern-bank) while keeping dark cave corridors moody and grounded.
+    let hang_bright = mix(0.92, 1.30, sky_gate) * depth_shade;
+
+    var colour: vec3<f32>;
+    if is_linear_lightmap {
+        let base_rad = max(mapped, vec3<f32>(0.0)) * hang_bright;
+        var lightmap = base_rad * decode_22(vec3<f32>(shape_val));
+        if grass.flash_at.w > 0.0 {
+            lightmap = lightmap + decode_22(lit);
+        }
+        let lin_albedo = decode_22(albedo);
+        let transmitted = lin_albedo * back_tint * base_rad * (trans_amt * 0.78);
+        let wet_spec = base_rad * vec3<f32>(0.86, 0.95, 0.90) * (sheen_amt * mix(0.085, 0.025, in.pack.w));
+        let linear_colour = lin_albedo * lightmap + transmitted + wet_spec;
+        colour = select(pow(max(linear_colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), linear_colour, linear_main);
+    } else {
+        let gain = select(1.0, BAKED_GAIN, (flags & BAKED) != 0u);
+        var lightmap = select(mapped, mapped * gain, has_lightmap);
+        if !has_lightmap {
+            lightmap = vec3<f32>(0.25) * shape_val
+                + list_light(in.world_position, in.origin, leaf_n, eye_way);
+            colour = albedo * min(lightmap + lit, vec3<f32>(1.0));
+        } else {
+            colour = albedo * min(lightmap * shape_val + lit, vec3<f32>(1.0));
+        }
+        colour = colour + albedo * back_tint * lightmap * (trans_amt * 0.30);
+        colour = colour + lightmap * vec3<f32>(0.82, 0.94, 0.98) * (sheen_amt * 0.038);
+        if linear_main {
+            colour = decode_22(colour);
+        }
+    }
+
+@if(GRASS_CONTACT && DEPTH_PREPASS) {
+    let light = grass_contact_light();
+    let shadow = grass_contact(in.world_position, leaf_n, light.xyz, in.position.xy, CONTACT_REACH, CONTACT_DARK);
+    colour = colour * mix(1.0, shadow, light.w);
+}
+@if(GRASS_CONTACT) {
+    if plant_lights.n_directional_lights > 0u {
+        let plant_z = (view.view_from_world * vec4<f32>(in.world_position, 1.0)).z;
+        let plant_lit = fetch_directional_shadow(0u, vec4<f32>(in.world_position, 1.0), leaf_n, plant_z, in.position.xy);
+        let plant_dark = clamp(plant_lights.directional_lights[0].color.r, 0.0, 1.0);
+        colour = colour * mix(1.0, plant_lit, plant_dark);
+    }
+}
+@if(GRASS_BOUNCE) {
+    if linear_main {
+        let fight = fight_bounce(in.world_position, leaf_n, -eye_way);
         colour = colour + decode_22(albedo) * fight.rgb * fight.w;
     }
 }
