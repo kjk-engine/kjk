@@ -234,7 +234,7 @@ fn steep_triangles(indices: &[u32], positions: &[[f32; 3]]) -> usize {
 /// Places rectangles (width and height in metres) on rows, the tallest
 /// first, with `gap_m` around each, in a square about as wide as their
 /// area asks. Gives each rectangle's corner and the square's side.
-fn shelf_pack(sizes: &[[f32; 2]], gap_m: f32) -> (Vec<[f32; 2]>, f32) {
+pub(crate) fn shelf_pack(sizes: &[[f32; 2]], gap_m: f32) -> (Vec<[f32; 2]>, f32) {
     let area: f32 = sizes.iter().map(|[w, h]| (w + gap_m) * (h + gap_m)).sum();
     let widest = sizes.iter().map(|[w, _]| *w).fold(0.0, f32::max);
     let width = (widest + gap_m).max(area.sqrt());
@@ -271,7 +271,7 @@ fn refuse_foreign(path: &Path) -> Result<(), String> {
     }
 }
 
-fn write(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }

@@ -4,9 +4,9 @@
 //! The systems are the flora (`flora/<area>.toml` and its sheet of plant
 //! pictures), the look (`looks/<area>.toml` and the picture of the area's
 //! surroundings, `env/<area>.png`), the light file (`lights/<area>.toml`)
-//! the replacements of rooms and models (`rooms/<room>.glb` and
-//! `models/<model>.glb`), and the rock walls with their baked shapes
-//! (`surface/materials.toml`, `surface/shapes/<area>.bin`), and the water
+//! the replacements of rooms and models (`rooms/<room>.glb`, the rooms'
+//! parts `rooms/<room>/<part>.glb` and `models/<model>.glb`), and the rock
+//! walls with their baked shapes (`surface/materials.toml`, `surface/shapes/<area>.bin`), and the water
 //! (`water/materials.toml` and `water/<area>.toml`). For each file the latest mod in the load order
 //! that has one wins. An area without any of them is drawn as kjk main
 //! draws it.
@@ -394,6 +394,12 @@ impl AreaData {
         Ok(materials.rocks.first().cloned())
     }
 
+    /// A print of the walls' files: the rock's and the bark's material file
+    /// and the walls' bakes. It changes when any of them changes.
+    pub fn walls_print(&self) -> u64 {
+        self.walls.print
+    }
+
     /// The bark of the trunks (`surface_bark`): the first bark of the latest
     /// mod's material file, without its pictures, or none when it has none.
     pub fn bark(&self) -> Result<Option<crate::surface_bark::Bark>, String> {
@@ -435,6 +441,17 @@ impl AreaData {
         let folder = if is_room { "rooms" } else { "models" };
         let key = format!("{folder}/{}.glb", name.trim().to_ascii_lowercase());
         self.replacements.files.get(&key)
+    }
+
+    /// The parts of room `name` (`rooms/<room>/<part>.glb`, `replacement`),
+    /// in the order of their names. For each part name the latest mod that
+    /// has one wins.
+    pub fn room_parts(&self, name: &str) -> Vec<&ModFileRef> {
+        let prefix = format!("rooms/{}/", name.trim().to_ascii_lowercase());
+        (self.replacements.files.range(prefix.clone()..))
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .map(|(_, file)| file)
+            .collect()
     }
 }
 
@@ -901,8 +918,9 @@ impl Part for LightsPart {
 }
 
 /// The replacements of rooms and models (`rooms/<room>.glb` and
-/// `models/<model>.glb`, `replacement`), keyed by that path in lower case.
-/// A model may stand in any area, so every replacement of the mods is held.
+/// `models/<model>.glb`, `replacement`) and the rooms' parts
+/// (`rooms/<room>/<part>.glb`), keyed by that path in lower case. A model
+/// may stand in any area, so every replacement of the mods is held.
 #[derive(Clone, Default)]
 struct ReplacementsPart {
     files: BTreeMap<String, ModFileRef>,
@@ -928,7 +946,12 @@ impl Part for ReplacementsPart {
                     else {
                         continue;
                     };
-                    if name.is_empty() || name.contains('/') {
+                    // A room's parts sit one folder down, `rooms/<room>/<part>.glb`.
+                    let deep = if folder == "rooms" { 1 } else { 0 };
+                    if name.is_empty()
+                        || name.matches('/').count() > deep
+                        || name.split('/').any(str::is_empty)
+                    {
                         continue;
                     }
                     files.insert(

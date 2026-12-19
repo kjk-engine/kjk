@@ -77,7 +77,7 @@ pub(crate) fn sync_debug(
     roots: Query<Entity, With<SceneRoot>>,
     old_measure: Query<Entity, With<HangingDebugMesh>>,
     old_holds: Query<Entity, With<HangingHoldsMesh>>,
-    mut vis: Query<&mut Visibility, Or<(With<HangingDebugMesh>, With<HangingHoldsMesh>)>>,
+    mut vis: Query<&mut Visibility, DebugMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut cache: Local<DebugCache>,
@@ -255,8 +255,11 @@ pub(crate) fn sync_debug(
     }
 }
 
+/// The debug view's two kinds of mesh: the measures and the holds.
+type DebugMeshes = Or<(With<HangingDebugMesh>, With<HangingHoldsMesh>)>;
+
 fn set_visible(
-    vis: &mut Query<&mut Visibility, Or<(With<HangingDebugMesh>, With<HangingHoldsMesh>)>>,
+    vis: &mut Query<&mut Visibility, DebugMeshes>,
     entities: impl IntoIterator<Item = Entity>,
     show: bool,
 ) {

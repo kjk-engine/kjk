@@ -702,7 +702,9 @@ impl Pieces {
     fn nearest_root(&self, p: Vec2) -> Option<(f32, f32, f32)> {
         // The root that stands highest at `p` wins; off every ridge, the
         // nearest by its own width.
-        let mut best: Option<((f32, f32), (f32, f32, f32))> = None;
+        // The rank (how high, then how near) and what was found.
+        type Ranked = ((f32, f32), (f32, f32, f32));
+        let mut best: Option<Ranked> = None;
         for &i in self.roots_in.get(&cell_of(p)).into_iter().flatten() {
             let ([a, b], w, r) = self.segments[i as usize];
             let ab = b - a;
