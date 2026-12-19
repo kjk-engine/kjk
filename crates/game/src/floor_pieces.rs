@@ -603,6 +603,10 @@ pub struct Placed {
     pub root: Vec<PlacedRoot>,
     #[serde(default)]
     pub piece: Vec<PlacedPiece>,
+    /// What the bake has to say about the rules it ran, for its report.
+    /// Not written to the file.
+    #[serde(skip)]
+    pub notes: Vec<String>,
 }
 
 /// A mesh's files, under the mod folder's `ground` folder.
@@ -1002,12 +1006,12 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock, tips: &[TrunkT
                     short += 1;
                 }
             }
-            bevy::log::info!(
-                "floor pieces: {}: {} root tips of generated trunks, {off} off the level shaped floor, {short} too short to keep, {} roots",
+            placed.notes.push(format!(
+                "{}: {} root tips of generated trunks, {off} off the level shaped floor, {short} too short to keep, {} roots",
                 rule.name,
                 tips.len(),
                 tips.len() - off - short
-            );
+            ));
             continue;
         }
         for y in 0..grid.height {
