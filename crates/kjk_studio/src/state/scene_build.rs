@@ -1385,6 +1385,7 @@ pub(crate) struct FloraTask {
 /// (`kjk_game::viewer::FloraJob`), while the scene keeps drawing the old
 /// plants. When the new ones are ready they replace the old ones in one
 /// frame. A second reload asked for before the first is done replaces it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_flora(
     mut state: ResMut<EditorState>,
     scene: Option<ResMut<SceneContent>>,

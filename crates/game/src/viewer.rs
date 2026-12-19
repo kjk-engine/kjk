@@ -3402,7 +3402,7 @@ pub fn module_hanging_inputs(
                     })
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_else(Vec::new);
         (ir, floor, water_tris)
     });
 
@@ -3426,7 +3426,7 @@ pub fn module_hanging_inputs(
             });
             models.len() - 1
         });
-        let room_floor = floor.unwrap_or_default();
+        let room_floor = floor.unwrap_or_else(|_| Vec::new());
         walk_faces.extend(room_floor.iter().map(|t| t.map(Vec3::from_array)));
         water_faces.extend(wtris);
         rooms.push(RoomView {

@@ -515,7 +515,7 @@ pub fn repeats_per_unit(bark: &Bark, part: &MeshIr, to_game: Mat4) -> Option<f32
     let up = game_up(to_game);
     let measured = measure(part, up)?;
     let metres = (measured.metres_u * measured.metres_v).sqrt();
-    if !(metres > 0.01) {
+    if metres.is_nan() || metres <= 0.01 {
         return None;
     }
     Some(((metres / bark.rock.tile_m) * SCALE_STEPS).round().max(1.0) / SCALE_STEPS)

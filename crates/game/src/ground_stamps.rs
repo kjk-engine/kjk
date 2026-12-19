@@ -278,10 +278,10 @@ impl Apart {
         let (cx, cy) = (cell(at.x), cell(at.y));
         for y in cy - span..=cy + span {
             for x in cx - span..=cx + span {
-                if let Some(list) = self.cells.get(&(x, y)) {
-                    if list.iter().any(|(c, q)| c.distance(at) < r + q) {
-                        return false;
-                    }
+                if let Some(list) = self.cells.get(&(x, y))
+                    && list.iter().any(|(c, q)| c.distance(at) < r + q)
+                {
+                    return false;
                 }
             }
         }
