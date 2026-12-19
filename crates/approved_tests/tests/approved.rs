@@ -561,6 +561,22 @@ fn heap_flank_stops_a_walker() {
     );
 }
 
+/// A body freed from inside the level (`sim::motion::unbury_probes`). The
+/// level is a corridor drawn as triangles, with a hollow between it and
+/// the hull. A body whose head is a tenth of a unit into the corridor's
+/// ceiling falls to the floor. Before, it hung there for good (the Ebon
+/// Hawk's roof, TSL bug report of 2026-12-17). A body wedged four units
+/// into the ceiling is freed under the ceiling and lands on the floor. It
+/// is never put through the corridor's wall into the hollow, though the
+/// hollow is the nearest place with room for it. A body pushed into the
+/// corridor's wall is freed back into the corridor beside the wall, as
+/// before. No installs (proposed 2026-12-18, awaiting approval).
+#[test]
+fn unbury_keeps_a_body_on_its_side() {
+    approved_tests::init_stage_plugins();
+    probed("unbury", &sim::motion::unbury_probes::probes(), 3);
+}
+
 /// Which bolt hits leave a burn (`kjk_game::bolt_hits::probes`). A bolt
 /// leaves a burn when it is a critical hit, a Power Blast, a Sniper Shot or
 /// the killing shot, or deals at least 15% of the target's maximum
