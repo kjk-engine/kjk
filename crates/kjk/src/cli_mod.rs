@@ -314,9 +314,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
         } => {
             let full = std::path::absolute(&dir).unwrap_or_else(|_| dir.clone());
             match crate::cli_manager::contain(actor, &full) {
-                Ok(()) => {
+                Ok(folder) => {
                     let (code, text) =
-                        exec_new(&dir, template, &game, id.as_deref(), name.as_deref());
+                        exec_new(&folder, template, &game, id.as_deref(), name.as_deref());
                     (code, false, text)
                 }
                 Err(error) => (

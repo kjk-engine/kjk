@@ -84,12 +84,14 @@ Over MCP, `batch` and `plan` take `lines`, one text command per line, such as `"
 
 ## Files that you may name
 
-`inspect`, `add` and `kjk mod new` accept only paths in these folders:
+`inspect`, `add`, `kjk mod new` and the `--file` of `batch` and `plan` accept only paths in these folders:
 - the player's Downloads folder;
 - kjk's mods folder (`<kjk>/mods/`);
 - My mods (`<kjk>/studio/projects/`).
 
-Any other path fails with `PATH_DENIED`. A link that points outside these folders fails too. Ask the player to move the file into the Downloads folder. Over MCP, pass absolute paths.
+Any other path fails with `PATH_DENIED`, whether the file exists or not. A link that points outside these folders fails too. Ask the player to move the file into the Downloads folder. Over MCP, pass absolute paths.
+
+In `add`, a plain name with no folder in it, such as `tslrcm` or `tslrcm@1.8.6`, names an entry of the library. Any other argument is a path.
 
 ## A good change
 

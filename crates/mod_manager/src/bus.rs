@@ -19,7 +19,7 @@ use crate::issues::{self, Health, Issue};
 use crate::library::{self, Entry, Prepared};
 use crate::pending::{self, Plan, Reason, Touches};
 use crate::store::{self, Change, Revision, State};
-use crate::{Error, ErrorCode, Paths, Result, fsio, live, scan};
+use crate::{Error, ErrorCode, Paths, Result, fsio, live, scan, untrusted};
 
 /// Where `move` puts a mod.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,19 +299,23 @@ impl Service {
         let ai = request.caller == Caller::Ai;
         crate::access::check_person_only(&request.commands, request.caller)?;
         let access = Access::read(&self.paths)?;
-        if ai && approving.is_none() {
-            if !request.dry_run {
-                access.allows_ai_changes()?;
-            }
-            self.contain(&request.commands)?;
+        if ai && approving.is_none() && !request.dry_run {
+            access.allows_ai_changes()?;
         }
+        // An AI's files are checked again when the player approves its plan,
+        // because a file can change in the meantime.
+        let commands = if ai {
+            self.contain(&request.commands)?
+        } else {
+            request.commands.clone()
+        };
         // Unpacking and copying a mod can take minutes, so it happens before
         // the lock is taken. The copy waits in a staging folder, and it moves
         // into the library only when the whole request applies.
         let mut adding = Vec::new();
-        for cmd in &request.commands {
+        for cmd in &commands {
             if let ModCommand::Add { path, .. } = cmd {
-                adding.push(self.library_entry(path, progress)?);
+                adding.push(self.library_entry(path, ai, progress)?);
             }
         }
         let adds: Vec<String> = adding.iter().map(Adding::stamp).collect();
@@ -332,10 +336,9 @@ impl Service {
             Some(id) => Some(self.approvable(id, &state, now, &adds)?),
             None => None,
         };
-        let actor = request
-            .actor
-            .clone()
-            .unwrap_or_else(|| DEFAULT_ACTOR.to_string());
+        // Every front end passes on the actor that its client sent, so the
+        // service cleans it once for all of them.
+        let actor = untrusted::clean(request.actor.as_deref().unwrap_or(DEFAULT_ACTOR));
         let session = match (&plan, ai) {
             (Some(plan), _) => plan.session.clone(),
             (None, true) => Some(
@@ -380,11 +383,21 @@ impl Service {
         let active_before = active_slugs(&work.settings);
         let mut results = Vec::new();
         let mut added = added.into_iter();
-        for cmd in &request.commands {
+        for cmd in &commands {
             results.push(work.dispatch(cmd, &mut added, &state)?);
         }
         let (profiles, settings) = work.changes()?;
         let target = work.target().ok().filter(|slug| work.exists(slug));
+        // The plan's touches make it stale when its profile changes. The
+        // check here also covers a plan from before those touches.
+        if let Some(plan) = &plan
+            && plan.profile != target
+        {
+            return Err(refused(
+                &plan.id,
+                "the active profile changed after the AI made the plan",
+            ));
+        }
         let (issues_after, health) = match target.as_deref() {
             Some(slug) => {
                 let (found, health) = work.issues(slug, &staged);
@@ -471,14 +484,24 @@ impl Service {
                     session,
                     profile: reply.profile.clone(),
                     expect_rev: state.rev,
-                    commands: request.commands.clone(),
-                    target: request.target.clone(),
-                    summary: summary(&request.commands),
+                    summary: summary(&commands),
+                    // Every profile that the change read, and every
+                    // settings key that named its profile, so that a later
+                    // change to any of them makes the plan stale.
                     touches: Touches {
-                        profiles: profiles.keys().cloned().collect(),
-                        settings: settings.keys().cloned().collect(),
-                        history: request.commands.iter().any(ModCommand::is_history),
+                        profiles: (work.disk.keys().chain(profiles.keys()))
+                            .cloned()
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect(),
+                        settings: (settings.keys().cloned().chain(work.target_keys()))
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect(),
+                        history: commands.iter().any(ModCommand::is_history),
                     },
+                    commands,
+                    target: request.target.clone(),
                     adds,
                     predicted: json!({
                         "health": reply.health,
@@ -516,7 +539,7 @@ impl Service {
                 plan: plan.as_ref().map(|plan| plan.id.clone()),
                 approved_by: plan.as_ref().map(|_| crate::access::PERSON.to_string()),
             };
-            match self.commit(request, who, &state, &work, profiles, settings) {
+            match self.commit(&commands, who, &state, &work, profiles, settings) {
                 Ok(rev) => reply.rev = rev,
                 Err(error) => {
                     remove_entries(&self.paths, &stored);
@@ -537,17 +560,23 @@ impl Service {
         Ok(reply)
     }
 
-    /// Refuses each file that an AI names outside the folders of plan
-    /// section 9.5. A name that is no file names a library entry.
-    fn contain(&self, commands: &[ModCommand]) -> Result<()> {
-        for cmd in commands {
+    /// `commands` with each file that an AI names checked and resolved
+    /// (plan section 9.5). An `add` of one plain name, such as `tslrcm` or
+    /// `tslrcm@1.8.6`, names a library entry ([`bare_name`]). Any other
+    /// `add` names a file, which must lie in the Downloads folder,
+    /// `<kjk>/mods` or My mods, whether it exists or not. The commands keep
+    /// the path that the check resolved, so a saved plan names the same
+    /// file from any folder.
+    fn contain(&self, commands: &[ModCommand]) -> Result<Vec<ModCommand>> {
+        let mut checked = commands.to_vec();
+        for cmd in &mut checked {
             if let ModCommand::Add { path, .. } = cmd
-                && std::fs::symlink_metadata(path).is_ok()
+                && !bare_name(path)
             {
-                self.check_ai_path(path)?;
+                *path = self.check_ai_path(path)?;
             }
         }
-        Ok(())
+        Ok(checked)
     }
 
     /// `path` resolved, when an AI may name it (plan section 9.5): inside
@@ -558,6 +587,21 @@ impl Service {
             Error::new(ErrorCode::PathDenied, message)
                 .hint("ask the player to move the file into the Downloads folder")
         })
+    }
+
+    /// The commands in the batch file `path`, for `kjk mod batch --file`
+    /// and `kjk mod plan --file`. An AI's batch file must lie in the same
+    /// folders as the files of `add` ([`Self::check_ai_path`]). kjk checks
+    /// it because an error quotes the line that kjk could not read.
+    pub fn batch_file(&self, path: &Path, caller: Caller) -> Result<Vec<ModCommand>> {
+        let path = if caller == Caller::Ai {
+            self.check_ai_path(path)?
+        } else {
+            path.to_path_buf()
+        };
+        let text =
+            std::fs::read_to_string(&path).map_err(|error| Error::io(path.display(), error))?;
+        crate::text::parse_batch(text.lines())
     }
 
     /// The saves that need a mod that the change turns off or removes in an
@@ -594,25 +638,33 @@ impl Service {
         pending::saves_needing(&self.paths.saves, &gone)
     }
 
+    /// Refuses `plan` unless it still waits at revision `rev` and at `now`.
+    fn waiting(&self, plan: &Plan, rev: u64, now: u64) -> Result<()> {
+        match pending::status(&self.paths, plan, rev, now) {
+            pending::Status::Waiting => Ok(()),
+            pending::Status::Stale => Err(refused(
+                &plan.id,
+                "the profile changed after the AI made the plan, and it is stale",
+            )),
+            pending::Status::Expired => Err(refused(&plan.id, "it expired")),
+            other => Err(refused(
+                &plan.id,
+                &format!("it is {} already", other.as_str()),
+            )),
+        }
+    }
+
     /// The plan `id`, when it still waits and its archives did not change.
     fn approvable(&self, id: &str, state: &State, now: u64, adds: &[String]) -> Result<Plan> {
         let plan = pending::read(&self.paths, id)?;
-        let status = pending::status(&self.paths, &plan, state.rev, now);
-        let refused = |why: &str| {
-            Error::bad(format!("The plan {id} cannot be approved, because {why}."))
-                .hint("kjk mod pending")
-        };
-        match status {
-            pending::Status::Waiting if plan.adds != adds => Err(refused(
+        self.waiting(&plan, state.rev, now)?;
+        if plan.adds != adds {
+            return Err(refused(
+                id,
                 "an archive that it adds changed after the AI made the plan",
-            )),
-            pending::Status::Waiting => Ok(plan),
-            pending::Status::Stale => Err(refused(
-                "the profile changed after the AI made the plan, and it is stale",
-            )),
-            pending::Status::Expired => Err(refused("it expired")),
-            other => Err(refused(&format!("it is {} already", other.as_str()))),
+            ));
         }
+        Ok(plan)
     }
 
     /// Marks `plan` as approved at revision `rev`.
@@ -637,6 +689,9 @@ impl Service {
             return Err(crate::access::person_only(crate::access::ONLY_YOU_DECIDE));
         }
         let plan = pending::read(&self.paths, id)?;
+        // A plan that no longer waits is refused before its archives are
+        // unpacked. The service checks it again under the lock.
+        self.waiting(&plan, State::read(&self.paths)?.rev, fsio::now())?;
         let request = Request {
             commands: plan.commands.clone(),
             target: plan.target.clone(),
@@ -653,7 +708,7 @@ impl Service {
     /// the new revision, and answers its number.
     fn commit(
         &self,
-        request: &Request,
+        commands: &[ModCommand],
         who: Who,
         state: &State,
         work: &Work,
@@ -665,9 +720,8 @@ impl Service {
             rev,
             time: fsio::now(),
             actor: who.actor,
-            summary: summary(&request.commands),
-            commands: request
-                .commands
+            summary: summary(commands),
+            commands: commands
                 .iter()
                 .map(|cmd| serde_json::to_value(cmd).unwrap_or(Value::Null))
                 .collect(),
@@ -741,18 +795,36 @@ impl Service {
         caller: Caller,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<import::Inspection> {
-        if caller == Caller::Ai {
-            self.check_ai_path(path)?;
+        let path = self.file(path, caller == Caller::Ai)?;
+        import::inspect(&self.paths, &path, Limits::default(), progress)
+    }
+
+    /// The file `path` with its links resolved. An AI's file must lie in
+    /// the folders of plan section 9.5. `import::inspect` refuses a link, so
+    /// a file that turns into a link after this check is refused too.
+    fn file(&self, path: &Path, ai: bool) -> Result<PathBuf> {
+        if ai {
+            self.check_ai_path(path)
+        } else {
+            Ok(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
         }
-        import::inspect(&self.paths, path, Limits::default(), progress)
     }
 
     /// What an `add` of `path` adds: the archive or folder `path`, which is
     /// inspected and copied into a staging folder, or the library entry
-    /// that `path` names (`<id>` or `<id>@<version>`).
-    fn library_entry(&self, path: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Adding> {
-        if path.exists() {
-            let found = import::inspect(&self.paths, path, Limits::default(), progress)?;
+    /// that `path` names (`<id>` or `<id>@<version>`). For a person, a path
+    /// that exists is a file. For an AI, only a plain name names a library
+    /// entry ([`bare_name`]).
+    fn library_entry(
+        &self,
+        path: &Path,
+        ai: bool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Adding> {
+        let file = if ai { !bare_name(path) } else { path.exists() };
+        if file {
+            let path = self.file(path, ai)?;
+            let found = import::inspect(&self.paths, &path, Limits::default(), progress)?;
             return library::prepare(&self.paths, found, Limits::default()).map(Adding::Files);
         }
         library::find(&self.paths, &path.to_string_lossy()).map(Adding::Library)
@@ -762,6 +834,24 @@ impl Service {
     pub fn resolve(&self, target: &Target) -> Result<String> {
         Work::new(&self.paths, target)?.target()
     }
+}
+
+/// Whether `path` is one plain name with no folder in it, such as
+/// `tslrcm@1.8.6` or `my-mod`. An AI's `add` of such a name names a library
+/// entry, and `kjk mod new` makes a project of that name in My mods.
+pub fn bare_name(path: &Path) -> bool {
+    let separator = path.to_string_lossy().contains(['/', '\\']);
+    let mut parts = path.components();
+    !separator
+        && matches!(
+            (parts.next(), parts.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        )
+}
+
+/// The refusal to approve the plan `id`, because `why`.
+fn refused(id: &str, why: &str) -> Error {
+    Error::bad(format!("The plan {id} cannot be approved, because {why}.")).hint("kjk mod pending")
 }
 
 /// Who makes a revision.
@@ -838,11 +928,11 @@ enum Adding {
 }
 
 impl Adding {
-    /// What the `add` brings: the library entry, or the digest of the files.
-    /// A plan keeps it, so that a changed archive makes the plan stale.
+    /// The digest of the files that the `add` brings. A plan keeps it, so
+    /// that a changed archive or library entry refuses the approval.
     fn stamp(&self) -> String {
         match self {
-            Adding::Library(entry) => entry.key(),
+            Adding::Library(entry) => entry.digest.clone(),
             Adding::Files(prepared) => prepared.digest.clone(),
         }
     }
@@ -957,16 +1047,31 @@ impl<'a> Work<'a> {
         })
     }
 
+    /// The games whose active profile the target can name.
+    fn target_games(&self) -> Result<Vec<Game>> {
+        Ok(match &self.target.game {
+            Some(key) => vec![game_of(key)?],
+            None => vec![Game::Kotor1, Game::Kotor2],
+        })
+    }
+
+    /// The settings keys that [`Work::target`] reads. A target that names
+    /// its profile reads none.
+    fn target_keys(&self) -> Vec<String> {
+        if self.target.profile.is_some() {
+            return Vec::new();
+        }
+        let games = self.target_games().unwrap_or_else(|_| Vec::new());
+        games.into_iter().map(Paths::active_key).collect()
+    }
+
     /// The slug of the profile the request is about.
     fn target(&self) -> Result<String> {
         if let Some(slug) = &self.target.profile {
             return Ok(slug.clone());
         }
-        let games: Vec<Game> = match &self.target.game {
-            Some(key) => vec![game_of(key)?],
-            None => vec![Game::Kotor1, Game::Kotor2],
-        };
-        let active: Vec<String> = games
+        let active: Vec<String> = self
+            .target_games()?
             .iter()
             .filter_map(|game| store::active_in(&self.settings, *game))
             .collect();
@@ -1490,20 +1595,16 @@ fn set_option(
     let folder = base.join(layer.path.as_deref().unwrap_or(Path::new("")));
     let known =
         patcher::discover_namespaces(&folder).map_err(|error| Error::bad(error.to_string()))?;
+    // The names of the install options come from the mod, so the error
+    // leaves them out. The library lists them in `untrusted_metadata`.
     if !known.iter().any(|namespace| namespace.name == value) {
-        let names: Vec<String> = known
-            .iter()
-            .map(|namespace| crate::text::quote(&namespace.name))
-            .collect();
-        let known = if names.is_empty() {
-            "It has no install options.".to_string()
-        } else {
-            format!("Its install options are {}.", names.join(", "))
-        };
         return Err(Error::bad(format!(
-            "{name} has no install option {}. {known}",
+            "{name} has no install option {}.",
             crate::text::quote(value)
-        )));
+        ))
+        .hint(
+            "kjk mod library --json lists the install options of each mod in untrusted_metadata",
+        ));
     }
     layer.namespace = Some(value.to_string());
     Ok(())

@@ -227,7 +227,6 @@ pub struct View {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     pub expect_rev: u64,
-    pub commands: Vec<ModCommand>,
     /// What the change would do, as the dry run answered it.
     pub predicted: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -238,8 +237,9 @@ pub struct View {
     pub decided_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rev: Option<u64>,
-    /// The summary names archive files, and the saves have names that the
-    /// game or an import wrote.
+    /// The summary and the commands name archive files, install options
+    /// and file names from mods. The saves have names that the game or an
+    /// import wrote.
     pub untrusted_metadata: Value,
 }
 
@@ -250,6 +250,7 @@ impl View {
         View {
             untrusted_metadata: untrusted::metadata([
                 ("summary", plan.summary.clone().into()),
+                ("commands", untrusted::json(&plan.commands)),
                 ("newest_save", newest_save.into()),
             ]),
             plan_id: plan.id,
@@ -257,15 +258,16 @@ impl View {
             reason: plan.reason,
             created: plan.created,
             expires: plan.expires,
-            actor: plan.actor,
-            session: plan.session,
+            // Each front end cleans the actor before a plan is written.
+            // Plans from before that change are cleaned here.
+            actor: untrusted::clean(&plan.actor),
+            session: plan.session.as_deref().map(untrusted::clean),
             profile: plan.profile,
             expect_rev: plan.expect_rev,
-            commands: plan.commands,
             predicted: plan.predicted,
             saves_count: plan.saves.map(|saves| saves.count),
             decided: plan.decided,
-            decided_by: plan.decided_by,
+            decided_by: plan.decided_by.as_deref().map(untrusted::clean),
             rev: plan.rev,
         }
     }
@@ -307,7 +309,7 @@ pub fn reject(paths: &Paths, id: &str, caller: Caller, by: &str) -> Result<View>
     }
     plan.status = Status::Rejected;
     plan.decided = Some(fsio::now());
-    plan.decided_by = Some(by.to_string());
+    plan.decided_by = Some(untrusted::clean(by));
     write(paths, &plan)?;
     live::write_locked(paths)?;
     view(paths, id)
@@ -336,6 +338,9 @@ struct SaveMeta {
     game: Option<String>,
     #[serde(default)]
     profile_layers: Vec<SaveLayer>,
+    /// The mods of a save made before kjk wrote `profile_layers`.
+    #[serde(default)]
+    mods: Vec<SaveMod>,
 }
 
 #[derive(Deserialize)]
@@ -345,11 +350,34 @@ struct SaveLayer {
     fingerprint: String,
 }
 
+#[derive(Deserialize)]
+struct SaveMod {
+    id: String,
+    #[serde(default)]
+    digest: String,
+}
+
+impl SaveMeta {
+    /// Whether the save needs the mod `name`. A save made before kjk wrote
+    /// `profile_layers` names its mods in `mods`, and there a mod with a
+    /// digest is one that can break a save.
+    fn needs(&self, name: &str) -> bool {
+        if self.profile_layers.is_empty() {
+            (self.mods.iter()).any(|one| one.id == name && !one.digest.is_empty())
+        } else {
+            (self.profile_layers.iter())
+                .any(|layer| layer.name == name && !layer.fingerprint.is_empty())
+        }
+    }
+}
+
 /// The saves in the saves folder `root` that need one of the mods in `gone`,
 /// a list of games and mod names. A save needs a mod when the save is of
 /// that game and its `profile_layers` list the mod with a fingerprint. Only
 /// mods that can break a save have a fingerprint, so a mod with only
-/// textures, models or sounds never counts (plan section 8.5).
+/// textures, models or sounds never counts (plan section 8.5). The saves
+/// crate writes a save into a folder whose name starts with a dot and then
+/// renames it, so those folders are skipped.
 pub fn saves_needing(root: &Path, gone: &[(Game, String)]) -> Option<SavesNeed> {
     if gone.is_empty() {
         return None;
@@ -358,17 +386,16 @@ pub fn saves_needing(root: &Path, gone: &[(Game, String)]) -> Option<SavesNeed> 
     let mut count = 0;
     let mut newest: Option<(u64, String, String)> = None;
     for entry in std::fs::read_dir(root).ok()?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
         let Ok(Some(meta)) = fsio::read_json::<SaveMeta>(&entry.path().join("meta.json")) else {
             continue;
         };
         let game = meta.game.as_deref().and_then(Game::from_key);
         let uses: Vec<&String> = gone
             .iter()
-            .filter(|(of, name)| {
-                game == Some(*of)
-                    && (meta.profile_layers.iter())
-                        .any(|layer| layer.name == *name && !layer.fingerprint.is_empty())
-            })
+            .filter(|(of, name)| game == Some(*of) && meta.needs(name))
             .map(|(_, name)| name)
             .collect();
         if uses.is_empty() {
@@ -432,7 +459,7 @@ impl Waiting {
             reason: plan.reason,
             expect_rev: plan.expect_rev,
             launcher_open,
-            message,
+            message: untrusted::clean(&message),
             saves_count: plan.saves.as_ref().map(|saves| saves.count),
         }
     }

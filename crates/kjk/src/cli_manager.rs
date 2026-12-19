@@ -356,15 +356,20 @@ pub enum ProfileManage {
     },
 }
 
-/// The service on the kjk folder, with the Default profiles made and the
-/// mods folder's README written.
-fn service() -> mod_manager::Result<Service> {
-    let paths = Paths::from_env().ok_or_else(|| {
+/// The kjk folder.
+fn kjk_paths() -> mod_manager::Result<Paths> {
+    Paths::from_env().ok_or_else(|| {
         Error::new(
             ErrorCode::Io,
             "kjk cannot find its folder. Set KJK_HOME, or run kjk once.",
         )
-    })?;
+    })
+}
+
+/// The service on the kjk folder, with the Default profiles made and the
+/// mods folder's README written.
+fn service() -> mod_manager::Result<Service> {
+    let paths = kjk_paths()?;
     mod_manager::store::ensure_defaults(&paths, &[vfs::Game::Kotor1, vfs::Game::Kotor2])?;
     mod_manager::readme::write(&paths);
     Ok(Service::new(paths))
@@ -415,20 +420,16 @@ fn actor_named(named: Option<String>) -> String {
     untrusted::clean(&named.unwrap_or_else(|| DEFAULT_ACTOR.to_string()))
 }
 
-/// Refuses the path `path` of a command by an AI, when it is outside the
-/// Downloads folder, kjk's mods folder and My mods (plan section 9.5). A
-/// person's command, with `--actor You`, may name any path.
-pub(crate) fn contain(actor: Option<String>, path: &Path) -> mod_manager::Result<()> {
+/// The path `path` of a command. When an AI runs the command, the path
+/// must lie in the Downloads folder, kjk's mods folder or My mods (plan
+/// section 9.5), and the answer is the path that the check resolved. A
+/// person's command, with `--actor You`, may name any path, and it keeps
+/// the path as it is.
+pub(crate) fn contain(actor: Option<String>, path: &Path) -> mod_manager::Result<PathBuf> {
     if Caller::of_actor(&actor_named(actor)) != Caller::Ai {
-        return Ok(());
+        return Ok(path.to_path_buf());
     }
-    let paths = Paths::from_env().ok_or_else(|| {
-        Error::new(
-            ErrorCode::Io,
-            "kjk cannot find its folder. Set KJK_HOME, or run kjk once.",
-        )
-    })?;
-    Service::new(paths).check_ai_path(path).map(|_| ())
+    Service::new(kjk_paths()?).check_ai_path(path)
 }
 
 /// Who sends a command: the player when the actor is "You", kjk Studio or
@@ -803,13 +804,13 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
         C::Undo { flags } => one(&flags, ModCommand::Undo),
         C::Redo { flags } => one(&flags, ModCommand::Redo),
         C::Restore { rev, flags } => one(&flags, ModCommand::Restore { rev }),
-        C::Batch { file, flags } => match batch_commands(file.as_deref()) {
+        C::Batch { file, flags } => match batch_commands(&flags, file.as_deref()) {
             Ok(commands) => apply(&flags, profile, commands),
             Err(error) => finish::<Reply>(&flags, Err(error), |_| String::new()),
         },
         C::Plan { lines, file, flags } => {
             let commands = if lines.is_empty() {
-                batch_commands(file.as_deref())
+                batch_commands(&flags, file.as_deref())
             } else {
                 text::parse_batch(lines.iter().map(String::as_str))
             };
@@ -1011,19 +1012,18 @@ pub(crate) fn check_target(path: &Path) -> PathBuf {
     }
 }
 
-/// The commands of a batch file, or of standard input.
-fn batch_commands(file: Option<&Path>) -> mod_manager::Result<Vec<ModCommand>> {
-    let text = match file {
-        Some(file) => {
-            std::fs::read_to_string(file).map_err(|error| Error::io(file.display(), error))?
-        }
-        None => std::io::stdin()
-            .lock()
-            .lines()
-            .collect::<std::io::Result<Vec<_>>>()
-            .map_err(|error| Error::io("standard input", error))?
-            .join("\n"),
-    };
+/// The commands of a batch file ([`Service::batch_file`]), or of standard
+/// input.
+fn batch_commands(flags: &Flags, file: Option<&Path>) -> mod_manager::Result<Vec<ModCommand>> {
+    if let Some(file) = file {
+        return service()?.batch_file(file, caller(flags));
+    }
+    let text = std::io::stdin()
+        .lock()
+        .lines()
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| Error::io("standard input", error))?
+        .join("\n");
     text::parse_batch(text.lines())
 }
 

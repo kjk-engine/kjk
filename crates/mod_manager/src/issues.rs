@@ -632,6 +632,16 @@ fn mod_layer_of(layer: &vfs::resolver::Layer) -> Option<&str> {
     layer.name.strip_prefix("mod/")?.split('/').next()
 }
 
+/// Whether a fix command can name the mod's file `file` as it is. A file
+/// name with other characters, or a long one, would change when the reply
+/// cleans and cuts the command, so the fix that names it is left out.
+fn plain_file(file: &str) -> bool {
+    file.len() <= 64
+        && file
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+}
+
 /// The profile-aware shadow report: `M202`, `M207` and `M208` for each
 /// file that a later mod layer replaces with different bytes. Two copies
 /// with the same size and the same digest are the same and raise nothing.
@@ -727,7 +737,7 @@ pub fn shadow_report(
                     &[format!("move {} before {}", quote(winner), quote(loser))],
                 );
             } else {
-                if hides(winner) {
+                if hides(winner) && plain_file(&file) {
                     issue = issue.fix(
                         format!("Use the file of {loser}"),
                         &[format!("prefer {} {}", quote(loser), quote(&file))],

@@ -100,8 +100,9 @@ pub struct Listing {
     pub issues: Vec<Issue>,
 }
 
-/// The fields of a mod row that come from the mod.
-const ROW_TEXT: [&str; 2] = ["option", "hidden_files"];
+/// The fields of a mod row that come from the mod. The path names the mod's
+/// folder or archive.
+const ROW_TEXT: [&str; 3] = ["path", "option", "hidden_files"];
 
 fn wrapped_rows<S: Serializer>(rows: &[ModRow], out: S) -> std::result::Result<S::Ok, S::Error> {
     out.collect_seq(

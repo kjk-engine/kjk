@@ -159,6 +159,17 @@ pub fn inspect(
             format!("{}: {error}", source.display()),
         )
     })?;
+    // The service resolves every link before it checks a path, so a link
+    // here appeared after the check.
+    if meta.file_type().is_symlink() {
+        return Err(Error::new(
+            ErrorCode::ArchiveInvalid,
+            format!(
+                "{} turned into a link after kjk checked it, so kjk does not read it.",
+                source.display()
+            ),
+        ));
+    }
     let extension = source
         .extension()
         .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
