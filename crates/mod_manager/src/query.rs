@@ -16,7 +16,7 @@ use crate::issues::{Health, Issue};
 use crate::library::{self, Entry};
 use crate::scan::{self, Checks};
 use crate::store::{self, Revision, State};
-use crate::{Paths, Result, live, untrusted};
+use crate::{Paths, Result, fsio, live, untrusted};
 
 /// The answer of `status`.
 #[derive(Clone, Debug, Serialize)]
@@ -157,13 +157,25 @@ pub fn issues(
 ) -> Result<Vec<Issue>> {
     let paths = &service.paths;
     let slug = service.resolve(target)?;
-    let rev = State::read(paths)?.rev;
-    let profile = store::read_profile(paths, &slug)?;
     if let Some(checks) = checks {
-        let found = checks.install_issues(paths, &slug)?;
-        scan::save(paths, &slug, &profile, rev, &found)?;
-        let _ = live::write(paths);
+        // The revision and the profile are read together under the lock,
+        // so that the stored check names the revision of the profile that
+        // it checked.
+        let started = fsio::now();
+        let (rev, profile) = {
+            let _lock = store::lock(paths)?;
+            (State::read(paths)?.rev, store::read_profile(paths, &slug)?)
+        };
+        let found = checks.install_issues(paths, &slug, &profile)?;
+        let _lock = store::lock(paths)?;
+        // A check that started later and ended first is newer, so it stays.
+        if scan::load(paths, &slug).is_none_or(|stored| stored.time <= started) {
+            let checked = scan::Checked { rev, started };
+            scan::save(paths, &slug, &profile, checked, &found)?;
+            let _ = live::write_locked(paths);
+        }
     }
+    let profile = store::read_profile(paths, &slug)?;
     Ok(scan::check(paths, &slug, &profile).0)
 }
 

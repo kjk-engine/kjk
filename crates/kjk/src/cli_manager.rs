@@ -566,8 +566,13 @@ fn plans_text(plans: &[pending::View]) -> String {
 struct GameChecks;
 
 impl Checks for GameChecks {
-    fn install_issues(&self, paths: &Paths, slug: &str) -> mod_manager::Result<Vec<Issue>> {
-        deep_issues(paths, slug)
+    fn install_issues(
+        &self,
+        paths: &Paths,
+        _: &str,
+        profile: &vfs::profile::Profile,
+    ) -> mod_manager::Result<Vec<Issue>> {
+        deep_issues(paths, profile)
     }
 }
 
@@ -1025,10 +1030,11 @@ fn batch_commands(file: Option<&Path>) -> mod_manager::Result<Vec<ModCommand>> {
 /// The issues that need the game install: failed TSLPatcher mods (M107),
 /// files that kjk found in the game folder (M205), and mods whose files
 /// replace other mods' files (M202, M207 and M208).
-fn deep_issues(paths: &Paths, slug: &str) -> mod_manager::Result<Vec<Issue>> {
+fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::Result<Vec<Issue>> {
     let failed = |error: String| Error::new(ErrorCode::Io, error);
     let loaded =
-        kjk_game::profile::LoadedProfile::from_file(&paths.profile(slug)).map_err(failed)?;
+        kjk_game::profile::LoadedProfile::from_profile(profile.clone(), Some(&paths.profiles()))
+            .map_err(failed)?;
     let install = kjk_game::installs::open_with_profile(
         &kjk_game::discover(),
         loaded.profile.game,

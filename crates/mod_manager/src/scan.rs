@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use vfs::profile::Profile;
+use vfs::profile::{Profile, ProfileLayer};
 
 use crate::issues::{self, Health, InstallCheck, Issue};
 use crate::{Error, Paths, Result, fsio};
@@ -32,13 +32,14 @@ struct Kept {
 /// A stored check of one profile.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scan {
-    /// The newest revision when the check ran.
+    /// The revision of the profile that was checked.
     pub rev: u64,
     /// The digest of the profile that was checked (`Profile::digest`).
     pub digest: String,
-    /// When the check ran, in seconds since the Unix epoch.
+    /// When the check started, in seconds since the Unix epoch. Checks
+    /// before 19 December 2026 kept the time when they ended.
     pub time: u64,
-    /// The stamp of each enabled mod layer ([`issues::layer_stamp`]).
+    /// The stamp of each enabled mod layer ([`stamp`]).
     pub stamps: BTreeMap<String, String>,
     issues: Vec<Kept>,
 }
@@ -76,18 +77,47 @@ fn has_mods(profile: &Profile) -> bool {
         .any(|layer| layer.enabled && !layer.kind.is_foundation())
 }
 
-/// Keeps `found`, the issues that a check of the profile `slug` with the
-/// game install found at revision `rev`.
-pub fn save(paths: &Paths, slug: &str, profile: &Profile, rev: u64, found: &[Issue]) -> Result<()> {
+/// What a stored check remembers of a layer: its [`issues::layer_stamp`],
+/// and the files that the layer hides. `prefer` hides a file, so a stored
+/// warning about that file ends when the player follows its fix. A layer
+/// that hides nothing keeps the stamp that older checks stored.
+fn stamp(layer: &ProfileLayer) -> String {
+    let stamp = issues::layer_stamp(layer);
+    if layer.hidden_files.is_empty() {
+        return stamp;
+    }
+    let mut hidden = layer.hidden_files.clone();
+    hidden.sort();
+    let text = format!("{stamp}\n{}", hidden.join("\n"));
+    blake3::hash(text.as_bytes()).to_hex()[..16].to_string()
+}
+
+/// A check of a profile with the game install: the revision of the
+/// profile, and when the check started.
+#[derive(Clone, Copy, Debug)]
+pub struct Checked {
+    pub rev: u64,
+    pub started: u64,
+}
+
+/// Keeps `found`, the issues that a check of the profile `slug` found.
+/// `profile` is the profile that the check read.
+pub fn save(
+    paths: &Paths,
+    slug: &str,
+    profile: &Profile,
+    checked: Checked,
+    found: &[Issue],
+) -> Result<()> {
     let scan = Scan {
-        rev,
+        rev: checked.rev,
         digest: digest(profile),
-        time: fsio::now(),
+        time: checked.started,
         stamps: profile
             .layers
             .iter()
             .filter(|layer| layer.enabled)
-            .map(|layer| (layer.name.clone(), issues::layer_stamp(layer)))
+            .map(|layer| (layer.name.clone(), stamp(layer)))
             .collect(),
         issues: found
             .iter()
@@ -113,14 +143,23 @@ pub fn load(paths: &Paths, slug: &str) -> Option<Scan> {
 }
 
 /// Whether each mod of `issue` is on in `profile` and loads what it loaded
-/// at the check.
+/// at the check. A warning that one mod replaces a file of another
+/// (`M202`, `M207` and `M208`) names the mod that loads first, then the mod
+/// that wins. It counts only while the two mods keep that order, because
+/// `move` is the fix that kjk suggests for `M207`.
 fn still_holds(profile: &Profile, stamps: &BTreeMap<String, String>, issue: &Issue) -> bool {
-    issue.mods.iter().all(|name| {
-        let now = (profile.layers.iter())
-            .rfind(|layer| layer.name == *name && layer.enabled)
-            .map(issues::layer_stamp);
+    let place = |name: &String| {
+        (profile.layers.iter()).rposition(|layer| layer.name == *name && layer.enabled)
+    };
+    let unchanged = issue.mods.iter().all(|name| {
+        let now = place(name).map(|at| stamp(&profile.layers[at]));
         now.is_some() && now.as_ref() == stamps.get(name)
-    })
+    });
+    let ordered = match (issue.code, issue.mods.as_slice()) {
+        ("M202" | "M207" | "M208", [first, then]) => place(first) < place(then),
+        _ => true,
+    };
+    unchanged && ordered
 }
 
 /// The issues of the profile `slug` and their health. `offline` are the
@@ -162,9 +201,11 @@ pub fn merged(
 /// can run it, because it needs the game's code, so the program passes it
 /// to the service.
 pub trait Checks {
-    /// The issues of the profile `slug` that only the game install shows:
-    /// `M107`, `M202`, `M205`, `M207` and `M208`.
-    fn install_issues(&self, paths: &Paths, slug: &str) -> Result<Vec<Issue>>;
+    /// The issues of `profile`, the profile `slug`, that only the game
+    /// install shows: `M107`, `M202`, `M205`, `M207` and `M208`. The check
+    /// reads `profile` and never the file again, so that the stored check
+    /// names the profile that it checked.
+    fn install_issues(&self, paths: &Paths, slug: &str, profile: &Profile) -> Result<Vec<Issue>>;
 }
 
 /// The issues and the health of the profile `slug` as it is on disk.

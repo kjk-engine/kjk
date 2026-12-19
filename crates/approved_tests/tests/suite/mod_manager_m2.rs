@@ -1076,7 +1076,12 @@ fn mcp_speaks_the_older_versions_after_initialize() {
 struct Found(Vec<Issue>);
 
 impl Checks for Found {
-    fn install_issues(&self, _: &Paths, _: &str) -> mod_manager::Result<Vec<Issue>> {
+    fn install_issues(
+        &self,
+        _: &Paths,
+        _: &str,
+        _: &vfs::profile::Profile,
+    ) -> mod_manager::Result<Vec<Issue>> {
         Ok(self.0.clone())
     }
 }
