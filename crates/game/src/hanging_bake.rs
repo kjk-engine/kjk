@@ -982,9 +982,15 @@ pub fn place_holds(
 
             let r_scale = rand01(seed ^ 0x1b87_3593);
             let r_len = rand01(seed ^ 0x2c1b_3c6d);
+            // Rich bimodal mix: plenty of short/medium wispy shoots plus long trailing curtains.
+            let r_len_shaped = if r_len < 0.45 {
+                (r_len / 0.45) * 0.38
+            } else {
+                0.38 + ((r_len - 0.45) / 0.55).powf(0.85) * 0.62
+            };
             let r_yaw = rand01(seed ^ 0x3a5d_7e2b);
             let scale = kind.scale[0] + (kind.scale[1] - kind.scale[0]) * r_scale;
-            let length_m = kind.length_m[0] + (kind.length_m[1] - kind.length_m[0]) * r_len;
+            let length_m = kind.length_m[0] + (kind.length_m[1] - kind.length_m[0]) * r_len_shaped;
             let yaw = r_yaw * std::f32::consts::TAU;
 
             holds.push(PlacedHold {
@@ -1102,7 +1108,7 @@ fn grow_strands(
         .enumerate()
         .filter_map(|(idx, h)| {
             let k = rules.kinds.get(usize::from(h.kind))?;
-            (k.shape == KindShape::Strand && k.lean < 0.0).then_some(idx)
+            (k.shape == KindShape::Strand && k.lean < 0.5).then_some(idx)
         })
         .collect();
     if strand_holds.is_empty() {
@@ -1115,7 +1121,11 @@ fn grow_strands(
     let mut active_cols: HashMap<(i32, i32), (f32, f32)> = HashMap::new();
     for &h_idx in &strand_holds {
         let h = &holds[h_idx];
-        let z_hi = h.position[2] + 0.8;
+        let climbs = rules
+            .kinds
+            .get(usize::from(h.kind))
+            .is_some_and(|k| k.lean >= 0.0);
+        let z_hi = h.position[2] + if climbs { h.length_m + 0.8 } else { 0.8 };
         let z_lo = h.position[2] - h.length_m - 1.2;
         let cx = (h.position[0] / COL_CELL).floor() as i32;
         let cy = (h.position[1] / COL_CELL).floor() as i32;
@@ -1316,126 +1326,353 @@ fn grow_strands(
     let walk_grid2d = Grid2D::build(&inputs.walk_faces, 2.0);
 
     const STEP: f32 = 0.16;
-    let grown: Vec<Option<(PlacedStrand, Vec<StrandJoint>)>> =
-        on_all_cores(strand_holds.len(), 128, |i| {
-            let hold_idx = strand_holds[i];
-            let h = &holds[hold_idx];
-            let kind = &rules.kinds[usize::from(h.kind)];
-            let radius = (kind.radius_m * h.scale).clamp(0.004, 0.08);
-            let clearance = radius + 0.015;
-            let is_root = kind.name.to_ascii_lowercase().contains("root");
-            let n0 = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Z);
-            let max_steps = ((h.length_m / STEP).round() as usize).clamp(3, 63);
+    let trace_one = |hold_idx: usize,
+                     h: &PlacedHold,
+                     start_p: Vec3,
+                     start_n: Vec3,
+                     radius: f32,
+                     length_m: f32,
+                     is_root: bool,
+                     pure_creeper: bool,
+                     wall_hugger: bool,
+                     seed: u32,
+                     init_vel: Vec2|
+     -> Option<(PlacedStrand, Vec<StrandJoint>)> {
+        let clearance = radius + 0.010;
+        let max_steps = ((length_m / STEP).round() as usize).clamp(3, 63);
+        let mut vel_xy = init_vel;
 
-            let p0 = Vec3::from_array(h.position) + n0 * clearance;
-            let horiz_n = Vec2::new(n0.x, n0.y).try_normalize().unwrap_or(Vec2::ZERO);
-            let lip_kick = if n0.z > 0.05 { 0.15 } else { 0.045 };
-            let mut vel_xy = horiz_n * lip_kick;
+        let phase_x = rand01(seed ^ 0x41a7_39b1) * std::f32::consts::TAU;
+        let phase_y = rand01(seed ^ 0x6c2f_8d13) * std::f32::consts::TAU;
+        let phase_z = rand01(seed ^ 0x2b99_2ddf) * std::f32::consts::TAU;
+        let drift_bias = (rand01(seed ^ 0x7a91_2e4f) - 0.5)
+            * if pure_creeper {
+                0.56
+            } else if wall_hugger {
+                0.32
+            } else {
+                0.30
+            };
+        let meander_amp = if is_root {
+            0.044
+        } else if pure_creeper {
+            0.105
+        } else if wall_hugger {
+            0.072
+        } else {
+            0.075
+        };
+        let out_wave_amp = if is_root {
+            0.026
+        } else if wall_hugger {
+            0.016
+        } else {
+            0.052
+        };
+        let curl_freq = 0.34 + rand01(seed ^ 0x91e1_0da5) * 0.24;
 
-            let phase_x = rand01(h.seed ^ 0x41a7_39b1) * std::f32::consts::TAU;
-            let phase_y = rand01(h.seed ^ 0x6c2f_8d13) * std::f32::consts::TAU;
-            let wander_amp = if is_root { 0.036 } else { 0.016 };
-            let wander_freq = if is_root { 1.45 } else { 0.72 };
+        let mut joints = Vec::with_capacity(max_steps + 1);
+        joints.push(StrandJoint {
+            position: start_p.to_array(),
+            normal: start_n.to_array(),
+            along: 0.0,
+            touching: 1.0,
+        });
 
-            let mut joints = Vec::with_capacity(max_steps + 1);
+        let mut cur = start_p;
+        let mut prev_n = start_n;
+        let mut total_len = 0.0f32;
+        let mut stall = 0u32;
+        let mut hugging = wall_hugger;
+        let mut free_steps = 0u32;
+        // The way out of the wall, along which a strand slides off a ledge it lands on.
+        let wall_out = Vec2::new(start_n.x, start_n.y)
+            .try_normalize()
+            .unwrap_or(Vec2::ZERO);
+        let mut on_ledge;
+
+        for step_i in 1..=max_steps {
+            let s = step_i as f32;
+            let side_3d = prev_n
+                .cross(Vec3::Z)
+                .try_normalize()
+                .unwrap_or(Vec3::X);
+            let side_xy = Vec2::new(side_3d.x, side_3d.y);
+            let out_xy = Vec2::new(prev_n.x, prev_n.y)
+                .try_normalize()
+                .unwrap_or(Vec2::Y);
+
+            // Multi-frequency 3D organic sinuous bend + subtle botanical kink at every joint.
+            let kink_side = (rand01(seed ^ (step_i as u32).wrapping_mul(0x9e37_79b9)) - 0.5) * 0.018;
+            let kink_out = (rand01(seed ^ (step_i as u32).wrapping_mul(0x85eb_ca6b)) - 0.5) * 0.014;
+            let ledge_boost = if hugging && prev_n.z > 0.22 { 1.45 } else { 1.0 };
+
+            let tangent_wave = if hugging {
+                ((s * curl_freq + phase_x).sin() * 0.65
+                    + (s * curl_freq * 2.75 + phase_y).cos() * 0.35)
+                    * meander_amp
+                    * ledge_boost
+                    + drift_bias * STEP * ledge_boost
+                    + kink_side
+            } else {
+                // Free-hanging curtains curve organically in 3D instead of ruler-straight dowels.
+                ((s * curl_freq + phase_x).sin() * 0.62
+                    + (s * curl_freq * 2.4 + phase_y).cos() * 0.38)
+                    * meander_amp
+                    + drift_bias * STEP
+                    + kink_side
+            };
+            let normal_wave = if hugging {
+                kink_out * 0.5
+            } else {
+                ((s * curl_freq * 0.88 + phase_z).cos() * 0.65
+                    + (s * curl_freq * 2.15 + phase_x).sin() * 0.35)
+                    * out_wave_amp
+                    + kink_out
+            };
+
+            let desired = Vec3::new(
+                vel_xy.x + side_xy.x * tangent_wave + out_xy.x * normal_wave,
+                vel_xy.y + side_xy.y * tangent_wave + out_xy.y * normal_wave,
+                -STEP,
+            )
+            .try_normalize()
+            .unwrap_or(-Vec3::Z)
+                * STEP;
+            let mut next = cur + desired;
+            vel_xy *= if is_root { 0.80 } else { 0.72 };
+
+            let search_r = if hugging { 0.46 } else { 0.28 };
+            on_ledge = false;
+            let (touching, joint_n, near_rock) =
+                if let Some((closest, tri_n, dist)) = rock_grid.nearest(next, search_r) {
+                    let signed = (next - closest).dot(tri_n);
+                    let hug_target = closest + tri_n * clearance;
+                    if dist < clearance || (dist < 0.14 && signed < clearance) {
+                        next = hug_target;
+                        let seg = next - cur;
+                        let seg_len = seg.length();
+                        if seg_len > STEP * 1.45 {
+                            next = cur + seg * (STEP * 1.45 / seg_len);
+                        }
+                        let hn = Vec2::new(tri_n.x, tri_n.y);
+                        let into = vel_xy.dot(hn);
+                        if into < 0.0 {
+                            vel_xy -= hn * into;
+                        }
+                        if !hugging {
+                            vel_xy += hn * 0.010;
+                        }
+                        if tri_n.z > 0.45 {
+                            on_ledge = true;
+                            vel_xy += wall_out * 0.07;
+                        }
+                        free_steps = 0;
+                        (1.0, tri_n, true)
+                    } else if (hugging || step_i <= 2) && tri_n.z > -0.35 {
+                        // Actively hug and follow rock contours (and drape smoothly over
+                        // lips on the first 2 steps before detaching into free air).
+                        let pull = if hugging { 0.82 } else { 0.55 };
+                        next = next.lerp(hug_target, pull);
+                        let seg = next - cur;
+                        let seg_len = seg.length();
+                        if seg_len > STEP * 1.45 {
+                            next = cur + seg * (STEP * 1.45 / seg_len);
+                        }
+                        let post_dist = (next - closest).length();
+                        free_steps = 0;
+                        (smooth(0.28, clearance + 0.025, post_dist), tri_n, true)
+                    } else {
+                        if hugging && tri_n.z <= -0.35 {
+                            hugging = false;
+                        }
+                        free_steps += 1;
+                        (smooth(0.22, clearance + 0.02, dist), tri_n, true)
+                    }
+                } else {
+                    hugging = false;
+                    free_steps += 1;
+                    (0.0, prev_n, false)
+                };
+
+            // Pure wall creepers keep short trailing tips instead of dangling long ropes into air.
+            if pure_creeper && free_steps >= 3 {
+                break;
+            }
+
+            if cur.z - next.z < 0.020 {
+                stall += 1;
+                let most = if on_ledge {
+                    8
+                } else if pure_creeper {
+                    5
+                } else {
+                    3
+                };
+                if stall >= most {
+                    break;
+                }
+            } else {
+                stall = 0;
+            }
+
+            // Stop 15 cm above the ground. A rock ledge is not ground: the strand
+            // slides over it and hangs on.
+            if let Some(fz) = floor_grid2d.ray_down(next.x, next.y, next.z + 0.25, 2.0)
+                && next.z <= fz + 0.15
+                && !on_ledge
+                && !rock_grid
+                    .nearest(Vec3::new(next.x, next.y, fz), 0.12)
+                    .is_some_and(|(_, n, _)| n.z > 0.45)
+            {
+                break;
+            }
+            if let Some(wz) = walk_grid2d.ray_down(next.x, next.y, next.z + 0.25, 1.0)
+                && next.z <= wz + 0.15
+            {
+                break;
+            }
+            // Stop 2.3 m above walkable ground unless within 25 cm of the rock.
+            if !near_rock
+                && let Some(wz) = walk_grid2d.ray_down(next.x, next.y, next.z + 0.25, 4.0)
+                && next.z <= wz + 2.30
+            {
+                break;
+            }
+
+            total_len += cur.distance(next);
             joints.push(StrandJoint {
-                position: p0.to_array(),
-                normal: n0.to_array(),
+                position: next.to_array(),
+                normal: joint_n.to_array(),
+                along: 0.0,
+                touching,
+            });
+            cur = next;
+            prev_n = joint_n;
+        }
+
+        if joints.len() < 3 || total_len < 0.30 {
+            return None;
+        }
+        let denom = (joints.len() - 1) as f32;
+        let mut bmin = Vec3::splat(f32::INFINITY);
+        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+        for (idx, j) in joints.iter_mut().enumerate() {
+            j.along = idx as f32 / denom;
+            let jp = Vec3::from_array(j.position);
+            bmin = bmin.min(jp);
+            bmax = bmax.max(jp);
+        }
+        let center = (bmin + bmax) * 0.5;
+        let bound_radius = (bmax - center).length() + radius + 0.15;
+
+        let strand = PlacedStrand {
+            hold: hold_idx as u32,
+            first_joint: 0,
+            joint_count: joints.len() as u16,
+            radius_m: radius,
+            length_m: total_len,
+            kind: h.kind,
+            room: h.room,
+            lightmap: h.lightmap,
+            uv2: h.uv2,
+            sky: h.sky,
+            seed,
+            center: center.to_array(),
+            bound_radius,
+        };
+        Some((strand, joints))
+    };
+
+    // A climber walks over the rock: each step goes along the surface, is pressed
+    // back onto it, and turns a little, with a pull upward. It stops where the rock
+    // ends or turns under an overhang. It goes over ledges.
+    const CLIMB_STEP: f32 = 0.11;
+    let climb_one = |hold_idx: usize,
+                     h: &PlacedHold,
+                     start_p: Vec3,
+                     start_n: Vec3,
+                     start_dir: Vec3,
+                     radius: f32,
+                     length_m: f32,
+                     seed: u32|
+     -> Option<(PlacedStrand, Vec<StrandJoint>)> {
+        let clearance = radius + 0.006;
+        let max_steps = ((length_m / CLIMB_STEP).round() as usize).clamp(3, 90);
+        let turn_freq = 0.18 + rand01(seed ^ 0x2f6b_1d3a) * 0.22;
+        let turn_amp = 0.10 + rand01(seed ^ 0x7c15_9e01) * 0.12;
+        let phase = rand01(seed ^ 0x13a9_c7e5) * std::f32::consts::TAU;
+        let climb_pull = 0.02 + rand01(seed ^ 0x4d2b_6f17) * 0.10;
+
+        let mut joints = Vec::with_capacity(max_steps + 1);
+        joints.push(StrandJoint {
+            position: start_p.to_array(),
+            normal: start_n.to_array(),
+            along: 0.0,
+            touching: 1.0,
+        });
+        let mut cur = start_p;
+        let mut n = start_n;
+        let mut dir = (start_dir - n * start_dir.dot(n))
+            .try_normalize()
+            .unwrap_or_else(|| n.cross(Vec3::X).normalize());
+        let mut total_len = 0.0f32;
+        for step_i in 1..=max_steps {
+            let s = step_i as f32;
+            let turn = ((s * turn_freq + phase).sin() * 0.7
+                + (s * turn_freq * 2.9 + phase * 1.7).cos() * 0.3)
+                * turn_amp
+                + (rand01(seed ^ (step_i as u32).wrapping_mul(0x9e37_79b9)) - 0.5) * 0.10;
+            let side = n.cross(dir).try_normalize().unwrap_or(Vec3::X);
+            let up_t = Vec3::Z - n * n.z;
+            let mut d = dir * turn.cos() + side * turn.sin();
+            if let Some(up_t) = up_t.try_normalize() {
+                d = (d + up_t * climb_pull).normalize();
+            }
+            let guess = cur + d * CLIMB_STEP;
+            let Some((closest, tri_n, _)) = rock_grid.nearest(guess, 0.32) else {
+                break;
+            };
+            if tri_n.z < -0.30 {
+                break;
+            }
+            let next = closest + tri_n * clearance;
+            let seg = next - cur;
+            let seg_len = seg.length();
+            if seg_len < 0.02 || seg_len > CLIMB_STEP * 2.2 {
+                break;
+            }
+            if let Some(wz) = walk_grid2d.ray_down(next.x, next.y, next.z + 0.25, 2.0)
+                && next.z <= wz + 0.12
+            {
+                break;
+            }
+            n = (n * 0.35 + tri_n * 0.65).try_normalize().unwrap_or(tri_n);
+            dir = seg / seg_len;
+            total_len += seg_len;
+            joints.push(StrandJoint {
+                position: next.to_array(),
+                normal: n.to_array(),
                 along: 0.0,
                 touching: 1.0,
             });
-
-            let mut cur = p0;
-            let mut prev_n = n0;
-            let mut total_len = 0.0f32;
-            let mut stall = 0u32;
-
-            for step_i in 1..=max_steps {
-                let s = step_i as f32;
-                let wx = (s * wander_freq + phase_x).sin() * wander_amp;
-                let wy = (s * wander_freq * 1.23 + phase_y).cos() * wander_amp;
-                let desired = Vec3::new(vel_xy.x + wx, vel_xy.y + wy, -STEP)
-                    .try_normalize()
-                    .unwrap_or(-Vec3::Z)
-                    * STEP;
-                let mut next = cur + desired;
-                vel_xy *= if is_root { 0.80 } else { 0.72 };
-
-                let (touching, joint_n, near_rock) =
-                    if let Some((closest, tri_n, dist)) = rock_grid.nearest(next, 0.25) {
-                        let signed = (next - closest).dot(tri_n);
-                        if dist < clearance || (dist < 0.14 && signed < clearance) {
-                            next = closest + tri_n * clearance;
-                            let seg = next - cur;
-                            let seg_len = seg.length();
-                            if seg_len > STEP * 1.45 {
-                                next = cur + seg * (STEP * 1.45 / seg_len);
-                            }
-                            let hn = Vec2::new(tri_n.x, tri_n.y);
-                            let into = vel_xy.dot(hn);
-                            if into < 0.0 {
-                                vel_xy -= hn * into;
-                            }
-                            // Gentle outward nudge to drape over convex rock bulges.
-                            vel_xy += hn * 0.015;
-                            (1.0, tri_n, true)
-                        } else {
-                            (smooth(0.22, clearance + 0.02, dist), tri_n, true)
-                        }
-                    } else {
-                        (0.0, prev_n, false)
-                    };
-
-                if cur.z - next.z < 0.025 {
-                    stall += 1;
-                    if stall >= 3 {
-                        break;
-                    }
-                } else {
-                    stall = 0;
-                }
-
-                // Stop 15 cm above the floor.
-                if let Some(fz) = floor_grid2d.ray_down(next.x, next.y, next.z + 0.25, 2.0)
-                    && next.z <= fz + 0.15
-                {
-                    break;
-                }
-                // Stop 2.3 m above walkable ground unless within 25 cm of the rock.
-                if !near_rock
-                    && let Some(wz) = walk_grid2d.ray_down(next.x, next.y, next.z + 0.25, 4.0)
-                    && next.z <= wz + 2.30
-                {
-                    break;
-                }
-
-                total_len += cur.distance(next);
-                joints.push(StrandJoint {
-                    position: next.to_array(),
-                    normal: joint_n.to_array(),
-                    along: 0.0,
-                    touching,
-                });
-                cur = next;
-                prev_n = joint_n;
-            }
-
-            if joints.len() < 3 || total_len < 0.30 {
-                return None;
-            }
-            let denom = (joints.len() - 1) as f32;
-            let mut bmin = Vec3::splat(f32::INFINITY);
-            let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-            for (idx, j) in joints.iter_mut().enumerate() {
-                j.along = idx as f32 / denom;
-                let jp = Vec3::from_array(j.position);
-                bmin = bmin.min(jp);
-                bmax = bmax.max(jp);
-            }
-            let center = (bmin + bmax) * 0.5;
-            let bound_radius = (bmax - center).length() + radius + 0.15;
-
-            let strand = PlacedStrand {
+            cur = next;
+        }
+        if joints.len() < 4 || total_len < 0.30 {
+            return None;
+        }
+        let denom = (joints.len() - 1) as f32;
+        let mut bmin = Vec3::splat(f32::INFINITY);
+        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+        for (idx, j) in joints.iter_mut().enumerate() {
+            j.along = idx as f32 / denom;
+            let jp = Vec3::from_array(j.position);
+            bmin = bmin.min(jp);
+            bmax = bmax.max(jp);
+        }
+        let center = (bmin + bmax) * 0.5;
+        Some((
+            PlacedStrand {
                 hold: hold_idx as u32,
                 first_joint: 0,
                 joint_count: joints.len() as u16,
@@ -1446,11 +1683,186 @@ fn grow_strands(
                 lightmap: h.lightmap,
                 uv2: h.uv2,
                 sky: h.sky,
-                seed: h.seed,
+                seed,
                 center: center.to_array(),
-                bound_radius,
+                bound_radius: (bmax - center).length() + radius + 0.15,
+            },
+            joints,
+        ))
+    };
+
+    let grown: Vec<Vec<(PlacedStrand, Vec<StrandJoint>)>> =
+        on_all_cores(strand_holds.len(), 128, |i| {
+            let hold_idx = strand_holds[i];
+            let h = &holds[hold_idx];
+            let kind = &rules.kinds[usize::from(h.kind)];
+            let radius = (kind.radius_m * h.scale).clamp(0.004, 0.08);
+            if kind.lean >= 0.0 {
+                // A climber: a main stem up or across the rock, and side shoots
+                // that leave it at 25 to 60 degrees, so that each plant spreads
+                // into a patch.
+                let n0 = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Y);
+                let p0 = Vec3::from_array(h.position) + n0 * (radius + 0.006);
+                let up_t = (Vec3::Z - n0 * n0.z).try_normalize().unwrap_or(Vec3::X);
+                let side_t = n0.cross(up_t).normalize();
+                let a0 = (rand01(h.seed ^ 0x5bd1_e995) - 0.5) * 2.9;
+                let dir0 = up_t * a0.cos() + side_t * a0.sin();
+                let mut out = Vec::new();
+                let Some(main) =
+                    climb_one(hold_idx, h, p0, n0, dir0, radius, h.length_m, h.seed)
+                else {
+                    return out;
+                };
+                let shoots = 2 + (rand01(h.seed ^ 0x27d4_eb2f) * 3.0) as u32;
+                for b in 0..shoots {
+                    let b_seed = h.seed.wrapping_mul(0x85eb_ca6b) ^ (b + 1).wrapping_mul(0xc2b2_ae35);
+                    let frac = 0.15 + rand01(b_seed ^ 0x11) * 0.65;
+                    let k = ((main.1.len() - 1) as f32 * frac) as usize;
+                    let k = k.clamp(1, main.1.len() - 2);
+                    let jp = Vec3::from_array(main.1[k].position);
+                    let jn = Vec3::from_array(main.1[k].normal);
+                    let along_dir = (Vec3::from_array(main.1[k + 1].position) - jp)
+                        .try_normalize()
+                        .unwrap_or(up_t);
+                    let sign = if b_seed & 1 == 0 { 1.0 } else { -1.0 };
+                    let ang = sign * (0.45 + rand01(b_seed ^ 0x22) * 0.60);
+                    let side = jn.cross(along_dir).try_normalize().unwrap_or(side_t);
+                    let bdir = along_dir * ang.cos() + side * ang.sin();
+                    let b_len = h.length_m * (1.0 - frac) * (0.45 + rand01(b_seed ^ 0x33) * 0.45);
+                    if let Some(shoot) = climb_one(
+                        hold_idx,
+                        h,
+                        jp,
+                        jn,
+                        bdir,
+                        (radius * 0.70).max(0.004),
+                        b_len.max(0.35),
+                        b_seed,
+                    ) {
+                        out.push(shoot);
+                    }
+                }
+                out.insert(0, main);
+                return out;
+            }
+            let clearance = radius + 0.010;
+            let is_root = kind.name.to_ascii_lowercase().contains("root");
+            let pure_creeper = !is_root && kind.lean.abs() < 0.5;
+            let wall_hugger =
+                !is_root && (pure_creeper || rand01(h.seed ^ 0x517c_c1b7) < 0.68);
+            let n0 = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Z);
+            let p0 = Vec3::from_array(h.position) + n0 * clearance;
+            let horiz_n = Vec2::new(n0.x, n0.y).try_normalize().unwrap_or(Vec2::ZERO);
+            let lip_kick = if wall_hugger {
+                0.008
+            } else if n0.z > 0.05 {
+                0.032
+            } else {
+                0.018
             };
-            Some((strand, joints))
+
+            let mut out = Vec::with_capacity(4);
+            let Some(primary) = trace_one(
+                hold_idx,
+                h,
+                p0,
+                n0,
+                radius,
+                h.length_m,
+                is_root,
+                pure_creeper,
+                wall_hugger,
+                h.seed,
+                horiz_n * lip_kick,
+            ) else {
+                return out;
+            };
+
+            // 1. Secondary forked offshoot branching mid-strand off ~38% of longer vines.
+            if !is_root && primary.1.len() >= 10 && rand01(h.seed ^ 0x61c8_8647) < 0.38 {
+                let fork_seed = h.seed.wrapping_mul(2654435761) ^ 0x3c6e_f372;
+                let frac = 0.22 + rand01(fork_seed ^ 0x1111) * 0.40;
+                let f_idx = ((primary.1.len() - 1) as f32 * frac).round() as usize;
+                let f_idx = f_idx.clamp(2, primary.1.len().saturating_sub(4));
+                let fj = &primary.1[f_idx];
+                let fp = Vec3::from_array(fj.position);
+                let fn_v = Vec3::from_array(fj.normal)
+                    .try_normalize()
+                    .unwrap_or(n0);
+                let side_3d = fn_v.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+                let sign = if (fork_seed & 1) == 0 { 1.0 } else { -1.0 };
+                let f_kick = Vec2::new(side_3d.x, side_3d.y) * (sign * (0.065 + rand01(fork_seed ^ 0x2222) * 0.055))
+                    + Vec2::new(fn_v.x, fn_v.y) * 0.018;
+                let f_rad = (radius * (0.58 + rand01(fork_seed ^ 0x3333) * 0.22)).clamp(0.0035, 0.06);
+                let f_len = (h.length_m * (0.28 + rand01(fork_seed ^ 0x4444) * 0.36)).clamp(0.45, 2.2);
+                if let Some(fork_strand) = trace_one(
+                    hold_idx,
+                    h,
+                    fp,
+                    fn_v,
+                    f_rad,
+                    f_len,
+                    false,
+                    pure_creeper,
+                    wall_hugger && rand01(fork_seed ^ 0x5555) < 0.55,
+                    fork_seed,
+                    f_kick,
+                ) {
+                    out.push(fork_strand);
+                }
+            }
+
+            // 2. Tightly bundled sibling strands around ~50% of vine holds to form
+            //    organic multi-strand jungle curtains instead of single-file bars.
+            if !is_root {
+                let r_bundle = rand01(h.seed ^ 0xa5a5_5a5a);
+                // Most holds carry a clump of two to five strands, so that the
+                // curtains bunch into heavy drapes with bare rock between them.
+                let extra = if r_bundle < 0.30 {
+                    4usize
+                } else if r_bundle < 0.62 {
+                    3usize
+                } else if r_bundle < 0.86 {
+                    2usize
+                } else {
+                    1usize
+                };
+                let side_3d = n0.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+                for b in 0..extra {
+                    let b_seed = h.seed.wrapping_mul(1664525).wrapping_add(1013904223 ^ (b as u32 * 0x45d9f3b));
+                    let lat = (rand01(b_seed ^ 0x1357) - 0.5) * 0.30;
+                    let vz = (rand01(b_seed ^ 0x2468) - 0.5) * 0.08;
+                    let b_rad = (radius * (0.55 + rand01(b_seed ^ 0x3579) * 0.52)).clamp(0.0035, 0.07);
+                    let b_len = (h.length_m * (0.35 + rand01(b_seed ^ 0x468a) * 0.60)).clamp(0.45, h.length_m);
+                    let cand = Vec3::from_array(h.position) + side_3d * lat + Vec3::Z * vz;
+                    let (bp, bn) = if let Some((closest, tri_n, _)) = rock_grid.nearest(cand, 0.25) {
+                        (closest + tri_n * (b_rad + 0.010), tri_n)
+                    } else {
+                        (cand + n0 * (b_rad + 0.010), n0)
+                    };
+                    let b_hug = pure_creeper || rand01(b_seed ^ 0x579b) < 0.65;
+                    let b_kick = Vec2::new(bn.x, bn.y).try_normalize().unwrap_or(Vec2::ZERO)
+                        * if b_hug { 0.008 } else { 0.022 };
+                    if let Some(sib) = trace_one(
+                        hold_idx,
+                        h,
+                        bp,
+                        bn,
+                        b_rad,
+                        b_len,
+                        false,
+                        pure_creeper,
+                        b_hug,
+                        b_seed,
+                        b_kick,
+                    ) {
+                        out.push(sib);
+                    }
+                }
+            }
+
+            out.insert(0, primary);
+            out
         });
 
     let mut strands = Vec::new();

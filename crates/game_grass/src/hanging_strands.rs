@@ -800,8 +800,10 @@ fn spawn_strands_and_leaves(
             let along = j0.along + (j1.along - j0.along) * t;
             let touching = j0.touching + (j1.touching - j0.touching) * t;
 
-            // Taper density gently from root to dangling tip.
-            let keep_prob = 1.0 + (kind.leaf_tip_density - 1.0) * along;
+            // Taper density gently from root to dangling tip, with natural leafy
+            // clusters separated by brief dark woody stem gaps.
+            let clump = 0.5 + 0.5 * (along * 10.5 + seed_phase * std::f32::consts::TAU).sin();
+            let keep_prob = (1.0 + (kind.leaf_tip_density - 1.0) * along) * (0.40 + 0.78 * clump);
             let r_keep = hash_f32(s.seed, 100 + step_idx * 7);
             if r_keep <= keep_prob {
                 let (y_dir, z_dir) = leaf_basis(
@@ -814,8 +816,8 @@ fn spawn_strands_and_leaves(
                 let base_scale = kind.leaf_scale[0]
                     + hash_f32(s.seed, 101 + step_idx * 7)
                         * (kind.leaf_scale[1] - kind.leaf_scale[0]);
-                // Slightly smaller leaves toward the trailing tip of the vine.
-                let tip_taper = 1.0 - 0.30 * along;
+                // Smaller, finer leaves toward the wispy trailing tip of the vine.
+                let tip_taper = 1.0 - 0.48 * along;
                 let scale = base_scale * tip_taper;
 
                 let variant = (hash_u32(s.seed ^ step_idx.wrapping_mul(2654435761)) as usize)
@@ -850,9 +852,65 @@ fn spawn_strands_and_leaves(
                 total_leaf_clusters += 1;
             }
 
-            let step_jitter = 0.72 + hash_f32(s.seed, 102 + step_idx * 7) * 0.56;
+            let step_jitter = 0.65 + hash_f32(s.seed, 102 + step_idx * 7) * 0.70;
             cursor += kind.leaf_spacing_m * step_jitter;
             step_idx = step_idx.wrapping_add(1);
+        }
+
+        // Terminate every leafy strand with a small drooping tip bud/leaf cluster so no
+        // vine ever ends in a bare cut-off stem.
+        {
+            let j_prev = &joints[len - 2];
+            let j_tip = &joints[len - 1];
+            let p_prev = Vec3::from_array(j_prev.position);
+            let p_tip = Vec3::from_array(j_tip.position);
+            let tip_tangent = (p_tip - p_prev).try_normalize().unwrap_or(-Vec3::Z);
+            let tip_rock_n = Vec3::from_array(j_tip.normal)
+                .try_normalize()
+                .unwrap_or(Vec3::X);
+            let (mut y_dir, mut z_dir) = leaf_basis(
+                tip_tangent,
+                tip_rock_n,
+                j_tip.touching,
+                s.seed ^ 0x51a7_9921,
+                step_idx.wrapping_add(1),
+            );
+            // Tilt the terminal bud softly downward along the trailing stem tip.
+            y_dir = (y_dir * 0.55 + tip_tangent * 0.84).normalize();
+            let x_dir = y_dir.cross(z_dir).try_normalize().unwrap_or(Vec3::X);
+            z_dir = x_dir.cross(y_dir).normalize();
+
+            let tip_scale = (kind.leaf_scale[0]
+                + hash_f32(s.seed, 991) * (kind.leaf_scale[1] - kind.leaf_scale[0]))
+                * 0.52;
+            let variant = (hash_u32(s.seed ^ 0x9e37_79b9) as usize) % assets.variant_count;
+            let sky_packed = s.sky.clamp(0.0, 0.995);
+            let cell_x = (p_tip.x / LEAF_CHUNK_M).floor() as i32;
+            let cell_y = (p_tip.y / LEAF_CHUNK_M).floor() as i32;
+            let entry = leaf_chunks
+                .entry((usize::from(s.room), s.lightmap, s.kind, cell_x, cell_y))
+                .or_insert_with(|| {
+                    (
+                        Vec::new(),
+                        Vec3::splat(f32::INFINITY),
+                        Vec3::splat(f32::NEG_INFINITY),
+                    )
+                });
+            entry.1 = entry.1.min(p_tip);
+            entry.2 = entry.2.max(p_tip);
+            entry.0.push(GpuLeafInstance {
+                anchor_scale: [p_tip.x, p_tip.y, p_tip.z, tip_scale],
+                y_along: [y_dir.x, y_dir.y, y_dir.z, 1.0],
+                z_touch: [z_dir.x, z_dir.y, z_dir.z, j_tip.touching],
+                rock_len: [tip_rock_n.x, tip_rock_n.y, tip_rock_n.z, s.length_m],
+                meta: [
+                    s.uv2[0],
+                    s.uv2[1],
+                    seed_phase,
+                    variant as f32 + sky_packed,
+                ],
+            });
+            total_leaf_clusters += 1;
         }
     }
 
@@ -1007,18 +1065,37 @@ fn leaf_basis(
         -1.0f32
     };
     let r_ang = hash_f32(seed, 301 + step_idx * 13);
-    let angle = if touching > 0.30 {
-        // Point outward away from the rock in an alternating fan (±25..65 deg).
-        alt * (0.42 + r_ang * 0.72)
-    } else {
-        // Hanging free: fuller alternating spiral around the strand (±38..145 deg),
-        // slightly biased outward so leaves face canyon light.
-        alt * (0.65 + r_ang * 1.85)
-    };
+    if touching > 0.35 {
+        // The leaf clusters' blades run along (+Y, -Z) and face (+Y, +Z). A leaf on
+        // the rock lies flat on it: it faces out of the rock and points down the
+        // wall, fanned to one side, the way ivy shingles over stone.
+        let stem_wall = (tangent - out_ref * tangent.dot(out_ref))
+            .try_normalize()
+            .unwrap_or(-up_axis);
+        let fall = -Vec3::Z - out_ref * -out_ref.z;
+        let down_wall = if fall.length() > 0.35 {
+            (fall.normalize() * 0.75 + stem_wall * 0.25)
+                .try_normalize()
+                .unwrap_or(stem_wall)
+        } else {
+            stem_wall
+        };
+        let fan = alt * (0.35 + r_ang * 0.75);
+        let (sf, cf) = fan.sin_cos();
+        let blade = (down_wall * cf + side_ref * sf).normalize();
+        let lift = 0.10 + hash_f32(seed, 302 + step_idx * 13) * 0.22;
+        let face = (out_ref + blade * -lift).normalize();
+        let blade = (blade - face * blade.dot(face)).normalize();
+        let y_dir = (face + blade).normalize();
+        let z_dir = (face - blade).normalize();
+        return (y_dir, z_dir);
+    }
+    // Hanging free: a full alternating spiral around the strand (38 to 145 degrees
+    // from the rock), so the leaves face the canyon's light.
+    let angle = alt * (0.65 + r_ang * 1.85);
     let (sa, ca) = angle.sin_cos();
     let mut y_dir = (out_ref * ca + side_ref * sa).normalize();
 
-    // Subtle organic droop/pitch variation around the strand axis.
     let pitch = (hash_f32(seed, 302 + step_idx * 13) - 0.45) * 0.48;
     let roll = (hash_f32(seed, 303 + step_idx * 13) - 0.5) * 0.36;
     let mut z_dir = (up_axis + y_dir * pitch).normalize();
