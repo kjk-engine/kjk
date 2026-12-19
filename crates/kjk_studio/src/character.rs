@@ -87,7 +87,11 @@ impl MannequinPreset {
     }
 }
 
-/// Active diagnostic visualization mode (Phase 4).
+/// Portrait vertical field of view in degrees (~85 mm full-frame equivalent)
+/// eliminating wide-angle nose/eye distortion during character look-dev.
+pub(crate) const PORTRAIT_FOV_DEG: f32 = 26.0;
+
+/// Active diagnostic visualization mode (Phase 4 + Phase 1 shader look-dev).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum DebugMode {
     #[default]
@@ -97,6 +101,7 @@ pub(crate) enum DebugMode {
     Dangly,
     Capsules,
     Channel(String),
+    Shader(u32, &'static str),
 }
 
 impl DebugMode {
@@ -108,6 +113,7 @@ impl DebugMode {
             Self::Dangly => "dangly".into(),
             Self::Capsules => "capsules".into(),
             Self::Channel(ch) => format!("channel:{ch}"),
+            Self::Shader(_, name) => format!("shader:{name}"),
         }
     }
 }
@@ -213,8 +219,14 @@ pub(crate) struct CharacterState {
     pub(crate) physics_enabled: bool,
     pub(crate) wind_x: f32,
     pub(crate) impulse: Option<PhysicsImpulse>,
-    /// Phase 4 diagnostic overlay & channel view.
+    /// Phase 4 diagnostic overlay & channel view, plus Phase 1 shader look-dev modes.
     pub(crate) debug: DebugMode,
+    /// Enables character mesh self-shadowing (HW RT triangles / portrait contact shadows).
+    pub(crate) self_shadow: bool,
+    /// Enables calibrated linear HDR studio IBL on the neutral stage.
+    pub(crate) studio_ibl: bool,
+    /// Active portrait lens vertical field of view (degrees, default 26° ≈ 85 mm).
+    pub(crate) fov_deg: f32,
     /// Backup of original textures while a channel visualization is active.
     pub(crate) channel_backup: BTreeMap<String, TextureIr>,
     /// Phase 4 side-by-side vanilla comparison toggle.
@@ -260,6 +272,8 @@ pub(crate) struct CharacterState {
     pub(crate) builder_last_export: Option<serde_json::Value>,
     /// Mounted mod directories for live re-mounting after `char export`.
     pub(crate) mounted_mods: Vec<PathBuf>,
+    /// Live MakeHuman / MPFB2 slider recipes, asset catalog, and Blender worker bridge.
+    pub(crate) mpfb: crate::mpfb::MpfbSliderState,
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +296,7 @@ impl CharacterState {
         at: [f32; 3],
         yaw_deg: f32,
     ) -> Self {
+        let mpfb = crate::mpfb::MpfbSliderState::new(spec.appearance, spec.body.as_deref());
         Self {
             game,
             spec,
@@ -306,6 +321,9 @@ impl CharacterState {
             wind_x: 0.0,
             impulse: None,
             debug: DebugMode::Off,
+            self_shadow: true,
+            studio_ibl: true,
+            fov_deg: PORTRAIT_FOV_DEG,
             channel_backup: BTreeMap::new(),
             compare_vanilla: false,
             stats: CharacterStats::default(),
@@ -314,10 +332,10 @@ impl CharacterState {
             last_triptych: None,
             pending_reload: None,
             initial_entities_bound: false,
-            orbit_target: [at[0], at[1], at[2] + 1.05],
-            orbit_distance: 2.4,
-            orbit_yaw_deg: yaw_deg + 180.0,
-            orbit_pitch_deg: -6.0,
+            orbit_target: [at[0], at[1], at[2] + 0.96],
+            orbit_distance: 4.20,
+            orbit_yaw_deg: yaw_deg,
+            orbit_pitch_deg: -3.0,
             pointer_in_viewport: false,
             orbit_dragging: false,
             clip_filter: String::new(),
@@ -331,6 +349,7 @@ impl CharacterState {
             builder_mhrpack: std::env::var_os("KJK_MHRPACK").map(PathBuf::from),
             builder_last_export: None,
             mounted_mods: Vec::new(),
+            mpfb,
         }
     }
 
@@ -339,10 +358,301 @@ impl CharacterState {
     }
 }
 
-/// Builds a calibrated mid-grey 1 m studio floor + rotatable 3-point PBR light
-/// rig as static `Placed` models + procedural floor texture.
+/// Procedural studio light/softbox geometry shared by the HDRI cubemap,
+/// 6-axis diffuse irradiance probe, and direct studio point lights.
+const STUDIO_HEAD_CENTER: Vec3 = Vec3::new(0.0, 0.0, 1.55);
+const STUDIO_KEY_AZ_DEG: f32 = -38.0;
+const STUDIO_KEY_EL_DEG: f32 = 28.0;
+const STUDIO_FILL_AZ_DEG: f32 = 58.0;
+const STUDIO_FILL_EL_DEG: f32 = 16.0;
+const STUDIO_RIM_AZ_DEG: f32 = 142.0;
+const STUDIO_RIM_EL_DEG: f32 = 34.0;
+
+#[inline]
+fn studio_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Fast high-accuracy error function approximation (Abramowitz & Stegun 7.1.26,
+/// max error < 1.5e-7) used for analytical energy-conserving softbox convolution.
+#[inline]
+fn erf_approx(x: f32) -> f32 {
+    let sign = x.signum();
+    let ax = x.abs();
+    let t = 1.0 / (1.0 + 0.327_591_1 * ax);
+    let poly = t
+        * (0.254_829_6
+            + t * (-0.284_496_74 + t * (1.421_413_7 + t * (-1.453_152 + t * 1.061_405_4))));
+    sign * (1.0 - poly * (-ax * ax).exp())
+}
+
+/// Converts an IEEE-754 `f32` to IEEE-754 binary16 (`f16`) bits for `Rgba16Float`,
+/// clamping overflow to the largest finite half (`65504.0`).
+#[inline]
+fn f32_to_f16(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let mant = bits & ((1u32 << 23) - 1);
+    if exp == 0xff {
+        return if mant == 0 {
+            sign | 0x7bff
+        } else {
+            sign | 0x7e00 | ((mant >> 13) as u16).max(1)
+        };
+    }
+    let unbiased = exp - 127;
+    if unbiased > 15 {
+        return sign | 0x7bff;
+    }
+    if unbiased >= -14 {
+        let h_exp = ((unbiased + 15) as u16) << 10;
+        let round_bit = (mant >> 12) & 1;
+        let sticky = u32::from((mant & 0x0fff) != 0);
+        let h_mant = (mant >> 13) as u16;
+        let rounded = h_mant + ((round_bit & (sticky | u32::from(h_mant & 1))) as u16);
+        return sign | (h_exp + rounded).min(0x7bff);
+    }
+    if unbiased >= -24 {
+        let shift = (-14 - unbiased) as u32;
+        let full_mant = mant | (1u32 << 23);
+        let h_mant = (full_mant >> (shift + 13)) as u16;
+        return sign | h_mant;
+    }
+    sign
+}
+
+/// Unit direction in KOTOR game space (`Z` up, character faces `+X` at `yaw = 0`)
+/// from azimuth (degrees from `+X` toward `+Y`) and elevation (degrees above XY plane),
+/// rotated around `+Z` by `yaw_rad`.
+#[inline]
+fn studio_dir_game(az_deg: f32, el_deg: f32, yaw_rad: f32) -> Vec3 {
+    let az = az_deg.to_radians() + yaw_rad;
+    let el = el_deg.to_radians();
+    let c_el = el.cos();
+    Vec3::new(c_el * az.cos(), c_el * az.sin(), el.sin())
+}
+
+/// Evaluates an energy-conserving rectangular studio softbox convolved with an
+/// angular Gaussian kernel of spread `sigma` (radians) in geodesic tangent space.
+///
+/// The exact 1D box-Gaussian integral
+/// `0.5 * (erf((a + h) / (sqrt(2) * sigma)) - erf((a - h) / (sqrt(2) * sigma)))`
+/// equals `1.0` inside the sharp softbox as `sigma -> 0` and automatically conserves
+/// total integrated power (`2 * h` per axis) as `sigma` widens across roughness mips.
+fn eval_studio_softbox(dir: Vec3, center: Vec3, half_w: f32, half_h: f32, sigma: f32) -> f32 {
+    let cos_theta = dir.dot(center).clamp(-1.0, 1.0);
+    let theta = cos_theta.acos();
+    let fade = 1.0 - studio_smoothstep(2.35, std::f32::consts::PI, theta);
+    if fade <= 0.0 {
+        return 0.0;
+    }
+    let right = Vec3::Z.cross(center).normalize_or(Vec3::Y);
+    let up = center.cross(right).normalize();
+    let perp = dir - center * cos_theta;
+    let perp_len = perp.length();
+    let (ax, ay) = if perp_len > 1e-6 {
+        let inv = theta / perp_len;
+        (perp.dot(right) * inv, perp.dot(up) * inv)
+    } else {
+        (0.0, 0.0)
+    };
+    let inv_s = 1.0 / (std::f32::consts::SQRT_2 * sigma.max(1e-4));
+    let ix = 0.5 * (erf_approx((ax + half_w) * inv_s) - erf_approx((ax - half_w) * inv_s));
+    let iy = 0.5 * (erf_approx((ay + half_h) * inv_s) - erf_approx((ay - half_h) * inv_s));
+    (ix * iy).max(0.0) * fade
+}
+
+/// Evaluates the calibrated photographic studio environment radiance (linear HDR)
+/// for a KOTOR game-space direction `dir_game` (`Z` up), rotated by `yaw_rad` around `+Z`,
+/// pre-filtered for linear `roughness` in `0.0..=1.0`.
+///
+/// When `include_direct` is `false`, omits the direct key & rim point-light softboxes
+/// so diffuse 6-axis studio irradiance captures only the cool fill panel, dark neutral
+/// cyclorama dome, and warm-neutral floor bounce without double-counting direct lights.
+fn eval_studio_env(dir_game: Vec3, yaw_rad: f32, roughness: f32, include_direct: bool) -> Vec3 {
+    let d = dir_game.normalize_or(Vec3::Z);
+    let r = roughness.clamp(0.0, 1.0);
+    let sigma = 0.02 + r * r * 1.15;
+
+    // Dark neutral cyclorama dome and subtle warm-neutral 18% grey floor bounce.
+    // Indirect diffuse probe integration uses a gently lifted studio bounce so
+    // shadow-side facial planes hold photographic ~3.5:1-4:1 portrait contrast
+    // without crushing ears/neck to black, while specular IBL keeps crisp contrast.
+    let horizon_w = 0.14 + 0.56 * r;
+    let sky_t = studio_smoothstep(-horizon_w, horizon_w, d.z);
+    let zenith_t = d.z.max(0.0).powf(0.65);
+    let sky = if include_direct {
+        Vec3::new(0.055, 0.056, 0.060).lerp(Vec3::new(0.092, 0.094, 0.100), zenith_t)
+    } else {
+        Vec3::new(0.088, 0.090, 0.096).lerp(Vec3::new(0.140, 0.145, 0.155), zenith_t)
+    };
+    let nadir_t = (-d.z).max(0.0).powf(0.75);
+    let floor = if include_direct {
+        Vec3::new(0.047, 0.045, 0.043).lerp(Vec3::new(0.038, 0.036, 0.034), nadir_t)
+    } else {
+        Vec3::new(0.072, 0.068, 0.065).lerp(Vec3::new(0.056, 0.053, 0.050), nadir_t)
+    };
+    let mut radiance = floor.lerp(sky, sky_t);
+
+    // Fill softbox: front-left (+58° azimuth, 16° elevation), cool neutral panel.
+    let fill_dir = studio_dir_game(STUDIO_FILL_AZ_DEG, STUDIO_FILL_EL_DEG, yaw_rad);
+    let fill_lobe = eval_studio_softbox(
+        d,
+        fill_dir,
+        32.0_f32.to_radians(),
+        24.0_f32.to_radians(),
+        sigma,
+    );
+    let fill_peak = if include_direct { 1.25 } else { 1.25 * 0.78 };
+    radiance += Vec3::new(0.86, 0.92, 1.0) * (fill_peak * fill_lobe);
+
+    if include_direct {
+        // Key softbox: 38° right (-38° azimuth from +X), 28° elevation, warm daylight.
+        let key_dir = studio_dir_game(STUDIO_KEY_AZ_DEG, STUDIO_KEY_EL_DEG, yaw_rad);
+        let key_lobe = eval_studio_softbox(
+            d,
+            key_dir,
+            22.0_f32.to_radians(),
+            16.0_f32.to_radians(),
+            sigma,
+        );
+        radiance += Vec3::new(1.0, 0.96, 0.91) * (4.8 * key_lobe);
+
+        // Subtle rim softbox: back-left-high (+142° azimuth, 34° elevation), neutral-cool.
+        let rim_dir = studio_dir_game(STUDIO_RIM_AZ_DEG, STUDIO_RIM_EL_DEG, yaw_rad);
+        let rim_lobe = eval_studio_softbox(
+            d,
+            rim_dir,
+            18.0_f32.to_radians(),
+            14.0_f32.to_radians(),
+            sigma,
+        );
+        radiance += Vec3::new(0.92, 0.96, 1.0) * (1.6 * rim_lobe);
+    }
+
+    radiance.max(Vec3::ZERO)
+}
+
+/// Maps WebGPU/Vulkan cubemap layer (`0..6`: `+X, -X, +Y, -Y, +Z, -Z`) and face
+/// coordinates `(s, t)` in `[-1, 1]` (`u = (s + 1) / 2`, `v = (t + 1) / 2`, row 0 = `v = 0`)
+/// to the exact 3D cube lookup vector (`dir_game`, Z-up) sampled by `odyssey.wesl`.
+#[inline]
+fn cubemap_face_dir(face: usize, s: f32, t: f32) -> Vec3 {
+    let raw = match face {
+        0 => Vec3::new(1.0, -t, -s),  // +X
+        1 => Vec3::new(-1.0, -t, s),  // -X
+        2 => Vec3::new(s, 1.0, t),    // +Y
+        3 => Vec3::new(s, -1.0, -t),  // -Y
+        4 => Vec3::new(s, -t, 1.0),   // +Z (sky in game space)
+        _ => Vec3::new(-s, -t, -1.0), // -Z (ground in game space)
+    };
+    raw.normalize()
+}
+
+/// Builds the procedural calibrated photographic studio HDRI cubemap (`kjk_studio_hdri`,
+/// `64x64` × 7 roughness-prefiltered `Rgba16Float` mips), matching 6-axis Bevy-space
+/// gamma-encoded studio diffuse irradiance `[Vec3; 6]`, and key-light `uniform_room_light`
+/// direction + half-angle `Vec4`.
+fn build_studio_hdri(light_yaw_deg: f32) -> (TextureIr, [Vec3; 6], Vec4) {
+    const BASE_DIM: usize = 64;
+    const NUM_MIPS: usize = 7; // 64, 32, 16, 8, 4, 2, 1
+
+    let yaw_rad = light_yaw_deg.to_radians();
+    let one_f16 = f32_to_f16(1.0).to_le_bytes();
+    let mut faces: Vec<Vec<Vec<u8>>> = Vec::with_capacity(6);
+
+    for face in 0..6 {
+        let mut chain: Vec<Vec<u8>> = Vec::with_capacity(NUM_MIPS);
+        for mip in 0..NUM_MIPS {
+            let dim = (BASE_DIM >> mip).max(1);
+            let roughness = mip as f32 / (NUM_MIPS - 1) as f32;
+            let mut bytes = vec![0u8; dim * dim * 8];
+            let inv_dim = 1.0 / dim as f32;
+            for y in 0..dim {
+                let t = 2.0 * ((y as f32 + 0.5) * inv_dim) - 1.0;
+                for x in 0..dim {
+                    let s = 2.0 * ((x as f32 + 0.5) * inv_dim) - 1.0;
+                    let dir = cubemap_face_dir(face, s, t);
+                    let rgb = eval_studio_env(dir, yaw_rad, roughness, true);
+                    let off = (y * dim + x) * 8;
+                    bytes[off..off + 2].copy_from_slice(&f32_to_f16(rgb.x).to_le_bytes());
+                    bytes[off + 2..off + 4].copy_from_slice(&f32_to_f16(rgb.y).to_le_bytes());
+                    bytes[off + 4..off + 6].copy_from_slice(&f32_to_f16(rgb.z).to_le_bytes());
+                    bytes[off + 6..off + 8].copy_from_slice(&one_f16);
+                }
+            }
+            chain.push(bytes);
+        }
+        faces.push(chain);
+    }
+
+    let mips = faces[0].clone();
+    let hdri = TextureIr {
+        width: BASE_DIM as u32,
+        height: BASE_DIM as u32,
+        encoding: Encoding::Rgba16Float,
+        mips,
+        cube: true,
+        frames: 1,
+        facts: TextureFacts::default(),
+        faces,
+        frame_mips: Vec::new(),
+    };
+
+    // Matching 6-axis diffuse studio irradiance in Bevy world space
+    // (`AXES` order in `light_probes.rs`: +X, -X, +Y, -Y, +Z, -Z), integrated over a
+    // 128-point Fibonacci hemisphere per axis (indirect fill + cyclorama + floor bounce),
+    // then gamma-encoded (`powf(1.0 / 2.2)`) for `probe_light` in `odyssey.wesl`.
+    const BEVY_AXES: [Vec3; 6] = [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ];
+    const SAMPLES: usize = 128;
+    const GOLDEN_ANGLE: f32 = 2.399_963_2; // pi * (3 - sqrt(5))
+
+    let mut irrad = [Vec3::ZERO; 6];
+    for (slot, &axis_bevy) in BEVY_AXES.iter().enumerate() {
+        // Inverse of `game_to_bevy`: Bevy (x, y, z) -> game (x, -z, y).
+        let n_game = Vec3::new(axis_bevy.x, -axis_bevy.z, axis_bevy.y).normalize();
+        let (tangent, bitangent) = n_game.any_orthonormal_pair();
+        let mut accum = Vec3::ZERO;
+        for i in 0..SAMPLES {
+            // Uniform hemisphere cosine-weighted integral: E = (2/N) * sum L(w) * cos(theta).
+            let cos_theta = (i as f32 + 0.5) / SAMPLES as f32;
+            let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+            let phi = i as f32 * GOLDEN_ANGLE;
+            let (s_phi, c_phi) = phi.sin_cos();
+            let w = (n_game * cos_theta + (tangent * c_phi + bitangent * s_phi) * sin_theta)
+                .normalize();
+            let radiance = eval_studio_env(w, yaw_rad, 0.0, false);
+            accum += radiance * cos_theta;
+        }
+        let linear = (accum * (2.0 / SAMPLES as f32)).clamp(Vec3::ZERO, Vec3::ONE);
+        irrad[slot] = Vec3::new(
+            linear.x.powf(1.0 / 2.2),
+            linear.y.powf(1.0 / 2.2),
+            linear.z.powf(1.0 / 2.2),
+        );
+    }
+
+    let key_dir_game = studio_dir_game(STUDIO_KEY_AZ_DEG, STUDIO_KEY_EL_DEG, yaw_rad);
+    let key_dir_bevy = (game_to_bevy() * key_dir_game).normalize();
+    let room_light = key_dir_bevy.extend(0.10);
+
+    (hdri, irrad, room_light)
+}
+
+/// Builds a calibrated dark-neutral 1 m studio floor + rotatable 2-light
+/// photographic key/rim rig (paired with the procedural HDRI cubemap & 6-axis
+/// studio diffuse irradiance probe).
 fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, TextureIr>) {
-    // 10 m x 10 m floor at z = 0 with calibrated 18% reflectance mid-grey grid.
+    // 10 m x 10 m dark-neutral matte floor at z = 0 so cast shadows read cleanly.
     let half = 5.0_f32;
     let floor_ir = ModelIr {
         name: "kjk_studio_neutral_floor".into(),
@@ -374,8 +684,8 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
             shadow: false,
             self_illum: [0.0; 3],
             alpha: 1.0,
-            ambient: [0.18, 0.18, 0.20],
-            diffuse: [0.62, 0.62, 0.64],
+            ambient: [0.75, 0.75, 0.78],
+            diffuse: [0.85, 0.85, 0.88],
             uv_scroll: None,
             skin: None,
             dangly: None,
@@ -390,7 +700,8 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
         folded: Vec::new(),
     };
 
-    // Calibrated 128x128 mid-grey 1 m tile grid texture.
+    // Subtle dark-neutral matte 1 m tile grid texture (v = 72..90) so the floor
+    // never competes visually with the character and cleanly displays cast shadows.
     let side = 128usize;
     let mut rgba = vec![0u8; side * side * 4];
     for y in 0..side {
@@ -398,16 +709,16 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
             let line = x == 0 || y == 0 || x == side - 1 || y == side - 1;
             let sub = x == side / 2 || y == side / 2;
             let v = if line {
-                92
+                72
             } else if sub {
-                108
+                80
             } else {
-                122
+                88
             };
             let idx = (y * side + x) * 4;
             rgba[idx] = v;
             rgba[idx + 1] = v;
-            rgba[idx + 2] = v + 3;
+            rgba[idx + 2] = v + 2;
             rgba[idx + 3] = 255;
         }
     }
@@ -426,46 +737,18 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
         frame_mips: Vec::new(),
     };
 
-    // Clean 3-point PBR light rig aligned to character facing (+X at yaw=0) and
-    // rotating around Z by `light_yaw_deg`.
+    // Calibrated 2-light photographic studio rig aligned to the HDRI softboxes:
+    // - Key light: 38° right (-38° azimuth from +X), 28° elevation, 4.5 m from head center.
+    // - Rim light: back-left-high (+142° azimuth, 34° elevation), 4.2 m from head center.
+    // Diffuse fill & floor bounce come from the 6-axis studio irradiance probe + HDRI IBL.
     let yaw = light_yaw_deg.to_radians();
-    let rot_xy = |x: f32, y: f32, z: f32| -> [f32; 3] {
-        let (s, c) = yaw.sin_cos();
-        [x * c - y * s, x * s + y * c, z]
-    };
+    let key_dir = studio_dir_game(STUDIO_KEY_AZ_DEG, STUDIO_KEY_EL_DEG, yaw);
+    let rim_dir = studio_dir_game(STUDIO_RIM_AZ_DEG, STUDIO_RIM_EL_DEG, yaw);
+    let key_pos = (STUDIO_HEAD_CENTER + key_dir * 4.5).to_array();
+    let rim_pos = (STUDIO_HEAD_CENTER + rim_dir * 4.2).to_array();
     let light_specs = [
-        // Key light: front-right-high (35° off character front +X), warm daylight
-        (
-            "key_light",
-            rot_xy(3.1, -1.7, 2.5),
-            [1.0, 0.97, 0.93],
-            18.0,
-            1.55,
-        ),
-        // Fill light: front-left-mid, cool soft fill eliminating crushed shadows
-        (
-            "fill_light",
-            rot_xy(2.4, 2.6, 1.8),
-            [0.84, 0.90, 1.0],
-            18.0,
-            0.95,
-        ),
-        // Rim light: back-left-high, crisp hair/shoulder separation
-        (
-            "rim_light",
-            rot_xy(-2.6, 1.6, 2.4),
-            [0.95, 0.98, 1.0],
-            16.0,
-            1.15,
-        ),
-        // Soft front-low bounce so under-chin / eye sockets / floor read cleanly
-        (
-            "bounce_light",
-            rot_xy(2.6, 0.0, 0.75),
-            [0.94, 0.92, 0.90],
-            14.0,
-            0.45,
-        ),
+        ("key_light", key_pos, [1.0, 0.96, 0.91], 26.0, 1.50, true),
+        ("rim_light", rim_pos, [0.92, 0.96, 1.0], 22.0, 0.48, false),
     ];
     let mut light_nodes = vec![NodeIr {
         name: "rig_root".into(),
@@ -476,7 +759,7 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
         animated: false,
     }];
     let mut lights = Vec::with_capacity(light_specs.len());
-    for (i, (name, pos, color, radius, multiplier)) in light_specs.into_iter().enumerate() {
+    for (i, (name, pos, color, radius, multiplier, shadow)) in light_specs.into_iter().enumerate() {
         let node_idx = i + 1;
         let mut world = IDENTITY;
         world[0][3] = pos[0];
@@ -497,7 +780,7 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
             multiplier,
             ambient_only: false,
             dynamic_type: 1,
-            shadow: i == 0,
+            shadow,
         });
     }
     let rig_ir = ModelIr {
@@ -529,6 +812,14 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
     (models, textures)
 }
 
+/// Returns `true` for procedural neutral-stage textures that do not exist in game VFS.
+fn is_studio_procedural_texture(name: &str) -> bool {
+    matches!(
+        name,
+        "kjk_studio_neutral_floor" | "kjk_studio_grid" | "kjk_studio_hdri"
+    )
+}
+
 /// Computes live mesh/triangle/vertex/bone/dangly statistics for the placed
 /// character models.
 pub(crate) fn compute_stats(
@@ -541,7 +832,7 @@ pub(crate) fn compute_stats(
     let mut texture_bytes = 0usize;
     let mut texture_count = 0usize;
     for (name, tex) in textures {
-        if name == "kjk_studio_neutral_floor" {
+        if is_studio_procedural_texture(name) {
             continue;
         }
         texture_count += 1;
@@ -583,8 +874,12 @@ pub(crate) fn build_character_scene(
     lighting_mode: kjk_game::light_mode::Mode,
 ) -> Result<LoadedScene, String> {
     let started = Instant::now();
-    let mut scene = if char_state.stage.eq_ignore_ascii_case("neutral") {
-        let (stage_models, stage_textures) = neutral_stage_models(char_state.light_yaw_deg);
+    let is_neutral = char_state.stage.eq_ignore_ascii_case("neutral");
+    let mut scene = if is_neutral {
+        let (studio_hdri, studio_irrad, studio_room_light) =
+            build_studio_hdri(char_state.light_yaw_deg);
+        let (stage_models, mut stage_textures) = neutral_stage_models(char_state.light_yaw_deg);
+        stage_textures.insert("kjk_studio_hdri".into(), studio_hdri);
         LoadedScene {
             loose: None,
             name: "character_neutral".into(),
@@ -594,9 +889,13 @@ pub(crate) fn build_character_scene(
             images: Default::default(),
             missing: Vec::new(),
             missing_body_textures: Vec::new(),
-            default_envmap: Some("cm_baremetal".into()),
+            default_envmap: Some("kjk_studio_hdri".into()),
             camera_styles: Default::default(),
-            probes: Arc::new(kjk_game::light_probes::AreaProbes::default()),
+            probes: Arc::new(kjk_game::light_probes::AreaProbes {
+                uniform: Some(studio_irrad),
+                uniform_room_light: Some(studio_room_light),
+                ..kjk_game::light_probes::AreaProbes::default()
+            }),
             lightmaps: false,
             baked: false,
             lighting_mode,
@@ -617,9 +916,9 @@ pub(crate) fn build_character_scene(
             missing_clips: Vec::new(),
             creature_notes: Vec::new(),
             weapons: 0,
-            ambient: [0.38, 0.38, 0.40],
+            ambient: [0.0, 0.0, 0.0],
             fog: Some(kjk_game::lights::Fog {
-                color: [0.16, 0.17, 0.19],
+                color: [0.14, 0.145, 0.155],
                 near: 40.0,
                 far: 90.0,
             }),
@@ -667,7 +966,7 @@ pub(crate) fn build_character_scene(
             && let Some((entry_pos, _)) = loaded.entry
         {
             char_state.at = entry_pos;
-            char_state.orbit_target = [entry_pos[0], entry_pos[1], entry_pos[2] + 1.05];
+            char_state.orbit_target = [entry_pos[0], entry_pos[1], entry_pos[2] + 0.96];
         }
         loaded.models.retain(|m| m.is_static || m.clip.is_none());
         loaded
@@ -737,8 +1036,19 @@ pub(crate) fn build_character_scene(
         }
     }
 
-    let (char_textures, missing) =
+    // On the neutral studio stage, ensure every body/head with a worn envmap uses
+    // our calibrated linear HDR `kjk_studio_hdri` cubemap instead of an sRGB game cubemap.
+    if is_neutral {
+        for placed in &mut scene.models[char_state.stage_model_count..] {
+            if placed.envmap.is_some() {
+                placed.envmap = Some(kjk_game::viewer::WornEnvMap(Some("kjk_studio_hdri".into())));
+            }
+        }
+    }
+
+    let (char_textures, mut missing) =
         kjk_game::viewer::textures(resolver, &scene.models[char_state.stage_model_count..]);
+    missing.retain(|m| !is_studio_procedural_texture(m));
     scene.textures.extend(char_textures);
     scene.textures.extend(stock_textures);
     scene.missing.extend(missing);
@@ -777,39 +1087,65 @@ pub(crate) fn build_character_scene(
 }
 
 /// Camera presets relative to the character's position & facing (game coords,
-/// metres, degrees).
+/// metres, degrees) using the default 26° portrait lens (~85 mm full-frame).
 pub(crate) fn camera_preset_pose(
     preset: &str,
     at: [f32; 3],
     yaw_deg: f32,
 ) -> Option<(console::CameraPose, [f32; 3], f32, f32, f32)> {
+    camera_preset_pose_fov(preset, at, yaw_deg, PORTRAIT_FOV_DEG)
+}
+
+/// Camera presets relative to the character's position & facing with an explicit
+/// vertical FOV (`fov_deg`).
+pub(crate) fn camera_preset_pose_fov(
+    preset: &str,
+    at: [f32; 3],
+    yaw_deg: f32,
+    fov_deg: f32,
+) -> Option<(console::CameraPose, [f32; 3], f32, f32, f32)> {
     // Character faces `yaw_deg` (where 0 = +X, 90 = +Y; in KOTOR facing 0 faces +Y
     // after `-90°` turn in `place_look`, so `front_angle = yaw_deg`).
+    // Distances calibrated for the 26° vertical portrait lens (~85 mm full-frame).
     let (dist, rel_yaw, z_target, pitch) = match preset.to_ascii_lowercase().as_str() {
-        "front" | "full" => (2.35, 0.0, 1.00, -5.0),
-        "back" => (2.35, 180.0, 1.00, -5.0),
-        "flank" | "right" => (2.10, -75.0, 1.00, -5.0),
-        "left" => (2.10, 75.0, 1.00, -5.0),
-        "face" | "head" => (0.62, 12.0, 1.56, -2.0),
-        "eyes" => (0.36, 0.0, 1.60, 0.0),
-        "mouth" => (0.34, 8.0, 1.52, 2.0),
-        "nape" => (0.65, 165.0, 1.52, -4.0),
-        "hips" | "flaps" => (1.35, -35.0, 0.85, -8.0),
+        "front" | "full" => (4.20, 0.0, 0.96, -3.0),
+        "back" => (4.20, 180.0, 0.96, -3.0),
+        "flank" | "right" => (3.80, -75.0, 0.96, -3.0),
+        "left" => (3.80, 75.0, 0.96, -3.0),
+        "face" | "head" => (1.05, 14.0, 1.56, -2.0),
+        "eyes" => (0.62, 4.0, 1.59, 0.0),
+        "macro" => (0.30, 18.0, 1.56, 0.0),
+        "mouth" => (0.58, 8.0, 1.51, 2.0),
+        "nape" => (1.15, 165.0, 1.52, -4.0),
+        "hips" | "flaps" => (2.40, -35.0, 0.85, -6.0),
         _ => return None,
     };
     let orbit_yaw = yaw_deg + rel_yaw;
     let target = [at[0], at[1], at[2] + z_target];
-    let pose = orbit_to_camera_pose(target, dist, orbit_yaw, pitch);
+    let pose = orbit_to_camera_pose_fov(target, dist, orbit_yaw, pitch, fov_deg);
     Some((pose, target, dist, orbit_yaw, pitch))
 }
 
 /// Converts `(target, distance, orbit_yaw_deg, pitch_deg)` into a `CameraPose`
-/// looking at `target`.
+/// looking at `target` with the default 26° portrait lens.
+#[allow(dead_code)]
 pub(crate) fn orbit_to_camera_pose(
     target: [f32; 3],
     distance: f32,
     orbit_yaw_deg: f32,
     pitch_deg: f32,
+) -> console::CameraPose {
+    orbit_to_camera_pose_fov(target, distance, orbit_yaw_deg, pitch_deg, PORTRAIT_FOV_DEG)
+}
+
+/// Converts `(target, distance, orbit_yaw_deg, pitch_deg, fov_deg)` into a
+/// `CameraPose` looking at `target`.
+pub(crate) fn orbit_to_camera_pose_fov(
+    target: [f32; 3],
+    distance: f32,
+    orbit_yaw_deg: f32,
+    pitch_deg: f32,
+    fov_deg: f32,
 ) -> console::CameraPose {
     let yaw_rad = orbit_yaw_deg.to_radians();
     let pitch_rad = pitch_deg.to_radians();
@@ -823,7 +1159,7 @@ pub(crate) fn orbit_to_camera_pose(
         position: [cam_x, cam_y, cam_z],
         yaw: look_yaw,
         pitch: pitch_deg,
-        fov: None,
+        fov: Some(fov_deg),
     }
 }
 
@@ -1072,6 +1408,15 @@ fn run_tier2_character_respawn(
             }
             for (k, v) in raw_stock {
                 stock_textures.insert(format!("stock::{k}"), v);
+            }
+        }
+    }
+
+    // Keep neutral studio characters bound to the calibrated linear HDR `kjk_studio_hdri`.
+    if char_state.stage.eq_ignore_ascii_case("neutral") {
+        for placed in &mut new_models {
+            if placed.envmap.is_some() {
+                placed.envmap = Some(kjk_game::viewer::WornEnvMap(Some("kjk_studio_hdri".into())));
             }
         }
     }
@@ -1341,7 +1686,7 @@ pub(crate) fn tick_hot_reload(
             let mut dirty_stems: BTreeSet<String> = BTreeSet::new();
             let mut stale_keys: Vec<String> = Vec::new();
             for key in scene.textures.keys() {
-                if key == "kjk_studio_neutral_floor" {
+                if is_studio_procedural_texture(key) {
                     continue;
                 }
                 let lower = key.to_ascii_lowercase();
@@ -1893,6 +2238,194 @@ fn live_vertex_world(
     gt.transform_point(p)
 }
 
+/// Builds accurate world-space (Bevy Y-up) shadow capsules for a placed character
+/// model from its live skeleton bone transforms, falling back cleanly to 3 vertical
+/// torso/leg/head capsules covering `0.0..1.85 m` around the root if bone names differ.
+fn build_character_capsules(
+    placed: &Placed,
+    sm: &SceneModel,
+    root_gt: &GlobalTransform,
+    globals: &Query<&GlobalTransform>,
+) -> Vec<(Vec3, Vec3, f32)> {
+    let find_bone = |names: &[&str]| -> Option<Vec3> {
+        for &wanted in names {
+            if let Some((idx, _)) = placed
+                .ir
+                .nodes
+                .iter()
+                .enumerate()
+                .find(|(_, n)| n.name.eq_ignore_ascii_case(wanted))
+                && let Some(&ent) = sm.nodes.get(idx)
+                && let Ok(gt) = globals.get(ent)
+            {
+                return Some(gt.translation());
+            }
+        }
+        None
+    };
+
+    let pelvis = find_bone(&["pelvis_g", "pelvis"]);
+    let torso = find_bone(&["torso_g", "torso"]);
+    let chest = find_bone(&["torsoupr_g", "torsoupr", "chest_g", "chest"]);
+    let neck = find_bone(&["neck_g", "neck", "headhook"]);
+    let head = find_bone(&["head_g", "head", "headhook"]);
+    let lthigh = find_bone(&["lthigh_g", "lthigh"]);
+    let rthigh = find_bone(&["rthigh_g", "rthigh"]);
+    let lshin = find_bone(&["lshin_g", "lshin"]);
+    let rshin = find_bone(&["rshin_g", "rshin"]);
+    let lfoot = find_bone(&["lfoot_g", "lfoot"]);
+    let rfoot = find_bone(&["rfoot_g", "rfoot"]);
+    let lbicep = find_bone(&["lbicep_g", "lbicep"]);
+    let rbicep = find_bone(&["rbicep_g", "rbicep"]);
+    let lforearm = find_bone(&["lforearm_g", "lforearm"]);
+    let rforearm = find_bone(&["rforearm_g", "rforearm"]);
+    let lhand = find_bone(&["lhand_g", "lhand"]);
+    let rhand = find_bone(&["rhand_g", "rhand"]);
+
+    let scale = root_gt.affine().matrix3.x_axis.length().max(0.01);
+    let mut capsules: Vec<(Vec3, Vec3, f32)> = Vec::with_capacity(14);
+    let push_seg =
+        |out: &mut Vec<(Vec3, Vec3, f32)>, a: Option<Vec3>, b: Option<Vec3>, radius: f32| {
+            if let (Some(a), Some(b)) = (a, b) {
+                out.push((a, b, radius * scale));
+            }
+        };
+
+    // Core spine: pelvis, abdomen, upper chest, and head.
+    if let (Some(lt), Some(rt)) = (lthigh, rthigh) {
+        capsules.push((lt, rt, 0.125 * scale));
+    } else if let Some(p) = pelvis {
+        capsules.push((
+            p - Vec3::Y * (0.04 * scale),
+            p + Vec3::Y * (0.08 * scale),
+            0.14 * scale,
+        ));
+    }
+    push_seg(&mut capsules, pelvis.or(torso), chest.or(torso), 0.135);
+    if let (Some(lb), Some(rb)) = (lbicep, rbicep) {
+        capsules.push((lb, rb, 0.125 * scale));
+    } else {
+        push_seg(&mut capsules, chest.or(torso), neck, 0.135);
+    }
+    if let Some(h) = head {
+        // `headhook` sits at the base of the neck/jaw; extend upward in Bevy +Y to crown.
+        capsules.push((
+            h + Vec3::Y * (0.04 * scale),
+            h + Vec3::Y * (0.21 * scale),
+            0.115 * scale,
+        ));
+    }
+
+    // Arms.
+    push_seg(&mut capsules, lbicep, lforearm, 0.065);
+    push_seg(&mut capsules, lforearm, lhand, 0.055);
+    push_seg(&mut capsules, rbicep, rforearm, 0.065);
+    push_seg(&mut capsules, rforearm, rhand, 0.055);
+
+    // Legs.
+    push_seg(&mut capsules, lthigh, lshin, 0.085);
+    push_seg(&mut capsules, lshin, lfoot, 0.068);
+    push_seg(&mut capsules, rthigh, rshin, 0.085);
+    push_seg(&mut capsules, rshin, rfoot, 0.068);
+
+    if capsules.len() < 3 {
+        // Non-humanoid / custom skeleton fallback: 3 vertical capsules covering 0.0..1.85 m.
+        capsules.clear();
+        let base = root_gt.translation();
+        capsules.push((
+            base + Vec3::Y * (0.12 * scale),
+            base + Vec3::Y * (0.86 * scale),
+            0.20 * scale,
+        ));
+        capsules.push((
+            base + Vec3::Y * (0.86 * scale),
+            base + Vec3::Y * (1.48 * scale),
+            0.22 * scale,
+        ));
+        capsules.push((
+            base + Vec3::Y * (1.52 * scale),
+            base + Vec3::Y * (1.74 * scale),
+            0.12 * scale,
+        ));
+    }
+    capsules
+}
+
+/// System: populates `kjk_game::shadows::Casters` in Character Preview Mode so
+/// hardware ray-traced self-shadowing (`Ultra`), shadow tiles (`High`), and floor
+/// cast shadows include both body and hooked head/equipment meshes.
+///
+/// Hooked attachments (head, headgear, weapons) inherit their root body's `model`
+/// index as their `MeshTag` (`OWNER_TAG`) in `game_render::spawn::Spawner::model`,
+/// so registering each unhooked character root `sm.index` includes every body and
+/// hooked head mesh in `ModelMeshes` / `ShadowTiles` / `RayStructures` BLAS builds.
+pub(crate) fn sync_character_shadow_casters(
+    cs: Res<CharacterState>,
+    scene: Option<Res<SceneContent>>,
+    scene_models: Query<(Entity, &SceneModel, &GlobalTransform, &InheritedVisibility)>,
+    globals: Query<&GlobalTransform>,
+    mut casters: ResMut<kjk_game::shadows::Casters>,
+) {
+    casters.bodies.clear();
+    casters.sight = None;
+    let Some(scene) = scene else { return };
+    let stage_base = cs.stage_model_count;
+    for (root, sm, root_gt, shown) in &scene_models {
+        if sm.index < stage_base || !shown.get() {
+            continue;
+        }
+        let Some(placed) = scene.0.models.get(sm.index) else {
+            continue;
+        };
+        if placed.hook.is_some() {
+            continue;
+        }
+        let capsules = build_character_capsules(placed, sm, root_gt, &globals);
+        casters.bodies.push(kjk_game::shadows::Caster {
+            root,
+            model: sm.index,
+            capsules,
+            limb: false,
+        });
+    }
+}
+
+/// System: keeps `kjk_game::render_options::CharacterLookDev` synced with
+/// `CharacterState` every frame, and keeps Character Preview XeGTAO enabled after
+/// `VisualSettingsPlugin`'s `follow_area_without_settings` resets defaults on
+/// `SceneContent` changes.
+pub(crate) fn sync_character_lookdev(
+    cs: Res<CharacterState>,
+    mut lookdev: ResMut<kjk_game::render_options::CharacterLookDev>,
+    mut visual: Option<ResMut<kjk_game::visual_settings::VisualSettings>>,
+    mut ao: Option<ResMut<kjk_game::ambient_occlusion::AmbientOcclusion>>,
+) {
+    let target = kjk_game::render_options::CharacterLookDev {
+        self_shadow: cs.self_shadow,
+        studio_ibl: cs.studio_ibl && cs.stage.eq_ignore_ascii_case("neutral"),
+        debug_mode: match cs.debug {
+            DebugMode::Shader(id, _) => id,
+            _ => 0,
+        },
+    };
+    if *lookdev != target {
+        *lookdev = target;
+    }
+    let wanted_ao = kjk_game::visual_settings::EnvOverrides::global()
+        .ao_quality
+        .unwrap_or(kjk_game::ambient_occlusion::AmbientOcclusion::High);
+    if let Some(ref mut v) = visual
+        && v.ao_quality != wanted_ao
+    {
+        v.ao_quality = wanted_ao;
+    }
+    if let Some(ref mut a) = ao
+        && **a != wanted_ao
+    {
+        **a = wanted_ao;
+    }
+}
+
 /// Updates the default gizmo depth bias so `Bones` and `Dangly` overlays draw
 /// x-ray on top of geometry while `Wireframe` respects depth. Kept separate
 /// from `draw_character_debug` because `Gizmos` internally reads
@@ -1909,20 +2442,190 @@ pub(crate) fn sync_debug_gizmo_config(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DebugBoneKind {
+    Skip,
+    Bone { draw_parent_line: bool },
+    Hook { draw_parent_line: bool },
+}
+
+fn is_non_skeletal_marker(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("camerahook")
+        || matches!(
+            lower.as_str(),
+            "cutscenedummy"
+                | "freelookhook"
+                | "lookathook"
+                | "lightsaberhook"
+                | "deflecthook"
+                | "deflect"
+                | "headconjure"
+                | "handconjure"
+                | "impact"
+                | "impact_bolt"
+        )
+}
+
+fn is_attachment_hook(name: &str) -> bool {
+    if is_non_skeletal_marker(name) {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.contains("hook") || lower == "rhand" || lower == "lhand"
+}
+
+fn classify_debug_bones(ir: &ModelIr) -> Vec<DebugBoneKind> {
+    let n = ir.nodes.len();
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let mut skinned_mesh_nodes = vec![false; n];
+    let mut rigid_mesh_nodes = vec![false; n];
+    for mesh in &ir.meshes {
+        if mesh.node < n {
+            if mesh.skinned || mesh.skin.is_some() {
+                skinned_mesh_nodes[mesh.node] = true;
+            } else {
+                rigid_mesh_nodes[mesh.node] = true;
+            }
+        }
+    }
+
+    let mut aux_nodes = vec![false; n];
+    for light in &ir.lights {
+        if light.node < n {
+            aux_nodes[light.node] = true;
+        }
+    }
+    for emitter in &ir.emitters {
+        if emitter.node < n {
+            aux_nodes[emitter.node] = true;
+        }
+    }
+
+    // Primary seed set: real skeletal joints referenced by skin meshes.
+    // Exclude skinned mesh carrier nodes to guard against unweighted-vertex fallback
+    // pushing `mesh_node` itself into `skin.joints`.
+    let mut seeds = vec![false; n];
+    for mesh in &ir.meshes {
+        if let Some(skin) = &mesh.skin {
+            for &joint in &skin.joints {
+                if joint < n
+                    && !skinned_mesh_nodes[joint]
+                    && !aux_nodes[joint]
+                    && !is_non_skeletal_marker(&ir.nodes[joint].name)
+                {
+                    seeds[joint] = true;
+                }
+            }
+        }
+    }
+
+    let mut seed_count = seeds.iter().filter(|&&s| s).count();
+    if seed_count == 0 {
+        // Fallback for rigid-only models (e.g. droids, held props/weapons).
+        for (i, node) in ir.nodes.iter().enumerate() {
+            if node.parent.is_some()
+                && !aux_nodes[i]
+                && !skinned_mesh_nodes[i]
+                && !is_non_skeletal_marker(&node.name)
+                && !is_attachment_hook(&node.name)
+                && (rigid_mesh_nodes[i] || node.animated)
+            {
+                seeds[i] = true;
+            }
+        }
+        seed_count = seeds.iter().filter(|&&s| s).count();
+    }
+
+    let mut is_bone = vec![false; n];
+    if seed_count > 0 {
+        let mut subtree_seeds = vec![0usize; n];
+        for (seed_idx, &is_seed) in seeds.iter().enumerate() {
+            if !is_seed {
+                continue;
+            }
+            let mut cur = Some(seed_idx);
+            let mut steps = 0usize;
+            while let Some(idx) = cur {
+                if idx >= n || steps > n {
+                    break;
+                }
+                subtree_seeds[idx] += 1;
+                cur = ir.nodes[idx].parent;
+                steps += 1;
+            }
+        }
+
+        let mut strictly_above_lca = vec![false; n];
+        for (i, node) in ir.nodes.iter().enumerate() {
+            if subtree_seeds[i] == seed_count
+                && let Some(p) = node.parent
+                && p < n
+            {
+                strictly_above_lca[p] = true;
+            }
+        }
+
+        for (i, node) in ir.nodes.iter().enumerate() {
+            let is_root_container = !seeds[i]
+                && (node.parent.is_none() || node.name.eq_ignore_ascii_case("cutscenedummy"));
+            if subtree_seeds[i] > 0
+                && !strictly_above_lca[i]
+                && !skinned_mesh_nodes[i]
+                && !aux_nodes[i]
+                && !is_root_container
+            {
+                is_bone[i] = true;
+            }
+        }
+    }
+
+    ir.nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| {
+            if is_bone[i] {
+                let draw_parent_line = node.parent.is_some_and(|p| p < n && is_bone[p]);
+                if is_attachment_hook(&node.name) {
+                    DebugBoneKind::Hook { draw_parent_line }
+                } else {
+                    DebugBoneKind::Bone { draw_parent_line }
+                }
+            } else if !skinned_mesh_nodes[i]
+                && !aux_nodes[i]
+                && is_attachment_hook(&node.name)
+                && node.parent.is_some_and(|p| p < n && is_bone[p])
+            {
+                DebugBoneKind::Hook {
+                    draw_parent_line: true,
+                }
+            } else {
+                DebugBoneKind::Skip
+            }
+        })
+        .collect()
+}
+
 /// System: draws Phase 4 diagnostic overlays (live skinned wireframe, x-ray
-/// bones/hooks, dangly constraint heatmap) directly with Bevy `Gizmos`.
+/// bones/hooks, dangly constraint heatmap, live shadow capsules) with Bevy `Gizmos`.
 pub(crate) fn draw_character_debug(
     cs: Res<CharacterState>,
     scene: Option<Res<SceneContent>>,
-    scene_models: Query<&SceneModel>,
+    scene_models: Query<(Entity, &SceneModel)>,
     globals: Query<&GlobalTransform>,
     mut gizmos: Gizmos,
 ) {
-    if matches!(cs.debug, DebugMode::Off | DebugMode::Channel(_)) {
+    if matches!(
+        cs.debug,
+        DebugMode::Off | DebugMode::Channel(_) | DebugMode::Shader(..)
+    ) {
         return;
     }
     let Some(scene) = scene else { return };
-    for sm in &scene_models {
+    for (root_ent, sm) in &scene_models {
         if sm.index < cs.stage_model_count {
             continue;
         }
@@ -1931,21 +2634,25 @@ pub(crate) fn draw_character_debug(
         };
         match cs.debug {
             DebugMode::Bones => {
+                let kinds = classify_debug_bones(&placed.ir);
                 for (node_idx, node) in placed.ir.nodes.iter().enumerate() {
+                    let (is_hook, draw_parent_line) = match kinds.get(node_idx).copied() {
+                        Some(DebugBoneKind::Bone { draw_parent_line }) => (false, draw_parent_line),
+                        Some(DebugBoneKind::Hook { draw_parent_line }) => (true, draw_parent_line),
+                        Some(DebugBoneKind::Skip) | None => continue,
+                    };
                     let Some(&ent) = sm.nodes.get(node_idx) else {
                         continue;
                     };
                     let Ok(gt) = globals.get(ent) else { continue };
                     let pos = gt.translation();
-                    let is_hook = node.name.to_ascii_lowercase().contains("hook")
-                        || node.name.eq_ignore_ascii_case("rhand")
-                        || node.name.eq_ignore_ascii_case("lhand");
                     let color = if is_hook {
                         Color::srgb(0.1, 1.0, 0.3)
                     } else {
                         Color::srgb(1.0, 0.85, 0.2)
                     };
-                    if let Some(parent_idx) = node.parent
+                    if draw_parent_line
+                        && let Some(parent_idx) = node.parent
                         && let Some(&parent_ent) = sm.nodes.get(parent_idx)
                         && let Ok(pgt) = globals.get(parent_ent)
                     {
@@ -2007,18 +2714,29 @@ pub(crate) fn draw_character_debug(
                 }
             }
             DebugMode::Capsules => {
-                // Highlight main body skeleton & ground circle for collision clearance check.
-                let base = game_to_bevy() * Vec3::from_array(cs.at);
-                gizmos.circle(
-                    Isometry3d::new(
-                        base + Vec3::Y * 0.02,
-                        Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-                    ),
-                    0.35,
-                    Color::srgb(0.2, 1.0, 0.4),
-                );
+                if placed.hook.is_none()
+                    && let Ok(root_gt) = globals.get(root_ent)
+                {
+                    let col = Color::srgb(0.2, 1.0, 0.4);
+                    for (a, b, r) in build_character_capsules(placed, sm, root_gt, &globals) {
+                        gizmos.line(a, b, col);
+                        let axis = (b - a).normalize_or(Vec3::Y);
+                        let rot = Quat::from_rotation_arc(Vec3::Z, axis);
+                        gizmos.circle(Isometry3d::new(a, rot), r, col);
+                        gizmos.circle(Isometry3d::new(b, rot), r, col);
+                    }
+                    let base = root_gt.translation();
+                    gizmos.circle(
+                        Isometry3d::new(
+                            base + Vec3::Y * 0.02,
+                            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                        ),
+                        0.35,
+                        col,
+                    );
+                }
             }
-            DebugMode::Off | DebugMode::Channel(_) => {}
+            DebugMode::Off | DebugMode::Channel(_) | DebugMode::Shader(..) => {}
         }
     }
 }
@@ -2174,15 +2892,16 @@ pub(crate) fn orbit_camera(
         changed = true;
     }
     if cs.pointer_in_viewport && scroll.abs() > 0.0 {
-        cs.orbit_distance = (cs.orbit_distance * (1.0 - scroll * 0.10)).clamp(0.25, 12.0);
+        cs.orbit_distance = (cs.orbit_distance * (1.0 - scroll * 0.10)).clamp(0.18, 12.0);
         changed = true;
     }
     if changed {
-        camera_request.0 = Some(orbit_to_camera_pose(
+        camera_request.0 = Some(orbit_to_camera_pose_fov(
             cs.orbit_target,
             cs.orbit_distance,
             cs.orbit_yaw_deg,
             cs.orbit_pitch_deg,
+            cs.fov_deg,
         ));
     }
 }
@@ -2238,7 +2957,7 @@ pub(crate) fn handle_command(
         }
         ["camera", "preset", name] => {
             if let Some((pose, target, dist, yaw, pitch)) =
-                camera_preset_pose(name, cs.at, cs.yaw_deg)
+                camera_preset_pose_fov(name, cs.at, cs.yaw_deg, cs.fov_deg)
             {
                 cs.orbit_target = target;
                 cs.orbit_distance = dist;
@@ -2248,11 +2967,25 @@ pub(crate) fn handle_command(
                 Some(format!("ok: camera preset {name}"))
             } else {
                 Some(
-                    "camera preset takes front, back, flank, left, right, face, eyes, mouth, nape, hips, or full"
+                    "camera preset takes front, back, flank, left, right, face, eyes, macro, mouth, nape, hips, or full"
                         .into(),
                 )
             }
         }
+        ["camera", "fov", val] => match val.parse::<f32>() {
+            Ok(deg) if deg.is_finite() => {
+                cs.fov_deg = deg.clamp(12.0, 90.0);
+                camera_request.0 = Some(orbit_to_camera_pose_fov(
+                    cs.orbit_target,
+                    cs.orbit_distance,
+                    cs.orbit_yaw_deg,
+                    cs.orbit_pitch_deg,
+                    cs.fov_deg,
+                ));
+                Some(format!("ok: camera fov {:.1}", cs.fov_deg))
+            }
+            _ => Some("camera fov takes degrees (12..=90)".into()),
+        },
         ["light_yaw", deg] => match deg.parse::<f32>() {
             Ok(d) if d.is_finite() => {
                 cs.light_yaw_deg = d.rem_euclid(360.0);
@@ -2281,6 +3014,7 @@ pub(crate) fn handle_command(
         ["character", "mannequin", preset] => match MannequinPreset::parse(preset) {
             Some(p) => {
                 p.apply_to(&mut cs.spec);
+                cs.mpfb.active_female = matches!(p, MannequinPreset::Female);
                 cs.pending_reload = Some(PendingAction::CharacterOnly);
                 Some(format!("ok: mannequin {}", p.label()))
             }
@@ -2291,6 +3025,7 @@ pub(crate) fn handle_command(
                 cs.spec.appearance = Some(n);
                 cs.spec.body = None;
                 cs.spec.body_tex = None;
+                cs.mpfb.sync_active_from_appearance(n);
                 cs.pending_reload = Some(PendingAction::CharacterOnly);
                 Some(format!("ok: appearance {n}"))
             }
@@ -2537,20 +3272,94 @@ pub(crate) fn handle_command(
             Some("ok: debug off".into())
         }
         ["debug", "wireframe"] => {
+            if !cs.channel_backup.is_empty()
+                && let Some(content) = content
+            {
+                let scene = &mut *content.bypass_change_detection().0;
+                let _ = apply_channel_view(cs, None, scene, images);
+            }
             cs.debug = DebugMode::Wireframe;
             Some("ok: debug wireframe".into())
         }
         ["debug", "bones"] => {
+            if !cs.channel_backup.is_empty()
+                && let Some(content) = content
+            {
+                let scene = &mut *content.bypass_change_detection().0;
+                let _ = apply_channel_view(cs, None, scene, images);
+            }
             cs.debug = DebugMode::Bones;
             Some("ok: debug bones".into())
         }
         ["debug", "dangly"] => {
+            if !cs.channel_backup.is_empty()
+                && let Some(content) = content
+            {
+                let scene = &mut *content.bypass_change_detection().0;
+                let _ = apply_channel_view(cs, None, scene, images);
+            }
             cs.debug = DebugMode::Dangly;
             Some("ok: debug dangly".into())
         }
         ["debug", "capsules"] => {
+            if !cs.channel_backup.is_empty()
+                && let Some(content) = content
+            {
+                let scene = &mut *content.bypass_change_detection().0;
+                let _ = apply_channel_view(cs, None, scene, images);
+            }
             cs.debug = DebugMode::Capsules;
             Some("ok: debug capsules".into())
+        }
+        ["debug", "self_shadow", toggle] => {
+            let on = matches!(toggle.to_ascii_lowercase().as_str(), "on" | "1" | "true");
+            cs.self_shadow = on;
+            Some(format!(
+                "ok: debug self_shadow {}",
+                if on { "on" } else { "off" }
+            ))
+        }
+        ["debug", "studio_ibl", toggle] => {
+            let on = matches!(toggle.to_ascii_lowercase().as_str(), "on" | "1" | "true");
+            cs.studio_ibl = on;
+            Some(format!(
+                "ok: debug studio_ibl {}",
+                if on { "on" } else { "off" }
+            ))
+        }
+        ["debug", mode]
+            if matches!(
+                mode.to_ascii_lowercase().as_str(),
+                "diffuse"
+                    | "specular"
+                    | "skin_mask"
+                    | "roughness"
+                    | "cavity"
+                    | "tangent_rejected"
+                    | "final_normal"
+                    | "clay"
+                    | "shadows"
+            ) =>
+        {
+            if !cs.channel_backup.is_empty()
+                && let Some(content) = content
+            {
+                let scene = &mut *content.bypass_change_detection().0;
+                let _ = apply_channel_view(cs, None, scene, images);
+            }
+            let (id, label) = match mode.to_ascii_lowercase().as_str() {
+                "diffuse" => (1, "diffuse"),
+                "specular" => (2, "specular"),
+                "skin_mask" => (3, "skin_mask"),
+                "roughness" => (4, "roughness"),
+                "cavity" => (5, "cavity"),
+                "tangent_rejected" => (6, "tangent_rejected"),
+                "final_normal" => (7, "final_normal"),
+                "clay" => (8, "clay"),
+                _ => (9, "shadows"),
+            };
+            cs.debug = DebugMode::Shader(id, label);
+            Some(format!("ok: debug {label}"))
         }
         ["debug", "channel", ch] => {
             let Some(content) = content else {
@@ -2566,6 +3375,7 @@ pub(crate) fn handle_command(
             Ok(msg) => Some(msg),
             Err(why) => Some(why),
         },
+        ["mpfb", ..] => Some(crate::mpfb::handle_mpfb_command(words, cs)),
         _ => None,
     }
 }
@@ -3010,10 +3820,14 @@ pub(crate) fn character_panel(
                 });
 
                 ui.separator();
+                crate::mpfb::draw_mpfb_section(ui, state, cs);
+
+                ui.separator();
                 ui.collapsing("Camera & Stage", |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for preset in [
-                            "front", "back", "flank", "face", "eyes", "mouth", "nape", "hips",
+                            "front", "back", "flank", "face", "eyes", "macro", "mouth", "nape",
+                            "hips",
                         ] {
                             if ui.small_button(preset).clicked() {
                                 state
@@ -3163,6 +3977,57 @@ pub(crate) fn character_panel(
                             }
                         }
                     });
+                    ui.separator();
+                    ui.label(egui::RichText::new("Shader Look-Dev").small().strong());
+                    ui.horizontal_wrapped(|ui| {
+                        for (id, cmd, label) in [
+                            (8u32, "clay", "Clay"),
+                            (1, "diffuse", "Diffuse"),
+                            (2, "specular", "Specular"),
+                            (3, "skin_mask", "Skin Mask"),
+                            (4, "roughness", "Roughness"),
+                            (5, "cavity", "Cavity"),
+                            (6, "tangent_rejected", "Tangent Rej"),
+                            (7, "final_normal", "Final Normal"),
+                            (9, "shadows", "Shadows"),
+                        ] {
+                            let active = matches!(cs.debug, DebugMode::Shader(cur, _) if cur == id);
+                            if ui.selectable_label(active, label).clicked() {
+                                if active {
+                                    state.pending_commands.push("debug off".into());
+                                } else {
+                                    state.pending_commands.push(format!("debug {cmd}"));
+                                }
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let mut ss = cs.self_shadow;
+                        if ui.checkbox(&mut ss, "Self-Shadow").changed() {
+                            state.pending_commands.push(format!(
+                                "debug self_shadow {}",
+                                if ss { "on" } else { "off" }
+                            ));
+                        }
+                        let mut ibl = cs.studio_ibl;
+                        if ui.checkbox(&mut ibl, "Studio IBL").changed() {
+                            state.pending_commands.push(format!(
+                                "debug studio_ibl {}",
+                                if ibl { "on" } else { "off" }
+                            ));
+                        }
+                    });
+                    let mut fov = cs.fov_deg;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut fov, 18.0..=60.0)
+                                .text("Lens FOV")
+                                .suffix("°"),
+                        )
+                        .changed()
+                    {
+                        state.pending_commands.push(format!("camera fov {fov:.1}"));
+                    }
                 });
             });
         });
@@ -3268,11 +4133,12 @@ pub(crate) fn tick_triptych(
             cs.orbit_distance = trip.saved_distance;
             cs.orbit_yaw_deg = yaw;
             cs.orbit_pitch_deg = trip.saved_pitch_deg;
-            camera_request.0 = Some(orbit_to_camera_pose(
+            camera_request.0 = Some(orbit_to_camera_pose_fov(
                 cs.orbit_target,
                 cs.orbit_distance,
                 cs.orbit_yaw_deg,
                 cs.orbit_pitch_deg,
+                cs.fov_deg,
             ));
             let ticket = pictures.ask(console::PictureRequest {
                 path: trip.panel_paths[trip.step].clone(),
@@ -3354,11 +4220,12 @@ fn restore_triptych_camera(
     cs.orbit_distance = trip.saved_distance;
     cs.orbit_yaw_deg = trip.saved_yaw_deg;
     cs.orbit_pitch_deg = trip.saved_pitch_deg;
-    camera_request.0 = Some(orbit_to_camera_pose(
+    camera_request.0 = Some(orbit_to_camera_pose_fov(
         cs.orbit_target,
         cs.orbit_distance,
         cs.orbit_yaw_deg,
         cs.orbit_pitch_deg,
+        cs.fov_deg,
     ));
 }
 
@@ -3403,4 +4270,332 @@ fn stitch_triptych_png(
     canvas
         .save(out_path)
         .map_err(|e| format!("writing {}: {e}", out_path.display()))
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use super::*;
+    use asset_odyssey::model::SkinIr;
+
+    fn node(name: &str, parent: Option<usize>, animated: bool) -> NodeIr {
+        NodeIr {
+            name: name.to_string(),
+            parent,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world: IDENTITY,
+            animated,
+        }
+    }
+
+    fn mesh(node: usize, joints: Option<Vec<usize>>) -> MeshIr {
+        let skinned = joints.is_some();
+        let skin = joints.map(|j| SkinIr {
+            joints: j,
+            inverse_binds: Vec::new(),
+            rest_inverse_binds: Vec::new(),
+            vertex_joints: Vec::new(),
+            vertex_weights: Vec::new(),
+        });
+        MeshIr {
+            node,
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uv1: Vec::new(),
+            uv2: Vec::new(),
+            indices: Vec::new(),
+            texture: None,
+            lightmap: None,
+            transparency_hint: 0,
+            skinned,
+            shadow: false,
+            self_illum: [0.0; 3],
+            alpha: 1.0,
+            ambient: [1.0; 3],
+            diffuse: [1.0; 3],
+            uv_scroll: None,
+            skin,
+            dangly: None,
+            referenced: false,
+        }
+    }
+
+    fn model(nodes: Vec<NodeIr>, meshes: Vec<MeshIr>, lights: Vec<LightIr>) -> ModelIr {
+        ModelIr {
+            name: "test".to_string(),
+            supermodel: None,
+            nodes,
+            meshes,
+            lights,
+            emitters: Vec::new(),
+            animations: Vec::new(),
+            animation_scale: 1.0,
+            affected_by_fog: false,
+            refusals: Vec::new(),
+            folded: Vec::new(),
+        }
+    }
+
+    fn kind_of(ir: &ModelIr, kinds: &[DebugBoneKind], name: &str) -> DebugBoneKind {
+        let idx = ir
+            .nodes
+            .iter()
+            .position(|n| n.name == name)
+            .unwrap_or_else(|| panic!("missing node {name}"));
+        kinds[idx]
+    }
+
+    pub fn bones_body_filters_origin_vfx_and_skin_carriers() {
+        let nodes = vec![
+            node("p_carthba", None, true),         // 0
+            node("cutscenedummy", Some(0), true),  // 1
+            node("rootdummy", Some(1), true),      // 2
+            node("torso_g", Some(2), true),        // 3
+            node("torsoupr_g", Some(3), true),     // 4
+            node("rcollar_dum", Some(4), true),    // 5
+            node("rcollar_g", Some(5), true),      // 6
+            node("rhand_g", Some(6), true),        // 7
+            node("rhand", Some(7), true),          // 8
+            node("headhook", Some(4), true),       // 9
+            node("impact", Some(4), true),         // 10
+            node("pelvis_g", Some(2), true),       // 11
+            node("lthigh_g", Some(11), true),      // 12
+            node("mpfb_body_skin", Some(2), true), // 13
+            node("RArm", Some(0), true),           // 14
+            node("lightsaberhook", Some(0), true), // 15
+            node("deflecthook", Some(0), true),    // 16
+            node("freelookhook", Some(0), true),   // 17
+            node("camerahook", Some(0), true),     // 18
+            node("headconjure", Some(0), true),    // 19
+            node("handconjure", Some(0), true),    // 20
+            node("impact_bolt", Some(0), true),    // 21
+        ];
+        let meshes = vec![
+            mesh(13, Some(vec![3, 4, 6, 7, 11, 12])),
+            mesh(14, Some(vec![6, 7])),
+        ];
+        let ir = model(nodes, meshes, Vec::new());
+        let kinds = classify_debug_bones(&ir);
+
+        for skipped in [
+            "p_carthba",
+            "cutscenedummy",
+            "impact",
+            "mpfb_body_skin",
+            "RArm",
+            "lightsaberhook",
+            "deflecthook",
+            "freelookhook",
+            "camerahook",
+            "headconjure",
+            "handconjure",
+            "impact_bolt",
+        ] {
+            assert_eq!(
+                kind_of(&ir, &kinds, skipped),
+                DebugBoneKind::Skip,
+                "{skipped} should be skipped"
+            );
+        }
+
+        assert_eq!(
+            kind_of(&ir, &kinds, "rootdummy"),
+            DebugBoneKind::Bone {
+                draw_parent_line: false
+            }
+        );
+        for bone in [
+            "torso_g",
+            "torsoupr_g",
+            "rcollar_dum",
+            "rcollar_g",
+            "rhand_g",
+            "pelvis_g",
+            "lthigh_g",
+        ] {
+            assert_eq!(
+                kind_of(&ir, &kinds, bone),
+                DebugBoneKind::Bone {
+                    draw_parent_line: true
+                },
+                "{bone} should be drawn with parent line"
+            );
+        }
+        assert_eq!(
+            kind_of(&ir, &kinds, "headhook"),
+            DebugBoneKind::Hook {
+                draw_parent_line: true
+            }
+        );
+        assert_eq!(
+            kind_of(&ir, &kinds, "rhand"),
+            DebugBoneKind::Hook {
+                draw_parent_line: true
+            }
+        );
+    }
+
+    pub fn bones_head_skips_high_offset_skin_meshes_and_static_stubs() {
+        let nodes = vec![
+            node("p_carthh", None, false),         // 0
+            node("cutscenedummy", Some(0), false), // 1
+            node("rootdummy", Some(1), false),     // 2
+            node("torso_g", Some(2), false),       // 3
+            node("torsoupr_g", Some(3), false),    // 4
+            node("necklwr_g", Some(4), false),     // 5
+            node("neck_g", Some(5), true),         // 6
+            node("hturn_g", Some(6), true),        // 7
+            node("head_g", Some(7), true),         // 8
+            node("talkdummy", Some(8), true),      // 9
+            node("f_jaw_g", Some(9), true),        // 10
+            node("eyela", Some(8), true),          // 11
+            node("mpfb_hair", Some(8), true),      // 12
+            node("gogglehook", Some(8), true),     // 13
+            node("maskhook", Some(8), true),       // 14
+            node("head", Some(0), false),          // 15
+            node("tongue", Some(0), false),        // 16
+        ];
+        // Include `head` (15) in its own skin.joints to verify unweighted-vertex fallback filtering.
+        let meshes = vec![
+            mesh(15, Some(vec![5, 6, 8, 10, 15])),
+            mesh(16, Some(vec![8, 10])),
+            mesh(11, None),
+            mesh(12, None),
+        ];
+        let ir = model(nodes, meshes, Vec::new());
+        let kinds = classify_debug_bones(&ir);
+
+        for skipped in [
+            "p_carthh",
+            "cutscenedummy",
+            "rootdummy",
+            "torso_g",
+            "torsoupr_g",
+            "head",
+            "tongue",
+            "eyela",
+            "mpfb_hair",
+        ] {
+            assert_eq!(
+                kind_of(&ir, &kinds, skipped),
+                DebugBoneKind::Skip,
+                "{skipped} should be skipped"
+            );
+        }
+
+        assert_eq!(
+            kind_of(&ir, &kinds, "necklwr_g"),
+            DebugBoneKind::Bone {
+                draw_parent_line: false
+            }
+        );
+        for bone in ["neck_g", "hturn_g", "head_g", "talkdummy", "f_jaw_g"] {
+            assert_eq!(
+                kind_of(&ir, &kinds, bone),
+                DebugBoneKind::Bone {
+                    draw_parent_line: true
+                },
+                "{bone} should be drawn with parent line"
+            );
+        }
+        assert_eq!(
+            kind_of(&ir, &kinds, "gogglehook"),
+            DebugBoneKind::Hook {
+                draw_parent_line: true
+            }
+        );
+        assert_eq!(
+            kind_of(&ir, &kinds, "maskhook"),
+            DebugBoneKind::Hook {
+                draw_parent_line: true
+            }
+        );
+    }
+
+    pub fn bones_rigid_droid_uses_animated_and_mesh_hierarchy_without_origin_rays() {
+        let nodes = vec![
+            node("p_t3m4", None, true),            // 0
+            node("cutscenedummy", Some(0), true),  // 1
+            node("rootdummy", Some(1), true),      // 2
+            node("chassis", Some(2), true),        // 3
+            node("head", Some(3), true),           // 4
+            node("camerahook", Some(0), true),     // 5
+            node("impact_bolt", Some(0), true),    // 6
+            node("lightsaberhook", Some(0), true), // 7
+            node("droid_light", Some(0), true),    // 8
+        ];
+        let meshes = vec![mesh(3, None), mesh(4, None)];
+        let lights = vec![LightIr {
+            node: 8,
+            color: [1.0; 3],
+            radius: 2.0,
+            multiplier: 1.0,
+            ambient_only: false,
+            dynamic_type: 1,
+            shadow: false,
+        }];
+        let ir = model(nodes, meshes, lights);
+        let kinds = classify_debug_bones(&ir);
+
+        for skipped in [
+            "p_t3m4",
+            "cutscenedummy",
+            "camerahook",
+            "impact_bolt",
+            "lightsaberhook",
+            "droid_light",
+        ] {
+            assert_eq!(
+                kind_of(&ir, &kinds, skipped),
+                DebugBoneKind::Skip,
+                "{skipped} should be skipped"
+            );
+        }
+
+        assert_eq!(
+            kind_of(&ir, &kinds, "rootdummy"),
+            DebugBoneKind::Bone {
+                draw_parent_line: false
+            }
+        );
+        assert_eq!(
+            kind_of(&ir, &kinds, "chassis"),
+            DebugBoneKind::Bone {
+                draw_parent_line: true
+            }
+        );
+        assert_eq!(
+            kind_of(&ir, &kinds, "head"),
+            DebugBoneKind::Bone {
+                draw_parent_line: true
+            }
+        );
+    }
+
+    pub fn bones_disconnected_subtrees_skip_root_container() {
+        let nodes = vec![
+            node("root_container", None, true), // 0
+            node("limb_a", Some(0), true),      // 1
+            node("limb_b", Some(0), true),      // 2
+            node("skin_mesh", Some(0), true),   // 3
+        ];
+        let meshes = vec![mesh(3, Some(vec![1, 2]))];
+        let ir = model(nodes, meshes, Vec::new());
+        let kinds = classify_debug_bones(&ir);
+
+        assert_eq!(kind_of(&ir, &kinds, "root_container"), DebugBoneKind::Skip);
+        assert_eq!(
+            kind_of(&ir, &kinds, "limb_a"),
+            DebugBoneKind::Bone {
+                draw_parent_line: false
+            }
+        );
+        assert_eq!(
+            kind_of(&ir, &kinds, "limb_b"),
+            DebugBoneKind::Bone {
+                draw_parent_line: false
+            }
+        );
+        assert_eq!(kind_of(&ir, &kinds, "skin_mesh"), DebugBoneKind::Skip);
+    }
 }

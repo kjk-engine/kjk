@@ -12,7 +12,7 @@
 //!   positive-area solid caps on limbs/waist + zero solid lid on open-cloth robe skirt
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use asset_odyssey::model::ModelIr;
 use character_gen::body::evaluate_fitted_body;
@@ -63,7 +63,7 @@ fn dummy_node(name: &str, number: u16, pos_kotor: [f32; 3], children: Vec<Node>)
 }
 
 /// Builds a synthetic KOTOR head reference `.mdl`/`.mdx` with the exact 16-bone facial skeleton.
-fn write_synthetic_head_ref(dir: &PathBuf) -> PathBuf {
+fn write_synthetic_head_ref(dir: &Path) -> PathBuf {
     let mut num = 1u16;
     let mut next_num = || {
         let n = num;
@@ -123,7 +123,7 @@ fn write_synthetic_head_ref(dir: &PathBuf) -> PathBuf {
 }
 
 /// Builds a synthetic KOTOR humanoid body reference `.mdl`/`.mdx` with canonical KOTOR body bones.
-fn write_synthetic_body_ref(dir: &PathBuf) -> PathBuf {
+fn write_synthetic_body_ref(dir: &Path) -> PathBuf {
     let mut num = 1u16;
     let mut mk = |name: &str, pos: [f32; 3], kids: Vec<Node>| {
         let n = num;
@@ -296,7 +296,7 @@ dangly = { displacement = 0.03, tightness = 1.0, period = 2.0 }
 
     let (mdl_b, mdx_b) = odyssey_mdl::read_mdl_mdx(&packed.mdl_path).expect("read packed");
     let model = Model::parse(&mdl_b, &mdx_b).expect("parse packed");
-    fn find_dangly<'a>(n: &'a Node) -> Option<&'a [f32]> {
+    fn find_dangly(n: &Node) -> Option<&[f32]> {
         if let Some(d) = n.mesh.as_ref().and_then(|m| m.dangly.as_ref()) {
             return Some(&d.constraints);
         }

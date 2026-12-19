@@ -384,6 +384,7 @@ impl Link {
                     | ["eyelids", ..]
                     | ["physics", ..]
                     | ["debug", ..]
+                    | ["mpfb", ..]
                         if state.character_mode =>
                     {
                         state

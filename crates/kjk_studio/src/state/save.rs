@@ -623,6 +623,29 @@ pub(crate) fn commands_from_console(
             state.pending_ui.push(words[1..].to_vec());
             continue;
         }
+        const CHAR_VERBS: &[&str] = &[
+            "mpfb",
+            "char",
+            "character",
+            "stage",
+            "lighting",
+            "light_yaw",
+            "lod",
+            "clip",
+            "talk",
+            "speech",
+            "eyelids",
+            "physics",
+            "debug",
+        ];
+        if state.character_mode
+            && words
+                .first()
+                .is_some_and(|word| CHAR_VERBS.iter().any(|v| v.eq_ignore_ascii_case(word)))
+        {
+            state.pending_char_commands.push(words);
+            continue;
+        }
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         run(state, &words, &cameras);
     }

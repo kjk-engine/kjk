@@ -4399,11 +4399,35 @@ pub fn module_scene_with(
 
 /// A body model wearing `texture` (`appearance.2da`'s, when the install
 /// has it): as reone retextures, every body mesh, textured or not (the
-/// TSL soldier bodies' torso and arms name none of their own).
+/// TSL soldier bodies' torso and arms name none of their own) — except when
+/// the body pairs its primary appearance-slot mesh (`body.name*` or `texture`)
+/// with a distinct secondary material (such as `mpfbm_undw` / `mpfbf_undw`),
+/// in which case secondary materials stay intact.
 pub fn retexture(body: &mut ModelIr, texture: Option<&str>) {
     if let Some(texture) = texture {
+        let target = texture.to_ascii_lowercase();
+        let stem = body.name.to_ascii_lowercase();
+        let is_slot_tex = |t: &str| {
+            let low = t.to_ascii_lowercase();
+            low == target || (!stem.is_empty() && low.starts_with(&stem))
+        };
+        let has_slot_mesh = body
+            .meshes
+            .iter()
+            .any(|m| m.texture.as_deref().is_some_and(is_slot_tex));
+        let has_distinct_secondary = body
+            .meshes
+            .iter()
+            .any(|m| m.texture.as_deref().is_some_and(|t| !is_slot_tex(t)));
+        let preserve_secondary = has_slot_mesh && has_distinct_secondary;
         for mesh in &mut body.meshes {
-            mesh.texture = Some(texture.to_string());
+            let replace = match mesh.texture.as_deref() {
+                None => true,
+                Some(t) => !preserve_secondary || is_slot_tex(t),
+            };
+            if replace {
+                mesh.texture = Some(texture.to_string());
+            }
         }
     }
 }

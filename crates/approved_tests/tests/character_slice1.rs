@@ -286,22 +286,24 @@ fn lod_resolution_11_vs_12_char_corrupt_fallback_and_model_file_on_lod2() {
 #[test]
 fn area_maps_zeroes_paint_on_skin_and_clamps_skin_params() {
     let mut irs = BTreeMap::new();
-    let mut rm_facts = TextureFacts::default();
     // Test `skin_sss = 0, skin_sheen = 0.5` AND out-of-range skin params.
-    rm_facts.tuning = vec![
-        ("skin_sss".into(), 0.0),
-        ("skin_sheen".into(), 0.5),
-        ("skin_micro_scale".into(), 500.0),
-        ("skin_micro_strength".into(), 9.0),
-        ("skin_oil_roughness".into(), 0.01),
-        ("skin_oil_strength".into(), -2.0),
-    ];
+    let rm_facts = TextureFacts {
+        tuning: vec![
+            ("skin_sss".into(), 0.0),
+            ("skin_sheen".into(), 0.5),
+            ("skin_micro_scale".into(), 500.0),
+            ("skin_micro_strength".into(), 9.0),
+            ("skin_oil_roughness".into(), 0.01),
+            ("skin_oil_strength".into(), -2.0),
+        ],
+        ..Default::default()
+    };
     // 4x4 RGBA8 `_rm` texture with alpha = 0 (full skin mask -> rm_has_coat == true).
     let rm_ir = TextureIr {
         width: 4,
         height: 4,
         encoding: Encoding::Rgba8,
-        mips: vec![vec![128, 0, 255, 0].repeat(16)],
+        mips: vec![[128, 0, 255, 0].repeat(16)],
         cube: false,
         frames: 1,
         facts: rm_facts,
@@ -322,7 +324,7 @@ fn area_maps_zeroes_paint_on_skin_and_clamps_skin_params() {
     );
     assert_eq!(maps.params.glow.z, 0.0);
     assert_eq!(maps.params.glow.w, 0.5);
-    assert_eq!(maps.params.skin.x, 80.0);
+    assert_eq!(maps.params.skin.x, 160.0);
     assert_eq!(maps.params.skin.y, 1.5);
     assert_eq!(maps.params.skin.z, 0.12);
     assert_eq!(maps.params.skin.w, 0.0);
@@ -376,4 +378,237 @@ fn skin_micro_image_builds_valid_10_mip_leadr_pyramid() {
         max_var > 5,
         "LEADR variance in mip 2 should be non-zero (got {max_var})"
     );
+}
+
+#[test]
+fn skin_micro_scale_clamps_up_to_160() {
+    let look = MaterialLook::default();
+    assert_eq!(look.skin_micro_scale, 22.0);
+
+    let mid = look.tuned(&[("skin_micro_scale".into(), 120.0)]);
+    assert_eq!(mid.skin_micro_scale, 120.0);
+
+    let high = look.tuned(&[("skin_micro_scale".into(), 500.0)]);
+    assert_eq!(high.skin_micro_scale, 160.0);
+
+    let low = look.tuned(&[("skin_micro_scale".into(), 0.1)]);
+    assert_eq!(low.skin_micro_scale, 1.0);
+}
+
+#[test]
+fn skin_micro_organic_pores_bounds_and_leadr_pyramid() {
+    use kjk_game::skin_micro::probes::{CACHE_KEY, MIP_COUNT, SIZE};
+
+    assert_eq!(CACHE_KEY, "skin-micro-512-v3");
+
+    let img = skin_micro::build_skin_micro_image();
+    assert_eq!(img.texture_descriptor.size.width, 512);
+    assert_eq!(img.texture_descriptor.size.height, 512);
+    assert_eq!(img.texture_descriptor.mip_level_count, MIP_COUNT);
+
+    let data = img.data.as_deref().expect("pixel data");
+    let expected: usize = (0..MIP_COUNT).map(|m| (SIZE >> m) * (SIZE >> m) * 4).sum();
+    assert_eq!(data.len(), expected);
+
+    let mip0 = &data[..SIZE * SIZE * 4];
+    let (mut min_r, mut max_r) = (u8::MAX, u8::MIN);
+    let (mut min_g, mut max_g) = (u8::MAX, u8::MIN);
+    let (mut min_b, mut max_b) = (u8::MAX, u8::MIN);
+    let mut max_a0 = 0u8;
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut unoccluded = 0usize;
+
+    for px in mip0.as_chunks::<4>().0 {
+        min_r = min_r.min(px[0]);
+        max_r = max_r.max(px[0]);
+        min_g = min_g.min(px[1]);
+        max_g = max_g.max(px[1]);
+        min_b = min_b.min(px[2]);
+        max_b = max_b.max(px[2]);
+        max_a0 = max_a0.max(px[3]);
+        sum_r += u64::from(px[0]);
+        sum_g += u64::from(px[1]);
+        sum_b += u64::from(px[2]);
+        if px[2] == 255 {
+            unoccluded += 1;
+        }
+    }
+
+    assert_eq!(max_a0, 0, "mip 0 LEADR variance must be 0");
+
+    let count = (SIZE * SIZE) as f64;
+    let mean_r = sum_r as f64 / count;
+    let mean_g = sum_g as f64 / count;
+    assert!(
+        (mean_r - 127.5).abs() < 1.0 && (mean_g - 127.5).abs() < 1.0,
+        "slopes should be zero-mean: mean_r={mean_r:.2}, mean_g={mean_g:.2}"
+    );
+    assert!(
+        min_r < 90 && max_r > 165 && min_g < 90 && max_g > 165,
+        "slope spread too flat: r={min_r}..{max_r}, g={min_g}..{max_g}"
+    );
+
+    let mean_b = sum_b as f64 / count;
+    assert!(
+        (229..235).contains(&min_b) && max_b == 255,
+        "cavity bounds out of range: min_b={min_b}, max_b={max_b}"
+    );
+    assert!(
+        mean_b > 250.0,
+        "skin cavity should only darken tiny pore centers (mean_b={mean_b:.2})"
+    );
+    assert!(
+        unoccluded > (SIZE * SIZE) / 2,
+        "majority of texels between pores should have cavity=1.0 (got {unoccluded})"
+    );
+
+    let mip2_off = (SIZE * SIZE + (SIZE / 2) * (SIZE / 2)) * 4;
+    let mip2 = &data[mip2_off..mip2_off + (SIZE / 4) * (SIZE / 4) * 4];
+    let max_var = mip2
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|px| px[3])
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_var > 5,
+        "LEADR variance in mip 2 should be non-zero (got {max_var})"
+    );
+}
+
+#[test]
+fn skin_micro_periodic_helpers_wrap_seamlessly() {
+    use kjk_game::skin_micro::probes::{periodic_grad_noise, periodic_pores};
+
+    for i in 0..32 {
+        let t = i as f32 / 32.0;
+        let n0 = periodic_grad_noise(t, 0.27, 18, 32, 853);
+        let nu = periodic_grad_noise(t + 1.0, 0.27, 18, 32, 853);
+        let nv = periodic_grad_noise(t, 1.27, 18, 32, 853);
+        assert!((n0 - nu).abs() < 1e-5, "u wrap mismatch: {n0} vs {nu}");
+        assert!((n0 - nv).abs() < 1e-5, "v wrap mismatch: {n0} vs {nv}");
+
+        let r0 = periodic_grad_noise(t + 0.27, t - 0.27, 18, 32, 853);
+        let ru = periodic_grad_noise((t + 1.0) + 0.27, (t + 1.0) - 0.27, 18, 32, 853);
+        let rv = periodic_grad_noise(t + 1.27, t - 1.27, 18, 32, 853);
+        assert!((r0 - ru).abs() < 1e-5, "rot u wrap mismatch: {r0} vs {ru}");
+        assert!((r0 - rv).abs() < 1e-5, "rot v wrap mismatch: {r0} vs {rv}");
+
+        let p0 = periodic_pores(t, 0.41, 42, 0.52, 0.13, 0.09, 307);
+        let pu = periodic_pores(t + 1.0, 0.41, 42, 0.52, 0.13, 0.09, 307);
+        let pv = periodic_pores(t, 1.41, 42, 0.52, 0.13, 0.09, 307);
+        assert!((p0 - pu).abs() < 1e-5, "pore u wrap mismatch: {p0} vs {pu}");
+        assert!((p0 - pv).abs() < 1e-5, "pore v wrap mismatch: {p0} vs {pv}");
+    }
+}
+
+fn tri_mesh(texture: Option<&str>) -> asset_odyssey::model::MeshIr {
+    asset_odyssey::model::MeshIr {
+        node: 0,
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uv1: Vec::new(),
+        uv2: Vec::new(),
+        indices: vec![0, 1, 2],
+        texture: texture.map(str::to_string),
+        lightmap: None,
+        transparency_hint: 0,
+        skinned: false,
+        shadow: false,
+        self_illum: [0.0; 3],
+        alpha: 1.0,
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        uv_scroll: None,
+        skin: None,
+        dangly: None,
+        referenced: false,
+    }
+}
+
+fn model_of(
+    name: &str,
+    meshes: Vec<asset_odyssey::model::MeshIr>,
+) -> asset_odyssey::model::ModelIr {
+    asset_odyssey::model::ModelIr {
+        name: name.to_string(),
+        supermodel: None,
+        nodes: Vec::new(),
+        meshes,
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: Vec::new(),
+        animation_scale: 1.0,
+        affected_by_fog: false,
+        refusals: Vec::new(),
+        folded: Vec::new(),
+    }
+}
+
+#[test]
+fn retexture_replaces_single_material_retail_body() {
+    let mut body = model_of("p_bastilaba", vec![tri_mesh(Some("p_bastilaba01"))]);
+    viewer::retexture(&mut body, Some("p_bastilaba02"));
+    assert_eq!(body.meshes[0].texture.as_deref(), Some("p_bastilaba02"));
+}
+
+#[test]
+fn retexture_replaces_untextured_and_primary_tsl_soldier_meshes() {
+    let mut body = model_of(
+        "n_sithsol",
+        vec![tri_mesh(None), tri_mesh(Some("n_sithsol01"))],
+    );
+    viewer::retexture(&mut body, Some("n_sithsol02"));
+    assert_eq!(body.meshes[0].texture.as_deref(), Some("n_sithsol02"));
+    assert_eq!(body.meshes[1].texture.as_deref(), Some("n_sithsol02"));
+}
+
+#[test]
+fn retexture_preserves_distinct_secondary_material_on_multimat_body() {
+    let mut body = model_of(
+        "p_carthba",
+        vec![tri_mesh(Some("p_carthba01")), tri_mesh(Some("mpfbm_undw"))],
+    );
+    viewer::retexture(&mut body, Some("p_carthba01"));
+    assert_eq!(body.meshes[0].texture.as_deref(), Some("p_carthba01"));
+    assert_eq!(body.meshes[1].texture.as_deref(), Some("mpfbm_undw"));
+
+    viewer::retexture(&mut body, Some("p_carthba02"));
+    assert_eq!(body.meshes[0].texture.as_deref(), Some("p_carthba02"));
+    assert_eq!(body.meshes[1].texture.as_deref(), Some("mpfbm_undw"));
+}
+
+#[test]
+fn transparency_hint_above_one_blocks_worn_envmap_and_preserves_blend() {
+    use asset_odyssey::texture::Blending;
+    use game_render::spawn::allows_worn_envmap_probe;
+    use kjk_game::surface::{Surface, surface_for_lighting};
+
+    let lash_facts = TextureFacts {
+        alpha: true,
+        blending: Blending::Default,
+        ..Default::default()
+    };
+    assert!(allows_worn_envmap_probe(&lash_facts, 0));
+    assert!(allows_worn_envmap_probe(&lash_facts, 1));
+    assert!(!allows_worn_envmap_probe(&lash_facts, 2));
+
+    let surface = surface_for_lighting((2, false), 1.0, (Some(&lash_facts), &[&lash_facts]), true);
+    assert_eq!(surface, Surface::Blend);
+
+    let punch = TextureFacts {
+        alpha: true,
+        blending: Blending::PunchThrough,
+        ..Default::default()
+    };
+    assert!(!allows_worn_envmap_probe(&punch, 0));
+    let empty = TextureFacts {
+        alpha: true,
+        all_transparent: true,
+        ..Default::default()
+    };
+    assert!(!allows_worn_envmap_probe(&empty, 0));
 }

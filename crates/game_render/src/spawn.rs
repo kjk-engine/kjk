@@ -1682,11 +1682,15 @@ impl<'t> Spawner<'t> {
         // `creature::EnvMap`) is drawn as one its diffuse's TXI names, where
         // that names none: KOTOR's executable draws a mesh env-mapped when
         // its texture or its object has one, the texture's alpha then the
-        // env map's mask. An all-transparent texture (`all_transparent`)
-        // keeps no fallback env map so invisible creature models stay hidden
-        // even in areas with a `DefaultEnvMap`.
+        // env map's mask. An all-transparent texture (`all_transparent`), a
+        // texture whose TXI explicitly declares `blending punchthrough` (hair
+        // cards, fur, alpha-cut fringe), or a mesh requesting smooth alpha
+        // blending via `transparency_hint > 1` (feathered eyelashes,
+        // eye-socket AO) keeps no fallback env map so creature alpha surfaces
+        // are not hijacked into `OpaqueEnvMasked` in areas with a
+        // `DefaultEnvMap`.
         let own = (facts_of(part.texture.as_deref()))
-            .filter(|facts| facts.envmap.is_none() && !facts.all_transparent)
+            .filter(|facts| allows_worn_envmap(facts, part.transparency_hint))
             .zip(
                 kjk_game::viewer::WornEnvMap::name(placed.envmap.as_ref())
                     .filter(|name| self.irs.contains_key(*name)),
@@ -6482,4 +6486,18 @@ fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> 
         return vec![indices.to_vec()];
     }
     pieces.into_values().collect()
+}
+
+/// Whether a creature mesh may inherit its object's fallback `WornEnvMap`
+/// (`cm_baremetal` / area `DefaultEnvMap`).
+fn allows_worn_envmap(facts: &TextureFacts, transparency_hint: u32) -> bool {
+    facts.envmap.is_none()
+        && !facts.all_transparent
+        && facts.blending != asset_odyssey::texture::Blending::PunchThrough
+        && transparency_hint <= 1
+}
+
+#[cfg(feature = "probes")]
+pub fn allows_worn_envmap_probe(facts: &TextureFacts, transparency_hint: u32) -> bool {
+    allows_worn_envmap(facts, transparency_hint)
 }

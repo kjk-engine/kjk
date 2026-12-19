@@ -21,31 +21,77 @@ BAKE_DIR = WORK_ROOT / "baked_hq"
 SCAN_4K = WORK_ROOT / "scan_lps_4k"
 
 
+def _blur_f32(arr: np.ndarray, small_size: tuple[int, int], radius: float) -> np.ndarray:
+    """Separable smooth blur via PIL GaussianBlur on float32 [0..1] 2D or 3D arrays."""
+    h, w = arr.shape[:2]
+    if arr.ndim == 2:
+        im = Image.fromarray((np.clip(arr, 0.0, 1.0) * 255.0).astype(np.uint8), mode="L")
+        im = im.resize(small_size, Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(radius))
+        return np.array(im.resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+    out = np.empty_like(arr, dtype=np.float32)
+    for c in range(arr.shape[2]):
+        out[:, :, c] = _blur_f32(arr[:, :, c], small_size, radius)
+    return out
+
+
+def _normalized_lowpass(img: np.ndarray, mask: np.ndarray, small_size: tuple[int, int], radius: float) -> np.ndarray:
+    """Mask-normalized Gaussian low-pass so unbaked background pixels (0.0) NEVER
+    bleed a bright halo into high-pass detail near UV island borders."""
+    den = np.maximum(_blur_f32(mask, small_size, radius), 1e-4)
+    if img.ndim == 2:
+        num = _blur_f32(img * mask, small_size, radius)
+        return np.clip(num / den, 0.0, 1.0)
+    num = _blur_f32(img * mask[:, :, None], small_size, radius)
+    return np.clip(num / den[:, :, None], 0.0, 1.0)
+
+
+def _build_head_only_mask(alb_4k: np.ndarray) -> tuple[np.ndarray, Image.Image]:
+    """Builds an idempotent raw coverage mask from the canonical 4K LPS albedo bake, then
+    restricts the blend mask cleanly to the MPFB2 head/face/neck UV island."""
+    raw_4k = (alb_4k.max(axis=-1) > 0.03).astype(np.float32)
+
+    sz2k = 2048
+    raw_2k_im = Image.fromarray((raw_4k * 255.0).astype(np.uint8), mode="L").resize(
+        (sz2k, sz2k), Image.Resampling.BILINEAR
+    )
+    raw_2k = (np.array(raw_2k_im, dtype=np.float32) > 127.0).astype(np.float32)
+
+    yy, xx = np.mgrid[0:sz2k, 0:sz2k]
+    uu = xx / float(sz2k)
+    vv = yy / float(sz2k)
+    head_roi = ((uu >= 0.635) & (vv >= 0.175) & (vv <= 0.855)).astype(np.float32)
+    head_2k = raw_2k * head_roi
+
+    eroded_im = Image.fromarray((head_2k * 255.0).astype(np.uint8), mode="L")
+    for _ in range(4):
+        eroded_im = eroded_im.filter(ImageFilter.MinFilter(9))
+    mask_soft_2k = eroded_im.filter(ImageFilter.GaussianBlur(24.0))
+    return raw_4k, mask_soft_2k
+
+
 def process_skin_maps():
-    # 1. 16-bit high-pass facial pore detail from mpfb_lps_bump_4k.png
+    # --- Canonical full-body UV outputs ---
+    alb_im = Image.open(BAKE_DIR / "mpfb_lps_albedo_4k.png").convert("RGB")
+    alb = np.array(alb_im, dtype=np.float32) / 255.0
+    raw_mask_4k, mask_soft_2k = _build_head_only_mask(alb)
+    mask_soft_2k.save(BAKE_DIR / "mpfb_lps_mask_2k.png")
+    m4k = np.array(mask_soft_2k.resize(alb_im.size, Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+
+    # 1. 16-bit high-pass facial pore detail from mpfb_lps_bump_4k.png (mask-normalized)
     im_b = Image.open(BAKE_DIR / "mpfb_lps_bump_4k.png")
     arr16 = np.array(im_b, dtype=np.float32)
     if arr16.ndim == 3:
         arr16 = arr16[:, :, 0]
     norm = arr16 / (65535.0 if arr16.max() > 256.0 else 255.0)
-    lo_im = Image.fromarray((np.clip(norm, 0.0, 1.0) * 255.0).astype(np.uint8), mode="L")
-    lo_im = lo_im.resize((512, 512), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(3.5))
-    lo = np.array(lo_im.resize(norm.shape[::-1], Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+    lo = _normalized_lowpass(norm, raw_mask_4k, (512, 512), 3.5)
     hp = np.clip(0.5 + (norm - lo) * 2.2, 0.0, 1.0)
+    hp = hp * m4k + 0.5 * (1.0 - m4k)
     Image.fromarray((hp * 65535.0).astype(np.uint16)).save(BAKE_DIR / "mpfb_lps_pore_detail_4k.png")
     print("[skin] wrote mpfb_lps_pore_detail_4k.png", flush=True)
 
-    # 2. Photographic dermis high-pass mottling from mpfb_lps_albedo_4k.png
-    alb_im = Image.open(BAKE_DIR / "mpfb_lps_albedo_4k.png").convert("RGB")
-    alb = np.array(alb_im, dtype=np.float32) / 255.0
-    lo_a = alb_im.resize((512, 512), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(6.0))
-    lo_a = np.array(lo_a.resize(alb_im.size, Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+    # 2. Photographic dermis high-pass mottling from mpfb_lps_albedo_4k.png (mask-normalized)
+    lo_a = _normalized_lowpass(alb, raw_mask_4k, (512, 512), 6.0)
     hp_a = np.clip(0.5 + (alb - lo_a) * 1.45, 0.0, 1.0)
-
-    mask_im = Image.open(BAKE_DIR / "mpfb_lps_mask_2k.png").convert("L")
-    mask_soft = mask_im.filter(ImageFilter.GaussianBlur(14.0))
-    mask_soft.save(BAKE_DIR / "mpfb_lps_mask_2k.png")
-    m4k = np.array(mask_soft.resize(alb_im.size, Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
     hp_a = hp_a * m4k[:, :, None] + 0.5 * (1.0 - m4k[:, :, None])
     Image.fromarray((hp_a * 255.0).astype(np.uint8), mode="RGB").save(BAKE_DIR / "mpfb_lps_highpass_4k.png")
     print("[skin] wrote mpfb_lps_highpass_4k.png", flush=True)

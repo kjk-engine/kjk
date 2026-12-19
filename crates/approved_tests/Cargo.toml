@@ -103,6 +103,7 @@ game_effects = { workspace = true, optional = true }
 game_grass = { path = "../game_grass", optional = true }
 game_action_hud = { workspace = true, optional = true }
 game_rtwp_hud = { workspace = true, optional = true }
+kjk_studio = { path = "../kjk_studio", optional = true }
 # The save editor's API: only with `--features editor` (save_edits), run by
 # editor.yml when the editor changes, never by the engine's own suite.
 edit = { workspace = true, features = ["probes"], optional = true }
@@ -115,9 +116,11 @@ rig = [
     "dep:game_grass",
     "dep:game_action_hud",
     "dep:game_rtwp_hud",
+    "dep:kjk_studio",
     "dep:console",
     "kjk/probes",
     "game/probes",
+    "kjk_studio/probes",
     "game_render/probes",
     "game_grass/probes",
     "game_effects/probes",
@@ -167,6 +170,11 @@ required-features = ["rig"]
 # Phase 3 crowd cloth cap (`loose_parts`) and VFS mod-compatibility gate (`--features rig`).
 [[test]]
 name = "character_phase3_rig"
+required-features = ["rig"]
+
+# Phase 3A Studio debug-bone classification & MPFB2 real-time morph bank probes (`--features rig`).
+[[test]]
+name = "character_phase3a_studio"
 required-features = ["rig"]
 
 # The save editor's window for importing saves of the original games: only

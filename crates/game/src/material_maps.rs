@@ -48,7 +48,7 @@ pub struct MapParams {
     /// a prepared map is bound from `HAS_PACKED_HEIGHT`.
     pub height_bounds: Vec4,
     /// Real-time skin micro-relief & sebum oil dual-lobe specular parameters:
-    /// x: `skin_micro_scale` (`1..=80`), y: `skin_micro_strength` (`0..=1.5`),
+    /// x: `skin_micro_scale` (`1..=160`), y: `skin_micro_strength` (`0..=1.5`),
     /// z: `skin_oil_roughness` (`0.12..=0.65`), w: `skin_oil_strength` (`0..=1.5`).
     pub skin: Vec4,
 }
@@ -106,7 +106,7 @@ pub struct MaterialLook {
     pub skin_sss: f32,
     /// Grazing velvet peach-fuzz rim sheen on skin, from 0 (off) to 1.
     pub skin_sheen: f32,
-    /// UV tiling repeat for the procedural sulci-cutis/pore micro-relief texture (`1..=80`).
+    /// UV tiling repeat for the procedural organic pore/micro-relief texture (`1..=160`).
     pub skin_micro_scale: f32,
     /// Strength of micro-pore normal perturbation and LEADR roughness widening (`0..=1.5`).
     pub skin_micro_strength: f32,
@@ -241,7 +241,7 @@ impl MaterialLook {
             clear_coat_highlight: get("clear_coat_highlight", base.clear_coat_highlight).max(0.0),
             skin_sss: unit("skin_sss", base.skin_sss),
             skin_sheen: unit("skin_sheen", base.skin_sheen),
-            skin_micro_scale: get("skin_micro_scale", base.skin_micro_scale).clamp(1.0, 80.0),
+            skin_micro_scale: get("skin_micro_scale", base.skin_micro_scale).clamp(1.0, 160.0),
             skin_micro_strength: get("skin_micro_strength", base.skin_micro_strength)
                 .clamp(0.0, 1.5),
             skin_oil_roughness: get("skin_oil_roughness", base.skin_oil_roughness)

@@ -546,11 +546,18 @@ pub struct AreaProbes {
     /// True when loaded from `probes-hybrid.txt` (indirect-only 3D probes +
     /// live direct fitted lights & suns).
     pub hybrid: bool,
+    /// Optional spatially uniform 6-axis studio diffuse irradiance (`+X, -X, +Y, -Y, +Z, -Z`
+    /// in Bevy space, gamma-encoded 0..1 as `probe_light` reads it) for scenes without room
+    /// walkmeshes (e.g. `kjk-studio` neutral character look-dev stage).
+    pub uniform: Option<[Vec3; 6]>,
+    /// Optional uniform room-light direction + angular radius (`xyz` = dir toward key light in
+    /// Bevy space, `w` = half-angle radians) paired with `uniform` for screen-space contact shadows.
+    pub uniform_room_light: Option<Vec4>,
 }
 
 impl AreaProbes {
     pub fn is_empty(&self) -> bool {
-        self.rooms.iter().all(|room| room.probes.is_empty())
+        self.uniform.is_none() && self.rooms.iter().all(|room| room.probes.is_empty())
     }
 
     /// The light at `at` (game space) in room `room`. When the room has no
@@ -585,6 +592,16 @@ impl AreaProbes {
         room: Option<usize>,
         read: impl Fn(&RoomProbes) -> Option<ProbeSample>,
     ) -> Result<ProbeSample, Fallback> {
+        if let Some(light) = self.uniform {
+            return Ok(ProbeSample {
+                light,
+                direct_scale: 1.0,
+                sun: 0.0,
+                sun2: 0.0,
+                hybrid: false,
+                rescued: false,
+            });
+        }
         if self.is_empty() {
             return Err(Fallback::NoProbes);
         }
@@ -1297,6 +1314,8 @@ pub fn bake(
         sun: None,
         sun2: None,
         hybrid: false,
+        uniform: None,
+        uniform_room_light: None,
     }
 }
 
@@ -1516,6 +1535,8 @@ pub fn bake_cached(
             sun: None,
             sun2: None,
             hybrid: false,
+            uniform: None,
+            uniform_room_light: None,
         };
     }
 
@@ -1966,6 +1987,8 @@ fn light_objects(
                     entry.direct_scale_target = probed.direct_scale;
                     entry.sun_target = probed.sun;
                     entry.sun2_target = probed.sun2;
+                    // Studio uniform diffuse IBL (`loaded.probes.uniform`) already
+                    // excludes the direct key/fill/rim lamps, so keep it untouched.
                     // Under the baked trial the lightmaps hold the fitted
                     // lights, the sun and the sky, and none of the game's
                     // lamps, so no lamp is taken out — except for rooms whose
@@ -1976,20 +1999,25 @@ fn light_objects(
                     // so a model in the floor's shade stayed bright. The owner
                     // said on 21 November 2026: "plasteel cylinder in the shade
                     // is too bright".
-                    entry.target = if loaded.baked && !probed.rescued {
-                        probed.light
+                    entry.target =
+                        if loaded.probes.uniform.is_some() || (loaded.baked && !probed.rescued) {
+                            probed.light
+                        } else {
+                            without_lamps(
+                                probed.light,
+                                &state.lamps,
+                                (origin, sample),
+                                model_placed.is_static,
+                            )
+                        };
+                    entry.room_target = if let Some(rl) = loaded.probes.uniform_room_light {
+                        rl
                     } else {
-                        without_lamps(
-                            probed.light,
-                            &state.lamps,
-                            (origin, sample),
-                            model_placed.is_static,
-                        )
-                    };
-                    entry.room_target = match room_shadow() {
-                        RoomShadow::Probes => room_light(&entry.raw),
-                        RoomShadow::LampsOut => room_light(&entry.target),
-                        RoomShadow::Up => Vec4::ZERO,
+                        match room_shadow() {
+                            RoomShadow::Probes => room_light(&entry.raw),
+                            RoomShadow::LampsOut => room_light(&entry.target),
+                            RoomShadow::Up => Vec4::ZERO,
+                        }
                     };
                     if !entry.valid {
                         entry.now = entry.target;

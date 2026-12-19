@@ -320,6 +320,7 @@ dependencies = [
  "glam 0.33.11",
  "image",
  "kjk",
+ "kjk_studio",
  "level_data",
  "loose",
  "loose_wear",

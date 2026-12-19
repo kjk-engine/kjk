@@ -28,6 +28,7 @@ mod lighting;
 mod links;
 mod listen;
 mod markers;
+mod mpfb;
 mod nav_links;
 mod outliner;
 mod picker;
@@ -46,6 +47,11 @@ mod ui;
 mod viewport;
 mod watch;
 mod workspace;
+
+#[cfg(feature = "probes")]
+pub use character::probes as character_probes;
+#[cfg(feature = "probes")]
+pub use mpfb::probes as mpfb_probes;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -648,8 +654,36 @@ fn run_character(cli: &Cli) -> ExitCode {
             character::camera_preset_pose("front", char_state.at, char_state.yaw_deg)
                 .map(|(pose, _, _, _, _)| pose)
         });
+    const CHAR_VERBS: &[&str] = &[
+        "mpfb",
+        "char",
+        "character",
+        "stage",
+        "lighting",
+        "light_yaw",
+        "lod",
+        "clip",
+        "talk",
+        "speech",
+        "eyelids",
+        "physics",
+        "debug",
+    ];
     let commands = match console::parse_with_edits(cli.cmds.as_deref().unwrap_or("")) {
-        Ok(c) => c,
+        Ok(c) => c
+            .into_iter()
+            .map(|cmd| match cmd {
+                console::Command::Line(ref line)
+                    if line
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|w| CHAR_VERBS.iter().any(|v| v.eq_ignore_ascii_case(w))) =>
+                {
+                    console::Command::Edit(line.split_whitespace().map(str::to_string).collect())
+                }
+                other => other,
+            })
+            .collect(),
         Err(err) => {
             eprintln!("--cmds: {err}");
             return ExitCode::from(2);
@@ -674,6 +708,31 @@ fn run_character(cli: &Cli) -> ExitCode {
             if headless || viewer {
                 app.insert_resource(lighting_mode);
             }
+            // Character Preview Mode look-dev defaults:
+            // - Ultra shadows (HW RT self-shadowing on RTX GPUs, auto-falling back to High shadow tiles on non-RT GPUs)
+            // - TAA (ensures Msaa::Off -> LINEAR_MAIN_BIT + RAY_QUERIES + ScreenSpaceAmbientOcclusion)
+            // - High XeGTAO (respecting KJK_AO env override when set)
+            app.insert_resource(kjk_game::shadows::ShadowSettings::Ultra);
+            app.insert_resource(kjk_game::display::Display {
+                antialias: kjk_game::temporal::Antialias::Taa,
+                ..kjk_game::display::Display::default()
+            });
+            let wanted_ao = kjk_game::visual_settings::EnvOverrides::global()
+                .ao_quality
+                .unwrap_or(kjk_game::ambient_occlusion::AmbientOcclusion::High);
+            app.insert_resource(wanted_ao);
+            let visual = kjk_game::visual_settings::VisualSettings {
+                ao_quality: wanted_ao,
+                ..Default::default()
+            };
+            app.insert_resource(visual);
+            let initial_lookdev = kjk_game::render_options::CharacterLookDev {
+                self_shadow: char_state.self_shadow,
+                studio_ibl: char_state.studio_ibl
+                    && char_state.stage.eq_ignore_ascii_case("neutral"),
+                debug_mode: 0,
+            };
+            app.insert_resource(initial_lookdev);
             app.insert_resource(char_state);
             app.insert_resource(watcher);
             if let Some(pose) = camera {

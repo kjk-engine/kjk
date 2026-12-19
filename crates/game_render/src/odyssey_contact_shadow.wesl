@@ -3,7 +3,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
-import kjk::odyssey_bindings::{shadows};
+import kjk::odyssey_bindings::{CHAR_SELF_SHADOW_BIT, lights, shadows};
 import kjk::odyssey_helpers::{ign_noise, view_distance};
 
 // Fast 6-step temporally jittered screen-space contact shadow raymarch using
@@ -22,8 +22,14 @@ fn screen_contact_shadow(
     }
     let cam_dist = sqrt(cam_dist_sq);
     let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
-    let origin = world_pos + surf_normal * (0.015 + cam_dist * 0.0012);
-    let max_len = clamp(0.32 + cam_dist * 0.012, 0.32, 0.65);
+    let portrait_cs = (lights.enhanced & CHAR_SELF_SHADOW_BIT) != 0u && cam_dist < 3.0;
+    let origin_off = select(0.015 + cam_dist * 0.0012, 0.003 + cam_dist * 0.0015, portrait_cs);
+    let origin = world_pos + surf_normal * origin_off;
+    let max_len = select(
+        clamp(0.32 + cam_dist * 0.012, 0.32, 0.65),
+        clamp(0.08 + cam_dist * 0.06, 0.08, 0.35),
+        portrait_cs,
+    );
 @if(SS_OPT) {
     // The march takes 6 steps up to about 12 metres, 4 up to about 16 and 3
     // beyond. The shadow fades out from 12 metres, so the fewer steps fall
@@ -37,8 +43,8 @@ fn screen_contact_shadow(
 }
     let step_len = max_len / f32(cs_steps);
     let jitter = ign_noise(pixel_xy, 0.0);
-    let min_thick = 0.012 + cam_dist * 0.0015;
-    let max_thick = 0.14 + cam_dist * 0.012;
+    let min_thick = select(0.012 + cam_dist * 0.0015, 0.003 + cam_dist * 0.0015, portrait_cs);
+    let max_thick = select(0.14 + cam_dist * 0.012, 0.06 + cam_dist * 0.025, portrait_cs);
     let vp_origin = view.main_pass_viewport.xy;
     let vp_size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
     let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);

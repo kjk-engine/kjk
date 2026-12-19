@@ -1,5 +1,5 @@
 // Real-time human skin shading: curvature-aware hemoglobin SSS wrap, tileable
-// sulci-cutis/pore micro-relief with LEADR/Toksvig roughness-fourth variance,
+// organic pore/micro-relief with LEADR/Toksvig roughness-fourth variance,
 // energy-conserving F0 = 0.028 dual-lobe specular (primary epidermis + sebum oil),
 // warm probe shadow fill, and directional-light-gated grazing peach-fuzz sheen.
 //
@@ -7,6 +7,7 @@
 
 @if(HAS_PAINT_COAT) import kjk::odyssey_bindings::{LUMA, PBR_SPEC_CAP, PI};
 @if(HAS_PAINT_COAT) import kjk::odyssey_helpers::{safe_normalize};
+@if(HAS_PAINT_COAT) import kjk::odyssey_material_maps::{tangent_rejected};
 @if(HAS_PAINT_COAT) import kjk::tone::{decode_22};
 
 @if(HAS_PAINT_COAT) {
@@ -35,9 +36,9 @@ struct SkinMicroOut {
     cavity: f32,
 }
 
-// Perturbs `macro_n` with tileable sulci-cutis/pore slopes using the same cotangent
+// Perturbs `macro_n` with tileable organic pore/micro-relief slopes using the same cotangent
 // tangent frame as `odyssey_material_maps.wesl`, widens roughness in roughness-fourth
-// space by the LEADR mip variance stored in `micro_texel.a`, and applies subtle pore AO.
+// space by the LEADR mip variance stored in `micro_texel.a`, and applies gentle pore AO.
 fn skin_apply_micro(
     geom_n: vec3<f32>,
     macro_n: vec3<f32>,
@@ -52,20 +53,38 @@ fn skin_apply_micro(
 ) -> SkinMicroOut {
     var out_n = macro_n;
     if strength > 0.001 {
-        // Exact cotangent frame convention from `compute_shading_normal`:
-        // WGSL `dpdy` increases downward, so reverse both cross products.
-        let dp2perp = cross(geom_n, dp2);
-        let dp1perp = cross(dp1, geom_n);
-        let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
-        let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
-        let max_len2 = max(dot(tangent, tangent), dot(bitangent, bitangent));
-        if max_len2 > 1e-12 {
-            let inv_max = inverseSqrt(max_len2);
-            let slope = (micro_texel.xy * 2.0 - vec2<f32>(1.0)) * strength;
-            out_n = safe_normalize(
-                macro_n - (tangent * slope.x + bitangent * slope.y) * inv_max,
-                macro_n,
-            );
+        // Scale-invariant cotangent frame matching `compute_shading_normal`:
+        // normalize derivative scale before cross products so close-up portrait
+        // zoom never drops `tangent`/`bitangent` below the degeneracy cutoff.
+        let dp_scale2 = max(dot(dp1, dp1), dot(dp2, dp2));
+        let duv_scale2 = max(dot(duv1, duv1), dot(duv2, duv2));
+        if dp_scale2 <= 1e-24 || duv_scale2 <= 1e-24 {
+            tangent_rejected = 2u;
+        } else {
+            let inv_dp = inverseSqrt(dp_scale2);
+            let inv_duv = inverseSqrt(duv_scale2);
+            let dp1_n = dp1 * inv_dp;
+            let dp2_n = dp2 * inv_dp;
+            let duv1_n = duv1 * inv_duv;
+            let duv2_n = duv2 * inv_duv;
+            // Exact cotangent frame convention from `compute_shading_normal`:
+            // WGSL `dpdy` increases downward, so reverse both cross products.
+            let dp2perp = cross(geom_n, dp2_n);
+            let dp1perp = cross(dp1_n, geom_n);
+            let tangent = dp2perp * duv1_n.x + dp1perp * duv2_n.x;
+            let bitangent = dp2perp * duv1_n.y + dp1perp * duv2_n.y;
+            let max_len2 = max(dot(tangent, tangent), dot(bitangent, bitangent));
+            if max_len2 > 1e-12 {
+                tangent_rejected = max(tangent_rejected, 1u);
+                let inv_max = inverseSqrt(max_len2);
+                let slope = (micro_texel.xy * 2.0 - vec2<f32>(1.0)) * strength;
+                out_n = safe_normalize(
+                    macro_n - (tangent * slope.x + bitangent * slope.y) * inv_max,
+                    macro_n,
+                );
+            } else {
+                tangent_rejected = 2u;
+            }
         }
     }
     // LEADR / Toksvig roughness widening in roughness-fourth space:
@@ -74,12 +93,12 @@ fn skin_apply_micro(
     let r2 = roughness * roughness;
     let r4 = r2 * r2;
     let out_rough = clamp(pow(max(r4 + 2.0 * variance, 1e-4), 0.25), 0.08, 1.0);
-    let out_cavity = cavity * mix(1.0, micro_texel.b, clamp(strength * 0.55, 0.0, 0.70));
+    let out_cavity = cavity * mix(1.0, micro_texel.b, clamp(strength * 0.25, 0.0, 0.30));
     return SkinMicroOut(out_n, out_rough, out_cavity);
 }
 
-// Curvature-aware wavelength-dependent wrapped diffuse + warm hemoglobin terminator
-// scatter + subtle backlit translucency (Penner / Jimenez real-time skin model).
+// Restrained, energy-balanced wavelength-dependent subsurface wrap for human skin
+// (subtle warm hemoglobin rolloff across the terminator without artificial orange outlines).
 fn skin_diffuse_weight(
     n: vec3<f32>,
     l: vec3<f32>,
@@ -90,20 +109,14 @@ fn skin_diffuse_weight(
 ) -> vec3<f32> {
     let ndotl = dot(n, l);
     let sss_c = sss * curv;
-    let w = vec3<f32>(0.52, 0.22, 0.07) * sss_c + vec3<f32>(wrap_base);
+    let w = vec3<f32>(0.22, 0.09, 0.035) * sss_c + vec3<f32>(wrap_base);
     let wrapped = clamp(
-        (vec3<f32>(ndotl) + w) / (vec3<f32>(1.0) + w),
+        (vec3<f32>(ndotl) + w) / ((vec3<f32>(1.0) + w) * (vec3<f32>(1.0) + 0.35 * w)),
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
-    let lit_keep = smoothstep(-0.55, 0.15, ndotl);
-    let t = (ndotl - 0.04) / 0.36;
-    let term_band = exp(-t * t) * sss_c;
-    let scatter = vec3<f32>(0.34, 0.085, 0.032) * term_band;
-    let back_dir = safe_normalize(-l + n * 0.45, -l);
-    let back_dot = max(0.0, dot(v, back_dir));
-    let back = vec3<f32>(0.42, 0.11, 0.04) * (pow(back_dot, 3.0) * sss_c * 0.26);
-    return wrapped * lit_keep + scatter + back;
+    let lit_keep = smoothstep(-0.32, 0.14, ndotl);
+    return wrapped * lit_keep;
 }
 
 // Single dielectric GGX microfacet lobe at `SKIN_F0 = 0.028` (including NdotL).
@@ -159,7 +172,7 @@ fn skin_dual_lobe_spec(
 fn skin_warm_probe_fill(probe_col: vec3<f32>, sss: f32) -> vec3<f32> {
     let shadow_factor = clamp(1.0 - dot(probe_col, LUMA), 0.0, 1.0);
     let warm = vec3<f32>(1.12, 0.94, 0.86);
-    return probe_col * mix(vec3<f32>(1.0), warm, shadow_factor * sss * 0.45);
+    return probe_col * mix(vec3<f32>(1.0), warm, shadow_factor * sss * 0.22);
 }
 
 // Grazing velvet peach-fuzz sheen evaluated on macro `_n` (never tiled micro-normal)
@@ -179,8 +192,8 @@ fn skin_grazing_sheen(
         return vec3<f32>(0.0);
     }
     let ndotv = max(dot(macro_n, view_dir), 0.0);
-    let rim_f = pow(1.0 - ndotv, 3.4) * sheen * cavity * dir_gate;
+    let rim_f = pow(1.0 - ndotv, 4.0) * sheen * cavity * dir_gate;
     let fuzz_col = mix(vec3<f32>(1.0), decode_22(base_rgb), 0.35);
-    return lit_est * fuzz_col * (rim_f * 0.24);
+    return lit_est * fuzz_col * (rim_f * 0.12);
 }
 }

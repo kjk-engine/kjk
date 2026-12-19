@@ -64,6 +64,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 [features]
 # Shaders read from disk instead of built in (`game/disk-shaders`).
 disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
+probes = []
 
 [lints]
 workspace = true

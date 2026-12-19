@@ -396,6 +396,10 @@ pub(crate) fn register_systems(app: &mut App) {
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::run_pending_commands
                 .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::mpfb::tick_mpfb_worker
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::mpfb::apply_live_mpfb_morph
+                .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::tick_hot_reload,
             crate::character::tick_triptych
                 .run_if(resource_exists::<crate::character::CharacterState>),
@@ -418,11 +422,18 @@ pub(crate) fn register_systems(app: &mut App) {
     .add_systems(
         PostUpdate,
         (
-            crate::character::sync_debug_gizmo_config,
-            crate::character::draw_character_debug,
+            crate::character::sync_character_shadow_casters
+                .in_set(kjk_game::play_view::ShadowsCast)
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(kjk_game::shadows::Uploaded),
+            (
+                crate::character::sync_character_lookdev,
+                crate::character::sync_debug_gizmo_config,
+                crate::character::draw_character_debug,
+            )
+                .chain()
+                .after(bevy::transform::TransformSystems::Propagate),
         )
-            .chain()
-            .after(bevy::transform::TransformSystems::Propagate)
             .run_if(resource_exists::<EditorState>)
             .run_if(resource_exists::<crate::character::CharacterState>),
     )
@@ -470,6 +481,7 @@ pub fn install(app: &mut App, state: EditorState, headless: bool) {
         // `Rgba8Unorm` texture.
         .insert_resource(kjk_game::rolloff::LightingMode::Enhanced)
         .insert_resource(kjk_game::temporal::ForceHdrTarget(true))
+        .init_resource::<kjk_game::render_options::CharacterLookDev>()
         .insert_resource(FlyControls {
             keys_need_look: true,
             paused: false,
@@ -926,6 +938,7 @@ fn panels(
                         | "stage"
                         | "character"
                         | "char"
+                        | "lod"
                         | "clip"
                         | "talk"
                         | "speech"
