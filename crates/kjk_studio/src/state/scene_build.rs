@@ -1219,7 +1219,8 @@ pub(crate) fn apply_area_change(
     let mut walls = false;
     if changed.has(System::Look) || changed.has(System::Lights) {
         if changed.has(System::Look) {
-            loaded.look = data.look();
+            loaded.look =
+                kjk_game::look_file::Look::drawn(data.look(), kjk_game::light_mode::classic());
         }
         if changed.has(System::Lights)
             && (loaded.builds)

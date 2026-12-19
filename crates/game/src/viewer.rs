@@ -5215,7 +5215,7 @@ pub fn module_scene_with(
         walls,
         floor_shapes,
         hanging,
-        look: area_data.look(),
+        look: crate::look_file::Look::drawn(area_data.look(), classic),
         builds: Default::default(),
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
