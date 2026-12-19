@@ -13,11 +13,13 @@ use serde_json::{Value, json};
 use vfs::Game;
 use vfs::profile::{IgnoredIssue, LayerKind, OrderRule, Profile, ProfileLayer};
 
+use crate::access::{Access, Caller, Mode};
 use crate::import::{self, Limits, Progress};
 use crate::issues::{self, Health, Issue};
 use crate::library::{self, Entry, Prepared};
+use crate::pending::{self, Plan, Reason, Touches};
 use crate::store::{self, Change, Revision, State};
-use crate::{Error, ErrorCode, Paths, Result, fsio, live};
+use crate::{Error, ErrorCode, Paths, Result, fsio, live, scan};
 
 /// Where `move` puts a mod.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,10 +207,15 @@ pub struct Request {
     /// Answers what would change, and writes nothing.
     #[serde(default)]
     pub dry_run: bool,
-    /// Whether a person sent the request. Only the service's caller sets
-    /// it, never the request's JSON.
+    /// Who sent the request. Only the service's caller sets it, never the
+    /// request's JSON. It is an AI unless the caller says otherwise.
     #[serde(skip)]
-    pub person: bool,
+    pub caller: Caller,
+    /// The AI's session, such as one MCP connection. When an AI's request
+    /// has none, the command-line session of its actor is used
+    /// ([`store::cli_session`]).
+    #[serde(skip)]
+    pub session: Option<String>,
 }
 
 /// The answer to a request (plan section 9.2).
@@ -234,6 +241,13 @@ pub struct Reply {
     pub issues_solved: Vec<Issue>,
     /// One answer per command, such as the slug of a new profile.
     pub results: Vec<Value>,
+    /// The AI session that the change belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// When the change waits for the player's approval: `status`
+    /// (`pending`), `plan_id`, `expect_rev`, `launcher_open` and why.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<pending::Waiting>,
 }
 
 /// The default actor of a request without one.
@@ -253,27 +267,43 @@ impl Service {
     /// Applies `request` as one revision. `progress` hears about long work,
     /// such as unpacking an archive.
     pub fn apply(&self, request: &Request, progress: &mut dyn FnMut(Progress)) -> Result<Reply> {
-        self.apply_inner(request, progress)
+        self.apply_as(request, None, progress)
+    }
+
+    /// Applies `request`, which approves the plan `approving` when it is
+    /// given.
+    fn apply_as(
+        &self,
+        request: &Request,
+        approving: Option<&str>,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Reply> {
+        self.apply_inner(request, approving, progress)
             .map_err(|error| error.at_rev(State::read(&self.paths).map(|state| state.rev).ok()))
     }
 
-    fn apply_inner(&self, request: &Request, progress: &mut dyn FnMut(Progress)) -> Result<Reply> {
+    fn apply_inner(
+        &self,
+        request: &Request,
+        approving: Option<&str>,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Reply> {
         if request.commands.is_empty() {
             return Err(Error::bad("the request has no commands"));
         }
         if request.commands.len() > 1 && request.commands.iter().any(ModCommand::is_history) {
             return Err(Error::bad("undo, redo and restore must be sent alone"));
         }
-        let library_deletes = request
-            .commands
-            .iter()
-            .any(|cmd| matches!(cmd, ModCommand::LibraryDelete { .. }));
-        if library_deletes && !request.person {
-            return Err(Error::new(
-                ErrorCode::PersonOnly,
-                "only a person may delete a mod's files from the library",
-            )
-            .hint("ask the player to run it"));
+        // The limits of plan section 9.5. An approved plan passed them when
+        // the AI made it, and the player decided since.
+        let ai = request.caller == Caller::Ai;
+        crate::access::check_person_only(&request.commands, request.caller)?;
+        let access = Access::read(&self.paths)?;
+        if ai && approving.is_none() {
+            if !request.dry_run {
+                access.allows_ai_changes()?;
+            }
+            self.contain(&request.commands)?;
         }
         // Unpacking and copying a mod can take minutes, so it happens before
         // the lock is taken. The copy waits in a staging folder, and it moves
@@ -284,6 +314,7 @@ impl Service {
                 adding.push(self.library_entry(path, progress)?);
             }
         }
+        let adds: Vec<String> = adding.iter().map(Adding::stamp).collect();
         let _lock = fsio::Lock::acquire(&self.paths.lock())
             .map_err(|error| Error::io(self.paths.lock().display(), error))?;
         let state = State::read(&self.paths)?;
@@ -297,6 +328,23 @@ impl Service {
             )
             .hint("read the changes with kjk mod history, and send the request again"));
         }
+        let now = fsio::now();
+        let plan = match approving {
+            Some(id) => Some(self.approvable(id, &state, now, &adds)?),
+            None => None,
+        };
+        let actor = request
+            .actor
+            .clone()
+            .unwrap_or_else(|| DEFAULT_ACTOR.to_string());
+        let session = match (&plan, ai) {
+            (Some(plan), _) => plan.session.clone(),
+            (None, true) => Some(
+                (request.session.clone())
+                    .unwrap_or_else(|| store::cli_session(&self.paths, &actor, now)),
+            ),
+            (None, false) => None,
+        };
         // Each added mod's library entry: one that has the same content, or
         // a new one that `library::commit` makes below.
         let mut added = Vec::new();
@@ -305,9 +353,9 @@ impl Service {
             match adding {
                 Adding::Library(entry) => added.push((entry, true)),
                 Adding::Files(prepared) => {
-                    let pending: Vec<Entry> =
+                    let queued: Vec<Entry> =
                         new_entries.iter().map(|(_, entry)| entry.clone()).collect();
-                    let (entry, had) = library::place(&self.paths, &prepared, &pending)?;
+                    let (entry, had) = library::place(&self.paths, &prepared, &queued)?;
                     added.push((entry.clone(), had));
                     if !had {
                         new_entries.push((prepared, entry));
@@ -328,7 +376,7 @@ impl Service {
         let target_before = work.target().ok();
         let issues_before = target_before
             .as_deref()
-            .map(|slug| work.issues(slug, &staged))
+            .map(|slug| work.issues(slug, &staged).0)
             .unwrap_or_else(Vec::new);
         let active_before = active_slugs(&work.settings);
         let mut results = Vec::new();
@@ -338,10 +386,13 @@ impl Service {
         }
         let (profiles, settings) = work.changes()?;
         let target = work.target().ok().filter(|slug| work.exists(slug));
-        let issues_after = target
-            .as_deref()
-            .map(|slug| work.issues(slug, &staged))
-            .unwrap_or_else(Vec::new);
+        let (issues_after, health) = match target.as_deref() {
+            Some(slug) => {
+                let (found, health) = work.issues(slug, &staged);
+                (found, Some(health))
+            }
+            None => (Vec::new(), None),
+        };
         let (issues_added, issues_solved) = if target == target_before {
             diff_issues(&issues_before, &issues_after)
         } else {
@@ -364,13 +415,15 @@ impl Service {
             applies_on_next_start: running
                 && (!settings.is_empty() || profiles.keys().any(|slug| active.contains(slug))),
             dry_run: request.dry_run,
-            health: target.as_ref().map(|_| Health::of(&issues_after, false)),
+            health,
             profile: target,
             issues_added,
             issues_solved,
             results,
+            session: session.clone(),
+            pending: None,
         };
-        if !request.person {
+        if request.caller != Caller::Person {
             for (slug, change) in &profiles {
                 let locked = change
                     .before
@@ -380,14 +433,70 @@ impl Service {
                 if locked {
                     return Err(Error::new(
                         ErrorCode::ProfileLocked,
-                        format!("the profile {slug:?} is locked for a playthrough"),
+                        format!(
+                            "The profile {slug} is locked for a playthrough, so only you can change it or unlock it, in the launcher or with kjk profile unlock --profile {slug} --actor You in a terminal."
+                        ),
                     )
                     .hint("ask the player to change it, or to unlock it"));
                 }
             }
         }
         if request.dry_run || !reply.changed {
+            // When the plan's change is in place already, approving it
+            // changes nothing, and the plan counts as approved.
+            if let Some(plan) = plan
+                && !request.dry_run
+            {
+                self.decide(plan, state.rev, now)?;
+                live::write(&self.paths)?;
+            }
             return Ok(reply);
+        }
+        // An AI's change waits for the player in "Ask first" mode, and in
+        // "Allow" mode when it turns off a mod that saves need.
+        if ai && approving.is_none() {
+            let saves = self.saves_needing(&profiles, &active_before);
+            let reason = match (access.mode, &saves) {
+                (Mode::Ask, _) => Some(Reason::AskFirst),
+                (_, Some(_)) => Some(Reason::SavesNeedMod),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                let plan = Plan {
+                    id: pending::new_id(),
+                    status: pending::Status::Waiting,
+                    reason,
+                    created: now,
+                    expires: now + pending::LIFETIME,
+                    actor,
+                    session,
+                    profile: reply.profile.clone(),
+                    expect_rev: state.rev,
+                    commands: request.commands.clone(),
+                    target: request.target.clone(),
+                    summary: summary(&request.commands),
+                    touches: Touches {
+                        profiles: profiles.keys().cloned().collect(),
+                        settings: settings.keys().cloned().collect(),
+                        history: request.commands.iter().any(ModCommand::is_history),
+                    },
+                    adds,
+                    predicted: json!({
+                        "health": reply.health,
+                        "issues_added": reply.issues_added,
+                        "issues_solved": reply.issues_solved,
+                    }),
+                    saves,
+                    decided: None,
+                    decided_by: None,
+                    rev: None,
+                };
+                pending::write(&self.paths, &plan)?;
+                live::write(&self.paths)?;
+                reply.changed = false;
+                reply.pending = Some(pending::Waiting::of(&self.paths, &plan));
+                return Ok(reply);
+            }
         }
         // The new library entries come first, so that no profile ever names
         // a folder that is not there. They are taken back when the revision
@@ -401,7 +510,14 @@ impl Service {
             stored.push(entry);
         }
         if !profiles.is_empty() || !settings.is_empty() {
-            match self.commit(request, &state, &work, profiles, settings) {
+            let who = Who {
+                actor,
+                ai,
+                session,
+                plan: plan.as_ref().map(|plan| plan.id.clone()),
+                approved_by: plan.as_ref().map(|_| crate::access::PERSON.to_string()),
+            };
+            match self.commit(request, who, &state, &work, profiles, settings) {
                 Ok(rev) => reply.rev = rev,
                 Err(error) => {
                     remove_entries(&self.paths, &stored);
@@ -409,13 +525,129 @@ impl Service {
                 }
             }
         }
+        if let Some(plan) = plan {
+            self.decide(plan, reply.rev, now)?;
+        }
         // A deleted library entry cannot come back, so the deletes come
         // last, after the revision is written.
         for key in &work.library_deletes {
             library::delete(&self.paths, key)?;
         }
+        pending::prune(&self.paths, now);
         live::write(&self.paths)?;
         Ok(reply)
+    }
+
+    /// Refuses each file that an AI names outside the folders of plan
+    /// section 9.5. A name that is no file names a library entry.
+    fn contain(&self, commands: &[ModCommand]) -> Result<()> {
+        for cmd in commands {
+            if let ModCommand::Add { path, .. } = cmd
+                && std::fs::symlink_metadata(path).is_ok()
+            {
+                self.check_ai_path(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `path` resolved, when an AI may name it (plan section 9.5): inside
+    /// the Downloads folder, `<kjk>/mods` or "My mods". Refused with
+    /// `PATH_DENIED` otherwise.
+    pub fn check_ai_path(&self, path: &Path) -> Result<PathBuf> {
+        agent_guard::check_mod_path(path, &self.paths.ai_folders()).map_err(|message| {
+            Error::new(ErrorCode::PathDenied, message)
+                .hint("ask the player to move the file into the Downloads folder")
+        })
+    }
+
+    /// The saves that need a mod that the change turns off or removes in an
+    /// active profile (plan section 8.5).
+    fn saves_needing(
+        &self,
+        profiles: &BTreeMap<String, Change>,
+        active_before: &BTreeSet<String>,
+    ) -> Option<pending::SavesNeed> {
+        let parse = |text: &Option<String>| {
+            text.as_deref()
+                .and_then(|text| Profile::from_toml(text).ok())
+        };
+        let on = |profile: &Profile, name: &str| {
+            (profile.layers.iter()).any(|layer| layer.name == name && layer.enabled)
+        };
+        let mut gone = Vec::new();
+        for (_, change) in profiles
+            .iter()
+            .filter(|(slug, _)| active_before.contains(*slug))
+        {
+            let Some(before) = parse(&change.before) else {
+                continue;
+            };
+            let after = parse(&change.after);
+            for layer in
+                (before.layers.iter()).filter(|layer| layer.enabled && !layer.kind.is_foundation())
+            {
+                if !after.as_ref().is_some_and(|after| on(after, &layer.name)) {
+                    gone.push((before.game, layer.name.clone()));
+                }
+            }
+        }
+        pending::saves_needing(&self.paths.saves, &gone)
+    }
+
+    /// The plan `id`, when it still waits and its archives did not change.
+    fn approvable(&self, id: &str, state: &State, now: u64, adds: &[String]) -> Result<Plan> {
+        let plan = pending::read(&self.paths, id)?;
+        let status = pending::status(&self.paths, &plan, state.rev, now);
+        let refused = |why: &str| {
+            Error::bad(format!("The plan {id} cannot be approved, because {why}."))
+                .hint("kjk mod pending")
+        };
+        match status {
+            pending::Status::Waiting if plan.adds != adds => Err(refused(
+                "an archive that it adds changed after the AI made the plan",
+            )),
+            pending::Status::Waiting => Ok(plan),
+            pending::Status::Stale => Err(refused(
+                "the profile changed after the AI made the plan, and it is stale",
+            )),
+            pending::Status::Expired => Err(refused("it expired")),
+            other => Err(refused(&format!("it is {} already", other.as_str()))),
+        }
+    }
+
+    /// Marks `plan` as approved at revision `rev`.
+    fn decide(&self, mut plan: Plan, rev: u64, now: u64) -> Result<()> {
+        plan.status = pending::Status::Approved;
+        plan.decided = Some(now);
+        plan.decided_by = Some(crate::access::PERSON.to_string());
+        plan.rev = Some(rev);
+        pending::write(&self.paths, &plan)
+    }
+
+    /// Approves the plan `id` and applies its change as one revision. The
+    /// revision keeps the AI's actor and session, and it records that the
+    /// player approved it. Only the player may approve a plan.
+    pub fn approve(
+        &self,
+        id: &str,
+        caller: Caller,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Reply> {
+        if caller != Caller::Person {
+            return Err(crate::access::person_only(crate::access::ONLY_YOU_DECIDE));
+        }
+        let plan = pending::read(&self.paths, id)?;
+        let request = Request {
+            commands: plan.commands.clone(),
+            target: plan.target.clone(),
+            actor: Some(plan.actor.clone()),
+            expect_rev: None,
+            dry_run: false,
+            caller: Caller::Ai,
+            session: plan.session.clone(),
+        };
+        self.apply_as(&request, Some(&plan.id), progress)
     }
 
     /// Writes the history file, the profiles, the settings and the state of
@@ -423,6 +655,7 @@ impl Service {
     fn commit(
         &self,
         request: &Request,
+        who: Who,
         state: &State,
         work: &Work,
         profiles: BTreeMap<String, Change>,
@@ -432,16 +665,8 @@ impl Service {
         let revision = Revision {
             rev,
             time: fsio::now(),
-            actor: request
-                .actor
-                .clone()
-                .unwrap_or_else(|| DEFAULT_ACTOR.to_string()),
-            summary: request
-                .commands
-                .iter()
-                .map(describe)
-                .collect::<Vec<_>>()
-                .join(" "),
+            actor: who.actor,
+            summary: summary(&request.commands),
             commands: request
                 .commands
                 .iter()
@@ -451,6 +676,10 @@ impl Service {
             settings,
             undo_of: work.undo_of,
             redo_of: work.redo_of,
+            ai: who.ai,
+            session: who.session,
+            plan: who.plan,
+            approved_by: who.approved_by,
         };
         let file = self.paths.revision(rev);
         let mut next = state.clone();
@@ -505,6 +734,20 @@ impl Service {
         Ok(rev)
     }
 
+    /// Inspects the archive or folder `path` for `caller`. An AI may name
+    /// only the folders of plan section 9.5.
+    pub fn inspect(
+        &self,
+        path: &Path,
+        caller: Caller,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<import::Inspection> {
+        if caller == Caller::Ai {
+            self.check_ai_path(path)?;
+        }
+        import::inspect(&self.paths, path, Limits::default(), progress)
+    }
+
     /// What an `add` of `path` adds: the archive or folder `path`, which is
     /// inspected and copied into a staging folder, or the library entry
     /// that `path` names (`<id>` or `<id>@<version>`).
@@ -520,6 +763,20 @@ impl Service {
     pub fn resolve(&self, target: &Target) -> Result<String> {
         Work::new(&self.paths, target)?.target()
     }
+}
+
+/// Who makes a revision.
+struct Who {
+    actor: String,
+    ai: bool,
+    session: Option<String>,
+    plan: Option<String>,
+    approved_by: Option<String>,
+}
+
+/// The sentences that the history shows for `commands`.
+pub fn summary(commands: &[ModCommand]) -> String {
+    commands.iter().map(describe).collect::<Vec<_>>().join(" ")
 }
 
 /// The plain sentence that the history shows for a command.
@@ -579,6 +836,17 @@ enum Adding {
     Library(Entry),
     /// A mod whose files wait in a staging folder.
     Files(Prepared),
+}
+
+impl Adding {
+    /// What the `add` brings: the library entry, or the digest of the files.
+    /// A plan keeps it, so that a changed archive makes the plan stale.
+    fn stamp(&self) -> String {
+        match self {
+            Adding::Library(entry) => entry.key(),
+            Adding::Files(prepared) => prepared.digest.clone(),
+        }
+    }
 }
 
 /// The slugs of the active profiles in `settings`.
@@ -769,9 +1037,9 @@ impl<'a> Work<'a> {
     /// The issues of the profile `slug` without the game. `staged` pairs
     /// the layer path of each new library entry with the staging place
     /// where its files wait, and the check reads the files there.
-    fn issues(&mut self, slug: &str, staged: &[(PathBuf, PathBuf)]) -> Vec<Issue> {
+    fn issues(&mut self, slug: &str, staged: &[(PathBuf, PathBuf)]) -> (Vec<Issue>, Health) {
         let Ok(mut profile) = self.profile(slug) else {
-            return Vec::new();
+            return (Vec::new(), Health::default());
         };
         for layer in &mut profile.layers {
             let waiting = (layer.path.as_ref())
@@ -780,7 +1048,8 @@ impl<'a> Work<'a> {
                 layer.path = Some(staging.clone());
             }
         }
-        issues::offline(&profile, &self.paths.profiles())
+        let offline = issues::offline(&profile, &self.paths.profiles());
+        scan::merged(self.paths, slug, &profile, offline)
     }
 
     /// The changed profiles and settings keys, compared with the disk.

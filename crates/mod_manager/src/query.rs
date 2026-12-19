@@ -1,17 +1,22 @@
-//! The questions that change nothing: `status`, `list`, `library`,
-//! `profiles` and `history` (plan section 9.2).
+//! The questions that change nothing: `status`, `list`, `issues`,
+//! `library`, `profiles` and `history` (plan section 9.2).
+//!
+//! In JSON, the text that comes from mods' archives goes in
+//! `untrusted_metadata` (plan section 9.5).
 
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+use serde_json::json;
 use vfs::Game;
 use vfs::profile::Profile;
 
 use crate::bus::{Service, Target};
-use crate::issues::{self, Health, Issue};
+use crate::issues::{Health, Issue};
 use crate::library::{self, Entry};
+use crate::scan::{self, Checks};
 use crate::store::{self, Revision, State};
-use crate::{Paths, Result, live};
+use crate::{Paths, Result, live, untrusted};
 
 /// The answer of `status`.
 #[derive(Clone, Debug, Serialize)]
@@ -44,9 +49,9 @@ pub fn status(paths: &Paths) -> Result<Status> {
             GameStatus {
                 game: game.key(),
                 name: profile.as_ref().map(|profile| profile.name.clone()),
-                health: profile
-                    .as_ref()
-                    .map(|profile| Health::of(&issues::offline(profile, &paths.profiles()), false)),
+                health: (profile.as_ref())
+                    .zip(active.as_deref())
+                    .map(|(profile, slug)| scan::check(paths, slug, profile).1),
                 active,
             }
         })
@@ -58,7 +63,8 @@ pub fn status(paths: &Paths) -> Result<Status> {
     })
 }
 
-/// One mod in `list`.
+/// One mod in `list`. In JSON, the install option and the hidden files go
+/// in `untrusted_metadata`, because their names come from the mod.
 #[derive(Clone, Debug, Serialize)]
 pub struct ModRow {
     pub name: String,
@@ -88,9 +94,20 @@ pub struct Listing {
     pub game: &'static str,
     pub locked: bool,
     pub rev: u64,
+    #[serde(serialize_with = "wrapped_rows")]
     pub mods: Vec<ModRow>,
     pub health: Health,
     pub issues: Vec<Issue>,
+}
+
+/// The fields of a mod row that come from the mod.
+const ROW_TEXT: [&str; 2] = ["option", "hidden_files"];
+
+fn wrapped_rows<S: Serializer>(rows: &[ModRow], out: S) -> std::result::Result<S::Ok, S::Error> {
+    out.collect_seq(
+        rows.iter()
+            .map(|row| untrusted::moved(untrusted::json(row), &ROW_TEXT)),
+    )
 }
 
 /// Whether the profile path `path` (relative to `base`) points into `dir`.
@@ -116,7 +133,7 @@ pub fn list(service: &Service, target: &Target) -> Result<Listing> {
     let paths = &service.paths;
     let slug = service.resolve(target)?;
     let profile = store::read_profile(paths, &slug)?;
-    let found = issues::offline(&profile, &paths.profiles());
+    let (found, health) = scan::check(paths, &slug, &profile);
     let entries = library::entries(paths)?;
     Ok(Listing {
         mods: rows(paths, &profile, &found, &entries),
@@ -124,10 +141,30 @@ pub fn list(service: &Service, target: &Target) -> Result<Listing> {
         game: profile.game.key(),
         locked: profile.manager.locked,
         rev: State::read(paths)?.rev,
-        health: Health::of(&found, false),
+        health,
         issues: found,
         profile: slug,
     })
+}
+
+/// The issues of the profile `target`: the quick ones, and those of the last
+/// full check. With `checks`, the full check runs now, and the service keeps
+/// what it found, so that every health line counts it.
+pub fn issues(
+    service: &Service,
+    target: &Target,
+    checks: Option<&dyn Checks>,
+) -> Result<Vec<Issue>> {
+    let paths = &service.paths;
+    let slug = service.resolve(target)?;
+    let rev = State::read(paths)?.rev;
+    let profile = store::read_profile(paths, &slug)?;
+    if let Some(checks) = checks {
+        let found = checks.install_issues(paths, &slug)?;
+        scan::save(paths, &slug, &profile, rev, &found)?;
+        let _ = live::write(paths);
+    }
+    Ok(scan::check(paths, &slug, &profile).0)
 }
 
 fn rows(paths: &Paths, profile: &Profile, found: &[Issue], entries: &[Entry]) -> Vec<ModRow> {
@@ -157,13 +194,26 @@ fn rows(paths: &Paths, profile: &Profile, found: &[Issue], entries: &[Entry]) ->
         .collect()
 }
 
-/// One entry in `library`.
-#[derive(Clone, Debug, Serialize)]
+/// One entry in `library`. In JSON, the mod's name, the name of its archive
+/// and its install options go in `untrusted_metadata`.
+#[derive(Clone, Debug)]
 pub struct LibraryRow {
-    #[serde(flatten)]
     pub entry: Entry,
     /// The profiles that use the entry.
     pub used_by: Vec<String>,
+}
+
+/// The fields of a library entry that come from the mod.
+const ENTRY_TEXT: [&str; 3] = ["name", "source", "options"];
+
+impl Serialize for LibraryRow {
+    fn serialize<S: Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut value = untrusted::json(&self.entry);
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("used_by".into(), json!(self.used_by));
+        }
+        untrusted::moved(value, &ENTRY_TEXT).serialize(out)
+    }
 }
 
 /// The library. With `unused`, only the entries that no profile uses.
@@ -228,4 +278,87 @@ pub fn profiles(paths: &Paths) -> Result<Vec<ProfileRow>> {
 /// The newest `count` revisions, newest first.
 pub fn history(paths: &Paths, count: usize) -> Result<Vec<Revision>> {
     store::history(paths, count)
+}
+
+/// The newest `count` revisions as `live.json` shows them: the actor, the
+/// AI session and the approval, with the summary in `untrusted_metadata`.
+pub fn history_lines(paths: &Paths, count: usize) -> Result<Vec<live::HistoryLine>> {
+    Ok(history(paths, count)?
+        .into_iter()
+        .map(live::HistoryLine::of)
+        .collect())
+}
+
+/// One issue as one line of text, such as `M202 warning: ...`. The title is
+/// cleaned, because it can quote a mod's text.
+pub fn issue_line(issue: &Issue) -> String {
+    let severity = match issue.severity {
+        crate::Severity::Problem => "problem",
+        crate::Severity::Warning => "warning",
+    };
+    format!(
+        "{} {severity}: {}",
+        issue.code,
+        untrusted::clean(&issue.title)
+    )
+}
+
+/// The issues as text, each with what kjk pauses and the commands that the
+/// issue suggests.
+pub fn issues_text(found: &[Issue]) -> String {
+    if found.is_empty() {
+        return "No issues.".to_string();
+    }
+    let mut lines = Vec::new();
+    for issue in found {
+        lines.push(issue_line(issue));
+        if let Some(paused) = &issue.paused {
+            lines.push(format!(
+                "  kjk pauses {paused}, and the game starts without it."
+            ));
+        }
+        for fix in &issue.fixes {
+            lines.push(untrusted::clean(&format!(
+                "  {}: kjk mod {}",
+                fix.label,
+                fix.commands.join(" ; kjk mod ")
+            )));
+        }
+    }
+    lines.join("\n")
+}
+
+/// The Markdown report of the profile `target`, for pasting into a chat.
+pub fn report(service: &Service, target: &Target) -> Result<String> {
+    let listing = list(service, target)?;
+    let history = history(&service.paths, 10)?;
+    let mut out = format!(
+        "# kjk mods report\n\nProfile: {} ({}), {}. Revision {}. {}\n\n## Mods\n\n",
+        listing.name, listing.profile, listing.game, listing.rev, listing.health.line
+    );
+    for (n, row) in listing.mods.iter().enumerate() {
+        out.push_str(&format!(
+            "{}. {} ({}){}{}\n",
+            n + 1,
+            row.name,
+            row.kind,
+            if row.enabled { "" } else { ", off" },
+            row.library
+                .as_deref()
+                .map(|key| format!(", {key}"))
+                .unwrap_or_else(String::new)
+        ));
+    }
+    out.push_str("\n## Issues\n\n");
+    out.push_str(&issues_text(&listing.issues));
+    out.push_str("\n\n## Newest changes\n\n");
+    for revision in history {
+        out.push_str(&format!(
+            "- Revision {} by {}: {}\n",
+            revision.rev,
+            untrusted::clean(&revision.actor),
+            untrusted::clean(&revision.summary)
+        ));
+    }
+    Ok(out)
 }

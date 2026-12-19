@@ -60,6 +60,20 @@ pub struct Revision {
     /// The revision that this one applied again, for a redo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redo_of: Option<u64>,
+    /// Whether an AI made the change ([`crate::Caller::Ai`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ai: bool,
+    /// The AI's session (plan section 9.4). One MCP connection is one
+    /// session. At the command line, a session ends after ten minutes
+    /// without a change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The plan that the player approved, for a change that waited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// Who approved the plan, for a change that waited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
 }
 
 impl Revision {
@@ -82,6 +96,51 @@ pub fn history(paths: &Paths, count: usize) -> Result<Vec<Revision>> {
         .filter(|rev| paths.revision(*rev).is_file())
         .map(|rev| Revision::read(paths, rev))
         .collect()
+}
+
+/// How long a command-line AI session lasts after its last change, in
+/// seconds (plan section 9.4).
+pub const CLI_SESSION_IDLE: u64 = 10 * 60;
+
+/// The start of the session IDs that the command line makes. An MCP session
+/// starts with `mcp-`, and a `kjk mod serve` connection with `serve-`.
+pub const CLI_SESSION_PREFIX: &str = "cli-";
+
+/// The command-line session of `actor` at `now`: the session of the
+/// actor's newest command-line change, when that change is less than ten
+/// minutes old, or else a new session. Plans that wait count as changes.
+pub fn cli_session(paths: &Paths, actor: &str, now: u64) -> String {
+    let fresh = |time: u64, session: &Option<String>| {
+        now.saturating_sub(time) < CLI_SESSION_IDLE
+            && session
+                .as_deref()
+                .is_some_and(|session| session.starts_with(CLI_SESSION_PREFIX))
+    };
+    let from_history = history(paths, crate::live::HISTORY_LINES)
+        .unwrap_or_else(|_| Vec::new())
+        .into_iter()
+        .take_while(|revision| now.saturating_sub(revision.time) < CLI_SESSION_IDLE)
+        .find(|revision| revision.actor == actor && fresh(revision.time, &revision.session))
+        .map(|revision| (revision.time, revision.session));
+    let from_plans = crate::pending::list(paths)
+        .into_iter()
+        .filter(|plan| plan.actor == actor && fresh(plan.created, &plan.session))
+        .map(|plan| (plan.created, plan.session))
+        .max_by_key(|(time, _)| *time);
+    [from_history, from_plans]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(time, _)| *time)
+        .and_then(|(_, session)| session)
+        .unwrap_or_else(|| new_id(CLI_SESSION_PREFIX))
+}
+
+/// A new ID that starts with `prefix`, such as `cli-3f9a2c81d0e4`. It is
+/// made from the time, the process and a counter, so two programs never
+/// make the same one.
+pub fn new_id(prefix: &str) -> String {
+    let seed = fsio::unique_name(prefix);
+    format!("{prefix}{}", &blake3::hash(seed.as_bytes()).to_hex()[..12])
 }
 
 /// `settings.json` as a map of keys to values, as the game keeps it.

@@ -8,15 +8,25 @@
 //!
 //! A request is an object with `op` and an optional `id`:
 //! - `hello` with `client` and `actor`. The launcher sends
-//!   `"client": "launcher"`, and its requests count as a person's.
+//!   `"client": "launcher"`, and its requests count as a person's. While it
+//!   is connected, `live.json` says that the launcher is open. Any other
+//!   client counts as an AI unless its actor is "You", "kjk Studio" or
+//!   "Steam Workshop" (plan section 5.5), and the connection is one AI
+//!   session.
 //! - `apply` with `commands` (the JSON of [`ModCommand`]s), and optionally
 //!   `profile`, `game`, `actor`, `expect_rev` and `dry_run`.
 //! - `run` with `line`, one text command such as `enable tslrcm`, and the
 //!   same optional keys as `apply`.
 //! - `begin` and `end`. The commands of the `apply` and `run` requests
-//!   between them apply as one revision at `end`.
+//!   between them apply as one revision at `end`, all or none of them. When
+//!   one of those requests fails, the batch refuses the rest, and `end`
+//!   applies nothing.
+//! - `pending` (`plan_id`), `approve` (`plan_id`) and `reject` (`plan_id`).
+//!   Only the launcher may approve or reject a plan.
+//! - `access` with an optional `change`: `allow`, `ask`, `off`, `pause` or
+//!   `resume`.
 //! - `status`, `list`, `library` (`unused`), `profiles`, `history`
-//!   (`count`), `issues` and `inspect` (`path`).
+//!   (`count`), `issues`, `explain` (`code`, `mods`) and `inspect` (`path`).
 
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc;
@@ -26,10 +36,12 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::access::{self, Caller};
 use crate::bus::{ModCommand, Request, Service, Target};
-use crate::import::{self, Limits};
-use crate::store::{Revision, State};
-use crate::{Error, Paths, Result, query, text};
+use crate::import;
+use crate::live::{self, ClientFlag};
+use crate::store::{self, Revision, State};
+use crate::{Error, Paths, Result, explain, pending, query, text, untrusted};
 
 /// The version of the protocol. A client that does not know it shows a
 /// short message instead of the manager.
@@ -48,7 +60,7 @@ pub type Out = Arc<Mutex<dyn Write + Send>>;
 
 /// Writes `message` as one line. It fails when the reader went away, for
 /// example when `kjk mod watch` writes into `head -n 1`.
-fn send(out: &Out, message: &Value) -> io::Result<()> {
+pub(crate) fn send(out: &Out, message: &Value) -> io::Result<()> {
     let mut out = out
         .lock()
         .map_err(|_| io::Error::other("another thread failed while it wrote"))?;
@@ -82,6 +94,14 @@ struct Message {
     count: Option<usize>,
     #[serde(default)]
     path: Option<std::path::PathBuf>,
+    #[serde(default)]
+    plan_id: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    mods: Vec<String>,
+    #[serde(default)]
+    change: Option<String>,
 }
 
 /// One client's session.
@@ -89,9 +109,18 @@ struct Session<'a> {
     service: &'a Service,
     out: Out,
     actor: String,
-    person: bool,
+    /// Whether the client is the launcher, whose requests are always the
+    /// player's.
+    launcher: bool,
+    /// The connection's AI session.
+    session: String,
     /// The request that `begin` started, while it collects commands.
     batch: Option<Request>,
+    /// Why a request of the open batch failed. The batch then applies
+    /// nothing.
+    failed: Option<String>,
+    /// The launcher's mark in `<kjk>/mods/clients/`.
+    flag: Option<ClientFlag>,
 }
 
 /// Sets `into` to `from`. Two different values are refused, because the
@@ -128,27 +157,41 @@ impl Session<'_> {
     }
 
     /// Applies the message's commands, or queues them while a batch is open.
-    fn apply(&mut self, message: &Message, commands: Vec<ModCommand>) -> Result<Value> {
-        if let Some(batch) = &mut self.batch {
-            Session::add(batch, message, commands)?;
-            return Ok(json!({ "queued": batch.commands.len() }));
+    /// `commands` is what the message's commands are, or why they cannot be
+    /// read.
+    fn apply(&mut self, message: &Message, commands: Result<Vec<ModCommand>>) -> Result<Value> {
+        if self.batch.is_some() {
+            if let Some(why) = &self.failed {
+                return Err(refused_batch(why));
+            }
+            let added = commands.and_then(|commands| {
+                let batch = self
+                    .batch
+                    .as_mut()
+                    .ok_or_else(|| Error::bad("no batch is open"))?;
+                Session::add(batch, message, commands)?;
+                Ok(batch.commands.len())
+            });
+            return match added {
+                Ok(queued) => Ok(json!({ "queued": queued })),
+                Err(error) => {
+                    self.failed = Some(error.message.clone());
+                    Err(error.hint("send end, which applies nothing, then send the batch again"))
+                }
+            };
         }
-        let mut request = Request {
-            person: self.person,
-            ..Request::default()
-        };
-        Session::add(&mut request, message, commands)?;
+        let mut request = Request::default();
+        Session::add(&mut request, message, commands?)?;
         self.run(&message.id, request)
     }
 
     fn run(&self, id: &Value, mut request: Request) -> Result<Value> {
         request.actor.get_or_insert_with(|| self.actor.clone());
-        let mut progress = |step: import::Progress| {
-            let _ = send(
-                &self.out,
-                &json!({ "type": "progress", "id": id, "stage": step.stage, "done": step.done, "total": step.total }),
-            );
-        };
+        request.caller = self.caller_of(request.actor.as_deref());
+        if request.caller == Caller::Ai {
+            request.session = Some(self.session.clone());
+        }
+        let mut progress = |step: import::Progress| self.progress(id, &step);
         to_value(self.service.apply(&request, &mut progress)?)
     }
 
@@ -158,30 +201,30 @@ impl Session<'_> {
         match message.op.as_str() {
             "hello" => {
                 if let Some(actor) = &message.actor {
-                    self.actor = actor.clone();
+                    self.actor = untrusted::clean(actor);
                 }
-                self.person = message.client.as_deref() == Some("launcher");
-                Ok(json!({ "protocol": PROTOCOL, "person": self.person }))
+                self.launcher = message.client.as_deref() == Some(live::LAUNCHER);
+                if self.launcher && self.flag.is_none() {
+                    self.flag = ClientFlag::hold(paths, live::LAUNCHER, live::LAUNCHER, None).ok();
+                }
+                let person = self.caller_of(None) == Caller::Person;
+                Ok(json!({ "protocol": PROTOCOL, "person": person, "session": self.session }))
             }
-            "apply" => self.apply(&message, message.commands.clone()),
+            "apply" => self.apply(&message, Ok(message.commands.clone())),
             "run" => {
-                let line = message
-                    .line
-                    .as_deref()
-                    .ok_or_else(|| Error::bad("run needs a line"))?;
-                let command = text::parse(line)?;
-                self.apply(&message, vec![command])
+                let command = (message.line.as_deref())
+                    .ok_or_else(|| Error::bad("run needs a line"))
+                    .and_then(text::parse);
+                self.apply(&message, command.map(|command| vec![command]))
             }
             "begin" => {
                 if self.batch.is_some() {
                     return Err(Error::bad("a batch is already open"));
                 }
-                let mut batch = Request {
-                    person: self.person,
-                    ..Request::default()
-                };
+                let mut batch = Request::default();
                 Session::add(&mut batch, &message, Vec::new())?;
                 self.batch = Some(batch);
+                self.failed = None;
                 Ok(json!({ "batch": true }))
             }
             "end" => {
@@ -189,32 +232,58 @@ impl Session<'_> {
                     .batch
                     .take()
                     .ok_or_else(|| Error::bad("no batch is open"))?;
+                if let Some(why) = self.failed.take() {
+                    return Err(refused_batch(&why));
+                }
                 Session::add(&mut batch, &message, Vec::new())?;
                 self.run(&message.id, batch)
             }
+            "pending" => match message.plan_id.as_deref() {
+                Some(id) => to_value(pending::view(paths, id)?),
+                None => to_value(pending::views(paths)?),
+            },
+            "approve" => {
+                let id = plan_id(&message)?;
+                let mut progress = |step: import::Progress| self.progress(&message.id, &step);
+                to_value(service.approve(id, self.caller_of(None), &mut progress)?)
+            }
+            "reject" => to_value(pending::reject(
+                paths,
+                plan_id(&message)?,
+                self.caller_of(None),
+                &self.actor,
+            )?),
+            "access" => match message.change.as_deref() {
+                Some(word) => to_value(access::change(
+                    paths,
+                    access::Change::parse(word)?,
+                    self.caller_of(None),
+                )?),
+                None => to_value(access::Access::read(paths)?),
+            },
             "status" => to_value(query::status(paths)?),
             "list" => to_value(query::list(self.service, &message.target)?),
             "library" => to_value(query::library(paths, message.unused)?),
             "profiles" => to_value(query::profiles(paths)?),
-            "history" => to_value(query::history(paths, message.count.unwrap_or(20))?),
-            "issues" => to_value(query::list(self.service, &message.target)?.issues),
+            "history" => to_value(query::history_lines(paths, message.count.unwrap_or(20))?),
+            "issues" => to_value(query::issues(self.service, &message.target, None)?),
+            "explain" => {
+                let code =
+                    (message.code.as_deref()).ok_or_else(|| Error::bad("explain needs a code"))?;
+                to_value(explain::explain(
+                    self.service,
+                    &message.target,
+                    code,
+                    &message.mods,
+                )?)
+            }
             "inspect" => {
                 let path = message
                     .path
                     .as_deref()
                     .ok_or_else(|| Error::bad("inspect needs a path"))?;
-                let mut progress = |step: import::Progress| {
-                    let _ = send(
-                        &self.out,
-                        &json!({ "type": "progress", "id": message.id, "stage": step.stage, "done": step.done, "total": step.total }),
-                    );
-                };
-                to_value(import::inspect(
-                    paths,
-                    path,
-                    Limits::default(),
-                    &mut progress,
-                )?)
+                let mut progress = |step: import::Progress| self.progress(&message.id, &step);
+                to_value(service.inspect(path, self.caller_of(None), &mut progress)?)
             }
             other => Err(Error::bad(format!(
                 "{} is not a request",
@@ -222,6 +291,41 @@ impl Session<'_> {
             ))),
         }
     }
+}
+
+impl Session<'_> {
+    /// Who sends a request with the actor `actor`, or with the connection's
+    /// actor. The launcher's requests are always the player's. Any other
+    /// client counts as an AI unless its actor is "You", "kjk Studio" or
+    /// "Steam Workshop".
+    fn caller_of(&self, actor: Option<&str>) -> Caller {
+        if self.launcher {
+            Caller::Person
+        } else {
+            Caller::of_actor(actor.unwrap_or(&self.actor))
+        }
+    }
+
+    /// Sends a `progress` message for the request `id`.
+    fn progress(&self, id: &Value, step: &import::Progress) {
+        let _ = send(
+            &self.out,
+            &json!({ "type": "progress", "id": id, "stage": step.stage, "done": step.done, "total": step.total }),
+        );
+    }
+}
+
+/// The plan ID of a `pending`, `approve` or `reject` request.
+fn plan_id(message: &Message) -> Result<&str> {
+    (message.plan_id.as_deref()).ok_or_else(|| Error::bad("the request needs a plan_id"))
+}
+
+/// The refusal of a request in a batch that already failed.
+fn refused_batch(why: &str) -> Error {
+    Error::bad(format!(
+        "The batch applies nothing, because one of its requests failed. The error was: {why}"
+    ))
+    .hint("send end if the batch is still open, then send the whole batch again")
 }
 
 fn to_value(value: impl serde::Serialize) -> Result<Value> {
@@ -263,8 +367,11 @@ pub fn serve(service: &Service, version: &str, input: impl BufRead, out: Out) ->
         service,
         out: out.clone(),
         actor: crate::bus::DEFAULT_ACTOR.to_string(),
-        person: false,
+        launcher: false,
+        session: store::new_id("serve-"),
         batch: None,
+        failed: None,
+        flag: None,
     };
     let served = (|| {
         for line in input.lines() {
@@ -291,15 +398,20 @@ pub fn serve(service: &Service, version: &str, input: impl BufRead, out: Out) ->
     served
 }
 
-/// The `change` message of a revision.
+/// The `change` message of a revision. The summary names archive files, so
+/// it goes in `untrusted_metadata`.
 pub fn change_message(revision: &Revision) -> Value {
     json!({
         "type": "change",
         "rev": revision.rev,
         "time": revision.time,
-        "actor": revision.actor,
-        "summary": revision.summary,
+        "actor": untrusted::clean(&revision.actor),
+        "ai": revision.ai,
+        "session": revision.session,
+        "plan": revision.plan,
+        "approved_by": revision.approved_by,
         "profiles": revision.profiles.keys().collect::<Vec<_>>(),
+        "untrusted_metadata": untrusted::metadata([("summary", revision.summary.clone().into())]),
     })
 }
 

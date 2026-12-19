@@ -142,6 +142,11 @@ pub enum ModCommand {
         /// Optional display name; defaults to mod id.
         #[arg(long)]
         name: Option<String>,
+        /// Who makes the mod. The default is the KJK_ACTOR variable, or
+        /// "Command line". Unless it is "You", the folder must be in the
+        /// Downloads folder, in kjk's mods folder or in My mods.
+        #[arg(long)]
+        actor: Option<String>,
     },
     /// Validate a Tier-1 mod folder (`mod.toml`) or staging profile (`profiles/*.toml`).
     Check {
@@ -305,9 +310,21 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             game,
             id,
             name,
+            actor,
         } => {
-            let (code, text) = exec_new(&dir, template, &game, id.as_deref(), name.as_deref());
-            (code, false, text)
+            let full = std::path::absolute(&dir).unwrap_or_else(|_| dir.clone());
+            match crate::cli_manager::contain(actor, &full) {
+                Ok(()) => {
+                    let (code, text) =
+                        exec_new(&dir, template, &game, id.as_deref(), name.as_deref());
+                    (code, false, text)
+                }
+                Err(error) => (
+                    ExitCode::from(2),
+                    false,
+                    format!("{}: {}", error.code.as_str(), error.message),
+                ),
+            }
         }
         ModCommand::Check {
             path,

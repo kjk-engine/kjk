@@ -14,20 +14,34 @@
 //! - [`query`] answers the questions that change nothing, such as `list`.
 //! - [`text`] reads text commands, such as `move k1cp after k1r`.
 //! - [`live`] writes `live.json`, and [`serve`] speaks the JSON lines protocol.
+//! - [`access`] decides what an AI may change (plan section 9.5), and
+//!   [`pending`] keeps the plans that wait for the player's approval.
+//! - [`scan`] keeps the last check that used the game install, and
+//!   [`explain`] lists the facts of one issue.
+//! - [`mcp`] speaks the Model Context Protocol for AI apps (`kjk mod mcp`).
+//! - [`untrusted`] wraps and cleans text that mod authors wrote.
 
+pub mod access;
 pub mod bus;
+pub mod explain;
 pub mod fsio;
 pub mod import;
 pub mod issues;
 pub mod library;
 pub mod live;
+pub mod mcp;
 pub mod paths;
+pub mod pending;
 pub mod query;
+pub mod readme;
+pub mod scan;
 pub mod serve;
 pub mod slug;
 pub mod store;
 pub mod text;
+pub mod untrusted;
 
+pub use access::Caller;
 pub use bus::{At, ModCommand, Part, Place, Reply, Request, Service, Target};
 pub use issues::{Issue, Severity};
 pub use paths::Paths;
@@ -55,6 +69,14 @@ pub enum ErrorCode {
     PersonOnly,
     /// The archive or folder cannot be read or is not safe to unpack.
     ArchiveInvalid,
+    /// The player turned AI access off, so an AI may only read.
+    AccessDisabled,
+    /// The player paused AI changes.
+    AiPaused,
+    /// The profile has no issue with the code and the mods.
+    IssueNotFound,
+    /// No plan waits under the ID.
+    PlanNotFound,
     /// The request is incomplete or names something that does not fit.
     BadRequest,
     /// Reading or writing a file failed.
@@ -73,6 +95,10 @@ impl ErrorCode {
             ErrorCode::PathDenied => "PATH_DENIED",
             ErrorCode::PersonOnly => "PERSON_ONLY",
             ErrorCode::ArchiveInvalid => "ARCHIVE_INVALID",
+            ErrorCode::AccessDisabled => "ACCESS_DISABLED",
+            ErrorCode::AiPaused => "AI_PAUSED",
+            ErrorCode::IssueNotFound => "ISSUE_NOT_FOUND",
+            ErrorCode::PlanNotFound => "PLAN_NOT_FOUND",
             ErrorCode::BadRequest => "BAD_REQUEST",
             ErrorCode::Io => "IO",
         }
@@ -94,10 +120,13 @@ pub struct Error {
 }
 
 impl Error {
+    /// A refusal with `message`. The message can name a file or a mod that
+    /// another person wrote, so it is cleaned of control characters and
+    /// escape sequences ([`untrusted::clean`]).
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Error {
         Error {
             code,
-            message: message.into(),
+            message: untrusted::clean(&message.into()),
             hint: None,
             current_rev: None,
         }
@@ -111,7 +140,7 @@ impl Error {
 
     /// This error with `hint` as the next command to try.
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
-        self.hint = Some(hint.into());
+        self.hint = Some(untrusted::clean(&hint.into()));
         self
     }
 
@@ -134,3 +163,25 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The JSON of a successful answer: an object with `"ok": true`, or
+/// `{"ok": true, "items": [...]}` for a list.
+pub fn ok_json(answer: serde_json::Value) -> serde_json::Value {
+    match answer {
+        serde_json::Value::Object(mut fields) => {
+            fields.entry("ok").or_insert(serde_json::Value::Bool(true));
+            serde_json::Value::Object(fields)
+        }
+        other => serde_json::json!({ "ok": true, "items": other }),
+    }
+}
+
+/// The JSON of a refusal: `"ok": false`, `error_code`, `message`, `hint`
+/// and `current_rev`.
+pub fn error_json(error: &Error) -> serde_json::Value {
+    let mut value = serde_json::to_value(error).unwrap_or(serde_json::Value::Null);
+    if let serde_json::Value::Object(fields) = &mut value {
+        fields.insert("ok".into(), serde_json::Value::Bool(false));
+    }
+    value
+}

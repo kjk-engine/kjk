@@ -1,0 +1,151 @@
+//! Text that other people wrote (plan section 9.5).
+//!
+//! A mod's readme, its description, the comments in its `changes.ini`, its
+//! `dialog.tlk` lines, the names in its archive and its own name come from
+//! the mod's author. An AI reads the service's answers, so such text could
+//! contain orders for the AI. Every JSON answer therefore puts that text in
+//! an `untrusted_metadata` object with `"untrusted": true`, and the skill
+//! tells the AI to treat it as data. Each string in it loses its ASCII
+//! control characters and its ANSI escape sequences, and it is cut to 4096
+//! bytes.
+
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+/// The most bytes that one text field keeps.
+pub const FIELD_BYTES: usize = 4096;
+
+/// The name of the object that contains other people's text.
+pub const KEY: &str = "untrusted_metadata";
+
+/// `text` without control characters and terminal escape sequences, and cut
+/// to [`FIELD_BYTES`] bytes at a character boundary. A line break or a tab
+/// becomes a space.
+pub fn clean(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(FIELD_BYTES));
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => skip_escape(&mut chars),
+            // The 8-bit forms of CSI, and of the escapes that end with a
+            // string terminator.
+            '\u{9b}' => skip_csi(&mut chars),
+            '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => skip_string(&mut chars),
+            '\n' | '\r' | '\t' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+        if out.len() >= FIELD_BYTES {
+            break;
+        }
+    }
+    cut(&mut out, FIELD_BYTES);
+    out
+}
+
+/// Cuts `text` to at most `bytes` bytes at a character boundary.
+fn cut(text: &mut String, bytes: usize) {
+    if text.len() > bytes {
+        let mut end = bytes;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+}
+
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+/// Skips the rest of an escape sequence after its ESC.
+fn skip_escape(chars: &mut Chars<'_>) {
+    match chars.next() {
+        Some('[') => skip_csi(chars),
+        Some(']' | 'P' | 'X' | '^' | '_') => skip_string(chars),
+        // Other escapes have intermediate bytes, then one final byte, such
+        // as `ESC ( B`.
+        Some(' '..='/') => {
+            while chars.next_if(|c| matches!(c, ' '..='/')).is_some() {}
+            chars.next();
+        }
+        _ => {}
+    }
+}
+
+/// Skips a control sequence: parameter and intermediate bytes, then one
+/// final byte from `@` to `~`.
+fn skip_csi(chars: &mut Chars<'_>) {
+    for c in chars.by_ref() {
+        if matches!(c, '@'..='~') {
+            break;
+        }
+        if !matches!(c, ' '..='?') {
+            // Not part of a control sequence. The sequence ends here, and
+            // the character is a control character or text that is dropped
+            // with it.
+            break;
+        }
+    }
+}
+
+/// Skips a string sequence (OSC, DCS, SOS, PM or APC) up to its
+/// terminator: BEL, `ESC \` or the 8-bit ST.
+fn skip_string(chars: &mut Chars<'_>) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{7}' | '\u{9c}' => break,
+            '\u{1b}' => {
+                chars.next_if_eq(&'\\');
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `value` with every string in it cleaned ([`clean`]), in objects and
+/// lists at any depth. Object keys are cleaned too.
+pub fn clean_value(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(clean(&text)),
+        Value::Array(items) => Value::Array(items.into_iter().map(clean_value).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (clean(&key), clean_value(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// The `untrusted_metadata` object for `fields`: each field cleaned, and
+/// `"untrusted": true` first. Fields that are `null` are left out.
+pub fn metadata(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+    let mut out = Map::new();
+    out.insert("untrusted".into(), Value::Bool(true));
+    for (key, value) in fields {
+        if !value.is_null() {
+            out.insert(key.into(), clean_value(value));
+        }
+    }
+    Value::Object(out)
+}
+
+/// `value` as JSON, or `null` when it cannot be written.
+pub fn json(value: &impl Serialize) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// `value`, an object, with the fields named `keys` moved into its
+/// `untrusted_metadata` object. A value that is no object stays as it is.
+pub fn moved(value: Value, keys: &[&'static str]) -> Value {
+    let Value::Object(mut fields) = value else {
+        return value;
+    };
+    let taken: Vec<(&'static str, Value)> = keys
+        .iter()
+        .filter_map(|key| Some((*key, fields.remove(*key)?)))
+        .collect();
+    fields.insert(KEY.into(), metadata(taken));
+    Value::Object(fields)
+}

@@ -174,6 +174,24 @@ fn beside(line: &Line) -> Result<Option<(String, Place)>> {
     Ok(Some((name, place(other))))
 }
 
+/// The commands of a batch: one command per line. Empty lines, lines that
+/// start with `#`, and the lines `begin` and `end` are skipped. The batch
+/// applies as one revision, all of its commands or none of them.
+pub fn parse_batch<'a>(lines: impl IntoIterator<Item = &'a str>) -> Result<Vec<ModCommand>> {
+    let commands: Vec<ModCommand> = lines
+        .into_iter()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with('#') && !matches!(*line, "begin" | "end")
+        })
+        .map(|line| parse(line).map_err(|error| Error::bad(format!("{line}: {}", error.message))))
+        .collect::<Result<_>>()?;
+    if commands.is_empty() {
+        return Err(Error::bad("the batch has no commands"));
+    }
+    Ok(commands)
+}
+
 /// The command of a line's words.
 pub fn parse_words(words: &[String]) -> Result<ModCommand> {
     let line = Line::split(words)?;

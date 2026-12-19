@@ -73,8 +73,10 @@ pub struct PatchOption {
     pub description: Option<String>,
 }
 
-/// What [`inspect`] found.
-#[derive(Debug, Serialize)]
+/// What [`inspect`] found. In JSON, the mod's name, its version, the name of
+/// its archive and its install options go in `untrusted_metadata`, because
+/// they come from the mod (plan section 9.5).
+#[derive(Debug)]
 pub struct Inspection {
     /// The archive or folder that was inspected.
     pub source: PathBuf,
@@ -83,30 +85,35 @@ pub struct Inspection {
     pub id: String,
     /// The mod's name, which is third-party text.
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// The game the mod is for, when kjk can tell.
-    #[serde(serialize_with = "game_key")]
     pub game: Option<Game>,
     /// The install options of a TSLPatcher mod.
     pub options: Vec<PatchOption>,
     pub files: u64,
     pub bytes: u64,
     /// The folder or `.kjkmod` file that the library copies.
-    #[serde(skip)]
     pub root: PathBuf,
     /// Removes the staging folder when the inspection is dropped.
-    #[serde(skip)]
     _staging: Option<Staging>,
 }
 
-fn game_key<S: serde::Serializer>(
-    game: &Option<Game>,
-    out: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    match game {
-        Some(game) => out.serialize_some(game.key()),
-        None => out.serialize_none(),
+impl Serialize for Inspection {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
+        serde_json::json!({
+            "kind": self.kind,
+            "id": self.id,
+            "game": self.game.map(Game::key),
+            "files": self.files,
+            "bytes": self.bytes,
+            "untrusted_metadata": crate::untrusted::metadata([
+                ("name", self.name.clone().into()),
+                ("version", self.version.clone().into()),
+                ("source", self.source.display().to_string().into()),
+                ("options", crate::untrusted::json(&self.options)),
+            ]),
+        })
+        .serialize(out)
     }
 }
 

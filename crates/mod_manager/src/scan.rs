@@ -1,0 +1,178 @@
+//! The last check of a profile that used the game install.
+//!
+//! Some issues need the game install: a failed patcher (`M107`), files in
+//! the game folder (`M205`), and files that one mod replaces in another
+//! (`M202`, `M207` and `M208`). `kjk mod issues` without `--quick` finds
+//! them, and the service keeps what it found in
+//! `<kjk>/mods/cache/scans/<slug>.json`, with the revision and the profile
+//! digest of the check. Every health line then counts those issues too, so
+//! that `list`, `status` and the replies never say `Ready` while a patcher
+//! fails. When the profile changed after the check, the health line says so,
+//! and the stored issues count only for the mods that did not change.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use vfs::profile::Profile;
+
+use crate::issues::{self, Health, InstallCheck, Issue};
+use crate::{Error, Paths, Result, fsio};
+
+/// One issue as a stored check keeps it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Kept {
+    code: String,
+    title: String,
+    mods: Vec<String>,
+    paused: Option<String>,
+    file: Option<String>,
+    fixes: Vec<(String, Vec<String>)>,
+}
+
+/// A stored check of one profile.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scan {
+    /// The newest revision when the check ran.
+    pub rev: u64,
+    /// The digest of the profile that was checked (`Profile::digest`).
+    pub digest: String,
+    /// When the check ran, in seconds since the Unix epoch.
+    pub time: u64,
+    /// The stamp of each enabled mod layer ([`issues::layer_stamp`]).
+    pub stamps: BTreeMap<String, String>,
+    issues: Vec<Kept>,
+}
+
+impl Scan {
+    /// The issues that the check found.
+    pub fn issues(&self) -> Vec<Issue> {
+        self.issues
+            .iter()
+            .filter_map(|kept| {
+                let code = issues::known_code(&kept.code)?;
+                let mut issue = Issue::new(code, kept.title.clone(), kept.mods.clone());
+                issue.paused = kept.paused.clone();
+                issue.file = kept.file.clone();
+                for (label, commands) in &kept.fixes {
+                    issue = issue.fix(label.clone(), commands);
+                }
+                Some(issue)
+            })
+            .collect()
+    }
+}
+
+/// The digest of `profile` as text.
+fn digest(profile: &Profile) -> String {
+    blake3::Hash::from(profile.digest()).to_hex().to_string()
+}
+
+/// Whether `profile` has a mod that is on, so that a check with the game
+/// install can find something.
+fn has_mods(profile: &Profile) -> bool {
+    profile
+        .layers
+        .iter()
+        .any(|layer| layer.enabled && !layer.kind.is_foundation())
+}
+
+/// Keeps `found`, the issues that a check of the profile `slug` with the
+/// game install found at revision `rev`.
+pub fn save(paths: &Paths, slug: &str, profile: &Profile, rev: u64, found: &[Issue]) -> Result<()> {
+    let scan = Scan {
+        rev,
+        digest: digest(profile),
+        time: fsio::now(),
+        stamps: profile
+            .layers
+            .iter()
+            .filter(|layer| layer.enabled)
+            .map(|layer| (layer.name.clone(), issues::layer_stamp(layer)))
+            .collect(),
+        issues: found
+            .iter()
+            .map(|issue| Kept {
+                code: issue.code.to_string(),
+                title: issue.title.clone(),
+                mods: issue.mods.clone(),
+                paused: issue.paused.clone(),
+                file: issue.file.clone(),
+                fixes: (issue.fixes.iter())
+                    .map(|fix| (fix.label.clone(), fix.commands.clone()))
+                    .collect(),
+            })
+            .collect(),
+    };
+    let file = paths.scan(slug);
+    fsio::write_json(&file, &scan).map_err(|error| Error::io(file.display(), error))
+}
+
+/// The stored check of the profile `slug`, when there is one.
+pub fn load(paths: &Paths, slug: &str) -> Option<Scan> {
+    fsio::read_json(&paths.scan(slug)).ok().flatten()
+}
+
+/// Whether each mod of `issue` is on in `profile` and loads what it loaded
+/// at the check.
+fn still_holds(profile: &Profile, stamps: &BTreeMap<String, String>, issue: &Issue) -> bool {
+    issue.mods.iter().all(|name| {
+        let now = (profile.layers.iter())
+            .rfind(|layer| layer.name == *name && layer.enabled)
+            .map(issues::layer_stamp);
+        now.is_some() && now.as_ref() == stamps.get(name)
+    })
+}
+
+/// The issues of the profile `slug` and their health. `offline` are the
+/// issues that kjk finds from the profile and the mods' files alone
+/// ([`issues::offline`]). The issues of the stored check join them. When the
+/// profile changed after the check, a stored issue counts only while each of
+/// its mods is on and unchanged.
+pub fn merged(
+    paths: &Paths,
+    slug: &str,
+    profile: &Profile,
+    offline: Vec<Issue>,
+) -> (Vec<Issue>, Health) {
+    let (check, rev, mut stored) = match load(paths, slug) {
+        None if has_mods(profile) => (InstallCheck::Missing, None, Vec::new()),
+        None => (InstallCheck::NotNeeded, None, Vec::new()),
+        Some(scan) => {
+            let current = scan.digest == digest(profile);
+            let kept = (scan.issues().into_iter())
+                .filter(|issue| current || still_holds(profile, &scan.stamps, issue))
+                .collect();
+            let check = if current {
+                InstallCheck::Current
+            } else {
+                InstallCheck::Old
+            };
+            (check, Some(scan.rev), kept)
+        }
+    };
+    issues::drop_ignored(profile, &mut stored);
+    let mut all = offline;
+    let mut seen: BTreeSet<String> = all.iter().map(Issue::key).collect();
+    all.extend(stored.into_iter().filter(|issue| seen.insert(issue.key())));
+    let health = Health::checked(&all, false, check, rev);
+    (all, health)
+}
+
+/// The check of a profile that uses the game install. Only the kjk program
+/// can run it, because it needs the game's code, so the program passes it
+/// to the service.
+pub trait Checks {
+    /// The issues of the profile `slug` that only the game install shows:
+    /// `M107`, `M202`, `M205`, `M207` and `M208`.
+    fn install_issues(&self, paths: &Paths, slug: &str) -> Result<Vec<Issue>>;
+}
+
+/// The issues and the health of the profile `slug` as it is on disk.
+pub fn check(paths: &Paths, slug: &str, profile: &Profile) -> (Vec<Issue>, Health) {
+    merged(
+        paths,
+        slug,
+        profile,
+        issues::offline(profile, &paths.profiles()),
+    )
+}

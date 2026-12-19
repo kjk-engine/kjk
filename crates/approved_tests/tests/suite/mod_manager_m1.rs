@@ -13,18 +13,18 @@ use mod_manager::import::{self, Limits, ModKind};
 use mod_manager::issues::{self, Issue, Severity};
 use mod_manager::serve::{self, Out};
 use mod_manager::{
-    ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, fsio, live, query, slug,
-    store, text,
+    Caller, ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, fsio, live,
+    query, slug, store, text,
 };
 use serde_json::{Value, json};
 use vfs::Game;
 use vfs::profile::{LayerKind, OrderRule, Profile};
 
 /// A new empty folder for one test, removed again when the test ends.
-struct Temp(PathBuf);
+pub(crate) struct Temp(pub(crate) PathBuf);
 
 impl Temp {
-    fn new(name: &str) -> Temp {
+    pub(crate) fn new(name: &str) -> Temp {
         let dir = std::env::temp_dir().join(format!("kjk-m1-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("makes the test folder");
@@ -39,7 +39,7 @@ impl Drop for Temp {
 }
 
 /// Writes each file of `files` under `root`.
-fn write_files(root: &Path, files: &[(&str, &[u8])]) {
+pub(crate) fn write_files(root: &Path, files: &[(&str, &[u8])]) {
     for (rel, bytes) in files {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().expect("a parent folder")).expect("makes a folder");
@@ -48,7 +48,7 @@ fn write_files(root: &Path, files: &[(&str, &[u8])]) {
 }
 
 /// Writes a zip archive at `path` with `entries`.
-fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
+pub(crate) fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
     let mut writer = zip::ZipWriter::new(fs::File::create(path).expect("makes the zip"));
     for (name, bytes) in entries {
         writer
@@ -76,14 +76,16 @@ fn entries_in(dir: &Path) -> usize {
 /// A kjk folder with the Default profile of KOTOR II, and two plain mods
 /// `alpha` and `beta` in a downloads folder next to it. Both mods ship
 /// `override/appearance.2da` with different bytes.
-struct Kjk {
-    temp: Temp,
-    service: Service,
+pub(crate) struct Kjk {
+    pub(crate) temp: Temp,
+    pub(crate) service: Service,
 }
 
-fn kjk(name: &str) -> Kjk {
+pub(crate) fn kjk(name: &str) -> Kjk {
     let temp = Temp::new(name);
-    let paths = Paths::at(temp.0.join("kjk"));
+    let mut paths = Paths::at(temp.0.join("kjk"));
+    // An AI may name the test's downloads folder.
+    paths.user_downloads = Some(temp.0.join("downloads"));
     store::ensure_defaults(&paths, &[Game::Kotor2]).expect("makes the Default profile");
     for (folder, text) in [("alpha", "a"), ("beta", "b")] {
         write_files(
@@ -98,16 +100,16 @@ fn kjk(name: &str) -> Kjk {
 }
 
 impl Kjk {
-    fn paths(&self) -> &Paths {
+    pub(crate) fn paths(&self) -> &Paths {
         &self.service.paths
     }
 
-    fn download(&self, name: &str) -> PathBuf {
+    pub(crate) fn download(&self, name: &str) -> PathBuf {
         self.temp.0.join("downloads").join(name)
     }
 
     /// A request from a person about the active KOTOR II profile.
-    fn request(&self, commands: Vec<ModCommand>) -> Request {
+    pub(crate) fn request(&self, commands: Vec<ModCommand>) -> Request {
         Request {
             commands,
             target: Target {
@@ -117,33 +119,34 @@ impl Kjk {
             actor: Some(DEFAULT_ACTOR.into()),
             expect_rev: None,
             dry_run: false,
-            person: true,
+            caller: Caller::Person,
+            session: None,
         }
     }
 
-    fn apply(&self, request: Request) -> mod_manager::Result<Reply> {
+    pub(crate) fn apply(&self, request: Request) -> mod_manager::Result<Reply> {
         self.service.apply(&request, &mut |_| {})
     }
 
-    fn send(
+    pub(crate) fn send(
         &self,
         commands: Vec<ModCommand>,
         person: bool,
         expect_rev: Option<u64>,
     ) -> mod_manager::Result<Reply> {
         self.apply(Request {
-            person,
+            caller: if person { Caller::Person } else { Caller::Ai },
             expect_rev,
             ..self.request(commands)
         })
     }
 
-    fn run(&self, commands: Vec<ModCommand>) -> Reply {
+    pub(crate) fn run(&self, commands: Vec<ModCommand>) -> Reply {
         self.send(commands, true, None)
             .expect("the request applies")
     }
 
-    fn add(&self, name: &str) -> Reply {
+    pub(crate) fn add(&self, name: &str) -> Reply {
         self.run(vec![add(self.download(name))])
     }
 
@@ -151,11 +154,11 @@ impl Kjk {
         store::read_profile(self.paths(), slug).expect("reads the profile")
     }
 
-    fn profile(&self) -> Profile {
+    pub(crate) fn profile(&self) -> Profile {
         self.profile_of("default-tsl")
     }
 
-    fn mods(&self) -> Vec<(String, bool)> {
+    pub(crate) fn mods(&self) -> Vec<(String, bool)> {
         self.profile()
             .layers
             .iter()
@@ -164,7 +167,7 @@ impl Kjk {
             .collect()
     }
 
-    fn library_len(&self) -> usize {
+    pub(crate) fn library_len(&self) -> usize {
         query::library(self.paths(), false)
             .expect("lists the library")
             .len()
@@ -176,7 +179,7 @@ impl Kjk {
     }
 }
 
-fn add(path: impl Into<PathBuf>) -> ModCommand {
+pub(crate) fn add(path: impl Into<PathBuf>) -> ModCommand {
     ModCommand::Add {
         path: path.into(),
         option: None,
@@ -185,7 +188,7 @@ fn add(path: impl Into<PathBuf>) -> ModCommand {
     }
 }
 
-fn disable(name: &str) -> ModCommand {
+pub(crate) fn disable(name: &str) -> ModCommand {
     ModCommand::Disable { name: name.into() }
 }
 
@@ -360,7 +363,7 @@ fn a_locked_profile_refuses_changes_that_no_person_sent() {
     // A dry run of a locked profile is refused too.
     let dry = kjk
         .apply(Request {
-            person: false,
+            caller: Caller::Ai,
             dry_run: true,
             ..kjk.request(vec![disable("alpha")])
         })
@@ -436,7 +439,11 @@ fn failed_requests_leave_the_library_untouched() {
         let request = Request {
             dry_run: case == "dry run",
             expect_rev: (case == "stale revision").then_some(0),
-            person: case != "locked",
+            caller: if case == "locked" {
+                Caller::Ai
+            } else {
+                Caller::Person
+            },
             ..kjk.request(vec![add(kjk.download("beta"))])
         };
         match kjk.apply(request) {

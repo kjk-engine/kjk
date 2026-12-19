@@ -8,17 +8,23 @@
 //! ([`Running`]). The service tries an exclusive lock on the same file. When
 //! that fails, kjk is running. The operating system lets go of the lock when
 //! the game ends or crashes, so a crash never leaves kjk marked as running.
+//!
+//! Each connected client, such as an AI's `kjk mod mcp` or the launcher's
+//! `kjk mod serve`, keeps an exclusive lock on a file in `<kjk>/mods/clients/`
+//! in the same way ([`ClientFlag`]).
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use vfs::Game;
 
-use crate::issues::{self, Health};
+use crate::access::Access;
+use crate::issues::Health;
 use crate::store::{self, State};
-use crate::{Error, Paths, Result, fsio};
+use crate::{Error, Paths, Result, fsio, pending, scan, untrusted};
 
 /// How many revisions `live.json` lists.
 pub const HISTORY_LINES: usize = 50;
@@ -36,10 +42,15 @@ pub struct Live {
     pub history: Vec<HistoryLine>,
     /// Whether kjk is running.
     pub running: bool,
-    /// The plans that wait for approval. Milestone M2 fills the list.
-    pub pending: Vec<serde_json::Value>,
-    /// The connected AI clients. Milestone M3 fills the list.
-    pub clients: Vec<String>,
+    /// The AI access mode and whether the player paused AI changes.
+    pub access: Access,
+    /// Whether the launcher is open, so that the player sees a waiting plan.
+    pub launcher_open: bool,
+    /// The plans, oldest first, with their status: `waiting`, `approved`,
+    /// `rejected`, `stale` or `expired`.
+    pub pending: Vec<Value>,
+    /// The connected clients, such as an AI's MCP server.
+    pub clients: Vec<Client>,
 }
 
 /// One profile in `live.json`.
@@ -59,7 +70,34 @@ pub struct HistoryLine {
     pub rev: u64,
     pub time: u64,
     pub actor: String,
-    pub summary: String,
+    /// Whether an AI made the change.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ai: bool,
+    /// The AI session of the change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The plan that the player approved for the change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
+    /// The summary, which names archive files.
+    pub untrusted_metadata: Value,
+}
+
+impl HistoryLine {
+    pub fn of(revision: store::Revision) -> HistoryLine {
+        HistoryLine {
+            rev: revision.rev,
+            time: revision.time,
+            actor: untrusted::clean(&revision.actor),
+            ai: revision.ai,
+            session: revision.session,
+            plan: revision.plan,
+            approved_by: revision.approved_by,
+            untrusted_metadata: untrusted::metadata([("summary", revision.summary.into())]),
+        }
+    }
 }
 
 /// The current state, as `live.json` records it.
@@ -77,7 +115,7 @@ pub fn build(paths: &Paths) -> Result<Live> {
         let Ok(profile) = store::read_profile(paths, &slug) else {
             continue;
         };
-        let found = issues::offline(&profile, &paths.profiles());
+        let (_, health) = scan::check(paths, &slug, &profile);
         profiles.insert(
             slug,
             LiveProfile {
@@ -89,19 +127,15 @@ pub fn build(paths: &Paths) -> Result<Live> {
                     .iter()
                     .filter(|layer| !layer.kind.is_foundation())
                     .count(),
-                health: Health::of(&found, false),
+                health,
             },
         );
     }
     let history = store::history(paths, HISTORY_LINES)?
         .into_iter()
-        .map(|revision| HistoryLine {
-            rev: revision.rev,
-            time: revision.time,
-            actor: revision.actor,
-            summary: revision.summary,
-        })
+        .map(HistoryLine::of)
         .collect();
+    let clients = clients(paths);
     Ok(Live {
         rev: state.rev,
         time: fsio::now(),
@@ -109,8 +143,10 @@ pub fn build(paths: &Paths) -> Result<Live> {
         profiles,
         history,
         running: running(paths),
-        pending: Vec::new(),
-        clients: Vec::new(),
+        access: Access::of_settings(&settings),
+        launcher_open: clients.iter().any(Client::is_launcher),
+        pending: pending::live_list(paths),
+        clients,
     })
 }
 
@@ -178,4 +214,138 @@ impl Drop for Running {
         drop(self.file.take());
         let _ = write(&self.paths);
     }
+}
+
+/// One connected client, as `<kjk>/mods/clients/<id>.json` keeps it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Client {
+    pub id: String,
+    /// `launcher` for the launcher, `ai` for an AI's MCP server.
+    pub kind: String,
+    /// The name that the client sent, such as "Claude Code".
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// When the client connected, in seconds since the Unix epoch.
+    pub since: u64,
+}
+
+/// The kind of the launcher's client.
+pub const LAUNCHER: &str = "launcher";
+/// The kind of an AI's client.
+pub const AI: &str = "ai";
+
+impl Client {
+    fn is_launcher(&self) -> bool {
+        self.kind == LAUNCHER
+    }
+}
+
+/// A client's exclusive lock on `<kjk>/mods/clients/<id>.lock`. The client
+/// keeps it for as long as it is connected. The operating system lets go of
+/// the lock when the client ends or crashes, and the next [`clients`] call
+/// then removes the client's files.
+pub struct ClientFlag {
+    file: Option<File>,
+    id: String,
+    paths: Paths,
+}
+
+impl ClientFlag {
+    /// Marks a client of `kind` with the name `name` as connected.
+    pub fn hold(
+        paths: &Paths,
+        kind: &str,
+        name: &str,
+        session: Option<String>,
+    ) -> io::Result<ClientFlag> {
+        let dir = paths.clients();
+        std::fs::create_dir_all(&dir)?;
+        let id = store::new_id("c");
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(format!("{id}.lock")))?;
+        file.lock()?;
+        let client = Client {
+            id: id.clone(),
+            kind: kind.to_string(),
+            name: untrusted::clean(name),
+            session,
+            since: fsio::now(),
+        };
+        fsio::write_json(&dir.join(format!("{id}.json")), &client)?;
+        let _ = write(paths);
+        Ok(ClientFlag {
+            file: Some(file),
+            id,
+            paths: paths.clone(),
+        })
+    }
+}
+
+impl Drop for ClientFlag {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        remove_client(&self.paths, &self.id);
+        let _ = write(&self.paths);
+    }
+}
+
+fn remove_client(paths: &Paths, id: &str) {
+    let dir = paths.clients();
+    let _ = fsio::remove_file(&dir.join(format!("{id}.json")));
+    let _ = fsio::remove_file(&dir.join(format!("{id}.lock")));
+}
+
+/// Whether a running client keeps the lock file of `id` locked.
+fn connected(paths: &Paths, id: &str) -> bool {
+    let Ok(file) = OpenOptions::new()
+        .write(true)
+        .open(paths.clients().join(format!("{id}.lock")))
+    else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => false,
+    }
+}
+
+/// The connected clients, oldest first. The files of a client that ended
+/// without removing them are removed.
+pub fn clients(paths: &Paths) -> Vec<Client> {
+    let Ok(dir) = std::fs::read_dir(paths.clients()) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in dir.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(id) = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        match fsio::read_json::<Client>(&path) {
+            Ok(Some(client)) if connected(paths, &id) => found.push(client),
+            _ if !connected(paths, &id) => remove_client(paths, &id),
+            _ => {}
+        }
+    }
+    found.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
+    found
+}
+
+/// Whether the launcher is open on this kjk folder.
+pub fn launcher_open(paths: &Paths) -> bool {
+    clients(paths).iter().any(Client::is_launcher)
 }

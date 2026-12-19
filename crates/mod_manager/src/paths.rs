@@ -15,6 +15,13 @@ pub struct Paths {
     /// The folder of "My mods". `KJK_STUDIO_PROJECTS` names another one, as
     /// it does for kjk Studio.
     pub projects: PathBuf,
+    /// The saves folder. `KJK_SAVES` names another one, as it does for the
+    /// game.
+    pub saves: PathBuf,
+    /// The player's Downloads folder, where an AI may name an archive.
+    /// `KJK_DOWNLOADS` names another one. It is `None` when kjk cannot find
+    /// the home folder.
+    pub user_downloads: Option<PathBuf>,
 }
 
 impl Paths {
@@ -29,6 +36,12 @@ impl Paths {
         if let Some(projects) = var("KJK_STUDIO_PROJECTS") {
             paths.projects = PathBuf::from(projects);
         }
+        if let Some(saves) = var("KJK_SAVES") {
+            paths.saves = PathBuf::from(saves);
+        }
+        if let Some(downloads) = var("KJK_DOWNLOADS") {
+            paths.user_downloads = Some(PathBuf::from(downloads));
+        }
         Some(paths)
     }
 
@@ -38,7 +51,19 @@ impl Paths {
         Paths {
             settings: root.join("settings.json"),
             projects: root.join("studio").join("projects"),
+            saves: root.join("saves"),
+            user_downloads: downloads_folder(),
             root,
+        }
+    }
+
+    /// The folders in which an AI may name a mod's files (plan section
+    /// 9.5): the Downloads folder, `<kjk>/mods` and "My mods".
+    pub fn ai_folders(&self) -> agent_guard::ModFolders {
+        agent_guard::ModFolders {
+            downloads: self.user_downloads.clone(),
+            mods: Some(self.mods()),
+            my_mods: Some(self.projects.clone()),
         }
     }
 
@@ -77,9 +102,31 @@ impl Paths {
         self.history().join(format!("{rev:08}.json"))
     }
 
-    /// `<kjk>/mods/pending`, the plans that wait for approval (milestone M2).
+    /// `<kjk>/mods/pending`, the plans that wait for approval.
     pub fn pending(&self) -> PathBuf {
         self.mods().join("pending")
+    }
+
+    /// `<kjk>/mods/pending/<id>.json`.
+    pub fn plan(&self, id: &str) -> PathBuf {
+        self.pending().join(format!("{id}.json"))
+    }
+
+    /// `<kjk>/mods/clients`, one file for each running `kjk mod mcp` and
+    /// for the launcher's `kjk mod serve`.
+    pub fn clients(&self) -> PathBuf {
+        self.mods().join("clients")
+    }
+
+    /// `<kjk>/mods/cache/scans/<slug>.json`, the last check of the profile
+    /// that used the game install.
+    pub fn scan(&self, slug: &str) -> PathBuf {
+        self.cache().join("scans").join(format!("{slug}.json"))
+    }
+
+    /// `<kjk>/mods/README.md`, which points an AI to the `kjk-mods` skill.
+    pub fn readme(&self) -> PathBuf {
+        self.mods().join("README.md")
     }
 
     /// `<kjk>/mods/live.json`.
@@ -130,4 +177,40 @@ impl Paths {
             Err(_) => path.to_path_buf(),
         }
     }
+}
+
+/// The player's Downloads folder: `XDG_DOWNLOAD_DIR` on Linux when the user
+/// set one, else `Downloads` in the home folder.
+fn downloads_folder() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let home = var("HOME")
+        .or_else(|| var("USERPROFILE"))
+        .map(PathBuf::from)?;
+    if cfg!(target_os = "linux")
+        && let Some(found) = xdg_download_dir(&home)
+    {
+        return Some(found);
+    }
+    Some(home.join("Downloads"))
+}
+
+/// The Downloads folder that `~/.config/user-dirs.dirs` names, such as
+/// `XDG_DOWNLOAD_DIR="$HOME/Downloads"`.
+fn xdg_download_dir(home: &Path) -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_DOWNLOAD_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from);
+    let text = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
+    let line = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?;
+    let value = line.trim().trim_matches('"');
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    path.is_absolute().then_some(path)
 }

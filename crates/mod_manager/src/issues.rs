@@ -29,7 +29,12 @@ pub struct Fix {
 }
 
 /// One issue of a profile.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+///
+/// In JSON, the title and the file go in `untrusted_metadata`, because a
+/// title can quote a mod's error text and a file name comes from a mod's
+/// archive (plan section 9.5). The code, the mods and the fixes are kjk's
+/// own: mod names are slugs, and each fix is a command that kjk wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issue {
     /// The stable code, such as `M202`.
     pub code: &'static str,
@@ -38,16 +43,62 @@ pub struct Issue {
     /// The layer names the issue is about.
     pub mods: Vec<String>,
     /// The layer that kjk turns off for the run, for a problem.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
     /// The file the issue is about, for a conflict.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub fixes: Vec<Fix>,
 }
 
+impl Serialize for Issue {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = out.serialize_map(None)?;
+        map.serialize_entry("code", self.code)?;
+        map.serialize_entry("severity", &self.severity)?;
+        map.serialize_entry("mods", &self.mods)?;
+        if let Some(paused) = &self.paused {
+            map.serialize_entry("paused", paused)?;
+        }
+        // A fix command can name a file from a mod's archive, so its text is
+        // cleaned too.
+        let fixes: Vec<Fix> = (self.fixes.iter())
+            .map(|fix| Fix {
+                label: crate::untrusted::clean(&fix.label),
+                commands: fix
+                    .commands
+                    .iter()
+                    .map(|cmd| crate::untrusted::clean(cmd))
+                    .collect(),
+            })
+            .collect();
+        map.serialize_entry("fixes", &fixes)?;
+        map.serialize_entry(
+            crate::untrusted::KEY,
+            &crate::untrusted::metadata([
+                ("title", self.title.clone().into()),
+                ("file", self.file.clone().into()),
+            ]),
+        )?;
+        map.end()
+    }
+}
+
+/// Every issue code that kjk knows, problems first (plan section 8.2).
+pub const CODES: [&str; 17] = [
+    "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M201", "M202", "M203",
+    "M204", "M205", "M206", "M207", "M208",
+];
+
+/// The code of `CODES` that `text` names.
+pub fn known_code(text: &str) -> Option<&'static str> {
+    CODES
+        .iter()
+        .copied()
+        .find(|code| code.eq_ignore_ascii_case(text))
+}
+
 impl Issue {
-    fn new(code: &'static str, title: String, mods: Vec<String>) -> Issue {
+    pub fn new(code: &'static str, title: String, mods: Vec<String>) -> Issue {
         let severity = if code.starts_with("M1") {
             Severity::Problem
         } else {
@@ -64,7 +115,8 @@ impl Issue {
         }
     }
 
-    fn fix(mut self, label: impl Into<String>, commands: &[String]) -> Issue {
+    /// This issue with one more way to fix it.
+    pub fn fix(mut self, label: impl Into<String>, commands: &[String]) -> Issue {
         self.fixes.push(Fix {
             label: label.into(),
             commands: commands.to_vec(),
@@ -83,6 +135,25 @@ impl Issue {
     }
 }
 
+/// How current the last check that used the game install is (`kjk mod
+/// issues` without `--quick`). Only that check finds a failed patcher
+/// (`M107`) and the files that one mod replaces in another (`M202`, `M207`
+/// and `M208`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallCheck {
+    /// The check ran on the profile as it is now.
+    Current,
+    /// The check ran before the last change of the profile. Its issues
+    /// count only for the mods that did not change since.
+    Old,
+    /// No check ran yet, and the profile has mods.
+    Missing,
+    /// The profile has no mods, so there is nothing to check.
+    #[default]
+    NotNeeded,
+}
+
 /// The one-line summary of a profile's issues (plan section 8.1).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Health {
@@ -92,12 +163,30 @@ pub struct Health {
     pub warnings: usize,
     /// The layers that problems pause.
     pub paused: Vec<String>,
+    /// How current the last check with the game install is.
+    pub install_check: InstallCheck,
+    /// The revision at which that check ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_check_rev: Option<u64>,
     /// The line that the launcher shows, such as `Ready · 1 paused`.
     pub line: String,
 }
 
 impl Health {
+    /// The health of `issues`, with no note about the install check.
     pub fn of(issues: &[Issue], cant_start: bool) -> Health {
+        Health::checked(issues, cant_start, InstallCheck::NotNeeded, None)
+    }
+
+    /// The health of `issues`. The line ends with a note when the last check
+    /// with the game install is old (`last full check at revision 12`) or
+    /// missing (`no full check yet`).
+    pub fn checked(
+        issues: &[Issue],
+        cant_start: bool,
+        check: InstallCheck,
+        check_rev: Option<u64>,
+    ) -> Health {
         let paused: BTreeSet<String> = issues
             .iter()
             .filter_map(|issue| issue.paused.clone())
@@ -116,11 +205,20 @@ impl Health {
         if !paused.is_empty() {
             line.push_str(&format!(" · {} paused", paused.len()));
         }
+        match (check, check_rev) {
+            (InstallCheck::Old, Some(rev)) => {
+                line.push_str(&format!(" · last full check at revision {rev}"));
+            }
+            (InstallCheck::Missing, _) => line.push_str(" · no full check yet"),
+            _ => {}
+        }
         Health {
             state,
             problems,
             warnings,
             paused: paused.into_iter().collect(),
+            install_check: check,
+            install_check_rev: check_rev,
             line,
         }
     }

@@ -6,18 +6,25 @@
 //! `--expect-rev` and `--dry-run`. The exit code is 0 when the command
 //! worked and 2 when it was refused. A refused command names a stable
 //! `error_code`, such as `REV_CONFLICT`.
+//!
+//! A command counts as an AI's unless its actor is "You", "kjk Studio" or
+//! "Steam Workshop" (plan section 5.5). The default actor, "Command line",
+//! is an AI's too, so a person passes `--actor You`.
 
-use std::io::{BufRead, IsTerminal};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use mod_manager::bus::DEFAULT_ACTOR;
 use mod_manager::issues::{self, DigestCache, Issue};
+use mod_manager::query::{issue_line, issues_text};
+use mod_manager::scan::Checks;
 use mod_manager::serve::{self, Out};
 use mod_manager::store::State;
 use mod_manager::{
-    Error, ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, query, text,
+    Caller, Error, ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, access,
+    error_json, explain, mcp, ok_json, pending, query, text, untrusted,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -215,12 +222,68 @@ pub enum ManageCommand {
     /// Apply text commands from a file, or from standard input, as one
     /// revision. Each line is one command, such as `move k1cp after k1r`.
     /// Lines that start with # are skipped, and so are `begin` and `end`.
+    /// kjk applies all of the commands or none of them.
     Batch {
         #[arg(long)]
         file: Option<PathBuf>,
         #[command(flatten)]
         flags: Flags,
     },
+    /// Show what text commands would change, the health after them and the
+    /// issues that they add or solve, and write nothing. Each argument is one
+    /// command, such as "move k1cp after k1r". Without arguments, the
+    /// commands come from --file or from standard input.
+    Plan {
+        lines: Vec<String>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Show what kjk can prove about one issue: the mods and their places in
+    /// the load order, each copy of the file, and the rows and fields that a
+    /// TSLPatcher mod changes.
+    Explain {
+        /// The issue's code, such as M202.
+        code: String,
+        /// The mods that the issue names.
+        mods: Vec<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// List the plans that wait for the player's approval, or show one plan
+    /// and its status: waiting, approved, rejected, stale or expired.
+    Pending {
+        plan_id: Option<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Approve a waiting plan, which applies its change. Only the player may
+    /// run it, with --actor You.
+    Approve {
+        plan_id: String,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Reject a waiting plan. Only the player may run it, with --actor You.
+    Reject {
+        plan_id: String,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Show the AI access mode, or change it: allow, ask or off. `pause`
+    /// pauses AI changes, and `resume` ends the pause. Only the player may
+    /// change the mode or resume, with --actor You.
+    Access {
+        #[arg(value_parser = ["allow", "ask", "off", "pause", "resume"])]
+        change: Option<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Speak the Model Context Protocol on standard input and output, for an
+    /// AI. Every call counts as the AI's, and its changes name the AI's
+    /// client as their actor.
+    Mcp,
     /// Speak the JSON lines protocol on standard input and output, for the
     /// launcher.
     Serve {
@@ -293,7 +356,8 @@ pub enum ProfileManage {
     },
 }
 
-/// The service on the kjk folder, with the Default profiles made.
+/// The service on the kjk folder, with the Default profiles made and the
+/// mods folder's README written.
 fn service() -> mod_manager::Result<Service> {
     let paths = Paths::from_env().ok_or_else(|| {
         Error::new(
@@ -302,6 +366,7 @@ fn service() -> mod_manager::Result<Service> {
         )
     })?;
     mod_manager::store::ensure_defaults(&paths, &[vfs::Game::Kotor1, vfs::Game::Kotor2])?;
+    mod_manager::readme::write(&paths);
     Ok(Service::new(paths))
 }
 
@@ -335,33 +400,41 @@ fn target(flags: &Flags, profile: Option<&Path>) -> mod_manager::Result<Target> 
     })
 }
 
-/// Environment variables that AI coding tools set in the shells that they
-/// run. A command run from such a shell is never a person's.
-const AI_MARKERS: [&str; 6] = [
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CODEX_SANDBOX",
-    "CODEX_SANDBOX_NETWORK_DISABLED",
-    "GEMINI_CLI",
-    "CURSOR_AGENT",
-];
+/// The actor of a command: --actor, else the KJK_ACTOR variable, else
+/// "Command line".
+fn actor(flags: &Flags) -> String {
+    actor_named(flags.actor.clone())
+}
 
-/// Who sends the request. A command counts as a person's when it has no
-/// --actor and no KJK_ACTOR, when its input or its output is a terminal,
-/// and when no AI tool runs it. So `kjk mod batch < file` typed by a person
-/// counts as a person's.
-fn actor(flags: &Flags) -> (String, bool) {
-    let named = flags.actor.clone().or_else(|| {
+fn actor_named(named: Option<String>) -> String {
+    let named = named.or_else(|| {
         std::env::var("KJK_ACTOR")
             .ok()
             .filter(|actor| !actor.is_empty())
     });
-    let terminal = std::io::stdin().is_terminal() || std::io::stdout().is_terminal();
-    let ai = AI_MARKERS
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
-    let person = named.is_none() && terminal && !ai;
-    (named.unwrap_or_else(|| DEFAULT_ACTOR.to_string()), person)
+    untrusted::clean(&named.unwrap_or_else(|| DEFAULT_ACTOR.to_string()))
+}
+
+/// Refuses the path `path` of a command by an AI, when it is outside the
+/// Downloads folder, kjk's mods folder and My mods (plan section 9.5). A
+/// person's command, with `--actor You`, may name any path.
+pub(crate) fn contain(actor: Option<String>, path: &Path) -> mod_manager::Result<()> {
+    if Caller::of_actor(&actor_named(actor)) != Caller::Ai {
+        return Ok(());
+    }
+    let paths = Paths::from_env().ok_or_else(|| {
+        Error::new(
+            ErrorCode::Io,
+            "kjk cannot find its folder. Set KJK_HOME, or run kjk once.",
+        )
+    })?;
+    Service::new(paths).check_ai_path(path).map(|_| ())
+}
+
+/// Who sends a command: the player when the actor is "You", kjk Studio or
+/// the Steam Workshop by their names, and an AI otherwise.
+fn caller(flags: &Flags) -> Caller {
+    Caller::of_actor(&actor(flags))
 }
 
 /// `count` and `noun`, with the noun in the plural unless the count is 1.
@@ -382,15 +455,10 @@ fn finish<T: Serialize>(
     match answer {
         Ok(answer) => {
             if flags.json {
-                let value = serde_json::to_value(&answer).unwrap_or(Value::Null);
-                let value = match value {
-                    Value::Object(mut fields) => {
-                        fields.entry("ok").or_insert(Value::Bool(true));
-                        Value::Object(fields)
-                    }
-                    other => json!({ "ok": true, "items": other }),
-                };
-                outln!("{value}");
+                outln!(
+                    "{}",
+                    ok_json(serde_json::to_value(&answer).unwrap_or(Value::Null))
+                );
             } else {
                 outln!("{}", text(&answer));
             }
@@ -398,11 +466,7 @@ fn finish<T: Serialize>(
         }
         Err(error) => {
             if flags.json {
-                let mut value = serde_json::to_value(&error).unwrap_or(Value::Null);
-                if let Value::Object(fields) = &mut value {
-                    fields.insert("ok".into(), Value::Bool(false));
-                }
-                outln!("{value}");
+                outln!("{}", error_json(&error));
             } else {
                 eprintln!("{}: {}", error.code.as_str(), error.message);
                 if let Some(hint) = &error.hint {
@@ -418,14 +482,16 @@ fn finish<T: Serialize>(
 fn apply(flags: &Flags, profile: Option<&Path>, commands: Vec<ModCommand>) -> ExitCode {
     let answer = (|| {
         let service = service()?;
-        let (actor, person) = actor(flags);
+        let actor = actor(flags);
         let request = Request {
             commands,
             target: target(flags, profile)?,
+            caller: Caller::of_actor(&actor),
             actor: Some(actor),
             expect_rev: flags.expect_rev,
             dry_run: flags.dry_run,
-            person,
+            // The service finds the actor's command-line session.
+            session: None,
         };
         service.apply(&request, &mut |_| {})
     })();
@@ -434,6 +500,17 @@ fn apply(flags: &Flags, profile: Option<&Path>, commands: Vec<ModCommand>) -> Ex
 
 fn reply_text(reply: &Reply) -> String {
     let mut lines = Vec::new();
+    if let Some(waiting) = &reply.pending {
+        lines.push(waiting.message.clone());
+        lines.push(format!(
+            "The plan is {}. kjk mod pending {} shows what the player decided.",
+            waiting.plan_id, waiting.plan_id
+        ));
+        if !waiting.launcher_open {
+            lines.push("The launcher is closed, so ask the player to open it.".to_string());
+        }
+        return lines.join("\n");
+    }
     match (reply.changed, reply.dry_run) {
         (false, _) => lines.push(format!(
             "Nothing changed. The newest revision is {}.",
@@ -463,35 +540,35 @@ fn reply_text(reply: &Reply) -> String {
     lines.join("\n")
 }
 
-fn issue_line(issue: &Issue) -> String {
-    let severity = match issue.severity {
-        issues::Severity::Problem => "problem",
-        issues::Severity::Warning => "warning",
-    };
-    format!("{} {severity}: {}", issue.code, issue.title)
+/// The plans as text, one line each.
+fn plans_text(plans: &[pending::View]) -> String {
+    if plans.is_empty() {
+        return "No plans.".to_string();
+    }
+    plans
+        .iter()
+        .map(|plan| {
+            let summary = plan.untrusted_metadata["summary"].as_str().unwrap_or("");
+            format!(
+                "{}  {}  by {} at revision {}: {summary}",
+                plan.plan_id,
+                plan.status.as_str(),
+                plan.actor,
+                plan.expect_rev
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-fn issues_text(found: &[Issue]) -> String {
-    if found.is_empty() {
-        return "No issues.".to_string();
+/// The full issue check with the game install, which only this program
+/// can run.
+struct GameChecks;
+
+impl Checks for GameChecks {
+    fn install_issues(&self, paths: &Paths, slug: &str) -> mod_manager::Result<Vec<Issue>> {
+        deep_issues(paths, slug)
     }
-    let mut lines = Vec::new();
-    for issue in found {
-        lines.push(issue_line(issue));
-        if let Some(paused) = &issue.paused {
-            lines.push(format!(
-                "  kjk pauses {paused}, and the game starts without it."
-            ));
-        }
-        for fix in &issue.fixes {
-            lines.push(format!(
-                "  {}: kjk mod {}",
-                fix.label,
-                fix.commands.join(" ; kjk mod ")
-            ));
-        }
-    }
-    lines.join("\n")
 }
 
 pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
@@ -549,7 +626,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                         row.kind
                     );
                     if let Some(option) = &row.option {
-                        line.push_str(&format!(", option {option}"));
+                        line.push_str(&format!(", option {}", untrusted::clean(option)));
                     }
                     if row.pinned {
                         line.push_str(", pinned");
@@ -569,13 +646,12 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             })
         }
         C::Inspect { path, flags } => {
-            let answer = service().and_then(|s| {
-                mod_manager::import::inspect(&s.paths, &path, Default::default(), &mut |_| {})
-            });
+            let path = std::path::absolute(&path).unwrap_or(path);
+            let answer = service().and_then(|s| s.inspect(&path, caller(&flags), &mut |_| {}));
             finish(&flags, answer, |found| {
                 let value = serde_json::to_value(found).unwrap_or(Value::Null);
-                let mut lines = vec![format!("{} ({})", found.name, found.id)];
-                for key in ["kind", "version", "game", "files", "bytes"] {
+                let mut lines = vec![format!("{} ({})", untrusted::clean(&found.name), found.id)];
+                for key in ["kind", "game", "files", "bytes"] {
                     if let Some(field) = value.get(key).filter(|field| !field.is_null()) {
                         lines.push(format!(
                             "  {key}: {}",
@@ -585,8 +661,11 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                         ));
                     }
                 }
+                if let Some(version) = &found.version {
+                    lines.push(format!("  version: {}", untrusted::clean(version)));
+                }
                 for option in &found.options {
-                    lines.push(format!("  option: {}", option.name));
+                    lines.push(format!("  option: {}", untrusted::clean(&option.name)));
                 }
                 lines.join("\n")
             })
@@ -686,7 +765,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                             format!(
                                 "{}  {}  {}  {:.1} MB  {used}",
                                 row.entry.key(),
-                                row.entry.name,
+                                untrusted::clean(&row.entry.name),
                                 row.entry.layer_kind,
                                 row.entry.bytes as f64 / 1e6
                             )
@@ -705,32 +784,28 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             ),
         },
         C::Issues { quick, flags } => {
-            let answer = service().and_then(|s| {
-                let listing = query::list(&s, &target(&flags, profile)?)?;
-                let mut found = listing.issues;
-                if !quick {
-                    found.extend(deep_issues(&s.paths, &listing.profile)?);
-                }
-                let mut seen = std::collections::BTreeSet::new();
-                found.retain(|issue| seen.insert(issue.key()));
-                Ok(found)
-            });
+            let checks: Option<&dyn Checks> = if quick { None } else { Some(&GameChecks) };
+            let answer =
+                service().and_then(|s| query::issues(&s, &target(&flags, profile)?, checks));
             finish(&flags, answer, |found| issues_text(found))
         }
         C::History { count, flags } => finish(
             &flags,
-            service().and_then(|s| query::history(&s.paths, count)),
-            |revisions| {
-                if revisions.is_empty() {
+            service().and_then(|s| query::history_lines(&s.paths, count)),
+            |lines| {
+                if lines.is_empty() {
                     return "No changes yet.".to_string();
                 }
-                revisions
+                lines
                     .iter()
-                    .map(|revision| {
-                        format!(
-                            "{:>5}  {}  {}",
-                            revision.rev, revision.actor, revision.summary
-                        )
+                    .map(|line| {
+                        let summary = line.untrusted_metadata["summary"].as_str().unwrap_or("");
+                        let approved = line
+                            .plan
+                            .as_deref()
+                            .map(|plan| format!(" (approved plan {plan})"))
+                            .unwrap_or_else(String::new);
+                        format!("{:>5}  {}  {summary}{approved}", line.rev, line.actor)
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -742,6 +817,101 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
         C::Batch { file, flags } => match batch_commands(file.as_deref()) {
             Ok(commands) => apply(&flags, profile, commands),
             Err(error) => finish::<Reply>(&flags, Err(error), |_| String::new()),
+        },
+        C::Plan { lines, file, flags } => {
+            let commands = if lines.is_empty() {
+                batch_commands(file.as_deref())
+            } else {
+                text::parse_batch(lines.iter().map(String::as_str))
+            };
+            let flags = Flags {
+                dry_run: true,
+                ..flags
+            };
+            match commands {
+                Ok(commands) => apply(&flags, profile, commands),
+                Err(error) => finish::<Reply>(&flags, Err(error), |_| String::new()),
+            }
+        }
+        C::Explain { code, mods, flags } => {
+            let answer = service()
+                .and_then(|s| explain::explain(&s, &target(&flags, profile)?, &code, &mods));
+            finish(&flags, answer, |found| {
+                let mut lines = vec![format!("{}: {}", found.code, found.mods.join(", "))];
+                lines.extend(found.facts.iter().cloned());
+                lines.push(
+                    "Run it with --json for each copy of the file and the patchers' edits."
+                        .to_string(),
+                );
+                lines.join("\n")
+            })
+        }
+        C::Pending { plan_id, flags } => match plan_id {
+            Some(id) => finish(
+                &flags,
+                service().and_then(|s| pending::view(&s.paths, &id)),
+                |plan| plans_text(std::slice::from_ref(plan)),
+            ),
+            None => finish(
+                &flags,
+                service().and_then(|s| pending::views(&s.paths)),
+                |plans| plans_text(plans),
+            ),
+        },
+        C::Approve { plan_id, flags } => {
+            let answer = service().and_then(|s| s.approve(&plan_id, caller(&flags), &mut |_| {}));
+            finish(&flags, answer, reply_text)
+        }
+        C::Reject { plan_id, flags } => {
+            let answer = service()
+                .and_then(|s| pending::reject(&s.paths, &plan_id, caller(&flags), &actor(&flags)));
+            finish(&flags, answer, |plan| {
+                plans_text(std::slice::from_ref(plan))
+            })
+        }
+        C::Access { change, flags } => {
+            let answer = service().and_then(|s| match change.as_deref() {
+                Some(word) => {
+                    access::change(&s.paths, access::Change::parse(word)?, caller(&flags))
+                }
+                None => access::Access::read(&s.paths),
+            });
+            finish(&flags, answer, |access| {
+                format!(
+                    "AI access: {}. {}{}",
+                    access.mode.as_str(),
+                    access.mode.sentence(),
+                    if access.paused {
+                        " AI changes are paused."
+                    } else {
+                        ""
+                    }
+                )
+            })
+        }
+        C::Mcp => match service() {
+            Ok(service) => {
+                let out: Out = Arc::new(Mutex::new(std::io::stdout()));
+                let stdin = std::io::stdin().lock();
+                let checks = GameChecks;
+                match mcp::serve(
+                    &service,
+                    Some(&checks),
+                    env!("CARGO_PKG_VERSION"),
+                    stdin,
+                    out,
+                ) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("kjk mod mcp: {error}");
+                        ExitCode::from(1)
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("{}: {}", error.code.as_str(), error.message);
+                ExitCode::from(2)
+            }
         },
         C::Serve { flags } => match service() {
             Ok(service) => {
@@ -772,12 +942,20 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             Err(error) => finish::<Reply>(&flags, Err(error), |_| String::new()),
         },
         C::Report { flags } => {
-            let answer = service().and_then(|s| report(&s, &target(&flags, profile)?));
-            finish(
-                &flags,
-                answer.map(|text| json!({ "report": text })),
-                |value| value["report"].as_str().unwrap_or("").to_string(),
-            )
+            let answer = service().and_then(|s| query::report(&s, &target(&flags, profile)?));
+            if flags.json {
+                // The report quotes mods' text, so each line goes in
+                // `untrusted_metadata`.
+                let lines = answer.map(|text| {
+                    json!({ untrusted::KEY: untrusted::metadata([(
+                        "report_lines",
+                        json!(text.lines().collect::<Vec<_>>()),
+                    )]) })
+                });
+                finish(&flags, lines, |_| String::new())
+            } else {
+                finish(&flags, answer, String::clone)
+            }
         }
     }
 }
@@ -857,20 +1035,7 @@ fn batch_commands(file: Option<&Path>) -> mod_manager::Result<Vec<ModCommand>> {
             .map_err(|error| Error::io("standard input", error))?
             .join("\n"),
     };
-    let commands: Vec<ModCommand> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| {
-            !line.is_empty() && !line.starts_with('#') && !matches!(*line, "begin" | "end")
-        })
-        .map(|line| {
-            text::parse(line).map_err(|error| Error::bad(format!("{line}: {}", error.message)))
-        })
-        .collect::<mod_manager::Result<_>>()?;
-    if commands.is_empty() {
-        return Err(Error::bad("the batch has no commands"));
-    }
-    Ok(commands)
+    text::parse_batch(text.lines())
 }
 
 /// The issues that need the game install: failed TSLPatcher mods (M107),
@@ -908,39 +1073,6 @@ fn deep_issues(paths: &Paths, slug: &str) -> mod_manager::Result<Vec<Issue>> {
     Ok(found)
 }
 
-/// The Markdown report of the profile `target`.
-fn report(service: &Service, target: &Target) -> mod_manager::Result<String> {
-    let listing = query::list(service, target)?;
-    let history = query::history(&service.paths, 10)?;
-    let mut out = format!(
-        "# kjk mods report\n\nProfile: {} ({}), {}. Revision {}. {}\n\n## Mods\n\n",
-        listing.name, listing.profile, listing.game, listing.rev, listing.health.line
-    );
-    for (n, row) in listing.mods.iter().enumerate() {
-        out.push_str(&format!(
-            "{}. {} ({}){}{}\n",
-            n + 1,
-            row.name,
-            row.kind,
-            if row.enabled { "" } else { ", off" },
-            row.library
-                .as_deref()
-                .map(|key| format!(", {key}"))
-                .unwrap_or_else(String::new)
-        ));
-    }
-    out.push_str("\n## Issues\n\n");
-    out.push_str(&issues_text(&listing.issues));
-    out.push_str("\n\n## Newest changes\n\n");
-    for revision in history {
-        out.push_str(&format!(
-            "- Revision {} by {}: {}\n",
-            revision.rev, revision.actor, revision.summary
-        ));
-    }
-    Ok(out)
-}
-
 /// Writes `watch`'s change messages as plain lines.
 struct PlainChanges;
 
@@ -955,7 +1087,9 @@ impl std::io::Write for PlainChanges {
                     "Revision {} by {}: {}",
                     change["rev"],
                     change["actor"].as_str().unwrap_or(""),
-                    change["summary"].as_str().unwrap_or("")
+                    change["untrusted_metadata"]["summary"]
+                        .as_str()
+                        .unwrap_or("")
                 )?;
             }
         }
