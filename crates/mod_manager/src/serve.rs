@@ -8,9 +8,10 @@
 //!
 //! A request is an object with `op` and an optional `id`:
 //! - `hello` with `client` and `actor`. The launcher sends
-//!   `"client": "launcher"`, and its requests count as a person's. While it
-//!   is connected, `live.json` says that the launcher is open. Any other
-//!   client counts as an AI unless its actor is "You", "kjk Studio" or
+//!   `"client": "launcher"`, and its requests count as the player's, with
+//!   the actor "You". A launcher session refuses any other actor. While the
+//!   launcher is connected, `live.json` says that the launcher is open. Any
+//!   other client counts as an AI unless its actor is "You", "kjk Studio" or
 //!   "Steam Workshop" (plan section 5.5), and the connection is one AI
 //!   session.
 //! - `apply` with `commands` (the JSON of [`ModCommand`]s), and optionally
@@ -19,8 +20,8 @@
 //!   same optional keys as `apply`.
 //! - `begin` and `end`. The commands of the `apply` and `run` requests
 //!   between them apply as one revision at `end`, all or none of them. When
-//!   one of those requests fails, the batch refuses the rest, and `end`
-//!   applies nothing.
+//!   any request fails while the batch is open, the batch refuses the rest,
+//!   and `end` applies nothing.
 //! - `pending` (`plan_id`), `approve` (`plan_id`) and `reject` (`plan_id`).
 //!   Only the launcher may approve or reject a plan.
 //! - `access` with an optional `change`: `allow`, `ask`, `off`, `pause` or
@@ -76,8 +77,10 @@ struct Message {
     op: String,
     #[serde(default)]
     client: Option<String>,
+    /// The commands of `apply`. They are read in [`commands_of`], so that a
+    /// command that kjk cannot read fails only its own request.
     #[serde(default)]
-    commands: Vec<ModCommand>,
+    commands: Vec<Value>,
     #[serde(default)]
     line: Option<String>,
     #[serde(flatten)]
@@ -160,32 +163,41 @@ impl Session<'_> {
     /// `commands` is what the message's commands are, or why they cannot be
     /// read.
     fn apply(&mut self, message: &Message, commands: Result<Vec<ModCommand>>) -> Result<Value> {
-        if self.batch.is_some() {
+        if let Some(batch) = self.batch.as_mut() {
             if let Some(why) = &self.failed {
                 return Err(refused_batch(why));
             }
-            let added = commands.and_then(|commands| {
-                let batch = self
-                    .batch
-                    .as_mut()
-                    .ok_or_else(|| Error::bad("no batch is open"))?;
-                Session::add(batch, message, commands)?;
-                Ok(batch.commands.len())
-            });
-            return match added {
-                Ok(queued) => Ok(json!({ "queued": queued })),
-                Err(error) => {
-                    self.failed = Some(error.message.clone());
-                    Err(error.hint("send end, which applies nothing, then send the batch again"))
-                }
-            };
+            // [`Session::settle`] marks the batch as failed.
+            let again = "send end, which applies nothing, then send the batch again";
+            let commands = commands.map_err(|error| error.hint(again))?;
+            Session::add(batch, message, commands).map_err(|error| error.hint(again))?;
+            return Ok(json!({ "queued": batch.commands.len() }));
         }
         let mut request = Request::default();
         Session::add(&mut request, message, commands?)?;
         self.run(&message.id, request)
     }
 
+    /// Marks the open batch as failed when `answer` is an error, so that
+    /// `end` applies nothing. Every request counts, also one whose line kjk
+    /// could not read.
+    fn settle(&mut self, answer: Result<Value>) -> Result<Value> {
+        if let Err(error) = &answer
+            && self.batch.is_some()
+            && self.failed.is_none()
+        {
+            self.failed = Some(error.message.clone());
+        }
+        answer
+    }
+
     fn run(&self, id: &Value, mut request: Request) -> Result<Value> {
+        if self.launcher && (request.actor.as_deref()).is_some_and(|actor| actor != access::PERSON)
+        {
+            return Err(Error::bad(
+                "The launcher's session records the actor You, so a request in it cannot name another actor.",
+            ));
+        }
         request.actor.get_or_insert_with(|| self.actor.clone());
         request.caller = self.caller_of(request.actor.as_deref());
         if request.caller == Caller::Ai {
@@ -200,17 +212,36 @@ impl Session<'_> {
         let paths = &service.paths;
         match message.op.as_str() {
             "hello" => {
-                if let Some(actor) = &message.actor {
-                    self.actor = untrusted::clean(actor);
+                let launcher = message.client.as_deref() == Some(live::LAUNCHER);
+                if launcher {
+                    if let Some(actor) = (message.actor.as_deref()).filter(|a| *a != access::PERSON)
+                    {
+                        return Err(Error::bad(format!(
+                            "The launcher's session records the actor You, so it refuses the actor {}.",
+                            text::quote(actor)
+                        )));
+                    }
+                    self.actor = access::PERSON.to_string();
+                    if self.flag.is_none() {
+                        self.flag =
+                            ClientFlag::hold(paths, live::LAUNCHER, live::LAUNCHER, None).ok();
+                    }
+                } else {
+                    // A client that was the launcher is the launcher no
+                    // more, so its mark and its actor go.
+                    if self.launcher {
+                        self.actor = crate::bus::DEFAULT_ACTOR.to_string();
+                    }
+                    self.flag = None;
+                    if let Some(actor) = &message.actor {
+                        self.actor = untrusted::clean(actor);
+                    }
                 }
-                self.launcher = message.client.as_deref() == Some(live::LAUNCHER);
-                if self.launcher && self.flag.is_none() {
-                    self.flag = ClientFlag::hold(paths, live::LAUNCHER, live::LAUNCHER, None).ok();
-                }
+                self.launcher = launcher;
                 let person = self.caller_of(None) == Caller::Person;
                 Ok(json!({ "protocol": PROTOCOL, "person": person, "session": self.session }))
             }
-            "apply" => self.apply(&message, Ok(message.commands.clone())),
+            "apply" => self.apply(&message, commands_of(&message.commands)),
             "run" => {
                 let command = (message.line.as_deref())
                     .ok_or_else(|| Error::bad("run needs a line"))
@@ -315,6 +346,16 @@ impl Session<'_> {
     }
 }
 
+/// The commands of an `apply` request.
+fn commands_of(values: &[Value]) -> Result<Vec<ModCommand>> {
+    (values.iter())
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|error| Error::bad(format!("a command is not a mod command: {error}")))
+        })
+        .collect()
+}
+
 /// The plan ID of a `pending`, `approve` or `reject` request.
 fn plan_id(message: &Message) -> Result<&str> {
     (message.plan_id.as_deref()).ok_or_else(|| Error::bad("the request needs a plan_id"))
@@ -379,17 +420,15 @@ pub fn serve(service: &Service, version: &str, input: impl BufRead, out: Out) ->
             if line.trim().is_empty() {
                 continue;
             }
-            let answer = match serde_json::from_str::<Message>(&line) {
-                Ok(message) => {
-                    let id = message.id.clone();
-                    reply(&id, session.handle(message))
-                }
-                Err(error) => reply(
-                    &Value::Null,
+            let (id, answer) = match serde_json::from_str::<Message>(&line) {
+                Ok(message) => (message.id.clone(), session.handle(message)),
+                Err(error) => (
+                    Value::Null,
                     Err(Error::bad(format!("the line is not a request: {error}"))),
                 ),
             };
-            send(&out, &answer)?;
+            let answer = session.settle(answer);
+            send(&out, &reply(&id, answer))?;
         }
         Ok(())
     })();
