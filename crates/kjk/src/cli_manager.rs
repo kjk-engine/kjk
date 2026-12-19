@@ -23,7 +23,7 @@ use mod_manager::scan::Checks;
 use mod_manager::serve::{self, Out};
 use mod_manager::store::State;
 use mod_manager::{
-    Caller, Error, ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, access,
+    Caller, Error, ErrorCode, ModCommand, Paths, Reply, Request, Service, Target, access,
     error_json, explain, mcp, ok_json, pending, query, text, untrusted,
 };
 use serde::Serialize;
@@ -574,8 +574,9 @@ impl Checks for GameChecks {
 pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
     use ManageCommand as C;
     let one = |flags: &Flags, command: ModCommand| apply(flags, profile, vec![command]);
-    // A command whose words the text parser reads, as `kjk mod batch` does.
-    let by_words = |flags: &Flags, words: &[String]| match text::parse_words(words) {
+    // A command made by one of the text parser's helpers, which the
+    // commands of `kjk mod batch` and of the MCP server use too.
+    let built = |flags: &Flags, command: mod_manager::Result<ModCommand>| match command {
         Ok(command) => one(flags, command),
         Err(error) => finish::<Reply>(flags, Err(error), |_| String::new()),
     };
@@ -685,20 +686,13 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             } else {
                 path
             };
-            let at = if at == "end" {
-                mod_manager::At::End
-            } else {
-                mod_manager::At::Suggested
-            };
-            one(
-                &flags,
-                ModCommand::Add {
-                    path,
-                    option,
-                    off,
-                    at,
-                },
-            )
+            let command = text::at(Some(&at)).map(|at| ModCommand::Add {
+                path,
+                option,
+                off,
+                at,
+            });
+            built(&flags, command)
         }
         C::Enable { name, flags } => one(&flags, ModCommand::Enable { name }),
         C::Disable { name, flags } => one(&flags, ModCommand::Disable { name }),
@@ -707,24 +701,10 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             place,
             other,
             flags,
-        } => {
-            let to = match (place.as_str(), other) {
-                ("before", Some(other)) => Place::Before(other),
-                ("after", Some(other)) => Place::After(other),
-                ("top", None) => Place::Top,
-                ("bottom", None) => Place::Bottom,
-                _ => {
-                    return finish::<Reply>(
-                        &flags,
-                        Err(Error::bad(
-                            "write move <mod> before <mod>, after <mod>, top or bottom",
-                        )),
-                        |_| String::new(),
-                    );
-                }
-            };
-            one(&flags, ModCommand::Move { name, to })
-        }
+        } => built(
+            &flags,
+            text::place(&place, other).map(|to| ModCommand::Move { name, to }),
+        ),
         C::SetOption {
             name,
             key,
@@ -740,9 +720,13 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             place,
             other,
             flags,
-        } => by_words(&flags, &["keep".into(), name, place, other]),
+        } => built(&flags, text::keep(name, &place, other)),
         C::Foundation { part, state, flags } => {
-            by_words(&flags, &["foundation".into(), part, state])
+            let command = text::part(&part).and_then(|part| {
+                let on = text::on_off(&state)?;
+                Ok(ModCommand::Foundation { part, on })
+            });
+            built(&flags, command)
         }
         C::Library {
             words,

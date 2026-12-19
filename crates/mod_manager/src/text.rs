@@ -149,7 +149,8 @@ impl Line {
     }
 }
 
-fn on_off(word: &str) -> Result<bool> {
+/// `on` or `off` as a switch.
+pub fn on_off(word: &str) -> Result<bool> {
     match word {
         "on" => Ok(true),
         "off" => Ok(false),
@@ -157,22 +158,65 @@ fn on_off(word: &str) -> Result<bool> {
     }
 }
 
+/// Where `move` puts a mod: `before` or `after` the mod `other`, or `top` or
+/// `bottom` without another mod.
+pub fn place(word: &str, other: Option<String>) -> Result<Place> {
+    match (word, other) {
+        ("before", Some(other)) => Ok(Place::Before(other)),
+        ("after", Some(other)) => Ok(Place::After(other)),
+        ("top", None) => Ok(Place::Top),
+        ("bottom", None) => Ok(Place::Bottom),
+        _ => Err(Error::bad(MOVE_NEEDS)),
+    }
+}
+
+const MOVE_NEEDS: &str = "move needs a mod name, then before <mod>, after <mod>, top or bottom";
+
+/// The `keep` command that keeps the mod `name` before or after the mod
+/// `other`, as `word` says.
+pub fn keep(name: String, word: &str, other: String) -> Result<ModCommand> {
+    match word {
+        "before" => Ok(ModCommand::Keep {
+            first: name,
+            then: other,
+        }),
+        "after" => Ok(ModCommand::Keep {
+            first: other,
+            then: name,
+        }),
+        _ => Err(Error::bad(
+            "keep needs a mod name, then before <mod> or after <mod>",
+        )),
+    }
+}
+
+/// The part of the game that `foundation` names: `ja`, `override` or
+/// `workshop`.
+pub fn part(word: &str) -> Result<Part> {
+    match word {
+        "ja" => Ok(Part::Ja),
+        "override" => Ok(Part::Override),
+        "workshop" => Ok(Part::Workshop),
+        _ => Err(Error::bad("foundation needs ja, override or workshop")),
+    }
+}
+
+/// Where `add` puts a mod: `suggested`, which is also the default, or `end`.
+pub fn at(word: Option<&str>) -> Result<At> {
+    match word {
+        None | Some("suggested") => Ok(At::Suggested),
+        Some("end") => Ok(At::End),
+        Some(other) => Err(Error::bad(format!(
+            "--at {} is not suggested or end",
+            quote(other)
+        ))),
+    }
+}
+
 const MOD: &str = "a mod name";
 const PROFILE: &str = "a profile";
 const NAME: &str = "a name";
-
-/// The words `<mod> before <mod>` or `<mod> after <mod>` after the command
-/// word, as the first mod and its place beside the other mod. A line with
-/// another second word answers `None`.
-fn beside(line: &Line) -> Result<Option<(String, Place)>> {
-    let place: fn(String) -> Place = match line.word(2) {
-        "before" => Place::Before,
-        "after" => Place::After,
-        _ => return Ok(None),
-    };
-    let [name, _, other] = line.fixed(1, [MOD, "before or after", "a second mod name"])?;
-    Ok(Some((name, place(other))))
-}
+const BEFORE_OR_AFTER: [&str; 3] = [MOD, "before or after", "a second mod name"];
 
 /// The commands of a batch: one command per line. Empty lines, lines that
 /// start with `#`, and the lines `begin` and `end` are skipped. The batch
@@ -198,18 +242,11 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
     let (cmd, flags): (ModCommand, &[&str]) = match line.word(0) {
         "add" => {
             let [path] = line.fixed(1, ["a path"])?;
-            let at = match line.flag("--at").as_deref() {
-                None | Some("suggested") => At::Suggested,
-                Some("end") => At::End,
-                Some(other) => {
-                    return Err(Error::bad(format!("--at {other} is not suggested or end")));
-                }
-            };
             let cmd = ModCommand::Add {
                 path: PathBuf::from(path),
                 option: line.flag("--option"),
                 off: line.switch("--off"),
-                at,
+                at: at(line.flag("--at").as_deref())?,
             };
             (cmd, &["--option", "--off", "--at"])
         }
@@ -225,36 +262,22 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
             (cmd, &[])
         }
         "move" => {
-            let (name, to) = match (beside(&line)?, line.word(2)) {
-                (Some(found), _) => found,
-                (None, "top" | "bottom") => {
-                    let [name, to] = line.fixed(1, [MOD, "top or bottom"])?;
-                    let to = if to == "top" {
-                        Place::Top
-                    } else {
-                        Place::Bottom
-                    };
-                    (name, to)
+            let (name, to) = match line.word(2) {
+                "before" | "after" => {
+                    let [name, word, other] = line.fixed(1, BEFORE_OR_AFTER)?;
+                    (name, place(&word, Some(other))?)
                 }
-                _ => {
-                    return Err(Error::bad(
-                        "move needs a mod name, then before <mod>, after <mod>, top or bottom",
-                    ));
+                "top" | "bottom" => {
+                    let [name, word] = line.fixed(1, [MOD, "top or bottom"])?;
+                    (name, place(&word, None)?)
                 }
+                _ => return Err(Error::bad(MOVE_NEEDS)),
             };
             (ModCommand::Move { name, to }, &[])
         }
         "keep" => {
-            let (first, then) = match beside(&line)? {
-                Some((name, Place::Before(other))) => (name, other),
-                Some((name, Place::After(other))) => (other, name),
-                _ => {
-                    return Err(Error::bad(
-                        "keep needs a mod name, then before <mod> or after <mod>",
-                    ));
-                }
-            };
-            (ModCommand::Keep { first, then }, &[])
+            let [name, word, other] = line.fixed(1, BEFORE_OR_AFTER)?;
+            (keep(name, &word, other)?, &[])
         }
         "option" => {
             let [name, key, value] = line.fixed(1, [MOD, "an option name", "a value"])?;
@@ -265,15 +288,12 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
             (ModCommand::Prefer { name, file }, &[])
         }
         "foundation" => {
-            let [part, on] = line.fixed(1, ["ja, override or workshop", "on or off"])?;
-            let part = match part.as_str() {
-                "ja" => Part::Ja,
-                "override" => Part::Override,
-                "workshop" => Part::Workshop,
-                _ => return Err(Error::bad("foundation needs ja, override or workshop")),
+            let [word, on] = line.fixed(1, ["ja, override or workshop", "on or off"])?;
+            let cmd = ModCommand::Foundation {
+                part: part(&word)?,
+                on: on_off(&on)?,
             };
-            let on = on_off(&on)?;
-            (ModCommand::Foundation { part, on }, &[])
+            (cmd, &[])
         }
         verb @ ("lock" | "unlock" | "undo" | "redo") => {
             let [] = line.fixed(1, [])?;

@@ -22,7 +22,7 @@
 //! the request has a `progressToken`.
 
 use std::io::{self, BufRead};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -179,6 +179,10 @@ impl<'a> Server<'a> {
             }
         };
         match message {
+            Value::Array(items) if items.is_empty() => Some(failure(
+                &Value::Null,
+                Fault::new(INVALID_REQUEST, "The batch of messages is empty."),
+            )),
             // Only version 2025-03-26 has batches of messages.
             Value::Array(items) if self.legacy == Some("2025-03-26") => {
                 let answers: Vec<Value> = (items.into_iter())
@@ -214,6 +218,15 @@ impl<'a> Server<'a> {
         // `notifications/cancelled`, needs no answer. Every request runs to
         // its end before the next line is read, so nothing can be cancelled.
         let id = id?;
+        if !(id.is_string() || id.is_number()) {
+            return Some(failure(
+                &Value::Null,
+                Fault::new(
+                    INVALID_REQUEST,
+                    "The id of a request must be a string or a number.",
+                ),
+            ));
+        }
         Some(match self.request(method, &params) {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             Err(fault) => failure(&id, fault),
@@ -274,9 +287,9 @@ impl<'a> Server<'a> {
             .find(|version| Some(*version) == asked)
             .unwrap_or(LEGACY[0]);
         self.legacy = Some(version);
-        if let Some(name) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
-            self.met(name);
-        }
+        // A client without a name is listed in `live.json` too.
+        let name = params.pointer("/clientInfo/name").and_then(Value::as_str);
+        self.met(name.unwrap_or(UNNAMED));
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": false } },
@@ -294,36 +307,52 @@ impl<'a> Server<'a> {
             all.extend(LEGACY);
             all
         };
-        match meta.and_then(|meta| meta.get(META_VERSION)) {
-            Some(version) if version.as_str() == Some(MODERN) => {
+        let asked = meta.and_then(|meta| meta.get(META_VERSION));
+        let older = (asked.and_then(Value::as_str))
+            .and_then(|asked| LEGACY.into_iter().find(|known| *known == asked));
+        let needs_initialize = |what: String| Fault {
+            code: INVALID_PARAMS,
+            message: format!("{what}, and no initialize came first."),
+            data: Some(json!({ "supported": supported() })),
+        };
+        match (asked, older) {
+            (Some(version), _) if version.as_str() == Some(MODERN) => {
                 if meta.and_then(|meta| meta.get(META_CAPABILITIES)).is_none() {
                     return Err(Fault::new(
                         INVALID_PARAMS,
                         format!("The request has no {META_CAPABILITIES} in _meta."),
                     ));
                 }
-                if let Some(name) = (meta.and_then(|meta| meta.get(META_CLIENT)))
+                let name = (meta.and_then(|meta| meta.get(META_CLIENT)))
                     .and_then(|client| client.get("name"))
-                    .and_then(Value::as_str)
-                {
-                    self.met(name);
+                    .and_then(Value::as_str);
+                match name {
+                    Some(name) => self.met(name),
+                    // A client that never sends its name is listed in
+                    // `live.json` too.
+                    None if self.actor.is_none() => self.met(UNNAMED),
+                    None => {}
                 }
                 Ok(Era::Modern)
             }
-            Some(version) => Err(Fault {
+            // An older version starts with `initialize`. After it, a request
+            // may name any older version that kjk speaks.
+            (Some(_), Some(older)) => match self.legacy {
+                Some(_) => Ok(Era::Legacy(older)),
+                None => Err(needs_initialize(format!(
+                    "The version {older} starts with initialize"
+                ))),
+            },
+            (Some(version), None) => Err(Fault {
                 code: UNSUPPORTED_VERSION,
                 message: "Unsupported protocol version".into(),
                 data: Some(json!({ "supported": supported(), "requested": version })),
             }),
-            None => match self.legacy {
+            (None, _) => match self.legacy {
                 Some(version) => Ok(Era::Legacy(version)),
-                None => Err(Fault {
-                    code: INVALID_PARAMS,
-                    message: format!(
-                        "The request names no {META_VERSION} in _meta, and no initialize came first."
-                    ),
-                    data: Some(json!({ "supported": supported() })),
-                }),
+                None => Err(needs_initialize(format!(
+                    "The request names no {META_VERSION} in _meta"
+                ))),
             },
         }
     }
@@ -366,10 +395,20 @@ impl<'a> Server<'a> {
                 format!("kjk has no tool {}.", untrusted::clean(name)),
             )
         })?;
-        let args = (params.get("arguments").and_then(Value::as_object))
-            .cloned()
-            .unwrap_or_else(Map::new);
-        let token = params.pointer("/_meta/progressToken").cloned();
+        let args = match params.get("arguments") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(args)) => args.clone(),
+            Some(_) => {
+                return Err(Fault::new(
+                    INVALID_PARAMS,
+                    "The arguments of a tool call must be a JSON object.",
+                ));
+            }
+        };
+        // MCP's progress tokens are strings or numbers.
+        let token = (params.pointer("/_meta/progressToken"))
+            .filter(|token| token.is_string() || token.is_number())
+            .cloned();
         let answer = self.run(tool, &args, token.as_ref());
         Ok(tool_result(era, answer))
     }
@@ -383,23 +422,25 @@ impl<'a> Server<'a> {
                 return;
             };
             sent += 1;
+            // A 7z archive does not tell how many files it has before the
+            // end, so its total is 0.
+            let message = match step.total {
+                0 => format!("{} {}", step.stage, step.done),
+                total => format!("{} {} of {total}", step.stage, step.done),
+            };
             let _ = serve::send(
                 &self.out,
                 &json!({
                     "jsonrpc": "2.0",
                     "method": "notifications/progress",
-                    "params": {
-                        "progressToken": token,
-                        "progress": sent,
-                        "message": format!("{} {} of {}", step.stage, step.done, step.total),
-                    },
+                    "params": { "progressToken": token, "progress": sent, "message": message },
                 }),
             );
         };
         check_args(tool, args)?;
         match tool.does {
-            Does::Change(parts) => {
-                let command = text::parse_words(&words(parts, args)?)?;
+            Does::Change(build) => {
+                let command = build(args)?;
                 self.apply(vec![command], args, false, &mut progress)
             }
             Does::Lines { dry_run } => {
@@ -576,28 +617,18 @@ impl Arg {
     }
 }
 
-/// One word of a change's text command.
-#[derive(Clone, Copy, Debug)]
-enum Word {
-    /// A fixed word, such as `move`.
-    Is(&'static str),
-    /// The argument with this name, which must be there.
-    Arg(&'static str),
-    /// The argument with this name, when it is there.
-    Maybe(&'static str),
-    /// A flag such as `--option` with the value of the argument.
-    Flag(&'static str, &'static str),
-    /// A flag such as `--off` when the argument is true.
-    Switch(&'static str, &'static str),
-}
-
 type Read = fn(&Server<'_>, &Map<String, Value>, &mut dyn FnMut(Progress)) -> Result<Value>;
+
+/// Makes a change's command from the tool's checked arguments. The
+/// arguments are never turned into text and read again, so a value such as
+/// `-- Main Install --` stays one value (plan section 9.2).
+type Build = fn(&Map<String, Value>) -> Result<ModCommand>;
 
 /// What a tool does.
 #[derive(Clone, Copy)]
 enum Does {
-    /// One change, as the words of a text command.
-    Change(&'static [Word]),
+    /// One change, made from the arguments.
+    Change(Build),
     /// The text commands of `lines` as one revision. With `dry_run`, only
     /// what they would change.
     Lines { dry_run: bool },
@@ -637,7 +668,13 @@ impl Tool {
             .filter(|arg| arg.required)
             .map(|arg| arg.name)
             .collect();
-        let reads = matches!(self.does, Does::Read(_)) && self.name != "access";
+        // `access` can pause AI changes. `plan` only shows what its
+        // commands would change.
+        let reads = match self.does {
+            Does::Read(_) => self.name != "access",
+            Does::Lines { dry_run } => dry_run,
+            Does::Change(_) => false,
+        };
         json!({
             "name": self.name,
             "description": self.text,
@@ -734,36 +771,10 @@ fn target(args: &Map<String, Value>) -> Target {
     }
 }
 
-/// The words of a change's text command.
-fn words(parts: &[Word], args: &Map<String, Value>) -> Result<Vec<String>> {
-    let value = |name: &str| {
-        args.get(name).map(|value| match value {
-            Value::String(text) => text.clone(),
-            other => other.to_string(),
-        })
-    };
-    let mut words = Vec::new();
-    for part in parts {
-        match *part {
-            Word::Is(word) => words.push(word.to_string()),
-            Word::Arg(name) => words.push(
-                value(name)
-                    .ok_or_else(|| Error::bad(format!("The tool needs the argument {name}.")))?,
-            ),
-            Word::Maybe(name) => words.extend(value(name)),
-            Word::Flag(flag, name) => {
-                if let Some(value) = value(name) {
-                    words.extend([flag.to_string(), value]);
-                }
-            }
-            Word::Switch(flag, name) => {
-                if switch(args, name) {
-                    words.push(flag.to_string());
-                }
-            }
-        }
-    }
-    Ok(words)
+/// The text argument `name`. `check_args` already refused a call without a
+/// required argument, so the error here is only a guard.
+fn needed(args: &Map<String, Value>, name: &str) -> Result<String> {
+    text_arg(args, name).ok_or_else(|| Error::bad(format!("The tool needs the argument {name}.")))
 }
 
 const MOD: Arg = need("name", "The mod's name in the profile, as list shows it.");
@@ -772,14 +783,14 @@ const fn change(
     name: &'static str,
     text: &'static str,
     args: &'static [Arg],
-    words: &'static [Word],
+    build: Build,
 ) -> Tool {
     Tool {
         name,
         text,
         args,
         targets: true,
-        does: Does::Change(words),
+        does: Does::Change(build),
     }
 }
 
@@ -788,11 +799,11 @@ const fn profile_change(
     name: &'static str,
     text: &'static str,
     args: &'static [Arg],
-    words: &'static [Word],
+    build: Build,
 ) -> Tool {
     Tool {
         targets: false,
-        ..change(name, text, args, words)
+        ..change(name, text, args, build)
     }
 }
 
@@ -966,25 +977,29 @@ static TOOLS: [Tool; 33] = [
             )
             .optional(),
         ],
-        &[
-            Word::Is("add"),
-            Word::Arg("path"),
-            Word::Flag("--option", "option"),
-            Word::Switch("--off", "off"),
-            Word::Flag("--at", "at"),
-        ],
+        |args| {
+            Ok(ModCommand::Add {
+                path: PathBuf::from(needed(args, "path")?),
+                option: text_arg(args, "option"),
+                off: switch(args, "off"),
+                at: text::at(text_arg(args, "at").as_deref())?,
+            })
+        },
     ),
-    change(
-        "enable",
-        "Turns a mod on.",
-        &[MOD],
-        &[Word::Is("enable"), Word::Arg("name")],
-    ),
+    change("enable", "Turns a mod on.", &[MOD], |args| {
+        Ok(ModCommand::Enable {
+            name: needed(args, "name")?,
+        })
+    }),
     change(
         "disable",
         "Turns a mod off. Its files stay in the library.",
         &[MOD],
-        &[Word::Is("disable"), Word::Arg("name")],
+        |args| {
+            Ok(ModCommand::Disable {
+                name: needed(args, "name")?,
+            })
+        },
     ),
     change(
         "move",
@@ -998,12 +1013,12 @@ static TOOLS: [Tool; 33] = [
             ),
             maybe("other", "The mod to move before or after."),
         ],
-        &[
-            Word::Is("move"),
-            Word::Arg("name"),
-            Word::Arg("place"),
-            Word::Maybe("other"),
-        ],
+        |args| {
+            Ok(ModCommand::Move {
+                name: needed(args, "name")?,
+                to: text::place(&needed(args, "place")?, text_arg(args, "other"))?,
+            })
+        },
     ),
     change(
         "option",
@@ -1013,36 +1028,54 @@ static TOOLS: [Tool; 33] = [
             need("key", "The option's name."),
             need("value", "The option's value."),
         ],
-        &[
-            Word::Is("option"),
-            Word::Arg("name"),
-            Word::Arg("key"),
-            Word::Arg("value"),
-        ],
+        |args| {
+            Ok(ModCommand::Option {
+                name: needed(args, "name")?,
+                key: needed(args, "key")?,
+                value: needed(args, "value")?,
+            })
+        },
     ),
     change(
         "remove",
         "Removes a mod from the profile. Its files stay in the library.",
         &[MOD],
-        &[Word::Is("remove"), Word::Arg("name")],
+        |args| {
+            Ok(ModCommand::Remove {
+                name: needed(args, "name")?,
+            })
+        },
     ),
     change(
         "pin",
         "Pins a mod's place, so that sorting keeps it.",
         &[MOD],
-        &[Word::Is("pin"), Word::Arg("name")],
+        |args| {
+            Ok(ModCommand::Pin {
+                name: needed(args, "name")?,
+            })
+        },
     ),
     change(
         "unpin",
         "Lets sorting move a pinned mod again.",
         &[MOD],
-        &[Word::Is("unpin"), Word::Arg("name")],
+        |args| {
+            Ok(ModCommand::Unpin {
+                name: needed(args, "name")?,
+            })
+        },
     ),
     change(
         "prefer",
         "Makes a mod's copy of one file win, by hiding the other mods' copies of that file.",
         &[MOD, need("file", "The file name, such as appearance.2da.")],
-        &[Word::Is("prefer"), Word::Arg("name"), Word::Arg("file")],
+        |args| {
+            Ok(ModCommand::Prefer {
+                name: needed(args, "name")?,
+                file: needed(args, "file")?,
+            })
+        },
     ),
     change(
         "keep",
@@ -1052,12 +1085,13 @@ static TOOLS: [Tool; 33] = [
             pick("place", "Where the mod stays.", &["before", "after"]),
             need("other", "The other mod."),
         ],
-        &[
-            Word::Is("keep"),
-            Word::Arg("name"),
-            Word::Arg("place"),
-            Word::Arg("other"),
-        ],
+        |args| {
+            text::keep(
+                needed(args, "name")?,
+                &needed(args, "place")?,
+                needed(args, "other")?,
+            )
+        },
     ),
     change(
         "foundation",
@@ -1070,17 +1104,18 @@ static TOOLS: [Tool; 33] = [
             ),
             pick("state", "On or off.", &["on", "off"]),
         ],
-        &[
-            Word::Is("foundation"),
-            Word::Arg("part"),
-            Word::Arg("state"),
-        ],
+        |args| {
+            Ok(ModCommand::Foundation {
+                part: text::part(&needed(args, "part")?)?,
+                on: text::on_off(&needed(args, "state")?)?,
+            })
+        },
     ),
     change(
         "lock",
         "Locks the profile for a playthrough. Only the player can unlock it.",
         &[],
-        &[Word::Is("lock")],
+        |_| Ok(ModCommand::Lock { on: true }),
     ),
     profile_change(
         "profile_new",
@@ -1090,13 +1125,13 @@ static TOOLS: [Tool; 33] = [
             pick("game", "The game of the profile.", &["k1", "tsl"]),
             maybe("from", "The profile to copy."),
         ],
-        &[
-            Word::Is("profile"),
-            Word::Is("new"),
-            Word::Arg("name"),
-            Word::Flag("--game", "game"),
-            Word::Flag("--from", "from"),
-        ],
+        |args| {
+            Ok(ModCommand::ProfileNew {
+                name: needed(args, "name")?,
+                game: needed(args, "game")?,
+                from: text_arg(args, "from"),
+            })
+        },
     ),
     profile_change(
         "profile_copy",
@@ -1105,18 +1140,22 @@ static TOOLS: [Tool; 33] = [
             need("from", "The profile to copy."),
             need("name", "The new profile's name."),
         ],
-        &[
-            Word::Is("profile"),
-            Word::Is("copy"),
-            Word::Arg("from"),
-            Word::Arg("name"),
-        ],
+        |args| {
+            Ok(ModCommand::ProfileCopy {
+                from: needed(args, "from")?,
+                name: needed(args, "name")?,
+            })
+        },
     ),
     profile_change(
         "profile_use",
         "Makes a profile the active profile of its game.",
         &[need("slug", "The profile's slug.")],
-        &[Word::Is("profile"), Word::Is("use"), Word::Arg("slug")],
+        |args| {
+            Ok(ModCommand::ProfileUse {
+                slug: needed(args, "slug")?,
+            })
+        },
     ),
     profile_change(
         "profile_rename",
@@ -1125,36 +1164,44 @@ static TOOLS: [Tool; 33] = [
             need("slug", "The profile's slug."),
             need("name", "The new name."),
         ],
-        &[
-            Word::Is("profile"),
-            Word::Is("rename"),
-            Word::Arg("slug"),
-            Word::Arg("name"),
-        ],
+        |args| {
+            Ok(ModCommand::ProfileRename {
+                slug: needed(args, "slug")?,
+                name: needed(args, "name")?,
+            })
+        },
     ),
     profile_change(
         "profile_delete",
         "Deletes a profile. The history keeps it, so undo brings it back.",
         &[need("slug", "The profile's slug.")],
-        &[Word::Is("profile"), Word::Is("delete"), Word::Arg("slug")],
+        |args| {
+            Ok(ModCommand::ProfileDelete {
+                slug: needed(args, "slug")?,
+            })
+        },
     ),
     change(
         "undo",
         "Takes back the newest change that is not taken back yet.",
         &[],
-        &[Word::Is("undo")],
+        |_| Ok(ModCommand::Undo),
     ),
     change(
         "redo",
         "Applies the newest taken-back change again.",
         &[],
-        &[Word::Is("redo")],
+        |_| Ok(ModCommand::Redo),
     ),
     change(
         "restore",
         "Puts every profile back as it was at a revision.",
         &[count("rev", "The revision.", true)],
-        &[Word::Is("restore"), Word::Arg("rev")],
+        |args| {
+            let rev = number(args, "rev")
+                .ok_or_else(|| Error::bad("The tool needs the argument rev."))?;
+            Ok(ModCommand::Restore { rev })
+        },
     ),
     Tool {
         name: "batch",

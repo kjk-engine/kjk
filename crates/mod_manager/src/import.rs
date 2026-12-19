@@ -136,6 +136,7 @@ impl Drop for Staging {
 }
 
 /// A progress report of a long task: `done` of `total` steps of `stage`.
+/// `total` is 0 when kjk does not know it, as for a 7z archive.
 #[derive(Clone, Debug, Serialize)]
 pub struct Progress {
     pub stage: &'static str,
