@@ -82,11 +82,11 @@ impl Trunk {
             return Ok(None);
         }
         let girth_m = facts["girth_m"].as_f64().unwrap_or(0.0) as f32;
-        if !(girth_m > 0.05 && girth_m < 100.0) {
+        if girth_m.is_nan() || girth_m <= 0.05 || girth_m >= 100.0 {
             return Err(format!("{}: kjk_trunk needs a girth_m from 0.05 to 100 metres", g.name));
         }
         let v_per_m = facts["v_per_m"].as_f64().unwrap_or(1.0) as f32;
-        if !(v_per_m > 0.001 && v_per_m < 1000.0) {
+        if v_per_m.is_nan() || v_per_m <= 0.001 || v_per_m >= 1000.0 {
             return Err(format!("{}: kjk_trunk's v_per_m is from 0.001 to 1000", g.name));
         }
         let rise_m = if g.rise_m.len() == g.positions.len() {
