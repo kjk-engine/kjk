@@ -334,20 +334,24 @@ impl Link {
                 why
             } else {
                 match words.as_slice() {
-                    ["camera", numbers @ ..] if numbers.len() == 5 => {
+                    ["camera", numbers @ ..] if matches!(numbers.len(), 5 | 6) => {
                         let parsed: Vec<f32> =
                             numbers.iter().filter_map(|n| n.parse().ok()).collect();
-                        if parsed.len() == 5 && parsed.iter().all(|n| n.is_finite()) {
+                        let fov_ok = parsed.get(5).is_none_or(|f| (5.0..=150.0).contains(f));
+                        if parsed.len() == numbers.len()
+                            && parsed.iter().all(|n| n.is_finite())
+                            && fov_ok
+                        {
                             camera_request.0 = Some(console::CameraPose {
                                 position: [parsed[0], parsed[1], parsed[2]],
                                 yaw: parsed[3],
                                 pitch: parsed[4],
-                                fov: None,
+                                fov: parsed.get(5).copied(),
                             });
                             "ok".to_string()
                         } else {
                             self.link_state.record_error(line);
-                            "camera takes five numbers: X Y Z YAW PITCH".to_string()
+                            "camera takes five or six numbers: X Y Z YAW PITCH [FOV], the field of view in degrees from 5 to 150".to_string()
                         }
                     }
                     // The edits from `begin` to `end` are one undo step (routed through
