@@ -67,6 +67,10 @@ pub struct Stand {
     /// The room's node whose meshes it takes the place of, lower case.
     pub replaces: String,
     pub meshes: Vec<GlbMesh>,
+    /// The tips of the trunk's roots, as the file's `asset.extras` give
+    /// them (`root_tips`), or null. They go on its trunk mesh's `kjk_trunk`,
+    /// where the floor bake reads them (`replacement::RootTip`).
+    pub root_tips: Value,
 }
 
 fn write_parts(discovery: &Discovery, asked: &Asked) -> Result<(), String> {
@@ -157,7 +161,8 @@ fn read_stands(folder: &Path) -> Result<Vec<(String, Stand)>, String> {
         let replaces = field("replaces")?;
         let meshes = model_glb::read_glb(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let file = path.file_name().map_or(String::new(), |name| name.to_string_lossy().into_owned());
-        out.push((room, Stand { file, replaces, meshes }));
+        let root_tips = extras["root_tips"].clone();
+        out.push((room, Stand { file, replaces, meshes, root_tips }));
     }
     Ok(out)
 }
@@ -267,6 +272,9 @@ pub fn part_of_room(
             let mut extras = if mesh.extras.is_object() { mesh.extras.clone() } else { json!({}) };
             extras["kjk_add"] = json!(true);
             extras["template"] = json!(template);
+            if extras["kjk_trunk"].is_object() && stand.root_tips.is_array() {
+                extras["kjk_trunk"]["root_tips"] = stand.root_tips.clone();
+            }
             if let Some(extras) = extras.as_object_mut() {
                 extras.remove("kjk_index");
             }
@@ -279,6 +287,7 @@ pub fn part_of_room(
                 uv1: mesh.uv1.clone(),
                 uv2,
                 indices: mesh.indices.clone(),
+                rise_m: mesh.rise_m.clone(),
             });
             added += 1;
             triangles += mesh.indices.len() / 3;

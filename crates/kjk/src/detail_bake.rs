@@ -473,17 +473,30 @@ fn texture_mean(texture: &TextureIr) -> Option<(Vec3, f32)> {
 
 /// The stored texels a new lightmap of a room's replacement stands on
 /// (`kjk_game::replacement::new_lightmaps`), by name: the light its mesh
-/// showed before, everywhere. Its size gives one stored texel to about
-/// `NEW_TEXEL_M` of its surfaces, as its meshes spread over it.
-fn new_lightmaps(objects: &[room_lights::Object], drawn: &[Option<std::sync::Arc<Vec<MeshIr>>>]) -> HashMap<String, Stored> {
+/// showed before, everywhere. That is the mean of the lightmap of the mesh
+/// it takes the place of, when that mesh had one, such as a tree's trunk,
+/// else the mesh's own glow. Its size gives one stored texel to about
+/// `NEW_TEXEL_M` of its surfaces, as its meshes spread over it, or to
+/// `TRUNK_TEXEL_M` when it holds a generated trunk
+/// (`kjk_game::replacement::generated_trunks`).
+fn new_lightmaps(
+    resolver: &Resolver,
+    objects: &[room_lights::Object],
+    drawn: &[Option<std::sync::Arc<Vec<MeshIr>>>],
+    trunks: &[Option<std::sync::Arc<Vec<Option<kjk_game::replacement::Trunk>>>>],
+) -> HashMap<String, Stored> {
     let mut out = HashMap::new();
-    for (object, drawn) in objects.iter().zip(drawn) {
+    for ((object, drawn), trunks) in objects.iter().zip(drawn).zip(trunks) {
         let Some(drawn) = drawn else {
             continue;
         };
         for new in kjk_game::replacement::new_lightmaps(&object.model.ir, drawn) {
             let (mut world, mut uv) = (0.0f32, 0.0f32);
-            for mesh in drawn.iter().filter(|mesh| mesh.lightmap.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&new.name))) {
+            let mut holds_trunk = false;
+            for (index, mesh) in (drawn.iter().enumerate())
+                .filter(|(_, mesh)| mesh.lightmap.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&new.name)))
+            {
+                holds_trunk |= trunks.as_deref().is_some_and(|trunks| trunks.get(index).is_some_and(Option::is_some));
                 for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
                     let p = |i: u32| mesh.positions.get(i as usize).map(|p| Vec3::from_array(*p));
                     let t = |i: u32| mesh.uv2.get(i as usize).map(|t| Vec2::from_array(*t));
@@ -495,8 +508,12 @@ fn new_lightmaps(objects: &[room_lights::Object], drawn: &[Option<std::sync::Arc
                 }
             }
             let metres = if uv > 0.0 { (world / uv).sqrt() } else { 0.0 };
-            let side = ((metres / NEW_TEXEL_M).ceil() as usize).next_power_of_two().clamp(NEW_SIDE_LEAST, NEW_SIDE_MOST);
-            let [r, g, b] = new.shown.map(|v| v.clamp(0.0, 1.0));
+            let texel = if holds_trunk { TRUNK_TEXEL_M } else { NEW_TEXEL_M };
+            let side = ((metres / texel).ceil() as usize).next_power_of_two().clamp(NEW_SIDE_LEAST, NEW_SIDE_MOST);
+            let before = (new.stands_for.as_deref())
+                .and_then(|name| read_stored(resolver, name))
+                .map(|stored| mean_light(&stored.texels));
+            let [r, g, b] = before.unwrap_or(new.shown).map(|v| v.clamp(0.0, 1.0));
             out.entry(new.name.clone()).or_insert(Stored {
                 name: new.name,
                 width: side,
@@ -511,6 +528,17 @@ fn new_lightmaps(objects: &[room_lights::Object], drawn: &[Option<std::sync::Arc
     out
 }
 const NEW_TEXEL_M: f32 = 1.0;
+/// A stored texel of a lightmap that holds a generated trunk: 16 cm, so
+/// that the bake's texels, `SCALE` to a side of it, are 4 cm and keep the
+/// dark between the buttresses sharp.
+const TRUNK_TEXEL_M: f32 = 0.16;
+
+/// The mean colour of a lightmap's texels.
+fn mean_light(texels: &[[f32; 4]]) -> [f32; 3] {
+    let n = texels.len().max(1) as f32;
+    let sum = texels.iter().fold([0.0f32; 3], |s, t| [s[0] + t[0], s[1] + t[1], s[2] + t[2]]);
+    sum.map(|v| v / n)
+}
 const NEW_SIDE_LEAST: usize = 32;
 const NEW_SIDE_MOST: usize = 512;
 
@@ -891,7 +919,13 @@ fn texels(
     let meshes_of = |number: usize| -> &[MeshIr] {
         drawn[number].as_deref().map_or(&objects[number].model.ir.meshes[..], |meshes| &meshes[..])
     };
-    let new_maps = new_lightmaps(objects, &drawn);
+    let trunks: Vec<_> = (objects.iter())
+        .map(|object| match object.owner {
+            Owner::Room(_) => kjk_game::replacement::generated_trunks(&area_data, &object.model.ir),
+            _ => None,
+        })
+        .collect();
+    let new_maps = new_lightmaps(resolver, objects, &drawn, &trunks);
     let walkable_boxes: Vec<(Vec3, Vec3)> = objects
         .iter()
         .enumerate()

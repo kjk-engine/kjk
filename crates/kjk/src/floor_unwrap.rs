@@ -164,6 +164,7 @@ fn unwrap_room(ir: &ModelIr, room: &str, textures: &[String], gap_m: f32) -> Opt
             uv1: mesh.uv1.clone(),
             uv2: Vec::new(),
             indices: Vec::new(),
+            rise_m: Vec::new(),
         });
         glb.push(GlbMesh {
             name: format!("kjk:{i:03}:{node}_gr"),
@@ -174,6 +175,7 @@ fn unwrap_room(ir: &ModelIr, room: &str, textures: &[String], gap_m: f32) -> Opt
             uv1: mesh.uv1.clone(),
             uv2,
             indices: mesh.indices.clone(),
+            rise_m: Vec::new(),
         });
         listed.push(json!({
             "kjk_index": i,

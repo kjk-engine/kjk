@@ -939,6 +939,7 @@ impl GroundMask {
                 f.gate,
                 f.track,
                 f.across,
+                f.trunk,
                 near_plants[i],
             ];
             Some((ground.weights(measures, at), measures))

@@ -407,6 +407,7 @@ const BARK_SKY_RADIANCE: f32 = 4.6;
 const BARK_FINE_RELIEF: f32 = 1.16;
 const BARK_MID_RELIEF: f32 = 1.42;
 // Bark repeat scale multiplier (1.25 = 1.25m around x 2.5m up, David's choice).
+// `surface_bark::BARK_REPEAT_SCALE` must match it.
 fn bark_repeat_scale() -> f32 {
     return 1.25;
 }

@@ -520,6 +520,7 @@ fn choose_plants(
             f.gate,
             f.track,
             f.across,
+            f.trunk,
         ];
         let at = Vec2::new(tuft.position[0], tuft.position[1]);
         let kind = layer.choose(&crate::flora::Place {
