@@ -133,6 +133,19 @@ fn bake(
         written,
         started.elapsed().as_secs_f64()
     );
+    if holds_report.max_gap_m >= 0.01
+        && let Some(worst) = bake
+            .holds
+            .iter()
+            .max_by(|a, b| a.surface_gap_m.total_cmp(&b.surface_gap_m))
+    {
+        let kind = bake.kind_names.get(usize::from(worst.kind)).map_or("?", String::as_str);
+        let room = bake.rooms.get(usize::from(worst.room)).map_or("?", String::as_str);
+        println!(
+            "bake-hanging: the largest gap is a {kind} hold in room {room} at {:.2} {:.2} {:.2}",
+            worst.position[0], worst.position[1], worst.position[2]
+        );
+    }
     if holds_report.max_gap_m >= 0.01 {
         eprintln!(
             "bake-hanging: warning: max surface gap {:.2} mm exceeds 10 mm!",

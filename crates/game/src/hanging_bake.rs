@@ -493,13 +493,7 @@ pub fn bake_field(
         .as_deref()
         .filter(|fs| fs.baked())
         .map_or([0u8; 32], |fs| fs.area_key().all());
-    let rooms_key = {
-        let mut h = blake3::Hasher::new();
-        for rm in room_meshes(&inputs.rooms, &inputs.models) {
-            hash_mesh(&mut h, &rm);
-        }
-        *h.finalize().as_bytes()
-    };
+    let rooms_key = rooms_key(&inputs.rooms, &inputs.models, &inputs.area_data);
     let key = FieldKey {
         wall_shapes: wall_shapes_key,
         floor_shapes: floor_shapes_key,
@@ -855,10 +849,27 @@ fn floor_shapes_key(floor_shapes: Option<&FloorShapes>) -> Key {
         .map_or([0u8; 32], |fs| fs.area_key().all())
 }
 
-fn rooms_key(rooms: &[RoomView], models: &[Placed]) -> Key {
+/// The hash of the rooms' meshes and of the meshes that mods' room
+/// replacements and room parts draw in their place, so that a new trunk part
+/// makes the field and the bake stale.
+fn rooms_key(rooms: &[RoomView], models: &[Placed], area_data: &AreaData) -> Key {
     let mut h = blake3::Hasher::new();
     for rm in room_meshes(rooms, models) {
         hash_mesh(&mut h, &rm);
+    }
+    for room in rooms {
+        let Some(placed) = room.model.and_then(|i| models.get(i)) else {
+            continue;
+        };
+        let Some(drawn) = crate::replacement::draw_meshes(area_data, &placed.ir, true) else {
+            continue;
+        };
+        let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
+        let frame = crate::scene::placement(placed);
+        for part in drawn.iter() {
+            let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+            hash_mesh(&mut h, &crate::wall_shape::RoomMesh { part, to_game });
+        }
     }
     *h.finalize().as_bytes()
 }
@@ -879,7 +890,7 @@ pub fn field_key(
         wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes, bark),
         floor_shapes: floor_shapes_key(floor_shapes),
         hosts: rules.field_hosts_key(),
-        rooms: rooms_key(rooms, models),
+        rooms: rooms_key(rooms, models, area_data),
     }
 }
 
@@ -897,7 +908,7 @@ pub fn bake_key(
         wall_shapes: wall_shapes_key(rooms, models, area_data, wall_shapes, bark),
         floor_shapes: floor_shapes_key(floor_shapes),
         rules: rules.bake_rules_key(),
-        rooms: rooms_key(rooms, models),
+        rooms: rooms_key(rooms, models, area_data),
     }
 }
 
@@ -1802,8 +1813,14 @@ fn grow_strands(
         let max_steps = ((length_m / CLIMB_STEP).round() as usize).clamp(3, 110);
         let turn_freq = 0.18 + rand01(seed ^ 0x2f6b_1d3a) * 0.22;
         let winds = on_trunk && spiral.abs() > 0.05;
-        let turn_amp = (0.10 + rand01(seed ^ 0x7c15_9e01) * 0.12) * if winds { 0.45 } else { 1.0 };
-        let steer = if winds { 0.55 } else if on_trunk { 0.30 } else { 0.0 };
+        let turn_amp = (0.10 + rand01(seed ^ 0x7c15_9e01) * 0.12) * if winds { 0.70 } else { 1.0 };
+        let steer = if winds {
+            0.30 + rand01(seed ^ 0x3b4f_91d7) * 0.35
+        } else if on_trunk {
+            0.30
+        } else {
+            0.0
+        };
         let phase = rand01(seed ^ 0x13a9_c7e5) * std::f32::consts::TAU;
         let climb_pull = 0.02 + rand01(seed ^ 0x4d2b_6f17) * 0.10;
 
@@ -1930,7 +1947,10 @@ fn grow_strands(
                 if on_host.is_none() {
                     return Vec::new();
                 }
-                let spiral = kind.spiral_deg.to_radians();
+                // Each liana winds at its own angle, so that the lianas of a
+                // trunk do not run side by side like stripes.
+                let spiral =
+                    kind.spiral_deg.to_radians() * (0.55 + rand01(h.seed ^ 0x1d87_2b41) * 0.80);
                 let winds = trunk && spiral.abs() > 0.05;
                 let p0 = start + n0 * (radius + 0.006);
                 let up_t = (Vec3::Z - n0 * n0.z).try_normalize().unwrap_or(Vec3::X);
@@ -2222,7 +2242,20 @@ fn verify_hold_gaps(
             let bark_part = bark_shaped(inputs, part, node_name, to_game);
             let part = bark_part.as_ref().unwrap_or(part);
 
-            if let Some(host) = wall_host
+            // A tree the wall bake reshapes belongs to its trunk host, as in the field.
+            let trunk_host = node_name
+                .to_ascii_lowercase()
+                .contains("tree")
+                .then(|| {
+                    rules.hosts.iter().position(|h| {
+                        h.from == HostSource::Mesh
+                            && h.is_trunk
+                            && h.matches_mesh(part.texture.as_deref(), node_name)
+                    })
+                })
+                .flatten()
+                .map(|i| i as u16);
+            if let Some(host) = trunk_host.or(wall_host)
                 && let Some(ws) = wall_shapes
                 && ws.baked()
                 && ws.shapes(part, node_name)
