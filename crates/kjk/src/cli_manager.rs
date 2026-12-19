@@ -942,7 +942,11 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                     }
                 }
             }
-            Err(error) => finish::<Reply>(&flags, Err(error), |_| String::new()),
+            // The launcher reads this one line with its fixed first word.
+            Err(error) => {
+                eprintln!("{}", serve::start_error_line(&error));
+                ExitCode::from(2)
+            }
         },
         C::Watch { flags } => match service() {
             Ok(service) => {

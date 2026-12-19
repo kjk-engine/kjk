@@ -2052,3 +2052,25 @@ fn history_and_change_events_name_the_touched_profiles() {
         Some(json!(["default-tsl"]))
     );
 }
+
+#[test]
+fn serve_names_a_start_failure_with_a_fixed_first_word() {
+    let cases = [
+        (
+            mod_manager::Error::new(
+                ErrorCode::Io,
+                "kjk cannot find its folder. Set KJK_HOME, or run kjk once.",
+            ),
+            "SERVICE_ERROR: IO: kjk cannot find its folder. Set KJK_HOME, or run kjk once.",
+        ),
+        (
+            mod_manager::Error::bad("two\nlines").hint("kjk mod status"),
+            "SERVICE_ERROR: BAD_REQUEST: two lines Try: kjk mod status",
+        ),
+    ];
+    for (error, expected) in cases {
+        let line = serve::start_error_line(&error);
+        assert!(line.starts_with(serve::START_ERROR));
+        assert_eq!(line, expected);
+    }
+}

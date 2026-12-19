@@ -49,12 +49,32 @@ use crate::{Error, Paths, Result, explain, pending, query, text, untrusted};
 /// short message instead of the manager.
 pub const PROTOCOL: u32 = 1;
 
+/// The first word of the one line that `kjk mod serve` writes to standard
+/// error when it cannot start. The launcher reads it to tell a service that
+/// failed from a kjk that has no `mod serve`, without reading the wording of
+/// the command-line parser.
+pub const START_ERROR: &str = "SERVICE_ERROR:";
+
+/// The line that `kjk mod serve` writes to standard error when it cannot
+/// start because of `error`, such as
+/// `SERVICE_ERROR: IO: kjk cannot find its folder. Set KJK_HOME, or run kjk once.`
+/// It is always one line.
+pub fn start_error_line(error: &Error) -> String {
+    let mut line = format!("{START_ERROR} {}: {}", error.code.as_str(), error.message);
+    if let Some(hint) = &error.hint {
+        line.push_str(&format!(" Try: {hint}"));
+    }
+    line.replace(['\r', '\n'], " ")
+}
+
 /// What this service can do beyond protocol 1 as M2 built it. The `hello`
 /// message lists them, so that a client knows what to expect without a new
 /// protocol version.
 /// - `touched_profiles`: `history` lines and `change` messages list the
 ///   profiles that each change touched.
-pub const FEATURES: [&str; 1] = ["touched_profiles"];
+/// - `start_error`: a service that cannot start writes one line that
+///   starts with [`START_ERROR`] to standard error.
+pub const FEATURES: [&str; 2] = ["touched_profiles", "start_error"];
 
 /// How often the watcher reads the revision, in addition to the file
 /// system's events.
