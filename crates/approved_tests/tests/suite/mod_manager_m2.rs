@@ -2124,3 +2124,118 @@ fn status_names_the_game_that_kjk_plays() {
     assert!(live::playing(paths).is_empty());
     assert_eq!(fs::read_dir(paths.playing()).expect("lists").count(), 0);
 }
+
+/// A `kjk mod serve` that runs in a thread until the test drops it, and the
+/// messages that it wrote.
+struct Served {
+    input: Option<std::io::PipeWriter>,
+    written: Arc<Mutex<Vec<u8>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Served {
+    fn start(kjk: &Kjk) -> Served {
+        let (reader, input) = std::io::pipe().expect("makes a pipe");
+        let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let out: Out = written.clone();
+        let service = Service::new(kjk.paths().clone());
+        let thread = std::thread::spawn(move || {
+            let input = std::io::BufReader::new(reader);
+            serve::serve(&service, "test", input, out).expect("serves");
+        });
+        Served {
+            input: Some(input),
+            written,
+            thread: Some(thread),
+        }
+    }
+
+    fn send(&mut self, line: &Value) {
+        use std::io::Write as _;
+        let input = self.input.as_mut().expect("the input is open");
+        writeln!(input, "{line}").expect("sends a line");
+    }
+
+    /// Every message of `kind` so far.
+    fn messages(&self, kind: &str) -> Vec<Value> {
+        let text =
+            String::from_utf8(self.written.lock().expect("the output").clone()).expect("text");
+        text.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|message| message["type"] == kind)
+            .collect()
+    }
+
+    /// Waits up to ten seconds for a message of `kind` that `wanted`
+    /// accepts, and answers it.
+    fn wait_for(&self, kind: &str, why: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(found) = self.messages(kind).into_iter().find(|m| wanted(m)) {
+                return found;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "no {kind} message for {why}: {:?}",
+                self.messages(kind)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn serve_sends_a_state_message_when_kjk_or_the_access_changes() {
+    let kjk = with_alpha("m2-state");
+    let paths = kjk.paths();
+    let mut served = Served::start(&kjk);
+    let hello = served.wait_for("hello", "the start", |_| true);
+    assert_eq!(hello["protocol"], 1);
+    assert_eq!(hello["features"], json!(serve::FEATURES));
+    served.send(&json!({ "op": "hello", "id": 1, "client": "launcher", "actor": "You" }));
+    served.wait_for("state", "the launcher's connection", |state| {
+        state["clients"][0]["kind"] == live::LAUNCHER
+    });
+    set_access(&kjk, "ask");
+    served.wait_for("state", "Ask first", |state| {
+        state["access"]["mode"] == "ask"
+    });
+    let plan = waiting(&by_ai(&kjk, vec![disable("alpha")]).expect("waits"))
+        .plan_id
+        .clone();
+    served.wait_for("state", "the waiting plan", |state| {
+        state["waiting"] == json!([plan])
+    });
+    set_access(&kjk, "pause");
+    served.wait_for("state", "Pause AI", |state| {
+        state["access"]["paused"] == true
+    });
+    let running = live::Running::hold(paths).expect("takes the running lock");
+    served.wait_for("state", "the start of kjk", |state| {
+        state["running"] == true
+    });
+    let playing =
+        live::PlayingFlag::hold(paths, vfs::Game::Kotor2, Some("default-tsl".into()), None)
+            .expect("marks the game");
+    served.wait_for("state", "the start of a game", |state| {
+        state["playing"][0]["profile"] == "default-tsl"
+    });
+    drop(playing);
+    drop(running);
+    served.wait_for("state", "the end of kjk", |state| {
+        state["running"] == false && state["playing"] == json!([])
+    });
+    // Without a change, no more state messages come.
+    let sent = served.messages("state").len();
+    std::thread::sleep(serve::POLL * 4);
+    assert_eq!(served.messages("state").len(), sent);
+}

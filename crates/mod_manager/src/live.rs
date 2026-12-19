@@ -236,7 +236,7 @@ impl Drop for Running {
 }
 
 /// One connected client, as `<kjk>/mods/clients/<id>.json` keeps it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Client {
     pub id: String,
     /// `launcher` for the launcher, `ai` for an AI's MCP server.
@@ -443,4 +443,34 @@ pub fn playing(paths: &Paths) -> Vec<Playing> {
     let mut found: Vec<Playing> = marks(&paths.playing());
     found.sort_by(|a, b| (a.since, &a.game, &a.profile).cmp(&(b.since, &b.game, &b.profile)));
     found
+}
+
+/// What changes without a new revision: whether kjk runs and which game it
+/// plays, the AI access, the plans that wait for the player and the
+/// connected clients. `kjk mod serve` sends a `state` message when any of
+/// it changes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LiveState {
+    pub running: bool,
+    pub playing: Vec<Playing>,
+    pub access: Access,
+    /// The IDs of the plans that wait for the player, oldest first.
+    pub waiting: Vec<String>,
+    pub clients: Vec<Client>,
+}
+
+/// The [`LiveState`] now.
+pub fn state(paths: &Paths) -> LiveState {
+    LiveState {
+        running: running(paths),
+        playing: playing(paths),
+        access: Access::read(paths).unwrap_or_else(|_| Access::default()),
+        waiting: (pending::views(paths)
+            .unwrap_or_else(|_| Vec::new())
+            .into_iter())
+        .filter(|view| view.status == pending::Status::Waiting)
+        .map(|view| view.plan_id)
+        .collect(),
+        clients: clients(paths),
+    }
 }

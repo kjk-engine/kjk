@@ -4,7 +4,10 @@
 //! message with the protocol version. Then it answers each request line with
 //! a `reply` message that has the request's `id`. Long work sends `progress`
 //! messages first. Whenever any program changes the mods, it writes a
-//! `change` message within 250 milliseconds.
+//! `change` message within 250 milliseconds. Whenever kjk starts or stops,
+//! starts or ends a game, or the AI access, the waiting plans or the
+//! connected clients change, it writes a `state` message within 250
+//! milliseconds ([`live::LiveState`]).
 //!
 //! A request is an object with `op` and an optional `id`:
 //! - `hello` with `client` and `actor`. The launcher sends
@@ -75,7 +78,8 @@ pub fn start_error_line(error: &Error) -> String {
 /// - `start_error`: a service that cannot start writes one line that
 ///   starts with [`START_ERROR`] to standard error.
 /// - `playing`: `status` says which game kjk plays, and with which profile.
-pub const FEATURES: [&str; 3] = ["touched_profiles", "start_error", "playing"];
+/// - `state`: the service sends `state` messages ([`live::LiveState`]).
+pub const FEATURES: [&str; 4] = ["touched_profiles", "start_error", "playing", "state"];
 
 /// How often the watcher reads the revision, in addition to the file
 /// system's events.
@@ -426,6 +430,9 @@ pub fn reply(id: &Value, answer: Result<Value>) -> Value {
 /// names.
 pub fn serve(service: &Service, version: &str, input: impl BufRead, out: Out) -> io::Result<()> {
     let rev = State::read(&service.paths).map_or(0, |state| state.rev);
+    // The state is read before `hello`, so that every change after `hello`
+    // sends a `state` message.
+    let shown = live::state(&service.paths);
     send(
         &out,
         &json!({ "type": "hello", "protocol": PROTOCOL, "kjk": version, "rev": rev, "root": service.paths.root, "features": FEATURES }),
@@ -434,7 +441,7 @@ pub fn serve(service: &Service, version: &str, input: impl BufRead, out: Out) ->
     let stopper = wakes.stopper();
     let watcher = {
         let (paths, out) = (service.paths.clone(), out.clone());
-        std::thread::spawn(move || watch(&paths, &out, rev, wakes))
+        std::thread::spawn(move || watch_with(&paths, &out, rev, wakes, Some(shown)))
     };
     let mut session = Session {
         service,
@@ -486,6 +493,17 @@ pub fn change_message(revision: &Revision) -> Value {
     })
 }
 
+/// The `state` message of `state`.
+pub fn state_message(state: &live::LiveState) -> Value {
+    let mut message = json!({ "type": "state" });
+    if let (Value::Object(message), Ok(Value::Object(fields))) =
+        (&mut message, serde_json::to_value(state))
+    {
+        message.extend(fields);
+    }
+    message
+}
+
 /// Why a watcher wakes.
 enum Wake {
     /// A file in the mods folder changed.
@@ -532,7 +550,20 @@ impl Stopper {
 /// file system's events in the mods folder, where `state.json` is, and at
 /// least every [`POLL`]. It returns when its [`Stopper`] stops it, or when
 /// the reader of `out` goes away.
-pub fn watch(paths: &Paths, out: &Out, mut seen: u64, wakes: Wakes) {
+pub fn watch(paths: &Paths, out: &Out, seen: u64, wakes: Wakes) {
+    watch_with(paths, out, seen, wakes, None);
+}
+
+/// [`watch`], which also writes a `state` message whenever the
+/// [`live::LiveState`] differs from the one it wrote last, when `shown`
+/// is the state that the client already knows.
+fn watch_with(
+    paths: &Paths,
+    out: &Out,
+    mut seen: u64,
+    wakes: Wakes,
+    shown: Option<live::LiveState>,
+) {
     let folder = paths.mods();
     let _ = std::fs::create_dir_all(&folder);
     let tx = wakes.tx.clone();
@@ -550,6 +581,7 @@ pub fn watch(paths: &Paths, out: &Out, mut seen: u64, wakes: Wakes) {
         Ok(watcher)
     });
     let mut failed = 0;
+    let mut shown = shown;
     loop {
         // One read of the state answers every event that came before it. A
         // stop counts even when a change event follows it.
@@ -586,6 +618,15 @@ pub fn watch(paths: &Paths, out: &Out, mut seen: u64, wakes: Wakes) {
             }
             failed = 0;
             seen = rev;
+        }
+        if let Some(shown) = shown.as_mut() {
+            let now = live::state(paths);
+            if now != *shown {
+                if send(out, &state_message(&now)).is_err() {
+                    return;
+                }
+                *shown = now;
+            }
         }
     }
 }
