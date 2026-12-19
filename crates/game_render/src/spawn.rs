@@ -2243,6 +2243,21 @@ impl<'t> Spawner<'t> {
         // A mesh with baked light draws with a material of its own, which
         // reads the light from its vertex colours.
         let mut bits = lighting.bits();
+        // A prop may share a character texture. Keep their lighting apart
+        // even when both use the same maps and material colours.
+        // A stock TXI can name a bump map too. Only a mod companion or
+        // an explicit skin or eye surface opts into character lighting.
+        let character = self.bakes
+            && !is_room
+            && lightmap.is_none()
+            && texture.is_some_and(|name| {
+                diffuse.is_some_and(|facts| facts.skin || facts.eye)
+                    || ["_rm", "_n"].iter().any(|suffix| {
+                        let key = kjk_game::material_maps::companion_key(name, suffix);
+                        textures.contains_key(key.as_str())
+                    })
+            });
+        bits[10] |= u32::from(character) << 10;
         bits[10] |= u32::from(barked) << 8;
         bits[10] |= u32::from(walled) << 9;
         bits[10] |= u32::from(light.is_some()) << 4;
@@ -2475,6 +2490,9 @@ impl<'t> Spawner<'t> {
                         (false, Surface::OpaqueAlpha) => crate::material::OBJECTS_RANK,
                         _ => 0.0,
                     });
+                    if character && !any_water {
+                        material.params.ambient.w = 2.0;
+                    }
                     // A character has no directional lightmap. Skin uses that
                     // slot for the diffusion table and the RM slot for its
                     // curvature, thinness and cavity. Neither is a PBR map.
