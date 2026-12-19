@@ -54,6 +54,7 @@ Studio writes `live.json` up to four times per second whenever state changes:
 - `auditing`, `audit` — running status and lines from the latest collision containment audit.
 - `baking`, `bake_shown`, `bake_kept`, `bake_stale`, `light_view` — bake progress, active viewport bake, kept bake under `bakes/<module>/`, staleness flag, and viewport lighting mode (`Off`, `Live`, `LampsOnly`, or `Baked`). `lighting` is the Lighting the view is drawn with (`classic`, `enhanced`, `baked`, or `options` when the game's options choose it).
 - `resting` — whether a headless Studio rests now and draws nothing until work arrives.
+- `memory` — `footprint_mb`, the process's memory now, and `peak_mb`, the highest since Studio started, in megabytes. On macOS the footprint counts the graphics card's allocations. Three seconds after each drawing of the area, placement of the plants, redo, or change the watcher applied, the log says the footprint then, how it changed since the step before, and the highest it reached in between (`memory: ... MB after ...`).
 - `timings` — `frame_ms`, `frame_worst_ms`, `redraw_ms`, and `save_ms` in milliseconds.
 
 Coordinates use Z-up meters. Facing (`yaw`) is in degrees counterclockwise from `+X`.

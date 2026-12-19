@@ -423,7 +423,7 @@ pub(crate) fn register_systems(app: &mut App) {
     )
     .add_systems(
         Last,
-        (crate::file::leave, crate::rest::rest)
+        (crate::file::leave, crate::memory::note, crate::rest::rest)
             .chain()
             .run_if(resource_exists::<EditorState>),
     );

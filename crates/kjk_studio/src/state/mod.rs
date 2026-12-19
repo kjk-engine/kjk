@@ -315,6 +315,9 @@ pub struct EditorState {
     pub(crate) quiet: u32,
     /// Whether a headless Studio rests now, drawing nothing (`rest`).
     pub(crate) resting: bool,
+    /// The process's memory footprint now and its highest since Studio
+    /// started, in megabytes (`memory::note`).
+    pub(crate) memory_mb: (u64, u64),
     pub(crate) prop_models: BTreeMap<String, Result<PropModel, String>>,
     /// The lamps the asset picker offers (`lamps`), found a few models a
     /// frame.
@@ -614,6 +617,7 @@ impl EditorState {
             followed: u64::MAX,
             quiet: SETTLE_FRAMES,
             resting: false,
+            memory_mb: (0, 0),
             prop_models: BTreeMap::new(),
             lamp_library: Default::default(),
             creature_talks: BTreeMap::new(),
@@ -758,6 +762,11 @@ impl EditorState {
     /// a redo asked and not handed on, a change of the area's files, or a
     /// script or an audit running. A headless Studio does not rest then
     /// (`rest`).
+    /// How many times the area has been drawn since Studio started.
+    pub(crate) fn drawings(&self) -> u32 {
+        self.redraws
+    }
+
     pub(crate) fn has_work(&self) -> bool {
         self.quiet < SETTLE_FRAMES
             || self.reload_asked

@@ -26,6 +26,7 @@ mod lamps;
 mod lighting;
 mod links;
 mod listen;
+mod memory;
 mod markers;
 mod nav_links;
 mod outliner;

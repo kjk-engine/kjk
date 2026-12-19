@@ -989,6 +989,10 @@ impl Link {
             "light_view": format!("{:?}", state.light_view),
             "lighting": kjk_game::rolloff::forced().unwrap_or("options"),
             "resting": state.resting,
+            "memory": {
+                "footprint_mb": state.memory_mb.0,
+                "peak_mb": state.memory_mb.1,
+            },
             "redos": state.redos.0,
             "watch": {
                 "on": state.watch,
