@@ -1585,8 +1585,12 @@ pub(crate) fn follow(
         };
         // A room's copy was drawn turned already: it turns by what it has
         // turned since.
+        // A creature's model faces +Y, so the game turns it by its facing
+        // minus 90 degrees (`kjk_game::viewer`, as xoreos and reone read a
+        // GIT's direction).
         let facing = match target {
             Target::Room(at) => facing - state.drawn.room_yaws.get(*at).copied().unwrap_or(facing),
+            Target::Object(Kind::Creature, _) => facing - 90.0,
             _ => facing,
         };
         // A lamp's pitch and roll as it has them now, not as it was drawn.
