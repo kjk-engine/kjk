@@ -78,6 +78,20 @@ impl RunContext {
         found.map(|(_, loaded)| std::sync::Arc::clone(loaded))
     }
 
+    /// The profile file that a session of `game` plays, with the profile's
+    /// name: the `--profile` flag's file, or else the game's active profile.
+    /// A game whose active profile loads only the game has none here.
+    pub fn profile_file(&self, game: vfs::Game) -> Option<(&std::path::Path, String)> {
+        let (path, loaded) = match &self.profile {
+            Some(explicit) => explicit,
+            None => self
+                .active
+                .iter()
+                .find(|(_, loaded)| loaded.profile.game == game)?,
+        };
+        Some((path.as_path(), loaded.profile.name.clone()))
+    }
+
     /// The game of a session in `module`: the `--profile` flag's game, or
     /// else the game whose install has the module. A module that only a
     /// mod adds belongs to the game of the one active profile, if only one
@@ -1207,6 +1221,11 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     }
     let campaign = module.and_then(|module| vfs::Game::from_key(&module.game));
     if let Some(campaign) = campaign {
+        // The launcher shows which game kjk plays, and with which profile.
+        if let Some(context) = world.get_resource::<RunContext>() {
+            let (file, name) = context.profile_file(campaign).unzip();
+            crate::profile::note_playing(campaign, file, name);
+        }
         let mut ui = world.resource_mut::<Ui>();
         if ui
             .assets
@@ -1346,6 +1365,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     }
     crate::lobby_host::uninstall(world);
     crate::lobby_guest::ended();
+    crate::profile::note_playing_ended();
     #[cfg(feature = "steam")]
     crate::steam_join::clear_presence();
 

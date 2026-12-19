@@ -23,6 +23,9 @@ use crate::{Paths, Result, fsio, live, untrusted};
 pub struct Status {
     pub rev: u64,
     pub running: bool,
+    /// The games that the running kjk programs play, with their profiles.
+    /// It is empty while kjk shows its main menu.
+    pub playing: Vec<live::Playing>,
     pub games: Vec<GameStatus>,
 }
 
@@ -59,6 +62,7 @@ pub fn status(paths: &Paths) -> Result<Status> {
     Ok(Status {
         rev: State::read(paths)?.rev,
         running: live::running(paths),
+        playing: live::playing(paths),
         games,
     })
 }

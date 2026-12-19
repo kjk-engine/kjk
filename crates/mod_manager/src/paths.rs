@@ -127,6 +127,12 @@ impl Paths {
         self.mods().join("clients")
     }
 
+    /// `<kjk>/mods/playing`, one file for each game that a running kjk
+    /// plays.
+    pub fn playing(&self) -> PathBuf {
+        self.mods().join("playing")
+    }
+
     /// `<kjk>/mods/cache/scans/<slug>.json`, the last check of the profile
     /// that used the game install.
     pub fn scan(&self, slug: &str) -> PathBuf {

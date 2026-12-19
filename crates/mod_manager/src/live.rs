@@ -16,7 +16,9 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
+use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vfs::Game;
@@ -42,6 +44,9 @@ pub struct Live {
     pub history: Vec<HistoryLine>,
     /// Whether kjk is running.
     pub running: bool,
+    /// The games that the running kjk programs play ([`Playing`]). kjk can
+    /// run without a game, for example in its main menu.
+    pub playing: Vec<Playing>,
     /// The AI access mode and whether the player paused AI changes.
     pub access: Access,
     /// Whether the launcher is open, so that the player sees a waiting plan.
@@ -147,6 +152,7 @@ pub fn build(paths: &Paths) -> Result<Live> {
         profiles,
         history,
         running: running(paths),
+        playing: playing(paths),
         access: Access::of_settings(&settings),
         launcher_open: clients.iter().any(Client::is_launcher),
         pending: pending::live_list(paths, state.rev),
@@ -254,69 +260,59 @@ impl Client {
     }
 }
 
-/// A client's exclusive lock on `<kjk>/mods/clients/<id>.lock`. The client
-/// keeps it for as long as it is connected. The operating system lets go of
-/// the lock when the client ends or crashes, and the next [`clients`] call
-/// then removes the client's files.
-pub struct ClientFlag {
+/// A program's exclusive lock on `<dir>/<id>.lock`, next to the file
+/// `<dir>/<id>.json` that says what the program is. The program keeps the
+/// lock for as long as it runs. The operating system lets go of the lock
+/// when the program ends or crashes, and the next [`marks`] call then
+/// removes the program's files.
+struct Mark {
     file: Option<File>,
+    dir: PathBuf,
     id: String,
     paths: Paths,
 }
 
-impl ClientFlag {
-    /// Marks a client of `kind` with the name `name` as connected.
-    pub fn hold(
-        paths: &Paths,
-        kind: &str,
-        name: &str,
-        session: Option<String>,
-    ) -> io::Result<ClientFlag> {
-        let dir = paths.clients();
+impl Mark {
+    /// Takes the lock of the new mark `id` in `dir` and writes `about` next
+    /// to it. It rewrites `live.json`.
+    fn hold(paths: &Paths, dir: PathBuf, id: String, about: &impl Serialize) -> io::Result<Mark> {
         std::fs::create_dir_all(&dir)?;
-        let id = store::new_id("c");
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(dir.join(format!("{id}.lock")))?;
         file.lock()?;
-        let client = Client {
-            id: id.clone(),
-            kind: kind.to_string(),
-            name: untrusted::clean(name),
-            session,
-            since: fsio::now(),
-        };
-        fsio::write_json(&dir.join(format!("{id}.json")), &client)?;
+        fsio::write_json(&dir.join(format!("{id}.json")), about)?;
         let _ = write(paths);
-        Ok(ClientFlag {
+        Ok(Mark {
             file: Some(file),
+            dir,
             id,
             paths: paths.clone(),
         })
     }
 }
 
-impl Drop for ClientFlag {
+impl Drop for Mark {
     fn drop(&mut self) {
         drop(self.file.take());
-        remove_client(&self.paths, &self.id);
+        remove_mark(&self.dir, &self.id);
         let _ = write(&self.paths);
     }
 }
 
-fn remove_client(paths: &Paths, id: &str) {
-    let dir = paths.clients();
+fn remove_mark(dir: &Path, id: &str) {
     let _ = fsio::remove_file(&dir.join(format!("{id}.json")));
     let _ = fsio::remove_file(&dir.join(format!("{id}.lock")));
 }
 
-/// Whether a running client keeps the lock file of `id` locked.
-fn connected(paths: &Paths, id: &str) -> bool {
+/// Whether a running program keeps the lock file of the mark `id` in `dir`
+/// locked.
+fn held(dir: &Path, id: &str) -> bool {
     let Ok(file) = OpenOptions::new()
         .write(true)
-        .open(paths.clients().join(format!("{id}.lock")))
+        .open(dir.join(format!("{id}.lock")))
     else {
         return false;
     };
@@ -330,14 +326,14 @@ fn connected(paths: &Paths, id: &str) -> bool {
     }
 }
 
-/// The connected clients, oldest first. The files of a client that ended
-/// without removing them are removed.
-pub fn clients(paths: &Paths) -> Vec<Client> {
-    let Ok(dir) = std::fs::read_dir(paths.clients()) else {
+/// What each mark in `dir` says, for the marks whose programs still run.
+/// The files of a mark whose program ended are removed.
+fn marks<T: DeserializeOwned>(dir: &Path) -> Vec<T> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for entry in dir.flatten() {
+    for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
@@ -348,12 +344,45 @@ pub fn clients(paths: &Paths) -> Vec<Client> {
         else {
             continue;
         };
-        match fsio::read_json::<Client>(&path) {
-            Ok(Some(client)) if connected(paths, &id) => found.push(client),
-            _ if !connected(paths, &id) => remove_client(paths, &id),
+        match fsio::read_json::<T>(&path) {
+            Ok(Some(about)) if held(dir, &id) => found.push(about),
+            _ if !held(dir, &id) => remove_mark(dir, &id),
             _ => {}
         }
     }
+    found
+}
+
+/// A client's mark in `<kjk>/mods/clients/` ([`Mark`]). The client keeps it
+/// for as long as it is connected.
+pub struct ClientFlag {
+    _mark: Mark,
+}
+
+impl ClientFlag {
+    /// Marks a client of `kind` with the name `name` as connected.
+    pub fn hold(
+        paths: &Paths,
+        kind: &str,
+        name: &str,
+        session: Option<String>,
+    ) -> io::Result<ClientFlag> {
+        let id = store::new_id("c");
+        let client = Client {
+            id: id.clone(),
+            kind: kind.to_string(),
+            name: untrusted::clean(name),
+            session,
+            since: fsio::now(),
+        };
+        Mark::hold(paths, paths.clients(), id, &client).map(|_mark| ClientFlag { _mark })
+    }
+}
+
+/// The connected clients, oldest first. The files of a client that ended
+/// without removing them are removed.
+pub fn clients(paths: &Paths) -> Vec<Client> {
+    let mut found: Vec<Client> = marks(&paths.clients());
     found.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
     found
 }
@@ -361,4 +390,57 @@ pub fn clients(paths: &Paths) -> Vec<Client> {
 /// Whether the launcher is open on this kjk folder.
 pub fn launcher_open(paths: &Paths) -> bool {
     clients(paths).iter().any(Client::is_launcher)
+}
+
+/// A game that a running kjk plays, as `<kjk>/mods/playing/<id>.json`
+/// keeps it. kjk writes it when a game session starts, such as a new game
+/// or a loaded save, and removes it when the player goes back to the main
+/// menu or kjk ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Playing {
+    /// The game key, `k1` or `tsl`.
+    pub game: String,
+    /// The slug of the profile that the game plays. It is `None` when kjk
+    /// plays a profile file outside the profiles folder.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// The profile's name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// When the game session started, in seconds since the Unix epoch.
+    pub since: u64,
+}
+
+/// The mark of the game that a running kjk plays ([`Mark`]). kjk keeps it
+/// while the game session runs.
+pub struct PlayingFlag {
+    _mark: Mark,
+}
+
+impl PlayingFlag {
+    /// Marks `game` as played with the profile `profile`, whose name is
+    /// `name`.
+    pub fn hold(
+        paths: &Paths,
+        game: Game,
+        profile: Option<String>,
+        name: Option<String>,
+    ) -> io::Result<PlayingFlag> {
+        let playing = Playing {
+            game: game.key().to_string(),
+            profile,
+            name,
+            since: fsio::now(),
+        };
+        Mark::hold(paths, paths.playing(), store::new_id("g"), &playing)
+            .map(|_mark| PlayingFlag { _mark })
+    }
+}
+
+/// The games that running kjk programs play, oldest first. Two kjk
+/// programs can run on one kjk folder at the same time.
+pub fn playing(paths: &Paths) -> Vec<Playing> {
+    let mut found: Vec<Playing> = marks(&paths.playing());
+    found.sort_by(|a, b| (a.since, &a.game, &a.profile).cmp(&(b.since, &b.game, &b.profile)));
+    found
 }

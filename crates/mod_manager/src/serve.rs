@@ -74,7 +74,8 @@ pub fn start_error_line(error: &Error) -> String {
 ///   profiles that each change touched.
 /// - `start_error`: a service that cannot start writes one line that
 ///   starts with [`START_ERROR`] to standard error.
-pub const FEATURES: [&str; 2] = ["touched_profiles", "start_error"];
+/// - `playing`: `status` says which game kjk plays, and with which profile.
+pub const FEATURES: [&str; 3] = ["touched_profiles", "start_error", "playing"];
 
 /// How often the watcher reads the revision, in addition to the file
 /// system's events.

@@ -464,10 +464,101 @@ pub fn run_mods(explicit: Option<&std::path::Path>) -> serde_json::Value {
     serde_json::json!({ "profiles": profiles, "rev": rev })
 }
 
+/// The mod manager's mark of the game that this kjk plays
+/// (`mod_manager::live::PlayingFlag`), while a game session runs.
+static PLAYING: std::sync::Mutex<Option<mod_manager::live::PlayingFlag>> =
+    std::sync::Mutex::new(None);
+
+/// The slug of each game's active profile when kjk started, by game key,
+/// while kjk tells the mod manager that it runs ([`hold_running`]). The
+/// running game plays these profiles, even when the player picks another
+/// one while it runs.
+static STARTED_WITH: std::sync::Mutex<Option<BTreeMap<String, String>>> =
+    std::sync::Mutex::new(None);
+
+fn started_with() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, String>>> {
+    STARTED_WITH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The mod manager's knowledge that kjk is running
+/// (`mod_manager::live::Running`). It ends when this is dropped, and so does
+/// the mark of the game that kjk plays.
+pub struct HeldRunning {
+    running: Option<mod_manager::live::Running>,
+}
+
+impl Drop for HeldRunning {
+    fn drop(&mut self) {
+        *started_with() = None;
+        note_playing_ended();
+        drop(self.running.take());
+    }
+}
+
 /// Tells the mod manager that kjk is running, until the answer is dropped
-/// (`mod_manager::live::Running`).
-pub fn hold_running() -> Option<mod_manager::live::Running> {
-    mod_manager::live::Running::hold(&mod_manager::Paths::from_env()?).ok()
+/// (`mod_manager::live::Running`). It also remembers each game's active
+/// profile, which [`note_playing`] reports.
+pub fn hold_running() -> Option<HeldRunning> {
+    let paths = mod_manager::Paths::from_env()?;
+    let running = mod_manager::live::Running::hold(&paths).ok()?;
+    let settings =
+        mod_manager::store::read_settings(&paths).unwrap_or_else(|_| serde_json::Map::new());
+    let started: BTreeMap<String, String> = MANAGED
+        .into_iter()
+        .filter_map(|game| {
+            mod_manager::store::active_in(&settings, game)
+                .map(|slug| (game.key().to_string(), slug))
+        })
+        .collect();
+    *started_with() = Some(started);
+    Some(HeldRunning {
+        running: Some(running),
+    })
+}
+
+/// Tells the mod manager that a game session of `game` started. `file` is
+/// the profile file that the session plays, when kjk loaded one, and `name`
+/// is that profile's name. Without a file, the session plays the game's
+/// active profile from when kjk started. Only a kjk that told the mod
+/// manager that it runs ([`hold_running`]) says what it plays, so kjk Studio
+/// never does.
+pub fn note_playing(game: vfs::Game, file: Option<&Path>, name: Option<String>) {
+    let mut playing = PLAYING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The old mark goes first, so that the files never name two sessions.
+    drop(playing.take());
+    let Some(started) = started_with().clone() else {
+        return;
+    };
+    let Some(paths) = mod_manager::Paths::from_env() else {
+        return;
+    };
+    let slug = match file {
+        Some(file) => file
+            .parent()
+            .filter(|dir| *dir == paths.profiles())
+            .and_then(|_| file.file_stem())
+            .map(|stem| stem.to_string_lossy().into_owned()),
+        None => started.get(game.key()).cloned(),
+    };
+    let name = name.or_else(|| {
+        let slug = slug.as_deref()?;
+        Some(mod_manager::store::read_profile(&paths, slug).ok()?.name)
+    });
+    *playing = mod_manager::live::PlayingFlag::hold(&paths, game, slug, name).ok();
+}
+
+/// Tells the mod manager that the game session ended, such as when the
+/// player goes back to the main menu.
+pub fn note_playing_ended() {
+    let flag = PLAYING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    drop(flag);
 }
 
 /// Whether the file at `rel`, a lower-case path inside a mod of `game`, can

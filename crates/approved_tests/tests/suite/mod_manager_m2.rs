@@ -2074,3 +2074,53 @@ fn serve_names_a_start_failure_with_a_fixed_first_word() {
         assert_eq!(line, expected);
     }
 }
+
+/// `query::status` as JSON.
+fn status_json(kjk: &Kjk) -> Value {
+    serde_json::to_value(query::status(kjk.paths()).expect("answers status")).expect("JSON")
+}
+
+#[test]
+fn status_names_the_game_that_kjk_plays() {
+    let kjk = with_alpha("m2-playing");
+    let paths = kjk.paths();
+    let shown = |kjk: &Kjk| {
+        let status = status_json(kjk);
+        (status["running"].clone(), status["playing"].clone())
+    };
+    assert_eq!(shown(&kjk), (json!(false), json!([])));
+    // kjk in its main menu runs and plays no game.
+    let running = live::Running::hold(paths).expect("takes the running lock");
+    assert_eq!(shown(&kjk), (json!(true), json!([])));
+    let playing = live::PlayingFlag::hold(
+        paths,
+        vfs::Game::Kotor2,
+        Some("default-tsl".into()),
+        Some("Default".into()),
+    )
+    .expect("marks the game");
+    let (_, games) = shown(&kjk);
+    assert_eq!(
+        (&games[0]["game"], &games[0]["profile"], &games[0]["name"]),
+        (&json!("tsl"), &json!("default-tsl"), &json!("Default"))
+    );
+    assert_eq!(live_json(&kjk)["playing"], games);
+    drop(playing);
+    assert_eq!(shown(&kjk), (json!(true), json!([])));
+    drop(running);
+    assert_eq!(live_json(&kjk)["running"], false);
+    // A game that ended without removing its files is not listed, and its
+    // files are removed.
+    write_files(
+        &paths.playing(),
+        &[
+            (
+                "ggone.json",
+                br#"{"game":"k1","profile":null,"name":null,"since":1}"#,
+            ),
+            ("ggone.lock", b""),
+        ],
+    );
+    assert!(live::playing(paths).is_empty());
+    assert_eq!(fs::read_dir(paths.playing()).expect("lists").count(), 0);
+}
