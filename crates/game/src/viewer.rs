@@ -1016,6 +1016,19 @@ impl<K: PartialEq, V> LruCache<K, V> {
         Some(&self.entries[last].1)
     }
 
+    /// Drops every entry whose key `keep` refuses.
+    fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        let mut dropped = 0;
+        self.entries.retain(|(key, _, bytes)| {
+            let kept = keep(key);
+            if !kept {
+                dropped += bytes;
+            }
+            kept
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(dropped);
+    }
+
     fn insert(&mut self, key: K, value: V, bytes: usize) {
         if let Some(pos) = self.entries.iter().position(|(k, ..)| k == &key) {
             let (_, _, old_bytes) = self.entries.remove(pos);
@@ -1033,6 +1046,46 @@ impl<K: PartialEq, V> LruCache<K, V> {
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         self.entries.push((key, value, bytes));
     }
+}
+
+/// Forgets every model and texture read from one of `paths`, and every
+/// cache of what is worked out from models by their names (their clips and
+/// the pairs a body and its supermodel make), so that the next read of a
+/// changed file reads it again. The caches are keyed by a file's place and
+/// size, so a file saved at the same size would otherwise be served as it
+/// was. kjk Studio's watcher calls it when a mod's model or texture file
+/// changes (`area_data::AreaData::model_files_changed`).
+pub fn forget_files(paths: &BTreeSet<std::path::PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let from = |key: &LocationKey| paths.contains(&key.0);
+    let file_from = |(main, other): &ModelFileKey| from(main) || other.as_ref().is_some_and(from);
+    PARSED_MODELS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|key| !file_from(key));
+    MODEL_IRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|key| !file_from(key));
+    MODEL_FX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(own, chain)| !file_from(own) && !chain.iter().flatten().any(&file_from));
+    TEXTURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|key| !file_from(key));
+    *MODEL_CLIPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *UNSAFE_RIGID_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *RIGID_REST_TURNS_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 static PARSED_MODELS: Mutex<LruCache<ModelFileKey, Arc<Model>>> = Mutex::new(LruCache::new(96, 0));
@@ -3023,6 +3076,19 @@ pub(crate) fn textures<'m>(
     let companions: Vec<(String, String)> = diffuse
         .iter()
         .flat_map(|name| crate::material_maps::companions(name))
+        .chain(
+            diffuse
+                .iter()
+                .filter(|name| textures.get(*name).is_some_and(|ir| ir.facts.skin))
+                .flat_map(|name| {
+                    ["_skin", "_sss"].map(|suffix| {
+                        (
+                            format!("{name}{suffix}"),
+                            crate::material_maps::companion_key(name, suffix),
+                        )
+                    })
+                }),
+        )
         .filter(|(file, _)| resolver.mod_only_texture(file))
         .collect();
     let decoded = par_map(&companions, |(file, _)| companion_texture(resolver, file));
@@ -5215,7 +5281,7 @@ pub fn module_scene_with(
         walls,
         floor_shapes,
         hanging,
-        look: area_data.look(),
+        look: crate::look_file::Look::drawn(area_data.look(), classic),
         builds: Default::default(),
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(

@@ -506,6 +506,56 @@ impl Link {
                         self.link_state.record_error(line);
                         "watch takes on or off".to_string()
                     }
+                    // Every creature drawn in flat grey, or with its own
+                    // textures again (`scene_build::clay`).
+                    ["clay", on @ ("on" | "off")] => {
+                        let on = *on == "on";
+                        if state.clay != on {
+                            state.clay = on;
+                            state.reload_asked = true;
+                        }
+                        format!(
+                            "ok: creatures are drawn in clay: {}",
+                            if on { "on" } else { "off" }
+                        )
+                    }
+                    ["clay", ..] => {
+                        self.link_state.record_error(line);
+                        "clay takes on or off".to_string()
+                    }
+                    // Every creature loops one clip (`scene_build::pose`).
+                    ["pose", "off"] => {
+                        if state.pose.take().is_some() {
+                            state.reload_asked = true;
+                        }
+                        "ok: creatures play their own clips".to_string()
+                    }
+                    ["pose", clip] => {
+                        let clip = clip.to_ascii_lowercase();
+                        if state.pose.as_deref() != Some(clip.as_str()) {
+                            state.pose = Some(clip.clone());
+                            state.reload_asked = true;
+                        }
+                        format!("ok: creatures loop the clip {clip} where they have it")
+                    }
+                    ["pose", ..] => {
+                        self.link_state.record_error(line);
+                        "pose takes a clip's name, or off".to_string()
+                    }
+                    // Animation time held, or let run (`forward_anim`).
+                    ["anim", "run"] => {
+                        state.anim_asked = Some(None);
+                        "ok: animation time runs with the clock".to_string()
+                    }
+                    ["anim", seconds] if seconds.parse::<f32>().is_ok_and(f32::is_finite) => {
+                        let seconds = seconds.parse::<f32>().unwrap_or(0.0).max(0.0);
+                        state.anim_asked = Some(Some(seconds));
+                        format!("ok: animation time is held at {seconds} s")
+                    }
+                    ["anim", ..] => {
+                        self.link_state.record_error(line);
+                        "anim takes a time in seconds, or run".to_string()
+                    }
                     // The flora drawn as plants or as a map of them.
                     ["flora", "view", view] => {
                         use kjk_game::grass_load::FloraView;
@@ -931,7 +981,7 @@ impl Link {
                 "command": format!("camera {:.2} {:.2} {:.2} {yaw:.1} {pitch:.1}", at[0], at[1], at[2]),
             })
         });
-        let live = serde_json::json!({
+        let mut live = serde_json::json!({
             "project": project.name,
             "folder": project.folder,
             "game": project.game,
@@ -989,6 +1039,10 @@ impl Link {
             "light_view": format!("{:?}", state.light_view),
             "lighting": kjk_game::rolloff::forced().unwrap_or("options"),
             "resting": state.resting,
+            "memory": {
+                "footprint_mb": state.memory_mb.0,
+                "peak_mb": state.memory_mb.1,
+            },
             "redos": state.redos.0,
             "watch": {
                 "on": state.watch,
@@ -1019,6 +1073,16 @@ impl Link {
                 .map(|(n, command, answer)| serde_json::json!({"n": n, "command": command, "answer": answer}))
                 .collect::<Vec<_>>(),
             "guide": "README.md in this folder (docs/modding-sdk/studio/AGENT.md)",
+        });
+        // Set apart, as the literal above is at `json!`'s recursion limit.
+        live["clay"] = serde_json::json!(state.clay);
+        live["pose"] = serde_json::json!(state.pose);
+        // Whether a drawing of the area is asked and not yet made (a
+        // change the watcher applied, `clay`, `pose`), and how many
+        // drawings were made since Studio started.
+        live["drawing"] = serde_json::json!({
+            "asked": state.reload_asked,
+            "made": state.redraws,
         });
         let text = serde_json::to_string_pretty(&live).unwrap_or_else(|_| live.to_string());
         if text == self.written {

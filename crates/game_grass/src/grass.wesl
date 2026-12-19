@@ -26,6 +26,7 @@
 // each tuft's own colour (`grass.rs`, `list_light`, `shaped`, `varied`).
 
 import bevy_pbr::render::mesh_functions;
+import bevy_pbr::render::mesh_bindings;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
@@ -1373,11 +1374,23 @@ struct HangLeafPos {
     fade: f32,
 }
 
+/// A leaf chunk's corner: its vertex counted from the chunk mesh's first
+/// vertex. Chunks of one size class share one mesh (`leaf_size_class`), so
+/// the mesh's own vertices hold nothing the shader reads.
+fn leaf_corner_of(a: Attributes) -> u32 {
+    return a.vertex_index - mesh_bindings::mesh[a.instance_index].first_vertex_index;
+}
+
 fn hang_leaf_eval(world_from_local: mat4x4<f32>, vertex_index: u32, eye: vec3<f32>, seconds: f32) -> HangLeafPos {
     let _unused_t = seconds;
     let max_c = max(hang_leaf_shapes.counts.x, 1u);
     let inst_idx = vertex_index / max_c;
     let corner = vertex_index - inst_idx * max_c;
+    // The piece's mesh is drawn for its size class, so corners past its own
+    // clusters collapse to degenerate zero triangles (`leaf_size_class`).
+    if inst_idx >= arrayLength(&hang_leaves) {
+        return HangLeafPos(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    }
     let inst = hang_leaves[inst_idx];
     let variant = min(u32(floor(inst.pack.w)), max(hang_leaf_shapes.counts.y, 1u) - 1u);
     let v = hang_leaf_shapes.verts[variant * max_c + corner];
@@ -1557,7 +1570,7 @@ fn fragment(in: Varyings) {
 @if(GRASS_HANG_LEAF) {
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
-    let v_idx = u32(attributes.slot + 0.5);
+    let v_idx = leaf_corner_of(attributes);
     let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
     let eye = select(view.world_position, clock_list.eye.xyz, clock_list.eye.w > 0.5);
     let h = hang_leaf_eval(world_from_local, v_idx, eye, clock_list.now.x);
@@ -2508,7 +2521,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 @if(GRASS_HANG_LEAF) {
 @vertex
 fn vertex(attributes: Attributes) -> Varyings {
-    let v_idx = u32(attributes.slot + 0.5);
+    let v_idx = leaf_corner_of(attributes);
     let world_from_local = mesh_functions::get_world_from_local(attributes.instance_index);
     let eye = select(view.world_position, clock_list.eye.xyz, clock_list.eye.w > 0.5);
     let h = hang_leaf_eval(world_from_local, v_idx, eye, clock_list.now.x);

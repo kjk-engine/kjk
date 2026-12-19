@@ -461,7 +461,8 @@ fn forget_world_tick(authority: Option<Res<Authority>>, mut world_tick: ResMut<W
     }
 }
 
-/// How long the host's world has waited for movies and breaks (ms): real
+/// How long the host's world has waited for movies and breaks (ms), never
+/// counting the hold for an area's first picture after a load: real
 /// time in a window, the held animation time's (`anim`, `record`) while it
 /// is held. What is heard and the movies run on the game's time plus this
 /// (`shown_ms`), so they go on while the world waits, and a recording's
@@ -4066,7 +4067,11 @@ fn advance(
         StepMode::Main
     };
 
-    waited.frame(waiting, held_ms, time.delta_secs_f64() * 1000.0);
+    // The hold for an area's first picture is part of its loading, not a
+    // wait of the world's: counted, a load slower than `anim`'s time would
+    // keep the world at its first tick, under the fade it loads in.
+    let held_back = movie_up || on_break || summary_up || menu_up || photo_up;
+    waited.frame(held_back, held_ms, time.delta_secs_f64() * 1000.0);
     let held_target = held_ms.map(|ms| (ms - waited.ms).max(0.0) as u64);
     let arrived = !installing
         && (held_target.is_none_or(|target| rate.time_ms(authority.last.tick) >= target)

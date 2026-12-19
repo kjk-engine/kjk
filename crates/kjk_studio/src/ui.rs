@@ -408,6 +408,7 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::picture::hand_over,
             crate::picture::quit_when_written,
             state::forward_redos,
+            state::forward_anim,
             state::shape_stale_walls,
         )
             .chain()
@@ -423,7 +424,7 @@ pub(crate) fn register_systems(app: &mut App) {
     )
     .add_systems(
         Last,
-        (crate::file::leave, crate::rest::rest)
+        (crate::file::leave, crate::memory::note, crate::rest::rest)
             .chain()
             .run_if(resource_exists::<EditorState>),
     );

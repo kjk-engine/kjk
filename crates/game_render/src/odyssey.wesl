@@ -24,7 +24,7 @@ import kjk::odyssey_bindings::{
     FIGHT_GAIN, FIGHT_GAIN_ENHANCED, FOG, GLOW_BY_ROOM, HAS_BUMPMAP, HAS_DIR_LIGHTMAP, HAS_LIGHTMAP,
     HAS_NORMAL_MAP, HAS_PBR_RM, LAMP_TEXELS, LIGHT_COMBAT, LIGHT_DYNAMIC_TYPE_ALL, LINEAR_LIGHTMAP,
     LINEAR_MAIN_BIT, LUMA, MODERN_WATER_BIT, ON_TOP, OPAQUE_ALPHA, OPAQUE_SURFACE, OPAQUE_TEXTURE,
-    OPAQUE_WATER, PBR_BIT, PROBED, PROBE_FLOOR, PROBE_SLOTS, PUNCH_THROUGH, PUNCH_THROUGH_CUT,
+    OPAQUE_WATER, PBR_BIT, PI, PROBED, PROBE_FLOOR, PROBE_SLOTS, PUNCH_THROUGH, PUNCH_THROUGH_CUT,
     RECOLOUR, ROOM, ROOM_GLOW, ROOM_LIGHTMAP, RT_DIRECT_BIT, RT_GI_BIT, SHADOWED, SHORE_WATER,
     SOFT_PARTICLES_BIT, SPHERE_ENVMAP, SSR_BIT, STATIC, TERM_ABOVE, TERM_FITTED, TERM_FLOOR,
     TERM_GLOW, TERM_LAMPS, TERM_MASK, TERM_PROBES, TERM_SIDES, TERM_WHOLE, UNLIT, VERTEX_ALPHA,
@@ -488,6 +488,134 @@ fn finish_surface(
     }
 }
     return vec4<f32>(colour, alpha);
+}
+
+// The table integrates diffuse light around cylinders of increasing
+// curvature. Stay inside the end texels even with a repeating sampler.
+fn skin_diffusion(cosine: f32, curvature: f32) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(dir_lightmap_texture));
+    let coord = vec2<f32>(saturate(cosine * 0.5 + 0.5), curvature);
+    return textureSampleLevel(dir_lightmap_texture, base_sampler, (coord * (size - 1.0) + 0.5) / size, 0.0).rgb;
+}
+
+struct SurfaceLight {
+    diffuse: vec3<f32>,
+    shine: vec3<f32>,
+}
+
+fn skin_light(n: vec3<f32>, smooth_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, skin: vec3<f32>) -> SurfaceLight {
+    let nl = dot(n, l);
+    let red_n = safe_normalize(mix(n, smooth_n, 0.75), n);
+    let red = skin_diffusion(dot(red_n, l), skin.r).r;
+    let diffuse = vec3<f32>(red, skin_diffusion(nl, skin.r).gb);
+    let through = skin.b * skin.g * saturate(-nl) * vec3<f32>(0.29, 0.086, 0.048);
+    let h = safe_normalize(v + l, n);
+    let nh = saturate(dot(n, h));
+    let fresnel = 0.028 + 0.972 * pow(1.0 - saturate(dot(v, h)), 5.0);
+    // Each Blinn lobe carries the same energy before mixing.
+    let lobes = mix(4.0 * pow(nh, 30.0), 25.0 * pow(nh, 198.0), 0.15);
+    let shine = skin.b * skin.b * fresnel * lobes * saturate(nl);
+    return SurfaceLight(diffuse + through, vec3<f32>(shine));
+}
+
+// Two front projections share the atlas. Each iris spans about 40% of
+// its square. The lid follows the opening in the rest pose.
+struct Eye {
+    colour: vec3<f32>,
+    iris_n: vec3<f32>,
+    cornea: vec3<f32>,
+    exposure: f32,
+    camera_glint: f32,
+}
+
+fn eye_surface(uv: vec2<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> Eye {
+    let dx = dpdx(position);
+    let dy = dpdy(position);
+    let du = dpdx(uv);
+    let dv = dpdy(uv);
+    // Recover metres per UV unit before normalizing. At close range
+    // the unscaled derivatives fall below safe_normalize's threshold.
+    let jacobian = du.x * dv.y - du.y * dv.x;
+    let inverse = sign(jacobian) / max(abs(jacobian), 1e-12);
+    // Project the triangle tangents onto the smooth surface so the
+    // pupil and the reflection stay continuous across triangle edges.
+    let u_axis = (dx * dv.y - dy * du.y) * inverse;
+    let v_axis = (dy * du.x - dx * dv.x) * inverse;
+    let right = safe_normalize(u_axis - n * dot(u_axis, n), view.world_from_view[0].xyz);
+    let up = safe_normalize(v_axis - n * dot(v_axis, n), view.world_from_view[1].xyz);
+    let centre = vec2<f32>(select(0.25, 0.75, uv.x >= 0.5), 0.422);
+    let radius = vec2<f32>(0.0982, 0.2183);
+    let q = (uv - centre) / radius;
+    let r = length(q);
+    let cap = saturate(1.0 - dot(q, q));
+    // The projected iris recedes most at the pupil. Keep the rim fixed.
+    // Bend the view ray into the aqueous humour. Its slope stays
+    // finite even at the edge of the globe.
+    let ray = refract(-v, n, 0.75);
+    let slope = vec2<f32>(dot(ray, right), dot(ray, up)) / max(0.6, -dot(ray, n));
+    let sample_uv = uv + radius * slope * (0.28 * cap);
+    let depth_r = length((sample_uv - centre) / radius);
+    let iris = textureSampleGrad(base_texture, base_sampler, sample_uv, du, dv).rgb;
+    let blur = textureSampleGrad(base_texture, base_sampler, sample_uv, du * 6.0, dv * 6.0).rgb;
+    let fibres = smoothstep(0.38, 0.45, depth_r) * (1.0 - smoothstep(0.89, 1.0, depth_r));
+    let height = fibres * clamp(dot(iris - blur, LUMA) / max(dot(blur, LUMA), 0.05), -0.5, 0.5);
+    let tx = cross(dy, n);
+    let ty = cross(n, dx);
+    let det = dot(dx, tx);
+    let gradient = (tx * dpdx(height) + ty * dpdy(height)) * sign(det) / max(abs(det), 1e-12);
+    let iris_n = safe_normalize(n - gradient * 0.000075, n);
+    let crescent = smoothstep(0.1, 0.8, -q.y / max(r, 0.001)) * smoothstep(0.48, 0.76, r) * fibres;
+    // Both lid arcs are measured in projected iris radii at rest.
+    let x2 = q.x * q.x;
+    let upper = 0.55 - 0.14 * x2 - q.y;
+    let lower = q.y + 0.97 - 0.095 * x2;
+    let top = mix(0.38, 1.0, smoothstep(-0.04, 0.85, upper));
+    let edge = 1.0 - 0.52 * smoothstep(1.25, 2.65, r);
+    let exposure = top * edge * mix(0.62, 1.0, smoothstep(-0.04, 0.32, lower));
+
+    // Keep the normal turning outwards beyond the limbus. Fading
+    // the tilt too quickly stretches a reflected lamp into a stripe.
+    let bulge = 0.36 / (1.0 + 0.40 * dot(q, q));
+    let cornea = safe_normalize(n + (right * q.x + up * q.y) * bulge, n);
+    let camera_light = normalize(v - 0.34 * view.world_from_view[0].xyz + 0.36 * view.world_from_view[1].xyz);
+    let half_way = normalize(v + camera_light);
+    // Limit the camera reflection to the corneal cap at grazing angles.
+    let offset = vec2<f32>(dot(half_way, right), dot(half_way, up));
+    let delta = q - 1.15 * offset;
+    let d2 = dot(delta, delta);
+    let glint = exp(-118.0 * d2) + 0.075 * exp(-18.0 * d2);
+    // The thin film above the lower lid catches a narrow strip of light.
+    let film = exp(-850.0 * (lower - 0.085) * (lower - 0.085));
+    let wet = film * (1.0 - smoothstep(0.45, 2.1, abs(q.x)));
+    return Eye(iris * (1.0 + 0.40 * crescent) * exposure, iris_n, cornea, exposure, glint + 0.19 * wet);
+}
+
+fn eye_reflection(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    let h = safe_normalize(v + l, n);
+    let nh = saturate(dot(n, h));
+    let fresnel = 0.025 + 0.975 * pow(1.0 - saturate(dot(v, h)), 5.0);
+    return fresnel * (23.0 * pow(nh, 820.0) + 1.6 * pow(nh, 68.0)) * saturate(dot(n, l));
+}
+
+// A lamp supplies one reflection. Skin and eyes have their own lobes.
+// The other materials use the mapped normal, including the clear coat
+// already prepared for this fragment.
+fn lamp_response(
+    n: vec3<f32>, geom: vec3<f32>, v: vec3<f32>, l: vec3<f32>, facing: f32,
+    pbr: PbrProps, mapped: bool, skin_on: bool, skin: vec3<f32>, eye_on: bool, eye: Eye,
+) -> SurfaceLight {
+    if skin_on {
+        return skin_light(n, geom, v, l, skin);
+    }
+    var shine = vec3<f32>(0.0);
+    if eye_on {
+        shine = vec3<f32>(eye.exposure * eye_reflection(eye.cornea, v, l));
+    } else if mapped {
+        // The game gives a white Lambert surface unit response head on.
+        // Match that convention for GGX, which includes the divisor pi.
+        shine = ggx_spec(n, v, l, pbr.roughness, pbr.f0) * (PI * pbr.cavity * pbr_specular_scale());
+    }
+    return SurfaceLight(vec3<f32>(facing), shine);
 }
 
 fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
@@ -1347,6 +1475,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     // A lightmapped surface starts from its baked light plus its own glow;
     // anything else from full light. An unlit surface keeps this as it is.
+    let skin_on = enhanced && params.diffuse.w == 2.0;
+    var skin = vec3<f32>(0.0);
+    var surface_shine = vec3<f32>(0.0);
+    let eye_on = enhanced && params.diffuse.w == 3.0;
+    var eye: Eye;
+    if eye_on {
+        eye = eye_surface(uv, in.world_position.xyz, geom_normal, view_dir);
+        base = vec4<f32>(eye.colour * shade.rgb, base.a);
+        shade_normal = eye.iris_n;
+    }
+    if skin_on {
+        skin = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias).rgb;
+    }
     var lighting = vec3<f32>(1.0);
     if (params.flags & HAS_LIGHTMAP) != 0u {
         lighting = min(vec3<f32>(1.0), self_lit + baked);
@@ -1542,6 +1683,28 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // The owner said on 21 November 2026: "plasteel cylinders a bit too
         // evenly illuminated by corner light".
         let probed_bake = baked_trial && from_probes;
+        // Only a character with authored surface data gets the linear lamp
+        // sum. Hybrid probes supply their own linear direct light instead.
+        let mapped = pbr_on && has_normal && (params.flags & (HAS_PBR_RM | HAS_NORMAL_MAP | HAS_BUMPMAP)) != 0u;
+        let character = enhanced && params.ambient.w == 2.0 && !hybrid_probe
+            && (mapped || skin_on || eye_on);
+        // On mapped characters the colour texture's inverse alpha tells
+        // how reflective the finish is. Keep a weak reflection on dry
+        // surfaces. Metals keep their own reflectance and the Fresnel
+        // term still brings up the edges at grazing angles.
+        var lamp_pbr = pbr;
+        if character && mapped && (params.flags & (ENVMAP | HAS_PBR_RM)) == (ENVMAP | HAS_PBR_RM) {
+            let finish = smoothstep(0.0, 0.4, pbr.shiny);
+            lamp_pbr.f0 *= mix(0.35, 1.0, max(finish, pbr.metalness));
+        }
+        var lamp_diffuse = params.diffuse.rgb;
+        var lamp_ambient = ambient_colour;
+        if character {
+            lamp_diffuse = decode_22(lamp_diffuse);
+            lamp_ambient = decode_22(lamp_ambient);
+            ambient_sum = decode_22(ambient_sum);
+            diffuse_sum = vec3<f32>(0.0);
+        }
         // A prop whose lightmap stands in for the room's light, as a room's
         // lightmap does (`project_props`: a Jedi Academy prop lit by its
         // level's light grid, or by the bake). It takes the light a room's
@@ -1630,17 +1793,29 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let direction = to_light / max(1e-4, distance);
                 let facing = select(max(0.0, dot(normal, direction)), 1.0, even);
                 let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-                let strength = lamp_strength(reach * light.color_multiplier.w * falloff, room) * light.color_multiplier.rgb;
+                let power = reach * light.color_multiplier.w * falloff;
+                var strength = lamp_strength(power, room) * light.color_multiplier.rgb;
+                if character {
+                    // Colour is stored in gamma space. Intensity and attenuation are linear.
+                    strength = decode_22(light.color_multiplier.rgb) * power;
+                }
                 if light.kind.x != 0u {
-                    ambient_sum = ambient_sum + strength * ambient_colour;
+                    ambient_sum = ambient_sum + strength * lamp_ambient;
                 } else {
                     var kept = 1.0;
 @if(!TRANSPARENT_SURFACE) {
-                    if facing > 0.0 {
+                    if facing > 0.0 || skin_on {
                         kept = light_visibility(i, light, position, surface_normal, near);
                     }
 }
-                    diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                    if character || skin_on || eye_on {
+                        let response = lamp_response(normal, geom_normal, view_dir, direction, facing,
+                            lamp_pbr, character && mapped, skin_on, skin, eye_on, eye);
+                        diffuse_sum += strength * response.diffuse * kept * lamp_diffuse;
+                        surface_shine += strength * response.shine * kept;
+                    } else {
+                        diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                    }
                 }
             }
         }
@@ -1680,20 +1855,32 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let direction = to_light / max(1e-4, distance);
             let facing = select(max(0.0, dot(normal, direction)), 1.0, even);
             let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-            let strength = lamp_strength(reach * light.color_multiplier.w * falloff, room) * light.color_multiplier.rgb;
+            let power = reach * light.color_multiplier.w * falloff;
+            var strength = lamp_strength(power, room) * light.color_multiplier.rgb;
+            if character {
+                // Colour is stored in gamma space. Intensity and attenuation are linear.
+                strength = decode_22(light.color_multiplier.rgb) * power;
+            }
             if light.kind.x != 0u {
                 // A light that only brightens the ambient: no direction.
-                ambient_sum = ambient_sum + strength * ambient_colour;
+                ambient_sum = ambient_sum + strength * lamp_ambient;
             } else {
                 // Another character's shadow keeps this light off the side
                 // that faces it.
                 var kept = 1.0;
 @if(!TRANSPARENT_SURFACE) {
-                if facing > 0.0 {
+                if facing > 0.0 || skin_on {
                     kept = light_visibility(i, light, position, surface_normal, near);
                 }
 }
-                diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                if character || skin_on || eye_on {
+                    let response = lamp_response(normal, geom_normal, view_dir, direction, facing,
+                        lamp_pbr, character && mapped, skin_on, skin, eye_on, eye);
+                    diffuse_sum += strength * response.diffuse * kept * lamp_diffuse;
+                    surface_shine += strength * response.shine * kept;
+                } else {
+                    diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                }
             }
         }
 }
@@ -1787,6 +1974,32 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 term_glow = hybrid_self;
                 term_above = encode_22(min(indirect_lin, vec3<f32>(1.0)));
                 term_fitted = encode_22(min(direct_lin, vec3<f32>(1.0)));
+            }
+        } else if character {
+            // Keep the area's probe and lamp balance. Carry the part over
+            // white into the existing HDR path, where it multiplies albedo
+            // once and is added before tone mapping.
+            let unprobed = baked_trial && (params.flags & PROBED) != 0u && !from_probes;
+            let direct_gain = select(dimmed, 1.0, unprobed);
+            let ambient_gain = select(direct_gain, BAKED_GAIN_PROBES, probed_bake);
+            let glow = select(self_lit, dull_glow, trial);
+            let total = decode_22(glow) + ambient_sum * ambient_gain
+                + max(vec3<f32>(0.0), diffuse_sum) * direct_gain;
+            lighting = encode_22(min(total, vec3<f32>(1.0)));
+            hybrid_over = max(total - vec3<f32>(1.0), vec3<f32>(0.0));
+            surface_shine *= direct_gain;
+            if probe_list.mode >= TERM_WHOLE {
+                term_glow = glow;
+                term_lamps = encode_22(diffuse_sum * direct_gain);
+                if from_probes {
+                    let towards = select(vec3<f32>(0.0), normal, has_normal);
+                    let above = probe_light_above(owner, towards);
+                    let scale = ambient_colour * room_kept * pow(ambient_gain, 1.0 / 2.2);
+                    term_above = above * scale;
+                    term_sides = (probe_light(owner, towards).rgb - above) * scale;
+                    let floor_gain = select(PROBE_FLOOR, PROBE_FLOOR / BAKED_GAIN_PROBES, probed_bake);
+                    term_floor = params.world_ambient.rgb * floor_gain * scale;
+                }
             }
         } else {
             // The diffuse sum never goes below black; the total stops at full.
@@ -2438,6 +2651,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         } else if max3(fight_added) > 0.0 || max3(hybrid_over) > 0.0 {
             extra = decode(base.rgb) * (combat_diffuse * decode(fight_added) + diffuse_scale * hybrid_over);
         }
+        if eye_on {
+            // The camera reflection fades with the light on the face.
+            let level = smoothstep(0.06, 0.72, dot(lighting, LUMA));
+            surface_shine += vec3<f32>(eye.exposure * mix(0.045, 0.77, level) * eye.camera_glint);
+        }
+        extra += surface_shine * surface_vis;
         if pbr_on && has_env_shine {
             let ndotv = max(dot(shade_normal, view_dir), 0.0);
             let oma = max(1.0 - ndotv, 0.0);

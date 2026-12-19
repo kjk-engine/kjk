@@ -315,6 +315,9 @@ pub struct EditorState {
     pub(crate) quiet: u32,
     /// Whether a headless Studio rests now, drawing nothing (`rest`).
     pub(crate) resting: bool,
+    /// The process's memory footprint now and its highest since Studio
+    /// started, in megabytes (`memory::note`).
+    pub(crate) memory_mb: (u64, u64),
     pub(crate) prop_models: BTreeMap<String, Result<PropModel, String>>,
     /// The lamps the asset picker offers (`lamps`), found a few models a
     /// frame.
@@ -390,6 +393,17 @@ pub struct EditorState {
     /// it last was.
     pub(crate) show_nav: bool,
     shown_nav: bool,
+    /// The clay view (`clay on`): every creature is drawn in flat grey
+    /// (`scene_build::clay`), so shapes are compared without their
+    /// textures.
+    pub(crate) clay: bool,
+    /// The clip every creature loops (`pose <clip>`), in place of the one
+    /// its state picks (`scene_build::pose`); none for its own.
+    pub(crate) pose: Option<String>,
+    /// The animation time the agent link asked for (`anim`), not yet
+    /// handed to `console::AnimationTime` (`forward_anim`): a time to hold,
+    /// or none to let the clock run.
+    pub(crate) anim_asked: Option<Option<f32>>,
     /// What the last drawing was to show, when it failed (`redraw`). It is
     /// not tried again until one of these changes.
     draw_failed: Option<DrawWanted>,
@@ -530,7 +544,7 @@ pub struct EditorState {
     /// An audit running (`edit audit`): when it started, and where its
     /// output arrives.
     pub(crate) audit_job: Option<(std::time::Instant, AuditResult)>,
-    redraws: u32,
+    pub(crate) redraws: u32,
     /// A conversation changed since the creatures' markers were read
     /// (`creature_talks`), with the scene kept as it is drawn.
     talks_stale: bool,
@@ -614,6 +628,7 @@ impl EditorState {
             followed: u64::MAX,
             quiet: SETTLE_FRAMES,
             resting: false,
+            memory_mb: (0, 0),
             prop_models: BTreeMap::new(),
             lamp_library: Default::default(),
             creature_talks: BTreeMap::new(),
@@ -626,6 +641,9 @@ impl EditorState {
             viewer_since: viewer.then(std::time::Instant::now),
             show_nav: false,
             shown_nav: false,
+            clay: false,
+            pose: None,
+            anim_asked: None,
             draw_failed: None,
             area_data: None,
             reload_asked: false,
@@ -758,6 +776,11 @@ impl EditorState {
     /// a redo asked and not handed on, a change of the area's files, or a
     /// script or an audit running. A headless Studio does not rest then
     /// (`rest`).
+    /// How many times the area has been drawn since Studio started.
+    pub(crate) fn drawings(&self) -> u32 {
+        self.redraws
+    }
+
     pub(crate) fn has_work(&self) -> bool {
         self.quiet < SETTLE_FRAMES
             || self.reload_asked

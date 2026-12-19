@@ -229,6 +229,11 @@ impl Redos {
         self.finished.get(&kind).copied().unwrap_or(0)
     }
 
+    /// How many redos of every kind have finished.
+    pub fn finished_all(&self) -> u32 {
+        self.finished.values().sum()
+    }
+
     /// Whether a redo is asked or running.
     pub fn busy(&self) -> bool {
         !self.waiting.is_empty() || !self.running.is_empty()
