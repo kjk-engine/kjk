@@ -1061,18 +1061,31 @@ pub fn forget_files(paths: &BTreeSet<std::path::PathBuf>) {
     }
     let from = |key: &LocationKey| paths.contains(&key.0);
     let file_from = |(main, other): &ModelFileKey| from(main) || other.as_ref().is_some_and(from);
-    PARSED_MODELS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    PARSED_MODELS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .retain(|key| !file_from(key));
-    MODEL_IRS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    MODEL_IRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .retain(|key| !file_from(key));
-    MODEL_FX.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(
-        |(own, chain)| !file_from(own) && !chain.iter().flatten().any(|key| file_from(key)),
-    );
-    TEXTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    MODEL_FX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(own, chain)| !file_from(own) && !chain.iter().flatten().any(&file_from));
+    TEXTURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .retain(|key| !file_from(key));
-    *MODEL_CLIPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    *UNSAFE_RIGID_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    *RIGID_REST_TURNS_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *MODEL_CLIPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *UNSAFE_RIGID_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *RIGID_REST_TURNS_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 static PARSED_MODELS: Mutex<LruCache<ModelFileKey, Arc<Model>>> = Mutex::new(LruCache::new(96, 0));
