@@ -681,7 +681,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // The ground's surfaces in place of KOTOR's texture, unless a view
     // asks for KOTOR's (`ground::GroundView::Kotor`).
 @if(ROCK_WALL) {
-    let ground_on = wall.blend.z > 0.5 && u32(wall.info.z) != 3u;
+    let ground_on = wall.params.blend.z > 0.5 && u32(wall.params.info.z) != 3u;
 } @else {
     let ground_on = ground.blend.z > 0.5 && u32(ground.info.z) != 3u;
 }
@@ -1440,8 +1440,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // (`AreaWalls::floor_glow`). The bank drops the wall's baked light in
     // step with how much of it is soil, and takes the floor's glow in the
     // same step (below, where the glow is dulled).
-    baked *= 1.0 - wall_foot_share * wall.cover_look.w;
-    baked_linear_hdr *= 1.0 - wall_foot_share * wall.cover_look.w;
+    baked *= 1.0 - wall_foot_share * wall.params.cover_look.w;
+    baked_linear_hdr *= 1.0 - wall_foot_share * wall.params.cover_look.w;
 }
 } @else {
     let baked_room = false;
@@ -1470,7 +1470,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let dull_glow = self_lit * mix(dull, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
 @if(GROUND_LAYERS && ROCK_WALL && HAS_LIGHTMAP_TEX) {
     // The soil bank's share of the floor's glow, dulled as the floor's is.
-    baked += (wall_foot_share * wall.cover_look.w) * wall.cover_look.rgb
+    baked += (wall_foot_share * wall.params.cover_look.w) * wall.params.cover_look.rgb
         * mix(dull, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
 }
     // A lightmapped surface starts from its baked light plus its own glow;
