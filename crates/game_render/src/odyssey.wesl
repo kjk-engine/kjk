@@ -1079,6 +1079,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
 }
 @if(WET_SURFACE) {
+@if(GROUND_LAYERS && !ROCK_WALL) {
+        // On a soaked soil bed, mute the mineral colour of exposed
+        // grains. Keep the leaves and pebbles sitting on top distinct.
+        if ground_on && ground.water_look.y > 0.5 {
+            let soak = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out);
+            let earth = mix(vec3<f32>(dot(base.rgb, LUMA)), base.rgb, 0.59);
+            base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.76, 0.74, 0.73), soak), base.a);
+            pbr.roughness *= mix(1.0, 0.88, soak);
+        }
+}
         var cached_rain_exp = -1.0;
         let cam_d_rain = length(view.world_position - in.world_position.xyz);
         if weather.area.x > 0.001 && (params.flags & ROOM) != 0u && geom_normal.y > 0.85 {
@@ -1125,27 +1135,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                     let damp = pd.y;
                     if baked_water > 0.0 && dot(bed, vec3<f32>(1.0)) > 0.0 {
-                        // Silt in the water blurs the bed's detail toward
-                        // its mean colour: 70% from 1.5 cm deep, none at the
-                        // water's edge.
-                        let silt = 0.7 * smoothstep(0.0, 0.015, baked_water) * puddle_mask;
+                        // Let the shallow bed show through. Suspended silt
+                        // softens its grain and fills its small shadows.
+                        let silt = 0.48 * smoothstep(0.0, 0.025, baked_water) * puddle_mask;
                         base = vec4<f32>(mix(base.rgb, bed, silt), base.a);
-                        // And the bed's hollows no longer shade it.
                         pbr.cavity = mix(pbr.cavity, 1.0, silt);
                     }
-                    // Water darkens what lies under it a little. Its look
-                    // comes from what it reflects.
-                    let wet_darken = mix(1.0, select(0.66, 0.42, baked_water > 0.0), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
+                    // The bed is already wet at the shore. Keep the contrast
+                    // there low as the film becomes standing water.
+                    let pool_value = select(0.66, 0.82, baked_water > 0.0);
+                    let edge_value = select(0.88, 0.79, baked);
+                    let wet_darken = mix(1.0, pool_value, puddle_mask)
+                        * mix(1.0, edge_value, damp * (1.0 - puddle_mask));
                     base = vec4<f32>(base.rgb * wet_darken, base.a);
-                    if baked_water > 0.0 {
-                        // Muddy water: seen straight down, the mud under it
-                        // shows through an olive-grey cloud that thickens
-                        // with depth, darker than the bare mud beside it
-                        // before any reflection; at a grazing angle the
-                        // reflection wins.
-                        let murk = 1.0 - exp(-baked_water / 0.012);
-                        base = vec4<f32>(mix(base.rgb, base.rgb * vec3<f32>(0.9, 0.9, 0.84), murk * puddle_mask), base.a);
-                    }
                     // A pool is flat but for 12% of the texture's bumps (4% in
                     // a baked basin) and the rings of the drops landing in it.
                     // A baked basin's still water is level, whatever the
