@@ -303,8 +303,8 @@ fn build_leaf_shape_buffer(
                 let n = variant.normals[c];
                 let uv = variant.uvs[c];
                 let sway = variant.sway[c];
-                // Subtle self-shading: darken slightly near petiole center, brighter at tips.
-                let shade = (0.82 + (sway / 0.12).clamp(0.0, 1.0) * 0.24).clamp(0.75, 1.08);
+                // Subtle self-shading: darken near petiole/cluster base for crisp 3D depth, brighter at leaf tips.
+                let shade = (0.72 + (sway / 0.10).clamp(0.0, 1.0) * 0.34).clamp(0.70, 1.06);
                 GpuLeafVert {
                     pos_sway: [p[0], p[1], p[2], sway],
                     norm_shade: [n[0], n[1], n[2], shade],
@@ -625,19 +625,18 @@ fn spawn_strands_and_leaves(
                 let rn = joints[k].normal;
                 let info = [joints[k].touching, s.length_m, seed_phase, s.kind as f32];
                 let col = [color[0], color[1], color[2], s.sky];
-                // A thick woody stem (a liana) is thickest at its root and thins
-                // toward its tip. Each liana has its own girth, 75% to 135% of
-                // its kind's, slow knots, and short swellings at its nodes about
-                // every 60 cm.
-                let radius = if s.radius_m > 0.012 {
+                // A thick woody stem (a liana or wall creeper main runner) is thickest
+                // at its root and thins toward its tip, with slow gnarled knots and
+                // node swellings.
+                let radius = if s.radius_m > 0.009 {
                     let along = joints[k].along;
                     let metres = along * s.length_m;
-                    let girth = 0.75 + 0.60 * hash_f32(s.seed, 61);
+                    let girth = 0.78 + 0.56 * hash_f32(s.seed, 61);
                     let knots = 1.0
-                        + 0.10 * (metres * 4.3 + seed_phase * 6.28).sin()
-                        + 0.06 * (metres * 11.7 + seed_phase * 17.0).sin();
+                        + 0.12 * (metres * 4.3 + seed_phase * 6.28).sin()
+                        + 0.07 * (metres * 11.7 + seed_phase * 17.0).sin();
                     let node = (0.5 + 0.5 * (metres * 10.5 + seed_phase * 40.0).sin()).powi(12);
-                    s.radius_m * girth * (1.30 - 0.80 * along.powf(0.8)) * knots * (1.0 + 0.30 * node)
+                    s.radius_m * girth * (1.35 - 0.88 * along.powf(0.75)) * knots * (1.0 + 0.32 * node)
                 } else {
                     s.radius_m
                 };
@@ -789,12 +788,13 @@ fn spawn_strands_and_leaves(
         }
 
         let seed_phase = (s.seed & 0xFFFF) as f32 / 65535.0;
+        let woody_main = kind.main_girth > 1.2 && s.radius_m > kind.radius_m * 1.25;
         let start_d = (kind.leaf_start * total_len).max(0.05);
         let mut cursor = start_d + hash_f32(s.seed, 19) * kind.leaf_spacing_m * 0.7;
         let mut step_idx = 0u32;
         let mut seg = 0usize;
 
-        while cursor < total_len - 0.04 {
+        while cursor < total_len - 0.12 {
             while seg + 1 < len - 1 && cum_len[seg + 1] < cursor {
                 seg += 1;
             }
@@ -818,10 +818,21 @@ fn spawn_strands_and_leaves(
             let along = j0.along + (j1.along - j0.along) * t;
             let touching = j0.touching + (j1.touching - j0.touching) * t;
 
-            // Taper density gently from root to dangling tip, with natural leafy
-            // clusters separated by brief dark woody stem gaps.
-            let clump = 0.5 + 0.5 * (along * 10.5 + seed_phase * std::f32::consts::TAU).sin();
-            let keep_prob = (1.0 + (kind.leaf_tip_density - 1.0) * along) * (0.40 + 0.78 * clump);
+            // Organic multi-frequency leafy bursts separated by brief bare curved stem stretches,
+            // breaking up any beaded-string or symmetrical spacing regularity.
+            let w1 = 0.5 + 0.5 * (along * 14.5 + seed_phase * std::f32::consts::TAU * 3.0).sin();
+            let w2 = 0.5 + 0.5 * (along * 31.0 + seed_phase * std::f32::consts::TAU * 7.0).cos();
+            let burst = w1 * 0.65 + w2 * 0.35;
+            let keep_prob = (1.0 + (kind.leaf_tip_density - 1.0) * along) * (0.28 + 1.05 * burst);
+            // A creeper's woody main stem shows bare, knotted stretches near its
+            // root: it keeps only a sparse scatter of leaves along its lower woody
+            // spine, while its slender side shoots carry the dense shingled foliage.
+            let keep_prob = if woody_main {
+                let t = ((along - 0.22) / 0.52).clamp(0.0, 1.0);
+                keep_prob * (0.08 + 0.70 * t * t * (3.0 - 2.0 * t))
+            } else {
+                keep_prob
+            };
             let r_keep = hash_f32(s.seed, 100 + step_idx * 7);
             if r_keep <= keep_prob {
                 let (y_dir, z_dir) = leaf_basis(
@@ -834,9 +845,11 @@ fn spawn_strands_and_leaves(
                 let base_scale = kind.leaf_scale[0]
                     + hash_f32(s.seed, 101 + step_idx * 7)
                         * (kind.leaf_scale[1] - kind.leaf_scale[0]);
-                // Smaller, finer leaves toward the wispy trailing tip of the vine.
-                let tip_taper = 1.0 - 0.48 * along;
-                let scale = base_scale * tip_taper;
+                // Fuller lush leaves near the upper brow/root tapering to fine wispy tips,
+                // with irregular botanical size variation between adjacent clusters.
+                let tip_taper = 1.06 - 0.54 * along;
+                let size_jitter = 0.78 + hash_f32(s.seed, 105 + step_idx * 11) * 0.44;
+                let scale = base_scale * tip_taper * size_jitter;
 
                 let variant = (hash_u32(s.seed ^ step_idx.wrapping_mul(2654435761)) as usize)
                     % assets.variant_count;
@@ -870,26 +883,32 @@ fn spawn_strands_and_leaves(
                 total_leaf_clusters += 1;
             }
 
-            let step_jitter = 0.65 + hash_f32(s.seed, 102 + step_idx * 7) * 0.70;
+            // Irregular step advance: pack tightly inside leafy bursts, wider gaps between bursts.
+            let r_step = hash_f32(s.seed, 102 + step_idx * 7);
+            let step_jitter = if burst > 0.55 {
+                0.42 + r_step * 0.55
+            } else {
+                0.85 + r_step * 1.15
+            };
             cursor += kind.leaf_spacing_m * step_jitter;
             step_idx = step_idx.wrapping_add(1);
         }
 
-        // Terminate every leafy strand with a small drooping tip bud/leaf cluster so no
-        // vine ever ends in a bare cut-off stem.
-        {
-            let j_prev = &joints[len - 2];
-            let j_tip = &joints[len - 1];
+        // Terminate every leafy strand with a small drooping tip bud anchored on the
+        // solid stem slightly above the pinched end so no leaf ever floats detached.
+        if len >= 3 {
+            let j_prev = &joints[len - 3];
+            let j_bud = &joints[len - 2];
             let p_prev = Vec3::from_array(j_prev.position);
-            let p_tip = Vec3::from_array(j_tip.position);
-            let tip_tangent = (p_tip - p_prev).try_normalize().unwrap_or(-Vec3::Z);
-            let tip_rock_n = Vec3::from_array(j_tip.normal)
+            let p_bud = Vec3::from_array(j_bud.position);
+            let tip_tangent = (p_bud - p_prev).try_normalize().unwrap_or(-Vec3::Z);
+            let tip_rock_n = Vec3::from_array(j_bud.normal)
                 .try_normalize()
                 .unwrap_or(Vec3::X);
             let (mut y_dir, mut z_dir) = leaf_basis(
                 tip_tangent,
                 tip_rock_n,
-                j_tip.touching,
+                j_bud.touching,
                 s.seed ^ 0x51a7_9921,
                 step_idx.wrapping_add(1),
             );
@@ -900,11 +919,11 @@ fn spawn_strands_and_leaves(
 
             let tip_scale = (kind.leaf_scale[0]
                 + hash_f32(s.seed, 991) * (kind.leaf_scale[1] - kind.leaf_scale[0]))
-                * 0.52;
+                * 0.48;
             let variant = (hash_u32(s.seed ^ 0x9e37_79b9) as usize) % assets.variant_count;
             let sky_packed = s.sky.clamp(0.0, 0.995);
-            let cell_x = (p_tip.x / LEAF_CHUNK_M).floor() as i32;
-            let cell_y = (p_tip.y / LEAF_CHUNK_M).floor() as i32;
+            let cell_x = (p_bud.x / LEAF_CHUNK_M).floor() as i32;
+            let cell_y = (p_bud.y / LEAF_CHUNK_M).floor() as i32;
             let entry = leaf_chunks
                 .entry((usize::from(s.room), s.lightmap, s.kind, cell_x, cell_y))
                 .or_insert_with(|| {
@@ -914,12 +933,12 @@ fn spawn_strands_and_leaves(
                         Vec3::splat(f32::NEG_INFINITY),
                     )
                 });
-            entry.1 = entry.1.min(p_tip);
-            entry.2 = entry.2.max(p_tip);
+            entry.1 = entry.1.min(p_bud);
+            entry.2 = entry.2.max(p_bud);
             entry.0.push(GpuLeafInstance {
-                anchor_scale: [p_tip.x, p_tip.y, p_tip.z, tip_scale],
-                y_along: [y_dir.x, y_dir.y, y_dir.z, 1.0],
-                z_touch: [z_dir.x, z_dir.y, z_dir.z, j_tip.touching],
+                anchor_scale: [p_bud.x, p_bud.y, p_bud.z, tip_scale],
+                y_along: [y_dir.x, y_dir.y, y_dir.z, j_bud.along],
+                z_touch: [z_dir.x, z_dir.y, z_dir.z, j_bud.touching],
                 rock_len: [tip_rock_n.x, tip_rock_n.y, tip_rock_n.z, s.length_m],
                 meta: [
                     s.uv2[0],
@@ -1160,7 +1179,10 @@ fn leaf_basis(
     let out_ref = out_ref.normalize();
     let side_ref = up_axis.cross(out_ref).normalize();
 
-    let alt = if (step_idx + (seed & 1)).is_multiple_of(2) {
+    // Break strict left-right alternation ~32% of the time so vines never look like
+    // neat symmetrical craft-store leaf pairs.
+    let flip = hash_f32(seed, 305 + step_idx * 17) < 0.32;
+    let alt = if ((step_idx + (seed & 1)).is_multiple_of(2)) ^ flip {
         1.0f32
     } else {
         -1.0f32
@@ -1168,27 +1190,33 @@ fn leaf_basis(
     let r_ang = hash_f32(seed, 301 + step_idx * 13);
     if touching > 0.35 {
         // The leaf clusters' blades run along (+Y, -Z) and face (+Y, +Z). A leaf on
-        // the rock lies flat on it: it faces out of the rock and points down the
-        // wall, fanned to one side, the way ivy shingles over stone.
+        // the rock shingles flush over the stone: facing outward along the rock
+        // normal, fanned cleanly left/right on the rock plane even when the stem
+        // runs horizontally along a strata seam.
         let stem_wall = (tangent - out_ref * tangent.dot(out_ref))
             .try_normalize()
             .unwrap_or(-up_axis);
         let fall = -Vec3::Z - out_ref * -out_ref.z;
         let down_wall = if fall.length() > 0.35 {
-            (fall.normalize() * 0.75 + stem_wall * 0.25)
+            (fall.normalize() * 0.65 + stem_wall * 0.35)
                 .try_normalize()
                 .unwrap_or(stem_wall)
         } else {
             stem_wall
         };
-        let fan = alt * (0.35 + r_ang * 0.75);
+        let wall_side = out_ref
+            .cross(down_wall)
+            .try_normalize()
+            .unwrap_or(side_ref);
+        let fan = alt * (0.32 + r_ang * 0.82);
         let (sf, cf) = fan.sin_cos();
-        let blade = (down_wall * cf + side_ref * sf).normalize();
-        let lift = 0.10 + hash_f32(seed, 302 + step_idx * 13) * 0.22;
-        let face = (out_ref + blade * -lift).normalize();
+        let blade = (down_wall * cf + wall_side * sf).normalize();
+        let lift = 0.06 + hash_f32(seed, 302 + step_idx * 13) * 0.14;
+        let face = (out_ref - blade * lift).normalize();
         let blade = (blade - face * blade.dot(face)).normalize();
-        let y_dir = (face + blade).normalize();
-        let z_dir = (face - blade).normalize();
+        // Rotate by ~26 deg so clusters with ~-25 deg leaf pitch lie snug against the rock.
+        let y_dir = (blade * 0.89 + face * 0.45).normalize();
+        let z_dir = (face * 0.89 - blade * 0.45).normalize();
         return (y_dir, z_dir);
     }
     // Hanging free: a full alternating spiral around the strand (38 to 145 degrees

@@ -919,6 +919,8 @@ fn bark_ssr_strength() -> f32 {
 // 2. Soft damp weathered-wood sky wrap across the cylinder flanks with a
 //    non-zero overcast ambient floor so shaded rainforest trunks read as
 //    genuinely rain-soaked wood next to wet rocks.
+const BARK_SKY_LUMA_MAX: f32 = 0.15;
+
 fn bark_sky_sheen(n: vec3<f32>, face: vec3<f32>, v: vec3<f32>, roughness: f32, light: vec3<f32>, fog_lin: vec3<f32>) -> vec3<f32> {
     let wn = bark_wet_normal;
     let ndotv_w = clamp(dot(wn, v), 0.0, 1.0);
@@ -964,9 +966,15 @@ fn bark_sky_sheen(n: vec3<f32>, face: vec3<f32>, v: vec3<f32>, roughness: f32, l
     // Neutral-cool overcast sky colour with a restrained ambient canopy floor
     // in shade so wet trunks separate cleanly without washing out to grey.
     let grey = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let fog_luma = dot(fog_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+    // The mirrored sky is the fog's colour, at most as bright as a grey
+    // overcast sky (luma 0.15). An area's look may set its fog brighter than
+    // full white so that the haze glows (402dxn's is 1.05, 1.45, 1.65), and a
+    // sky that bright turned every wet plate of its trunks white.
+    let fog_luma_raw = dot(fog_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let fog_sky = fog_lin * (min(fog_luma_raw, BARK_SKY_LUMA_MAX) / max(fog_luma_raw, 1.0e-4));
+    let fog_luma = min(fog_luma_raw, BARK_SKY_LUMA_MAX);
     let sky_reach = mix(0.24, 1.0, bark_sky_exp);
-    let outdoor_sky = mix(vec3<f32>(fog_luma), fog_lin, 0.24) * (vec3<f32>(0.95, 0.98, 1.04) * (1.55 * sky_reach));
+    let outdoor_sky = mix(vec3<f32>(fog_luma), fog_sky, 0.24) * (vec3<f32>(0.95, 0.98, 1.04) * (1.55 * sky_reach));
     let local_cool = mix(light, max(grey, 0.004) * vec3<f32>(0.92, 0.96, 1.04), 0.70);
     let sky_col = max(local_cool, outdoor_sky);
     let wet = mix(0.10, 1.0, bark_wet) * (1.0 - bark_px_moss) * (1.0 - bark_foot_share) * mix(1.0, 0.42, ground_root);

@@ -218,6 +218,14 @@ pub struct HangingKind {
     /// the trunk's horizontal tangent, in degrees. `0` climbs straight up; a
     /// positive value winds anticlockwise seen from above, a negative one clockwise.
     pub spiral_deg: f32,
+    /// For a climber on rock: how strongly its main stem turns toward the
+    /// recessed side of the rock (cracks, joints, the seam under a ledge),
+    /// `0..1`. `0` lets it wander; `1` follows every groove it finds.
+    pub crack_seek: f32,
+    /// For a climber on rock: its main stem's girth against the kind's
+    /// `radius_m`. Side shoots keep about half of `radius_m`, so a value of 2
+    /// gives a woody runner with slender shoots.
+    pub main_girth: f32,
 }
 
 /// One placement rule layer (`[[layers]]`).
@@ -373,6 +381,8 @@ struct KindToml {
     leaf_back: Option<f32>,
     leaf_sheen: Option<f32>,
     spiral_deg: Option<f32>,
+    crack_seek: Option<f32>,
+    main_girth: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -519,6 +529,8 @@ impl HangingRules {
                     leaf_back: k.leaf_back.unwrap_or(0.55).clamp(0.0, 2.0),
                     leaf_sheen: k.leaf_sheen.unwrap_or(0.60).clamp(0.0, 2.0),
                     spiral_deg: k.spiral_deg.unwrap_or(0.0).clamp(-85.0, 85.0),
+                    crack_seek: k.crack_seek.unwrap_or(0.0).clamp(0.0, 1.0),
+                    main_girth: k.main_girth.unwrap_or(1.0).clamp(0.5, 4.0),
                 }
             })
             .collect();
