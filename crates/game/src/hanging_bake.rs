@@ -1378,7 +1378,7 @@ fn grow_strands(
                 0.30
             };
         let meander_amp = if is_root {
-            0.044
+            0.085
         } else if pure_creeper {
             0.105
         } else if wall_hugger {

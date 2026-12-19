@@ -2627,8 +2627,13 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
         normalize(probes.sun_way.xyz),
         probes.sun_way.w >= 0.5,
     );
-    let vein_wrap = 0.76 + 0.38 * max(dot(leaf_n, canyon_dir), 0.0);
-    let shape_val = shaped(leaf_n, eye_way) * vein_wrap;
+    // Each strand carries one lightmap value, so the leaf's own facing must give
+    // the light its direction: soft wrapped light from the canyon's light, and
+    // more sky on leaves that face up than on leaves that face down.
+    let wrap_l = max(dot(leaf_n, canyon_dir) * 0.6 + 0.4, 0.0);
+    let vein_wrap = 0.45 + 0.85 * wrap_l * wrap_l;
+    let sky_face = 0.62 + 0.48 * smoothstep(-0.7, 0.9, leaf_n.y);
+    let shape_val = shaped(leaf_n, eye_way) * vein_wrap * sky_face;
     let back_strength = grass.diffuse.w;
     let sheen_strength = grass.emissive.x;
     let sky = in.pack.y;
@@ -2640,7 +2645,9 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     let view_up = smoothstep(-0.6, 0.6, eye_way.y);
     let sky_gate = smoothstep(0.10, 0.80, sky);
     let back_side_boost = select(1.25, 0.92, front_facing);
-    let trans_amt = back_strength * back_side_boost * (0.28 + 0.50 * top_catch) * (0.55 + 0.45 * sky_gate) * (0.75 + 0.25 * view_up);
+    // A leaf seen against the light glows through: more when the eye looks toward it.
+    let against = pow(max(dot(eye_way, canyon_dir), 0.0), 3.0);
+    let trans_amt = back_strength * back_side_boost * (0.28 + 0.50 * top_catch) * (0.55 + 0.45 * sky_gate) * (0.75 + 0.25 * view_up) * (0.70 + 1.60 * against);
     let back_tint = vec3<f32>(0.74, 0.92, 0.30);
 
     // Physical wet jungle cuticle: sharp vein-modulated Blinn-Phong highlight + grazing Fresnel coat.
@@ -2651,7 +2658,11 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     let half_vec = normalize(canyon_dir - eye_way);
     let spec_power = mix(28.0, 120.0, gloss * gloss);
     let lobe_spec = pow(max(dot(leaf_n, half_vec), 0.0), spec_power) * gloss;
-    let sheen_amt = sheen_strength * gloss * ((0.08 + 0.92 * fresnel) * up_spec + lobe_spec * 1.30 * select(0.3, 1.0, front_facing)) * (1.0 - 0.50 * in.pack.w);
+    // Small, sharp glints of the bright sky above on wet upper faces.
+    let sky_half = normalize(vec3<f32>(0.0, 1.0, 0.0) - eye_way);
+    let sky_glint = pow(max(dot(leaf_n, sky_half), 0.0), mix(60.0, 220.0, gloss)) * gloss * select(0.0, 1.0, front_facing);
+    let sheen_amt = sheen_strength * gloss * ((0.08 + 0.92 * fresnel) * up_spec + lobe_spec * 1.30 * select(0.3, 1.0, front_facing)) * (1.0 - 0.50 * in.pack.w)
+        + sheen_strength * sky_glint * 2.2;
 
     // Match Dxun's dark wet flora calibration: subtle lift on open-sky cliff walls
     // (like fern-bank) while keeping dark cave corridors moody and grounded.
