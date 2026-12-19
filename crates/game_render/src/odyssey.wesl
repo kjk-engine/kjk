@@ -490,6 +490,34 @@ fn finish_surface(
     return vec4<f32>(colour, alpha);
 }
 
+// The table integrates diffuse light around cylinders of increasing
+// curvature. Stay inside the end texels even with a repeating sampler.
+fn skin_diffusion(cosine: f32, curvature: f32) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(dir_lightmap_texture));
+    let coord = vec2<f32>(saturate(cosine * 0.5 + 0.5), curvature);
+    return textureSampleLevel(dir_lightmap_texture, base_sampler, (coord * (size - 1.0) + 0.5) / size, 0.0).rgb;
+}
+
+struct SurfaceLight {
+    diffuse: vec3<f32>,
+    shine: vec3<f32>,
+}
+
+fn skin_light(n: vec3<f32>, smooth_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, skin: vec3<f32>) -> SurfaceLight {
+    let nl = dot(n, l);
+    let red_n = safe_normalize(mix(n, smooth_n, 0.75), n);
+    let red = skin_diffusion(dot(red_n, l), skin.r).r;
+    let diffuse = vec3<f32>(red, skin_diffusion(nl, skin.r).gb);
+    let through = skin.b * skin.g * saturate(-nl) * vec3<f32>(0.29, 0.086, 0.048);
+    let h = safe_normalize(v + l, n);
+    let nh = saturate(dot(n, h));
+    let fresnel = 0.028 + 0.972 * pow(1.0 - saturate(dot(v, h)), 5.0);
+    // Each Blinn lobe carries the same energy before mixing.
+    let lobes = mix(4.0 * pow(nh, 30.0), 25.0 * pow(nh, 198.0), 0.15);
+    let shine = skin.b * skin.b * fresnel * lobes * saturate(nl);
+    return SurfaceLight(diffuse + through, vec3<f32>(shine));
+}
+
 fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(OVERDRAW_PRE_DISCARD) {
     return overdraw_colour();
@@ -1347,6 +1375,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     // A lightmapped surface starts from its baked light plus its own glow;
     // anything else from full light. An unlit surface keeps this as it is.
+    let skin_on = enhanced && params.diffuse.w == 2.0;
+    var skin = vec3<f32>(0.0);
+    var surface_shine = vec3<f32>(0.0);
+    if skin_on {
+        skin = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias).rgb;
+    }
     var lighting = vec3<f32>(1.0);
     if (params.flags & HAS_LIGHTMAP) != 0u {
         lighting = min(vec3<f32>(1.0), self_lit + baked);
@@ -1636,11 +1670,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 } else {
                     var kept = 1.0;
 @if(!TRANSPARENT_SURFACE) {
-                    if facing > 0.0 {
+                    if facing > 0.0 || skin_on {
                         kept = light_visibility(i, light, position, surface_normal, near);
                     }
 }
-                    diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                    if skin_on {
+                        let response = skin_light(normal, geom_normal, view_dir, direction, skin);
+                        diffuse_sum += strength * response.diffuse * kept * params.diffuse.rgb;
+                        surface_shine += strength * response.shine * kept;
+                    } else {
+                        diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                    }
                 }
             }
         }
@@ -1689,11 +1729,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 // that faces it.
                 var kept = 1.0;
 @if(!TRANSPARENT_SURFACE) {
-                if facing > 0.0 {
+                if facing > 0.0 || skin_on {
                     kept = light_visibility(i, light, position, surface_normal, near);
                 }
 }
-                diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                if skin_on {
+                    let response = skin_light(normal, geom_normal, view_dir, direction, skin);
+                    diffuse_sum += strength * response.diffuse * kept * params.diffuse.rgb;
+                    surface_shine += strength * response.shine * kept;
+                } else {
+                    diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                }
             }
         }
 }
@@ -2438,6 +2484,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         } else if max3(fight_added) > 0.0 || max3(hybrid_over) > 0.0 {
             extra = decode(base.rgb) * (combat_diffuse * decode(fight_added) + diffuse_scale * hybrid_over);
         }
+        extra += surface_shine * surface_vis;
         if pbr_on && has_env_shine {
             let ndotv = max(dot(shade_normal, view_dir), 0.0);
             let oma = max(1.0 - ndotv, 0.0);

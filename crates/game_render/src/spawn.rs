@@ -2331,7 +2331,26 @@ impl<'t> Spawner<'t> {
                     } else {
                         (None, false, 1.0)
                     };
-                    let rm_handle = if water_opt.is_none() {
+                    let skin_maps = texture
+                        .filter(|_| {
+                            enhanced
+                                && !is_room
+                                && water_opt.is_none()
+                                && lightmap.is_none()
+                                && diffuse.is_some_and(|facts| facts.skin)
+                        })
+                        .and_then(|name| {
+                            let map = |suffix| {
+                                textures
+                                    .get(
+                                        kjk_game::material_maps::companion_key(name, suffix)
+                                            .as_str(),
+                                    )
+                                    .cloned()
+                            };
+                            Some((map("_skin")?, map("_sss")?))
+                        });
+                    let rm_handle = if water_opt.is_none() && skin_maps.is_none() {
                         texture.and_then(|name| {
                             let companion = kjk_game::material_maps::companion_key(name, "_rm");
                             textures.get(companion.as_str()).cloned()
@@ -2391,7 +2410,7 @@ impl<'t> Spawner<'t> {
                     } else {
                         Vec4::ONE
                     };
-                    OdysseyMaterial::new(
+                    let mut material = OdysseyMaterial::new(
                         base_tint,
                         diffuse_handle,
                         handle(lightmap),
@@ -2455,7 +2474,16 @@ impl<'t> Spawner<'t> {
                             .map_or(0.0, |texture| 1.0 - texture.sort_key().clamp(0.0, 1.0)),
                         (false, Surface::OpaqueAlpha) => crate::material::OBJECTS_RANK,
                         _ => 0.0,
-                    })
+                    });
+                    // A character has no directional lightmap. Skin uses that
+                    // slot for the diffusion table and the RM slot for its
+                    // curvature, thinness and cavity. Neither is a PBR map.
+                    if !any_water && let Some((skin, table)) = skin_maps {
+                        material.params.diffuse.w = 2.0;
+                        material.pbr_rm = Some(skin);
+                        material.dir_lightmap = Some(table);
+                    }
+                    material
                 };
                 let build_variant = |enhanced: bool| {
                     let surf = surface_at(part.alpha, enhanced, false);

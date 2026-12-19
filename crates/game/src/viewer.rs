@@ -3076,6 +3076,19 @@ pub(crate) fn textures<'m>(
     let companions: Vec<(String, String)> = diffuse
         .iter()
         .flat_map(|name| crate::material_maps::companions(name))
+        .chain(
+            diffuse
+                .iter()
+                .filter(|name| textures.get(*name).is_some_and(|ir| ir.facts.skin))
+                .flat_map(|name| {
+                    ["_skin", "_sss"].map(|suffix| {
+                        (
+                            format!("{name}{suffix}"),
+                            crate::material_maps::companion_key(name, suffix),
+                        )
+                    })
+                }),
+        )
         .filter(|(file, _)| resolver.mod_only_texture(file))
         .collect();
     let decoded = par_map(&companions, |(file, _)| companion_texture(resolver, file));

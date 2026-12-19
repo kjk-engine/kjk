@@ -365,3 +365,14 @@ fn look_files_in_mods() {
     assert!(mod_text(&resolver, "looks/m12aa.toml").is_none());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn skin_needs_an_explicit_txi_flag() {
+    use asset_odyssey::texture::TextureFacts;
+    use fmt_odyssey::txi::Txi;
+
+    let facts = |bytes| TextureFacts::from_txi(&Txi::parse(bytes), false);
+    assert!(!facts(b"").skin);
+    assert!(!facts(b"kjkskin 0").skin);
+    assert!(facts(b"kjkskin 1").skin);
+}
