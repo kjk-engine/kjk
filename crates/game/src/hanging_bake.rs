@@ -1837,6 +1837,7 @@ fn grow_strands(
             .try_normalize()
             .unwrap_or_else(|| n.cross(Vec3::X).normalize());
         let mut total_len = 0.0f32;
+        let mut sharp = 0u32;
         for step_i in 1..=max_steps {
             let s = step_i as f32;
             let turn = ((s * turn_freq + phase).sin() * 0.7
@@ -1880,6 +1881,14 @@ fn grow_strands(
             if let Some(wz) = walk_grid2d.ray_down(next.x, next.y, next.z + 0.25, 2.0)
                 && next.z <= wz + 0.12
             {
+                break;
+            }
+            // A liana stops where the trunk turns too thin for it: a surface that
+            // turns more than 35 degrees in each of two steps running is a limb
+            // under about 20 cm across, round which it would only wind like a
+            // collar. One sharp turn alone is a facet of the trunk's mesh.
+            sharp = if tri_n.dot(n) < 0.82 { sharp + 1 } else { 0 };
+            if winds && step_i > 4 && sharp >= 2 {
                 break;
             }
             n = (n * 0.35 + tri_n * 0.65).try_normalize().unwrap_or(tri_n);

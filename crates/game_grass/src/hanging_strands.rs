@@ -625,13 +625,22 @@ fn spawn_strands_and_leaves(
                 let rn = joints[k].normal;
                 let info = [joints[k].touching, s.length_m, seed_phase, s.kind as f32];
                 let col = [color[0], color[1], color[2], s.sky];
+                // A thick woody stem (a liana) is thickest at its root and thins
+                // toward its tip, with slow knots along it.
+                let radius = if s.radius_m > 0.012 {
+                    let along = joints[k].along;
+                    let knots = 1.0 + 0.14 * (along * s.length_m * 4.3 + seed_phase * 6.28).sin();
+                    s.radius_m * (1.30 - 0.80 * along.powf(0.8)) * knots
+                } else {
+                    s.radius_m
+                };
 
                 bmin = bmin.min(p);
                 bmax = bmax.max(p);
 
                 positions.push(joints[k].position);
                 normals.push(dir.to_array());
-                tangents.push([rn[0], rn[1], rn[2], -s.radius_m]);
+                tangents.push([rn[0], rn[1], rn[2], -radius]);
                 uv0.push([0.0, joints[k].along]);
                 uv1.push(s.uv2);
                 colors.push(col);
@@ -639,7 +648,7 @@ fn spawn_strands_and_leaves(
 
                 positions.push(joints[k].position);
                 normals.push(dir.to_array());
-                tangents.push([rn[0], rn[1], rn[2], s.radius_m]);
+                tangents.push([rn[0], rn[1], rn[2], radius]);
                 uv0.push([1.0, joints[k].along]);
                 uv1.push(s.uv2);
                 colors.push(col);
@@ -948,7 +957,16 @@ fn spawn_strands_and_leaves(
             let side = Vec3::Z.cross(out);
             let turn = (hash_f32(h.seed, 41) - 0.5) * 0.7;
             let (st, ct) = turn.sin_cos();
-            ((out * ct + side * st).normalize(), Vec3::Z)
+            let y_dir = (out * ct + side * st).normalize();
+            if kind.lean < 0.0 {
+                // A hanging kind (a moss beard) falls from its hold and away from
+                // the bark or rock by 15 to 30 degrees, instead of lying flat on it.
+                let away = 0.27 + hash_f32(h.seed, 43) * 0.32;
+                let z_dir = (Vec3::Z - y_dir * away).normalize();
+                ((y_dir - z_dir * y_dir.dot(z_dir)).normalize(), z_dir)
+            } else {
+                (y_dir, Vec3::Z)
+            }
         };
         let p = Vec3::from_array(h.position) + n * h.standoff_m;
         let variant = (hash_u32(h.seed ^ 0x2545_f491) as usize) % assets.variant_count;

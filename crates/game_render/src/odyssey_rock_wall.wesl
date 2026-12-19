@@ -726,8 +726,15 @@ fn bark_moss_reach() -> f32 {
     let band = 1.0 - smoothstep(0.6 * top, top, bark_rise);
     let up = smoothstep(-0.1, 0.5, bark_n.y);
     let clumps = smoothstep(0.3, 0.7, ground_value_noise(metres * vec2<f32>(1.7, 0.6) + vec2<f32>(8.3, 2.1)));
-    return 1.2 * band * mix(0.75, 1.0, up) * mix(0.45, 1.0, clumps);
+    // Every trunk has a damp side, where the moss climbs about three times as
+    // high as on the dry side facing away from it.
+    let side = smoothstep(-0.5, 0.7, dot(normalize(bark_n.xz + vec2<f32>(1e-4, 0.0)), BARK_DAMP_SIDE));
+    let damp_band = 1.0 - smoothstep(0.6 * top, top, bark_rise / mix(0.55, 1.6, side));
+    return 1.2 * max(band * mix(0.45, 1.0, side), damp_band) * mix(0.75, 1.0, up) * mix(0.45, 1.0, clumps);
 }
+
+// The way, across the ground, that the damp side of every trunk faces.
+const BARK_DAMP_SIDE: vec2<f32> = vec2<f32>(0.6, -0.8);
 
 // The velvet of moss (after Estevez and Kulla's sheen, 2017): its fibres
 // catch the light the tree is lit by (`light`) along its rim, seen edge on,
