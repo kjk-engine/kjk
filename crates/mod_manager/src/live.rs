@@ -81,6 +81,9 @@ pub struct HistoryLine {
     pub plan: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved_by: Option<String>,
+    /// The slugs of the profiles that the change touched
+    /// ([`store::Revision::touched`]).
+    pub profiles: Vec<String>,
     /// The summary, which names archive files.
     pub untrusted_metadata: Value,
 }
@@ -88,6 +91,7 @@ pub struct HistoryLine {
 impl HistoryLine {
     pub fn of(revision: store::Revision) -> HistoryLine {
         HistoryLine {
+            profiles: revision.touched(),
             rev: revision.rev,
             time: revision.time,
             actor: untrusted::clean(&revision.actor),

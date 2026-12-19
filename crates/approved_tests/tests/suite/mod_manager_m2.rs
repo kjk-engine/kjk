@@ -2004,3 +2004,51 @@ fn a_bare_name_names_a_library_entry_or_a_project() {
         );
     }
 }
+
+// The service additions that the launcher asked for on 19 December 2026.
+
+/// `slugs` as owned strings.
+fn strings(slugs: &[&str]) -> Vec<String> {
+    slugs.iter().map(|slug| slug.to_string()).collect()
+}
+
+#[test]
+fn history_and_change_events_name_the_touched_profiles() {
+    let kjk = with_alpha("m2-touched");
+    let cases: [(ModCommand, &[&str]); 3] = [
+        (
+            ModCommand::ProfileCopy {
+                from: "default-tsl".into(),
+                name: "Second".into(),
+            },
+            &["second"],
+        ),
+        // A switch of the active profile touches the profile that stops
+        // being active and the one that starts.
+        (
+            ModCommand::ProfileUse {
+                slug: "second".into(),
+            },
+            &["default-tsl", "second"],
+        ),
+        (disable("alpha"), &["second"]),
+    ];
+    for (cmd, expected) in cases {
+        let rev = kjk.run(vec![cmd.clone()]).rev;
+        let line = &query::history_lines(kjk.paths(), 1).expect("reads the history")[0];
+        assert_eq!((line.rev, line.profiles.clone()), (rev, strings(expected)));
+        let revision = Revision::read(kjk.paths(), rev).expect("reads the revision");
+        assert_eq!(
+            serve::change_message(&revision)["profiles"],
+            json!(expected),
+            "{cmd:?}"
+        );
+    }
+    // The first revision added alpha to the Default profile.
+    let history = live_json(&kjk)["history"].clone();
+    let first = history.as_array().and_then(|lines| lines.last());
+    assert_eq!(
+        first.map(|line| line["profiles"].clone()),
+        Some(json!(["default-tsl"]))
+    );
+}

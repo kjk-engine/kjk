@@ -49,6 +49,13 @@ use crate::{Error, Paths, Result, explain, pending, query, text, untrusted};
 /// short message instead of the manager.
 pub const PROTOCOL: u32 = 1;
 
+/// What this service can do beyond protocol 1 as M2 built it. The `hello`
+/// message lists them, so that a client knows what to expect without a new
+/// protocol version.
+/// - `touched_profiles`: `history` lines and `change` messages list the
+///   profiles that each change touched.
+pub const FEATURES: [&str; 1] = ["touched_profiles"];
+
 /// How often the watcher reads the revision, in addition to the file
 /// system's events.
 pub const POLL: Duration = Duration::from_millis(250);
@@ -400,7 +407,7 @@ pub fn serve(service: &Service, version: &str, input: impl BufRead, out: Out) ->
     let rev = State::read(&service.paths).map_or(0, |state| state.rev);
     send(
         &out,
-        &json!({ "type": "hello", "protocol": PROTOCOL, "kjk": version, "rev": rev, "root": service.paths.root }),
+        &json!({ "type": "hello", "protocol": PROTOCOL, "kjk": version, "rev": rev, "root": service.paths.root, "features": FEATURES }),
     )?;
     let wakes = Wakes::new();
     let stopper = wakes.stopper();
@@ -453,7 +460,7 @@ pub fn change_message(revision: &Revision) -> Value {
         "session": revision.session,
         "plan": revision.plan,
         "approved_by": revision.approved_by,
-        "profiles": revision.profiles.keys().collect::<Vec<_>>(),
+        "profiles": revision.touched(),
         "untrusted_metadata": untrusted::metadata([("summary", revision.summary.clone().into())]),
     })
 }

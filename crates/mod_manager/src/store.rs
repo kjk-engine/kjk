@@ -85,6 +85,22 @@ impl Revision {
                 Error::bad(format!("revision {rev} does not exist")).hint("kjk mod history")
             })
     }
+
+    /// The slugs of the profiles that the revision touched, sorted. These
+    /// are the profiles whose files it changed, and the profiles that it
+    /// made active or that stopped being active.
+    pub fn touched(&self) -> Vec<String> {
+        let switched = (self.settings.iter())
+            .filter(|(key, _)| key.starts_with(crate::paths::ACTIVE_KEY_PREFIX))
+            .flat_map(|(_, change)| [&change.before, &change.after])
+            .flatten()
+            .filter(|slug| crate::slug::is_slug(slug));
+        (self.profiles.keys().chain(switched))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
 }
 
 /// Takes the mods folder's lock (`<kjk>/mods/.lock`). Every program that

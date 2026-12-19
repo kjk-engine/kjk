@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 use vfs::Game;
 
+/// The start of the `settings.json` keys that name a game's active profile,
+/// such as `mods.profile.tsl`.
+pub const ACTIVE_KEY_PREFIX: &str = "mods.profile.";
+
 /// The kjk folder and the mod service's files in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
@@ -170,7 +174,7 @@ impl Paths {
     /// The `settings.json` key of `game`'s active profile, such as
     /// `mods.profile.tsl`.
     pub fn active_key(game: Game) -> String {
-        format!("mods.profile.{}", game.key())
+        format!("{ACTIVE_KEY_PREFIX}{}", game.key())
     }
 
     /// The path of a profile file relative to the profiles folder, which is
