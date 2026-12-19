@@ -964,7 +964,7 @@ pub fn place_holds(
                     }
                 }
             }
-            if too_close {
+            if too_close || rules.clears.iter().any(|c| c.holds(p)) {
                 continue;
             }
             grid.entry([cx, cy, cz]).or_default().push(p);
@@ -1064,11 +1064,22 @@ pub fn place_holds(
 struct RockGrid3D {
     cell: f32,
     tris: Vec<([Vec3; 3], Vec3)>,
+    /// Whether each triangle is the wall bake's shaped rock, and not another mesh.
+    walls: Vec<bool>,
     cells: HashMap<[i32; 3], Vec<u32>>,
 }
 
 impl RockGrid3D {
     fn nearest(&self, p: Vec3, max_dist: f32) -> Option<(Vec3, Vec3, f32)> {
+        self.nearest_of(p, max_dist, false)
+    }
+
+    /// The nearest point of the wall bake's rock alone.
+    fn nearest_wall(&self, p: Vec3, max_dist: f32) -> Option<(Vec3, Vec3, f32)> {
+        self.nearest_of(p, max_dist, true)
+    }
+
+    fn nearest_of(&self, p: Vec3, max_dist: f32, walls_only: bool) -> Option<(Vec3, Vec3, f32)> {
         let cx = (p.x / self.cell).floor() as i32;
         let cy = (p.y / self.cell).floor() as i32;
         let cz = (p.z / self.cell).floor() as i32;
@@ -1081,6 +1092,9 @@ impl RockGrid3D {
                         continue;
                     };
                     for &idx in list {
+                        if walls_only && !self.walls[idx as usize] {
+                            continue;
+                        }
                         let (tri, n) = &self.tris[idx as usize];
                         let q = closest_3d(p, tri);
                         let d2 = p.distance_squared(q);
@@ -1150,10 +1164,11 @@ fn grow_strands(
     let wall_shapes = inputs.wall_shapes.as_deref();
     const ROCK_CELL: f32 = 0.50;
     let mut rock_tris: Vec<([Vec3; 3], Vec3)> = Vec::new();
+    let mut rock_walls: Vec<bool> = Vec::new();
     let mut rock_cells: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
     let mut floor_tris: Vec<[Vec3; 3]> = inputs.walk_faces.clone();
 
-    let mut insert_rock = |corners: [Vec3; 3], face_n: Vec3| {
+    let mut insert_rock = |corners: [Vec3; 3], face_n: Vec3, wall: bool| {
         let bmin = corners[0].min(corners[1]).min(corners[2]);
         let bmax = corners[0].max(corners[1]).max(corners[2]);
         let cx0 = (bmin.x / COL_CELL).floor() as i32;
@@ -1186,6 +1201,7 @@ fn grow_strands(
         }
         let idx = rock_tris.len() as u32;
         rock_tris.push((corners, face_n));
+        rock_walls.push(wall);
         for rx in x0..=x1 {
             for ry in y0..=y1 {
                 for rz in z0..=z1 {
@@ -1222,6 +1238,9 @@ fn grow_strands(
                 .get(part.node)
                 .map_or("", |n| n.name.as_str());
             let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+            // A tree reshaped by the wall bake still blocks strands, but no
+            // creeper climbs it: the trunks get their own dressing.
+            let is_tree = node_name.to_ascii_lowercase().contains("tree");
 
             if let Some(ws) = wall_shapes
                 && ws.baked()
@@ -1247,7 +1266,7 @@ fn grow_strands(
                     }
                     let face_n = cross / len;
                     let corners = [p0, p1, p2];
-                    insert_rock(corners, face_n);
+                    insert_rock(corners, face_n, !is_tree);
                     if has_contact {
                         let avg_c =
                             (entry.contact[i0] + entry.contact[i1] + entry.contact[i2]) / 3.0;
@@ -1282,6 +1301,10 @@ fn grow_strands(
             if !room_walkable && part.lightmap.is_none() {
                 continue;
             }
+            // Trees are not rock: a strand that touched a trunk would hug it.
+            if is_tree {
+                continue;
+            }
             let tex_lower = part.texture.as_deref().map(str::to_ascii_lowercase);
             let is_transparent = part.dangly.is_some()
                 || part.alpha < 0.99
@@ -1309,7 +1332,7 @@ fn grow_strands(
                 }
                 let face_n = cross / len;
                 let corners = [p0, p1, p2];
-                insert_rock(corners, face_n);
+                insert_rock(corners, face_n, false);
                 if face_n.z > 0.35 {
                     floor_tris.push(corners);
                 }
@@ -1320,6 +1343,7 @@ fn grow_strands(
     let rock_grid = RockGrid3D {
         cell: ROCK_CELL,
         tris: rock_tris,
+        walls: rock_walls,
         cells: rock_cells,
     };
     let floor_grid2d = Grid2D::build(&floor_tris, 1.0);
@@ -1360,7 +1384,7 @@ fn grow_strands(
         } else if wall_hugger {
             0.072
         } else {
-            0.075
+            0.11
         };
         let out_wave_amp = if is_root {
             0.026
@@ -1369,7 +1393,7 @@ fn grow_strands(
         } else {
             0.052
         };
-        let curl_freq = 0.34 + rand01(seed ^ 0x91e1_0da5) * 0.24;
+        let curl_freq = if wall_hugger { 0.34 } else { 0.20 } + rand01(seed ^ 0x91e1_0da5) * 0.20;
 
         let mut joints = Vec::with_capacity(max_steps + 1);
         joints.push(StrandJoint {
@@ -1495,6 +1519,9 @@ fn grow_strands(
                     (0.0, prev_n, false)
                 };
 
+            if rules.clears.iter().any(|c| c.holds(next)) {
+                break;
+            }
             // Pure wall creepers keep short trailing tips instead of dangling long ropes into air.
             if pure_creeper && free_steps >= 3 {
                 break;
@@ -1532,10 +1559,15 @@ fn grow_strands(
             {
                 break;
             }
-            // Stop 2.3 m above walkable ground unless within 25 cm of the rock.
+            // Away from the rock, stop 2.3 m above any ground, walkable or not, so
+            // that no free strand hangs in front of a person's face.
             if !near_rock
-                && let Some(wz) = walk_grid2d.ray_down(next.x, next.y, next.z + 0.25, 4.0)
-                && next.z <= wz + 2.30
+                && let Some(gz) = walk_grid2d
+                    .ray_down(next.x, next.y, next.z + 0.25, 4.0)
+                    .into_iter()
+                    .chain(floor_grid2d.ray_down(next.x, next.y, next.z + 0.25, 4.0))
+                    .reduce(f32::max)
+                && next.z <= gz + 2.30
             {
                 break;
             }
@@ -1630,7 +1662,10 @@ fn grow_strands(
                 d = (d + up_t * climb_pull).normalize();
             }
             let guess = cur + d * CLIMB_STEP;
-            let Some((closest, tri_n, _)) = rock_grid.nearest(guess, 0.32) else {
+            if rules.clears.iter().any(|c| c.holds(guess)) {
+                break;
+            }
+            let Some((closest, tri_n, _)) = rock_grid.nearest_wall(guess, 0.32) else {
                 break;
             };
             if tri_n.z < -0.30 {
@@ -1702,6 +1737,12 @@ fn grow_strands(
                 // that leave it at 25 to 60 degrees, so that each plant spreads
                 // into a patch.
                 let n0 = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Y);
+                if rock_grid
+                    .nearest_wall(Vec3::from_array(h.position), 0.05)
+                    .is_none()
+                {
+                    return Vec::new();
+                }
                 let p0 = Vec3::from_array(h.position) + n0 * (radius + 0.006);
                 let up_t = (Vec3::Z - n0 * n0.z).try_normalize().unwrap_or(Vec3::X);
                 let side_t = n0.cross(up_t).normalize();

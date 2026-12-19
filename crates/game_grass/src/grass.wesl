@@ -2399,7 +2399,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         // Blend bark picture with kind tone and subtle mossy crevices on damp shaded vines.
         let moss_wave = 0.5 + 0.5 * sin(v_m * 3.4 + in.info.z * 23.0) * cos(v_m * 7.9 + in.info.z * 11.0);
         let moss_mask = smoothstep(0.54, 0.84, moss_wave) * smoothstep(-0.15, 0.65, tube_n.y) * 0.45;
-        let base_bark = mix(bark_tex, bark_tex * (in.color * 3.2), 0.45);
+        let base_bark = mix(bark_tex, bark_tex * (in.color * 3.2), 0.72);
         albedo = clamp(mix(base_bark, vec3<f32>(0.07, 0.11, 0.05), moss_mask) * stem_vary * root_ao, vec3<f32>(0.01), vec3<f32>(1.0));
         if (flags & HANG_NORMAL) != 0u {
             let nm = textureSampleBias(relief_texture, art_sampler, bark_uv, view.mip_bias).rgb * 2.0 - 1.0;
@@ -2655,7 +2655,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
 
     // Match Dxun's dark wet flora calibration: subtle lift on open-sky cliff walls
     // (like fern-bank) while keeping dark cave corridors moody and grounded.
-    let hang_bright = mix(0.92, 1.12, sky_gate) * depth_shade;
+    let hang_bright = mix(0.92, 1.30, sky_gate) * depth_shade;
 
     var colour: vec3<f32>;
     if is_linear_lightmap {

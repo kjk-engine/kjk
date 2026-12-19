@@ -275,10 +275,35 @@ pub struct HangingRules {
     pub vars: Vec<(String, Expr)>,
     pub kinds: Vec<HangingKind>,
     pub layers: Vec<HangingLayer>,
+    /// Areas kept clear: no hold is placed in them and no strand grows into them.
+    pub clears: Vec<ClearZone>,
     pub names: Names,
     /// Raw TOML text (of the resolved target file when `same_as` is used),
     /// hashed into the bake key.
     pub text: String,
+}
+
+/// A sphere that a person keeps clear of hanging plants (`[[clear]]`).
+#[derive(Clone, Copy, Debug)]
+pub struct ClearZone {
+    pub at: Vec3,
+    pub radius_m: f32,
+}
+
+impl ClearZone {
+    pub fn holds(&self, p: Vec3) -> bool {
+        p.distance_squared(self.at) < self.radius_m * self.radius_m
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearToml {
+    /// A name for the person who reads the file; kjk does not use it.
+    #[allow(dead_code)]
+    name: Option<String>,
+    at: [f32; 3],
+    radius_m: f32,
 }
 
 #[derive(Deserialize)]
@@ -294,6 +319,8 @@ struct HangingFileToml {
     kinds: Vec<KindToml>,
     #[serde(default)]
     layers: Vec<LayerToml>,
+    #[serde(default)]
+    clear: Vec<ClearToml>,
 }
 
 #[derive(Deserialize)]
@@ -524,6 +551,14 @@ impl HangingRules {
             });
         }
 
+        let clears = parsed
+            .clear
+            .iter()
+            .map(|c| ClearZone {
+                at: Vec3::from_array(c.at),
+                radius_m: c.radius_m.clamp(0.05, 50.0),
+            })
+            .collect();
         Ok(HangingRules {
             file: current,
             sample_density,
@@ -531,6 +566,7 @@ impl HangingRules {
             vars,
             kinds,
             layers,
+            clears,
             names,
             text,
         })
