@@ -355,7 +355,10 @@ impl Plugin for GrassPlugin {
                 show.after(scene::RoomsCulled),
                 contact_mode.before(twins),
                 flora_view,
-                twins,
+                // After the spawn, whose despawn of the old area's patches
+                // (and the scene's, of the whole area) is applied first, so a
+                // twin is never put under a patch that is gone.
+                twins.after(spawn),
                 blow,
                 count
                     .after(kjk_game::scene_view::AssetsCounted)
