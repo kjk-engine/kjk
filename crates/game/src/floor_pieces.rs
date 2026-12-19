@@ -977,9 +977,11 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock, tips: &[TrunkT
     let mut starts: Vec<Vec2> = Vec::new();
     for (k, rule) in rules.roots.iter().enumerate() {
         if rule.from_trunks {
+            let (mut off, mut short) = (0, 0);
             for (i, tip) in tips.iter().enumerate() {
                 let p = tip.at;
-                if !covered(p) || starts.iter().any(|s| s.distance(p) < 0.1) {
+                if !covered(p) || up_at(grid, p) < LEVEL_ENOUGH || starts.iter().any(|s| s.distance(p) < 0.1) {
+                    off += 1;
                     continue;
                 }
                 starts.push(p);
@@ -996,8 +998,16 @@ pub fn place(rules: &PieceRules, field: &FloorField, rock: &Rock, tips: &[TrunkT
                 let line = grow(rules, rule, field, p, dir, length, width, ridge, seed);
                 if line.points.len() >= 6 {
                     placed.root.push(line);
+                } else {
+                    short += 1;
                 }
             }
+            bevy::log::info!(
+                "floor pieces: {}: {} root tips of generated trunks, {off} off the level shaped floor, {short} too short to keep, {} roots",
+                rule.name,
+                tips.len(),
+                tips.len() - off - short
+            );
             continue;
         }
         for y in 0..grid.height {
