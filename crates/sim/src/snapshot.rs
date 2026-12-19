@@ -585,7 +585,14 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// 155: Swing contacts store `started_ms` and `delivered_ms` (two u64 fields)
 /// for per-pass cadence and continuous-contact delivery. Old saves: old saves
 /// read `started_ms = touched_ms` and `delivered_ms = 0` for each contact.
-pub const VERSION: u32 = 155 + crate::pending::SNAPSHOT;
+/// 156: each body part keeps the speed it plays its animation at
+/// (`Part::speed`). Old saves: old saves read `speed = 1.0`: a clip under way
+/// in the save plays on as the pose saved it, and the next clip starts at its
+/// own speed.
+/// 157: a character keeps the mine kit picked for its mine key (`Picks::mine`).
+/// Old saves: old saves read no mine kit picked: the mine key lays the
+/// deadliest kit the character can set, as before.
+pub const VERSION: u32 = 157 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
