@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::Gff;
 
-pub use crate::tables::Tables;
+pub use crate::tables::{TableError, Tables};
 use fmt_odyssey::twoda::TwoDa;
 
 use crate::module::Source;
@@ -238,6 +238,7 @@ pub enum CreatureRefusal {
     BadTemplate(String),
     NoAppearanceType,
     NoAppearanceTable,
+    BadAppearanceTable(String),
     NoAppearanceRow(u32),
     NoBodyModel(u32),
 }
@@ -1180,9 +1181,11 @@ fn resolve_row(
     tables: &mut Tables,
     redirects: u8,
 ) -> Result<CreatureLook, CreatureRefusal> {
-    let appearances = tables
-        .get(source, "appearance")
-        .ok_or(CreatureRefusal::NoAppearanceTable)?;
+    let appearances = match tables.get_checked(source, "appearance") {
+        Ok(table) => table,
+        Err(TableError::Missing) => return Err(CreatureRefusal::NoAppearanceTable),
+        Err(TableError::Parse(why)) => return Err(CreatureRefusal::BadAppearanceTable(why)),
+    };
     let row = appearance as usize;
     if row >= appearances.cells.len() {
         return Err(CreatureRefusal::NoAppearanceRow(appearance));

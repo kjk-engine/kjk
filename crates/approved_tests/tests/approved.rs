@@ -14493,3 +14493,250 @@ fn motion_vector_prepasses_use_unjittered_previous_clip_from_world() {
         "shaders reading jittered previous_view_uniforms.clip_from_world: {jittered_reads:?}"
     );
 }
+
+/// `asset_odyssey::tables::Tables::get_checked` distinguishes a missing 2DA
+/// from one whose bytes did not parse, and `creature::resolve_appearance`
+/// reports `BadAppearanceTable` (with the `TwoDa::parse` error) rather than
+/// collapsing a corrupt `appearance.2da` into `NoAppearanceTable`. No installs.
+#[test]
+fn bad_appearance_table_surfaces_parse_error() {
+    use asset_odyssey::creature::{CreatureRefusal, resolve_appearance};
+    use asset_odyssey::module::Source;
+    use asset_odyssey::tables::{TableError, Tables};
+    use fmt_odyssey::ResType;
+
+    struct SingleSource(Option<Vec<u8>>);
+    impl Source for SingleSource {
+        fn read(&self, resref: &str, res_type: ResType) -> Option<Vec<u8>> {
+            self.exists(resref, res_type)
+                .then(|| self.0.clone())
+                .flatten()
+        }
+        fn exists(&self, resref: &str, res_type: ResType) -> bool {
+            resref.eq_ignore_ascii_case("appearance")
+                && res_type == ResType::TWO_DA
+                && self.0.is_some()
+        }
+    }
+
+    let missing = SingleSource(None);
+    let mut tables = Tables::default();
+    assert_eq!(
+        tables.get_checked(&missing, "appearance"),
+        Err(TableError::Missing)
+    );
+    assert_eq!(
+        resolve_appearance(&missing, 0, None, &mut tables),
+        Err(CreatureRefusal::NoAppearanceTable)
+    );
+
+    let ascii_2da = SingleSource(Some(b"2DA V2.0\r\n\r\nlabel\r\n0\ttest\r\n".to_vec()));
+    let mut tables = Tables::default();
+    let err = tables
+        .get_checked(&ascii_2da, "appearance")
+        .expect_err("ASCII 2DA V2.0 must fail binary TwoDa::parse");
+    match err {
+        TableError::Parse(msg) => {
+            assert!(msg.contains("2DA"), "parse error names 2DA: {msg}");
+        }
+        TableError::Missing => panic!("expected TableError::Parse, got Missing"),
+    }
+    match resolve_appearance(&ascii_2da, 0, None, &mut tables) {
+        Err(CreatureRefusal::BadAppearanceTable(why)) => {
+            assert!(why.contains("2DA"), "refusal carries parse error: {why}");
+        }
+        other => panic!("expected BadAppearanceTable, got {other:?}"),
+    }
+}
+
+/// `kjk_game::installs::check_story_file` reports read and parse failures with
+/// byte count, leading bytes and `FormatError`; when an `override/` copy of
+/// `appearance.2da` or `heads.2da` fails to parse, character rendering
+/// (`persona::wear` and `CreatureLoad::place_appearance`) falls back to the
+/// base game's copy in `rims/global.rim` instead of leaving every creature
+/// invisible. No installs (`--features rig`).
+#[cfg(feature = "rig")]
+#[test]
+fn story_file_diagnostics_and_corrupt_override_appearance_fallback() {
+    use asset_odyssey::creature::{Aligned, Dressing};
+    use asset_odyssey::tables::Tables;
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::twoda::TwoDa;
+    use vfs::resolver::{Resolver, TextureQuality};
+    use vfs::{DirIndex, Game};
+
+    let row = |cells: &[&str]| cells.iter().map(|c| c.as_bytes().to_vec()).collect();
+    let appearance_2da = TwoDa {
+        columns: vec![
+            b"label".to_vec(),
+            b"modeltype".to_vec(),
+            b"modela".to_vec(),
+            b"normalhead".to_vec(),
+        ],
+        row_labels: vec![b"0".to_vec()],
+        cells: vec![row(&["Test_Hero", "B", "pmbam", "0"])],
+        column_separator: b'\t',
+        row_separator: b'\t',
+    };
+    let heads_2da = TwoDa {
+        columns: vec![b"head".to_vec()],
+        row_labels: vec![b"0".to_vec()],
+        cells: vec![row(&["pmha01"])],
+        column_separator: b'\t',
+        row_separator: b'\t',
+    };
+
+    // Story-file diagnostic checks.
+    assert!(
+        kjk_game::installs::check_story_file(
+            "appearance.2da",
+            ResType::TWO_DA,
+            "override",
+            Ok(appearance_2da.write()),
+        )
+        .expect("valid 2DA parses")
+        .is_some()
+    );
+    let bad_2da = kjk_game::installs::check_story_file(
+        "appearance.2da",
+        ResType::TWO_DA,
+        "override",
+        Ok(b"2DA V2.0\r\n\r\nlabel\r\n".to_vec()),
+    )
+    .expect_err("ASCII 2DA must produce a diagnostic");
+    assert!(
+        bad_2da.contains("appearance.2da")
+            && bad_2da.contains("override")
+            && bad_2da.contains("2DA V2.0\\r\\n")
+            && bad_2da.contains("did not parse"),
+        "unexpected diagnostic: {bad_2da}"
+    );
+    let io_err = kjk_game::installs::check_story_file(
+        "appearance.2da",
+        ResType::TWO_DA,
+        "override",
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        )),
+    )
+    .expect_err("I/O error must produce a diagnostic");
+    assert!(
+        io_err.contains("could not be read") && io_err.contains("denied"),
+        "unexpected I/O diagnostic: {io_err}"
+    );
+    let bad_jrl = kjk_game::installs::check_story_file(
+        "global.jrl",
+        ResType::JRL,
+        "override",
+        Ok(b"not a gff".to_vec()),
+    )
+    .expect_err("bad JRL must produce a diagnostic");
+    assert!(
+        bad_jrl.contains("global.jrl") && bad_jrl.contains("did not parse"),
+        "unexpected JRL diagnostic: {bad_jrl}"
+    );
+
+    // Build a minimal fake K1 install: chitin.key + rims/global.rim + override/.
+    let rim = |entries: &[(&str, ResType, &[u8])]| -> Vec<u8> {
+        let table = 20usize;
+        let mut data = table + entries.len() * 32;
+        let mut out = vec![0u8; data];
+        out[..8].copy_from_slice(b"RIM V1.0");
+        out[12..16].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+        out[16..20].copy_from_slice(&(table as u32).to_le_bytes());
+        let mut blobs = Vec::new();
+        for (i, (resref, restype, bytes)) in entries.iter().enumerate() {
+            let at = table + i * 32;
+            out[at..at + resref.len()].copy_from_slice(resref.as_bytes());
+            out[at + 16..at + 18].copy_from_slice(&(restype.0 as u16).to_le_bytes());
+            out[at + 24..at + 28].copy_from_slice(&(data as u32).to_le_bytes());
+            out[at + 28..at + 32].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+            data += bytes.len();
+            blobs.extend_from_slice(bytes);
+        }
+        out.extend_from_slice(&blobs);
+        out
+    };
+    let mut key = vec![0u8; 64];
+    key[..8].copy_from_slice(b"KEY V1  ");
+    key[16..20].copy_from_slice(&64u32.to_le_bytes());
+    key[20..24].copy_from_slice(&64u32.to_le_bytes());
+
+    let appearance_bytes = appearance_2da.write();
+    let heads_bytes = heads_2da.write();
+    let global_rim = rim(&[
+        ("appearance", ResType::TWO_DA, &appearance_bytes),
+        ("heads", ResType::TWO_DA, &heads_bytes),
+    ]);
+
+    let root = std::env::temp_dir().join(format!(
+        "kjk-bad-override-appearance-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("rims")).expect("create rims");
+    std::fs::create_dir_all(root.join("override")).expect("create override");
+    std::fs::write(root.join("chitin.key"), &key).expect("write chitin.key");
+    std::fs::write(root.join("rims/global.rim"), &global_rim).expect("write global.rim");
+
+    // Case 1: corrupt override/appearance.2da falls back to base appearance.2da + heads.2da.
+    std::fs::write(
+        root.join("override/appearance.2da"),
+        b"2DA V2.0\r\n\r\nlabel\r\n",
+    )
+    .expect("write bad appearance.2da");
+    let index = DirIndex::build(&root).expect("index fake install");
+    let resolver =
+        Resolver::base(Game::Kotor1, &index, TextureQuality::High).expect("open base resolver");
+    assert!(resolver.has_mod_copy("appearance", ResType::TWO_DA));
+    assert!(resolver.two_da("appearance").is_none());
+
+    let mut tables = Tables::default();
+    let worn = kjk_game::persona::wear(
+        (&resolver, (None, None)),
+        &mut tables,
+        (0, None, None, Aligned::default()),
+    )
+    .expect("persona::wear must fall back to base appearance.2da");
+    assert_eq!(worn.body, "pmbam");
+    assert_eq!(worn.head, "pmha01");
+
+    let mut load = kjk_game::viewer::CreatureLoad::default();
+    let mut models = Vec::new();
+    let placed = load
+        .place_appearance(
+            &resolver,
+            (0, (None, Dressing::AsMade), None, None),
+            (None, None),
+            Aligned::default(),
+            ([0.0, 0.0, 0.0], 0.0),
+            &mut models,
+        )
+        .expect("place_appearance must fall back instead of returning BadAppearanceTable");
+    assert!(placed.is_none(), "fake install has no MDL bytes");
+    assert_eq!(
+        load.missing_models,
+        vec!["pmbam".to_string()],
+        "fallback resolved pmbam from base appearance.2da"
+    );
+
+    // Case 2: valid override/appearance.2da + corrupt override/heads.2da falls back to base heads.2da.
+    std::fs::write(root.join("override/appearance.2da"), &appearance_bytes)
+        .expect("write valid appearance.2da");
+    std::fs::write(root.join("override/heads.2da"), b"not a 2da").expect("write bad heads.2da");
+    let index = DirIndex::build(&root).expect("reindex fake install");
+    let resolver =
+        Resolver::base(Game::Kotor1, &index, TextureQuality::High).expect("reopen resolver");
+    let mut tables = Tables::default();
+    let worn = kjk_game::persona::wear(
+        (&resolver, (None, None)),
+        &mut tables,
+        (0, None, None, Aligned::default()),
+    )
+    .expect("persona::wear must fall back to base heads.2da");
+    assert_eq!(worn.body, "pmbam");
+    assert_eq!(worn.head, "pmha01");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

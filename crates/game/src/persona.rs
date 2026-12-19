@@ -240,11 +240,58 @@ pub fn wear(
         scene: &source,
         owner: armour_owner.map(crate::viewer::ResolverSource),
     };
-    let mut look =
-        creature::resolve_appearance(&dressed, u32::from(appearance), armour, tables).ok()?;
-    creature::align(&source, &mut look, aligned, tables);
-    let strides = creature::strides(&source, u32::from(appearance), tables);
-    let head_arc_v = creature::head_arc_v(&source, u32::from(appearance), tables);
+    let mut base_tables = asset_odyssey::tables::Tables::default();
+    let (mut look, used_base) = match creature::resolve_appearance(
+        &dressed,
+        u32::from(appearance),
+        armour.clone(),
+        tables,
+    ) {
+        Ok(look) => (look, false),
+        Err(
+            refusal @ (creature::CreatureRefusal::BadAppearanceTable(_)
+            | creature::CreatureRefusal::NoAppearanceTable),
+        ) if resolver.has_mod_copy("appearance", fmt_odyssey::ResType::TWO_DA) => {
+            let base = crate::viewer::BaseAppearanceSource(crate::viewer::ResolverSource(resolver));
+            let base_dressed = crate::viewer::OwnItems {
+                scene: &base,
+                owner: armour_owner.map(crate::viewer::ResolverSource),
+            };
+            let look = creature::resolve_appearance(
+                &base_dressed,
+                u32::from(appearance),
+                armour,
+                &mut base_tables,
+            )
+            .ok()?;
+            bevy::log::warn!(
+                "modded appearance.2da did not load ({refusal:?}); falling back to base appearance.2da for player look"
+            );
+            (look, true)
+        }
+        Err(_) => return None,
+    };
+    let (strides, head_arc_v) = if used_base {
+        let base = crate::viewer::BaseAppearanceSource(crate::viewer::ResolverSource(resolver));
+        creature::align(&base, &mut look, aligned, &mut base_tables);
+        (
+            creature::strides(&base, u32::from(appearance), &mut base_tables),
+            creature::head_arc_v(&base, u32::from(appearance), &mut base_tables),
+        )
+    } else {
+        if let Some(err) =
+            crate::viewer::fill_fallback_head(resolver, tables, &mut base_tables, &mut look)
+        {
+            bevy::log::warn!(
+                "modded heads.2da did not load ({err}); falling back to base heads.2da for player look"
+            );
+        }
+        creature::align(&source, &mut look, aligned, tables);
+        (
+            creature::strides(&source, u32::from(appearance), tables),
+            creature::head_arc_v(&source, u32::from(appearance), tables),
+        )
+    };
     Some(crate::play::Wear {
         body: look.body,
         head: look.head?,

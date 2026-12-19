@@ -3482,13 +3482,92 @@ pub type Owners<'a> = (Option<&'a Resolver>, Option<&'a Resolver>);
 /// each when it is a module's own.
 pub type KeptOwners<'a> = [Option<&'a Resolver>; 4];
 
+/// `ResolverSource`, reading `appearance.2da` and `heads.2da` from the base
+/// game archives alone (`Resolver::read_base`). Used as a fallback when a
+/// modded `appearance.2da` or `heads.2da` fails to load/parse or points a row
+/// at a model absent from the install.
+pub(crate) struct BaseAppearanceSource<'a>(pub(crate) ResolverSource<'a>);
+
+impl Source for BaseAppearanceSource<'_> {
+    fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+        if restype == ResType::TWO_DA
+            && (resref.eq_ignore_ascii_case("appearance") || resref.eq_ignore_ascii_case("heads"))
+            && let Some(bytes) = self.0.0.read_base(resref, restype)
+        {
+            return Some(bytes);
+        }
+        self.0.read(resref, restype)
+    }
+    fn lent_script(&self, resref: &str) -> bool {
+        self.0.lent_script(resref)
+    }
+    fn door_tag_from_git(&self) -> bool {
+        self.0.door_tag_from_git()
+    }
+    fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
+        self.0.lent_icon_map()
+    }
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        self.0.power_shapes()
+    }
+    fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
+        self.0.saber_styles()
+    }
+    fn exists(&self, resref: &str, restype: ResType) -> bool {
+        self.0.exists(resref, restype)
+    }
+    fn talk(&self) -> Option<std::sync::Arc<fmt_odyssey::tlk::Tlk>> {
+        self.0.talk()
+    }
+}
+
+/// Fills a missing humanoid head on `look` from the base game's `heads.2da`
+/// when a modded `heads.2da` failed to load/parse while `appearance.2da`
+/// parsed cleanly. Returns the failed table error if fallback was used.
+pub(crate) fn fill_fallback_head(
+    resolver: &Resolver,
+    tables: &mut asset_odyssey::tables::Tables,
+    base_tables: &mut asset_odyssey::tables::Tables,
+    look: &mut creature::CreatureLook,
+) -> Option<asset_odyssey::tables::TableError> {
+    if look.head.is_some()
+        || !(look.model_type == "B" || look.model_type == "P")
+        || !resolver.has_mod_copy("heads", ResType::TWO_DA)
+    {
+        return None;
+    }
+    let source = ResolverSource(resolver);
+    let err = tables.get_checked(&source, "heads").err()?;
+    let appearances = tables.get(&source, "appearance")?;
+    let base = BaseAppearanceSource(ResolverSource(resolver));
+    let heads = base_tables.get(&base, "heads")?;
+    let row = look.appearance as usize;
+    let pick = |column: &str| {
+        let index = usize::try_from(appearances.int(row, column)?).ok()?;
+        Some((heads.resref(index, "head")?, index))
+    };
+    if let Some((head, head_row)) = pick("normalhead") {
+        look.head = Some(head);
+        look.head_row = Some(head_row);
+        look.backup_head = false;
+        return Some(err);
+    }
+    if let Some((head, head_row)) = pick("backuphead") {
+        look.head = Some(head);
+        look.head_row = Some(head_row);
+        look.backup_head = true;
+        return Some(err);
+    }
+    None
+}
+
 /// The scene's source, with one module's own item templates behind it. A
 /// party member may wear a module's own armour far from that module (Echoes
 /// of the Republic's robe from Sleheyron's palace). Its template is then
 /// read from that module, as the original keeps the whole item with the
 /// character. Without it the body was drawn bare.
 pub(crate) struct OwnItems<'a> {
-    pub(crate) scene: &'a ResolverSource<'a>,
+    pub(crate) scene: &'a dyn Source,
     pub(crate) owner: Option<ResolverSource<'a>>,
 }
 
@@ -4445,8 +4524,13 @@ pub struct CreatureLoad {
     /// The tables the looks read, read once.
     tables: asset_odyssey::tables::Tables,
     /// Base-game `appearance.2da` / `heads.2da` cache for fallback when a
-    /// modded `appearance.2da` references a model absent from the install.
+    /// modded `appearance.2da` fails to load or references a model absent from
+    /// the install.
     base_tables: asset_odyssey::tables::Tables,
+    /// Whether fallback to base `appearance.2da` / `heads.2da` has already
+    /// been logged for this `CreatureLoad`.
+    base_appearance_warned: bool,
+    base_heads_warned: bool,
     /// Each body's named clips (by body, whether it is a creature type,
     /// and the creature clip's name), looked up once.
     named: BTreeMap<(String, bool, &'static str), Option<Arc<AnimationIr>>>,
@@ -4688,16 +4772,63 @@ impl CreatureLoad {
         Ok(view)
     }
 
+    fn should_fallback_appearance(
+        resolver: &Resolver,
+        refusal: &creature::CreatureRefusal,
+    ) -> bool {
+        matches!(
+            refusal,
+            creature::CreatureRefusal::BadAppearanceTable(_)
+                | creature::CreatureRefusal::NoAppearanceTable
+        ) && resolver.has_mod_copy("appearance", ResType::TWO_DA)
+    }
+
+    fn warn_base_appearance(&mut self, refusal: &creature::CreatureRefusal) {
+        if !self.base_appearance_warned {
+            self.base_appearance_warned = true;
+            warn!(
+                "modded appearance.2da did not load ({refusal:?}); falling back to base appearance.2da for character rendering"
+            );
+        }
+    }
+
+    fn resolve_head_fallback(&mut self, resolver: &Resolver, look: &mut creature::CreatureLook) {
+        if let Some(err) =
+            fill_fallback_head(resolver, &mut self.tables, &mut self.base_tables, look)
+            && !self.base_heads_warned
+        {
+            self.base_heads_warned = true;
+            warn!(
+                "modded heads.2da did not load ({err}); falling back to base heads.2da for character rendering"
+            );
+        }
+    }
+
     /// `template`'s look, read the first time.
     fn look(
         &mut self,
         resolver: &Resolver,
         template: &str,
     ) -> &Result<creature::CreatureLook, creature::CreatureRefusal> {
-        let tables = &mut self.tables;
-        self.looks
-            .entry(template.to_ascii_lowercase())
-            .or_insert_with(|| creature::resolve_with(&ResolverSource(resolver), template, tables))
+        let key = template.to_ascii_lowercase();
+        if !self.looks.contains_key(&key) {
+            let source = ResolverSource(resolver);
+            let mut result = creature::resolve_with(&source, template, &mut self.tables);
+            if let Err(refusal) = &result
+                && Self::should_fallback_appearance(resolver, refusal)
+            {
+                let base = BaseAppearanceSource(ResolverSource(resolver));
+                if let Ok(fallback) = creature::resolve_with(&base, template, &mut self.base_tables)
+                {
+                    self.warn_base_appearance(refusal);
+                    result = Ok(fallback);
+                }
+            } else if let Ok(look) = &mut result {
+                self.resolve_head_fallback(resolver, look);
+            }
+            self.looks.insert(key.clone(), result);
+        }
+        self.looks.get(&key).expect("just inserted")
     }
 
     /// How many refusals and missing models are noted so far: what
@@ -4778,17 +4909,54 @@ impl CreatureLoad {
             scene: &source,
             owner: armour_owner.map(ResolverSource),
         };
-        let mut look = creature::resolve_dressed(
+        let mut used_base = false;
+        let mut look = match creature::resolve_dressed(
             &dressed,
             appearance,
             armour.map(str::to_string),
             dressing,
             &mut self.tables,
-        )
-        .map_err(|refusal| format!("{name}: {refusal:?}"))?;
+        ) {
+            Ok(mut look) => {
+                self.resolve_head_fallback(resolver, &mut look);
+                look
+            }
+            Err(refusal) if Self::should_fallback_appearance(resolver, &refusal) => {
+                let base = BaseAppearanceSource(ResolverSource(resolver));
+                let base_dressed = OwnItems {
+                    scene: &base,
+                    owner: armour_owner.map(ResolverSource),
+                };
+                match creature::resolve_dressed(
+                    &base_dressed,
+                    appearance,
+                    armour.map(str::to_string),
+                    dressing,
+                    &mut self.base_tables,
+                ) {
+                    Ok(look) => {
+                        self.warn_base_appearance(&refusal);
+                        used_base = true;
+                        look
+                    }
+                    Err(_) => return Err(format!("{name}: {refusal:?}")),
+                }
+            }
+            Err(refusal) => return Err(format!("{name}: {refusal:?}")),
+        };
         if let Some(head) = head {
-            look.head = (self.tables.get(&source, "heads"))
-                .and_then(|heads| heads.resref(usize::from(head), "head"));
+            let heads = if used_base {
+                let base = BaseAppearanceSource(ResolverSource(resolver));
+                self.base_tables.get(&base, "heads")
+            } else {
+                self.tables.get(&source, "heads").or_else(|| {
+                    resolver.has_mod_copy("heads", ResType::TWO_DA).then(|| {
+                        let base = BaseAppearanceSource(ResolverSource(resolver));
+                        self.base_tables.get(&base, "heads")
+                    })?
+                })
+            };
+            look.head = heads.and_then(|heads| heads.resref(usize::from(head), "head"));
             look.head_row = Some(usize::from(head));
         }
         look.headgear =
@@ -4816,7 +4984,6 @@ impl CreatureLoad {
         models: &mut Vec<Placed>,
     ) -> Result<Option<CreatureView>, String> {
         let source = ResolverSource(resolver);
-        let tables = &mut self.tables;
         let own = |owner: Option<_>| OwnItems {
             scene: &source,
             owner: owner.map(ResolverSource),
@@ -4826,14 +4993,44 @@ impl CreatureLoad {
             .armour
             .as_deref()
             .map(|item| sim::inventory::resref_of(item).to_string());
-        let mut look = match creature::resolve_appearance(&dressed, kept.appearance, armour, tables)
-        {
-            Ok(look) => look,
+        let mut look = match creature::resolve_appearance(
+            &dressed,
+            kept.appearance,
+            armour.clone(),
+            &mut self.tables,
+        ) {
+            Ok(mut look) => {
+                self.resolve_head_fallback(resolver, &mut look);
+                look
+            }
+            Err(refusal) if Self::should_fallback_appearance(resolver, &refusal) => {
+                let base = BaseAppearanceSource(ResolverSource(resolver));
+                let base_dressed = OwnItems {
+                    scene: &base,
+                    owner: armour_owner.map(ResolverSource),
+                };
+                match creature::resolve_appearance(
+                    &base_dressed,
+                    kept.appearance,
+                    armour,
+                    &mut self.base_tables,
+                ) {
+                    Ok(look) => {
+                        self.warn_base_appearance(&refusal);
+                        look
+                    }
+                    Err(_) => {
+                        self.refusals.push(format!("{template}: {refusal:?}"));
+                        return Ok(None);
+                    }
+                }
+            }
             Err(refusal) => {
                 self.refusals.push(format!("{template}: {refusal:?}"));
                 return Ok(None);
             }
         };
+        let tables = &mut self.tables;
         look.headgear = kept.headgear.as_deref().and_then(|item| {
             worn_model(
                 headgear_owner,
@@ -4879,12 +5076,15 @@ impl CreatureLoad {
         (position, facing): ([f32; 3], f32),
         models: &mut Vec<Placed>,
     ) -> Result<Option<CreatureView>, String> {
-        creature::align(
-            &ResolverSource(resolver),
-            &mut look,
-            aligned,
-            &mut self.tables,
-        );
+        let source = ResolverSource(resolver);
+        if self.tables.get(&source, "appearance").is_none()
+            && resolver.has_mod_copy("appearance", ResType::TWO_DA)
+        {
+            let base = BaseAppearanceSource(ResolverSource(resolver));
+            creature::align(&base, &mut look, aligned, &mut self.base_tables);
+        } else {
+            creature::align(&source, &mut look, aligned, &mut self.tables);
+        }
         let loaded = &mut self.models;
         let mut body = match cached(loaded, resolver, &look.body)? {
             Some(body) => body,
@@ -4894,40 +5094,6 @@ impl CreatureLoad {
                 // absent from the install, fall back to the base game's
                 // `appearance.2da` so the creature still renders visibly.
                 let fallback = if resolver.has_mod_copy("appearance", ResType::TWO_DA) {
-                    struct BaseAppearanceSource<'a>(ResolverSource<'a>);
-                    impl Source for BaseAppearanceSource<'_> {
-                        fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
-                            if restype == ResType::TWO_DA
-                                && (resref.eq_ignore_ascii_case("appearance")
-                                    || resref.eq_ignore_ascii_case("heads"))
-                                && let Some(bytes) = self.0.0.read_base(resref, restype)
-                            {
-                                return Some(bytes);
-                            }
-                            self.0.read(resref, restype)
-                        }
-                        fn lent_script(&self, resref: &str) -> bool {
-                            self.0.lent_script(resref)
-                        }
-                        fn door_tag_from_git(&self) -> bool {
-                            self.0.door_tag_from_git()
-                        }
-                        fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
-                            self.0.lent_icon_map()
-                        }
-                        fn power_shapes(&self) -> Vec<(String, String, u8)> {
-                            self.0.power_shapes()
-                        }
-                        fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
-                            self.0.saber_styles()
-                        }
-                        fn exists(&self, resref: &str, restype: ResType) -> bool {
-                            self.0.exists(resref, restype)
-                        }
-                        fn talk(&self) -> Option<std::sync::Arc<fmt_odyssey::tlk::Tlk>> {
-                            self.0.talk()
-                        }
-                    }
                     let base = BaseAppearanceSource(ResolverSource(resolver));
                     creature::resolve_dressed(
                         &base,
