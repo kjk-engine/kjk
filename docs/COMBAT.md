@@ -1165,7 +1165,12 @@ either game) goes at any distance: 55° up, charged to land on the target
 (`grenades::lob_strength`), meeting nothing on the way and bursting as it
 lands, as KOTOR's projectile moves to its position on a timer. A mind out of
 a fight keeps a scripted throw's charge (end_m01aa's thrower is out of combat
-by `CancelCombat`). Any other grenade bounces and bursts on its fuse.
+by `CancelCombat`). In a held scene, the thrower throws the talent's grenade
+even if it carries none of that kind, as KOTOR's scene thrower does. A
+grenade that the thrower does not carry is not spent (`grenades::pull_unheld`).
+The Endar Spire's Sith trooper carries no grenade. Before this, he stood
+still and threw nothing, and the soldiers fell to the scene's own deaths with
+no blast. Any other grenade bounces and bursts on its fuse.
 
 A player readies a grenade before throwing it (`world::movement::ready_grenades`,
 `Pack::readied`). The grenades' bar slot or wheel entry sends `Action::Grenade`,
