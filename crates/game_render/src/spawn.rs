@@ -1672,7 +1672,7 @@ impl<'t> Spawner<'t> {
             .filter(|_| is_room && self.area.baked && replaced.is_some())
             .and_then(|area_data| kjk_game::replacement::generated_trunks(area_data, &placed.ir));
         let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
-            crate::room_flat_light::light(&placed.ir, draw, self.irs)
+            crate::room_flat_light::light(&placed.ir, draw, trunks.as_deref().map(Vec::as_slice), self.irs)
         } else {
             Vec::new()
         };
