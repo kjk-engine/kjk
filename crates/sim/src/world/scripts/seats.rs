@@ -228,6 +228,25 @@ pub(super) fn seat_actions(
                 }
                 Ok(())
             }
+            // The mine kit the mine key lays (`Picks::mine`): the seat's
+            // acting body's, at once. A row the party carries no kit of
+            // changes nothing.
+            Action::PickMine { row } => {
+                let body = acting(view, seat.0, player);
+                let carried =
+                    (crate::world::traps::kits(state, catalog).iter()).any(|(_, kit)| kit == row);
+                let character = view.thing(body).and_then(|thing| thing.character);
+                let Some(worn) = character.filter(|_| carried) else {
+                    continue;
+                };
+                let mut sheet = out.sheet(body, worn.worn);
+                if sheet.picks.mine == Some(*row) {
+                    continue;
+                }
+                sheet.picks.mine = Some(*row);
+                out.changes.push(Change::Sheet { who: body, sheet });
+                Ok(())
+            }
             // A power cast from KOTOR's power list: queued on the seat's
             // acting body as `ActionCastSpellAtObject` queues it, the cast's
             // step refusing one it does not know or cannot pay for.

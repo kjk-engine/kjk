@@ -1,0 +1,11 @@
+# The player can choose which mine kit the mine key lays, from an arc on the
+# power wheel, as both games' mine menu lists each kit the party carries. A
+# character keeps the kit picked for it (`Picks::mine`). With no kit picked,
+# or when the party no longer carries the picked kit, the mine key lays the
+# deadliest kit the character can set, as before.
+[formats]
+snapshot = "a character keeps the mine kit picked for its mine key (`Picks::mine`)."
+replay = "a seat may pick the mine kit its mine key lays (`Action::PickMine`, tag 87)."
+
+[migrations]
+snapshot = "old saves read no mine kit picked: the mine key lays the deadliest kit the character can set, as before"

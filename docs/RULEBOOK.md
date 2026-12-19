@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `5fff54ecaa2190ae`.
+Edition `f77b70c13a421580`.
 
 ## Contents
 
@@ -906,8 +906,13 @@ If the player presses neither, the character gets up on its own.
 
 [Stealth mode] requires a stealth unit and ranks in the Stealth skill, and
 works only out of combat. Attacking ends Stealth Mode. A mines slot on the
-action bar, or the mines entry on the power wheel, lays the best mine in the
-inventory. It works only while the character stands still.
+action bar, or the mines entry on the power wheel, lays a mine. It works only
+while the character stands still. When the party carries two or more kinds of
+mine, the mines entry on the power wheel opens an arc that lists each kind,
+and the player chooses which kind to lay. The character keeps laying the
+chosen kind until the party has none of it left. Until the player chooses,
+and after the chosen kind runs out, the character lays the best mine in the
+inventory.
 Holding [Use] over an unconscious party member revives them.
 
 ## <a id="combat"></a>Combat
@@ -10469,12 +10474,6 @@ door from up to 2 meters from its middle.
 A character can use a target up to 2.5 meters above or below it.
 
 <sub>Source: ours. Code: `sim::world::uses::may_use`.</sub>
-
-<a id="interaction-using-door-clear-fraction"></a>**Door Clear Fraction** = **0.75** · `interaction.using.door_clear_fraction`
-
-Fraction (0.75) of a door's opening animation that elapses before its closed collision and line of sight clear.
-
-<sub>Source: ours. Code: `sim::snapshot::ObjectState::blocking_opening`.</sub>
 
 ### <a id="interaction-bashing"></a>Bashing
 

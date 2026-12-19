@@ -4363,7 +4363,13 @@ pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::
         out.bytes(&sheet.force_levels);
         out.u8((sheet.flags >> 8) as u8);
     }
+    if versions.snapshot >= crate::since::snapshot::MINE_KIT_PICK.1 {
+        out.u8(sheet.picks.mine.unwrap_or(NO_MINE));
+    }
 }
+
+/// A sheet's mine pick when the player picked no kit (`Picks::mine`).
+const NO_MINE: u8 = u8::MAX;
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
 /// that part as empty.
@@ -4392,6 +4398,9 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     if input.since(crate::since::snapshot::PHASE5_9G_FORCE_RULES) {
         sheet.force_levels = input.array()?;
         sheet.flags |= u16::from(input.u8()?) << 8;
+    }
+    if input.since(crate::since::snapshot::MINE_KIT_PICK) {
+        sheet.picks.mine = Some(input.u8()?).filter(|row| *row != NO_MINE);
     }
     Ok(sheet)
 }

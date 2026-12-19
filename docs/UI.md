@@ -1521,7 +1521,13 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   the character no more until the player lets go of them. The camera does not turn while the
   wheel is open. An item kind with two or more different items carried
   opens an outer arc that lists every item of that kind the character
-  carries, and its entry shows a stack of frames behind it. The mouse
+  carries, and its entry shows a stack of frames behind it. The mines
+  entry does the same when the party carries two or more kinds of mine
+  kit (`sim::carried_mine_kits`). Its arc lists each kind with the number
+  of kits of it, and opens on the kind the mine key lays now. Letting go on
+  another kind sends `Action::PickMine`, waits for the snapshot to show the
+  choice, and then lays that kind. The mines slot on the bar and the next
+  lay keep the chosen kind until the party has none of it left. The mouse
   wheel, or LB on a pad, steps through the arc. The ring shows up to
   28 entries at once (`RING_SHOWN`) and grows with the number of entries.
   When the character has more than 28 entries, each notch of the mouse

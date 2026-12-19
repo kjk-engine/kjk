@@ -470,6 +470,27 @@ fn photo_camera() {
     probed("photo camera", &kjk_game::photo_mode::camera_probes(), 18);
 }
 
+/// The movement keys with Always Face Forward off
+/// (`kjk_game::camera_tune::orbit_probes`). The player turns the camera
+/// around the standing character, then picks an object and the character
+/// walks toward it, turning 90 degrees away from where the camera looks.
+/// [Forward] pressed during the walk, on the frame it ends, or after the
+/// character has stood still for a moment runs the character where the
+/// camera looks. The test needs `--features rig` and no game installs
+/// (proposed 2026-12-18, awaiting approval).
+#[test]
+fn orbit_after_walk() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("orbit_after_walk skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "orbit after a walk",
+        &kjk_game::camera_tune::orbit_probes(),
+        3,
+    );
+}
+
 /// Report capture and `camera.txt` (`kjk_game::report::probes`): `camera.txt`
 /// records the live `SceneCamera` pose across all four yaw quadrants and
 /// positive/negative pitch without `scene::fly` overwriting it with stale
@@ -4526,6 +4547,26 @@ fn persuade_roll() {
     probed("persuade roll", &sim::persuade_roll_probes::probes(), 5);
 }
 
+/// TSL's Handmaiden at the door of the Telos academy
+/// (`sim::academy_surrender_probes`, also `kjk sim probes --only "academy
+/// surrender"`, `QUIRKS.md` "The Handmaiden's surrender reply leads to the
+/// imprisonment"), on the proving ground with a conversation shaped as
+/// `handmaiden` is. In `handmaiden`, the reply "All right - we mean no
+/// harm." leads to the imprisonment entry, and the imprisonment script
+/// runs its steps 1, 2 and 3. The same conversation under another name
+/// ends after the reply, with the script run at step 0. A `handmaiden`
+/// whose reply has another talk-table line is left as it is. Proposed
+/// 2026-12-18, awaiting approval. The sim alone.
+#[test]
+fn academy_surrender() {
+    approved_tests::init_stage_plugins();
+    probed(
+        "academy surrender",
+        &sim::academy_surrender_probes::probes(),
+        3,
+    );
+}
+
 /// A save against a module whose placements changed: where each old number
 /// stands in the new list, the roster's encoding, and saves loaded and
 /// modules left entered again on the proving ground after a placement was
@@ -5057,11 +5098,14 @@ fn crosshair_drawn_meshes() {
 /// it is hostile raises its `OnMeleeAttacked` and takes no damage; one that
 /// is not plot is hurt; one a script turned neutral is spared; a blow on a
 /// second tank while the player aims elsewhere is no attack (added and
-/// approved 2026-11-13, issue 366). The sim alone.
+/// approved 2026-11-13, issue 366). A use waits behind a script's attack
+/// only while the player stands close enough to strike its target. Farther
+/// away, the use goes through at once and the attack stays queued (proposed
+/// 2026-12-18, issue 1267). The sim alone.
 #[test]
 fn bash_doors() {
     approved_tests::init_stage_plugins();
-    probed("bash", &sim::objects::probes(), 26);
+    probed("bash", &sim::objects::probes(), 27);
 }
 
 /// Placeables' looks and the visuals on objects (proposed 2026-10-06, the
@@ -5145,7 +5189,8 @@ fn security_walk() {
 /// rolls, and on the proving ground a mine detected, sprung on a hostile
 /// (its script run), spared by its own faction, disarmed and recovered,
 /// one laid and sprung, the trap routines, a laid mine kept through a
-/// snapshot; the sim alone.
+/// snapshot; the sim alone. The mine kit the player picks on the power
+/// wheel is the one laid (#1184, `lay_picked_kit`).
 #[test]
 fn traps_lifecycle() {
     approved_tests::init_stage_plugins();
@@ -8397,11 +8442,15 @@ fn item_properties() {
 /// portrait, one that ships none, and one whose template matches, with the
 /// portrait the party table kept in all three and the module's own facts
 /// otherwise (TSL's B-4D4 in 203TEL and 209TEL, added 2026-12-18, awaiting
-/// approval); the sim alone.
+/// approval); a companion out of the party whose conversations set its
+/// local booleans and numbers keeps them when the party table makes it
+/// again after a module change, and again after that, while the creature
+/// the table kept keeps its own (TSL's Bao-Dur and Atton on the Ebon Hawk,
+/// added 2026-12-18, awaiting approval); the sim alone.
 #[test]
 fn switch_player_character() {
     approved_tests::init_stage_plugins();
-    probed("switch", &sim::switch::probes(), 32);
+    probed("switch", &sim::switch::probes(), 38);
 }
 
 /// Encounters count the drivers (I31): `sim::scaling::probes`, and
@@ -12635,6 +12684,105 @@ fn door_zero_open_ms_does_not_block() {
     };
     assert!(!active.blocking_opening(0));
     assert!(active.blocking_opening(1000));
+}
+
+/// A door's `open_ms` (`session::door_open_ms`) runs to the first event of
+/// its `opening1` clip that swaps the door's walkmesh in the games (`door`,
+/// or `done` followed by an opening or closing clip's name, in any case),
+/// or to the clip's end when it has none. Issue #1259: Manaan's heavy
+/// doors play a 4.1 s clip whose `door` event comes at 0.9 s.
+#[test]
+fn door_opens_at_its_door_event() {
+    use fmt_odyssey::mdl::Timing;
+    let clip = |name: &str, length: f32, events: &[(f32, &str)]| Timing {
+        name: name.to_string(),
+        length,
+        events: (events.iter())
+            .map(|&(at, event)| (at, event.to_string()))
+            .collect(),
+    };
+    let manaan = clip(
+        "opening1",
+        4.1,
+        &[
+            (0.0, "ManaanDoor01_03"),
+            (0.833, "ManaanDoor01_03"),
+            (0.9, "door"),
+        ],
+    );
+    let cases: [(&str, Vec<Timing>, u16); 8] = [
+        ("Manaan's heavy door", vec![manaan], 900),
+        ("no event", vec![clip("opening1", 3.233, &[])], 3233),
+        (
+            "a sound event only",
+            vec![clip("Opening1", 0.667, &[(0.0, "snd")])],
+            667,
+        ),
+        (
+            "the event in capitals",
+            vec![clip("opening1", 2.0, &[(1.567, "DOOR")])],
+            1567,
+        ),
+        (
+            "a done event",
+            vec![clip("opening1", 2.0, &[(1.2, "doneopening1")])],
+            1200,
+        ),
+        (
+            "an event past the end",
+            vec![clip("opening1", 1.0, &[(1.5, "door")])],
+            1000,
+        ),
+        (
+            "the model's own clip first",
+            vec![
+                clip("closing1", 1.0, &[(0.1, "door")]),
+                clip("opening1", 1.0, &[]),
+                clip("opening1", 2.0, &[(0.5, "door")]),
+            ],
+            1000,
+        ),
+        ("no opening clip", vec![clip("closing1", 1.0, &[])], 0),
+    ];
+    for (case, clips, ms) in cases {
+        assert_eq!(session::door_open_ms(&clips), ms, "{case}");
+    }
+}
+
+/// Issue #1259: the doors of Manaan's underwater facility (`manm28ac`,
+/// generic door 13, model `dor_lma01`) let a body through 0.9 s after they
+/// start to open, at their clip's `door` event, as in K1. They used to
+/// block for three quarters of their 4.1 s clip, about 3.1 s.
+#[test]
+fn manaan_facility_doors_open_at_their_door_event() {
+    approved_tests::init_stage_plugins();
+    let discovery = discovery();
+    let source = match module_source(&discovery, vfs::Game::Kotor1, "manm28ac") {
+        Ok(source) => source,
+        Err(why) => {
+            println!("skipped: {why}");
+            return;
+        }
+    };
+    let request = session::Request::new("k1", "manm28ac", None, 1);
+    let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
+    let plan = session::plan(&source, &request, anims).expect("manm28ac plans");
+    let open_ms: Vec<u16> = (plan.level.placed().iter())
+        .filter(|facts| facts.tag == "man28ac_door01")
+        .map(|facts| facts.open_ms)
+        .collect();
+    assert_eq!(open_ms, [900; 3], "the three facility doors");
+    let opening = sim::ObjectState {
+        state: 1,
+        opening_ms: 900,
+        ..sim::ObjectState::GONE
+    };
+    let after = |ms: u16| sim::ObjectState {
+        opening_ms: opening.opening_ms.saturating_sub(ms),
+        ..opening
+    };
+    assert!(after(890).blocking_opening(900));
+    assert!(!after(900).blocking_opening(900));
 }
 
 #[test]

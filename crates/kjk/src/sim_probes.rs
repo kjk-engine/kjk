@@ -288,6 +288,7 @@ const GROUPS: &[Group] = &[
     ("chained dialogue", sim::talk_end_probes::chained_probes),
     ("speakers", sim::speaker_probes::probes),
     ("persuade roll", sim::persuade_roll_probes::probes),
+    ("academy surrender", sim::academy_surrender_probes::probes),
     ("harness chase", crate::playthrough::probes),
     ("harness walls", crate::playthrough::wall_probes),
     ("harness fallen", crate::playthrough::fallen_probes),
