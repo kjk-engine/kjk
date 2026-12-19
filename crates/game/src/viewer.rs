@@ -4039,14 +4039,47 @@ fn place_flora(
     resolver: &Resolver,
     area: &asset_odyssey::module::AreaIr,
     drawn: &mut SceneGrass,
-    area_walk: &[(u32, [[f32; 3]; 3])],
+    (area_walk, trunk_feet): (&[(u32, [[f32; 3]; 3])], &[Vec2]),
     flora: Option<crate::flora::Flora>,
 ) {
     let surfaces = Surfaces::read(&ResolverSource(resolver));
     let gates = area_gates(area);
     drop_twin_tufts(&mut drawn.patches);
-    crate::grass_blades::place_fields(&mut drawn.patches, area_walk, surfaces.as_ref(), &gates);
+    crate::grass_blades::place_fields(&mut drawn.patches, area_walk, surfaces.as_ref(), &gates, trunk_feet);
     drawn.flora = flora.map(crate::flora::Shared::new);
+}
+
+/// The feet of the trunks a generator made in room `ir`, placed at
+/// `position`, seen from above in game space: their corners within
+/// `grass_blades::TRUNK_FOOT_M` of the ground under them, or of the trunk's
+/// lowest corner when the generator gave no heights. The flora reads its
+/// distance to them (`grass_blades::Fields::trunk`).
+fn trunk_feet(area_data: &crate::area_data::AreaData, ir: &ModelIr, position: [f32; 3]) -> Vec<Vec2> {
+    let foot = crate::grass_blades::TRUNK_FOOT_M;
+    let Some(trunks) = crate::replacement::generated_trunks(area_data, ir) else {
+        return Vec::new();
+    };
+    let Some(drawn) = crate::replacement::draw_meshes(area_data, ir, true) else {
+        return Vec::new();
+    };
+    let rest = crate::scene::node_rest_transforms(&ir.nodes);
+    let mut out = Vec::new();
+    for (mesh, trunk) in drawn.iter().zip(trunks.iter()) {
+        let Some(trunk) = trunk else {
+            continue;
+        };
+        let to_room = rest.get(mesh.node).copied().unwrap_or(bevy::math::Mat4::IDENTITY);
+        let placed: Vec<Vec3> = (mesh.positions.iter())
+            .map(|p| to_room.transform_point3(Vec3::from_array(*p)) + Vec3::from_array(position))
+            .collect();
+        let low = placed.iter().map(|p| p.z).fold(f32::MAX, f32::min);
+        for (i, p) in placed.iter().enumerate() {
+            if trunk.rise_m.get(i).copied().unwrap_or(p.z - low) <= foot {
+                out.push(p.truncate());
+            }
+        }
+    }
+    out
 }
 
 /// The area's doors and trigger zones, which plants above the hip keep
@@ -4273,18 +4306,21 @@ impl FloraJob {
                 } else {
                     Vec::new()
                 };
-                Some((grass, walk))
+                let feet = trunk_feet(area_data, &ir, room.position);
+                Some((grass, walk, feet))
             });
             bevy::log::info!(
                 "flora timing: rooms {} ms (cumulative)",
                 clock.elapsed().as_millis()
             );
             let mut area_walk = Vec::new();
+            let mut area_feet = Vec::new();
             for (index, (room, built)) in area.rooms.iter().zip(rooms).enumerate() {
-                let Some((grass, walk)) = built else {
+                let Some((grass, walk, feet)) = built else {
                     continue;
                 };
                 area_walk.extend(walk);
+                area_feet.extend(feet);
                 if let Some((tufts, lightmap, ground, ground_lightmap, blades)) = grass {
                     drawn.patches.push(GrassPatch {
                         room: index,
@@ -4298,7 +4334,7 @@ impl FloraJob {
                 }
             }
             if setup.shaped() {
-                place_flora(resolver, area, drawn, &area_walk, setup.flora.take());
+                place_flora(resolver, area, drawn, (&area_walk, &area_feet), setup.flora.take());
             }
             bevy::log::info!(
                 "flora timing: placed {} ms (cumulative)",
@@ -4459,11 +4495,13 @@ pub fn module_scene_with(
         (built, floor_faces, floor_error)
     });
     let mut area_walk: Vec<(u32, [[f32; 3]; 3])> = Vec::new();
+    let mut area_feet: Vec<Vec2> = Vec::new();
     for (room, (built, floor_faces, floor_error)) in area.rooms.iter().zip(room_results) {
         let room_idx = rooms.len();
         let index = match built {
             Some((ir, grass_tufts, fx_item, walk)) => {
                 area_walk.extend(walk);
+                area_feet.extend(trunk_feet(&area_data, &ir, room.position));
                 if let (Some((tufts, lightmap, ground, ground_lightmap, blades)), Some(drawn)) =
                     (grass_tufts, grass.as_mut())
                 {
@@ -4565,7 +4603,7 @@ pub fn module_scene_with(
     if grass_setup.shaped()
         && let Some(drawn) = grass.as_mut()
     {
-        place_flora(resolver, area, drawn, &area_walk, grass_setup.flora.take());
+        place_flora(resolver, area, drawn, (&area_walk, &area_feet), grass_setup.flora.take());
     }
     laps.lap("rooms");
     // Doors and placeables at their GIT position and bearing (as xoreos places them): doors in their rest pose, placeables posed by
