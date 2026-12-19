@@ -31,6 +31,18 @@ pub struct BandKind {
     pub scale: [f32; 2],
 }
 
+/// One row of a band: how far out from the strip it reaches, how far apart
+/// its trees stand, and where their pivots stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Row {
+    pub depth_m: [f32; 2],
+    pub spacing_m: f32,
+    /// The pivots' height from the strip's top edge (negative below it), or,
+    /// with `from_foot`, how far under the strip's foot they stand.
+    pub foot_m: f32,
+    pub from_foot: bool,
+}
+
 /// An area's background file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Band {
@@ -40,9 +52,23 @@ pub struct Band {
     pub depth_m: [f32; 2],
     /// The mean distance between two trees (metres).
     pub spacing_m: f32,
-    /// How far under the strip's foot a tree's pivot stands (metres), so its
-    /// foot is never seen floating.
-    pub sink_m: f32,
+    /// Where a tree's pivot stands, in metres from the strip's top edge
+    /// (negative below it). KOTOR's strips stand in front of the rock that
+    /// closes the playable space, and the rock rises about as high as the
+    /// strip's top, so a tree beyond it shows its crown above that line.
+    pub foot_m: f32,
+    /// Whether the band's trees cast shadows into the area.
+    pub shadows: bool,
+    /// The band's own fog: where it starts and where it is whole (metres
+    /// from the camera), and the most of the fog's colour a tree takes.
+    /// Without them the band takes the area's fog whole. The far layers of
+    /// the dream show through the fog only when it thins or stops short.
+    pub fog_m: Option<[f32; 2]>,
+    pub fog_most: f32,
+    /// How far (metres, across the ground) a tree's pivot stays from any
+    /// walkable floor, so no tree stands in the playable space, nor in the
+    /// next canyon's.
+    pub clear_m: f32,
     /// Whether the strips are hidden (they are, unless a test asks to see
     /// them with the band).
     pub hide_strips: bool,
@@ -55,6 +81,9 @@ pub struct Band {
     /// how much each tree's own sway adds to it.
     pub lean_m: f32,
     pub kinds: Vec<BandKind>,
+    /// The band's rows. A file without `[[rows]]` has one, from its
+    /// `depth_m`, `spacing_m` and `foot_m`.
+    pub rows: Vec<Row>,
     /// Single trees, each a kind and a place (game space, its pivot) and a
     /// turn (degrees) and a scale, for tests and for trees placed by hand.
     pub trees: Vec<OneTree>,
@@ -75,7 +104,11 @@ struct BandToml {
     strips: Vec<String>,
     depth_m: Option<[f32; 2]>,
     spacing_m: Option<f32>,
-    sink_m: Option<f32>,
+    foot_m: Option<f32>,
+    shadows: Option<bool>,
+    clear_m: Option<f32>,
+    fog_m: Option<[f32; 2]>,
+    fog_most: Option<f32>,
     hide_strips: Option<bool>,
     seed: Option<u64>,
     light: Option<[f32; 3]>,
@@ -85,6 +118,17 @@ struct BandToml {
     kinds: Vec<KindToml>,
     #[serde(default)]
     trees: Vec<TreeToml>,
+    #[serde(default)]
+    rows: Vec<RowToml>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RowToml {
+    depth_m: [f32; 2],
+    spacing_m: f32,
+    foot_m: Option<f32>,
+    sink_m: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -108,12 +152,14 @@ impl Band {
     pub fn parse(text: &str) -> Result<Band, String> {
         let file: BandToml = toml::from_str(text).map_err(|e| e.message().to_string())?;
         let depth_m = file.depth_m.unwrap_or([0.0, 35.0]);
-        if !(depth_m[0] <= depth_m[1]) {
+        if depth_m[0].is_nan() || depth_m[1].is_nan() || depth_m[0] > depth_m[1] {
             return Err(format!("`depth_m` {depth_m:?} must go from near to far"));
         }
         let spacing_m = file.spacing_m.unwrap_or(5.0);
-        if !(spacing_m >= 1.0) {
-            return Err(format!("`spacing_m` is {spacing_m}, and must be at least 1"));
+        if spacing_m.is_nan() || spacing_m < 1.0 {
+            return Err(format!(
+                "`spacing_m` is {spacing_m}, and must be at least 1"
+            ));
         }
         let kinds = file
             .kinds
@@ -127,11 +173,45 @@ impl Band {
         if !file.strips.is_empty() && kinds.is_empty() {
             return Err("a band along strips needs at least one entry in `kinds`".into());
         }
+        let mut rows = Vec::new();
+        for row in &file.rows {
+            let [near, far] = row.depth_m;
+            if near.is_nan()
+                || far.is_nan()
+                || near > far
+                || row.spacing_m.is_nan()
+                || row.spacing_m < 1.0
+            {
+                return Err(format!(
+                    "a row's `depth_m` {:?} must go from near to far, and its `spacing_m` {} be at least 1",
+                    row.depth_m, row.spacing_m
+                ));
+            }
+            rows.push(Row {
+                depth_m: row.depth_m,
+                spacing_m: row.spacing_m,
+                foot_m: row.sink_m.or(row.foot_m).unwrap_or(-8.0),
+                from_foot: row.sink_m.is_some(),
+            });
+        }
+        if rows.is_empty() {
+            rows.push(Row {
+                depth_m,
+                spacing_m,
+                foot_m: file.foot_m.unwrap_or(-8.0),
+                from_foot: false,
+            });
+        }
         Ok(Band {
+            rows,
             strips: file.strips,
             depth_m,
             spacing_m,
-            sink_m: file.sink_m.unwrap_or(1.0),
+            foot_m: file.foot_m.unwrap_or(-8.0),
+            shadows: file.shadows.unwrap_or(false),
+            clear_m: file.clear_m.unwrap_or(0.75).max(0.0),
+            fog_m: file.fog_m,
+            fog_most: file.fog_most.unwrap_or(1.0).clamp(0.0, 1.0),
             hide_strips: file.hide_strips.unwrap_or(true),
             seed: file.seed.unwrap_or(1),
             light: file.light.unwrap_or([1.0; 3]),
@@ -176,7 +256,8 @@ impl Band {
 }
 
 pub fn file_in(root: &Path, area: &str) -> PathBuf {
-    root.join(FOLDER).join(format!("{}.toml", area.to_ascii_lowercase()))
+    root.join(FOLDER)
+        .join(format!("{}.toml", area.to_ascii_lowercase()))
 }
 
 /// The background file of `area` in the latest of `mods` that has one, with
@@ -247,8 +328,74 @@ impl Dice {
     }
 }
 
-/// The band's trees along `strips`, and the trees the file places by hand.
-pub fn place(band: &Band, strips: &[Strip]) -> Vec<Tree> {
+/// The walkable triangles (across the ground), by the squares of a grid
+/// they reach, for the test of a tree's place.
+struct Clear {
+    side: f32,
+    margin: f32,
+    cells: std::collections::HashMap<(i32, i32), Vec<[Vec2; 3]>>,
+}
+
+impl Clear {
+    fn of(floor: &[[Vec3; 3]], margin: f32) -> Clear {
+        let side = 4.0;
+        let mut cells: std::collections::HashMap<(i32, i32), Vec<[Vec2; 3]>> = Default::default();
+        for tri in floor {
+            let flat = tri.map(|p| Vec2::new(p.x, p.y));
+            let low = flat[0].min(flat[1]).min(flat[2]) - Vec2::splat(margin);
+            let high = flat[0].max(flat[1]).max(flat[2]) + Vec2::splat(margin);
+            for x in (low.x / side).floor() as i32..=(high.x / side).floor() as i32 {
+                for y in (low.y / side).floor() as i32..=(high.y / side).floor() as i32 {
+                    cells.entry((x, y)).or_default().push(flat);
+                }
+            }
+        }
+        Clear {
+            side,
+            margin,
+            cells,
+        }
+    }
+
+    /// Whether `at` lies over no walkable triangle, nor within the margin
+    /// of one.
+    fn is_clear(&self, at: Vec2) -> bool {
+        let cell = (
+            (at.x / self.side).floor() as i32,
+            (at.y / self.side).floor() as i32,
+        );
+        let Some(tris) = self.cells.get(&cell) else {
+            return true;
+        };
+        !tris
+            .iter()
+            .any(|t| distance_to_triangle(at, t) <= self.margin)
+    }
+}
+
+/// How far `p` is from the triangle `t` (0 inside it).
+fn distance_to_triangle(p: Vec2, t: &[Vec2; 3]) -> f32 {
+    let side = |a: Vec2, b: Vec2| (b - a).perp_dot(p - a);
+    let (d0, d1, d2) = (side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0]));
+    let inside = (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0);
+    if inside {
+        return 0.0;
+    }
+    let to_edge = |a: Vec2, b: Vec2| {
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.length_squared().max(1e-9)).clamp(0.0, 1.0);
+        p.distance(a + ab * t)
+    };
+    to_edge(t[0], t[1])
+        .min(to_edge(t[1], t[2]))
+        .min(to_edge(t[2], t[0]))
+}
+
+/// The band's trees along `strips`, kept `Band::clear_m` from the
+/// walkable triangles `floor` (game space), and the trees the file places
+/// by hand.
+pub fn place(band: &Band, strips: &[Strip], floor: &[[Vec3; 3]]) -> Vec<Tree> {
+    let clear = Clear::of(floor, band.clear_m);
     let names = band.kind_names();
     let mut trees = Vec::new();
     for one in &band.trees {
@@ -268,7 +415,6 @@ pub fn place(band: &Band, strips: &[Strip]) -> Vec<Tree> {
         return trees;
     }
     let mut dice = Dice(band.seed);
-    let spacing = band.spacing_m;
     for strip in strips {
         for tri in &strip.triangles {
             // A strip is upright quads, each two triangles. Each triangle
@@ -283,43 +429,65 @@ pub fn place(band: &Band, strips: &[Strip]) -> Vec<Tree> {
             let mut corners = *tri;
             corners.sort_by(|a, b| a.z.total_cmp(&b.z));
             let (a, b) = (corners[0], corners[1]);
+            let top = corners[2].z;
+            // Of a quad's two triangles, only the one with two corners at
+            // the foot gives the strip's length; the other would count it
+            // again along its slanted edge.
+            // The other's two lowest corners are a foot corner and a top
+            // corner, so they lie most of the strip's height apart, while a
+            // foot that follows a slope rises little over one quad.
+            if b.z - a.z > 0.5 * (top - a.z) {
+                continue;
+            }
             let edge = Vec2::new(b.x - a.x, b.y - a.y);
             let length = edge.length();
             if length < 0.1 {
                 continue;
             }
             let along = edge / length;
-            let foot = a.z.min(b.z) - band.sink_m;
-            let rows = ((band.depth_m[1] - band.depth_m[0]) / spacing).ceil().max(1.0) as usize;
-            let per_row = (length / spacing).max(0.0);
-            for row in 0..rows {
-                let count = per_row.floor() as usize + usize::from(dice.next() < per_row.fract());
-                for _ in 0..count {
-                    let t = dice.next() * length;
-                    let depth = band.depth_m[0]
-                        + (row as f32 + dice.next()) * spacing
-                        - 0.5 * spacing * dice.next();
-                    let depth = depth.clamp(band.depth_m[0], band.depth_m[1]);
-                    let place = Vec2::new(a.x, a.y) + along * t + outward * depth;
-                    let mut pick = dice.next() * total;
-                    let mut chosen = 0;
-                    for (index, kind) in band.kinds.iter().enumerate() {
-                        if pick < kind.share {
-                            chosen = index;
-                            break;
+            for spec in &band.rows {
+                let spacing = spec.spacing_m;
+                let foot = if spec.from_foot {
+                    a.z.min(b.z) - spec.foot_m
+                } else {
+                    top + spec.foot_m
+                };
+                let rows = ((spec.depth_m[1] - spec.depth_m[0]) / spacing)
+                    .ceil()
+                    .max(1.0) as usize;
+                let per_row = (length / spacing).max(0.0);
+                for row in 0..rows {
+                    let count =
+                        per_row.floor() as usize + usize::from(dice.next() < per_row.fract());
+                    for _ in 0..count {
+                        let t = dice.next() * length;
+                        let depth = spec.depth_m[0] + (row as f32 + dice.next()) * spacing
+                            - 0.5 * spacing * dice.next();
+                        let depth = depth.clamp(spec.depth_m[0], spec.depth_m[1]);
+                        let place = Vec2::new(a.x, a.y) + along * t + outward * depth;
+                        if !clear.is_clear(place) {
+                            continue;
                         }
-                        pick -= kind.share;
+                        let mut pick = dice.next() * total;
+                        let mut chosen = 0;
+                        for (index, kind) in band.kinds.iter().enumerate() {
+                            if pick < kind.share {
+                                chosen = index;
+                                break;
+                            }
+                            pick -= kind.share;
+                        }
+                        let kind = &band.kinds[chosen];
+                        let scale = kind.scale[0] + (kind.scale[1] - kind.scale[0]) * dice.next();
+                        trees.push(Tree {
+                            kind: names.iter().position(|n| *n == kind.kind).unwrap_or(0),
+                            at: Vec3::new(place.x, place.y, foot),
+                            turn: dice.next() * std::f32::consts::TAU,
+                            scale,
+                            room: Some(strip.room),
+                            dice: dice.next(),
+                        });
                     }
-                    let kind = &band.kinds[chosen];
-                    let scale = kind.scale[0] + (kind.scale[1] - kind.scale[0]) * dice.next();
-                    trees.push(Tree {
-                        kind: names.iter().position(|n| *n == kind.kind).unwrap_or(0),
-                        at: Vec3::new(place.x, place.y, foot),
-                        turn: dice.next() * std::f32::consts::TAU,
-                        scale,
-                        room: Some(strip.room),
-                        dice: dice.next(),
-                    });
                 }
             }
         }
@@ -354,7 +522,14 @@ scale = [0.8, 1.2]
         ];
         let normal = (quad[1] - quad[0]).cross(quad[2] - quad[0]);
         assert!(normal.y < 0.0);
-        let trees = place(&band, &[Strip { room: 3, triangles: vec![quad] }]);
+        let trees = place(
+            &band,
+            &[Strip {
+                room: 3,
+                triangles: vec![quad],
+            }],
+            &[],
+        );
         assert!(trees.len() >= 20, "{} trees", trees.len());
         for tree in &trees {
             assert!(tree.at.y >= 0.0 && tree.at.y <= 20.0, "{tree:?}");
@@ -362,6 +537,33 @@ scale = [0.8, 1.2]
             assert!((0.8..=1.2).contains(&tree.scale));
             assert_eq!(tree.room, Some(3));
         }
-        assert_eq!(trees, place(&band, &[Strip { room: 3, triangles: vec![quad] }]));
+        assert_eq!(
+            trees,
+            place(
+                &band,
+                &[Strip {
+                    room: 3,
+                    triangles: vec![quad]
+                }],
+                &[]
+            )
+        );
+        // A floor right behind the strip keeps every tree away.
+        let floor = [[
+            Vec3::new(-5.0, 0.0, 0.0),
+            Vec3::new(45.0, 0.0, 0.0),
+            Vec3::new(20.0, 25.0, 0.0),
+        ]];
+        assert!(
+            place(
+                &band,
+                &[Strip {
+                    room: 3,
+                    triangles: vec![quad]
+                }],
+                &floor
+            )
+            .is_empty()
+        );
     }
 }

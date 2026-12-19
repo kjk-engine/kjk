@@ -21,8 +21,7 @@ import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
-@if(!PREPASS_PIPELINE) import kjk::lighting::fog;
-@if(!PREPASS_PIPELINE) import kjk::tone::decode_22;
+@if(!PREPASS_PIPELINE) import kjk::tone::{decode_22, encode_22};
 
 struct ImpostorParams {
     grid: vec4<f32>,
@@ -160,7 +159,14 @@ fn card(a: Attributes, eye_world: vec3<f32>, seconds: f32) -> Card {
     let scale = a.corner.w;
     let radius = params.grid.y;
     let centre = params.centre.xyz;
-    let eye = to_kind(eye_local(world_from_local, eye_world), a.pivot, turn, scale);
+    // A light's shadow pass sees from a way, not a point: its card turns to
+    // a point far along that way from the tree.
+    var seen_from = eye_world;
+    if view.clip_from_view[3][3] > 0.5 {
+        let middle = (world_from_local * vec4<f32>(to_game(centre, a.pivot, turn, scale), 1.0)).xyz;
+        seen_from = middle + normalize(view.world_from_view[2].xyz) * 10000.0;
+    }
+    let eye = to_kind(eye_local(world_from_local, seen_from), a.pivot, turn, scale);
     let to_eye = eye - centre;
     let way = normalize(to_eye);
     let right = frame_right(way);
@@ -248,6 +254,27 @@ fn blended(in: Varyings) -> Blend {
     return Blend(vec4<f32>(rgb, cover), normalize(n + vec3<f32>(0.0, 0.0, 1e-5)));
 }
 
+/// The band's fog over `colour` at `world`, as the area's surfaces take it
+/// (`room_fog` in `grass.wesl`): mixed with the fog's colour in stored
+/// values, and turned linear again when the frame is, so a dark tree does
+/// not turn pale under an HDR fog colour. A tree takes at most
+/// `fog_range.z` of it.
+@if(!PREPASS_PIPELINE)
+fn band_fog(colour: vec3<f32>, world: vec3<f32>, linear: bool) -> vec3<f32> {
+    let distance = length(world - view.world_position);
+    let range = params.fog_range;
+    let amount = (1.0 - clamp((range.y - distance) / max(range.y - range.x, 1e-4), 0.0, 1.0)) * range.z;
+    if amount <= 0.0 {
+        return colour;
+    }
+    if !linear {
+        return mix(colour, params.fog_color.rgb, amount);
+    }
+    let base = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
+    let over = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
+    return decode_22(mix(encode_22(base), params.fog_color.rgb, amount)) + over * (1.0 - amount);
+}
+
 @vertex
 fn vertex(a: Attributes) -> Varyings {
     var made = card(a, view.world_position, clock.x);
@@ -307,11 +334,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         colour = decode_22(look.color.rgb) * lit;
     }
     if params.grid.w > 0.5 {
-        var fog_col = params.fog_color.rgb;
-        if linear_main {
-            fog_col = decode_22(fog_col);
-        }
-        colour = fog(colour, in.world_position, params.fog_range, fog_col);
+        colour = band_fog(colour, in.world_position, linear_main);
     }
     return vec4<f32>(colour, 1.0);
 }

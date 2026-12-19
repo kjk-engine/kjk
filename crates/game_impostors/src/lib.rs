@@ -28,7 +28,9 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat};
+use bevy::mesh::{
+    Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat,
+};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -94,7 +96,16 @@ pub struct AreaBand {
 
 /// Reads the area's background file and its kinds' bakes, and places the
 /// trees along the strips. None without a background file.
-fn build_band(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+fn build_band(
+    scene: &LoadedScene,
+    _game: vfs::Game,
+) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+    make_band(scene).map(|band| band as Arc<dyn std::any::Any + Send + Sync>)
+}
+
+/// The area's band, from its background file and its kinds' bakes as they
+/// are now.
+fn make_band(scene: &LoadedScene) -> Option<Arc<AreaBand>> {
     let area_data = &scene.area_data;
     let mods: Vec<&std::path::Path> = area_data.mod_dirs().collect();
     let area = area_data.area();
@@ -138,15 +149,23 @@ fn build_band(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn std::any:
         let frame = scene::placement(placed);
         let mut triangles = Vec::new();
         for part in &placed.ir.meshes {
-            let node = placed.ir.nodes.get(part.node).map_or("", |n| n.name.as_str());
+            let node = placed
+                .ir
+                .nodes
+                .get(part.node)
+                .map_or("", |n| n.name.as_str());
             if !band.is_strip(node) {
                 continue;
             }
             let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
-            let at = |i: u32| to_game.transform_point3(Vec3::from_array(part.positions[i as usize]));
-            for tri in part.indices.chunks_exact(3) {
-                if tri.iter().all(|&i| (i as usize) < part.positions.len()) {
-                    triangles.push([at(tri[0]), at(tri[1]), at(tri[2])]);
+            let at =
+                |i: u32| to_game.transform_point3(Vec3::from_array(part.positions[i as usize]));
+            for &[a, b, c] in part.indices.as_chunks::<3>().0 {
+                if [a, b, c]
+                    .iter()
+                    .all(|&i| (i as usize) < part.positions.len())
+                {
+                    triangles.push([at(a), at(b), at(c)]);
                 }
             }
         }
@@ -154,7 +173,12 @@ fn build_band(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn std::any:
             strips.push(Strip { room, triangles });
         }
     }
-    let trees = impostor_band::place(&band, &strips);
+    let floor: Vec<[Vec3; 3]> = scene
+        .rooms
+        .iter()
+        .flat_map(|room| room.floor.iter().map(|t| t.map(Vec3::from_array)))
+        .collect();
+    let trees = impostor_band::place(&band, &strips, &floor);
     info!(
         "tree background: {area}: {} trees along {} strips, kinds {}",
         trees.len(),
@@ -163,6 +187,49 @@ fn build_band(scene: &LoadedScene, _game: vfs::Game) -> Option<Arc<dyn std::any:
     );
     Some(Arc::new(AreaBand { band, kinds, trees }))
 }
+
+/// A print of the files the band reads, by their names, sizes and times:
+/// every file in the mods' `background/` and `impostors/` folders. A change
+/// of it makes the band again while the area stays loaded, so a saved
+/// background file or a fresh bake shows without loading the area again.
+fn files_print(scene: &LoadedScene) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for root in scene.area_data.mod_dirs() {
+        for folder in [impostor_band::FOLDER, impostor::FOLDER] {
+            let Ok(entries) = std::fs::read_dir(root.join(folder)) else {
+                continue;
+            };
+            let mut found: Vec<(String, u64, Option<std::time::SystemTime>)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let meta = entry.metadata().ok()?;
+                    Some((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        meta.len(),
+                        meta.modified().ok(),
+                    ))
+                })
+                .collect();
+            found.sort();
+            root.hash(&mut hasher);
+            found.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+/// What the band was last spawned from: the print of its files, when they
+/// were last looked at, and the band made from them.
+#[derive(Default)]
+struct Watch {
+    print: Option<u64>,
+    looked: f32,
+    band: Option<Arc<AreaBand>>,
+}
+
+/// How often (seconds) the band's files are looked at.
+const LOOK_EVERY_S: f32 = 0.5;
 
 /// The impostor card's numbers.
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
@@ -177,7 +244,8 @@ pub struct ImpostorParams {
     /// shades it.
     pub light: Vec4,
     pub fog_color: Vec4,
-    /// x where the fog starts, y where it is whole (metres).
+    /// x where the fog starts, y where it is whole (metres), z the most of
+    /// it a tree takes.
     pub fog_range: Vec4,
     /// xy the wind (game space), z how far a 20 m tree's top leans in a full
     /// gust (metres).
@@ -255,7 +323,7 @@ fn atlas_image(picture: &impostor::Picture, frame_px: u32, frames: u32) -> Image
     let mut levels = vec![picture.rgba.clone()];
     let mut px = frame_px;
     while px > 4 {
-        let last = levels.last().cloned().unwrap_or_default();
+        let last = levels[levels.len() - 1].clone();
         let (from_side, to_side) = ((px * frames) as usize, (px / 2 * frames) as usize);
         let mut next = vec![0u8; to_side * to_side * 4];
         for y in 0..to_side {
@@ -312,7 +380,10 @@ fn band_mesh(trees: &[&Tree]) -> Mesh {
         let first = (n * 4) as u32;
         indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
     }
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(CORNER, corners);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, dice);
@@ -323,11 +394,13 @@ fn band_mesh(trees: &[&Tree]) -> Mesh {
 /// The bounds of a band's trees (game space), each grown by its sphere.
 fn band_bounds(trees: &[&Tree], info: &impostor::BakeInfo, lean_m: f32) -> Aabb {
     let centre = Vec3::from_array(info.centre_m);
-    let (low, high) = trees.iter().fold((Vec3::MAX, Vec3::MIN), |(low, high), tree| {
-        let middle = tree.at + centre * tree.scale;
-        let reach = Vec3::splat(info.radius_m * tree.scale + lean_m);
-        (low.min(middle - reach), high.max(middle + reach))
-    });
+    let (low, high) = trees
+        .iter()
+        .fold((Vec3::MAX, Vec3::MIN), |(low, high), tree| {
+            let middle = tree.at + centre * tree.scale;
+            let reach = Vec3::splat(info.radius_m * tree.scale + lean_m);
+            (low.min(middle - reach), high.max(middle + reach))
+        });
     Aabb::from_min_max(low, high)
 }
 
@@ -343,23 +416,37 @@ fn spawn(
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     clock: Option<Res<Clock>>,
+    time: Res<Time<Real>>,
     mut spawned_enhanced: Local<Option<bool>>,
+    mut watch: Local<Watch>,
 ) {
     let Some(scene) = scene else { return };
+    let loaded = &scene.0;
     let enhanced = lighting.is_some_and(|lighting| lighting.enhanced());
-    if !scene.is_changed() && *spawned_enhanced == Some(enhanced) {
+    let now = time.elapsed_secs();
+    let mut files_changed = false;
+    if scene.is_changed() {
+        watch.band = loaded.builds.shared::<AreaBand>();
+        watch.print = Some(files_print(loaded));
+        watch.looked = now;
+    } else if now - watch.looked >= LOOK_EVERY_S {
+        watch.looked = now;
+        let print = files_print(loaded);
+        if watch.print != Some(print) {
+            watch.print = Some(print);
+            watch.band = make_band(loaded);
+            files_changed = true;
+            info!("tree background: its files changed, so the band is made again");
+        }
+    }
+    if !scene.is_changed() && !files_changed && *spawned_enhanced == Some(enhanced) {
         return;
     }
     *spawned_enhanced = Some(enhanced);
     for entity in &old {
         commands.entity(entity).try_despawn();
     }
-    let loaded = &scene.0;
-    let (Some(area_band), Ok(root), true) = (
-        loaded.builds.shared::<AreaBand>(),
-        roots.single(),
-        enhanced,
-    ) else {
+    let (Some(area_band), Ok(root), true) = (watch.band.clone(), roots.single(), enhanced) else {
         return;
     };
     let clock = match clock {
@@ -389,7 +476,10 @@ fn spawn(
                 centre: Vec3::from_array(info.centre_m).extend(info.high_m[2]),
                 light: Vec3::from_array(band.light).extend(band.shade),
                 fog_color: fog.map_or(Vec4::ZERO, |fog| Vec3::from_array(fog.color).extend(1.0)),
-                fog_range: fog.map_or(Vec4::ZERO, |fog| Vec4::new(fog.near, fog.far, 0.0, 0.0)),
+                fog_range: fog.map_or(Vec4::ZERO, |fog| {
+                    let [near, far] = band.fog_m.unwrap_or([fog.near, fog.far]);
+                    Vec4::new(near, far, band.fog_most, 0.0)
+                }),
                 wind: Vec4::new(wind.x, wind.y, band.lean_m, 0.0),
             },
             color: images.add(atlas_image(&bake.color, info.frame_px, info.frames)),
@@ -419,10 +509,12 @@ fn spawn(
                     NoAutoAabb,
                     Transform::IDENTITY,
                     Visibility::Inherited,
-                    bevy::light::NotShadowCaster,
                     Name::new(format!("impostors {name}")),
                 ))
                 .id();
+            if !band.shadows {
+                commands.entity(patch).insert(bevy::light::NotShadowCaster);
+            }
             if let Some(room) = room {
                 commands.entity(patch).insert(scene::RoomPart(room));
             }
