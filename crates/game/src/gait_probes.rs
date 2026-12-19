@@ -7,6 +7,8 @@
 //! - An injured run takes over from the plain run over its transition time.
 //! - An exchange clip fades in over its transition time, and fades out over
 //!   half its transition time when it or its exchange ends.
+//! - A body first seen while `anim` holds the clock shows its clip in full
+//!   from its first frame.
 
 use crate::cast::one_shot_weight;
 use crate::gait::{self, Gait, Motion, Wanted};
@@ -35,7 +37,40 @@ pub fn probes() -> Checks {
             "exchange clip fades in and fades out over half its transition",
             exchange_fades(),
         ),
+        (
+            "a body first seen under a held clock shows its clip in full",
+            first_seen_held(),
+        ),
     ]
+}
+
+/// A body is first seen while `anim` holds the clock at 20 s, so every
+/// frame comes at the same time. Its stand shows in full from the first
+/// frame, not JA's pose with its arms out.
+fn first_seen_held() -> Result<String, String> {
+    let mut body = plain_gait();
+    let mut heard = Vec::new();
+    let still = Motion {
+        speed: 0.0,
+        travel: 0.0,
+        legs: 0.0,
+    };
+    let weights: Vec<f32> = (0..5)
+        .map(|_| {
+            body.follow_with(
+                Some(Wanted::own(gait::PAUSE)),
+                still,
+                false,
+                20_000.0,
+                &mut heard,
+            );
+            weight_of(&body, "pause1")
+        })
+        .collect();
+    check(
+        weights.iter().all(|weight| *weight == 1.0),
+        format!("pause1 weights {weights:?}"),
+    )
 }
 
 /// One synthetic clip `length` seconds long that takes `TRANSITION_S` to
@@ -138,7 +173,13 @@ fn stance_into_run() -> Result<String, String> {
 pub fn fade_speed_probes() -> Checks {
     let slow_walk = clip_with("walkslow", 1.2, 0.5);
     let mut body = plain_gait();
-    follow(&mut body, Wanted::own(gait::PAUSE), 0.0, 0..9);
+    let still = Motion {
+        speed: 0.0,
+        travel: 0.0,
+        legs: 0.0,
+    };
+    body.follow_with(None, still, false, 0.0, &mut Vec::new());
+    follow(&mut body, Wanted::own(gait::PAUSE), 0.0, 1..9);
     let stand = weight_of(&body, "pause1");
     let walking = Wanted {
         role: gait::WALK,
