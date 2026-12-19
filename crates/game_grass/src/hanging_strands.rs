@@ -789,6 +789,7 @@ fn spawn_strands_and_leaves(
         }
 
         let seed_phase = (s.seed & 0xFFFF) as f32 / 65535.0;
+        let woody_main = kind.main_girth > 1.2 && s.radius_m > kind.radius_m * 1.25;
         let start_d = (kind.leaf_start * total_len).max(0.05);
         let mut cursor = start_d + hash_f32(s.seed, 19) * kind.leaf_spacing_m * 0.7;
         let mut step_idx = 0u32;
@@ -822,6 +823,15 @@ fn spawn_strands_and_leaves(
             // clusters separated by brief dark woody stem gaps.
             let clump = 0.5 + 0.5 * (along * 10.5 + seed_phase * std::f32::consts::TAU).sin();
             let keep_prob = (1.0 + (kind.leaf_tip_density - 1.0) * along) * (0.40 + 0.78 * clump);
+            // A creeper's woody main stem shows bare, knotted stretches near its
+            // root: it keeps about a fifth of its leaves there, and all of them
+            // from about 60% of its length on.
+            let keep_prob = if woody_main {
+                let t = ((along - 0.12) / 0.48).clamp(0.0, 1.0);
+                keep_prob * (0.20 + 0.80 * t * t * (3.0 - 2.0 * t))
+            } else {
+                keep_prob
+            };
             let r_keep = hash_f32(s.seed, 100 + step_idx * 7);
             if r_keep <= keep_prob {
                 let (y_dir, z_dir) = leaf_basis(

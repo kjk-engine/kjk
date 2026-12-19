@@ -1891,7 +1891,8 @@ fn grow_strands(
                      length_m: f32,
                      seed: u32,
                      on_trunk: bool,
-                     spiral: f32|
+                     spiral: f32,
+                     seek: f32|
      -> Option<(PlacedStrand, Vec<StrandJoint>)> {
         let clearance = radius + 0.006;
         let max_steps = ((length_m / CLIMB_STEP).round() as usize).clamp(3, 110);
@@ -1948,6 +1949,33 @@ fn grow_strands(
                     d = (d * (1.0 - steer) + target * steer)
                         .try_normalize()
                         .unwrap_or(d);
+                }
+            }
+            // A creeper's main stem keeps to the rock's recesses: it looks 22 cm
+            // ahead along its way and 35 degrees to each side, and turns toward
+            // the way whose rock lies deepest behind the face it is on. So it
+            // runs along cracks, joints and the seam under a ledge, and keeps
+            // off the rock's bosses.
+            if seek > 0.0 && !on_trunk {
+                const LOOK: f32 = 0.22;
+                let mut best = (f32::INFINITY, d);
+                let mut ahead_depth = 0.0;
+                for (k, ang) in [0.0f32, -0.62, 0.62].into_iter().enumerate() {
+                    let dk = (d * ang.cos() + side * ang.sin()).normalize();
+                    let Some((c, _, _)) = rock_grid.nearest_wall(cur + dk * LOOK, 0.40) else {
+                        continue;
+                    };
+                    // Below zero: the rock there lies behind the current face.
+                    let depth = (c - cur).dot(n) + 0.004 * k as f32;
+                    if k == 0 {
+                        ahead_depth = depth;
+                    }
+                    if depth < best.0 {
+                        best = (depth, dk);
+                    }
+                }
+                if best.0 < ahead_depth - 0.012 {
+                    d = (d * (1.0 - seek) + best.1 * seek).try_normalize().unwrap_or(d);
                 }
             }
             let guess = cur + d * CLIMB_STEP;
@@ -2061,8 +2089,17 @@ fn grow_strands(
                 let a0 = (rand01(h.seed ^ 0x5bd1_e995) - 0.5) * spread;
                 let dir0 = up_t * a0.cos() + side_t * a0.sin();
                 let mut out = Vec::new();
+                let (main_radius, seek) = if trunk {
+                    (radius, 0.0)
+                } else {
+                    (
+                        (radius * kind.main_girth).clamp(0.004, 0.08),
+                        kind.crack_seek,
+                    )
+                };
                 let Some(main) = climb_one(
-                    hold_idx, h, p0, n0, dir0, radius, h.length_m, h.seed, trunk, spiral,
+                    hold_idx, h, p0, n0, dir0, main_radius, h.length_m, h.seed, trunk, spiral,
+                    seek,
                 ) else {
                     return out;
                 };
@@ -2097,6 +2134,7 @@ fn grow_strands(
                         b_seed,
                         trunk,
                         if winds { spiral * 0.6 } else { 0.0 },
+                        seek * 0.4,
                     ) {
                         out.push(shoot);
                     }
@@ -2192,7 +2230,7 @@ fn grow_strands(
                     let lat = (rand01(b_seed ^ 0x1357) - 0.5) * 0.30;
                     let vz = (rand01(b_seed ^ 0x2468) - 0.5) * 0.08;
                     let b_rad = (radius * (0.55 + rand01(b_seed ^ 0x3579) * 0.52)).clamp(0.0035, 0.07);
-                    let b_len = (h.length_m * (0.35 + rand01(b_seed ^ 0x468a) * 0.60)).clamp(0.45, h.length_m);
+                    let b_len = (h.length_m * (0.35 + rand01(b_seed ^ 0x468a) * 0.60)).clamp(h.length_m.min(0.45), h.length_m);
                     let cand = Vec3::from_array(h.position) + side_3d * lat + Vec3::Z * vz;
                     let (bp, bn) = if let Some((closest, tri_n, _)) = rock_grid.nearest(cand, 0.25) {
                         (closest + tri_n * (b_rad + 0.010), tri_n)
