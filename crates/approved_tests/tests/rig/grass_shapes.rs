@@ -352,6 +352,7 @@ mod before_the_file {
                     gate: FIELD_REACH_M,
                     track: FIELD_REACH_M,
                     across: 1.0,
+                    trunk: FIELD_REACH_M,
                     submerged: false,
                     over_walk: true,
                 });
@@ -458,6 +459,7 @@ fn dxun_file_gives_the_plants_the_code_gave() {
             gate: 12.0,
             track: 12.0,
             across: 1.0,
+            trunk: 12.0,
             submerged: unit() < 0.02,
             over_walk: true,
         });
