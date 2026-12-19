@@ -408,6 +408,7 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::picture::hand_over,
             crate::picture::quit_when_written,
             state::forward_redos,
+            state::forward_anim,
             state::shape_stale_walls,
         )
             .chain()

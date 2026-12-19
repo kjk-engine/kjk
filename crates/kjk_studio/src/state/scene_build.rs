@@ -409,6 +409,82 @@ pub(crate) const PROP_MARKER: (&str, [u8; 4]) = ("kjk-editor-prop", [120, 200, 2
 pub(crate) const LAMP_MARKER: (&str, [u8; 4]) = ("kjk-editor-lamp", [255, 210, 90, 255]);
 pub(crate) const EFFECT_MARKER: (&str, [u8; 4]) = ("kjk-editor-effect", [255, 140, 70, 255]);
 pub(crate) const ENTRY_MARKER: (&str, [u8; 4]) = ("kjk-editor-entry", [255, 230, 60, 255]);
+/// The flat grey of the clay view (`clay`), opaque.
+pub(super) const CLAY: (&str, [u8; 4]) = ("kjk-editor-clay", [150, 150, 150, 255]);
+
+/// The clay view (`clay on`): every creature's body and head, and the
+/// models hung on them, drawn with one flat grey texture and no env map.
+/// A body or head is a model the scene gives an env map choice
+/// (`Placed::envmap`). A texture's companion maps go with its name, so the
+/// meshes are lit by their own normals only. Lightmaps are left as they
+/// are, since a creature has none.
+pub(super) fn clay(scene: &mut LoadedScene) {
+    let creatures: std::collections::HashSet<usize> = (scene.models.iter().enumerate())
+        .filter(|(_, placed)| placed.envmap.is_some())
+        .map(|(at, _)| at)
+        .collect();
+    for (at, placed) in scene.models.iter_mut().enumerate() {
+        let hung = placed.hook.is_some_and(|(body, _)| creatures.contains(&body));
+        if !creatures.contains(&at) && !hung {
+            continue;
+        }
+        if placed.envmap.is_some() {
+            placed.envmap = Some(kjk_game::viewer::WornEnvMap(None));
+        }
+        for mesh in &mut placed.ir.meshes {
+            if mesh.texture.is_some() {
+                mesh.texture = Some(CLAY.0.to_string());
+            }
+        }
+    }
+}
+
+/// Every creature's body loops clip `name` (`pose <clip>`), found in its
+/// supermodel chain, and every head hung on it loops the clip of that name
+/// that its own chain gives (`kjk_game::viewer::placed_clip`). A head's own
+/// clips come first, as Bastila's own `talk` and `tlknorm` do. A model
+/// whose chain has no such clip keeps its own, and each such model is
+/// named in the answer.
+pub(super) fn pose(
+    scene: &mut LoadedScene,
+    resolver: &vfs::resolver::Resolver,
+    game: Game,
+    name: &str,
+) -> Vec<String> {
+    let creatures: Vec<usize> = (scene.models.iter().enumerate())
+        .filter(|(_, placed)| placed.envmap.is_some())
+        .map(|(at, _)| at)
+        .collect();
+    let mut cache = std::collections::BTreeMap::new();
+    let mut notes = Vec::new();
+    for at in creatures {
+        match kjk_game::viewer::placed_clip(&mut cache, resolver, game, (&scene.models, at), name) {
+            Ok(Some(clip)) => scene.models[at].clip = Some(clip),
+            Ok(None) => notes.push(format!(
+                "{} has no clip {name}, so it keeps its own",
+                scene.models[at].ir.name
+            )),
+            Err(why) => notes.push(format!("{}: {why}", scene.models[at].ir.name)),
+        }
+    }
+    notes
+}
+
+/// Hands the animation time the agent link asked for (`anim`) to the
+/// game's clock of clips (`console::AnimationTime`).
+pub(crate) fn forward_anim(
+    mut state: ResMut<EditorState>,
+    time: Option<ResMut<console::AnimationTime>>,
+) {
+    let Some(asked) = state.anim_asked.take() else {
+        return;
+    };
+    match time {
+        Some(mut time) => time.0 = asked,
+        None => state.say("This Studio has no animation clock, so anim does nothing."),
+    }
+}
+
 pub(super) const BOX_FILL: (&str, [u8; 4]) = ("kjk-editor-box", [60, 230, 255, 110]);
 pub(super) const TRIGGER_FILL: (&str, [u8; 4]) = ("kjk-editor-trigger-fill", [80, 220, 255, 70]);
 pub(super) const ENCOUNTER_FILL: (&str, [u8; 4]) =
@@ -579,7 +655,19 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     }
 
     // Boxes and outlines. The markers are icons over the view (`markers`).
+    if let Some(name) = state.pose.clone()
+        && !state.setup.proving_ground
+    {
+        let resolver = state.resolver();
+        for note in pose(&mut scene, &resolver, state.setup.game, &name) {
+            state.say(note);
+        }
+    }
+    if state.clay {
+        clay(&mut scene);
+    }
     let mut textures: Vec<(&str, [u8; 4])> = vec![
+        CLAY,
         BOX_FILL,
         WALKABLE_BOX,
         NAV_BLOCK_BOX,
