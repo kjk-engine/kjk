@@ -518,7 +518,7 @@ fn skin_light(n: vec3<f32>, smooth_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, ski
     return SurfaceLight(diffuse + through, vec3<f32>(shine));
 }
 
-// Two front projections share the atlas. Each iris spans about 45% of
+// Two front projections share the atlas. Each iris spans about 40% of
 // its square. The lid follows the opening in the rest pose.
 struct Eye {
     colour: vec3<f32>,
@@ -533,50 +533,68 @@ fn eye_surface(uv: vec2<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -
     let dy = dpdy(position);
     let du = dpdx(uv);
     let dv = dpdy(uv);
-    let orientation = sign(du.x * dv.y - du.y * dv.x);
-    let right = safe_normalize((dx * dv.y - dy * du.y) * orientation, view.world_from_view[0].xyz);
-    let up = safe_normalize((dy * du.x - dx * dv.x) * orientation, view.world_from_view[1].xyz);
+    // Recover metres per UV unit before normalizing. At close range
+    // the unscaled derivatives fall below safe_normalize's threshold.
+    let jacobian = du.x * dv.y - du.y * dv.x;
+    let inverse = sign(jacobian) / max(abs(jacobian), 1e-12);
+    // Project the triangle tangents onto the smooth surface so the
+    // pupil and the reflection stay continuous across triangle edges.
+    let u_axis = (dx * dv.y - dy * du.y) * inverse;
+    let v_axis = (dy * du.x - dx * dv.x) * inverse;
+    let right = safe_normalize(u_axis - n * dot(u_axis, n), view.world_from_view[0].xyz);
+    let up = safe_normalize(v_axis - n * dot(v_axis, n), view.world_from_view[1].xyz);
     let centre = vec2<f32>(select(0.25, 0.75, uv.x >= 0.5), 0.422);
-    let radius = vec2<f32>(0.1113, 0.2324);
+    let radius = vec2<f32>(0.0982, 0.2183);
     let q = (uv - centre) / radius;
     let r = length(q);
     let cap = saturate(1.0 - dot(q, q));
     // The projected iris recedes most at the pupil. Keep the rim fixed.
-    let slope = vec2<f32>(dot(v, right), dot(v, up)) / max(0.45, dot(n, v));
-    let sample_uv = uv - radius * slope * (0.18 * cap);
+    // Bend the view ray into the aqueous humour. Its slope stays
+    // finite even at the edge of the globe.
+    let ray = refract(-v, n, 0.75);
+    let slope = vec2<f32>(dot(ray, right), dot(ray, up)) / max(0.6, -dot(ray, n));
+    let sample_uv = uv + radius * slope * (0.28 * cap);
+    let depth_r = length((sample_uv - centre) / radius);
     let iris = textureSampleGrad(base_texture, base_sampler, sample_uv, du, dv).rgb;
     let blur = textureSampleGrad(base_texture, base_sampler, sample_uv, du * 6.0, dv * 6.0).rgb;
-    let fibres = smoothstep(0.34, 0.42, r) * (1.0 - smoothstep(0.92, 1.0, r));
+    let fibres = smoothstep(0.38, 0.45, depth_r) * (1.0 - smoothstep(0.89, 1.0, depth_r));
     let height = fibres * clamp(dot(iris - blur, LUMA) / max(dot(blur, LUMA), 0.05), -0.5, 0.5);
     let tx = cross(dy, n);
     let ty = cross(n, dx);
     let det = dot(dx, tx);
     let gradient = (tx * dpdx(height) + ty * dpdy(height)) * sign(det) / max(abs(det), 1e-12);
-    let iris_n = safe_normalize(n - gradient * 0.00016, n);
+    let iris_n = safe_normalize(n - gradient * 0.000075, n);
     let crescent = smoothstep(0.1, 0.8, -q.y / max(r, 0.001)) * smoothstep(0.48, 0.76, r) * fibres;
-    let lid = 0.47 - 0.11 * q.x * q.x;
-    let top = 1.0 - 0.56 * smoothstep(lid - 0.64, lid + 0.1, q.y);
-    let edge = 1.0 - 0.48 * smoothstep(1.25, 2.45, r);
-    let lower = smoothstep(-1.1, -0.88, q.y - 0.08 * q.x * q.x);
-    let exposure = top * edge * (0.7 + 0.3 * lower);
-    // An oblique view still sees the curved surface beyond the iris rim.
-    let bulge = 0.44 * (1.0 - smoothstep(0.92, 1.65, r));
+    // Both lid arcs are measured in projected iris radii at rest.
+    let x2 = q.x * q.x;
+    let upper = 0.55 - 0.14 * x2 - q.y;
+    let lower = q.y + 0.97 - 0.095 * x2;
+    let top = mix(0.38, 1.0, smoothstep(-0.04, 0.85, upper));
+    let edge = 1.0 - 0.52 * smoothstep(1.25, 2.65, r);
+    let exposure = top * edge * mix(0.62, 1.0, smoothstep(-0.04, 0.32, lower));
+
+    // Keep the normal turning outwards beyond the limbus. Fading
+    // the tilt too quickly stretches a reflected lamp into a stripe.
+    let bulge = 0.36 / (1.0 + 0.40 * dot(q, q));
     let cornea = safe_normalize(n + (right * q.x + up * q.y) * bulge, n);
-    // Project the camera light onto the cap. Limit its footprint in
-    // iris space so a grazing view cannot stretch it across the lid.
-    let camera_light = normalize(v - 0.35 * view.world_from_view[0].xyz + 0.45 * view.world_from_view[1].xyz);
+    let camera_light = normalize(v - 0.34 * view.world_from_view[0].xyz + 0.36 * view.world_from_view[1].xyz);
     let half_way = normalize(v + camera_light);
+    // Limit the camera reflection to the corneal cap at grazing angles.
     let offset = vec2<f32>(dot(half_way, right), dot(half_way, up));
-    let delta = q - 0.68 * offset;
-    let glint = exp(-48.0 * dot(delta, delta));
-    return Eye(iris * (1.0 + 0.52 * crescent) * exposure, iris_n, cornea, exposure, glint);
+    let delta = q - 1.15 * offset;
+    let d2 = dot(delta, delta);
+    let glint = exp(-118.0 * d2) + 0.075 * exp(-18.0 * d2);
+    // The thin film above the lower lid catches a narrow strip of light.
+    let film = exp(-850.0 * (lower - 0.085) * (lower - 0.085));
+    let wet = film * (1.0 - smoothstep(0.45, 2.1, abs(q.x)));
+    return Eye(iris * (1.0 + 0.40 * crescent) * exposure, iris_n, cornea, exposure, glint + 0.19 * wet);
 }
 
 fn eye_reflection(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
     let h = safe_normalize(v + l, n);
     let nh = saturate(dot(n, h));
     let fresnel = 0.025 + 0.975 * pow(1.0 - saturate(dot(v, h)), 5.0);
-    return fresnel * (15.0 * pow(nh, 590.0) + 1.2 * pow(nh, 52.0)) * saturate(dot(n, l));
+    return fresnel * (23.0 * pow(nh, 820.0) + 1.6 * pow(nh, 68.0)) * saturate(dot(n, l));
 }
 
 // A lamp supplies one reflection. Skin and eyes have their own lobes.
@@ -2636,7 +2654,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if eye_on {
             // The camera reflection fades with the light on the face.
             let level = smoothstep(0.06, 0.72, dot(lighting, LUMA));
-            surface_shine += vec3<f32>(eye.exposure * mix(0.045, 0.48, level) * eye.camera_glint);
+            surface_shine += vec3<f32>(eye.exposure * mix(0.045, 0.77, level) * eye.camera_glint);
         }
         extra += surface_shine * surface_vis;
         if pbr_on && has_env_shine {
