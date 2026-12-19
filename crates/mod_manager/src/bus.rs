@@ -19,7 +19,7 @@ use crate::issues::{self, Health, Issue};
 use crate::library::{self, Entry, Prepared};
 use crate::pending::{self, Plan, Reason, Touches};
 use crate::store::{self, Change, Revision, State};
-use crate::{Error, ErrorCode, Paths, Result, fsio, live, scan, untrusted};
+use crate::{Error, ErrorCode, Paths, Result, folders, fsio, live, scan, untrusted};
 
 /// Where `move` puts a mod.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +248,22 @@ pub struct Reply {
     /// (`pending`), `plan_id`, `expect_rev`, `launcher_open` and why.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub pending: Option<pending::Waiting>,
+    /// The copies of the added archives in `<kjk>/mods/downloads`, when the
+    /// player turned on keeping them ([`crate::folders::keep_download`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<KeptDownloads>,
+    /// The archives that the change added. kjk keeps a copy of each after
+    /// the change, without the lock.
+    #[serde(skip)]
+    archives: Vec<PathBuf>,
+}
+
+/// How many copies of the added archives kjk kept, and how many it could
+/// not keep, such as on a full disk. The change applies either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct KeptDownloads {
+    pub kept: usize,
+    pub failed: usize,
 }
 
 /// The default actor of a request without one.
@@ -285,8 +301,21 @@ impl Service {
         approving: Option<&str>,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Reply> {
-        self.apply_inner(request, approving, progress)
-            .map_err(|error| error.at_rev(State::read(&self.paths).map(|state| state.rev).ok()))
+        let mut reply = self
+            .apply_inner(request, approving, progress)
+            .map_err(|error| error.at_rev(State::read(&self.paths).map(|state| state.rev).ok()))?;
+        let mut downloads = KeptDownloads::default();
+        for archive in std::mem::take(&mut reply.archives) {
+            match crate::folders::keep_download(&self.paths, &archive) {
+                Ok(Some(_)) => downloads.kept += 1,
+                Ok(None) => {}
+                Err(_) => downloads.failed += 1,
+            }
+        }
+        if downloads != KeptDownloads::default() {
+            reply.downloads = Some(downloads);
+        }
+        Ok(reply)
     }
 
     fn apply_inner(
@@ -326,6 +355,17 @@ impl Service {
             }
         }
         let adds: Vec<String> = adding.iter().map(Adding::stamp).collect();
+        // The archives that kjk unpacked, of which it keeps a copy when the
+        // player turned that on. A folder and a `.kjkmod` are no such
+        // archive, because the library keeps a `.kjkmod` whole.
+        let archives: Vec<PathBuf> = (adding.iter())
+            .filter_map(|adding| match adding {
+                Adding::Files(prepared) if prepared.found.is_staged() => {
+                    Some(prepared.found.source.clone())
+                }
+                _ => None,
+            })
+            .collect();
         let _lock = store::lock(&self.paths)?;
         let state = State::read(&self.paths)?;
         if let Some(expected) = request.expect_rev.filter(|expected| *expected != state.rev) {
@@ -441,6 +481,8 @@ impl Service {
             results,
             session: session.clone(),
             pending: None,
+            downloads: None,
+            archives: Vec::new(),
         };
         // Only the player outside an AI coding tool may change or unlock a
         // locked profile.
@@ -569,6 +611,7 @@ impl Service {
         }
         pending::prune(&self.paths, now);
         live::write_locked(&self.paths)?;
+        reply.archives = archives;
         Ok(reply)
     }
 
@@ -1399,6 +1442,7 @@ impl<'a> Work<'a> {
                 }
                 let mut changed = false;
                 for (slug, text) in profiles {
+                    let text = text.map(|text| folders::relocate(self.paths, &text));
                     changed |= self.text(&slug)? != text;
                     self.profiles.insert(slug, text);
                 }
@@ -1421,8 +1465,12 @@ impl<'a> Work<'a> {
                 (change.before, change.after)
             }
         };
+        // A profile from before a move of the library names the old folder.
+        let paths = self.paths;
+        let moved = |text: Option<String>| text.map(|text| folders::relocate(paths, &text));
         for (slug, change) in revision.profiles {
             let (now, then) = pick(change);
+            let (now, then) = (moved(now), moved(then));
             if self.text(&slug)? != now {
                 return Err(Error::bad(format!(
                     "the profile {slug} changed after revision {}. kjk cannot {} that revision without losing the later change.",

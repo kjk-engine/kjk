@@ -32,6 +32,9 @@
 //!   `resume`.
 //! - `status`, `list`, `library` (`unused`), `profiles`, `history`
 //!   (`count`), `issues`, `explain` (`code`, `mods`) and `inspect` (`path`).
+//! - `folders` with an optional `library` (a folder to move the library to)
+//!   and `keep_downloads` (`true` or `false`). Only the player may change
+//!   them ([`crate::folders`]).
 
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc;
@@ -46,7 +49,7 @@ use crate::bus::{ModCommand, Request, Service, Target};
 use crate::import;
 use crate::live::{self, ClientFlag};
 use crate::store::{self, Revision, State};
-use crate::{Error, Paths, Result, explain, pending, query, text, untrusted};
+use crate::{Error, Paths, Result, explain, folders, pending, query, text, untrusted};
 
 /// The version of the protocol. A client that does not know it shows a
 /// short message instead of the manager.
@@ -79,7 +82,14 @@ pub fn start_error_line(error: &Error) -> String {
 ///   starts with [`START_ERROR`] to standard error.
 /// - `playing`: `status` says which game kjk plays, and with which profile.
 /// - `state`: the service sends `state` messages ([`live::LiveState`]).
-pub const FEATURES: [&str; 4] = ["touched_profiles", "start_error", "playing", "state"];
+/// - `folders`: the `folders` request reads and changes the mods folders.
+pub const FEATURES: [&str; 5] = [
+    "touched_profiles",
+    "start_error",
+    "playing",
+    "state",
+    "folders",
+];
 
 /// How often the watcher reads the revision, in addition to the file
 /// system's events.
@@ -138,6 +148,10 @@ struct Message {
     mods: Vec<String>,
     #[serde(default)]
     change: Option<String>,
+    #[serde(default)]
+    library: Option<std::path::PathBuf>,
+    #[serde(default)]
+    keep_downloads: Option<bool>,
 }
 
 /// One client's session.
@@ -328,6 +342,19 @@ impl Session<'_> {
                 )?),
                 None => to_value(access::Access::read(paths)?),
             },
+            "folders" => {
+                let change = folders::Change {
+                    library: message.library.clone(),
+                    keep_downloads: message.keep_downloads,
+                };
+                let mut progress = |step: import::Progress| self.progress(&message.id, &step);
+                to_value(folders::change(
+                    paths,
+                    &change,
+                    self.caller_of(None),
+                    &mut progress,
+                )?)
+            }
             "status" => to_value(query::status(paths)?),
             "list" => to_value(query::list(self.service, &message.target)?),
             "library" => to_value(query::library(paths, message.unused)?),

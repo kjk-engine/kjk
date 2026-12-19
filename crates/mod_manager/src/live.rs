@@ -24,6 +24,7 @@ use serde_json::Value;
 use vfs::Game;
 
 use crate::access::Access;
+use crate::folders::Folders;
 use crate::issues::Health;
 use crate::store::{self, State};
 use crate::{Error, Paths, Result, fsio, pending, scan, untrusted};
@@ -56,6 +57,8 @@ pub struct Live {
     pub pending: Vec<Value>,
     /// The connected clients, such as an AI's MCP server.
     pub clients: Vec<Client>,
+    /// The library folder and whether kjk keeps the original archives.
+    pub folders: Folders,
 }
 
 /// One profile in `live.json`.
@@ -157,6 +160,7 @@ pub fn build(paths: &Paths) -> Result<Live> {
         launcher_open: clients.iter().any(Client::is_launcher),
         pending: pending::live_list(paths, state.rev),
         clients,
+        folders: Folders::read(paths),
     })
 }
 
@@ -446,9 +450,9 @@ pub fn playing(paths: &Paths) -> Vec<Playing> {
 }
 
 /// What changes without a new revision: whether kjk runs and which game it
-/// plays, the AI access, the plans that wait for the player and the
-/// connected clients. `kjk mod serve` sends a `state` message when any of
-/// it changes.
+/// plays, the AI access, the plans that wait for the player, the connected
+/// clients and the mods folders. `kjk mod serve` sends a `state` message
+/// when any of it changes.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LiveState {
     pub running: bool,
@@ -457,6 +461,7 @@ pub struct LiveState {
     /// The IDs of the plans that wait for the player, oldest first.
     pub waiting: Vec<String>,
     pub clients: Vec<Client>,
+    pub folders: Folders,
 }
 
 /// The [`LiveState`] now.
@@ -472,5 +477,6 @@ pub fn state(paths: &Paths) -> LiveState {
         .map(|view| view.plan_id)
         .collect(),
         clients: clients(paths),
+        folders: Folders::read(paths),
     }
 }

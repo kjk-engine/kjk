@@ -117,21 +117,7 @@ fn wrapped_rows<S: Serializer>(rows: &[ModRow], out: S) -> std::result::Result<S
 
 /// Whether the profile path `path` (relative to `base`) points into `dir`.
 pub(crate) fn points_into(base: &Path, path: &Path, dir: &Path) -> bool {
-    let full = base.join(path);
-    let clean = |path: &Path| {
-        let mut out = std::path::PathBuf::new();
-        for part in path.components() {
-            match part {
-                std::path::Component::ParentDir => {
-                    out.pop();
-                }
-                std::path::Component::CurDir => {}
-                other => out.push(other),
-            }
-        }
-        out
-    };
-    clean(&full).starts_with(clean(dir))
+    crate::paths::clean(&base.join(path)).starts_with(crate::paths::clean(dir))
 }
 
 pub fn list(service: &Service, target: &Target) -> Result<Listing> {
@@ -186,6 +172,7 @@ pub fn issues(
 
 fn rows(paths: &Paths, profile: &Profile, found: &[Issue], entries: &[Entry]) -> Vec<ModRow> {
     let base = paths.profiles();
+    let library = paths.library();
     profile
         .layers
         .iter()
@@ -200,7 +187,7 @@ fn rows(paths: &Paths, profile: &Profile, found: &[Issue], entries: &[Entry]) ->
             library: layer.path.as_ref().and_then(|path| {
                 entries
                     .iter()
-                    .find(|entry| points_into(&base, path, &entry.dir(paths)))
+                    .find(|entry| points_into(&base, path, &entry.dir_in(&library)))
                     .map(Entry::key)
             }),
             paused: found

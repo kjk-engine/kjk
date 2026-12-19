@@ -24,7 +24,7 @@ use mod_manager::serve::{self, Out};
 use mod_manager::store::State;
 use mod_manager::{
     Caller, Error, ErrorCode, ModCommand, Paths, Reply, Request, Service, Target, access,
-    error_json, explain, mcp, ok_json, pending, query, text, untrusted,
+    error_json, explain, folders, mcp, ok_json, pending, query, text, untrusted,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -277,6 +277,18 @@ pub enum ManageCommand {
     Access {
         #[arg(value_parser = ["allow", "ask", "off", "pause", "resume"])]
         change: Option<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Show the mods folders, or change them. --library moves the library to
+    /// a new folder, and --keep-downloads on keeps a copy of each added
+    /// archive in <kjk>/mods/downloads. Only the player may change them, with
+    /// --actor You.
+    Folders {
+        #[arg(long)]
+        library: Option<PathBuf>,
+        #[arg(long, value_parser = ["on", "off"])]
+        keep_downloads: Option<String>,
         #[command(flatten)]
         flags: Flags,
     },
@@ -903,6 +915,56 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                         ""
                     }
                 )
+            })
+        }
+        C::Folders {
+            library,
+            keep_downloads,
+            flags,
+        } => {
+            let change = folders::Change {
+                library,
+                keep_downloads: keep_downloads.map(|word| word == "on"),
+            };
+            // A move shows its progress on one line of standard error.
+            let mut shown = false;
+            let answer = service().and_then(|s| {
+                folders::change(&s.paths, &change, caller(&flags), &mut |step| {
+                    if !flags.json {
+                        eprint!("\r{} {} of {}", step.stage, step.done, step.total);
+                        shown = true;
+                    }
+                })
+            });
+            if shown {
+                eprintln!();
+            }
+            finish(&flags, answer, |changed| {
+                let folders = &changed.folders;
+                let keeping = if folders.keep_downloads {
+                    format!(
+                        "kjk keeps a copy of each archive that you add in {}.",
+                        folders.downloads.display()
+                    )
+                } else {
+                    "kjk keeps no copy of the archives that you add.".to_string()
+                };
+                let mut lines = vec![
+                    format!("The library is in {}.", folders.library.display()),
+                    keeping,
+                ];
+                if let Some(moved) = &changed.moved {
+                    lines.insert(
+                        0,
+                        format!(
+                            "kjk moved {} from {} to {}.",
+                            counted(moved.files as usize, "file"),
+                            moved.from.display(),
+                            moved.to.display()
+                        ),
+                    );
+                }
+                lines.join("\n")
             })
         }
         C::Mcp => match service() {

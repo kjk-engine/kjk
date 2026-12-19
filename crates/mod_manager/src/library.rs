@@ -53,9 +53,15 @@ impl From<&PatchOption> for LibraryOption {
 }
 
 impl Entry {
-    /// The entry's folder, `<kjk>/mods/library/<id>/<version>`.
+    /// The entry's folder, `<library>/<id>/<version>`.
     pub fn dir(&self, paths: &Paths) -> PathBuf {
-        paths.library().join(&self.id).join(&self.version)
+        self.dir_in(&paths.library())
+    }
+
+    /// The entry's folder in the library folder `library`. A caller that
+    /// looks at many entries reads the library folder once.
+    pub fn dir_in(&self, library: &Path) -> PathBuf {
+        library.join(&self.id).join(&self.version)
     }
 
     /// The folder or archive that a profile layer points at.
@@ -79,6 +85,10 @@ pub fn entries(paths: &Paths) -> Result<Vec<Entry>> {
         return Ok(out);
     };
     for id in ids.flatten() {
+        // `.staging` and the mark of an unfinished move are no mods.
+        if id.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
         let Ok(versions) = fs::read_dir(id.path()) else {
             continue;
         };

@@ -18,8 +18,8 @@ use mod_manager::scan::Checks;
 use mod_manager::serve::{self, Out};
 use mod_manager::store::{self, Revision, State};
 use mod_manager::{
-    ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, explain, mcp, query,
-    readme, text, untrusted,
+    ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, explain, folders, mcp,
+    query, readme, text, untrusted,
 };
 use serde_json::{Value, json};
 
@@ -2238,4 +2238,341 @@ fn serve_sends_a_state_message_when_kjk_or_the_access_changes() {
     let sent = served.messages("state").len();
     std::thread::sleep(serve::POLL * 4);
     assert_eq!(served.messages("state").len(), sent);
+}
+
+/// Changes the mods folders for `caller`, and answers the change with the
+/// stages of its progress, each stage once.
+fn change_folders(
+    kjk: &Kjk,
+    caller: Caller,
+    change: folders::Change,
+) -> (mod_manager::Result<folders::Changed>, Vec<&'static str>) {
+    let mut stages = Vec::new();
+    let changed = folders::change(kjk.paths(), &change, caller, &mut |step| {
+        stages.push(step.stage)
+    });
+    stages.dedup();
+    (changed, stages)
+}
+
+/// The change that moves the library to `to`.
+fn move_to(to: impl Into<PathBuf>) -> folders::Change {
+    folders::Change {
+        library: Some(to.into()),
+        keep_downloads: None,
+    }
+}
+
+/// The change that turns the kept archives on or off.
+fn keep_archives(on: bool) -> folders::Change {
+    folders::Change {
+        keep_downloads: Some(on),
+        ..folders::Change::default()
+    }
+}
+
+/// The files under `dir`, without the folders and files at its top whose
+/// names start with a dot, such as `.staging`.
+fn library_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if folder == dir && entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// Asserts that each mod of each profile names a folder that exists in the
+/// library folder `library`.
+fn assert_mods_in(kjk: &Kjk, library: &Path) {
+    let paths = kjk.paths();
+    let folders: Vec<PathBuf> = (store::profile_slugs(paths).iter())
+        .flat_map(|slug| {
+            store::read_profile(paths, slug)
+                .expect("reads the profile")
+                .layers
+        })
+        .filter(|layer| !layer.kind.is_foundation())
+        .filter_map(|layer| layer.path)
+        .map(|path| mod_manager::paths::clean(&paths.profiles().join(path)))
+        .collect();
+    assert!(!folders.is_empty());
+    for folder in folders {
+        assert!(
+            folder.starts_with(library) && folder.is_dir(),
+            "{} is not a folder in {}",
+            folder.display(),
+            library.display()
+        );
+    }
+}
+
+#[test]
+fn kjk_keeps_the_added_archives_when_the_player_turns_that_on() {
+    let kjk = kjk("m2-keep-archives");
+    let paths = kjk.paths();
+    let downloads = kjk.temp.0.join("downloads");
+    zip_of(
+        &downloads.join("delta.zip"),
+        &[("Delta/override/d.2da", b"d")],
+    );
+    zip_of(
+        &downloads.join("gamma.zip"),
+        &[("Gamma/override/g.2da", b"g")],
+    );
+    let kept = |reply: &Reply| serde_json::to_value(reply).expect("JSON")["downloads"].clone();
+    // The switch starts off, and kjk keeps no copy.
+    assert!(!folders::Folders::read(paths).keep_downloads);
+    assert_eq!(kept(&kjk.add("delta.zip")), Value::Null);
+    assert!(!paths.downloads().exists());
+    let on = change_folders(&kjk, Caller::Person, keep_archives(true)).0;
+    assert!(on.expect("turns it on").folders.keep_downloads);
+    assert_eq!(live_json(&kjk)["folders"]["keep_downloads"], true);
+    assert_eq!(
+        kept(&kjk.add("gamma.zip")),
+        json!({ "kept": 1, "failed": 0 })
+    );
+    let copy = paths.downloads().join("gamma.zip");
+    assert_eq!(
+        fs::read(&copy).ok(),
+        fs::read(downloads.join("gamma.zip")).ok()
+    );
+    // A folder is no archive, so kjk keeps no copy of it.
+    assert_eq!(kept(&kjk.add("beta")), Value::Null);
+    // Another archive with the same name leaves the first copy alone. Its own
+    // copy's name ends in the first 8 characters of its digest.
+    let other = kjk.temp.0.join("other").join("gamma.zip");
+    fs::create_dir_all(kjk.temp.0.join("other")).expect("makes a folder");
+    zip_of(&other, &[("Gamma/override/g.2da", b"h")]);
+    let second = folders::keep_download(paths, &other).expect("keeps a copy");
+    let name = second.as_ref().and_then(|file| file.file_name());
+    let name = name.map(|name| name.to_string_lossy().into_owned());
+    let name = name.unwrap_or_else(String::new);
+    assert!(
+        name.starts_with("gamma-") && name.ends_with(".zip") && name.len() == 18,
+        "{name}"
+    );
+    // A copy with the same content counts as the copy.
+    assert_eq!(folders::keep_download(paths, &other).ok(), Some(second));
+    let first = folders::keep_download(paths, &downloads.join("gamma.zip"));
+    assert_eq!(first.ok(), Some(Some(copy)));
+    assert_eq!(fs::read_dir(paths.downloads()).expect("lists").count(), 2);
+    change_folders(&kjk, Caller::Person, keep_archives(false))
+        .0
+        .expect("turns it off");
+    assert_eq!(folders::keep_download(paths, &other).ok(), Some(None));
+}
+
+#[test]
+fn the_player_moves_the_library_and_every_profile_follows() {
+    let kjk = with_alpha("m2-move-library");
+    let paths = kjk.paths();
+    let old = paths.library();
+    kjk.run(vec![ModCommand::ProfileCopy {
+        from: "default-tsl".into(),
+        name: "Second".into(),
+    }]);
+    // This revision names the old folder.
+    kjk.run(vec![disable("alpha")]);
+    let count = library_files(&old).len();
+    assert!(count > 0);
+    // A move that stopped half way left its mark and a file in the folder.
+    let to = kjk.temp.0.join("big disk").join("library");
+    write_files(&to, &[(".kjk-move", b"{}"), ("half.2da", b"h")]);
+    let (changed, stages) = change_folders(&kjk, Caller::Person, move_to(&to));
+    let changed = changed.expect("moves the library");
+    let moved = changed.moved.clone().expect("the library moved");
+    assert_eq!(
+        (moved.files, moved.profiles, moved.left_behind),
+        (count as u64, strings(&["default-tsl", "second"]), 0)
+    );
+    assert_eq!(stages, ["copy", "check"]);
+    assert_eq!(
+        (changed.folders.library, paths.library()),
+        (to.clone(), to.clone())
+    );
+    assert_eq!(
+        store::read_settings(paths).expect("reads the settings")[folders::LIBRARY_KEY],
+        json!(to)
+    );
+    assert_eq!(live_json(&kjk)["folders"]["library"], json!(to));
+    assert!(library_files(&old).is_empty());
+    assert_eq!(library_files(&to).len(), count);
+    assert!(!to.join(".kjk-move").exists());
+    assert_mods_in(&kjk, &to);
+    // Undo puts back the profile from before the move, and kjk points it at
+    // the new folder.
+    kjk.run(vec![ModCommand::Undo]);
+    assert_eq!(kjk.mods(), mods(&[("alpha", true)]));
+    assert_mods_in(&kjk, &to);
+    // This revision names the new folder.
+    kjk.run(vec![disable("alpha")]);
+    // The player moves the library back into the kjk folder.
+    let back = paths.default_library();
+    let (changed, _) = change_folders(&kjk, Caller::Person, move_to(&back));
+    changed.expect("moves the library back");
+    assert_eq!(paths.library(), back);
+    let settings = store::read_settings(paths).expect("reads the settings");
+    assert!(!settings.contains_key(folders::LIBRARY_KEY));
+    assert!(library_files(&to).is_empty());
+    assert_eq!(library_files(&back).len(), count);
+    kjk.run(vec![ModCommand::Undo]);
+    assert_eq!(kjk.mods(), mods(&[("alpha", true)]));
+    assert_mods_in(&kjk, &back);
+}
+
+#[test]
+fn the_library_moves_only_to_an_empty_folder_outside_the_kjk_folder() {
+    let kjk = with_alpha("m2-move-refused");
+    let paths = kjk.paths();
+    let old = paths.library();
+    let count = library_files(&old).len();
+    let temp = &kjk.temp.0;
+    write_files(temp, &[("full/readme.txt", b"mine"), ("file.txt", b"mine")]);
+    let new = temp.join("new");
+    // Each case: why kjk refuses, the change, who asks, whether kjk runs,
+    // and the refusal's code.
+    let cases = [
+        (
+            "a relative path",
+            move_to("library"),
+            Caller::Person,
+            false,
+            ErrorCode::BadRequest,
+        ),
+        (
+            "a path with ..",
+            move_to(temp.join("full/../new")),
+            Caller::Person,
+            false,
+            ErrorCode::BadRequest,
+        ),
+        (
+            "inside the old library",
+            move_to(old.join("inner")),
+            Caller::Person,
+            false,
+            ErrorCode::BadRequest,
+        ),
+        (
+            "around the old library",
+            move_to(paths.mods()),
+            Caller::Person,
+            false,
+            ErrorCode::BadRequest,
+        ),
+        (
+            "inside the kjk folder",
+            move_to(paths.root.join("library")),
+            Caller::Person,
+            false,
+            ErrorCode::BadRequest,
+        ),
+        (
+            "a folder with files",
+            move_to(temp.join("full")),
+            Caller::Person,
+            false,
+            ErrorCode::BadRequest,
+        ),
+        (
+            "a file",
+            move_to(temp.join("file.txt")),
+            Caller::Person,
+            false,
+            ErrorCode::BadRequest,
+        ),
+        (
+            "while kjk runs",
+            move_to(&new),
+            Caller::Person,
+            true,
+            ErrorCode::BadRequest,
+        ),
+        (
+            "an AI",
+            move_to(&new),
+            Caller::Ai,
+            false,
+            ErrorCode::PersonOnly,
+        ),
+        (
+            "an AI coding tool",
+            move_to(&new),
+            Caller::PersonInAiTool,
+            false,
+            ErrorCode::PersonOnly,
+        ),
+        (
+            "an AI that keeps archives",
+            keep_archives(true),
+            Caller::Ai,
+            false,
+            ErrorCode::PersonOnly,
+        ),
+    ];
+    for (why, change, caller, running, code) in cases {
+        let held = running.then(|| live::Running::hold(paths).expect("takes the running lock"));
+        let error = change_folders(&kjk, caller, change).0.expect_err(why);
+        drop(held);
+        assert_eq!(error.code, code, "{why}: {error:?}");
+        assert_eq!(paths.library(), old, "{why}");
+        assert_eq!(library_files(&old).len(), count, "{why}");
+        assert!(!new.exists(), "{why}");
+    }
+    assert_eq!(
+        fs::read(temp.join("full/readme.txt")).ok(),
+        Some(b"mine".to_vec())
+    );
+    assert_mods_in(&kjk, &old);
+    // Anyone may read the folders.
+    let read = change_folders(&kjk, Caller::Ai, folders::Change::default()).0;
+    let read = read.expect("reads the folders");
+    assert_eq!(
+        (
+            read.folders.library,
+            read.folders.keep_downloads,
+            read.moved
+        ),
+        (old, false, None)
+    );
+}
+
+#[test]
+fn serve_reads_and_changes_the_mods_folders() {
+    let kjk = with_alpha("m2-serve-folders");
+    let mut served = Served::start(&kjk);
+    served.wait_for("hello", "the start", |_| true);
+    served.send(&json!({ "op": "hello", "id": 1, "client": "launcher", "actor": "You" }));
+    served.send(&json!({ "op": "folders", "id": 2 }));
+    let read = served.wait_for("reply", "the read", |reply| reply["id"] == 2);
+    assert_eq!(read["result"]["library"], json!(kjk.paths().library()));
+    assert_eq!(read["result"]["keep_downloads"], false);
+    let to = kjk.temp.0.join("big disk");
+    served.send(&json!({ "op": "folders", "id": 3, "library": to, "keep_downloads": true }));
+    let changed = served.wait_for("reply", "the move", |reply| reply["id"] == 3);
+    assert_eq!(changed["ok"], true, "{changed}");
+    assert_eq!(changed["result"]["moved"]["to"], json!(to));
+    assert_eq!(changed["result"]["keep_downloads"], true);
+    let stages: Vec<Value> = (served.messages("progress").into_iter())
+        .filter(|progress| progress["id"] == 3)
+        .map(|progress| progress["stage"].clone())
+        .collect();
+    assert!(
+        stages.contains(&json!("copy")) && stages.contains(&json!("check")),
+        "{stages:?}"
+    );
+    served.wait_for("state", "the new folders", |state| {
+        state["folders"]["library"] == json!(to) && state["folders"]["keep_downloads"] == true
+    });
 }

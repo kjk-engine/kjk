@@ -91,9 +91,35 @@ impl Paths {
         self.root.join("mods")
     }
 
-    /// `<kjk>/mods/library`, one folder per mod and version.
+    /// The library, one folder per mod and version. It is the folder that
+    /// `mods.library` in `settings.json` names, when the player moved the
+    /// library ([`crate::folders`]), or else `<kjk>/mods/library`. kjk reads
+    /// the setting each time, because another program can move the library
+    /// while this one runs.
     pub fn library(&self) -> PathBuf {
+        self.moved_library()
+            .unwrap_or_else(|| self.default_library())
+    }
+
+    /// `<kjk>/mods/library`, the library of a player who never moved it.
+    pub fn default_library(&self) -> PathBuf {
         self.mods().join("library")
+    }
+
+    /// The library folder that the player chose, when it is not
+    /// `<kjk>/mods/library`.
+    pub fn moved_library(&self) -> Option<PathBuf> {
+        let settings = crate::store::read_settings(self).ok()?;
+        let folder = settings.get(crate::folders::LIBRARY_KEY)?.as_str()?;
+        let folder = PathBuf::from(folder);
+        (folder.is_absolute() && clean(&folder) != clean(&self.default_library())).then_some(folder)
+    }
+
+    /// `<kjk>/mods/old-libraries.json`, the folders that the library used
+    /// before the player moved it. kjk points the profiles of the history at
+    /// the library's current folder when it puts them back.
+    pub fn old_libraries(&self) -> PathBuf {
+        self.mods().join("old-libraries.json")
     }
 
     /// `<kjk>/mods/downloads`, where original archives are kept.
@@ -167,9 +193,14 @@ impl Paths {
     }
 
     /// `<kjk>/mods/.staging`, where archives are unpacked before they are
-    /// checked.
+    /// checked. A library that the player moved has its own `.staging`
+    /// folder, so that a new mod's files move into the library on the same
+    /// disk.
     pub fn staging(&self) -> PathBuf {
-        self.mods().join(".staging")
+        match self.moved_library() {
+            Some(library) => library.join(".staging"),
+            None => self.mods().join(".staging"),
+        }
     }
 
     /// `<kjk>/mods/cache`, where file digests are kept between runs.
@@ -192,6 +223,22 @@ impl Paths {
             Err(_) => path.to_path_buf(),
         }
     }
+}
+
+/// `path` with each `.` left out and each `..` taking away the folder before
+/// it, without asking the disk.
+pub fn clean(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The home folder: `HOME`, or `USERPROFILE` on Windows.
