@@ -76,6 +76,20 @@ pub struct Trunk {
     /// generator gave them (`root_tips`), in the mesh's own space. The floor
     /// bake starts a painted root at each (`floor_pieces`).
     pub root_tips: Vec<RootTip>,
+    /// Where the trunk stands, as the generator gave it, or none when the
+    /// file gave no foot. The rock shaping keeps KOTOR's rock around it
+    /// (`wall_shape::Hold`).
+    pub foot: Option<TrunkFoot>,
+}
+
+/// The foot of a generated trunk, in the mesh's own space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrunkFoot {
+    pub at: [f32; 3],
+    /// The trunk's axis, of length 1.
+    pub axis: [f32; 3],
+    /// How high the fork is over the foot along the axis, in metres.
+    pub fork_m: f32,
 }
 
 /// The tip of one of a generated trunk's roots or buttresses: where it
@@ -89,8 +103,14 @@ pub struct RootTip {
 }
 
 impl Trunk {
-    /// The trunk that the mesh `g` of a file describes, if any.
-    fn of(g: &crate::model_glb::GlbMesh) -> Result<Option<Trunk>, String> {
+    /// The trunk that the mesh `g` of a file describes, if any. The file
+    /// gives its foot and root tips in the room's space, as its corners;
+    /// `to_mesh` takes them into the mesh's own space, as the corners are.
+    fn of(
+        g: &crate::model_glb::GlbMesh,
+        to_mesh: &asset_odyssey::model::Matrix,
+    ) -> Result<Option<Trunk>, String> {
+        use crate::model_glb::{transform_dir, transform_point};
         let facts = &g.extras["kjk_trunk"];
         if facts.is_null() {
             return Ok(None);
@@ -125,9 +145,39 @@ impl Trunk {
             if pos.iter().chain(&dir).any(|v| !v.is_finite()) || !(0.005..=5.0).contains(&width_m) {
                 return Err(format!("{}: a root tip's numbers are out of range (width_m from 0.005 to 5)", g.name));
             }
-            root_tips.push(RootTip { pos, dir, width_m });
+            root_tips.push(RootTip {
+                pos: transform_point(to_mesh, pos),
+                dir: transform_dir(to_mesh, dir),
+                width_m,
+            });
         }
-        Ok(Some(Trunk { girth_m, v_per_m, rise_m, root_tips }))
+        let three = |key: &str| -> Option<[f32; 3]> {
+            let list = facts[key].as_array()?;
+            let n = |i: usize| list.get(i).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+            Some([n(0)?, n(1)?, n(2)?])
+        };
+        let foot = match (three("foot"), three("axis")) {
+            (Some(at), Some(axis)) => {
+                let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let fork_m = facts["fork_m"].as_f64().unwrap_or(0.0) as f32;
+                if at.iter().chain(&axis).chain([&fork_m]).any(|v| !v.is_finite())
+                    || !(0.5..=2.0).contains(&length)
+                    || !(0.0..=100.0).contains(&fork_m)
+                {
+                    return Err(format!(
+                        "{}: kjk_trunk's foot, axis or fork_m is out of range (an axis about 1 long, fork_m from 0 to 100 metres)",
+                        g.name
+                    ));
+                }
+                Some(TrunkFoot {
+                    at: transform_point(to_mesh, at),
+                    axis: transform_dir(to_mesh, axis.map(|v| v / length)),
+                    fork_m,
+                })
+            }
+            _ => None,
+        };
+        Ok(Some(Trunk { girth_m, v_per_m, rise_m, root_tips, foot }))
     }
 }
 
@@ -494,10 +544,10 @@ fn fit_file(
             mesh.self_illum = [0.0; 3];
             mesh.uv_scroll = None;
             added.push(mesh);
-            trunks.1.push(Trunk::of(g)?);
+            trunks.1.push(Trunk::of(g, &inv)?);
         } else {
             own[slot] = mesh;
-            trunks.0[slot] = Trunk::of(g)?;
+            trunks.0[slot] = Trunk::of(g, &inv)?;
             slots.push(slot);
         }
     }

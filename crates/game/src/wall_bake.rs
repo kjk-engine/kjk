@@ -26,7 +26,7 @@ use bevy::math::{Mat4, Vec3};
 
 use crate::surface_walls::Rock;
 use crate::viewer::{AreaRooms, Placed, RoomView};
-use crate::wall_shape::{AreaShape, RoomMesh, Shape};
+use crate::wall_shape::{AreaShape, Hold, RoomMesh, Shape};
 
 /// The version of the shaping's output. Raise it with any change to
 /// `wall_shape` that moves a corner, so every older bake turns stale.
@@ -130,7 +130,7 @@ impl AreaKey {
     fn changes(&self, other: &AreaKey) -> Vec<&'static str> {
         let mut changed = Vec::new();
         if self.numbers != other.numbers {
-            changed.push("the rock's shape numbers or the shaping's version");
+            changed.push("the rock's shape numbers, the shaping's version or the feet of the generated trunks");
         }
         if self.textures != other.textures {
             changed.push("the rock's or the floor's textures");
@@ -139,6 +139,27 @@ impl AreaKey {
             changed.push("the area's room meshes");
         }
         changed
+    }
+
+    /// The key of the same shaping with the rock held around the trunks of
+    /// `holds` (`wall_shape::Hold`). A bake of an area with no generated
+    /// trunk keeps its old key.
+    pub fn holding(mut self, holds: &[Hold]) -> AreaKey {
+        if holds.is_empty() {
+            return self;
+        }
+        let mut h = blake3::Hasher::new();
+        h.update(&self.numbers);
+        h.update(b"trunk holds");
+        for hold in holds {
+            for n in hold.foot.to_array().into_iter().chain(hold.axis.to_array()) {
+                h.update(&n.to_bits().to_le_bytes());
+            }
+            h.update(&hold.radius.to_bits().to_le_bytes());
+            h.update(&hold.fork.to_bits().to_le_bytes());
+        }
+        self.numbers = *h.finalize().as_bytes();
+        self
     }
 
     pub fn all(&self) -> Key {
@@ -209,6 +230,39 @@ pub fn room_meshes<'a>(rooms: &[RoomView], models: &'a [Placed]) -> Vec<RoomMesh
             out.push(RoomMesh {
                 part,
                 to_game: frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY),
+            });
+        }
+    }
+    out
+}
+
+/// The feet of the trunks a generator made among `rooms`' meshes, in the
+/// game's space, where the rock keeps KOTOR's place (`wall_shape::Hold`).
+pub fn trunk_holds(
+    rooms: &[RoomView],
+    models: &[Placed],
+    area_data: &crate::area_data::AreaData,
+) -> Vec<Hold> {
+    let mut out = Vec::new();
+    for placed in rooms.iter().filter_map(|room| room.model).map(|index| &models[index]) {
+        let Some(trunks) = crate::replacement::generated_trunks(area_data, &placed.ir) else {
+            continue;
+        };
+        let Some(drawn) = crate::replacement::draw_meshes(area_data, &placed.ir, true) else {
+            continue;
+        };
+        let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
+        let frame = crate::scene::placement(placed);
+        for (mesh, trunk) in drawn.iter().zip(trunks.iter()) {
+            let Some((trunk, foot)) = trunk.as_ref().and_then(|t| t.foot.map(|f| (t, f))) else {
+                continue;
+            };
+            let to_game = frame * rest.get(mesh.node).copied().unwrap_or(Mat4::IDENTITY);
+            out.push(Hold {
+                foot: to_game.transform_point3(Vec3::from_array(foot.at)),
+                axis: to_game.transform_vector3(Vec3::from_array(foot.axis)).normalize_or(Vec3::Z),
+                radius: trunk.girth_m / std::f32::consts::TAU,
+                fork: foot.fork_m,
             });
         }
     }
@@ -319,6 +373,7 @@ struct Inputs<'a> {
     floor: Vec<String>,
     rooms: Vec<RoomMesh<'a>>,
     candidates: Vec<Candidate>,
+    holds: Vec<Hold>,
 }
 
 impl<'a> Inputs<'a> {
@@ -342,6 +397,7 @@ impl<'a> Inputs<'a> {
             floor: area_data.ground().map_or_else(Vec::new, |g| g.textures),
             rooms: room_meshes(rooms, models),
             candidates: candidates(rooms, models, area_data, &textures, &rock.except),
+            holds: trunk_holds(rooms, models, area_data),
             textures: rock.textures,
             except: rock.except,
         })
@@ -358,6 +414,7 @@ impl<'a> Inputs<'a> {
             &self.floor,
             rooms,
         )
+        .holding(&self.holds)
     }
 
     /// The candidates by their key, each key once, in order.
@@ -473,7 +530,7 @@ pub fn bake_rooms(
         rooms,
         &targets,
     );
-    let area = area.walkable(&walk);
+    let area = area.walkable(&walk).holding(inputs.holds.clone());
     let build_ms = started.elapsed().as_secs_f64() * 1000.0;
     let shaping = Instant::now();
     let shaped = area.shape_all(&targets);
@@ -1056,7 +1113,8 @@ impl WallShapes {
             &keyed(&rock.textures, &rock.except),
             floor,
             room_meshes(rooms, models).into_iter(),
-        );
+        )
+        .holding(&trunk_holds(rooms, models, area_data));
         let again = format!("Bake them with `kjk bake-walls {area} --profile PROFILE.toml`.");
         let (bake, note) = match file {
             None => (

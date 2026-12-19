@@ -389,7 +389,7 @@ fn the_bark_reads_a_generated_trunk_by_its_own_coordinates() {
     let mut part = mesh(1, "dxn_clif3", Some("room_tr"));
     part.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 4.0]];
     part.uv1 = vec![[0.0, 18.0], [0.5, 18.0], [0.0, 14.0]];
-    let trunk = kjk_game::replacement::Trunk { girth_m: 4.4, v_per_m: 1.0, rise_m: vec![0.2, 0.0, 4.0], root_tips: Vec::new() };
+    let trunk = kjk_game::replacement::Trunk { girth_m: 4.4, v_per_m: 1.0, rise_m: vec![0.2, 0.0, 4.0], root_tips: Vec::new(), foot: None };
     let (drawn, tangents) =
         kjk_game::surface_bark::shaped_trunk(bark, &part, glam::Mat4::IDENTITY, &trunk).expect("it has coordinates");
     let repeat = kjk_game::surface_bark::BARK_REPEAT_SCALE;
