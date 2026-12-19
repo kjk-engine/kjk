@@ -1586,25 +1586,30 @@ fn grow_strands(
             } else {
                 0.42
             };
+        let in_corridor = h.sky < 0.08;
         let meander_amp = if is_root {
-            0.24
+            0.26
         } else if is_lip_mat {
-            0.145
+            0.16
         } else if pure_creeper {
-            0.125
+            0.14
         } else if wall_hugger {
-            0.125
+            if in_corridor { 0.14 } else { 0.20 }
+        } else if in_corridor {
+            0.16
         } else {
-            0.22
+            0.30
         };
         let out_wave_amp = if is_root {
-            0.095
+            if in_corridor { 0.032 } else { 0.095 }
         } else if is_lip_mat {
-            0.038
+            0.028
         } else if wall_hugger {
-            0.030
+            if in_corridor { 0.014 } else { 0.032 }
+        } else if in_corridor {
+            0.020
         } else {
-            0.105
+            0.095
         };
         let curl_freq = if is_root {
             0.34
@@ -1665,12 +1670,12 @@ fn grow_strands(
             // along the shelf before spilling over its front lip so curtains visibly
             // rest and step across strata instead of falling like plumb lines.
             let ledge_sign = if (seed & 4) == 0 { 1.0 } else { -1.0 };
-            let ledge_slide = if !is_root && (ledge_steps > 0 || prev_n.z > 0.28) {
-                ledge_sign * 0.165
+            let ledge_slide = if !is_root && (ledge_steps > 0 || prev_n.z > 0.18) {
+                ledge_sign * 0.21
             } else {
                 0.0
             };
-            let ledge_boost = if hugging && prev_n.z > 0.20 { 1.95 } else { 1.0 };
+            let ledge_boost = if hugging && prev_n.z > 0.16 { 2.10 } else { 1.0 };
 
             let tangent_wave = if hugging {
                 ((s * curl_freq + phase_x).sin() * 0.65
@@ -1708,15 +1713,15 @@ fn grow_strands(
             };
             let dz = if lip_roll {
                 -STEP * 0.34
-            } else if ledge_steps > 0 && prev_n.z > 0.30 {
-                -STEP * 0.28
+            } else if ledge_steps > 0 && prev_n.z > 0.20 {
+                -STEP * 0.34
             } else {
                 -STEP
             };
             let roll_out = if lip_roll {
                 out_xy * (STEP * 0.85)
-            } else if ledge_steps > 0 && prev_n.z > 0.38 {
-                wall_out * (STEP * 0.78)
+            } else if ledge_steps > 0 && prev_n.z > 0.22 {
+                wall_out * (STEP * 0.88)
             } else {
                 Vec2::ZERO
             };
@@ -1753,23 +1758,23 @@ fn grow_strands(
                         if !hugging {
                             vel_xy += hn * 0.014;
                         }
-                        if tri_n.z > 0.38 {
+                        if tri_n.z > 0.18 {
                             on_ledge = true;
                             ledge_steps += 1;
                             // Rest on the protruding shelf and slide gently toward its front edge.
-                            vel_xy += wall_out * 0.055;
+                            vel_xy += wall_out * 0.068;
                         } else {
                             ledge_steps = 0;
                         }
                         free_steps = 0;
                         (1.0, tri_n, true)
-                    } else if (hugging || step_i <= 3) && tri_n.z > -0.28 {
+                    } else if (hugging || step_i <= 3) && tri_n.z > if in_corridor { -0.52 } else { -0.28 } {
                         // Actively hug rock contours, rest on strata ledges, and drape
                         // smoothly over lips before detaching into free air at undercuts.
                         let pull = if is_lip_mat {
                             if frac > 0.72 { 0.35 } else { 0.88 }
                         } else if hugging {
-                            0.84
+                            if in_corridor { 0.92 } else { 0.84 }
                         } else {
                             0.58
                         };
@@ -1779,7 +1784,7 @@ fn grow_strands(
                         if seg_len > STEP * 1.45 {
                             next = cur + seg * (STEP * 1.45 / seg_len);
                         }
-                        if tri_n.z > 0.38 {
+                        if tri_n.z > 0.18 {
                             on_ledge = true;
                             ledge_steps += 1;
                         } else {
@@ -1789,7 +1794,7 @@ fn grow_strands(
                         free_steps = 0;
                         (smooth(0.28, clearance + 0.025, post_dist), tri_n, true)
                     } else {
-                        if hugging && tri_n.z <= -0.28 {
+                        if hugging && tri_n.z <= if in_corridor { -0.52 } else { -0.28 } {
                             hugging = false;
                         }
                         ledge_steps = 0;
@@ -1811,19 +1816,19 @@ fn grow_strands(
                 break;
             }
 
-            let step_prog = if on_ledge || is_lip_mat {
+            let step_prog = if on_ledge || hugging || is_lip_mat {
                 cur.distance(next)
             } else {
                 cur.z - next.z
             };
-            if step_prog < 0.024 {
+            if step_prog < 0.022 {
                 stall += 1;
-                let most = if on_ledge || is_lip_mat {
-                    10
+                let most = if on_ledge || hugging || is_lip_mat {
+                    12
                 } else if pure_creeper {
-                    5
+                    6
                 } else {
-                    3
+                    4
                 };
                 if stall >= most {
                     break;
@@ -1832,14 +1837,14 @@ fn grow_strands(
                 stall = 0;
             }
 
-            // Stop 15 cm above the ground. A rock ledge is not ground: the strand
-            // slides over it and hangs on.
+            // Stop 15 cm above the ground. A rock ledge/stratum shelf is not ground:
+            // the strand rests on it, slides over its lip and drapes down the next tier.
             if let Some(fz) = floor_grid2d.ray_down(next.x, next.y, next.z + 0.25, 2.0)
                 && next.z <= fz + 0.15
                 && !on_ledge
                 && !rock_grid
-                    .nearest(Vec3::new(next.x, next.y, fz), 0.12)
-                    .is_some_and(|(_, n, _)| n.z > 0.45)
+                    .nearest(Vec3::new(next.x, next.y, fz), 0.18)
+                    .is_some_and(|(_, n, _)| n.z > 0.22)
             {
                 break;
             }
@@ -1942,7 +1947,13 @@ fn grow_strands(
             0.0
         };
         let phase = rand01(seed ^ 0x13a9_c7e5) * std::f32::consts::TAU;
-        let climb_pull = 0.02 + rand01(seed ^ 0x4d2b_6f17) * 0.10;
+        // Horizontal strata seam runners (seek >= 0.94) keep zero upward pull so thick
+        // woody stems snake cleanly across horizontal rock grooves instead of turning upward.
+        let climb_pull = if !on_trunk && seek >= 0.94 {
+            0.0
+        } else {
+            0.02 + rand01(seed ^ 0x4d2b_6f17) * 0.10
+        };
 
         let mut joints = Vec::with_capacity(max_steps + 1);
         joints.push(StrandJoint {
@@ -2163,13 +2174,14 @@ fn grow_strands(
                 let p0 = start + n0 * if trunk { radius + 0.006 } else { main_radius * 0.78 + 0.004 };
                 let up_t = (Vec3::Z - n0 * n0.z).try_normalize().unwrap_or(Vec3::X);
                 let side_t = n0.cross(up_t).normalize();
-                // On rock walls, thick seam creepers strongly favor running horizontally
-                // along strata grooves (~65%), while ~35% climb diagonally from roots.
+                // On rock walls, seam creepers (crack_seek >= 0.94) run ~90% horizontally
+                // along strata grooves, while general wall creepers climb diagonally/horizontally.
+                let horiz_prob = if seek >= 0.94 { 0.90 } else { 0.62 };
                 let a0 = if trunk {
                     (rand01(h.seed ^ 0x5bd1_e995) - 0.5) * 1.1
-                } else if rand01(h.seed ^ 0x71a2_9c31) < 0.62 {
+                } else if rand01(h.seed ^ 0x71a2_9c31) < horiz_prob {
                     let sign = if (h.seed & 2) == 0 { 1.0 } else { -1.0 };
-                    sign * (1.26 + rand01(h.seed ^ 0x5bd1_e995) * 0.48)
+                    sign * (1.38 + (rand01(h.seed ^ 0x5bd1_e995) - 0.5) * 0.36)
                 } else {
                     (rand01(h.seed ^ 0x5bd1_e995) - 0.5) * 2.0
                 };
@@ -2241,8 +2253,10 @@ fn grow_strands(
             let is_root = kind.name.to_ascii_lowercase().contains("root");
             let is_lip_mat = !is_root && (kind.name.to_ascii_lowercase().contains("lip") || (kind.lean > -0.65 && kind.lean < -0.05));
             let pure_creeper = !is_root && !is_lip_mat && kind.lean.abs() < 0.5;
+            let in_corridor = h.sky < 0.08;
+            let hug_prob = if in_corridor { 0.96 } else { 0.84 };
             let wall_hugger =
-                !is_root && (is_lip_mat || pure_creeper || rand01(h.seed ^ 0x517c_c1b7) < 0.84);
+                !is_root && (is_lip_mat || pure_creeper || rand01(h.seed ^ 0x517c_c1b7) < hug_prob);
             let n0 = Vec3::from_array(h.normal).try_normalize().unwrap_or(Vec3::Z);
             let p0 = Vec3::from_array(h.position) + n0 * clearance;
             let horiz_n = Vec2::new(n0.x, n0.y).try_normalize().unwrap_or(Vec2::ZERO);
@@ -2275,9 +2289,11 @@ fn grow_strands(
             };
 
             // 1. Secondary forked offshoot or graceful catenary swag loop off longer curtains.
+            // Keep catenary swag loops strictly on open-sky cliffs (h.sky > 0.08) so dark
+            // corridors never get air-bridging loops cutting across the camera.
             if !is_root && !is_lip_mat && primary.1.len() >= 8 {
                 let fork_roll = rand01(h.seed ^ 0x61c8_8647);
-                if fork_roll < 0.38 && primary.1.len() >= 9 {
+                if h.sky > 0.08 && fork_roll < 0.34 && primary.1.len() >= 9 {
                     // Catenary swag loop: branches off mid-strand, arcs sideways across
                     // 0.65-1.45 m with natural parabolic sag, and catches near the rock.
                     let loop_seed = h.seed.wrapping_mul(2654435761) ^ 0x7f4a_7c15;
@@ -2365,7 +2381,7 @@ fn grow_strands(
                     let side_3d = fn_v.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
                     let sign = if (fork_seed & 1) == 0 { 1.0 } else { -1.0 };
                     let f_kick = Vec2::new(side_3d.x, side_3d.y) * (sign * (0.075 + rand01(fork_seed ^ 0x2222) * 0.065))
-                        + Vec2::new(fn_v.x, fn_v.y) * 0.020;
+                        + Vec2::new(fn_v.x, fn_v.y) * if in_corridor { 0.008 } else { 0.020 };
                     let f_rad = (radius * (0.55 + rand01(fork_seed ^ 0x3333) * 0.22)).clamp(0.0032, 0.06);
                     let f_len = (h.length_m * (0.28 + rand01(fork_seed ^ 0x4444) * 0.36)).clamp(0.45, 2.4);
                     if let Some(fork_strand) = trace_one(
@@ -2378,7 +2394,7 @@ fn grow_strands(
                         false,
                         false,
                         pure_creeper,
-                        wall_hugger && rand01(fork_seed ^ 0x5555) < 0.70,
+                        wall_hugger && rand01(fork_seed ^ 0x5555) < if in_corridor { 0.96 } else { 0.70 },
                         fork_seed,
                         f_kick,
                     ) {
@@ -2425,7 +2441,7 @@ fn grow_strands(
                     } else {
                         (cand + n0 * (b_rad + 0.010), n0)
                     };
-                    let b_hug = is_lip_mat || pure_creeper || rand01(b_seed ^ 0x579b) < 0.82;
+                    let b_hug = is_lip_mat || pure_creeper || rand01(b_seed ^ 0x579b) < hug_prob;
                     let b_kick = Vec2::new(bn.x, bn.y).try_normalize().unwrap_or(Vec2::ZERO)
                         * if is_lip_mat {
                             0.045
