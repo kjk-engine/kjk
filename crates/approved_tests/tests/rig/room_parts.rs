@@ -391,12 +391,18 @@ fn the_bark_reads_a_generated_trunk_by_its_own_coordinates() {
         [0.5 * 4.0 * repeat, 18.0],
         "4.4 m around makes 4 whole repeats of a 1 m bark, which the shader draws 1.25 m wide"
     );
-    assert_eq!(drawn.uv1[2], [0.0, 14.0], "V counts metres, one repeat to a metre");
+    assert_eq!(drawn.uv1[2], [0.0, 14.0], "V counts metres, one unit of the bark's tile to a metre");
     assert_eq!(drawn.positions, part.positions, "its outline is its own");
     let w = tangents.iter().map(|t| t[3]).collect::<Vec<_>>();
     let steps = kjk_game::surface_bark::SCALE_STEPS;
     assert!(w.iter().all(|w| w.floor() == steps), "one repeat to a unit: {w:?}");
     assert!(w[0] > w[1], "the corner 0.2 m over the ground stands higher than the one on it");
+    let coarse = "[[bark]]\nname = \"bark\"\ntextures = [\"dxn_clif3\"]\nmeshes = [\"*tree*\"]\npicture = \"bark.png\"\npbr = \"bark_pbr.png\"\ntile_m = 2.0\n";
+    let coarse = kjk_game::surface_walls::Materials::parse(coarse, file).expect("the bark reads");
+    let halves = kjk_game::replacement::Trunk { v_per_m: 0.5, ..trunk.clone() };
+    let (wide, _) =
+        kjk_game::surface_bark::shaped_trunk(&coarse.barks[0], &part, glam::Mat4::IDENTITY, &halves).unwrap();
+    assert_eq!(wide.uv1[1], [0.5 * 2.0 * repeat, 18.0 * 2.0 / 2.0], "4.4 m around makes 2 repeats of a 2 m bark; 18 units at 0.5 a metre are 36 m, 18 tiles of 2 m");
     let lowest = kjk_game::replacement::Trunk { rise_m: Vec::new(), ..trunk };
     let (_, from_low) = kjk_game::surface_bark::shaped_trunk(bark, &part, glam::Mat4::IDENTITY, &lowest).unwrap();
     assert_eq!(from_low[0][3], from_low[1][3], "with no heights from the generator, both corners stand on the lowest");

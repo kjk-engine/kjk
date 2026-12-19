@@ -89,6 +89,9 @@ impl Trunk {
         if v_per_m.is_nan() || v_per_m <= 0.001 || v_per_m >= 1000.0 {
             return Err(format!("{}: kjk_trunk's v_per_m is from 0.001 to 1000", g.name));
         }
+        if g.rise_m.iter().any(|rise| !rise.is_finite()) {
+            return Err(format!("{}: a corner's height over the ground is not a number", g.name));
+        }
         let rise_m = if g.rise_m.len() == g.positions.len() {
             g.rise_m.clone()
         } else {
