@@ -384,8 +384,8 @@ fn fill(save: &mut Save, ground: &Level) {
     );
     // A companion made available by template, kept with it
     // (`Npc::template_data`): the ground's door as a creature's facts will
-    // do, as only its encoding matters here.
-    let facts = ground
+    // do, as only its encoding matters here. It names a portrait.
+    let mut facts = ground
         .module()
         .and_then(|module| {
             module
@@ -397,6 +397,7 @@ fn fill(save: &mut Save, ground: &Level) {
                 })
         })
         .expect("the proving ground places its door");
+    facts.portrait = Some(61);
     script.party.available.insert(
         0,
         Npc {
