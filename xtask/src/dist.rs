@@ -486,6 +486,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         write(&stage.join("README.txt"), &readme)?;
         copy(&root.join("LICENSE"), &stage.join("LICENSE.txt"))?;
         copy(&root.join("NOTICE"), &stage.join("NOTICE.txt"))?;
+        copy_folder(&root.join(MOD_SKILL), &stage.join(MOD_SKILL))?;
     }
     for ((program, _), (mut writing, page)) in programs.into_iter().zip(licences) {
         let status = writing
@@ -628,6 +629,9 @@ const SDK_DOCS: &str = "docs/modding-sdk";
 const DOCS_SKILLS: &str = "docs/skills";
 /// The AI agent instruction files staged inside the kjk Studio package.
 const AGENT_SKILLS: &str = "skills";
+/// The skill that teaches an AI to manage the player's mods. The player
+/// package has it too, because `kjk mod mcp` is part of the player's kjk.
+const MOD_SKILL: &str = "skills/kjk-mods";
 /// Licence file for the `line-md` marker icons embedded in `kjk-studio`.
 const STUDIO_ICON_LICENSE: &str = "crates/kjk_studio/icons/LICENSE.md";
 
