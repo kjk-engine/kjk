@@ -353,8 +353,13 @@ pub fn watch(paths: &Paths, out: &Out, mut seen: u64, wakes: Wakes) {
     let folder = paths.mods();
     let _ = std::fs::create_dir_all(&folder);
     let tx = wakes.tx.clone();
-    let watcher = notify::recommended_watcher(move |_event: notify::Result<notify::Event>| {
-        let _ = tx.send(Wake::Changed);
+    // On Linux, notify also reports that a file was opened or closed for
+    // reading. The loop below reads `state.json`, so those events would wake
+    // it again at once, and it would never rest.
+    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|event| !event.kind.is_access()) {
+            let _ = tx.send(Wake::Changed);
+        }
     });
     let _watcher = watcher.and_then(|mut watcher| {
         use notify::Watcher;
@@ -363,15 +368,14 @@ pub fn watch(paths: &Paths, out: &Out, mut seen: u64, wakes: Wakes) {
     });
     let mut failed = 0;
     loop {
-        // One read of the state answers every event that came before it.
-        let mut wake = wakes.rx.recv_timeout(POLL).ok();
+        // One read of the state answers every event that came before it. A
+        // stop counts even when a change event follows it.
+        let first = wakes.rx.recv_timeout(POLL).ok();
+        let mut stop = matches!(first, Some(Wake::Stop));
         while let Ok(next) = wakes.rx.try_recv() {
-            wake = Some(next);
-            if matches!(wake, Some(Wake::Stop)) {
-                break;
-            }
+            stop |= matches!(next, Wake::Stop);
         }
-        if matches!(wake, Some(Wake::Stop)) {
+        if stop {
             return;
         }
         let Ok(state) = State::read(paths) else {
