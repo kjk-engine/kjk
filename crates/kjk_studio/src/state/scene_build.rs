@@ -424,7 +424,9 @@ pub(super) fn clay(scene: &mut LoadedScene) {
         .map(|(at, _)| at)
         .collect();
     for (at, placed) in scene.models.iter_mut().enumerate() {
-        let hung = placed.hook.is_some_and(|(body, _)| creatures.contains(&body));
+        let hung = placed
+            .hook
+            .is_some_and(|(body, _)| creatures.contains(&body));
         if !creatures.contains(&at) && !hung {
             continue;
         }

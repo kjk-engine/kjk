@@ -514,7 +514,10 @@ impl Link {
                             state.clay = on;
                             state.reload_asked = true;
                         }
-                        format!("ok: creatures are drawn in clay: {}", if on { "on" } else { "off" })
+                        format!(
+                            "ok: creatures are drawn in clay: {}",
+                            if on { "on" } else { "off" }
+                        )
                     }
                     ["clay", ..] => {
                         self.link_state.record_error(line);
