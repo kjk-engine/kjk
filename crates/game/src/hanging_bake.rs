@@ -1996,7 +1996,10 @@ fn grow_strands(
             let next = closest + tri_n * clearance;
             let seg = next - cur;
             let seg_len = seg.length();
-            if seg_len < 0.02 || seg_len > CLIMB_STEP * 2.2 {
+            // A creeper's woody runner stays on the rock: it stops rather than
+            // reach across a hollow to the next face, as a loose cable would.
+            let reach = if seek > 0.0 { 1.5 } else { 2.2 };
+            if seg_len < 0.02 || seg_len > CLIMB_STEP * reach {
                 break;
             }
             if let Some(wz) = walk_grid2d.ray_down(next.x, next.y, next.z + 0.25, 2.0)
