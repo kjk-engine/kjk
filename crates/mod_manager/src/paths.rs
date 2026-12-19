@@ -20,7 +20,8 @@ pub struct Paths {
     pub saves: PathBuf,
     /// The player's Downloads folder, where an AI may name an archive.
     /// `KJK_DOWNLOADS` names another one. It is `None` when kjk cannot find
-    /// the home folder.
+    /// the home folder, or when the folder is one that an AI may not use
+    /// ([`downloads_inside`]).
     pub user_downloads: Option<PathBuf>,
 }
 
@@ -40,7 +41,11 @@ impl Paths {
             paths.saves = PathBuf::from(saves);
         }
         if let Some(downloads) = var("KJK_DOWNLOADS") {
-            paths.user_downloads = Some(PathBuf::from(downloads));
+            let downloads = PathBuf::from(downloads);
+            paths.user_downloads = match home_folder() {
+                Some(home) => downloads_inside(downloads, &home),
+                None => downloads.is_absolute().then_some(downloads),
+            };
         }
         Some(paths)
     }
@@ -179,26 +184,33 @@ impl Paths {
     }
 }
 
+/// The home folder: `HOME`, or `USERPROFILE` on Windows.
+fn home_folder() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    var("HOME")
+        .or_else(|| var("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
 /// The player's Downloads folder: `XDG_DOWNLOAD_DIR` on Linux when the user
 /// set one, else `Downloads` in the home folder.
 fn downloads_folder() -> Option<PathBuf> {
-    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    let home = var("HOME")
-        .or_else(|| var("USERPROFILE"))
-        .map(PathBuf::from)?;
-    if cfg!(target_os = "linux")
-        && let Some(found) = xdg_download_dir(&home)
-    {
-        return Some(found);
+    let home = home_folder()?;
+    if cfg!(target_os = "linux") {
+        // A Downloads folder that the user set but that an AI may not use
+        // leaves the AI without one, rather than with the default.
+        if let Some(value) = xdg_download_value(&home) {
+            return downloads_in(&value, &home);
+        }
     }
-    Some(home.join("Downloads"))
+    downloads_inside(home.join("Downloads"), &home)
 }
 
-/// The Downloads folder that `~/.config/user-dirs.dirs` names, such as
-/// `XDG_DOWNLOAD_DIR="$HOME/Downloads"`.
-fn xdg_download_dir(home: &Path) -> Option<PathBuf> {
+/// The value of `XDG_DOWNLOAD_DIR`: the variable, else the line of
+/// `~/.config/user-dirs.dirs`, such as `XDG_DOWNLOAD_DIR="$HOME/Downloads"`.
+fn xdg_download_value(home: &Path) -> Option<String> {
     if let Some(dir) = std::env::var_os("XDG_DOWNLOAD_DIR").filter(|dir| !dir.is_empty()) {
-        return Some(PathBuf::from(dir));
+        return Some(dir.to_string_lossy().into_owned());
     }
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
@@ -207,10 +219,35 @@ fn xdg_download_dir(home: &Path) -> Option<PathBuf> {
     let line = text
         .lines()
         .find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?;
-    let value = line.trim().trim_matches('"');
+    Some(line.trim().trim_matches('"').to_string())
+}
+
+/// The Downloads folder that an `XDG_DOWNLOAD_DIR` value names, when an AI
+/// may use it ([`downloads_inside`]). A value that starts with `$HOME` must
+/// go on with `/` and a folder name. `xdg-user-dirs` writes a Downloads
+/// folder that the user turned off as `$HOME/`, which names no folder.
+pub fn downloads_in(value: &str, home: &Path) -> Option<PathBuf> {
     let path = match value.strip_prefix("$HOME") {
-        Some(rest) => home.join(rest.trim_start_matches('/')),
+        Some(rest) => {
+            let rest = Path::new(rest.strip_prefix('/')?);
+            if rest.as_os_str().is_empty() || !rest.is_relative() {
+                return None;
+            }
+            home.join(rest)
+        }
         None => PathBuf::from(value),
     };
-    path.is_absolute().then_some(path)
+    downloads_inside(path, home)
+}
+
+/// `path`, when an AI may use it as the Downloads folder. It must be an
+/// absolute path without `..`, and it must not be the home folder `home` or
+/// a folder that contains it, also after links are resolved. Otherwise an AI
+/// could name every file of the player's home folder.
+pub fn downloads_inside(path: PathBuf, home: &Path) -> Option<PathBuf> {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let plain = path.is_absolute()
+        && !(path.components()).any(|part| part == std::path::Component::ParentDir);
+    let holds_home = home.starts_with(&path) || real(home).starts_with(real(&path));
+    (plain && !holds_home).then_some(path)
 }
