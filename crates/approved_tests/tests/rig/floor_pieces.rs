@@ -152,7 +152,7 @@ fn the_ridges_keep_the_floor_within_its_limits() {
         let p = Vec2::new(1.0 + (i % 80) as f32 * 0.1, -1.95 + (i / 80) as f32 * 0.078);
         let h = field.height(p);
         assert!(
-            h <= ABOVE_EDGE_M + 1.0e-4 && h >= -BELOW_M - 1.0e-4,
+            (-BELOW_M - 1.0e-4..=ABOVE_EDGE_M + 1.0e-4).contains(&h),
             "the floor stands {h} m over the walkmesh"
         );
     }
