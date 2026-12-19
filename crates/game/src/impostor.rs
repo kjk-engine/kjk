@@ -73,6 +73,10 @@ pub struct Kind {
     /// place the source stands in, and KOTOR's lightmap of a trunk under its
     /// canopy is near black, while the band stands in another light.
     pub lightmap: bool,
+    /// The least light a lightmap gives (0 to 1). KOTOR leaves parts of some
+    /// lightmaps black, such as a leaf card's corners, and a texel lit that
+    /// way would show as a black shard in the band.
+    pub lightmap_floor: f32,
 }
 
 /// What a kind is baked from.
@@ -128,6 +132,7 @@ struct BakeToml {
     frame_px: Option<u32>,
     alpha_cut: Option<f32>,
     lightmap: Option<bool>,
+    lightmap_floor: Option<f32>,
 }
 
 impl Kind {
@@ -185,6 +190,7 @@ impl Kind {
             frame_px,
             alpha_cut,
             lightmap: file.bake.lightmap.unwrap_or(false),
+            lightmap_floor: file.bake.lightmap_floor.unwrap_or(0.3).clamp(0.0, 1.0),
         })
     }
 

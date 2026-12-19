@@ -108,7 +108,7 @@ pub fn sources(
                     .collect();
                 let (texture, cut_out) = textures.colour(part.texture.as_deref());
                 let lightmap = if kind.kind.lightmap && part.uv2.len() == part.positions.len() {
-                    textures.lightmap(part.lightmap.as_deref())
+                    textures.lightmap(part.lightmap.as_deref(), kind.kind.lightmap_floor)
                 } else {
                     None
                 };
@@ -161,7 +161,10 @@ pub fn sources(
                 let (texture, cut_out) =
                     textures.colour((!texture_name.is_empty()).then_some(texture_name));
                 let lightmap = if kind.kind.lightmap && mesh.uv2.len() == mesh.positions.len() {
-                    textures.lightmap((!lightmap_name.is_empty()).then_some(lightmap_name))
+                    textures.lightmap(
+                        (!lightmap_name.is_empty()).then_some(lightmap_name),
+                        kind.kind.lightmap_floor,
+                    )
                 } else {
                     None
                 };
@@ -268,14 +271,23 @@ impl<'a> Textures<'a> {
         }
     }
 
-    fn lightmap(&mut self, name: Option<&str>) -> Option<Arc<Picture>> {
+    /// The lightmap `name`, no texel of it darker than `floor`.
+    fn lightmap(&mut self, name: Option<&str>, floor: f32) -> Option<Arc<Picture>> {
         let name = name?.to_ascii_lowercase();
         let resolver = self.resolver;
+        let least = (floor * 255.0).round() as u8;
         self.read
             .entry(name.clone())
             .or_insert_with(|| {
                 let texture = crate::viewer::texture(resolver, &name)?;
-                picture_of(&texture).map(|p| (Arc::new(p), false))
+                picture_of(&texture).map(|mut p| {
+                    for texel in p.rgba.chunks_mut(4) {
+                        for channel in &mut texel[..3] {
+                            *channel = (*channel).max(least);
+                        }
+                    }
+                    (Arc::new(p), false)
+                })
             })
             .as_ref()
             .map(|(p, _)| p.clone())
