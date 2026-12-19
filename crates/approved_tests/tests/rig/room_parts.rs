@@ -292,6 +292,7 @@ fn stand() -> kjk::room_part::Stand {
         file: "tree.glb".into(),
         replaces: "bigtree_01".into(),
         meshes: vec![laid("trunk", 0.0), laid("limbs", 3.0)],
+        root_tips: json!([{"pos": [1.0, 2.0, 0.0], "dir": [1.0, 0.0, 0.0], "width_m": 0.2}]),
     }
 }
 
@@ -311,6 +312,7 @@ fn room_part_puts_a_stand_in_place_of_a_node() {
         assert_eq!(mesh.extras["kjk_add"], true);
         assert_eq!(mesh.extras["template"], 1, "it stands on the tree's node");
         assert_eq!(mesh.extras["kjk_trunk"]["seed"], 7, "its own extras are kept");
+        assert_eq!(mesh.extras["kjk_trunk"]["root_tips"][0]["width_m"], 0.2, "the file's root tips ride on its trunk");
     }
     let rect = |mesh: &GlbMesh| {
         let xs = mesh.uv2.iter().map(|t| t[0]);
@@ -354,7 +356,7 @@ fn trunk_part(facts: Value) -> Vec<u8> {
 fn a_generated_trunk_keeps_its_facts() {
     let ir = room("room_j");
     let folder = Folder::new("trunk");
-    folder.put("rooms/room_j/trunks.glb", &trunk_part(json!({"girth_m": 4.2, "v_per_m": 1.0, "seed": 3})));
+    folder.put("rooms/room_j/trunks.glb", &trunk_part(json!({"girth_m": 4.2, "v_per_m": 1.0, "seed": 3, "root_tips": [{"pos": [1.0, 2.0, 0.5], "dir": [0.0, 1.0, 0.0], "width_m": 0.3, "source": "buttress"}]})));
     let area_data = folder.area_data();
     let drawn = draw_meshes(&area_data, &ir, true).expect("the part fits");
     let trunks = kjk_game::replacement::generated_trunks(&area_data, &ir).expect("the part has a trunk");
@@ -364,6 +366,12 @@ fn a_generated_trunk_keeps_its_facts() {
     assert_eq!(trunk.girth_m, 4.2);
     assert_eq!(trunk.rise_m, vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0], "each corner's height over the ground");
     assert!(trunks[3].is_none(), "KOTOR's cut limbs are not a generated trunk");
+    let tips = &trunk.root_tips;
+    assert_eq!(tips.len(), 1, "the trunk's root tips");
+    assert_eq!((tips[0].pos, tips[0].dir, tips[0].width_m), ([1.0, 2.0, 0.5], [0.0, 1.0, 0.0], 0.3));
+    let wide = Folder::new("trunk-wide-tip");
+    wide.put("rooms/room_j/trunks.glb", &trunk_part(json!({"girth_m": 4.2, "root_tips": [{"pos": [0, 0, 0], "dir": [1, 0, 0], "width_m": 9.0}]})));
+    assert!(draw_meshes(&wide.area_data(), &ir, true).is_none(), "a root tip 9 m wide is refused");
     let bad = Folder::new("trunk-bad");
     bad.put("rooms/room_j/trunks.glb", &trunk_part(json!({"v_per_m": 1.0})));
     assert!(draw_meshes(&bad.area_data(), &ir, true).is_none(), "a trunk with no girth is refused");
@@ -381,7 +389,7 @@ fn the_bark_reads_a_generated_trunk_by_its_own_coordinates() {
     let mut part = mesh(1, "dxn_clif3", Some("room_tr"));
     part.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 4.0]];
     part.uv1 = vec![[0.0, 18.0], [0.5, 18.0], [0.0, 14.0]];
-    let trunk = kjk_game::replacement::Trunk { girth_m: 4.4, v_per_m: 1.0, rise_m: vec![0.2, 0.0, 4.0] };
+    let trunk = kjk_game::replacement::Trunk { girth_m: 4.4, v_per_m: 1.0, rise_m: vec![0.2, 0.0, 4.0], root_tips: Vec::new() };
     let (drawn, tangents) =
         kjk_game::surface_bark::shaped_trunk(bark, &part, glam::Mat4::IDENTITY, &trunk).expect("it has coordinates");
     let repeat = kjk_game::surface_bark::BARK_REPEAT_SCALE;

@@ -72,6 +72,20 @@ pub struct Trunk {
     /// Each corner's height in metres over the ground under it, or empty
     /// when the file gave none.
     pub rise_m: Vec<f32>,
+    /// Where the trunk's roots and buttresses run into the ground, as the
+    /// generator gave them (`root_tips`), in the mesh's own space. The floor
+    /// bake starts a painted root at each (`floor_pieces`).
+    pub root_tips: Vec<RootTip>,
+}
+
+/// The tip of one of a generated trunk's roots or buttresses: where it
+/// meets the ground, the way it runs on, and how wide it is there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RootTip {
+    pub pos: [f32; 3],
+    /// Level, in the mesh's own space.
+    pub dir: [f32; 3],
+    pub width_m: f32,
 }
 
 impl Trunk {
@@ -97,7 +111,23 @@ impl Trunk {
         } else {
             Vec::new()
         };
-        Ok(Some(Trunk { girth_m, v_per_m, rise_m }))
+        let mut root_tips = Vec::new();
+        for tip in facts["root_tips"].as_array().into_iter().flatten() {
+            let three = |key: &str| -> Option<[f32; 3]> {
+                let list = tip[key].as_array()?;
+                let n = |i: usize| list.get(i).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+                Some([n(0)?, n(1)?, n(2).unwrap_or(0.0)])
+            };
+            let (Some(pos), Some(dir)) = (three("pos"), three("dir")) else {
+                return Err(format!("{}: a root tip needs a pos and a dir", g.name));
+            };
+            let width_m = tip["width_m"].as_f64().unwrap_or(0.0) as f32;
+            if pos.iter().chain(&dir).any(|v| !v.is_finite()) || !(0.005..=5.0).contains(&width_m) {
+                return Err(format!("{}: a root tip's numbers are out of range (width_m from 0.005 to 5)", g.name));
+            }
+            root_tips.push(RootTip { pos, dir, width_m });
+        }
+        Ok(Some(Trunk { girth_m, v_per_m, rise_m, root_tips }))
     }
 }
 

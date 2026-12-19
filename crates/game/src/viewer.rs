@@ -3543,6 +3543,7 @@ pub fn module_hanging_inputs(
                 &g.textures,
                 &rooms,
                 &models,
+                &area_data,
                 area_data.floor_bake_file(),
             )
         })
@@ -5144,6 +5145,7 @@ pub fn module_scene_with(
             &g.ground.textures,
             &rooms,
             &models,
+            &area_data,
             area_data.floor_bake_file(),
         )?;
         if shapes.baked() {
