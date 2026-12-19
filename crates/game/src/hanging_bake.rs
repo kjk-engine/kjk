@@ -1115,7 +1115,8 @@ pub fn place_holds(
     }
 
     let max_gap_m = verify_hold_gaps(&mut holds, rules, inputs);
-    let (strands, joints, strand_stats) = grow_strands(rules, &holds, inputs);
+    let (mut strands, joints, strand_stats) = grow_strands(rules, &holds, inputs);
+    light_trunk_strands(rules, field, &holds, &mut strands, &joints);
     let key = BakeKey {
         wall_shapes: field.key.wall_shapes,
         floor_shapes: field.key.floor_shapes,
@@ -1243,6 +1244,88 @@ impl RockGrid3D {
 
 /// Grows every downward-hanging `KindShape::Strand` hold under gravity,
 /// draping over the shaped rock and stopping above the floor and walkways.
+/// A strand's stem and leaves take one lightmap value, read at its hold. A
+/// climber on a trunk often starts at the dark foot and climbs metres into the
+/// light, so it takes the trunk's lightmap place at 30%, 55% or 80% of its
+/// length instead, whichever of the three has the middle shade.
+fn light_trunk_strands(
+    rules: &HangingRules,
+    field: &Field,
+    holds: &[PlacedHold],
+    strands: &mut [PlacedStrand],
+    joints: &[StrandJoint],
+) {
+    const CELL: f32 = 0.25;
+    let is_trunk = |host: u16| {
+        rules
+            .hosts
+            .get(usize::from(host))
+            .is_some_and(|h| h.is_trunk)
+    };
+    let cell_of = |p: Vec3| (p / CELL).floor().as_ivec3().to_array();
+    let mut grid: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+    for (idx, s) in field.samples.iter().enumerate() {
+        if is_trunk(s.host) && s.lightmap != u16::MAX {
+            grid.entry(cell_of(Vec3::from_array(s.position)))
+                .or_default()
+                .push(idx as u32);
+        }
+    }
+    let nearest = |p: Vec3, host: u16| -> Option<&FieldSample> {
+        let c = cell_of(p);
+        let mut best: Option<(f32, &FieldSample)> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) else {
+                        continue;
+                    };
+                    for &i in list {
+                        let s = &field.samples[i as usize];
+                        if s.host != host {
+                            continue;
+                        }
+                        let d = p.distance_squared(Vec3::from_array(s.position));
+                        if best.is_none_or(|(bd, _)| d < bd) {
+                            best = Some((d, s));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, s)| s)
+    };
+    for strand in strands.iter_mut() {
+        let Some(hold) = holds.get(strand.hold as usize) else {
+            continue;
+        };
+        if !is_trunk(hold.host) {
+            continue;
+        }
+        let first = strand.first_joint as usize;
+        let count = usize::from(strand.joint_count);
+        let Some(js) = joints.get(first..first + count) else {
+            continue;
+        };
+        let mut picks: Vec<&FieldSample> = [0.30f32, 0.55, 0.80]
+            .iter()
+            .filter_map(|&t| {
+                let j = js.iter().min_by(|a, b| {
+                    (a.along - t).abs().total_cmp(&(b.along - t).abs())
+                })?;
+                nearest(Vec3::from_array(j.position), hold.host)
+            })
+            .collect();
+        if picks.is_empty() {
+            continue;
+        }
+        picks.sort_by(|a, b| a.measures[M_SHADE].total_cmp(&b.measures[M_SHADE]));
+        let pick = picks[picks.len() / 2];
+        strand.uv2 = pick.uv2;
+        strand.lightmap = pick.lightmap;
+    }
+}
+
 fn grow_strands(
     rules: &HangingRules,
     holds: &[PlacedHold],
@@ -1844,6 +1927,15 @@ fn grow_strands(
                 + (s * turn_freq * 2.9 + phase * 1.7).cos() * 0.3)
                 * turn_amp
                 + (rand01(seed ^ (step_i as u32).wrapping_mul(0x9e37_79b9)) - 0.5) * 0.10;
+            // A winding liana kinks now and then, about every 1.5 m, by 20 to
+            // 35 degrees, where an old stem once bent round a twig or a knot.
+            let kink_roll = rand01(seed ^ (step_i as u32).wrapping_mul(0x632b_e5ab));
+            let turn = if winds && step_i > 2 && kink_roll < 0.075 {
+                let size = 0.35 + rand01(seed ^ (step_i as u32).wrapping_mul(0x85eb_ca77)) * 0.26;
+                turn + if kink_roll < 0.0375 { size } else { -size }
+            } else {
+                turn
+            };
             let side = n.cross(dir).try_normalize().unwrap_or(Vec3::X);
             let up_t = Vec3::Z - n * n.z;
             let mut d = dir * turn.cos() + side * turn.sin();

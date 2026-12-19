@@ -2399,12 +2399,20 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         // Blend bark picture with kind tone and subtle mossy crevices on damp shaded vines.
         let moss_wave = 0.5 + 0.5 * sin(v_m * 3.4 + in.info.z * 23.0) * cos(v_m * 7.9 + in.info.z * 11.0);
         let moss_mask = smoothstep(0.54, 0.84, moss_wave) * smoothstep(-0.15, 0.65, tube_n.y) * 0.45;
-        let base_bark = mix(bark_tex, bark_tex * (in.color * 3.2), 0.72);
-        albedo = clamp(mix(base_bark, vec3<f32>(0.07, 0.11, 0.05), moss_mask) * stem_vary * root_ao, vec3<f32>(0.01), vec3<f32>(1.0));
+        let base_bark = mix(bark_tex, bark_tex * (in.color * 3.2), 0.50);
+        // Old liana bark runs in ridges that twist slowly round the stem, with
+        // dark furrows between them, and pale lichen flecks on the ridges.
+        let twist = (in.uv.x * 2.6 + v_m * 0.9 + in.info.z * 5.0) * 6.2832;
+        let ridge = 0.5 + 0.5 * sin(twist);
+        let furrow = mix(0.62, 1.08, smoothstep(0.10, 0.65, ridge));
+        let fleck = smoothstep(0.80, 0.95, fract(sin(floor(v_m * 9.0) * 91.7 + floor(in.uv.x * 4.0) * 17.3 + in.info.z * 53.0) * 4375.85)) * ridge;
+        let bark_ridged = mix(base_bark * furrow, vec3<f32>(dot(base_bark, vec3<f32>(0.333))) * vec3<f32>(1.9, 2.0, 1.7), 0.35 * fleck);
+        albedo = clamp(mix(bark_ridged, vec3<f32>(0.07, 0.11, 0.05), moss_mask) * stem_vary * root_ao, vec3<f32>(0.01), vec3<f32>(1.0));
         if (flags & HANG_NORMAL) != 0u {
             let nm = textureSampleBias(relief_texture, art_sampler, bark_uv, view.mip_bias).rgb * 2.0 - 1.0;
             let tang_n = normalize(side_n * z - front_n * s);
-            tube_n = normalize(tang_n * (nm.x * 1.35) - bitan_n * (nm.y * 1.35) + tube_n * max(nm.z, 0.18));
+            let ridge_tilt = cos(twist) * 0.55;
+            tube_n = normalize(tang_n * (nm.x * 1.35 + ridge_tilt) - bitan_n * (nm.y * 1.35) + tube_n * max(nm.z, 0.18));
         }
         if (flags & HANG_ROUGH) != 0u {
             rough = mix(textureSampleBias(leaf_maps_texture, art_sampler, bark_uv, view.mip_bias).r, 0.82, moss_mask);
@@ -2605,7 +2613,10 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     // Subtle venation tonal breakup from the roughness map (veins vs lamina).
     let vein_mod = mix(0.90, 1.10, smoothstep(0.28, 0.62, raw_rough));
     let root_ao = mix(0.74, 1.0, smoothstep(0.0, 0.16, in.shade_along.y));
-    let wall_ao = mix(1.0, mix(0.58, 0.96, smoothstep(0.10, 0.70, in.pack.y)), in.pack.w);
+    // Leaves pressed into a rock crevice under no sky darken, but only to 80%:
+    // the host's own lightmap already holds its shade, and any darker reads
+    // as soot on a shaded trunk.
+    let wall_ao = mix(1.0, mix(0.80, 0.96, smoothstep(0.10, 0.70, in.pack.y)), in.pack.w);
     let raw_albedo = tex.rgb * grass.diffuse.rgb * tint_shift * lum_var * vein_mod * in.shade_along.x * root_ao * wall_ao;
     // Slightly desaturate toward damp slate-olive so leaves match Dxun's dark moody flora.
     let luma = dot(raw_albedo, vec3<f32>(0.299, 0.587, 0.114));
@@ -2638,7 +2649,8 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     let sheen_strength = grass.emissive.x;
     let sky = in.pack.y;
     // Gently attenuate bright upper-lip lightmaps as long strands hang down into dark cave shade.
-    let depth_shade = mix(1.0, 0.78, in.shade_along.y * (1.0 - sky));
+    // Only free strands darken as they hang; leaves on their host take its light.
+    let depth_shade = mix(1.0, 0.78, in.shade_along.y * (1.0 - sky) * (1.0 - in.pack.w));
 
     // Subdued sky-gated translucency: open-sky leaves and backlit undersides glow soft warm-olive.
     let top_catch = smoothstep(-0.35, 0.9, abs(leaf_n.y));
@@ -2666,7 +2678,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
 
     // Match Dxun's dark wet flora calibration: subtle lift on open-sky cliff walls
     // (like fern-bank) while keeping dark cave corridors moody and grounded.
-    let hang_bright = mix(0.92, 1.30, sky_gate) * depth_shade;
+    let hang_bright = mix(mix(0.92, 1.0, in.pack.w), 1.30, sky_gate) * depth_shade;
 
     var colour: vec3<f32>;
     if is_linear_lightmap {

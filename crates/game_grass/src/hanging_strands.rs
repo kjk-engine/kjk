@@ -626,11 +626,18 @@ fn spawn_strands_and_leaves(
                 let info = [joints[k].touching, s.length_m, seed_phase, s.kind as f32];
                 let col = [color[0], color[1], color[2], s.sky];
                 // A thick woody stem (a liana) is thickest at its root and thins
-                // toward its tip, with slow knots along it.
+                // toward its tip. Each liana has its own girth, 75% to 135% of
+                // its kind's, slow knots, and short swellings at its nodes about
+                // every 60 cm.
                 let radius = if s.radius_m > 0.012 {
                     let along = joints[k].along;
-                    let knots = 1.0 + 0.14 * (along * s.length_m * 4.3 + seed_phase * 6.28).sin();
-                    s.radius_m * (1.30 - 0.80 * along.powf(0.8)) * knots
+                    let metres = along * s.length_m;
+                    let girth = 0.75 + 0.60 * hash_f32(s.seed, 61);
+                    let knots = 1.0
+                        + 0.10 * (metres * 4.3 + seed_phase * 6.28).sin()
+                        + 0.06 * (metres * 11.7 + seed_phase * 17.0).sin();
+                    let node = (0.5 + 0.5 * (metres * 10.5 + seed_phase * 40.0).sin()).powi(12);
+                    s.radius_m * girth * (1.30 - 0.80 * along.powf(0.8)) * knots * (1.0 + 0.30 * node)
                 } else {
                     s.radius_m
                 };
@@ -963,6 +970,15 @@ fn spawn_strands_and_leaves(
                 // the bark or rock by 15 to 30 degrees, instead of lying flat on it.
                 let away = 0.27 + hash_f32(h.seed, 43) * 0.32;
                 let z_dir = (Vec3::Z - y_dir * away).normalize();
+                ((y_dir - z_dir * y_dir.dot(z_dir)).normalize(), z_dir)
+            } else if kind.name.to_ascii_lowercase().contains("fungi") {
+                // A shelf (a bracket fungus) tilts by up to 14 degrees each way
+                // and droops or lifts by up to 10, so that a cluster of them is
+                // not a row of level fins.
+                let roll = (hash_f32(h.seed, 44) - 0.5) * 0.48;
+                let pitch = (hash_f32(h.seed, 45) - 0.5) * 0.36;
+                let x_dir = y_dir.cross(Vec3::Z);
+                let z_dir = (Vec3::Z + x_dir * roll.sin() + y_dir * pitch.sin()).normalize();
                 ((y_dir - z_dir * y_dir.dot(z_dir)).normalize(), z_dir)
             } else {
                 (y_dir, Vec3::Z)
