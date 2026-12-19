@@ -214,15 +214,17 @@ fn bake_file_path(loaded: &LoadedScene) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-fn load_rules_and_bake(
-    loaded: &LoadedScene,
-) -> Option<(
+/// The rules' mod folder, the rules, the bake, and the times the bake's file and the
+/// rules' file were last changed.
+type RulesAndBake = (
     Option<PathBuf>,
     HangingRules,
     HangingBake,
     Option<SystemTime>,
     Option<SystemTime>,
-)> {
+);
+
+fn load_rules_and_bake(loaded: &LoadedScene) -> Option<RulesAndBake> {
     if let Some(path) = bake_file_path(loaded)
         && let Some((root, rules_file)) = loaded.area_data.hanging_file()
     {
@@ -341,7 +343,7 @@ fn build_leaf_shape_buffer(
 }
 
 fn encode_leaf_instances(instances: &[GpuLeafInstance]) -> ShaderBuffer {
-    let mut raw = Vec::with_capacity(instances.len() * std::mem::size_of::<GpuLeafInstance>());
+    let mut raw = Vec::with_capacity(std::mem::size_of_val(instances));
     for inst in instances {
         for vec in [
             inst.anchor_scale,
@@ -1059,7 +1061,7 @@ fn leaf_basis(
     let out_ref = out_ref.normalize();
     let side_ref = up_axis.cross(out_ref).normalize();
 
-    let alt = if (step_idx + (seed & 1)) % 2 == 0 {
+    let alt = if (step_idx + (seed & 1)).is_multiple_of(2) {
         1.0f32
     } else {
         -1.0f32
