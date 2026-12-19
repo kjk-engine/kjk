@@ -473,14 +473,18 @@ fn photo_camera() {
 /// Report capture and `camera.txt` (`kjk_game::report::probes`): `camera.txt`
 /// records the live `SceneCamera` pose across all four yaw quadrants and
 /// positive/negative pitch without `scene::fly` overwriting it with stale
-/// `FlyCamera` angles. Needs `--features rig`; no installs.
+/// `FlyCamera` angles. A report made in play after the main menu told of a
+/// crash contains that crash, its log and its breadcrumbs as `previous-`
+/// files, and only the first such report does (`report_in_play_after_crash`,
+/// from the Iziz crash report of 18 December 2026, proposed on 2026-12-18
+/// and awaiting approval). Needs `--features rig`; no installs.
 #[test]
 fn report_camera() {
     approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("report_camera skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("report", &kjk_game::report::probes(), 13);
+    probed("report", &kjk_game::report::probes(), 15);
 }
 
 /// Both blades of a double-bladed lightsaber whose blade nodes share one

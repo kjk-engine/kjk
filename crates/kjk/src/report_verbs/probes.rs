@@ -54,6 +54,10 @@ fn fixture(name: &str, bent: bool) -> PathBuf {
             ),
         ),
         text("kjk.log", log),
+        text(
+            "previous-crash.txt",
+            "panic: probe crash of the run before\n\nfacts\n".into(),
+        ),
         text("breadcrumbs.txt", "tick 130\nmodule arena ()\n".into()),
         text(
             "data.txt",
@@ -108,8 +112,9 @@ pub fn probes() -> Checks {
                         && !has("frame 16")
                         && has("log line 50")
                         && !has("log line 10\n")
+                        && has("crash of the run before:\n  panic: probe crash of the run before")
                         && has(&format!("ticks 0..{TICKS}")),
-                    "the note, build, data, 15 backtrace lines, 40 log lines and the span",
+                    "the note, build, data, 15 backtrace lines, the run before's crash, 40 log lines and the span",
                     &text,
                 )
             }),

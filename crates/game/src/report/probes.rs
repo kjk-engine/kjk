@@ -29,6 +29,10 @@ pub fn probes() -> Checks {
         ("reports_keep_20", keep(&root.join("kept"))),
         ("report_log_tail", log_tail(&root.join("run"))),
         ("crashed_run_forgotten_in_play", forgotten()),
+        (
+            "report_in_play_after_crash",
+            report_in_play_after_crash(&root.join("in_play")),
+        ),
         ("issue_form_filled_in", filled_in()),
         ("screenshot_key", screenshot_key()),
         ("camera_pose_round_trip", camera_pose_round_trip()),
@@ -271,7 +275,7 @@ fn log_tail(run: &Path) -> Result<String, String> {
         .map(|n| format!("log line {n:06} of a long run\n"))
         .collect();
     std::fs::write(run.join("kjk.log"), &log).map_err(|error| error.to_string())?;
-    let parts = gather_for_run(run, Some(run), false, "", None, None);
+    let parts = gather_for_run(run, Some(run), false, None, "", None, None);
     let text = parts
         .iter()
         .find(|part| part.name == "kjk.log")
@@ -287,13 +291,86 @@ fn log_tail(run: &Path) -> Result<String, String> {
 }
 
 /// A crashed run is reported from the main menu, not once a game is on.
+/// The game's start keeps it as the crash before this run.
 fn forgotten() -> Result<String, String> {
     let mut world = World::new();
     world.insert_resource(CrashedRun(PathBuf::from("crashed")));
     game_started(&mut world);
+    let kept = world
+        .get_resource::<EarlierCrash>()
+        .map(|earlier| earlier.0.clone());
     check(
-        !world.contains_resource::<CrashedRun>(),
-        "a game's start forgets the crashed run".into(),
+        !world.contains_resource::<CrashedRun>() && kept == Some(PathBuf::from("crashed")),
+        format!("a game's start forgets the crashed run and keeps it as {kept:?}"),
+    )
+}
+
+/// The report of the faffix crash (Discord, 18 December 2026): a run
+/// crashed after a save was loaded, the next run's main menu told of it, and
+/// the player loaded the save again and pressed F12 in play. That report is
+/// of the run in play. It also contains the crash of the run before as
+/// `previous-crash.txt`, with that run's log and breadcrumbs. A second
+/// report of the same run contains no crash. A report made when no crash
+/// waits contains none either.
+fn report_in_play_after_crash(runs: &Path) -> Result<String, String> {
+    let crashed = runs.join("20261218-165500-100");
+    let playing = runs.join("20261218-165911-200");
+    for dir in [&crashed, &playing] {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    crate::crash::mark(&crashed, crate::crash::PLAYER);
+    for (name, text) in [
+        (crate::crash::CRASH, "panic: probe crash in 506ond\n"),
+        ("kjk.log", "crashed run's log\n"),
+        (
+            crate::crash::BREADCRUMBS,
+            "tick 3204300\nmodule 506ond ()\n",
+        ),
+    ] {
+        std::fs::write(crashed.join(name), text).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(playing.join("kjk.log"), "the run in play\n")
+        .map_err(|error| error.to_string())?;
+
+    let mut world = World::new();
+    world.insert_resource(console::RunFolder(playing.clone()));
+    world.insert_resource(CrashedRun(crashed.clone()));
+    game_started(&mut world);
+    let names = |parts: &[Part]| -> Vec<String> {
+        let mut names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
+        names.sort();
+        names
+    };
+    let text_of = |parts: &[Part], name: &str| {
+        parts
+            .iter()
+            .find(|part| part.name == name)
+            .map(|part| String::from_utf8_lossy(&part.bytes).into_owned())
+    };
+    let (first, first_crashed) = gather_report(&mut world, "crashes after loading");
+    let (second, _) = gather_report(&mut world, "again");
+    let held = !first_crashed
+        && text_of(&first, "kjk.log").as_deref() == Some("the run in play\n")
+        && text_of(&first, "previous-crash.txt")
+            .is_some_and(|crash| crash.contains("probe crash in 506ond"))
+        && text_of(&first, "previous-kjk.log").as_deref() == Some("crashed run's log\n")
+        && text_of(&first, "previous-breadcrumbs.txt")
+            .is_some_and(|crumbs| crumbs.contains("506ond"));
+    let once = !second.iter().any(|part| part.name.starts_with("previous-"));
+    let mut clean = World::new();
+    clean.insert_resource(console::RunFolder(playing.clone()));
+    let (after_clean, _) = gather_report(&mut clean, "no crash");
+    let none = !after_clean
+        .iter()
+        .any(|part| part.name.starts_with("previous-"));
+    check(
+        held && once && none,
+        format!(
+            "first {:?}, second {:?}, after a clean run {:?}",
+            names(&first),
+            names(&second),
+            names(&after_clean)
+        ),
     )
 }
 
@@ -517,7 +594,7 @@ fn crashed_run_preserves_crumbs_and_previous_log(runs: &Path) -> Result<String, 
 
     std::fs::write(run3.join(SHOT), b"PNG-CURRENT").map_err(|e| e.to_string())?;
 
-    let parts = gather_for_run(&run2, Some(&run3), true, "froze", None, None);
+    let parts = gather_for_run(&run2, Some(&run3), true, None, "froze", None, None);
     let find = |name: &str| {
         parts
             .iter()
