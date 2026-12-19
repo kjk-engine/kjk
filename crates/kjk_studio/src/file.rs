@@ -585,7 +585,15 @@ fn apply_switch(
 ) {
     crate::child::reset_stopped();
     let keep_link = ui_state.link.take();
+    let (clay, pose) = (state.clay, state.pose.take());
     *state = new_state;
+    // The clay view and the clip every creature loops hold across the
+    // change, and the new level is drawn again with them.
+    if clay || pose.is_some() {
+        state.clay = clay;
+        state.pose = pose;
+        state.reload_asked = true;
+    }
     *ui_state = UiState::default();
     ui_state.link = keep_link;
     if let Some((position, direction)) = scene.entry {
