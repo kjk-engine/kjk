@@ -195,6 +195,10 @@ pub struct NewLightmap {
     /// takes the place of (same node and texture), which is the light that
     /// mesh showed. Black when there is none.
     pub shown: [f32; 3],
+    /// The lightmap of the room's own mesh that the added mesh takes the
+    /// place of (same node and texture), when that mesh had one, such as a
+    /// tree's trunk. A bake starts the new lightmap from its light.
+    pub stands_for: Option<String>,
 }
 
 /// The new lightmaps of the meshes `drawn` that replace room `ir`'s.
@@ -216,7 +220,11 @@ pub fn new_lightmaps(ir: &ModelIr, drawn: &[MeshIr]) -> Vec<NewLightmap> {
                 stock.node == mesh.node && stock.texture == mesh.texture && stock.lightmap.is_none()
             })
             .map_or([0.0; 3], |stock| stock.self_illum);
-        out.push(NewLightmap { name, shown });
+        let stands_for = (ir.meshes.iter())
+            .find(|stock| stock.node == mesh.node && stock.texture == mesh.texture)
+            .and_then(|stock| stock.lightmap.as_deref())
+            .map(str::to_ascii_lowercase);
+        out.push(NewLightmap { name, shown, stands_for });
     }
     out
 }
