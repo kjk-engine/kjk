@@ -1137,6 +1137,12 @@ pub(crate) struct Spawner<'t> {
     /// The node name patterns of the meshes among them the rock leaves
     /// alone (`surface_walls::Rock::except`).
     pub(crate) walls_except: Vec<String>,
+    /// The node name patterns of KOTOR's tree strips that the area's tree
+    /// background takes the place of (`impostor_band::Band::strips`).
+    /// Empty without a background file. Such a strip is drawn alone, never
+    /// merged with other meshes, and marked `scene::BackgroundStrip`, so the
+    /// background can hide it while it draws its band.
+    pub(crate) strips: Vec<String>,
     /// The textures of the falls' layers (`water_falls`), with each one's
     /// rank among its fall's layers. Empty in an area with no falls.
     /// The area's bark (`kjk_game::surface_bark`), which takes over the
@@ -1389,6 +1395,7 @@ impl<'t> Spawner<'t> {
             ground: Vec::new(),
             walls: Vec::new(),
             walls_except: Vec::new(),
+            strips: Vec::new(),
             falls: Vec::new(),
             fall_feet: Vec::new(),
             fall_bodies: Vec::new(),
@@ -1929,6 +1936,9 @@ impl<'t> Spawner<'t> {
         // their own, though they share a texture and a lightmap with the
         // faces around them.
         let barked = contact.is_some() && self.bark_takes(placed, part, is_room).is_some();
+        let strip = is_room
+            && (self.strips.iter())
+                .any(|pattern| kjk_game::hanging::glob_match(pattern, node_name(placed, part)));
         let walled = is_room
             && !barked
             && kjk_game::surface_walls::takes(
@@ -2552,6 +2562,7 @@ impl<'t> Spawner<'t> {
                 && skin.vertex_weights.len() == part.positions.len()
         });
         if let Some(merge) = merge
+            && !strip
             && !merge.dynamic.get(part.node).copied().unwrap_or(true)
             && skinned.is_none()
             && part.dangly.is_none()
@@ -2695,6 +2706,9 @@ impl<'t> Spawner<'t> {
                     if let Some(room) = self.room {
                         commands.entity(child).insert(room_tag(room));
                     }
+                    if strip {
+                        commands.entity(child).insert(kjk_game::scene::BackgroundStrip);
+                    }
                     commands.entity(parent_entity).add_child(child);
                 }
                 tally.drawn += 1;
@@ -2798,6 +2812,9 @@ impl<'t> Spawner<'t> {
                 commands
                     .entity(child)
                     .insert(kjk_game::first_person::SplitHeadMesh);
+            }
+            if strip {
+                commands.entity(child).insert(kjk_game::scene::BackgroundStrip);
             }
             if let Some(room) = self.room {
                 commands.entity(child).insert(room_tag(room));
@@ -3309,6 +3326,7 @@ pub(crate) fn spawn_scene(
         .get::<kjk_game::water_field::WaterField>()
         .and_then(|_| loaded.area_data.water());
     spawner.floor_shapes = loaded.floor_shapes.clone();
+    spawner.strips = kjk_game::impostor_band::strip_patterns(&loaded.area_data);
     spawner.stones = loaded.builds.shared::<kjk_game::ground_stones::GroundStones>();
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();

@@ -1,7 +1,8 @@
 //! `kjk bake-impostors <module> [--kind <kind>] --profile <profile.toml>`:
 //! bakes impostor kinds (`kjk_game::impostor`) from their sources into
-//! their pictures and numbers, next to each kind file or in `--out`. It
-//! bakes the kind `--kind` names. Opens no window.
+//! their pictures and numbers, next to each kind file or in `--out`. With
+//! `--kind` it bakes that kind. Without it, it bakes every kind that the
+//! area's background file names. Opens no window.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -53,7 +54,13 @@ fn bake_all(
     let area = module.to_ascii_lowercase();
     let kinds: Vec<String> = match kind {
         Some(kind) => vec![kind.to_ascii_lowercase()],
-        None => return Err("name the kind to bake with --kind".into()),
+        None => {
+            let (_, band) = kjk_game::impostor_band::find(mods.iter().copied(), &area)
+                .ok_or_else(|| {
+                    format!("no mod folder of the profile has background/{area}.toml; name a kind with --kind")
+                })??;
+            band.kind_names()
+        }
     };
     for name in kinds {
         bake_one(discovery, game, &area, &name, &mods, profile, out)?;

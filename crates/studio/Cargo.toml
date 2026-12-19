@@ -21,10 +21,11 @@ kjk_studio = { path = "../kjk_studio" }
 game_grass = { path = "../game_grass" }
 game_effects.workspace = true
 game_water.workspace = true
+game_impostors.workspace = true
 
 [features]
 # Shaders read from disk instead of built in (`game/disk-shaders`).
-disk-shaders = ["kjk_studio/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_water/disk-shaders"]
+disk-shaders = ["kjk_studio/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_water/disk-shaders", "game_impostors/disk-shaders"]
 
 [lints]
 workspace = true

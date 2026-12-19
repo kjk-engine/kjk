@@ -1,0 +1,29 @@
+[package]
+name = "game_impostors"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Impostors, a model baked from many directions and drawn as one card, and their first use: the band of trees beyond an area's playable space."
+
+# A rendering system in a crate of its own (docs/SYSTEM-CRATES.md). Only the
+# programs `kjk` and `kjk-studio` depend on it, and hand it to the game
+# (`kjk_game::systems`). Its package, its library and its folder share one
+# name, which the hot-patching tool needs.
+
+[dependencies]
+game.workspace = true
+game_render.workspace = true
+bevy.workspace = true
+vfs.workspace = true
+console.workspace = true
+
+[features]
+# The impostors' checks, with the hub's and the game's.
+probes = ["game/probes", "game_render/probes"]
+# The impostors' shader read from its file (`game/disk-shaders`).
+disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
+
+[lints]
+workspace = true

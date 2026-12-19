@@ -132,6 +132,7 @@ pub mod hanging;
 pub mod hanging_bake;
 pub mod impostor;
 pub mod impostor_bake;
+pub mod impostor_band;
 mod grenade_view;
 pub mod floor_bake;
 pub mod floor_pieces;

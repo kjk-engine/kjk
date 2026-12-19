@@ -69,6 +69,12 @@ pub struct RoomOf(pub usize);
 #[derive(Component, Clone, Copy, Debug)]
 pub struct RoomPart(pub usize);
 
+/// On a mesh of one of KOTOR's tree strips that an area's tree background
+/// takes the place of (`impostor_band`). The background hides it while its
+/// band is drawn, and shows it again when the band is not.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct BackgroundStrip;
+
 /// A placed model's root: its index in `LoadedScene::models` and its node
 /// entities (in the model's node order), for systems that pose it live.
 #[derive(Component)]

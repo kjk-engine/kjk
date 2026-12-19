@@ -1,0 +1,318 @@
+// An impostor's card (`lib.rs`, `kjk_game::impostor`). Every tree of a
+// band is four corners at its pivot (game space, under the scene's root),
+// each with its corner of the card, the tree's turn and its scale. The
+// vertex shader turns the card to the camera, around the middle of the
+// sphere the views were baked of, and picks the three baked views nearest
+// the camera's direction with their weights. The fragment shader finds,
+// for each of the three, where the ray from the eye through the pixel
+// meets that view's picture, moves along the ray by the depth baked there
+// (one step of parallax), and blends the three views' colour, coverage and
+// surface direction.
+//
+// Its light is the baked colour, times the band's light, shaded a little
+// by the surface's way toward the sky, then the area's fog, as the grass's
+// (`grass.wesl`). Like the scene's material, it multiplies stored values,
+// and turns them linear when the main pass is.
+//
+// In the prepass it writes its depth and its motion where its coverage
+// passes the alpha test.
+
+import bevy_pbr::render::mesh_functions;
+import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::view_transformations::position_world_to_clip;
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
+@if(!PREPASS_PIPELINE) import kjk::lighting::fog;
+@if(!PREPASS_PIPELINE) import kjk::tone::decode_22;
+
+struct ImpostorParams {
+    grid: vec4<f32>,
+    centre: vec4<f32>,
+    light: vec4<f32>,
+    fog_color: vec4<f32>,
+    fog_range: vec4<f32>,
+    wind: vec4<f32>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: ImpostorParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var color_atlas: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var atlas_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var normal_atlas: texture_2d<f32>;
+// x the sway's clock (seconds), y its reading the frame before, z 1 when
+// the main pass is linear.
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<storage, read> clock: vec4<f32>;
+
+const ALPHA_TEST: f32 = 0.5;
+// The sky's way, that a surface facing it is lit more by (game space).
+const SKY_WAY: vec3<f32> = vec3<f32>(0.3, 0.2, 0.93);
+
+struct Attributes {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) pivot: vec3<f32>,
+    @location(1) corner: vec4<f32>,
+    @location(2) dice: vec2<f32>,
+}
+
+struct Varyings {
+    @builtin(position) @invariant position: vec4<f32>,
+    // The pixel's point on the card, in the kind's own space (metres from
+    // the pivot, Z up, before the tree's turn and scale).
+    @location(0) at: vec3<f32>,
+    @location(1) @interpolate(flat) eye: vec3<f32>,
+    // The three views (their grid points) and their weights.
+    @location(2) @interpolate(flat) view_a: vec2<f32>,
+    @location(3) @interpolate(flat) view_b: vec2<f32>,
+    @location(4) @interpolate(flat) view_c: vec2<f32>,
+    @location(5) @interpolate(flat) weights: vec3<f32>,
+    // x the tree's turn (radians).
+    @location(6) @interpolate(flat) tree: vec4<f32>,
+    @location(7) world_position: vec3<f32>,
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) @location(8) previous_world_position: vec3<f32>,
+}
+
+/// The direction of the view at the hemi-octahedral point `uv` (each from
+/// -1 to 1), as `impostor::hemi_dir` gives it.
+fn hemi_dir(uv: vec2<f32>) -> vec3<f32> {
+    let x = (uv.x + uv.y) * 0.5;
+    let y = (uv.x - uv.y) * 0.5;
+    let z = max(1.0 - abs(x) - abs(y), 0.0);
+    return normalize(vec3<f32>(x, y, z));
+}
+
+/// The hemi-octahedral point of `dir`, lifted to the horizon when it points
+/// below it, as `impostor::hemi_uv` gives it.
+fn hemi_uv(way: vec3<f32>) -> vec2<f32> {
+    let d = normalize(vec3<f32>(way.x, way.y, max(way.z, 0.0)) + vec3<f32>(0.0, 0.0, 1e-6));
+    let sum = abs(d.x) + abs(d.y) + d.z;
+    let x = d.x / sum;
+    let y = d.y / sum;
+    return vec2<f32>(x + y, x - y);
+}
+
+/// The right and up of a view along `dir`, as `impostor::frame_axes`.
+fn frame_right(dir: vec3<f32>) -> vec3<f32> {
+    let right = cross(vec3<f32>(0.0, 0.0, 1.0), dir);
+    if dot(right, right) < 1e-8 {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    return normalize(right);
+}
+
+fn view_dir(grid: vec2<f32>) -> vec3<f32> {
+    let frames = params.grid.x;
+    return hemi_dir(grid / (frames - 1.0) * 2.0 - 1.0);
+}
+
+/// A point of the kind's space in the game's, for a tree at `pivot` turned
+/// by `turn` and scaled by `scale`.
+fn to_game(k: vec3<f32>, pivot: vec3<f32>, turn: f32, scale: f32) -> vec3<f32> {
+    let c = cos(turn);
+    let s = sin(turn);
+    return pivot + vec3<f32>(c * k.x - s * k.y, s * k.x + c * k.y, k.z) * scale;
+}
+
+fn to_kind(g: vec3<f32>, pivot: vec3<f32>, turn: f32, scale: f32) -> vec3<f32> {
+    let c = cos(turn);
+    let s = sin(turn);
+    let d = (g - pivot) / scale;
+    return vec3<f32>(c * d.x + s * d.y, -s * d.x + c * d.y, d.z);
+}
+
+/// The eye in the mesh's own space (game space under the scene's root,
+/// whose transform turns and moves but does not scale).
+fn eye_local(world_from_local: mat4x4<f32>, eye: vec3<f32>) -> vec3<f32> {
+    let turn = mat3x3<f32>(world_from_local[0].xyz, world_from_local[1].xyz, world_from_local[2].xyz);
+    return transpose(turn) * (eye - world_from_local[3].xyz);
+}
+
+/// How strong the wind's gust is at `base` (game space), `seconds` into the
+/// sway's clock, as the flora's `gust_at` (`grass.wesl`) gives it.
+fn gust_at(base: vec3<f32>, seconds: f32) -> f32 {
+    let a = sin(0.83 * seconds + 0.21 * base.x + 0.17 * base.y);
+    let b = sin(0.31 * seconds + 0.13 * base.y - 0.11 * base.x + 1.7);
+    return saturate(0.45 + 0.35 * a + 0.3 * b);
+}
+
+/// How far (game space) the card's point at height `height` over the pivot
+/// of a tree at `pivot` leans downwind, `seconds` into the clock. A 20 m
+/// tree's top leans `params.wind.z` in a full gust, and the lean grows with
+/// the square of the height, as a trunk bends.
+fn lean(pivot: vec3<f32>, height: f32, scale: f32, dice: f32, seconds: f32) -> vec3<f32> {
+    let wind = params.wind.xy;
+    let strength = length(wind);
+    if params.wind.z <= 0.0 || strength <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let gust = gust_at(pivot, seconds);
+    let own = sin(seconds * (0.9 + 0.5 * dice) + dice * 6.2831853);
+    let share = clamp(height / (20.0 * scale), 0.0, 1.5);
+    let amount = params.wind.z * min(strength, 1.5) * (0.4 + 0.6 * gust + 0.15 * own) * share * share;
+    return vec3<f32>(wind / strength * amount, 0.0);
+}
+
+struct Card {
+    out: Varyings,
+    world: vec3<f32>,
+}
+
+fn card(a: Attributes, eye_world: vec3<f32>, seconds: f32) -> Card {
+    let world_from_local = mesh_functions::get_world_from_local(a.instance_index);
+    let turn = a.corner.z;
+    let scale = a.corner.w;
+    let radius = params.grid.y;
+    let centre = params.centre.xyz;
+    let eye = to_kind(eye_local(world_from_local, eye_world), a.pivot, turn, scale);
+    let to_eye = eye - centre;
+    let way = normalize(to_eye);
+    let right = frame_right(way);
+    let up = cross(way, right);
+    let at = centre + (right * a.corner.x + up * a.corner.y) * radius;
+    var game = to_game(at, a.pivot, turn, scale);
+    game += lean(a.pivot, at.z * scale, scale, a.dice.x, seconds);
+    let world = (world_from_local * vec4<f32>(game, 1.0)).xyz;
+
+    // The three views nearest the camera's way, and their weights.
+    let frames = params.grid.x;
+    let grid = (hemi_uv(way) * 0.5 + 0.5) * (frames - 1.0);
+    let base = clamp(floor(grid), vec2<f32>(0.0), vec2<f32>(frames - 2.0));
+    let f = clamp(grid - base, vec2<f32>(0.0), vec2<f32>(1.0));
+    var out: Varyings;
+    if f.x + f.y < 1.0 {
+        out.view_a = base;
+        out.view_b = base + vec2<f32>(1.0, 0.0);
+        out.view_c = base + vec2<f32>(0.0, 1.0);
+        out.weights = vec3<f32>(1.0 - f.x - f.y, f.x, f.y);
+    } else {
+        out.view_a = base + vec2<f32>(1.0, 1.0);
+        out.view_b = base + vec2<f32>(0.0, 1.0);
+        out.view_c = base + vec2<f32>(1.0, 0.0);
+        out.weights = vec3<f32>(f.x + f.y - 1.0, 1.0 - f.x, 1.0 - f.y);
+    }
+    out.position = position_world_to_clip(world);
+    out.at = at;
+    out.eye = eye;
+    out.tree = vec4<f32>(turn, scale, 0.0, 0.0);
+    out.world_position = world;
+    return Card(out, world);
+}
+
+/// One view's colour (rgb, coverage a) and surface direction (kind space)
+/// where the ray from `eye` through `at` meets it, after one step along the
+/// ray by the depth baked there.
+struct Seen {
+    color: vec4<f32>,
+    normal: vec3<f32>,
+}
+
+fn atlas_uv(grid: vec2<f32>, hit: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let radius = params.grid.y;
+    let right = frame_right(dir);
+    let up = cross(dir, right);
+    let uv = vec2<f32>(dot(hit, right) / radius * 0.5 + 0.5, 0.5 - dot(hit, up) / radius * 0.5);
+    let inside = select(0.0, 1.0, all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0)));
+    let edge = 0.5 / params.grid.z;
+    let kept = clamp(uv, vec2<f32>(edge), vec2<f32>(1.0 - edge));
+    return vec3<f32>((grid + kept) / params.grid.x, inside);
+}
+
+fn seen(grid: vec2<f32>, at: vec3<f32>, eye: vec3<f32>) -> Seen {
+    let dir = view_dir(grid);
+    let radius = params.grid.y;
+    let centre = params.centre.xyz;
+    let o = eye - centre;
+    let w = at - eye;
+    let denom = min(dot(w, dir), -1e-4);
+    let hit = o + w * (-dot(o, dir) / denom);
+    let first = atlas_uv(grid, hit, dir);
+    let height = (textureSampleLevel(normal_atlas, atlas_sampler, first.xy, 0.0).a * 2.0 - 1.0) * radius;
+    let moved = hit + w * (height / denom);
+    let uv = atlas_uv(grid, moved, dir);
+    let colour = textureSample(color_atlas, atlas_sampler, uv.xy);
+    let n = textureSample(normal_atlas, atlas_sampler, uv.xy).xyz * 2.0 - 1.0;
+    return Seen(vec4<f32>(colour.rgb, colour.a * uv.z), n);
+}
+
+struct Blend {
+    color: vec4<f32>,
+    normal: vec3<f32>,
+}
+
+fn blended(in: Varyings) -> Blend {
+    let a = seen(in.view_a, in.at, in.eye);
+    let b = seen(in.view_b, in.at, in.eye);
+    let c = seen(in.view_c, in.at, in.eye);
+    let w = in.weights;
+    let cover = a.color.a * w.x + b.color.a * w.y + c.color.a * w.z;
+    let rgb = (a.color.rgb * (a.color.a * w.x) + b.color.rgb * (b.color.a * w.y) + c.color.rgb * (c.color.a * w.z))
+        / max(cover, 1e-4);
+    let n = a.normal * (a.color.a * w.x) + b.normal * (b.color.a * w.y) + c.normal * (c.color.a * w.z);
+    return Blend(vec4<f32>(rgb, cover), normalize(n + vec3<f32>(0.0, 0.0, 1e-5)));
+}
+
+@vertex
+fn vertex(a: Attributes) -> Varyings {
+    var made = card(a, view.world_position, clock.x);
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
+    let world_from_local = mesh_functions::get_world_from_local(a.instance_index);
+    let last_view = previous_view_uniforms.view_from_world;
+    let turn = mat3x3<f32>(last_view[0].xyz, last_view[1].xyz, last_view[2].xyz);
+    let last_eye = -(transpose(turn) * last_view[3].xyz);
+    made.out.previous_world_position = card(a, last_eye, clock.y).world;
+}
+    return made.out;
+}
+
+@if(PREPASS_PIPELINE) {
+@if(MOTION_VECTOR_PREPASS) {
+struct Motion {
+    @location(1) motion_vector: vec2<f32>,
+}
+
+@fragment
+fn fragment(in: Varyings) -> Motion {
+    if blended(in).color.a < ALPHA_TEST {
+        discard;
+    }
+    let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
+    let then = previous_view_uniforms.clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
+    var out: Motion;
+    out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
+    return out;
+}
+} @else {
+@fragment
+fn fragment(in: Varyings) {
+    if blended(in).color.a < ALPHA_TEST {
+        discard;
+    }
+}
+}
+} @else {
+@fragment
+fn fragment(in: Varyings) -> @location(0) vec4<f32> {
+    let look = blended(in);
+    if look.color.a < ALPHA_TEST {
+        discard;
+    }
+    let turn = in.tree.x;
+    let c = cos(turn);
+    let s = sin(turn);
+    let n = vec3<f32>(c * look.normal.x - s * look.normal.y, s * look.normal.x + c * look.normal.y, look.normal.z);
+    let sky = 0.55 + 0.6 * max(dot(n, normalize(SKY_WAY)), 0.0);
+    // The band's light multiplies the colour where the frame is linear, as
+    // the area's light does, and the stored colour where it is not.
+    let linear_main = clock.z > 0.5;
+    let lit = params.light.rgb * mix(1.0, sky, params.light.w);
+    var colour = look.color.rgb * lit;
+    if linear_main {
+        colour = decode_22(look.color.rgb) * lit;
+    }
+    if params.grid.w > 0.5 {
+        var fog_col = params.fog_color.rgb;
+        if linear_main {
+            fog_col = decode_22(fog_col);
+        }
+        colour = fog(colour, in.world_position, params.fog_range, fog_col);
+    }
+    return vec4<f32>(colour, 1.0);
+}
+}

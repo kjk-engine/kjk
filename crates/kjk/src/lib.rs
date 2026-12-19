@@ -676,8 +676,10 @@ enum Command {
     },
     /// Bake impostor kinds (`impostors/<kind>.toml`) into the pictures the
     /// tree background draws (`impostors/<kind>.color.png`, `.normal.png`
-    /// and `.bake.toml`), next to each kind file or in `--out`. Give the
-    /// mods with `--profile`. Opens no window.
+    /// and `.bake.toml`), next to each kind file or in `--out`. With
+    /// `--kind`, that kind. Without it, every kind the module's background
+    /// file (`background/<area>.toml`) names. Give the mods with
+    /// `--profile`. Opens no window.
     BakeImpostors {
         /// Module, e.g. 402dxn
         module: String,
