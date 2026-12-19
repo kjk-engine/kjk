@@ -1670,6 +1670,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let mapped = pbr_on && has_normal && (params.flags & (HAS_PBR_RM | HAS_NORMAL_MAP | HAS_BUMPMAP)) != 0u;
         let character = enhanced && params.ambient.w == 2.0 && !hybrid_probe
             && (mapped || skin_on || eye_on);
+        // On mapped characters the colour texture's inverse alpha tells
+        // how reflective the finish is. Keep a weak reflection on dry
+        // surfaces. Metals keep their own reflectance and the Fresnel
+        // term still brings up the edges at grazing angles.
+        var lamp_pbr = pbr;
+        if character && mapped && (params.flags & (ENVMAP | HAS_PBR_RM)) == (ENVMAP | HAS_PBR_RM) {
+            let finish = smoothstep(0.0, 0.4, pbr.shiny);
+            lamp_pbr.f0 *= mix(0.35, 1.0, max(finish, pbr.metalness));
+        }
         var lamp_diffuse = params.diffuse.rgb;
         var lamp_ambient = ambient_colour;
         if character {
@@ -1783,7 +1792,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
                     if character || skin_on || eye_on {
                         let response = lamp_response(normal, geom_normal, view_dir, direction, facing,
-                            pbr, character && mapped, skin_on, skin, eye_on, eye);
+                            lamp_pbr, character && mapped, skin_on, skin, eye_on, eye);
                         diffuse_sum += strength * response.diffuse * kept * lamp_diffuse;
                         surface_shine += strength * response.shine * kept;
                     } else {
@@ -1848,7 +1857,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
                 if character || skin_on || eye_on {
                     let response = lamp_response(normal, geom_normal, view_dir, direction, facing,
-                        pbr, character && mapped, skin_on, skin, eye_on, eye);
+                        lamp_pbr, character && mapped, skin_on, skin, eye_on, eye);
                     diffuse_sum += strength * response.diffuse * kept * lamp_diffuse;
                     surface_shine += strength * response.shine * kept;
                 } else {
