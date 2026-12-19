@@ -76,7 +76,14 @@ The detailed note is `2026-12-19-bastila-hair.md`.
 
 ### Eyes, teeth, tongue and lashes
 
-These are covered in `2026-12-19-bastila-face-mesh.md` (section 5) and `2026-12-19-bastila-ai-tools-survey.md` (section 6). They come from ICT FaceKit or MakeHuman, fitted to KOTOR's eye pivots and teeth strips. The eyeballs stay rigid meshes, as in KOTOR.
+On 2026-12-19 David said these parts can most likely be taken from the character designer. The designer branch has the following, as `2026-12-19-bastila-designer-review.md` describes.
+
+- **Teeth and tongue.** The teeth and tongue are meshes with picture textures made from Gemini prompts (`data/head/teeth.png`, the white, stained, worn and dark side variants, and `tongue.png`). The upper teeth hang from `head_g` and the lower teeth from `f_jaw_g`, as on KOTOR's heads. The tongue has a body. David found the teeth fine at face distance on 2026-12-07.
+- **The inside of the mouth.** It is darkened down to the throat by vertex colours (`lip_part::MouthShade`), because KOTOR's mouths are dark inside.
+- **Eyeballs.** Each eyeball is an ellipsoid fitted to its eye opening and hung from KOTOR's eye bones `eyela` and `eyera`. The iris, pupil, eye white and catchlight are painted into one 1,024 by 512 picture (`data/head/eyes.png`).
+- **Lashes.** Cards with rules that keep them out of the skin through the whole blink.
+
+These parts were made for a stylized head, so the hero head borrows them as a starting point. The bone hookup and the fitting can be reused as they are. The eyes are the part most likely to need more for a photoreal face. The designer's eye has no cornea, and its catchlight is painted. The face mesh note (section 5) describes what a photoreal eye adds: a cornea bulge with refraction in the shader, a tear line, a shell that darkens and softens the edge of the eye, and a piece for the inner corner. ICT FaceKit's eye parts are the fallback if the designer's eyes cannot carry that.
 
 ### Skin textures and maps
 
