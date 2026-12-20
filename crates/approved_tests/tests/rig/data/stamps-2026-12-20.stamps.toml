@@ -1,0 +1,52 @@
+# A stamps file with every key a stamps file had on 2026-12-20, before the
+# print looks of the floor material table. Every later build must read it.
+pictures = "stamps-2026-12-20-pictures.toml"
+index_m = 0.25
+rest_m = 0.014
+vars = ["worn = 1 - smooth(0.4, 1.2, track)"]
+
+[[scatter]]
+name = "crumbs"
+tags = ["crumb"]
+per_m2 = "6 + 30 * (1 - worn)"
+scale = [0.7, 1.3]
+sink = 0.4
+seed = 3
+alone = 0.8
+
+[[sow]]
+name = "grit"
+tags = ["crumb"]
+per_m2 = "20 * worn"
+scale = [0.6, 1.0]
+sink = 0.25
+seed = 12
+
+[[along]]
+name = "bark"
+tags = ["crumb"]
+roots = ["wall-roots"]
+width_m = 0.06
+every = 0.45
+sink = [0.6, 1.0]
+seed = 7
+
+[[trail]]
+name = "animals"
+tags = ["boot"]
+starts_per_m2 = "0.01 * worn"
+length_m = [6, 30]
+stride_m = [0.72, 0.82]
+apart_m = 0.09
+offset_m = [-0.3, 0.3]
+drift_m = 0.05
+depth = [0.6, 1.0]
+age = [0.0, 1.0]
+scale = [1.0, 1.0]
+seed = 5
+
+[footprints]
+tags = ["boot"]
+depth = [0.45, 0.81]
+soft = { track = 1.0, soil = 0.8 }
+wet = "max(worn, 1 - smooth(1.5, 6, water))"

@@ -71,6 +71,18 @@ struct GroundParams {
     // and where it is full, z the metres of the colour's larger wandering
     // patches, w how much it wanders over them (0 for off).
     far: vec4<f32>,
+    // The print looks (`surface_ground::PrintLook::rows`), four rows each,
+    // the first the engine's own `mud`: x press, y deepest, z rim_m, w rim;
+    // x rim_reach, y rim_edge, z clumps, w slump; x tread, y rise_s,
+    // z flatten, w roughness; xyz bed, w mirror.
+    print_looks: array<vec4<f32>, 20>,
+    // The share of the relief range over each surface layer's highest
+    // grains: its picture's height is multiplied by one minus it.
+    relief_room: vec4<f32>,
+}
+// Row `row` of print look `look` (`print_looks`).
+fn print_look(look: u32, row: u32) -> vec4<f32> {
+    return ground.print_looks[min(look, 4u) * 4u + row];
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(52) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(53) var ground_sampler: sampler;
@@ -238,14 +250,19 @@ struct GroundTexel {
 // too when `with_pbr`.
 fn ground_layer_texel(uv: vec2<f32>, layer: u32, ddx: vec2<f32>, ddy: vec2<f32>, with_pbr: bool) -> GroundTexel {
     let hex = ground.hex[layer];
+    var out: GroundTexel;
     if hex <= 0.0 {
-        var out = GroundTexel(textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, ddx, ddy), vec4<f32>(0.5, 0.5, 0.88, 1.0));
+        out = GroundTexel(textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, ddx, ddy), vec4<f32>(0.5, 0.5, 0.88, 1.0));
         if with_pbr {
             out.pbr = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, layer, ddx, ddy);
         }
-        return out;
+    } else {
+        out = ground_hex(uv, ddx, ddy, layer, hex, ground.hex_turns[layer], max(ground.hex_look.y, 1.0), with_pbr);
     }
-    return ground_hex(uv, ddx, ddy, layer, hex, ground.hex_turns[layer], max(ground.hex_look.y, 1.0), with_pbr);
+    // A layer whose picture uses only the bottom of the relief range
+    // (`relief_room`) leaves room over its highest grains for a print's rim.
+    out.colour.a *= 1.0 - ground.relief_room[layer];
+    return out;
 }
 // Picture `layer` at `uv` with hex tiling (Mikkelsen, "Practical Real-Time
 // Hex-Tiling", JCGT 2022), as the rock walls have it (`wall_hex`): the

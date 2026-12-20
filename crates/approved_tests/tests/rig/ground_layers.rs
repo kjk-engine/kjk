@@ -1,7 +1,7 @@
 //! An area's ground file (`game::ground`): its layers and their weights, the
 //! most layers a file may have, the far fade's distances and each layer's
-//! hex turn, a file of 2026-12-20 that must still read with that day's
-//! values, the mask over a square of walkmesh, and the distance from each
+//! hex turn, a ground file and a stamps file of 2026-12-20 that must still
+//! read, the first with that day's values, the mask over a square of walkmesh, and the distance from each
 //! cell to the nearest plant.
 //!
 //! Moved 2026-12-15 from the unit tests inside the game, awaiting approval.
@@ -104,6 +104,17 @@ fn a_file_of_2026_12_20_keeps_that_days_values() {
     assert_eq!(ground.layers[0].hex_turn, 0.8);
     assert_eq!(ground.layers[0].hex, Some(0.5));
     assert_eq!(ground.layers[1].kind, Kind::Cover);
+}
+
+#[test]
+fn a_stamps_file_of_2026_12_20_still_reads() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rig/data/stamps-2026-12-20.stamps.toml");
+    let stamps = kjk_game::ground_stamps::Stamps::read(&file).unwrap();
+    assert_eq!(stamps.rest_m, 0.014);
+    assert_eq!(stamps.scatter.len(), 1);
+    assert_eq!(stamps.sow.len(), 1);
+    assert_eq!(stamps.along.len(), 1);
+    assert_eq!(stamps.trails.len(), 1);
 }
 
 #[test]

@@ -42,9 +42,9 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_bed, ground_boot, boot_water, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
+    GroundPixel, ground_bed, ground_boot, ground_boot_look, boot_water, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
 };
-@if(GROUND_LAYERS) import kjk::ground_compose::{ground};
+@if(GROUND_LAYERS) import kjk::ground_compose::{ground, print_look};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_porous, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
@@ -1404,7 +1404,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let flooded = pressed_soil * ground_pool_out;
         wet_film.x *= 1.0 - flooded;
         wet_sheen_share *= 1.0 - flooded;
-        let rough = mix(0.56, 0.16, ground_pool_out);
+        // The pressed ground's roughness comes from the print's look.
+        let rough = mix(print_look(ground_boot_look, 2u).w, 0.16, ground_pool_out);
         pbr.roughness = mix(pbr.roughness, max(pbr.roughness, rough), pressed_soil);
         coat.x *= 1.0 - pressed_soil * (0.97 + 0.03 * ground_pool_out);
     }
@@ -3118,7 +3119,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // Shallow water near the shore reflects the open sky between ripples.
         let open_sky = sky * vec3<f32>(0.62, 0.84, 1.0) * deep_soil;
         let ripple = smoothstep(0.0, 0.035, length(ring_slope));
-        let muddy_bed = colour * vec3<f32>(0.68, 0.61, 0.53) / (1.0 + 115.0 * max(0.0, dot(colour, LUMA)));
+        // The bed's colour under the water comes from the print's look.
+        let muddy_bed = colour * print_look(ground_boot_look, 3u).xyz / (1.0 + 115.0 * max(0.0, dot(colour, LUMA)));
         colour = mix(colour, muddy_bed + glint + open_sky * (0.008 + 0.016 * ripple), water_share);
     }
 }
@@ -3557,7 +3559,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let film = smoothstep(0.30, 0.93, ground_pool_out) * ground_boot;
                 // Water in deep soil reflects the same patch of sky as
                 // the pool beside it. Keep the rough lip out of the mirror.
-                let mirror = mix(0.03, 0.10 + 0.34 * max(deep_soil, grazing), film);
+                let mirror = mix(0.03, 0.10 + 0.34 * max(deep_soil, grazing), film) * print_look(ground_boot_look, 3u).w;
                 ssr_refl = mix(ssr_refl, min(ssr_refl, mirror), boot);
                 let muddy = mix(0.48, 0.125, film);
                 ssr_rough = mix(ssr_rough, max(ssr_rough, muddy), boot);

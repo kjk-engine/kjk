@@ -46,6 +46,11 @@
 //! # `hex_contrast` (default 4) how sharply the higher picture wins where
 //! # hexagons meet. A layer's own `hex_turn` wins over the file's.
 //! hex = 0.5
+//! # Optional: the metres of the relief range (`relief_m`) its picture's
+//! # height uses, from the bottom of the range. The rest of the range is
+//! # room above the layer's highest grains, where a print's rim can rise
+//! # (`relief_m` by default, the whole range).
+//! height_m = 0.02
 //! ```
 //!
 //! Where the surfaces meet, the one standing higher wins: each surface's
@@ -93,8 +98,9 @@
 //! ```
 //!
 //! Any key of the material may be repeated in the layer, and the layer's
-//! value wins. A layer also takes the material's `soft`, `dust` and `sound`,
-//! or gives its own.
+//! value wins. A layer also takes the material's `soft`, `dust`, `sound`
+//! and `print` (the look of a boot's print in it, `mud` by default), or
+//! gives its own.
 //!
 //! A file has at most `MAX_LAYERS` layers. The measure `light` is 1 in the
 //! mask: shade comes from the lightmap in the shader instead. The ground
@@ -325,6 +331,7 @@ struct LayerToml {
     soft: Option<f32>,
     dust: Option<String>,
     sound: Option<String>,
+    print: Option<String>,
 }
 
 /// How a layer draws: blended with the others by height, or on top of them.
@@ -361,7 +368,10 @@ pub struct Layer {
     /// A cover's roughness.
     pub roughness: f32,
     /// How high a cover's pieces stand over the face at their top, in
-    /// metres: the height its data's blue stands for at 1.
+    /// metres: the height its data's blue stands for at 1. For a surface,
+    /// the metres of the relief range (`Ground::relief_m`) its picture's
+    /// height uses, from the bottom of the range: the whole range by
+    /// default.
     pub height_m: f32,
     /// The metres one repeat of the picture covers.
     pub tile_m: f32,
@@ -382,6 +392,9 @@ pub struct Layer {
     /// when it or its material names them.
     pub dust: Option<collision::Ground>,
     pub sound: Option<collision::Ground>,
+    /// The look of a boot's print in it: its place in `Ground::prints`, 0
+    /// for the engine's own `mud`.
+    pub print: usize,
 }
 
 /// An area's ground file.
@@ -443,7 +456,14 @@ pub struct Ground {
     pub specular_aa: f32,
     /// How `kjk bake-floor` shapes the floor (`floor_shape`), or none.
     pub shape: Option<crate::floor_shape::FloorShape>,
+    /// The print looks its layers use, by name: first the engine's own
+    /// `mud`, then each other one once (at most `MAX_PRINT_LOOKS`).
+    pub prints: Vec<(String, crate::surface_ground::PrintLook)>,
 }
+
+/// The most print looks one area's ground may use: `mud` and one per
+/// layer.
+pub const MAX_PRINT_LOOKS: usize = MAX_LAYERS + 1;
 
 /// The green edge measure of a ground file (`green`): from 0 on the bare
 /// mud to 1 where the ground is fully green, from the measures alone.
@@ -507,7 +527,11 @@ impl Ground {
         materials: impl FnOnce() -> Result<Option<crate::surface_ground::GroundMaterials>, String>,
     ) -> Result<Ground, String> {
         let parsed: FileToml = toml::from_str(text).map_err(|e| e.to_string())?;
-        let table = if parsed.layers.iter().any(|l| l.material.is_some()) {
+        let table = if parsed
+            .layers
+            .iter()
+            .any(|l| l.material.is_some() || l.print.as_ref().is_some_and(|p| p != "mud"))
+        {
             materials()?
         } else {
             None
@@ -559,6 +583,8 @@ impl Ground {
             return Err("`variation_large_m` is from 5 to 1000".into());
         }
         let folder = file.parent().unwrap_or(Path::new("."));
+        let mut prints = vec![("mud".to_string(), crate::surface_ground::PrintLook::MUD)];
+        let relief_m = parsed.relief_m.clamp(0.0, 0.3);
         let layers = parsed
             .layers
             .into_iter()
@@ -604,6 +630,22 @@ impl Ground {
                 if soft.is_some_and(|s| !(0.0..=1.0).contains(&s)) {
                     return Err(format!("layer `{}`: `soft` is from 0 to 1", l.name));
                 }
+                let print = match l.print.as_ref().or(material.and_then(|m| m.print.as_ref())) {
+                    None => 0,
+                    Some(name) => match prints.iter().position(|(n, _)| n == name) {
+                        Some(i) => i,
+                        None => {
+                            let look = table.as_ref().and_then(|t| t.print(name)).ok_or_else(|| {
+                                format!(
+                                    "layer `{}`: no print look is named `{name}` (a look other than `mud` comes from surface/ground.toml)",
+                                    l.name
+                                )
+                            })?;
+                            prints.push((name.clone(), look));
+                            prints.len() - 1
+                        }
+                    },
+                };
                 let kind = |own: &Option<String>, of: Option<collision::Ground>| {
                     own.as_deref()
                         .map(crate::surface_ground::ground_kind)
@@ -619,7 +661,12 @@ impl Ground {
                     levels: l.levels.unwrap_or_else(|| vec![100]),
                     tiles: l.tiles.unwrap_or_else(|| vec![String::new()]),
                     roughness: l.roughness.unwrap_or(0.6).clamp(0.05, 1.0),
-                    height_m: l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
+                    height_m: match l.kind {
+                        Kind::Cover => l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
+                        Kind::Surface => (l.height_m.or(material.and_then(|m| m.height_m)))
+                            .unwrap_or(relief_m)
+                            .clamp(0.0, relief_m),
+                    },
                     tile_m,
                     hex: (l.hex.or(material.and_then(|m| m.hex)))
                         .filter(|h| *h > 0.0)
@@ -630,6 +677,7 @@ impl Ground {
                     soft,
                     dust: kind(&l.dust, material.and_then(|m| m.dust))?,
                     sound: kind(&l.sound, material.and_then(|m| m.sound))?,
+                    print,
                     when: Expr::parse(&l.when, &names)
                         .map_err(|why| format!("layer `{}`: {why}", l.name))?,
                     material: l.material,
@@ -655,7 +703,7 @@ impl Ground {
             layers,
             blend_depth: parsed.blend_depth,
             blend_soft: parsed.blend_soft.max(0.001),
-            relief_m: parsed.relief_m.clamp(0.0, 0.3),
+            relief_m,
             shadow: parsed.shadow.clamp(0.0, 1.0),
             cavity: parsed.cavity.clamp(0.0, 1.0),
             variation: parsed.variation.clamp(0.0, 0.5),
@@ -673,6 +721,7 @@ impl Ground {
             variation_large_m: parsed.variation_large_m,
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
             shape: parsed.shape,
+            prints,
         })
     }
 
@@ -1411,6 +1460,9 @@ impl AreaGround {
             if layer.kind == Kind::Surface {
                 params.hex[i] = layer.hex.unwrap_or(0.0);
                 params.hex_turns[i] = layer.hex_turn;
+                if layer.height_m < self.ground.relief_m {
+                    params.relief_room[i] = 1.0 - layer.height_m / self.ground.relief_m;
+                }
             }
         }
         params.hex_look = Vec4::new(self.ground.hex_turn, self.ground.hex_contrast, 0.0, 0.0);
@@ -1420,6 +1472,11 @@ impl AreaGround {
             self.ground.far_fade,
             self.ground.specular_aa,
         );
+        for (i, (_, look)) in self.ground.prints.iter().enumerate() {
+            for (k, row) in look.rows().into_iter().enumerate() {
+                params.print_looks[i * 4 + k] = Vec4::from_array(row);
+            }
+        }
         params.far = Vec4::new(
             self.ground.far_fade_m[0],
             self.ground.far_fade_m[1],
@@ -1513,6 +1570,14 @@ pub struct GroundParams {
     /// the colour's larger wandering patches and w how much it wanders over
     /// them (`Ground::variation_large`, 0 for off). All 0 without a ground.
     pub far: Vec4,
+    /// The print looks of `Ground::prints`, four rows each
+    /// (`PrintLook::rows`): the first is the engine's own `mud`. All 0
+    /// without a ground.
+    pub print_looks: [Vec4; 4 * MAX_PRINT_LOOKS],
+    /// The share of the relief range over each surface layer's highest
+    /// grains (`Layer::height_m`): its picture's height is multiplied by
+    /// one minus it. 0 by default, so the picture uses the whole range.
+    pub relief_room: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).
