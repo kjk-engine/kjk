@@ -215,17 +215,16 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         // the faces that look up most. It is read along the tree's own
         // coordinates, and fills the furrows before it covers the plates.
         var moss = bark_moss_layer(i32(wall.params.wall_wet.w));
-        // Grade moss in linear light as a dark, damp rainforest olive so it
-        // reads as wet moss instead of soot without glowing bright lime-green
-        // against dark bark or on upward-facing root tops catching sky light.
+        // Separate the wet moss from bark in shade. Keep the colour tied to
+        // reflected light and temper the exposed root tops facing the sky.
         let bark_lin = decode_22(max(out.colour, vec3<f32>(0.0)));
         let moss_lin = decode_22(max(moss.colour, vec3<f32>(0.0)));
         let bark_luma = dot(bark_lin, LUMA);
         let moss_luma = max(dot(moss_lin, LUMA), 1.0e-4);
-        let olive_lin = mix(vec3<f32>(moss_luma), moss_lin, 0.45) * vec3<f32>(0.78, 0.90, 0.56);
+        let olive_lin = mix(vec3<f32>(moss_luma), moss_lin, 0.38) * vec3<f32>(0.71, 0.96, 0.68);
         let olive_luma = max(dot(olive_lin, LUMA), 1.0e-4);
         let up_damp = mix(1.0, 0.52, smoothstep(0.18, 0.72, face.y));
-        let target_luma = clamp(moss_luma, 0.45 * bark_luma + 0.0015, 0.85 * bark_luma + 0.004) * up_damp;
+        let target_luma = clamp(moss_luma, 1.14 * bark_luma + 0.003, 1.65 * bark_luma + 0.007) * up_damp;
         moss.colour = encode_22(max(olive_lin * (target_luma / olive_luma), vec3<f32>(0.0)));
         moss.occlusion = mix(1.0, moss.occlusion, 0.72);
         let reach = bark_moss_reach();
@@ -813,7 +812,7 @@ fn bark_moss_reach() -> f32 {
     // high as on the dry side facing away from it.
     let side = smoothstep(-0.5, 0.7, dot(normalize(bark_n.xz + vec2<f32>(1e-4, 0.0)), BARK_DAMP_SIDE));
     let damp_band = 1.0 - smoothstep(0.6 * top, top, bark_rise / mix(0.55, 1.6, side));
-    return 1.2 * max(band * mix(0.45, 1.0, side), damp_band) * mix(0.75, 1.0, up) * mix(0.45, 1.0, clumps);
+    return 1.42 * max(band * mix(0.39, 1.0, side), damp_band) * mix(0.75, 1.0, up) * mix(0.45, 1.0, clumps);
 }
 
 // The way, across the ground, that the damp side of every trunk faces.
