@@ -258,6 +258,11 @@ pub(crate) struct GpuOptions {
     /// The bounces' fields stay on the graphics card from one bounce to the
     /// next (`field_passes`).
     pub gpu_fields: bool,
+    /// Only set `b` is baked, for a person who edits the lights in the
+    /// editor: no set `a`, no probes as text (the game reads
+    /// `probes-hybrid.bin`), and the fastest compression for the files.
+    /// Set `b` holds the same texels as a whole bake's.
+    pub b_only: bool,
 }
 
 /// How a bake holds its rooms to their own levels (`GpuOptions::levels_of`).
@@ -1665,9 +1670,13 @@ pub(super) fn bake_lights(
         fields.start_from(&direct_light);
         let mut bounce_dir = vec![Vec3::ZERO; count];
         for pass in 0..BOUNCES {
-            fields.fields(false, &format!("the fields of bounce {}", pass + 1))?;
+            // Without set `a`, field a's light is not smoothed, and the
+            // fields both take field b's.
+            fields.fields(options.b_only, &format!("the fields of bounce {}", pass + 1))?;
             passes.run(MODE_BOUNCE_NEW, count, 0, BOUNCE_RAYS, 10 + pass as u32)?;
-            fields.smooth(field_passes::Smooth::A, &format!("smoothing field a of bounce {}", pass + 1))?;
+            if !options.b_only {
+                fields.smooth(field_passes::Smooth::A, &format!("smoothing field a of bounce {}", pass + 1))?;
+            }
             fields.smooth(field_passes::Smooth::BAndGlow, &format!("smoothing field b of bounce {}", pass + 1))?;
             if pass + 1 == BOUNCES {
                 bounce_dir = last_ways()?;
@@ -1906,12 +1915,14 @@ pub(super) fn bake_lights(
         (&counted, &even_weights),
         (&base, &added),
         &live_target,
-        Some((ROOM_LEAST, ROOM_MOST)),
+        (!options.b_only).then_some((ROOM_LEAST, ROOM_MOST)),
         &stored_level,
     );
-    let shown_a: Vec<Vec3> = (0..count)
-        .map(|i| stored_level(base[i] + added[i] * rooms_a.scale[points[i].map]))
-        .collect();
+    let shown_a: Vec<Vec3> = if options.b_only {
+        Vec::new()
+    } else {
+        super::parallel(count, |i| stored_level(base[i] + added[i] * rooms_a.scale[points[i].map]))
+    };
     lap("levels: set a's room scales".into(), &mut times);
     // Each room's level in the game today: the mean of its stored
     // lightmaps over its counted texels, their colour, and its level where
@@ -2360,20 +2371,22 @@ pub(super) fn bake_lights(
         dir_strengths.push(strength);
     }
 
+    let only_b = [("b", &written_b[..], false)];
+    let both = [("a", &shown_a[..], true), ("b", &written_b[..], false)];
     write_sets(
         resolver,
         (&maps, &points, &counts),
         &unwalked,
         folder,
-        &[("a", &shown_a[..], true), ("b", &written_b[..], false)],
+        if options.b_only { &only_b[..] } else { &both[..] },
         (sunlit.as_deref(), Some((&dir_vecs[..], &dir_strengths[..]))),
-        options.stored_backdrop,
+        (options.stored_backdrop, options.b_only),
     )?;
     lap("pictures: writing sets a and b".into(), &mut times);
     // The props baked, beside both sets' lightmaps, so the game takes a
     // prop's lightmap only while the prop stands as it was baked
     // (`project_props::baked_lightmap`).
-    for set in ["a", "b"] {
+    for set in if options.b_only { &["b"][..] } else { &["a", "b"][..] } {
         let path = folder.join(set).join(kjk_game::project_props::BAKED_PROPS);
         let lines: Vec<&str> = (maps.iter())
             .filter_map(|map| map.prop.as_ref().map(|prop| prop.line.as_str()))
@@ -2464,8 +2477,10 @@ pub(super) fn bake_lights(
         // A probe's six places stand at one point and share one texel.
         let stored: Vec<Option<usize>> = (0..probes.len()).map(|k| probe_stored[6 * k]).collect();
         let stored_refs = refs(&stored);
-        write_probes(&folder.join("b").join("probes.txt"), &probes, &light, &stored_refs)?;
-        if let Some((toward, colour)) = sun_of_probes {
+        if !options.b_only {
+            write_probes(&folder.join("b").join("probes.txt"), &probes, &light, &stored_refs)?;
+        }
+        if let Some((toward, colour)) = sun_of_probes.filter(|_| !options.b_only) {
             let unsunned: Vec<Vec3> = (0..6 * probes.len()).map(|j| probe_linear[j] - probe_sun[j]).collect();
             write_probes_sun(
                 &folder.join("b").join(PROBES_SUN),
@@ -2559,6 +2574,10 @@ pub(super) fn bake_lights(
             .sum::<f32>()
             / counted.len().max(1) as f32
     };
+    // A number of set `a`, or a note that it was not baked.
+    let a_or_none = |number: &dyn Fn() -> f32| {
+        if shown_a.is_empty() { "not baked".to_string() } else { format!("{:.4}", number()) }
+    };
     let mut report = String::new();
     let _ = writeln!(
         report,
@@ -2616,9 +2635,9 @@ pub(super) fn bake_lights(
     );
     let _ = writeln!(
         report,
-        "  mean stored level: live {:.4}, a {:.4}, b {:.4}",
+        "  mean stored level: live {:.4}, a {}, b {:.4}",
         mean(&|i| shown_live[i]),
-        mean(&|i| shown_a[i]),
+        a_or_none(&|| mean(&|i| shown_a[i])),
         mean(&|i| shown_b[i])
     );
     let _ = writeln!(
@@ -2631,8 +2650,8 @@ pub(super) fn bake_lights(
     );
     let _ = writeln!(
         report,
-        "  mean difference live to a {:.4}, live to b {:.4}",
-        mean_abs(&shown_live, &shown_a),
+        "  mean difference live to a {}, live to b {:.4}",
+        a_or_none(&|| mean_abs(&shown_live, &shown_a)),
         mean_abs(&shown_live, &shown_b)
     );
     let _ = writeln!(

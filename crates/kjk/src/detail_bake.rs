@@ -1932,8 +1932,15 @@ fn write_sets(
     folder: &Path,
     sets: &[(&str, &[Vec3], bool)],
     (sunlit, dir_maps): (Option<&[f32]>, Option<(&[Vec3], &[f32])>),
-    stored_backdrop: bool,
+    (stored_backdrop, fast): (bool, bool),
 ) -> Result<(), String> {
+    // A bake read once in the editor is written with the fastest
+    // compression. The files hold the same texels.
+    let (klm_level, png_level) = if fast {
+        (asset_odyssey::lightmap::KLM_DEFLATE_FAST, image::codecs::png::CompressionType::Fast)
+    } else {
+        (asset_odyssey::lightmap::KLM_DEFLATE, image::codecs::png::CompressionType::Best)
+    };
     let laps = std::env::var_os("KJK_BAKE_LAPS").is_some();
     let started = std::time::Instant::now();
     let sunlit = sunlit.map(|sunlit| {
@@ -1979,7 +1986,7 @@ fn write_sets(
                         }
                     }
                 }
-                let encoded = asset_odyssey::lightmap::encode_klm(w as u32, h as u32, &pixels, Some(&valid))
+                let encoded = asset_odyssey::lightmap::encode_klm_at(w as u32, h as u32, &pixels, Some(&valid), klm_level)
                     .map_err(|error| format!("{}: {error}", map.name))?;
                 let path = out.join(format!("{}.klm", map.name));
                 std::fs::write(&path, encoded)
@@ -2038,7 +2045,7 @@ fn write_sets(
                         .map_err(|error| format!("{}: {error}", dir_path.display()))?;
                     let encoder = image::codecs::png::PngEncoder::new_with_quality(
                         std::io::BufWriter::new(file),
-                        image::codecs::png::CompressionType::Best,
+                        png_level,
                         image::codecs::png::FilterType::Adaptive,
                     );
                     image::ImageEncoder::write_image(
