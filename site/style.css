@@ -18,7 +18,7 @@ a { color: inherit; }
 .wrap { max-width: 920px; margin: 0 auto; padding: 0 24px; }
 
 header.top {
-  display: flex; align-items: center; justify-content: space-between;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
   padding: 22px 0;
 }
 .mark { display: flex; align-items: center; gap: 12px; text-decoration: none;
@@ -139,5 +139,5 @@ footer p { margin: 0 0 8px; }
 @media (max-width: 560px) {
   .wrap { padding: 0 16px; }
   .hero { padding-top: 40px; }
-  nav { gap: 16px; }
+  nav { gap: 12px; }
 }
