@@ -393,6 +393,9 @@ pub struct EditorState {
     /// What the last drawing was to show, when it failed (`redraw`). It is
     /// not tried again until one of these changes.
     draw_failed: Option<DrawWanted>,
+    /// The drawn area's remaster data (`kjk_game::area_data`), whose light
+    /// file sets the area's bake (`commands::start_bake`).
+    pub(crate) area_data: Option<std::sync::Arc<kjk_game::area_data::AreaData>>,
     pub(crate) nav_facts: Option<NavFacts>,
     /// A gizmo is being dragged: the scene is not drawn again until it is
     /// let go.
@@ -568,6 +571,7 @@ impl EditorState {
             show_nav: false,
             shown_nav: false,
             draw_failed: None,
+            area_data: None,
             light_view,
             bake: None,
             show_lights: false,
@@ -720,6 +724,7 @@ impl EditorState {
             show_nav: false,
             shown_nav: false,
             draw_failed: None,
+            area_data: None,
             light_view: kjk_game::light_mode::Mode::Off,
             bake: None,
             show_lights: false,
@@ -801,6 +806,7 @@ impl EditorState {
             );
         }
         let scene = draw(&mut state)?;
+        state.area_data = Some(std::sync::Arc::clone(&scene.area_data));
         if !state.setup.program.is_file() {
             state.say(format!(
                 "kjk executable not found at {} (required for Play, Walk, and script/conversation \

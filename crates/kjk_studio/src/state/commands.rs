@@ -2075,9 +2075,17 @@ pub(super) fn start_bake(
             dump.display()
         ));
     }
-    let mut entry = std::fs::read_to_string(light_data.join("bake.toml"))
-        .map(|text| studio_core::levels::bake_entry(&text, &project.module))
-        .map_err(|error| format!("bake.toml: {error}"))?;
+    // The area's light file sets its bake in its `[bake]` table, before
+    // `bake.toml`'s entry for the module.
+    let from_light_file = (state.area_data.as_ref())
+        .and_then(|data| data.light_file())
+        .and_then(studio_core::levels::light_file_entry);
+    let mut entry = match from_light_file {
+        Some(entry) => entry,
+        None => std::fs::read_to_string(light_data.join("bake.toml"))
+            .map(|text| studio_core::levels::bake_entry(&text, &project.module))
+            .map_err(|error| format!("bake.toml: {error}"))?,
+    };
     // A module whose entry sets no sun takes the sun the project sets for
     // its area, seen from the middle of its floors. A new map's sun lit
     // its characters and none of its bake, and the owner's snowfield came

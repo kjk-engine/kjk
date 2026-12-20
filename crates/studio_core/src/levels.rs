@@ -108,7 +108,28 @@ pub struct BakeEntry {
     pub sun_args: Option<String>,
     /// The sun's skylights as `--skylights` takes them, by node name.
     pub skylights: Option<String>,
+    /// No room counts as under a roof (`open_sky = true`, `--open-sky`).
+    pub open_sky: bool,
+    /// The rooms that are the area's sky (`sky_rooms`, `--sky-rooms`).
+    pub sky_rooms: Vec<String>,
+    /// The sky's other numbers, by their key, as `bake.sh` passes them:
+    /// `sky_horizon`, `sky_mist`, `sky_least`, `sky_least_walls`,
+    /// `sky_mist_gain`, `sky_bounces` and `sky_bounce_gain` become
+    /// `--sky-horizon` and so on.
+    pub sky: Vec<(String, f32)>,
 }
+
+/// The sky's numbers of a bake entry (`BakeEntry::sky`), in the order
+/// `bake.sh` passes them.
+pub const SKY_KEYS: [&str; 7] = [
+    "sky_horizon",
+    "sky_mist",
+    "sky_least",
+    "sky_least_walls",
+    "sky_mist_gain",
+    "sky_bounces",
+    "sky_bounce_gain",
+];
 
 impl BakeEntry {
     /// The entry's levels file, by its name inside the light data. `None`
@@ -149,7 +170,21 @@ pub fn bake_entry(text: &str, module: &str) -> BakeEntry {
     let own = document
         .get("modules")
         .and_then(|modules| modules.get(module));
-    let table = own.or_else(|| document.get("default"));
+    entry_of(own.or_else(|| document.get("default")), own.is_some())
+}
+
+/// The bake an area's light file (`lights/<area>.toml` in a mod) sets in
+/// its `[bake]` table, with the same keys as an entry of `bake.toml`.
+/// `None` where the file has no such table. A light file's table comes
+/// before `bake.toml`'s entry for the area.
+pub fn light_file_entry(text: &str) -> Option<BakeEntry> {
+    let document = text.parse::<DocumentMut>().ok()?;
+    let table = document.get("bake")?;
+    Some(entry_of(Some(table), true))
+}
+
+/// A bake entry from its table (`None` for none).
+fn entry_of(table: Option<&Item>, own: bool) -> BakeEntry {
     let number = |key: &str| {
         let item = table?.get(key)?;
         item.as_float()
@@ -165,7 +200,7 @@ pub fn bake_entry(text: &str, module: &str) -> BakeEntry {
             .unwrap_or(false)
     };
     BakeEntry {
-        own: own.is_some(),
+        own,
         share: number("share"),
         ceiling: number("ceiling"),
         of: text("of").unwrap_or_else(|| "original".to_string()),
@@ -194,6 +229,15 @@ pub fn bake_entry(text: &str, module: &str) -> BakeEntry {
                     .join(" ")
             })
             .filter(|names| !names.is_empty()),
+        open_sky: flag("open_sky"),
+        sky_rooms: (table.and_then(|table| table.get("sky_rooms")?.as_array()).into_iter())
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_string))
+            .collect(),
+        sky: SKY_KEYS
+            .iter()
+            .filter_map(|key| Some((key.to_string(), number(key)?)))
+            .collect(),
     }
 }
 
