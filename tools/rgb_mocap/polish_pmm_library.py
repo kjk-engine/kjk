@@ -1,23 +1,26 @@
 """
-polish_pmm_library.py — Non-destructive, contact-preserving Blender 4.5 finishing pipeline
-for ALL 87 male passive_marker_man.fbx (Mixamo 65-bone) RGB MoCap animations.
+polish_pmm_library.py (v2) — Non-destructive, contact-preserving Blender 4.5 finishing
+pipeline for ALL 87 male passive_marker_man.fbx (Mixamo 65-bone) RGB MoCap animations.
 
-Incorporates engineering findings from GPT-6.3 Astra review + 87-clip measured analysis:
+v2 Phase A + Phase B upgrades (shared Layer 1 improvements benefiting Mixamo, KOTOR, and MHR/UE5):
   1. Preserves RGB MoCap's native target-space foot contact solve (0.1-0.4mm accuracy).
-  2. Per-class head-relative gaze calibration (30% Neck + exact Head solve, never straightens spine).
-  3. Anatomically verified Mixamo finger reconstruction (R = Rx(f) @ Rz(s) @ Ry(tau)) with:
-     - HaMeR boundary & discontinuity repair (fixes 82 deg snaps like forcerage)
-     - Confidence-weighted quaternion temporal smoothing
-     - Soft PIP/DIP twist & splay clamping (eliminates ~20 deg PIP twist)
-     - Separate thumb handling (preserves oblique thumb opposition)
-     - Phase-blended authored weapon grips (saber/baton/pistol, single & dual) & relaxed idle blend
-  4. Multi-channel A-pose trimming from analysis_87.json + arm-release relaxation on head emotes.
-  5. Symmetric cosine-windowed cyclic loop fitting (half-open cycle, velocity-aware, separate
-     root_motion and in_place variants).
-  6. Independent FBX round-trip validation into a fresh Blender scene with embedded textures.
+  2. Additional A-pose trims: persuade (22), shrug (22), g6w1 (14).
+  3. Strafe-left travel yaw fix (strafe_left -35 deg, strafe_left_run -42 deg lower-body
+     rotation with exact distributed upper-body counter-yaw so legs move pure left while
+     chest/head face straight forward).
+  4. Upgraded per-class head gaze calibration (34 deg cap, lock_forward on jumps & blasters,
+     victory late-drop damping, weld exact look-at RightHand, meditatestand upright chest + level gaze).
+  5. Unified 13-preset anatomical finger & thumb reconstruction from arm_ik_solver.py
+     (flat_salute, point_index, O_mudra, cup_grip, fist_bicep, fist_tight, throat_grip,
+     forearm_wrap, flat_meditate, relaxed_open, saber, pistol).
+  6. Shared analytical 2-bone Arm IK contact & forward-aim pass (arm_ik_solver.py) solving
+     ribs, temple salute, hood crown, neck choke, forearm wrap, thigh inject, knees meditate,
+     thigh rest, mouth drinking, Pazaak deck tap, hip holster draws, 2-hand saber hilt lock,
+     b11a3 wrist rocket tap, g4w1 counter-rotating wrist twirl, and level forward aiming.
+  7. Symmetric cosine-windowed half-open cyclic loop fitting + independent FBX round-trip QA.
 
-Outputs strictly to: C:\\RGBMoCap\\library\\male\\pmm_polished_v1\\
-Raw PMM FBXs and SMPL-H archives are NEVER modified.
+Outputs strictly to: C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\
+Raw PMM FBXs, SMPL-H archives, and pmm_polished_v1 are NEVER modified.
 """
 
 import argparse
@@ -29,44 +32,59 @@ from pathlib import Path
 import bpy
 import mathutils
 
+# Ensure local tools_custom modules (arm_ik_solver.py) are importable inside Blender Python
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+import arm_ik_solver as iks
+
 LIB_MALE = Path(r"C:\RGBMoCap\library\male")
-OUT_ROOT = LIB_MALE / "pmm_polished_v1"
-ANALYSIS_PATH = OUT_ROOT / "analysis_87.json"
+OUT_ROOT = LIB_MALE / "pmm_polished_v6"
+ANALYSIS_PATH = LIB_MALE / "pmm_polished_v1" / "analysis_87.json"
 
 ORDINARY_FINGERS = ("Index", "Middle", "Ring", "Pinky")
 SIDES = ("Left", "Right")
 
 PILOT_CLIPS = [
-    "pause1", "walk", "nodyes", "bow",
-    "g2w1", "forcerage", "meditate", "vertical_jump",
+    "walkinj", "point", "pointdown", "uppoint", "kdtlksad", "salute",
+    "horror", "choke", "lhandchop", "meditatestand", "meditate",
+    "animloop01", "animloop02", "animloop03", "b11a3",
+    "g2w1", "g4w1", "g5w1", "g5w1_cross", "g6w1",
 ]
 
-# Anatomical relaxed hand curls (degrees) for ordinary fingers: (MCP_f, PIP_f, DIP_f)
-RELAXED_CURL_DEG = {
-    "Index":  (18.0, 26.0, 14.0),
-    "Middle": (22.0, 32.0, 18.0),
-    "Ring":   (28.0, 38.0, 22.0),
-    "Pinky":  (34.0, 44.0, 26.0),
+# Mixamo calibrated thumb presets: ((x1, z1), (x2, z2), (x3, z3)) in degrees
+# Verified on passive_marker_man.fbx: -X closes thumb UP against index (9.4cm->4.9cm);
+# +Z sweeps across palm on Right, -Z sweeps across palm on Left!
+MIXAMO_THUMB_PRESETS_DEG = {
+    "relaxed":       ((10.0, 12.0), (6.0, 8.0),   (4.0, 6.0)),
+    "relaxed_open":  ((12.0,  8.0), (6.0, 4.0),   (2.0, 2.0)),
+    "flat_salute":   ((18.0, 18.0), (8.0, 8.0),   (2.0, 4.0)),
+    "flat_meditate": ((16.0, 16.0), (8.0, 8.0),   (4.0, 4.0)),
+    "point_index":   ((14.0, 34.0), (10.0, 26.0), (8.0, 18.0)),
+    "fist_tight":    ((12.0, 36.0), (10.0, 28.0), (8.0, 22.0)),
+    "fist_bicep":    ((12.0, 30.0), (8.0, 22.0),  (6.0, 16.0)),
+    "cup_grip":      ((10.0, 32.0), (10.0, 26.0), (8.0, 20.0)),
+    "O_mudra":       ((8.0,  34.0), (12.0, 26.0), (14.0, 24.0)),
+    "throat_grip":   ((10.0, 24.0), (8.0, 18.0),  (6.0, 14.0)),
+    "forearm_wrap":  ((12.0, 30.0), (8.0, 24.0),  (8.0, 18.0)),
+    "saber":         ((12.0, 32.0), (10.0, 26.0), (8.0, 20.0)),
+    "pistol":        ((14.0, 26.0), (8.0, 20.0),  (6.0, 14.0)),
 }
 
-# Authored lightsaber / stun-baton fist grip (degrees)
-SABER_GRIP_DEG = {
-    "Index":  (72.0, 86.0, 48.0),
-    "Middle": (76.0, 92.0, 52.0),
-    "Ring":   (78.0, 94.0, 54.0),
-    "Pinky":  (80.0, 90.0, 52.0),
+# Explicit gaze class sets (v2)
+ZERO_GAZE_CLIPS = {"meditate", "choke", "paralyzed", "spasm"}
+LOOK_AT_RHAND_CLIPS = {"weld"}
+VICTORY_LEVEL_CLIPS = {"victory"}
+LOCK_FORWARD_GAZE_CLIPS = {
+    "vertical_jump": 4.0,
+    "forward_jump":  5.0,
+    "g5r1":          2.5,
+    "g5w1":          2.5,
+    "g5w1_cross":    2.5,
+    "g6r1":          2.5,
+    "g6w1":          2.5,
 }
-
-# Authored blaster pistol grip (degrees): index poised on trigger, middle/ring/pinky firm on grip
-PISTOL_GRIP_DEG = {
-    "Index":  (30.0, 42.0, 22.0),
-    "Middle": (74.0, 90.0, 50.0),
-    "Ring":   (78.0, 94.0, 54.0),
-    "Pinky":  (80.0, 90.0, 52.0),
-}
-
-# Explicit gaze class sets (verified against analysis_87.json head pitch measurements)
-ZERO_GAZE_CLIPS = {"meditate", "choke", "paralyzed", "spasm", "weld"}
 ATTENUATED_DEEP_CLIPS = {
     "bow", "usecomp", "usecomplp", "unlockdr", "getfromtbl", "inject",
     "lhandchop", "horror", "pausepsn",
@@ -79,38 +97,47 @@ DOWNCAST_CLIPS = {
     "listeninj":15.0,
     "tlksad":   16.0,
     "kdtlksad": 24.0,
-    "animloop03": 14.0,  # looking slightly down at Pazaak cards
+    "animloop03": 14.0,
 }
 WALK_CLIPS = {
     "walk", "run", "walk_backward", "run_backward",
     "strafe_left", "strafe_left_run", "strafe_right", "strafe_right_run",
-    "walkstlh", "pausestlh", "forward_jump",
+    "walkstlh", "pausestlh",
 }
-COMBAT_GUARD_CLIPS = {"g1r1", "g2r1", "g4r1", "g5r1", "g6r1", "g8r1"}
+COMBAT_GUARD_CLIPS = {"g1r1", "g2r1", "g4r1", "g8r1"}
 QUIET_IDLE_CLIPS = {
     "pause1", "pause2", "pause3", "pausebrd", "standstill", "listen",
     "animloop01", "animloop01_front", "meditatestand",
 }
 RELAX_ARMS_EMOTES = {"nodyes", "nodno", "rolleyes"}
 
-# Weapon grip specifications
-WEAPON_GRIPS = {
-    # Ready guards: full-clip grip (engage_frac = 0.0)
-    "g1r1": {"hands": ("Right",),          "preset": "saber",  "engage_frac": 0.0,  "ramp": 1, "strength": 0.85},
-    "g2r1": {"hands": ("Right",),          "preset": "saber",  "engage_frac": 0.0,  "ramp": 1, "strength": 0.85},
-    "g4r1": {"hands": ("Left", "Right"),   "preset": "saber",  "engage_frac": 0.0,  "ramp": 1, "strength": 0.85},
-    "g5r1": {"hands": ("Right",),          "preset": "pistol", "engage_frac": 0.0,  "ramp": 1, "strength": 0.85},
-    "g6r1": {"hands": ("Left", "Right"),   "preset": "pistol", "engage_frac": 0.0,  "ramp": 1, "strength": 0.85},
-    # Draws: smooth phase-blended grip engagement as hand grabs hilt/holster
-    "g1w1":       {"hands": ("Right",),        "preset": "saber",  "engage_frac": 0.35, "ramp": 8, "strength": 0.85},
-    "g2w1":       {"hands": ("Right",),        "preset": "saber",  "engage_frac": 0.34, "ramp": 8, "strength": 0.88},
-    "g4w1":       {"hands": ("Left", "Right"), "preset": "saber",  "engage_frac": 0.38, "ramp": 8, "strength": 0.85},
-    "g5w1":       {"hands": ("Right",),        "preset": "pistol", "engage_frac": 0.38, "ramp": 8, "strength": 0.85},
-    "g5w1_cross": {"hands": ("Right",),        "preset": "pistol", "engage_frac": 0.38, "ramp": 8, "strength": 0.85},
-    "g6w1":       {"hands": ("Left", "Right"), "preset": "pistol", "engage_frac": 0.35, "ramp": 8, "strength": 0.85},
+# Strafe travel yaw fixes (lower-body world Z rotation deg; negative rotates back-left -> pure left +X)
+STRAFE_YAW_FIX_DEG = {
+    "strafe_left":     -35.0,
+    "strafe_left_run": -42.0,
 }
 
-# Verified explicit trim overrides from pilot & visual/kinematic inspection
+# Clips that aim straight down canonical forward (-Y in Blender) rather than following body skew
+CANONICAL_FWD_AIM_CLIPS = {
+    "point", "pointloop", "forcecrush", "b11a3",
+    "g5r1", "g5w1", "g5w1_cross", "g6r1", "g6w1",
+}
+
+# Clips with Phase B Arm IK constraints
+ARM_IK_CLIPS = {
+    "walkinj", "runinj", "pauseinj",
+    "point", "pointloop", "pointdown",
+    "kdtlkangry", "kdtlksad",
+    "offhood", "onhood",
+    "salute", "horror", "choke", "lhandchop", "inject",
+    "meditatestand", "meditate",
+    "animloop01", "animloop01_front", "animloop02", "animloop03",
+    "forcecrush", "b11a3",
+    "g1w1", "g2r1", "g2w1", "g4w1",
+    "g5r1", "g5w1", "g5w1_cross", "g6r1", "g6w1",
+}
+
+# Verified explicit trim overrides (v2 adds persuade=22, shrug=22, g6w1=14)
 TRIM_OVERRIDES = {
     "bow":       (21, None),
     "nodyes":    (14, None),
@@ -119,7 +146,9 @@ TRIM_OVERRIDES = {
     "forcerage": (15, None),
     "salute":    (19, None),
     "rolleyes":  (9,  None),
-    "shrug":     (11, None),
+    "shrug":     (22, None),
+    "persuade":  (22, None),
+    "g6w1":      (14, None),
 }
 
 
@@ -132,15 +161,23 @@ def build_profile(clip: str, loco_qa: dict, port_qa: dict, analysis_map: dict) -
     # Gaze policy
     if clip in ZERO_GAZE_CLIPS:
         gaze_mode, gaze_target = "zero", None
+    elif clip in LOOK_AT_RHAND_CLIPS:
+        gaze_mode, gaze_target = "look_at_rhand", 36.0
+    elif clip in VICTORY_LEVEL_CLIPS:
+        gaze_mode, gaze_target = "victory_level", 4.0
+    elif clip in LOCK_FORWARD_GAZE_CLIPS:
+        gaze_mode, gaze_target = "lock_forward", LOCK_FORWARD_GAZE_CLIPS[clip]
     elif clip in ATTENUATED_DEEP_CLIPS:
         gaze_mode, gaze_target = "attenuated", 5.0
     elif clip in DOWNCAST_CLIPS:
         gaze_mode, gaze_target = "neutral", DOWNCAST_CLIPS[clip]
+    elif clip == "meditatestand":
+        gaze_mode, gaze_target = "neutral", 1.5
     elif clip in WALK_CLIPS:
         gaze_mode, gaze_target = "walk", 8.0
     elif clip in COMBAT_GUARD_CLIPS:
-        gaze_mode, gaze_target = "neutral", 7.0
-    elif clip in ("uppoint", "victory"):
+        gaze_mode, gaze_target = "neutral", 6.5
+    elif clip == "uppoint":
         gaze_mode, gaze_target = "gesture_head", 4.5
     elif not is_loop:
         gaze_mode, gaze_target = "gesture_head", 5.0
@@ -148,12 +185,12 @@ def build_profile(clip: str, loco_qa: dict, port_qa: dict, analysis_map: dict) -
         gaze_mode, gaze_target = "neutral", 5.0
 
     # Finger smoothing & relaxed hand blend
-    if clip in QUIET_IDLE_CLIPS:
+    if clip in QUIET_IDLE_CLIPS and clip not in iks.CLIP_HAND_PRESETS:
         finger_sigma, relaxed_blend = 2.0, 0.32
     elif clip in WALK_CLIPS or clip in ("walkinj", "runinj"):
         finger_sigma, relaxed_blend = 1.8, 0.28
-    elif clip in ("meditate", "usecomp", "usecomplp", "unlockdr", "weld", "animloop02", "animloop03", "point", "pointdown", "uppoint", "pointloop", "persuade"):
-        finger_sigma, relaxed_blend = 1.5, 0.0  # preserve expressive hand/finger shapes
+    elif clip in iks.CLIP_HAND_PRESETS or clip in ("usecomp", "usecomplp", "unlockdr", "weld", "animloop03", "persuade"):
+        finger_sigma, relaxed_blend = 1.5, 0.0
     else:
         finger_sigma, relaxed_blend = 1.6, 0.15
 
@@ -166,10 +203,7 @@ def build_profile(clip: str, loco_qa: dict, port_qa: dict, analysis_map: dict) -
         "relaxed_hand_blend": relaxed_blend,
         "relax_arms_from_apose": clip in RELAX_ARMS_EMOTES,
     }
-    if clip in WEAPON_GRIPS:
-        prof["weapon_grip"] = WEAPON_GRIPS[clip]
 
-    # One-shot trim override (explicit > auto-detected A-pose from analysis_87.json)
     if clip in TRIM_OVERRIDES:
         prof["trim_override"] = TRIM_OVERRIDES[clip]
     elif not is_loop and an.get("apose_detected") and an.get("cand_start", 1) > 1:
@@ -225,6 +259,13 @@ def compose_ordinary_finger(f: float, s: float, tau: float) -> mathutils.Quatern
         @ mathutils.Matrix.Rotation(s, 3, "Z")
         @ mathutils.Matrix.Rotation(tau, 3, "Y")
     )
+    return R.to_quaternion().normalized()
+
+
+def compose_mixamo_thumb_preset(side: str, x_deg: float, across_deg: float) -> mathutils.Quaternion:
+    """Verified on passive_marker_man.fbx: -X closes thumb up against index; +Z(R)/-Z(L) sweeps across palm."""
+    z_deg = across_deg if side == "Right" else -across_deg
+    R = mathutils.Matrix.Rotation(math.radians(-x_deg), 3, "X") @ mathutils.Matrix.Rotation(math.radians(z_deg), 3, "Z")
     return R.to_quaternion().normalized()
 
 
@@ -476,6 +517,44 @@ def bake_keyframes(arm, bone_quats, hips_locs, n_frames: int, action_name: str):
     return act
 
 
+def set_pose_bone_world_rot(arm, pb, R_target_w: mathutils.Matrix) -> mathutils.Quaternion:
+    """Computes exact pose_bone.rotation_quaternion to hit R_target_w given current parent pose."""
+    mw3 = arm.matrix_world.to_3x3().normalized()
+    if pb.parent is not None:
+        R_par_w = (arm.matrix_world @ pb.parent.matrix).to_3x3().normalized()
+        R_rest_rel = (pb.parent.bone.matrix_local.inverted() @ pb.bone.matrix_local).to_3x3().normalized()
+        R_expected = (R_par_w @ R_rest_rel).normalized()
+    else:
+        R_expected = (mw3 @ pb.bone.matrix_local.to_3x3()).normalized()
+    q_basis = (R_expected.transposed() @ R_target_w).to_quaternion().normalized()
+    pb.rotation_quaternion = q_basis
+    return q_basis
+
+
+def apply_world_z_spine_rotation(arm, bone_quats, hips_locs, n_raw: int, bone_weights: list, total_deg: float, tag: str):
+    """Distributes a smooth world-Z rotation across a spine chain top-down."""
+    bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_spz_{tag}")
+    new_qs = {bn: [] for bn, _ in bone_weights}
+    for k in range(n_raw):
+        bpy.context.scene.frame_set(k + 1)
+        bpy.context.view_layer.update()
+        # Capture original world rotations of chain before modifying parent
+        orig_Rw = {
+            bn: (arm.matrix_world @ arm.pose.bones[bn].matrix).to_3x3().normalized()
+            for bn, _ in bone_weights
+        }
+        cum_deg = 0.0
+        for bn, w in bone_weights:
+            cum_deg += total_deg * w
+            Rz = mathutils.Matrix.Rotation(math.radians(cum_deg), 3, "Z")
+            R_tgt = (Rz @ orig_Rw[bn]).normalized()
+            q_new = set_pose_bone_world_rot(arm, arm.pose.bones[bn], R_tgt)
+            bpy.context.view_layer.update()
+            new_qs[bn].append(q_new)
+    for bn, _ in bone_weights:
+        bone_quats[bn] = ensure_continuity(new_qs[bn])
+
+
 def export_fbx(out_path: Path):
     out_path.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.export_scene.fbx(
@@ -600,10 +679,15 @@ def polish_clip(
     all_bones = [b.name for b in arm.pose.bones]
     bone_quats = {bn: [] for bn in all_bones}
     hips_locs = []
+    foot_min_zs = []
+    mw_init = arm.matrix_world
     for fr in raw_frames:
         bpy.context.scene.frame_set(fr)
         bpy.context.view_layer.update()
         hips_locs.append(arm.pose.bones["mixamorig:Hips"].location.copy())
+        lfz = (mw_init @ arm.pose.bones["mixamorig:LeftToeBase"].head).z
+        rfz = (mw_init @ arm.pose.bones["mixamorig:RightToeBase"].head).z
+        foot_min_zs.append(min(lfz, rfz))
         for bn in all_bones:
             bone_quats[bn].append(arm.pose.bones[bn].rotation_quaternion.normalized())
     for bn in all_bones:
@@ -611,10 +695,12 @@ def polish_clip(
 
     n_raw = len(raw_frames)
 
-    # Canonical yaw alignment (-Y Blender forward) + starting planar origin (0,0), ZERO Z shift
+    # Canonical yaw alignment (-Y Blender forward) + starting planar origin (0,0)
+    # Plus optional lower-body strafe travel yaw rotation (strafe_left / strafe_left_run)
     _, fwd_ref = get_canonical_heading(arm, raw_frames[0])
     cur_yaw = math.atan2(fwd_ref.x, -fwd_ref.y)
-    Rz_world = mathutils.Matrix.Rotation(-cur_yaw, 3, "Z")
+    strafe_delta_deg = STRAFE_YAW_FIX_DEG.get(clip_name, 0.0)
+    Rz_world = mathutils.Matrix.Rotation(-cur_yaw + math.radians(strafe_delta_deg), 3, "Z")
 
     arm_mw = arm.matrix_world
     arm_mw_inv = arm_mw.inverted()
@@ -627,11 +713,23 @@ def polish_clip(
     p0_rot = Rz_world @ p0_w
     planar_shift = mathutils.Vector((-p0_rot.x, -p0_rot.y, 0.0))
 
+    # Optional subtle airborne apex lift on vertical_jump (only when both feet > 3cm off ground)
+    air_boost = [0.0] * n_raw
+    if clip_name == "vertical_jump":
+        base_fz = min(foot_min_zs)
+        air_idx = [k for k, z in enumerate(foot_min_zs) if (z - base_fz) > 0.025]
+        if len(air_idx) >= 4:
+            a0, a1 = air_idx[0], air_idx[-1]
+            span = max(1, a1 - a0)
+            for k in range(a0, a1 + 1):
+                u = (k - a0) / float(span)
+                air_boost[k] = 0.075 * math.sin(math.pi * u) ** 2
+
     new_hips_locs = []
     new_hips_quats = []
     for k in range(n_raw):
         pw = arm_mw @ (hips_rest_mat @ hips_locs[k])
-        pw_new = (Rz_world @ pw) + planar_shift
+        pw_new = (Rz_world @ pw) + planar_shift + mathutils.Vector((0.0, 0.0, air_boost[k]))
         new_hips_locs.append(hips_rest_inv @ (arm_mw_inv @ pw_new))
 
         R_w = hips_rest_rot3 @ bone_quats["mixamorig:Hips"][k].to_matrix()
@@ -640,6 +738,74 @@ def polish_clip(
 
     hips_locs = new_hips_locs
     bone_quats["mixamorig:Hips"] = ensure_continuity(new_hips_quats)
+
+    # Counter-rotate upper body on strafe_left / strafe_left_run so chest & head stay facing straight forward!
+    if abs(strafe_delta_deg) > 0.1:
+        apply_world_z_spine_rotation(
+            arm, bone_quats, hips_locs, n_raw,
+            [
+                ("mixamorig:Spine",  0.30),
+                ("mixamorig:Spine1", 0.30),
+                ("mixamorig:Spine2", 0.25),
+                ("mixamorig:Neck",   0.15),
+            ],
+            -strafe_delta_deg,
+            clip_name,
+        )
+
+    # Square upper torso slightly forward on g5r1 (blaster ready aim was rotated left)
+    if clip_name == "g5r1":
+        apply_world_z_spine_rotation(
+            arm, bone_quats, hips_locs, n_raw,
+            [
+                ("mixamorig:Spine",  0.35),
+                ("mixamorig:Spine1", 0.35),
+                ("mixamorig:Spine2", 0.30),
+            ],
+            -8.5,
+            "g5r1_sq",
+        )
+
+    # Gently lift chest posture upright on meditatestand (fixes downward slouch on Carth & Mocap)
+    if clip_name == "meditatestand":
+        for bn, lift_deg in (("mixamorig:Spine1", -1.5), ("mixamorig:Spine2", -2.2)):
+            R_ext = mathutils.Matrix.Rotation(math.radians(lift_deg), 3, "X")
+            bone_quats[bn] = ensure_continuity([
+                (q.to_matrix() @ R_ext).to_quaternion().normalized()
+                for q in bone_quats[bn]
+            ])
+
+    # Ground cross-legged meditate cleanly: flex thighs +13 deg upward so ankles/feet sit level with pelvis,
+    # then drop Hips.z smoothly so BOTH buttocks and crossed feet rest squarely on Z = 0!
+    if clip_name == "meditate":
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, "_tmp_med_legs")
+        R_lift_legs = mathutils.Matrix.Rotation(math.radians(+13.0), 3, "X")
+        for bn in ("mixamorig:LeftUpLeg", "mixamorig:RightUpLeg"):
+            new_lq = []
+            for k in range(n_raw):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                pb = arm.pose.bones[bn]
+                Rw = (arm.matrix_world @ pb.matrix).to_3x3().normalized()
+                # World +X (lateral in Mixamo) rotates forward-extended thighs UP toward +Z!
+                # Check: thigh extends toward -Y; RotX(-theta) maps (0,-1,0) -> (0, -cos, +sin) = UP!
+                R_tgt = (mathutils.Matrix.Rotation(math.radians(-18.5), 3, "X") @ Rw).normalized()
+                new_lq.append(set_pose_bone_world_rot(arm, pb, R_tgt))
+            bone_quats[bn] = ensure_continuity(new_lq)
+        # Measure lowest mesh vertex after flexing thighs and drop pelvis smoothly to Z = 0.002m!
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, "_tmp_med_z")
+        deps_m = bpy.context.evaluated_depsgraph_get()
+        bpy.context.scene.frame_set(max(1, n_raw // 2))
+        bpy.context.view_layer.update()
+        cur_min_z = measure_mesh_min_z(mesh_objs, deps_m)
+        z_drop = cur_min_z - 0.002
+        if abs(z_drop) > 0.003:
+            grounded_locs = []
+            for k in range(n_raw):
+                pw = arm_mw @ (hips_rest_mat @ hips_locs[k])
+                pw_g = mathutils.Vector((pw.x, pw.y, pw.z - z_drop))
+                grounded_locs.append(hips_rest_inv @ (arm_mw_inv @ pw_g))
+            hips_locs = grounded_locs
 
     # Optional arm relaxation on head-only emotes where A-pose arm drop overlapped gesture
     if prof.get("relax_arms_from_apose") and relaxed_arm_quats:
@@ -653,39 +819,76 @@ def polish_clip(
     gaze_target = prof.get("gaze_target_deg", 5.0)
     delta_c_deg = 0.0
 
-    if gaze_mode != "zero" and gaze_target is not None:
+    if gaze_mode in ("neutral", "walk", "attenuated", "gesture_head", "victory_level") and gaze_target is not None:
         if gaze_mode == "attenuated":
             upright = [p for p in before_pitches if p < 32.0]
             ref_pitch = sorted(upright)[len(upright) // 2] if upright else sorted(before_pitches)[0]
-        elif gaze_mode == "gesture_head":
+        elif gaze_mode in ("gesture_head", "victory_level"):
             edge_n = max(4, n_raw // 5)
             edge_samples = before_pitches[:edge_n] + before_pitches[-edge_n:]
             ref_pitch = sorted(edge_samples)[len(edge_samples) // 2]
         else:
             ref_pitch = sorted(before_pitches)[len(before_pitches) // 2]
-        delta_c_deg = max(0.0, min(24.0, ref_pitch - gaze_target))
+        delta_c_deg = max(0.0, min(34.0, ref_pitch - gaze_target))
 
-    if delta_c_deg > 0.25:
-        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_{clip_name}")
+    need_gaze_pass = (
+        delta_c_deg > 0.25
+        or gaze_mode in ("lock_forward", "victory_level", "look_at_rhand")
+    )
+    if need_gaze_pass:
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_gaze_{clip_name}")
         neck_pb = arm.pose.bones["mixamorig:Neck"]
         head_pb = arm.pose.bones["mixamorig:Head"]
         R_rest_rel_head = (neck_pb.bone.matrix_local.inverted() @ head_pb.bone.matrix_local).to_3x3().normalized()
 
         new_neck_quats = []
         new_head_quats = []
+        applied_deltas = []
         for k in range(n_raw):
             bpy.context.scene.frame_set(k + 1)
             bpy.context.view_layer.update()
 
             p_cur = get_head_downward_pitch_deg(arm, bind_head_mat3)
-            if gaze_mode == "attenuated":
+            if gaze_mode == "lock_forward":
+                alpha_deg = max(-8.0, min(34.0, 0.88 * (p_cur - gaze_target)))
+            elif gaze_mode == "look_at_rhand":
+                # Look directly at RightHand welding point instead of floor below!
+                p_hd = arm.matrix_world @ head_pb.head
+                p_rh = arm.matrix_world @ arm.pose.bones["mixamorig:RightHand"].head
+                v_hr = p_rh - p_hd
+                horiz_d = max(0.08, math.hypot(v_hr.x, v_hr.y))
+                desired_p = max(24.0, min(40.0, math.degrees(math.atan2(-v_hr.z, horiz_d)) - 4.0))
+                alpha_deg = max(0.0, min(32.0, p_cur - desired_p))
+            elif gaze_mode == "victory_level":
+                f_prog = k / max(1.0, float(n_raw - 1))
+                base_a = delta_c_deg
+                if f_prog > 0.55:
+                    w_end = iks.cos_step((f_prog - 0.55) / 0.28)
+                    extra = max(0.0, (p_cur - base_a) - gaze_target)
+                    alpha_deg = base_a + w_end * 0.92 * extra
+                else:
+                    alpha_deg = base_a
+            elif gaze_mode == "attenuated":
                 w = max(0.0, min(1.0, (52.0 - p_cur) / 24.0))
+                alpha_deg = w * delta_c_deg
             else:
-                w = 1.0
+                alpha_deg = delta_c_deg
 
-            alpha_rad = math.radians(w * delta_c_deg)
+            applied_deltas.append(alpha_deg)
+            alpha_rad = math.radians(alpha_deg)
             R_world_head_orig = (arm.matrix_world @ head_pb.matrix).to_3x3().normalized()
-            R_world_head_target = R_world_head_orig @ mathutils.Matrix.Rotation(-alpha_rad, 3, "X")
+            R_world_head_target = (R_world_head_orig @ mathutils.Matrix.Rotation(-alpha_rad, 3, "X")).normalized()
+
+            # On blaster aim clips, also center head yaw smoothly toward straight forward (-Y)
+            if clip_name in ("g5r1", "g5w1", "g5w1_cross", "g6r1", "g6w1"):
+                D_h = R_world_head_target @ bind_head_mat3.transposed()
+                # Bind head forward is -Y; D_h @ (0,-1,0) = (-D[0][1], -D[1][1], -D[2][1])
+                hf = mathutils.Vector((-D_h[0][1], -D_h[1][1], 0.0))
+                if hf.length > 1e-4:
+                    hf.normalize()
+                    h_yaw = math.atan2(hf.x, -hf.y)  # + = looking left (+X)
+                    # Gently align head yaw straight forward (75% correction)
+                    R_world_head_target = (mathutils.Matrix.Rotation(-0.75 * h_yaw, 3, "Z") @ R_world_head_target).normalized()
 
             q_neck_orig = bone_quats["mixamorig:Neck"][k]
             q_neck_new = (q_neck_orig.to_matrix() @ mathutils.Matrix.Rotation(-0.30 * alpha_rad, 3, "X")).to_quaternion().normalized()
@@ -701,11 +904,11 @@ def polish_clip(
 
         bone_quats["mixamorig:Neck"] = ensure_continuity(new_neck_quats)
         bone_quats["mixamorig:Head"] = ensure_continuity(new_head_quats)
+        delta_c_deg = sum(applied_deltas) / max(1, len(applied_deltas))
 
-    # Finger Reconstruction
+    # Finger & Thumb Reconstruction (unified 13-preset system from arm_ik_solver.py)
     f_sigma = float(prof.get("finger_sigma", 1.6))
     relaxed_blend = float(prof.get("relaxed_hand_blend", 0.0))
-    weapon_grip = prof.get("weapon_grip")
     total_spikes = 0
     total_boundaries = 0
 
@@ -742,31 +945,22 @@ def polish_clip(
                 f3 = 0.85 * f3 + 0.15 * max(0.0, min(math.radians(75.0), 0.65 * f2))
 
                 if relaxed_blend > 0.0:
-                    rf1, rf2, rf3 = [math.radians(x) for x in RELAXED_CURL_DEG[fname]]
+                    rf1, rf2, rf3 = [math.radians(x) for x in iks.HAND_PRESETS_DEG["relaxed"][fname]]
                     f1 = (1.0 - relaxed_blend) * f1 + relaxed_blend * rf1
                     f2 = (1.0 - relaxed_blend) * f2 + relaxed_blend * rf2
                     f3 = (1.0 - relaxed_blend) * f3 + relaxed_blend * rf3
                     s1 *= (1.0 - 0.6 * relaxed_blend)
                     t1 *= (1.0 - 0.6 * relaxed_blend)
 
-                if weapon_grip and side in weapon_grip["hands"]:
-                    eng_k = int(round(weapon_grip["engage_frac"] * (n_raw - 1)))
-                    ramp = max(1, weapon_grip["ramp"])
-                    if eng_k == 0:
-                        gw = weapon_grip["strength"]
-                    elif k >= eng_k - ramp:
-                        u = max(0.0, min(1.0, (k - (eng_k - ramp)) / ramp))
-                        gw = weapon_grip["strength"] * 0.5 * (1.0 - math.cos(math.pi * u))
-                    else:
-                        gw = 0.0
-                    if gw > 0.0:
-                        preset_tbl = PISTOL_GRIP_DEG if weapon_grip["preset"] == "pistol" else SABER_GRIP_DEG
-                        gf1, gf2, gf3 = [math.radians(x) for x in preset_tbl[fname]]
-                        f1 = (1.0 - gw) * f1 + gw * gf1
-                        f2 = (1.0 - gw) * f2 + gw * gf2
-                        f3 = (1.0 - gw) * f3 + gw * gf3
-                        s1 *= (1.0 - gw); s2 *= (1.0 - gw); s3 *= (1.0 - gw)
-                        t1 *= (1.0 - gw); t2 *= (1.0 - gw); t3 *= (1.0 - gw)
+                preset_name, gw = iks.get_hand_preset_weight(clip_name, side, k, n_raw)
+                if preset_name is not None and gw > 1e-4:
+                    ptbl = iks.HAND_PRESETS_DEG[preset_name]
+                    gf1, gf2, gf3 = [math.radians(x) for x in ptbl[fname]]
+                    f1 = (1.0 - gw) * f1 + gw * gf1
+                    f2 = (1.0 - gw) * f2 + gw * gf2
+                    f3 = (1.0 - gw) * f3 + gw * gf3
+                    s1 *= (1.0 - gw); s2 *= (1.0 - gw); s3 *= (1.0 - gw)
+                    t1 *= (1.0 - gw); t2 *= (1.0 - gw); t3 *= (1.0 - gw)
 
                 out_ph[0].append(compose_ordinary_finger(f1, s1, t1))
                 out_ph[1].append(compose_ordinary_finger(f2, s2, t2))
@@ -775,7 +969,7 @@ def polish_clip(
             for p_idx, bn in enumerate(bnames):
                 bone_quats[bn] = ensure_continuity(out_ph[p_idx])
 
-        # Thumb: separate oblique-axis handling
+        # Thumb: oblique-axis repair + calibrated Mixamo preset blending
         for p in (1, 2, 3):
             bn = f"mixamorig:{side}HandThumb{p}"
             q_rep, ns, nb = repair_finger_discontinuities(bone_quats[bn])
@@ -795,7 +989,211 @@ def polish_clip(
                         q = (q_sw @ q_tw_c).normalized()
                     clamped.append(q)
                 q_sm = ensure_continuity(clamped)
-            bone_quats[bn] = q_sm
+
+            out_th = []
+            for k in range(n_raw):
+                q_cur = q_sm[k]
+                preset_name, gw = iks.get_hand_preset_weight(clip_name, side, k, n_raw)
+                if preset_name in MIXAMO_THUMB_PRESETS_DEG and gw > 1e-4:
+                    xd, zd = MIXAMO_THUMB_PRESETS_DEG[preset_name][p - 1]
+                    q_tgt = compose_mixamo_thumb_preset(side, xd, zd)
+                    q_cur = slerp_safe(q_cur, q_tgt, min(0.90, gw))
+                out_th.append(q_cur)
+            bone_quats[bn] = ensure_continuity(out_th)
+
+    # -----------------------------------------------------------------------
+    # Phase B: Shared Target-Space 2-Bone Arm IK Contact & Aim Pass (Mixamo)
+    # Runs BEFORE loop closure so cyclic clips stay 100% loop-seamless!
+    # -----------------------------------------------------------------------
+    arm_ik_applied = False
+    if clip_name in ARM_IK_CLIPS:
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_ik_{clip_name}")
+        arm_bones_out = {
+            "Left":  ("mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand"),
+            "Right": ("mixamorig:RightArm", "mixamorig:RightForeArm", "mixamorig:RightHand"),
+        }
+        updated_arm_qs = {bn: [] for trio in arm_bones_out.values() for bn in trio}
+
+        for k in range(n_raw):
+            bpy.context.scene.frame_set(k + 1)
+            bpy.context.view_layer.update()
+            mw = arm.matrix_world
+
+            def bpos(nm):
+                return mw @ arm.pose.bones[nm].head
+
+            def brot(nm):
+                return (mw @ arm.pose.bones[nm].matrix).to_3x3().normalized()
+
+            pts = {
+                "hips":     bpos("mixamorig:Hips"),
+                "spine":    bpos("mixamorig:Spine1"),
+                "chest":    bpos("mixamorig:Spine2"),
+                "neck":     bpos("mixamorig:Neck"),
+                "head":     bpos("mixamorig:Head"),
+                "head_top": mw @ arm.pose.bones["mixamorig:Head"].tail,
+                "l_sh":     bpos("mixamorig:LeftArm"),
+                "l_el":     bpos("mixamorig:LeftForeArm"),
+                "l_wr":     bpos("mixamorig:LeftHand"),
+                "r_sh":     bpos("mixamorig:RightArm"),
+                "r_el":     bpos("mixamorig:RightForeArm"),
+                "r_wr":     bpos("mixamorig:RightHand"),
+                "l_thigh":  bpos("mixamorig:LeftUpLeg"),
+                "l_knee":   bpos("mixamorig:LeftLeg"),
+                "r_thigh":  bpos("mixamorig:RightUpLeg"),
+                "r_knee":   bpos("mixamorig:RightLeg"),
+                "l_foot":   bpos("mixamorig:LeftFoot"),
+                "r_foot":   bpos("mixamorig:RightFoot"),
+            }
+
+            body_up = mathutils.Vector((0.0, 0.0, 1.0))
+            if clip_name in CANONICAL_FWD_AIM_CLIPS:
+                body_fwd = mathutils.Vector((0.0, -1.0, 0.0))
+                body_right = mathutils.Vector((-1.0, 0.0, 0.0))
+            else:
+                # Live horizontal body orientation (Mixamo: Right is -X, Left is +X, Fwd is -Y)
+                lr_h = pts["r_thigh"] - pts["l_thigh"]; lr_h.z = 0.0
+                lr_s = pts["r_sh"] - pts["l_sh"]; lr_s.z = 0.0
+                lr = (lr_h.normalized() * 0.60 + lr_s.normalized() * 0.40)
+                lr.z = 0.0
+                body_right = lr.normalized() if lr.length > 1e-4 else mathutils.Vector((-1.0, 0.0, 0.0))
+                body_fwd = body_up.cross(body_right).normalized()
+
+            # Compute Mixamo hand/weapon direction vectors in world space
+            r_idx = bpos("mixamorig:RightHandIndex1")
+            r_mid = bpos("mixamorig:RightHandMiddle1")
+            r_pnk = bpos("mixamorig:RightHandPinky1")
+            l_idx = bpos("mixamorig:LeftHandIndex1")
+            l_mid = bpos("mixamorig:LeftHandMiddle1")
+            l_pnk = bpos("mixamorig:LeftHandPinky1")
+
+            r_hand_dir = (r_mid - pts["r_wr"]).normalized()
+            l_hand_dir = (l_mid - pts["l_wr"]).normalized()
+            r_weapon_fwd = (r_idx - pts["r_wr"]).normalized()
+            l_weapon_fwd = (l_idx - pts["l_wr"]).normalized()
+            r_hand_up = (r_idx - r_pnk).normalized()
+            l_hand_up = (l_idx - l_pnk).normalized()
+            r_hilt_down = (r_pnk - r_idx).normalized()
+            r_fa_ax = (pts["r_wr"] - pts["r_el"]).normalized()
+            l_fa_ax = (pts["l_wr"] - pts["l_el"]).normalized()
+            R_r_wr_cur = brot("mixamorig:RightHand")
+            R_l_wr_cur = brot("mixamorig:LeftHand")
+            r_palm_vec = r_hand_dir * iks.MIXAMO_RIG_PROFILE["palm_len"]
+            l_palm_vec = l_hand_dir * iks.MIXAMO_RIG_PROFILE["palm_len"]
+
+            cons = iks.compute_clip_arm_constraints(
+                clip_name, k, n_raw, pts, body_fwd, body_right, body_up,
+                iks.MIXAMO_RIG_PROFILE,
+                R_r_wr_w=R_r_wr_cur,
+                R_l_wr_w=R_l_wr_cur,
+                r_weapon_fwd=r_weapon_fwd,
+                l_weapon_fwd=l_weapon_fwd,
+                r_hilt_down=r_hilt_down,
+                r_forearm_axis=r_fa_ax,
+                l_forearm_axis=l_fa_ax,
+                r_hand_dir=r_hand_dir,
+                l_hand_dir=l_hand_dir,
+                r_hand_up=r_hand_up,
+                l_hand_up=l_hand_up,
+                r_palm_vec=r_palm_vec,
+                l_palm_vec=l_palm_vec,
+                apply_additive_twirl=True,
+            )
+
+            solved_el = {"Right": pts["r_el"].copy(), "Left": pts["l_el"].copy()}
+            solved_wr = {"Right": pts["r_wr"].copy(), "Left": pts["l_wr"].copy()}
+            solved_r_palm = pts["r_wr"] + r_palm_vec
+            solved_r_hilt_down = r_hilt_down.copy()
+
+            # Process order=0 (primary) then order=1 (secondary dependent)
+            for order_pass in (0, 1):
+                for side in ("Right", "Left"):
+                    c = cons.get(side)
+                    if not c or c.get("order", 0) != order_pass:
+                        continue
+                    sh_n, el_n, wr_n = arm_bones_out[side]
+                    p_sh = pts["r_sh" if side == "Right" else "l_sh"]
+                    p_el = pts["r_el" if side == "Right" else "l_el"]
+                    p_wr = pts["r_wr" if side == "Right" else "l_wr"]
+                    R_sh = brot(sh_n)
+                    R_el = brot(el_n)
+                    R_wr = brot(wr_n)
+
+                    tgt_wr = c.get("target_wr")
+                    w_align_from = c.get("wrist_align_from")
+                    w_align_to = c.get("wrist_align_to")
+                    w_align_w = c.get("wrist_align_w", 0.0)
+                    t_wr_rot = c.get("target_wr_rot")
+                    t_wr_rot_w = c.get("target_wr_rot_w", 0.0)
+                    if "dynamic" in c:
+                        dyn = c["dynamic"]
+                        if dyn == "l_forearm_tap":
+                            tgt_wr = iks.resolve_dynamic_target(
+                                dyn, solved_el["Left"], solved_wr["Left"], body_up, body_right,
+                                solved_r_hilt_down, iks.MIXAMO_RIG_PROFILE,
+                            )
+                            tap_pt = solved_el["Left"].lerp(solved_wr["Left"], 0.56) + body_up * (iks.MIXAMO_RIG_PROFILE["forearm_r"] + 0.015)
+                            w_align_from = r_hand_dir
+                            w_align_to = (tap_pt - tgt_wr).normalized()
+                            w_align_w = 0.85 * c.get("weight", 1.0)
+                        elif dyn == "r_saber_lower_hilt":
+                            # Align Left hand orientation strictly to Right hand's solved hilt axis so BOTH hands grip the EXACT same cylinder!
+                            hilt_up = (-solved_r_hilt_down).normalized()
+                            l_fing_raw = body_fwd * 0.72 + body_right * 0.68
+                            l_fing_tgt = l_fing_raw - hilt_up * l_fing_raw.dot(hilt_up)
+                            l_fing_tgt = l_fing_tgt.normalized() if l_fing_tgt.length > 1e-4 else body_fwd.copy()
+                            R_l_grip = iks.build_wrist_rot_for_socket(R_wr, l_hand_dir, l_hand_up, l_fing_tgt, hilt_up)
+                            l_palm_rot = (R_l_grip @ R_wr.transposed()) @ l_palm_vec
+                            tgt_wr = iks.resolve_dynamic_target(
+                                dyn, solved_el["Right"], solved_wr["Right"], body_up, body_right,
+                                solved_r_hilt_down, iks.MIXAMO_RIG_PROFILE,
+                                p_prim_palm=solved_r_palm, sec_palm_vec=l_palm_rot,
+                            )
+                            t_wr_rot = R_l_grip
+                            t_wr_rot_w = 0.94 * c.get("weight", 1.0)
+                        else:
+                            tgt_wr = iks.resolve_dynamic_target(
+                                dyn, solved_el["Right"], solved_wr["Right"], body_up, body_right,
+                                solved_r_hilt_down, iks.MIXAMO_RIG_PROFILE,
+                                p_prim_palm=solved_r_palm, sec_palm_vec=l_palm_vec,
+                            )
+
+                    R_sh_o, R_el_o, R_wr_o, p_el_o, p_wr_o = iks.solve_two_bone_arm_ik(
+                        p_sh, p_el, p_wr, tgt_wr, R_sh, R_el, R_wr,
+                        pole_hint=c.get("pole_hint"),
+                        pole_hint_w=c.get("pole_hint_w", 0.28),
+                        weight=c.get("weight", 1.0),
+                        wrist_delta_world=c.get("wrist_delta_world"),
+                        wrist_align_from=w_align_from,
+                        wrist_align_to=w_align_to,
+                        wrist_align_w=w_align_w,
+                        wrist_up_from=c.get("wrist_up_from"),
+                        wrist_up_to=c.get("wrist_up_to"),
+                        wrist_up_w=c.get("wrist_up_w", 0.0),
+                        target_wr_rot=t_wr_rot,
+                        target_wr_rot_w=t_wr_rot_w,
+                    )
+                    set_pose_bone_world_rot(arm, arm.pose.bones[sh_n], R_sh_o)
+                    bpy.context.view_layer.update()
+                    set_pose_bone_world_rot(arm, arm.pose.bones[el_n], R_el_o)
+                    bpy.context.view_layer.update()
+                    set_pose_bone_world_rot(arm, arm.pose.bones[wr_n], R_wr_o)
+                    bpy.context.view_layer.update()
+
+                    solved_el[side] = p_el_o
+                    solved_wr[side] = p_wr_o
+                    if side == "Right":
+                        Q_wr_delta = R_wr_o @ R_wr.transposed()
+                        solved_r_hilt_down = (Q_wr_delta @ r_hilt_down).normalized()
+                        solved_r_palm = p_wr_o + (Q_wr_delta @ r_palm_vec)
+                    arm_ik_applied = True
+
+            for trio in arm_bones_out.values():
+                for bn in trio:
+                    updated_arm_qs[bn].append(arm.pose.bones[bn].rotation_quaternion.normalized())
+
+        for bn, qs in updated_arm_qs.items():
+            bone_quats[bn] = ensure_continuity(qs)
 
     # Symmetric Cyclic Loop Fitting (half-open cycle N = n_raw - 1)
     n_out = n_raw
@@ -870,7 +1268,9 @@ def polish_clip(
         "exported_frames": n_out,
         "gaze_mode": gaze_mode,
         "head_delta_applied_deg": round(delta_c_deg, 2),
-        "weapon_grip": prof.get("weapon_grip", {}).get("preset"),
+        "strafe_yaw_deg": strafe_delta_deg,
+        "arm_ik_applied": arm_ik_applied,
+        "hand_preset": [sp["preset"] for sp in iks.CLIP_HAND_PRESETS.get(clip_name, [])],
         "arm_relax_applied": bool(prof.get("relax_arms_from_apose")),
         "finger_spikes_fixed": total_spikes,
         "finger_boundaries_fixed": total_boundaries,
@@ -890,11 +1290,10 @@ def polish_clip(
         "out_ip": str(out_ip) if out_ip else None,
     }
     print(
-        f"POLISHED {clip_name:16s} | win={raw_frames[0]:3d}-{raw_frames[-1]:3d} ({n_out:3d}f) "
+        f"POLISHED_V2 {clip_name:16s} | win={raw_frames[0]:3d}-{raw_frames[-1]:3d} ({n_out:3d}f) "
         f"| head {report['before']['head_pitch_median_deg']:5.1f}->{after_qa['head_pitch_median_deg']:5.1f} deg "
         f"| fstep {report['before']['max_finger_step_deg']:5.1f}->{after_qa['max_finger_step_deg']:4.1f} deg "
-        f"| minZ {after_qa['mesh_min_z_min_mm']:+.1f}..{after_qa['mesh_min_z_max_mm']:+.1f}mm "
-        f"| lenErr {after_qa['max_bone_len_err_mm']:.2f}mm",
+        f"| IK={str(arm_ik_applied)[0]} | lenErr {after_qa['max_bone_len_err_mm']:.2f}mm",
         flush=True,
     )
     return report
@@ -912,7 +1311,7 @@ def main():
     port_qa = {r["clip"]: r for r in json.loads((LIB_MALE / "portrait" / "qa_report.json").read_text(encoding="utf-8"))}
     analysis_map = {r["clip"]: r for r in json.loads(ANALYSIS_PATH.read_text(encoding="utf-8"))} if ANALYSIS_PATH.exists() else {}
 
-    # Load reference bind pose & relaxed pause1 arms ONCE (saves time across 87 clips!)
+    # Load reference bind pose & relaxed pause1 arms ONCE
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=r"C:\RGBMoCap\characters\passive_marker_man.fbx")
     ref_arm = [o for o in bpy.data.objects if o.type == "ARMATURE"][0]
@@ -951,7 +1350,7 @@ def main():
     out_qa = OUT_ROOT / ("qa_report_87.json" if args.all else "pilot_qa_report.json")
     out_qa.write_text(json.dumps(reports, indent=2), encoding="utf-8")
     n_ip = sum(1 for r in reports if r["out_ip"])
-    print(f"DONE: {len(reports)} clips polished ({len(reports)} root_motion + {n_ip} in_place) & round-trip validated -> {out_qa}", flush=True)
+    print(f"DONE_V2: {len(reports)} clips polished ({len(reports)} root_motion + {n_ip} in_place) & round-trip validated -> {out_qa}", flush=True)
 
 
 if __name__ == "__main__":

@@ -21,17 +21,65 @@ from pathlib import Path
 import bpy
 import mathutils
 
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+import arm_ik_solver as iks
+
 LIB_MALE = Path(r"C:\RGBMoCap\library\male")
-POL_ROOT = LIB_MALE / "pmm_polished_v1"
+POL_ROOT = LIB_MALE / "pmm_polished_v6"
 QA_87 = POL_ROOT / "qa_report_87.json"
 
 CARTH_KIT = Path(r"C:\RGBMoCap\kotor_carth_test\carth_jacket_kit")
 CARTH_ASSETS = Path(r"C:\RGBMoCap\kotor_carth_test\carth_assets")
 SMOCAP_GLB = Path(r"C:\RGBMoCap\kotor_carth_test\build_smocap\s_female02.glb")
 
-WORK_DIR = Path(r"C:\RGBMoCap\kotor_carth_test\_reel87_vs_work")
-OUT_MASTER = LIB_MALE / "male_all_87_mocap_vs_carth_master.mp4"
-OUT_DISCORD = LIB_MALE / "male_all_87_mocap_vs_carth_discord.mp4"
+WORK_DIR = Path(r"C:\RGBMoCap\kotor_carth_test\_reel87_v6_work")
+OUT_MASTER = LIB_MALE / "male_all_87_mocap_vs_carth_v6_master.mp4"
+OUT_DISCORD = LIB_MALE / "male_all_87_mocap_vs_carth_v6_discord.mp4"
+OUT_MOD_MASTER = LIB_MALE / "male_v6_fixes_mocap_vs_carth_master.mp4"
+OUT_MOD_DISCORD = LIB_MALE / "male_v6_fixes_mocap_vs_carth_discord.mp4"
+
+# Focused turn + g4w1 fix verification sets
+TURNS_FIX_CLIPS = {"hturnl_90", "hturnl_180", "hturnr_90", "hturnr_180"}
+G4W1_FIX_CLIPS = {"g4w1"}
+
+# The final clip refined in v6.1!
+V6_FIX_CLIPS = {"g5w1_cross"}
+
+V5_FIX_CLIPS = V6_FIX_CLIPS | {
+    "walkinj", "runinj", "pauseinj",
+    "pointdown", "choke", "meditatestand",
+}
+
+V4_FIX_CLIPS = V5_FIX_CLIPS | {
+    "kdtlksad", "horror", "meditate",
+    "animloop02", "animloop03",
+    "g2w1", "g4w1", "g6w1",
+}
+
+V3_FIX_CLIPS = V4_FIX_CLIPS | {
+    "pointloop", "kdtlkangry", "point", "uppoint", "salute",
+    "animloop01", "animloop01_front", "b11a3", "g5w1",
+}
+
+# All 43 clips upgraded across v2 + v3 + v4
+MODIFIED_CLIPS = V3_FIX_CLIPS | {
+    "strafe_left", "strafe_left_run", "vertical_jump", "forward_jump",
+    "pause3", "persuade", "shrug", "offhood", "onhood", "victory",
+    "inject", "weld", "forcecrush", "g1w1", "g2r1", "g5r1", "g6r1", "g8r1",
+}
+
+# Holster-to-hand draw choreography: (holster_side, cross_grip_fwd, lift_f, grab_f, ign_f)
+# When lift_f < grab_f, weapon smoothly Force-flies & rotates 180 deg upright from belt clip into the hand!
+DRAW_HOLSTER_SPEC = {
+    "g1w1":       {"R": ("L", False, 0.21, 0.21, None)},
+    "g2w1":       {"R": ("L", False, 0.12, 0.27, 0.35)},  # Force-pull from left belt-to-thigh clip -> smooth upright catch -> ignite!
+    "g4w1":       {"R": ("L", False, 0.04, 0.17, 0.40), "L": ("R", False, 0.04, 0.17, 0.46)},  # Raw mocap cross-draw: open-palm Force-pull (0.04..0.17) -> clutch -> ignite mid-spin!
+    "g5w1":       {"R": ("R", False, 0.22, 0.22, None)},
+    "g5w1_cross": {"R": ("L", True,  0.51, 0.51, None)},
+    "g6w1":       {"R": ("R", False, 0.06, 0.06, None), "L": ("L", False, 0.06, 0.06, None)},
+}
 
 CARTH_OFFSET_X = 24.0  # Keep Carth and its floor completely isolated from Mocap frustum
 
@@ -106,7 +154,7 @@ CATALOG = [
     ("unlockdr",         "World & Seated", 1, "Security Panel / Unlock Door"),
     ("open",             "World & Seated", 1, "Reach Forward & Open Panel"),
     ("getfromtbl",       "World & Seated", 1, "Pick Up Item From Table"),
-    ("inject",           "World & Seated", 1, "Inject Medpac / Stim Into Arm"),
+    ("inject",           "World & Seated", 1, "Inject Medpac / Stim Into Thigh"),
     ("weld",             "World & Seated", 1, "Repair / Welding Tool Loop"),
     ("meditatestand",    "World & Seated", 1, "Standing Meditation Loop"),
     ("meditate",         "World & Seated", 1, "Cross-Legged Floor Meditation"),
@@ -371,14 +419,56 @@ def spawn_weapon(kind: str, tag: str):
     return root, objs
 
 
-def set_objs_visible(objs, visible: bool):
+def set_objs_visible(objs, visible: bool, blade_visible: bool = True):
     for o in objs:
         if o.type == "MESH":
             # Keep hidden KOTOR blade planes hidden
             if "plane" in o.name.lower() and "blade" not in o.name.lower():
                 continue
+            if "saberblade" in o.name.lower():
+                v = visible and blade_visible
+                o.hide_viewport = not v
+                o.hide_render = not v
+                continue
             o.hide_viewport = not visible
             o.hide_render = not visible
+
+
+def compute_holster_matrix(b_pos, b_rot, holster_side: str, kind: str, cross_grip_fwd: bool):
+    """
+    Uses the EXACT SAME `arm_ik_solver.get_holster_pose()` geometry as the Arm IK solver,
+    so weapon ownership transfers from holster -> rhand/lhand with ZERO teleport and ZERO snap!
+    """
+    hips = b_pos["rootdummy"]
+    hip_line = 0.5 * (b_pos["lthigh_g"] + b_pos["rthigh_g"])
+    lr = (b_pos["rthigh_g"] - b_pos["lthigh_g"])
+    lr.z = 0.0
+    right = lr.normalized() if lr.length > 1e-4 else mathutils.Vector((1.0, 0.0, 0.0))
+    up = mathutils.Vector((0.0, 0.0, 1.0))
+    fwd = up.cross(right).normalized()
+
+    pos, axis_main, axis_sec = iks.get_holster_pose(
+        hips, fwd, right, up, iks.CARTH_RIG_PROFILE, holster_side, kind, cross_grip_fwd, hip_line=hip_line
+    )
+    if kind == "blaster":
+        # Blaster local +Y = barrel (axis_main), +Z = sights/top (axis_sec)
+        R_w = iks.build_frame_mat3(axis_main, axis_sec)
+    else:
+        # Saber / baton local +Z = emitter (axis_main), +Y = axis_sec
+        z = axis_main.normalized()
+        x = axis_sec.cross(z)
+        if x.length < 1e-5:
+            x = right.cross(z)
+        x.normalize()
+        y = z.cross(x).normalized()
+        R_w = mathutils.Matrix((
+            (x.x, y.x, z.x),
+            (x.y, y.y, z.y),
+            (x.z, y.z, z.z),
+        ))
+    M = R_w.to_4x4()
+    M.translation = pos
+    return M
 
 
 def build_carth_stage(scene, body_nodes, head_nodes, body_vis, head_vis):
@@ -505,11 +595,34 @@ def esc_dt(s: str) -> str:
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
-    ap.add_argument("--test", action="store_true", help="Render quick 3-clip test (walk, g2r1, meditate)")
+    ap.add_argument("--test", action="store_true", help="Render quick 4-clip test")
+    ap.add_argument("--turns", action="store_true", help="Render focused 4-clip turn fix verification reel")
+    ap.add_argument("--g4w1", action="store_true", help="Render focused g4w1 dual saber cross-draw verification clip")
+    ap.add_argument("--v6fixes", action="store_true", help="Render focused 2-clip v6 final verification reel")
+    ap.add_argument("--v5fixes", action="store_true", help="Render focused 8-clip v5+v6 verification reel")
+    ap.add_argument("--v4fixes", action="store_true", help="Render 16-clip v4..v6 verification reel")
+    ap.add_argument("--v3fixes", action="store_true", help="Render 25-clip v3..v6 verification reel")
+    ap.add_argument("--modified", action="store_true", help="Render all 43 modified v2..v6 clips")
     args = ap.parse_args(argv)
 
-    WORK_DIR.mkdir(parents=True, exist_ok=True)
-    seg_dir = WORK_DIR / "segments"
+    if args.g4w1:
+        work_dir = Path(r"C:\RGBMoCap\kotor_carth_test\_reel_g4w1_fix_work")
+    elif args.turns:
+        work_dir = Path(r"C:\RGBMoCap\kotor_carth_test\_reel_turns_fixes_work")
+    elif args.v6fixes:
+        work_dir = Path(r"C:\RGBMoCap\kotor_carth_test\_reel_v6_fixes_work")
+    elif args.v5fixes:
+        work_dir = Path(r"C:\RGBMoCap\kotor_carth_test\_reel_v5_fixes_work")
+    elif args.v4fixes:
+        work_dir = Path(r"C:\RGBMoCap\kotor_carth_test\_reel_v4_fixes_work")
+    elif args.v3fixes:
+        work_dir = Path(r"C:\RGBMoCap\kotor_carth_test\_reel_v3_fixes_work")
+    elif args.modified:
+        work_dir = Path(r"C:\RGBMoCap\kotor_carth_test\_reel_v6_mod_work")
+    else:
+        work_dir = WORK_DIR
+    work_dir.mkdir(parents=True, exist_ok=True)
+    seg_dir = work_dir / "segments"
     seg_dir.mkdir(parents=True, exist_ok=True)
 
     qa_map = {r["clip"]: r for r in json.loads(QA_87.read_text(encoding="utf-8"))}
@@ -517,7 +630,24 @@ def main():
     body_nodes, body_rest_rot, body_vis, body_scale = load_kotor_node_rest(CARTH_KIT / "p_carthbb.kjkmdl.toml")
     head_nodes, head_rest_rot, head_vis, head_scale = load_kotor_node_rest(CARTH_KIT / "p_carthh.kjkmdl.toml")
 
-    catalog = [c for c in CATALOG if c[0] in ("walk", "g2r1", "g6r1", "meditate")] if args.test else CATALOG
+    if args.test:
+        catalog = [c for c in CATALOG if c[0] in ("walkinj", "salute", "g5w1", "g6w1")]
+    elif args.g4w1:
+        catalog = [c for c in CATALOG if c[0] in G4W1_FIX_CLIPS]
+    elif args.turns:
+        catalog = [c for c in CATALOG if c[0] in TURNS_FIX_CLIPS]
+    elif args.v6fixes:
+        catalog = [c for c in CATALOG if c[0] in V6_FIX_CLIPS]
+    elif args.v5fixes:
+        catalog = [c for c in CATALOG if c[0] in V5_FIX_CLIPS]
+    elif args.v4fixes:
+        catalog = [c for c in CATALOG if c[0] in V4_FIX_CLIPS]
+    elif args.v3fixes:
+        catalog = [c for c in CATALOG if c[0] in V3_FIX_CLIPS]
+    elif args.modified:
+        catalog = [c for c in CATALOG if c[0] in MODIFIED_CLIPS]
+    else:
+        catalog = CATALOG
     total = len(catalog)
 
     # Build persistent base scene ONCE (floors + Carth + weapons + cameras)!
@@ -619,16 +749,19 @@ def main():
         else:
             m_dolly = None
 
-        d_left = WORK_DIR / "tmp_left"
-        d_right = WORK_DIR / "tmp_right"
+        d_left = work_dir / "tmp_left"
+        d_right = work_dir / "tmp_right"
         if d_left.exists(): shutil.rmtree(d_left)
         if d_right.exists(): shutil.rmtree(d_right)
         d_left.mkdir(parents=True, exist_ok=True)
         d_right.mkdir(parents=True, exist_ok=True)
 
+        draw_spec = DRAW_HOLSTER_SPEC.get(name, {})
+
         for k, fr in enumerate(range(f0, f1 + 1)):
             scene.frame_set(fr)
             kf = min(k, k_n - 1)
+            f_prog = k / max(1.0, float(full_len - 1))
 
             # Pose Carth body + head + active weapons at exact synced frame kf
             b_pos, b_rot = pose_kotor_armature(
@@ -644,14 +777,48 @@ def main():
             M_hh.translation = b_pos["headhook"]
             head_arm.matrix_world = M_hh
 
-            if w_r and ("R", w_r) in weapons and "rhand" in b_pos:
-                M_rh = b_rot["rhand"].to_4x4()
-                M_rh.translation = b_pos["rhand"]
-                weapons[("R", w_r)][0].matrix_world = M_rh
-            if w_l and ("L", w_l) in weapons and "lhand" in b_pos:
-                M_lh = b_rot["lhand"].to_4x4()
-                M_lh.translation = b_pos["lhand"]
-                weapons[("L", w_l)][0].matrix_world = M_lh
+            # Attach active weapons (holstered on belt/thigh BEFORE lift_f, Force-pull flight lift_f..grab_f, in hand AFTER grab_f!)
+            for w_side, w_kind, sock_name in (("R", w_r, "rhand"), ("L", w_l, "lhand")):
+                if not w_kind or (w_side, w_kind) not in weapons or sock_name not in b_pos:
+                    continue
+                w_root, w_objs = weapons[(w_side, w_kind)]
+                if w_side in draw_spec:
+                    h_side, cross_fwd, lift_f, grab_f, ign_f = draw_spec[w_side]
+                    blade_on = True if ign_f is None else (f_prog >= ign_f)
+                    set_objs_visible(w_objs, True, blade_visible=blade_on)
+                    M_hand = b_rot[sock_name].to_4x4()
+                    M_hand.translation = b_pos[sock_name]
+                    if f_prog >= grab_f:
+                        w_root.matrix_world = M_hand
+                    elif f_prog <= lift_f or grab_f <= lift_f:
+                        w_root.matrix_world = compute_holster_matrix(b_pos, b_rot, h_side, w_kind, cross_fwd)
+                    else:
+                        # Smooth Force-pull arc + 180-deg upright quaternion SLERP straight into the waiting palm!
+                        M_hol = compute_holster_matrix(b_pos, b_rot, h_side, w_kind, cross_fwd)
+                        u = iks.cos_step((f_prog - lift_f) / (grab_f - lift_f))
+                        p0 = M_hol.translation
+                        p1 = M_hand.translation
+                        # Sleek outward-forward Force-pull curve
+                        lr_v = (b_pos["rthigh_g"] - b_pos["lthigh_g"]); lr_v.z = 0.0
+                        r_v = lr_v.normalized() if lr_v.length > 1e-4 else mathutils.Vector((1.0, 0.0, 0.0))
+                        u_v = mathutils.Vector((0.0, 0.0, 1.0))
+                        f_v = u_v.cross(r_v).normalized()
+                        s_out = +1.0 if h_side == "R" else -1.0
+                        if name == "g4w1":
+                            # Direct hip-to-palm Force-pull entering cleanly from the underside/palm side (ZERO knuckle clipping!)
+                            mid_p = p0.lerp(p1, 0.5) + f_v * 0.02 + r_v * (s_out * 0.04) - u_v * 0.02
+                        else:
+                            mid_p = p0.lerp(p1, 0.5) + f_v * 0.14 + r_v * (s_out * 0.07) + u_v * 0.06
+                        p_fly = (1.0 - u) ** 2 * p0 + 2.0 * (1.0 - u) * u * mid_p + (u ** 2) * p1
+                        R_fly = iks.slerp_mat3(M_hol.to_3x3(), M_hand.to_3x3(), u)
+                        M_fly = R_fly.to_4x4()
+                        M_fly.translation = p_fly
+                        w_root.matrix_world = M_fly
+                else:
+                    set_objs_visible(w_objs, True, blade_visible=True)
+                    M_s = b_rot[sock_name].to_4x4()
+                    M_s.translation = b_pos[sock_name]
+                    w_root.matrix_world = M_s
 
             bpy.context.view_layer.update()
 
@@ -689,9 +856,9 @@ def main():
             f"drawtext=fontfile='{font_b}':text='{title_txt}':x=18:y=9:fontsize=21:fontcolor=white,"
             f"drawtext=fontfile='{font_r}':text='{sub_txt}':x=18:y=35:fontsize=13:fontcolor=0x94a3b8,"
             f"drawbox=x=14:y=506:w=230:h=24:color=0x0f172a@0.78:t=fill,"
-            f"drawtext=fontfile='{font_b}':text='MOCAP CHARACTER (Polished v1)':x=22:y=511:fontsize=12:fontcolor=0x38bdf8,"
-            f"drawbox=x=654:y=506:w=255:h=24:color=0x0f172a@0.78:t=fill,"
-            f"drawtext=fontfile='{font_b}':text='VANILLA CARTH (KOTOR s_female02)':x=662:y=511:fontsize=12:fontcolor=0xfbbf24"
+            f"drawtext=fontfile='{font_b}':text='MOCAP CHARACTER (Polished v6)':x=22:y=511:fontsize=12:fontcolor=0x38bdf8,"
+            f"drawbox=x=654:y=506:w=275:h=24:color=0x0f172a@0.78:t=fill,"
+            f"drawtext=fontfile='{font_b}':text='VANILLA CARTH (KOTOR s_female02 v6)':x=662:y=511:fontsize=12:fontcolor=0xfbbf24"
         )
         subprocess.run([
             "ffmpeg", "-y", "-loglevel", "error",
@@ -705,8 +872,19 @@ def main():
         total_out_frames += full_len * loops
         print(f"RENDERED [{idx:02d}/{total}] {name} ({full_len}f x{loops}) -> {seg_mp4.name}", flush=True)
 
-    out_master = WORK_DIR / "test_vs_carth.mp4" if args.test else OUT_MASTER
-    concat_txt = WORK_DIR / "concat.txt"
+    out_master = (work_dir / "test_vs_carth.mp4") if args.test else (
+        (LIB_MALE / "male_g4w1_fix_mocap_vs_carth_master.mp4") if args.g4w1 else (
+            (LIB_MALE / "male_turns_fix_mocap_vs_carth_master.mp4") if args.turns else (
+                OUT_MOD_MASTER if (args.v6fixes or args.v5fixes or args.v4fixes or args.v3fixes or args.modified) else OUT_MASTER
+            )
+        )
+    )
+    out_discord = (LIB_MALE / "male_g4w1_fix_mocap_vs_carth_discord.mp4") if args.g4w1 else (
+        (LIB_MALE / "male_turns_fix_mocap_vs_carth_discord.mp4") if args.turns else (
+            OUT_MOD_DISCORD if (args.v6fixes or args.v5fixes or args.v4fixes or args.v3fixes or args.modified) else OUT_DISCORD
+        )
+    )
+    concat_txt = work_dir / "concat.txt"
     concat_txt.write_text("\n".join(f"file '{p.as_posix()}'" for p in segments), encoding="utf-8")
     subprocess.run([
         "ffmpeg", "-y", "-loglevel", "error",
@@ -727,13 +905,13 @@ def main():
 
     if not args.test:
         if master_mb <= 18.8:
-            shutil.copy2(out_master, OUT_DISCORD)
-            print(f"DISCORD READY (direct copy): {OUT_DISCORD} ({master_mb:.2f} MB)", flush=True)
+            shutil.copy2(out_master, out_discord)
+            print(f"DISCORD READY (direct copy): {out_discord} ({master_mb:.2f} MB)", flush=True)
         else:
             target_kbps = max(200, int((18.2 * 8192.0) / dur))
             maxrate_kbps = int(target_kbps * 1.5)
             bufsize_kbps = int(target_kbps * 3.0)
-            passlog = str(WORK_DIR / "x264_2pass")
+            passlog = str(work_dir / "x264_2pass")
             print(f"Encoding 2-pass Discord MP4 at {target_kbps} kbps (target ~18.2 MB)...", flush=True)
             subprocess.run([
                 "ffmpeg", "-y", "-loglevel", "error", "-i", str(out_master),
@@ -747,11 +925,11 @@ def main():
                 "-c:v", "libx264", "-preset", "slow", "-b:v", f"{target_kbps}k",
                 "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{bufsize_kbps}k",
                 "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart",
-                "-pass", "2", "-passlogfile", passlog, str(OUT_DISCORD),
+                "-pass", "2", "-passlogfile", passlog, str(out_discord),
             ], check=True)
-            disc_mb = OUT_DISCORD.stat().st_size / (1024 * 1024)
-            print(f"DISCORD READY (2-pass): {OUT_DISCORD} ({disc_mb:.2f} MB)", flush=True)
-        shutil.rmtree(WORK_DIR, ignore_errors=True)
+            disc_mb = out_discord.stat().st_size / (1024 * 1024)
+            print(f"DISCORD READY (2-pass): {out_discord} ({disc_mb:.2f} MB)", flush=True)
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

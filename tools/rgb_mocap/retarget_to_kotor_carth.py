@@ -1,9 +1,24 @@
 """
-retarget_to_kotor_carth.py — Retargets polished Mixamo (passive_marker_man) animations
-directly onto KOTOR 1's canonical `s_female02` supermodel skeleton (used by vanilla Carth
-`p_carthbb`/`p_carthba` + `p_carthh`), injects them bit-exact into `s_female02.glb` +
+retarget_to_kotor_carth.py (v2) — Retargets polished v2 Mixamo (passive_marker_man)
+animations onto KOTOR 1's canonical `s_female02` supermodel skeleton (calibrated against
+vanilla Carth `p_carthbb`), injects them bit-exact into `s_female02.glb` +
 `s_female02.kjkmdl.toml`, and compiles a game-ready `s_female02.mdl`/`s_female02.mdx`
 mod folder via `kjk.exe mdl pack`.
+
+v2 Phase A + Phase B upgrades:
+  1. Shoulder/collar calibration: damps lcollar_g/rcollar_g delta transfer (0.30) and aligns
+     Mixamo rest arms to p_carthbb's standard humanoid drop (-55/-52 deg) + p_carthbb wrist
+     rest frame (eliminates Carth's +12 cm / +5.6 deg upward arm bias and 18.6 deg wrist twist).
+  2. Calibrated scalar 2-phalanx KOTOR finger & thumb mapper (replaces double-curling world
+     deltas): maps Mixamo anatomical (f1, f2, f3, s1) + arm_ik_solver.CLIP_HAND_PRESETS
+     directly onto KOTOR local -Y curl / +X splay with zero double-curl and p_carthbb thumb
+     rest compensation (eliminates contorted flesh-claws, crooked pointers, extended thumbs).
+  3. True root-Z scale (divides by p_carthbb anim_scale=1.06 to undo 1.19x vertical over-drop)
+     + per-frame Carth boot-sole Z >= 0 floor clearance clamp (eliminates underground boots).
+  4. Shared target-space 2-bone Arm IK contact & aim solver (arm_ik_solver.py) running directly
+     in p_carthbb world space (locks ribs, temple salute, hood crown, neck choke, forearm wrap,
+     thigh inject, knees meditate, thigh rest, mouth drinking, Pazaak deck tap, hip holsters,
+     2-hand saber lower hilt, b11a3 wrist tap, g4w1 wrist twirl, and dead-straight blaster barrels).
 
 Usage (via Blender 4.5):
   blender --background --python retarget_to_kotor_carth.py -- --sample
@@ -22,19 +37,26 @@ from pathlib import Path
 import bpy
 import mathutils
 
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+import arm_ik_solver as iks
+
 KJK_EXE = Path(r"C:\Users\O2K\kjk\target\release\kjk.exe")
-POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v1")
+POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v6")
 SFEMALE02_KIT = Path(r"C:\RGBMoCap\kotor_carth_test\sfemale02_kit")
+CARTH_TOML = Path(r"C:\RGBMoCap\kotor_carth_test\carth_jacket_kit\p_carthbb.kjkmdl.toml")
 WORK_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\build_smocap")
 MOD_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\mod_mocap_carth")
 
 SAMPLE_CLIPS = [
-    "pause1", "walk", "run", "tlknorm", "nodyes",
-    "bow", "g2w1", "g2r1", "g5r1", "forcerage", "meditate",
+    "strafe_left", "strafe_left_run", "salute", "choke", "point",
+    "meditate", "animloop01", "animloop02", "g5r1", "g4w1", "b11a3",
 ]
 
-# Mixamo bone -> KOTOR s_female02 node mapping
-BONE_MAP = {
+# Mixamo bone -> KOTOR s_female02 body node mapping (fingers handled separately via 2-phalanx mapper!)
+BODY_BONE_MAP = {
     "rootdummy":  "mixamorig:Hips",
     "torso_g":    "mixamorig:Spine",
     "torsoupr_g": "mixamorig:Spine2",
@@ -58,52 +80,63 @@ BONE_MAP = {
     "rbicep_g":   "mixamorig:RightArm",
     "rforearm_g": "mixamorig:RightForeArm",
     "rhand_g":    "mixamorig:RightHand",
-    # Fingers (KOTOR has 2 phalanges per finger: base b_g + tip t_g)
-    "lafngrb_g":  "mixamorig:LeftHandIndex1",
-    "lafngrt_g":  "mixamorig:LeftHandIndex2",
-    "lbfngrb_g":  "mixamorig:LeftHandMiddle1",
-    "lbfngrt_g":  "mixamorig:LeftHandMiddle2",
-    "lcfngrb_g":  "mixamorig:LeftHandRing1",
-    "lcfngrt_g":  "mixamorig:LeftHandRing2",
-    "ldfngrb_g":  "mixamorig:LeftHandPinky1",
-    "ldfngrt_g":  "mixamorig:LeftHandPinky2",
-    "lthumbb_g":  "mixamorig:LeftHandThumb1",
-    "lthumbt_g":  "mixamorig:LeftHandThumb2",
-    "rafngrb_g":  "mixamorig:RightHandIndex1",
-    "rafngrt_g":  "mixamorig:RightHandIndex2",
-    "rbfngrb_g":  "mixamorig:RightHandMiddle1",
-    "rbfngrt_g":  "mixamorig:RightHandMiddle2",
-    "rcfngrb_g":  "mixamorig:RightHandRing1",
-    "rcfngrt_g":  "mixamorig:RightHandRing2",
-    "rdfngrb_g":  "mixamorig:RightHandPinky1",
-    "rdfngrt_g":  "mixamorig:RightHandPinky2",
-    "rthumbb_g":  "mixamorig:RightHandThumb1",
-    "rthumbt_g":  "mixamorig:RightHandThumb2",
 }
 
-# Child node used to determine each KOTOR bone's rest axis direction for fine alignment
+FINGER_PAIRS = [
+    ("Left",  "Index",  "lafngrb_g", "lafngrt_g"),
+    ("Left",  "Middle", "lbfngrb_g", "lbfngrt_g"),
+    ("Left",  "Ring",   "lcfngrb_g", "lcfngrt_g"),
+    ("Left",  "Pinky",  "ldfngrb_g", "ldfngrt_g"),
+    ("Right", "Index",  "rafngrb_g", "rafngrt_g"),
+    ("Right", "Middle", "rbfngrb_g", "rbfngrt_g"),
+    ("Right", "Ring",   "rcfngrb_g", "rcfngrt_g"),
+    ("Right", "Pinky",  "rdfngrb_g", "rdfngrt_g"),
+]
+
+THUMB_PAIRS = [
+    ("Left",  "lthumbb_g", "lthumbt_g"),
+    ("Right", "rthumbb_g", "rthumbt_g"),
+]
+
+ALL_ANIM_KOTOR_BONES = (
+    list(BODY_BONE_MAP.keys())
+    + [b for _, _, b, _ in FINGER_PAIRS]
+    + [t for _, _, _, t in FINGER_PAIRS]
+    + [b for _, b, _ in THUMB_PAIRS]
+    + [t for _, _, t in THUMB_PAIRS]
+)
+
 KOTOR_DIR_CHILD = {
-    "lthigh_g": "lshin_g", "lshin_g": "lfoot_g", "lfoot_g": "lfoott_g",
-    "rthigh_g": "rshin_g", "rshin_g": "rfoot_g", "rfoot_g": "rfoott_g",
-    "lcollar_g": "lbicep_g", "lbicep_g": "lbicepl_g", "lforearm_g": "lhand_g",
-    "rcollar_g": "rbicep_g", "rbicep_g": "rbicepl_g", "rforearm_g": "rhand_g",
+    "lthigh_g": "lshin_g", "lshin_g": "lfoot_g",
+    "rthigh_g": "rshin_g", "rshin_g": "rfoot_g",
+    "lcollar_g": "lbicep_g", "lbicep_g": "lforearm_g", "lforearm_g": "lhand_g",
+    "rcollar_g": "rbicep_g", "rbicep_g": "rforearm_g", "rforearm_g": "rhand_g",
     "lhand_g": "lbfngrb_g", "rhand_g": "rbfngrb_g",
-    "lafngrb_g": "lafngrt_g", "lbfngrb_g": "lbfngrt_g", "lcfngrb_g": "lcfngrt_g", "ldfngrb_g": "ldfngrt_g", "lthumbb_g": "lthumbt_g",
-    "rafngrb_g": "rafngrt_g", "rbfngrb_g": "rbfngrt_g", "rcfngrb_g": "rcfngrt_g", "rdfngrb_g": "rdfngrt_g", "rthumbb_g": "rthumbt_g",
 }
 
-LEFT_ARM_BONES = {
-    "mixamorig:LeftShoulder", "mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand",
-    "mixamorig:LeftHandIndex1", "mixamorig:LeftHandIndex2", "mixamorig:LeftHandMiddle1", "mixamorig:LeftHandMiddle2",
-    "mixamorig:LeftHandRing1", "mixamorig:LeftHandRing2", "mixamorig:LeftHandPinky1", "mixamorig:LeftHandPinky2",
-    "mixamorig:LeftHandThumb1", "mixamorig:LeftHandThumb2",
+LEFT_ARM_BONES = {"mixamorig:LeftShoulder", "mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand"}
+RIGHT_ARM_BONES = {"mixamorig:RightShoulder", "mixamorig:RightArm", "mixamorig:RightForeArm", "mixamorig:RightHand"}
+
+# Clips using canonical KOTOR +Y forward for aiming
+CANONICAL_FWD_AIM_CLIPS = {
+    "point", "pointloop", "forcecrush", "b11a3",
+    "g5r1", "g5w1", "g5w1_cross", "g6r1", "g6w1",
 }
-RIGHT_ARM_BONES = {
-    "mixamorig:RightShoulder", "mixamorig:RightArm", "mixamorig:RightForeArm", "mixamorig:RightHand",
-    "mixamorig:RightHandIndex1", "mixamorig:RightHandIndex2", "mixamorig:RightHandMiddle1", "mixamorig:RightHandMiddle2",
-    "mixamorig:RightHandRing1", "mixamorig:RightHandRing2", "mixamorig:RightHandPinky1", "mixamorig:RightHandPinky2",
-    "mixamorig:RightHandThumb1", "mixamorig:RightHandThumb2",
+
+ARM_IK_CLIPS = {
+    "walkinj", "runinj", "pauseinj",
+    "point", "pointloop", "pointdown",
+    "kdtlkangry", "kdtlksad",
+    "offhood", "onhood",
+    "salute", "horror", "choke", "lhandchop", "inject",
+    "meditatestand", "meditate",
+    "animloop01", "animloop01_front", "animloop02", "animloop03",
+    "forcecrush", "b11a3",
+    "g1w1", "g2r1", "g2w1", "g4w1",
+    "g5r1", "g5w1", "g5w1_cross", "g6r1", "g6w1",
 }
+
+SEATED_FLOOR_CLIPS = {"meditate", "animloop01", "animloop01_front", "animloop02", "animloop03", "kdtlkangry", "kdtlksad"}
 
 # Blender canonical (-Y fwd, +Z up) -> KOTOR (+Y fwd, +Z up) is pure 180 deg around Z
 R_B2K = mathutils.Matrix.Rotation(math.pi, 3, "Z")
@@ -121,21 +154,17 @@ def kotor_wxyz_to_gltf_xyzw(q_wxyz):
     return [vx, vy, vz, float(q.w)]
 
 
-def shortest_arc_mat3(u: mathutils.Vector, v: mathutils.Vector) -> mathutils.Matrix:
-    u = u.normalized()
-    v = v.normalized()
-    dot = max(-1.0, min(1.0, u.dot(v)))
-    if dot > 0.999999:
-        return mathutils.Matrix.Identity(3)
-    if dot < -0.999999:
-        ortho = mathutils.Vector((1, 0, 0)) if abs(u.x) < 0.9 else mathutils.Vector((0, 1, 0))
-        axis = u.cross(ortho).normalized()
-        return mathutils.Quaternion(axis, math.pi).to_matrix()
-    return u.rotation_difference(v).to_matrix()
+def decompose_mixamo_ordinary_finger(q: mathutils.Quaternion):
+    R = q.to_matrix()
+    dx, dy, dz = R[0][1], R[1][1], R[2][1]
+    f = math.atan2(dz, dy)
+    s = math.atan2(-dx, math.hypot(dy, dz))
+    return f, s
 
 
 def load_kotor_skeleton(toml_path: Path):
     data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    anim_scale = float(data.get("model", {}).get("anim_scale", 1.0))
     nodes = {}
     order = []
     for n in data["nodes"]:
@@ -149,7 +178,6 @@ def load_kotor_skeleton(toml_path: Path):
         }
         order.append(name)
 
-    # Topological order (parent before child)
     world_pos = {}
     world_rot = {}
 
@@ -169,7 +197,6 @@ def load_kotor_skeleton(toml_path: Path):
     for name in order:
         resolve(name)
 
-    # Compute topological traversal list
     topo = []
     visited = set()
     def visit(name):
@@ -183,15 +210,38 @@ def load_kotor_skeleton(toml_path: Path):
     for name in order:
         visit(name)
 
-    return data, nodes, topo, world_pos, world_rot
+    return data, nodes, topo, world_pos, world_rot, anim_scale
 
 
-def build_mixamo_reference_in_kotor(kotor_world_pos):
+def precompute_kotor_finger_zeros(cb_nodes, cb_wpos, cb_wrot):
     """
-    Loads passive_marker_man.fbx rest pose, converts to KOTOR world space via R_B2K,
-    rotates T-pose arms down into s_female02's ~33 deg A-pose (preserving anatomical
-    palm-inward / thumb-forward roll), and fine-aligns each mapped bone's rest axis
-    to s_female02's exact rest bone direction.
+    Precomputes zero-curl base orientation (q_base_zero) for all 8 ordinary fingers on p_carthbb
+    so applying RotY(-curl_rad) @ RotX(splay_rad) yields exact visual mesh curl angles!
+    """
+    base_zeros = {}
+    for side_full, _, b_name, t_name in FINGER_PAIRS:
+        side = "l" if side_full == "Left" else "r"
+        h = f"{side}hand_g"
+        mid_b = f"{side}bfngrb_g"
+        idx_b = f"{side}afngrb_g"
+        pnk_b = f"{side}dfngrb_g"
+        palm_dir = (cb_wpos[mid_b] - cb_wpos[h]).normalized()
+        across = (cb_wpos[idx_b] - cb_wpos[pnk_b]).normalized()
+        inward = (across.cross(palm_dir) if side == "r" else palm_dir.cross(across)).normalized()
+        fdir = (cb_wpos[t_name] - cb_wpos[b_name]).normalized()
+        curl_rest_rad = math.atan2(fdir.dot(inward), fdir.dot(palm_dir))
+        # Local -Y curls inward; so +curl_rest_rad around local Y un-curls base bone to 0 deg flat!
+        q_zero = (cb_nodes[b_name]["q_local"] @ mathutils.Quaternion((0.0, 1.0, 0.0), curl_rest_rad)).normalized()
+        base_zeros[b_name] = q_zero
+    return base_zeros
+
+
+def build_mixamo_reference_in_kotor(kotor_world_pos, carth_world_pos):
+    """
+    Builds Mixamo->KOTOR rest orientation reference.
+    Calibrates arm bone rest directions against p_carthbb's standard humanoid arm slope
+    (-55/-52 deg) rather than s_female02's steep -60.7 deg female slope, removing Carth's
+    +5.6 deg / +12 cm upward arm elevation bias!
     """
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=r"C:\RGBMoCap\characters\passive_marker_man.fbx")
@@ -199,15 +249,14 @@ def build_mixamo_reference_in_kotor(kotor_world_pos):
     bpy.context.view_layer.update()
     mw = arm.matrix_world
 
-    # Arm drop around KOTOR +Y (forward): Left drops by -57 deg, Right drops by +57 deg
-    R_drop_L = mathutils.Matrix.Rotation(math.radians(-57.0), 3, "Y")
-    R_drop_R = mathutils.Matrix.Rotation(math.radians(+57.0), 3, "Y")
-    # Collar drops slightly less (~32 deg)
-    R_col_L = mathutils.Matrix.Rotation(math.radians(-30.0), 3, "Y")
-    R_col_R = mathutils.Matrix.Rotation(math.radians(+30.0), 3, "Y")
+    # Standard humanoid A-pose drop (~54 deg around KOTOR +Y)
+    R_drop_L = mathutils.Matrix.Rotation(math.radians(-54.0), 3, "Y")
+    R_drop_R = mathutils.Matrix.Rotation(math.radians(+54.0), 3, "Y")
+    R_col_L = mathutils.Matrix.Rotation(math.radians(-12.0), 3, "Y")
+    R_col_R = mathutils.Matrix.Rotation(math.radians(+12.0), 3, "Y")
 
     mix_ref_world = {}
-    for k_name, m_name in BONE_MAP.items():
+    for k_name, m_name in BODY_BONE_MAP.items():
         pb = arm.pose.bones[m_name]
         R_m_k = (R_B2K @ (mw @ pb.matrix).to_3x3().normalized())
         dir_m_k = (R_B2K @ ((mw @ pb.tail) - (mw @ pb.head))).normalized()
@@ -228,20 +277,23 @@ def build_mixamo_reference_in_kotor(kotor_world_pos):
             R_base = R_m_k
             dir_base = dir_m_k
 
-        # Fine-align exact bone direction for limbs & hand (skip fingers so pre-curled KOTOR rest doesn't invert curl!)
-        if k_name in KOTOR_DIR_CHILD and "fngr" not in k_name and "thumb" not in k_name:
+        if k_name in KOTOR_DIR_CHILD:
             ch = KOTOR_DIR_CHILD[k_name]
-            if k_name in kotor_world_pos and ch in kotor_world_pos:
-                k_dir = (kotor_world_pos[ch] - kotor_world_pos[k_name]).normalized()
-                # Clamp fine alignment to small corrective arc (avoid distorting wrist/foot roll)
-                Q_corr = shortest_arc_mat3(dir_base, k_dir)
+            # Use p_carthbb's arm & hand geometry for arms so Carth & male humanoids have 0 deg arm pitch bias!
+            ref_pos = carth_world_pos if (m_name in LEFT_ARM_BONES or m_name in RIGHT_ARM_BONES) else kotor_world_pos
+            if k_name in ref_pos and ch in ref_pos:
+                k_dir = (ref_pos[ch] - ref_pos[k_name]).normalized()
+                Q_corr = iks.shortest_arc_mat3(dir_base, k_dir)
                 R_base = Q_corr @ R_base
 
         mix_ref_world[m_name] = R_base
 
-    # Measure Mixamo standing hips height from polished pause1
+    # Measure Mixamo standing hips height from polished v2 pause1 (fallback to v1 if pause1 not yet in v2)
+    p1 = POLISHED_ROOT / "root_motion" / "pause1.fbx"
+    if not p1.exists():
+        p1 = Path(r"C:\RGBMoCap\library\male\pmm_polished_v1\root_motion\pause1.fbx")
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    bpy.ops.import_scene.fbx(filepath=str(POLISHED_ROOT / "root_motion" / "pause1.fbx"))
+    bpy.ops.import_scene.fbx(filepath=str(p1))
     p_arm = [o for o in bpy.data.objects if o.type == "ARMATURE"][0]
     bpy.context.scene.frame_set(2)
     bpy.context.view_layer.update()
@@ -249,9 +301,45 @@ def build_mixamo_reference_in_kotor(kotor_world_pos):
     return mix_ref_world, mix_stand_hips_z
 
 
-def retarget_clip(clip_name: str, is_loop: bool, mix_ref_world: dict, mix_stand_hips_z: float,
-                  k_nodes: dict, k_topo: list, k_world_pos: dict, k_world_rot: dict):
-    """Returns dict {name, length, times, root_trans_gltf, bone_quats_gltf}."""
+def eval_carth_fk(cb_nodes, cb_topo, local_rots: dict, root_anim_k: mathutils.Vector,
+                  s_root_rest: mathutils.Vector, cb_anim_scale: float):
+    """Evaluates exact p_carthbb world positions & rotations given s_female02 animation tracks."""
+    wpos = {}
+    wrot = {}
+    for nm in cb_topo:
+        nd = cb_nodes[nm]
+        par = nd["parent"]
+        if par and par in wpos:
+            pp, pr = wpos[par], wrot[par]
+        else:
+            pp, pr = mathutils.Vector((0.0, 0.0, 0.0)), mathutils.Matrix.Identity(3)
+
+        lpos = nd["pos"].copy()
+        if nm == "rootdummy":
+            lpos = nd["pos"] + (root_anim_k - s_root_rest) * cb_anim_scale
+
+        lrot = local_rots[nm].to_matrix() if nm in local_rots else nd["rot_local"]
+        wpos[nm] = pp + (pr @ lpos)
+        wrot[nm] = (pr @ lrot).normalized()
+    return wpos, wrot
+
+
+def retarget_clip(
+    clip_name: str,
+    is_loop: bool,
+    mix_ref_world: dict,
+    mix_stand_hips_z: float,
+    k_nodes: dict,
+    k_topo: list,
+    k_world_pos: dict,
+    k_world_rot: dict,
+    cb_nodes: dict,
+    cb_topo: list,
+    cb_world_pos: dict,
+    cb_world_rot: dict,
+    cb_anim_scale: float,
+    finger_base_zeros: dict,
+):
     ip_path = POLISHED_ROOT / "in_place" / f"{clip_name}.fbx"
     rm_path = POLISHED_ROOT / "root_motion" / f"{clip_name}.fbx"
     fbx_path = ip_path if (is_loop and ip_path.exists()) else rm_path
@@ -262,65 +350,366 @@ def retarget_clip(clip_name: str, is_loop: bool, mix_ref_world: dict, mix_stand_
     act = arm.animation_data.action
     f0, f1 = int(round(act.frame_range[0])), int(round(act.frame_range[1]))
     frames = list(range(f0, f1 + 1))
-    # For half-open loops, append closing frame f0 at t = N/30 so KOTOR loops seamlessly!
-    if is_loop and len(frames) >= 4:
-        eval_frames = frames + [f0]
-    else:
-        eval_frames = frames
+    eval_frames = frames + [f0] if (is_loop and len(frames) >= 4) else frames
 
     n_k = len(eval_frames)
     times = [k / 30.0 for k in range(n_k)]
     mw = arm.matrix_world
 
-    # Scale factor from Mixamo leg height to s_female02 rootdummy height (1.063 m)
-    k_root_rest = k_world_pos["rootdummy"]
-    scale_h = k_root_rest.z / max(0.5, mix_stand_hips_z)
+    # Undo p_carthbb's double anim_scale (1.06) multiplication!
+    s_root_rest = k_world_pos["rootdummy"]
+    scale_h_effective = (s_root_rest.z / max(0.5, mix_stand_hips_z)) / max(0.5, cb_anim_scale)
 
-    # Measure Mixamo start planar hips in KOTOR space
     bpy.context.scene.frame_set(eval_frames[0])
     bpy.context.view_layer.update()
     hips0_k = R_B2K @ (mw @ arm.pose.bones["mixamorig:Hips"].head)
 
     root_trans_gltf = []
-    # Collect local quaternions in glTF XYZW for every animated bone in BONE_MAP
-    bone_quats_gltf = {k_name: [] for k_name in BONE_MAP}
+    bone_quats_gltf = {k_name: [] for k_name in ALL_ANIM_KOTOR_BONES}
     prev_k_q = {}
 
-    for fr in eval_frames:
+    is_seated = clip_name in SEATED_FLOOR_CLIPS
+    q_ident = mathutils.Quaternion((1.0, 0.0, 0.0, 0.0))
+
+    # Use Carth's exact rest frame for arms/wrists (fixes 18.6 deg wrist twist) AND boots/toes (dead-flat sole rest!)
+    USE_CARTH_REST_BONES = {
+        "rhand_g", "lhand_g", "rbicep_g", "lbicep_g", "rforearm_g", "lforearm_g",
+        "lfoot_g", "rfoot_g", "lfoott_g", "rfoott_g",
+    }
+    COLLAR_BONES = {"lcollar_g", "rcollar_g"}
+
+    for k_idx, fr in enumerate(eval_frames):
         bpy.context.scene.frame_set(fr)
         bpy.context.view_layer.update()
 
-        # Root translation in KOTOR space relative to s_female02 rootdummy rest
         hips_k = R_B2K @ (mw @ arm.pose.bones["mixamorig:Hips"].head)
-        dx = scale_h * (hips_k.x - hips0_k.x)
-        dy = scale_h * (hips_k.y - hips0_k.y)
-        dz = scale_h * (hips_k.z - mix_stand_hips_z)
-        # Note: rootdummy's parent is cutscenedummy (identity rotation, pos ~0), so rootdummy local pos == KOTOR world pos!
-        root_local_k = mathutils.Vector((k_root_rest.x + dx, k_root_rest.y + dy, k_root_rest.z + dz))
-        root_trans_gltf.append(kotor_to_gltf_vec3(root_local_k))
+        dx = scale_h_effective * (hips_k.x - hips0_k.x)
+        dy = scale_h_effective * (hips_k.y - hips0_k.y)
+        dz = scale_h_effective * (hips_k.z - mix_stand_hips_z)
+        root_local_k = mathutils.Vector((s_root_rest.x + dx, s_root_rest.y + dy, s_root_rest.z + dz))
 
-        # Top-down world -> local rotation solve across KOTOR skeleton
+        # 1. Body FK retarget (calibrated to p_carthbb arms/wrists + damped collars!)
+        frame_local_q = {}
         cur_world_rot = {}
         for k_name in k_topo:
             nd = k_nodes[k_name]
             p_name = nd["parent"]
             R_parent_w = cur_world_rot[p_name] if (p_name and p_name in cur_world_rot) else mathutils.Matrix.Identity(3)
 
-            if k_name in BONE_MAP:
-                m_name = BONE_MAP[k_name]
+            if k_name in BODY_BONE_MAP:
+                m_name = BODY_BONE_MAP[k_name]
                 R_mix_w_k = R_B2K @ (mw @ arm.pose.bones[m_name].matrix).to_3x3().normalized()
-                D_world = R_mix_w_k @ mix_ref_world[m_name].transposed()
-                R_target_w = (D_world @ k_world_rot[k_name]).normalized()
+                D_world = (R_mix_w_k @ mix_ref_world[m_name].transposed()).normalized()
+
+                R_rest_use = cb_world_rot[k_name] if (k_name in USE_CARTH_REST_BONES and k_name in cb_world_rot) else k_world_rot[k_name]
+                R_target_w = (D_world @ R_rest_use).normalized()
                 R_local = R_parent_w.transposed() @ R_target_w
+                if k_name in COLLAR_BONES:
+                    # Damp ONLY the parent-relative local collar shrug (0.30) — 100% invariant to 90/180-deg body turns!
+                    R_local_rest = nd["rot_local"]
+                    q_shrug = (R_local_rest.transposed() @ R_local).to_quaternion().normalized()
+                    if q_shrug.w < 0.0:
+                        q_shrug = -q_shrug
+                    R_shrug_damped = q_ident.slerp(q_shrug, 0.30).normalized().to_matrix()
+                    R_local = (R_local_rest @ R_shrug_damped).normalized()
+                    R_target_w = (R_parent_w @ R_local).normalized()
                 q_local = R_local.to_quaternion().normalized()
-                # Hemisphere continuity
-                if k_name in prev_k_q and q_local.dot(prev_k_q[k_name]) < 0.0:
-                    q_local = -q_local
-                prev_k_q[k_name] = q_local.copy()
                 cur_world_rot[k_name] = R_target_w
-                bone_quats_gltf[k_name].append(kotor_wxyz_to_gltf_xyzw(q_local))
+                frame_local_q[k_name] = q_local
             else:
-                cur_world_rot[k_name] = (R_parent_w @ nd["rot_local"]).normalized()
+                # Preserve exact p_carthbb static intermediate bone rotations if present (e.g. rbicepl_g)
+                r_use = cb_nodes[k_name]["rot_local"] if k_name in cb_nodes else nd["rot_local"]
+                cur_world_rot[k_name] = (R_parent_w @ r_use).normalized()
+
+        # 2. Calibrated 2-Phalanx KOTOR Finger & Thumb Mapper (ZERO double-curl!)
+        # For half-open loop closing frame (k_idx == n_k - 1), match frame 0 cleanly
+        k_eff = 0 if (is_loop and k_idx == n_k - 1) else k_idx
+        n_eff = len(frames)
+
+        for side_full, fname, b_name, t_name in FINGER_PAIRS:
+            q1 = arm.pose.bones[f"mixamorig:{side_full}Hand{fname}1"].rotation_quaternion.normalized()
+            q2 = arm.pose.bones[f"mixamorig:{side_full}Hand{fname}2"].rotation_quaternion.normalized()
+            q3 = arm.pose.bones[f"mixamorig:{side_full}Hand{fname}3"].rotation_quaternion.normalized()
+            f1, s1 = decompose_mixamo_ordinary_finger(q1)
+            f2, _ = decompose_mixamo_ordinary_finger(q2)
+            f3, _ = decompose_mixamo_ordinary_finger(q3)
+
+            preset_name, gw = iks.get_hand_preset_weight(clip_name, side_full, k_eff, n_eff)
+            if clip_name == "lhandchop" and side_full == "Right" and preset_name == "forearm_wrap":
+                preset_name = "forearm_wrap_bracer"  # Wider wrap clearing Carth's thick 5cm leather bracer!
+            if preset_name is not None and gw > 1e-4:
+                pf1, pf2, pf3 = [math.radians(x) for x in iks.HAND_PRESETS_DEG[preset_name][fname]]
+                f1 = (1.0 - gw) * f1 + gw * pf1
+                f2 = (1.0 - gw) * f2 + gw * pf2
+                f3 = (1.0 - gw) * f3 + gw * pf3
+                s1 *= (1.0 - gw)
+
+            # Map Mixamo anatomical curls to exact KOTOR 2-phalanx curls (0 = ruler straight!)
+            k_base_curl = max(math.radians(-8.0), min(math.radians(86.0), f1))
+            k_tip_curl = max(math.radians(0.0), min(math.radians(90.0), 0.72 * f2 + 0.32 * f3))
+            # Splay sign: Mixamo +Z splays Right toward pinky / Left toward index; KOTOR +X splays toward index
+            s_sign = 1.0 if side_full == "Left" else -1.0
+            k_splay = max(math.radians(-10.0), min(math.radians(10.0), s_sign * s1 * 0.50))
+
+            q_b = (
+                finger_base_zeros[b_name]
+                @ mathutils.Quaternion((0.0, 1.0, 0.0), -k_base_curl)
+                @ mathutils.Quaternion((1.0, 0.0, 0.0), k_splay)
+            ).normalized()
+            # Tip rest is pure RotY(-36..-46 deg), so outputting RotY(-k_tip_curl) directly cancels rest curl!
+            q_t = mathutils.Quaternion((0.0, 1.0, 0.0), -k_tip_curl).normalized()
+
+            frame_local_q[b_name] = q_b
+            frame_local_q[t_name] = q_t
+
+        # Thumbs: anchored to p_carthbb's exact rest frame (including rthumbt_g +24 deg X!)
+        # Measured on p_carthbb: local +Y curls thumb INWARD across palm!
+        for side_full, tb_name, tt_name in THUMB_PAIRS:
+            q_tb_rest = cb_nodes[tb_name]["q_local"]
+            q_tt_rest = cb_nodes[tt_name]["q_local"]
+
+            preset_name, gw = iks.get_hand_preset_weight(clip_name, side_full, k_eff, n_eff)
+            if clip_name == "lhandchop" and side_full == "Right" and preset_name == "forearm_wrap":
+                preset_name = "forearm_wrap_bracer"
+            # Extract smooth scalar flexion from Mixamo Thumb1/Thumb2 (+X = inward curl)
+            m_t1 = arm.pose.bones[f"mixamorig:{side_full}HandThumb1"].rotation_quaternion.normalized().to_euler("XYZ")
+            m_t2 = arm.pose.bones[f"mixamorig:{side_full}HandThumb2"].rotation_quaternion.normalized().to_euler("XYZ")
+            # Rest KOTOR thumb base is already ~24 deg curled; map incremental curl cleanly
+            raw_b_deg = max(8.0, min(55.0, 22.0 + math.degrees(m_t1.x) * 0.65))
+            raw_t_deg = max(0.0, min(45.0, math.degrees(m_t2.x) * 0.70))
+
+            if preset_name is not None and gw > 1e-4:
+                pb_deg, pt_deg = iks.HAND_PRESETS_DEG[preset_name]["thumb"]
+                b_deg = (1.0 - gw) * raw_b_deg + gw * pb_deg
+                t_deg = (1.0 - gw) * raw_t_deg + gw * pt_deg
+            else:
+                b_deg = raw_b_deg
+                t_deg = raw_t_deg
+
+            delta_b_rad = math.radians(b_deg - 24.0)
+            delta_t_rad = math.radians(t_deg)
+            q_tb = (q_tb_rest @ mathutils.Quaternion((0.0, 1.0, 0.0), delta_b_rad)).normalized()
+            q_tt = (q_tt_rest @ mathutils.Quaternion((0.0, 1.0, 0.0), delta_t_rad)).normalized()
+
+            frame_local_q[tb_name] = q_tb
+            frame_local_q[tt_name] = q_tt
+
+        # 3. Evaluate exact p_carthbb FK + Boot-Sole Z >= 0 Floor Clearance Clamp!
+        cb_wp, cb_wr = eval_carth_fk(cb_nodes, cb_topo, frame_local_q, root_local_k, s_root_rest, cb_anim_scale)
+
+        # Carth boot & pelvis ground clearance:
+        # On meditate, flex-up legs let buttocks sit low while keeping boots strictly >= Z=0 (ZERO underground dip!)
+        if clip_name == "meditate":
+            boot_min_z = min(
+                cb_wp["lfoott_g"].z - 0.042,
+                cb_wp["rfoott_g"].z - 0.042,
+                cb_wp["lfoot_g"].z - 0.105,
+                cb_wp["rfoot_g"].z - 0.105,
+            )
+            butt_min_z = cb_wp["pelvis_g"].z - 0.155
+            # Target grounding: never let boots go below 0.0, and lower toward 0.0 while both stay >= 0!
+            lowest_safe = min(boot_min_z, butt_min_z)
+            if lowest_safe < 0.0:
+                lift_k = (-boot_min_z if boot_min_z < 0.0 else -lowest_safe) / max(0.5, cb_anim_scale)
+                root_local_k = mathutils.Vector((root_local_k.x, root_local_k.y, root_local_k.z + lift_k))
+                cb_wp, cb_wr = eval_carth_fk(cb_nodes, cb_topo, frame_local_q, root_local_k, s_root_rest, cb_anim_scale)
+            elif lowest_safe > 0.008:
+                drop_k = min(boot_min_z, butt_min_z) / max(0.5, cb_anim_scale)
+                root_local_k = mathutils.Vector((root_local_k.x, root_local_k.y, root_local_k.z - drop_k))
+                cb_wp, cb_wr = eval_carth_fk(cb_nodes, cb_topo, frame_local_q, root_local_k, s_root_rest, cb_anim_scale)
+        else:
+            ankle_clear = 0.115 if is_seated else 0.140
+            toe_clear = 0.030
+            min_sole_z = min(
+                cb_wp["lfoott_g"].z - toe_clear,
+                cb_wp["rfoott_g"].z - toe_clear,
+                cb_wp["lfoot_g"].z - ankle_clear,
+                cb_wp["rfoot_g"].z - ankle_clear,
+            )
+            if min_sole_z < 0.0:
+                lift_k = (-min_sole_z) / max(0.5, cb_anim_scale)
+                root_local_k = mathutils.Vector((root_local_k.x, root_local_k.y, root_local_k.z + lift_k))
+                cb_wp, cb_wr = eval_carth_fk(cb_nodes, cb_topo, frame_local_q, root_local_k, s_root_rest, cb_anim_scale)
+
+        # 4. Phase B: Shared Target-Space 2-Bone Arm IK directly in p_carthbb World Space!
+        if clip_name in ARM_IK_CLIPS:
+            head_up_local = cb_world_rot["head_g"].transposed() @ mathutils.Vector((0.0, 0.0, 1.0))
+            pts = {
+                "hips":     cb_wp["rootdummy"],
+                "spine":    cb_wp["torso_g"],
+                "chest":    cb_wp["torsoupr_g"],
+                "neck":     cb_wp["neck_g"],
+                "head":     cb_wp["head_g"],
+                "head_top": cb_wp["head_g"] + (cb_wr["head_g"] @ head_up_local) * 0.16,
+                "l_sh":     cb_wp["lbicep_g"],
+                "l_el":     cb_wp["lforearm_g"],
+                "l_wr":     cb_wp["lhand_g"],
+                "r_sh":     cb_wp["rbicep_g"],
+                "r_el":     cb_wp["rforearm_g"],
+                "r_wr":     cb_wp["rhand_g"],
+                "l_thigh":  cb_wp["lthigh_g"],
+                "l_knee":   cb_wp["lshin_g"],
+                "r_thigh":  cb_wp["rthigh_g"],
+                "r_knee":   cb_wp["rshin_g"],
+                "l_foot":   cb_wp["lfoot_g"],
+                "r_foot":   cb_wp["rfoot_g"],
+            }
+
+            body_up = mathutils.Vector((0.0, 0.0, 1.0))
+            if clip_name in CANONICAL_FWD_AIM_CLIPS:
+                body_fwd = mathutils.Vector((0.0, 1.0, 0.0))
+                body_right = mathutils.Vector((1.0, 0.0, 0.0))
+            else:
+                lr_h = pts["r_thigh"] - pts["l_thigh"]; lr_h.z = 0.0
+                lr_s = pts["r_sh"] - pts["l_sh"]; lr_s.z = 0.0
+                lr = lr_h.normalized() * 0.60 + lr_s.normalized() * 0.40
+                lr.z = 0.0
+                body_right = lr.normalized() if lr.length > 1e-4 else mathutils.Vector((1.0, 0.0, 0.0))
+                body_fwd = body_up.cross(body_right).normalized()
+
+            # Exact Carth weapon & hand direction vectors in KOTOR world space!
+            r_hand_dir = (cb_wp["rbfngrb_g"] - cb_wp["rhand_g"]).normalized()
+            l_hand_dir = (cb_wp["lbfngrb_g"] - cb_wp["lhand_g"]).normalized()
+            # Blaster barrel = +Y of rhand/lhand socket; top of blaster = +Z of rhand/lhand socket!
+            r_weapon_fwd = (cb_wr["rhand"] @ mathutils.Vector((0.0, 1.0, 0.0))).normalized()
+            l_weapon_fwd = (cb_wr["lhand"] @ mathutils.Vector((0.0, 1.0, 0.0))).normalized()
+            r_hand_up = (cb_wr["rhand"] @ mathutils.Vector((0.0, 0.0, 1.0))).normalized()
+            l_hand_up = (cb_wr["lhand"] @ mathutils.Vector((0.0, 0.0, 1.0))).normalized()
+            r_hilt_down = -(cb_wr["rhand"] @ mathutils.Vector((0.0, 0.0, 1.0))).normalized()
+            r_fa_ax = (pts["r_wr"] - pts["r_el"]).normalized()
+            l_fa_ax = (pts["l_wr"] - pts["l_el"]).normalized()
+            r_palm_vec = cb_wp["rhand"] - cb_wp["rhand_g"]
+            l_palm_vec = cb_wp["lhand"] - cb_wp["lhand_g"]
+
+            cons = iks.compute_clip_arm_constraints(
+                clip_name, k_eff, n_eff, pts, body_fwd, body_right, body_up,
+                iks.CARTH_RIG_PROFILE,
+                R_r_wr_w=cb_wr["rhand_g"],
+                R_l_wr_w=cb_wr["lhand_g"],
+                r_weapon_fwd=r_weapon_fwd,
+                l_weapon_fwd=l_weapon_fwd,
+                r_hilt_down=r_hilt_down,
+                r_forearm_axis=r_fa_ax,
+                l_forearm_axis=l_fa_ax,
+                r_hand_dir=r_hand_dir,
+                l_hand_dir=l_hand_dir,
+                r_hand_up=r_hand_up,
+                l_hand_up=l_hand_up,
+                r_palm_vec=r_palm_vec,
+                l_palm_vec=l_palm_vec,
+                apply_additive_twirl=False,  # Layer 1 ALREADY baked ONE smooth 360-deg twirl on g4w1!
+            )
+
+            solved_el = {"Right": pts["r_el"].copy(), "Left": pts["l_el"].copy()}
+            solved_wr = {"Right": pts["r_wr"].copy(), "Left": pts["l_wr"].copy()}
+            solved_r_sock = cb_wp["rhand"].copy()
+            solved_r_hilt_down = r_hilt_down.copy()
+
+            side_bones = {
+                "Right": ("rcollar_g", "rbicep_g", "rbicepl_g", "rforearm_g", "rhand_g"),
+                "Left":  ("lcollar_g", "lbicep_g", "lbicepl_g", "lforearm_g", "lhand_g"),
+            }
+
+            for order_pass in (0, 1):
+                for side in ("Right", "Left"):
+                    c = cons.get(side)
+                    if not c or c.get("order", 0) != order_pass:
+                        continue
+                    col_n, sh_n, shl_n, el_n, wr_n = side_bones[side]
+                    p_sh = pts["r_sh" if side == "Right" else "l_sh"]
+                    p_el = pts["r_el" if side == "Right" else "l_el"]
+                    p_wr = pts["r_wr" if side == "Right" else "l_wr"]
+                    R_sh = cb_wr[sh_n]
+                    R_el = cb_wr[el_n]
+                    R_wr = cb_wr[wr_n]
+
+                    tgt_wr = c.get("target_wr")
+                    w_align_from = c.get("wrist_align_from")
+                    w_align_to = c.get("wrist_align_to")
+                    w_align_w = c.get("wrist_align_w", 0.0)
+                    t_wr_rot = c.get("target_wr_rot")
+                    t_wr_rot_w = c.get("target_wr_rot_w", 0.0)
+                    if "dynamic" in c:
+                        dyn = c["dynamic"]
+                        if dyn == "l_forearm_tap":
+                            tgt_wr = iks.resolve_dynamic_target(
+                                dyn, solved_el["Left"], solved_wr["Left"], body_up, body_right,
+                                solved_r_hilt_down, iks.CARTH_RIG_PROFILE,
+                            )
+                            tap_pt = solved_el["Left"].lerp(solved_wr["Left"], 0.56) + body_up * (iks.CARTH_RIG_PROFILE["forearm_r"] + 0.015)
+                            w_align_from = r_hand_dir
+                            w_align_to = (tap_pt - tgt_wr).normalized()
+                            w_align_w = 0.85 * c.get("weight", 1.0)
+                        elif dyn == "l_wrist_cradle_carth":
+                            l_el_s, l_wr_s = solved_el["Left"], solved_wr["Left"]
+                            l_ax_s = (l_wr_s - l_el_s).normalized()
+                            up_p = body_up - l_ax_s * body_up.dot(l_ax_s)
+                            up_p = up_p.normalized() if up_p.length > 1e-4 else body_fwd.copy()
+                            left_p = up_p.cross(l_ax_s).normalized()
+                            l_cuff = l_el_s.lerp(l_wr_s, 0.86)
+                            fing_wrap = (left_p * 0.96 + up_p * 0.28).normalized()
+                            # Place right wrist cleanly under-right (-7.2cm up_p, -3.5cm left_p) so palm hugs underside & fingers wrap outer-left wall (ZERO bracer clip!)
+                            tgt_wr = l_cuff - up_p * 0.072 - left_p * 0.035
+                            t_wr_rot = iks.build_wrist_rot_for_socket(R_wr, r_hand_dir, r_hand_up, fing_wrap, l_ax_s)
+                            t_wr_rot_w = 0.95 * c.get("weight", 1.0)
+                        elif dyn == "r_saber_lower_hilt":
+                            hilt_up = (-solved_r_hilt_down).normalized()
+                            l_fing_raw = body_fwd * 0.72 + body_right * 0.68
+                            l_fing_tgt = l_fing_raw - hilt_up * l_fing_raw.dot(hilt_up)
+                            l_fing_tgt = l_fing_tgt.normalized() if l_fing_tgt.length > 1e-4 else body_fwd.copy()
+                            R_l_grip = iks.build_wrist_rot_for_socket(R_wr, l_hand_dir, l_hand_up, l_fing_tgt, hilt_up)
+                            l_palm_rot = R_l_grip @ cb_nodes["lhand"]["pos"]
+                            tgt_wr = iks.resolve_dynamic_target(
+                                dyn, solved_el["Right"], solved_wr["Right"], body_up, body_right,
+                                solved_r_hilt_down, iks.CARTH_RIG_PROFILE,
+                                p_prim_palm=solved_r_sock, sec_palm_vec=l_palm_rot,
+                            )
+                            t_wr_rot = R_l_grip
+                            t_wr_rot_w = 0.94 * c.get("weight", 1.0)
+                        else:
+                            tgt_wr = iks.resolve_dynamic_target(
+                                dyn, solved_el["Right"], solved_wr["Right"], body_up, body_right,
+                                solved_r_hilt_down, iks.CARTH_RIG_PROFILE,
+                                p_prim_palm=solved_r_sock, sec_palm_vec=l_palm_vec,
+                            )
+
+                    R_sh_o, R_el_o, R_wr_o, p_el_o, p_wr_o = iks.solve_two_bone_arm_ik(
+                        p_sh, p_el, p_wr, tgt_wr, R_sh, R_el, R_wr,
+                        pole_hint=c.get("pole_hint"),
+                        pole_hint_w=c.get("pole_hint_w", 0.28),
+                        weight=c.get("weight", 1.0),
+                        wrist_delta_world=c.get("wrist_delta_world"),
+                        wrist_align_from=w_align_from,
+                        wrist_align_to=w_align_to,
+                        wrist_align_w=w_align_w,
+                        wrist_up_from=c.get("wrist_up_from"),
+                        wrist_up_to=c.get("wrist_up_to"),
+                        wrist_up_w=c.get("wrist_up_w", 0.0),
+                        target_wr_rot=t_wr_rot,
+                        target_wr_rot_w=t_wr_rot_w,
+                    )
+
+                    R_col_w = cb_wr[col_n]
+                    frame_local_q[sh_n] = (R_col_w.transposed() @ R_sh_o).to_quaternion().normalized()
+                    R_shl_w = (R_sh_o @ cb_nodes[shl_n]["rot_local"]).normalized()
+                    frame_local_q[el_n] = (R_shl_w.transposed() @ R_el_o).to_quaternion().normalized()
+                    frame_local_q[wr_n] = (R_el_o.transposed() @ R_wr_o).to_quaternion().normalized()
+
+                    solved_el[side] = p_el_o
+                    solved_wr[side] = p_wr_o
+                    if side == "Right":
+                        Q_wr_delta = R_wr_o @ R_wr.transposed()
+                        solved_r_hilt_down = (Q_wr_delta @ r_hilt_down).normalized()
+                        solved_r_sock = p_wr_o + (R_wr_o @ cb_nodes["rhand"]["pos"])
+
+        # Store root translation & hemisphere-continuous bone quaternions in glTF coords
+        root_trans_gltf.append(kotor_to_gltf_vec3(root_local_k))
+        for k_name in ALL_ANIM_KOTOR_BONES:
+            q_loc = frame_local_q[k_name].normalized()
+            if k_name in prev_k_q and q_loc.dot(prev_k_q[k_name]) < 0.0:
+                q_loc = -q_loc
+            prev_k_q[k_name] = q_loc.copy()
+            bone_quats_gltf[k_name].append(kotor_wxyz_to_gltf_xyzw(q_loc))
 
     return {
         "name": clip_name,
@@ -349,7 +738,6 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
 
     def append_buffer_data(raw_bytes: bytes, comp_type: int, acc_type: str, count: int,
                            min_vals=None, max_vals=None) -> int:
-        # 4-byte align
         while len(bin_buf) % 4 != 0:
             bin_buf.append(0)
         offset = len(bin_buf)
@@ -374,7 +762,6 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
         gltf["accessors"].append(acc)
         return acc_idx
 
-    # Remove any existing glTF animations whose name we are replacing
     replace_names = {a["name"].lower() for a in anim_records}
     existing_anims = [a for a in gltf.get("animations", []) if a.get("name", "").lower() not in replace_names]
 
@@ -387,7 +774,6 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
         channels = []
         samplers = []
 
-        # Root translation channel
         if "rootdummy" in node_idx_by_name:
             flat_t = [c for v in rec["root_trans_gltf"] for c in v]
             v_bytes = struct.pack(f"<{len(flat_t)}f", *flat_t)
@@ -399,7 +785,6 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
                 "target": {"node": node_idx_by_name["rootdummy"], "path": "translation"},
             })
 
-        # Bone rotation channels
         for k_name, quats in rec["bone_quats_gltf"].items():
             if k_name not in node_idx_by_name:
                 continue
@@ -437,9 +822,7 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
         f.write(struct.pack("<II", len(bin_buf), 0x004E4942))
         f.write(bin_buf)
 
-    # Update TOML sidecar: preserve all existing sections, replace/append [[animations]] entries
     toml_text = base_toml.read_text(encoding="utf-8")
-    # Strip existing [[animations]] entries whose name is in replace_names, then append our entries cleanly
     lines = toml_text.splitlines()
     kept_lines = []
     i = 0
@@ -475,12 +858,15 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
-    ap.add_argument("--sample", action="store_true", help="Retarget 11 key clips for fast visual test")
-    ap.add_argument("--all", action="store_true", help="Retarget all 87 polished clips")
+    ap.add_argument("--sample", action="store_true", help="Retarget key clips for fast visual test")
+    ap.add_argument("--all", action="store_true", help="Retarget all 87 polished v2 clips")
     ap.add_argument("--clips", nargs="*")
     args = ap.parse_args(argv)
 
-    qa_87 = json.loads((POLISHED_ROOT / "qa_report_87.json").read_text(encoding="utf-8"))
+    qa_path = POLISHED_ROOT / "qa_report_87.json"
+    if not qa_path.exists():
+        qa_path = Path(r"C:\RGBMoCap\library\male\pmm_polished_v1\qa_report_87.json")
+    qa_87 = json.loads(qa_path.read_text(encoding="utf-8"))
     qa_map = {r["clip"]: r for r in qa_87}
 
     if args.clips:
@@ -494,21 +880,28 @@ def main():
     base_toml = SFEMALE02_KIT / "s_female02.kjkmdl.toml"
     ref_mdl = SFEMALE02_KIT / "reference" / "s_female02.mdl"
 
-    _, k_nodes, k_topo, k_world_pos, k_world_rot = load_kotor_skeleton(base_toml)
-    mix_ref_world, mix_stand_hips_z = build_mixamo_reference_in_kotor(k_world_pos)
+    _, k_nodes, k_topo, k_world_pos, k_world_rot, _ = load_kotor_skeleton(base_toml)
+    _, cb_nodes, cb_topo, cb_world_pos, cb_world_rot, cb_anim_scale = load_kotor_skeleton(CARTH_TOML)
+    finger_base_zeros = precompute_kotor_finger_zeros(cb_nodes, cb_world_pos, cb_world_rot)
+    mix_ref_world, mix_stand_hips_z = build_mixamo_reference_in_kotor(k_world_pos, cb_world_pos)
 
     anim_records = []
     for idx, c in enumerate(clips, 1):
         is_loop = bool(qa_map.get(c, {}).get("is_loop"))
-        rec = retarget_clip(c, is_loop, mix_ref_world, mix_stand_hips_z, k_nodes, k_topo, k_world_pos, k_world_rot)
+        rec = retarget_clip(
+            c, is_loop, mix_ref_world, mix_stand_hips_z,
+            k_nodes, k_topo, k_world_pos, k_world_rot,
+            cb_nodes, cb_topo, cb_world_pos, cb_world_rot, cb_anim_scale,
+            finger_base_zeros,
+        )
         anim_records.append(rec)
-        print(f"RETARGETED [{idx:02d}/{len(clips)}] {c:16s} ({len(rec['times']):3d}k, {rec['length']:.2f}s, loop={is_loop})", flush=True)
+        print(f"RETARGETED_V2 [{idx:02d}/{len(clips)}] {c:16s} ({len(rec['times']):3d}k, {rec['length']:.2f}s, loop={is_loop})", flush=True)
 
     WORK_OUT.mkdir(parents=True, exist_ok=True)
     out_glb = WORK_OUT / "s_female02.glb"
     out_toml = WORK_OUT / "s_female02.kjkmdl.toml"
     inject_animations_into_glb_and_toml(base_glb, base_toml, anim_records, out_glb, out_toml)
-    print(f"INJECTED {len(anim_records)} clips -> {out_glb} ({out_glb.stat().st_size/1e6:.2f} MB)", flush=True)
+    print(f"INJECTED_V2 {len(anim_records)} clips -> {out_glb} ({out_glb.stat().st_size/1e6:.2f} MB)", flush=True)
 
     MOD_OUT.mkdir(parents=True, exist_ok=True)
     cmd = [
