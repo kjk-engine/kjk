@@ -15,8 +15,9 @@ struct Tri {
     uv2: vec4<f32>,
 }
 
-// A place that gathers light. `at.w` holds the number of its cell of the
-// light grid. `normal.w` is 1 when `shading` holds the mesh's own normal
+// A place that gathers light. Its cell of the light grid is in
+// `place_cells`, because the cells depend on the lights and the places do
+// not. `normal.w` is 1 when `shading` holds the mesh's own normal
 // there, which is what the lights' facing reads.
 struct Point {
     at: vec4<f32>,
@@ -70,6 +71,8 @@ struct Params {
 @group(0) @binding(5) var<storage, read> cell_lights: array<u32>;
 @group(0) @binding(6) var<uniform> params: Params;
 // The fixed directions of the wall rays, around +Z. Binding 7 is not used.
+// Each place's cell of the light grid (`cells`).
+@group(0) @binding(7) var<storage, read> place_cells: array<u32>;
 @group(0) @binding(8) var<storage, read> wall_dirs: array<vec4<f32>>;
 // Each lightmap: where its texels start in a field, its width, its height,
 // and 1 when it clamps.
@@ -360,7 +363,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var seed = hash(index * 9781u + params.seed * 6271u + 1u);
 
     if params.mode == MODE_DIRECT_SOFT {
-        let cell = cells[bitcast<u32>(point.at.w)];
+        let cell = cells[place_cells[index]];
         let has_shading = point.normal.w > 0.5;
         var lit = vec3<f32>(0.0);
         var open = vec3<f32>(0.0);
