@@ -109,6 +109,22 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans) -> u64 {
             *normals.entry(key(at(i))).or_insert(Vec2::ZERO) += out;
         }
     }
+    // A single low sample between two high ones would pinch the crest
+    // into teeth. Filter the reach along the same open edge.
+    let mut cover: Vec<_> = heights.iter().map(|&h| smooth(0.01, 0.12, h)).collect();
+    for _ in 0..3 {
+        let mut sums = HashMap::new();
+        for &(a, b, _) in &rim {
+            for (i, j) in [(a, b), (b, a)] {
+                let (sum, n) = sums.entry(i as usize).or_insert((0.0, 0.0));
+                *sum += cover[j as usize];
+                *n += 1.0;
+            }
+        }
+        for (i, (sum, n)) in sums {
+            cover[i] = 0.5 * (cover[i] + sum / n);
+        }
+    }
     let inverse = m.inverse();
     let mut extra = HashMap::new();
     for (a, b, _) in rim {
@@ -119,10 +135,10 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans) -> u64 {
                 let dir = normals[&key(p)].normalize_or_zero();
                 // Keep a crest above the low wall lip before tucking
                 // the outer edge down behind it.
-                let amount = smooth(0.025, 0.095, heights[j]);
+                let amount = cover[j];
                 let pocket = drift(p.truncate(), 0.53, 412);
-                let reach = 0.24 + 0.36 * pocket;
-                let crest = (dir * (0.63 * reach)).extend(0.085 + 0.13 * pocket);
+                let reach = 0.26 + 0.24 * pocket;
+                let crest = (dir * (0.63 * reach)).extend(0.07 + 0.075 * pocket);
                 let end = (dir * reach).extend(-0.15);
                 [crest, end].map(|offset| {
                     let id = vertex(e, j, j);

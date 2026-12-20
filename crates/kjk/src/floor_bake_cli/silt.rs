@@ -116,11 +116,13 @@ impl Fans {
         h
     }
 
-    fn normal(&self, p: Vec3, normal: Vec3) -> Vec3 {
+    fn normal(&self, p: Vec3, normal: Vec3, span: f32) -> Vec3 {
         let slope = |axis: Vec2| {
-            let d = axis * 0.05;
+            // Average over a clod so a single steep grain cannot tilt
+            // the entire wet highlight towards the sky.
+            let d = axis * (0.5 * span);
             (self.height(p.truncate() + d, Some(p.z)) - self.height(p.truncate() - d, Some(p.z)))
-                * 10.0
+                * span.recip()
         };
         (normal - normal.z * Vec3::new(slope(Vec2::X), slope(Vec2::Y), 0.0)).normalize_or(normal)
     }
@@ -192,7 +194,7 @@ pub(super) fn raise(
                 *normal = c
                     .to_game
                     .transpose()
-                    .transform_vector3(fans.normal(p, n))
+                    .transform_vector3(fans.normal(p, n, if walls { 0.36 } else { 0.10 }))
                     .normalize_or_zero()
                     .to_array();
                 *pos = back.transform_point3(p + Vec3::Z * h).to_array();
@@ -209,7 +211,9 @@ pub(super) fn raise(
         if h > 0.0 {
             piece.at[2] += h;
             piece.floor[2] += h;
-            piece.floor_up = fans.normal(p, Vec3::from_array(piece.floor_up)).to_array();
+            piece.floor_up = fans
+                .normal(p, Vec3::from_array(piece.floor_up), 0.10)
+                .to_array();
         }
     }
     placed
@@ -270,6 +274,6 @@ mod tests {
         assert_eq!(fans.height(p.truncate(), Some(p.z + 1.0)), 0.0);
         assert_eq!(fans.height(p.truncate() + Vec2::X, None), 0.0);
         assert!(fans.height(Vec2::ZERO, None) > 0.0);
-        assert!(fans.normal(p, Vec3::Z).is_normalized());
+        assert!(fans.normal(p, Vec3::Z, 0.10).is_normalized());
     }
 }
