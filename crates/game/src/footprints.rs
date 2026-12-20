@@ -67,6 +67,8 @@ struct Print {
     depth: f32,
     words: [u32; 8],
     order: u64,
+    /// The seconds its water takes to rise (`PrintLook::rise_s`).
+    rise_s: f32,
 }
 
 #[derive(Default)]
@@ -249,7 +251,7 @@ impl List {
         }
         self.serial += 1;
         p.order = self.serial;
-        self.rising.push_back((now + 4., i, p.order));
+        self.rising.push_back((now + f64::from(p.rise_s), i, p.order));
         changes.writes.push((i * 8, p.words));
         changes.dirty.push(p.sole);
         self.prints[i] = Some(p);
@@ -262,11 +264,23 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<Print> {
     let sole = step.sole;
     let m = &g.mask;
     let c = ((sole.at - m.min) / m.cell).floor().as_ivec2();
-    if pool > 0.02 || c.x as usize >= m.width || c.y as usize >= m.height {
+    if c.x as usize >= m.width || c.y as usize >= m.height {
         return None;
     }
     let i = c.y as usize * m.width + c.x as usize;
     let weights = &m.data[i * 4..i * 4 + 4];
+    // The print takes the look of the strongest layer under the foot.
+    let look_at = g
+        .ground
+        .layers
+        .iter()
+        .zip(weights)
+        .fold((0, 0), |best, (l, &w)| if w > best.1 { (l.print, w) } else { best })
+        .0;
+    let look = g.ground.prints[look_at].1;
+    if pool > look.pool_m {
+        return None;
+    }
     let total = weights.iter().map(|&v| v as f32).sum::<f32>();
     let soft = g
         .ground
@@ -277,9 +291,9 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<Print> {
         .sum::<f32>()
         / total.max(1.);
     let depth = (if step.run || step.landing {
-        0.8_f32
+        look.run
     } else {
-        0.6
+        look.walk
     })
     .clamp(rule.depth[0], rule.depth[1])
         * soft;
@@ -311,17 +325,19 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<Print> {
         -f.perp()
     };
     let pack = |v: f32| (v * 65535.).round() as u32;
-    // The last word carries milliseconds on Bevy's wrapped clock, nine
-    // bits of final fill and one bit for a print whose water has settled.
+    // The sixth word's top seven bits carry the print's look, its place in
+    // `Ground::prints`. The last word carries milliseconds on Bevy's
+    // wrapped clock, nine bits of final fill and one bit for a print whose
+    // water has settled.
     let words = [
         sole.at.x.to_bits(),
         sole.at.y.to_bits(),
         half_pair(x.x, x.y),
         half_pair(f.x, f.y),
         pack(pic.rect[0]) | pack(pic.rect[1]) << 16,
-        pack(pic.rect[2]) | pic.slice << 16 | 1 << 24,
-        half_pair(pic.height_m * depth, 0.1 + 0.3 * wet),
-        ((time * 1000.) as u32 & 0x3fffff) | ((wet * 0.85 * 511.).round() as u32) << 22,
+        pack(pic.rect[2]) | pic.slice << 16 | 1 << 24 | (look_at as u32) << 25,
+        half_pair(pic.height_m * depth, look.age[0] + look.age[1] * wet),
+        ((time * 1000.) as u32 & 0x3fffff) | ((wet * look.fill * 511.).round() as u32) << 22,
     ];
     if std::env::var_os("KJK_TRACE_FOOTPRINTS").is_some() {
         info!(
@@ -335,6 +351,7 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<Print> {
         depth,
         words,
         order: 0,
+        rise_s: look.rise_s,
     })
 }
 

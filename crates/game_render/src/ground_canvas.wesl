@@ -4,7 +4,7 @@
 // (`ground_compose.wesl`) with a footprint of one texel, as if a camera
 // looked straight down at the level's resolution.
 
-import kjk::ground_compose::{ground, ground_cover_piece, ground_height, ground_weights_at};
+import kjk::ground_compose::{ground, ground_cover_piece, ground_height, ground_weights_at, print_look};
 import kjk::ground_stamps::{stamp_piece_top, stamps_at, stamps_on};
 
 // `info`: x the texels across a level, y the finest level's texel in
@@ -56,7 +56,7 @@ fn draw(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) l
         let mud = -(1.0 - height) * relief;
         let rest = -0.5 * relief;
         let st = stamps_at(game, across, along, false, 0.0);
-        let pressed = mud + (rest - mud) * 0.85 * st.press + st.dz;
+        let pressed = mud + (rest - mud) * print_look(st.press_look, 2u).z * st.press + st.dz;
         relief_height = clamp(1.0 + pressed / relief, 0.0, 1.0);
         let scale = ground.stamps.y;
         piece_height *= ground.cover_look.w / scale;

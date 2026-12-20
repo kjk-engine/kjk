@@ -1,13 +1,14 @@
 //! The floor material table (`game::surface_ground`): its entries, a ground
 //! file's layer that names one and takes its keys, the layer's own keys
-//! winning, and the files a layer that names a material needs.
+//! winning, the files a layer that names a material needs, and the print
+//! looks a layer takes.
 //!
 //! Built only with `--features rig`, as it reads the game's library.
 
 use std::path::{Path, PathBuf};
 
 use kjk_game::ground::Ground;
-use kjk_game::surface_ground::GroundMaterials;
+use kjk_game::surface_ground::{GroundMaterials, PrintLook};
 
 const TABLE: &str = r#"
 [[ground]]
@@ -119,4 +120,80 @@ fn refuses_a_missing_table_or_material_and_a_bad_entry() {
     assert!(GroundMaterials::parse(&twice, Path::new("x.toml")).is_err());
     let unknown_key = TABLE.replace("soft = 0.9", "soft = 0.9\nwet = 0.5");
     assert!(GroundMaterials::parse(&unknown_key, Path::new("x.toml")).is_err());
+}
+
+const LOOKS: &str = r#"
+[print.loose]
+press = 2.0
+rim_m = 0.02
+tread = 0
+fill = 0
+
+[[ground]]
+name = "dune-sand"
+print = "loose"
+
+[[ground]]
+name = "track-mud"
+"#;
+
+#[test]
+fn a_print_look_keeps_mud_s_numbers_where_it_gives_none() {
+    let t = GroundMaterials::parse(LOOKS, Path::new("x.toml")).unwrap();
+    let loose = t.print("loose").unwrap();
+    assert_eq!((loose.press, loose.rim_m, loose.tread, loose.fill), (2.0, 0.02, 0.0, 0.0));
+    let mud = PrintLook::MUD;
+    assert_eq!((loose.walk, loose.run, loose.rise_s, loose.bed), (mud.walk, mud.run, mud.rise_s, mud.bed));
+    assert_eq!(t.print("mud"), Some(PrintLook::MUD));
+    // The numbers every print had before the table.
+    assert_eq!((mud.press, mud.deepest, mud.rim_m, mud.tread), (1.41, 1.2, 0.014, 0.75));
+    assert_eq!((mud.walk, mud.run, mud.fill, mud.rise_s, mud.pool_m), (0.6, 0.8, 0.85, 4.0, 0.02));
+    assert_eq!((mud.flatten, mud.roughness, mud.bed), (0.85, 0.56, [0.68, 0.61, 0.53]));
+}
+
+#[test]
+fn layers_take_their_print_look() {
+    let t = GroundMaterials::parse(LOOKS, Path::new("x.toml")).unwrap();
+    let text = r#"
+textures = ["a"]
+[[layers]]
+name = "sand"
+kind = "surface"
+material = "dune-sand"
+map = [0, 0, 0]
+when = "1"
+[[layers]]
+name = "mud"
+kind = "surface"
+material = "track-mud"
+map = [0, 0, 0]
+when = "1"
+[[layers]]
+name = "packed"
+kind = "surface"
+material = "dune-sand"
+print = "mud"
+map = [0, 0, 0]
+when = "1"
+"#;
+    let g = Ground::parse_with(text, Path::new("x.toml"), Some(&t)).unwrap();
+    assert_eq!(g.prints.len(), 2);
+    assert_eq!(g.prints[0].0, "mud");
+    assert_eq!(g.prints[1].0, "loose");
+    assert_eq!(g.layers.iter().map(|l| l.print).collect::<Vec<_>>(), [1, 0, 0]);
+    // A file with no material uses mud alone.
+    let plain = Ground::parse(&text.replace("material = \"dune-sand\"\n", "").replace("material = \"track-mud\"\n", ""), Path::new("x.toml")).unwrap();
+    assert_eq!(plain.prints, vec![("mud".to_string(), PrintLook::MUD)]);
+}
+
+#[test]
+fn refuses_an_unknown_print_look_and_a_second_mud() {
+    let unknown = LOOKS.replace("print = \"loose\"", "print = \"soaked\"");
+    assert!(GroundMaterials::parse(&unknown, Path::new("x.toml")).is_err());
+    let mud = format!("[print.mud]\npress = 1\n{LOOKS}");
+    assert!(GroundMaterials::parse(&mud, Path::new("x.toml")).is_err());
+    let bad = LOOKS.replace("fill = 0", "fill = 3");
+    assert!(GroundMaterials::parse(&bad, Path::new("x.toml")).is_err());
+    let alone = "textures = [\"a\"]\n[[layers]]\nname = \"s\"\nkind = \"surface\"\nprint = \"loose\"\nmap = [0, 0, 0]\nwhen = \"1\"\n";
+    assert!(Ground::parse(alone, Path::new("x.toml")).is_err());
 }

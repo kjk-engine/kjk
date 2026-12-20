@@ -1,0 +1,21 @@
+# The pictures' list of the stamps file of 2026-12-20. The slices are not
+# read by the test.
+slices = ["atlas0"]
+
+[[pictures]]
+name = "crumb_1"
+tag = "crumb"
+kind = "piece"
+slice = 0
+rect = [0.0, 0.0, 0.25]
+size_m = 0.05
+height_m = 0.01
+
+[[pictures]]
+name = "print_boot_a_full_1"
+tag = "boot"
+kind = "print"
+slice = 0
+rect = [0.25, 0.0, 0.5]
+size_m = 0.4
+height_m = 0.02
