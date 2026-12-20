@@ -870,6 +870,59 @@ pub(crate) struct Kept {
     /// The index of the counted texels by place and the field passes, for
     /// the texels that counted in the last bake.
     smoothing: Option<(Vec<bool>, std::rc::Rc<Places>, Option<std::rc::Rc<field_passes::FieldPasses>>)>,
+    /// The lamps' light of the last bake, for the same lights.
+    lamps: Option<std::rc::Rc<LampPart>>,
+    /// The sun's and the sky's light of the last bake, for the same counted
+    /// texels and the same lamps' glass, which the sun's rays pass through.
+    sun: Option<std::rc::Rc<SunPart>>,
+}
+
+/// The lamps' part of a bake (`Kept::lamps`): what the direct pass, the
+/// lamps' bounces and the probes' gather of the lamps' light give.
+struct LampPart {
+    /// Every number of every light, as bits.
+    lights: Vec<u32>,
+    counts: Vec<bool>,
+    vertex_counts: Vec<bool>,
+    direct_dir: Vec<Vec3>,
+    direct_light: Vec<Vec3>,
+    probe_direct: Vec<Vec3>,
+    unshadowed: Vec<Vec3>,
+    kinds: Option<Vec<[u8; 3]>>,
+    bounce_a: Vec<Vec3>,
+    bounce_b: Vec<Vec3>,
+    bounce_dir: Vec<Vec3>,
+    probe_bounce_lamps: Vec<Vec3>,
+}
+
+/// The sun's and the sky's part of a bake (`Kept::sun`).
+struct SunPart {
+    counts: Vec<bool>,
+    glass: Vec<bool>,
+    sky_light: Vec<Vec3>,
+    sun_light: Vec<Vec3>,
+    sun_bounce_dir: Vec<Vec3>,
+    sunlit: Option<Vec<f32>>,
+    sky_dir_weighted: Vec<Vec3>,
+    probe_sky: Vec<Vec3>,
+    probe_sun: Vec<Vec3>,
+    probe_sun2: Vec<Vec3>,
+    sun_of_probes: Option<(Vec3, Vec3)>,
+    sun2_of_probes: Option<(Vec3, Vec3)>,
+}
+
+/// Every number of every light in `lights`, as bits, so that two bakes can
+/// tell whether their lights are the same.
+fn lights_key(lights: &[Fitted]) -> Vec<u32> {
+    (lights.iter())
+        .flat_map(|light| {
+            [light.at, light.colour, light.way, light.aim]
+                .into_iter()
+                .flat_map(|v| v.to_array())
+                .chain([light.radius, light.half, light.cone])
+        })
+        .map(f32::to_bits)
+        .collect()
 
 }
 
@@ -1157,6 +1210,8 @@ pub(super) fn bake_lights(
             kept.scene = Some(scene.clone());
             kept.buffers = None;
             kept.smoothing = None;
+            kept.lamps = None;
+            kept.sun = None;
             scene
         }
     };
@@ -1580,50 +1635,107 @@ pub(super) fn bake_lights(
     };
     lap("acceleration structure and buffers".into(), &mut times);
 
-    // The direct light, with shadows and without.
-    passes.run(MODE_DIRECT_SOFT, places.len(), SAMPLES, 0, 1)?;
-    let first = gpu.read(&passes.results)?;
-    let count = points.len();
-    let counts: Vec<bool> = (0..count).map(|i| first[4 * i][3] > 0.5).collect();
-    let first_counts: Vec<bool> = (0..places.len()).map(|i| first[4 * i][3] > 0.5).collect();
-    let mut shadowed: Vec<Vec3> = (0..places.len())
-        .map(|i| Vec3::from_slice(&first[4 * i]))
-        .collect();
-    let open: Vec<Vec3> = (0..places.len())
-        .map(|i| Vec3::from_slice(&first[4 * i + 1]))
-        .collect();
-    let direct_dir: Vec<Vec3> = (0..count)
-        .map(|i| Vec3::from_slice(&first[4 * i + 2]))
-        .collect();
-    drop(first);
-    lap("direct light".into(), &mut times);
-    // What each texel is, for the pictures of `KJK_BAKE_DEBUG`, before the
-    // shadows are smoothed (`debug_pictures`).
-    let kinds: Option<Vec<[u8; 3]>> = std::env::var_os("KJK_BAKE_DEBUG").map(|_| {
-        (0..count)
-            .map(|i| texel_kind(&points[i], counts[i], open[i], shadowed[i]))
-            .collect()
-    });
-    // The probe's texels as the graphics card lit them, and the lamp places
-    // of the lights that reach them most.
-    if let Some((at, radius)) = options.probe {
-        for (i, point) in points.iter().enumerate() {
-            if point.inside && point.at.distance(at) <= radius {
-                outln!(
-                    "  gpu texel {} of {} at {:.3}, normal {:.2}: without shadows {:.3}, with shadows {:.3}, counts {}",
-                    point.texel,
-                    maps[point.map].name,
-                    point.at,
-                    point.normal,
-                    luma(open[i]),
-                    luma(shadowed[i]),
-                    counts[i]
-                );
+    // The lamps' part of the last bake is kept for the same lights
+    // (`Kept::lamps`). An edit that changes no light casts no ray of the
+    // lamps.
+    let lamp_key = lights_key(lights);
+    let lamp_kept = kept.lamps.clone().filter(|part| part.lights == lamp_key);
+    let (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds) = match &lamp_kept {
+        Some(part) => (
+            part.counts.clone(),
+            part.vertex_counts.clone(),
+            part.direct_dir.clone(),
+            part.direct_light.clone(),
+            part.probe_direct.clone(),
+            part.unshadowed.clone(),
+            part.kinds.clone(),
+        ),
+        None => {
+            // The direct light, with shadows and without.
+            passes.run(MODE_DIRECT_SOFT, places.len(), SAMPLES, 0, 1)?;
+            let first = gpu.read(&passes.results)?;
+            let count = points.len();
+            let counts: Vec<bool> = (0..count).map(|i| first[4 * i][3] > 0.5).collect();
+            let first_counts: Vec<bool> = (0..places.len()).map(|i| first[4 * i][3] > 0.5).collect();
+            let mut shadowed: Vec<Vec3> = (0..places.len())
+                .map(|i| Vec3::from_slice(&first[4 * i]))
+                .collect();
+            let open: Vec<Vec3> = (0..places.len())
+                .map(|i| Vec3::from_slice(&first[4 * i + 1]))
+                .collect();
+            let direct_dir: Vec<Vec3> = (0..count)
+                .map(|i| Vec3::from_slice(&first[4 * i + 2]))
+                .collect();
+            drop(first);
+            lap("direct light".into(), &mut times);
+            // What each texel is, for the pictures of `KJK_BAKE_DEBUG`, before the
+            // shadows are smoothed (`debug_pictures`).
+            let kinds: Option<Vec<[u8; 3]>> = std::env::var_os("KJK_BAKE_DEBUG").map(|_| {
+                (0..count)
+                    .map(|i| texel_kind(&points[i], counts[i], open[i], shadowed[i]))
+                    .collect()
+            });
+            // The probe's texels as the graphics card lit them, and the lamp places
+            // of the lights that reach them most.
+            if let Some((at, radius)) = options.probe {
+                for (i, point) in points.iter().enumerate() {
+                    if point.inside && point.at.distance(at) <= radius {
+                        outln!(
+                            "  gpu texel {} of {} at {:.3}, normal {:.2}: without shadows {:.3}, with shadows {:.3}, counts {}",
+                            point.texel,
+                            maps[point.map].name,
+                            point.at,
+                            point.normal,
+                            luma(open[i]),
+                            luma(shadowed[i]),
+                            counts[i]
+                        );
+                    }
+                }
             }
+            // The counted texels by their place, for every smoothing of the bake.
+            // It is kept while the same texels count (`Kept`).
+            if kept.smoothing.as_ref().is_some_and(|(kept_counts, _, _)| *kept_counts != counts) {
+                kept.smoothing = None;
+            }
+            let near = match &kept.smoothing {
+                Some((_, near, _)) => near.clone(),
+                None => {
+                    let near = std::rc::Rc::new(Places::new(points, &counts));
+                    kept.smoothing = Some((counts.clone(), near.clone(), None));
+                    near
+                }
+            };
+            smooth_shadows(&maps, &points, &counts, &near, &mut shadowed, &open);
+            lap("smoothing the shadows".into(), &mut times);
+            let direct_light: Vec<Vec3> = shadowed[..count].iter().map(|sum| direct(*sum)).collect();
+            let probe_direct: Vec<Vec3> = (shadowed[probe_first..probe_first + probe_range.1].iter())
+                .map(|sum| direct(*sum))
+                .collect();
+            // Whether each vertex's place counts: a place inside a wall or under the
+            // floor takes the light of its neighbours (`fill_vertices`).
+            // A vertex under a smaller placeable that rests on its own does not count
+            // either (`covered_vertices`).
+            let covered = covered_vertices(&vertices, &still, &own_lights);
+            let vertex_counts: Vec<bool> = (0..vertices.places.len())
+                .map(|k| first_counts[probe_first + 6 * probes.len() + k] && !covered[k])
+                .collect();
+            let unshadowed: Vec<Vec3> = open[..count].iter().map(|sum| direct(*sum)).collect();
+            let tri_direct: Vec<[f32; 4]> = shadowed[count..probe_first]
+                .iter()
+                .map(|sum| four(direct(*sum), 1.0))
+                .collect();
+            gpu.queue
+                .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_direct));
+
+            (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds)
         }
-    }
-    // The counted texels by their place, for every smoothing of the bake.
-    // It is kept while the same texels count (`Kept`).
+    };
+    let count = points.len();
+    // The vertices under a smaller placeable (`covered_vertices`), for the
+    // report.
+    let covered = covered_vertices(&vertices, &still, &own_lights);
+    // The index of the texels, made where the direct pass did not run.
     if kept.smoothing.as_ref().is_some_and(|(kept_counts, _, _)| *kept_counts != counts) {
         kept.smoothing = None;
     }
@@ -1635,27 +1747,10 @@ pub(super) fn bake_lights(
             near
         }
     };
-    smooth_shadows(&maps, &points, &counts, &near, &mut shadowed, &open);
-    lap("smoothing the shadows".into(), &mut times);
-    let direct_light: Vec<Vec3> = shadowed[..count].iter().map(|sum| direct(*sum)).collect();
-    let probe_direct: Vec<Vec3> = (shadowed[probe_first..probe_first + probe_range.1].iter())
-        .map(|sum| direct(*sum))
-        .collect();
-    // Whether each vertex's place counts: a place inside a wall or under the
-    // floor takes the light of its neighbours (`fill_vertices`).
-    // A vertex under a smaller placeable that rests on its own does not count
-    // either (`covered_vertices`).
-    let covered = covered_vertices(&vertices, &still, &own_lights);
-    let vertex_counts: Vec<bool> = (0..vertices.places.len())
-        .map(|k| first_counts[probe_first + 6 * probes.len() + k] && !covered[k])
-        .collect();
-    let unshadowed: Vec<Vec3> = open[..count].iter().map(|sum| direct(*sum)).collect();
-    let tri_direct: Vec<[f32; 4]> = shadowed[count..probe_first]
-        .iter()
-        .map(|sum| four(direct(*sum), 1.0))
-        .collect();
-    gpu.queue
-        .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_direct));
+    // The sun's part of the last bake is kept for the same counted texels and
+    // the same lamps' glass (`Kept::sun`). A lamp's edit casts no ray of the
+    // sun or the sky.
+    let sun_kept = kept.sun.clone().filter(|part| part.counts == counts && part.glass == lamps.glass);
 
     // The sun's and the sky's light on each texel, for `b` alone. It is
     // nothing in an area without a sun. It is kept apart from the lamps'
@@ -1698,8 +1793,18 @@ pub(super) fn bake_lights(
     let mut sun2_of_probes: Option<(Vec3, Vec3)> = None;
     let mut sunlit: Option<Vec<f32>> = None;
     let mut sky_dir_weighted = vec![Vec3::ZERO; count];
-    let sky_light: Vec<Vec3> = match &options.sun {
-        Some(sun) => {
+    if let Some(part) = &sun_kept {
+        probe_sky = part.probe_sky.clone();
+        probe_sun = part.probe_sun.clone();
+        probe_sun2 = part.probe_sun2.clone();
+        sun_of_probes = part.sun_of_probes;
+        sun2_of_probes = part.sun2_of_probes;
+        sunlit = part.sunlit.clone();
+        sky_dir_weighted = part.sky_dir_weighted.clone();
+    }
+    let sky_light: Vec<Vec3> = match (&options.sun, &sun_kept) {
+        (_, Some(part)) => part.sky_light.clone(),
+        (Some(sun), None) => {
             let (sun_rays, width) = sun.width.map_or((SUN_RAYS, 0.0), |width| (SHARP_SUN_RAYS, width));
             let (seen, sky_dirs) = sun_and_sky(sun.toward, sun_rays, SKY_RAYS, width)?;
             let mut shares = reached(&seen, sun.toward);
@@ -1831,7 +1936,7 @@ pub(super) fn bake_lights(
             lap("the sun and the sky".into(), &mut times);
             light
         }
-        None => vec![Vec3::ZERO; count],
+        (None, None) => vec![Vec3::ZERO; count],
     };
 
     // With `--gpu-fields` the fields stay on the graphics card from one
@@ -1895,7 +2000,9 @@ pub(super) fn bake_lights(
         passes.write_fields(&field_b, &field_b);
         probe_results(seed)
     };
-    let (bounce_a, bounce_b, bounce_dir) = if let Some(fields) = &fields {
+    let (bounce_a, bounce_b, bounce_dir) = if let Some(part) = &lamp_kept {
+        (part.bounce_a.clone(), part.bounce_b.clone(), part.bounce_dir.clone())
+    } else if let Some(fields) = &fields {
         fields.start_from(&direct_light);
         let mut bounce_dir = vec![Vec3::ZERO; count];
         for pass in 0..BOUNCES {
@@ -1938,7 +2045,9 @@ pub(super) fn bake_lights(
     };
     // The lamps' light on the probes: direct, and what the texels lit by
     // them and their bounces send back (kept apart for `probes-hybrid.txt`).
-    let probe_bounce_lamps: Vec<Vec3> = {
+    let probe_bounce_lamps: Vec<Vec3> = if let Some(part) = &lamp_kept {
+        part.probe_bounce_lamps.clone()
+    } else {
         let gathered = match &fields {
             // The fields' light is the lamps' direct light and field b's
             // bounces, as they stand after the last bounce.
@@ -1959,9 +2068,28 @@ pub(super) fn bake_lights(
     let probe_lamps: Vec<Vec3> = (0..probe_range.1)
         .map(|j| probe_direct[j] + probe_bounce_lamps[j])
         .collect();
+    if lamp_kept.is_none() {
+        kept.lamps = Some(std::rc::Rc::new(LampPart {
+            lights: lamp_key,
+            counts: counts.clone(),
+            vertex_counts: vertex_counts.clone(),
+            direct_dir: direct_dir.clone(),
+            direct_light: direct_light.clone(),
+            probe_direct: probe_direct.clone(),
+            unshadowed: unshadowed.clone(),
+            kinds: kinds.clone(),
+            bounce_a: bounce_a.clone(),
+            bounce_b: bounce_b.clone(),
+            bounce_dir: bounce_dir.clone(),
+            probe_bounce_lamps: probe_bounce_lamps.clone(),
+        }));
+    }
     // The sun's and the sky's light with its own bounces.
     let mut sun_bounce_dir = vec![Vec3::ZERO; count];
-    let sun_light: Vec<Vec3> = if let Some(sun) = &options.sun {
+    let sun_light: Vec<Vec3> = if let Some(part) = &sun_kept {
+        sun_bounce_dir = part.sun_bounce_dir.clone();
+        part.sun_light.clone()
+    } else if let Some(sun) = &options.sun {
         // What a bounce ray takes from a skylight is the light that falls
         // on it from above, whatever its lightmap holds (`w` is 2). The
         // shader multiplies it by the triangle's colour, so it is divided
@@ -2022,8 +2150,24 @@ pub(super) fn bake_lights(
         }
         from
     } else {
-        sky_light
+        sky_light.clone()
     };
+    if sun_kept.is_none() {
+        kept.sun = Some(std::rc::Rc::new(SunPart {
+            counts: counts.clone(),
+            glass: lamps.glass.clone(),
+            sky_light,
+            sun_light: sun_light.clone(),
+            sun_bounce_dir: sun_bounce_dir.clone(),
+            sunlit: sunlit.clone(),
+            sky_dir_weighted: sky_dir_weighted.clone(),
+            probe_sky: probe_sky.clone(),
+            probe_sun: probe_sun.clone(),
+            probe_sun2: probe_sun2.clone(),
+            sun_of_probes,
+            sun2_of_probes,
+        }));
+    }
 
     // Each texel's stored lightmap, read between texels as the GPU reads it.
     let stored_at = |point: &Point| {
