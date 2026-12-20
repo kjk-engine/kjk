@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use asset_odyssey::model::multiply;
+use asset_odyssey::model::{MeshIr, multiply};
 use asset_odyssey::module::{AreaIr, ModuleIr};
 use asset_odyssey::texture::{Blending, Encoding, TextureFacts, TextureIr};
 use bevy::math::{IVec3, Vec2, Vec3};
@@ -326,6 +326,7 @@ fn print_or_stamp(
 
 /// A lightmap as stored: its colours and its alpha from 0 to 1, rows in
 /// stored order.
+#[derive(Clone)]
 struct Stored {
     name: String,
     width: usize,
@@ -342,6 +343,7 @@ struct Stored {
 }
 
 /// What the bake knows of a prop's lightmap (`Stored::prop`).
+#[derive(Clone)]
 struct PropMap {
     /// The room the prop stands in, as `room_of_name` names it.
     room: String,
@@ -467,6 +469,49 @@ fn texture_mean(texture: &TextureIr) -> Option<(Vec3, f32)> {
     let coverage = effective_coverage(&texture.facts, alpha_sum / count);
     Some((colour, coverage))
 }
+
+/// The stored texels a new lightmap of a room's replacement stands on
+/// (`kjk_game::replacement::new_lightmaps`), by name: the light its mesh
+/// showed before, everywhere. Its size gives one stored texel to about
+/// `NEW_TEXEL_M` of its surfaces, as its meshes spread over it.
+fn new_lightmaps(objects: &[room_lights::Object], drawn: &[Option<std::sync::Arc<Vec<MeshIr>>>]) -> HashMap<String, Stored> {
+    let mut out = HashMap::new();
+    for (object, drawn) in objects.iter().zip(drawn) {
+        let Some(drawn) = drawn else {
+            continue;
+        };
+        for new in kjk_game::replacement::new_lightmaps(&object.model.ir, drawn) {
+            let (mut world, mut uv) = (0.0f32, 0.0f32);
+            for mesh in drawn.iter().filter(|mesh| mesh.lightmap.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&new.name))) {
+                for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                    let p = |i: u32| mesh.positions.get(i as usize).map(|p| Vec3::from_array(*p));
+                    let t = |i: u32| mesh.uv2.get(i as usize).map(|t| Vec2::from_array(*t));
+                    let (Some(pa), Some(pb), Some(pc), Some(ta), Some(tb), Some(tc)) = (p(a), p(b), p(c), t(a), t(b), t(c)) else {
+                        continue;
+                    };
+                    world += (pb - pa).cross(pc - pa).length();
+                    uv += ((tb - ta).perp_dot(tc - ta)).abs();
+                }
+            }
+            let metres = if uv > 0.0 { (world / uv).sqrt() } else { 0.0 };
+            let side = ((metres / NEW_TEXEL_M).ceil() as usize).next_power_of_two().clamp(NEW_SIDE_LEAST, NEW_SIDE_MOST);
+            let [r, g, b] = new.shown.map(|v| v.clamp(0.0, 1.0));
+            out.entry(new.name.clone()).or_insert(Stored {
+                name: new.name,
+                width: side,
+                height: side,
+                texels: vec![[r, g, b, 1.0]; side * side],
+                clamp: true,
+                scale: SCALE,
+                prop: None,
+            });
+        }
+    }
+    out
+}
+const NEW_TEXEL_M: f32 = 1.0;
+const NEW_SIDE_LEAST: usize = 32;
+const NEW_SIDE_MOST: usize = 512;
 
 /// How opaque `facts` is for lightmap occlusion given the raw mean alpha of its
 /// mip (`0.0..=1.0`). Matches `game_render::material`: textures with an envmap or
@@ -828,9 +873,23 @@ fn texels(
     // The room each room of the layout is, by its first lightmap's name
     // (`room_of_name`).
     let mut room_names: Vec<Option<String>> = vec![None; walkable.len()];
+    // A room is baked as the game draws it: with its replacement from the
+    // profile's mods, when it has one (`kjk_game::replacement`).
+    let area_data = kjk_game::area_data::AreaData::load(level_data, &area.resref);
+    let drawn: Vec<Option<std::sync::Arc<Vec<MeshIr>>>> = (objects.iter())
+        .map(|object| match object.owner {
+            Owner::Room(_) => kjk_game::replacement::draw_meshes(&area_data, &object.model.ir, true),
+            _ => None,
+        })
+        .collect();
+    let meshes_of = |number: usize| -> &[MeshIr] {
+        drawn[number].as_deref().map_or(&objects[number].model.ir.meshes[..], |meshes| &meshes[..])
+    };
+    let new_maps = new_lightmaps(objects, &drawn);
     let walkable_boxes: Vec<(Vec3, Vec3)> = objects
         .iter()
-        .filter_map(|object| {
+        .enumerate()
+        .filter_map(|(number, object)| {
             let Owner::Room(room) = object.owner else {
                 return None;
             };
@@ -841,7 +900,7 @@ fn texels(
             let mut low = Vec3::splat(f32::MAX);
             let mut high = Vec3::splat(f32::MIN);
             let mut any = false;
-            for mesh in ir.meshes.iter().filter(|mesh| mesh.skin.is_none()) {
+            for mesh in meshes_of(number).iter().filter(|mesh| mesh.skin.is_none()) {
                 let node = multiply(&object.frame, &ir.nodes[mesh.node].world);
                 for p in &mesh.positions {
                     let wp = Vec3::from_array(room_lights::apply(&node, *p));
@@ -856,18 +915,17 @@ fn texels(
     let boxes_overlap = |a: (Vec3, Vec3), b: (Vec3, Vec3)| {
         a.0.cmple(b.1).all() && a.1.cmpge(b.0).all()
     };
-    for object in objects {
+    for (number, object) in objects.iter().enumerate() {
         let Owner::Room(room) = object.owner else {
             continue;
         };
-        let lightmapped = || object.model.ir.meshes.iter().any(|mesh| mesh.lightmap.is_some());
+        let lightmapped = || meshes_of(number).iter().any(|mesh| mesh.lightmap.is_some());
         let overlaps_walkable = || {
             let ir = &object.model.ir;
             let mut low = Vec3::splat(f32::MAX);
             let mut high = Vec3::splat(f32::MIN);
             let mut any = false;
-            for mesh in ir
-                .meshes
+            for mesh in meshes_of(number)
                 .iter()
                 .filter(|mesh| mesh.skin.is_none() && mesh.lightmap.is_some())
             {
@@ -885,14 +943,14 @@ fn texels(
         };
         if !walkable[room] && !((every_room || overlaps_walkable()) && lightmapped()) {
             unwalked.extend(
-                (object.model.ir.meshes.iter())
+                (meshes_of(number).iter())
                     .filter_map(|mesh| mesh.lightmap.as_deref())
                     .map(str::to_ascii_lowercase),
             );
             continue;
         }
         let ir = &object.model.ir;
-        for (index, mesh) in ir.meshes.iter().enumerate() {
+        for (index, mesh) in meshes_of(number).iter().enumerate() {
             if mesh.skin.is_some() {
                 continue;
             }
@@ -939,7 +997,10 @@ fn texels(
                         room_names[room] = Some(room_of_name(&name.to_ascii_lowercase()));
                     }
                     *map_of.entry(name.to_ascii_lowercase()).or_insert_with(|| {
-                        let stored = read_stored(resolver, name)?;
+                        let stored = match new_maps.get(&name.to_ascii_lowercase()) {
+                            Some(new) => new.clone(),
+                            None => read_stored(resolver, name)?,
+                        };
                         claims.push(Vec::new());
                         densities.push((0.0, 0.0));
                         maps.push(stored);
