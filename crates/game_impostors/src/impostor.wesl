@@ -235,8 +235,13 @@ fn seen(grid: vec2<f32>, at: vec3<f32>, eye: vec3<f32>) -> Seen {
     let height = (textureSampleLevel(normal_atlas, atlas_sampler, first.xy, 0.0).a * 2.0 - 1.0) * radius;
     let moved = hit + w * (height / denom);
     let uv = atlas_uv(grid, moved, dir);
-    let colour = textureSample(color_atlas, atlas_sampler, uv.xy);
-    let surface = textureSample(normal_atlas, atlas_sampler, uv.xy);
+    // A ray may jump from a leaf to a distant branch in one pixel. Use
+    // the footprint before parallax so this depth step does not blur
+    // either surface. Use the same footprint for coverage in the prepass.
+    let dx = dpdx(first.xy);
+    let dy = dpdy(first.xy);
+    let colour = textureSampleGrad(color_atlas, atlas_sampler, uv.xy, dx, dy);
+    let surface = textureSampleGrad(normal_atlas, atlas_sampler, uv.xy, dx, dy);
     return Seen(vec4<f32>(colour.rgb, colour.a * uv.z), surface.xyz * 2.0 - 1.0, surface.a * 2.0 - 1.0);
 }
 
