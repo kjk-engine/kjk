@@ -723,6 +723,9 @@ fn spawn_strands_and_leaves(
                     let along = joints[k].along;
                     let metres = along * s.length_m;
                     let girth = 0.78 + 0.56 * hash_f32(s.seed, 61);
+                    // 6.28 is a tuned phase spread, not a full turn. Writing `TAU`
+                    // would move every knot of the judged strands.
+                    #[allow(clippy::approx_constant)]
                     let knots = 1.0
                         + 0.12 * (metres * 4.3 + seed_phase * 6.28).sin()
                         + 0.07 * (metres * 11.7 + seed_phase * 17.0).sin();
