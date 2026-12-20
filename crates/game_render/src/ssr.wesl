@@ -1118,8 +1118,16 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     let hi_t = marched.t;
 @if(SSR_SURROUNDINGS || SSR_PROBES) {
     // The ray passed behind something drawn in front of it, so it cannot
-    // see the area's surroundings either.
-    let blocked = marched.passed || marched.kind != MARCH_MISS;
+    // see the area's one picture of its surroundings, which shows the sky
+    // past the walls. Probes are shot close by and already show what the
+    // ray passed behind. With them, such a ray reflects the probes as a miss
+    // does. Dropping it instead cut a dark patch into a puddle wherever its
+    // rays passed behind a wall or a plant, whose outline moved with the
+    // rain's ripples.
+    var blocked = marched.passed || marched.kind != MARCH_MISS;
+@if(SSR_PROBES) {
+    blocked = false;
+}
 }
 
     if !found {
