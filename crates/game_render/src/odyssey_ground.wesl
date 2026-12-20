@@ -58,6 +58,7 @@ var<private> ground_stamp_out: f32;
 // How much water a print's bottom holds at the pixel (`stamps_at`), from 0 to
 // 1, for the reflections' request (`odyssey.wesl`).
 var<private> ground_pool_out: f32;
+var<private> ground_print_debug: f32;
 // Where the view's ray met the relief (`ground_surface_at`), from 0 at its
 // lowest to 1 at its top; 1 on a cover's piece.
 var<private> ground_hit_top: f32;
@@ -237,7 +238,7 @@ fn ground_surface_at(
             top = max(top, pressed + 0.01);
         } else if ground.stamps.w > 0.5 {
             // The debug view: prints red, each slice of pieces its own hue.
-            out.colour = mix(out.colour, vec3<f32>(1.0, 0.0, 0.0), st.press);
+            ground_print_debug = st.press;
             let k = f32(st.piece_slice);
             st.piece_colour = 0.5 + 0.5 * cos(6.2831853 * (k * 0.13 + vec3<f32>(0.0, 0.33, 0.67)));
         }
