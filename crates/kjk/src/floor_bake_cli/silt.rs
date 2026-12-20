@@ -9,7 +9,7 @@ use kjk_game::floor_bake::{FloorShapes, Report};
 use kjk_game::floor_shape::WaterMap;
 use kjk_game::flora_rules::{drift, smooth};
 use kjk_game::viewer::AreaRooms;
-use kjk_game::wall_bake::{Bake, candidates, mesh_key};
+use kjk_game::wall_bake::{Bake, WallShapes, candidates, mesh_key};
 
 #[derive(Clone, Copy)]
 struct Fan {
@@ -27,6 +27,11 @@ impl Fans {
         let pocket = smooth(0.2, 0.8, drift(p, 1.6, 712));
         let reach = (radius + 0.35 + 0.42 * pocket).clamp(0.4, 1.0);
         let rise = 0.055 + 0.145 * pocket;
+        self.add(centre, reach, rise);
+    }
+
+    fn add(&mut self, centre: Vec3, reach: f32, rise: f32) {
+        let p = centre.truncate();
         let fan = Fan {
             centre,
             reach,
@@ -39,6 +44,56 @@ impl Fans {
                 self.0.entry([x, y]).or_default().push(fan);
             }
         }
+    }
+
+    // Sample the lower bank on the displaced mesh. High shelves also
+    // have soil, but their contact never drops below 0.36. Keep a single
+    // sample per small volume so density is independent of tessellation.
+    fn follow_walls(&mut self, scene: &AreaRooms, floor: &[String]) -> Result<(), String> {
+        let data = &scene.area_data;
+        let rock = data.rock()?.ok_or("no rock material")?;
+        let shapes = WallShapes::load(
+            data.area(),
+            &rock,
+            floor,
+            &scene.rooms,
+            &scene.models,
+            data,
+            data.wall_bake_files(),
+        )
+        .ok_or("no wall shaping")?;
+        if !shapes.baked() {
+            return Err(shapes.note);
+        }
+        let textures: Vec<_> = rock
+            .textures
+            .iter()
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        let mut cells = HashSet::new();
+        for c in candidates(&scene.rooms, &scene.models, data, &textures, &rock.except) {
+            let Some((_, entry)) = shapes.entry_of(&c.part, c.to_game) else {
+                continue;
+            };
+            for (&pos, &contact) in entry.positions.iter().zip(&entry.contact) {
+                if !(0.07..0.30).contains(&contact) {
+                    continue;
+                }
+                let p = c.to_game.transform_point3(Vec3::from_array(pos));
+                if !cells.insert((p * 5.0).floor().as_ivec3().to_array()) {
+                    continue;
+                }
+                let xy = p.truncate();
+                let drift_mound = 0.65 * drift(xy, 1.12, 513) + 0.35 * drift(xy, 0.42, 127);
+                let mound = smooth(0.21, 0.79, drift_mound);
+                self.add(p, 0.43 + 0.44 * mound, 0.065 + 0.22 * mound);
+            }
+        }
+        if cells.is_empty() {
+            return Err("no low wall contacts found in the profile's wall bake".into());
+        }
+        eprintln!("bake-floor: {} wall samples for silt", cells.len());
+        Ok(())
     }
 
     fn height(&self, p: Vec2, level: Option<f32>) -> f32 {
@@ -73,6 +128,7 @@ pub(super) fn raise(
     scene: &AreaRooms,
     output: &Path,
     rule: &str,
+    walls: bool,
 ) -> Result<(Bake, WaterMap, Report), String> {
     let start = Instant::now();
     let data = &scene.area_data;
@@ -105,6 +161,9 @@ pub(super) fn raise(
     }
     if fans.0.is_empty() {
         return Err(format!("no pieces match {rule}"));
+    }
+    if walls {
+        fans.follow_walls(scene, &ground.textures)?;
     }
     let mut bake = Bake::decode(&std::fs::read(file).map_err(|e| e.to_string())?)?;
     let mut seen = HashSet::new();
