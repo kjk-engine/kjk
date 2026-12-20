@@ -527,6 +527,24 @@ impl NavMesh {
         Self::build_inner(triangles, radius, DEFAULT_WALK_RADIUS_M, false, SEAM_RISE)
     }
 
+    fn empty_nav(radius: f32, walk_radius: f32) -> NavMesh {
+        NavMesh {
+            faces: Vec::new(),
+            grid: BTreeMap::new(),
+            shared: 0,
+            seams: 0,
+            islands: 0,
+            ja_islands: 0,
+            steep: 0,
+            radius,
+            walk_radius,
+            obstacles: Vec::new(),
+            links: Vec::new(),
+            link_offsets: Vec::new(),
+            link_edges: Vec::new(),
+        }
+    }
+
     fn build_inner(
         triangles: &[[Vec3; 3]],
         radius: f32,
@@ -543,7 +561,10 @@ impl NavMesh {
         let mut ja_faces: Vec<[u32; 3]> = Vec::new();
         let mut steep_faces: Vec<[u32; 3]> = Vec::new();
         let mut steep = 0;
-        for triangle in triangles {
+        for (tri_idx, triangle) in triangles.iter().enumerate() {
+            if (tri_idx & 255) == 0 && crate::task_budget::is_cancelled() {
+                return Self::empty_nav(radius, walk_radius);
+            }
             let mut ids = triangle.map(|p| {
                 let next = points.len() as u32;
                 *vertices.entry(key(p)).or_insert_with(|| {
@@ -1144,6 +1165,9 @@ impl NavMesh {
     ) {
         let mut wall_segs: Vec<Edge> = Vec::new();
         for (face_idx, face) in self.faces.iter().enumerate() {
+            if (face_idx & 255) == 0 && crate::task_budget::is_cancelled() {
+                return;
+            }
             let own_pl = face.entity.filter(|&e| is_placeable(e));
             for side in 0..3 {
                 let (a, b) = (face.corners[side], face.corners[(side + 1) % 3]);
@@ -1243,7 +1267,11 @@ impl NavMesh {
         let clearances: Vec<u16> = self
             .faces
             .iter()
-            .map(|face| {
+            .enumerate()
+            .map(|(face_idx, face)| {
+                if (face_idx & 127) == 0 && crate::task_budget::is_cancelled() {
+                    return 0;
+                }
                 let own_pl = face.entity.filter(|&e| is_placeable(e));
                 if own_pl.is_some() {
                     return 0;

@@ -43,6 +43,10 @@ pub const T_CANCEL_TICKS: u64 = 625;
 /// Minimum ticks between re-issuing a `ReadyCheck` preload for the same module.
 const READY_RATE_LIMIT_TICKS: u64 = 250;
 
+/// Minimum ticks (3 s at 125 Hz) between switching proximity preload targets
+/// in a dense multi-exit hub so camera/walk oscillation cannot churn tickets (M4).
+const EXIT_SWITCH_COOLDOWN_TICKS: u64 = 375;
+
 /// Stickiness bonus (metres) given to the currently tracked exit in multi-exit
 /// hubs so small camera/walk jitters do not thrash between adjacent doors.
 const HUB_STICKINESS_M: f32 = 1.5;
@@ -187,6 +191,7 @@ pub struct PreloadController {
     current_target: Option<CellKey>,
     away_since_tick: Option<u64>,
     last_ready: Option<(String, u64)>,
+    last_exit_switch_tick: Option<u64>,
     stats: PreloadStats,
 }
 
@@ -209,11 +214,13 @@ impl PreloadController {
             .is_some_and(|t| !t.is_done() && !t.is_cancelled())
     }
 
-    /// Cancels any active speculative ticket cleanly (non-blocking).
+    /// Cancels any active speculative ticket and drops any staged warm scene
+    /// off-thread immediately (M3).
     pub fn clear(&mut self) {
         self.active_ticket = None;
         self.current_target = None;
         self.away_since_tick = None;
+        StreamLoader::global().clear_warm_scene();
     }
 
     /// Called when a real `Snapshot::transition` starts for `target_module`.
@@ -295,12 +302,22 @@ impl PreloadController {
                 self.away_since_tick = None;
                 let key = CellKey::module(installer.game, &cand.module);
                 if self.current_target.as_ref() != Some(&key) {
-                    let want_scene = want_scene_allowed && budget.speculative_render;
-                    let ticket =
-                        installer.plan_ahead(&cand.module, StreamPriority::P2Normal, want_scene);
-                    self.active_ticket = Some(ticket);
-                    self.current_target = Some(key);
-                    self.stats.exit_issued += 1;
+                    let cooled_down = self.current_target.is_none()
+                        || self.last_exit_switch_tick.is_none_or(|prev| {
+                            snapshot.tick.saturating_sub(prev) >= EXIT_SWITCH_COOLDOWN_TICKS
+                        });
+                    if cooled_down {
+                        let want_scene = want_scene_allowed && budget.speculative_render;
+                        let ticket = installer.plan_ahead(
+                            &cand.module,
+                            StreamPriority::P2Normal,
+                            want_scene,
+                        );
+                        self.active_ticket = Some(ticket);
+                        self.current_target = Some(key);
+                        self.last_exit_switch_tick = Some(snapshot.tick);
+                        self.stats.exit_issued += 1;
+                    }
                 }
             }
             Some(_) => {
@@ -321,9 +338,9 @@ impl PreloadController {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Self-check of false-positive door/trigger filters (invoked by M1 probes).
+#[cfg(feature = "probes")]
+pub fn verify_invariants() -> Result<(), String> {
     use sim::module::{Link, Opens, Toughness};
 
     fn make_door(target: &str, opens: Opens, plot: bool) -> ObjectData {
@@ -344,76 +361,57 @@ mod tests {
         d
     }
 
-    #[test]
-    fn filters_all_false_positive_doors_and_self_links() {
-        let closed = sim::ObjectState::default();
-        let open = sim::ObjectState {
-            state: 1,
-            ..sim::ObjectState::default()
-        };
-        // Unlinked door (no link / LinkedToFlags == 0):
-        assert!(
-            is_preloadable_exit("tar_m02aa", &make_door("", Opens::Yes, false), &closed).is_none()
-        );
-        // Self-module link:
-        assert!(
-            is_preloadable_exit(
-                "tar_m02aa",
-                &make_door("TAR_M02AA", Opens::Yes, false),
-                &closed
-            )
-            .is_none()
-        );
-        // Locked door:
-        assert!(
-            is_preloadable_exit(
-                "tar_m02aa",
-                &make_door("tar_m02af", Opens::Locked, false),
-                &closed
-            )
-            .is_none()
-        );
-        // Plot-gated closed door:
-        assert!(
-            is_preloadable_exit(
-                "tar_m02aa",
-                &make_door("tar_m02af", Opens::Yes, true),
-                &closed
-            )
-            .is_none()
-        );
-        // Closed static door (`Opens::Never`):
-        assert!(
-            is_preloadable_exit(
-                "tar_m02aa",
-                &make_door("tar_m02af", Opens::Never, false),
-                &closed
-            )
-            .is_none()
-        );
-        // Opened static door IS reachable:
-        assert_eq!(
-            is_preloadable_exit(
-                "tar_m02aa",
-                &make_door("tar_m02af", Opens::Never, false),
-                &open
-            )
-            .as_deref(),
-            Some("tar_m02af")
-        );
-        // Normal unlocked door IS reachable:
-        assert_eq!(
-            is_preloadable_exit(
-                "tar_m02aa",
-                &make_door("tar_m02af", Opens::Yes, false),
-                &closed
-            )
-            .as_deref(),
-            Some("tar_m02af")
-        );
-        // Generic placeable / creature never qualifies even with link:
-        let mut placeable = make_door("tar_m02af", Opens::Yes, false);
-        placeable.kind = ObjectKind::Placeable;
-        assert!(is_preloadable_exit("tar_m02aa", &placeable, &closed).is_none());
+    let closed = sim::ObjectState::default();
+    let open = sim::ObjectState {
+        state: 1,
+        ..sim::ObjectState::default()
+    };
+    let mut placeable = make_door("tar_m02af", Opens::Yes, false);
+    placeable.kind = ObjectKind::Placeable;
+
+    let ok = is_preloadable_exit("tar_m02aa", &make_door("", Opens::Yes, false), &closed).is_none()
+        && is_preloadable_exit(
+            "tar_m02aa",
+            &make_door("TAR_M02AA", Opens::Yes, false),
+            &closed,
+        )
+        .is_none()
+        && is_preloadable_exit(
+            "tar_m02aa",
+            &make_door("tar_m02af", Opens::Locked, false),
+            &closed,
+        )
+        .is_none()
+        && is_preloadable_exit(
+            "tar_m02aa",
+            &make_door("tar_m02af", Opens::Yes, true),
+            &closed,
+        )
+        .is_none()
+        && is_preloadable_exit(
+            "tar_m02aa",
+            &make_door("tar_m02af", Opens::Never, false),
+            &closed,
+        )
+        .is_none()
+        && is_preloadable_exit(
+            "tar_m02aa",
+            &make_door("tar_m02af", Opens::Never, false),
+            &open,
+        )
+        .as_deref()
+            == Some("tar_m02af")
+        && is_preloadable_exit(
+            "tar_m02aa",
+            &make_door("tar_m02af", Opens::Yes, false),
+            &closed,
+        )
+        .as_deref()
+            == Some("tar_m02af")
+        && is_preloadable_exit("tar_m02aa", &placeable, &closed).is_none();
+    if ok {
+        Ok(())
+    } else {
+        Err("preload exit filter invariant failed".into())
     }
 }

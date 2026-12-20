@@ -737,8 +737,16 @@ impl Made {
         }
         spawner.animate();
         drop(spawner);
+        let fx_keep: std::collections::HashSet<String> = scene
+            .own_fx
+            .iter()
+            .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
+            .cloned()
+            .collect();
         for (name, mut texture) in prop.textures {
-            crate::viewer::strip_texture_pixels(&mut texture);
+            if !fx_keep.contains(name.as_str()) {
+                crate::viewer::strip_texture_pixels(&mut texture);
+            }
             scene.textures.entry(name).or_insert(texture);
         }
         (roots[0], first..scene.models.len())
@@ -1132,8 +1140,16 @@ fn spawned(
     let body = roots[view.body - first];
     spawner.animate();
     drop(spawner);
+    let fx_keep: std::collections::HashSet<String> = scene
+        .own_fx
+        .iter()
+        .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
+        .cloned()
+        .collect();
     for (name, mut texture) in textures {
-        crate::viewer::strip_texture_pixels(&mut texture);
+        if !fx_keep.contains(name.as_str()) {
+            crate::viewer::strip_texture_pixels(&mut texture);
+        }
         scene.textures.entry(name).or_insert(texture);
     }
     (view, arms, body, first..scene.models.len())

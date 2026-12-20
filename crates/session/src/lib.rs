@@ -129,54 +129,90 @@ struct StaticExtras {
 /// fingerprint and the game.
 static STATIC_EXTRAS: Recent<([u8; 32], String), StaticExtras> = Recent::new(4);
 
-fn load_static_extras(source: &dyn Source, bakes: Option<&Bakes>, game: &str) -> Arc<StaticExtras> {
+fn load_static_extras(
+    source: &dyn Source,
+    bakes: Option<&Bakes>,
+    game: &str,
+) -> Result<Arc<StaticExtras>, PlanError> {
+    if rules::task_budget::is_tainted_or_cancelled() {
+        return Err(PlanError::Cancelled);
+    }
     let cacheable = bakes.is_some()
         && source.own_names(ResType::TWO_DA).is_empty()
         && source.own_names(ResType::JRL).is_empty();
     let key = cacheable.then(|| (bakes.expect("checked above").world, game.to_string()));
-    STATIC_EXTRAS
-        .get_or_build(key, || {
-            let (bg_workers, _permits) = if rules::task_budget::is_background() {
-                rules::task_budget::acquire_workers(4)
-            } else {
-                (4, None)
-            };
-            if bg_workers <= 1 {
-                Some(StaticExtras {
-                    quests: journal::quests(source),
-                    experience: journal::experience(source),
-                    classes: classes::classes(source),
-                    workshop: workshop::workshop(source),
-                })
-            } else {
-                let inherited = rules::task_budget::current();
-                Some(std::thread::scope(|scope| {
-                    let i1 = inherited.clone();
-                    let quests = scope.spawn(move || {
-                        let _g = i1.as_ref().map(rules::task_budget::TaskBudget::enter);
-                        journal::quests(source)
-                    });
-                    let i2 = inherited.clone();
-                    let experience = scope.spawn(move || {
-                        let _g = i2.as_ref().map(rules::task_budget::TaskBudget::enter);
-                        journal::experience(source)
-                    });
-                    let i3 = inherited.clone();
-                    let classes = scope.spawn(move || {
-                        let _g = i3.as_ref().map(rules::task_budget::TaskBudget::enter);
-                        classes::classes(source)
-                    });
-                    let workshop = workshop::workshop(source);
-                    StaticExtras {
-                        quests: quests.join().expect("quests thread does not panic"),
-                        experience: experience.join().expect("experience thread does not panic"),
-                        classes: classes.join().expect("classes thread does not panic"),
-                        workshop,
-                    }
-                }))
+    let built = STATIC_EXTRAS.get_or_build(key, || {
+        let (bg_workers, _permits) = if rules::task_budget::is_background() {
+            rules::task_budget::acquire_workers(4)
+        } else {
+            (4, None)
+        };
+        let result = if bg_workers < 4 {
+            StaticExtras {
+                quests: journal::quests(source),
+                experience: journal::experience(source),
+                classes: classes::classes(source),
+                workshop: workshop::workshop(source),
             }
-        })
-        .expect("the extras are always built")
+        } else {
+            let inherited = rules::task_budget::current();
+            std::thread::scope(|scope| {
+                let i1 = inherited.clone();
+                let quests = scope.spawn(move || {
+                    let _g = i1.as_ref().map(rules::task_budget::TaskBudget::enter);
+                    journal::quests(source)
+                });
+                let i2 = inherited.clone();
+                let experience = scope.spawn(move || {
+                    let _g = i2.as_ref().map(rules::task_budget::TaskBudget::enter);
+                    journal::experience(source)
+                });
+                let i3 = inherited.clone();
+                let classes = scope.spawn(move || {
+                    let _g = i3.as_ref().map(rules::task_budget::TaskBudget::enter);
+                    classes::classes(source)
+                });
+                let workshop = workshop::workshop(source);
+                StaticExtras {
+                    quests: quests.join().expect("quests thread does not panic"),
+                    experience: experience.join().expect("experience thread does not panic"),
+                    classes: classes.join().expect("classes thread does not panic"),
+                    workshop,
+                }
+            })
+        };
+        if rules::task_budget::is_tainted_or_cancelled() {
+            None
+        } else {
+            Some(result)
+        }
+    });
+    match built {
+        Some(extras) => Ok(extras),
+        None => Err(PlanError::Cancelled),
+    }
+}
+
+/// Deterministic digest of cached `STATIC_EXTRAS` for `(source, bakes, game)`
+/// (used by the B1 cancel-corruption spike to verify zero partial table leaks).
+pub fn static_extras_digest(
+    source: &dyn Source,
+    bakes: Option<&Bakes>,
+    game: &str,
+) -> Option<[u8; 32]> {
+    let extras = load_static_extras(source, bakes, game).ok()?;
+    let mut h = blake3::Hasher::new();
+    h.update(format!("{:?}", extras.quests).as_bytes());
+    h.update(format!("{:?}", extras.experience).as_bytes());
+    h.update(format!("{:?}", extras.classes).as_bytes());
+    h.update(format!("{:?}", extras.workshop).as_bytes());
+    Some(*h.finalize().as_bytes())
+}
+
+/// Clears process-wide static-table caches (`STATIC_EXTRAS`) for isolated
+/// cancel-corruption testing.
+pub fn clear_static_extras_cache() {
+    STATIC_EXTRAS.clear();
 }
 
 impl Request {
@@ -319,7 +355,16 @@ struct BakeWork {
     area: Area,
 }
 
-static BAKE_TX: OnceLock<mpsc::Sender<BakeWork>> = OnceLock::new();
+/// Bounded queue capacity so pending async bakes never pin unbounded `Area`
+/// clones (and their `Remembered` memos) in RAM (M7).
+const BAKE_QUEUE_CAP: usize = 4;
+
+struct BakeWorkerState {
+    tx: mpsc::SyncSender<BakeWork>,
+    pending: Arc<(Mutex<usize>, Condvar)>,
+}
+
+static BAKE_WORKER: OnceLock<BakeWorkerState> = OnceLock::new();
 static SYNC_STORE_CAP_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Number of synchronous `Store::cap` calls executed on the critical path
@@ -328,15 +373,44 @@ pub fn sync_store_cap_count() -> u64 {
     SYNC_STORE_CAP_COUNT.load(Ordering::Relaxed)
 }
 
+/// Waits up to `timeout` for any in-flight async `area-v7` disk bakes to finish
+/// writing (called on CLI/loader shutdown so short runs still warm the store, M7).
+pub fn flush_pending_bakes(timeout: Duration) {
+    let Some(state) = BAKE_WORKER.get() else {
+        return;
+    };
+    let (lock, cv) = &*state.pending;
+    let deadline = Instant::now() + timeout;
+    let mut guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while *guard > 0 {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let (next, _) = cv
+            .wait_timeout(guard, rem)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard = next;
+    }
+}
+
 fn enqueue_bake(store: store::Store, kind: String, key: store::Key, area: Area) {
-    let tx = BAKE_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<BakeWork>();
+    // Never enqueue outputs from a tainted/cancelled task (B1).
+    if rules::task_budget::is_tainted_or_cancelled() {
+        return;
+    }
+    let state = BAKE_WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<BakeWork>(BAKE_QUEUE_CAP);
+        let pending = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let pending_bg = Arc::clone(&pending);
         let _ = std::thread::Builder::new()
             .name("kjk-area-bake".into())
             .spawn(move || {
                 let mut last_cap: HashMap<String, Instant> = HashMap::new();
                 while let Ok(work) = rx.recv() {
                     let encoded = work.area.encode();
+                    drop(work.area);
                     if work.store.put(&work.kind, &work.key, &encoded).is_ok() {
                         let now = Instant::now();
                         let should_cap = last_cap
@@ -347,16 +421,43 @@ fn enqueue_bake(store: store::Store, kind: String, key: store::Key, area: Area) 
                             last_cap.insert(work.kind, now);
                         }
                     }
+                    let (lock, cv) = &*pending_bg;
+                    let mut guard = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *guard = guard.saturating_sub(1);
+                    if *guard == 0 {
+                        cv.notify_all();
+                    }
                 }
             });
-        tx
+        BakeWorkerState { tx, pending }
     });
-    let _ = tx.send(BakeWork {
-        store,
-        kind,
-        key,
-        area,
-    });
+    let (lock, _) = &*state.pending;
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard += 1;
+    }
+    if state
+        .tx
+        .try_send(BakeWork {
+            store,
+            kind,
+            key,
+            area,
+        })
+        .is_err()
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = guard.saturating_sub(1);
+        if *guard == 0 {
+            state.pending.1.notify_all();
+        }
+    }
 }
 
 enum InFlightState {
@@ -776,18 +877,21 @@ impl AreaCache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(existing) = map.get(&key).cloned() {
-                    // Opus B6: If a foreground P0 arrives while a slow background
-                    // build is < 80% complete, cancel the slow background build
-                    // and start a full-speed P0 build immediately!
-                    if !caller_is_bg
+                    // M1: Never wait on a flight that is already marked cancelled
+                    // (e.g., a replaced P0 for the same module) — supersede it immediately.
+                    // B6/H3: If a foreground P0 arrives while a slow background build
+                    // is < 80% complete, cancel the slow background build and start a
+                    // full-speed P0 build immediately.
+                    let existing_dying = existing.cancel.load(Ordering::Acquire);
+                    let overtake_bg = !caller_is_bg
                         && existing.is_background
-                        && existing.progress_pct.load(Ordering::Acquire) < 80
-                    {
+                        && existing.progress_pct.load(Ordering::Acquire) < 80;
+                    if existing_dying || overtake_bg {
                         existing.cancel.store(true, Ordering::Release);
                         let fresh_cancel = rules::task_budget::current()
                             .map(|b| Arc::clone(b.cancel_flag()))
                             .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-                        let flight = InFlightArea::new(false, fresh_cancel);
+                        let flight = InFlightArea::new(caller_is_bg, fresh_cancel);
                         map.insert(key.clone(), Arc::clone(&flight));
                         Role::Build(flight)
                     } else {
@@ -912,18 +1016,29 @@ impl AreaCache {
                     // Opus H6: put into cache and wake waiters BEFORE async bake!
                     let final_result = match result {
                         Ok((area, from_store, place)) => {
-                            self.put(key.clone(), area.clone());
-                            if let Ok(mut map) = self.in_flight.lock()
-                                && map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &flight))
-                            {
-                                map.remove(&key);
+                            if rules::task_budget::is_tainted_or_cancelled() {
+                                if let Ok(mut map) = self.in_flight.lock()
+                                    && map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &flight))
+                                {
+                                    map.remove(&key);
+                                }
+                                flight.finish(Err(PlanError::Cancelled));
+                                cleanup.finished = true;
+                                Err(PlanError::Cancelled)
+                            } else {
+                                self.put(key.clone(), area.clone());
+                                if let Ok(mut map) = self.in_flight.lock()
+                                    && map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &flight))
+                                {
+                                    map.remove(&key);
+                                }
+                                flight.finish(Ok(area.clone()));
+                                cleanup.finished = true;
+                                if !from_store {
+                                    self.bake_async(place, &area);
+                                }
+                                Ok((area, from_store))
                             }
-                            flight.finish(Ok(area.clone()));
-                            cleanup.finished = true;
-                            if !from_store {
-                                self.bake_async(place, &area);
-                            }
-                            Ok((area, from_store))
                         }
                         Err(err) => {
                             if let Ok(mut map) = self.in_flight.lock()
@@ -967,7 +1082,7 @@ impl AreaCache {
             return Err(PlanError::Cancelled);
         }
         if load_pace_opt_enabled() {
-            let _ = load_static_extras(source, self.bakes.as_ref(), &request.game);
+            let _ = load_static_extras(source, self.bakes.as_ref(), &request.game)?;
         }
         Ok((ir, area, cached))
     }
@@ -1333,15 +1448,40 @@ pub fn plan_with_additions(
     let ((built, cached, collision_ms), (placeables, minigame, library, script_ms), static_extras) =
         if bg_workers <= 1 {
             let area_out = run_area()?;
-            if rules::task_budget::is_cancelled() {
+            if rules::task_budget::is_tainted_or_cancelled() {
                 return Err(PlanError::Cancelled);
             }
             let scripts_out = run_scripts();
-            if rules::task_budget::is_cancelled() {
+            if rules::task_budget::is_tainted_or_cancelled() {
                 return Err(PlanError::Cancelled);
             }
-            let extras_out = opt.then(|| load_static_extras(source, bakes, &request.game));
+            let extras_out = if opt {
+                Some(load_static_extras(source, bakes, &request.game)?)
+            } else {
+                None
+            };
             (area_out, scripts_out, extras_out)
+        } else if bg_workers == 2 {
+            // M2: Strictly 2 total runnable threads (caller + 1 helper).
+            let inherited = rules::task_budget::current();
+            std::thread::scope(|scope| {
+                let i2 = inherited.clone();
+                let gathered_scripts = scope.spawn(move || {
+                    let _g = i2.as_ref().map(rules::task_budget::TaskBudget::enter);
+                    run_scripts()
+                });
+                let area_result = run_area();
+                let scripts_out = gathered_scripts
+                    .join()
+                    .expect("the script library thread does not panic");
+                let area_out = area_result?;
+                let static_extras = if opt {
+                    Some(load_static_extras(source, bakes, &request.game)?)
+                } else {
+                    None
+                };
+                Ok::<_, PlanError>((area_out, scripts_out, static_extras))
+            })?
         } else {
             let inherited = rules::task_budget::current();
             std::thread::scope(|scope| {
@@ -1361,16 +1501,19 @@ pub fn plan_with_additions(
                 let scripts_out = gathered_scripts
                     .join()
                     .expect("the script library thread does not panic");
-                let static_extras = static_extras_handle.map(|handle| {
-                    handle
-                        .join()
-                        .expect("the static extras thread does not panic")
-                });
+                let static_extras = match static_extras_handle {
+                    Some(handle) => Some(
+                        handle
+                            .join()
+                            .expect("the static extras thread does not panic")?,
+                    ),
+                    None => None,
+                };
                 let area_out = area_result?;
                 Ok::<_, PlanError>((area_out, scripts_out, static_extras))
             })?
         };
-    if rules::task_budget::is_cancelled() {
+    if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
     progress(PLAN_BUILT);
@@ -1528,10 +1671,12 @@ pub fn plan_with_additions(
 /// what each step costs on a first visit, so the loading screen's bar
 /// does not wait long between two of them.
 const PLAN_READ: f32 = 0.05;
-const PLAN_COLLISION: f32 = 0.5;
-const PLAN_NAV: f32 = 0.7;
+const PLAN_COLLISION: f32 = 0.45;
+const PLAN_NAV: f32 = 0.65;
+const PLAN_MARK: f32 = 0.82;
+const PLAN_CLEARANCE: f32 = 0.88;
 /// How far it has got once the area is built and kept.
-const PLAN_BUILT: f32 = 0.9;
+const PLAN_BUILT: f32 = 0.92;
 
 /// An area's collision (with the module's built-in clip and any Studio
 /// [`AreaAdditions`]) and its navigation mesh.
@@ -1554,7 +1699,7 @@ fn build_area(
         clip.as_ref(),
         &request.collision.options(),
     );
-    if rules::task_budget::is_cancelled() {
+    if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
     progress(PLAN_COLLISION);
@@ -1564,27 +1709,33 @@ fn build_area(
         sim::walk::CLEARANCE * collision::UNIT,
         rules::walking::walkmesh::RADIUS_M,
     );
-    if rules::task_budget::is_cancelled() {
+    if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
     progress(PLAN_NAV);
     nav.mark(&built.level);
-    if rules::task_budget::is_cancelled() {
+    if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
+    progress(PLAN_MARK);
     nav.compute_clearance(&|idx| {
         area.instances
             .get(idx as usize)
             .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
     });
-    if rules::task_budget::is_cancelled() {
+    if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
+    progress(PLAN_CLEARANCE);
     nav.add_obstacles(&built.unwalkable_faces(&surfaces));
-    if rules::task_budget::is_cancelled() {
+    if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
     area_additions::apply_nav_links(&mut nav, &built.level, additions);
+    if rules::task_budget::is_tainted_or_cancelled() {
+        return Err(PlanError::Cancelled);
+    }
+    progress(PLAN_BUILT);
     Ok(Area {
         collision: Arc::new(built.level),
         nav: Arc::new(nav),
@@ -1648,9 +1799,10 @@ impl Plan {
     }
 }
 
-#[cfg(test)]
-mod area_cache_tests {
-    use super::*;
+/// Self-check of byte-budgeted `AreaCache`, auto-pinning, inactive `Remembered`
+/// memo sweeping, and `AreaAdditions` key separation (invoked by M1 probes).
+#[doc(hidden)]
+pub fn verify_area_cache_invariants() -> Result<(), String> {
     use collision::CollisionWorld;
 
     fn dummy_area(extra_boxes: usize) -> Area {
@@ -1672,44 +1824,39 @@ mod area_cache_tests {
         }
     }
 
-    #[test]
-    fn area_cache_byte_budget_evicts_unpinned_and_preserves_pinned() {
+    // 1. Byte budget evicts oldest unpinned and preserves pinned.
+    {
         let a1 = dummy_area(20);
         let size1 = a1.memory_bytes(false);
-        assert!(size1 > 0);
-        // Budget fits ~1.5 areas so inserting 3 forces eviction of oldest unpinned.
+        if size1 == 0 {
+            return Err("area memory_bytes returned 0".into());
+        }
         let cache = AreaCache::with_max_bytes(size1 + size1 / 2);
         let k1 = AreaKey::of(&Request::new("k1", "m1", None, 1), None);
         let k2 = AreaKey::of(&Request::new("k1", "m2", None, 1), None);
         let k3 = AreaKey::of(&Request::new("k1", "m3", None, 1), None);
-
-        // Keep an external handle to a1.collision -> strong_count == 2 (auto-pinned).
         let pinned_handle = Arc::clone(&a1.collision);
         cache.put(k1.clone(), a1);
         cache.put(k2.clone(), dummy_area(20));
         cache.put(k3.clone(), dummy_area(20));
-
-        // k1 survived because it is pinned; k2 was evicted; k3 just inserted.
-        assert!(cache.get(&k1).is_some(), "pinned active area must survive");
-        assert!(
-            cache.get(&k2).is_none(),
-            "oldest unpinned area must be evicted"
-        );
-        assert!(cache.get(&k3).is_some(), "newest area must stay cached");
-        assert!(cache.evictions() >= 1);
-
-        // Once unpinned (dropped), inserting another area evicts k1 cleanly.
+        if cache.get(&k1).is_none()
+            || cache.get(&k2).is_some()
+            || cache.get(&k3).is_none()
+            || cache.evictions() == 0
+        {
+            return Err("pinned/unpinned LRU eviction invariant failed".into());
+        }
         drop(pinned_handle);
         let k4 = AreaKey::of(&Request::new("k1", "m4", None, 1), None);
         cache.put(k4.clone(), dummy_area(20));
-        assert!(cache.get(&k1).is_none(), "unpinned area should evict");
-        assert!(cache.get(&k4).is_some());
+        if cache.get(&k1).is_some() || cache.get(&k4).is_none() {
+            return Err("unpinned area did not evict after drop".into());
+        }
     }
 
-    #[test]
-    fn area_cache_clears_remembered_memos_on_inactive_levels() {
+    // 2. Inactive cached levels clear Remembered memos.
+    {
         let a1 = dummy_area(5);
-        // Populate the trace memo on a1.
         let extents = collision::Extents {
             mins: [0.0; 3],
             maxs: [0.0; 3],
@@ -1723,16 +1870,19 @@ mod area_cache_tests {
                 collision::Contents::SOLID,
             );
         }
-        assert!(a1.collision.remembered_answers_count() > 0);
+        if a1.collision.remembered_answers_count() == 0 {
+            return Err("expected remembered answers before put".into());
+        }
         let cache = AreaCache::with_max_bytes(64 * 1024 * 1024);
         let k1 = AreaKey::of(&Request::new("k1", "m1", None, 1), None);
         cache.put(k1, a1);
-        // Since strong_count == 1 inside cache, put() cleared Remembered immediately.
-        assert_eq!(cache.inactive_remembered_answers(), 0);
+        if cache.inactive_remembered_answers() != 0 {
+            return Err("inactive remembered answers not swept to 0".into());
+        }
     }
 
-    #[test]
-    fn area_key_separates_different_area_additions() {
+    // 3. AreaKey separates different AreaAdditions while preserving stock keys.
+    {
         let req = Request::new("k1", "tar_m02aa", None, 1);
         let empty = AreaAdditions::default();
         let add_a = AreaAdditions {
@@ -1743,11 +1893,12 @@ mod area_cache_tests {
             area: None,
             ja_prop_triangles: vec![[[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]]],
         };
-        assert_eq!(AreaKey::of(&req, None), AreaKey::of(&req, Some(&empty)));
-        assert_ne!(AreaKey::of(&req, None), AreaKey::of(&req, Some(&add_a)));
-        assert_ne!(
-            AreaKey::of(&req, Some(&add_a)),
-            AreaKey::of(&req, Some(&add_b))
-        );
+        if AreaKey::of(&req, None) != AreaKey::of(&req, Some(&empty))
+            || AreaKey::of(&req, None) == AreaKey::of(&req, Some(&add_a))
+            || AreaKey::of(&req, Some(&add_a)) == AreaKey::of(&req, Some(&add_b))
+        {
+            return Err("AreaKey additions separation invariant failed".into());
+        }
     }
+    Ok(())
 }

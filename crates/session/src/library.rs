@@ -522,7 +522,7 @@ fn build_static_library(
     } else {
         (4, None)
     };
-    let (catalog_part, talents_part, tables_part, anim_part) = if parallel && bg_workers > 1 {
+    let (catalog_part, talents_part, tables_part, anim_part) = if parallel && bg_workers >= 4 {
         let inherited = rules::task_budget::current();
         std::thread::scope(|scope| {
             let i1 = inherited.clone();

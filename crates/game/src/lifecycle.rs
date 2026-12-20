@@ -541,32 +541,41 @@ impl Installer {
         Arc::as_ptr(self.install.level_data()) as usize
     }
 
-    /// Lightweight stamp of loose files in `override/` (size + live mtime) so
-    /// edits to override files invalidate warm speculative scenes (`SceneInputs`).
+    /// O(1) directory-level stamp of `override/` (directory & subfolder mtimes
+    /// + indexed entry count) without stat-ing individual loose files (B2/L4).
+    ///
+    /// Explicit hot-reloads also bump `viewer::forget_generation()`.
     pub fn loose_override_stamp(&self) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         let files = self.install.index.files_in("override");
-        if let Some((_, first_path)) = files.first()
-            && let Some(dir) = first_path.parent()
-            && let Ok(meta) = std::fs::metadata(dir)
-            && let Ok(mod_time) = meta.modified()
-            && let Ok(since) = mod_time.duration_since(std::time::UNIX_EPOCH)
-        {
-            hash = (hash ^ since.as_nanos() as u64).wrapping_mul(0x0100_0000_01b3);
-        }
-        for (rel, path) in files {
-            for &b in rel.as_bytes() {
-                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-            }
-            if let Ok(meta) = std::fs::metadata(path) {
-                hash = (hash ^ meta.len()).wrapping_mul(0x0100_0000_01b3);
-                if let Ok(mod_time) = meta.modified()
-                    && let Ok(since) = mod_time.duration_since(std::time::UNIX_EPOCH)
-                {
-                    hash = (hash ^ since.as_nanos() as u64).wrapping_mul(0x0100_0000_01b3);
-                }
+        hash = (hash ^ files.len() as u64).wrapping_mul(0x0100_0000_01b3);
+        let mut dirs: std::collections::BTreeSet<&std::path::Path> =
+            std::collections::BTreeSet::new();
+        for (_, path) in files {
+            if let Some(parent) = path.parent() {
+                dirs.insert(parent);
             }
         }
+        for dir in dirs {
+            if let Ok(meta) = std::fs::metadata(dir)
+                && let Ok(mod_time) = meta.modified()
+                && let Ok(since) = mod_time.duration_since(std::time::UNIX_EPOCH)
+            {
+                hash = (hash ^ since.as_nanos() as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    /// Cheap O(1) stamp covering combat-mode and stage-plugin profile state (L4).
+    pub fn profile_stamp(&self) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        hash = (hash ^ self.combat_modes.len() as u64).wrapping_mul(0x0100_0000_01b3);
+        let plugins_ptr = self
+            .stage_plugins
+            .as_ref()
+            .map_or(0usize, |p| Arc::as_ptr(p) as *const () as usize);
+        hash = (hash ^ plugins_ptr as u64).wrapping_mul(0x0100_0000_01b3);
         hash
     }
 
@@ -810,6 +819,7 @@ impl Installer {
     /// `module`'s entry area as a scene, with its sound read, and how long
     /// it took (ms).
     fn scene(&self, resolver: &Resolver, module: &str) -> Result<(LoadedScene, f64), String> {
+        let started = Instant::now();
         let ir = ModuleIr::build(module, &ResolverSource(resolver))
             .map_err(|refusal| format!("{module}: {refusal:?}"))?;
         // The plan's entry area (`session::plan_with`).
@@ -819,7 +829,8 @@ impl Installer {
             .position(|area| area.resref == ir.entry_area)
             .or((!ir.areas.is_empty()).then_some(0))
             .ok_or(format!("{module}: no area"))?;
-        self.build_scene_from_ir(resolver, &ir, area)
+        let (scene, _) = self.build_scene_from_ir(resolver, &ir, area)?;
+        Ok((scene, started.elapsed().as_secs_f64() * 1000.0))
     }
 
     /// The level an announcement names, built here and checked against it.

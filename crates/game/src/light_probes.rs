@@ -1570,7 +1570,9 @@ pub fn bake_cached(
             lightmapped: probes.lightmapped,
             unlit: probes.unlit,
         };
-        if let Ok(raw) = serde_json::to_vec(&cached) {
+        if !rules::task_budget::is_tainted_or_cancelled()
+            && let Ok(raw) = serde_json::to_vec(&cached)
+        {
             let compressed = lz4_flex::compress_prepend_size(&raw);
             let _ = store.put(&kind, key, &compressed);
         }

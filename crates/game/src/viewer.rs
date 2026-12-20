@@ -2,7 +2,6 @@
 //! or every room of a module at its layout position (`kjk module`), with the
 //! textures their meshes name.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1170,45 +1169,102 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
     }
 }
 
-/// Thread-local scratch caches used during `SpeculativeLocal` preloading so
-/// background loads read global LRUs via `peek()` (non-reordering) and never
-/// insert into or evict active-area entries from global caches.
+/// Shared per-ticket scratch caches used during `SpeculativeLocal` preloading
+/// so background loads (and ALL of their `session::par_map` helper threads on
+/// 16–32 core CPUs, H1) read global LRUs via `peek()` (non-reordering) and
+/// never insert into or evict active-area entries from global caches.
+///
+/// When a `WarmScene` is actually consumed by a real `P0Critical` transition,
+/// [`promote_speculative_scratch`] merges these decoded entries into the global
+/// caches so revisits and runtime spawns get instant cache hits (M6).
 #[derive(Default)]
-struct SpeculativeScratch {
-    parsed_models: HashMap<ModelFileKey, Arc<Model>>,
+pub(crate) struct SpeculativeScratch {
+    parsed_models: HashMap<ModelFileKey, (Arc<Model>, usize)>,
     model_irs: HashMap<ModelFileKey, Arc<ModelIr>>,
     model_fx: HashMap<ModelFxKey, Arc<ModelFx>>,
     textures: HashMap<TextureKey, Arc<TextureIr>>,
     companion_textures: HashMap<TextureKey, Arc<TextureIr>>,
 }
 
-thread_local! {
-    static SPECULATIVE_SCRATCH: RefCell<Option<SpeculativeScratch>> = const { RefCell::new(None) };
+/// Counts any global viewer-cache insert that occurred while speculative mode
+/// was active (invariant: always 0; checked by the H1 multi-worker spike).
+static GLOBAL_INSERTS_WHILE_SPECULATIVE: AtomicU64 = AtomicU64::new(0);
+
+pub fn global_inserts_while_speculative() -> u64 {
+    GLOBAL_INSERTS_WHILE_SPECULATIVE.load(Ordering::Relaxed)
 }
 
-/// RAII guard enabling ticket-local speculative caching on the current thread.
-pub(crate) struct SpeculativeCacheGuard {
-    prev: Option<SpeculativeScratch>,
+/// Enters `SpeculativeLocal` cache mode on the current `TaskBudget`, returning
+/// `(guard, scratch)` so every scoped `par_map` helper thread automatically
+/// inherits `scratch` (H1) and the caller can attach `scratch` to `WarmScene`
+/// for M6 promotion on consumption.
+pub(crate) fn enter_speculative_cache() -> (
+    rules::task_budget::BudgetGuard,
+    Arc<Mutex<SpeculativeScratch>>,
+) {
+    let scratch = Arc::new(Mutex::new(SpeculativeScratch::default()));
+    let guard = rules::task_budget::enter_speculative_scratch(
+        Arc::clone(&scratch) as Arc<dyn std::any::Any + Send + Sync>
+    );
+    (guard, scratch)
 }
 
-impl Drop for SpeculativeCacheGuard {
-    fn drop(&mut self) {
-        SPECULATIVE_SCRATCH.with(|cell| {
-            *cell.borrow_mut() = self.prev.take();
-        });
-    }
-}
-
-/// Enters `SpeculativeLocal` cache mode on the current thread: global LRUs are
-/// checked with non-reordering `peek()`, and misses stay thread-local.
-pub(crate) fn enter_speculative_cache() -> SpeculativeCacheGuard {
-    let prev =
-        SPECULATIVE_SCRATCH.with(|cell| cell.borrow_mut().replace(SpeculativeScratch::default()));
-    SpeculativeCacheGuard { prev }
+fn current_speculative_scratch() -> Option<Arc<Mutex<SpeculativeScratch>>> {
+    rules::task_budget::speculative_scratch::<Mutex<SpeculativeScratch>>()
 }
 
 fn is_speculative_cache_active() -> bool {
-    SPECULATIVE_SCRATCH.with(|cell| cell.borrow().is_some())
+    rules::task_budget::is_speculative()
+}
+
+/// Merges a consumed `WarmScene`'s scratch entries into the process-wide LRU
+/// caches so revisits and runtime `CreateObject` spawns hit cache (M6).
+pub(crate) fn promote_speculative_scratch(scratch: &Mutex<SpeculativeScratch>) {
+    let taken = {
+        let mut guard = scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    };
+    if !taken.parsed_models.is_empty()
+        && let Ok(mut cache) = PARSED_MODELS.lock()
+    {
+        for (k, (v, bytes)) in taken.parsed_models {
+            cache.insert(k, v, bytes);
+        }
+    }
+    if !taken.model_irs.is_empty()
+        && let Ok(mut cache) = MODEL_IRS.lock()
+    {
+        for (k, v) in taken.model_irs {
+            let bytes = model_ir_byte_size(&v);
+            cache.insert(k, v, bytes);
+        }
+    }
+    if !taken.model_fx.is_empty()
+        && let Ok(mut cache) = MODEL_FX.lock()
+    {
+        for (k, v) in taken.model_fx {
+            let bytes = model_fx_byte_size(&v);
+            cache.insert(k, v, bytes);
+        }
+    }
+    if !taken.textures.is_empty()
+        && let Ok(mut cache) = TEXTURES.lock()
+    {
+        for (k, v) in taken.textures {
+            let bytes = texture_byte_size(&v);
+            cache.insert(k, v, bytes);
+        }
+    }
+    if !taken.companion_textures.is_empty()
+        && let Ok(mut cache) = COMPANION_TEXTURES.lock()
+    {
+        for (k, v) in taken.companion_textures {
+            let bytes = texture_byte_size(&v);
+            cache.insert(k, v, bytes);
+        }
+    }
 }
 
 /// Monotonic counter incremented on every `forget` / `forget_all` call so
@@ -1422,7 +1478,19 @@ fn model_ir_byte_size(ir: &ModelIr) -> usize {
                 + 256
         })
         .sum();
-    mesh_bytes + ir.nodes.len() * 160 + ir.animations.len() * 1024 + 512
+    let anim_bytes: usize = ir
+        .animations
+        .iter()
+        .map(|a| {
+            let tracks: usize = a
+                .tracks
+                .iter()
+                .map(|t| t.positions.len() * 16 + t.orientations.len() * 20 + 64)
+                .sum();
+            tracks + a.settings.len() * 64 + a.events.len() * 32 + 128
+        })
+        .sum();
+    mesh_bytes + ir.nodes.len() * 160 + anim_bytes + 512
 }
 
 /// Approximate heap byte footprint of a [`ModelFx`] for LRU budgeting.
@@ -1442,14 +1510,15 @@ pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
 /// Zero-copy cached texture lookup returning `Arc<TextureIr>`.
 pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
     let key = resolver.texture_cache_key(name);
-    let speculative = is_speculative_cache_active();
+    let scratch = current_speculative_scratch();
     if let Some(key) = key.as_ref() {
-        if speculative {
-            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .and_then(|s| s.textures.get(key).cloned())
-            });
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .textures
+                .get(key)
+                .cloned();
             if let Some(hit) = local_hit {
                 return Some(hit);
             }
@@ -1485,16 +1554,23 @@ pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
         (decoded.as_ref()).and_then(|texture| crate::scene::fit_to_gpu(texture, Some(name)));
     let result = fitted.or(decoded)?;
     let arc = Arc::new(result);
-    if let Some(key) = key {
-        if speculative {
-            SPECULATIVE_SCRATCH.with(|cell| {
-                if let Some(scratch) = cell.borrow_mut().as_mut() {
-                    scratch.textures.insert(key, Arc::clone(&arc));
-                }
-            });
-        } else if let Ok(mut cache) = TEXTURES.lock() {
-            let bytes = texture_byte_size(&arc);
-            cache.insert(key, Arc::clone(&arc), bytes);
+    if let Some(key) = key
+        && !rules::task_budget::is_tainted_or_cancelled()
+    {
+        if let Some(scratch) = scratch.as_ref() {
+            scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .textures
+                .insert(key, Arc::clone(&arc));
+        } else {
+            if is_speculative_cache_active() {
+                GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Ok(mut cache) = TEXTURES.lock() {
+                let bytes = texture_byte_size(&arc);
+                cache.insert(key, Arc::clone(&arc), bytes);
+            }
         }
     }
     Some(arc)
@@ -1519,14 +1595,15 @@ pub fn companion_texture_arc(
     settle_key: Option<&str>,
 ) -> Option<Arc<TextureIr>> {
     let key = resolver.mod_only_texture_cache_key(name);
-    let speculative = is_speculative_cache_active();
+    let scratch = current_speculative_scratch();
     if let Some(key) = key.as_ref() {
-        if speculative {
-            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .and_then(|s| s.companion_textures.get(key).cloned())
-            });
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .companion_textures
+                .get(key)
+                .cloned();
             if let Some(hit) = local_hit {
                 return Some(hit);
             }
@@ -1560,16 +1637,23 @@ pub fn companion_texture_arc(
         crate::material_maps::settle_rm_map(skey, &mut fitted);
     }
     let arc = Arc::new(fitted);
-    if let Some(key) = key {
-        if speculative {
-            SPECULATIVE_SCRATCH.with(|cell| {
-                if let Some(scratch) = cell.borrow_mut().as_mut() {
-                    scratch.companion_textures.insert(key, Arc::clone(&arc));
-                }
-            });
-        } else if let Ok(mut cache) = COMPANION_TEXTURES.lock() {
-            let bytes = texture_byte_size(&arc);
-            cache.insert(key, Arc::clone(&arc), bytes);
+    if let Some(key) = key
+        && !rules::task_budget::is_tainted_or_cancelled()
+    {
+        if let Some(scratch) = scratch.as_ref() {
+            scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .companion_textures
+                .insert(key, Arc::clone(&arc));
+        } else {
+            if is_speculative_cache_active() {
+                GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Ok(mut cache) = COMPANION_TEXTURES.lock() {
+                let bytes = texture_byte_size(&arc);
+                cache.insert(key, Arc::clone(&arc), bytes);
+            }
         }
     }
     Some(arc)
@@ -3136,14 +3220,15 @@ pub fn model(resolver: &Resolver, name: &str) -> Result<Option<ModelIr>, String>
 
 pub(crate) fn model_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<ModelIr>>, String> {
     let key = model_cache_key(resolver, name);
-    let speculative = is_speculative_cache_active();
+    let scratch = current_speculative_scratch();
     if let Some(key) = key.as_ref() {
-        if speculative {
-            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .and_then(|s| s.model_irs.get(key).cloned())
-            });
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .model_irs
+                .get(key)
+                .cloned();
             if let Some(hit) = local_hit {
                 return Ok(Some(hit));
             }
@@ -3163,16 +3248,23 @@ pub(crate) fn model_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<Mo
     };
     if !has_references(&base.root) {
         let ir = Arc::new(ModelIr::from_model(&base));
-        if let Some(key) = key {
-            if speculative {
-                SPECULATIVE_SCRATCH.with(|cell| {
-                    if let Some(scratch) = cell.borrow_mut().as_mut() {
-                        scratch.model_irs.insert(key, Arc::clone(&ir));
-                    }
-                });
-            } else if let Ok(mut cache) = MODEL_IRS.lock() {
-                let bytes = model_ir_byte_size(&ir);
-                cache.insert(key, Arc::clone(&ir), bytes);
+        if let Some(key) = key
+            && !rules::task_budget::is_tainted_or_cancelled()
+        {
+            if let Some(scratch) = scratch.as_ref() {
+                scratch
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .model_irs
+                    .insert(key, Arc::clone(&ir));
+            } else {
+                if is_speculative_cache_active() {
+                    GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+                }
+                if let Ok(mut cache) = MODEL_IRS.lock() {
+                    let bytes = model_ir_byte_size(&ir);
+                    cache.insert(key, Arc::clone(&ir), bytes);
+                }
             }
         }
         return Ok(Some(ir));
@@ -3228,14 +3320,15 @@ pub(crate) fn fx_through_chain_cached(
             .collect();
         (self_key, parent_keys)
     });
-    let speculative = is_speculative_cache_active();
+    let scratch = current_speculative_scratch();
     if let Some(key) = fx_key.as_ref() {
-        if speculative {
-            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .and_then(|s| s.model_fx.get(key).cloned())
-            });
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .model_fx
+                .get(key)
+                .cloned();
             if let Some(hit) = local_hit {
                 return hit;
             }
@@ -3255,16 +3348,23 @@ pub(crate) fn fx_through_chain_cached(
         fx.add_clips(parent, model);
     }
     let arc = Arc::new(fx);
-    if let Some(key) = fx_key {
-        if speculative {
-            SPECULATIVE_SCRATCH.with(|cell| {
-                if let Some(scratch) = cell.borrow_mut().as_mut() {
-                    scratch.model_fx.insert(key, Arc::clone(&arc));
-                }
-            });
-        } else if let Ok(mut cache) = MODEL_FX.lock() {
-            let bytes = model_fx_byte_size(&arc);
-            cache.insert(key, Arc::clone(&arc), bytes);
+    if let Some(key) = fx_key
+        && !rules::task_budget::is_tainted_or_cancelled()
+    {
+        if let Some(scratch) = scratch.as_ref() {
+            scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .model_fx
+                .insert(key, Arc::clone(&arc));
+        } else {
+            if is_speculative_cache_active() {
+                GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Ok(mut cache) = MODEL_FX.lock() {
+                let bytes = model_fx_byte_size(&arc);
+                cache.insert(key, Arc::clone(&arc), bytes);
+            }
         }
     }
     arc
@@ -3322,14 +3422,15 @@ fn parsed_under(
 
 fn parsed_alone_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<Model>>, String> {
     let key = model_cache_key(resolver, name);
-    let speculative = is_speculative_cache_active();
+    let scratch = current_speculative_scratch();
     if let Some(key) = key.as_ref() {
-        if speculative {
-            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .and_then(|s| s.parsed_models.get(key).cloned())
-            });
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .parsed_models
+                .get(key)
+                .map(|(m, _)| Arc::clone(m));
             if let Some(hit) = local_hit {
                 return Ok(Some(hit));
             }
@@ -3348,15 +3449,22 @@ fn parsed_alone_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<Model>
         return Ok(None);
     };
     let arc = Arc::new(model);
-    if let Some(key) = key {
-        if speculative {
-            SPECULATIVE_SCRATCH.with(|cell| {
-                if let Some(scratch) = cell.borrow_mut().as_mut() {
-                    scratch.parsed_models.insert(key, Arc::clone(&arc));
-                }
-            });
-        } else if let Ok(mut cache) = PARSED_MODELS.lock() {
-            cache.insert(key, Arc::clone(&arc), approx_bytes);
+    if let Some(key) = key
+        && !rules::task_budget::is_tainted_or_cancelled()
+    {
+        if let Some(scratch) = scratch.as_ref() {
+            scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .parsed_models
+                .insert(key, (Arc::clone(&arc), approx_bytes));
+        } else {
+            if is_speculative_cache_active() {
+                GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Ok(mut cache) = PARSED_MODELS.lock() {
+                cache.insert(key, Arc::clone(&arc), approx_bytes);
+            }
         }
     }
     Ok(Some(arc))

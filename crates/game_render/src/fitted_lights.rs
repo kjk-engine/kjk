@@ -2836,7 +2836,9 @@ pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     let fight = kjk_game::fight_rooms::FightRooms::new(&loaded.rooms, &bounds);
     let prebuilt = prebuild_from_lights(loaded, &fight, &fitted);
 
-    if let Some((store, key)) = &cached {
+    if !rules::task_budget::is_tainted_or_cancelled()
+        && let Some((store, key)) = &cached
+    {
         let raw = encode_prebuilt(&prebuilt);
         let compressed = lz4_flex::compress_prepend_size(&raw);
         let _ = store.put(&kind, key, &compressed);

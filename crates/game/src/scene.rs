@@ -833,6 +833,28 @@ fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
 }
 
 pub(crate) fn upload(texture: &TextureIr) -> Image {
+    // Safety net (B3/M9): never pass a pixel-stripped or zero-dimension
+    // texture to wgpu (`mip_level_count == 0` triggers a validation error).
+    let has_pixels = if texture.faces.len() == 6 {
+        texture.faces.iter().all(|f| !f.is_empty())
+    } else {
+        !texture.mips.is_empty() && !texture.mips[0].is_empty()
+    };
+    if !has_pixels || texture.width == 0 || texture.height == 0 {
+        let mut fallback = Image::new_fill(
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0, 0, 0, 0],
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        fallback.texture_descriptor.mip_level_count = 1;
+        return fallback;
+    }
     // A texture read by name was fitted when it was read (`viewer::texture`);
     // this catches any other.
     if let Some(fitted) = fit_to_gpu(texture, None) {

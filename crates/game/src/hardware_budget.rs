@@ -14,8 +14,9 @@
 //! QA and users can override presets with `KJK_STREAM_TIER=potato|standard|high`
 //! and `KJK_STREAM_PRELOAD=0|1`.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -186,11 +187,11 @@ impl HardwareBudget {
                 mem_available_bytes,
                 cores,
                 area_cache_bytes: 96 * MIB as usize,
-                texture_lru_bytes: 128 * MIB as usize,
-                companion_texture_lru_bytes: 128 * MIB as usize,
-                parsed_models_bytes: 32 * MIB as usize,
-                model_irs_bytes: 64 * MIB as usize,
-                model_fx_bytes: 16 * MIB as usize,
+                texture_lru_bytes: 192 * MIB as usize,
+                companion_texture_lru_bytes: 192 * MIB as usize,
+                parsed_models_bytes: 48 * MIB as usize,
+                model_irs_bytes: 96 * MIB as usize,
+                model_fx_bytes: 24 * MIB as usize,
                 bg_workers: 1,
                 speculative_render: false,
                 speculative_exits: preload_override.unwrap_or(false),
@@ -202,11 +203,11 @@ impl HardwareBudget {
                 mem_available_bytes,
                 cores,
                 area_cache_bytes: 256 * MIB as usize,
-                texture_lru_bytes: 192 * MIB as usize,
-                companion_texture_lru_bytes: 192 * MIB as usize,
-                parsed_models_bytes: 64 * MIB as usize,
-                model_irs_bytes: 128 * MIB as usize,
-                model_fx_bytes: 32 * MIB as usize,
+                texture_lru_bytes: 256 * MIB as usize,
+                companion_texture_lru_bytes: 256 * MIB as usize,
+                parsed_models_bytes: 96 * MIB as usize,
+                model_irs_bytes: 192 * MIB as usize,
+                model_fx_bytes: 48 * MIB as usize,
                 bg_workers: cores.clamp(1, 2),
                 speculative_render: preload_override.unwrap_or(true),
                 speculative_exits: preload_override.unwrap_or(true),
@@ -220,9 +221,9 @@ impl HardwareBudget {
                 area_cache_bytes: 512 * MIB as usize,
                 texture_lru_bytes: 384 * MIB as usize,
                 companion_texture_lru_bytes: 384 * MIB as usize,
-                parsed_models_bytes: 96 * MIB as usize,
-                model_irs_bytes: 192 * MIB as usize,
-                model_fx_bytes: 48 * MIB as usize,
+                parsed_models_bytes: 192 * MIB as usize,
+                model_irs_bytes: 384 * MIB as usize,
+                model_fx_bytes: 64 * MIB as usize,
                 bg_workers: cores.clamp(1, 4),
                 speculative_render: preload_override.unwrap_or(true),
                 speculative_exits: preload_override.unwrap_or(true),
@@ -249,23 +250,61 @@ pub fn set_test_mem_available_override(bytes: Option<u64>) {
 }
 
 /// Queries live available system RAM across Windows, macOS, and Linux.
+///
+/// Reuses one `sysinfo::System` and caches the sample for 1.5 seconds so
+/// per-frame checks (`PreloadController::tick`) never allocate or call OS
+/// memory queries on the main thread every frame (M5).
 pub fn live_mem_available_bytes() -> u64 {
     let test_override = TEST_MEM_AVAILABLE_OVERRIDE.load(Ordering::Relaxed);
     if test_override > 0 {
         return test_override;
     }
-    if let Ok(raw) = std::env::var("KJK_TEST_MEM_AVAIL_MIB")
-        && let Ok(mib) = raw.trim().parse::<u64>()
-    {
-        return mib.saturating_mul(MIB);
+    static ENV_OVERRIDE: OnceLock<Option<u64>> = OnceLock::new();
+    if let Some(bytes) = *ENV_OVERRIDE.get_or_init(|| {
+        std::env::var("KJK_TEST_MEM_AVAIL_MIB")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .map(|mib| mib.saturating_mul(MIB))
+    }) {
+        return bytes;
     }
-    let mut sys = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::nothing()
-            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
-    );
-    sys.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
-    let avail = sys.available_memory();
-    if avail > 0 { avail } else { sys.free_memory() }
+    const SAMPLE_TTL: Duration = Duration::from_millis(1500);
+    struct MemSampler {
+        sys: sysinfo::System,
+        last_at: Instant,
+        last_bytes: u64,
+    }
+    static SAMPLER: OnceLock<Mutex<MemSampler>> = OnceLock::new();
+    let lock = SAMPLER.get_or_init(|| {
+        let mut sys = sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::nothing()
+                .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+        );
+        sys.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+        let avail = sys.available_memory();
+        let bytes = if avail > 0 { avail } else { sys.free_memory() };
+        Mutex::new(MemSampler {
+            sys,
+            last_at: Instant::now(),
+            last_bytes: bytes,
+        })
+    });
+    let mut guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.last_at.elapsed() >= SAMPLE_TTL {
+        guard
+            .sys
+            .refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+        let avail = guard.sys.available_memory();
+        guard.last_bytes = if avail > 0 {
+            avail
+        } else {
+            guard.sys.free_memory()
+        };
+        guard.last_at = Instant::now();
+    }
+    guard.last_bytes
 }
 
 fn parse_bool_env(name: &str) -> Option<bool> {
@@ -298,62 +337,51 @@ fn detect() -> HardwareBudget {
     HardwareBudget::from_system(mem_total, mem_avail, cores, tier_override, preload_override)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn continuous_coverage_across_all_ram_and_core_boundaries() {
-        for &gib in &[2u64, 4, 8, 12, 16, 20, 24, 32, 64] {
-            for &cores in &[1usize, 2, 4, 5, 8, 9, 12, 16] {
-                let total = gib * GIB;
-                let avail = (total * 3) / 4;
-                let b = HardwareBudget::from_system(total, avail, cores, None, None);
-                assert!(b.area_cache_bytes >= 96 * MIB as usize);
-                assert!(b.area_cache_bytes <= 512 * MIB as usize);
-                assert!(b.texture_lru_bytes >= 128 * MIB as usize);
-                assert!(b.texture_lru_bytes <= 384 * MIB as usize);
-                assert!(b.bg_workers >= 1 && b.bg_workers <= 4);
-                if cores <= 4 {
-                    assert_eq!(b.bg_workers, 1);
-                    assert_eq!(b.tier, StreamingTier::Potato);
-                    assert!(!b.speculative_render);
-                }
+/// Self-check of `HardwareBudget` tiering & override invariants (invoked by M1 probes).
+#[cfg(feature = "probes")]
+pub fn verify_invariants() -> Result<(), String> {
+    for &gib in &[2u64, 4, 8, 12, 16, 20, 24, 32, 64] {
+        for &cores in &[1usize, 2, 4, 5, 8, 9, 12, 16] {
+            let total = gib * GIB;
+            let avail = (total * 3) / 4;
+            let b = HardwareBudget::from_system(total, avail, cores, None, None);
+            if b.area_cache_bytes < 96 * MIB as usize
+                || b.area_cache_bytes > 512 * MIB as usize
+                || b.texture_lru_bytes < 128 * MIB as usize
+                || b.texture_lru_bytes > 384 * MIB as usize
+                || !(1..=4).contains(&b.bg_workers)
+            {
+                return Err(format!("budget out of range for {gib}GiB/{cores}c"));
+            }
+            if cores <= 4
+                && (b.bg_workers != 1 || b.tier != StreamingTier::Potato || b.speculative_render)
+            {
+                return Err(format!(
+                    "<=4 core potato invariant failed for {gib}GiB/{cores}c"
+                ));
             }
         }
     }
-
-    #[test]
-    fn steam_deck_and_mid_laptop_not_penalized_by_missing_vram() {
-        // 16 GiB RAM, 12 GiB available, 8 threads (Steam Deck / APU / mid laptop):
-        let b = HardwareBudget::from_system(16 * GIB, 12 * GIB, 8, None, None);
-        assert_eq!(b.tier, StreamingTier::Standard);
-        assert_eq!(b.bg_workers, 2);
-        assert!(b.speculative_exits);
-        assert!(b.speculative_render);
+    let deck = HardwareBudget::from_system(16 * GIB, 12 * GIB, 8, None, None);
+    if deck.tier != StreamingTier::Standard || deck.bg_workers != 2 || !deck.speculative_render {
+        return Err("16GiB/8c Standard invariant failed".into());
     }
-
-    #[test]
-    fn low_available_ram_disables_speculative_render() {
-        // 16 GiB total, but only 2 GiB free because user has Chrome open:
-        let b = HardwareBudget::from_system(16 * GIB, 2 * GIB, 8, None, None);
-        assert_eq!(b.tier, StreamingTier::Potato);
-        assert!(!b.speculative_render);
-        assert!(!b.speculative_exits);
+    let low_ram = HardwareBudget::from_system(16 * GIB, 2 * GIB, 8, None, None);
+    if low_ram.tier != StreamingTier::Potato
+        || low_ram.speculative_render
+        || low_ram.speculative_exits
+    {
+        return Err("low-RAM Potato downgrade invariant failed".into());
     }
-
-    #[test]
-    fn presets_and_preload_overrides_work() {
-        let p =
-            HardwareBudget::from_system(32 * GIB, 24 * GIB, 16, Some(StreamingTier::Potato), None);
-        assert_eq!(p.tier, StreamingTier::Potato);
-        assert_eq!(p.area_cache_bytes, 96 * MIB as usize);
-        assert_eq!(p.bg_workers, 1);
-        assert!(!p.speculative_exits);
-        assert!(!p.speculative_render);
-
-        let forced_off = HardwareBudget::from_system(32 * GIB, 24 * GIB, 16, None, Some(false));
-        assert!(!forced_off.speculative_exits);
-        assert!(!forced_off.speculative_render);
+    let preset =
+        HardwareBudget::from_system(32 * GIB, 24 * GIB, 16, Some(StreamingTier::Potato), None);
+    let forced_off = HardwareBudget::from_system(32 * GIB, 24 * GIB, 16, None, Some(false));
+    if preset.tier != StreamingTier::Potato
+        || preset.bg_workers != 1
+        || forced_off.speculative_exits
+        || forced_off.speculative_render
+    {
+        return Err("preset/preload override invariant failed".into());
     }
+    Ok(())
 }

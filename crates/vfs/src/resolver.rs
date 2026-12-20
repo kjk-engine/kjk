@@ -211,12 +211,12 @@ fn is_archive_path(path: &Path) -> bool {
 
 #[cfg(windows)]
 fn open_bg_archive(path: &Path) -> io::Result<(Arc<File>, u64)> {
-    const BG_ARCHIVE_FILES_KEPT: usize = 8;
+    const STREAM_ARCHIVE_FILES_KEPT: usize = 8;
     std::thread_local! {
-        static BG_FILES: std::cell::RefCell<Vec<(PathBuf, Arc<File>, u64)>> =
+        static STREAM_FILES: std::cell::RefCell<Vec<(PathBuf, Arc<File>, u64)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
-    if let Some(found) = BG_FILES.with(|cell| {
+    if let Some(found) = STREAM_FILES.with(|cell| {
         let mut files = cell.borrow_mut();
         let pos = files.iter().position(|(p, ..)| p == path)?;
         let last = files.len() - 1;
@@ -232,9 +232,9 @@ fn open_bg_archive(path: &Path) -> io::Result<(Arc<File>, u64)> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
     let file = Arc::new(file);
-    BG_FILES.with(|cell| {
+    STREAM_FILES.with(|cell| {
         let mut files = cell.borrow_mut();
-        if files.len() >= BG_ARCHIVE_FILES_KEPT {
+        if files.len() >= STREAM_ARCHIVE_FILES_KEPT {
             files.remove(0);
         }
         files.push((path.to_path_buf(), file.clone(), len));
@@ -393,6 +393,7 @@ impl Location {
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()));
         }
         if rules::task_budget::is_cancelled() {
+            rules::task_budget::mark_tainted();
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
         let delay_ms = rules::task_budget::vfs_read_delay_ms();
@@ -400,6 +401,7 @@ impl Location {
             let mut left = delay_ms;
             while left > 0 {
                 if rules::task_budget::is_cancelled() {
+                    rules::task_budget::mark_tainted();
                     return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
                 }
                 let step = left.min(2);
@@ -427,22 +429,24 @@ impl Location {
                 ));
             }
             let mut bytes = vec![0; self.size as usize];
-            const BG_CHUNK: usize = 256 * 1024;
+            const STREAM_READ_SLICE: usize = 256 * 1024;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::FileExt;
-                if background && bytes.len() > BG_CHUNK {
+                if background && bytes.len() > STREAM_READ_SLICE {
                     let mut filled = 0usize;
                     while filled < bytes.len() {
                         if rules::task_budget::yield_for_audio_io() {
+                            rules::task_budget::mark_tainted();
                             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
                         }
-                        let end = (filled + BG_CHUNK).min(bytes.len());
+                        let end = (filled + STREAM_READ_SLICE).min(bytes.len());
                         file.read_exact_at(&mut bytes[filled..end], self.offset + filled as u64)?;
                         filled = end;
                     }
                 } else {
                     if background && rules::task_budget::yield_for_audio_io() {
+                        rules::task_budget::mark_tainted();
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
                     }
                     file.read_exact_at(&mut bytes, self.offset)?;
@@ -454,10 +458,11 @@ impl Location {
                 let mut filled = 0usize;
                 while filled < bytes.len() {
                     if background && rules::task_budget::yield_for_audio_io() {
+                        rules::task_budget::mark_tainted();
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
                     }
                     let end = if background {
-                        (filled + BG_CHUNK).min(bytes.len())
+                        (filled + STREAM_READ_SLICE).min(bytes.len())
                     } else {
                         bytes.len()
                     };
@@ -497,6 +502,7 @@ impl Location {
         let mut attempt = 0u8;
         loop {
             if rules::task_budget::is_cancelled() {
+                rules::task_budget::mark_tainted();
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
             }
             match read_loose() {
@@ -505,6 +511,7 @@ impl Location {
                     attempt += 1;
                     for _ in 0..8 {
                         if rules::task_budget::is_cancelled() {
+                            rules::task_budget::mark_tainted();
                             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
                         }
                         std::thread::sleep(std::time::Duration::from_millis(5));

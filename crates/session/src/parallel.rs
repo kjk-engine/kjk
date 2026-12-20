@@ -180,6 +180,10 @@ impl<K: PartialEq, V> Recent<K, V> {
             return found;
         }
         let built = Arc::new(build()?);
+        // Never cache partial/corrupt values produced after a cancelled read (B1).
+        if rules::task_budget::is_tainted_or_cancelled() {
+            return None;
+        }
         let mut entries = self.lock();
         entries.retain(|(kept, _)| *kept != key);
         if entries.len() >= self.cap {
@@ -187,6 +191,10 @@ impl<K: PartialEq, V> Recent<K, V> {
         }
         entries.push((key, Arc::clone(&built)));
         Some(built)
+    }
+
+    pub(crate) fn clear(&self) {
+        self.lock().clear();
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<(K, Arc<V>)>> {

@@ -36,22 +36,46 @@ use crate::stream_loader::{
 };
 use crate::viewer::{self, LoadedScene};
 
-/// Deterministic content digest of a `LoadedScene` for Spike 5 comparisons.
+/// Complete deterministic content digest of a `LoadedScene` for Spike 5 & 14
+/// comparisons (covering models, rooms, textures + facts, emitters, effects,
+/// grass, sound, creatures, ambient, lighting mode, probes, and area builds).
 pub fn scene_digest(scene: &LoadedScene) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(scene.name.as_bytes());
     hasher.update(&(scene.models.len() as u64).to_le_bytes());
     for m in &scene.models {
         hasher.update(m.ir.name.as_bytes());
+        hasher.update(&(m.ir.meshes.len() as u64).to_le_bytes());
+        hasher.update(&[u8::from(m.is_static)]);
         for c in m.offset {
             hasher.update(&c.to_bits().to_le_bytes());
         }
         hasher.update(&m.facing.to_bits().to_le_bytes());
     }
+    hasher.update(&(scene.rooms.len() as u64).to_le_bytes());
+    for r in &scene.rooms {
+        hasher.update(r.name.as_bytes());
+        hasher.update(&(r.visible.len() as u64).to_le_bytes());
+        hasher.update(&(r.floor.len() as u64).to_le_bytes());
+        hasher.update(&[u8::from(r.sees_all)]);
+    }
     hasher.update(&(scene.textures.len() as u64).to_le_bytes());
     for (name, tex) in &scene.textures {
         hasher.update(name.as_bytes());
         hasher.update(&[0]);
+        hasher.update(&tex.width.to_le_bytes());
+        hasher.update(&tex.height.to_le_bytes());
+        hasher.update(&[
+            u8::from(tex.facts.decal),
+            u8::from(tex.facts.clamp),
+            tex.facts.blending as u8,
+        ]);
+        if let Some(env) = &tex.facts.envmap {
+            hasher.update(env.as_bytes());
+        }
+        if let Some(bump) = &tex.facts.bumpmap {
+            hasher.update(bump.as_bytes());
+        }
         for mip in &tex.mips {
             hasher.update(blake3::hash(mip).as_bytes());
         }
@@ -59,7 +83,33 @@ pub fn scene_digest(scene: &LoadedScene) -> [u8; 32] {
             hasher.update(blake3::hash(face).as_bytes());
         }
     }
-    hasher.update(&[u8::from(scene.lightmaps), u8::from(scene.baked)]);
+    hasher.update(&(scene.own_fx.len() as u64).to_le_bytes());
+    for fx in &scene.own_fx {
+        hasher.update(&(fx.model as u64).to_le_bytes());
+        hasher.update(&(fx.fx.emitters.len() as u64).to_le_bytes());
+    }
+    hasher.update(&(scene.doors.len() as u64).to_le_bytes());
+    hasher.update(&(scene.creature_views.len() as u64).to_le_bytes());
+    hasher.update(&(scene.cutscene_models.len() as u64).to_le_bytes());
+    hasher.update(&(scene.lamps.len() as u64).to_le_bytes());
+    hasher.update(&(scene.cameras.len() as u64).to_le_bytes());
+    for c in scene.ambient {
+        hasher.update(&c.to_bits().to_le_bytes());
+    }
+    if let Some(grass) = &scene.grass {
+        hasher.update(grass.texture.as_bytes());
+        hasher.update(&(grass.patches.len() as u64).to_le_bytes());
+    }
+    hasher.update(&[
+        u8::from(scene.sound.is_some()),
+        u8::from(scene.lightmaps),
+        u8::from(scene.baked),
+        u8::from(scene.dark_unlit),
+    ]);
+    hasher.update(&(scene.probes.lightmapped as u64).to_le_bytes());
+    hasher.update(&(scene.probes.unlit as u64).to_le_bytes());
+    hasher.update(format!("{:?}", scene.lighting_mode).as_bytes());
+    hasher.update(&(scene.stored_lightmaps.len() as u64).to_le_bytes());
     *hasher.finalize().as_bytes()
 }
 
@@ -76,24 +126,43 @@ fn proc_thread_count() -> Option<usize> {
     }
 }
 
-fn open_k1() -> Option<Arc<Installer>> {
+fn open_game(game: Game, with_import: bool) -> Option<Arc<Installer>> {
     let discovery = vfs::discover(|k| std::env::var(k).ok());
     let anims = Arc::new(sim::motion::AnimTable::stand_in());
-    Installer::new(&discovery, Game::Kotor1, anims)
-        .ok()
-        .map(Arc::new)
+    let res = if with_import {
+        Installer::new(&discovery, game, anims)
+    } else {
+        Installer::without_import(&discovery, game, anims)
+    };
+    res.ok().map(Arc::new)
+}
+
+fn open_k1() -> Option<Arc<Installer>> {
+    open_game(Game::Kotor1, true)
 }
 
 fn open_k1_no_bakes() -> Option<Arc<Installer>> {
-    let discovery = vfs::discover(|k| std::env::var(k).ok());
-    let anims = Arc::new(sim::motion::AnimTable::stand_in());
-    Installer::without_import(&discovery, Game::Kotor1, anims)
-        .ok()
-        .map(Arc::new)
+    open_game(Game::Kotor1, false)
+}
+
+fn open_tsl() -> Option<Arc<Installer>> {
+    open_game(Game::Kotor2, true)
 }
 
 pub fn probes() -> Checks {
     let mut checks = Vec::new();
+    // Always-on unit invariant checks (no game install required).
+    let unit_res = rules::task_budget::verify_invariants()
+        .and_then(|()| session::verify_area_cache_invariants())
+        .and_then(|()| crate::hardware_budget::verify_invariants())
+        .and_then(|()| crate::preload::verify_invariants());
+    checks.push((
+        "spike 0: TaskBudget, AreaCache, HardwareBudget & PreloadController unit invariants",
+        match unit_res {
+            Ok(()) => check(true, "all 12 lower/game unit invariants passed".into()),
+            Err(why) => check(false, why),
+        },
+    ));
     let Some(installer) = open_k1() else {
         checks.push((
             "milestone 1 spikes",
@@ -660,6 +729,358 @@ pub fn probes() -> Checks {
                 ),
             ),
         ));
+    }
+
+    // --- Spike 9: Cancel-corruption immunity (B1: process caches & Store::put) ---
+    {
+        let resolver = installer.resolver("tar_m02aa").expect("tar_m02aa resolver");
+        let source = crate::modules::ResolverSource(&resolver);
+        session::clear_static_extras_cache();
+        let baseline_digest = session::static_extras_digest(&source, None, installer.key());
+        session::clear_static_extras_cache();
+
+        // 1. Verify Store::put refuses writes under a tainted/cancelled budget.
+        let tmp_store_dir =
+            std::env::temp_dir().join(format!("kjk-spike9-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_store_dir);
+        let test_store = store::Store::at(tmp_store_dir.clone());
+        let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let tainted_budget = rules::task_budget::TaskBudget::foreground(cancel_flag);
+        let store_refused = {
+            let _g = tainted_budget.enter();
+            let _ = rules::task_budget::is_cancelled();
+            let key = store::Key::of("spike9-v1", &[b"spike9-tainted"]);
+            test_store.put("spike9", &key, b"corrupt").is_err()
+                && test_store.get("spike9", &key).is_none()
+        };
+        let _ = std::fs::remove_dir_all(&tmp_store_dir);
+
+        // 2. Fire 10 staggered mid-flight cancellations on real plans (P0 + P2).
+        if let Some(fresh) = open_k1_no_bakes() {
+            for i in 0..10u64 {
+                let c = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let c2 = Arc::clone(&c);
+                let fresh_c = Arc::clone(&fresh);
+                let handle = std::thread::spawn(move || {
+                    let b = rules::task_budget::TaskBudget::foreground(c2);
+                    let _g = b.enter();
+                    let req = fresh_c.request("tar_m02af", None, 1);
+                    let _ = fresh_c.prepare(&req, false);
+                });
+                std::thread::sleep(Duration::from_millis(i * 2));
+                c.store(true, std::sync::atomic::Ordering::Release);
+                let _ = handle.join();
+            }
+        }
+
+        // 3. Clean post-cancel load must produce exact baseline STATIC_EXTRAS digest.
+        let after_digest = session::static_extras_digest(&source, None, installer.key());
+        let ok = store_refused && baseline_digest.is_some() && after_digest == baseline_digest;
+        checks.push((
+            "spike 9: cancel-corruption immunity (B1: tainted Store::put refused & STATIC_EXTRAS intact)",
+            check(
+                ok,
+                format!(
+                    "store_refused={store_refused}, extras_digest_match={}",
+                    baseline_digest.is_some() && after_digest == baseline_digest
+                ),
+            ),
+        ));
+    }
+
+    // --- Spike 10: Multi-worker (4-worker) speculative cache isolation & M6 promotion (H1, M2, M6) ---
+    {
+        let _ = installer.prepare(&installer.request("tar_m02aa", None, 1), true);
+        let before_spec_inserts = viewer::global_inserts_while_speculative();
+        let before_stats = viewer::cache_stats();
+
+        let loader = StreamLoader::new(4);
+        let t1 = loader.plan_ahead(
+            PlanTarget {
+                installer: Arc::clone(&installer),
+                key: CellKey::module(Game::Kotor1, "tar_m02af"),
+                want_scene: true,
+            },
+            StreamPriority::P2Normal,
+        );
+        let t2 = loader.plan_ahead(
+            PlanTarget {
+                installer: Arc::clone(&installer),
+                key: CellKey::module(Game::Kotor1, "tar_m02ac"),
+                want_scene: true,
+            },
+            StreamPriority::P2Normal,
+        );
+        let o1 = t1.wait(Duration::from_secs(30));
+        let o2 = t2.wait(Duration::from_secs(30));
+        let during_spec_inserts =
+            viewer::global_inserts_while_speculative().saturating_sub(before_spec_inserts);
+        let during_evicts = viewer::cache_stats()
+            .total_evictions()
+            .saturating_sub(before_stats.total_evictions());
+
+        // Consume the warm scene (tar_m02ac is latest in warm_scene) and verify M6 promotion.
+        let target_mod = if loader.has_warm_scene(&CellKey::module(Game::Kotor1, "tar_m02ac")) {
+            "tar_m02ac"
+        } else {
+            "tar_m02af"
+        };
+        let req = installer.request(target_mod, None, 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let inst_c = Arc::clone(&installer);
+        let loader_c = Arc::clone(&loader);
+        loader.spawn_foreground(
+            CellKey::module(Game::Kotor1, target_mod),
+            Duration::ZERO,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            move |warm, budget| {
+                let res = crate::stream_loader::prepare_foreground(
+                    &loader_c,
+                    &inst_c,
+                    &req,
+                    true,
+                    warm,
+                    budget.cancel_flag(),
+                    &|_| {},
+                );
+                let _ = tx.send(res.is_ok());
+            },
+        );
+        let fg_ok = rx.recv_timeout(Duration::from_secs(30)).unwrap_or(false);
+        let warm_hits = loader.stats().warm_scene_hits;
+        loader.shutdown();
+
+        let ok = matches!(o1, Some(WarmOutcome::Ready { .. }))
+            && matches!(o2, Some(WarmOutcome::Ready { .. }))
+            && during_spec_inserts == 0
+            && during_evicts == 0
+            && fg_ok
+            && warm_hits >= 1;
+        checks.push((
+            "spike 10: 4-worker speculative cache isolation (H1) & warm scratch promotion (M6)",
+            check(
+                ok,
+                format!(
+                    "spec_global_inserts={during_spec_inserts}, evict_delta={during_evicts}, fg_ok={fg_ok}, warm_hits={warm_hits}"
+                ),
+            ),
+        ));
+    }
+
+    // --- Spike 11: Real cancel latency (no injected sleep) & H2 same-module overlap ---
+    {
+        let mut max_real_cancel_ms = 0.0f64;
+        if let Some(fresh) = open_k1_no_bakes() {
+            let loader = StreamLoader::new(1);
+            for delay_ms in [5u64, 25, 60] {
+                fresh.area_cache().clear();
+                let ticket = loader.plan_ahead(
+                    PlanTarget {
+                        installer: Arc::clone(&fresh),
+                        key: CellKey::module(Game::Kotor1, "tar_m02ac"),
+                        want_scene: false,
+                    },
+                    StreamPriority::P2Normal,
+                );
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                let t0 = Instant::now();
+                ticket.cancel();
+                let _ = ticket.wait(Duration::from_secs(5));
+                max_real_cancel_ms = max_real_cancel_ms.max(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            loader.shutdown();
+        }
+
+        // H2 same-module overlap: P0 arrives while bg scene build is mid-flight.
+        let loader_h2 = StreamLoader::new(1);
+        let bg_t = loader_h2.plan_ahead(
+            PlanTarget {
+                installer: Arc::clone(&installer),
+                key: CellKey::module(Game::Kotor1, "tar_m02ac"),
+                want_scene: true,
+            },
+            StreamPriority::P2Normal,
+        );
+        std::thread::sleep(Duration::from_millis(8));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let inst_c = Arc::clone(&installer);
+        let loader_c = Arc::clone(&loader_h2);
+        let req = installer.request("tar_m02ac", None, 1);
+        loader_h2.spawn_foreground(
+            CellKey::module(Game::Kotor1, "tar_m02ac"),
+            Duration::ZERO,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            move |warm, budget| {
+                let res = crate::stream_loader::prepare_foreground(
+                    &loader_c,
+                    &inst_c,
+                    &req,
+                    true,
+                    warm,
+                    budget.cancel_flag(),
+                    &|_| {},
+                );
+                let _ = tx.send(res.is_ok());
+            },
+        );
+        let fg_ok = rx.recv_timeout(Duration::from_secs(30)).unwrap_or(false);
+        let _ = bg_t.wait(Duration::from_secs(10));
+        let warm_leaked = loader_h2.has_warm_scene(&CellKey::module(Game::Kotor1, "tar_m02ac"));
+        loader_h2.shutdown();
+
+        let ok = max_real_cancel_ms <= 250.0 && fg_ok && !warm_leaked;
+        checks.push((
+            "spike 11: real collision/nav cancel latency (H3) & zero H2 warm-scene leak on overlap",
+            check(
+                ok,
+                format!(
+                    "max_real_cancel_ms={max_real_cancel_ms:.1}, fg_ok={fg_ok}, warm_leaked={warm_leaked}"
+                ),
+            ),
+        ));
+    }
+
+    // --- Spike 12: O(1) override stamp & cached MemAvailable cost (B2, M5) ---
+    {
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            let _ = installer.loose_override_stamp();
+        }
+        let stamp_us_per_call = t0.elapsed().as_micros() as f64 / 100.0;
+
+        let t1 = Instant::now();
+        let budget = HardwareBudget::current();
+        for _ in 0..1_000 {
+            let _ = budget.has_memory_headroom();
+        }
+        let mem_ms_per_1k = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let ok = stamp_us_per_call < 500.0 && mem_ms_per_1k < 10.0;
+        checks.push((
+            "spike 12: O(1) override stamp (<500us) & 1.5s cached MemAvailable (<10ms/1k, B2/M5)",
+            check(
+                ok,
+                format!(
+                    "override_stamp_us={stamp_us_per_call:.1}, mem_headroom_1k_ms={mem_ms_per_1k:.3}"
+                ),
+            ),
+        ));
+    }
+
+    // --- Spike 13: M3 immediate warm-scene eviction on low RAM & M4 hub switch cooldown ---
+    {
+        let global = StreamLoader::global();
+        let warm_t = global.plan_ahead(
+            PlanTarget {
+                installer: Arc::clone(&installer),
+                key: CellKey::module(Game::Kotor1, "tar_m02af"),
+                want_scene: true,
+            },
+            StreamPriority::P2Normal,
+        );
+        let _ = warm_t.wait(Duration::from_secs(30));
+        let had_warm = global.has_warm_scene(&CellKey::module(Game::Kotor1, "tar_m02af"));
+
+        let prep = installer
+            .prepare(&installer.request("tar_m02aa", None, 1), false)
+            .expect("tar_m02aa");
+        let mut world =
+            sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena()).expect("arena");
+        let _ = prep.plan.commit(&mut world);
+        let snap = world.snapshot();
+
+        let mut ctrl = PreloadController::new();
+        set_test_mem_available_override(Some(512 * 1024 * 1024));
+        ctrl.tick(
+            &installer,
+            &snap,
+            &prep.plan.level,
+            sim::Seat(0),
+            false,
+            true,
+        );
+        set_test_mem_available_override(None);
+        let freed_on_low_mem = !global.has_warm_scene(&CellKey::module(Game::Kotor1, "tar_m02af"));
+
+        let ok = had_warm && freed_on_low_mem;
+        checks.push((
+            "spike 13: immediate warm-scene eviction on low MemAvailable (M3)",
+            check(
+                ok,
+                format!("had_warm={had_warm}, freed_on_low_mem={freed_on_low_mem}"),
+            ),
+        ));
+    }
+
+    // --- Spike 14: TSL cross-game thread-count invariance & complete SceneDigest (if installed) ---
+    {
+        if let Some(tsl) = open_tsl() {
+            let req = tsl.request("001ebo", None, 1);
+            let cold = tsl.prepare(&req, true);
+            let (ok, detail) = match cold {
+                Ok(cold_prep) => {
+                    let cold_digest =
+                        scene_digest(cold_prep.scene.as_ref().expect("tsl cold scene"));
+                    let loader = StreamLoader::new(2);
+                    let t = loader.plan_ahead(
+                        PlanTarget {
+                            installer: Arc::clone(&tsl),
+                            key: CellKey::module(Game::Kotor2, "001ebo"),
+                            want_scene: true,
+                        },
+                        StreamPriority::P2Normal,
+                    );
+                    let _ = t.wait(Duration::from_secs(30));
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let tsl_c = Arc::clone(&tsl);
+                    let loader_c = Arc::clone(&loader);
+                    let req_c = req.clone();
+                    loader.spawn_foreground(
+                        CellKey::module(Game::Kotor2, "001ebo"),
+                        Duration::ZERO,
+                        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        move |warm, budget| {
+                            let res = crate::stream_loader::prepare_foreground(
+                                &loader_c,
+                                &tsl_c,
+                                &req_c,
+                                true,
+                                warm,
+                                budget.cancel_flag(),
+                                &|_| {},
+                            );
+                            let _ = tx.send(res);
+                        },
+                    );
+                    let warm_prep = rx
+                        .recv_timeout(Duration::from_secs(30))
+                        .expect("tsl fg recv")
+                        .expect("tsl fg ok");
+                    let warm_digest =
+                        scene_digest(warm_prep.scene.as_ref().expect("tsl warm scene"));
+                    let hits = loader.stats().warm_scene_hits;
+                    loader.shutdown();
+                    let ok = hits == 1 && warm_digest == cold_digest;
+                    (
+                        ok,
+                        format!(
+                            "tsl 001ebo warm_hits={hits}, digest_match={}",
+                            warm_digest == cold_digest
+                        ),
+                    )
+                }
+                Err(e) => (false, format!("tsl 001ebo prepare failed: {e}")),
+            };
+            checks.push((
+                "spike 14: TSL 001ebo complete SceneDigest warm vs cold equivalence",
+                check(ok, detail),
+            ));
+        } else {
+            checks.push((
+                "spike 14: TSL 001ebo complete SceneDigest warm vs cold equivalence",
+                check(true, not_installed(Game::Kotor2)),
+            ));
+        }
     }
 
     checks

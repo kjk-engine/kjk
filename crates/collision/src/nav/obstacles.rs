@@ -163,7 +163,15 @@ impl NavMesh {
     /// cannot be walked on. Faces that share a corner make one obstacle.
     /// Returns how many obstacles the mesh has.
     pub fn add_obstacles(&mut self, faces: &[[Vec3; 3]]) -> usize {
-        let standing: Vec<&[Vec3; 3]> = faces.iter().filter(|face| self.stands(face)).collect();
+        let mut standing: Vec<&[Vec3; 3]> = Vec::new();
+        for (idx, face) in faces.iter().enumerate() {
+            if (idx & 127) == 0 && crate::task_budget::is_cancelled() {
+                return 0;
+            }
+            if self.stands(face) {
+                standing.push(face);
+            }
+        }
         let mut parent: Vec<usize> = (0..standing.len()).collect();
         let mut first_at: BTreeMap<[i32; 3], usize> = BTreeMap::new();
         for (at, face) in standing.iter().enumerate() {

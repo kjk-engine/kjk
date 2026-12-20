@@ -82,6 +82,7 @@ pub struct SceneInputs {
     pub level_data_ptr: usize,
     pub forget_gen: u64,
     pub loose_override_stamp: u64,
+    pub profile_stamp: u64,
     pub odyssey_only: bool,
 }
 
@@ -98,6 +99,7 @@ impl SceneInputs {
             level_data_ptr: installer.level_data_identity(),
             forget_gen: crate::viewer::forget_generation(),
             loose_override_stamp: installer.loose_override_stamp(),
+            profile_stamp: installer.profile_stamp(),
             odyssey_only: installer.odyssey_only(),
         }
     }
@@ -225,6 +227,7 @@ pub struct WarmScene {
     pub scene: LoadedScene,
     pub scene_ms: f64,
     pub created: Instant,
+    pub(crate) scratch: Arc<Mutex<crate::viewer::SpeculativeScratch>>,
 }
 
 /// Result delivered on a background warm-up ticket (`plan_ahead`).
@@ -346,6 +349,10 @@ pub struct StreamLoader {
     bg_workers: usize,
     queue: Arc<(Mutex<BgQueue>, Condvar)>,
     warm_scene: Arc<Mutex<Option<WarmScene>>>,
+    /// Monotonic counter bumped on every `spawn_foreground` so an in-flight
+    /// background scene build can never race-publish a stale `WarmScene` after
+    /// a P0 transition has already begun (H2).
+    fg_epoch: Arc<AtomicU64>,
     next_id: AtomicU64,
     bg_submitted: AtomicU64,
     bg_completed: Arc<AtomicU64>,
@@ -381,6 +388,7 @@ impl StreamLoader {
             Condvar::new(),
         ));
         let warm_scene: Arc<Mutex<Option<WarmScene>>> = Arc::new(Mutex::new(None));
+        let fg_epoch = Arc::new(AtomicU64::new(0));
         let bg_completed = Arc::new(AtomicU64::new(0));
         let bg_cancelled = Arc::new(AtomicU64::new(0));
         let bg_panicked = Arc::new(AtomicU64::new(0));
@@ -390,6 +398,7 @@ impl StreamLoader {
             let queue = Arc::clone(&queue);
             let bg_sem = Arc::clone(&bg_sem);
             let warm_scene = Arc::clone(&warm_scene);
+            let fg_epoch = Arc::clone(&fg_epoch);
             let bg_completed = Arc::clone(&bg_completed);
             let bg_cancelled = Arc::clone(&bg_cancelled);
             let bg_panicked = Arc::clone(&bg_panicked);
@@ -400,6 +409,7 @@ impl StreamLoader {
                         queue,
                         bg_sem,
                         warm_scene,
+                        fg_epoch,
                         bg_completed,
                         bg_cancelled,
                         bg_panicked,
@@ -414,6 +424,7 @@ impl StreamLoader {
             bg_workers,
             queue,
             warm_scene,
+            fg_epoch,
             next_id: AtomicU64::new(1),
             bg_submitted: AtomicU64::new(0),
             bg_completed,
@@ -530,9 +541,11 @@ impl StreamLoader {
         F: FnOnce(Option<WarmScene>, TaskBudget) + Send + 'static,
     {
         self.fg_submitted.fetch_add(1, Ordering::Relaxed);
-        // Cancel any unrelated queued/in-flight background jobs so P0 gets the
-        // machine to itself.
-        self.cancel_background_except(Some(&key));
+        // H2: Bump fg_epoch first so no in-flight background worker can publish
+        // a stale WarmScene after this P0 begins. Take any *already finished*
+        // matching WarmScene, then cancel ALL background jobs (including an
+        // unfinished matching scene build so P0 never duplicates CPU/RAM).
+        self.fg_epoch.fetch_add(1, Ordering::AcqRel);
 
         let warm_slot = Arc::clone(&self.warm_scene);
         let warm = {
@@ -550,9 +563,10 @@ impl StreamLoader {
                 None => None,
             }
         };
+        self.cancel_background_except(None);
 
         let bg_panicked = Arc::clone(&self.bg_panicked);
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name(format!("kjk-p0-{}", key.module))
             .spawn(move || {
                 if !delay.is_zero() {
@@ -576,11 +590,13 @@ impl StreamLoader {
                 if res.is_err() {
                     bg_panicked.fetch_add(1, Ordering::Relaxed);
                 }
-            });
+            })
+            .expect("failed to spawn P0 foreground load thread");
     }
 
-    /// Validates a candidate `WarmScene` against live `SceneInputs`, recording
-    /// hit/stale telemetry and dropping stale scenes off-thread.
+    /// Validates a candidate `WarmScene` against live `SceneInputs`, promoting
+    /// its decoded assets into global viewer caches on hit (M6) or dropping
+    /// stale scenes off-thread.
     pub fn validate_warm_scene(
         &self,
         warm: Option<WarmScene>,
@@ -589,11 +605,25 @@ impl StreamLoader {
         let entry = warm?;
         if entry.inputs == *live_inputs && entry.created.elapsed() <= WARM_SCENE_TTL {
             self.warm_scene_hits.fetch_add(1, Ordering::Relaxed);
+            crate::viewer::promote_speculative_scratch(&entry.scratch);
             Some((entry.scene, entry.scene_ms))
         } else {
             self.warm_scene_stale.fetch_add(1, Ordering::Relaxed);
             drop_off_thread(entry);
             None
+        }
+    }
+
+    /// Drops any staged warm scene off-thread immediately (M3: called on low
+    /// memory, combat suppression, or controller reset).
+    pub fn clear_warm_scene(&self) {
+        if let Some(old) = self
+            .warm_scene
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            drop_off_thread(old);
         }
     }
 
@@ -700,6 +730,9 @@ impl StreamLoader {
         for handle in handles {
             let _ = handle.join();
         }
+        // M7: Briefly flush pending async `area-v7` bakes on clean shutdown so
+        // short CLI runs still warm the on-disk store.
+        session::flush_pending_bakes(Duration::from_millis(500));
     }
 }
 
@@ -707,6 +740,7 @@ fn bg_worker_loop(
     queue: Arc<(Mutex<BgQueue>, Condvar)>,
     bg_sem: Arc<WorkerSemaphore>,
     warm_scene: Arc<Mutex<Option<WarmScene>>>,
+    fg_epoch: Arc<AtomicU64>,
     bg_completed: Arc<AtomicU64>,
     bg_cancelled: Arc<AtomicU64>,
     bg_panicked: Arc<AtomicU64>,
@@ -746,11 +780,19 @@ fn bg_worker_loop(
         };
 
         let started = Instant::now();
+        let start_fg_epoch = fg_epoch.load(Ordering::Acquire);
         let budget = TaskBudget::background(Arc::clone(&job.cancel), Arc::clone(&bg_sem));
         let key = job.target.key.clone();
         let outcome = match catch_unwind(AssertUnwindSafe(|| {
             let _guard = budget.enter();
-            run_bg_warm(&job.target, &job.cancel, &budget, &warm_scene)
+            run_bg_warm(
+                &job.target,
+                &job.cancel,
+                &budget,
+                &warm_scene,
+                &fg_epoch,
+                start_fg_epoch,
+            )
         })) {
             Ok(outcome) => outcome,
             Err(_) => {
@@ -790,6 +832,8 @@ fn run_bg_warm(
     cancel: &AtomicBool,
     budget: &TaskBudget,
     warm_scene: &Arc<Mutex<Option<WarmScene>>>,
+    fg_epoch: &AtomicU64,
+    start_fg_epoch: u64,
 ) -> WarmOutcome {
     let started = Instant::now();
     let key = target.key.clone();
@@ -851,14 +895,20 @@ fn run_bg_warm(
             };
         }
         let inputs = SceneInputs::capture(&target.installer, &key.module);
-        let _spec_guard = crate::viewer::enter_speculative_cache();
+        let (_spec_guard, scratch) = crate::viewer::enter_speculative_cache();
         match target
             .installer
             .build_scene_from_ir(&resolver, &ir, area_idx)
         {
             Ok((scene, scene_ms)) => {
-                if cancel.load(Ordering::Acquire) {
+                // B1 + H2: Refuse storing if cancelled, tainted, or a P0
+                // foreground transition began while this scene was building.
+                if cancel.load(Ordering::Acquire)
+                    || rules::task_budget::is_tainted_or_cancelled()
+                    || fg_epoch.load(Ordering::Acquire) != start_fg_epoch
+                {
                     drop_off_thread(scene);
+                    drop_off_thread(scratch);
                     return WarmOutcome::Cancelled {
                         key,
                         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -871,6 +921,7 @@ fn run_bg_warm(
                     scene,
                     scene_ms,
                     created: Instant::now(),
+                    scratch,
                 };
                 let replaced = warm_scene
                     .lock()
@@ -882,6 +933,7 @@ fn run_bg_warm(
                 scene_warmed = true;
             }
             Err(_) if cancel.load(Ordering::Acquire) => {
+                drop_off_thread(scratch);
                 return WarmOutcome::Cancelled {
                     key,
                     elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -889,6 +941,7 @@ fn run_bg_warm(
                 };
             }
             Err(error) => {
+                drop_off_thread(scratch);
                 return WarmOutcome::Failed { key, error };
             }
         }
@@ -920,7 +973,9 @@ pub(crate) fn prepare_foreground(
         }
         return Err("plan cancelled".into());
     }
-    let validated_scene = if want_scene {
+    // B2: Only capture `SceneInputs` when a candidate `WarmScene` actually
+    // exists (zero filesystem/override work when warm is `None` or preload=0).
+    let validated_scene = if want_scene && warm.is_some() {
         let live_inputs = SceneInputs::capture(installer, &request.module);
         loader.validate_warm_scene(warm, &live_inputs)
     } else {

@@ -41,14 +41,14 @@ impl AreaAdditions {
             return None;
         }
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kjk-area-additions-v1\0");
+        hasher.update(b"kjk-area-additions-v2\0");
         if let Some(area) = &self.area {
-            hasher.update(&[1]);
-            // `AreaFile` fields are deterministic structs/vecs; Debug format
-            // captures all collision boxes, solid props, panels, and nav links.
-            let text = format!("{area:?}");
-            hasher.update(&(text.len() as u64).to_le_bytes());
-            hasher.update(text.as_bytes());
+            if let Some(sim_digest) = area.sim_digest() {
+                hasher.update(&[1]);
+                hasher.update(&sim_digest);
+            } else {
+                hasher.update(&[2]);
+            }
         } else {
             hasher.update(&[0]);
         }

@@ -979,27 +979,46 @@ impl Job {
         let loader = Arc::clone(crate::stream_loader::StreamLoader::global());
         let cancel_worker = Arc::clone(&cancel);
         let loader_for_work = Arc::clone(&loader);
-        loader.spawn_foreground(key, delay, Arc::clone(&cancel), move |warm, _budget| {
-            let mut ask = ask;
-            // Always compute loading screen and hints fresh from live world
-            // state at transition start (never from a speculative preload).
-            let screen = installer.loading_screen(&job_request.module, ask.as_mut());
-            let hints = ask.map(|ask| ask.hints);
-            let _ = sender.send(JobMessage::Screen(Box::new(screen), hints));
-            let progress = sender.clone();
-            let prepared = crate::stream_loader::prepare_foreground(
-                &loader_for_work,
-                &installer,
-                &job_request,
-                scene,
-                warm,
-                &cancel_worker,
-                &move |done| {
-                    let _ = progress.send(JobMessage::Progress(done));
-                },
-            );
-            let _ = sender.send(JobMessage::Prepared(Box::new(prepared)));
-        });
+        loader.spawn_foreground(
+            key,
+            Duration::ZERO,
+            Arc::clone(&cancel),
+            move |warm, _budget| {
+                let mut ask = ask;
+                // Always compute loading screen and hints fresh from live world
+                // state at transition start (never from a speculative preload),
+                // and send Screen BEFORE any non-zero delay (L1).
+                let screen = installer.loading_screen(&job_request.module, ask.as_mut());
+                let hints = ask.map(|ask| ask.hints);
+                let _ = sender.send(JobMessage::Screen(Box::new(screen), hints));
+                if !delay.is_zero() {
+                    let deadline = Instant::now() + delay;
+                    while Instant::now() < deadline {
+                        if cancel_worker.load(std::sync::atomic::Ordering::Acquire) {
+                            if let Some(w) = warm {
+                                crate::stream_loader::drop_off_thread(w);
+                            }
+                            return;
+                        }
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        std::thread::sleep(rem.min(Duration::from_millis(5)));
+                    }
+                }
+                let progress = sender.clone();
+                let prepared = crate::stream_loader::prepare_foreground(
+                    &loader_for_work,
+                    &installer,
+                    &job_request,
+                    scene,
+                    warm,
+                    &cancel_worker,
+                    &move |done| {
+                        let _ = progress.send(JobMessage::Progress(done));
+                    },
+                );
+                let _ = sender.send(JobMessage::Prepared(Box::new(prepared)));
+            },
+        );
         info!(target: "lifecycle", module = %request.module, arrival = ?request.arrival, "installing");
         *loading = Loading {
             active: true,
