@@ -430,6 +430,9 @@ pub struct Layer {
     /// Plants of this layer whose top is above the hip (`HIP_M`) keep this
     /// many metres from paths, doors and trigger zones.
     pub clear_m: f32,
+    /// Keep these plants out of puddles deeper than this many metres.
+    /// Omit for plants that can stand in shallow water.
+    pub max_puddle_m: Option<f32>,
     /// Its rules read `covered`, so its plants are chosen after the plants
     /// of the layers taller than it (`Place::covered`).
     pub reads_covered: bool,
@@ -642,6 +645,7 @@ struct LayerToml {
     widen: bool,
     #[serde(default)]
     clear_m: f32,
+    max_puddle_m: Option<f32>,
 }
 
 fn yes() -> bool {
@@ -885,6 +889,7 @@ impl Flora {
                     camera_fade: l.camera_fade,
                     widen: l.widen,
                     clear_m: l.clear_m,
+                    max_puddle_m: l.max_puddle_m,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

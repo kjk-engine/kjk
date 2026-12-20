@@ -85,6 +85,20 @@ fn a_file_reads_with_its_densities() {
 }
 
 #[test]
+fn puddle_depth_is_optional_and_specific_to_a_layer() {
+    let text = FILE.replace("clear_m = 2", "clear_m = 2\nmax_puddle_m = 0.0015");
+    let plants = Flora::parse(
+        Path::new("/r"),
+        PathBuf::from("/r/flora/x.toml"),
+        &text,
+        1.0,
+    )
+    .unwrap();
+    assert_eq!(plants.layers[0].max_puddle_m, None);
+    assert_eq!(plants.layers[1].max_puddle_m, Some(0.0015));
+}
+
+#[test]
 fn first_pick_takes_paths_then_grass() {
     let f = flora(1.0);
     let base = &f.layers[0];

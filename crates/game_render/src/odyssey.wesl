@@ -737,14 +737,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             own_rm = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
         }
 }
-        // A stone carries the wet soil's palette even on pieces with
-        // no weather variant. The moss is blended separately below.
-        let mineral_luma = dot(texel.rgb, LUMA);
-        let wet_stone = mix(vec3<f32>(mineral_luma), texel.rgb, 0.18) * vec3<f32>(0.65, 0.69, 0.72);
-        let mineral = select(texel.rgb, wet_stone, ground.water_look.y > 0.5);
-        wall_own = WallLayer(mineral, clamp(own_rm.r, 0.05, 1.0), clamp(own_rm.b, 0.1, 1.0), 0.5, own_normal - face);
+        wall_own = WallLayer(texel.rgb, clamp(own_rm.r, 0.05, 1.0), clamp(own_rm.b, 0.1, 1.0), 0.5, own_normal - face);
 }
         ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
+@if(OWN_SURFACE) {
+        // Grade the moss and exposed stone together. The wall material
+        // adds both soil and moss after reading the stone's own scan.
+        if ground.water_look.y > 0.5 {
+            let wet_rgb = ground_px.colour;
+            let value = dot(wet_rgb, LUMA);
+            let moss = smoothstep(0.0, 0.12, wet_rgb.g - wet_rgb.r);
+            let tint = mix(vec3<f32>(0.81, 0.85, 0.88), vec3<f32>(0.66, 0.82, 0.65), moss);
+            let shoulder = 1.0 / (1.0 + 1.8 * max(0.0, value - 0.12));
+            ground_px.colour = mix(vec3<f32>(value), wet_rgb, 0.13) * tint * shoulder;
+        }
+}
 @if(HAS_PAINT_COAT || WET_SURFACE) {
 @if(BARK) {
         rock_film_sky_glint = 0.45;
@@ -1089,7 +1096,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // grains. Keep the leaves and pebbles sitting on top distinct.
         if ground_on && ground.water_look.y > 0.5 {
             let soak = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out);
-            let earth = mix(vec3<f32>(dot(base.rgb, LUMA)), base.rgb, 0.59);
+            let soil_value = dot(base.rgb, LUMA);
+            let earth = mix(vec3<f32>(soil_value), base.rgb, 0.55)
+                / (1.0 + 1.75 * max(0.0, soil_value - 0.28));
             base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.56, 0.56, 0.57), soak), base.a);
             // Water fills the small pores. Keep the larger changes of
             // slope in the normal and the litter's own roughness.
@@ -2228,7 +2237,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let share = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - puddle_mask)
                 * smoothstep(0.24, 0.65, dot(view_dir, geom_normal)) * pbr.cavity;
             let incident = (decode_22(baked) + baked_linear_hdr) * unshadowed * fitted_kept;
-            pbr_spec += incident * (0.045 * share * broad * broad);
+            // The broad glints dissolve when many wet grains project onto
+            // a single pixel. Keep their aggregate out of the distant haze.
+            let nearby = 1.0 - smoothstep(4.0, 13.0, length(view.world_position - in.world_position.xyz));
+            pbr_spec += incident * (mix(0.009, 0.045, nearby) * share * broad * broad);
         }
 }
         if baked_room && pbr_on && has_normal {

@@ -4116,6 +4116,44 @@ fn place_flora(
     drawn.flora = flora.map(crate::flora::Shared::new);
 }
 
+/// Keep the same waterline on a full draw and a flora-only reload.
+/// The depth map uses game X and Y, as the tuft positions do.
+fn exclude_flooded_tufts(grass: &mut SceneGrass, shapes: Option<&crate::floor_bake::FloorShapes>) {
+    let Some(water) = shapes.and_then(|s| s.water.as_ref()) else {
+        return;
+    };
+    let Some(flora) = grass.flora.as_ref() else {
+        return;
+    };
+    if !flora
+        .layers
+        .iter()
+        .any(|layer| layer.max_puddle_m.is_some())
+    {
+        return;
+    }
+    let mut skipped = 0usize;
+    for patch in &mut grass.patches {
+        let Some(blades) = patch.blades.as_mut() else {
+            continue;
+        };
+        for (i, field) in blades.fields.iter_mut().enumerate() {
+            let layer = &flora.layers[usize::from(blades.layer[i])];
+            if let Some(depth) = layer.max_puddle_m {
+                let [x, y, _] = blades.tufts[i].position;
+                if !field.submerged && water.at(Vec2::new(x, y)) > depth.max(0.0) {
+                    field.submerged = true;
+                    skipped += 1;
+                }
+            }
+        }
+    }
+    if skipped > 0 {
+        grass.prepared = None;
+        bevy::log::info!("flora: left {skipped} candidate tufts out of baked puddles");
+    }
+}
+
 /// The feet of the trunks a generator made in room `ir`, placed at
 /// `position`, seen from above in game space: their corners within
 /// `grass_blades::TRUNK_FOOT_M` of the ground under them, or of the trunk's
@@ -4187,8 +4225,8 @@ fn area_ground(
     area_data: &crate::area_data::AreaData,
     area_walk: &[(u32, [[f32; 3]; 3])],
     plants: &[Vec2],
+    ground: crate::ground::Ground,
 ) -> Option<Arc<crate::ground::AreaGround>> {
-    let ground = area_data.ground()?;
     let surfaces = Surfaces::read(&ResolverSource(resolver));
     let gates = area_gates(area);
     let (mask, measures) = crate::ground::GroundMask::build_measured(
@@ -4320,6 +4358,7 @@ pub fn rebuild_flora(scene: &mut LoadedScene) -> Result<(), String> {
 /// from the loaded scene, and `run` places the plants and makes their
 /// shapes. The caller puts the result in `LoadedScene::grass`.
 pub struct FloraJob {
+    floor_shapes: Option<Arc<crate::floor_bake::FloorShapes>>,
     source: GrassSource,
     area_data: Arc<crate::area_data::AreaData>,
     /// The grass texture and the lightmaps the plants are chosen with.
@@ -4359,6 +4398,7 @@ impl FloraJob {
             }
         }
         Ok(FloraJob {
+            floor_shapes: scene.floor_shapes.clone(),
             source,
             area_data,
             textures,
@@ -4415,6 +4455,7 @@ impl FloraJob {
             }
             if setup.shaped() {
                 place_flora(resolver, area, drawn, &area_walk, &area_feet, setup.flora.take());
+                exclude_flooded_tufts(drawn, self.floor_shapes.as_deref());
             }
             bevy::log::info!(
                 "flora timing: placed {} ms (cumulative)",
@@ -4496,7 +4537,9 @@ impl GroundJob {
                 .map(|parsed| room_walk(&parsed, room, &water))
         });
         let area_walk: Vec<(u32, [[f32; 3]; 3])> = walks.into_iter().flatten().flatten().collect();
-        let ground = area_ground(resolver, area, &self.area_data, &area_walk, &self.plants);
+        let ground = self.area_data.ground().and_then(|g| {
+            area_ground(resolver, area, &self.area_data, &area_walk, &self.plants, g)
+        });
         if ground.is_none() && self.area_data.has_ground() {
             return Err("the ground file does not read or its mask does not build".into());
         }
@@ -5152,6 +5195,29 @@ pub fn module_scene_with(
         }
     }
     laps.lap("textures");
+    // The water belongs to the validated floor bake. It is independent
+    // of the mask that will be made from the standing plants below.
+    let ground = area_data.ground();
+    let floor_shapes = ground.as_ref().and_then(|g| {
+        let pieces = area_data.ground_pieces_text();
+        let shapes = crate::floor_bake::FloorShapes::load(
+            area_data.area(),
+            g.shape.as_ref(),
+            pieces.as_deref(),
+            &g.textures,
+            &rooms,
+            &models,
+            &area_data,
+            area_data.floor_bake_file(),
+        )?;
+        if shapes.baked() {
+            bevy::log::info!("{}", shapes.note);
+        } else {
+            bevy::log::warn!("{}", shapes.note);
+        }
+        Some(Arc::new(shapes))
+    });
+    laps.lap("floor shapes");
     // The ground reads where the flora's plants stand, so they are chosen
     // here rather than when the grass is first drawn.
     let mut plants = Vec::new();
@@ -5159,13 +5225,15 @@ pub fn module_scene_with(
         && let Some(drawn) = grass.as_mut()
         && drawn.flora.is_some()
     {
+        exclude_flooded_tufts(drawn, floor_shapes.as_deref());
         let ready = drawn.prepared.take().unwrap_or_else(|| {
             crate::grass_load::Prepared(Arc::new(crate::grass_load::prepare(&textures, drawn)))
         });
         plants = crate::grass_load::standing_plants(drawn, &ready.0);
         drawn.prepared = Some(ready);
     }
-    let ground = area_ground(resolver, area, &area_data, &area_walk, &plants);
+    let ground = ground.and_then(|g| area_ground(resolver, area, &area_data, &area_walk, &plants, g));
+    let floor_shapes = floor_shapes.filter(|_| ground.is_some());
     let walls = area_data.walls();
     laps.lap("ground");
     let walls = walls.map(|mut walls| {
@@ -5191,26 +5259,6 @@ pub fn module_scene_with(
         walls
     });
     laps.lap("wall shapes");
-    let floor_shapes = ground.as_ref().and_then(|g| {
-        let pieces = area_data.ground_pieces_text();
-        let shapes = crate::floor_bake::FloorShapes::load(
-            area_data.area(),
-            g.ground.shape.as_ref(),
-            pieces.as_deref(),
-            &g.ground.textures,
-            &rooms,
-            &models,
-            &area_data,
-            area_data.floor_bake_file(),
-        )?;
-        if shapes.baked() {
-            bevy::log::info!("{}", shapes.note);
-        } else {
-            bevy::log::warn!("{}", shapes.note);
-        }
-        Some(Arc::new(shapes))
-    });
-    laps.lap("floor shapes");
     let hanging = area_data.hanging_rules().and_then(|rules| {
         crate::hanging_bake::load_bake(
             &rules,
