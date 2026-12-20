@@ -104,6 +104,7 @@ mod floor_arena;
 pub mod flora;
 pub mod flora_rules;
 pub mod foot_plant;
+pub mod footprints;
 #[cfg(feature = "probes")]
 pub mod foot_plant_probes;
 pub mod force_fx;

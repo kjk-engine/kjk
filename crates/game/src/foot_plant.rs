@@ -767,3 +767,33 @@ impl Chain {
         Some(moved.ankle.translation.distance(self.ankle.translation))
     }
 }
+
+impl Legs {
+    pub(crate) fn boot_scale(&self) -> f32 {
+        (self.sides[0].leg_length / 0.85).clamp(0.8, 1.3)
+    }
+
+    pub(crate) fn soles<T: Transforms>(
+        &self,
+        nodes: &[Entity],
+        root: Entity,
+        t: &T,
+        lifts: [f32; 2],
+    ) -> Option<[(Vec2, Vec2, f32); 2]> {
+        let body = t.read(root)?;
+        let mut out = [(Vec2::ZERO, Vec2::ZERO, 0.0); 2];
+        for (i, leg) in self.sides.iter().enumerate() {
+            let ankle = Chain::read(leg, nodes, t)?.ankle;
+            let forward = (body.rotation * ankle.rotation * leg.foot_rest.inverse() * Vec3::Y)
+                .truncate()
+                .try_normalize()?;
+            out[i] = (
+                body.transform_point(ankle.translation).truncate()
+                    + forward * 0.06 * self.boot_scale(),
+                forward,
+                lifts[i],
+            );
+        }
+        Some(out)
+    }
+}

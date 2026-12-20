@@ -2,7 +2,7 @@
 
 Written on 2026-12-20 by the footprints conversation, before any code. It answers David's request of the same day. Characters leave footprints in the ground as they walk. The static boot prints baked along the worn track go away. The static animal prints, crumbs, pebbles, leaves and twigs stay.
 
-Nothing is built yet. The first version of this note ended with five questions. David answered them on 2026-12-20. His decisions are listed at the end, and the sections below already follow them.
+The first version of this note ended with five questions. David answered them on 2026-12-20. His decisions are listed at the end, and the sections below already follow them.
 
 ## Terms
 
@@ -258,3 +258,14 @@ All pictures are taken in the game's own light. Each round goes to `footprints/p
 3. **The cap.** 16,384 prints an area and 16 prints a half-metre cell are fine for now, to be tuned later (section 7).
 4. **The merge rule on static prints.** The "deepest wins" rule also applies where two static animal prints overlap (section 5).
 5. **Water.** A print fills with water within a few seconds of being pressed, because the foot pushes water up out of the soil. It does not fill from the rain. A new print starts dry, its water rises to its final level, and the level then stays fixed (section 6).
+
+
+## Implementation notes for the first round
+
+The pictures in the Dxun test bed have a height scale of 20 mm. The deepest blue values in the six soles run from 18 to 22 out of 255. That gives about 17 mm of relief at full strength. The water calculation uses that depth.
+
+I checked the six pictures and the toe against the proposed box. A few edges extend past it. The canvas and the index therefore use a box 15 cm across and 33.4 cm long for a human. At the largest scale its diagonal is still under half a metre. A step still touches at most four index rows. The number of tiles in section 4 was an estimate. The count varies with the turn of the foot and where it lands across tile boundaries.
+
+A new print writes at most 160 bytes when it has room. Replacing an old one must also clear its number from any other rows it touched and draw the tiles of the old dent again. The two sets of rows can overlap. Each changed row is sent once per frame. Two cells that hash to the same row share its sixteen places. The shader checks the position of each sole before reading its picture.
+
+Set `KJK_TRACE_FOOTPRINTS=1` to log where a foot pressed the soil, which way it pointed, its depth share, wetness and time. The existing `KJK_GROUND_STAMPS_DEBUG=1` view shows the prints in red.

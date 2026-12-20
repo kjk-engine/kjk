@@ -12,7 +12,7 @@ import kjk::odyssey_helpers::{safe_normalize};
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
     ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share
 };
-@if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at, stamps_on};
+@if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
 
 // The area's ground (`ground.rs`, `material::GroundBound`), bound only for
 // a room's floor face whose texture the ground takes over, under Enhanced
@@ -207,7 +207,7 @@ fn ground_surface_at(
         let relief = ground.blend.w;
         let mud = -(1.0 - mud_height) * relief;
         let rest = -0.5 * relief;
-        var st = stamps_at(game, across, along, true);
+        var st = stamps_at_time(game, across, along, true, globals.time);
         let pressed = mud + (rest - mud) * 0.85 * st.press + st.dz;
         let drawn = ground_hit.w;
         // The boot pressed the mud's grain smooth: inside a print the mud's
@@ -222,7 +222,7 @@ fn ground_surface_at(
         // steep walls do not: there the water would mirror the sky in a
         // thin white crescent (judge, round 2).
         let wall = smoothstep(0.15, 0.5, length(st.tilt));
-        let pool = mix(0.5, 1.0, st.age) * smoothstep(0.004, 0.014, -st.dz) * (1.0 - wall);
+        let pool = st.pool * (1.0 - wall);
         out.roughness = max(out.roughness, mix(out.roughness, 0.45, wall * st.press));
         out.roughness = mix(out.roughness, 0.06, 0.8 * pool);
         out.colour *= 1.0 - 0.3 * pool;
