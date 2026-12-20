@@ -1303,15 +1303,18 @@ pub(super) fn bake_lights(
         .collect();
 
     // The buffers.
-    let place_values: Vec<[f32; 4]> = (places.iter().zip(&place_cells))
-        .flat_map(|(place, cell)| {
+    // The places themselves are written once for the scene (`Kept::buffers`).
+    let place_values = || -> Vec<[f32; 4]> {
+        (places.iter())
+        .flat_map(|place| {
             [
-                four(place.at, f32::from_bits(*cell)),
+                four(place.at, 0.0),
                 four(place.normal, if place.shading.is_some() { 1.0 } else { 0.0 }),
                 four(place.shading.unwrap_or(Vec3::ZERO), place.side),
             ]
         })
-        .collect();
+        .collect()
+    };
     // The props that hold a light: a lamp placed on a heater or in a
     // brazier. Such a prop casts no shadow of its own light, and the light
     // lights the floor round it (`LIGHT_ON_PROP`). Each holding prop is in
@@ -1378,6 +1381,7 @@ pub(super) fn bake_lights(
         ));
     }
 
+    lap("buffers: the places' cells and the lights".into(), &mut times);
     // The acceleration structure: two bottom levels, each in its own
     // instance. The first holds the triangles that cast shadows, the second
     // the lamps' glass, which casts none on the lights (`lamps`). Bounce rays
@@ -1506,6 +1510,7 @@ pub(super) fn bake_lights(
         }
     };
     let tlas = &tlas.0;
+    lap("buffers: the acceleration structure".into(), &mut times);
 
     // The buffers of the scene keep their size from one bake to the next
     // (`Kept`). The places' buffer is written again, because each place's
@@ -1524,13 +1529,13 @@ pub(super) fn bake_lights(
             };
             let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
             let buffers = SceneBuffers {
+                places: gpu.storage("detail_bake_places", &float_bytes(&place_values())),
                 results: blank(
                     "detail_bake_results",
                     places.len() * PLACE_BYTES,
                     wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 ),
                 tris: gpu.storage("detail_bake_tris", &float_bytes(&tri_values)),
-                places: blank("detail_bake_places", places.len() * 48, storage),
                 wall: gpu.storage("detail_bake_wall_dirs", &float_bytes(&wall_dirs)),
                 maps: gpu.storage("detail_bake_maps", &word_bytes(&map_words)),
                 field_a: blank("detail_bake_field_a", field_size * FIELD_BYTES, storage),
@@ -1541,9 +1546,9 @@ pub(super) fn bake_lights(
             buffers
         }
     };
-    if lamp_kept.is_none() {
-        gpu.queue.write_buffer(&buffers.places, 0, &float_bytes(&place_values));
-    }
+    // An edit that keeps the lamps' part binds no cells, as no pass of the
+    // lamps runs.
+    let place_cell_buffer = gpu.storage("detail_bake_place_cells", &word_bytes(&place_cells));
     let SceneBuffers {
         results,
         tris,
@@ -1565,6 +1570,7 @@ pub(super) fn bake_lights(
     let lamp_buffer = gpu.storage("detail_bake_lamp_points", &float_bytes(&lamps.points));
     let id_buffer = gpu.storage("detail_bake_ids", &word_bytes(&ids));
 
+    lap("buffers: the scene's and the lights' buffers".into(), &mut times);
     // The pipeline is made once for each card (`Kept`).
     let (layout, pipeline) = match &kept.pipeline {
         Some(made) => made.clone(),
@@ -1598,7 +1604,7 @@ pub(super) fn bake_lights(
             },
             count: None,
         });
-        layout_entries.extend((8..=12).map(|binding| storage(binding, true)));
+        layout_entries.extend((7..=12).map(|binding| storage(binding, true)));
         layout_entries.push(storage(13, false));
         layout_entries.extend((14..=15).map(|binding| storage(binding, true)));
         let layout = gpu
@@ -1634,13 +1640,14 @@ pub(super) fn bake_lights(
             (layout, pipeline)
         }
     };
-    let bound: [(u32, &wgpu::Buffer); 14] = [
+    let bound: [(u32, &wgpu::Buffer); 15] = [
         (1, &tris),
         (2, &place_buffer),
         (3, &light_buffer),
         (4, &cell_buffer),
         (5, &cell_light_buffer),
         (6, &params),
+        (7, &place_cell_buffer),
         (8, &wall_buffer),
         (9, &map_buffer),
         (10, &field_a),
