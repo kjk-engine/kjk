@@ -354,6 +354,26 @@ impl Sun {
     }
 }
 
+/// The graphics card's own time for the work since the last stage ended,
+/// in nanoseconds, from its timestamp queries (`Timer`).
+static GPU_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the bake prints its stages' times (`KJK_BAKE_LAPS`).
+fn laps() -> bool {
+    std::env::var_os("KJK_BAKE_LAPS").is_some()
+}
+
+/// The graphics card's timestamp queries, which time each compute pass on
+/// the card itself. The bake asks for them only under `KJK_BAKE_LAPS`, and
+/// only where the card has them.
+struct Timer {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    /// Nanoseconds for each step of a timestamp.
+    period: f32,
+}
+
 /// The graphics card, opened for the bake.
 struct Gpu {
     device: wgpu::Device,
@@ -361,6 +381,7 @@ struct Gpu {
     name: String,
     /// The errors wgpu reported. A pass that ends with one fails the bake.
     errors: Arc<Mutex<Vec<String>>>,
+    timer: Option<Timer>,
 }
 
 impl Gpu {
@@ -377,9 +398,13 @@ impl Gpu {
         }))
         .map_err(|error| format!("no Vulkan or Metal graphics card: {error}"))?;
         let info = adapter.get_info();
-        let features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        let mut features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
         if !adapter.features().contains(features) {
             return Err(format!("{} has no ray queries under wgpu", info.name));
+        }
+        let timed = laps() && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        if timed {
+            features |= wgpu::Features::TIMESTAMP_QUERY;
         }
         let (device, queue) = bevy::tasks::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("detail_bake"),
@@ -405,12 +430,88 @@ impl Gpu {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(format!("device lost ({reason:?}): {message}"));
         });
+        let timer = timed.then(|| Timer {
+            set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("detail_bake_timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }),
+            resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("detail_bake_timer_resolve"),
+                size: 16,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            read: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("detail_bake_timer_read"),
+                size: 16,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            period: queue.get_timestamp_period(),
+        });
+        if laps() && timer.is_none() {
+            eprintln!("  {} has no timestamp queries: the passes are timed by their waits alone", info.name);
+        }
         Ok(Gpu {
             device,
             queue,
             name: format!("{} ({:?}, driver {})", info.name, info.backend, info.driver_info),
             errors,
+            timer,
         })
+    }
+
+    /// The timestamps a compute pass writes at its start and its end, when
+    /// the bake times its passes.
+    fn timestamps(&self) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        self.timer.as_ref().map(|timer| wgpu::ComputePassTimestampWrites {
+            query_set: &timer.set,
+            beginning_of_pass_write_index: Some(0),
+            end_of_pass_write_index: Some(1),
+        })
+    }
+
+    /// Copies the pass's two timestamps where `took` reads them. It goes in
+    /// the same encoder, after the pass.
+    fn resolve_timestamps(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(timer) = &self.timer {
+            encoder.resolve_query_set(&timer.set, 0..2, &timer.resolve, 0);
+            encoder.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, 16);
+        }
+    }
+
+    /// The card's own time for the last timed pass, in seconds, after its
+    /// submission was waited for. It is added to `GPU_NANOS`.
+    fn took(&self) -> Result<Option<f64>, String> {
+        let Some(timer) = &self.timer else {
+            return Ok(None);
+        };
+        let mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::default();
+        let kept = mapped.clone();
+        timer.read.map_async(wgpu::MapMode::Read, .., move |result| {
+            *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        });
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(WAIT_LIMIT),
+            })
+            .map_err(|error| format!("reading the timestamps: {error}"))?;
+        if let Some(Err(error)) = mapped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            return Err(format!("reading the timestamps: {error}"));
+        }
+        let ticks: [u64; 2] = {
+            let view = timer
+                .read
+                .get_mapped_range(..)
+                .map_err(|error| format!("reading the timestamps: {error}"))?;
+            std::array::from_fn(|k| u64::from_le_bytes(view[8 * k..8 * k + 8].try_into().unwrap_or([0; 8])))
+        };
+        timer.read.unmap();
+        let nanos = (ticks[1].saturating_sub(ticks[0]) as f64 * f64::from(timer.period)).round();
+        GPU_NANOS.fetch_add(nanos as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(Some(nanos / 1e9))
     }
 
     /// Waits for the graphics card to finish `step` and fails with the first
@@ -434,8 +535,8 @@ impl Gpu {
             }
             Err(error) => return Err(format!("waiting for the graphics card to finish {step}: {error}")),
         }
-        if std::env::var_os("KJK_BAKE_LAPS").is_some() {
-            eprintln!("  the graphics card finished {step} in {:.2} s", started.elapsed().as_secs_f32());
+        if laps() {
+            eprintln!("  the graphics card finished {step} in {:.4} s", started.elapsed().as_secs_f64());
         }
         let errors = self
             .errors
@@ -652,18 +753,23 @@ impl Passes<'_> {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("detail_bake"),
-                    timestamp_writes: None,
+                    timestamp_writes: self.gpu.timestamps(),
                 });
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.group, &[]);
                 pass.dispatch_workgroups(size.div_ceil(64) as u32, 1, 1);
             }
+            self.gpu.resolve_timestamps(&mut encoder);
             self.gpu.queue.submit([encoder.finish()]);
-            self.gpu.wait(&format!(
+            let step = format!(
                 "the {} pass over places {first} to {} of {count}",
                 mode_name(mode),
                 first + size
-            ))?;
+            );
+            self.gpu.wait(&step)?;
+            if let Some(seconds) = self.gpu.took()? {
+                eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
+            }
         }
         Ok(())
     }
@@ -696,9 +802,14 @@ pub(super) fn bake_lights(
     let started = Instant::now();
     let mut times: Vec<(String, f64)> = Vec::new();
     let mut last = Instant::now();
+    GPU_NANOS.store(0, std::sync::atomic::Ordering::Relaxed);
     let mut lap = |name: String, times: &mut Vec<(String, f64)>| {
-        if std::env::var_os("KJK_BAKE_LAPS").is_some() {
-            eprintln!("{name}: {:.1} seconds", last.elapsed().as_secs_f64());
+        if laps() {
+            let card = GPU_NANOS.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e9;
+            eprintln!(
+                "{name}: {:.3} seconds, of which the graphics card's timed passes took {card:.4}",
+                last.elapsed().as_secs_f64()
+            );
         }
         times.push((name, last.elapsed().as_secs_f64()));
         last = Instant::now();
