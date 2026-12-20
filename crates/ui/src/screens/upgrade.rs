@@ -10,6 +10,11 @@
 //! each. Both hold their item by
 //! its id: the list is the goods' as each frame has them, which another
 //! seat's trade may reorder.
+//!
+//! A party member's equipped item shows the member's name after its own
+//! name, in the list and in the slot screen's title (`UpgradeItem::label`).
+//! Neither game does this. kjk adds it because a player who keeps many
+//! lightsabers could not tell which one each companion holds.
 
 use std::collections::BTreeMap;
 
@@ -164,7 +169,13 @@ impl Screen for UpgradeSelect {
                 ..ControlState::default()
             },
             ITEMS => {
-                let items: Vec<Entry> = listed.iter().map(|item| item.item.clone()).collect();
+                let items: Vec<Entry> = listed
+                    .iter()
+                    .map(|item| Entry {
+                        name: item.label(),
+                        ..item.item.clone()
+                    })
+                    .collect();
                 rows(&items, row)
             }
             "LB_DESCRIPTION" => {
@@ -566,7 +577,7 @@ impl Screen for Upgrade {
             "LB_DESC" => description(&item.map_or(Vec::new(), |item| self.described(item))),
             "LBL_SLOTNAME" => text(told().0),
             "LBL_PROPERTY" => text(told().1),
-            "LBL_TITLE" => text(item.map_or(Vec::new(), |item| item.item.name.clone())),
+            "LBL_TITLE" => text(item.map_or(Vec::new(), UpgradeItem::label)),
             "3D_MODEL" if saber => hidden(),
             "3D_MODEL_LS" if !saber => hidden(),
             // Armour has no model of its own to show.
