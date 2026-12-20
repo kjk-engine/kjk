@@ -164,6 +164,10 @@ fn bake_module(
     bake_areas((install, &resolver, &built, &mut reader), lights, options, out, &mut kept)
 }
 
+/// A map by places in the area, which the bake only looks up: its hasher is
+/// much faster than the standard one's, and the lookups are the same.
+type FastMap<K, V> = bevy::platform::collections::HashMap<K, V>;
+
 /// The first word of each line `serve` answers with on its output.
 pub const SERVE_TAG: &str = "detail-bake-serve";
 
@@ -1873,12 +1877,12 @@ fn room_lights_falloff(distance: f32, radius: f32) -> f32 {
 /// The lights near each cell of `LIGHT_CELL` metres.
 struct LightGrid<'l> {
     lights: &'l [Fitted],
-    cells: HashMap<IVec3, Vec<u32>>,
+    cells: FastMap<IVec3, Vec<u32>>,
 }
 
 impl<'l> LightGrid<'l> {
     fn new(lights: &'l [Fitted]) -> LightGrid<'l> {
-        let mut cells: HashMap<IVec3, Vec<u32>> = HashMap::new();
+        let mut cells: FastMap<IVec3, Vec<u32>> = FastMap::default();
         for (index, light) in lights.iter().enumerate() {
             let reach = Vec3::splat(light.radius + light.half);
             let low = ((light.at - reach) / LIGHT_CELL).floor().as_ivec3();
@@ -2038,7 +2042,7 @@ fn write_sets(
     unwalked: &[String],
     folder: &Path,
     sets: &[(&str, &[Vec3], bool)],
-    (sunlit, dir_maps): (Option<&[f32]>, Option<(&[Vec3], &[f32])>),
+    (sunlit, dir_maps): (Option<&Field>, Option<(&[Vec3], &[f32])>),
     (stored_backdrop, fast): (bool, bool),
 ) -> Result<(), String> {
     // A bake read once in the editor is written with the fastest
@@ -2049,14 +2053,6 @@ fn write_sets(
         (asset_odyssey::lightmap::KLM_DEFLATE, image::codecs::png::CompressionType::Best)
     };
     let laps = std::env::var_os("KJK_BAKE_LAPS").is_some();
-    let started = std::time::Instant::now();
-    let sunlit = sunlit.map(|sunlit| {
-        let values: Vec<Vec3> = sunlit.iter().map(|share| Vec3::splat(*share)).collect();
-        field_of(maps, points, counts, &values)
-    });
-    if laps {
-        eprintln!("  the sunlit share's field: {:.3} seconds", started.elapsed().as_secs_f64());
-    }
     // The counted texels of each lightmap, for its direction map.
     let mut by_map: Vec<Vec<usize>> = vec![Vec::new(); maps.len()];
     if dir_maps.is_some() {

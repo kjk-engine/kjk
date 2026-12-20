@@ -5,7 +5,6 @@
 //! last bounce is read back. The rules are today's. The card adds its sums
 //! in its own order, so a value can differ in its last bits.
 
-use std::collections::HashMap;
 
 use bevy::math::{IVec3, Vec3};
 
@@ -82,7 +81,7 @@ fn cell_hash(cell: IVec3) -> u32 {
 }
 
 fn cells(points: &[Point], counts: &[bool]) -> Cells {
-    let mut by_cell: HashMap<IVec3, Vec<u32>> = HashMap::new();
+    let mut by_cell: super::super::FastMap<IVec3, Vec<u32>> = super::super::FastMap::default();
     for (index, point) in points.iter().enumerate().filter(|(i, _)| counts[*i]) {
         by_cell
             .entry((point.at / PLACE_CELL).floor().as_ivec3())

@@ -875,6 +875,16 @@ pub(crate) struct Kept {
     /// The sun's and the sky's light of the last bake, for the same counted
     /// texels and the same lamps' glass, which the sun's rays pass through.
     sun: Option<std::rc::Rc<SunPart>>,
+    /// Each texel's stored light and what it counts for in its room's
+    /// level (`GpuOptions::weigh`), for the scene.
+    stored: Option<std::rc::Rc<(Vec<Vec3>, Vec<f32>)>>,
+    /// The counted texel nearest each probe's place, for the counted
+    /// texels.
+    nearest: Option<(Vec<bool>, std::rc::Rc<Vec<Option<usize>>>)>,
+    /// The acceleration structure and its bottom levels, for the triangles
+    /// in their groups (`tlas_key`).
+    #[allow(clippy::type_complexity)]
+    tlas: Option<(Vec<u32>, std::rc::Rc<(wgpu::Tlas, Vec<(wgpu::Buffer, wgpu::BlasTriangleGeometrySizeDescriptor, wgpu::Blas, u32, u8)>)>)>,
 }
 
 /// The lamps' part of a bake (`Kept::lamps`): what the direct pass, the
@@ -909,6 +919,8 @@ struct SunPart {
     probe_sun2: Vec<Vec3>,
     sun_of_probes: Option<(Vec3, Vec3)>,
     sun2_of_probes: Option<(Vec3, Vec3)>,
+    /// The field of the sunlit share, filled, as set `b`'s alpha takes it.
+    sunlit_field: std::cell::OnceCell<Field>,
 }
 
 /// Every number of every light in `lights`, as bits, so that two bakes can
@@ -1212,6 +1224,9 @@ pub(super) fn bake_lights(
             kept.smoothing = None;
             kept.lamps = None;
             kept.sun = None;
+            kept.stored = None;
+            kept.nearest = None;
+            kept.tlas = None;
             scene
         }
     };
@@ -1252,7 +1267,7 @@ pub(super) fn bake_lights(
     // `OWN_LIGHT`.
     let vertex_first = probe_first + 6 * probes.len();
     let seen = own_seen(&vertices, &still, &own_lights, lights);
-    let mut cell_of: HashMap<(IVec3, usize, u32), u32> = HashMap::new();
+    let mut cell_of: super::FastMap<(IVec3, usize, u32), u32> = super::FastMap::default();
     let mut cells: Vec<u32> = vec![0, 0];
     let mut cell_lights: Vec<u32> = Vec::new();
     let place_cells: Vec<u32> = (places.iter().enumerate())
@@ -1396,76 +1411,94 @@ pub(super) fn bake_lights(
         .map(|(part, (start, mask))| (part, start, mask))
         .filter(|(part, _, _)| !part.is_empty())
         .collect();
-    let built: Vec<(
-        wgpu::Buffer,
-        wgpu::BlasTriangleGeometrySizeDescriptor,
-        wgpu::Blas,
-        u32,
-        u8,
-    )> = parts
-        .iter()
-        .map(|(part, start, mask)| {
-            let corners: Vec<u8> = (part.iter())
-                .flat_map(|&t| surfaces[t as usize].corners)
-                .flat_map(|corner| corner.to_array())
-                .flat_map(|value| value.to_le_bytes())
+    // The acceleration structure is kept while the same triangles block rays
+    // in the same groups (`Kept::tlas`). On 401dxn, two structures built from
+    // the same triangles did not meet the same triangle first where
+    // triangles lie on each other, so a kept bake's counted texels and
+    // shadows changed with each build.
+    let tlas_key: Vec<u32> = (ids.iter().copied())
+        .chain(parts.iter().flat_map(|(part, start, mask)| [*start, u32::from(*mask), part.len() as u32]))
+        .collect();
+    let kept_tlas = kept.tlas.as_ref().filter(|(key, _)| *key == tlas_key).map(|(_, tlas)| tlas.clone());
+    let tlas = match kept_tlas {
+        Some(tlas) => tlas,
+        None => {
+            let built: Vec<(
+                wgpu::Buffer,
+                wgpu::BlasTriangleGeometrySizeDescriptor,
+                wgpu::Blas,
+                u32,
+                u8,
+            )> = parts
+                .iter()
+                .map(|(part, start, mask)| {
+                    let corners: Vec<u8> = (part.iter())
+                        .flat_map(|&t| surfaces[t as usize].corners)
+                        .flat_map(|corner| corner.to_array())
+                        .flat_map(|value| value.to_le_bytes())
+                        .collect();
+                    let buffer = gpu.buffer("detail_bake_corners", &corners, wgpu::BufferUsages::BLAS_INPUT);
+                    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+                        vertex_format: wgpu::VertexFormat::Float32x3,
+                        vertex_count: (part.len() * 3) as u32,
+                        index_format: None,
+                        index_count: None,
+                        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+                    };
+                    let blas = gpu.device.create_blas(
+                        &wgpu::CreateBlasDescriptor {
+                            label: Some("detail_bake"),
+                            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                        },
+                        wgpu::BlasGeometrySizeDescriptors::Triangles {
+                            descriptors: vec![size.clone()],
+                        },
+                    );
+                    (buffer, size, blas, *start, *mask)
+                })
                 .collect();
-            let buffer = gpu.buffer("detail_bake_corners", &corners, wgpu::BufferUsages::BLAS_INPUT);
-            let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-                vertex_format: wgpu::VertexFormat::Float32x3,
-                vertex_count: (part.len() * 3) as u32,
-                index_format: None,
-                index_count: None,
-                flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
-            };
-            let blas = gpu.device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("detail_bake"),
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
-                wgpu::BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: vec![size.clone()],
-                },
-            );
-            (buffer, size, blas, *start, *mask)
-        })
-        .collect();
-    let mut tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
-        label: Some("detail_bake"),
-        max_instances: built.len() as u32,
-        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-    });
-    for (slot, (_, _, blas, start, mask)) in built.iter().enumerate() {
-        tlas[slot] = Some(wgpu::TlasInstance::new(
-            blas,
-            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            *start,
-            *mask,
-        ));
-    }
-    let entries: Vec<wgpu::BlasBuildEntry> = (built.iter())
-        .map(|(buffer, size, blas, _, _)| wgpu::BlasBuildEntry {
-            blas,
-            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                size,
-                vertex_buffer: buffer,
-                first_vertex: 0,
-                vertex_stride: 12,
-                index_buffer: None,
-                first_index: None,
-                transform_buffer: None,
-                transform_buffer_offset: None,
-            }]),
-        })
-        .collect();
-    let mut encoder = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    encoder.build_acceleration_structures(&entries, [&tlas]);
-    gpu.queue.submit([encoder.finish()]);
-    gpu.wait("building the acceleration structure")?;
+            let mut tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
+                label: Some("detail_bake"),
+                max_instances: built.len() as u32,
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            });
+            for (slot, (_, _, blas, start, mask)) in built.iter().enumerate() {
+                tlas[slot] = Some(wgpu::TlasInstance::new(
+                    blas,
+                    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    *start,
+                    *mask,
+                ));
+            }
+            let entries: Vec<wgpu::BlasBuildEntry> = (built.iter())
+                .map(|(buffer, size, blas, _, _)| wgpu::BlasBuildEntry {
+                    blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                        size,
+                        vertex_buffer: buffer,
+                        first_vertex: 0,
+                        vertex_stride: 12,
+                        index_buffer: None,
+                        first_index: None,
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    }]),
+                })
+                .collect();
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            encoder.build_acceleration_structures(&entries, [&tlas]);
+            gpu.queue.submit([encoder.finish()]);
+            gpu.wait("building the acceleration structure")?;
+            let tlas = std::rc::Rc::new((tlas, built));
+            kept.tlas = Some((tlas_key, tlas.clone()));
+            tlas
+        }
+    };
+    let tlas = &tlas.0;
 
     // The buffers of the scene keep their size from one bake to the next
     // (`Kept`). The places' buffer is written again, because each place's
@@ -2166,6 +2199,7 @@ pub(super) fn bake_lights(
             probe_sun2: probe_sun2.clone(),
             sun_of_probes,
             sun2_of_probes,
+            sunlit_field: std::cell::OnceCell::new(),
         }));
     }
 
@@ -2259,7 +2293,22 @@ pub(super) fn bake_lights(
         }
         lap("fitting the sun".into(), &mut times);
     }
-    let base: Vec<Vec3> = super::parallel(count, |i| (stored_at(&points[i]) / 2.0).powf(GAMMA));
+    // Each texel's stored light, kept with the scene (`Kept::stored`).
+    let stored_light = match &kept.stored {
+        Some(stored) => stored.clone(),
+        None => {
+            let base: Vec<Vec3> = super::parallel(count, |i| (stored_at(&points[i]) / 2.0).powf(GAMMA));
+            let lit_weights: Vec<f32> = if options.weigh {
+                super::parallel(count, |i| luma(stored_at(&points[i])))
+            } else {
+                vec![1.0f32; count]
+            };
+            let stored = std::rc::Rc::new((base, lit_weights));
+            kept.stored = Some(stored.clone());
+            stored
+        }
+    };
+    let (base, lit_weights) = (&stored_light.0, &stored_light.1);
     let added: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_a[i]).collect();
     let shown_live: Vec<Vec3> = super::parallel(count, |i| stored_level(base[i] + unshadowed[i]));
     // A prop's texels take their room's level and do not count toward it.
@@ -2271,11 +2320,6 @@ pub(super) fn bake_lights(
     };
     // What each texel counts for in its room's level (`GpuOptions::weigh`).
     let even_weights = vec![1.0f32; count];
-    let lit_weights: Vec<f32> = if options.weigh {
-        super::parallel(count, |i| luma(stored_at(&points[i])))
-    } else {
-        even_weights.clone()
-    };
     lap("levels: each texel's stored light".into(), &mut times);
     // `a`: each room's light from the lights scaled to the live look's level
     // in that room.
@@ -2565,7 +2609,15 @@ pub(super) fn bake_lights(
             })
             .collect();
         lap("levels: set b's fills".into(), &mut times);
-        let nearest = nearest_texels(&maps, &points, &counted, &probe_at, &probe_maps);
+        // Kept for the same counted texels (`Kept::nearest`).
+        let nearest = match &kept.nearest {
+            Some((kept_counts, nearest)) if *kept_counts == counts => nearest.clone(),
+            _ => {
+                let nearest = std::rc::Rc::new(nearest_texels(&maps, &points, &counted, &probe_at, &probe_maps));
+                kept.nearest = Some((counts.clone(), nearest.clone()));
+                nearest
+            }
+        };
         lap("levels: the texels nearest the probes".into(), &mut times);
         let probe_pattern = places_pattern(&pattern, &nearest, options.fill_stored);
         // A probe or a vertex takes the fill of the lightmap of the texel
@@ -2738,6 +2790,15 @@ pub(super) fn bake_lights(
         dir_strengths.push(strength);
     }
 
+    // The sunlit share's field, kept with the sun's part.
+    let sun_part = kept.sun.clone();
+    let sunlit_field = (sun_part.as_ref()).and_then(|part| {
+        let sunlit = part.sunlit.as_ref()?;
+        Some(part.sunlit_field.get_or_init(|| {
+            let values: Vec<Vec3> = sunlit.iter().map(|share| Vec3::splat(*share)).collect();
+            field_of(&maps, &points, &counts, &values)
+        }))
+    });
     let only_b = [("b", &written_b[..], false)];
     let both = [("a", &shown_a[..], true), ("b", &written_b[..], false)];
     write_sets(
@@ -2746,7 +2807,7 @@ pub(super) fn bake_lights(
         &unwalked,
         folder,
         if options.b_only { &only_b[..] } else { &both[..] },
-        (sunlit.as_deref(), Some((&dir_vecs[..], &dir_strengths[..]))),
+        (sunlit_field, Some((&dir_vecs[..], &dir_strengths[..]))),
         (options.stored_backdrop, options.b_only),
     )?;
     lap("pictures: writing sets a and b".into(), &mut times);
@@ -3817,7 +3878,7 @@ fn nearest_texels(
             *numbers.entry(room_name(map)).or_insert(next)
         })
         .collect();
-    let mut grid: HashMap<IVec3, Vec<usize>> = HashMap::new();
+    let mut grid: super::FastMap<IVec3, Vec<usize>> = super::FastMap::default();
     for &i in counted {
         grid.entry((points[i].at / CELL).floor().as_ivec3()).or_default().push(i);
     }
@@ -4600,7 +4661,7 @@ fn smooth_values(maps: &[Stored], points: &[Point], counts: &[bool], places: &Pl
 /// each have their own small patch, took one level of bounced light for
 /// each tile, and the tiles met at hard straight edges (22 November 2026).
 struct Places {
-    cells: HashMap<IVec3, Vec<u32>>,
+    cells: super::FastMap<IVec3, Vec<u32>>,
 }
 
 /// The side of a cell of `Places` (metres).
@@ -4610,7 +4671,7 @@ const PLACE_REACH: f32 = 1.0;
 
 impl Places {
     fn new(points: &[Point], counts: &[bool]) -> Places {
-        let mut cells: HashMap<IVec3, Vec<u32>> = HashMap::new();
+        let mut cells: super::FastMap<IVec3, Vec<u32>> = super::FastMap::default();
         for (index, point) in points.iter().enumerate().filter(|(i, _)| counts[*i]) {
             let cell = (point.at / PLACE_CELL).floor().as_ivec3();
             cells.entry(cell).or_default().push(index as u32);
