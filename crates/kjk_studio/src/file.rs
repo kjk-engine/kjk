@@ -476,6 +476,10 @@ pub(crate) fn leave(
     let Some(leave) = ui_state.file.leaving.take() else {
         return;
     };
+    // Viewer mode holds across the change, and the new level is drawn once
+    // in it, without the editor's outlines and boxes.
+    let viewer = state.viewer;
+    let open = |setup| EditorState::new_viewing(setup, viewer);
     match leave {
         Leave::Quit => {
             crate::child::stop_all();
@@ -503,7 +507,7 @@ pub(crate) fn leave(
         } => {
             crate::child::stop_all();
             let folder_str = folder.to_string_lossy().into_owned();
-            match crate::setup(&game, &module, Some(&folder_str), None).and_then(EditorState::new) {
+            match crate::setup(&game, &module, Some(&folder_str), None).and_then(open) {
                 Ok((new_state, scene)) => {
                     crate::recover::clear(&mut state);
                     apply_switch(
@@ -528,7 +532,7 @@ pub(crate) fn leave(
             crate::child::stop_all();
             let game = state.editor.project.game.clone();
             let folder = state.editor.project.folder.to_string_lossy().into_owned();
-            match crate::setup(&game, &module, Some(&folder), None).and_then(EditorState::new) {
+            match crate::setup(&game, &module, Some(&folder), None).and_then(open) {
                 Ok((new_state, scene)) => {
                     crate::recover::clear(&mut state);
                     apply_switch(
@@ -552,7 +556,7 @@ pub(crate) fn leave(
             let game = state.editor.project.game.clone();
             let folder = state.editor.project.folder.to_string_lossy().into_owned();
             match crate::setup(&game, &name, Some(&folder), Some((&base, &title)))
-                .and_then(EditorState::new)
+                .and_then(open)
             {
                 Ok((new_state, scene)) => {
                     crate::recover::clear(&mut state);
@@ -586,7 +590,11 @@ fn apply_switch(
     crate::child::reset_stopped();
     let keep_link = ui_state.link.take();
     let (clay, pose) = (state.clay, state.pose.take());
+    let viewer_since = state.viewer_since;
     *state = new_state;
+    if state.viewer {
+        state.viewer_since = viewer_since;
+    }
     // The clay view and the clip every creature loops hold across the
     // change, and the new level is drawn again with them.
     if clay || pose.is_some() {
