@@ -41,7 +41,7 @@ use crate::loot::{Outgoing, Told, words};
 use asset_odyssey::hooks;
 
 use crate::play_view::Aim;
-use crate::scene::{SceneContent, SceneModel};
+use crate::scene::{DormantCell, PrimaryScene, RenderCell, SceneModel};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::Ui;
 
@@ -555,16 +555,17 @@ fn menu_model(
 /// model is not drawn.
 fn model_point(
     menu: MenuModel,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
 ) -> Option<Vec3> {
-    let (root, model) = object_model(menu, scene, made, (models, children))?;
-    let ir = &scene.0.models.get(model.index)?.ir;
+    let (root, model) = object_model(menu, scene, primary_cell, made, (models, children))?;
+    let ir = &scene.models.get(model.index)?.ir;
     match menu_node(ir, menu.corpse) {
         Ok(node) => Some(globals.get(*model.nodes.get(node)?).ok()?.translation()),
         Err(middle) => Some(globals.get(root).ok()?.transform_point(middle)),
@@ -575,11 +576,15 @@ fn model_point(
 /// it and the model. `None` while it is not drawn.
 fn object_model<'a>(
     menu: MenuModel,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
-    (models, children): (&'a Query<(Entity, &SceneModel)>, &Query<&Children>),
+    (models, children): (
+        &'a Query<(Entity, &SceneModel), Without<DormantCell>>,
+        &Query<&Children>,
+    ),
 ) -> Option<(Entity, &'a SceneModel)> {
-    let root = model_root(menu.object, scene, made, models)?;
+    let root = model_root(menu.object, scene, primary_cell, made, models)?;
     std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())
@@ -591,16 +596,17 @@ fn object_model<'a>(
 /// meshes (a corpse's remains, whose body lies under them).
 fn object_middle(
     menu: MenuModel,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
 ) -> Option<Vec3> {
-    let (entity, model) = object_model(menu, scene, made, (models, children))?;
-    let bounds = scene.0.models.get(model.index)?.ir.rest_bounds()?;
+    let (entity, model) = object_model(menu, scene, primary_cell, made, (models, children))?;
+    let bounds = scene.models.get(model.index)?.ir.rest_bounds()?;
     let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
     Some(globals.get(entity).ok()?.transform_point(middle))
 }
@@ -849,9 +855,9 @@ fn drawn_targets(
         Option<Res<crate::cast::BodyRoots>>,
         Option<Res<crate::cast::BodyHeights>>,
     ),
-    (scene, made): (Option<Res<SceneContent>>, Option<Res<crate::made::Made>>),
+    (primary, made): (PrimaryScene, Option<Res<crate::made::Made>>),
     (models, children, globals): (
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
@@ -859,7 +865,9 @@ fn drawn_targets(
     mut drawn: ResMut<DrawnTargets>,
     mut radii: Local<BTreeMap<u16, Option<f32>>>,
 ) {
-    let (Some(presented), Some(swap), Some(scene)) = (presented, swap, scene) else {
+    let (Some(presented), Some(swap), Some((primary_cell, scene))) =
+        (presented, swap, primary.cell().zip(primary.get()))
+    else {
         if *drawn != DrawnTargets::default() {
             *drawn = DrawnTargets::default();
         }
@@ -883,7 +891,7 @@ fn drawn_targets(
             let irs = posed
                 .iter()
                 .enumerate()
-                .filter_map(|(at, model)| Some((&scene.0.models.get(model.index)?.ir, at)));
+                .filter_map(|(at, model)| Some((&scene.models.get(model.index)?.ir, at)));
             let point = reticle_node(irs)
                 .and_then(|(model, node)| at(*posed.get(model)?.nodes.get(node)?));
             if let (Some(point), Some(base)) = (point, at(root)) {
@@ -911,10 +919,11 @@ fn drawn_targets(
         let Some(menu) = menu_model(entity, facts, level) else {
             continue;
         };
-        let root = model_root(menu.object, &scene, made.as_deref(), &models);
+        let root = model_root(menu.object, scene, primary_cell, made.as_deref(), &models);
         let point = model_point(
             menu,
-            &scene,
+            scene,
+            primary_cell,
             made.as_deref(),
             (&models, &children, &globals),
         );
@@ -932,18 +941,18 @@ fn drawn_targets(
 /// object number `object`.
 fn model_root(
     object: u32,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
-    models: &Query<(Entity, &SceneModel)>,
+    models: &Query<(Entity, &SceneModel), Without<DormantCell>>,
 ) -> Option<Entity> {
     scene
-        .0
         .instance_models
         .get(&object)
         .and_then(|&index| {
             models
                 .iter()
-                .find(|(_, model)| model.index == index)
+                .find(|(_, model)| model.cell == primary_cell && model.index == index)
                 .map(|(root, _)| root)
         })
         .or_else(|| made?.prop_root(object))
@@ -964,13 +973,13 @@ pub(crate) fn project(
         ResMut<GlowTarget>,
     ),
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
-    (scene, made, roots): (
-        Option<Res<SceneContent>>,
+    (primary, made, roots): (
+        PrimaryScene,
         Option<Res<crate::made::Made>>,
         Option<Res<crate::cast::BodyRoots>>,
     ),
     (models, children, globals): (
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
@@ -1048,9 +1057,15 @@ pub(crate) fn project(
     };
     let drawn = targeted
         .menu_model
-        .zip(scene.as_deref())
-        .and_then(|(menu, scene)| {
-            model_point(menu, scene, made.as_deref(), (&models, &children, &globals))
+        .zip(primary.cell().zip(primary.get()))
+        .and_then(|(menu, (primary_cell, scene))| {
+            model_point(
+                menu,
+                scene,
+                primary_cell,
+                made.as_deref(),
+                (&models, &children, &globals),
+            )
         });
     // Back in the game's space, for the dumps.
     let game = |at: Vec3| (crate::scene::game_to_bevy().inverse() * at).to_array();
@@ -1074,13 +1089,20 @@ pub(crate) fn project(
     let drawn_body = targeted
         .creature
         .zip(roots.as_deref())
-        .zip(scene.as_deref())
+        .zip(primary.get())
         .and_then(|((id, roots), scene)| {
             body_middle(id, roots, scene, (&models, &children, &globals))
         })
         .or_else(|| {
-            let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
-            object_middle(menu, scene, made.as_deref(), (&models, &children, &globals))
+            let (menu, (primary_cell, scene)) =
+                targeted.menu_model.zip(primary.cell().zip(primary.get()))?;
+            object_middle(
+                menu,
+                scene,
+                primary_cell,
+                made.as_deref(),
+                (&models, &children, &globals),
+            )
         });
     let body = targeted
         .body
@@ -1263,9 +1285,9 @@ const HEAD_NODE_LIFTS: &[(&str, f32)] = &[("head_g", 0.07), ("headsml_g", 0.035)
 /// way up it.
 fn hung_middle(
     node: Entity,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
@@ -1273,7 +1295,7 @@ fn hung_middle(
     crate::first_person::hung(node, children, models)
         .into_iter()
         .find_map(|(entity, index)| {
-            let bounds = scene.0.models.get(index)?.ir.rest_bounds()?;
+            let bounds = scene.models.get(index)?.ir.rest_bounds()?;
             let (low, high) = (
                 Vec3::from_slice(&bounds[..3]),
                 Vec3::from_slice(&bounds[3..]),
@@ -1291,9 +1313,9 @@ fn hung_middle(
 fn body_middle(
     id: sim::SimId,
     roots: &crate::cast::BodyRoots,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
@@ -1302,7 +1324,7 @@ fn body_middle(
     let (entity, model) = std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())?;
-    let ir = &scene.0.models.get(model.index)?.ir;
+    let ir = &scene.models.get(model.index)?.ir;
     // The head node, as it is posed now (`HEAD_NODES`, or the model's own,
     // `MODEL_HEAD_NODES`).
     let own = MODEL_HEAD_NODES
@@ -1602,9 +1624,9 @@ struct FloatCheck {
 fn float_check(
     targeted: Res<Targeted>,
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
-    (scene, made): (Option<Res<SceneContent>>, Option<Res<crate::made::Made>>),
+    (primary, made): (PrimaryScene, Option<Res<crate::made::Made>>),
     (models, children, globals): (
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
@@ -1615,9 +1637,15 @@ fn float_check(
     let placed = ui.block_point();
     let over = targeted
         .menu_model
-        .zip(scene.as_deref())
-        .and_then(|(menu, scene)| {
-            model_point(menu, scene, made.as_deref(), (&models, &children, &globals))
+        .zip(primary.cell().zip(primary.get()))
+        .and_then(|(menu, (primary_cell, scene))| {
+            model_point(
+                menu,
+                scene,
+                primary_cell,
+                made.as_deref(),
+                (&models, &children, &globals),
+            )
         });
     let seen = placed.and_then(|_| on_screen(&targeted, over, &cameras));
     let apart = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);

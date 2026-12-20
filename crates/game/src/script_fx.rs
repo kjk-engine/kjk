@@ -99,7 +99,7 @@ use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx;
 use crate::model_spawn::Batch;
-use crate::scene::{SceneContent, SceneModel, SceneRoot};
+use crate::scene::{DormantCell, PrimaryScene, RenderCell, SceneModel, SceneRoot};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
 use asset_odyssey::sound::Group;
@@ -1530,7 +1530,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
     view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     roots: Query<Entity, With<SceneRoot>>,
     mut model_stores: StaticSystemParam<H::Models>,
     added_forget_hazes_cues: (
@@ -1544,7 +1544,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
         Query<&Children>,
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&GlobalTransform>,
     ),
     requested_hooked: (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
@@ -1555,7 +1555,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
         view,
         presented,
         swap,
-        scene,
+        primary,
         roots,
         model_stores,
         added_forget_hazes_cues,
@@ -1571,7 +1571,7 @@ fn spawn_with(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     roots: Query<Entity, With<SceneRoot>>,
     model_stores: &mut dyn crate::model_spawn::SpawnModels,
     (mut added, mut forget, mut hazes, mut cues): (
@@ -1585,7 +1585,7 @@ fn spawn_with(
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
         Query<&Children>,
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&GlobalTransform>,
     ),
     (mut requested, mut hooked): (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
@@ -1620,6 +1620,9 @@ fn spawn_with(
         view.sounds.clear();
     }
     end_removed(view, presented.0.current_shared());
+    let Some((primary_cell, scene)) = primary.cell().zip(primary.get()) else {
+        return;
+    };
     let Some(installer) = view.installer.clone() else {
         return;
     };
@@ -1654,7 +1657,7 @@ fn spawn_with(
     let node = |on: SimId, hook: &str| {
         let body = bodies.as_ref()?.0.get(&on).copied()?;
         let named = |ir: &asset_odyssey::model::ModelIr| ir.node_index(hook);
-        let (entity, _) = body_node(body, named, (&children, &placed), &scene)?;
+        let (entity, _) = body_node(body, named, (&children, &placed), scene)?;
         let drawn = globals.get(entity).ok()?;
         Some(crate::scene::game_to_bevy().inverse() * drawn.translation())
     };
@@ -1879,13 +1882,14 @@ fn spawn_with(
                     bodies.as_deref(),
                     made.as_deref(),
                     &placed,
-                    &scene,
+                    scene,
+                    primary_cell,
                 )?;
                 let own = body_node(
                     body,
                     |ir| node.find(ir, rooted),
                     (&children, &placed),
-                    &scene,
+                    scene,
                 );
                 match posed(id, node) {
                     Some(drawn) => Some((drawn, own.map_or(node.height(), |(_, height)| height))),
@@ -1929,13 +1933,13 @@ fn spawn_with(
             let aims = height(target, Node::Impact);
             let mut spawning = Spawning {
                 spawner: model_stores.spawner(
-                    (textures, Some(&scene.0.images)),
-                    scene.0.area_light(),
+                    (textures, Some(&scene.images)),
+                    scene.area_light(),
                     Batch::default(),
                 ),
                 hazes: &mut hazes,
                 textures,
-                lit: scene.0.lit,
+                lit: scene.lit,
                 root: hooked.map_or(root, |(entity, _)| entity),
                 seed: u32::from(asked.since as u16) | 1,
                 commands: &mut commands,
@@ -2539,14 +2543,17 @@ fn draw_with(
 fn glow(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
-    (roots, made, scene): (
+    (roots, made, primary): (
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
-        Res<SceneContent>,
+        PrimaryScene,
     ),
-    placed: Query<(Entity, &SceneModel)>,
+    placed: Query<(Entity, &SceneModel), Without<DormantCell>>,
     (own, mut screen): (Option<Res<OwnSeat>>, ResMut<OwnScreen>),
 ) {
+    let Some((primary_cell, scene)) = primary.cell().zip(primary.get()) else {
+        return;
+    };
     let current = presented.0.current();
     let now = current.time_ms;
     // The player's own screen: the newest widening on its body, a blur.
@@ -2583,7 +2590,8 @@ fn glow(
             roots.as_deref(),
             made.as_deref(),
             &placed,
-            &scene,
+            scene,
+            primary_cell,
         );
         live.seconds = now.saturating_sub(live.since) as f32 / 1000.0;
     }
@@ -2631,30 +2639,35 @@ impl Shell {
 
 /// The scene entity rooting `id`'s drawn model: a creature's `BodyRoots`
 /// entry, or a door's / placeable's `SceneModel` root (runtime-spawned
-/// placeables via `Made::prop_root`, module-placed ones via `SceneContent`).
+/// placeables via `Made::prop_root`, module-placed ones via `ActiveScenes`).
 fn object_root(
     snapshot: &sim::Snapshot,
     id: SimId,
     bodies: Option<&BodyRoots>,
     made: Option<&crate::made::Made>,
-    placed: &Query<(Entity, &SceneModel)>,
-    scene: &SceneContent,
+    placed: &Query<(Entity, &SceneModel), Without<DormantCell>>,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
 ) -> Option<Entity> {
     let entity = snapshot.get(id)?;
     match entity.kind {
         sim::Kind::Object(ObjectKind::Door, index) => {
-            let model = *scene.0.instance_models.get(&index)?;
+            let model = *scene.instance_models.get(&index)?;
             placed
                 .iter()
-                .find(|(_, scene_model)| scene_model.index == model)
+                .find(|(_, scene_model)| {
+                    scene_model.cell == primary_cell && scene_model.index == model
+                })
                 .map(|(root, _)| root)
         }
         sim::Kind::Object(ObjectKind::Placeable, index) => {
             made.and_then(|made| made.prop_root(index)).or_else(|| {
-                let model = *scene.0.instance_models.get(&index)?;
+                let model = *scene.instance_models.get(&index)?;
                 placed
                     .iter()
-                    .find(|(_, scene_model)| scene_model.index == model)
+                    .find(|(_, scene_model)| {
+                        scene_model.cell == primary_cell && scene_model.index == model
+                    })
                     .map(|(root, _)| root)
             })
         }
@@ -2680,14 +2693,17 @@ fn aimed_turn(stands: Vec3, (pitch, yaw): (f32, f32), aimed: bool) -> (Quat, Vec
 fn body_node(
     root: Entity,
     pick: impl Fn(&asset_odyssey::model::ModelIr) -> Option<usize>,
-    (children, placed): (&Query<&Children>, &Query<(Entity, &SceneModel)>),
-    scene: &SceneContent,
+    (children, placed): (
+        &Query<&Children>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
+    ),
+    scene: &crate::viewer::LoadedScene,
 ) -> Option<(Entity, f32)> {
     std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| {
             let (_, model) = placed.get(entity).ok()?;
-            let ir = &scene.0.models.get(model.index)?.ir;
+            let ir = &scene.models.get(model.index)?.ir;
             let node = pick(ir)?;
             Some((*model.nodes.get(node)?, ir.nodes[node].world[2][3]))
         })

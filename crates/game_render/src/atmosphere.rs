@@ -16,7 +16,9 @@ use crate::rain_fall::{RainMaterial, RainSetup};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::lights::{AreaLight, Lighting};
 use kjk_game::look_file::LightCone;
-use kjk_game::scene::{SceneContent, SceneEntity, game_to_bevy};
+use kjk_game::scene::{
+    PrimaryScene, PrimarySceneRev, SceneEntity, game_to_bevy, primary_scene_changed,
+};
 use kjk_game::surface::Surface;
 
 #[derive(Component)]
@@ -24,8 +26,8 @@ struct AtmosphereEntity;
 
 /// View-only steam billboard puff driven purely in the render/view world.
 #[derive(Component)]
-struct SteamPuff {
-    origin_bevy: Vec3,
+pub(crate) struct SteamPuff {
+    pub(crate) origin_bevy: Vec3,
     radius: f32,
     height: f32,
     phase: f32,
@@ -36,10 +38,27 @@ struct SteamPuff {
     material: Handle<OdysseyMaterial>,
 }
 
+#[cfg(feature = "probes")]
+impl SteamPuff {
+    pub(crate) fn for_probe(origin_bevy: Vec3) -> Self {
+        Self {
+            origin_bevy,
+            radius: 1.0,
+            height: 1.0,
+            phase: 0.0,
+            speed: 1.0,
+            sway_seed: 0.0,
+            base_alpha: 0.5,
+            tint: [1.0; 3],
+            material: Handle::default(),
+        }
+    }
+}
+
 /// A far speeder's glowing streak (`[[traffic]]`), drawn only for the view.
 #[derive(Component)]
-struct TrafficStreak {
-    center_bevy: Vec3,
+pub(crate) struct TrafficStreak {
+    pub(crate) center_bevy: Vec3,
     rx: f32,
     rz: f32,
     angle0: f32,
@@ -49,16 +68,45 @@ struct TrafficStreak {
     width: f32,
 }
 
+#[cfg(feature = "probes")]
+impl TrafficStreak {
+    pub(crate) fn for_probe(center_bevy: Vec3) -> Self {
+        Self {
+            center_bevy,
+            rx: 10.0,
+            rz: 10.0,
+            angle0: 0.0,
+            omega: 0.5,
+            y_offset: 0.0,
+            length: 2.0,
+            width: 0.2,
+        }
+    }
+}
+
 /// View-only soft Gaussian volumetric light-shaft billboard (zero hard cone edges!).
 #[derive(Component)]
-struct LightBeam {
-    origin_bevy: Vec3,
+pub(crate) struct LightBeam {
+    pub(crate) origin_bevy: Vec3,
     dir_bevy: Vec3,
     length: f32,
     width: f32,
     /// The fog grid draws this lamp's light in the air instead, so the card
     /// is hidden while the grid runs.
     to_grid: bool,
+}
+
+#[cfg(feature = "probes")]
+impl LightBeam {
+    pub(crate) fn for_probe(origin_bevy: Vec3) -> Self {
+        Self {
+            origin_bevy,
+            dir_bevy: Vec3::NEG_Y,
+            length: 5.0,
+            width: 1.0,
+            to_grid: false,
+        }
+    }
 }
 
 /// The card and the textures the air is drawn with, made once.
@@ -224,7 +272,7 @@ fn make_unit_quad() -> Mesh {
 #[allow(clippy::too_many_arguments)]
 fn spawn_atmosphere(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut steam_assets: ResMut<AtmosphereAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
@@ -235,11 +283,13 @@ fn spawn_atmosphere(
         Query<Entity, With<AtmosphereEntity>>,
         Option<Res<RainInProfile>>,
     ),
+    mut last_rev: Local<u64>,
 ) {
-    let Some(scene) = scene else { return };
-    if !scene.is_changed() {
+    let rev = primary.rev();
+    if *last_rev == rev {
         return;
     }
+    *last_rev = rev;
     for e in &old_atmos {
         commands.entity(e).despawn();
     }
@@ -248,7 +298,10 @@ fn spawn_atmosphere(
         generation,
         ..default()
     };
-    let Some(look) = kjk_game::look_file::Look::area(scene.0.look.as_deref()) else {
+    let Some(scene) = primary.get() else {
+        return;
+    };
+    let Some(look) = kjk_game::look_file::Look::area(scene.look.as_deref()) else {
         return;
     };
     fog_grid.look = look.fog_grid.clone();
@@ -269,7 +322,7 @@ fn spawn_atmosphere(
         .mesh
         .get_or_insert_with(|| meshes.add(make_unit_quad()))
         .clone();
-    let area = scene.0.area_light();
+    let area = scene.area_light();
     let to_bevy = game_to_bevy();
     let lighting = Lighting {
         self_illum: [0.0; 3],
@@ -642,8 +695,10 @@ pub(crate) fn rain_in_profile(app: &App) -> bool {
 #[extract_app(bevy::render::RenderApp)]
 pub struct WeatherWanted(pub bool);
 
-fn follow_weather_wanted(scene: Res<SceneContent>, mut wanted: ResMut<WeatherWanted>) {
-    let now = kjk_game::look_file::Look::area(scene.0.look.as_deref()).is_some();
+fn follow_weather_wanted(primary: PrimaryScene, mut wanted: ResMut<WeatherWanted>) {
+    let now = primary
+        .get()
+        .is_some_and(|scene| kjk_game::look_file::Look::area(scene.look.as_deref()).is_some());
     if wanted.0 != now {
         wanted.0 = now;
     }
@@ -665,8 +720,8 @@ pub(crate) struct AtmosphereSpawned;
 /// them. The change of `WeatherWanted` reaches every schedule of that frame
 /// in order, even when the area itself changed in `Last` (as kjk Studio
 /// does when it opens a project).
-pub(crate) fn weather_on(wanted: Res<WeatherWanted>, scene: Option<Res<SceneContent>>) -> bool {
-    wanted.0 || wanted.is_changed() || scene.is_some_and(|scene| scene.is_changed())
+pub(crate) fn weather_on(wanted: Res<WeatherWanted>, rev: Option<Res<PrimarySceneRev>>) -> bool {
+    wanted.0 || wanted.is_changed() || rev.is_some_and(|rev| rev.is_changed())
 }
 
 /// Whether the render world's weather passes run: while the loaded area
@@ -705,7 +760,7 @@ impl Plugin for WeatherAndFogPlugin {
             .add_systems(
                 Update,
                 follow_weather_wanted
-                    .run_if(resource_exists_and_changed::<SceneContent>)
+                    .run_if(primary_scene_changed)
                     .in_set(WeatherFollowed),
             );
         app.add_plugins((

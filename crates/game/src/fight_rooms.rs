@@ -55,6 +55,7 @@ const FLOOR_GRID_CELL: f32 = 4.0;
 
 /// Coarse 2D grid over a room's walkable floor triangles so `room_of` only tests
 /// the handful of triangles overlapping `(at.x, at.y)` instead of the whole room.
+#[derive(Clone)]
 struct FloorGrid {
     origin: Vec2,
     inv_cell: f32,
@@ -124,7 +125,7 @@ impl FloorGrid {
 }
 
 /// What a scene's rooms give a fight's light, worked out once per scene.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct FightRooms {
     /// For each room, the rooms a light in it does not reach, as
     /// `GpuLight::unseen`'s bits.

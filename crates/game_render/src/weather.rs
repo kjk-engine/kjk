@@ -53,7 +53,10 @@ use kjk_game::model_fx::WeatherSpray;
 use kjk_game::model_spawn::Batch;
 #[cfg(feature = "probes")]
 use kjk_game::probe_kit::{Checks, check, not_installed};
-use kjk_game::scene::{self, ControlledAt, ControlledRoom, SceneContent, SceneRoot, game_to_bevy};
+use kjk_game::scene::{
+    self, ControlledAt, ControlledRoom, PrimaryScene, SceneRoot, game_to_bevy,
+    primary_scene_changed,
+};
 use kjk_game::sim_host::PresentedSnapshot;
 use kjk_game::sound::{Added, Cue, Cues};
 #[cfg(feature = "probes")]
@@ -80,7 +83,7 @@ impl Plugin for WeatherPlugin {
                 Update,
                 forget
                     .after(crate::spawn::spawn_scene)
-                    .run_if(resource_exists_and_changed::<SceneContent>),
+                    .run_if(primary_scene_changed),
             )
             .add_systems(
                 PostUpdate,
@@ -296,9 +299,12 @@ fn clock_ms(presented: Option<&PresentedSnapshot>, time: &Time, held: &Animation
 
 /// A new scene: what was out went with the old one, and its storm. The
 /// area's thunder goes into the bank.
-fn forget(mut held: ResMut<Held>, scene: Res<SceneContent>, added: Option<ResMut<Added>>) {
+fn forget(mut held: ResMut<Held>, primary: PrimaryScene, added: Option<ResMut<Added>>) {
     *held = Held::default();
-    if let (Some(mut added), Some(lightning)) = (added, &scene.0.weather.lightning) {
+    if let (Some(mut added), Some(lightning)) = (
+        added,
+        primary.get().and_then(|s| s.weather.lightning.as_ref()),
+    ) {
         added.0.extend(
             lightning
                 .thunder
@@ -320,11 +326,11 @@ fn thunder_name(resref: &str) -> String {
 fn storm(
     mut held: ResMut<Held>,
     (mut now, at): (ResMut<WeatherNow>, Res<ControlledAt>),
-    (scene, presented): (Option<Res<SceneContent>>, Option<Res<PresentedSnapshot>>),
+    (primary, presented): (PrimaryScene, Option<Res<PresentedSnapshot>>),
     (time, animation): (Res<Time>, Res<AnimationTime>),
     (mut flash, cues): (ResMut<Flash>, Option<ResMut<Cues>>),
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let ms = clock_ms(presented.as_deref(), &time, &animation);
     let dt = held
         .stormed_ms
@@ -335,7 +341,7 @@ fn storm(
         flash.set_if_neq(Flash::default());
         return;
     }
-    let lightning = scene.0.weather.lightning.as_deref();
+    let lightning = scene.weather.lightning.as_deref();
     let length = |clip: u8| {
         lightning
             .and_then(|lightning| lightning.clip(clip))
@@ -343,7 +349,7 @@ fn storm(
     };
     let storm = held
         .storm
-        .get_or_insert_with(|| Storm::new(area_key(&scene.0.weather.resref)));
+        .get_or_insert_with(|| Storm::new(area_key(&scene.weather.resref)));
     if let Some(strike) = storm.step(dt, now.weather.lightning, length) {
         if matches!(strike, Strike::Flash { .. }) {
             now.flashes += 1;
@@ -398,19 +404,19 @@ fn light(
 /// the chances of the area's weather profile (`weather_air.rs`), and
 /// whether the controlled character stands in a room the area keeps dry.
 fn now(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     profile: Option<Res<crate::weather_air::AreaProfile>>,
     presented: Option<Res<PresentedSnapshot>>,
     room: Res<ControlledRoom>,
     (time, animation): (Res<Time>, Res<AnimationTime>),
     (mut now, mut held): (ResMut<WeatherNow>, ResMut<Held>),
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     held.ms = clock_ms(presented.as_deref(), &time, &animation);
     let chances = profile
         .as_ref()
         .and_then(|p| p.profile.as_ref())
-        .map_or(scene.0.weather.area, |p| p.chances);
+        .map_or(scene.weather.area, |p| p.chances);
     // `KJK_WEATHER_ROLL_S` changes the roll of an area with a profile alone.
     let roll_ms = if profile.as_ref().is_some_and(|p| p.profile.is_some()) {
         crate::weather_air::roll_ms()
@@ -418,7 +424,7 @@ fn now(
         asset_odyssey::weather::ROLL_MS
     };
     let epoch = held.ms as u64 / roll_ms;
-    let mut rolled = weather(&chances, draw(&scene.0.weather.resref, epoch));
+    let mut rolled = weather(&chances, draw(&scene.weather.resref, epoch));
     // `KJK_WEATHER` forces the weather of an area with a profile alone.
     if profile.as_ref().is_some_and(|p| p.profile.is_some())
         && let Some(fall) = crate::weather_air::forced()
@@ -434,23 +440,22 @@ fn now(
     now.clock_s = held.ms / 1000.0;
     now.indoors = room
         .0
-        .is_some_and(|room| scene.0.weather.dry_rooms.get(room) == Some(&true));
+        .is_some_and(|room| scene.weather.dry_rooms.get(room) == Some(&true));
 }
 
 /// Makes the six copies when rain or snow falls outdoors and none are out,
 /// and takes them away indoors at once, or 6 s after the weather stops.
 fn keep(
     mut held: ResMut<Held>,
-    (now, scene): (Res<WeatherNow>, Option<Res<SceneContent>>),
+    (now, primary): (Res<WeatherNow>, PrimaryScene),
     roots: Query<Entity, With<SceneRoot>>,
     (mut assets, mut hazes): (ModelAssets, ResMut<Assets<HeatHazeMaterial>>),
     mut commands: Commands,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let held = &mut *held;
     let ms = held.ms;
     let falling = scene
-        .0
         .weather
         .model
         .as_ref()
@@ -474,7 +479,7 @@ fn keep(
         held.out = Some(make(
             model,
             root,
-            &scene.0,
+            scene,
             (&mut assets, &mut hazes),
             &mut commands,
         ));
@@ -788,23 +793,27 @@ fn stepped(indoors: bool) -> Stepped {
             flashes: 0,
             ..WeatherNow::default()
         })
-        .insert_resource(SceneContent(Box::new(kjk_game::viewer::LoadedScene {
+        .add_systems(
+            Update,
+            (
+                scene::sync_primary_rev,
+                forget.run_if(primary_scene_changed),
+                storm,
+                light.run_if(resource_changed::<Flash>),
+            )
+                .chain(),
+        );
+    scene::set_primary_scene_world(
+        app.world_mut(),
+        Box::new(kjk_game::viewer::LoadedScene {
             weather: kjk_game::viewer::SceneWeather {
                 resref: "made".into(),
                 lightning: Some(Arc::new(made_lightning())),
                 ..Default::default()
             },
             ..Default::default()
-        })))
-        .add_systems(
-            Update,
-            (
-                forget.run_if(resource_exists_and_changed::<SceneContent>),
-                storm,
-                light.run_if(resource_changed::<Flash>),
-            )
-                .chain(),
-        );
+        }),
+    );
     let _ = app
         .world_mut()
         .resource_mut::<Assets<ShaderBuffer>>()
@@ -1078,7 +1087,10 @@ fn held_probes() -> Checks {
         .init_resource::<Held>()
         .init_resource::<ControlledRoom>()
         .init_resource::<ControlledAt>()
-        .insert_resource(SceneContent(Box::new(kjk_game::viewer::LoadedScene {
+        .add_systems(Update, (now, keep, hold).chain());
+    scene::set_primary_scene_world(
+        app.world_mut(),
+        Box::new(kjk_game::viewer::LoadedScene {
             weather: kjk_game::viewer::SceneWeather {
                 area: AreaWeather {
                     rain: 100,
@@ -1091,8 +1103,8 @@ fn held_probes() -> Checks {
             },
             lit: true,
             ..Default::default()
-        })))
-        .add_systems(Update, (now, keep, hold).chain());
+        }),
+    );
     app.world_mut()
         .spawn((SceneRoot, Transform::IDENTITY, Visibility::default()));
     // The controlled character in `room` at `seconds`: the copies out after a frame.
@@ -1115,12 +1127,13 @@ fn held_probes() -> Checks {
         (out, dry, back) == (6, 0, 6),
         format!("wet {out}, dry {dry}, wet again {back}"),
     );
-    app.world_mut()
-        .resource_mut::<SceneContent>()
-        .0
-        .weather
-        .area
-        .rain = 0;
+    if let Some(primary) = app
+        .world_mut()
+        .resource_mut::<scene::ActiveScenes>()
+        .primary_mut()
+    {
+        primary.weather.area.rain = 0;
+    }
     let (stopped, late, gone) = (
         step(&mut app, 0, 2.0),
         step(&mut app, 0, 7.9),

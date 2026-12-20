@@ -76,6 +76,11 @@ fn ddgi_sample_cascade(
     let edge_fade = 1.0 - smoothstep(fade_start, 1.0, r);
 
     let strength = ddgi.header.bounce_params.z;
+    let cell_bias = ddgi.header.origin_blocks.xyz * select(
+        vec3<i32>(32, 12, 32),
+        vec3<i32>(9, 6, 9),
+        is_far,
+    );
     let var_floor = select(0.05, 0.50, is_far);
     let nw = n * n;
     let ax = select(1u, 0u, n.x > 0.0);
@@ -105,9 +110,10 @@ fn ddgi_sample_cascade(
                 if tri <= 1e-4 {
                     continue;
                 }
-                let slot = select(ddgi_near_slot_of(cell), ddgi_far_slot_of(cell), is_far);
+                let abs_cell = cell + cell_bias;
+                let slot = select(ddgi_near_slot_of(abs_cell), ddgi_far_slot_of(abs_cell), is_far);
                 let cs = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].cell_state;
-                if cs.w <= 0 || any(cs.xyz != cell) {
+                if cs.w <= 0 || any(cs.xyz != abs_cell) {
                     continue;
                 }
                 let back_r = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[0].w;

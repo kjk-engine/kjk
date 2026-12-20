@@ -80,25 +80,39 @@ impl Plugin for EffectsPlugin {
             spawn_laid_out
                 .after(kjk_game::scene::SceneSpawn)
                 .before(kjk_game::pipelines::WarmupStart)
-                .run_if(resource_exists_and_changed::<kjk_game::scene::SceneContent>),
+                .run_if(kjk_game::scene::primary_scene_changed),
         );
     }
 }
+
+/// Marker on entities spawned by [`spawn_laid_out`] so primary-cell swaps can
+/// cleanly despawn the departing primary cell's laid-out effect meshes.
+#[derive(Component)]
+struct LaidOutEffect;
 
 /// Spawns the scene's laid-out effects (`spawn`), with the textures the
 /// spawner loaded for the scene (`spawn::SceneTextures`).
 fn spawn_laid_out(
     mut commands: Commands,
-    scene: Res<kjk_game::scene::SceneContent>,
+    primary: kjk_game::scene::PrimaryScene,
+    old: Query<Entity, With<LaidOutEffect>>,
     textures: Res<game_render::spawn::SceneTextures>,
     mut stores: SprayStores,
     mut refractions: ResMut<Assets<RefractionMaterial>>,
 ) {
-    let loaded = &scene.0;
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    let Some((cell, loaded)) = primary.cell().zip(primary.get()) else {
+        commands.remove_resource::<EffectMeshes>();
+        return;
+    };
+    let empty = BTreeMap::new();
+    let cell_textures = textures.for_cell(cell).unwrap_or(&empty);
     spawn(
         &mut commands,
         &loaded.effects,
-        (&textures.0, &loaded.textures),
+        (cell_textures, &loaded.textures),
         stores.assets(),
         &mut refractions,
         loaded.ambient,
@@ -357,6 +371,7 @@ pub fn spawn(
                 NoAutoAabb,
                 kjk_game::passes::DynamicLegacyBounds::Empty,
                 SceneEntity,
+                LaidOutEffect,
             ))
             .id();
         let strip = irs.get(name).and_then(|texture| texture.facts.strip);
@@ -371,6 +386,7 @@ pub fn spawn(
             Transform::IDENTITY,
             NoFrustumCulling,
             SceneEntity,
+            LaidOutEffect,
         ));
         mesh
     });

@@ -759,7 +759,8 @@ pub(crate) fn watch_modified_images(
     }
 }
 
-/// Aborts any in-flight or parked GPU texture staging on scene teardown (`M7`).
+/// Aborts any in-flight or parked GPU texture staging and clears queued
+/// cell teardowns on scene teardown (`M7`, `H4`).
 pub(crate) fn abort_on_uninstall(world: &mut World) {
     world.resource_scope(|world, mut queue: Mut<CellUploadQueue>| {
         if let Some(mut ledger) = world.get_resource_mut::<CellVramLedger>() {
@@ -769,4 +770,319 @@ pub(crate) fn abort_on_uninstall(world: &mut World) {
             queue.carry_debt_frames = 0;
         }
     });
+    if let Some(mut teardown) = world.get_resource_mut::<CellTeardownQueue>() {
+        teardown.clear_on_uninstall();
+    }
+    if let Some(mut dead) = world.get_resource_mut::<crate::ray_structures::DeadRaySlots>() {
+        dead.0.clear();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 3 — Hardened CellTeardownQueue (`H4`, `H5`)
+// ---------------------------------------------------------------------------
+
+struct ActiveTeardown {
+    cell: kjk_game::scene::RenderCell,
+    slot: StreamSlot,
+    /// Entities ordered bottom-up (leaves first, root last) so every
+    /// `pop_front()` + `try_despawn()` removes one leaf in O(1) without an
+    /// unbounded recursive child cascade (`H4`).
+    entities: VecDeque<Entity>,
+    static_handles: Vec<kjk_game::scene::CellStaticHandle>,
+    immediate: bool,
+}
+
+/// Summary counters exported to `DumpFacts` and M3 teardown spikes.
+#[derive(Debug, Clone, Default)]
+pub struct TeardownMetrics {
+    pub cells_enqueued: u64,
+    pub cells_completed: u64,
+    pub entities_despawned: u64,
+    pub frames_sliced: u64,
+    pub last_frame_entities: usize,
+    pub max_frame_entities: usize,
+    pub last_frame_us: u64,
+    pub max_frame_us: u64,
+    pub aborts_on_uninstall: u64,
+}
+
+/// Bounded, bottom-up per-cell entity teardown queue (`H4`, `H5`).
+///
+/// Invariants:
+/// - **Frame 0 hide & prune:** Root is immediately hidden + marked
+///   `DormantCell`, `SceneRoot` is stripped, `AnimatedMaterials` /
+///   `ModeSwapped` for that cell are eagerly pruned, and `slot` is inserted
+///   into `DeadRaySlots` so RT drops it immediately without rebuilding during
+///   sliced teardown.
+/// - **Bottom-up leaf order:** Descendants are collected post-order (children
+///   before parents) so `max_entities_per_frame` counts true despawned entities
+///   rather than 1 room root hiding 200 children.
+/// - **Deferred VRAM release:** `CellVramLedger::remove_slot` and
+///   `AssetTexturePool::offer_departing_static` run ONLY once every entity of
+///   that cell has finished despawning, preventing VRAM under-reporting.
+/// - **Synchronous `replace_previous`:** Loading-screen swaps (`immediate: true`)
+///   always drain in 1 frame on every tier (preserving Potato peak VRAM).
+#[derive(Resource, Default)]
+pub struct CellTeardownQueue {
+    queue: VecDeque<ActiveTeardown>,
+    pub metrics: TeardownMetrics,
+}
+
+impl CellTeardownQueue {
+    pub fn pending_cells(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn pending_entities(&self) -> usize {
+        self.queue.iter().map(|t| t.entities.len()).sum()
+    }
+
+    pub fn is_draining_cell(&self, cell: kjk_game::scene::RenderCell) -> bool {
+        self.queue.iter().any(|t| t.cell == cell)
+    }
+
+    pub fn clear_on_uninstall(&mut self) {
+        if !self.queue.is_empty() {
+            self.metrics.aborts_on_uninstall += 1;
+            self.queue.clear();
+        }
+    }
+
+    pub fn facts_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "pending_cells": self.pending_cells(),
+            "pending_entities": self.pending_entities(),
+            "cells_enqueued": self.metrics.cells_enqueued,
+            "cells_completed": self.metrics.cells_completed,
+            "entities_despawned": self.metrics.entities_despawned,
+            "frames_sliced": self.metrics.frames_sliced,
+            "last_frame_entities": self.metrics.last_frame_entities,
+            "max_frame_entities": self.metrics.max_frame_entities,
+            "last_frame_us": self.metrics.last_frame_us,
+            "max_frame_us": self.metrics.max_frame_us,
+            "aborts_on_uninstall": self.metrics.aborts_on_uninstall,
+        })
+    }
+}
+
+/// Collects every entity owned by `cell` (its `root` subtree + any loose
+/// `CellMember(cell)` entities) in bottom-up post-order so despawning from the
+/// front removes leaves before their parents (`H4`).
+fn collect_cell_entities_bottom_up(
+    cell: kjk_game::scene::RenderCell,
+    root: Option<Entity>,
+    members: &Query<(Entity, &kjk_game::scene::CellMember)>,
+    children_q: &Query<&Children>,
+) -> VecDeque<Entity> {
+    let mut visited = std::collections::HashSet::new();
+    let mut post_order = VecDeque::new();
+    let mut stack: Vec<(Entity, bool)> = Vec::new();
+    if let Some(root) = root {
+        stack.push((root, false));
+    }
+    for (entity, member) in members {
+        if member.0 == cell {
+            stack.push((entity, false));
+        }
+    }
+    while let Some((entity, expanded)) = stack.pop() {
+        if expanded {
+            post_order.push_back(entity);
+            continue;
+        }
+        if !visited.insert(entity) {
+            continue;
+        }
+        stack.push((entity, true));
+        if let Ok(kids) = children_q.get(entity) {
+            for kid in kids.iter() {
+                if !visited.contains(&kid) {
+                    stack.push((kid, false));
+                }
+            }
+        }
+    }
+    post_order
+}
+
+/// Completes a finished cell's VRAM release: removes `slot` from
+/// `CellVramLedger`, removes `slot` from `DeadRaySlots`, and offers its
+/// still-live static textures to `AssetTexturePool` (0 bytes on Potato /
+/// low-VRAM / iGPU / Studio).
+#[allow(clippy::too_many_arguments)]
+fn finish_cell_vram_release(
+    slot: StreamSlot,
+    static_handles: Vec<kjk_game::scene::CellStaticHandle>,
+    active: &kjk_game::scene::ActiveScenes,
+    images: &Assets<Image>,
+    pool: Option<&mut AssetTexturePool>,
+    ledger: Option<&mut CellVramLedger>,
+    gpu_class: Option<&GpuStreamingClass>,
+    bypass_pool: bool,
+    dead_slots: Option<&mut crate::ray_structures::DeadRaySlots>,
+) {
+    if let Some(ledger) = ledger
+        && slot != StreamSlot(0)
+    {
+        ledger.remove_slot(slot);
+    }
+    if let Some(dead) = dead_slots {
+        dead.0.remove(&slot);
+    }
+    let Some(pool) = pool else {
+        return;
+    };
+    if bypass_pool {
+        return;
+    }
+    let budget = HardwareBudget::current();
+    let dormant_budget = gpu_class.map_or(0, |gpu| gpu.effective_dormant_pool_bytes(budget));
+    let has_headroom = budget.has_memory_headroom();
+    if dormant_budget > 0 && has_headroom && !static_handles.is_empty() {
+        let mut live_ids: std::collections::BTreeSet<AssetId<Image>> =
+            std::collections::BTreeSet::new();
+        for (_, entry) in active.iter() {
+            if let Some(area) = &entry.area_data {
+                for (_, id, _) in &area.static_handles {
+                    live_ids.insert(*id);
+                }
+            }
+        }
+        let offered = static_handles
+            .into_iter()
+            .filter(|(_, id, _)| !live_ids.contains(id))
+            .filter_map(|(pk, id, bytes)| {
+                let h = images.get_strong_handle(id)?;
+                Some((pk, h, bytes))
+            })
+            .collect();
+        pool.offer_departing_static(offered, dormant_budget, has_headroom);
+    } else {
+        pool.offer_departing_static(Vec::new(), 0, has_headroom);
+    }
+    pool.prune_dead_live(images);
+}
+
+/// Consumes `ActiveScenes::take_pending_teardowns()` and advances
+/// [`CellTeardownQueue`] according to [`kjk_game::scene::TeardownPolicy`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tick_cell_teardown_queue(
+    mut commands: Commands,
+    mut active: ResMut<kjk_game::scene::ActiveScenes>,
+    mut queue: ResMut<CellTeardownQueue>,
+    policy: Option<Res<kjk_game::scene::TeardownPolicy>>,
+    members: Query<(Entity, &kjk_game::scene::CellMember)>,
+    children_q: Query<&Children>,
+    mut animated: Option<ResMut<crate::spawn::AnimatedMaterials>>,
+    mut dead_slots: Option<ResMut<crate::ray_structures::DeadRaySlots>>,
+    images: Res<Assets<Image>>,
+    mut pool: Option<ResMut<AssetTexturePool>>,
+    mut ledger: Option<ResMut<CellVramLedger>>,
+    gpu_class: Option<Res<GpuStreamingClass>>,
+    keep_pixels: Option<Res<KeepSceneTexturePixels>>,
+) {
+    let pending = active.take_pending_teardowns();
+    for item in pending {
+        // Frame 0: immediately hide root, tag DormantCell, strip SceneRoot.
+        if let Some(root) = item.root {
+            commands
+                .entity(root)
+                .try_insert((Visibility::Hidden, kjk_game::scene::DormantCell))
+                .try_remove::<kjk_game::scene::SceneRoot>();
+        }
+        // Frame 0: eagerly prune cell's AnimatedMaterials & ModeSwapped so no
+        // stale entries survive or get touched by a mid-teardown LightingMode switch.
+        if let Some(animated) = animated.as_deref_mut() {
+            animated.prune_cell(item.cell);
+        }
+        // Frame 0: drop slot from RT immediately so gather_rooms/props never
+        // rebuild its BLASes while entities are despawned across frames (`H4`).
+        if let Some(dead) = dead_slots.as_deref_mut()
+            && item.slot != StreamSlot(0)
+        {
+            dead.0.insert(item.slot);
+        }
+        let entities = collect_cell_entities_bottom_up(item.cell, item.root, &members, &children_q);
+        queue.metrics.cells_enqueued += 1;
+        queue.queue.push_back(ActiveTeardown {
+            cell: item.cell,
+            slot: item.slot,
+            entities,
+            static_handles: item.static_handles,
+            immediate: item.immediate,
+        });
+    }
+
+    if queue.queue.is_empty() {
+        queue.metrics.last_frame_entities = 0;
+        queue.metrics.last_frame_us = 0;
+        return;
+    }
+
+    let policy = policy.as_deref().copied().unwrap_or_default();
+    let started = Instant::now();
+    let mut despawned_this_frame = 0usize;
+    let mut hit_slice_cap = false;
+
+    while let Some(front) = queue.queue.front_mut() {
+        let force_immediate =
+            front.immediate || matches!(policy, kjk_game::scene::TeardownPolicy::Immediate);
+        if force_immediate {
+            let count = front.entities.len();
+            for entity in front.entities.drain(..) {
+                commands.entity(entity).try_despawn();
+            }
+            despawned_this_frame += count;
+        } else {
+            let (max_entities, max_us) = match policy {
+                kjk_game::scene::TeardownPolicy::Sliced {
+                    max_entities_per_frame,
+                    max_us_per_frame,
+                } => (max_entities_per_frame.max(1), max_us_per_frame),
+                kjk_game::scene::TeardownPolicy::Immediate => (usize::MAX, u64::MAX),
+            };
+            while despawned_this_frame < max_entities && !front.entities.is_empty() {
+                if despawned_this_frame > 0 && started.elapsed().as_micros() as u64 >= max_us {
+                    hit_slice_cap = true;
+                    break;
+                }
+                let Some(entity) = front.entities.pop_front() else {
+                    break;
+                };
+                commands.entity(entity).try_despawn();
+                despawned_this_frame += 1;
+            }
+            if !front.entities.is_empty() {
+                hit_slice_cap = true;
+                break;
+            }
+        }
+
+        if front.entities.is_empty() {
+            let done = queue.queue.pop_front().expect("front exists");
+            finish_cell_vram_release(
+                done.slot,
+                done.static_handles,
+                &active,
+                &images,
+                pool.as_deref_mut(),
+                ledger.as_deref_mut(),
+                gpu_class.as_deref(),
+                keep_pixels.is_some(),
+                dead_slots.as_deref_mut(),
+            );
+            queue.metrics.cells_completed += 1;
+        }
+    }
+
+    let elapsed_us = started.elapsed().as_micros() as u64;
+    queue.metrics.entities_despawned += despawned_this_frame as u64;
+    queue.metrics.last_frame_entities = despawned_this_frame;
+    queue.metrics.max_frame_entities = queue.metrics.max_frame_entities.max(despawned_this_frame);
+    queue.metrics.last_frame_us = elapsed_us;
+    queue.metrics.max_frame_us = queue.metrics.max_frame_us.max(elapsed_us);
+    if hit_slice_cap {
+        queue.metrics.frames_sliced += 1;
+    }
 }

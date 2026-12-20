@@ -218,6 +218,10 @@ pub fn module_resolver_probes() -> sim::probe::Checks {
 pub struct Prepared {
     pub plan: Plan,
     pub scene: Option<LoadedScene>,
+    /// The module's archive resolver, already opened off-thread during
+    /// `prepare_with_warm_scene`, handed straight into `SceneSwap` so
+    /// `dialogue_view` never opens `.rim`/`.mod`/`.erf` archives on the main thread.
+    pub resolver: Option<Arc<Resolver>>,
     /// Milliseconds: opening the module's archives, the plan, the scene.
     pub open_ms: f64,
     pub plan_ms: f64,
@@ -799,6 +803,7 @@ impl Installer {
         Ok(Prepared {
             plan,
             scene,
+            resolver: Some(Arc::new(resolver)),
             open_ms,
             plan_ms,
             scene_ms,

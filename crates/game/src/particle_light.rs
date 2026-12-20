@@ -41,7 +41,7 @@ use bevy::prelude::*;
 use crate::light_probes::{self, AreaProbes, Mode};
 use crate::lights::{AreaLights, GpuLight};
 use crate::model_fx::{ModelFx, RoomLightAt, Spray};
-use crate::scene::{Culling, SceneContent, SceneLights};
+use crate::scene::{Culling, PrimaryScene, RenderOrigin, SceneLights, to_game_world};
 use crate::viewer::{EffectBlend, LoadedScene};
 
 /// `KJK_PARTICLE_LIGHT`, read once. Any value but `off` leaves the room's
@@ -68,7 +68,8 @@ pub fn eased(now: Vec3, target: Vec3, dt: f32) -> Vec3 {
 /// What the scene's emitters read the room's light from.
 #[derive(SystemParam)]
 pub struct ParticleLight<'w> {
-    scene: Option<Res<'w, SceneContent>>,
+    primary: PrimaryScene<'w>,
+    origin: Option<Res<'w, RenderOrigin>>,
     culling: Option<Res<'w, Culling>>,
     area: Option<Res<'w, AreaLights>>,
     lamps: Option<Res<'w, SceneLights>>,
@@ -77,6 +78,7 @@ pub struct ParticleLight<'w> {
 /// The room's light of a scene whose particles take it this frame.
 struct Lookup<'a> {
     loaded: &'a LoadedScene,
+    origin: Option<&'a RenderOrigin>,
     culling: &'a Culling,
     lamps: &'a [GpuLight],
 }
@@ -85,7 +87,10 @@ impl Lookup<'_> {
     /// The room's light on a particle at `at` (Bevy space), or `None` where
     /// no probe with light is near.
     fn at(&self, at: Vec3) -> Option<Vec3> {
-        let at = light_probes::to_game(at);
+        let at = match self.origin {
+            Some(origin) => to_game_world(at, origin),
+            None => light_probes::to_game(at),
+        };
         let room = self.culling.fight.room_of(&self.loaded.rooms, at);
         light_probes::particle_light(
             &self.loaded.probes,
@@ -100,10 +105,11 @@ impl Lookup<'_> {
 impl ParticleLight<'_> {
     /// The scene's room light, when its particles take it this frame.
     fn lookup(&self) -> Option<Lookup<'_>> {
-        let loaded = &self.scene.as_ref()?.0;
+        let loaded = self.primary.get()?;
         let enhanced = self.area.as_ref()?.0.enhanced != 0;
         lit(enhanced, &loaded.probes).then_some(Lookup {
             loaded,
+            origin: self.origin.as_deref(),
             culling: self.culling.as_ref()?,
             lamps: self
                 .lamps

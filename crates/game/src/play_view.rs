@@ -55,7 +55,9 @@ use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
 use crate::lifecycle_view::SceneCamera;
 use crate::made::Made;
-use crate::scene::{LiveBlades, RetiredBlades, SceneContent, SceneModel, SceneRoot, game_to_bevy};
+use crate::scene::{
+    DormantCell, LiveBlades, PrimaryScene, RetiredBlades, SceneModel, SceneRoot, game_to_bevy,
+};
 use crate::script_fx::OwnScreen;
 use crate::shots::{self, OwnFire, Shot};
 use crate::sim_blades::{self, SimBlades};
@@ -573,13 +575,16 @@ type Capsule = (Vec3, Vec3, f32);
 /// test the body's capsules on every pixel in that wider sphere, and the
 /// lamps inside it could not be fitted with a shadow tile (issue 371).
 fn cast_shadows(
-    (view, scene): (Option<Res<View>>, Option<Res<SceneContent>>),
+    (view, primary): (Option<Res<View>>, PrimaryScene),
     globals: Query<(&GlobalTransform, &InheritedVisibility)>,
     nodes: Query<&GlobalTransform>,
     mut casters: ResMut<crate::shadows::Casters>,
     mut plain: Local<BTreeMap<usize, Option<(Vec3, Vec3)>>>,
+    mut last_rev: Local<u64>,
 ) {
-    if scene.as_ref().is_some_and(|scene| scene.is_changed()) {
+    let rev = primary.rev();
+    if *last_rev != rev {
+        *last_rev = rev;
         plain.clear();
     }
     casters.bodies.clear();
@@ -677,7 +682,7 @@ fn cast_shadows(
             }
             None => {
                 let bounds = *plain.entry(model).or_insert_with(|| {
-                    let placed = scene.as_ref()?.0.models.get(model)?;
+                    let placed = primary.get()?.models.get(model)?;
                     crate::scene::local_bounds(placed)
                 });
                 let Some((low, high)) = bounds else { continue };
@@ -2677,7 +2682,7 @@ fn draw(
     (mut rearms, mut retired, mut fire, mut made, mut wardrobe, mut fading): Handovers,
     swap: Res<SceneSwap>,
     mut request: ResMut<CameraRequest>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     (time, (screen, clash), kotor): Pace,
     mut view: ResMut<View>,
     (mut hitboxes, mut guns, (mut roots, mut heights, mut heads), mut eyes, mut own_remote): (
@@ -2687,7 +2692,7 @@ fn draw(
         ResMut<first_person::Eyes>,
         ResMut<OwnRemote>,
     ),
-    scene_models: Query<(Entity, &SceneModel)>,
+    scene_models: Query<(Entity, &SceneModel), Without<DormantCell>>,
     root: Query<Entity, With<SceneRoot>>,
     (mut transforms, mut visibility, globals, (parents, children)): (
         Query<&mut Transform>,
@@ -2764,6 +2769,7 @@ fn draw(
         ResMut<crate::loose_parts::Solving>,
     ),
     mut commands: Commands,
+    mut last_scene_rev: Local<u64>,
 ) {
     let view = &mut *view;
     // A turn onto an object stepped to, and a while after it, puts the
@@ -2776,6 +2782,10 @@ fn draw(
     view.following = false;
     taken_shot.shot = None;
     taken_shot.me = view.me;
+    let Some((primary_cell, scene)) = primary.cell().zip(primary.get()) else {
+        *camera_aim = crate::sim_host::CameraAim::default();
+        return;
+    };
     // The photo camera's shot while photo mode is on (`photo_mode`).
     let photo = photo
         .as_deref()
@@ -2800,10 +2810,13 @@ fn draw(
             && crate::going_view::lies_on(&view.level, objects.get(index))
     };
     // A new scene, or made creatures' models added to it (`made`).
-    if scene.is_changed() || view.models.len() != scene.0.models.len() {
-        view.models = cast::model_index(&scene_models, scene.0.models.len());
+    let rev = primary.rev();
+    let scene_changed = *last_scene_rev != rev;
+    *last_scene_rev = rev;
+    if scene_changed || view.models.len() != scene.models.len() {
+        view.models = cast::model_index(&scene_models, primary_cell, scene.models.len());
     }
-    view.cast.seed(&scene.0, &view.models);
+    view.cast.seed(scene, &view.models);
     // Made creatures come hold their weapons once drawn; those gone go,
     // with them.
     for arrival in made.arrived.drain(..) {
@@ -2886,7 +2899,7 @@ fn draw(
         {
             *shown = Visibility::Hidden;
         }
-        let ir = &scene.0.models[redress.body].ir;
+        let ir = &scene.models[redress.body].ir;
         let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
             .walking(redress.gait)
             .with_acted(redress.acted)
@@ -2903,7 +2916,7 @@ fn draw(
     view.cast.cast(
         newest,
         &view.level,
-        &scene.0,
+        scene,
         &view.models,
         &mut hitboxes,
         &mut commands,
@@ -2912,7 +2925,7 @@ fn draw(
     view.cast.disguise(
         (newest, &view.level),
         |id| made.disguise(id),
-        &scene.0,
+        scene,
         &view.models,
         (&mut hitboxes, &mut visibility),
         &mut commands,
@@ -2931,7 +2944,7 @@ fn draw(
             _ => None,
         })
         .collect();
-    for creature in &scene.0.creature_views {
+    for creature in &scene.creature_views {
         if present.contains(&creature.object)
             || made.makes(creature.object)
             || !view.departed.insert(creature.object)
@@ -3181,7 +3194,7 @@ fn draw(
     let staged = stage_stunts(
         view,
         ms,
-        &scene.0,
+        scene,
         &mut transforms,
         staged_models.as_deref_mut(),
     );
@@ -3317,9 +3330,9 @@ fn draw(
                 seat.0,
                 (soles, ms),
                 &TalkScene {
-                    placed: &scene.0.cameras,
-                    pull_backs: &scene.0.pull_backs,
-                    models: &scene.0.cutscene_models,
+                    placed: &scene.cameras,
+                    pull_backs: &scene.pull_backs,
+                    models: &scene.cutscene_models,
                     drawn: &|node| {
                         globals
                             .get(node)
@@ -3357,7 +3370,7 @@ fn draw(
         let drawn = first_person::Drawn {
             place: &|entity| first_person::place(entity, &transforms, &parents),
             hung: &|node| first_person::hung(node, &children, &scene_models),
-            scene: &scene.0,
+            scene,
         };
         let looking = first_person::Looking {
             body,

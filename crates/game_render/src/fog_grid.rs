@@ -405,7 +405,7 @@ struct StaticLightEntry {
 }
 
 struct StaticLightCache {
-    key: (u32, usize, u64, usize, TuningLightKey),
+    key: (u32, u64, usize, u64, usize, TuningLightKey),
     beam_entries: Vec<(f32, FogLight)>,
     fitted_entries: Vec<StaticLightEntry>,
     drop_grid: Arc<DropLightGrid>,
@@ -467,6 +467,7 @@ fn gather(
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     beam_maps: Res<crate::fog_beams::BeamMaps>,
     rays: Option<Res<kjk_game::render_options::RayQueries>>,
+    origin: Option<Res<kjk_game::scene::RenderOrigin>>,
     mut scored: Local<Vec<(f32, FogLight)>>,
     mut static_cache: Local<Option<StaticLightCache>>,
     mut beam_cache: Local<
@@ -517,8 +518,10 @@ fn gather(
     }
     let beam_lights = &beam_maps.lights[..beams.lights];
 
+    let origin_gen = origin.as_deref().map_or(0, |o| o.generation);
     let cache_key = (
         area.generation,
+        origin_gen,
         fitted.0.len(),
         beam_maps.generation,
         beam_lights.len(),
@@ -1189,6 +1192,7 @@ struct ViewGrid {
     parity: usize,
     previous: Option<(Mat4, Vec4)>,
     generation: u32,
+    origin_gen: u64,
     beams_uploaded: Option<(u64, bool, usize)>,
     lights_scratch: Vec<u8>,
     cull_scratch: Vec<u8>,
@@ -1376,9 +1380,10 @@ fn pass(
         Res<crate::fog_beams::FogBeamFrame>,
         Option<ResMut<crate::sky_haze::SkyHazePending>>,
     ),
-    (queries, structures): (
+    (queries, structures, origin): (
         Option<Res<kjk_game::render_options::RayQueries>>,
         Option<Res<crate::ray_structures::RayStructures>>,
+        Option<Res<kjk_game::scene::RenderOrigin>>,
     ),
     images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
     shader_buffers: Res<
@@ -1500,6 +1505,7 @@ fn pass(
             parity: 0,
             previous: None,
             generation: frame_data.generation,
+            origin_gen: origin.as_deref().map_or(0, |o| o.generation),
             beams_uploaded: None,
             lights_scratch: Vec::with_capacity(1024 * LIGHT_BYTES),
             cull_scratch: Vec::with_capacity(1024 * CULL_BYTES),
@@ -1515,6 +1521,19 @@ fn pass(
     if grid.generation != frame_data.generation {
         grid.generation = frame_data.generation;
         grid.previous = None;
+    }
+    if let Some(origin) = origin.as_deref()
+        && grid.origin_gen != origin.generation
+    {
+        grid.origin_gen = origin.generation;
+        let shift = origin.last_shift_bevy();
+        if shift != Vec3::ZERO
+            && let Some((prev_vfw, _)) = &mut grid.previous
+        {
+            // Keep volumetric temporal history warm across `RenderOrigin` rebase:
+            // `p_old = p_new + shift`, so `prev_vfw_new = prev_vfw_old * T(+shift)`.
+            *prev_vfw = *prev_vfw * Mat4::from_translation(shift);
+        }
     }
     if grid.dims != dims {
         grid.dims = dims;

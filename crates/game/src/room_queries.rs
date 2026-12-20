@@ -284,6 +284,12 @@ pub struct RoomQueries {
     last_cut_triggers: u32,
 }
 
+impl Default for RoomQueries {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
 impl RoomQueries {
     fn new(on: bool) -> RoomQueries {
         RoomQueries {
@@ -308,6 +314,21 @@ impl RoomQueries {
             last_asked_count: 0,
             last_predicted_reveals: 0,
             last_cut_triggers: 0,
+        }
+    }
+
+    /// Shifts cached Bevy-space room bounding boxes and previous camera pose by
+    /// `-shift_bevy` on a `RenderOrigin` rebase so `is_cut` does not false-trigger
+    /// and GPU occlusion boxes stay aligned with the shifted scene.
+    pub fn shift_origin(&mut self, shift_bevy: Vec3) {
+        for slot in &mut self.boxes {
+            if let Some((low, high)) = slot {
+                *low -= shift_bevy;
+                *high -= shift_bevy;
+            }
+        }
+        if let Some((pos, _)) = &mut self.camera {
+            *pos -= shift_bevy;
         }
     }
 

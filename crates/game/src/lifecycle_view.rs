@@ -33,7 +33,7 @@ use sim::Kind;
 use sim::module::ObjectKind;
 
 use crate::pipelines::{Compiled, WarmingUp};
-use crate::scene::{self, Animator, SceneContent, SceneModel};
+use crate::scene::{self, Animator, DormantCell, PrimaryScene, SceneModel};
 use crate::sim_host::{Loading, PresentedSnapshot};
 use crate::ui_view::Ui;
 use crate::view_material::{OverlayLooks, Overlays, ViewMaterial};
@@ -893,44 +893,52 @@ fn door_state(
 /// the animated materials' slots where the material plugin runs.
 #[allow(clippy::too_many_arguments)]
 fn doors<H: crate::model_spawn::RenderHub>(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     presented: Res<PresentedSnapshot>,
-    models: Query<&SceneModel>,
+    models: Query<&SceneModel, Without<DormantCell>>,
     transforms: Query<&mut Transform>,
     mut looks: StaticSystemParam<H::Looks>,
     doors: ResMut<Doors>,
+    last_rev: Local<u64>,
 ) {
     let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
-    doors_with(scene, swap, presented, models, transforms, looks, doors)
+    doors_with(
+        primary, swap, presented, models, transforms, looks, doors, last_rev,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn doors_with(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     presented: Res<PresentedSnapshot>,
-    models: Query<&SceneModel>,
+    models: Query<&SceneModel, Without<DormantCell>>,
     mut transforms: Query<&mut Transform>,
     looks: &mut dyn crate::model_fx::FxLooks,
     mut doors: ResMut<Doors>,
+    mut last_rev: Local<u64>,
 ) {
-    let (Some(scene), Some(swap)) = (scene, swap) else {
+    let (Some(scene), Some(swap)) = (primary.get(), swap) else {
         return;
     };
+    let primary_cell = primary.cell();
     let current = presented.0.current();
     let instances = sim::Instances::in_snapshot(&swap.level, current);
-    if scene.is_changed() {
+    let rev = primary.rev();
+    if *last_rev != rev {
+        *last_rev = rev;
         doors.0.clear();
         let nodes: Vec<(usize, &Vec<Entity>)> = models
             .iter()
+            .filter(|model| Some(model.cell) == primary_cell)
             .map(|model| (model.index, &model.nodes))
             .collect();
-        for door in &scene.0.doors {
+        for door in &scene.doors {
             let Some((_, nodes)) = nodes.iter().find(|(index, _)| *index == door.model) else {
                 continue;
             };
-            let placed = &scene.0.models[door.model];
+            let placed = &scene.models[door.model];
             let bind = |clip: &Option<std::sync::Arc<asset_odyssey::anim::AnimationIr>>| {
                 clip.as_ref()
                     .and_then(|clip| scene::animator(placed, clip, nodes))

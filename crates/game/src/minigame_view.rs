@@ -53,7 +53,7 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_spawn::{Batch, SpawnModels};
-use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
+use crate::scene::{PrimaryScene, SceneRoot, game_to_bevy};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
 use crate::viewer;
@@ -327,7 +327,7 @@ fn load<H: crate::model_spawn::RenderHub>(
     view: ResMut<MinigameView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     roots: Query<Entity, With<SceneRoot>>,
     mut models: StaticSystemParam<H::Models>,
     added_forget_hazes: (
@@ -342,7 +342,7 @@ fn load<H: crate::model_spawn::RenderHub>(
         view,
         presented,
         swap,
-        scene,
+        primary,
         roots,
         models,
         added_forget_hazes,
@@ -355,7 +355,7 @@ fn load_with(
     mut view: ResMut<MinigameView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     roots: Query<Entity, With<SceneRoot>>,
     models: &mut dyn crate::model_spawn::SpawnModels,
     (mut added, mut forget, mut hazes): (
@@ -397,7 +397,7 @@ fn load_with(
             let Some(done) = block_on(poll_once(task)) else {
                 return;
             };
-            let Some(root) = roots.iter().next() else {
+            let (Some(root), Some(scene)) = (roots.iter().next(), primary.get()) else {
                 view.state = State::Failed;
                 return;
             };
@@ -409,7 +409,7 @@ fn load_with(
                     }
                     State::Drawn(Box::new(spawn(
                         ready,
-                        &scene.0,
+                        scene,
                         root,
                         (&mut *models, &mut hazes),
                         &mut commands,

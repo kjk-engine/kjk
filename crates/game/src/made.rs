@@ -9,7 +9,8 @@
 //! creature (`CreatureLoad::place`: its look, body, head, weapons and
 //! clips, and their textures). A later frame finds the load done and spawns
 //! it under the scene's root. Its models and view join the scene
-//! (`SceneContent`, changed unnoticed so the scene is not spawned again), so
+//! (`ActiveScenes`, whose primary scene is updated in place without bumping
+//! `PrimarySceneRev` so the scene is not spawned again), so
 //! the views find it as they find a module's creature (`cast`, `combat_fx`,
 //! a speaker's head in `dialogue_view`); its weapons go to `play_view`
 //! (`Made::arrived`) to be held. When the snapshot no longer draws it
@@ -83,7 +84,7 @@ use vfs::resolver::Resolver;
 
 use crate::lifecycle::Installer;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
-use crate::scene::{LiveBlades, SceneContent, SceneRoot};
+use crate::scene::{ActiveScenes, LiveBlades, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::viewer::{self, BladeSpec, CreatureLoad, CreatureView, LoadedScene, Placed};
 use crate::weapons::{self, Armed, Arms, Sabers};
@@ -822,7 +823,7 @@ impl Made {
 pub fn track<H: RenderHub>(
     made: ResMut<Made>,
     presented: Res<PresentedSnapshot>,
-    scene: (Res<SceneSwap>, ResMut<SceneContent>),
+    scene: (Res<SceneSwap>, Option<ResMut<ActiveScenes>>),
     (roots, lives): (Query<Entity, With<SceneRoot>>, ResMut<LiveBlades>),
     mut models: StaticSystemParam<H::Models>,
     commands: Commands,
@@ -844,7 +845,7 @@ pub fn track<H: RenderHub>(
 fn track_with(
     mut made: ResMut<Made>,
     presented: Res<PresentedSnapshot>,
-    (swap, mut content): (Res<SceneSwap>, ResMut<SceneContent>),
+    (swap, mut scenes): (Res<SceneSwap>, Option<ResMut<ActiveScenes>>),
     (roots, mut lives, mut domes): (
         Query<Entity, With<SceneRoot>>,
         ResMut<LiveBlades>,
@@ -909,8 +910,11 @@ fn track_with(
         let at = present.binary_search_by_key(index, |&(index, _)| index);
         at.ok().map(|at| &present[at].1)
     };
-    // Noted by the views as they read it, never spawned again for it.
-    let scene = &mut *content.bypass_change_detection().0;
+    // Noted by the views as they read it; never bumps `PrimarySceneRev`.
+    let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
+        made.present = present;
+        return;
+    };
     let gone: Vec<u32> = made
         .drawn
         .iter()

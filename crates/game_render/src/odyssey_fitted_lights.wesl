@@ -1,7 +1,7 @@
 // The fitted lights: the area's lamps found in its rooms. It is split out of
 // the main surface shader, `odyssey.wesl`, which imports it.
 
-import kjk::odyssey_bindings::{BOX_CASTS, FIGHT_CORE, LUMA, VIS_ROOMS, shadows};
+import kjk::odyssey_bindings::{BOX_CASTS, FIGHT_CORE, LUMA, VIS_ROOMS, lights, shadows};
 @if(FITTED_LIGHTS) import kjk::odyssey_bindings::{fitted};
 @if(RAY_QUERIES) import kjk::odyssey_bindings::{scene_rays};
 @if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{
@@ -213,8 +213,9 @@ fn fitted_lights(
     if head.x == 0u {
         return none;
     }
+    let unshifted_pos = position + lights.world_origin.xyz;
     let frame = bitcast<vec4<f32>>(fitted[1]);
-    let cell = floor((position.xz - frame.xy) * frame.z);
+    let cell = floor((unshifted_pos.xz - frame.xy) * frame.z);
     if cell.x < 0.0 || cell.y < 0.0 || cell.x >= f32(head.x) || cell.y >= f32(head.y) {
         return none;
     }
@@ -243,7 +244,7 @@ fn fitted_lights(
     var spec_sum = vec3<f32>(0.0);
     for (var i = 0u; i < count; i++) {
         let place = bitcast<vec4<f32>>(fitted[first + 2u * i]);
-        let away = place.xyz - position;
+        let away = place.xyz - unshifted_pos;
         if dot(away, away) >= place.w * place.w {
             continue;
         }

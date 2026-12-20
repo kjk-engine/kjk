@@ -502,16 +502,38 @@ struct SlotRoomList {
     list: Vec<RoomDraw>,
 }
 
+/// Slots currently queued for teardown (`H4`). `gather_rooms` and
+/// `gather_props` immediately skip entities in these slots so RT drops a dying
+/// slot on Frame 0 instead of rebuilding its BLASes during sliced despawn.
+#[derive(Resource, Default, Clone)]
+pub struct DeadRaySlots(pub HashSet<StreamSlot>);
+
+/// Per-slot `CellSceneRoot` world translations in Bevy space (`H1`).
+/// Built in main world from `CellSceneRoot` transforms and extracted into
+/// `RayStructures` so room & prop BLASes remain cell-local and a
+/// `RenderOrigin` rebase updates ONLY TLAS instance transforms (0 BLAS builds).
+#[derive(Resource, Default, Clone)]
+pub struct SlotOrigins(pub BTreeMap<StreamSlot, Vec3>);
+
+fn mat4_approx_eq(a: &Mat4, b: &Mat4, eps: f32) -> bool {
+    let ac = a.to_cols_array();
+    let bc = b.to_cols_array();
+    ac.iter().zip(bc.iter()).all(|(x, y)| (x - y).abs() <= eps)
+}
+
 /// The rooms' meshes, partitioned by [`StreamSlot`] in the main world while
 /// the structures are traced. Changing or despawning rooms in slot B bumps
 /// ONLY slot B's generation so slot A's BLASes are never rebuilt.
 #[derive(Resource, Default)]
-struct RayRooms {
+pub(crate) struct RayRooms {
     generation: u64,
     slots: BTreeMap<StreamSlot, SlotRoomList>,
     /// Tracks which slot each `RayRoom` entity belonged to so
     /// `RemovedComponents<RayRoom>` bumps ONLY that slot (`M6`).
     entity_slot: HashMap<Entity, StreamSlot>,
+    /// Last cell-local transform observed for each room entity (`H1`), so
+    /// `RenderOrigin` shifts do NOT trigger `dirty_slots` or false `moving` bans.
+    last_local: HashMap<Entity, Mat4>,
     /// Whether the list was made for a traced frame.
     traced: bool,
     /// The frames `gather_rooms` has run, and the frame on which each room
@@ -583,6 +605,8 @@ impl Plugin for RayStructuresPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RayQueries>()
             .init_resource::<PrimaryRaySlot>()
+            .init_resource::<DeadRaySlots>()
+            .init_resource::<SlotOrigins>()
             .add_systems(Last, facts);
     }
 
@@ -864,6 +888,8 @@ pub struct RayStructures {
     merged_props: [MergedProps; 2],
     /// Active primary slot extracted from `PrimaryRaySlot`.
     primary_slot: StreamSlot,
+    /// Per-slot `CellSceneRoot` world translations (`H1`).
+    slot_origins: BTreeMap<StreamSlot, Vec3>,
     /// The rooms' meshes partitioned by `StreamSlot` (`RayRooms`), and the
     /// overall generation of the map they were copied from.
     rooms: BTreeMap<StreamSlot, SlotRoomList>,
@@ -875,6 +901,10 @@ pub struct RayStructures {
 }
 
 impl RayStructures {
+    fn slot_origin(&self, slot: StreamSlot) -> Vec3 {
+        self.slot_origins.get(&slot).copied().unwrap_or(Vec3::ZERO)
+    }
+
     /// The top-level structure, which ray-tracing Odyssey materials bind.
     pub(crate) fn tlas(&self) -> &Tlas {
         &self.tlas
@@ -956,6 +986,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
         props: Vec::new(),
         merged_props: Default::default(),
         primary_slot: StreamSlot::default(),
+        slot_origins: BTreeMap::new(),
         rooms: BTreeMap::new(),
         rooms_generation: 0,
         merged_rooms: MergedRooms::default(),
@@ -968,10 +999,13 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
 /// where it is placed, while the structures are traced. A placeable casts
 /// when it has a shadow box (`shadows::ShadowBox`), which is what gets its
 /// kept tiles. A skinned mesh is left out.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn gather_props(
     queries: Res<RayQueries>,
     primary: Res<PrimaryRaySlot>,
+    dead_slots: Option<Res<DeadRaySlots>>,
+    cell_roots: Query<(&kjk_game::scene::CellSceneRoot, &GlobalTransform)>,
+    mut slot_origins: ResMut<SlotOrigins>,
     roots: Query<
         (
             &kjk_game::scene::SceneModel,
@@ -979,7 +1013,10 @@ fn gather_props(
             Has<DoorModel>,
             Option<&RaySlot>,
         ),
-        Or<(With<kjk_game::shadows::ShadowBox>, With<DoorModel>)>,
+        (
+            Or<(With<kjk_game::shadows::ShadowBox>, With<DoorModel>)>,
+            Without<kjk_game::scene::DormantCell>,
+        ),
     >,
     models: Res<ModelMeshes>,
     meshes: Query<
@@ -994,6 +1031,10 @@ fn gather_props(
     materials: Res<Assets<OdysseyMaterial>>,
     mut props: ResMut<RayProps>,
 ) {
+    slot_origins.0.clear();
+    for (cell_root, xf) in &cell_roots {
+        slot_origins.0.insert(cell_root.0.slot(), xf.translation());
+    }
     props.0.clear();
     if !queries.traced {
         return;
@@ -1004,6 +1045,15 @@ fn gather_props(
             continue;
         }
         let slot = ray_slot.map_or(default_slot, |s| s.0);
+        if dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot)) {
+            continue;
+        }
+        let origin = slot_origins.0.get(&slot).copied().unwrap_or(Vec3::ZERO);
+        let to_local = if origin == Vec3::ZERO {
+            Mat4::IDENTITY
+        } else {
+            Mat4::from_translation(-origin)
+        };
         let number = (model.index as u32 & 0x3ff) | PROP | if door { DOOR } else { 0 };
         for &entity in models.of(model.index) {
             let Ok((mesh, placed, shown, material)) = meshes.get(entity) else {
@@ -1022,7 +1072,7 @@ fn gather_props(
             props.0.push(PropDraw {
                 slot,
                 mesh: mesh.id(),
-                placed: placed.to_matrix(),
+                placed: to_local * placed.to_matrix(),
                 number,
                 opaque: cut.is_none(),
             });
@@ -1030,18 +1080,22 @@ fn gather_props(
     }
 }
 
-/// Lists the rooms' meshes per [`StreamSlot`], each with where it is placed,
-/// while the structures are traced. A slot's list is rebuilt only when a room
-/// mesh in THAT slot appeared, went, moved, or changed its mesh (`M6`), so
-/// loading or unloading slot B never bumps slot A's generation.
+/// Lists the rooms' meshes per [`StreamSlot`], each with where it is placed in
+/// cell-local space (`H1`), while the structures are traced. A slot's list is
+/// rebuilt only when a room mesh in THAT slot appeared, went, moved in
+/// cell-local space, or changed its mesh (`M6`), so loading/unloading slot B
+/// or rebasing `RenderOrigin` never bumps slot A's generation or rebuilds BLAS.
 ///
-/// A room mesh that still moves `STABLE_FRAMES` frames after it was first
-/// seen is left out of the list from then on (`RayRooms::moving`), and its
-/// moves no longer make the list again. Such a mesh stops no ray.
-#[allow(clippy::type_complexity)]
+/// A room mesh that still moves in cell-local space `STABLE_FRAMES` frames
+/// after it was first seen is left out of the list from then on
+/// (`RayRooms::moving`), and its moves no longer make the list again.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn gather_rooms(
     queries: Res<RayQueries>,
     primary: Res<PrimaryRaySlot>,
+    dead_slots: Option<Res<DeadRaySlots>>,
+    cell_roots: Query<(&kjk_game::scene::CellSceneRoot, &GlobalTransform)>,
+    mut slot_origins: ResMut<SlotOrigins>,
     rooms: Query<
         (
             Entity,
@@ -1050,53 +1104,113 @@ fn gather_rooms(
             &RayRoom,
             Option<&RayTriSurface>,
             Option<&RaySlot>,
+            Has<kjk_game::scene::DormantCell>,
         ),
         With<RayRoom>,
     >,
     changed: Query<
-        (Entity, Ref<Mesh3d>, Option<&RaySlot>),
+        (
+            Entity,
+            Ref<Mesh3d>,
+            &GlobalTransform,
+            Option<&RaySlot>,
+            Has<kjk_game::scene::DormantCell>,
+        ),
         (
             With<RayRoom>,
-            Or<(Changed<GlobalTransform>, Changed<Mesh3d>, Changed<RaySlot>)>,
+            Or<(
+                Changed<GlobalTransform>,
+                Changed<Mesh3d>,
+                Changed<RaySlot>,
+                Changed<kjk_game::scene::DormantCell>,
+            )>,
         ),
     >,
     mut removed: RemovedComponents<RayRoom>,
     mut list: ResMut<RayRooms>,
 ) {
+    for (cell_root, xf) in &cell_roots {
+        slot_origins.0.insert(cell_root.0.slot(), xf.translation());
+    }
     let list = &mut *list;
     list.frame = list.frame.wrapping_add(1);
     let default_slot = primary.0;
     let mut dirty_slots: HashSet<StreamSlot> = HashSet::new();
+    // Drop any slot marked dead by `CellTeardownQueue` immediately on Frame 0 (`H4`).
+    if let Some(dead) = dead_slots.as_deref() {
+        for &slot in &dead.0 {
+            if list.slots.remove(&slot).is_some() {
+                dirty_slots.insert(slot);
+            }
+        }
+    }
     for entity in removed.read() {
         list.seen.remove(&entity);
         list.moving.remove(&entity);
+        list.last_local.remove(&entity);
         if let Some(old_slot) = list.entity_slot.remove(&entity) {
-            dirty_slots.insert(old_slot);
+            let is_dead = dead_slots
+                .as_deref()
+                .is_some_and(|d| d.0.contains(&old_slot));
+            if !is_dead {
+                dirty_slots.insert(old_slot);
+            }
         }
     }
     if !queries.traced {
         if list.traced || !list.slots.is_empty() {
             list.slots.clear();
             list.entity_slot.clear();
+            list.last_local.clear();
             list.traced = false;
             list.generation += 1;
         }
         return;
     }
-    for (entity, mesh, ray_slot) in &changed {
+    let slot_local = |slot: StreamSlot, placed: &GlobalTransform| -> Mat4 {
+        let origin = slot_origins.0.get(&slot).copied().unwrap_or(Vec3::ZERO);
+        if origin == Vec3::ZERO {
+            placed.to_matrix()
+        } else {
+            Mat4::from_translation(-origin) * placed.to_matrix()
+        }
+    };
+    for (entity, mesh, placed, ray_slot, dormant) in &changed {
         let slot = ray_slot.map_or(default_slot, |s| s.0);
+        let is_dead = dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot));
+        if is_dead {
+            continue;
+        }
         if let Some(&prev_slot) = list.entity_slot.get(&entity)
             && prev_slot != slot
         {
             dirty_slots.insert(prev_slot);
         }
+        if dormant {
+            if list.slots.contains_key(&slot) {
+                dirty_slots.insert(slot);
+            }
+            continue;
+        }
         if list.moving.contains(&entity) && !mesh.is_changed() {
             continue;
         }
+        // Compare cell-local transforms (`H1`) so a `RenderOrigin` shift on
+        // `CellSceneRoot` never marks `dirty_slots` or bans static rooms as `moving`.
+        let local = slot_local(slot, placed);
+        let local_moved = list
+            .last_local
+            .get(&entity)
+            .is_none_or(|prev| !mat4_approx_eq(prev, &local, 1e-4));
+        if !mesh.is_changed() && !local_moved {
+            continue;
+        }
+        list.last_local.insert(entity, local);
         dirty_slots.insert(slot);
         if let Some(&first) = list.seen.get(&entity)
             && list.frame.wrapping_sub(first) > STABLE_FRAMES
             && !mesh.is_changed()
+            && local_moved
         {
             list.moving.insert(entity);
         }
@@ -1107,8 +1221,11 @@ fn gather_rooms(
     let frame = list.frame;
     let rebuild_all = !list.traced;
     let mut per_slot: BTreeMap<StreamSlot, Vec<(Entity, RoomDraw)>> = BTreeMap::new();
-    for (entity, mesh, placed, ray_room, tri_surf, ray_slot) in &rooms {
+    for (entity, mesh, placed, ray_room, tri_surf, ray_slot, dormant) in &rooms {
         let slot = ray_slot.map_or(default_slot, |s| s.0);
+        if dormant || dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot)) {
+            continue;
+        }
         let prev = list.entity_slot.insert(entity, slot);
         if prev != Some(slot) {
             if let Some(prev_slot) = prev {
@@ -1117,13 +1234,15 @@ fn gather_rooms(
             dirty_slots.insert(slot);
         }
         list.seen.entry(entity).or_insert(frame);
+        let local = slot_local(slot, placed);
+        list.last_local.entry(entity).or_insert(local);
         if !rebuild_all && !dirty_slots.contains(&slot) {
             continue;
         }
         if !list.moving.contains(&entity) {
             let draw = RoomDraw {
                 mesh: mesh.id(),
-                placed: placed.to_matrix(),
+                placed: local,
                 room: ray_room.0.min(255) as u8,
                 tris: tri_surf.map(|s| Arc::clone(&s.0)),
             };
@@ -1176,6 +1295,9 @@ fn extract(mut main: ResMut<MainWorld>, structures: Option<ResMut<RayStructures>
     };
     if let Some(primary) = main.get_resource::<PrimaryRaySlot>() {
         structures.primary_slot = primary.0;
+    }
+    if let Some(origins) = main.get_resource::<SlotOrigins>() {
+        structures.slot_origins.clone_from(&origins.0);
     }
     if let Some(mut theirs) = main.get_resource_mut::<RayProps>() {
         std::mem::swap(&mut structures.props, &mut theirs.0);
@@ -2169,10 +2291,16 @@ pub(crate) fn build(
             prop.opaque,
             &device,
         ) {
+            let origin = structures.slot_origin(prop.slot);
+            let world_mat = if origin == Vec3::ZERO {
+                prop.placed
+            } else {
+                Mat4::from_translation(origin) * prop.placed
+            };
             push_cand(
                 prop.slot,
                 TlasKind::PropOrDoor,
-                (Of::Still(prop.mesh), rows(prop.placed), prop.number),
+                (Of::Still(prop.mesh), rows(world_mat), prop.number),
             );
             if door {
                 doors += 1;
@@ -2186,14 +2314,16 @@ pub(crate) fn build(
     for (kind, merged) in structures.merged_props.iter().enumerate() {
         for (chunk_idx, chunk) in merged.chunks.iter().enumerate() {
             if let Some(chunk) = chunk {
+                let origin = structures.slot_origin(chunk.slot);
+                let xf = if origin == Vec3::ZERO {
+                    IDENTITY
+                } else {
+                    rows(Mat4::from_translation(origin))
+                };
                 push_cand(
                     chunk.slot,
                     TlasKind::PropOrDoor,
-                    (
-                        Of::Props(kind, chunk_idx),
-                        IDENTITY,
-                        MERGED | chunk.part.base,
-                    ),
+                    (Of::Props(kind, chunk_idx), xf, MERGED | chunk.part.base),
                 );
             }
         }
@@ -2219,11 +2349,17 @@ pub(crate) fn build(
         ),
     );
     for (&slot, slot_merged) in &structures.merged_rooms.slots {
+        let origin = structures.slot_origin(slot);
+        let xf = if origin == Vec3::ZERO {
+            IDENTITY
+        } else {
+            rows(Mat4::from_translation(origin))
+        };
         for (at, part) in slot_merged.parts.iter().enumerate() {
             push_cand(
                 slot,
                 TlasKind::Room,
-                (Of::Rooms(slot, at), IDENTITY, ROOM | (part.base & 0xffff)),
+                (Of::Rooms(slot, at), xf, ROOM | (part.base & 0xffff)),
             );
         }
     }

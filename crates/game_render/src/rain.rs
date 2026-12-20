@@ -347,22 +347,36 @@ pub struct MapParams(pub RainMapParams);
 
 /// What the CPU asks before it places rain, a splash or a drip.
 #[derive(Resource, Default)]
-pub struct RainExposure(Option<Arc<RainMap>>);
+pub struct RainExposure {
+    map: Option<Arc<RainMap>>,
+    origin_bevy: Vec3,
+}
 
 impl RainExposure {
     /// The exposure under `map`, open sky everywhere without one.
     pub fn of(map: Option<Arc<RainMap>>) -> RainExposure {
-        RainExposure(map)
+        RainExposure {
+            map,
+            origin_bevy: Vec3::ZERO,
+        }
+    }
+
+    /// Updates the current `RenderOrigin` (Bevy Y-up metres) so CPU queries at
+    /// shifted Bevy positions map back into the unshifted `RainMap`.
+    pub fn set_origin(&mut self, origin_bevy: Vec3) {
+        self.origin_bevy = origin_bevy;
     }
 
     /// The share of the rain that reaches `world`, a point in Bevy space.
     pub fn at(&self, world: Vec3) -> f32 {
-        self.0.as_ref().map_or(1.0, |map| map.exposure(world))
+        self.map
+            .as_ref()
+            .map_or(1.0, |map| map.exposure(world + self.origin_bevy))
     }
 
     /// The exposure over the rain zones, made with the map.
     pub fn cover(&self) -> Option<&RainCover> {
-        self.0.as_ref()?.cover.as_ref()
+        self.map.as_ref()?.cover.as_ref()
     }
 }
 
@@ -626,18 +640,23 @@ pub fn wanted(scene: &LoadedScene) -> bool {
 
 /// Uploads the loaded area's rain map and hands it to `RainExposure`.
 pub(crate) fn update_rain_map(
-    scene: Res<kjk_game::scene::SceneContent>,
+    primary: kjk_game::scene::PrimaryScene,
+    origin: Option<Res<kjk_game::scene::RenderOrigin>>,
     mut exposure: ResMut<RainExposure>,
     (mut intensity, mut area): (ResMut<RainIntensity>, ResMut<RainArea>),
     mut map_params: ResMut<MapParams>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    let look =
-        kjk_game::look_file::Look::area(scene.0.look.as_deref()).filter(|look| look.rain.is_some());
+    let look = primary.get().and_then(|scene| {
+        kjk_game::look_file::Look::area(scene.look.as_deref()).filter(|look| look.rain.is_some())
+    });
     // The loader made the map off the main thread (`viewer::module_scene_with`).
-    let map = look.and_then(|_| scene.0.builds.shared::<RainMap>());
-    let (image, puddles, params) = match &map {
+    let map = look.and_then(|_| primary.get()?.builds.shared::<RainMap>());
+    let origin_bevy = origin
+        .as_deref()
+        .map_or(Vec3::ZERO, kjk_game::scene::RenderOrigin::origin_bevy);
+    let (image, puddles, mut params) = match &map {
         Some(map) => (map.image(), map.puddle_image(), map.params()),
         None => (
             empty_image(),
@@ -645,6 +664,11 @@ pub(crate) fn update_rain_map(
             RainMapParams::unweathered(),
         ),
     };
+    if map.is_some() && origin_bevy != Vec3::ZERO {
+        params.bounds.x -= origin_bevy.x;
+        params.bounds.y -= origin_bevy.z;
+        params.extra.x += origin_bevy.y;
+    }
     let _ = images.insert(&RAIN_MAP, image);
     let _ = images.insert(&PUDDLE_MAP, puddles);
     if let Some(mut buffer) = buffers.get_mut(&RAIN_MAP_PARAMS) {
@@ -652,7 +676,8 @@ pub(crate) fn update_rain_map(
     }
     map_params.0 = params;
     area.set_if_neq(RainArea(map.is_some()));
-    exposure.0 = map;
+    exposure.map = map;
+    exposure.origin_bevy = origin_bevy;
     intensity.0 = look.map_or(0.0, |look| look.rain_amount());
 }
 
@@ -682,8 +707,7 @@ impl Plugin for RainPlugin {
             .add_plugins(ExtractResourcePlugin::<RainIntensity>::default())
             .add_systems(
                 Update,
-                update_rain_map
-                    .run_if(resource_exists_and_changed::<kjk_game::scene::SceneContent>),
+                update_rain_map.run_if(kjk_game::scene::primary_scene_changed),
             );
     }
 }

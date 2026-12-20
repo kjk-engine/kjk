@@ -33,6 +33,14 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
+pub use crate::active_scenes::{
+    ActiveScenes, CellAdded, CellAreaData, CellMember, CellModelHandle, CellRemoved,
+    CellRenderState, CellSceneEntry, CellSceneRoot, CellStaticHandle, DDGI_FAR_CELLS_PER_BLOCK,
+    DDGI_NEAR_CELLS_PER_BLOCK, DormantCell, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PendingTeardown,
+    PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, TeardownPolicy,
+    has_primary_scene, primary_scene_changed, set_primary_scene_commands, set_primary_scene_world,
+    set_primary_scene_world_with_meta, sync_primary_rev, to_bevy_world, to_game_world,
+};
 /// The frame size of a headless run unless `--size` says otherwise.
 pub const HEADLESS_SIZE: (u32, u32) = (1280, 720);
 
@@ -48,9 +56,6 @@ pub struct SceneSpawn;
 #[derive(Resource)]
 pub struct FrameSize(pub u32, pub u32);
 
-#[derive(Resource)]
-pub struct SceneContent(pub Box<LoadedScene>);
-
 /// Marker inserted by tools such as `kjk_studio` that inspect or edit
 /// `LoadedScene::textures` pixels live after scene spawn, disabling
 /// post-spawn CPU pixel pruning.
@@ -59,7 +64,7 @@ pub struct KeepSceneTexturePixels;
 
 /// The camera's direction in game space, kept so the fly controls and
 /// `camera` commands agree on it.
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct FlyCamera {
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
@@ -75,10 +80,12 @@ pub struct RoomOf(pub usize);
 #[derive(Component, Clone, Copy, Debug)]
 pub struct RoomPart(pub usize);
 
-/// A placed model's root: its index in `LoadedScene::models` and its node
-/// entities (in the model's node order), for systems that pose it live.
+/// A placed model's root: its owning [`RenderCell`], its append-only index in
+/// `LoadedScene::models`, and its node entities (in the model's node order),
+/// for systems that pose it live.
 #[derive(Component)]
 pub struct SceneModel {
+    pub cell: RenderCell,
     pub index: usize,
     pub nodes: Vec<Entity>,
 }
@@ -91,7 +98,7 @@ const EYE_ROOM_MARGIN: f32 = 0.5;
 
 /// What the room culling knows: each room's bounds (game space), from the
 /// scene's spawn, and which rooms show.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Culling {
     /// Each room's model's corners, lowest and highest; `None` without one.
     bounds: Vec<Option<(Vec3, Vec3)>>,
@@ -135,6 +142,14 @@ impl Culling {
             picked: Vec::new(),
             picked_at: None,
             controlled_room: None,
+        }
+    }
+
+    /// Shifts cached camera pose inside `Culling` by `-shift_bevy` on a
+    /// `RenderOrigin` rebase so `cull_rooms_at_cut` does not false-trigger.
+    pub fn shift_origin(&mut self, shift_bevy: Vec3) {
+        if let Some((at, _)) = &mut self.picked_at {
+            *at -= shift_bevy;
         }
     }
 
@@ -1646,7 +1661,7 @@ pub fn animate(
     time: Res<Time>,
     held: Res<AnimationTime>,
     slow: Option<Res<crate::loose_view::Slow>>,
-    animators: Query<&Animator>,
+    animators: Query<&Animator, Without<DormantCell>>,
     mut transforms: Query<&mut Transform>,
 ) {
     let seconds = animation_seconds(&time, &held) / slow.map_or(1.0, |slow| slow.0.max(0.01));
@@ -2062,14 +2077,15 @@ fn floor_at_band(
 /// body's feet in the presented snapshot (the own seat's, seat 0's
 /// without one), else the floor under the camera.
 pub fn find_controlled(
-    scene: Option<Res<SceneContent>>,
+    scene: PrimaryScene,
+    origin: Option<Res<RenderOrigin>>,
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     seat: Option<Res<crate::sim_host::OwnSeat>>,
     cameras: Query<&Transform, crate::lifecycle_view::SceneCamera>,
     (mut at, mut room): (ResMut<ControlledAt>, ResMut<ControlledRoom>),
 ) {
-    let Some(scene) = scene else { return };
-    let rooms = &scene.0.rooms;
+    let Some(loaded) = scene.get() else { return };
+    let rooms = &loaded.rooms;
     // In walk mode the player stands still and the camera is where the
     // player would be.
     let feet = presented
@@ -2081,7 +2097,7 @@ pub fn find_controlled(
             crate::script_fx::feet(current, current.body(seat)?.id)
         });
     let under_eye = || {
-        let eye = game_to_bevy().inverse() * cameras.iter().next()?.translation;
+        let eye = to_game_world(cameras.iter().next()?.translation, origin.as_deref());
         let floor = floor_at_z(rooms, eye)
             .or_else(|| floor_at(rooms, eye.x, eye.y))
             .map_or(eye.z - EYE_HEIGHT, |(_, z)| z);
@@ -2101,11 +2117,12 @@ pub fn find_controlled(
 /// those, the occlusion queries leave out the rooms hidden behind walls and
 /// closed doors (`room_queries`). The frustum culling of each mesh then
 /// draws only those in view.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn cull_rooms(
-    scene: Option<Res<SceneContent>>,
+    scene: PrimaryScene,
+    origin: Option<Res<RenderOrigin>>,
     cameras: Query<(Ref<Transform>, &bevy::camera::primitives::Frustum), With<FlyCamera>>,
-    mut rooms: Query<(&RoomOf, &mut Visibility)>,
+    mut rooms: Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
     (mut culling, controlled): (ResMut<Culling>, Res<ControlledRoom>),
     mut occlusion: crate::room_queries::Occlusion,
     mut facts: ResMut<DumpFacts>,
@@ -2117,16 +2134,17 @@ pub fn cull_rooms(
         Local<Vec<bool>>,
     ),
 ) {
-    let (Some(scene), Ok((camera, frustum))) = (scene, cameras.single()) else {
+    let (Some(loaded), Ok((camera, frustum))) = (scene.get(), cameras.single()) else {
         occlusion.stop();
         return;
     };
-    let all = &scene.0.rooms;
+    let primary_cell = scene.cell();
+    let all = &loaded.rooms;
     if all.is_empty() {
         occlusion.stop();
         return;
     }
-    let eye = game_to_bevy().inverse() * camera.translation;
+    let eye = to_game_world(camera.translation, origin.as_deref());
     // `find_controlled` runs before this system, so `controlled` already holds
     // the new scene's room; skip `see_controlled` only while the scene itself
     // just changed and `culling.picked` is being rebuilt.
@@ -2137,7 +2155,7 @@ pub fn cull_rooms(
     let mut picked_changed = false;
     if let Some(current) = &current {
         let from = culling.shown_from(current.clone());
-        let picked = culling.pick(all, from.as_deref(), eye, fog_far(&scene));
+        let picked = culling.pick(all, from.as_deref(), eye, fog_far(loaded));
         *exempt = (0..all.len())
             .map(|index| {
                 from.as_deref().is_none_or(|here| here.contains(&index))
@@ -2163,7 +2181,7 @@ pub fn cull_rooms(
         doors_moved || pose_changed,
     );
     if shown != culling.shown {
-        show_rooms(&mut rooms, &shown);
+        show_rooms(&mut rooms, &shown, primary_cell);
         culling.shown = shown;
     }
     let occluded_count = (0..all.len())
@@ -2219,14 +2237,23 @@ pub fn cull_rooms(
 
 /// How far from the eye, in metres, the fog of `scene` hides everything.
 /// In an area without fog it is infinite.
-fn fog_far(scene: &SceneContent) -> f32 {
-    scene.0.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far)
+fn fog_far(scene: &LoadedScene) -> f32 {
+    scene.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far)
 }
 
 /// Shows each room whose flag in `shown` is set and hides the others. A
 /// room past the end of `shown` shows.
-fn show_rooms(rooms: &mut Query<(&RoomOf, &mut Visibility)>, shown: &[bool]) {
-    for (room, mut visibility) in rooms {
+fn show_rooms(
+    rooms: &mut Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
+    shown: &[bool],
+    primary_cell: Option<RenderCell>,
+) {
+    for (room, mut visibility, member) in rooms {
+        if let (Some(primary), Some(member)) = (primary_cell, member)
+            && member.0 != primary
+        {
+            continue;
+        }
         visibility.set_if_neq(if shown.get(room.0).copied().unwrap_or(true) {
             Visibility::Inherited
         } else {
@@ -2266,24 +2293,26 @@ pub fn add_cut_culling(app: &mut App) {
 /// The lights (`pick_lights`) and the grass still follow the camera one
 /// frame later.
 fn cull_rooms_at_cut(
-    scene: Option<Res<SceneContent>>,
+    scene: PrimaryScene,
+    origin: Option<Res<RenderOrigin>>,
     cameras: Query<&Transform, With<FlyCamera>>,
-    mut rooms: Query<(&RoomOf, &mut Visibility)>,
+    mut rooms: Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
     mut culling: ResMut<Culling>,
 ) {
-    let (Some(scene), Ok(camera)) = (scene, cameras.single()) else {
+    let (Some(loaded), Ok(camera)) = (scene.get(), cameras.single()) else {
         return;
     };
-    let all = &scene.0.rooms;
+    let primary_cell = scene.cell();
+    let all = &loaded.rooms;
     let now = (camera.translation, camera.rotation);
     let cut = (culling.picked_at).is_some_and(|before| crate::room_queries::is_cut(before, now));
     if !cut || all.is_empty() || culling.picked.len() != all.len() {
         return;
     }
-    let eye = game_to_bevy().inverse() * camera.translation;
+    let eye = to_game_world(camera.translation, origin.as_deref());
     let current = culling.eye_rooms(all, eye);
     let from = culling.shown_from(current.clone());
-    let picked = culling.pick(all, from.as_deref(), eye, fog_far(&scene));
+    let picked = culling.pick(all, from.as_deref(), eye, fog_far(loaded));
     culling.picked_at = Some(now);
     if picked != culling.picked {
         log_picked(
@@ -2293,7 +2322,7 @@ fn cull_rooms_at_cut(
         );
     }
     if picked != culling.shown {
-        show_rooms(&mut rooms, &picked);
+        show_rooms(&mut rooms, &picked, primary_cell);
     }
     culling.shown.clone_from(&picked);
     culling.picked = picked;
@@ -2335,7 +2364,16 @@ pub(crate) fn restore_menu_camera(world: &mut World) {
 /// the menu. The rendering hub resets its own caches after it
 /// (`teardown::Step::Scene`).
 pub(crate) fn uninstall(world: &mut World) {
-    world.remove_resource::<SceneContent>();
+    if let Some(mut active) = world.get_resource_mut::<ActiveScenes>() {
+        active.clear_all();
+        let next_rev = active.primary_rev();
+        if let Some(mut rev) = world.get_resource_mut::<PrimarySceneRev>() {
+            rev.0 = next_rev;
+        }
+    }
+    if let Some(mut origin) = world.get_resource_mut::<RenderOrigin>() {
+        origin.reset();
+    }
     let entities: Vec<Entity> = world
         .query_filtered::<Entity, With<SceneEntity>>()
         .iter(world)

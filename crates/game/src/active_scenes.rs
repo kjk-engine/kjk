@@ -1,0 +1,1016 @@
+//! Multi-cell render-world vocabulary (`ActiveScenes`, `RenderCell`,
+//! `PrimaryScene`, `TeardownPolicy`, and `RenderOrigin`) for Milestone 3
+//! World Streaming.
+//!
+//! Architecture (hardened post-Opus adversarial review):
+//! - **Render-cell identity (`B1`):** Keyed strictly by a monotonic,
+//!   never-reused [`RenderCell`] wrapping [`StreamSlot`], NEVER by
+//!   `sim_core::id::CellId` (which is assigned only on sim install and reused
+//!   on revisit). `CellKey` and `Option<sim_core::id::CellId>` are stored as
+//!   metadata fields on [`CellSceneEntry`].
+//! - **Append-only model handles (`B2`):** [`CellModelHandle`] is `(cell, index)`
+//!   with no free list or slot reuse, preserving `made.rs` blanking and
+//!   `play_view`'s monotonic `models.len()` invariant.
+//! - **One lit primary + N hidden resident cells (`B3`, `B4`, `M5`, `M7`):**
+//!   `spawn_cell_geometry` spawns a cell without mutating area-wide globals and
+//!   populates [`CellAreaData`]; `activate_area` applies area-wide globals ONLY
+//!   when the primary cell changes. Hidden resident cells carry [`DormantCell`]
+//!   and `Visibility::Hidden`. `probe_base` and `room_base` are reserved (`0`)
+//!   for Milestone 4 multi-visible-cell lighting.
+//! - **Zero spurious change-detection resets (`B5`, `H8`, `H9`):**
+//!   [`PrimarySceneRev`] is a separate lightweight counter incremented ONLY
+//!   when the primary cell changes (replace/promote/clear/explicit rebuild),
+//!   NEVER when runtime spawns (`made`, `wardrobe`, Studio hot-reload) or
+//!   `forget_scene_textures` mutate models/textures inside an active cell.
+//!   All readers use the `Option`-returning [`PrimaryScene`] `SystemParam`.
+//! - **Explicit teardown policy (`H4`, `H5`):** [`TeardownPolicy`] decouples
+//!   sliced vs immediate teardown from `Headless(true)` so headless tests can
+//!   exercise the exact player sliced-teardown path.
+//! - **Opus-hardened floating origin (`B6`, `B7`, `B8`, `H1`, `H2`, `H3`,
+//!   `L3`, `L4`, `L5`):** [`RenderOrigin`] snaps via `div_euclid` to
+//!   `(72 m, 24 m, 72 m)` in Bevy Y-up (`(72_000, 72_000, 24_000)` mm in game
+//!   Z-up), `const`-asserted against every world-aligned grid in the engine.
+
+use std::collections::BTreeMap;
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use bevy::render::extract_resource::ExtractResource;
+
+use crate::hardware_budget::{HardwareBudget, StreamingTier};
+use crate::lights::GpuLight;
+use crate::scene::{Culling, game_to_bevy};
+use crate::stream_loader::CellKey;
+use crate::surface::Surface;
+use crate::viewer::{LoadedScene, Placed};
+use crate::vram_pool::{StreamSlot, StreamSlotAllocator, TexturePoolKey};
+
+/// Monotonic, never-reused render-cell identifier wrapping [`StreamSlot`].
+///
+/// Deliberately distinct from `sim_core::id::CellId`: a neighbor cell mounted
+/// hidden before the player enters it has no `CellId` yet, and a fast
+/// `A -> B -> A` revisit gets a fresh `RenderCell` so old A's in-flight
+/// teardown can never despawn new A.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RenderCell(pub StreamSlot);
+
+impl RenderCell {
+    pub const NONE: Self = Self(StreamSlot(0));
+
+    pub const fn slot(self) -> StreamSlot {
+        self.0
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0.0
+    }
+}
+
+/// Authoritative root marker placed on every mounted cell's root entity.
+///
+/// The currently active primary cell's root ALSO carries [`crate::scene::SceneRoot`]
+/// (moved during `activate_area`), keeping single-primary queries working with
+/// zero duplication.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CellSceneRoot(pub RenderCell);
+
+/// Ownership tag placed on every entity belonging to a mounted render cell
+/// (rooms, models, grass, laid-out FX, blades, runtime spawns).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CellMember(pub RenderCell);
+
+/// Marker placed on hidden resident cells (and cells queued for teardown) so
+/// per-frame animation, `ShownDuring`, `FollowPath`, `own_fx`, RT, and shadow
+/// systems skip dormant cells cleanly without spending CPU or TLAS slots.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DormantCell;
+
+/// Append-only model handle within a specific [`RenderCell`].
+///
+/// Indices are NEVER reused within a cell (preserving `made.rs` blanking and
+/// `play_view`'s `models.len()` invariant), and `RenderCell` is NEVER reused
+/// across the process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CellModelHandle {
+    pub cell: RenderCell,
+    pub index: usize,
+}
+
+/// Lifecycle state of one entry in [`ActiveScenes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellRenderState {
+    /// Queued in `ActiveScenes`, waiting for `spawn_cell_geometry` to create
+    /// its ECS hierarchy and GPU assets.
+    PendingSpawn { hidden: bool },
+    /// Mounted in ECS + VRAM, kept `Visibility::Hidden` with [`DormantCell`]
+    /// for instant promotion when the player enters this cell.
+    ResidentHidden,
+    /// Currently lit and visible primary cell.
+    Active,
+    /// Being drained by `CellTeardownQueue`.
+    Teardown,
+}
+
+/// Weak static texture record kept per cell so departing Cell B offers ONLY
+/// Cell B's static handles to `AssetTexturePool` once teardown finishes.
+pub type CellStaticHandle = (TexturePoolKey, AssetId<Image>, usize);
+
+/// Per-cell area state produced by `spawn_cell_geometry` without touching any
+/// area-wide global resource. Applied to area-wide globals ONLY by
+/// `activate_area` when this cell becomes primary.
+pub struct CellAreaData {
+    pub culling: Culling,
+    pub lights: Vec<GpuLight>,
+    pub light_rooms: Vec<Option<usize>>,
+    pub room_surfaces: Vec<Vec<Surface>>,
+    pub static_handles: Vec<CellStaticHandle>,
+    pub textures: BTreeMap<String, Handle<Image>>,
+    pub area_maps_bytes: usize,
+    pub blades_count: usize,
+    pub warmup_module: Option<String>,
+    pub fog_color: [f32; 3],
+    pub view_far: f32,
+    pub grass_spawned_enhanced: Option<bool>,
+    pub scene_fx_spawned: bool,
+    pub scene_facts: Option<serde_json::Value>,
+    pub spawn_timing_facts: Option<serde_json::Value>,
+    pub uv_scrolling_count: usize,
+    pub flipbooks_count: usize,
+    pub cutout_mips_facts: Option<serde_json::Value>,
+}
+
+/// One mounted (or pending-spawn) render cell inside [`ActiveScenes`].
+pub struct CellSceneEntry {
+    pub cell: RenderCell,
+    pub key: Option<CellKey>,
+    pub sim_cell: Option<sim_core::id::CellId>,
+    pub scene: Box<LoadedScene>,
+    /// Cell world origin in unshifted game-space millimetres (`[x, y, z]`, +Z up).
+    pub origin_mm: [i64; 3],
+    pub root: Option<Entity>,
+    pub state: CellRenderState,
+    /// Monotonic counter incremented when this cell's model list is mutated
+    /// (does NOT trigger `PrimarySceneRev`).
+    pub content_rev: u64,
+    /// Reserved for Milestone 4 multi-visible-cell lighting (`AREA_PROBES` /
+    /// `OWNER_TAG` offset; always `0` in Milestone 3).
+    pub probe_base: u32,
+    /// Reserved for Milestone 4 multi-visible-cell room mask offset (`0` in M3).
+    pub room_base: u32,
+    pub area_data: Option<CellAreaData>,
+    pub pixels_pruned: bool,
+}
+
+/// Teardown request produced when a cell is replaced or evicted from
+/// [`ActiveScenes`], consumed by `CellTeardownQueue` in `game_render`.
+pub struct PendingTeardown {
+    pub cell: RenderCell,
+    pub slot: StreamSlot,
+    pub root: Option<Entity>,
+    pub static_handles: Vec<CellStaticHandle>,
+    /// When `true` (e.g. loading-screen `replace_previous` on every tier), the
+    /// teardown queue drains this cell synchronously in 1 frame. When `false`,
+    /// the active [`TeardownPolicy`] governs whether it is sliced across frames.
+    pub immediate: bool,
+}
+
+/// Separate lightweight revision counter that changes ONLY when the primary
+/// cell changes (replace, promote, clear, or explicit Studio full rebuild).
+///
+/// Mutating runtime models (`made`, `wardrobe`, Studio hot-reload) or pruning
+/// CPU texture pixels (`forget_scene_textures`) mutates [`ActiveScenes`]
+/// WITHOUT touching [`PrimarySceneRev`], so none of the 29 area-global
+/// consumers suffer spurious per-frame resets (`B5`, `H9`).
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrimarySceneRev(pub u64);
+
+/// Observability message emitted when a cell is added to [`ActiveScenes`].
+/// Authoritative state always lives in [`ActiveScenes`] + [`PrimarySceneRev`].
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellAdded {
+    pub cell: RenderCell,
+    pub hidden: bool,
+}
+
+/// Observability message emitted when a cell is queued for removal.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellRemoved {
+    pub cell: RenderCell,
+}
+
+/// Observability message emitted when the active primary cell changes.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrimaryCellChanged {
+    pub old: Option<RenderCell>,
+    pub new: Option<RenderCell>,
+}
+
+/// Explicit teardown policy governing seamless background cell evictions
+/// (`H5`). Loading-screen swaps (`PendingTeardown::immediate == true`) always
+/// drain synchronously on every tier so Potato never holds two cells in VRAM
+/// across a loading screen (`H4`).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TeardownPolicy {
+    /// Drain all departing cells synchronously in 1 frame.
+    Immediate,
+    /// Drain seamless background evictions in bounded batches (counting actual
+    /// despawned entities including descendants, bounded by wall-clock budget).
+    Sliced {
+        max_entities_per_frame: usize,
+        max_us_per_frame: u64,
+    },
+}
+
+impl Default for TeardownPolicy {
+    fn default() -> Self {
+        Self::for_tier(HardwareBudget::current().tier)
+    }
+}
+
+impl TeardownPolicy {
+    pub fn for_tier(tier: StreamingTier) -> Self {
+        match tier {
+            // Potato keeps max_resident_render_cells == 1 and prefers fast
+            // synchronous frees; seamless evictions still respect bounded cap
+            // when explicitly tested under Sliced.
+            StreamingTier::Potato => Self::Immediate,
+            StreamingTier::Standard => Self::Sliced {
+                max_entities_per_frame: 64,
+                max_us_per_frame: 500,
+            },
+            StreamingTier::High => Self::Sliced {
+                max_entities_per_frame: 96,
+                max_us_per_frame: 500,
+            },
+        }
+    }
+}
+
+/// Multi-cell render-world registry replacing the `SceneContent` singleton.
+///
+/// Always initialized via `init_resource::<ActiveScenes>()` so no system can
+/// ever panic on a missing resource during progressive render (`H8`).
+#[derive(Resource, Default)]
+pub struct ActiveScenes {
+    entries: BTreeMap<RenderCell, CellSceneEntry>,
+    primary: Option<RenderCell>,
+    primary_rev: u64,
+    structure_rev: u64,
+    next_fallback_slot: u64,
+    pending_teardowns: Vec<PendingTeardown>,
+    pending_added: Vec<CellAdded>,
+    pending_removed: Vec<CellRemoved>,
+    pending_primary_changed: Vec<PrimaryCellChanged>,
+    needs_activate: bool,
+}
+
+impl ActiveScenes {
+    /// Allocates a monotonic, never-reused [`RenderCell`]. Uses the shared
+    /// [`StreamSlotAllocator`] when available so render cells and M2 VRAM
+    /// ledger slots share one unified monotonic ID space.
+    pub fn allocate_cell(&mut self, alloc: Option<&mut StreamSlotAllocator>) -> RenderCell {
+        let slot = match alloc {
+            Some(alloc) => {
+                let s = alloc.allocate();
+                self.next_fallback_slot = self.next_fallback_slot.max(s.0);
+                s
+            }
+            None => {
+                self.next_fallback_slot = self.next_fallback_slot.saturating_add(1).max(1);
+                StreamSlot(self.next_fallback_slot)
+            }
+        };
+        RenderCell(slot)
+    }
+
+    /// Returns the active primary [`RenderCell`], if any.
+    pub fn primary_cell(&self) -> Option<RenderCell> {
+        self.primary
+    }
+
+    /// Returns the active primary cell's [`LoadedScene`], if any.
+    pub fn primary(&self) -> Option<&LoadedScene> {
+        let id = self.primary?;
+        self.entries.get(&id).map(|e| e.scene.as_ref())
+    }
+
+    /// Mutably borrows the active primary cell's [`LoadedScene`] without
+    /// bumping [`PrimarySceneRev`] (used by runtime spawns in `made.rs`,
+    /// `wardrobe.rs`, and Studio live edits).
+    pub fn primary_mut(&mut self) -> Option<&mut LoadedScene> {
+        let id = self.primary?;
+        self.entries.get_mut(&id).map(|e| {
+            e.content_rev = e.content_rev.wrapping_add(1);
+            e.scene.as_mut()
+        })
+    }
+
+    pub fn primary_entry(&self) -> Option<&CellSceneEntry> {
+        let id = self.primary?;
+        self.entries.get(&id)
+    }
+
+    pub fn primary_entry_mut(&mut self) -> Option<&mut CellSceneEntry> {
+        let id = self.primary?;
+        self.entries.get_mut(&id)
+    }
+
+    pub fn primary_root(&self) -> Option<Entity> {
+        self.primary_entry().and_then(|e| e.root)
+    }
+
+    pub fn get(&self, cell: RenderCell) -> Option<&LoadedScene> {
+        self.entries.get(&cell).map(|e| e.scene.as_ref())
+    }
+
+    pub fn get_mut(&mut self, cell: RenderCell) -> Option<&mut LoadedScene> {
+        self.entries.get_mut(&cell).map(|e| {
+            e.content_rev = e.content_rev.wrapping_add(1);
+            e.scene.as_mut()
+        })
+    }
+
+    pub fn entry(&self, cell: RenderCell) -> Option<&CellSceneEntry> {
+        self.entries.get(&cell)
+    }
+
+    pub fn entry_mut(&mut self, cell: RenderCell) -> Option<&mut CellSceneEntry> {
+        self.entries.get_mut(&cell)
+    }
+
+    pub fn root_of(&self, cell: RenderCell) -> Option<Entity> {
+        self.entries.get(&cell).and_then(|e| e.root)
+    }
+
+    pub fn find_by_key(&self, key: &CellKey) -> Option<RenderCell> {
+        self.entries
+            .values()
+            .find(|e| e.key.as_ref() == Some(key) && e.state != CellRenderState::Teardown)
+            .map(|e| e.cell)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&RenderCell, &CellSceneEntry)> {
+        self.entries.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&RenderCell, &mut CellSceneEntry)> {
+        self.entries.iter_mut()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Number of currently resident (non-teardown) render cells.
+    pub fn resident_count(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|e| e.state != CellRenderState::Teardown)
+            .count()
+    }
+
+    /// Whether another hidden resident cell may be admitted under `max_resident`
+    /// (`HardwareBudget::max_resident_render_cells`).
+    pub fn can_admit_hidden(&self, max_resident: usize) -> bool {
+        self.resident_count() < max_resident.max(1)
+    }
+
+    pub fn primary_rev(&self) -> u64 {
+        self.primary_rev
+    }
+
+    pub fn structure_rev(&self) -> u64 {
+        self.structure_rev
+    }
+
+    pub fn needs_activate(&self) -> bool {
+        self.needs_activate
+    }
+
+    pub fn mark_activated(&mut self) {
+        self.needs_activate = false;
+    }
+
+    /// Explicitly marks the primary cell as needing area-global re-activation
+    /// (e.g. after Studio full scene rebuild).
+    pub fn bump_primary_rev(&mut self) {
+        self.primary_rev = self.primary_rev.wrapping_add(1).max(1);
+        self.needs_activate = true;
+    }
+
+    /// Appends a runtime model to `cell` without reusing any index (`B2`) and
+    /// without bumping `primary_rev` (`B5`).
+    pub fn push_model(&mut self, cell: RenderCell, placed: Placed) -> Option<CellModelHandle> {
+        let entry = self.entries.get_mut(&cell)?;
+        let index = entry.scene.models.len();
+        entry.scene.models.push(placed);
+        entry.content_rev = entry.content_rev.wrapping_add(1);
+        Some(CellModelHandle { cell, index })
+    }
+
+    /// Looks up a placed model by its append-only [`CellModelHandle`].
+    pub fn model(&self, handle: CellModelHandle) -> Option<&Placed> {
+        self.entries
+            .get(&handle.cell)
+            .and_then(|e| e.scene.models.get(handle.index))
+    }
+
+    /// Mutably borrows a placed model by its [`CellModelHandle`] without
+    /// bumping `primary_rev`.
+    pub fn model_mut(&mut self, handle: CellModelHandle) -> Option<&mut Placed> {
+        let entry = self.entries.get_mut(&handle.cell)?;
+        entry.content_rev = entry.content_rev.wrapping_add(1);
+        entry.scene.models.get_mut(handle.index)
+    }
+
+    /// Classic single-cell / loading-screen swap: replaces the current primary
+    /// cell with a new primary cell, queueing the departing primary cell (if
+    /// any) for **immediate** synchronous teardown (`H4` — preserving Potato's
+    /// 0-dormant peak VRAM behind the loading screen).
+    pub fn replace_primary(
+        &mut self,
+        cell: RenderCell,
+        key: Option<CellKey>,
+        sim_cell: Option<sim_core::id::CellId>,
+        scene: Box<LoadedScene>,
+        origin_mm: [i64; 3],
+    ) -> Option<RenderCell> {
+        let old = self.primary;
+        if let Some(old_cell) = old {
+            self.enqueue_removal(old_cell, true);
+        }
+        self.entries.insert(
+            cell,
+            CellSceneEntry {
+                cell,
+                key,
+                sim_cell,
+                scene,
+                origin_mm,
+                root: None,
+                state: CellRenderState::PendingSpawn { hidden: false },
+                content_rev: 1,
+                probe_base: 0,
+                room_base: 0,
+                area_data: None,
+                pixels_pruned: false,
+            },
+        );
+        self.primary = Some(cell);
+        self.primary_rev = self.primary_rev.wrapping_add(1).max(1);
+        self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
+        self.needs_activate = true;
+        self.pending_added.push(CellAdded {
+            cell,
+            hidden: false,
+        });
+        self.pending_primary_changed.push(PrimaryCellChanged {
+            old,
+            new: Some(cell),
+        });
+        old
+    }
+
+    /// Mounts a neighbor cell in [`CellRenderState::PendingSpawn`] (`hidden: true`).
+    /// Does **NOT** change `primary`, does **NOT** bump `primary_rev`, and does
+    /// **NOT** touch any area-wide global (`B4`).
+    pub fn mount_hidden(
+        &mut self,
+        cell: RenderCell,
+        key: Option<CellKey>,
+        scene: Box<LoadedScene>,
+        origin_mm: [i64; 3],
+    ) -> RenderCell {
+        self.entries.insert(
+            cell,
+            CellSceneEntry {
+                cell,
+                key,
+                sim_cell: None,
+                scene,
+                origin_mm,
+                root: None,
+                state: CellRenderState::PendingSpawn { hidden: true },
+                content_rev: 1,
+                probe_base: 0,
+                room_base: 0,
+                area_data: None,
+                pixels_pruned: false,
+            },
+        );
+        self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
+        self.pending_added.push(CellAdded { cell, hidden: true });
+        cell
+    }
+
+    /// Promotes an already-mounted cell to primary (`H6`). If
+    /// `demote_old_to_hidden` is `true`, the previous primary stays resident
+    /// with `DormantCell` + `Visibility::Hidden`; otherwise it is queued for
+    /// teardown (`immediate_old_teardown`).
+    pub fn promote_primary(
+        &mut self,
+        cell: RenderCell,
+        sim_cell: Option<sim_core::id::CellId>,
+        demote_old_to_hidden: bool,
+        immediate_old_teardown: bool,
+    ) -> Option<RenderCell> {
+        if !self.entries.contains_key(&cell) {
+            return None;
+        }
+        let old = self.primary;
+        if old == Some(cell) {
+            if let Some(entry) = self.entries.get_mut(&cell)
+                && sim_cell.is_some()
+            {
+                entry.sim_cell = sim_cell;
+            }
+            return old;
+        }
+        if let Some(old_cell) = old {
+            if demote_old_to_hidden {
+                if let Some(old_entry) = self.entries.get_mut(&old_cell) {
+                    old_entry.state = CellRenderState::ResidentHidden;
+                }
+            } else {
+                self.enqueue_removal(old_cell, immediate_old_teardown);
+            }
+        }
+        if let Some(entry) = self.entries.get_mut(&cell) {
+            if sim_cell.is_some() {
+                entry.sim_cell = sim_cell;
+            }
+            entry.state = match entry.state {
+                CellRenderState::PendingSpawn { .. } => {
+                    CellRenderState::PendingSpawn { hidden: false }
+                }
+                _ => CellRenderState::Active,
+            };
+        }
+        self.primary = Some(cell);
+        self.primary_rev = self.primary_rev.wrapping_add(1).max(1);
+        self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
+        self.needs_activate = true;
+        self.pending_primary_changed.push(PrimaryCellChanged {
+            old,
+            new: Some(cell),
+        });
+        old
+    }
+
+    /// Removes `cell` from `ActiveScenes` and queues its entities + static
+    /// texture handles for teardown (`immediate` overrides sliced policy).
+    pub fn evict_cell(&mut self, cell: RenderCell, immediate: bool) -> bool {
+        if !self.entries.contains_key(&cell) {
+            return false;
+        }
+        let was_primary = self.primary == Some(cell);
+        self.enqueue_removal(cell, immediate);
+        if was_primary {
+            self.primary = None;
+            self.primary_rev = self.primary_rev.wrapping_add(1).max(1);
+            self.needs_activate = true;
+            self.pending_primary_changed.push(PrimaryCellChanged {
+                old: Some(cell),
+                new: None,
+            });
+        }
+        true
+    }
+
+    fn enqueue_removal(&mut self, cell: RenderCell, immediate: bool) {
+        if let Some(mut entry) = self.entries.remove(&cell) {
+            let static_handles = entry
+                .area_data
+                .as_mut()
+                .map(|d| std::mem::take(&mut d.static_handles))
+                .unwrap_or_default();
+            self.pending_teardowns.push(PendingTeardown {
+                cell,
+                slot: cell.slot(),
+                root: entry.root,
+                static_handles,
+                immediate,
+            });
+            self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
+            self.pending_removed.push(CellRemoved { cell });
+        }
+    }
+
+    /// Drains pending teardown requests into `CellTeardownQueue`.
+    pub fn take_pending_teardowns(&mut self) -> Vec<PendingTeardown> {
+        std::mem::take(&mut self.pending_teardowns)
+    }
+
+    /// Drains queued observability messages into Bevy's `MessageWriter`s.
+    pub fn flush_messages(
+        &mut self,
+        added: &mut MessageWriter<CellAdded>,
+        removed: &mut MessageWriter<CellRemoved>,
+        primary_changed: &mut MessageWriter<PrimaryCellChanged>,
+    ) {
+        for msg in self.pending_added.drain(..) {
+            added.write(msg);
+        }
+        for msg in self.pending_removed.drain(..) {
+            removed.write(msg);
+        }
+        for msg in self.pending_primary_changed.drain(..) {
+            primary_changed.write(msg);
+        }
+    }
+
+    /// Hard clear used by `scene::uninstall()` on return to the menu.
+    pub fn clear_all(&mut self) {
+        let old = self.primary;
+        self.entries.clear();
+        self.primary = None;
+        self.pending_teardowns.clear();
+        self.pending_added.clear();
+        self.pending_removed.clear();
+        self.pending_primary_changed.clear();
+        self.needs_activate = false;
+        if old.is_some() {
+            self.primary_rev = self.primary_rev.wrapping_add(1).max(1);
+            self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
+        }
+    }
+}
+
+/// Option-returning `SystemParam` for reading the active primary scene (`H8`).
+///
+/// Guarantees that no system can panic when `ActiveScenes` is empty (e.g.
+/// progressive render where `PreparedSim` finishes before `PreparedRender`)
+/// and ensures `is_changed()` tracks [`PrimarySceneRev`] rather than
+/// `ActiveScenes` mutations (`B5`).
+#[derive(SystemParam)]
+pub struct PrimaryScene<'w> {
+    scenes: Option<Res<'w, ActiveScenes>>,
+    rev: Option<Res<'w, PrimarySceneRev>>,
+}
+
+impl<'w> PrimaryScene<'w> {
+    pub fn get(&self) -> Option<&LoadedScene> {
+        self.scenes.as_deref().and_then(ActiveScenes::primary)
+    }
+
+    pub fn entry(&self) -> Option<&CellSceneEntry> {
+        self.scenes.as_deref().and_then(ActiveScenes::primary_entry)
+    }
+
+    pub fn cell(&self) -> Option<RenderCell> {
+        self.scenes.as_deref().and_then(ActiveScenes::primary_cell)
+    }
+
+    pub fn root(&self) -> Option<Entity> {
+        self.scenes.as_deref().and_then(ActiveScenes::primary_root)
+    }
+
+    pub fn rev(&self) -> u64 {
+        self.scenes
+            .as_deref()
+            .map_or(0, ActiveScenes::primary_rev)
+            .max(self.rev.as_deref().map_or(0, |r| r.0))
+    }
+
+    /// True when the primary scene's revision resource changed this tick (never
+    /// triggered by runtime `made`/`wardrobe`/Studio model or pixel mutations).
+    pub fn is_changed(&self) -> bool {
+        self.rev.as_ref().is_some_and(|r| r.is_changed())
+    }
+
+    /// Revision-based change check immune to Bevy's 2-frame message expiry and
+    /// `run_if` skips (`H9`).
+    pub fn changed_since(&self, last: &mut u64) -> bool {
+        let now = self.rev();
+        if now != *last {
+            *last = now;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn scenes(&self) -> Option<&ActiveScenes> {
+        self.scenes.as_deref()
+    }
+}
+
+/// Run condition replacing `resource_exists_and_changed::<SceneContent>`.
+///
+/// Fires ONLY when a primary cell exists AND [`PrimarySceneRev`] changed (or
+/// lags behind `ActiveScenes::primary_rev()`).
+pub fn primary_scene_changed(
+    scenes: Option<Res<ActiveScenes>>,
+    rev: Option<Res<PrimarySceneRev>>,
+) -> bool {
+    let Some(scenes) = scenes else {
+        return false;
+    };
+    if scenes.primary().is_none() {
+        return false;
+    }
+    match rev {
+        Some(rev) => rev.is_changed() || rev.0 != scenes.primary_rev(),
+        None => true,
+    }
+}
+
+/// Run condition replacing `resource_exists::<SceneContent>`.
+pub fn has_primary_scene(scenes: Option<Res<ActiveScenes>>) -> bool {
+    scenes.is_some_and(|s| s.primary().is_some())
+}
+
+/// Syncs [`PrimarySceneRev`] with `ActiveScenes::primary_rev()` without
+/// triggering `PrimarySceneRev` change detection when equal.
+pub fn sync_primary_rev(scenes: Option<Res<ActiveScenes>>, rev: Option<ResMut<PrimarySceneRev>>) {
+    let (Some(scenes), Some(mut rev)) = (scenes, rev) else {
+        return;
+    };
+    let target = scenes.primary_rev();
+    if rev.0 != target {
+        rev.0 = target;
+    }
+}
+
+/// Convenience helper for `World`-level callers (`session_flow`, `runtime`,
+/// tests, probes) to replace the primary scene and immediately sync
+/// [`PrimarySceneRev`].
+pub fn set_primary_scene_world(world: &mut World, scene: Box<LoadedScene>) -> RenderCell {
+    set_primary_scene_world_with_meta(world, scene, None, None)
+}
+
+/// Replaces the primary scene on `world` with explicit cell metadata (`key`,
+/// `sim_cell`) and immediately syncs [`PrimarySceneRev`].
+pub fn set_primary_scene_world_with_meta(
+    world: &mut World,
+    scene: Box<LoadedScene>,
+    key: Option<CellKey>,
+    sim_cell: Option<sim_core::id::CellId>,
+) -> RenderCell {
+    let slot = world
+        .get_resource_mut::<StreamSlotAllocator>()
+        .map(|mut alloc| alloc.allocate());
+    let mut scenes = world.remove_resource::<ActiveScenes>().unwrap_or_default();
+    let cell = match slot {
+        Some(s) => RenderCell(s),
+        None => scenes.allocate_cell(None),
+    };
+    scenes.replace_primary(cell, key, sim_cell, scene, [0, 0, 0]);
+    let new_rev = scenes.primary_rev();
+    world.insert_resource(scenes);
+    world.insert_resource(PrimarySceneRev(new_rev));
+    cell
+}
+
+/// Convenience helper for `Commands`-based callers (`sim_host`, `net_join`,
+/// `kjk_studio`) to replace the primary scene and immediately sync
+/// [`PrimarySceneRev`].
+pub fn set_primary_scene_commands(commands: &mut Commands, scene: Box<LoadedScene>) {
+    commands.queue(move |world: &mut World| {
+        set_primary_scene_world(world, scene);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// RenderOrigin — Opus-Hardened Floating-Origin Rebase Contract
+// ---------------------------------------------------------------------------
+
+/// Horizontal rebase snap step in millimetres (`72 m`).
+///
+/// Exact integer multiple of EVERY world-aligned horizontal grid in the engine:
+/// - `DDGI_NEAR_SPACING.xz = 2.25 m` (`72 / 2.25 = 32` cells)
+/// - `DDGI_FAR_SPACING.xz  = 8.0 m`  (`72 / 8.0  = 9` cells)
+/// - `fog_grid::DROP_CELL_M = 8.0 m` (`72 / 8.0  = 9` cells)
+/// - `fitted_lights::LAMP_TEXEL = 0.75 m` (`72 / 0.75 = 96` texels)
+pub const ORIGIN_SNAP_XZ_MM: i64 = 72_000;
+
+/// Vertical rebase snap step in millimetres (`24 m`, game +Z / Bevy +Y).
+///
+/// Exact integer multiple of EVERY world-aligned vertical grid in the engine:
+/// - `DDGI_NEAR_SPACING.y  = 2.0 m`  (`24 / 2.0  = 12` cells)
+/// - `DDGI_FAR_SPACING.y   = 4.0 m`  (`24 / 4.0  = 6` cells)
+/// - `fog_grid::DROP_CELL_M = 8.0 m` (`24 / 8.0  = 3` cells)
+/// - `fitted_lights::LAMP_TEXEL = 0.75 m` (`24 / 0.75 = 32` texels)
+pub const ORIGIN_SNAP_Y_MM: i64 = 24_000;
+
+/// DDGI near-cascade cells per `(72 m, 24 m, 72 m)` origin block.
+pub const DDGI_NEAR_CELLS_PER_BLOCK: IVec3 = IVec3::new(32, 12, 32);
+/// DDGI far-cascade cells per `(72 m, 24 m, 72 m)` origin block.
+pub const DDGI_FAR_CELLS_PER_BLOCK: IVec3 = IVec3::new(9, 6, 9);
+
+// Compile-time invariants verifying every world-aligned grid spacing divides
+// the snap block cleanly (`L5`).
+const _: () = {
+    const DDGI_NEAR_XZ_MM: i64 = 2_250;
+    const DDGI_NEAR_Y_MM: i64 = 2_000;
+    const DDGI_FAR_XZ_MM: i64 = 8_000;
+    const DDGI_FAR_Y_MM: i64 = 4_000;
+    const FOG_DROP_CELL_MM: i64 = 8_000;
+    const FITTED_LAMP_TEXEL_MM: i64 = 750;
+
+    assert!(ORIGIN_SNAP_XZ_MM % DDGI_NEAR_XZ_MM == 0);
+    assert!(ORIGIN_SNAP_Y_MM % DDGI_NEAR_Y_MM == 0);
+    assert!(ORIGIN_SNAP_XZ_MM % DDGI_FAR_XZ_MM == 0);
+    assert!(ORIGIN_SNAP_Y_MM % DDGI_FAR_Y_MM == 0);
+    assert!(ORIGIN_SNAP_XZ_MM % FOG_DROP_CELL_MM == 0);
+    assert!(ORIGIN_SNAP_Y_MM % FOG_DROP_CELL_MM == 0);
+    assert!(ORIGIN_SNAP_XZ_MM % FITTED_LAMP_TEXEL_MM == 0);
+    assert!(ORIGIN_SNAP_Y_MM % FITTED_LAMP_TEXEL_MM == 0);
+    assert!(ORIGIN_SNAP_XZ_MM / DDGI_NEAR_XZ_MM == DDGI_NEAR_CELLS_PER_BLOCK.x as i64);
+    assert!(ORIGIN_SNAP_Y_MM / DDGI_NEAR_Y_MM == DDGI_NEAR_CELLS_PER_BLOCK.y as i64);
+    assert!(ORIGIN_SNAP_XZ_MM / DDGI_FAR_XZ_MM == DDGI_FAR_CELLS_PER_BLOCK.x as i64);
+    assert!(ORIGIN_SNAP_Y_MM / DDGI_FAR_Y_MM == DDGI_FAR_CELLS_PER_BLOCK.y as i64);
+};
+
+/// Floating-origin state (`L4`).
+///
+/// Inactive (`enabled == false`, `origin_mm == [0, 0, 0]`, `generation == 0`)
+/// for classic KOTOR and local play within ±2 km. Consumers compare
+/// `generation` against a `Local<u64>` instead of relying on a single-frame
+/// boolean flag.
+#[derive(Resource, ExtractResource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct RenderOrigin {
+    /// Current shifted render origin in game-space millimetres (`[x, y, z]`, +Z up).
+    pub origin_mm: [i64; 3],
+    /// Whether floating-origin rebasing is active.
+    pub enabled: bool,
+    /// Monotonic counter incremented on every non-zero rebase.
+    pub generation: u64,
+    /// Most recent rebase delta in game-space millimetres (`new_origin - old_origin`).
+    pub last_shift_mm: [i64; 3],
+}
+
+impl RenderOrigin {
+    /// Snaps a raw game-space delta (mm, Z-up) to exact multiples of
+    /// `(72_000, 72_000, 24_000)` mm using Euclidean division (`L3`) so
+    /// negative offsets snap consistently without truncating toward zero.
+    pub fn snap_shift_mm(delta_mm: [i64; 3]) -> [i64; 3] {
+        [
+            delta_mm[0].div_euclid(ORIGIN_SNAP_XZ_MM) * ORIGIN_SNAP_XZ_MM,
+            delta_mm[1].div_euclid(ORIGIN_SNAP_XZ_MM) * ORIGIN_SNAP_XZ_MM,
+            delta_mm[2].div_euclid(ORIGIN_SNAP_Y_MM) * ORIGIN_SNAP_Y_MM,
+        ]
+    }
+
+    /// Snaps `raw_delta_mm` to the nearest grid block (rounding to nearest
+    /// integer multiple via `div_euclid` after adding half a block) and applies
+    /// the rebase. Returns `Some(shift_bevy)` if the snapped delta was non-zero.
+    pub fn rebase_by_mm(&mut self, raw_delta_mm: [i64; 3]) -> Option<Vec3> {
+        let snapped = [
+            (raw_delta_mm[0] + ORIGIN_SNAP_XZ_MM / 2).div_euclid(ORIGIN_SNAP_XZ_MM)
+                * ORIGIN_SNAP_XZ_MM,
+            (raw_delta_mm[1] + ORIGIN_SNAP_XZ_MM / 2).div_euclid(ORIGIN_SNAP_XZ_MM)
+                * ORIGIN_SNAP_XZ_MM,
+            (raw_delta_mm[2] + ORIGIN_SNAP_Y_MM / 2).div_euclid(ORIGIN_SNAP_Y_MM)
+                * ORIGIN_SNAP_Y_MM,
+        ];
+        if snapped == [0, 0, 0] {
+            return None;
+        }
+        self.origin_mm[0] = self.origin_mm[0].saturating_add(snapped[0]);
+        self.origin_mm[1] = self.origin_mm[1].saturating_add(snapped[1]);
+        self.origin_mm[2] = self.origin_mm[2].saturating_add(snapped[2]);
+        self.last_shift_mm = snapped;
+        self.generation = self.generation.wrapping_add(1).max(1);
+        Some(self.last_shift_bevy())
+    }
+
+    /// Resets the origin back to `[0, 0, 0]` (e.g. on `uninstall()`), preserving
+    /// `enabled`.
+    pub fn reset(&mut self) {
+        self.origin_mm = [0, 0, 0];
+        self.last_shift_mm = [0, 0, 0];
+        self.generation = 0;
+    }
+
+    /// Current origin in unshifted game-space metres (f64 for full precision).
+    pub fn origin_game_m_f64(&self) -> [f64; 3] {
+        [
+            self.origin_mm[0] as f64 * 0.001,
+            self.origin_mm[1] as f64 * 0.001,
+            self.origin_mm[2] as f64 * 0.001,
+        ]
+    }
+
+    /// Current origin in game-space metres (f32).
+    pub fn origin_game_m(&self) -> Vec3 {
+        if !self.enabled && self.origin_mm == [0, 0, 0] {
+            return Vec3::ZERO;
+        }
+        let [x, y, z] = self.origin_game_m_f64();
+        Vec3::new(x as f32, y as f32, z as f32)
+    }
+
+    /// Current origin in Bevy Y-up metres (`game (x, y, z) -> bevy (x, z, -y)`).
+    pub fn origin_bevy(&self) -> Vec3 {
+        if !self.enabled && self.origin_mm == [0, 0, 0] {
+            return Vec3::ZERO;
+        }
+        let [gx, gy, gz] = self.origin_game_m_f64();
+        Vec3::new(gx as f32, gz as f32, (-gy) as f32)
+    }
+
+    /// Exact integer block coordinates in Bevy Y-up (`origin_bevy / (72, 24, 72)`),
+    /// used by DDGI (`rt_gi.wesl`, `odyssey_ray_gi.wesl`, `ssr.wesl`) to keep
+    /// toroidal probe slots and `cell_state.xyz` 100% invariant across rebases
+    /// (`B6`).
+    pub fn origin_blocks_bevy(&self) -> IVec3 {
+        if self.origin_mm == [0, 0, 0] {
+            return IVec3::ZERO;
+        }
+        let bx = self.origin_mm[0].div_euclid(ORIGIN_SNAP_XZ_MM);
+        let by = self.origin_mm[2].div_euclid(ORIGIN_SNAP_Y_MM);
+        let bz = (-self.origin_mm[1]).div_euclid(ORIGIN_SNAP_XZ_MM);
+        IVec3::new(bx as i32, by as i32, bz as i32)
+    }
+
+    /// Most recent rebase shift in game-space metres.
+    pub fn last_shift_game_m(&self) -> Vec3 {
+        Vec3::new(
+            (self.last_shift_mm[0] as f64 * 0.001) as f32,
+            (self.last_shift_mm[1] as f64 * 0.001) as f32,
+            (self.last_shift_mm[2] as f64 * 0.001) as f32,
+        )
+    }
+
+    /// Most recent rebase shift in Bevy Y-up metres (`+D`, so rendered world
+    /// positions shifted by `-D`).
+    pub fn last_shift_bevy(&self) -> Vec3 {
+        let gx = self.last_shift_mm[0] as f64 * 0.001;
+        let gy = self.last_shift_mm[1] as f64 * 0.001;
+        let gz = self.last_shift_mm[2] as f64 * 0.001;
+        Vec3::new(gx as f32, gz as f32, (-gy) as f32)
+    }
+
+    /// Computes a cell root's shifted Bevy translation via exact `i64`
+    /// subtraction before converting to metres (zero float drift even at
+    /// `±10,000 km`).
+    pub fn cell_root_translation(&self, cell_origin_mm: [i64; 3]) -> Vec3 {
+        if !self.enabled && self.origin_mm == [0, 0, 0] && cell_origin_mm == [0, 0, 0] {
+            return Vec3::ZERO;
+        }
+        let dx = (cell_origin_mm[0] - self.origin_mm[0]) as f64 * 0.001;
+        let dy = (cell_origin_mm[1] - self.origin_mm[1]) as f64 * 0.001;
+        let dz = (cell_origin_mm[2] - self.origin_mm[2]) as f64 * 0.001;
+        Vec3::new(dx as f32, dz as f32, (-dy) as f32)
+    }
+
+    /// Precision-safe `f64`-modulo wrapped XZ phase offset in Bevy space
+    /// (`[0, period_m)`) for periodic shader noise (water waves, foam, grass
+    /// wind, puddles) so shaders remain invariant even at `±10,000 km` (`H3`).
+    pub fn phase_offset_xz_f64(&self, period_m: f64) -> Vec2 {
+        if period_m <= 0.0 || self.origin_mm == [0, 0, 0] {
+            return Vec2::ZERO;
+        }
+        let bx = self.origin_mm[0] as f64 * 0.001;
+        let bz = -(self.origin_mm[1] as f64 * 0.001);
+        Vec2::new(
+            bx.rem_euclid(period_m) as f32,
+            bz.rem_euclid(period_m) as f32,
+        )
+    }
+
+    /// Precision-safe signed `f64`-wrapped Bevy XYZ offset in `[-2048, +2048)`
+    /// for world-space procedural shader noise (`H3`). Equals `origin_bevy()`
+    /// verbatim for any origin within `±2048 m` (giving exact parity across
+    /// `±(72, 24, 72)` rebases) while staying sub-millimetre accurate in `f32`
+    /// even at `±10,000 km`.
+    pub fn wrapped_phase_bevy(&self) -> Vec4 {
+        if self.origin_mm == [0, 0, 0] {
+            return Vec4::ZERO;
+        }
+        const PERIOD: f64 = 4096.0;
+        let wrap =
+            |v: f64| -> f32 { ((v + PERIOD * 0.5).rem_euclid(PERIOD) - PERIOD * 0.5) as f32 };
+        let [gx, gy, gz] = self.origin_game_m_f64();
+        Vec4::new(wrap(gx), wrap(gz), wrap(-gy), 0.0)
+    }
+}
+
+/// Converts a game-space world point (metres, +Z up) into shifted Bevy render
+/// space (metres, +Y up) using `origin` (`B8`). Zero-cost identity when
+/// `origin` is `None` or inactive at `[0, 0, 0]`.
+#[inline]
+pub fn to_bevy_world(game_m: Vec3, origin: Option<&RenderOrigin>) -> Vec3 {
+    let local_game = match origin {
+        Some(o) if o.enabled || o.origin_mm != [0, 0, 0] => game_m - o.origin_game_m(),
+        _ => game_m,
+    };
+    game_to_bevy() * local_game
+}
+
+/// Converts a shifted Bevy render-space point (metres, +Y up) back into
+/// unshifted game-space world coordinates (metres, +Z up) using `origin` (`B8`).
+#[inline]
+pub fn to_game_world(bevy_m: Vec3, origin: Option<&RenderOrigin>) -> Vec3 {
+    let local_game = game_to_bevy().inverse() * bevy_m;
+    match origin {
+        Some(o) if o.enabled || o.origin_mm != [0, 0, 0] => local_game + o.origin_game_m(),
+        _ => local_game,
+    }
+}

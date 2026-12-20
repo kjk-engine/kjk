@@ -34,7 +34,7 @@ use net::{NetTime, Peer, Transport};
 use sim::{Level, Presented, Seat, Snapshot, TickRate};
 
 use crate::net_thread::{NetThread, Shared, lock};
-use crate::scene::SceneContent;
+use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
     PresentedSnapshot, Read, SceneSwap, SelectedPower, player_command,
@@ -700,9 +700,11 @@ pub fn install(
     app.init_resource::<SelectedPower>();
     app.insert_resource(SceneSwap {
         generation: 0,
+        session_generation: 1,
         body: None,
         level: level.clone(),
         scene: false,
+        resolver: None,
     });
     app.get_resource_or_insert_with(States::default)
         .0
@@ -1024,9 +1026,11 @@ pub(crate) fn advance(
                 }
                 *swap = SceneSwap {
                     generation: 1,
+                    session_generation: 1,
                     body: None,
                     level: joined.level.clone(),
                     scene: false,
+                    resolver: None,
                 };
             }
             ClientEvent::Rejoining { .. } => {
@@ -1129,13 +1133,15 @@ pub(crate) fn advance(
                         }
                         None => scene,
                     };
-                    commands.insert_resource(SceneContent(Box::new(scene)));
+                    set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
                 *swap = SceneSwap {
                     generation: joined.generation,
+                    session_generation: 1,
                     body,
                     level: joined.level.clone(),
                     scene,
+                    resolver: prepared.resolver,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());

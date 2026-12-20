@@ -124,12 +124,25 @@ pub fn init_sway(app: &mut App) {
     app.init_resource::<SwaySlots>();
 }
 
+/// Coordinate space of a `SwaySlots` run (`B7`): `Dangly` vertices live in
+/// mesh-local space (unaffected by `RenderOrigin` rebases), while skinned cloth
+/// (`drape.rs`) and skinned hair (`comb.rs`) store interleaved `(now, was)`
+/// world-space positions (even slots) and world-space normals (odd slots).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwaySpace {
+    #[default]
+    Local,
+    World,
+}
+
 #[derive(Resource, Default)]
 pub struct SwaySlots {
     end: u32,
     free: Vec<(u32, u32)>,
     held: HashMap<AssetId<Mesh>, (u32, u32)>,
+    spaces: HashMap<AssetId<Mesh>, SwaySpace>,
     held_changed: bool,
+    pending_world_shift: Vec3,
     runs: Vec<(u32, u32)>,
     bytes: Vec<u8>,
     refused: u32,
@@ -198,13 +211,72 @@ impl SwaySlots {
 
     /// Gives `count` slots from `first` back when `mesh` is removed.
     pub(crate) fn hold_run(&mut self, mesh: AssetId<Mesh>, first: u32, count: u32) {
+        self.hold_run_with_space(mesh, first, count, SwaySpace::Local);
+    }
+
+    /// Gives `count` slots from `first` back when `mesh` is removed, recording
+    /// whether the slots store mesh-local (`SwaySpace::Local`) or world-space
+    /// (`SwaySpace::World`, interleaved position/normal pairs) data (`B7`).
+    pub(crate) fn hold_run_with_space(
+        &mut self,
+        mesh: AssetId<Mesh>,
+        first: u32,
+        count: u32,
+        space: SwaySpace,
+    ) {
         self.held.insert(mesh, (first, count));
+        self.spaces.insert(mesh, space);
         self.held_changed = true;
+    }
+
+    /// Accumulates a `RenderOrigin` shift (`+D`, so world positions shift by `-D`)
+    /// to apply to every `SwaySpace::World` run's even (position) slots in
+    /// `SwayWrites::copy` during the next render extract (`B7`).
+    pub fn shift_world_runs(&mut self, shift_bevy: Vec3) {
+        self.pending_world_shift += shift_bevy;
+    }
+
+    #[cfg(feature = "probes")]
+    pub fn probe_world_shift_even_only(
+        shift_bevy: Vec3,
+        pos_now: Vec3,
+        pos_was: Vec3,
+        normal: Vec3,
+    ) -> (Vec3, Vec3, Vec3, Vec3) {
+        let mut slots = SwaySlots::default();
+        let mesh_id = AssetId::<Mesh>::default();
+        let first = slots.take(2).expect("take 2 slots");
+        slots.hold_run_with_space(mesh_id, first, 2, SwaySpace::World);
+        let mut writes = SwayWrites::default();
+        // Pre-populate writes.copy with (pos_now, pos_was) at slot 0 and (normal, normal) at slot 1.
+        let mut buf = Vec::with_capacity(2 * SLOT_BYTES);
+        for (a, b) in [(pos_now, pos_was), (normal, normal)] {
+            for v in a.to_array().into_iter().chain(b.to_array()) {
+                buf.extend_from_slice(&v.to_ne_bytes());
+            }
+        }
+        writes.copy[0..2 * SLOT_BYTES].copy_from_slice(&buf);
+        slots.shift_world_runs(shift_bevy);
+        apply_pending_world_shift(&mut slots, &mut writes);
+        let read_vec3 = |off: usize| {
+            Vec3::new(
+                f32::from_ne_bytes(writes.copy[off..off + 4].try_into().unwrap()),
+                f32::from_ne_bytes(writes.copy[off + 4..off + 8].try_into().unwrap()),
+                f32::from_ne_bytes(writes.copy[off + 8..off + 12].try_into().unwrap()),
+            )
+        };
+        (
+            read_vec3(0),
+            read_vec3(12),
+            read_vec3(SLOT_BYTES),
+            read_vec3(SLOT_BYTES + 12),
+        )
     }
 
     pub fn hold(&mut self, mesh: AssetId<Mesh>, slotted: &mut Slotted) {
         self.held
             .insert(mesh, (slotted.first, slotted.shown.len() as u32));
+        self.spaces.insert(mesh, SwaySpace::Local);
         self.held_changed = true;
         slotted.mesh = mesh;
     }
@@ -281,6 +353,7 @@ fn free_slots(mut events: MessageReader<AssetEvent<Mesh>>, mut slots: ResMut<Swa
         if let AssetEvent::Removed { id } = event
             && let Some((first, count)) = slots.held.remove(id)
         {
+            slots.spaces.remove(id);
             slots.give_back(first, count);
             slots.held_changed = true;
         }
@@ -316,6 +389,48 @@ impl SwayWrites {
     }
 }
 
+fn apply_pending_world_shift(slots: &mut SwaySlots, writes: &mut SwayWrites) {
+    let world_shift = std::mem::take(&mut slots.pending_world_shift);
+    if world_shift == Vec3::ZERO {
+        return;
+    }
+    // Shift ONLY even position slots (`2*k`: `now` bytes `0..12`, `was`
+    // bytes `12..24`) of `SwaySpace::World` runs BEFORE copying this
+    // frame's new writes. Odd slots (`2*k + 1`) store unit normals and
+    // MUST NOT be translated (`B7`).
+    let shift = world_shift.to_array();
+    for (mesh, &(first, count)) in &slots.held {
+        if slots.spaces.get(mesh).copied().unwrap_or(SwaySpace::Local) != SwaySpace::World {
+            continue;
+        }
+        let pairs = count / 2;
+        if pairs == 0 {
+            continue;
+        }
+        let run_start = first as usize * SLOT_BYTES;
+        let run_end = (first + count) as usize * SLOT_BYTES;
+        if run_end > writes.copy.len() {
+            continue;
+        }
+        for k in 0..pairs {
+            let slot_off = (first + 2 * k) as usize * SLOT_BYTES;
+            for half in 0..2 {
+                let base = slot_off + half * 12;
+                for (axis, delta) in shift.iter().enumerate() {
+                    let at = base + axis * 4;
+                    let val =
+                        f32::from_ne_bytes(writes.copy[at..at + 4].try_into().expect("4 bytes"));
+                    writes.copy[at..at + 4].copy_from_slice(&(val - delta).to_ne_bytes());
+                }
+            }
+        }
+        writes.changed = Some(match writes.changed {
+            Some((low, high)) => (low.min(run_start), high.max(run_end)),
+            None => (run_start, run_end),
+        });
+    }
+}
+
 fn extract_writes(mut main: ResMut<MainWorld>, mut writes: ResMut<SwayWrites>) {
     let Some(mut slots) = main.get_resource_mut::<SwaySlots>() else {
         return;
@@ -324,6 +439,7 @@ fn extract_writes(mut main: ResMut<MainWorld>, mut writes: ResMut<SwayWrites>) {
     if std::mem::take(&mut slots.held_changed) {
         writes.held.clone_from(&slots.held);
     }
+    apply_pending_world_shift(slots, &mut writes);
     let mut from = 0;
     for &(first, count) in &slots.runs {
         let to = from + count as usize * SLOT_BYTES;
@@ -426,6 +542,21 @@ impl Dangly {
     /// The robe and cape solver draws the mesh from now on.
     pub(crate) fn hold(&mut self) {
         self.solved = true;
+    }
+
+    /// Shifts cached previous world position by `-shift_bevy` on a `RenderOrigin`
+    /// rebase so `JUMP_M` does not false-trigger a snap-to-rest (`B7`). Local-space
+    /// `at` and `shown` vertices are unaffected.
+    pub fn shift_origin(&mut self, shift_bevy: Vec3) {
+        if let Some((last_place, _)) = &mut self.last {
+            *last_place -= shift_bevy;
+        }
+    }
+
+    #[cfg(feature = "probes")]
+    pub fn step_for_probe(&mut self, pose: (Vec3, Quat, Vec3), dt: f32, wind: Vec3) -> Vec3 {
+        self.step(pose, dt, wind);
+        self.at.get(1).copied().unwrap_or(Vec3::ZERO)
     }
 
     /// The sway draws the mesh again, from its rest.

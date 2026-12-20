@@ -1624,16 +1624,20 @@ pub(crate) fn world_box(shadow: &ShadowBox, placed: &GlobalTransform) -> GpuBox 
 /// stands in. None when it stands in no room.
 fn unseen_from(
     low: Vec3,
-    scene: Option<&crate::scene::SceneContent>,
+    scene: Option<&crate::viewer::LoadedScene>,
+    origin: Option<&crate::scene::RenderOrigin>,
     culling: Option<&crate::scene::Culling>,
 ) -> UVec4 {
     let (Some(scene), Some(culling)) = (scene, culling) else {
         return UVec4::ZERO;
     };
-    let at = crate::scene::game_to_bevy().inverse() * low;
+    let at = match origin {
+        Some(origin) => crate::scene::to_game_world(low, origin),
+        None => crate::scene::game_to_bevy().inverse() * low,
+    };
     culling
         .fight
-        .room_of(&scene.0.rooms, at)
+        .room_of(&scene.rooms, at)
         .map_or(UVec4::ZERO, |room| culling.fight.unseen(room))
 }
 
@@ -1661,16 +1665,20 @@ fn reach_of(spheres: impl Iterator<Item = Vec4> + Clone, reach: f32) -> Vec4 {
 /// lamps' sight of the placeables.
 #[allow(clippy::type_complexity)]
 fn place_boxes(
-    placed: Query<(
-        Entity,
-        &ShadowBox,
-        Has<TileOnly>,
-        &crate::scene::SceneModel,
-        &GlobalTransform,
-        &InheritedVisibility,
-    )>,
-    (scene, culling, scene_lights): (
-        Option<Res<crate::scene::SceneContent>>,
+    placed: Query<
+        (
+            Entity,
+            &ShadowBox,
+            Has<TileOnly>,
+            &crate::scene::SceneModel,
+            &GlobalTransform,
+            &InheritedVisibility,
+        ),
+        Without<crate::scene::DormantCell>,
+    >,
+    (primary, origin, culling, scene_lights): (
+        crate::scene::PrimaryScene,
+        Option<Res<crate::scene::RenderOrigin>>,
         Option<Res<crate::scene::Culling>>,
         Option<Res<crate::scene::SceneLights>>,
     ),
@@ -1743,7 +1751,7 @@ fn place_boxes(
         let half = Vec3::new(gpu.x.w, gpu.y.w, gpu.z.w);
         let up = Vec3::new(gpu.x.y, gpu.y.y, gpu.z.y).abs().dot(half);
         let base = gpu.centre.truncate() - Vec3::Y * up;
-        gpu.unseen = unseen_from(base, scene.as_deref(), culling.as_deref());
+        gpu.unseen = unseen_from(base, primary.get(), origin.as_deref(), culling.as_deref());
     }
     let mut list = Box::new(BoxList::default());
     let mut plan = Vec::new();
@@ -1952,13 +1960,17 @@ fn upload(
         Local<Option<Vec<u8>>>,
         Local<StickyTileSlots>,
     ),
-    (scene, culling): (
-        Option<Res<crate::scene::SceneContent>>,
+    (primary, origin, culling, mut last_rev): (
+        crate::scene::PrimaryScene,
+        Option<Res<crate::scene::RenderOrigin>>,
         Option<Res<crate::scene::Culling>>,
+        Local<u64>,
     ),
 ) {
     *frame = frame.wrapping_add(1);
-    if scene.as_ref().is_some_and(|s| s.is_changed()) {
+    let rev = primary.rev();
+    if *last_rev != rev {
+        *last_rev = rev;
         sticky.clear();
     }
     sticky.begin_frame();
@@ -1983,9 +1995,9 @@ fn upload(
         // `baked` is the same trial with the rooms' light baked, and `lamps`
         // keeps none of it (`crate::light_mode::trial_of_area`).
         debug: debug.0.unwrap_or_else(|| {
-            scene
-                .as_ref()
-                .map_or(crate::light_mode::Mode::Off, |scene| scene.0.lighting_mode)
+            primary
+                .get()
+                .map_or(crate::light_mode::Mode::Off, |scene| scene.lighting_mode)
                 .trial()
         }),
         low: u32::from(settings.low()),
@@ -2094,7 +2106,7 @@ fn upload(
             .iter()
             .map(|&(a, b, r)| if a.y < b.y { a } else { b } - Vec3::Y * r)
             .fold(centre, |low, p| if p.y < low.y { p } else { low });
-        let unseen = unseen_from(low, scene.as_deref(), culling.as_deref());
+        let unseen = unseen_from(low, primary.get(), origin.as_deref(), culling.as_deref());
         if frustum_cull
             && (!reaches_visible_room(unseen, shown_rooms)
                 || cam_frustum.is_some_and(|frustum| {
