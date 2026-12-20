@@ -8,6 +8,12 @@
 //!
 //! When the area loads, the rules are worked out on a grid over the
 //! walkmesh, the mask (`GroundMask`): one weight per layer in each cell.
+//! The grid also covers the faces drawn with the file's textures that
+//! nobody walks on, such as backdrop dunes, so the ground is one from the
+//! feet to the horizon. There the measures are worked out from the drawn
+//! face, and those that need the walkmesh read their far value: `track` 12
+//! and `across` 1. The prints, the step sounds and the ground query stay on
+//! the walkable cells (`GroundMask::walkable`).
 //! The room shader reads it under `GROUND_LAYERS`, at each pixel's place
 //! seen from above. A layer can also grow only in shade, which the shader
 //! reads from the room's own lightmap at that pixel (`Layer::shade`).
@@ -890,6 +896,63 @@ pub struct GroundMask {
     pub width: usize,
     pub height: usize,
     pub data: Vec<u8>,
+    /// Whether each cell is walkable ground: on the walkmesh, or within
+    /// `MARGIN_CELLS` of it. The other cells with weights lie under faces
+    /// nobody walks on.
+    pub walkable: Vec<bool>,
+    /// Where the walkmesh's own grid lies in the mask: the cells before it
+    /// along X and Y, and its cells across and along. The stamps and the
+    /// boots' wet map (`ground_stamps::StampSet`) lie on it.
+    pub walk_grid: [usize; 4],
+}
+
+/// The faces of `meshes` that look up enough to be floor (the mask's
+/// `raster` keeps no steeper face), in game space, by texture in lower case.
+pub fn floor_faces(meshes: &[crate::wall_shape::RoomMesh]) -> Vec<(String, Vec<[[f32; 3]; 3]>)> {
+    let mut out: Vec<(String, Vec<[[f32; 3]; 3]>)> = Vec::new();
+    for m in meshes {
+        let Some(texture) = m.part.texture.as_deref() else {
+            continue;
+        };
+        // Kept here rather than in `wall_shape`: the walls' bake is keyed
+        // to that file's text, and any change to it makes the bake stale.
+        let at = |i: u32| m.to_game.transform_point3(Vec3::from_array(m.part.positions[i as usize]));
+        let count = m.part.positions.len();
+        let up: Vec<[[f32; 3]; 3]> = m
+            .part
+            .indices
+            .chunks_exact(3)
+            .filter(|t| t.iter().all(|&i| (i as usize) < count))
+            .map(|t| [at(t[0]), at(t[1]), at(t[2])])
+            .filter(|t| {
+                let n = (t[1] - t[0]).cross(t[2] - t[0]);
+                n.z.abs() >= 0.2 * n.length()
+            })
+            .map(|t| t.map(|v| v.to_array()))
+            .collect();
+        if up.is_empty() {
+            continue;
+        }
+        let texture = texture.to_ascii_lowercase();
+        match out.iter_mut().find(|(t, _)| *t == texture) {
+            Some((_, list)) => list.extend(up),
+            None => out.push((texture, up)),
+        }
+    }
+    out
+}
+
+/// The faces of `floors` (`floor_faces`) drawn with one of `textures`: the
+/// faces the ground takes over.
+pub fn drawn_faces(
+    textures: &[String],
+    floors: &[(String, Vec<[[f32; 3]; 3]>)],
+) -> Vec<[[f32; 3]; 3]> {
+    floors
+        .iter()
+        .filter(|(t, _)| textures.iter().any(|g| g.eq_ignore_ascii_case(t)))
+        .flat_map(|(_, faces)| faces.iter().copied())
+        .collect()
 }
 
 /// The walkable faces of the walkmesh worked out on the mask's grid: each
@@ -1079,23 +1142,26 @@ const MASK_CELLS_A_TASK: usize = 4096;
 
 impl GroundMask {
     /// The mask of `ground` over every room's walkmesh faces (game space,
-    /// with their materials) and the flora's `plants` (game space, seen
-    /// from above), or none when the area has no walkable face.
+    /// with their materials), the faces `drawn` with the ground's textures
+    /// (game space) and the flora's `plants` (game space, seen from above),
+    /// or none when the area has no walkable face.
     pub fn build(
         ground: &Ground,
         faces: &[(u32, [[f32; 3]; 3])],
+        drawn: &[[[f32; 3]; 3]],
         surfaces: Option<&collision_odyssey::Surfaces>,
         gates: &[Gate],
         plants: &[Vec2],
     ) -> Option<GroundMask> {
-        Self::build_measured(ground, faces, surfaces, gates, plants).map(|(mask, _)| mask)
+        Self::build_measured(ground, faces, drawn, surfaces, gates, plants).map(|(mask, _)| mask)
     }
 
-    /// `build`, with each cell's measures, which the ground's stamps are
-    /// placed from (`ground_stamps`).
+    /// `build`, with each walkable cell's measures, which the ground's
+    /// stamps are placed from (`ground_stamps`).
     pub fn build_measured(
         ground: &Ground,
         faces: &[(u32, [[f32; 3]; 3])],
+        drawn: &[[[f32; 3]; 3]],
         surfaces: Option<&collision_odyssey::Surfaces>,
         gates: &[Gate],
         plants: &[Vec2],
@@ -1108,22 +1174,44 @@ impl GroundMask {
         if walk.is_empty() {
             return None;
         }
-        let mut lo = Vec2::splat(f32::MAX);
-        let mut hi = Vec2::splat(f32::MIN);
-        for (_, t) in &walk {
-            for c in t {
-                lo = lo.min(Vec2::new(c[0], c[1]));
-                hi = hi.max(Vec2::new(c[0], c[1]));
+        let bounds = |faces: &mut dyn Iterator<Item = &[[f32; 3]; 3]>| {
+            let mut lo = Vec2::splat(f32::MAX);
+            let mut hi = Vec2::splat(f32::MIN);
+            for t in faces {
+                for c in t {
+                    lo = lo.min(Vec2::new(c[0], c[1]));
+                    hi = hi.max(Vec2::new(c[0], c[1]));
+                }
             }
-        }
-        let mut cell = ground.cell_m;
+            (lo, hi)
+        };
+        let (lo, hi) = bounds(&mut walk.iter().map(|(_, t)| t));
+        let (all_lo, all_hi) = bounds(&mut walk.iter().map(|(_, t)| t).chain(drawn));
         let margin = MARGIN_CELLS as f32;
-        while ((hi - lo).max_element() / cell + 2.0 * margin) as usize > MAX_CELLS {
+        // The grid over the walkmesh is laid as it always was. Whole cells
+        // are added on each side to reach the faces nobody walks on, so the
+        // walkmesh's cells keep their places and their weights.
+        let grid = |cell: f32| {
+            let width = ((hi.x - lo.x) / cell + 2.0 * margin).ceil() as usize;
+            let height = ((hi.y - lo.y) / cell + 2.0 * margin).ceil() as usize;
+            let min = lo - Vec2::splat(margin * cell);
+            let max = min + Vec2::new(width as f32, height as f32) * cell;
+            let before = ((min - all_lo) / cell).ceil().max(Vec2::ZERO);
+            let after = ((all_hi - max) / cell).ceil().max(Vec2::ZERO);
+            (
+                min - before * cell,
+                width + before.x as usize + after.x as usize,
+                height + before.y as usize + after.y as usize,
+                [before.x as usize, before.y as usize, width, height],
+            )
+        };
+        let mut cell = ground.cell_m;
+        while ((hi - lo).max_element() / cell + 2.0 * margin) as usize > MAX_CELLS
+            || grid(cell).1.max(grid(cell).2) > MAX_CELLS
+        {
             cell *= 2.0;
         }
-        let min = lo - Vec2::splat(margin * cell);
-        let width = ((hi.x - lo.x) / cell + 2.0 * margin).ceil() as usize;
-        let height = ((hi.y - lo.y) / cell + 2.0 * margin).ceil() as usize;
+        let (min, width, height, walk_grid) = grid(cell);
         let covered = raster(faces, min, cell, width, height);
         let map = FieldMap::new(faces, surfaces, gates);
         let centre =
@@ -1157,8 +1245,12 @@ impl GroundMask {
             ];
             Some((ground.weights(measures, at), measures))
         });
-        let measured: Vec<Option<[f32; MEASURES.len() + 1]>> =
-            cells.iter().map(|c| c.map(|(_, m)| m)).collect();
+        // The stamps are placed on the walkmesh's own grid, as they always
+        // were: their randomness is seeded by its cells.
+        let [ox, oy, walk_width, walk_height] = walk_grid;
+        let measured: Vec<Option<[f32; MEASURES.len() + 1]>> = (0..walk_width * walk_height)
+            .map(|j| cells[(oy + j / walk_width) * width + ox + j % walk_width].map(|(_, m)| m))
+            .collect();
         let mut known: Vec<bool> = cells.iter().map(Option::is_some).collect();
         let mut weights: Vec<[f32; MAX_LAYERS]> = (cells.into_iter())
             .map(|cell| cell.map_or([0.0; MAX_LAYERS], |(w, _)| w))
@@ -1189,13 +1281,49 @@ impl GroundMask {
                 }
             }
         }
+        // The cells that only faces nobody walks on cover get their weights
+        // from the rules at the drawn face. The walkable cells and their
+        // margin keep theirs.
+        let walkable = known;
+        let drawn: Vec<(u32, [[f32; 3]; 3])> = drawn.iter().map(|t| (0, *t)).collect();
+        let under_drawn = raster(&drawn, min, cell, width, height);
+        let only_drawn: Vec<usize> = (0..under_drawn.len())
+            .filter(|&i| !walkable[i] && under_drawn[i].is_some())
+            .collect();
+        let far = crate::grass_blades::TrackField::default();
+        let drawn_weights = crate::wall_shape::on_all_cores(only_drawn.len(), MASK_CELLS_A_TASK, |k| {
+            let i = only_drawn[k];
+            let (z, up) = under_drawn[i]?;
+            let at = centre(i);
+            let f = map.fields_at([at.x, at.y, z], up, &far);
+            let measures = [
+                f.water,
+                f.obstacle,
+                f.path,
+                f.up,
+                1.0,
+                f.walk,
+                f.gate,
+                f.track,
+                f.across,
+                f.trunk,
+                near_plants[i],
+            ];
+            Some(ground.weights(measures, at))
+        });
+        for (k, w) in drawn_weights.into_iter().enumerate() {
+            if let Some(w) = w {
+                weights[only_drawn[k]] = w;
+            }
+        }
         let data = weights
             .iter()
             .flat_map(|w| w.map(|v| (v / MAX_WEIGHT * 255.0).round() as u8))
             .collect();
         bevy::log::info!(
-            "ground: mask of {width} x {height} cells of {cell} m, {} on the walkmesh, {} plants, in {} ms",
+            "ground: mask of {width} x {height} cells of {cell} m, {} on the walkmesh, {} more under faces nobody walks on, {} plants, in {} ms",
             points.len(),
+            only_drawn.len(),
             plants.len(),
             clock.elapsed().as_millis()
         );
@@ -1206,12 +1334,14 @@ impl GroundMask {
                 width,
                 height,
                 data,
+                walkable,
+                walk_grid,
             },
             crate::ground_stamps::CellMeasures {
-                min,
+                min: min + Vec2::new(ox as f32, oy as f32) * cell,
                 cell,
-                width,
-                height,
+                width: walk_width,
+                height: walk_height,
                 cells: measured,
             },
         ))

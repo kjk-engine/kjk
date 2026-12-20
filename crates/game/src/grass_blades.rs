@@ -3063,7 +3063,9 @@ const TRACK_REACH_M: f32 = 4.0;
 /// tufts' `Fields::track`), on a grid of `TRACK_CELL_M` over the cells
 /// that hold tufts and those within `TRACK_REACH_M` of them.
 /// Its second map is each cell's `Fields::across`, empty when the field was
-/// made by `track_field` alone.
+/// made by `track_field` alone. An empty field reads the far values
+/// everywhere.
+#[derive(Default)]
 pub struct TrackField(
     std::collections::HashMap<(i32, i32), f32>,
     std::collections::HashMap<(i32, i32), f32>,
