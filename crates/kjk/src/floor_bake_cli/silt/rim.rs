@@ -84,6 +84,11 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans) -> u64 {
     let heights: Vec<_> = (0..e.positions.len())
         .map(|i| fill(fans, at(i as u32)))
         .collect();
+    // Floor bakes otherwise have zero contact. Carry the local silt
+    // cover into shading without changing the level puddle bed.
+    for (contact, &height) in e.contact.iter_mut().zip(&heights) {
+        *contact = smooth(0.01, 0.115, height);
+    }
     let mut edges = HashMap::new();
     for tri in e.indices.chunks_exact(3) {
         for i in 0..3 {
@@ -137,11 +142,12 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans) -> u64 {
                 // the outer edge down behind it.
                 let amount = cover[j];
                 let pocket = drift(p.truncate(), 0.53, 412);
-                let reach = 0.26 + 0.24 * pocket;
-                let crest = (dir * (0.63 * reach)).extend(0.07 + 0.075 * pocket);
+                let reach = 0.30 + 0.22 * pocket;
+                let crest = (dir * (0.63 * reach)).extend(0.025 + 0.085 * pocket);
                 let end = (dir * reach).extend(-0.15);
                 [crest, end].map(|offset| {
                     let id = vertex(e, j, j);
+                    e.contact[id as usize] = amount;
                     e.positions[id as usize] =
                         inverse.transform_point3(p + amount * offset).to_array();
                     id
@@ -190,6 +196,9 @@ mod tests {
         assert_eq!(e.normals.len(), n);
         assert_eq!(e.uv1.len(), n);
         assert_eq!(e.contact.len(), n);
+        assert!(e.contact.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!(e.contact.iter().any(|&v| v > 0.9));
+        assert_eq!(e.contact[0], 0.0);
         assert!(e.uv2.is_empty());
         assert!(e.indices.iter().all(|&i| (i as usize) < n));
     }

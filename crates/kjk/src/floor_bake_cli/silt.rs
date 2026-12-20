@@ -180,9 +180,6 @@ pub(super) fn raise(
         let Some(entry) = bake.entries.get_mut(&key) else {
             continue;
         };
-        if walls {
-            bake.corners += rim::shape(entry, c.to_game, &fans);
-        }
         let back = c.to_game.inverse();
         for (pos, normal) in entry.positions.iter_mut().zip(&mut entry.normals) {
             let p = c.to_game.transform_point3(Vec3::from_array(*pos));
@@ -194,12 +191,17 @@ pub(super) fn raise(
                 *normal = c
                     .to_game
                     .transpose()
-                    .transform_vector3(fans.normal(p, n, if walls { 0.36 } else { 0.10 }))
+                    .transform_vector3(fans.normal(p, n, 0.10))
                     .normalize_or_zero()
                     .to_array();
                 *pos = back.transform_point3(p + Vec3::Z * h).to_array();
                 moved += 1;
             }
+        }
+        // Preserve the fitted bed. Sample the already lifted triangles
+        // before rolling the exposed edge down behind the bank.
+        if walls {
+            bake.corners += rim::shape(entry, c.to_game, &fans);
         }
     }
     if moved == 0 {

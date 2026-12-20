@@ -1065,8 +1065,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // Carry the floor's rain response up the soil bank in proportion
     // to the soil covering the rock. Pieces and bark have their own coats.
     var soil_share = 1.0;
+    var soil_drain = 0.0;
+@if(GROUND_LAYERS && VERTEX_TANGENTS && !ROCK_WALL && !BARK && !OWN_SURFACE) {
+    // Silt on shaped floors uses tangent W above the usual unit sign.
+    // Outside the lifted patches the floor keeps its full rain film.
+    if ground_on {
+        soil_drain = smoothstep(0.015, 0.56, abs(in.world_tangent.w) - 1.0);
+    }
+}
 @if(GROUND_LAYERS && ROCK_WALL && !BARK && !OWN_SURFACE) {
     soil_share = wall_foot_share;
+    soil_drain = wall_porous;
 }
 @if(WET_SURFACE) {
     // How much of a floor a puddle covers here, and whether the floor lies
@@ -1184,6 +1193,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
                         puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * exp_rain;
                     }
+@if(GROUND_LAYERS && !ROCK_WALL) {
+                    // The puddle map is planar and would otherwise coat
+                    // the turned-up lip directly above the shore.
+                    puddle_mask *= 1.0 - soil_drain;
+}
                     let damp = pd.y;
                     if baked_water > 0.0 && dot(bed, vec3<f32>(1.0)) > 0.0 {
                         // Let the shallow bed show through. Suspended silt
@@ -1395,14 +1409,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
     }
 }
-@if(WET_SURFACE && GROUND_LAYERS && ROCK_WALL && !BARK && !OWN_SURFACE) {
+@if(WET_SURFACE && GROUND_LAYERS && !BARK && !OWN_SURFACE) {
     // The top of the bank drains between the grains. Keep the lower
     // edge saturated and narrow the continuous coat to the wet pockets.
-    if wall_porous > 0.0 {
-        pbr.roughness = mix(pbr.roughness, max(pbr.roughness, 0.43), wall_porous);
-        wet_film.x *= 1.0 - 0.80 * wall_porous;
-        coat.x *= 1.0 - 0.80 * wall_porous;
-        coat.y = mix(coat.y, max(coat.y, 0.33), wall_porous);
+    if soil_drain > 0.0 {
+        pbr.roughness = mix(pbr.roughness, max(pbr.roughness, 0.43), soil_drain);
+        wet_film.x *= 1.0 - 0.80 * soil_drain;
+        coat.x *= 1.0 - 0.80 * soil_drain;
+        coat.y = mix(coat.y, max(coat.y, 0.33), soil_drain);
     }
 }
 @if(DETAIL_NORMAL) {
@@ -3478,10 +3492,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 ssr_rough = mix(ssr_rough, min(ssr_rough, 0.15), cover);
             }
 }
-@if(GROUND_LAYERS && ROCK_WALL && !BARK && !OWN_SURFACE) {
+@if(GROUND_LAYERS && !BARK && !OWN_SURFACE) {
             // Break the sky reflection where runoff leaves porous soil.
-            ssr_refl *= 1.0 - 0.88 * wall_porous;
-            ssr_rough = mix(ssr_rough, max(ssr_rough, 0.36), wall_porous);
+            ssr_refl *= 1.0 - 0.88 * soil_drain;
+            ssr_rough = mix(ssr_rough, max(ssr_rough, 0.36), soil_drain);
 }
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 var r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
