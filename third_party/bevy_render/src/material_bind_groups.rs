@@ -2833,7 +2833,16 @@ impl RenderMaterialBindings {
                         // Store the resulting bind group directly in the slot.
                         let material_binding_id = bind_group_allocator
                             .allocate_prepared(prepared_bind_group, material_layout.clone());
-                        self.insert(material_id.into(), material_binding_id);
+                        // kjk: free the slot of the material's previous bind
+                        // group, as the path above does. Upstream overwrote
+                        // the old binding and never freed it, so every change
+                        // of such a material kept its old bind group and its
+                        // buffers for good (third_party/README.md).
+                        if let Some(old_binding) =
+                            self.insert(material_id.into(), material_binding_id)
+                        {
+                            bind_group_allocator.free(old_binding);
+                        }
                         Ok(material_binding_id)
                     }
                     Err(AsBindGroupError::RetryNextUpdate) => {

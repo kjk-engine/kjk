@@ -234,6 +234,16 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     table of numbers and its tests are kjk's own code, in
     `crates/shader_lookdev` and `crates/approved_tests`. The copy's test of
     the hook is in `declarations.rs` (`cargo test -p bevy_shader --lib`).
+11. `bevy_render/src/material_bind_groups.rs`: a material that builds its
+    bind group itself (`AsBindGroupError::CreateBindGroupDirectly`) frees
+    its previous bind group when it is prepared again. Upstream stored the
+    new bind group in a new slot and overwrote the old slot's number
+    without freeing it, so every change of such a material kept the old
+    bind group and its buffers until the program ended. kjk's grass and
+    room materials take that path while ray queries are available. In
+    401dxn on 2026-12-20 the lightning's flash changed the grass materials
+    in many frames, and an idle kjk Studio grew by about 2 GB a minute
+    (795,361 buffers in four minutes) until it passed 30 GB.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -248,7 +258,8 @@ only where DX12 can run.
 The `renderer/mod.rs` patch can be removed once upstream Bevy's raw Vulkan
 init falls back to the other backends by itself.
 The `gpu_image.rs` patch can be removed once upstream Bevy writes every mip
-level and layer of a replaced image. The reload report, the
+level and layer of a replaced image. The `material_bind_groups.rs` patch can
+be removed once upstream Bevy frees a directly built bind group's old slot. The reload report, the
 declaration-level invalidation and the source hook have no upstream
 counterpart and are carried as they are.
 

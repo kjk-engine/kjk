@@ -1015,7 +1015,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
 /// How many frames a drawing waits after letting go of the drawn scene, so
 /// that the graphics card's copy of it is freed before the new one is
 /// handed over (`redraw`).
-const RELEASE_FRAMES: u8 = 6;
+pub(crate) const RELEASE_FRAMES: u8 = 6;
 
 pub(crate) fn redraw(
     mut commands: Commands,
