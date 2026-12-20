@@ -974,34 +974,59 @@ fn explain(
     let glowing_results: Vec<Option<GlowingOut>> = if glowing.len() <= 1 {
         glowing.iter().map(compute_glowing).collect()
     } else {
-        let workers = std::thread::available_parallelism()
+        let default_workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .min(glowing.len());
-        let next = AtomicUsize::new(0);
-        let slots: Vec<std::sync::Mutex<Option<GlowingOut>>> = (0..glowing.len())
-            .map(|_| std::sync::Mutex::new(None))
-            .collect();
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= glowing.len() {
-                            break;
-                        }
-                        if let Some(out) = compute_glowing(&glowing[i])
-                            && let Ok(mut slot) = slots[i].lock()
-                        {
-                            *slot = Some(out);
-                        }
-                    }
-                });
+        let (workers, _permits) = rules::task_budget::acquire_workers(default_workers);
+        if workers <= 1 {
+            let mut out = Vec::with_capacity(glowing.len());
+            for item in &glowing {
+                if rules::task_budget::is_cancelled() {
+                    out.push(None);
+                    continue;
+                }
+                out.push(compute_glowing(item));
             }
-        });
-        slots
-            .into_iter()
-            .map(|slot| slot.into_inner().ok().flatten())
-            .collect()
+            out
+        } else {
+            let next = AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<GlowingOut>>> = (0..glowing.len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
+            let inherited = rules::task_budget::current();
+            let next_ref = &next;
+            let glowing_ref = &glowing;
+            let slots_ref = &slots;
+            let compute_ref = &compute_glowing;
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    let inherited = inherited.clone();
+                    scope.spawn(move || {
+                        let _guard = inherited
+                            .as_ref()
+                            .map(rules::task_budget::TaskBudget::enter);
+                        loop {
+                            if rules::task_budget::is_cancelled() {
+                                break;
+                            }
+                            let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if i >= glowing_ref.len() {
+                                break;
+                            }
+                            if let Some(out) = compute_ref(&glowing_ref[i])
+                                && let Ok(mut slot) = slots_ref[i].lock()
+                            {
+                                *slot = Some(out);
+                            }
+                        }
+                    });
+                }
+            });
+            slots
+                .into_iter()
+                .map(|slot| slot.into_inner().ok().flatten())
+                .collect()
+        }
     };
 
     let mut found = Vec::new();
@@ -2811,7 +2836,9 @@ pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     let fight = kjk_game::fight_rooms::FightRooms::new(&loaded.rooms, &bounds);
     let prebuilt = prebuild_from_lights(loaded, &fight, &fitted);
 
-    if let Some((store, key)) = &cached {
+    if !rules::task_budget::is_tainted_or_cancelled()
+        && let Some((store, key)) = &cached
+    {
         let raw = encode_prebuilt(&prebuilt);
         let compressed = lz4_flex::compress_prepend_size(&raw);
         let _ = store.put(&kind, key, &compressed);

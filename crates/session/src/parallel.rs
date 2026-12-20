@@ -18,18 +18,25 @@ const MAX_WORKERS: usize = 12;
 /// area loads. A list of one item, or a machine with two threads or fewer,
 /// is mapped on the calling thread.
 pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = workers().min(items.len());
+    let default_workers = workers().min(items.len());
+    let (workers, _permits) = rules::task_budget::acquire_workers(default_workers);
+    let workers = workers.min(items.len());
     if workers <= 1 {
         return items.iter().map(f).collect();
     }
     let next = AtomicUsize::new(0);
     let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    let inherited = rules::task_budget::current();
     std::thread::scope(|scope| {
         let f = &f;
         let next = &next;
         let handles: Vec<_> = (0..workers)
             .map(|_| {
+                let inherited = inherited.clone();
                 scope.spawn(move || {
+                    let _guard = inherited
+                        .as_ref()
+                        .map(rules::task_budget::TaskBudget::enter);
                     let mut local = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
@@ -85,7 +92,9 @@ pub fn par_slices<T: Sync, R: Send>(
     if items.len() / min < 2 {
         return work(items);
     }
-    let threads = workers().min(items.len() / min);
+    let default_threads = workers().min(items.len() / min);
+    let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
+    let threads = threads.min(items.len() / min);
     if threads <= 1 {
         return work(items);
     }
@@ -98,9 +107,18 @@ pub fn par_slices<T: Sync, R: Send>(
         rest = tail;
     }
     let work = &work;
+    let inherited = rules::task_budget::current();
     std::thread::scope(|scope| {
         let running: Vec<_> = (slices[1..].iter())
-            .map(|&slice| scope.spawn(move || work(slice)))
+            .map(|&slice| {
+                let inherited = inherited.clone();
+                scope.spawn(move || {
+                    let _guard = inherited
+                        .as_ref()
+                        .map(rules::task_budget::TaskBudget::enter);
+                    work(slice)
+                })
+            })
             .collect();
         let mut out = work(slices[0]);
         let others: Vec<Vec<R>> = (running.into_iter())
@@ -162,6 +180,10 @@ impl<K: PartialEq, V> Recent<K, V> {
             return found;
         }
         let built = Arc::new(build()?);
+        // Never cache partial/corrupt values produced after a cancelled read (B1).
+        if rules::task_budget::is_tainted_or_cancelled() {
+            return None;
+        }
         let mut entries = self.lock();
         entries.retain(|(kept, _)| *kept != key);
         if entries.len() >= self.cap {
@@ -169,6 +191,10 @@ impl<K: PartialEq, V> Recent<K, V> {
         }
         entries.push((key, Arc::clone(&built)));
         Some(built)
+    }
+
+    pub(crate) fn clear(&self) {
+        self.lock().clear();
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<(K, Arc<V>)>> {

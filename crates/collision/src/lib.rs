@@ -58,6 +58,7 @@ pub use level::{
     ALWAYS, BrushView, DropIndex, GONE, Level, LevelBuilder, LevelStats, Stated, TRIANGLE_DEPTH,
     Tag,
 };
+pub use rules::task_budget;
 
 /// A JA unit (an inch) in metres.
 pub const UNIT: f32 = 0.0254;

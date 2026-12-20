@@ -1474,7 +1474,12 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     if let Some(notice) = cli.notice.take() {
         session_flow::notice_at_start(notice);
     }
-    dispatch(cli, size)
+    let code = dispatch(cli, size);
+    // N1: Cleanly stop any initialized StreamLoader and flush pending async
+    // area-v7 bakes before process exit so short CLI runs keep their bakes.
+    kjk_game::stream_loader::StreamLoader::shutdown_global_if_initialized();
+    session::flush_pending_bakes(std::time::Duration::from_millis(500));
+    code
 }
 
 fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {

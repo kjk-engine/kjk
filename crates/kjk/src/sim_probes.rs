@@ -128,6 +128,7 @@ const GROUPS: &[Group] = &[
     ("lobby", session::lobby::probes),
     ("lobby host", kjk_game::lobby_host::probes),
     ("save copies", saves::copies::probes),
+    ("world streaming m1", world_streaming_m1_probes),
     ("save refusals", saves::refusal_probes),
     ("save safety", saves::safety_probes),
     ("save story", saves::story_probes),
@@ -548,5 +549,14 @@ fn baton_probes() -> sim::probe::Checks {
     let mut checks = sim::strikes::baton_probes();
     let at = checks.len().min(3);
     checks.insert(at, combat_action::strikes::baton_cadence_probe());
+    checks
+}
+
+fn world_streaming_m1_probes() -> sim::probe::Checks {
+    let mut checks = kjk_game::stream_probes::probes();
+    checks.push((
+        "spike 15: Bevy forget_scene_textures pruning, own_fx emitter retention & Studio opt-out (B3)",
+        game_render::spawn::verify_pruning_invariants(),
+    ));
     checks
 }

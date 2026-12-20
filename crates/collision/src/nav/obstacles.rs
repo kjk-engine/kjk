@@ -87,6 +87,23 @@ pub struct Obstacle {
 }
 
 impl Obstacle {
+    /// Approximate heap memory footprint (bytes) of this obstacle's outlines.
+    pub(crate) fn memory_bytes(&self) -> usize {
+        let walls_bytes: usize = self
+            .walls
+            .iter()
+            .map(|w| w.capacity() * std::mem::size_of::<Vec2>())
+            .sum::<usize>()
+            + self.walls.capacity() * std::mem::size_of::<Vec<Vec2>>();
+        let widened_bytes: usize = self
+            .widened
+            .iter()
+            .map(|w| w.capacity() * std::mem::size_of::<Vec2>())
+            .sum::<usize>()
+            + self.widened.capacity() * std::mem::size_of::<Vec<Vec2>>();
+        walls_bytes + widened_bytes
+    }
+
     /// The obstacle made of `walls`, for a walker of `radius` metres.
     pub(super) fn new(walls: Vec<Vec<Vec2>>, low: f32, high: f32, radius: f32) -> Obstacle {
         let widened: Vec<Vec<Vec2>> = walls.iter().map(|wall| grown(wall, radius)).collect();
@@ -146,7 +163,15 @@ impl NavMesh {
     /// cannot be walked on. Faces that share a corner make one obstacle.
     /// Returns how many obstacles the mesh has.
     pub fn add_obstacles(&mut self, faces: &[[Vec3; 3]]) -> usize {
-        let standing: Vec<&[Vec3; 3]> = faces.iter().filter(|face| self.stands(face)).collect();
+        let mut standing: Vec<&[Vec3; 3]> = Vec::new();
+        for (idx, face) in faces.iter().enumerate() {
+            if (idx & 127) == 0 && crate::task_budget::is_cancelled() {
+                return 0;
+            }
+            if self.stands(face) {
+                standing.push(face);
+            }
+        }
         let mut parent: Vec<usize> = (0..standing.len()).collect();
         let mut first_at: BTreeMap<[i32; 3], usize> = BTreeMap::new();
         for (at, face) in standing.iter().enumerate() {

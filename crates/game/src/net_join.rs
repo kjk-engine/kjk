@@ -1071,6 +1071,7 @@ pub(crate) fn advance(
             // Joined again: the host names its level. The one played here
             // is handed over; another (it installed meanwhile) is planned.
             ClientEvent::NeedLevel(request) => {
+                crate::stream_loader::StreamLoader::global().cancel_all();
                 let same = match &request {
                     LevelRequest::Module(announcement) => announcement.check(&joined.level).is_ok(),
                     LevelRequest::Stage(id) => id.check(&joined.level).is_ok(),
@@ -1094,6 +1095,7 @@ pub(crate) fn advance(
                 }
             }
             ClientEvent::Ended(why) => {
+                crate::stream_loader::StreamLoader::global().cancel_all();
                 error!(target: "net", "the session ended: {why}");
                 joined.ended.get_or_insert_with(|| why.to_string());
             }
