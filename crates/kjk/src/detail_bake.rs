@@ -1804,39 +1804,94 @@ fn stored_level(light: Vec3) -> Vec3 {
 /// A value for each new texel of each lightmap, where it has one.
 type Field = Vec<Vec<Option<Vec3>>>;
 
-/// Gives each texel without a value the mean of its neighbours that have
-/// one, a ring at a time, `FILL_RINGS` times at most.
-fn fill(field: &mut [Option<Vec3>], w: usize, h: usize) {
-    for _ in 0..FILL_RINGS {
-        let before = field.to_vec();
-        let mut any = false;
-        for y in 0..h {
-            for x in 0..w {
-                if before[y * w + x].is_some() {
-                    continue;
-                }
-                let (mut sum, mut count) = (Vec3::ZERO, 0.0f32);
-                for dy in -1i64..=1 {
-                    for dx in -1i64..=1 {
-                        let (nx, ny) = (x as i64 + dx, y as i64 + dy);
-                        if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
-                            continue;
-                        }
-                        if let Some(value) = before[ny as usize * w + nx as usize] {
-                            sum += value;
-                            count += 1.0;
-                        }
+/// Runs `work` for each of `count` items on all cores, an item to a thread
+/// at a time, and gives the first error.
+fn each_parallel(count: usize, work: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).clamp(1, count.max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let item = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if item >= count {
+                        return;
+                    }
+                    if let Err(error) = work(item) {
+                        failed
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_or_insert(error);
                     }
                 }
-                if count > 0.0 {
-                    field[y * w + x] = Some(sum / count);
-                    any = true;
-                }
-            }
+            });
         }
-        if !any {
+    });
+    match failed.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Gives each texel without a value the mean of its neighbours that have
+/// one, a ring at a time, `FILL_RINGS` times at most. Each round reads the
+/// field as the last round left it, so its rows are filled on all cores at
+/// once, with the same result as one row after the other.
+fn fill(field: &mut [Option<Vec3>], w: usize, h: usize) {
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).max(1);
+    let rows = h.div_ceil(threads).max(1);
+    let mut next = field.to_vec();
+    let mut before: &mut [Option<Vec3>] = field;
+    let mut after: &mut [Option<Vec3>] = &mut next;
+    let mut rounds = 0;
+    for _ in 0..FILL_RINGS {
+        let any = std::sync::atomic::AtomicBool::new(false);
+        let read: &[Option<Vec3>] = before;
+        std::thread::scope(|scope| {
+            for (block, out) in after.chunks_mut(rows * w).enumerate() {
+                let any = &any;
+                scope.spawn(move || {
+                    let first = block * rows;
+                    for (row, out) in out.chunks_mut(w).enumerate() {
+                        let y = first + row;
+                        for (x, slot) in out.iter_mut().enumerate() {
+                            *slot = read[y * w + x];
+                            if slot.is_some() {
+                                continue;
+                            }
+                            let (mut sum, mut count) = (Vec3::ZERO, 0.0f32);
+                            for dy in -1i64..=1 {
+                                for dx in -1i64..=1 {
+                                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                                        continue;
+                                    }
+                                    if let Some(value) = read[ny as usize * w + nx as usize] {
+                                        sum += value;
+                                        count += 1.0;
+                                    }
+                                }
+                            }
+                            if count > 0.0 {
+                                *slot = Some(sum / count);
+                                any.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if !any.into_inner() {
             break;
         }
+        std::mem::swap(&mut before, &mut after);
+        rounds += 1;
+    }
+    if rounds % 2 == 1 {
+        // The last round's field is the copy: bring it back.
+        let (filled, field): (&[Option<Vec3>], &mut [Option<Vec3>]) = (before, after);
+        field.copy_from_slice(filled);
     }
 }
 
@@ -1888,13 +1943,21 @@ fn write_sets(
     if laps {
         eprintln!("  the sunlit share's field: {:.3} seconds", started.elapsed().as_secs_f64());
     }
+    // The counted texels of each lightmap, for its direction map.
+    let mut by_map: Vec<Vec<usize>> = vec![Vec::new(); maps.len()];
+    if dir_maps.is_some() {
+        for (index, point) in points.iter().enumerate().filter(|(index, _)| counts[*index]) {
+            by_map[point.map].push(index);
+        }
+    }
     for &(name, shown, keep_stored) in sets {
         let started = std::time::Instant::now();
         let out = folder.join(name);
         std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
         if !keep_stored {
             let raw_field = raw_field_of(maps, points, counts, shown);
-            for (number, (map, raw_values)) in maps.iter().zip(&raw_field).enumerate() {
+            each_parallel(maps.len(), |number| {
+                let (map, raw_values) = (&maps[number], &raw_field[number]);
                 let (w, h) = (map.width * map.scale, map.height * map.scale);
                 let mut pixels = Vec::with_capacity(w * h);
                 let mut valid = Vec::with_capacity(w * h);
@@ -1925,8 +1988,9 @@ fn write_sets(
                 if let Some((dir_vecs, dir_strengths)) = dir_maps {
                     let mut dir_px = vec![[0.0f32; 4]; w * h];
                     let mut dir_valid = vec![false; w * h];
-                    for (index, point) in points.iter().enumerate() {
-                        if counts[index] && point.map == number {
+                    for &index in &by_map[number] {
+                        let point = &points[index];
+                        {
                             let d = dir_vecs[index];
                             dir_px[point.texel] = [d.x, d.y, d.z, dir_strengths[index]];
                             dir_valid[point.texel] = true;
@@ -1986,10 +2050,12 @@ fn write_sets(
                     )
                     .map_err(|error| format!("{}: {error}", dir_path.display()))?;
                 }
-            }
+                Ok(())
+            })?;
         } else {
             let field = field_of(maps, points, counts, shown);
-            for (map, values) in maps.iter().zip(&field) {
+            each_parallel(maps.len(), |number| {
+                let (map, values) = (&maps[number], &field[number]);
                 let (w, h) = (map.width * map.scale, map.height * map.scale);
                 let mut picture = image::RgbaImage::new(w as u32, h as u32);
                 for y in 0..h {
@@ -2005,7 +2071,8 @@ fn write_sets(
                 picture
                     .save(&path)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
-            }
+                Ok(())
+            })?;
         }
         if !keep_stored {
             let stored_file = out.join(kjk_game::stored_fill::STORED_FILE);
