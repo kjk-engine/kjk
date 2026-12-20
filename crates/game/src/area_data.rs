@@ -799,7 +799,7 @@ impl Part for WallsPart {
                 };
                 Some(crate::wall_bake::files_in(root, area)).filter(|files| !files.is_empty())
             })
-            .unwrap_or_default();
+            .unwrap_or_else(Vec::new);
         let floor_bake = mods.iter().rev().find_map(|source| {
             let ModSource::Dir(root) = source else {
                 return None;
