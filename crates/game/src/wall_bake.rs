@@ -1,6 +1,13 @@
 //! The shaped rock walls of an area, baked once into a mod folder
 //! (`surface/shapes/<area>.bin`) and drawn from there.
 //!
+//! A bake can also be split into one file per room, in the folder
+//! `surface/shapes/<area>/`. A mod packer refuses a single file over
+//! 32 MiB, and the bake of a large area can pass that. Each room file is a
+//! whole bake file that holds only that room's meshes, with the same area
+//! key, so the split loses nothing. When a mod folder holds both forms, the
+//! single file wins.
+//!
 //! The shaping (`wall_shape`) cuts every rock wall into small pieces and
 //! pushes them into the rock. It is too slow to run while an area loads, so
 //! `kjk bake-walls` runs it once and writes the result next to the rock's
@@ -64,6 +71,51 @@ pub fn file_in(root: &Path, area: &str) -> PathBuf {
     root.join("surface")
         .join("shapes")
         .join(format!("{}.bin", area.to_ascii_lowercase()))
+}
+
+/// The folder of `area`'s bake split one file per room, in the mod folder
+/// `root`.
+pub fn room_folder_in(root: &Path, area: &str) -> PathBuf {
+    root.join("surface")
+        .join("shapes")
+        .join(area.to_ascii_lowercase())
+}
+
+/// The files of `area`'s bake in the mod folder `root`: its single file, or
+/// else every room file of its room folder, in name order. Empty when the
+/// folder has neither.
+pub fn files_in(root: &Path, area: &str) -> Vec<PathBuf> {
+    let single = file_in(root, area);
+    if single.is_file() {
+        return vec![single];
+    }
+    let Ok(read) = std::fs::read_dir(room_folder_in(root, area)) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = read
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "bin"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// The file name, without `.bin`, that a room's meshes go into when a bake
+/// is split per room: the room's name in lower case, with any character
+/// other than a letter, a digit, `-` or `_` turned into `_`.
+pub fn room_file_stem(room: &str) -> String {
+    let stem: String = room
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if stem.is_empty() { "_".into() } else { stem }
 }
 
 /// The shape the rock asks for, or none when it asks for no shaping.
@@ -693,6 +745,113 @@ impl Bake {
             self.took_ms as f64 / 1000.0
         )
     }
+
+    /// The bake file `bytes` split into one file per room, each named by
+    /// `room_file_stem`, in name order. Each mesh keeps its bytes exactly.
+    /// Every room file carries the whole bake's header (its key, time and
+    /// corner count) and its code stamp, so `merge` can check that the room
+    /// files belong together.
+    pub fn split_rooms(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let body = bytes
+            .strip_prefix(MAGIC)
+            .ok_or("it is not a wall shape bake")?;
+        let mut r = Reader { bytes: body, at: 0 };
+        let format = r.bytes()?;
+        if format != FORMAT.as_bytes() {
+            return Err(format!(
+                "it was made by another version of the shaping (`{}`; this build splits `{FORMAT}`)",
+                String::from_utf8_lossy(format)
+            ));
+        }
+        let header_start = r.at;
+        r.take(3 * 32 + 8 + 8)?;
+        let header = &body[header_start..r.at];
+        let count = r.u32()?;
+        let mut rooms: std::collections::BTreeMap<String, Vec<(Key, &[u8])>> =
+            std::collections::BTreeMap::new();
+        for _ in 0..count {
+            let key = r.key()?;
+            let packed = r.bytes()?;
+            let raw = miniz_oxide::inflate::decompress_to_vec(packed)
+                .map_err(|e| format!("a mesh does not decompress: {e:?}"))?;
+            let room = String::from_utf8_lossy(Reader { bytes: &raw, at: 0 }.bytes()?).into_owned();
+            rooms
+                .entry(room_file_stem(&room))
+                .or_default()
+                .push((key, packed));
+        }
+        let code = r.key().ok();
+        Ok(rooms
+            .into_iter()
+            .map(|(stem, meshes)| {
+                let mut out = MAGIC.to_vec();
+                put_bytes(&mut out, FORMAT.as_bytes());
+                out.extend_from_slice(header);
+                out.extend_from_slice(&(meshes.len() as u32).to_le_bytes());
+                for (key, packed) in meshes {
+                    out.extend_from_slice(&key);
+                    put_bytes(&mut out, packed);
+                }
+                if let Some(code) = &code {
+                    out.extend_from_slice(code);
+                }
+                (stem, out)
+            })
+            .collect())
+    }
+
+    /// One bake from the room files of a split bake (`split_rooms`), or why
+    /// they do not belong together: they must share their area key, time,
+    /// corner count and code stamp, and no mesh may be in two of them.
+    pub fn merge(parts: Vec<Bake>) -> Result<Bake, String> {
+        let mut parts = parts.into_iter();
+        let mut whole = parts.next().ok_or("it has no room files")?;
+        for part in parts {
+            if part.key != whole.key
+                || part.took_ms != whole.took_ms
+                || part.corners != whole.corners
+                || part.code != whole.code
+            {
+                return Err("its room files come from different bakes".into());
+            }
+            for (key, entry) in part.entries {
+                if whole.entries.insert(key, entry).is_some() {
+                    return Err("a mesh is in two of its room files".into());
+                }
+            }
+        }
+        Ok(whole)
+    }
+
+    /// The bake in the files `files`: one bake file, or the room files of a
+    /// split bake, merged.
+    pub fn read_files(files: &[PathBuf]) -> Result<Bake, String> {
+        let parts = files
+            .iter()
+            .map(|file| {
+                std::fs::read(file)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| Bake::decode(&bytes))
+                    .map_err(|why| format!("{}: {why}", file.display()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Bake::merge(parts)
+    }
+}
+
+/// How `files` are named in the log: the one file's path, or the room
+/// folder and its count of room files.
+fn shown(files: &[PathBuf]) -> String {
+    match files {
+        [one] => one.display().to_string(),
+        many => format!(
+            "{} ({} room files)",
+            many.first()
+                .and_then(|f| f.parent())
+                .map_or_else(String::new, |p| p.display().to_string()),
+            many.len()
+        ),
+    }
 }
 
 // Format 3 stores each number only as finely as it matters: a corner's
@@ -1072,8 +1231,8 @@ pub struct WallShapes {
 
 impl WallShapes {
     /// The shapes of the walls of `scene`'s area, whose rock is `rock`,
-    /// read from `file` when a mod has one. None when the rock asks for no
-    /// shaping. Says in the log what it found.
+    /// read from `files` (`files_in`) when a mod has a bake. None when the
+    /// rock asks for no shaping. Says in the log what it found.
     pub fn load(
         area: &str,
         rock: &Rock,
@@ -1081,7 +1240,7 @@ impl WallShapes {
         rooms: &[RoomView],
         models: &[Placed],
         area_data: &crate::area_data::AreaData,
-        file: Option<&Path>,
+        files: &[PathBuf],
     ) -> Option<WallShapes> {
         let started = Instant::now();
         let shape = shape_of(rock)?;
@@ -1098,67 +1257,58 @@ impl WallShapes {
         )
         .holding(&trunk_holds(rooms, models, area_data));
         let again = format!("Bake them with `kjk bake-walls {area} --profile PROFILE.toml`.");
-        let (bake, note) = match file {
-            None => (
+        let shown = shown(files);
+        let (bake, note) = match files {
+            [] => (
                 None,
                 format!(
-                    "walls: {area} has no wall shape bake (surface/shapes/{area}.bin in a mod): its rock walls are drawn unshaped. {again}"
+                    "walls: {area} has no wall shape bake (surface/shapes/{area}.bin, or one file per room in surface/shapes/{area}/, in a mod): its rock walls are drawn unshaped. {again}"
                 ),
             ),
-            Some(file) => {
-                let read = std::fs::read(file)
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| Bake::decode(&bytes));
-                match read {
-                    Err(why) => (
-                        None,
-                        format!(
-                            "walls: the wall shape bake {} does not read ({why}): the rock walls of {area} are drawn unshaped. {again}",
-                            file.display()
-                        ),
+            files => match Bake::read_files(files) {
+                Err(why) => (
+                    None,
+                    format!(
+                        "walls: the wall shape bake {shown} does not read ({why}): the rock walls of {area} are drawn unshaped. {again}"
                     ),
-                    Ok(bake) => {
-                        let changes = key.changes(&bake.key);
-                        let missing = candidates(rooms, models, area_data, &textures, &rock.except)
-                            .iter()
-                            .filter(|c| !bake.entries.contains_key(&mesh_key(&key, &c.room_mesh())))
-                            .count();
-                        let summary = bake.summary();
-                        if !changes.is_empty() {
-                            (
-                                None,
-                                format!(
-                                    "walls: the wall shape bake {} is stale ({summary}): {} changed since it was made. The rock walls of {area} are drawn unshaped. {again}",
-                                    file.display(),
-                                    changes.join(" and ")
-                                ),
-                            )
-                        } else if cfg!(feature = "disk-shaders")
-                            && bake.code.is_some_and(|code| code != shaping_code())
-                        {
-                            (
-                                None,
-                                format!(
-                                    "walls: the wall shape bake {} is stale ({summary}): the shaping code (wall_shape.rs) changed since it was made. The rock walls of {area} are drawn unshaped. {again}",
-                                    file.display()
-                                ),
-                            )
-                        } else if missing > 0 {
-                            (
-                                None,
-                                format!(
-                                    "walls: the wall shape bake {} is stale ({summary}): {missing} rock wall meshes the area draws are not in it, as a room replacement changed. The rock walls of {area} are drawn unshaped. {again}",
-                                    file.display()
-                                ),
-                            )
-                        } else {
-                            let note =
-                                format!("walls: wall shape bake {}: {summary}", file.display());
-                            (Some(bake), note)
-                        }
+                ),
+                Ok(bake) => {
+                    let changes = key.changes(&bake.key);
+                    let missing = candidates(rooms, models, area_data, &textures, &rock.except)
+                        .iter()
+                        .filter(|c| !bake.entries.contains_key(&mesh_key(&key, &c.room_mesh())))
+                        .count();
+                    let summary = bake.summary();
+                    if !changes.is_empty() {
+                        (
+                            None,
+                            format!(
+                                "walls: the wall shape bake {shown} is stale ({summary}): {} changed since it was made. The rock walls of {area} are drawn unshaped. {again}",
+                                changes.join(" and ")
+                            ),
+                        )
+                    } else if cfg!(feature = "disk-shaders")
+                        && bake.code.is_some_and(|code| code != shaping_code())
+                    {
+                        (
+                            None,
+                            format!(
+                                "walls: the wall shape bake {shown} is stale ({summary}): the shaping code (wall_shape.rs) changed since it was made. The rock walls of {area} are drawn unshaped. {again}"
+                            ),
+                        )
+                    } else if missing > 0 {
+                        (
+                            None,
+                            format!(
+                                "walls: the wall shape bake {shown} is stale ({summary}): {missing} rock wall meshes the area draws are not in it, as a room replacement changed. The rock walls of {area} are drawn unshaped. {again}"
+                            ),
+                        )
+                    } else {
+                        let note = format!("walls: wall shape bake {shown}: {summary}");
+                        (Some(bake), note)
                     }
                 }
-            }
+            },
         };
         if bake.is_some() {
             bevy::log::info!("{note} (read in {:.2} s)", started.elapsed().as_secs_f64());
@@ -1383,5 +1533,64 @@ mod tests {
         assert_eq!(now.normals[1], [0.0, 0.0, 0.0]);
         assert_eq!(now.indices, vec![0, 1, 2]);
         assert!(now.uv1.is_empty() && now.uv2.is_empty());
+    }
+
+    /// A bake split one file per room reads back, merged, as the same
+    /// meshes as the whole file, and its room files carry the whole bake's
+    /// header. Room files of two different bakes do not merge.
+    #[test]
+    fn a_bake_split_per_room_merges_back() {
+        let triangle = |room: &str, x: f32| Entry {
+            room: room.into(),
+            mesh: 0,
+            positions: vec![[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            uv2: vec![[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]],
+            indices: vec![0, 1, 2],
+            contact: vec![0.0, 0.5, 1.0],
+            kept_contact: vec![0.25; 3],
+        };
+        let bake = |took_ms| Bake {
+            key: AreaKey {
+                numbers: [1; 32],
+                textures: [2; 32],
+                rooms: [3; 32],
+            },
+            took_ms,
+            corners: 9,
+            entries: HashMap::from([
+                ([1; 32], triangle("401DXNA", 0.0)),
+                ([2; 32], triangle("401dxnb", 5.0)),
+                ([3; 32], triangle("401dxnb", 9.0)),
+            ]),
+            code: Some([9; 32]),
+        };
+        let whole = bake(12).encode();
+        let rooms = Bake::split_rooms(&whole).expect("the bake splits");
+        let stems: Vec<&str> = rooms.iter().map(|(stem, _)| stem.as_str()).collect();
+        assert_eq!(stems, ["401dxna", "401dxnb"]);
+        let parts: Vec<Bake> = rooms
+            .iter()
+            .map(|(_, bytes)| Bake::decode(bytes).expect("a room file reads"))
+            .collect();
+        assert_eq!(parts[1].entries.len(), 2);
+        let merged = Bake::merge(parts).expect("the room files merge");
+        let read = Bake::decode(&whole).expect("the whole bake reads");
+        assert_eq!(merged.summary(), read.summary());
+        assert!(merged.key == read.key && merged.code == read.code);
+        for (key, entry) in &read.entries {
+            let now = &merged.entries[key];
+            assert_eq!(now.room, entry.room);
+            assert_eq!(now.positions, entry.positions);
+            assert_eq!(now.indices, entry.indices);
+            assert_eq!(now.contact, entry.contact);
+        }
+        let other = Bake::split_rooms(&bake(13).encode()).expect("the bake splits");
+        let mixed = vec![
+            Bake::decode(&rooms[0].1).expect("a room file reads"),
+            Bake::decode(&other[1].1).expect("a room file reads"),
+        ];
+        assert!(Bake::merge(mixed).is_err());
     }
 }

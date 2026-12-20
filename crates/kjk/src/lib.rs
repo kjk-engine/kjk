@@ -657,6 +657,15 @@ enum Command {
         /// The mod folder to write `surface/shapes/` into
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+        /// Write one file per room, in `surface/shapes/<area>/`. Without
+        /// it, the bake is split per room only when one file would pass
+        /// the mod packer's limit of 32 MiB.
+        #[arg(long)]
+        per_room: bool,
+        /// Shape nothing, and write the meshes of this existing bake file
+        /// again, unchanged, one file per room
+        #[arg(long)]
+        from: Option<std::path::PathBuf>,
     },
     /// Shape the floors a module's ground file takes over (its `[shape]`
     /// table) into a bake the game draws them from,
@@ -2125,16 +2134,27 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 out: &out,
             },
         ),
-        Some(Command::BakeWalls { module, game, out }) => {
+        Some(Command::BakeWalls {
+            module,
+            game,
+            out,
+            per_room,
+            from,
+        }) => {
             let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
                 Ok(loaded) => loaded,
                 Err(code) => return code,
             };
             wall_bake_cli::run(
                 &discover(),
-                (&game, &module),
+                &wall_bake_cli::Asked {
+                    game: &game,
+                    module: &module,
+                    out: out.as_deref(),
+                    per_room,
+                    from: from.as_deref(),
+                },
                 profile.as_deref(),
-                out.as_deref(),
             )
         }
         Some(Command::BakeFloor { module, game, out }) => {

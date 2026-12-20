@@ -424,10 +424,11 @@ impl AreaData {
         self.water.files.clone()
     }
 
-    /// The area's bake of its rock walls' shapes (`wall_bake`), in the latest
-    /// mod folder that has one.
-    pub fn wall_bake_file(&self) -> Option<&Path> {
-        self.walls.bake.as_deref()
+    /// The files of the area's bake of its rock walls' shapes
+    /// (`wall_bake::files_in`), in the latest mod folder that has one: its
+    /// single file or its room files. Empty when no mod has a bake.
+    pub fn wall_bake_files(&self) -> &[PathBuf] {
+        &self.walls.bake
     }
 
     /// The area's floor shape bake (`floor_bake`), in the latest mod folder
@@ -767,11 +768,12 @@ impl Part for GroundPart {
 
 /// The material file of the rock walls (`surface/materials.toml`,
 /// `surface_walls`), game-wide, with the pictures it names, and the area's
-/// bake of the walls' shapes (`surface/shapes/<area>.bin`, `wall_bake`).
+/// bake of the walls' shapes (`surface/shapes/<area>.bin`, or one file per
+/// room in `surface/shapes/<area>/`, `wall_bake`).
 #[derive(Clone, Default)]
 struct WallsPart {
     file: Option<PathBuf>,
-    bake: Option<PathBuf>,
+    bake: Vec<PathBuf>,
     /// The area's floor shape bake (`floor_bake`).
     floor_bake: Option<PathBuf>,
     print: u64,
@@ -788,12 +790,16 @@ impl Part for WallsPart {
             };
             crate::surface_walls::file_of(root)
         });
-        let bake = mods.iter().rev().find_map(|source| {
-            let ModSource::Dir(root) = source else {
-                return None;
-            };
-            Some(crate::wall_bake::file_in(root, area)).filter(|path| path.is_file())
-        });
+        let bake = mods
+            .iter()
+            .rev()
+            .find_map(|source| {
+                let ModSource::Dir(root) = source else {
+                    return None;
+                };
+                Some(crate::wall_bake::files_in(root, area)).filter(|files| !files.is_empty())
+            })
+            .unwrap_or_default();
         let floor_bake = mods.iter().rev().find_map(|source| {
             let ModSource::Dir(root) = source else {
                 return None;
@@ -801,8 +807,8 @@ impl Part for WallsPart {
             Some(crate::floor_bake::file_in(root, area)).filter(|path| path.is_file())
         });
         let mut hasher = DefaultHasher::new();
-        if let Some(bake) = &bake {
-            stamp_path(bake, &mut hasher);
+        for file in &bake {
+            stamp_path(file, &mut hasher);
         }
         if let Some(bake) = &floor_bake {
             stamp_path(bake, &mut hasher);

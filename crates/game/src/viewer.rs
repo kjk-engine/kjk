@@ -3594,7 +3594,7 @@ pub fn module_hanging_inputs(
                 &rooms,
                 &models,
                 &area_data,
-                area_data.wall_bake_file(),
+                area_data.wall_bake_files(),
             )
         })
         .map(Arc::new);
@@ -5254,7 +5254,7 @@ pub fn module_scene_with(
                 &rooms,
                 &models,
                 &area_data,
-                area_data.wall_bake_file(),
+                area_data.wall_bake_files(),
             )
             .map(Arc::new);
         }
