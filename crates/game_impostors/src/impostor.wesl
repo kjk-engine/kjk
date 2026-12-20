@@ -340,16 +340,36 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let c = cos(turn);
     let s = sin(turn);
     let n = vec3<f32>(c * look.normal.x - s * look.normal.y, s * look.normal.x + c * look.normal.y, look.normal.z);
-    let sky = 0.55 + 0.6 * max(dot(n, normalize(SKY_WAY)), 0.0);
+    let sky = 0.32 + 0.98 * smoothstep(-0.25, 0.92, dot(n, normalize(SKY_WAY)));
     // The band's light multiplies the colour where the frame is linear, as
     // the area's light does, and the stored colour where it is not.
     let linear_main = clock.z > 0.5;
     // Leaves deep in the crown are shaded by the leaves around them.
     let inside = mix(0.35, 1.0, smoothstep(-0.4, 0.35, look.depth));
-    let lit = params.light.rgb * mix(1.0, sky * inside, params.light.w);
+    // Upper clusters see the open sky. The lower forks are in the
+    // shadow of their own crown.
+    let top = smoothstep(0.43, 0.94, in.at.z / params.centre.w);
+    let canopy = mix(0.35, 1.26, top);
+    let lit = params.light.rgb * mix(1.0, sky * inside * canopy, params.light.w);
     var colour = look.color.rgb * lit;
     if linear_main {
         colour = decode_22(look.color.rgb) * lit;
+    }
+    // A wet leaf reflects the bright sky above the canopy. Evaluate the
+    // reflection in the tree's frame, where Z points up. Tucked leaves
+    // see less sky than those on the outside of the crown.
+    let to_eye = normalize(in.eye - in.at);
+    let reflected = reflect(-to_eye, look.normal);
+    let exposed = top * inside * params.light.w;
+    let sheen = smoothstep(0.15, 0.98, reflected.z) * exposed;
+    let rain = select(0.0, clamp(rain_map_params.weather.z, 0.0, 1.0),
+        rain_map_params.weather.w > 0.5);
+    let wet = params.light.rgb * vec3<f32>(0.75, 0.89, 0.98)
+        * (0.004 * exposed + 0.066 * rain * sheen);
+    if linear_main {
+        colour += wet;
+    } else {
+        colour = encode_22(decode_22(colour) + wet);
     }
     if params.grid.w > 0.5 {
         colour = band_fog(colour, in.world_position, linear_main);
