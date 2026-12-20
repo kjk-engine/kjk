@@ -633,7 +633,12 @@ impl Gpu {
 
     /// The contents of `buffer` as values of four floats.
     fn read(&self, buffer: &wgpu::Buffer) -> Result<Vec<[f32; 4]>, String> {
-        let size = buffer.size();
+        self.read_range(buffer, 0, (buffer.size() / 16) as usize)
+    }
+
+    /// `values` values of four floats of `buffer`, from value `first`.
+    fn read_range(&self, buffer: &wgpu::Buffer, first: usize, values: usize) -> Result<Vec<[f32; 4]>, String> {
+        let size = (values.max(1) * 16) as u64;
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("detail_bake_read"),
             size,
@@ -643,7 +648,7 @@ impl Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
+        encoder.copy_buffer_to_buffer(buffer, (first * 16) as u64, &staging, 0, size);
         self.queue.submit([encoder.finish()]);
         let mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::default();
         let kept = mapped.clone();
@@ -1447,7 +1452,7 @@ pub(super) fn bake_lights(
     // light, because a room's scale is for its lamps and not for the sun.
     let sun_and_sky = |toward: Vec3, samples: u32, rays: u32, width: f32| -> Result<(Vec<[f32; 2]>, Vec<Vec3>), String> {
         passes.run_toward(MODE_SKY, count, (samples, rays, 20), toward, width)?;
-        let read = gpu.read(&passes.results)?;
+        let read = gpu.read_range(&passes.results, 0, 4 * count)?;
         let seen = (0..count).map(|i| [read[4 * i][0], read[4 * i][1]]).collect();
         let dirs = (0..count).map(|i| Vec3::from_slice(&read[4 * i + 1])).collect();
         Ok((seen, dirs))
@@ -1470,8 +1475,8 @@ pub(super) fn bake_lights(
     // The sun's and the sky's light on the probes' places.
     let probe_sun_and_sky = |toward: Vec3, samples: u32, rays: u32, width: f32| -> Result<Vec<[f32; 2]>, String> {
         passes.run_from(MODE_SKY, probe_range, (samples, rays, 21), toward, width)?;
-        let read = gpu.read(&passes.results)?;
-        Ok((0..probe_range.1).map(|j| [read[4 * (probe_first + j)][0], read[4 * (probe_first + j)][1]]).collect())
+        let read = gpu.read_range(&passes.results, 4 * probe_first, 4 * probe_range.1)?;
+        Ok((0..probe_range.1).map(|j| [read[4 * j][0], read[4 * j][1]]).collect())
     };
     let mut probe_sky = vec![Vec3::ZERO; probe_range.1];
     // The direct sun light on each probe's place, which `probe_sky` holds,
@@ -1516,16 +1521,20 @@ pub(super) fn bake_lights(
             }
             // The share of each room's upward texels that lie under the open
             // sky, and from it how far the room is under a roof.
-            let mut floors: HashMap<String, (f32, f32)> = HashMap::new();
+            let (rooms, room_of_map) = room_numbers(&maps);
+            let mut counted_floors: Vec<Option<(f32, f32)>> = vec![None; rooms.len()];
             for i in (0..count).filter(|&i| {
                 points[i].inside && counts[i] && points[i].normal.z > 0.5 && maps[points[i].map].prop.is_none()
             }) {
-                let floor = floors.entry(room_name(&maps[points[i].map])).or_default();
+                let floor = counted_floors[room_of_map[points[i].map]].get_or_insert_default();
                 floor.0 += 1.0;
                 if sky[i].x > OPENING_TO {
                     floor.1 += 1.0;
                 }
             }
+            let floors: HashMap<String, (f32, f32)> = (rooms.iter().zip(&counted_floors))
+                .filter_map(|(room, floor)| floor.map(|floor| (room.clone(), floor)))
+                .collect();
             let roofed: Vec<f32> = (maps.iter())
                 .map(|map| {
                     let (all, open) = floors.get(&room_name(map)).copied().unwrap_or((0.0, 0.0));
@@ -1629,7 +1638,7 @@ pub(super) fn bake_lights(
     });
     // The way the light of the last bounce came from, for each texel.
     let last_ways = || -> Result<Vec<Vec3>, String> {
-        let read = gpu.read(&passes.results)?;
+        let read = gpu.read_range(&passes.results, 0, 4 * count)?;
         Ok((0..count).map(|i| Vec3::from_slice(&read[4 * i + 3])).collect())
     };
     // What the probes' places gather from the fields as they stand.
@@ -1638,9 +1647,9 @@ pub(super) fn bake_lights(
             return Ok(Vec::new());
         }
         passes.run_from(MODE_BOUNCE_NEW, probe_range, (0, BOUNCE_RAYS, seed), Vec3::Z, 0.0)?;
-        let read = gpu.read(&passes.results)?;
+        let read = gpu.read_range(&passes.results, 4 * probe_first, 4 * probe_range.1)?;
         Ok((0..probe_range.1)
-            .map(|j| [1, 2].map(|k| Vec3::from_slice(&read[4 * (probe_first + j) + k])))
+            .map(|j| [1, 2].map(|k| Vec3::from_slice(&read[4 * j + k])))
             .collect())
     };
 
@@ -1650,7 +1659,7 @@ pub(super) fn bake_lights(
         let field_b = flat(&field_of(&maps, &points, &counts, b));
         passes.write_fields(&field_a, &field_b);
         passes.run(mode, count, 0, BOUNCE_RAYS, seed)?;
-        let read = gpu.read(&passes.results)?;
+        let read = gpu.read_range(&passes.results, 0, 4 * count)?;
         Ok((0..count)
             .map(|i| {
                 [0, 1, 2, 3].map(|k| Vec3::from_slice(&read[4 * i + k]))
@@ -2009,13 +2018,7 @@ pub(super) fn bake_lights(
         lap("levels: set b's room scales".into(), &mut times);
         // Only rooms explicitly asking for `--fill-stored` take a stored-light fill;
         // otherwise linear 3-bounce GI and `--ambient-floor` preserve natural contrast.
-        let mut texels_of_room: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
-        for &i in &counted {
-            texels_of_room
-                .entry(room_name(&maps[points[i].map]))
-                .or_default()
-                .push(i);
-        }
+        let texels_of_room = texels_by_room(&maps, &points, &counted);
         let mut pattern = vec![Vec3::ONE; count];
         let mut pattern_mean: HashMap<String, f32> = HashMap::new();
         if options.fill_stored {
@@ -3646,6 +3649,35 @@ struct RoomLevel {
     scale: f32,
 }
 
+/// The rooms' names in their order, and each lightmap's room as a number
+/// into them. Lightmaps of the same room share it.
+fn room_numbers(maps: &[Stored]) -> (Vec<String>, Vec<usize>) {
+    let names: Vec<String> = maps.iter().map(room_name).collect();
+    let mut rooms = names.clone();
+    rooms.sort();
+    rooms.dedup();
+    let room_of_map = (names.iter())
+        .map(|name| rooms.binary_search(name).unwrap_or_default())
+        .collect();
+    (rooms, room_of_map)
+}
+
+/// The texels of `counted` by their room, in the order of `counted`.
+fn texels_by_room(
+    maps: &[Stored],
+    points: &[Point],
+    counted: &[usize],
+) -> std::collections::BTreeMap<String, Vec<usize>> {
+    let (rooms, room_of_map) = room_numbers(maps);
+    let mut lists: Vec<Vec<usize>> = vec![Vec::new(); rooms.len()];
+    for &i in counted {
+        lists[room_of_map[points[i].map]].push(i);
+    }
+    (rooms.into_iter().zip(lists))
+        .filter(|(_, texels)| !texels.is_empty())
+        .collect()
+}
+
 /// The room a lightmap belongs to: its name before `_lm`. A prop's
 /// lightmap belongs to the room the prop stands in.
 fn room_name(map: &Stored) -> String {
@@ -3668,16 +3700,19 @@ fn original_levels(
     counted: &[usize],
     stored_at: &dyn Fn(&Point) -> Vec3,
 ) -> std::collections::BTreeMap<String, (Vec3, usize, f32, f32)> {
-    let mut original: std::collections::BTreeMap<String, (Vec3, usize, f32, f32)> = Default::default();
+    let (rooms, room_of_map) = room_numbers(maps);
+    let mut sums: Vec<Option<(Vec3, usize, f32, f32)>> = vec![None; rooms.len()];
     for &i in counted {
-        let room = (original.entry(room_name(&maps[points[i].map]))).or_insert((Vec3::ZERO, 0, 0.0, 0.0));
+        let room = sums[room_of_map[points[i].map]].get_or_insert((Vec3::ZERO, 0, 0.0, 0.0));
         let stored = stored_at(&points[i]);
         room.0 += stored;
         room.1 += 1;
         room.2 += luma(stored) * luma(stored);
         room.3 += luma(stored);
     }
-    original
+    (rooms.into_iter().zip(sums))
+        .filter_map(|(room, sums)| sums.map(|sums| (room, sums)))
+        .collect()
 }
 
 /// Each room's aim under `GpuOptions::levels_of`, by its name in lower
@@ -3743,23 +3778,18 @@ fn room_levels(
     range: Option<(f32, f32)>,
     level: &(dyn Fn(Vec3) -> Vec3 + Sync),
 ) -> RoomLevels {
-    let mut by_room: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
-    for &i in counted {
-        by_room
-            .entry(room_name(&maps[points[i].map]))
-            .or_default()
-            .push(i);
-    }
-    // Each room is worked out on a thread of its own. A room's sums run in
-    // the same order as one room after the other.
+    let by_room = texels_by_room(maps, points, counted);
+    // Each room is worked out on a thread of its own. A mean's terms are
+    // worked out on all cores and then added up in the texels' order, so
+    // the sums are those of one texel after the other.
     let work = |(name, texels): (&String, &Vec<usize>)| {
         let weight = texels.iter().map(|&i| weights[i]).sum::<f32>().max(1e-9);
         let mean = |k: f32| {
-            texels
-                .iter()
-                .map(|&i| weights[i] * luma(level(base[i] + added[i] * k)))
-                .sum::<f32>()
-                / weight
+            let terms = super::parallel(texels.len(), |t| {
+                let i = texels[t];
+                weights[i] * luma(level(base[i] + added[i] * k))
+            });
+            terms.into_iter().sum::<f32>() / weight
         };
         let live_mean = target(&texels);
         let scale = if let Some((least, most)) = range {
