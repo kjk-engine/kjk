@@ -1880,11 +1880,17 @@ fn write_sets(
     (sunlit, dir_maps): (Option<&[f32]>, Option<(&[Vec3], &[f32])>),
     stored_backdrop: bool,
 ) -> Result<(), String> {
+    let laps = std::env::var_os("KJK_BAKE_LAPS").is_some();
+    let started = std::time::Instant::now();
     let sunlit = sunlit.map(|sunlit| {
         let values: Vec<Vec3> = sunlit.iter().map(|share| Vec3::splat(*share)).collect();
         field_of(maps, points, counts, &values)
     });
+    if laps {
+        eprintln!("  the sunlit share's field: {:.3} seconds", started.elapsed().as_secs_f64());
+    }
     for &(name, shown, keep_stored) in sets {
+        let started = std::time::Instant::now();
         let out = folder.join(name);
         std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
         if !keep_stored {
@@ -2018,6 +2024,9 @@ fn write_sets(
                 std::fs::write(&stored_file, kjk_game::stored_fill::stored_text(named))
                     .map_err(|error| format!("{}: {error}", stored_file.display()))?;
             }
+            if laps {
+                eprintln!("  set {name}: {:.3} seconds", started.elapsed().as_secs_f64());
+            }
             continue;
         }
         for name in unwalked {
@@ -2037,6 +2046,9 @@ fn write_sets(
             picture
                 .save(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        if laps {
+            eprintln!("  set {name}: {:.3} seconds", started.elapsed().as_secs_f64());
         }
     }
     Ok(())
