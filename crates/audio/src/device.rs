@@ -19,6 +19,10 @@
 //! run dry many times a second, and the player hears a constant crackle
 //! over a faint mix. A device that refuses a stream written that far ahead
 //! is written with its own buffer instead, in the same sample type.
+//! For a few seconds after the default device changes, Windows can refuse
+//! to read its default device ("Cannot change thread mode after it is
+//! set"), while the same endpoint, found by its id in the list of devices,
+//! still opens. The choices then name that endpoint (`windows_choices`).
 //!
 //! Linux sound goes through ALSA, and
 //! ALSA's defaults go wrong in a few ways there, so the stream is chosen
@@ -84,15 +88,48 @@ pub fn choices() -> Vec<Choice> {
     let mut choices = if cfg!(target_os = "linux") {
         linux()
     } else if cfg!(target_os = "windows") {
-        cpal::default_host()
-            .default_output_device()
-            .and_then(|device| device.default_output_config().ok())
-            .map_or_else(Vec::new, |default| windows(&default))
+        windows_choices()
     } else {
         Vec::new()
     };
     choices.push(Choice::float(None, None));
     choices
+}
+
+/// The Windows choices on the default device. When Windows cannot read the
+/// default device, they name the same endpoint, found by its id, and end
+/// with that endpoint's own stream in 32-bit floats.
+fn windows_choices() -> Vec<Choice> {
+    let host = cpal::default_host();
+    let Some(default) = host.default_output_device() else {
+        return Vec::new();
+    };
+    if let Ok(config) = default.default_output_config() {
+        return windows(&config);
+    }
+    let Some(endpoint) = endpoint(&host, &default) else {
+        return Vec::new();
+    };
+    let Ok(config) = endpoint.default_output_config() else {
+        return Vec::new();
+    };
+    let mut choices: Vec<Choice> = windows(&config)
+        .into_iter()
+        .map(|choice| Choice {
+            device: Some(endpoint.clone()),
+            ..choice
+        })
+        .collect();
+    choices.push(Choice::float(Some(endpoint), None));
+    choices
+}
+
+/// The device in `host`'s list of devices with `default`'s id.
+fn endpoint(host: &cpal::Host, default: &Device) -> Option<Device> {
+    let id = default.id().ok()?;
+    host.output_devices()
+        .ok()?
+        .find(|device| device.id().ok().as_ref() == Some(&id))
 }
 
 /// The Windows choices for a default device whose own stream is `default`:
@@ -155,11 +192,20 @@ fn resolve(choice: &Choice) -> Result<Opening, String> {
         (None, Ok(own)) => own.config(),
         (None, Err(error)) => return Err(error.to_string()),
     };
+    // Windows and macOS move a stream on the default device to a new
+    // default device. On Linux, kjk opens a new stream instead.
+    let follows = choice.device.is_none() && !cfg!(target_os = "linux");
+    let mut described = describe(&device, own.ok().as_ref(), &config, choice.format);
+    // On Windows, only `windows_choices`' fallback names a device.
+    if !follows && cfg!(target_os = "windows") {
+        described.push_str(", found by its id because Windows cannot read its default device");
+    }
     Ok(Opening {
         device: choice.device.clone(),
         config,
         format: choice.format,
-        described: describe(&device, own.ok().as_ref(), &config, choice.format),
+        described,
+        follows,
     })
 }
 

@@ -150,7 +150,7 @@ fn sound_device_layouts() {
 #[test]
 fn sound_device_switches() {
     approved_tests::init_stage_plugins();
-    probed("sound device switch", &audio::probes::device_switches(), 16);
+    probed("sound device switch", &audio::probes::device_switches(), 17);
 }
 
 /// `bink::probes`: the movie decoder's parts, without a movie. The Huffman

@@ -29,12 +29,17 @@
 //! The check comes `Timing::settle` later, so that several reports in a
 //! row lead to one check. A stream whose device is gone, or that asked for
 //! no sound since the change, is closed, and a new one opens on the default
-//! device. A stream that still plays is kept, unless the default device now
-//! takes another rate, channel count or sample type. Windows moves a stream
-//! on the default device to a new default device by itself, so the sound
-//! goes on with no gap. While the default device cannot be read, as can
-//! happen for a moment after a change, a stream that still plays is kept,
-//! and the check is made again later.
+//! device. So is a stream on a named device (`Opening::follows`), such as
+//! every Linux stream. A stream on the default device that still plays is
+//! kept, unless the default device now takes another rate, channel count or
+//! sample type. Windows and macOS move such a stream to a new default
+//! device by themselves, so the sound goes on with no gap. While the
+//! default device cannot be read, a stream that still plays is kept, and
+//! the check is made again later.
+//!
+//! Windows can refuse to read its default device for several seconds after
+//! a change, while the same endpoint, found by its id, still opens. The
+//! choices then fall back to that endpoint (`device::choices`).
 //!
 //! The supervisor also closes a stream that asks for no sound for
 //! `Timing::stalled`. A stream whose thread ended, or whose device keeps
@@ -105,12 +110,15 @@ impl Timing {
 
 /// One stream to try: the device (the system's default when `None`), the
 /// stream's rate, channels and buffer, the sample type, and both described
-/// for the log.
+/// for the log. `follows` says whether the system moves the stream to a new
+/// default device by itself, as Windows and macOS do for a stream on the
+/// default device. A stream on a named device stays there.
 pub(crate) struct Opening {
     pub device: Option<cpal::Device>,
     pub config: StreamConfig,
     pub format: SampleFormat,
     pub described: String,
+    pub follows: bool,
 }
 
 /// Why a stream did not open, and whether another program (or the mix
@@ -394,10 +402,12 @@ enum State {
 /// The open stream.
 struct Playing {
     stream: Box<dyn Any>,
-    /// What it was opened with, and its description for the log.
+    /// What it was opened with, its description for the log, and whether
+    /// the system moves it to a new default device (`Opening::follows`).
     config: StreamConfig,
     format: SampleFormat,
     described: String,
+    follows: bool,
     /// The default device when it opened or was last checked
     /// (`Host::default_device`).
     on: Option<String>,
@@ -593,14 +603,15 @@ impl Supervisor {
         (self.host.default_device() != playing.on).then(|| "the default device changed".into())
     }
 
-    /// Acts on `change`. A stream whose device is gone, or that asked for
-    /// no sound since the change, is closed. A stream that still plays is
-    /// kept, unless the default device now takes another rate, channel
-    /// count or sample type, or there is no default device. While the
-    /// default device cannot be read, a stream that still plays is kept and
-    /// checked again later.
+    /// Acts on `change`. A stream whose device is gone, that asked for no
+    /// sound since the change, or that the system does not move to a new
+    /// default device, is closed. A stream that still plays is kept, unless
+    /// the default device now takes another rate, channel count or sample
+    /// type, or there is no default device. While the default device cannot
+    /// be read, a stream that still plays is kept and checked again later.
     fn check(&mut self, mut playing: Playing, change: Change) -> State {
-        if change.gone || self.frames.load(Ordering::Relaxed) == change.frames {
+        let stopped = self.frames.load(Ordering::Relaxed) == change.frames;
+        if change.gone || stopped || !playing.follows {
             return self.close(playing, change.after, Duration::ZERO);
         }
         let (openings, refusals) = self.host.openings();
@@ -692,6 +703,7 @@ impl Supervisor {
                             config: opening.config,
                             format: opening.format,
                             described: opening.described.clone(),
+                            follows: opening.follows,
                             on,
                             frames: self.frames.load(Ordering::Relaxed),
                             moved: now,

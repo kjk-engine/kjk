@@ -271,7 +271,7 @@ type Probe = (&'static str, fn() -> Result<String, String>);
 /// and make refuse, fail or stall, while the mix plays the test signal in a
 /// loop.
 pub fn device_switches() -> Vec<(String, Result<String, String>)> {
-    let probes: [Probe; 16] = [
+    let probes: [Probe; 17] = [
         ("the mix plays on the default device", plays),
         (
             "the mix moves to a new default device that the stream reports",
@@ -292,6 +292,10 @@ pub fn device_switches() -> Vec<(String, Result<String, String>)> {
         (
             "a stream that plays on is kept while the new default device cannot be read",
             kept_while_unreadable,
+        ),
+        (
+            "a stream on a named device is opened again on the new default device",
+            named_reopened,
         ),
         (
             "a device that refuses a stream written ahead gets its own buffer in the same type",
@@ -353,6 +357,9 @@ struct System {
     /// How many more times the default device cannot be read, as Windows
     /// sometimes cannot for a moment after a change.
     unreadable: u32,
+    /// Whether streams open on a named device, which the system does not
+    /// move to a new default device (Linux, and Windows' fallback).
+    named: bool,
     /// Every stream opened, oldest first.
     streams: Vec<Arc<FakeStream>>,
 }
@@ -492,6 +499,7 @@ impl Host for Fake {
                 config,
                 format,
                 described: format!("device {} with {format}", device.name),
+                follows: !system.named,
             })
             .collect();
         (openings, Vec::new())
@@ -793,6 +801,34 @@ fn moves_unreported() -> Result<String, String> {
         "{} after the default device changed",
         second.describe()
     ))
+}
+
+/// A to B with the same rate, channel count and sample type, on a stream
+/// opened on A by name, as Windows' fallback opens it. The system leaves
+/// such a stream on A, so the supervisor closes it and opens one on B.
+fn named_reopened() -> Result<String, String> {
+    let mut rig = Rig::new(
+        System {
+            device: Some(FakeDevice::new("A", 48_000, 2)),
+            named: true,
+            ..System::default()
+        },
+        QUICK,
+    )?;
+    let first = rig.listen_to(1)?;
+    rig.fake.lock().device = Some(FakeDevice::new("B", 48_000, 2));
+    let second = rig.listen_to(2)?;
+    rig.opened(2)?;
+    played_signal(&second)?;
+    if second.device != "B" || !first.closed.load(Ordering::SeqCst) {
+        return Err(format!(
+            "{} after {}, the first closed: {}",
+            second.describe(),
+            first.describe(),
+            first.closed.load(Ordering::SeqCst)
+        ));
+    }
+    Ok(format!("{} after {}", second.describe(), first.describe()))
 }
 
 /// A to B with the same rate, channel count and sample type, while the
