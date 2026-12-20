@@ -2240,7 +2240,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // The broad glints dissolve when many wet grains project onto
             // a single pixel. Keep their aggregate out of the distant haze.
             let nearby = 1.0 - smoothstep(4.0, 13.0, length(view.world_position - in.world_position.xyz));
-            pbr_spec += incident * (mix(0.009, 0.045, nearby) * share * broad * broad);
+            // Resolve the wet facets of the soil scan up close. Use the
+            // original roughness before the continuous rain film smooths it.
+            let slick = 1.0 - smoothstep(0.36, 0.77, ground_px.roughness);
+            let facet = smoothstep(0.48, 0.92, sky_ray.y);
+            let grain = mix(0.014, 0.092, slick * facet);
+            let film = mix(0.009, grain, nearby * (1.0 - ground_stamp_out));
+            pbr_spec += incident * (film * share * broad * broad);
         }
 }
         if baked_room && pbr_on && has_normal {
