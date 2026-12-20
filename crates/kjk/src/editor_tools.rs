@@ -231,6 +231,11 @@ pub(crate) struct DetailBakeArgs {
     /// levels file for --levels
     #[arg(long)]
     pub(crate) levels_out: Option<std::path::PathBuf>,
+    /// Keep the bounces' light fields on the graphics card from one
+    /// bounce to the next. The fill of their holes and their smoothing run
+    /// there too, with the same rules as on the CPU
+    #[arg(long)]
+    pub(crate) gpu_fields: bool,
     /// The folder the files are written to
     #[arg(long, default_value_os_t = detail_bake::default_out())]
     pub(crate) out: std::path::PathBuf,
@@ -278,6 +283,7 @@ pub(crate) fn detail_bake(
         share,
         ceiling,
         levels_out,
+        gpu_fields,
         out,
     } = args;
     if fingerprint || stamp.is_some() {
@@ -377,6 +383,7 @@ pub(crate) fn detail_bake(
         sky_bounces,
         sky_bounce_gain,
         levels_of,
+        gpu_fields,
     };
     detail_bake::run(
         &discover(),

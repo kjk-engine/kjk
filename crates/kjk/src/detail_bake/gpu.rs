@@ -17,6 +17,8 @@
 //!   scaled so that its mean stored level is that of the live look
 //!   (`room_levels`).
 
+mod field_passes;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -253,6 +255,9 @@ pub(crate) struct GpuOptions {
     /// Each room is held to a share of its own level, worked out in this
     /// bake, in place of a levels file from a first bake.
     pub levels_of: Option<LevelsOf>,
+    /// The bounces' fields stay on the graphics card from one bounce to the
+    /// next (`field_passes`).
+    pub gpu_fields: bool,
 }
 
 /// How a bake holds its rooms to their own levels (`GpuOptions::levels_of`).
@@ -395,7 +400,13 @@ struct Timer {
     read: wgpu::Buffer,
     /// Nanoseconds for each step of a timestamp.
     period: f32,
+    /// How many passes of the submission being recorded are timed.
+    used: std::sync::atomic::AtomicU32,
 }
+
+/// The most passes of one submission that are timed. A pass beyond it is
+/// not timed.
+const TIMED_MOST: u32 = 64;
 
 /// The graphics card, opened for the bake.
 struct Gpu {
@@ -457,21 +468,22 @@ impl Gpu {
             set: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("detail_bake_timer"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 2,
+                count: 2 * TIMED_MOST,
             }),
             resolve: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("detail_bake_timer_resolve"),
-                size: 16,
+                size: 16 * u64::from(TIMED_MOST),
                 usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
             read: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("detail_bake_timer_read"),
-                size: 16,
+                size: 16 * u64::from(TIMED_MOST),
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             period: queue.get_timestamp_period(),
+            used: std::sync::atomic::AtomicU32::new(0),
         });
         if laps() && timer.is_none() {
             eprintln!("  {} has no timestamp queries: the passes are timed by their waits alone", info.name);
@@ -486,33 +498,47 @@ impl Gpu {
     }
 
     /// The timestamps a compute pass writes at its start and its end, when
-    /// the bake times its passes.
+    /// the bake times its passes. Each pass of a submission takes the next
+    /// two queries.
     fn timestamps(&self) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
-        self.timer.as_ref().map(|timer| wgpu::ComputePassTimestampWrites {
+        let timer = self.timer.as_ref()?;
+        let pass = timer.used.load(std::sync::atomic::Ordering::Relaxed);
+        if pass >= TIMED_MOST {
+            return None;
+        }
+        timer.used.store(pass + 1, std::sync::atomic::Ordering::Relaxed);
+        Some(wgpu::ComputePassTimestampWrites {
             query_set: &timer.set,
-            beginning_of_pass_write_index: Some(0),
-            end_of_pass_write_index: Some(1),
+            beginning_of_pass_write_index: Some(2 * pass),
+            end_of_pass_write_index: Some(2 * pass + 1),
         })
     }
 
-    /// Copies the pass's two timestamps where `took` reads them. It goes in
-    /// the same encoder, after the pass.
+    /// Copies the timed passes' timestamps where `took` reads them. It goes
+    /// in the same encoder, after the passes.
     fn resolve_timestamps(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(timer) = &self.timer {
-            encoder.resolve_query_set(&timer.set, 0..2, &timer.resolve, 0);
-            encoder.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, 16);
+            let used = timer.used.load(std::sync::atomic::Ordering::Relaxed);
+            if used > 0 {
+                encoder.resolve_query_set(&timer.set, 0..2 * used, &timer.resolve, 0);
+                encoder.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, 16 * u64::from(used));
+            }
         }
     }
 
-    /// The card's own time for the last timed pass, in seconds, after its
-    /// submission was waited for. It is added to `GPU_NANOS`.
+    /// The card's own time for the timed passes of the last submission, in
+    /// seconds, after it was waited for. It is added to `GPU_NANOS`.
     fn took(&self) -> Result<Option<f64>, String> {
         let Some(timer) = &self.timer else {
             return Ok(None);
         };
+        let used = timer.used.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if used == 0 {
+            return Ok(Some(0.0));
+        }
         let mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::default();
         let kept = mapped.clone();
-        timer.read.map_async(wgpu::MapMode::Read, .., move |result| {
+        timer.read.map_async(wgpu::MapMode::Read, ..16 * u64::from(used), move |result| {
             *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
         });
         self.device
@@ -524,15 +550,16 @@ impl Gpu {
         if let Some(Err(error)) = mapped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             return Err(format!("reading the timestamps: {error}"));
         }
-        let ticks: [u64; 2] = {
+        let ticks: u64 = {
             let view = timer
                 .read
-                .get_mapped_range(..)
+                .get_mapped_range(..16 * u64::from(used))
                 .map_err(|error| format!("reading the timestamps: {error}"))?;
-            std::array::from_fn(|k| u64::from_le_bytes(view[8 * k..8 * k + 8].try_into().unwrap_or([0; 8])))
+            let tick = |k: usize| u64::from_le_bytes(view[8 * k..8 * k + 8].try_into().unwrap_or([0; 8]));
+            (0..used as usize).map(|pass| tick(2 * pass + 1).saturating_sub(tick(2 * pass))).sum()
         };
         timer.read.unmap();
-        let nanos = (ticks[1].saturating_sub(ticks[0]) as f64 * f64::from(timer.period)).round();
+        let nanos = (ticks as f64 * f64::from(timer.period)).round();
         GPU_NANOS.fetch_add(nanos as u64, std::sync::atomic::Ordering::Relaxed);
         Ok(Some(nanos / 1e9))
     }
@@ -1581,6 +1608,35 @@ pub(super) fn bake_lights(
         None => vec![Vec3::ZERO; count],
     };
 
+    // With `--gpu-fields` the fields stay on the graphics card from one
+    // bounce to the next (`field_passes`).
+    let fields = options.gpu_fields.then(|| {
+        field_passes::FieldPasses::new(
+            &gpu,
+            (&maps, &points, &counts),
+            (&map_words, field_size),
+            (&place_buffer, &passes.results, &map_buffer),
+            (&passes.field_a, &passes.field_b),
+            options.sky_bounce_gain,
+        )
+    });
+    // The way the light of the last bounce came from, for each texel.
+    let last_ways = || -> Result<Vec<Vec3>, String> {
+        let read = gpu.read(&passes.results)?;
+        Ok((0..count).map(|i| Vec3::from_slice(&read[4 * i + 3])).collect())
+    };
+    // What the probes' places gather from the fields as they stand.
+    let probe_results = |seed: u32| -> Result<Vec<[Vec3; 2]>, String> {
+        if probe_range.1 == 0 {
+            return Ok(Vec::new());
+        }
+        passes.run_from(MODE_BOUNCE_NEW, probe_range, (0, BOUNCE_RAYS, seed), Vec3::Z, 0.0)?;
+        let read = gpu.read(&passes.results)?;
+        Ok((0..probe_range.1)
+            .map(|j| [1, 2].map(|k| Vec3::from_slice(&read[4 * (probe_first + j) + k])))
+            .collect())
+    };
+
     // The bounces. Each pass gathers from field a and field b at once.
     let gather = |a: &[Vec3], b: &[Vec3], mode: u32, seed: u32| -> Result<Vec<[Vec3; 4]>, String> {
         let field_a = flat(&field_of(&maps, &points, &counts, a));
@@ -1601,13 +1657,23 @@ pub(super) fn bake_lights(
         }
         let field_b = flat(&field_of(&maps, &points, &counts, b));
         passes.write_fields(&field_b, &field_b);
-        passes.run_from(MODE_BOUNCE_NEW, probe_range, (0, BOUNCE_RAYS, seed), Vec3::Z, 0.0)?;
-        let read = gpu.read(&passes.results)?;
-        Ok((0..probe_range.1)
-            .map(|j| [1, 2].map(|k| Vec3::from_slice(&read[4 * (probe_first + j) + k])))
-            .collect())
+        probe_results(seed)
     };
-    let (bounce_a, bounce_b, bounce_dir) = {
+    let (bounce_a, bounce_b, bounce_dir) = if let Some(fields) = &fields {
+        fields.start_from(&direct_light);
+        let mut bounce_dir = vec![Vec3::ZERO; count];
+        for pass in 0..BOUNCES {
+            fields.fields(false, &format!("the fields of bounce {}", pass + 1))?;
+            passes.run(MODE_BOUNCE_NEW, count, 0, BOUNCE_RAYS, 10 + pass as u32)?;
+            fields.smooth(field_passes::Smooth::A, &format!("smoothing field a of bounce {}", pass + 1))?;
+            fields.smooth(field_passes::Smooth::BAndGlow, &format!("smoothing field b of bounce {}", pass + 1))?;
+            if pass + 1 == BOUNCES {
+                bounce_dir = last_ways()?;
+            }
+            lap(format!("bounce {}", pass + 1), &mut times);
+        }
+        (fields.read(false)?, fields.read(true)?, bounce_dir)
+    } else {
         let mut bounce_a = vec![Vec3::ZERO; count];
         let mut bounce_b = vec![Vec3::ZERO; count];
         let mut bounce_dir = vec![Vec3::ZERO; count];
@@ -1639,8 +1705,19 @@ pub(super) fn bake_lights(
     // The lamps' light on the probes: direct, and what the texels lit by
     // them and their bounces send back (kept apart for `probes-hybrid.txt`).
     let probe_bounce_lamps: Vec<Vec3> = {
-        let from_b: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_b[i]).collect();
-        let gathered = probe_gather(&from_b, 40)?;
+        let gathered = match &fields {
+            // The fields' light is the lamps' direct light and field b's
+            // bounces, as they stand after the last bounce.
+            Some(fields) if probe_range.1 > 0 => {
+                fields.fields(true, "the probes' field of the lamps")?;
+                probe_results(40)?
+            }
+            Some(_) => Vec::new(),
+            None => {
+                let from_b: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_b[i]).collect();
+                probe_gather(&from_b, 40)?
+            }
+        };
         (0..probe_range.1)
             .map(|j| gathered.get(j).map_or(Vec3::ZERO, |[b, glow]| *b + *glow))
             .collect()
@@ -1666,7 +1743,23 @@ pub(super) fn bake_lights(
             .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_sun));
         let mut bounced = vec![Vec3::ZERO; count];
         let sky_bounces = options.sky_bounces.unwrap_or(BOUNCES).max(1);
-        for pass in 0..sky_bounces {
+        if let Some(fields) = &fields {
+            fields.start_from(&sky_light);
+            for pass in 0..sky_bounces {
+                fields.fields(true, &format!("the fields of the sun's bounce {}", pass + 1))?;
+                passes.run(MODE_BOUNCE_NEW, count, 0, BOUNCE_RAYS, 30 + pass as u32)?;
+                fields.smooth(
+                    field_passes::Smooth::BTimesGain,
+                    &format!("smoothing the sun's bounce {}", pass + 1),
+                )?;
+                if pass + 1 == sky_bounces {
+                    sun_bounce_dir = last_ways()?;
+                }
+                lap(format!("the sun's bounce {}", pass + 1), &mut times);
+            }
+            bounced = fields.read(true)?;
+        }
+        for pass in (0..sky_bounces).filter(|_| fields.is_none()) {
             let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
             let gathered = gather(&from, &from, MODE_BOUNCE_NEW, 30 + pass as u32)?;
             let gain = options.sky_bounce_gain;
@@ -1683,7 +1776,16 @@ pub(super) fn bake_lights(
         }
         let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
         // The glow was gathered with the lamps' light already.
-        let gathered = probe_gather(&from, 42)?;
+        let gathered = match &fields {
+            // The fields' light is the sun's and the sky's light and its
+            // bounces, as they stand after the last bounce.
+            Some(fields) if probe_range.1 > 0 => {
+                fields.fields(true, "the probes' field of the sun")?;
+                probe_results(42)?
+            }
+            Some(_) => Vec::new(),
+            None => probe_gather(&from, 42)?,
+        };
         for (light, [b, _]) in probe_sky.iter_mut().zip(gathered) {
             *light += b;
         }
