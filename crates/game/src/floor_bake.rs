@@ -358,6 +358,35 @@ pub struct Water {
 }
 
 impl Water {
+    /// Does any cell under the plant's circular footprint exceed its
+    /// tolerance? Test the cell rectangle so narrow streams between the
+    /// root and leaf tips count even when the rim itself is dry.
+    pub fn flooded(&self, p: Vec2, radius: f32, limit: f32) -> bool {
+        if self.at(p) > limit {
+            return true;
+        }
+        if radius <= 0.0 || !radius.is_finite() {
+            return false;
+        }
+        let c = (p - Vec2::from_array(self.place.min)) / self.place.cell_m;
+        let r = radius / self.place.cell_m;
+        let lo = (c - Vec2::splat(r)).floor().as_uvec2();
+        let hi = (c + Vec2::splat(r)).ceil().as_uvec2();
+        for y in lo.y..hi.y.min(self.place.height) {
+            let dy = ((y as f32 + 0.5 - c.y).abs() - 0.5).max(0.0);
+            let row = y as usize * self.place.width as usize;
+            for x in lo.x..hi.x.min(self.place.width) {
+                if f32::from(self.depth[row + x as usize]) * self.place.step_m > limit {
+                    let dx = ((x as f32 + 0.5 - c.x).abs() - 0.5).max(0.0);
+                    if dx * dx + dy * dy < r * r {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// The depth at `p` (game space, seen from above), in metres.
     pub fn at(&self, p: Vec2) -> f32 {
         let c = (p - Vec2::from_array(self.place.min)) / self.place.cell_m;

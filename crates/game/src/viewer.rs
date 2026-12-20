@@ -4141,7 +4141,9 @@ fn exclude_flooded_tufts(grass: &mut SceneGrass, shapes: Option<&crate::floor_ba
             let layer = &flora.layers[usize::from(blades.layer[i])];
             if let Some(depth) = layer.max_puddle_m {
                 let [x, y, _] = blades.tufts[i].position;
-                if !field.submerged && water.at(Vec2::new(x, y)) > depth.max(0.0) {
+                if !field.submerged
+                    && water.flooded(Vec2::new(x, y), layer.puddle_clearance_m, depth.max(0.0))
+                {
                     field.submerged = true;
                     skipped += 1;
                 }

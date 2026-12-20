@@ -433,6 +433,8 @@ pub struct Layer {
     /// Keep these plants out of puddles deeper than this many metres.
     /// Omit for plants that can stand in shallow water.
     pub max_puddle_m: Option<f32>,
+    /// Radius around the root to check against max_puddle_m, in metres.
+    pub puddle_clearance_m: f32,
     /// Its rules read `covered`, so its plants are chosen after the plants
     /// of the layers taller than it (`Place::covered`).
     pub reads_covered: bool,
@@ -646,6 +648,8 @@ struct LayerToml {
     #[serde(default)]
     clear_m: f32,
     max_puddle_m: Option<f32>,
+    #[serde(default)]
+    puddle_clearance_m: f32,
 }
 
 fn yes() -> bool {
@@ -890,6 +894,7 @@ impl Flora {
                     widen: l.widen,
                     clear_m: l.clear_m,
                     max_puddle_m: l.max_puddle_m,
+                    puddle_clearance_m: l.puddle_clearance_m.max(0.0),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

@@ -235,7 +235,17 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         let up = smoothstep(0.25, 0.6, shaded.y) * smoothstep(-0.25, 0.2, face.y) * mix(1.0, 0.4, height);
         let clumps = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.8 + vec2<f32>(world.y * 0.7, 3.1)));
         let moss = wall_layer(world, dx, dy, s, slope, i32(wall.params.wall_wet.w), wall.params.tiles.z, 1.0, 1.0, 5.0);
+@if(OWN_SURFACE) {
+        // Fallen stones are small enough to sit entirely inside a cliff
+        // moss patch. Break the margin across their crowns and leave the
+        // buried contact and the steeper broken faces exposed.
+        let islands = ground_wander(world.xz * 6.4 + vec2<f32>(world.y * 3.2, 1.7));
+        let crown = smoothstep(0.18, 0.75, shaded.y) * smoothstep(0.0, 0.52, face.y);
+        let cover = crown * smoothstep(0.28, 0.69, islands + 0.18 * clumps);
+        let want = wall.params.wall_wet.z * (max(up * clumps, cover) + 0.2 * dirt) * (1.0 - foot);
+} @else {
         let want = wall.params.wall_wet.z * (up * clumps + 0.2 * dirt) * (1.0 - foot);
+}
         let share = smoothstep(0.35, 0.6, want + 0.35 * (moss.height - height));
 }
 @if(BARK) {

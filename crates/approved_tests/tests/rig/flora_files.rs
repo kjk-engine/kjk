@@ -86,7 +86,10 @@ fn a_file_reads_with_its_densities() {
 
 #[test]
 fn puddle_depth_is_optional_and_specific_to_a_layer() {
-    let text = FILE.replace("clear_m = 2", "clear_m = 2\nmax_puddle_m = 0.0015");
+    let text = FILE.replace(
+        "clear_m = 2",
+        "clear_m = 2\nmax_puddle_m = 0.0015\npuddle_clearance_m = 0.35",
+    );
     let plants = Flora::parse(
         Path::new("/r"),
         PathBuf::from("/r/flora/x.toml"),
@@ -96,6 +99,29 @@ fn puddle_depth_is_optional_and_specific_to_a_layer() {
     .unwrap();
     assert_eq!(plants.layers[0].max_puddle_m, None);
     assert_eq!(plants.layers[1].max_puddle_m, Some(0.0015));
+    assert_eq!(plants.layers[0].puddle_clearance_m, 0.0);
+    assert_eq!(plants.layers[1].puddle_clearance_m, 0.35);
+}
+
+#[test]
+fn a_dry_root_can_reach_water_between_its_centre_and_rim() {
+    use kjk_game::floor_bake::{Water, WaterPlace};
+    let water = Water {
+        place: WaterPlace {
+            min: [-1.0, -1.0],
+            cell_m: 1.0,
+            width: 3,
+            height: 3,
+            step_m: 0.01,
+        },
+        depth: vec![0, 0, 0, 0, 2, 0, 0, 0, 0],
+    };
+    let p = glam::Vec2::new(-0.5, -0.5);
+    assert!(!water.flooded(p, 0.0, 0.0));
+    assert!(!water.flooded(p, 0.7, 0.0));
+    assert!(water.flooded(p, 0.72, 0.0));
+    assert!(water.flooded(p, 3.0, 0.01));
+    assert!(!water.flooded(p, 3.0, 0.02));
 }
 
 #[test]
