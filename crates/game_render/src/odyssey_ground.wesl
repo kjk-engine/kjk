@@ -10,7 +10,7 @@ import kjk::odyssey_helpers::{safe_normalize};
 @if(GROUND_LAYERS) import kjk::ground_compose::{
     CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece, ground_layer_texel,
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
-    ground_surfaces_pbr, ground_weights
+    ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share
 };
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at, stamps_on};
 
@@ -148,7 +148,7 @@ fn ground_surface_at(
     var total = 0.0;
     var mud_height = 0.0;
     for (var i = 0u; i < count; i++) {
-        let share = max(stand[i] - highest + ground.blend.y, 0.0);
+        let share = ground_layer_share(w[i], stand[i], highest);
         mud_height += tall[i] * share;
         out.colour += colour[i] * share;
         out.normal += (pbr[i].rg * 2.0 - 1.0) * share;
@@ -355,19 +355,6 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
 // one with cells of 9 m and one of 23 m.
 fn ground_wander(game: vec2<f32>) -> f32 {
     return 0.6 * ground_value_noise(game / 9.0) + 0.4 * ground_value_noise(game / 23.0 + vec2<f32>(3.7, 1.9));
-}
-fn ground_value_noise(p: vec2<f32>) -> f32 {
-    let cell = floor(p);
-    let f = p - cell;
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = ground_hash(cell);
-    let b = ground_hash(cell + vec2<f32>(1.0, 0.0));
-    let c = ground_hash(cell + vec2<f32>(0.0, 1.0));
-    let d = ground_hash(cell + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-fn ground_hash(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
 // The directions of game X and game Y along a face with normal `face`.
 fn ground_along_x(face: vec3<f32>) -> vec3<f32> {
