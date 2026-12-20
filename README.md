@@ -8,6 +8,8 @@
   <a href="https://kjkengine.com"><b>Website</b></a>
   &nbsp;·&nbsp;
   <a href="https://discord.gg/Htk4tTXCbA"><b>Join the Discord</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://kjkengine.com/support.html"><b>Support kjk</b></a>
 </p>
 
 A Rust engine (Bevy, wgpu) that plays **KOTOR** and **KOTOR II** with native
@@ -26,6 +28,9 @@ in any release.**
   questions players ask most often.
 - **[The Discord](https://discord.gg/Htk4tTXCbA)** is where players ask for
   help, report bugs and share mods. New releases are announced there.
+- **[Support kjk](https://kjkengine.com/support.html)** (optional) — kjk is
+  free and open source; voluntary tips on [Ko-fi](https://ko-fi.com/o2kkjk) help
+  cover AI coding tools and hosting costs.
 
 ## How to play
 
