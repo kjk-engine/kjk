@@ -482,6 +482,8 @@ struct MeshCacheKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct StaticMergeKey {
     material: AssetId<OdysseyMaterial>,
+    // Mixing in an unmarked part would discard contact for the bucket.
+    has_contact: bool,
     has_normals: bool,
     ray_room: bool,
     usage_bits: u8,
@@ -1756,6 +1758,20 @@ impl<'t> Spawner<'t> {
                 .flatten()
                 .filter(|shapes| shapes.shapes(part))
                 .and_then(|shapes| shapes.shaped(part, to_game()));
+            // The wall-silt pass stores the wet bank mask in the floor
+            // bake's contact channel. Offset W past ordinary tangent signs.
+            let contact = contact.or_else(|| {
+                let mesh = floor.as_ref()?;
+                let entry = self.floor_shapes.as_ref()?.entry_of(part, to_game())?;
+                if !entry.contact.iter().any(|&v| v > 0.0) {
+                    return None;
+                }
+                let mut tangents = kjk_game::wall_shape::tangents(&mesh.normals, &entry.contact);
+                for t in &mut tangents {
+                    t[3] += 1.0;
+                }
+                Some(tangents)
+            });
             let part = floor.as_ref().unwrap_or(part);
             // A fall's sheet, and the water round a fall's foot, bend and
             // heave under Enhanced lighting (`fall_body.wesl`), which wants
@@ -2672,6 +2688,7 @@ impl<'t> Spawner<'t> {
             };
             let key = StaticMergeKey {
                 material: material.id(),
+                has_contact: contact.is_some(),
                 has_normals,
                 ray_room,
                 usage_bits: usage.bits(),

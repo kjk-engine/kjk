@@ -90,6 +90,8 @@
 //! shape_step_m = 0.2
 //! bank_width_m = 0.28
 //! bank_height_m = 0.26
+//! # Break the bank into drifts and washed-out gaps (0 to 1).
+//! bank_heaps = 0.0
 //! ```
 //!
 //! Only the first rock of the file is drawn for now.
@@ -205,6 +207,8 @@ struct RockToml {
     bank_width_m: f32,
     #[serde(default = "default_bank_height")]
     bank_height_m: f32,
+    #[serde(default)]
+    bank_heaps: f32,
 }
 
 fn default_soil_tile() -> f32 {
@@ -333,6 +337,7 @@ pub struct Rock {
     /// and height in metres (0 turns the bank off).
     pub bank_width_m: f32,
     pub bank_height_m: f32,
+    pub bank_heaps: f32,
 }
 
 /// Whether the node name `node` matches one of `except`'s patterns (lower
@@ -440,6 +445,7 @@ impl Materials {
                     shape_step_m: r.shape_step_m.clamp(0.05, 2.0),
                     bank_width_m: r.bank_width_m.clamp(0.0, 2.0),
                     bank_height_m: r.bank_height_m.clamp(0.0, 2.0),
+                    bank_heaps: r.bank_heaps.clamp(0.0, 1.0),
                     name: r.name,
                 })
             })
@@ -665,7 +671,8 @@ impl AreaWalls {
         };
         let mut params = GroundParams {
             info: Vec4::new(1.0, 1.0, view as u32 as f32, 1.0),
-            blend: Vec4::new(0.0, 0.0, 1.0, 0.0),
+            // Wall-only X controls loose debris on the heaped soil.
+            blend: Vec4::new(self.rock.bank_heaps, 0.0, 1.0, 0.0),
             look: Vec4::new(0.0, 0.0, self.rock.variation, 0.0),
             cover: Vec4::new(-1.0, 0.0, 0.0, 1.0),
             wall: Vec4::new(

@@ -91,7 +91,7 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     let sharp = exp2(bias);
     let across = dpdx(flat_game) * sharp;
     let along = dpdy(flat_game) * sharp;
-    return ground_surface_at(world, lit, flat_game, across, along, face, eye, 1.0);
+    return ground_surface_at(world, lit, flat_game, across, along, face, eye, 1.0, 0.0);
 }
 // The ground's surfaces at `world` with precomputed screen-space derivatives
 // (`across`, `along`), so both floors (`ground_surface`) and the soil bank at
@@ -105,6 +105,7 @@ fn ground_surface_at(
     face: vec3<f32>,
     eye: vec3<f32>,
     slope_fade: f32,
+    debris: f32,
 ) -> GroundPixel {
     let w = ground_weights(world, lit);
     let fade = (1.0 - smoothstep(8.0, 16.0, distance(world, view.world_position))) * slope_fade;
@@ -210,7 +211,7 @@ fn ground_surface_at(
         let relief = ground.blend.w;
         let mud = -(1.0 - mud_height) * relief;
         let rest = -0.5 * relief;
-        var st = stamps_at_time(game, across, along, true, globals.time);
+        var st = stamps_at_time(game, across, along, true, globals.time, debris);
         let pressed = mud + (rest - mud) * 0.85 * st.press + st.dz;
         let drawn = ground_hit.w;
         // The boot pressed the mud's grain smooth: inside a print the mud's
