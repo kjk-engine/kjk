@@ -197,3 +197,17 @@ fn refuses_an_unknown_print_look_and_a_second_mud() {
     let alone = "textures = [\"a\"]\n[[layers]]\nname = \"s\"\nkind = \"surface\"\nprint = \"loose\"\nmap = [0, 0, 0]\nwhen = \"1\"\n";
     assert!(Ground::parse(alone, Path::new("x.toml")).is_err());
 }
+
+#[test]
+fn a_surface_s_picture_uses_the_whole_relief_range_unless_it_says() {
+    let whole = Ground::parse_with(&AREA.replace("hex_turn = 0.5", "relief_m = 0.05"), Path::new("x.toml"), Some(&table())).unwrap();
+    assert_eq!(whole.layers[0].height_m, 0.05);
+    let part = TABLE.replace("soft = 0.9", "soft = 0.9\nheight_m = 0.02");
+    let part = GroundMaterials::parse(&part, Path::new("x.toml")).unwrap();
+    let g = Ground::parse_with(&AREA.replace("hex_turn = 0.5", "relief_m = 0.05"), Path::new("x.toml"), Some(&part)).unwrap();
+    assert_eq!(g.layers[0].height_m, 0.02);
+    // A layer's own height_m wins, and never passes the range.
+    let own = AREA.replace("hex_turn = 0.5", "relief_m = 0.05").replace("when = \"1\"", "when = \"1\"\nheight_m = 0.3");
+    let g = Ground::parse_with(&own, Path::new("x.toml"), Some(&part)).unwrap();
+    assert_eq!(g.layers[0].height_m, 0.05);
+}

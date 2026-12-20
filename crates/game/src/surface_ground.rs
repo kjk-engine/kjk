@@ -22,6 +22,8 @@
 //! tile_m = 2.4
 //! hex = 0.5
 //! hex_turn = 0.03
+//! # The metres of the area's relief range its picture's height uses.
+//! height_m = 0.02
 //! # How deep a boot presses into it, from 0 (not at all) to 1.
 //! soft = 0.9
 //! # The particles a landing throws and the sound of a step on it, from Jedi
@@ -253,6 +255,7 @@ struct EntryToml {
     tile_m: Option<f32>,
     hex: Option<f32>,
     hex_turn: Option<f32>,
+    height_m: Option<f32>,
     soft: Option<f32>,
     dust: Option<String>,
     sound: Option<String>,
@@ -272,6 +275,9 @@ pub struct GroundMaterial {
     pub tile_m: Option<f32>,
     pub hex: Option<f32>,
     pub hex_turn: Option<f32>,
+    /// The metres of an area's relief range its picture's height uses
+    /// (`ground::Layer::height_m`).
+    pub height_m: Option<f32>,
     /// How deep a boot presses into it, from 0 to 1.
     pub soft: Option<f32>,
     /// The particles a landing on it throws.
@@ -353,6 +359,11 @@ impl GroundMaterials {
             {
                 return Err(format!("material `{name}`: `hex_turn` is from 0 to 1"));
             }
+            if let Some(h) = e.height_m
+                && !(0.0..=0.3).contains(&h)
+            {
+                return Err(format!("material `{name}`: `height_m` is from 0 to 0.3"));
+            }
             if let Some(s) = e.soft
                 && !(0.0..=1.0).contains(&s)
             {
@@ -376,6 +387,7 @@ impl GroundMaterials {
                 tile_m: e.tile_m,
                 hex: e.hex,
                 hex_turn: e.hex_turn,
+                height_m: e.height_m,
                 soft: e.soft,
                 dust: kind(e.dust)?,
                 sound: kind(e.sound)?,

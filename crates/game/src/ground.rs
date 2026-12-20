@@ -46,6 +46,11 @@
 //! # `hex_contrast` (default 4) how sharply the higher picture wins where
 //! # hexagons meet. A layer's own `hex_turn` wins over the file's.
 //! hex = 0.5
+//! # Optional: the metres of the relief range (`relief_m`) its picture's
+//! # height uses, from the bottom of the range. The rest of the range is
+//! # room above the layer's highest grains, where a print's rim can rise
+//! # (`relief_m` by default, the whole range).
+//! height_m = 0.02
 //! ```
 //!
 //! Where the surfaces meet, the one standing higher wins: each surface's
@@ -363,7 +368,10 @@ pub struct Layer {
     /// A cover's roughness.
     pub roughness: f32,
     /// How high a cover's pieces stand over the face at their top, in
-    /// metres: the height its data's blue stands for at 1.
+    /// metres: the height its data's blue stands for at 1. For a surface,
+    /// the metres of the relief range (`Ground::relief_m`) its picture's
+    /// height uses, from the bottom of the range: the whole range by
+    /// default.
     pub height_m: f32,
     /// The metres one repeat of the picture covers.
     pub tile_m: f32,
@@ -576,6 +584,7 @@ impl Ground {
         }
         let folder = file.parent().unwrap_or(Path::new("."));
         let mut prints = vec![("mud".to_string(), crate::surface_ground::PrintLook::MUD)];
+        let relief_m = parsed.relief_m.clamp(0.0, 0.3);
         let layers = parsed
             .layers
             .into_iter()
@@ -652,7 +661,12 @@ impl Ground {
                     levels: l.levels.unwrap_or_else(|| vec![100]),
                     tiles: l.tiles.unwrap_or_else(|| vec![String::new()]),
                     roughness: l.roughness.unwrap_or(0.6).clamp(0.05, 1.0),
-                    height_m: l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
+                    height_m: match l.kind {
+                        Kind::Cover => l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
+                        Kind::Surface => (l.height_m.or(material.and_then(|m| m.height_m)))
+                            .unwrap_or(relief_m)
+                            .clamp(0.0, relief_m),
+                    },
                     tile_m,
                     hex: (l.hex.or(material.and_then(|m| m.hex)))
                         .filter(|h| *h > 0.0)
@@ -689,7 +703,7 @@ impl Ground {
             layers,
             blend_depth: parsed.blend_depth,
             blend_soft: parsed.blend_soft.max(0.001),
-            relief_m: parsed.relief_m.clamp(0.0, 0.3),
+            relief_m,
             shadow: parsed.shadow.clamp(0.0, 1.0),
             cavity: parsed.cavity.clamp(0.0, 1.0),
             variation: parsed.variation.clamp(0.0, 0.5),
@@ -1446,6 +1460,9 @@ impl AreaGround {
             if layer.kind == Kind::Surface {
                 params.hex[i] = layer.hex.unwrap_or(0.0);
                 params.hex_turns[i] = layer.hex_turn;
+                if layer.height_m < self.ground.relief_m {
+                    params.relief_room[i] = 1.0 - layer.height_m / self.ground.relief_m;
+                }
             }
         }
         params.hex_look = Vec4::new(self.ground.hex_turn, self.ground.hex_contrast, 0.0, 0.0);
@@ -1557,6 +1574,10 @@ pub struct GroundParams {
     /// (`PrintLook::rows`): the first is the engine's own `mud`. All 0
     /// without a ground.
     pub print_looks: [Vec4; 4 * MAX_PRINT_LOOKS],
+    /// The share of the relief range over each surface layer's highest
+    /// grains (`Layer::height_m`): its picture's height is multiplied by
+    /// one minus it. 0 by default, so the picture uses the whole range.
+    pub relief_room: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).
