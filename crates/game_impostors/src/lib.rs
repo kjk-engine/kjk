@@ -368,21 +368,31 @@ fn atlas_image(picture: &impostor::Picture, frame_px: u32, frames: u32) -> Image
     image
 }
 
-/// One mesh of a band's trees of one kind: four corners a tree, each at
-/// its pivot, which the shader moves out to the card's corners.
+/// Sample the bend along the trunk and across the crown. With only four
+/// corners the entire tree shears linearly, even below the first branches.
 fn band_mesh(trees: &[&Tree]) -> Mesh {
-    let mut positions = Vec::with_capacity(trees.len() * 4);
-    let mut corners = Vec::with_capacity(trees.len() * 4);
-    let mut dice = Vec::with_capacity(trees.len() * 4);
-    let mut indices = Vec::with_capacity(trees.len() * 6);
-    for (n, tree) in trees.iter().enumerate() {
-        for corner in [[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
-            positions.push(tree.at.to_array());
-            corners.push([corner[0], corner[1], tree.turn, tree.scale]);
-            dice.push([tree.dice, 0.0]);
+    const ROWS: u32 = 8;
+    const COLS: u32 = 4;
+    let count = trees.len() * ((ROWS + 1) * (COLS + 1)) as usize;
+    let mut positions = Vec::with_capacity(count);
+    let mut corners = Vec::with_capacity(count);
+    let mut dice = Vec::with_capacity(count);
+    let mut indices = Vec::with_capacity(trees.len() * (ROWS * COLS * 6) as usize);
+    for tree in trees {
+        for row in 0..=ROWS {
+            let y = 2.0 * row as f32 / ROWS as f32 - 1.0;
+            for col in 0..=COLS {
+                let x = 2.0 * col as f32 / COLS as f32 - 1.0;
+                let i = positions.len() as u32;
+                positions.push(tree.at.to_array());
+                corners.push([x, y, tree.turn, tree.scale]);
+                dice.push([tree.dice, 0.0]);
+                if row < ROWS && col < COLS {
+                    let above = i + COLS + 1;
+                    indices.extend_from_slice(&[i, i + 1, above + 1, i, above + 1, above]);
+                }
+            }
         }
-        let first = (n * 4) as u32;
-        indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
     }
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,

@@ -1,6 +1,6 @@
 // An impostor's card (`lib.rs`, `kjk_game::impostor`). Every tree of a
-// band is four corners at its pivot (game space, under the scene's root),
-// each with its corner of the card, the tree's turn and its scale. The
+// band is a grid at its pivot (game space, under the scene's root),
+// each vertex with its card coordinates, the tree's turn and its scale. The
 // vertex shader turns the card to the camera, around the middle of the
 // sphere the views were baked of, and picks the three baked views nearest
 // the camera's direction with their weights. The fragment shader finds,
@@ -64,8 +64,9 @@ struct Varyings {
     @location(3) @interpolate(flat) view_b: vec2<f32>,
     @location(4) @interpolate(flat) view_c: vec2<f32>,
     @location(5) @interpolate(flat) weights: vec3<f32>,
-    // x the tree's turn (radians).
+    // Turn (radians), scale and root position in the game plane.
     @location(6) @interpolate(flat) tree: vec4<f32>,
+    @location(9) @interpolate(flat) root_z: f32,
     @location(7) world_position: vec3<f32>,
     @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) @location(8) previous_world_position: vec3<f32>,
 }
@@ -133,21 +134,40 @@ fn gust_at(base: vec3<f32>, seconds: f32) -> f32 {
     return saturate(0.45 + 0.35 * a + 0.3 * b);
 }
 
-/// How far (game space) the card's point at height `height` over the pivot
-/// of a tree at `pivot` leans downwind, `seconds` into the clock. A 20 m
-/// tree's top leans `params.wind.z` in a full gust, and the lean grows with
-/// the square of the height, as a trunk bends.
-fn lean(pivot: vec3<f32>, height: f32, scale: f32, dice: f32, seconds: f32) -> vec3<f32> {
+/// Sample the same gust as the flora. The upper branches trail the trunk
+/// and flex independently, with a small vertical recoil at their tips.
+fn lean(pivot: vec3<f32>, at: vec3<f32>, game: vec3<f32>, dice: f32, seconds: f32) -> vec3<f32> {
     let wind = params.wind.xy;
     let strength = length(wind);
     if params.wind.z <= 0.0 || strength <= 0.0 {
         return vec3<f32>(0.0);
     }
-    let gust = gust_at(pivot, seconds);
-    let own = sin(seconds * (0.9 + 0.5 * dice) + dice * 6.2831853);
-    let share = clamp(height / (20.0 * scale), 0.0, 1.5);
-    let amount = params.wind.z * min(strength, 1.5) * (0.4 + 0.6 * gust + 0.15 * own) * share * share;
-    return vec3<f32>(wind / strength * amount, 0.0);
+    // Hand-placed trees share a dice value. Include their roots in the phase.
+    let seed = fract(dot(pivot.xy, vec2<f32>(0.317, 0.573)) + dice);
+    let share = clamp(at.z / 20.0, 0.0, 1.5);
+    // The roots of the band sit well below the visible ridge. Keep
+    // the woody core stiff up to the forks, even in a strong gust.
+    let crown = smoothstep(0.44, 0.76, at.z / max(params.centre.w, 0.01));
+    let time = seconds - share * (0.18 + 1.62 * seed);
+    let gust = gust_at(pivot, time);
+    let phase = seed * 6.2831853;
+    let own = sin(time * (0.85 + 0.55 * seed) + phase);
+    let stiffness = 0.86 + 0.28 * seed;
+    // Shorter neighbours have less leverage. Give their flexible
+    // crowns more travel without amplifying the pinned lower stem.
+    let flex = mix(1.95, 1.25, smoothstep(13.0, 25.0, params.centre.w));
+    let bend = (0.22 + 0.95 * gust + 0.27 * own) * share * share * flex / stiffness;
+    let reach = smoothstep(0.85, 4.8, length(at.xy));
+    // Branches sample the gust a few metres away from the stem.
+    let branch = gust_at(game, time);
+    let tip = reach * (0.13 + 0.24 * gust + 0.14 * branch);
+    let wave = time * (2.1 + seed) + phase + dot(at, vec3<f32>(0.41, -0.32, 0.27));
+    // Let the light tips trail a broad push. Avoid driving the whole
+    // branch at the much faster frequency of individual leaves.
+    let flutter = 0.12 * sin(1.9 * wave + phase);
+    let offset = vec3<f32>(wind / strength * (bend + tip * (sin(wave) + flutter)),
+        tip * (0.55 * cos(wave) + flutter));
+    return params.wind.z * min(strength, 1.5) * crown * offset;
 }
 
 struct Card {
@@ -175,7 +195,7 @@ fn card(a: Attributes, eye_world: vec3<f32>, seconds: f32) -> Card {
     let up = cross(way, right);
     let at = centre + (right * a.corner.x + up * a.corner.y) * radius;
     var game = to_game(at, a.pivot, turn, scale);
-    game += lean(a.pivot, at.z * scale, scale, a.dice.x, seconds);
+    game += lean(a.pivot, at, game, a.dice.x, seconds);
     let world = (world_from_local * vec4<f32>(game, 1.0)).xyz;
 
     // The three views nearest the camera's way, and their weights.
@@ -197,8 +217,9 @@ fn card(a: Attributes, eye_world: vec3<f32>, seconds: f32) -> Card {
     }
     out.position = position_world_to_clip(world);
     out.at = at;
+    out.root_z = a.pivot.z;
     out.eye = eye;
-    out.tree = vec4<f32>(turn, scale, 0.0, 0.0);
+    out.tree = vec4<f32>(turn, scale, a.pivot.xy);
     out.world_position = world;
     return Card(out, world);
 }
@@ -258,10 +279,31 @@ struct Blend {
     depth: f32,
 }
 
+// Fine motion below the spacing of the branch grid. Sample the same
+// displaced point in all three views and in the coverage prepass. The
+// lower trunk is rigid. Only small groups of outer leaves can twist.
+fn leaf_sway(in: Varyings, seconds: f32) -> vec3<f32> {
+    let wind = min(1.5, length(params.wind.xy));
+    let height = in.at.z / max(params.centre.w, 0.01);
+    let outer = smoothstep(0.55, 0.86, height) * smoothstep(0.6, 3.2, length(in.at.xy));
+    let root = in.tree.zw;
+    let gust = gust_at(vec3<f32>(root, 0.0), seconds);
+    let phase = dot(root, vec2<f32>(1.73, 2.26)) + seconds * 7.3
+        + 0.47 * sin(3.1 * seconds + dot(in.at.xy, vec2<f32>(1.3, -1.7)));
+    let ripple = sin(dot(in.at, vec3<f32>(12.2, 8.7, -9.5)) + phase * 1.65);
+    let edge = smoothstep(1.6, 4.0, length(in.at.xy));
+    let flick = ripple * edge * (0.35 + 0.65 * gust);
+    let a = sin(phase + dot(in.at, vec3<f32>(4.5, -2.7, 3.2)));
+    let b = cos(phase * 1.37 + dot(in.at, vec3<f32>(2.2, 4.1, -5.7)));
+    let power = wind * params.wind.z * outer * (0.014 + 0.042 * gust + edge * (0.011 + 0.026 * gust));
+    return power * vec3<f32>(a + 0.58 * flick, b - 0.37 * flick, 0.6 * (a - b) + 0.72 * flick);
+}
+
 fn blended(in: Varyings) -> Blend {
-    let a = seen(in.view_a, in.at, in.eye);
-    let b = seen(in.view_b, in.at, in.eye);
-    let c = seen(in.view_c, in.at, in.eye);
+    let at = in.at - leaf_sway(in, clock.x);
+    let a = seen(in.view_a, at, in.eye);
+    let b = seen(in.view_b, at, in.eye);
+    let c = seen(in.view_c, at, in.eye);
     // Keep silhouettes continuous across frame boundaries. For shading,
     // a nearer leaf obscures a deeper branch, even where a neighbouring
     // view sees past the leaf. Blend similar depths normally.
@@ -282,17 +324,30 @@ fn blended(in: Varyings) -> Blend {
 /// is, so a dark tree does not turn pale under an HDR fog colour. A tree
 /// takes at most `fog_range.z` of it.
 @if(!PREPASS_PIPELINE)
-fn band_fog(colour: vec3<f32>, distance: f32, low: f32, linear: bool) -> vec3<f32> {
+fn band_fog(colour: vec3<f32>, distance: f32, low: f32, point: vec3<f32>, linear: bool) -> vec3<f32> {
     let range = rain_map::fog_range_now(rain_map_params, params.fog_range.xy);
-    let fog_colour = params.fog_color.rgb
+    let ambient_fog = params.fog_color.rgb
         + select(vec3<f32>(0.0), rain_map_params.fog_shift.rgb, rain_map_params.weather.w > 0.5);
     // Separate the clear near leaves from the mistier rear silhouettes.
     // Extra haze low in the trees fades out at both ends of the fog range.
     let t = smoothstep(range.x, max(range.x + 1e-4, range.y), distance);
-    let amount = (t + low * t * (1.0 - t) * 0.85) * params.fog_range.z;
+    // Broad ribbons of mist drift with the wind. Keep the slope
+    // positive and both ends fixed, even under the lowest branches.
+    let drift = point.xy - params.wind.xy * (1.12 * clock.x);
+    // Fold a low wisp through the wider veil at the leaf's actual
+    // height so the same bank of mist crosses neighbouring trees.
+    let fold = sin(dot(drift, vec2<f32>(-0.18, 0.36)) + 0.31 * point.z);
+    let veil = sin(dot(drift, vec2<f32>(0.31, 0.19)) + 0.65 * fold);
+    let wisp = smoothstep(0.15, 0.95, sin(1.32 * point.z + 1.9 * fold + 1.3 * veil));
+    let haze = mix(0.65, 0.26, low) * veil + low * 0.46 + 0.25 * wisp;
+    let amount = (t + haze * t * (1.0 - t)) * params.fog_range.z;
     if amount <= 0.0 {
         return colour;
     }
+    // A denser pocket catches a little more of the existing sky light.
+    // Fade back to the area colour at the far limit.
+    let pocket = wisp * (0.65 + 0.35 * veil);
+    let fog_colour = ambient_fog * (1.0 + 0.48 * (1.0 - t) * pocket);
     if !linear {
         return mix(colour, fog_colour, amount);
     }
@@ -322,13 +377,22 @@ struct Motion {
 
 @fragment
 fn fragment(in: Varyings) -> Motion {
+    // Convert motion on the card to pixels with the local pixel footprint.
+    // Evaluate derivatives before the coverage discard.
+    let x = dpdx(in.at);
+    let y = dpdy(in.at);
+    let normal = cross(x, y);
+    let delta = leaf_sway(in, clock.x) - leaf_sway(in, clock.y);
+    let pixels = vec2<f32>(dot(cross(delta, y), normal), dot(cross(x, delta), normal))
+        / max(dot(normal, normal), 1e-16);
     if blended(in).color.a < ALPHA_TEST {
         discard;
     }
     let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
     let then = previous_view_uniforms.clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
     var out: Motion;
-    out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
+    out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5)
+        + pixels / view.viewport.zw;
     return out;
 }
 } @else {
@@ -370,13 +434,16 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // reflection in the tree's frame, where Z points up. Tucked leaves
     // see less sky than those on the outside of the crown.
     let to_eye = normalize(in.eye - in.at);
-    let reflected = reflect(-to_eye, look.normal);
+    // Turning leaves briefly catch the overcast sky as their tips lift.
+    let tilt = leaf_sway(in, clock.x);
+    let wet_normal = normalize(look.normal + 1.6 * cross(tilt, look.normal));
+    let reflected = reflect(-to_eye, wet_normal);
     // Low understorey sees less open sky than an emergent crown.
     let open_sky = smoothstep(3.0, 13.0, in.at.z * in.tree.y);
     let exposed = top * inside * params.light.w * mix(0.48, 1.0, open_sky);
     // A thin film on a leaf reflects more of the sky at grazing angles.
     // Keep a narrow lobe for the brightest patch of overcast sky.
-    let grazing = 1.0 - clamp(dot(to_eye, look.normal), 0.0, 1.0);
+    let grazing = 1.0 - clamp(dot(to_eye, wet_normal), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(grazing, 5.0);
     let sheen = (0.19 * smoothstep(0.63, 0.99, reflected.z)
         + fresnel * smoothstep(0.36, 0.90, reflected.z)) * exposed;
@@ -401,7 +468,9 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let offset = look.depth * params.grid.y * in.tree.y / max(dot(axis, to_eye), 0.25);
         let range_m = length(in.world_position - view.world_position);
         let low = 1.0 - smoothstep(0.05, 0.47, height);
-        colour = band_fog(colour, max(range_m - offset, 0.0), low, linear_main);
+        let point = to_game(in.at + to_eye * offset / in.tree.y,
+            vec3<f32>(in.tree.zw, in.root_z), turn, in.tree.y);
+        colour = band_fog(colour, max(range_m - offset, 0.0), low, point, linear_main);
     }
     return vec4<f32>(colour, 1.0);
 }
