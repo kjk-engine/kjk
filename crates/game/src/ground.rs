@@ -80,6 +80,22 @@
 //! height_m = 0.08
 //! ```
 //!
+//! A surface layer can take its picture and its other keys from the
+//! game-wide floor material table instead (`surface_ground`):
+//!
+//! ```toml
+//! [[layers]]
+//! name = "sand"
+//! kind = "surface"
+//! material = "dune-sand"
+//! map = [0.9, 0.8, 0.5]
+//! when = "1"
+//! ```
+//!
+//! Any key of the material may be repeated in the layer, and the layer's
+//! value wins. A layer also takes the material's `soft`, `dust` and `sound`,
+//! or gives its own.
+//!
 //! A file has at most `MAX_LAYERS` layers. The measure `light` is 1 in the
 //! mask: shade comes from the lightmap in the shader instead. The ground
 //! has one measure of its own, `plants`: the distance in metres to the
@@ -302,10 +318,13 @@ struct LayerToml {
     tiles: Option<Vec<String>>,
     roughness: Option<f32>,
     height_m: Option<f32>,
-    #[serde(default = "default_tile")]
-    tile_m: f32,
+    tile_m: Option<f32>,
     hex: Option<f32>,
     hex_turn: Option<f32>,
+    material: Option<String>,
+    soft: Option<f32>,
+    dust: Option<String>,
+    sound: Option<String>,
 }
 
 /// How a layer draws: blended with the others by height, or on top of them.
@@ -351,8 +370,18 @@ pub struct Layer {
     /// plainly.
     pub hex: Option<f32>,
     /// How far each of its hexagons may turn, as a share of a full turn:
-    /// its own `hex_turn`, or the file's.
+    /// its own `hex_turn`, or its material's, or the file's.
     pub hex_turn: f32,
+    /// The floor material it names (`surface_ground`), whose keys it takes
+    /// where it gives none of its own.
+    pub material: Option<String>,
+    /// How deep a boot presses into it, from 0 to 1, when it or its
+    /// material says. The stamps file's `[footprints]` softness wins.
+    pub soft: Option<f32>,
+    /// The particles a landing on it throws and the sound of a step on it,
+    /// when it or its material names them.
+    pub dust: Option<collision::Ground>,
+    pub sound: Option<collision::Ground>,
 }
 
 /// An area's ground file.
@@ -439,14 +468,50 @@ pub(crate) fn file_of(root: &Path, area: &str) -> Option<PathBuf> {
 }
 
 impl Ground {
+    /// The ground file `file`, whose layers can name no material.
     pub fn read(file: &Path) -> Result<Ground, String> {
+        Ground::read_with(file, None)
+    }
+
+    /// The ground file `file`, with the floor material table `materials`
+    /// (`surface_ground`), which is read only when a layer names a material.
+    pub fn read_with(file: &Path, materials: Option<&Path>) -> Result<Ground, String> {
         let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-        Ground::parse(&text, file)
+        Ground::parse_lazy(&text, file, || {
+            materials
+                .map(|m| {
+                    crate::surface_ground::GroundMaterials::read(m)
+                        .map_err(|why| format!("{}: {why}", m.display()))
+                })
+                .transpose()
+        })
     }
 
     #[doc(hidden)]
     pub fn parse(text: &str, file: &Path) -> Result<Ground, String> {
+        Ground::parse_with(text, file, None)
+    }
+
+    #[doc(hidden)]
+    pub fn parse_with(
+        text: &str,
+        file: &Path,
+        materials: Option<&crate::surface_ground::GroundMaterials>,
+    ) -> Result<Ground, String> {
+        Ground::parse_lazy(text, file, || Ok(materials.cloned()))
+    }
+
+    fn parse_lazy(
+        text: &str,
+        file: &Path,
+        materials: impl FnOnce() -> Result<Option<crate::surface_ground::GroundMaterials>, String>,
+    ) -> Result<Ground, String> {
         let parsed: FileToml = toml::from_str(text).map_err(|e| e.to_string())?;
+        let table = if parsed.layers.iter().any(|l| l.material.is_some()) {
+            materials()?
+        } else {
+            None
+        };
         if parsed.layers.is_empty() || parsed.layers.len() > MAX_LAYERS {
             return Err(format!("a ground file has 1 to {MAX_LAYERS} layers"));
         }
@@ -498,7 +563,35 @@ impl Ground {
             .layers
             .into_iter()
             .map(|l| {
-                if !(0.1..=50.0).contains(&l.tile_m) {
+                let material = match &l.material {
+                    None => None,
+                    Some(name) => {
+                        if l.kind != Kind::Surface {
+                            return Err(format!(
+                                "layer `{}`: only a surface names a material",
+                                l.name
+                            ));
+                        }
+                        let table = table.as_ref().ok_or_else(|| {
+                            format!(
+                                "layer `{}` names the material `{name}`, but no mod has surface/ground.toml",
+                                l.name
+                            )
+                        })?;
+                        Some(table.get(name).ok_or_else(|| {
+                            format!(
+                                "layer `{}`: {} has no material `{name}`",
+                                l.name,
+                                table.file.display()
+                            )
+                        })?)
+                    }
+                };
+                let tile_m = l
+                    .tile_m
+                    .or(material.and_then(|m| m.tile_m))
+                    .unwrap_or_else(default_tile);
+                if !(0.1..=50.0).contains(&tile_m) {
                     return Err(format!("layer `{}`: `tile_m` is from 0.1 to 50", l.name));
                 }
                 if l.hex_turn.is_some() && l.kind != Kind::Surface {
@@ -507,18 +600,39 @@ impl Ground {
                         l.name
                     ));
                 }
+                let soft = l.soft.or(material.and_then(|m| m.soft));
+                if soft.is_some_and(|s| !(0.0..=1.0).contains(&s)) {
+                    return Err(format!("layer `{}`: `soft` is from 0 to 1", l.name));
+                }
+                let kind = |own: &Option<String>, of: Option<collision::Ground>| {
+                    own.as_deref()
+                        .map(crate::surface_ground::ground_kind)
+                        .transpose()
+                        .map(|k| k.or(of))
+                        .map_err(|why| format!("layer `{}`: {why}", l.name))
+                };
                 Ok(Layer {
-                    picture: l.picture.as_deref().map(|p| folder.join(p)),
-                    pbr: l.pbr.as_deref().map(|p| folder.join(p)),
+                    picture: (l.picture.as_deref().map(|p| folder.join(p)))
+                        .or_else(|| material.and_then(|m| m.picture.clone())),
+                    pbr: (l.pbr.as_deref().map(|p| folder.join(p)))
+                        .or_else(|| material.and_then(|m| m.pbr.clone())),
                     levels: l.levels.unwrap_or_else(|| vec![100]),
                     tiles: l.tiles.unwrap_or_else(|| vec![String::new()]),
                     roughness: l.roughness.unwrap_or(0.6).clamp(0.05, 1.0),
                     height_m: l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
-                    tile_m: l.tile_m,
-                    hex: l.hex.filter(|h| *h > 0.0).map(|h| h.clamp(0.1, 4.0)),
-                    hex_turn: l.hex_turn.unwrap_or(parsed.hex_turn).clamp(0.0, 1.0),
+                    tile_m,
+                    hex: (l.hex.or(material.and_then(|m| m.hex)))
+                        .filter(|h| *h > 0.0)
+                        .map(|h| h.clamp(0.1, 4.0)),
+                    hex_turn: (l.hex_turn.or(material.and_then(|m| m.hex_turn)))
+                        .unwrap_or(parsed.hex_turn)
+                        .clamp(0.0, 1.0),
+                    soft,
+                    dust: kind(&l.dust, material.and_then(|m| m.dust))?,
+                    sound: kind(&l.sound, material.and_then(|m| m.sound))?,
                     when: Expr::parse(&l.when, &names)
                         .map_err(|why| format!("layer `{}`: {why}", l.name))?,
+                    material: l.material,
                     name: l.name,
                     kind: l.kind,
                     map: l.map,

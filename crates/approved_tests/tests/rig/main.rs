@@ -8,6 +8,7 @@ mod flora_files;
 mod flora_rules;
 mod grass_shapes;
 mod ground_layers;
+mod ground_materials;
 mod light_files;
 mod look_files;
 mod replacement_models;

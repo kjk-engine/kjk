@@ -240,7 +240,10 @@ impl AreaData {
                         .ground
                         .file
                         .as_ref()
-                        .and_then(|g| crate::ground::Ground::read(g).ok())
+                        .and_then(|g| {
+                            crate::ground::Ground::read_with(g, self.ground.materials.as_deref())
+                                .ok()
+                        })
                         .and_then(|g| g.green);
                     if flora.green.is_none() {
                         bevy::log::warn!(
@@ -328,7 +331,7 @@ impl AreaData {
     /// before.
     pub fn ground(&self) -> Option<crate::ground::Ground> {
         let file = self.ground.file.as_ref()?;
-        crate::ground::Ground::read(file)
+        crate::ground::Ground::read_with(file, self.ground.materials.as_deref())
             .inspect(|g| {
                 bevy::log::info!(
                     "ground: {} from {} ({} layers)",
@@ -699,10 +702,14 @@ impl Part for FloraPart {
 
 /// The ground file (`ground`): `ground/<area>.toml` in the latest mod
 /// folder that has one. Its layers name pictures inside their mod, so only a
-/// mod folder on disk is read.
+/// mod folder on disk is read. The floor material table
+/// (`surface/ground.toml`, `surface_ground`) comes whole from the latest mod
+/// folder that has one.
 #[derive(Clone, Default)]
 struct GroundPart {
     file: Option<PathBuf>,
+    /// The floor material table, read only with a ground file.
+    materials: Option<PathBuf>,
     /// The stamps file (`ground_stamps`), read only with a ground file.
     stamps: Option<PathBuf>,
     /// The roots' and stones' rules (`floor_pieces`), read only with a
@@ -738,18 +745,27 @@ impl Part for GroundPart {
                 crate::floor_pieces::file_of(root, area)
             })
         });
+        let materials = file.as_ref().and_then(|_| {
+            mods.iter().rev().find_map(|source| {
+                let ModSource::Dir(root) = source else {
+                    return None;
+                };
+                crate::surface_ground::file_of(root)
+            })
+        });
         let mut hasher = DefaultHasher::new();
-        for file in file.iter().chain(&stamps).chain(&pieces) {
+        for file in file.iter().chain(&stamps).chain(&pieces).chain(&materials) {
             file.hash(&mut hasher);
             std::fs::read(file).ok().hash(&mut hasher);
         }
         let problem = file.as_ref().and_then(|file| {
-            crate::ground::Ground::read(file)
+            crate::ground::Ground::read_with(file, materials.as_deref())
                 .err()
                 .map(|why| format!("{}: {why}", file.display()))
         });
         GroundPart {
             file,
+            materials,
             stamps,
             pieces,
             print: hasher.finish(),

@@ -273,7 +273,7 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<Print> {
         .layers
         .iter()
         .zip(weights)
-        .map(|(l, &w)| w as f32 * rule.soft.get(&l.name).copied().unwrap_or(0.))
+        .map(|(l, &w)| w as f32 * rule.soft.get(&l.name).copied().or(l.soft).unwrap_or(0.))
         .sum::<f32>()
         / total.max(1.);
     let depth = (if step.run || step.landing {
