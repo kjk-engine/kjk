@@ -388,6 +388,9 @@ pub struct AreaLook {
     /// The names, or their beginnings, of the rooms that are the area's sky
     /// (`sky_rooms`, as the bake's `--sky-rooms`).
     pub sky_rooms: Vec<String>,
+    /// Whether the sky rooms are drawn unlit under a bake, from their
+    /// texture alone, as under Enhanced lighting (`sky_unlit`).
+    pub sky_unlit: bool,
     /// The rain the look file is tuned for (`[rain]`'s `rain_intensity`),
     /// from 0 (stopped) to 1 (a downpour). 1 when unset. The counts of the
     /// rain, `wet` and `water_amount` are made for it, and the weather
@@ -498,6 +501,7 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
                     .collect()
             })
             .unwrap_or(Vec::new()),
+        sky_unlit: table.get("sky_unlit").and_then(|v| v.as_bool()).unwrap_or(false),
         rain_intensity: rain
             .as_ref()
             .and_then(|(rain, _)| number(rain, "rain_intensity"))
