@@ -229,9 +229,12 @@ fn footprint() -> u64 {
             info.as_mut_ptr().cast(),
         )
     } == 0;
-    // SAFETY: the call filled it.
-    ok.then(|| unsafe { info.assume_init() }.ri_phys_footprint)
-        .unwrap_or(0)
+    if ok {
+        // SAFETY: the call filled it.
+        unsafe { info.assume_init() }.ri_phys_footprint
+    } else {
+        0
+    }
 }
 
 /// The notes alive now summed by call stack, the graphics card's resources
@@ -265,7 +268,7 @@ fn snapshot(footprint: u64, at: Duration) -> String {
         );
     }
     let mut stacks: Vec<_> = stacks.into_iter().collect();
-    stacks.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    stacks.sort_by_key(|s| std::cmp::Reverse(s.1.0));
     for (frames, (bytes, count)) in stacks {
         let _ = write!(text, "heap\t{bytes}\t{count}\t");
         for (at, frame) in frames.iter().enumerate() {

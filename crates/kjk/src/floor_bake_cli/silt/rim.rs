@@ -106,7 +106,7 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans, sites: &mut Vec<Vec3>) 
         *contact = smooth(0.003, 0.092, height);
     }
     let mut edges = HashMap::new();
-    for tri in e.indices.chunks_exact(3) {
+    for tri in e.indices.as_chunks::<3>().0 {
         for i in 0..3 {
             let (a, b, c) = (tri[i], tri[(i + 1) % 3], tri[(i + 2) % 3]);
             let (p, q) = (at(a), at(b));

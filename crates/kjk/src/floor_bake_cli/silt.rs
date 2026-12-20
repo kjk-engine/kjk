@@ -85,7 +85,7 @@ impl Fans {
             }
             // Long triangles can cross the bank without a single vertex
             // in the contact interval. Follow the contour through them.
-            for tri in entry.indices.chunks_exact(3) {
+            for tri in entry.indices.as_chunks::<3>().0 {
                 let t = [tri[0], tri[1], tri[2]].map(|i| i as usize);
                 let levels = t.map(|i| entry.contact[i]);
                 if levels.iter().all(|&v| v < BANK_LEVEL) || levels.iter().all(|&v| v >= BANK_LEVEL)
