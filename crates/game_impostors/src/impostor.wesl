@@ -268,14 +268,13 @@ fn blended(in: Varyings) -> Blend {
     return Blend(vec4<f32>(rgb, cover), normalize(n + vec3<f32>(0.0, 0.0, 1e-5)), depth);
 }
 
-/// The band's fog over `colour` at `world`, as the area's surfaces take it
+/// The band's fog over `colour` at the leaf, as the area's surfaces take it
 /// (`room_fog` in `grass.wesl`): moved by the weather now, mixed with the
 /// fog's colour in stored values, and turned linear again when the frame
 /// is, so a dark tree does not turn pale under an HDR fog colour. A tree
 /// takes at most `fog_range.z` of it.
 @if(!PREPASS_PIPELINE)
-fn band_fog(colour: vec3<f32>, world: vec3<f32>, linear: bool) -> vec3<f32> {
-    let distance = length(world - view.world_position);
+fn band_fog(colour: vec3<f32>, distance: f32, linear: bool) -> vec3<f32> {
     let range = rain_map::fog_range_now(rain_map_params, params.fog_range.xy);
     let fog_colour = params.fog_color.rgb
         + select(vec3<f32>(0.0), rain_map_params.fog_shift.rgb, rain_map_params.weather.w > 0.5);
@@ -340,12 +339,12 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let c = cos(turn);
     let s = sin(turn);
     let n = vec3<f32>(c * look.normal.x - s * look.normal.y, s * look.normal.x + c * look.normal.y, look.normal.z);
-    let sky = 0.32 + 0.98 * smoothstep(-0.25, 0.92, dot(n, normalize(SKY_WAY)));
+    let sky = 0.24 + 1.14 * smoothstep(-0.1, 0.97, dot(n, normalize(SKY_WAY)));
     // The band's light multiplies the colour where the frame is linear, as
     // the area's light does, and the stored colour where it is not.
     let linear_main = clock.z > 0.5;
     // Leaves deep in the crown are shaded by the leaves around them.
-    let inside = mix(0.35, 1.0, smoothstep(-0.4, 0.35, look.depth));
+    let inside = mix(0.19, 1.0, smoothstep(-0.20, 0.43, look.depth));
     // Upper clusters see the open sky. The lower forks are in the
     // shadow of their own crown.
     let top = smoothstep(0.43, 0.94, in.at.z / params.centre.w);
@@ -361,18 +360,24 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let to_eye = normalize(in.eye - in.at);
     let reflected = reflect(-to_eye, look.normal);
     let exposed = top * inside * params.light.w;
-    let sheen = smoothstep(0.15, 0.98, reflected.z) * exposed;
+    let sheen = smoothstep(0.50, 0.99, reflected.z) * exposed;
     let rain = select(0.0, clamp(rain_map_params.weather.z, 0.0, 1.0),
         rain_map_params.weather.w > 0.5);
     let wet = params.light.rgb * vec3<f32>(0.75, 0.89, 0.98)
-        * (0.004 * exposed + 0.066 * rain * sheen);
+        * (0.003 * exposed + 0.115 * rain * sheen);
     if linear_main {
         colour += wet;
     } else {
         colour = encode_22(decode_22(colour) + wet);
     }
     if params.grid.w > 0.5 {
-        colour = band_fog(colour, in.world_position, linear_main);
+        // The atlas stores signed depth along the view axis in units of
+        // the bake radius. Project it onto the pixel ray so the tips of
+        // a spreading crown get less mist than the branches behind them.
+        let axis = normalize(in.eye - params.centre.xyz);
+        let offset = look.depth * params.grid.y * in.tree.y / max(dot(axis, to_eye), 0.25);
+        let range_m = length(in.world_position - view.world_position);
+        colour = band_fog(colour, max(range_m - offset, 0.0), linear_main);
     }
     return vec4<f32>(colour, 1.0);
 }
