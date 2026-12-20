@@ -998,6 +998,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     state.drawn = drawn;
     state.built = state.editor.changes();
     state.followed = u64::MAX;
+    state.drawn_exact = true;
     state.shown_collision = state.show_collision;
     state.shown_viewer = state.viewer;
     state.shown_nav = state.show_nav;
@@ -1106,6 +1107,35 @@ pub(crate) fn redraw(
             Err(why) => state.say(why),
         }
     }
+    // A bake asked for while the shown scene is drawn from the project as it
+    // is starts from that scene's lights. Drawing the area again first would
+    // give the same lights, and took 0.8 seconds on tat_m18aa.
+    if state.bake_request.is_some()
+        && state.released.is_none()
+        && state.quiet >= SETTLE_FRAMES
+        && !state.dragging
+        && let Some(shown) = shown.as_ref()
+        && shown.0.name == state.editor.project.module
+        && !shown.0.models.is_empty()
+        && state.draw_failed.is_none()
+        && state.built == state.editor.changes()
+        && state.drawn_exact
+        && !state.reload_asked
+        && state.shown_collision == state.show_collision
+        && state.shown_viewer == state.viewer
+        && state.shown_nav == state.show_nav
+        && state.shown_lights == (state.light_view, state.bake.clone(), state.show_lights)
+    {
+        let label = state.bake_request.take().expect("checked above");
+        match start_bake(&mut state, &shown.0, label) {
+            Ok(job) => state.bake_job = Some(job),
+            Err(why) => {
+                state.bake_from = None;
+                state.bake_renew = false;
+                state.say(format!("Failed to start bake: {why}"));
+            }
+        }
+    }
     let asked = state.bake_request.is_some();
     // The Room levels window measures the rooms when a scene is drawn.
     let measure = state.show_levels
@@ -1133,6 +1163,7 @@ pub(crate) fn redraw(
         || state.shown_nav != state.show_nav
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !others_stale && state.followed == state.editor.changes() {
+        state.drawn_exact = false;
         state.built = state.editor.changes();
         state.followed = u64::MAX;
         // A conversation's lines changed: a creature's marker may now say
@@ -1159,6 +1190,40 @@ pub(crate) fn redraw(
         state.viewer,
     );
     if !asked && state.draw_failed.as_ref() == Some(&wanted) {
+        return;
+    }
+    // A new bake of the shown scene, and nothing else changed: the scene is
+    // drawn, and its light put in place of the shown light without spawning
+    // the scene again (`game_render::bake_swap`). When that cannot be, it is
+    // spawned as a new scene.
+    let baked = kjk_game::light_mode::Mode::Baked;
+    let bake_only = shown.is_some()
+        && state.released.is_none()
+        && !others_stale_but_lights(&state, measure, asked)
+        && state.built == state.editor.changes()
+        && state.shown_lights.0 == baked
+        && state.light_view == baked
+        && state.shown_lights.2 == state.show_lights
+        && state.shown_lights.1.is_some()
+        && state.shown_lights.1 != state.bake;
+    if bake_only {
+        match draw(&mut state) {
+            Ok(scene) => {
+                state.draw_failed = None;
+                state.area_data = Some(std::sync::Arc::clone(&scene.area_data));
+                commands.queue(move |world: &mut bevy::prelude::World| {
+                    if let Err((why, scene)) = game_render::bake_swap::swap_baked_light(world, scene) {
+                        bevy::log::info!("the new bake is shown by spawning the scene again: {why}");
+                        world.insert_resource(SceneContent(Box::new(scene)));
+                    }
+                });
+            }
+            Err(why) => {
+                state.say(format!("Failed to render area: {why}"));
+                state.built = state.editor.changes();
+                state.draw_failed = Some(wanted);
+            }
+        }
         return;
     }
     // The drawn scene is let go of first, and the drawing waits a few
@@ -1210,6 +1275,18 @@ pub(crate) fn redraw(
             }
         }
     }
+}
+
+/// Whether something other than the light asks for the scene to be drawn
+/// again: a measure of the rooms, a drawing asked for, a reload, or another
+/// view of the collision, the navigation mesh or the editor's viewer.
+fn others_stale_but_lights(state: &EditorState, measure: bool, asked: bool) -> bool {
+    measure
+        || asked
+        || state.reload_asked
+        || state.shown_collision != state.show_collision
+        || state.shown_viewer != state.viewer
+        || state.shown_nav != state.show_nav
 }
 
 /// Each drawn thing's models and marker moved to where the project has it

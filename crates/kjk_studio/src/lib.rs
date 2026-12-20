@@ -347,6 +347,9 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
                 });
             }
             app.insert_resource(kjk_game::scene::SceneContent(Box::new(scene)));
+            // A new bake is put in place of the shown one without spawning the
+            // scene again (`game_render::bake_swap`).
+            app.insert_resource(game_render::spawn::KeepBakeLitMeshes);
             ui::install(app, state, headless);
             if let Some(pose) = camera {
                 app.add_systems(
