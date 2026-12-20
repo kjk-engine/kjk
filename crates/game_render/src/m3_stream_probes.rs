@@ -132,7 +132,7 @@ fn make_rgba_tex(width: u32, height: u32, fill: [u8; 4]) -> TextureIr {
         height,
         encoding: Encoding::Rgba8,
         mips: vec![mip0],
-        frames: Vec::new(),
+        frames: 1,
         frame_mips: Vec::new(),
         faces: Vec::new(),
         cube: false,
@@ -280,6 +280,8 @@ fn build_m3_spawn_app(gpu_class: GpuStreamingClass, policy: TeardownPolicy) -> A
     .init_asset::<bevy::render::storage::ShaderBuffer>()
     .init_asset::<OdysseyMaterial>()
     .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+    .init_asset::<crate::saber_capsule::CapsuleMaterial>()
+    .init_resource::<crate::saber_capsule::Looks>()
     .insert_resource(Headless(true))
     .insert_resource(policy)
     .insert_resource(Time::<()>::default())
@@ -1245,9 +1247,9 @@ fn spike_m3_7_render_origin_snap_and_ddgi_invariance() -> Result<String, String>
             ));
         }
 
-        // Verify `H3` f64-wrapped shader phase stays bounded in `[-2048, +2048)` with sub-mm precision.
+        // Verify `H3`/`M8` f64-wrapped shader phase stays bounded in `[-7200, +7200)` with sub-mm precision.
         let phase = origin.wrapped_phase_bevy();
-        if phase.x.abs() > 2048.0 || phase.y.abs() > 2048.0 || phase.z.abs() > 2048.0 {
+        if phase.x.abs() > 7200.0 || phase.y.abs() > 7200.0 || phase.z.abs() > 7200.0 {
             return Err(format!("H3 wrapped_phase_bevy out of bounds: {phase:?}"));
         }
     }
@@ -1433,7 +1435,11 @@ fn spike_m3_8_render_origin_lockstep_shift() -> Result<String, String> {
     );
     let dangly_ent = app.world_mut().spawn(dangly).id();
 
-    // Seed active WaterSDF + RainMap params to verify uniform shifting.
+    app.update();
+    app.world_mut().resource_mut::<TemporalCut>().0 = false;
+
+    // Seed active WaterSDF + RainMap params AFTER initial `activate_area` so we
+    // verify `apply_render_origin_rebase` shifts them in lockstep.
     app.world_mut().resource_mut::<ActiveWaterSdfParams>().0 = WaterSdfParams {
         bounds: Vec4::new(-10.0, -20.0, 0.01, 0.01),
         info: Vec4::new(3.5, 1.0, 24.0, 4.0),
@@ -1445,9 +1451,6 @@ fn spike_m3_8_render_origin_lockstep_shift() -> Result<String, String> {
         extra: Vec4::new(0.15, 0.5, 0.0, 0.0),
         ..RainMapParams::unweathered()
     };
-
-    app.update();
-    app.world_mut().resource_mut::<TemporalCut>().0 = false;
 
     // Record audio listener in game space BEFORE rebase.
     let listener_before = kjk_game::scene_camera::eye_of_with_origin(

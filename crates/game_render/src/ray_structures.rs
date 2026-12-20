@@ -2849,6 +2849,7 @@ pub fn probe_gather_rooms_slot_isolation() -> Result<String, String> {
     })
     .insert_resource(PrimaryRaySlot(StreamSlot(1)))
     .init_resource::<RayRooms>()
+    .init_resource::<SlotOrigins>()
     .init_resource::<Assets<Mesh>>()
     .add_systems(Update, gather_rooms);
 
@@ -2875,17 +2876,23 @@ pub fn probe_gather_rooms_slot_isolation() -> Result<String, String> {
         ));
 
     // Spawn Slot 1 rooms (one explicit RaySlot(1), one unmarked defaulting to PrimaryRaySlot(1)).
-    app.world_mut().spawn((
-        Mesh3d(mesh_a1.clone()),
-        GlobalTransform::from_xyz(100.0, 0.0, 0.0),
-        RayRoom(0),
-        RaySlot(StreamSlot(1)),
-    ));
-    app.world_mut().spawn((
-        Mesh3d(mesh_a2.clone()),
-        GlobalTransform::from_xyz(1.0, 0.0, 0.0),
-        RayRoom(1),
-    ));
+    let s1_a = app
+        .world_mut()
+        .spawn((
+            Mesh3d(mesh_a1.clone()),
+            GlobalTransform::from_xyz(100.0, 0.0, 0.0),
+            RayRoom(0),
+            RaySlot(StreamSlot(1)),
+        ))
+        .id();
+    let s1_b = app
+        .world_mut()
+        .spawn((
+            Mesh3d(mesh_a2.clone()),
+            GlobalTransform::from_xyz(1.0, 0.0, 0.0),
+            RayRoom(1),
+        ))
+        .id();
     app.update();
 
     let slot1_gen_initial = app
@@ -2954,6 +2961,42 @@ pub fn probe_gather_rooms_slot_isolation() -> Result<String, String> {
     if s1_after_rm != Some(slot1_gen_initial.0) || s2_present {
         return Err(format!(
             "slot 2 removal leaked into slot 1 or left slot 2 behind: s1={s1_after_rm:?}, s2_present={s2_present}"
+        ));
+    }
+
+    // H3 regression check: hiding slot 1 with `DormantCell` empties slot 1, and
+    // promoting slot 1 (removing `DormantCell`) MUST repopulate slot 1's 2 rooms!
+    app.world_mut()
+        .entity_mut(s1_a)
+        .insert(kjk_game::scene::DormantCell);
+    app.world_mut()
+        .entity_mut(s1_b)
+        .insert(kjk_game::scene::DormantCell);
+    app.update();
+    if app
+        .world()
+        .resource::<RayRooms>()
+        .slots
+        .contains_key(&StreamSlot(1))
+    {
+        return Err("H3: dormant slot 1 rooms were not excluded from RayRooms!".into());
+    }
+    app.world_mut()
+        .entity_mut(s1_a)
+        .remove::<kjk_game::scene::DormantCell>();
+    app.world_mut()
+        .entity_mut(s1_b)
+        .remove::<kjk_game::scene::DormantCell>();
+    app.update();
+    let revived = app
+        .world()
+        .resource::<RayRooms>()
+        .slots
+        .get(&StreamSlot(1))
+        .map_or(0, |s| s.list.len());
+    if revived != 2 {
+        return Err(format!(
+            "H3: removing DormantCell failed to repopulate slot 1 RayRooms (got {revived}, expected 2)!"
         ));
     }
 
