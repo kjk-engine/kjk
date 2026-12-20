@@ -273,6 +273,7 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         let field = colony + 0.28 * edge + 0.23 * (flake - 0.5) + 0.15 * low * side;
         let coverage = smoothstep(0.55, 0.71, field) * plate * (1.0 - dirt)
             * wall.params.wall_wet.x * mix(0.52, 1.0, low);
+        bark_px_lichen = coverage;
         let grey = clamp(0.45 + 0.65 * dot(out.colour, LUMA) + 0.25 * flake, 0.0, 0.88);
         out.colour = mix(out.colour, grey * vec3<f32>(0.80, 0.99, 0.96), coverage);
         out.roughness = mix(out.roughness, 0.91, coverage);
@@ -494,6 +495,7 @@ var<private> bark_px_height: f32 = 0.5;
 var<private> bark_px_crest: f32 = 0.5;
 var<private> bark_px_streak: f32 = 0.0;
 var<private> bark_px_wick: f32 = 0.0;
+var<private> bark_px_lichen: f32 = 0.0;
 var<private> bark_px_moss: f32 = 0.0;
 var<private> bark_foot_share: f32 = 0.0;
 var<private> bark_wet: f32 = 0.0;
@@ -1061,7 +1063,19 @@ fn bark_sky_sheen(n: vec3<f32>, face: vec3<f32>, v: vec3<f32>, roughness: f32, l
     let sky_col = max(local_cool, outdoor_sky);
     let wet = mix(0.10, 1.0, bark_wet) * (1.0 - bark_px_moss) * (1.0 - bark_foot_share) * mix(1.0, 0.42, ground_root);
     let lobes = f_film * film_dome * mix(0.12, 1.20, film_mask) + f_wrap * wrap_dome * 0.28;
-    return sky_col * (lobes * spec_occ * sil * BARK_SKY_RADIANCE * wet);
+    // The smooth water film stops at moss. Moist fibres and crusts scatter
+    // the same sky over a broader angle, strongest on the damp flank.
+    let damp = smoothstep(-0.65, 0.72, dot(face.xz, BARK_DAMP_SIDE));
+    let nap = bark_px_moss * vec3<f32>(0.53, 0.74, 0.56);
+    let flakes = bark_px_lichen * vec3<f32>(0.78, 0.91, 0.91);
+    let response = mix(0.53, 1.0, damp) * mix(0.42, 1.0, wrap_up)
+        * mix(0.35, 1.0, bark_sky_vis) * mix(0.52, 1.0, surface_open.y);
+    // In shade the wet nap reflects diffuse sky. The exposed side dries first.
+    let moisture = 1.0 - smoothstep(0.004, 0.054, grey);
+    let fibre = (nap + flakes) * response * (0.052 + 0.10 * oma2)
+        * mix(1.0, 3.2, moisture)
+        * mix(0.28, 1.0, bark_wet) * (1.0 - bark_foot_share) * (1.0 - 0.86 * ground_root);
+    return sky_col * sil * (vec3<f32>(lobes * spec_occ * BARK_SKY_RADIANCE * wet) + fibre);
 }
 }
 }
