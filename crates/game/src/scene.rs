@@ -31,7 +31,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 /// The frame size of a headless run unless `--size` says otherwise.
 pub const HEADLESS_SIZE: (u32, u32) = (1280, 720);
@@ -741,8 +741,24 @@ pub static BLOCKS_ON_GPU: AtomicBool = AtomicBool::new(false);
 pub static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(8192);
 
 /// The longest side of a texture the GPU takes (`TEXTURE_SIDE`).
-pub(crate) fn texture_side() -> u32 {
+pub fn texture_side() -> u32 {
     TEXTURE_SIDE.load(Ordering::Relaxed)
+}
+
+/// Counts every time [`upload`] fell back to a 1x1 black placeholder because
+/// a texture had stripped pixels or zero dimensions. Must stay `0` across
+/// every normal play path, staging path, soak, and Studio test.
+static UPLOAD_FALLBACK_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the process-wide count of 1x1 black fallback texture uploads.
+pub fn upload_fallback_count() -> u64 {
+    UPLOAD_FALLBACK_COUNT.load(Ordering::Relaxed)
+}
+
+/// Resets the fallback counter for isolated probe runs.
+#[cfg(feature = "probes")]
+pub fn reset_upload_fallback_count() {
+    UPLOAD_FALLBACK_COUNT.store(0, Ordering::Relaxed);
 }
 
 /// `texture` reduced to fit the GPU (`TextureIr::within`). `None` when it
@@ -777,6 +793,18 @@ static ANISOTROPY: AtomicU16 = AtomicU16::new(16);
 /// Sets the anisotropic filtering of textures uploaded from now on: 1
 /// (off), 2, 4, 8 or 16.
 pub(crate) fn set_anisotropy(samples: u16) {
+    ANISOTROPY.store(samples, Ordering::Relaxed);
+}
+
+/// Returns the active anisotropic filtering clamp applied to newly uploaded
+/// textures (`ANISOTROPY`).
+pub fn current_anisotropy() -> u16 {
+    ANISOTROPY.load(Ordering::Relaxed)
+}
+
+/// Probe helper to override `ANISOTROPY` (must be restored by a RAII guard).
+#[cfg(feature = "probes")]
+pub fn set_anisotropy_for_probe(samples: u16) {
     ANISOTROPY.store(samples, Ordering::Relaxed);
 }
 
@@ -841,6 +869,7 @@ pub(crate) fn upload(texture: &TextureIr) -> Image {
         !texture.mips.is_empty() && !texture.mips[0].is_empty()
     };
     if !has_pixels || texture.width == 0 || texture.height == 0 {
+        UPLOAD_FALLBACK_COUNT.fetch_add(1, Ordering::Relaxed);
         let mut fallback = Image::new_fill(
             Extent3d {
                 width: 1,
@@ -1013,6 +1042,10 @@ pub struct SharedImages {
     /// The area's look file. Everything spawned in the area later takes its
     /// weather too.
     pub look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
+    /// Per-texture physical VFS/synthetic provenance (`TextureProvenance`) used
+    /// by `AssetTexturePool` for zero-hash cross-area texture reuse without
+    /// same-name or Studio same-bytes aliasing.
+    provenance: std::sync::Mutex<BTreeMap<String, crate::vram_pool::TextureProvenance>>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -1033,6 +1066,7 @@ impl SharedImages {
             return false;
         }
         let _ = images.insert(id, material_image(texture));
+        crate::vram_pool::record_mutated_image_asset(id);
         true
     }
 
@@ -1075,6 +1109,7 @@ impl SharedImages {
                 continue;
             };
             let _ = images.insert(id, img);
+            crate::vram_pool::record_mutated_image_asset(id);
             updated = true;
         }
         if updated && let Ok(mut known) = self.textures.lock() {
@@ -1162,6 +1197,242 @@ impl SharedImages {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((texture, handles));
     }
+
+    /// Records the physical provenance of texture `name` (lowercase key).
+    pub fn set_provenance(&self, name: &str, provenance: crate::vram_pool::TextureProvenance) {
+        self.provenance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_ascii_lowercase(), provenance);
+    }
+
+    /// Returns the recorded provenance of texture `name`, if known.
+    pub fn provenance_of(&self, name: &str) -> Option<crate::vram_pool::TextureProvenance> {
+        self.provenance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+    }
+
+    /// Clones the full provenance table (used by `play::compose`).
+    pub fn clone_provenance(&self) -> BTreeMap<String, crate::vram_pool::TextureProvenance> {
+        self.provenance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Merges `map` into this `SharedImages`'s provenance table.
+    pub fn adopt_provenance(&self, map: BTreeMap<String, crate::vram_pool::TextureProvenance>) {
+        self.provenance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(map);
+    }
+
+    /// Pre-seeds an already-uploaded image `id` for `(name, variant, frame)`
+    /// (used when `spawn_scene` adopts handles pre-uploaded by `CellUploadQueue`).
+    pub fn seed_handle(&self, name: &str, variant: u8, frame: u16, id: AssetId<Image>) {
+        self.remember((name.to_string(), variant, frame), id);
+    }
+
+    /// Builds a `TexturePoolKey` for `name` if provenance is known and
+    /// `texture` has real pixels.
+    pub fn pool_key(
+        &self,
+        name: &str,
+        texture: &TextureIr,
+        variant: u8,
+        frame: u16,
+        builder: crate::vram_pool::ImageBuilder,
+    ) -> Option<crate::vram_pool::TexturePoolKey> {
+        if !crate::vram_pool::texture_ir_has_pixels(texture) {
+            return None;
+        }
+        let provenance = self.provenance_of(name)?;
+        Some(crate::vram_pool::TexturePoolKey {
+            name: name.to_ascii_lowercase(),
+            provenance,
+            variant,
+            frame,
+            builder,
+            blocks_on_gpu: BLOCKS_ON_GPU.load(Ordering::Relaxed),
+            fitted_side: texture_side(),
+            clamp: texture.facts.clamp,
+            aniso: current_anisotropy(),
+        })
+    }
+
+    /// Acquires the stock (`variant = 0`, `frame = 0`) image of `name`,
+    /// consulting `pool` (unless `bypass_pool` is set, e.g. in Studio) before
+    /// uploading. Returns `(handle, vram_bytes, pool_key_if_static)`.
+    pub fn image_pooled(
+        &self,
+        name: &str,
+        texture: &TextureIr,
+        images: &mut Assets<Image>,
+        mut pool: Option<&mut crate::vram_pool::AssetTexturePool>,
+        bypass_pool: bool,
+    ) -> (
+        Handle<Image>,
+        usize,
+        Option<crate::vram_pool::TexturePoolKey>,
+    ) {
+        let key = (name.to_string(), 0, 0);
+        if let Some(handle) = self.loaded(&key, images) {
+            let bytes = images
+                .get(handle.id())
+                .map_or(0, crate::vram_pool::image_vram_bytes);
+            let pkey = (!bypass_pool)
+                .then(|| {
+                    self.pool_key(
+                        name,
+                        texture,
+                        0,
+                        0,
+                        crate::vram_pool::ImageBuilder::Material,
+                    )
+                })
+                .flatten();
+            return (handle, bytes, pkey);
+        }
+        let pool_key = if bypass_pool {
+            None
+        } else {
+            self.pool_key(
+                name,
+                texture,
+                0,
+                0,
+                crate::vram_pool::ImageBuilder::Material,
+            )
+        };
+        if let (Some(pool_ref), Some(pkey)) = (pool.as_deref_mut(), pool_key) {
+            if let Some((handle, bytes)) = pool_ref.lookup(&pkey, images) {
+                self.remember(key, handle.id());
+                return (handle, bytes, Some(pkey));
+            }
+            let img = material_image(texture);
+            let bytes = crate::vram_pool::image_vram_bytes(&img);
+            let handle = images.add(img);
+            self.remember(key, handle.id());
+            if crate::vram_pool::texture_ir_has_pixels(texture) {
+                pool_ref.register_live(pkey.clone(), handle.id(), bytes);
+                return (handle, bytes, Some(pkey));
+            }
+            return (handle, bytes, None);
+        }
+        if bypass_pool && let Some(pool_ref) = pool {
+            pool_ref.bypassed += 1;
+        }
+        let img = material_image(texture);
+        let bytes = crate::vram_pool::image_vram_bytes(&img);
+        let handle = images.add(img);
+        self.remember(key, handle.id());
+        (handle, bytes, None)
+    }
+
+    /// Acquires all flip-book frames of `name`, reusing any frame already
+    /// loaded in `SharedImages` or `AssetTexturePool` (fixing the per-Spawner
+    /// flipbook re-upload path).
+    #[allow(clippy::type_complexity)]
+    pub fn flipbook_images_pooled(
+        &self,
+        name: &str,
+        texture: &TextureIr,
+        images: &mut Assets<Image>,
+        mut pool: Option<&mut crate::vram_pool::AssetTexturePool>,
+        bypass_pool: bool,
+    ) -> Option<(
+        Vec<Handle<Image>>,
+        f32,
+        Vec<(
+            Option<crate::vram_pool::TexturePoolKey>,
+            Handle<Image>,
+            usize,
+        )>,
+    )> {
+        let (_, fps) = flipbook_rate(texture)?;
+        let mut handles = Vec::with_capacity(texture.frame_mips.len());
+        let mut recorded = Vec::with_capacity(texture.frame_mips.len());
+        for (idx, mips) in texture.frame_mips.iter().enumerate() {
+            let frame_num = (idx + 1) as u16;
+            let key = (name.to_string(), 0, frame_num);
+            if let Some(handle) = self.loaded(&key, images) {
+                let bytes = images
+                    .get(handle.id())
+                    .map_or(0, crate::vram_pool::image_vram_bytes);
+                let pkey = (!bypass_pool)
+                    .then(|| {
+                        self.pool_key(
+                            name,
+                            texture,
+                            0,
+                            frame_num,
+                            crate::vram_pool::ImageBuilder::Material,
+                        )
+                    })
+                    .flatten();
+                recorded.push((pkey, handle.clone(), bytes));
+                handles.push(handle);
+                continue;
+            }
+            let pkey = if bypass_pool {
+                None
+            } else {
+                self.pool_key(
+                    name,
+                    texture,
+                    0,
+                    frame_num,
+                    crate::vram_pool::ImageBuilder::Material,
+                )
+            };
+            if let (Some(pool_ref), Some(pk)) = (pool.as_deref_mut(), pkey) {
+                if let Some((handle, bytes)) = pool_ref.lookup(&pk, images) {
+                    self.remember(key, handle.id());
+                    recorded.push((Some(pk), handle.clone(), bytes));
+                    handles.push(handle);
+                    continue;
+                }
+                let img = frame_image(texture, mips);
+                let bytes = crate::vram_pool::image_vram_bytes(&img);
+                let handle = images.add(img);
+                self.remember(key, handle.id());
+                if !mips.is_empty()
+                    && !mips[0].is_empty()
+                    && texture.width > 0
+                    && texture.height > 0
+                {
+                    pool_ref.register_live(pk.clone(), handle.id(), bytes);
+                    recorded.push((Some(pk), handle.clone(), bytes));
+                } else {
+                    recorded.push((None, handle.clone(), bytes));
+                }
+                handles.push(handle);
+                continue;
+            }
+            let img = frame_image(texture, mips);
+            let bytes = crate::vram_pool::image_vram_bytes(&img);
+            let handle = images.add(img);
+            self.remember(key, handle.id());
+            recorded.push((None, handle.clone(), bytes));
+            handles.push(handle);
+        }
+        Some((handles, fps, recorded))
+    }
+}
+
+/// Public helper exposing [`frame_image`] for `CellUploadQueue` early flipbook
+/// staging.
+pub fn flipbook_frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
+    frame_image(texture, mips)
+}
+
+/// Public helper exposing [`flipbook_rate`] for `CellUploadQueue`.
+pub fn texture_flipbook_rate(texture: &TextureIr) -> Option<(usize, f32)> {
+    flipbook_rate(texture)
 }
 
 /// A flip-book texture's frame count and rate, as `flipbook_images` reads
@@ -2126,4 +2397,10 @@ pub(crate) fn uninstall(world: &mut World) {
     }
     world.remove_resource::<crate::loose_view::Slow>();
     world.remove_resource::<crate::loose_view::Orbit>();
+    if let Some(mut ledger) = world.get_resource_mut::<crate::vram_pool::CellVramLedger>() {
+        ledger.clear_all();
+    }
+    if let Some(mut pool) = world.get_resource_mut::<crate::vram_pool::AssetTexturePool>() {
+        pool.evict_all_dormant();
+    }
 }

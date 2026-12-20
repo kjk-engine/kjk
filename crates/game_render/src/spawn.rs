@@ -21,7 +21,7 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::extract_component::ExtractComponentPlugin;
-use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use bevy::render::storage::ShaderBuffer;
 use bevy::render::view::{
     NoIndirectDrawing, ResolveCompositingSpaces, ResolvedCompositingSpace, prepare_view_targets,
@@ -173,42 +173,52 @@ impl Plugin for ScenePlugin {
             .init_resource::<AnimatedMaterials>()
             .init_resource::<LiveBlades>()
             .init_resource::<DrawnBlades>()
-            .init_resource::<RetiredBlades>()
-            .add_systems(
-                Update,
-                (
-                    kjk_game::loose_view::orbit,
-                    kjk_game::scene_camera::apply_camera_request,
-                    fly,
-                    find_controlled,
-                    cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
-                    pick_lights
-                        .in_set(LightsPicked)
-                        .before(console::ConsoleQueue),
-                    scroll_uvs,
-                    cycle_flipbooks,
-                    animate,
-                )
-                    .chain(),
+            .init_resource::<RetiredBlades>();
+        init_streaming_resources(app);
+        app.add_systems(
+            Update,
+            (
+                crate::cell_streamer::watch_modified_images,
+                crate::cell_streamer::tick_cell_upload_queue,
             )
-            .add_systems(
-                PostUpdate,
-                // Before the meshes' changes are sent on: drawn after it,
-                // a blade would show where its hilt was a frame earlier, and
-                // material mode changes must touch materials before asset extraction.
-                (
-                    sync_lighting_mode_materials,
-                    build_cutouts,
-                    (retire_blades, draw_blades).chain().in_set(BladesDrawn),
-                    update_tile_lights,
-                )
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .before(bevy::asset::AssetEventSystems),
+                .chain()
+                .after(kjk_game::pipelines::WarmupStart),
+        )
+        .add_systems(
+            Update,
+            (
+                kjk_game::loose_view::orbit,
+                kjk_game::scene_camera::apply_camera_request,
+                fly,
+                find_controlled,
+                cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
+                pick_lights
+                    .in_set(LightsPicked)
+                    .before(console::ConsoleQueue),
+                scroll_uvs,
+                cycle_flipbooks,
+                animate,
             )
-            .add_systems(
-                Update,
-                (show_during, follow_paths).before(bevy::transform::TransformSystems::Propagate),
-            );
+                .chain(),
+        )
+        .add_systems(
+            PostUpdate,
+            // Before the meshes' changes are sent on: drawn after it,
+            // a blade would show where its hilt was a frame earlier, and
+            // material mode changes must touch materials before asset extraction.
+            (
+                sync_lighting_mode_materials,
+                build_cutouts,
+                (retire_blades, draw_blades).chain().in_set(BladesDrawn),
+                update_tile_lights,
+            )
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(bevy::asset::AssetEventSystems),
+        )
+        .add_systems(
+            Update,
+            (show_during, follow_paths).before(bevy::transform::TransformSystems::Propagate),
+        );
         add_cut_culling(app);
     }
 
@@ -218,10 +228,25 @@ impl Plugin for ScenePlugin {
             .get_resource::<CompressedImageFormatSupport>()
             .is_some_and(|support| support.0.contains(CompressedImageFormats::BC));
         BLOCKS_ON_GPU.store(blocks, Ordering::Relaxed);
+        let mut max_side = TEXTURE_SIDE.load(Ordering::Relaxed);
         if let Some(device) = app.world().get_resource::<RenderDevice>() {
-            let side = device.limits().max_texture_dimension_2d;
-            TEXTURE_SIDE.store(side, Ordering::Relaxed);
+            max_side = device.limits().max_texture_dimension_2d;
+            TEXTURE_SIDE.store(max_side, Ordering::Relaxed);
         }
+        let adapter_info = app
+            .world()
+            .get_resource::<RenderAdapterInfo>()
+            .cloned()
+            .or_else(|| {
+                app.get_sub_app(RenderApp)
+                    .and_then(|render| render.world().get_resource::<RenderAdapterInfo>().cloned())
+            });
+        let gpu_class = kjk_game::hardware_budget::GpuStreamingClass::detect(
+            adapter_info.as_ref(),
+            blocks,
+            max_side,
+        );
+        app.world_mut().insert_resource(gpu_class);
         if !blocks {
             info!("no BC texture formats on this GPU: DXT textures are decoded to RGBA8");
         }
@@ -241,6 +266,10 @@ impl Plugin for ScenePlugin {
 /// (`kjk_game::scene::uninstall`): the animated materials, the fitted volume
 /// lights, the fitted lights' grid and the main material's animation.
 pub(crate) fn uninstall(world: &mut World) {
+    crate::cell_streamer::abort_on_uninstall(world);
+    if let Some(mut r) = world.get_resource_mut::<LastStaticSceneHandles>() {
+        r.0.clear();
+    }
     if let Some(mut r) = world.get_resource_mut::<AnimatedMaterials>() {
         *r = AnimatedMaterials::default();
     }
@@ -1058,6 +1087,8 @@ pub(crate) struct Spawner<'t> {
     /// Its area's look file, when it has one: the materials take its
     /// weather (`weather_of`).
     pub(crate) look: Option<Arc<kjk_game::look_file::Look>>,
+    /// Render streaming slot tagged onto spawned `RayRoom` meshes (`PR 2.3`).
+    pub(crate) ray_slot: Option<kjk_game::vram_pool::StreamSlot>,
 }
 
 /// Builds the cut-out images that spawns of this frame reserved and use
@@ -1218,6 +1249,73 @@ impl<'t> Spawner<'t> {
         spawner
     }
 
+    /// `sharing`, additionally consulting process-wide `AssetTexturePool` for
+    /// both base textures and flipbook frames (bypassed when `bypass_pool` is
+    /// true, e.g. in Studio), and recording acquired textures into
+    /// `CellVramLedger` under `slot`. Returns the spawner plus the weak
+    /// static texture entries for dormant-pool handoff on the next transition.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn sharing_pooled(
+        textures: &'t BTreeMap<String, TextureIr>,
+        area: AreaLight,
+        images: &mut Assets<Image>,
+        shared: &'t SharedImages,
+        mut pool: Option<&mut kjk_game::vram_pool::AssetTexturePool>,
+        ledger: Option<&mut kjk_game::vram_pool::CellVramLedger>,
+        slot: kjk_game::vram_pool::StreamSlot,
+        bypass_pool: bool,
+    ) -> (
+        Spawner<'t>,
+        Vec<(kjk_game::vram_pool::TexturePoolKey, AssetId<Image>, usize)>,
+    ) {
+        let mut handles: BTreeMap<&'t str, Handle<Image>> = BTreeMap::new();
+        let mut frames: BTreeMap<&'t str, (Vec<Handle<Image>>, f32)> = BTreeMap::new();
+        let mut static_entries = Vec::with_capacity(textures.len());
+        let mut ledger = ledger;
+        for (name, texture) in textures {
+            let (handle, bytes, pkey) =
+                shared.image_pooled(name, texture, images, pool.as_deref_mut(), bypass_pool);
+            if let Some(ledger) = ledger.as_deref_mut() {
+                ledger.record_slot_texture(slot, handle.id(), bytes);
+            }
+            if let Some(pk) = pkey {
+                static_entries.push((pk, handle.id(), bytes));
+            }
+            handles.insert(name.as_str(), handle);
+
+            if let Some((fb_handles, fps, fb_recorded)) = shared.flipbook_images_pooled(
+                name,
+                texture,
+                images,
+                pool.as_deref_mut(),
+                bypass_pool,
+            ) {
+                for (pk, fb_handle, fb_bytes) in fb_recorded {
+                    if let Some(ledger) = ledger.as_deref_mut() {
+                        ledger.record_slot_texture(slot, fb_handle.id(), fb_bytes);
+                    }
+                    if let Some(pk) = pk {
+                        static_entries.push((pk, fb_handle.id(), fb_bytes));
+                    }
+                }
+                frames.insert(name.as_str(), (fb_handles, fps));
+            }
+        }
+        let mut spawner =
+            Self::with_images_and_frames(textures, handles, frames, area, images, Some(shared));
+        spawner.maps = shared
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .share();
+        spawner.look = shared
+            .look
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        (spawner, static_entries)
+    }
+
     fn with_images(
         textures: &'t BTreeMap<String, TextureIr>,
         handles: BTreeMap<&'t str, Handle<Image>>,
@@ -1229,6 +1327,17 @@ impl<'t> Spawner<'t> {
             .iter()
             .filter_map(|(name, texture)| Some((name.as_str(), flipbook_images(texture, images)?)))
             .collect();
+        Self::with_images_and_frames(textures, handles, frames, area, images, shared)
+    }
+
+    fn with_images_and_frames(
+        textures: &'t BTreeMap<String, TextureIr>,
+        handles: BTreeMap<&'t str, Handle<Image>>,
+        frames: BTreeMap<&'t str, (Vec<Handle<Image>>, f32)>,
+        area: AreaLight,
+        images: &mut Assets<Image>,
+        shared: Option<&'t SharedImages>,
+    ) -> Spawner<'t> {
         let enhanced = kjk_game::rolloff::enhanced_in_shaders();
         let mut spawner = Spawner {
             textures: handles,
@@ -1262,6 +1371,7 @@ impl<'t> Spawner<'t> {
             rest_box: None,
             maps: kjk_game::material_maps::AreaMaps::default(),
             look: None,
+            ray_slot: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -1545,6 +1655,11 @@ impl<'t> Spawner<'t> {
                     commands
                         .entity(child)
                         .insert(crate::ray_structures::RayRoom(room));
+                    if let Some(slot) = self.ray_slot {
+                        commands
+                            .entity(child)
+                            .insert(crate::ray_structures::RaySlot(slot));
+                    }
                     let total_tris: usize = bucket
                         .iter()
                         .filter_map(|p| p.ray_tris.as_ref().map(Vec::len))
@@ -2416,6 +2531,11 @@ impl<'t> Spawner<'t> {
                     commands
                         .entity(child)
                         .insert(crate::ray_structures::RayRoom(room));
+                    if let Some(slot) = self.ray_slot {
+                        commands
+                            .entity(child)
+                            .insert(crate::ray_structures::RaySlot(slot));
+                    }
                     let small = texture.and_then(|name| {
                         self.small_tex
                             .entry(name)
@@ -2852,6 +2972,41 @@ fn forget_scene_textures(
     }
 }
 
+/// Initializes the Milestone 2 streaming resources on `app` (shared by
+/// `ScenePlugin` and M2 probes).
+pub(crate) fn init_streaming_resources(app: &mut App) {
+    app.init_resource::<kjk_game::vram_pool::AssetTexturePool>()
+        .init_resource::<kjk_game::vram_pool::CellVramLedger>()
+        .init_resource::<kjk_game::vram_pool::PrimaryStreamSlot>()
+        .init_resource::<kjk_game::vram_pool::StreamSlotAllocator>()
+        .init_resource::<kjk_game::hardware_budget::GpuStreamingClass>()
+        .init_resource::<crate::cell_streamer::CellUploadQueue>()
+        .init_resource::<LastStaticSceneHandles>();
+}
+
+/// Weak `AssetId<Image>` records of the active area's static scene textures.
+/// Holds NO strong handles during play (so unused textures and runtime Peragus
+/// creature spawns drop immediately); on the next area swap, still-live static
+/// handles can be offered to `AssetTexturePool`'s bounded dormant LRU on
+/// verified discrete GPUs.
+#[derive(Resource, Default)]
+struct LastStaticSceneHandles(Vec<(kjk_game::vram_pool::TexturePoolKey, AssetId<Image>, usize)>);
+
+/// Bundled M2 streaming resources for [`spawn_scene`] (keeping system param
+/// count well under Bevy's tuple limit).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct StreamingSpawnState<'w> {
+    pool: Option<ResMut<'w, kjk_game::vram_pool::AssetTexturePool>>,
+    ledger: Option<ResMut<'w, kjk_game::vram_pool::CellVramLedger>>,
+    primary_slot: Option<ResMut<'w, kjk_game::vram_pool::PrimaryStreamSlot>>,
+    slot_alloc: Option<ResMut<'w, kjk_game::vram_pool::StreamSlotAllocator>>,
+    primary_ray_slot: Option<ResMut<'w, crate::ray_structures::PrimaryRaySlot>>,
+    gpu_class: Option<Res<'w, kjk_game::hardware_budget::GpuStreamingClass>>,
+    upload_queue: Option<ResMut<'w, crate::cell_streamer::CellUploadQueue>>,
+    last_static: Option<ResMut<'w, LastStaticSceneHandles>>,
+    keep_pixels: Option<Res<'w, kjk_game::scene::KeepSceneTexturePixels>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_scene(
     mut commands: Commands,
@@ -2864,6 +3019,7 @@ pub(crate) fn spawn_scene(
     mut animated: Option<ResMut<AnimatedMaterials>>,
     mut facts: ResMut<DumpFacts>,
     mut warmup_module: Option<ResMut<kjk_game::pipelines::WarmupModule>>,
+    mut streaming: StreamingSpawnState,
 ) {
     let Some(scene) = scene else { return };
     let started = std::time::Instant::now();
@@ -2878,24 +3034,81 @@ pub(crate) fn spawn_scene(
     }
     *culling = Culling::of_scene(loaded);
     queries.reset(culling.bounds());
+
+    // Allocate the arriving scene's render StreamSlot and pin it before
+    // releasing the departing slot (Pin-Before-Release invariant).
+    let prev_slot = streaming
+        .primary_slot
+        .as_deref()
+        .map_or(kjk_game::vram_pool::StreamSlot(0), |s| s.0);
+    let new_slot = streaming
+        .slot_alloc
+        .as_deref_mut()
+        .map_or(kjk_game::vram_pool::StreamSlot(1), |a| a.allocate());
+    if let Some(p) = streaming.primary_slot.as_deref_mut() {
+        p.0 = new_slot;
+    }
+    if let Some(r) = streaming.primary_ray_slot.as_deref_mut() {
+        r.0 = new_slot;
+    }
+    if let Some(ledger) = streaming.ledger.as_deref_mut() {
+        ledger.touch_slot(new_slot, true);
+    }
+
+    let bypass_pool = streaming.keep_pixels.is_some();
+    // Adopt any early-uploaded texture handles from `CellUploadQueue` (keeping
+    // their strong handles alive across `Spawner::sharing_pooled`).
+    let _adopted_stage = if !bypass_pool {
+        match (
+            streaming.upload_queue.as_deref_mut(),
+            streaming.ledger.as_deref_mut(),
+        ) {
+            (Some(queue), Some(ledger)) => {
+                queue.adopt_for_scene(&loaded.textures, &loaded.images, ledger)
+            }
+            _ => None,
+        }
+    } else {
+        if let (Some(queue), Some(ledger)) = (
+            streaming.upload_queue.as_deref_mut(),
+            streaming.ledger.as_deref_mut(),
+        ) {
+            queue.cancel_active(ledger);
+        }
+        None
+    };
+
     let (images, mut stores) = assets.split();
     *loaded
         .images
         .look
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded.look.clone();
-    let mut spawner = Spawner::sharing(
+    let t_images = std::time::Instant::now();
+    let (mut spawner, new_static_entries) = Spawner::sharing_pooled(
         &loaded.textures,
         loaded.area_light(),
         images,
         &loaded.images,
+        streaming.pool.as_deref_mut(),
+        streaming.ledger.as_deref_mut(),
+        new_slot,
+        bypass_pool,
     );
+    let images_ms = t_images.elapsed().as_secs_f64() * 1000.0;
+    let t_area_maps = std::time::Instant::now();
+    let mut area_map_bytes = 0usize;
     if !loaded.name.is_empty() {
         spawner.maps = kjk_game::material_maps::AreaMaps::of_area(
             loaded.look.as_deref().map(|look| &look.table),
             &loaded.models,
             &loaded.textures,
-            |aux| images.add(material_image(aux)),
+            |aux| {
+                let img = material_image(aux);
+                area_map_bytes =
+                    area_map_bytes.saturating_add(kjk_game::vram_pool::image_vram_bytes(&img));
+                images.add(img)
+            },
         );
         *loaded
             .images
@@ -2903,6 +3116,47 @@ pub(crate) fn spawn_scene(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.maps.share();
     }
+    if let Some(ledger) = streaming.ledger.as_deref_mut() {
+        ledger.set_slot_area_map_bytes(new_slot, area_map_bytes);
+    }
+    let area_maps_ms = t_area_maps.elapsed().as_secs_f64() * 1000.0;
+
+    // Release departing slot and optionally offer its still-live static
+    // textures to the bounded dormant LRU (0 bytes on Potato/low-VRAM/iGPU).
+    if prev_slot != kjk_game::vram_pool::StreamSlot(0)
+        && prev_slot != new_slot
+        && let Some(ledger) = streaming.ledger.as_deref_mut()
+    {
+        ledger.remove_slot(prev_slot);
+    }
+    if let Some(last_static) = streaming.last_static.as_deref_mut() {
+        let prev_entries = std::mem::replace(&mut last_static.0, new_static_entries);
+        if !bypass_pool && let Some(pool) = streaming.pool.as_deref_mut() {
+            let budget = kjk_game::hardware_budget::HardwareBudget::current();
+            let dormant_budget = streaming
+                .gpu_class
+                .as_deref()
+                .map_or(0, |gpu| gpu.effective_dormant_pool_bytes(budget));
+            let has_headroom = budget.has_memory_headroom();
+            if dormant_budget > 0 && has_headroom && !prev_entries.is_empty() {
+                let new_ids: BTreeSet<AssetId<Image>> =
+                    last_static.0.iter().map(|(_, id, _)| *id).collect();
+                let offered = prev_entries
+                    .into_iter()
+                    .filter(|(_, id, _)| !new_ids.contains(id))
+                    .filter_map(|(pk, id, bytes)| {
+                        let h = images.get_strong_handle(id)?;
+                        Some((pk, h, bytes))
+                    })
+                    .collect();
+                pool.offer_departing_static(offered, dormant_budget, has_headroom);
+            } else {
+                pool.offer_departing_static(Vec::new(), 0, has_headroom);
+            }
+            pool.prune_dead_live(images);
+        }
+    }
+    let t_models_start = std::time::Instant::now();
     spawner.in_scene_textures = true;
     spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
@@ -3137,6 +3391,7 @@ pub(crate) fn spawn_scene(
         .flat_map(clip_node_names)
         .collect();
     let mut boxes = kjk_game::shadows::BoxTally::default();
+    spawner.ray_slot = Some(new_slot);
     for (index, placed) in loaded.models.iter().enumerate() {
         let room = loaded
             .rooms
@@ -3172,9 +3427,14 @@ pub(crate) fn spawn_scene(
         }
         // A door's meshes get acceleration structures (`ray_structures`).
         if doors.contains(&index) {
+            commands.entity(model_root).insert((
+                crate::ray_structures::DoorModel,
+                crate::ray_structures::RaySlot(new_slot),
+            ));
+        } else if spawner.solid && placeables.contains(&index) {
             commands
                 .entity(model_root)
-                .insert(crate::ray_structures::DoorModel);
+                .insert(crate::ray_structures::RaySlot(new_slot));
         }
         if let Some(room) = room {
             commands.entity(model_root).insert(RoomOf(room));
@@ -3376,10 +3636,30 @@ pub(crate) fn spawn_scene(
         active: None,
     });
     commands.insert_resource(kjk_game::shadows::RoomSurfaces(surfaces));
-    kjk_game::launch_times::record(
-        "scene spawn (images, meshes, materials)",
-        started.elapsed().as_secs_f64() * 1000.0,
+    let models_ms = t_models_start.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+    facts.0.insert(
+        "spawn_timing".into(),
+        serde_json::json!({
+            "images_ms": images_ms,
+            "area_maps_ms": area_maps_ms,
+            "models_ms": models_ms,
+            "total_ms": total_ms,
+            "upload_fallback_count": kjk_game::scene::upload_fallback_count(),
+        }),
     );
+    if let Some(pool) = streaming.pool.as_deref() {
+        facts.0.insert("texture_pool".into(), pool.facts_json());
+        if let Some(ledger) = streaming.ledger.as_deref() {
+            facts
+                .0
+                .insert("vram_ledger".into(), ledger.facts_json(pool));
+        }
+    }
+    if let Some(queue) = streaming.upload_queue.as_deref() {
+        facts.0.insert("upload_queue".into(), queue.facts_json());
+    }
+    kjk_game::launch_times::record("scene spawn (images, meshes, materials)", total_ms);
     kjk_game::launch_times::mark("scene spawned");
     info!(
         "scene {}: {} models, {tally_drawn} meshes, {} textures ({} as DXT blocks), {} missing, {} refused",

@@ -5055,6 +5055,21 @@ pub fn module_scene_with(
         module,
         &used_bake_sources,
     );
+    // Record physical VFS provenance for unmodified textures so
+    // `AssetTexturePool` can deduplicate shared textures across areas with
+    // zero P0 hashing cost. Skip baked lightmaps (replaced from bake files,
+    // not the VFS resolver) so they never alias stock VFS textures.
+    for name in scene.textures.keys() {
+        let lower = name.to_ascii_lowercase();
+        if scene.stored_lightmaps.contains_key(&lower) || lower.ends_with("_dir") {
+            continue;
+        }
+        if let Some((tex, txi)) = resolver.texture_cache_key(name) {
+            scene
+                .images
+                .set_provenance(name, crate::vram_pool::TextureProvenance::Vfs { tex, txi });
+        }
+    }
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
     scene.surroundings = crate::surroundings::read(

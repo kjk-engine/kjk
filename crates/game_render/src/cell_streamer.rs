@@ -1,0 +1,703 @@
+//! Time- and byte-sliced background GPU texture staging (`CellUploadQueue`)
+//! for Milestone 2 World Streaming.
+//!
+//! Architecture (hardened post-Opus review):
+//! - **Read-only on `WarmScene` (`B1`, `H8`):** Reads textures from
+//!   `StreamLoader::with_warm_scene_ref(warm_id, ...)` without ever mutating
+//!   or stripping CPU pixels and without taking `WarmScene` away from M1's P0
+//!   commit path.
+//! - **Textures + flipbook frames only (`B2`, `H7`):** Meshes, materials,
+//!   cutscene stunt nodes, party composition, and pipeline prewarming remain
+//!   authoritative at `spawn_scene` / `prewarm_install` so zero visual or
+//!   `LoadCheck` regressions can occur.
+//! - **Dual budget + carry-over debt + conservative no-timestamp fallback (`H2`):**
+//!   Primary cap is render-thread upload bytes/frame (`8 MiB` idle, `2 MiB`
+//!   when GPU load `>= 80%` or GPU timestamps are unavailable); secondary cap
+//!   is main-thread creation time (`1500 us` idle, `500 us` throttled).
+//! - **Door-pacing hysteresis & 60 s churn cap:** Waits `250 ms` after a
+//!   `WarmScene` appears before staging and caps speculative bytes uploaded per
+//!   rolling 60 s window at `64 MiB`.
+//! - **Strict hardware & lifecycle gates (`H3`, `M7`, `M8`):** Automatically
+//!   disabled on Potato, low-VRAM, integrated/unified, unknown-VRAM, non-BC,
+//!   low-`MemAvailable`, Studio (`KeepSceneTexturePixels`), active `Loading`,
+//!   and minimized windows.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use kjk_game::hardware_budget::{GpuStreamingClass, HardwareBudget};
+use kjk_game::scene::{
+    BLOCKS_ON_GPU, KeepSceneTexturePixels, SharedImages, current_anisotropy, flipbook_frame_image,
+    material_image, texture_flipbook_rate, texture_side,
+};
+use kjk_game::stream_loader::{CellKey, StreamLoader};
+use kjk_game::vram_pool::{
+    AssetTexturePool, CellVramLedger, ImageBuilder, StreamSlot, StreamSlotAllocator,
+    TexturePoolKey, TextureProvenance, image_vram_bytes, texture_ir_has_pixels,
+};
+
+const MIB: usize = 1024 * 1024;
+
+/// Minimum time a `WarmScene` must sit parked before background GPU texture
+/// staging begins, filtering out brief brush-pasts near a door trigger.
+pub const STAGE_DWELL: Duration = Duration::from_millis(250);
+
+/// Rolling time window for speculative GPU upload churn protection.
+pub const CHURN_WINDOW: Duration = Duration::from_secs(60);
+
+/// Maximum speculative GPU bytes uploaded across a rolling 60 s window so
+/// oscillating back and forth at a door never thrashes VRAM or PCIe bandwidth.
+pub const CHURN_BYTE_CAP: usize = 64 * MIB;
+
+/// GPU pressure ratio (basis points) above which upload budgets throttle down
+/// to `upload_budget_bytes_throttled` / `upload_budget_us_throttled`.
+pub const GPU_THROTTLE_BPS: u32 = 8000;
+
+/// Maximum consecutive frames skipped by carry-over overshoot debt.
+const MAX_DEBT_FRAMES: u32 = 4;
+
+/// One early-uploaded texture or flipbook frame held strongly while its
+/// `warm_id` stays live.
+#[derive(Clone)]
+pub struct StagedTextureHandle {
+    pub name: String,
+    pub variant: u8,
+    pub frame: u16,
+    pub handle: Handle<Image>,
+    pub bytes: usize,
+    pub pool_key: Option<TexturePoolKey>,
+    pub provenance: Option<TextureProvenance>,
+    pub clamp: bool,
+}
+
+struct ActiveStage {
+    warm_id: u64,
+    slot: StreamSlot,
+    key: CellKey,
+    aniso: u16,
+    blocks_on_gpu: bool,
+    fitted_side: u32,
+    forget_gen: u64,
+    pending_names: Vec<String>,
+    next_idx: usize,
+    /// `0` = base texture (`frame = 0`), `1..=N` = flipbook frame `next_frame - 1`.
+    next_frame: usize,
+    staged: Vec<StagedTextureHandle>,
+    staged_bytes: usize,
+    completed: bool,
+}
+
+/// Summary counters exported to `DumpFacts` and M2 probes.
+#[derive(Debug, Clone, Default)]
+pub struct UploadQueueMetrics {
+    pub frames_stepped: u64,
+    pub throttled_frames: u64,
+    pub debt_skipped_frames: u64,
+    pub dwell_skipped_frames: u64,
+    pub churn_capped_frames: u64,
+    pub textures_uploaded: u64,
+    pub textures_pool_hit: u64,
+    pub bytes_uploaded: u64,
+    pub bytes_discarded: u64,
+    pub full_adoptions: u64,
+    pub partial_adoptions: u64,
+    pub adoptions_reused_textures: u64,
+    pub cancellations: u64,
+    pub last_frame_us: u64,
+    pub last_frame_bytes: usize,
+    pub max_frame_us: u64,
+    pub max_frame_bytes: usize,
+}
+
+/// Outcome returned when `spawn_scene` checks `CellUploadQueue` for matching
+/// early-uploaded texture handles.
+pub struct AdoptedStage {
+    /// Strong handles kept alive until `spawn_scene` attaches them to materials.
+    pub handles: Vec<StagedTextureHandle>,
+    pub was_complete: bool,
+    pub reused_count: usize,
+}
+
+/// Budgeted background GPU texture staging queue.
+#[derive(Resource, Default)]
+pub struct CellUploadQueue {
+    active: Option<ActiveStage>,
+    carry_debt_frames: u32,
+    recent_uploads: VecDeque<(Instant, usize)>,
+    recent_upload_bytes: usize,
+    pub metrics: UploadQueueMetrics,
+}
+
+impl CellUploadQueue {
+    /// Cancels and discards any active staged handles immediately, releasing
+    /// the slot from `CellVramLedger`.
+    pub fn cancel_active(&mut self, ledger: &mut CellVramLedger) {
+        if let Some(active) = self.active.take() {
+            self.metrics.cancellations += 1;
+            self.metrics.bytes_discarded = self
+                .metrics
+                .bytes_discarded
+                .saturating_add(active.staged_bytes as u64);
+            ledger.remove_slot(active.slot);
+            drop(active.staged);
+        }
+        self.carry_debt_frames = 0;
+    }
+
+    /// Returns whether any texture staging is currently active or ready.
+    pub fn has_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Returns `(warm_id, staged_count, total_textures, completed)` for probes.
+    pub fn status(&self) -> Option<(u64, usize, usize, bool)> {
+        self.active.as_ref().map(|a| {
+            (
+                a.warm_id,
+                a.staged.len(),
+                a.pending_names.len(),
+                a.completed,
+            )
+        })
+    }
+
+    /// Rolling 60 s speculative bytes uploaded.
+    pub fn recent_churn_bytes(&mut self, now: Instant) -> usize {
+        self.prune_churn(now);
+        self.recent_upload_bytes
+    }
+
+    fn prune_churn(&mut self, now: Instant) {
+        while let Some(&(at, bytes)) = self.recent_uploads.front() {
+            if now.saturating_duration_since(at) > CHURN_WINDOW {
+                self.recent_uploads.pop_front();
+                self.recent_upload_bytes = self.recent_upload_bytes.saturating_sub(bytes);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn record_churn(&mut self, now: Instant, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        self.recent_uploads.push_back((now, bytes));
+        self.recent_upload_bytes = self.recent_upload_bytes.saturating_add(bytes);
+    }
+
+    /// Adopts any staged handles matching the arriving scene's textures (full
+    /// OR partial staging!). Any handle whose provenance, clamp, anisotropy,
+    /// `BLOCKS_ON_GPU`, or `fitted_side` no longer matches is safely skipped.
+    /// Always clears the active stage and releases its temporary ledger slot
+    /// (the caller's new primary slot records all adopted assets).
+    pub fn adopt_for_scene(
+        &mut self,
+        textures: &BTreeMap<String, asset_odyssey::texture::TextureIr>,
+        shared: &SharedImages,
+        ledger: &mut CellVramLedger,
+    ) -> Option<AdoptedStage> {
+        let active = self.active.take()?;
+        ledger.remove_slot(active.slot);
+        self.carry_debt_frames = 0;
+
+        let cur_aniso = current_anisotropy();
+        let cur_blocks = BLOCKS_ON_GPU.load(Ordering::Relaxed);
+        let cur_side = texture_side();
+        let cur_forget = kjk_game::viewer::forget_generation();
+
+        if active.aniso != cur_aniso
+            || active.blocks_on_gpu != cur_blocks
+            || active.fitted_side != cur_side
+            || active.forget_gen != cur_forget
+        {
+            self.metrics.cancellations += 1;
+            self.metrics.bytes_discarded = self
+                .metrics
+                .bytes_discarded
+                .saturating_add(active.staged_bytes as u64);
+            return None;
+        }
+
+        let mut adopted = Vec::with_capacity(active.staged.len());
+        let mut discarded_bytes = 0usize;
+        for entry in active.staged {
+            let Some(tex) = textures.get(&entry.name) else {
+                discarded_bytes = discarded_bytes.saturating_add(entry.bytes);
+                continue;
+            };
+            let live_prov = shared.provenance_of(&entry.name);
+            let prov_matches = match (&entry.provenance, &live_prov) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            };
+            if !prov_matches || tex.facts.clamp != entry.clamp || !texture_ir_has_pixels(tex) {
+                discarded_bytes = discarded_bytes.saturating_add(entry.bytes);
+                continue;
+            }
+            shared.seed_handle(&entry.name, entry.variant, entry.frame, entry.handle.id());
+            adopted.push(entry);
+        }
+
+        if discarded_bytes > 0 {
+            self.metrics.bytes_discarded = self
+                .metrics
+                .bytes_discarded
+                .saturating_add(discarded_bytes as u64);
+        }
+
+        let reused_count = adopted.len();
+        if reused_count == 0 {
+            return None;
+        }
+        if active.completed {
+            self.metrics.full_adoptions += 1;
+        } else {
+            self.metrics.partial_adoptions += 1;
+        }
+        self.metrics.adoptions_reused_textures = self
+            .metrics
+            .adoptions_reused_textures
+            .saturating_add(reused_count as u64);
+        Some(AdoptedStage {
+            handles: adopted,
+            was_complete: active.completed,
+            reused_count,
+        })
+    }
+
+    /// Steps one frame of budgeted background texture staging against an
+    /// explicit `StreamLoader`, `HardwareBudget`, `GpuStreamingClass`, and
+    /// environment state (directly unit- and probe-testable across all 5
+    /// hardware profiles).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_loader(
+        &mut self,
+        loader: &StreamLoader,
+        budget: &HardwareBudget,
+        gpu_class: &GpuStreamingClass,
+        gpu_pressure_bps: Option<u32>,
+        loading_active: bool,
+        keep_pixels: bool,
+        minimized: bool,
+        images: &mut Assets<Image>,
+        pool: &mut AssetTexturePool,
+        ledger: &mut CellVramLedger,
+        slot_alloc: &mut StreamSlotAllocator,
+        now: Instant,
+    ) {
+        self.metrics.last_frame_us = 0;
+        self.metrics.last_frame_bytes = 0;
+
+        // Low-RAM safety check: drain dormant pool immediately and cancel any
+        // speculative GPU staging when available RAM dips below floor.
+        if !budget.has_memory_headroom() {
+            pool.evict_all_dormant();
+            self.cancel_active(ledger);
+            return;
+        }
+
+        // Hard safety gates: never stage on Potato, low-VRAM, integrated/unified,
+        // unknown VRAM, non-BC, Studio (`KeepSceneTexturePixels`), active
+        // foreground `Loading`, or minimized window (when render world stops
+        // preparing assets).
+        if !gpu_class.allows_background_staging(budget) || keep_pixels {
+            self.cancel_active(ledger);
+            return;
+        }
+        if loading_active || minimized {
+            return;
+        }
+
+        let cur_aniso = current_anisotropy();
+        let cur_blocks = BLOCKS_ON_GPU.load(Ordering::Relaxed);
+        let cur_side = texture_side();
+        let cur_forget = kjk_game::viewer::forget_generation();
+
+        // Inspect current parked WarmScene metadata without taking it.
+        let Some((warm_id, cell_key, created)) = loader.warm_scene_info() else {
+            self.cancel_active(ledger);
+            return;
+        };
+
+        // Invalidate if warm_id or global upload state changed.
+        if let Some(active) = self.active.as_ref()
+            && (active.warm_id != warm_id
+                || active.aniso != cur_aniso
+                || active.blocks_on_gpu != cur_blocks
+                || active.fitted_side != cur_side
+                || active.forget_gen != cur_forget)
+        {
+            self.cancel_active(ledger);
+        }
+
+        // Wait for door-pacing dwell before starting a brand-new stage.
+        if self.active.is_none() {
+            if now.saturating_duration_since(created) < STAGE_DWELL {
+                self.metrics.dwell_skipped_frames += 1;
+                return;
+            }
+            // Enforce rolling 60 s churn cap before beginning a new stage.
+            self.prune_churn(now);
+            if self.recent_upload_bytes >= CHURN_BYTE_CAP {
+                self.metrics.churn_capped_frames += 1;
+                return;
+            }
+            let Some(names) = loader.with_warm_scene_ref(warm_id, |scene, _| {
+                scene
+                    .textures
+                    .keys()
+                    .filter(|name| scene.images.provenance_of(name).is_some())
+                    .cloned()
+                    .collect::<Vec<String>>()
+            }) else {
+                return;
+            };
+            let slot = slot_alloc.allocate();
+            ledger.touch_slot(slot, false);
+            self.active = Some(ActiveStage {
+                warm_id,
+                slot,
+                key: cell_key,
+                aniso: cur_aniso,
+                blocks_on_gpu: cur_blocks,
+                fitted_side: cur_side,
+                forget_gen: cur_forget,
+                pending_names: names,
+                next_idx: 0,
+                next_frame: 0,
+                staged: Vec::new(),
+                staged_bytes: 0,
+                completed: false,
+            });
+        }
+
+        // Nothing left to upload if already complete.
+        if self.active.as_ref().is_some_and(|a| a.completed) {
+            return;
+        }
+
+        // Carry-over overshoot debt: skip frames proportionally after an
+        // oversized texture or slow slice so rolling upload rate stays smooth.
+        if self.carry_debt_frames > 0 {
+            self.carry_debt_frames -= 1;
+            self.metrics.debt_skipped_frames += 1;
+            return;
+        }
+
+        // Rolling 60 s churn cap check during active upload.
+        self.prune_churn(now);
+        if self.recent_upload_bytes >= CHURN_BYTE_CAP {
+            self.metrics.churn_capped_frames += 1;
+            return;
+        }
+
+        // Check soft VRAM budget watermark (85%): drain dormant pool first,
+        // then pause staging if still over watermark.
+        let soft_budget = gpu_class.effective_soft_vram_budget(budget);
+        let watermark = (soft_budget as u128 * 85 / 100) as usize;
+        if ledger.total_tracked_vram_bytes(pool) >= watermark {
+            pool.evict_all_dormant();
+            if ledger.total_tracked_vram_bytes(pool) >= watermark {
+                return;
+            }
+        }
+
+        // Select frame budget: missing timestamps (`None`) OR pressure >= 80%
+        // use conservative throttled limits (never full blast without timestamps).
+        let throttled = match gpu_pressure_bps {
+            None => true,
+            Some(bps) => bps >= GPU_THROTTLE_BPS,
+        };
+        let (max_us, max_bytes) = if throttled {
+            self.metrics.throttled_frames += 1;
+            (
+                u64::from(budget.upload_budget_us_throttled),
+                budget.upload_budget_bytes_throttled,
+            )
+        } else {
+            (
+                u64::from(budget.upload_budget_us_normal),
+                budget.upload_budget_bytes_normal,
+            )
+        };
+
+        self.metrics.frames_stepped += 1;
+        let frame_started = Instant::now();
+        let mut frame_bytes = 0usize;
+        let mut units_done = 0usize;
+
+        // Upload textures / flipbook frames one atomic unit at a time while
+        // holding the WarmScene lock ONLY for the single texture being built.
+        loop {
+            let (target_warm_id, slot, name, frame_step) = {
+                let Some(active) = self.active.as_mut() else {
+                    break;
+                };
+                if active.next_idx >= active.pending_names.len() {
+                    active.completed = true;
+                    break;
+                }
+                (
+                    active.warm_id,
+                    active.slot,
+                    active.pending_names[active.next_idx].clone(),
+                    active.next_frame,
+                )
+            };
+
+            enum UnitAction {
+                Uploaded(
+                    Box<StagedTextureHandle>,
+                    bool, /*was_hit*/
+                    bool, /*more_frames*/
+                ),
+                Skip {
+                    more_frames: bool,
+                },
+                WarmGone,
+            }
+
+            let action = loader
+                .with_warm_scene_ref(target_warm_id, |scene, _| {
+                    let Some(tex) = scene.textures.get(&name) else {
+                        return UnitAction::Skip { more_frames: false };
+                    };
+                    if !texture_ir_has_pixels(tex) {
+                        return UnitAction::Skip { more_frames: false };
+                    }
+                    let Some(prov) = scene.images.provenance_of(&name) else {
+                        return UnitAction::Skip { more_frames: false };
+                    };
+                    let fb_count = texture_flipbook_rate(tex).map_or(0, |(c, _)| c);
+                    let frame_u16 = frame_step as u16;
+                    let more_frames = frame_step < fb_count;
+
+                    let pkey = TexturePoolKey {
+                        name: name.to_ascii_lowercase(),
+                        provenance: prov.clone(),
+                        variant: 0,
+                        frame: frame_u16,
+                        builder: ImageBuilder::Material,
+                        blocks_on_gpu: cur_blocks,
+                        fitted_side: cur_side,
+                        clamp: tex.facts.clamp,
+                        aniso: cur_aniso,
+                    };
+
+                    if let Some((handle, bytes)) = pool.lookup(&pkey, images) {
+                        return UnitAction::Uploaded(
+                            Box::new(StagedTextureHandle {
+                                name: name.clone(),
+                                variant: 0,
+                                frame: frame_u16,
+                                handle,
+                                bytes,
+                                pool_key: Some(pkey),
+                                provenance: Some(prov),
+                                clamp: tex.facts.clamp,
+                            }),
+                            true,
+                            more_frames,
+                        );
+                    }
+
+                    let img = if frame_step == 0 {
+                        material_image(tex)
+                    } else if let Some(mips) = tex.frame_mips.get(frame_step - 1) {
+                        if mips.is_empty() || mips[0].is_empty() {
+                            return UnitAction::Skip { more_frames };
+                        }
+                        flipbook_frame_image(tex, mips)
+                    } else {
+                        return UnitAction::Skip { more_frames: false };
+                    };
+                    let bytes = image_vram_bytes(&img);
+                    let handle = images.add(img);
+                    pool.register_live(pkey.clone(), handle.id(), bytes);
+                    UnitAction::Uploaded(
+                        Box::new(StagedTextureHandle {
+                            name: name.clone(),
+                            variant: 0,
+                            frame: frame_u16,
+                            handle,
+                            bytes,
+                            pool_key: Some(pkey),
+                            provenance: Some(prov),
+                            clamp: tex.facts.clamp,
+                        }),
+                        false,
+                        more_frames,
+                    )
+                })
+                .unwrap_or(UnitAction::WarmGone);
+
+            match action {
+                UnitAction::WarmGone => {
+                    self.cancel_active(ledger);
+                    break;
+                }
+                UnitAction::Skip { more_frames } => {
+                    if let Some(active) = self.active.as_mut() {
+                        if more_frames {
+                            active.next_frame += 1;
+                        } else {
+                            active.next_idx += 1;
+                            active.next_frame = 0;
+                        }
+                    }
+                }
+                UnitAction::Uploaded(entry, was_hit, more_frames) => {
+                    let entry = *entry;
+                    let bytes = entry.bytes;
+                    ledger.record_slot_texture(slot, entry.handle.id(), bytes);
+                    if let Some(active) = self.active.as_mut() {
+                        active.staged_bytes = active.staged_bytes.saturating_add(bytes);
+                        active.staged.push(entry);
+                        if more_frames {
+                            active.next_frame += 1;
+                        } else {
+                            active.next_idx += 1;
+                            active.next_frame = 0;
+                        }
+                    }
+                    if was_hit {
+                        self.metrics.textures_pool_hit += 1;
+                    } else {
+                        self.metrics.textures_uploaded += 1;
+                        self.metrics.bytes_uploaded =
+                            self.metrics.bytes_uploaded.saturating_add(bytes as u64);
+                        frame_bytes = frame_bytes.saturating_add(bytes);
+                        self.record_churn(now, bytes);
+                    }
+                    units_done += 1;
+                }
+            }
+
+            let elapsed_us = frame_started.elapsed().as_micros() as u64;
+            if units_done >= 1 && (elapsed_us >= max_us || frame_bytes >= max_bytes) {
+                // Compute proportional carry-over debt if a single huge asset
+                // overshot the byte or time budget.
+                let byte_ratio = if max_bytes > 0 && frame_bytes > max_bytes {
+                    ((frame_bytes - max_bytes) / max_bytes.max(1)) as u32 + 1
+                } else {
+                    0
+                };
+                let time_ratio = if max_us > 0 && elapsed_us > max_us.saturating_mul(2) {
+                    ((elapsed_us - max_us) / max_us.max(1)) as u32
+                } else {
+                    0
+                };
+                let debt = byte_ratio.max(time_ratio).min(MAX_DEBT_FRAMES);
+                self.carry_debt_frames = self.carry_debt_frames.max(debt);
+                break;
+            }
+            if self.recent_upload_bytes >= CHURN_BYTE_CAP {
+                self.metrics.churn_capped_frames += 1;
+                break;
+            }
+        }
+
+        let elapsed_us = frame_started.elapsed().as_micros() as u64;
+        self.metrics.last_frame_us = elapsed_us;
+        self.metrics.last_frame_bytes = frame_bytes;
+        self.metrics.max_frame_us = self.metrics.max_frame_us.max(elapsed_us);
+        self.metrics.max_frame_bytes = self.metrics.max_frame_bytes.max(frame_bytes);
+    }
+
+    pub fn facts_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "active_warm_id": self.active.as_ref().map(|a| a.warm_id),
+            "active_module": self.active.as_ref().map(|a| a.key.module.as_str()),
+            "active_completed": self.active.as_ref().is_some_and(|a| a.completed),
+            "active_staged_count": self.active.as_ref().map_or(0, |a| a.staged.len()),
+            "frames_stepped": self.metrics.frames_stepped,
+            "throttled_frames": self.metrics.throttled_frames,
+            "debt_skipped_frames": self.metrics.debt_skipped_frames,
+            "dwell_skipped_frames": self.metrics.dwell_skipped_frames,
+            "churn_capped_frames": self.metrics.churn_capped_frames,
+            "textures_uploaded": self.metrics.textures_uploaded,
+            "textures_pool_hit": self.metrics.textures_pool_hit,
+            "bytes_uploaded": self.metrics.bytes_uploaded,
+            "bytes_discarded": self.metrics.bytes_discarded,
+            "full_adoptions": self.metrics.full_adoptions,
+            "partial_adoptions": self.metrics.partial_adoptions,
+            "adoptions_reused_textures": self.metrics.adoptions_reused_textures,
+            "cancellations": self.metrics.cancellations,
+            "max_frame_us": self.metrics.max_frame_us,
+            "max_frame_bytes": self.metrics.max_frame_bytes,
+        })
+    }
+}
+
+/// Bevy `Update` system advancing [`CellUploadQueue`] against the global
+/// `StreamLoader` (no-op if `StreamLoader` was never initialized).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tick_cell_upload_queue(
+    mut queue: ResMut<CellUploadQueue>,
+    gpu_class: Res<GpuStreamingClass>,
+    gpu_load: Option<Res<kjk_game::GpuLoad>>,
+    loading: Option<Res<kjk_game::sim_host::Loading>>,
+    keep_pixels: Option<Res<KeepSceneTexturePixels>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut images: ResMut<Assets<Image>>,
+    mut pool: ResMut<AssetTexturePool>,
+    mut ledger: ResMut<CellVramLedger>,
+    mut slot_alloc: ResMut<StreamSlotAllocator>,
+) {
+    ledger.advance_frame();
+    let Some(loader) = StreamLoader::try_global() else {
+        return;
+    };
+    let budget = HardwareBudget::current();
+    let loading_active = loading.is_some_and(|l| l.active);
+    let minimized = windows
+        .iter()
+        .next()
+        .is_some_and(|w| w.physical_width() == 0 || w.physical_height() == 0);
+    let pressure_bps = kjk_game::gpu_pressure_bps(gpu_load.as_deref());
+
+    queue.step_with_loader(
+        loader,
+        budget,
+        &gpu_class,
+        pressure_bps,
+        loading_active,
+        keep_pixels.is_some(),
+        minimized,
+        &mut images,
+        &mut pool,
+        &mut ledger,
+        &mut slot_alloc,
+        Instant::now(),
+    );
+}
+
+/// Watches `AssetEvent<Image>` so any in-place image modification (`Modified`)
+/// immediately invalidates its entry in [`AssetTexturePool`] (`B3`).
+pub(crate) fn watch_modified_images(
+    mut events: MessageReader<AssetEvent<Image>>,
+    mut pool: ResMut<AssetTexturePool>,
+) {
+    pool.drain_mutations();
+    for event in events.read() {
+        if let AssetEvent::Modified { id } = event {
+            pool.invalidate_asset(*id);
+        }
+    }
+}
+
+/// Aborts any in-flight or parked GPU texture staging on scene teardown (`M7`).
+pub(crate) fn abort_on_uninstall(world: &mut World) {
+    world.resource_scope(|world, mut queue: Mut<CellUploadQueue>| {
+        if let Some(mut ledger) = world.get_resource_mut::<CellVramLedger>() {
+            queue.cancel_active(&mut ledger);
+        } else {
+            queue.active = None;
+            queue.carry_debt_frames = 0;
+        }
+    });
+}
