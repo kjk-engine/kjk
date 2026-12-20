@@ -75,7 +75,7 @@ fn refine(e: &mut Entry, m: Mat4, fans: &Fans) {
     }
 }
 
-pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans) -> u64 {
+pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans, sites: &mut Vec<Vec3>) -> u64 {
     let count = e.positions.len();
     refine(e, m, fans);
     let at = |i: u32| m.transform_point3(Vec3::from_array(e.positions[i as usize]));
@@ -154,6 +154,14 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans) -> u64 {
                 })
             })
         });
+        if cover[a as usize].min(cover[b as usize]) > 0.56 {
+            let [p, q, r] =
+                [a, b, aa].map(|i| m.transform_point3(Vec3::from_array(e.positions[i as usize])));
+            let n = (q - p).cross(r - p).normalize_or_zero();
+            if n.z.abs() > 0.68 && p.distance(q) > 0.045 {
+                sites.push((p + q + r) / 3.0);
+            }
+        }
         e.indices
             .extend([b, a, aa, b, aa, bb, bb, aa, outer_a, bb, outer_a, outer_b]);
     }
@@ -182,9 +190,9 @@ mod tests {
     fn fill_between_distant_endpoints_extends_the_floor_into_the_wall() {
         let mut e = floor();
         let mut fans = Fans::default();
-        assert_eq!(shape(&mut e, Mat4::IDENTITY, &fans), 0);
+        assert_eq!(shape(&mut e, Mat4::IDENTITY, &fans, &mut Vec::new()), 0);
         fans.add(Vec3::ZERO, 0.6, 0.24);
-        let added = shape(&mut e, Mat4::IDENTITY, &fans);
+        let added = shape(&mut e, Mat4::IDENTITY, &fans, &mut Vec::new());
         let n = e.positions.len();
         assert_eq!(added, (n - 3) as u64);
         assert!(e.positions.iter().any(|p| p[1] < -0.10 && p[2] < 0.));

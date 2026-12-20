@@ -1,6 +1,7 @@
 //! Raise the existing floor around selected fitted pieces. Work from the
 //! original bake each time so artist-placed stones keep their XY positions.
 mod rim;
+mod scree;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -73,10 +74,29 @@ impl Fans {
             .map(|t| t.to_ascii_lowercase())
             .collect();
         let mut cells = HashSet::new();
+        let mut gaps = Vec::new();
         for c in candidates(&scene.rooms, &scene.models, data, &textures, &rock.except) {
             let Some((_, entry)) = shapes.entry_of(&c.part, c.to_game) else {
                 continue;
             };
+            if entry.contact.len() != entry.positions.len() {
+                continue;
+            }
+            // Long triangles can cross the bank without a single vertex
+            // in the contact interval. Follow the contour through them.
+            for tri in entry.indices.chunks_exact(3) {
+                let t = [tri[0], tri[1], tri[2]].map(|i| i as usize);
+                let levels = t.map(|i| entry.contact[i]);
+                if levels.iter().all(|&v| v < BANK_LEVEL) || levels.iter().all(|&v| v >= BANK_LEVEL)
+                {
+                    continue;
+                }
+                let points = t.map(|i| {
+                    c.to_game
+                        .transform_point3(Vec3::from_array(entry.positions[i]))
+                });
+                contour(points, levels, &mut gaps);
+            }
             for (&pos, &contact) in entry.positions.iter().zip(&entry.contact) {
                 if !(0.07..0.30).contains(&contact) {
                     continue;
@@ -91,6 +111,19 @@ impl Fans {
                 self.add(p, 0.43 + 0.44 * mound, 0.065 + 0.22 * mound);
             }
         }
+        let original = cells.len();
+        for p in gaps {
+            if !cells.insert((p * 5.0).floor().as_ivec3().to_array()) {
+                continue;
+            }
+            let xy = p.truncate();
+            let pocket = smooth(0.25, 0.75, drift(xy, 0.84, 917));
+            self.add(p, 0.41 + 0.29 * pocket, 0.084 + 0.10 * pocket);
+        }
+        eprintln!(
+            "bake-floor: {} interpolated bank samples",
+            cells.len() - original
+        );
         if cells.is_empty() {
             return Err("no low wall contacts found in the profile's wall bake".into());
         }
@@ -125,6 +158,28 @@ impl Fans {
                 * span.recip()
         };
         (normal - normal.z * Vec3::new(slope(Vec2::X), slope(Vec2::Y), 0.0)).normalize_or(normal)
+    }
+}
+
+const BANK_LEVEL: f32 = 0.18;
+
+fn contour(points: [Vec3; 3], levels: [f32; 3], out: &mut Vec<Vec3>) {
+    let mut first: Option<Vec3> = None;
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let (a, b) = (levels[i], levels[j]);
+        if (a < BANK_LEVEL) == (b < BANK_LEVEL) {
+            continue;
+        }
+        let p = points[i].lerp(points[j], (BANK_LEVEL - a) / (b - a));
+        if let Some(q) = first {
+            let steps = (p.distance(q) / 0.18).ceil().clamp(1.0, 256.0) as usize;
+            for k in 0..=steps {
+                out.push(q.lerp(p, k as f32 / steps as f32));
+            }
+            break;
+        }
+        first = Some(p);
     }
 }
 
@@ -172,6 +227,7 @@ pub(super) fn raise(
     let mut bake = Bake::decode(&std::fs::read(file).map_err(|e| e.to_string())?)?;
     let mut seen = HashSet::new();
     let mut moved = 0;
+    let mut sites = Vec::new();
     for c in candidates(&scene.rooms, &scene.models, data, &ground.textures, &[]) {
         let key = mesh_key(&bake.key, &c.room_mesh());
         if !seen.insert(key) {
@@ -201,7 +257,7 @@ pub(super) fn raise(
         // Preserve the fitted bed. Sample the already lifted triangles
         // before rolling the exposed edge down behind the bank.
         if walls {
-            bake.corners += rim::shape(entry, c.to_game, &fans);
+            bake.corners += rim::shape(entry, c.to_game, &fans, &mut sites);
         }
     }
     if moved == 0 {
@@ -217,6 +273,9 @@ pub(super) fn raise(
                 .normal(p, Vec3::from_array(piece.floor_up), 0.10)
                 .to_array();
         }
+    }
+    if walls && rule == "wall-stones" {
+        scree::place(&mut placed.piece, rule, &sites);
     }
     placed
         .notes
@@ -263,6 +322,26 @@ pub(super) fn raise(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_long_crossings_without_low_vertices() {
+        let mut points = Vec::new();
+        let tri = [Vec3::ZERO, Vec3::X * 5.0, Vec3::Z];
+        contour(tri, [0.0, 0.0, 0.36], &mut points);
+        assert!(points.len() >= 15);
+        assert!(points.iter().all(|p| (p.z - 0.5).abs() < 1e-5));
+        assert!(points.windows(2).all(|p| p[0].distance(p[1]) <= 0.181));
+        assert!(points[0].distance(*points.last().unwrap()) > 2.49);
+    }
+
+    #[test]
+    fn no_crossings_outside_the_bank() {
+        let mut points = Vec::new();
+        for level in [0.0, BANK_LEVEL, 1.0] {
+            contour([Vec3::ZERO, Vec3::X, Vec3::Z], [level; 3], &mut points);
+        }
+        assert!(points.is_empty());
+    }
 
     #[test]
     fn fans_do_not_stack_or_lift_an_upper_floor() {
