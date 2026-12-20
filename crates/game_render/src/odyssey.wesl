@@ -1085,10 +1085,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if ground_on && ground.water_look.y > 0.5 {
             let soak = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out);
             let earth = mix(vec3<f32>(dot(base.rgb, LUMA)), base.rgb, 0.59);
-            base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.63, 0.62, 0.62), soak), base.a);
+            base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.56, 0.56, 0.57), soak), base.a);
             // Water fills the small pores. Keep the larger changes of
             // slope in the normal and the litter's own roughness.
-            pbr.roughness = mix(pbr.roughness, min(0.26, pbr.roughness * 0.72), soak);
+            pbr.roughness = mix(pbr.roughness, min(0.19, pbr.roughness * 0.56), soak);
         }
 }
         var cached_rain_exp = -1.0;
@@ -3313,6 +3313,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 ssr_rough = min(ssr_rough, wet_film.y + 0.06);
 }
             }
+@if(GROUND_LAYERS && !ROCK_WALL) {
+            if ground_on && ground.water_look.y > 0.5 && weather.light.y > 0.0 {
+                // Where water fills the pores, take the film across the
+                // print rims. Loose pieces keep their own surface response.
+                let cover = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out)
+                    * smoothstep(0.70, 0.88, shade_normal.y);
+                ssr_refl = max(ssr_refl, 0.62 * cover);
+                ssr_rough = mix(ssr_rough, min(ssr_rough, 0.15), cover);
+            }
+}
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 var r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
                 // A puddle is tagged with its bin plus `PUDDLE_TAG`, which

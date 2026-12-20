@@ -670,7 +670,11 @@ fn sphere_exit(origin: vec3<f32>, refl_dir: vec3<f32>, sphere: vec4<f32>) -> vec
     var dir = refl_dir;
     let radius = sphere.w;
     if radius > 0.0 {
-        let oc = origin - sphere.xyz;
+        // Ease parallax out before the ray can miss the sphere. At the
+        // tangent, switching directly to the distant sample cuts a line
+        // across a continuous sheet of water.
+        let offset = origin - sphere.xyz;
+        let oc = offset * (1.0 - smoothstep(0.55, 1.0, length(offset) / radius));
         let b = dot(oc, refl_dir);
         let disc = b * b - dot(oc, oc) + radius * radius;
         if disc > 0.0 {
@@ -1019,9 +1023,10 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     // brighter or with a sheen as `pool_light` makes it.
     var pool_open = -1.0;
     if ssr.pools.x > 0.0 || ssr.pools.y != 1.0 || ssr.pools.z > 0.0 {
-        // A running sheet roughens on the slope. Its cover still
-        // exceeds the thin film's maximum of 0.6 (bin 9).
-        let pooled = r_bin <= 2u || (r_bin <= 4u && s_bin > 9u);
+        // Carry the local reflection through the rougher wet film at
+        // the waterline in areas using water's Fresnel response.
+        let film = ssr.area.x > 0.0 && r_bin <= 6u && s_bin >= 6u;
+        let pooled = r_bin <= 2u || (r_bin <= 4u && s_bin > 9u) || film;
         if !is_water_ssr && pooled && s_bin < 15u && base_n.y > 0.85 && sky_level > 0u {
             pool_open = f32(sky_level - 1u) / 5.0;
         }
@@ -1031,6 +1036,12 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
         refl_dir = normalize(mix(refl_dir, vec3<f32>(0.0, 1.0, 0.0), lift));
     }
     let roofed = select(0.0, 1.0 - smoothstep(0.45, 0.8, pool_open), pool_open >= 0.0);
+    // A local capture already includes the canopy. Retain its reflected
+    // light under cover even when the bake sees no direct sky.
+    var local_cover = 0.0;
+@if(SSR_PROBES) {
+    local_cover = 0.60 * roofed * clamp(ssr.area.x, 0.0, 1.0);
+}
     if is_water_ssr {
         refl_dir.y = max(refl_dir.y, 0.012);
         refl_dir = select(vec3<f32>(0.0, 1.0, 0.0), normalize(refl_dir), dot(refl_dir, refl_dir) > 1e-8);
@@ -1149,7 +1160,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
             if ssr.surroundings.w > 0.0 && sky_level > 0u && !traced {
                 let seen = f32(sky_level - 1u) / 5.0;
                 let steep = smoothstep(0.1, 0.55, refl_dir.y);
-                sky_vis = mix(1.0, seen, clamp(ssr.surroundings.w, 0.0, 1.0) * steep);
+                sky_vis = mix(1.0, max(seen, local_cover), clamp(ssr.surroundings.w, 0.0, 1.0) * steep);
             }
             let surroundings_weight = select(
                 surroundings_brdf(f0, roughness, ndotv) * refl_str * cam_fade * str_scale,
@@ -1233,7 +1244,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     // the surroundings. Use the same probe and sky occlusion as a miss.
     if use_probe {
         let steep = smoothstep(0.1, 0.55, refl_dir.y);
-        let visible = mix(1.0, pool_open, clamp(ssr.surroundings.w, 0.0, 1.0) * steep);
+        let visible = mix(1.0, max(pool_open, local_cover), clamp(ssr.surroundings.w, 0.0, 1.0) * steep);
         let probe_weight = surroundings_brdf(f0, roughness, ndotv) * refl_str * str_scale * visible * weight_fade;
         let probe = surroundings_reflection(
             src, origin, refl_dir, probe_weight, cap, atten_base, roughness, half_mode, roofed,
