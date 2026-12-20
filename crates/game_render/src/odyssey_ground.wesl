@@ -301,10 +301,11 @@ fn ground_surface_at(
             }
         }
     }
-    // From 6 m to 15 m away, a ground file's `far_fade` (`wander.z`) halves
-    // the hollows' darkening, flattens the fine tilt and widens the wander,
-    // so the relief does not turn into a gravel speckle at a distance.
-    let far = smoothstep(6.0, 15.0, distance(world, view.world_position)) * ground.wander.z;
+    // Between the distances of `far` (6 m and 15 m by default), a ground
+    // file's `far_fade` (`wander.z`) halves the hollows' darkening, flattens
+    // the fine tilt and widens the wander, so the relief does not turn into a
+    // gravel speckle at a distance.
+    let far = smoothstep(ground.far.x, max(ground.far.y, ground.far.x + 0.01), distance(world, view.world_position)) * ground.wander.z;
     if !covered && !stamped {
         // The height where the ray met the relief, 1 at its top.
         let top = clamp(1.0 + ground_hit.z / max(ground.blend.w * ground_hit.w, 1.0e-4), 0.0, 1.0);
@@ -334,6 +335,12 @@ fn ground_surface_at(
     out.colour *= 1.0 + ground.look.z * (1.0 + 0.25 * far) * wander;
     out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
     out.roughness = clamp(out.roughness + ground.wander.y * wander, 0.05, 1.0);
+    // A ground seen across hundreds of metres can also wander over larger
+    // patches (`far.z` metres), off unless its file asks (`far.w`).
+    if ground.far.w > 0.0 {
+        let large = ground_wander(flat_game * (9.0 / max(ground.far.z, 5.0))) * 2.0 - 1.0;
+        out.colour *= 1.0 + ground.far.w * large;
+    }
     return out;
 }
 // The floor shape bake's water depth at `uv` on its map, in metres, by a

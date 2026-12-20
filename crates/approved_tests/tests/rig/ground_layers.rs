@@ -1,6 +1,8 @@
 //! An area's ground file (`game::ground`): its layers and their weights, the
-//! most layers a file may have, the mask over a square of walkmesh, and the
-//! distance from each cell to the nearest plant.
+//! most layers a file may have, the far fade's distances and each layer's
+//! hex turn, a file of 2026-12-20 that must still read with that day's
+//! values, the mask over a square of walkmesh, and the distance from each
+//! cell to the nearest plant.
 //!
 //! Moved 2026-12-15 from the unit tests inside the game, awaiting approval.
 //! Built only with `--features rig`, as it reads the game's library.
@@ -86,6 +88,48 @@ fn refuses_too_many_layers() {
         );
     }
     assert!(Ground::parse(&text, Path::new("x.toml")).is_err());
+}
+
+/// A file with every key of 2026-12-20, before the floor material table.
+const FILE_2026_12_20: &str = include_str!("data/ground-2026-12-20.toml");
+
+#[test]
+fn a_file_of_2026_12_20_keeps_that_days_values() {
+    let ground = Ground::parse(FILE_2026_12_20, Path::new("402dxn.toml")).unwrap();
+    assert_eq!(ground.far_fade, 1.0);
+    assert_eq!(ground.far_fade_m, [6.0, 15.0]);
+    assert_eq!(ground.variation_large, 0.0);
+    assert_eq!(ground.hex_turn, 0.8);
+    // A layer with no turn of its own takes the file's.
+    assert_eq!(ground.layers[0].hex_turn, 0.8);
+    assert_eq!(ground.layers[0].hex, Some(0.5));
+    assert_eq!(ground.layers[1].kind, Kind::Cover);
+}
+
+#[test]
+fn reads_the_far_fade_and_a_layer_s_own_hex_turn() {
+    let text = FILE
+        .replace(
+            "vars = [",
+            "far_fade = 1\nfar_fade_m = [20, 80]\nvariation_large = 0.1\nvariation_large_m = 120\nvars = [",
+        )
+        .replace("when = \"1.2 * worn\"", "when = \"1.2 * worn\"\nhex = 0.5\nhex_turn = 0.03");
+    let ground = Ground::parse(&text, Path::new("tat_m18aa.toml")).unwrap();
+    assert_eq!(ground.far_fade_m, [20.0, 80.0]);
+    assert_eq!(ground.variation_large, 0.1);
+    assert_eq!(ground.variation_large_m, 120.0);
+    assert_eq!(ground.layers[0].hex_turn, 0.03);
+    // A file with no `hex_turn` turns its hexagons by a full turn.
+    let plain = Ground::parse(FILE, Path::new("x.toml")).unwrap();
+    assert_eq!(plain.layers[0].hex_turn, 1.0);
+}
+
+#[test]
+fn refuses_a_far_fade_that_ends_before_it_starts_and_a_turned_cover() {
+    let reversed = FILE.replace("vars = [", "far_fade_m = [15, 6]\nvars = [");
+    assert!(Ground::parse(&reversed, Path::new("x.toml")).is_err());
+    let turned = FILE.replace("when = \"0.5\"", "when = \"0.5\"\nhex_turn = 0.2");
+    assert!(Ground::parse(&turned, Path::new("x.toml")).is_err());
 }
 
 #[test]

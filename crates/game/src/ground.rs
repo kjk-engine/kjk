@@ -44,7 +44,7 @@
 //! # many repeats of the picture across. The file's `hex_turn` (default 1)
 //! # says how far each hexagon may turn, as a share of a full turn, and
 //! # `hex_contrast` (default 4) how sharply the higher picture wins where
-//! # hexagons meet.
+//! # hexagons meet. A layer's own `hex_turn` wins over the file's.
 //! hex = 0.5
 //! ```
 //!
@@ -58,7 +58,11 @@
 //! `wet_hollows` (0.5). The colour and the roughness wander by `variation`
 //! (0.12) over tens of metres: over patches of `variation_m` (9) metres,
 //! with the roughness wandering by `variation_rough` (0.4 times
-//! `variation`).
+//! `variation`). A second, larger wander of the colour is off by default:
+//! `variation_large` sets how much the colour wanders over patches of
+//! `variation_large_m` (60) metres, for ground seen across hundreds of
+//! metres. `far_fade` (0) flattens the relief from the first distance of
+//! `far_fade_m` (6 and 15 m) to the second.
 //!
 //! A cover layer's pieces, such as dead leaves, are drawn from pictures
 //! rendered at a few levels, each showing the pieces that fell first:
@@ -215,6 +219,12 @@ struct FileToml {
     variation_rough: Option<f32>,
     #[serde(default)]
     far_fade: f32,
+    #[serde(default = "default_far_fade_m")]
+    far_fade_m: [f32; 2],
+    #[serde(default)]
+    variation_large: f32,
+    #[serde(default = "default_variation_large_m")]
+    variation_large_m: f32,
     #[serde(default)]
     specular_aa: f32,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
@@ -228,6 +238,14 @@ fn default_variation_m() -> f32 {
 
 fn default_hex_turn() -> f32 {
     1.0
+}
+
+fn default_far_fade_m() -> [f32; 2] {
+    [6.0, 15.0]
+}
+
+fn default_variation_large_m() -> f32 {
+    60.0
 }
 
 fn default_hex_contrast() -> f32 {
@@ -287,6 +305,7 @@ struct LayerToml {
     #[serde(default = "default_tile")]
     tile_m: f32,
     hex: Option<f32>,
+    hex_turn: Option<f32>,
 }
 
 /// How a layer draws: blended with the others by height, or on top of them.
@@ -331,6 +350,9 @@ pub struct Layer {
     /// not line up (`ground_hex` in `ground_compose.wesl`); none samples it
     /// plainly.
     pub hex: Option<f32>,
+    /// How far each of its hexagons may turn, as a share of a full turn:
+    /// its own `hex_turn`, or the file's.
+    pub hex_turn: f32,
 }
 
 /// An area's ground file.
@@ -374,10 +396,18 @@ pub struct Ground {
     /// the slicker ones, as on a trodden, wet track.
     pub variation_m: f32,
     pub variation_rough: f32,
-    /// How much the relief fades from 6 to 15 m away, from 0 (not at all,
-    /// the default) to 1: the hollows darken half as much, the fine tilt
-    /// flattens by 40% and the wander grows by a quarter.
+    /// How much the relief fades between the two distances of
+    /// `far_fade_m`, from 0 (not at all, the default) to 1: the hollows
+    /// darken half as much, the fine tilt flattens by 40% and the wander
+    /// grows by a quarter.
     pub far_fade: f32,
+    /// Where that fade starts and where it is full, in metres from the
+    /// camera (6 and 15 by default).
+    pub far_fade_m: [f32; 2],
+    /// How much the colour wanders over the larger patches, from 0 (off,
+    /// the default), and the metres of those patches (60 by default).
+    pub variation_large: f32,
+    pub variation_large_m: f32,
     /// How much the ground's glints widen into a sheen where its relief
     /// changes faster than a pixel (specular anti-aliasing), from 0 (not at
     /// all, the default) to 1.
@@ -453,6 +483,16 @@ impl Ground {
             let expr = Expr::parse(expr.trim(), &names)?;
             vars.push((names.define(name.trim()), expr));
         }
+        let [fade_from, fade_to] = parsed.far_fade_m;
+        if !(0.0..=500.0).contains(&fade_from) || !(fade_from + 0.5..=1000.0).contains(&fade_to) {
+            return Err(
+                "`far_fade_m` is two distances from 0 to 1000 m, the second at least 0.5 m past the first"
+                    .into(),
+            );
+        }
+        if !(5.0..=1000.0).contains(&parsed.variation_large_m) {
+            return Err("`variation_large_m` is from 5 to 1000".into());
+        }
         let folder = file.parent().unwrap_or(Path::new("."));
         let layers = parsed
             .layers
@@ -460,6 +500,12 @@ impl Ground {
             .map(|l| {
                 if !(0.1..=50.0).contains(&l.tile_m) {
                     return Err(format!("layer `{}`: `tile_m` is from 0.1 to 50", l.name));
+                }
+                if l.hex_turn.is_some() && l.kind != Kind::Surface {
+                    return Err(format!(
+                        "layer `{}`: only a surface takes `hex_turn`",
+                        l.name
+                    ));
                 }
                 Ok(Layer {
                     picture: l.picture.as_deref().map(|p| folder.join(p)),
@@ -470,6 +516,7 @@ impl Ground {
                     height_m: l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
                     tile_m: l.tile_m,
                     hex: l.hex.filter(|h| *h > 0.0).map(|h| h.clamp(0.1, 4.0)),
+                    hex_turn: l.hex_turn.unwrap_or(parsed.hex_turn).clamp(0.0, 1.0),
                     when: Expr::parse(&l.when, &names)
                         .map_err(|why| format!("layer `{}`: {why}", l.name))?,
                     name: l.name,
@@ -507,6 +554,9 @@ impl Ground {
                 .unwrap_or(0.4 * parsed.variation.clamp(0.0, 0.5))
                 .clamp(-0.3, 0.3),
             far_fade: parsed.far_fade.clamp(0.0, 1.0),
+            far_fade_m: parsed.far_fade_m,
+            variation_large: parsed.variation_large.clamp(0.0, 0.5),
+            variation_large_m: parsed.variation_large_m,
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
             shape: parsed.shape,
         })
@@ -1246,6 +1296,7 @@ impl AreaGround {
             params.tiles[i] = 1.0 / layer.tile_m;
             if layer.kind == Kind::Surface {
                 params.hex[i] = layer.hex.unwrap_or(0.0);
+                params.hex_turns[i] = layer.hex_turn;
             }
         }
         params.hex_look = Vec4::new(self.ground.hex_turn, self.ground.hex_contrast, 0.0, 0.0);
@@ -1254,6 +1305,12 @@ impl AreaGround {
             self.ground.variation_rough,
             self.ground.far_fade,
             self.ground.specular_aa,
+        );
+        params.far = Vec4::new(
+            self.ground.far_fade_m[0],
+            self.ground.far_fade_m[1],
+            self.ground.variation_large_m,
+            self.ground.variation_large,
         );
         params
     }
@@ -1312,14 +1369,14 @@ pub struct GroundParams {
     /// Each layer's hexagons, in repeats of its picture (`Layer::hex`), 0
     /// for a picture sampled plainly.
     pub hex: Vec4,
-    /// x how far each hexagon may turn, as a share of a full turn
-    /// (`Ground::hex_turn`), y how sharply the higher picture wins where
+    /// x the file's share of a full turn each hexagon may turn
+    /// (`Ground::hex_turn`; the shader reads `hex_turns`), y how sharply the higher picture wins where
     /// hexagons meet (`Ground::hex_contrast`).
     pub hex_look: Vec4,
     /// x the metres of the patches over which the colour and the roughness
     /// wander (`Ground::variation_m`), y how far the roughness wanders
     /// (`Ground::variation_rough`), z how much the relief fades far away
-    /// (`Ground::far_fade`), w how much its glints widen with the pixel's
+    /// (`Ground::far_fade`, between the distances of `far`), w how much its glints widen with the pixel's
     /// footprint (`Ground::specular_aa`).
     pub wander: Vec4,
     /// The floor shape bake's water map (`GROUND_WATER`): x and y the game
@@ -1334,6 +1391,14 @@ pub struct GroundParams {
     /// of the cover's pieces and the stamps' pieces, z how far over the mud's
     /// mean height the pieces rest. All 0 without stamps.
     pub stamps: Vec4,
+    /// How far each surface layer's hexagons may turn, as a share of a full
+    /// turn (`Layer::hex_turn`).
+    pub hex_turns: Vec4,
+    /// x and y the metres from the camera where the relief's far fade
+    /// starts and where it is full (`Ground::far_fade_m`), z the metres of
+    /// the colour's larger wandering patches and w how much it wanders over
+    /// them (`Ground::variation_large`, 0 for off). All 0 without a ground.
+    pub far: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).

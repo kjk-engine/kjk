@@ -37,7 +37,7 @@
 // share of a full turn, y how sharply the higher picture wins where
 // hexagons meet. wander: x the metres of the colour's and the roughness's
 // wandering patches, y how far the roughness wanders, z how much the relief
-// fades from 6 to 15 m away (`far_fade`), w how much the glints widen with
+// fades between the distances of `far` (`far_fade`), w how much the glints widen with
 // the pixel's footprint (`specular_aa`). wall_wet: x how wet the whole rock is, y how much more
 // the streaks where rain runs down are, z how much moss grows on its ledges,
 // w which surface the moss is (its picture `tiles.z` repeats a metre).
@@ -64,6 +64,13 @@ struct GroundParams {
     // metres the canvas's piece height (its G) stands for at 1, z how far
     // over the mud's mean height the pieces rest.
     stamps: vec4<f32>,
+    // How far each surface layer's hexagons may turn, as a share of a full
+    // turn (hex_look.x is the file's value, which these default to).
+    hex_turns: vec4<f32>,
+    // x and y the metres from the camera where the relief's far fade starts
+    // and where it is full, z the metres of the colour's larger wandering
+    // patches, w how much it wanders over them (0 for off).
+    far: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(52) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(53) var ground_sampler: sampler;
@@ -238,7 +245,7 @@ fn ground_layer_texel(uv: vec2<f32>, layer: u32, ddx: vec2<f32>, ddy: vec2<f32>,
         }
         return out;
     }
-    return ground_hex(uv, ddx, ddy, layer, hex, ground.hex_look.x, max(ground.hex_look.y, 1.0), with_pbr);
+    return ground_hex(uv, ddx, ddy, layer, hex, ground.hex_turns[layer], max(ground.hex_look.y, 1.0), with_pbr);
 }
 // Picture `layer` at `uv` with hex tiling (Mikkelsen, "Practical Real-Time
 // Hex-Tiling", JCGT 2022), as the rock walls have it (`wall_hex`): the

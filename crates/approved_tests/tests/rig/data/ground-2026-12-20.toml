@@ -1,0 +1,44 @@
+# A ground file with every key a ground file had on 2026-12-20, before the
+# floor material table, the print looks and the far fade's distances. Every
+# later build must read it and draw it as that day's build did.
+textures = ["dxn_grs6", "dxn_dirt2"]
+cell_m = 0.5
+relief_m = 0.014
+blend_depth = 0.6
+blend_soft = 0.52
+shadow = 0.55
+cavity = 0.24
+variation_m = 2
+variation = 0.13
+variation_rough = -0.16
+far_fade = 1
+specular_aa = 1
+wet_hollows = 1.0
+hex_turn = 0.8
+hex_contrast = 5
+green = "smooth(1.0, 3.0, gate)"
+vars = ["worn = 1 - smooth(0.4, 1.2, track)"]
+
+[[layers]]
+name = "track"
+kind = "surface"
+picture = "402dxn/mud.png"
+pbr = "402dxn/mud_pbr.png"
+tile_m = 0.72
+hex = 0.5
+map = [0.93, 0.9, 0.8]
+when = "1.2 * worn"
+shade = [0.15, 0.3]
+
+[[layers]]
+name = "leaves"
+kind = "cover"
+picture = "402dxn/leaves_{tile}_{level}.png"
+pbr = "402dxn/leaves_{tile}_{level}_data.png"
+levels = [6, 15, 35, 100]
+tiles = ["a", "b"]
+tile_m = 1.5
+roughness = 0.6
+height_m = 0.08
+map = [1, 0.5, 0]
+when = "0.5 * green"
