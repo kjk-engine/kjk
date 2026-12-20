@@ -2048,7 +2048,7 @@ fn view_mod_circuit_breaker_survives_module_swap_and_clears_on_session_reload() 
     use kjk_game::sim_host::{PresentedSnapshot, SceneSwap};
     use kjk_game::view_mods::ViewModRuntime;
 
-    let mut b = ViewModBuilder::new();
+    let b = ViewModBuilder::new();
     let mut trap_frame = Function::new([]);
     trap_frame.instruction(&I::Unreachable);
     trap_frame.instruction(&I::End);
@@ -2066,14 +2066,22 @@ fn view_mod_circuit_breaker_survives_module_swap_and_clears_on_session_reload() 
     )
     .expect("instantiate breaker-mod");
 
-    // Trip the circuit breaker (3 consecutive faults -> disabled_for_session).
+    // Trip the circuit breaker twice (3 faults -> scene swap -> 3 faults -> disabled_for_session).
     let input = Arc::new(ViewFrameInput::default());
     for _ in 0..3 {
         let _ = guest.step(Arc::clone(&input));
     }
     assert!(
-        guest.is_disabled(),
-        "breaker must be tripped after 3 consecutive traps"
+        guest.is_disabled_until_scene_swap(),
+        "first trip must disable until scene swap"
+    );
+    guest.on_scene_swap(1);
+    for _ in 0..3 {
+        let _ = guest.step(Arc::clone(&input));
+    }
+    assert!(
+        guest.is_disabled_for_session(),
+        "second trip must disable for remainder of session"
     );
 
     let mut runtime = ViewModRuntime::default();

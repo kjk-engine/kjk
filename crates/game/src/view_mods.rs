@@ -725,14 +725,16 @@ impl ViewModRuntime {
         });
     }
 
-    /// Returns whether `mod_id` is currently disabled by its per-session
-    /// circuit breaker.
+    /// Returns whether `mod_id` is currently disabled by its per-session or
+    /// per-scene-swap circuit breaker.
     #[cfg(feature = "wasm-mods")]
     pub fn is_mod_disabled(&self, mod_id: &str) -> bool {
         self.guests
             .iter()
             .find(|g| g.mod_id == mod_id)
-            .is_some_and(|g| g.guest.is_disabled())
+            .is_some_and(|g| {
+                g.guest.is_disabled_for_session() || g.guest.is_disabled_until_scene_swap()
+            })
     }
 
     /// Unmounts all active `[view_wasm]` guests and clears session state.

@@ -912,7 +912,7 @@ fn track_with(
     };
     // Noted by the views as they read it; never bumps `PrimarySceneRev`.
     let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
-        made.present = present;
+        made.present = crate::emptied(present);
         return;
     };
     let gone: Vec<u32> = made

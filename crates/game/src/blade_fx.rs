@@ -1236,6 +1236,7 @@ fn flare_colours() -> Result<String, String> {
             let spawned = flare(
                 (at, 50.0, 0.0, *look),
                 &camera,
+                None,
                 &projection,
                 (&level, level.states_in(&snapshot).as_deref()),
             );
