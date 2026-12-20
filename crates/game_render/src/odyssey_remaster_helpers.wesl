@@ -5,7 +5,7 @@
 import bevy_pbr::render::forward_io::VertexOutput;
 import kjk::odyssey_bindings::{HAS_LIGHTMAP, LUMA, lightmap_sampler, lightmap_texture, params};
 import kjk::odyssey_helpers::{max3};
-@if(GROUND_LAYERS) import kjk::odyssey_ground::{ground_map_colour};
+@if(GROUND_LAYERS) import kjk::odyssey_ground::{ground_map_colour, ground_print_debug};
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 
 // The map of the ground's layers (`ground::GroundView::Masks`): a floor the
@@ -13,6 +13,10 @@ import kjk::odyssey_helpers::{max3};
 // place of `value`.
 fn with_ground_map(in: VertexOutput, value: vec4<f32>) -> vec4<f32> {
 @if(GROUND_LAYERS && !ROCK_WALL) {
+    // The mud and its reflections can hide the red if it is painted before lighting.
+    if ground_print_debug > 0.0 {
+        return vec4<f32>(mix(value.rgb, vec3<f32>(1.0, 0.0, 0.0), ground_print_debug), value.a);
+    }
     if u32(ground.info.z) == 1u {
         var lit = 1.0;
 @if(HAS_LIGHTMAP_TEX && VERTEX_UVS_B) {

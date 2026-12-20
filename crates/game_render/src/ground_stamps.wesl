@@ -4,7 +4,7 @@
 // presses the same stamps into the floor's relief, so the floor's parallax
 // and shadows see them.
 
-import kjk::ground_compose::{ground, ground_height, ground_surface_sampler};
+import kjk::ground_compose::{ground, ground_height, ground_surface_sampler, ground_value_noise};
 
 @if(GROUND_LAYERS) {
 // The stamps and their index, as 32-bit words (`StampSet::buffer`). The
@@ -20,7 +20,7 @@ import kjk::ground_compose::{ground, ground_height, ground_surface_sampler};
 
 // The stamps at a point. `dz` how far the prints move the mud, in metres,
 // `press` how much of it they pressed smooth, `tilt` the tilt they add to its
-// normal, along game X and Y, `age` the age of the oldest print there. The
+// normal, along game X and Y, `pool` the strength of the water. The
 // highest piece there: `piece_rise` how far its top stands over the mud it
 // rests on, in metres, its centre and half side, `piece_cover` how much it
 // covers (0 for none), its colour, and its normal (xy along game X and Y)
@@ -29,7 +29,10 @@ struct StampsAt {
     dz: f32,
     press: f32,
     tilt: vec2<f32>,
-    age: f32,
+    pool: f32,
+    boot: f32,
+    rim: f32,
+    water_depth: f32,
     piece_rise: f32,
     piece_centre: vec2<f32>,
     piece_half: f32,
@@ -50,7 +53,7 @@ fn stamp_f(i: u32) -> f32 {
 
 // Whether the floor has stamps: placed ones (word 5) or sown ones (word 10).
 fn stamps_on() -> bool {
-    return ground.stamps.x > 0.5 && (stamps[5] > 0u || stamps[10] > 0u);
+    return ground.stamps.x > 0.5 && (stamps[5] > 0u || stamps[10] > 0u || stamps[12] > 0u);
 }
 
 // A piece's picture at `uv` in `slice`, with footprint `dx` by `dy`, laid
@@ -106,7 +109,14 @@ fn stamp_hash(cell: vec2<i32>, seed: u32, draw: u32) -> vec4<f32> {
 // by `along`. With `colour` false only the heights are read, as the canvas's
 // pass needs.
 fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, debris: f32) -> StampsAt {
-    var out = StampsAt(0.0, 0.0, vec2<f32>(0.0), 0.0, -1.0e9, vec2<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), vec2<f32>(0.0), 0.5, 0u, 0.0);
+    return stamps_at_time(game, across, along, colour, 0.0, debris);
+}
+
+fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, now: f32, debris: f32) -> StampsAt {
+    var water = -1.0;
+    var animal_age = 0.0;
+    var animal_dz = 0.0;
+    var out = StampsAt(0.0, 0.0, vec2<f32>(0.0), 0.0, 0.0, 0.0, 0.0, -1.0e9, vec2<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), vec2<f32>(0.0), 0.5, 0u, 0.0);
     let width = stamps[0];
     let height = stamps[1];
     let cell = stamp_f(2u);
@@ -120,16 +130,47 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool,
     }
     let ids = stamps[7];
     let base = stamps[8];
-    for (var k = first; k < last; k++) {
-        // A stamp's eight words (`StampSet::buffer`).
-        let s = base + stamps[ids + k] * 8u;
+    let boots = stamps[12];
+    let grid = vec2<i32>(floor(game * 2.0));
+    let row = ((u32(grid.x) * 73856093u) ^ (u32(grid.y) * 19349663u)) & 16383u;
+    let index_at = boots + (16384u + row) * 8u;
+    for (var k = first; k < last + 16u; k++) {
+        let moving = k >= last;
+        var s = 0u;
+        if moving {
+            if boots == 0u { break; }
+            let j = k - last;
+            let number = (stamps[index_at + j / 2u] >> ((j & 1u) * 16u)) & 65535u;
+            if number == 0u { break; }
+            s = boots + (number - 1u) * 8u;
+        } else {
+            s = base + stamps[ids + k] * 8u;
+        }
         let c = vec2<f32>(stamp_f(s), stamp_f(s + 1u));
         let m01 = unpack2x16float(stamps[s + 2u]);
         let m23 = unpack2x16float(stamps[s + 3u]);
         let m = mat2x2<f32>(m01.x, m23.x, m01.y, m23.y);
-        let local = m * (game - c);
+        var local = m * (game - c);
         if abs(local.x) > 1.0 || abs(local.y) > 1.0 {
             continue;
+        }
+        // The same limits as the turned box used to update canvas tiles.
+        if moving && (abs(local.x) > 0.375 || abs(local.y) > 0.835) {
+            continue;
+        }
+        // The crumbs that give way along the edge also break up the tread.
+        // Anchor them to the soil so the canvas sees the same dent.
+        var crumbs = 0.0;
+        var clod = 0.0;
+        var margin = 1.0;
+        if moving {
+            // Taper the displaced soil before the edge of the indexed box.
+            margin = smoothstep(0.0, 0.045, min(0.375 - abs(local.x), 0.835 - abs(local.y)));
+            clod = ground_value_noise(game / 0.024);
+            let at_boot = game / 0.019;
+            let bent = vec2<f32>(ground_value_noise(at_boot), ground_value_noise(at_boot + vec2<f32>(4.3, 7.8))) - 0.5;
+            local += (m * bent) * 0.010;
+            crumbs = ground_value_noise(game / 0.007) - 0.5;
         }
         let packed = stamps[s + 5u];
         let rect = vec3<f32>(unpack2x16unorm(stamps[s + 4u]), f32(packed & 0xffffu) / 65535.0);
@@ -138,7 +179,7 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool,
         let look = unpack2x16float(stamps[s + 6u]);
         let metres = look.x;
         let extra = look.y;
-        let half = stamp_f(s + 7u);
+        let half = select(stamp_f(s + 7u), inverseSqrt(dot(m23, m23)), moving);
         // The picture's top left is its square's corner at -X and +Y.
         let uv = rect.xy + vec2<f32>(0.5 + 0.5 * local.x, 0.5 - 0.5 * local.y) * rect.z;
         let k_uv = vec2<f32>(0.5, -0.5) * rect.z;
@@ -147,17 +188,70 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool,
         if kind > 0.5 {
             // A print: older ones are read from a blurrier mipmap.
             let blur = exp2(2.5 * extra);
-            let d = textureSampleGrad(stamp_data, ground_surface_sampler, uv, slice, dx * blur, dy * blur);
-            let p = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx * blur, dy * blur).a;
-            out.dz += (d.b - 0.5) * 2.0 * metres;
+            var d = textureSampleGrad(stamp_data, ground_surface_sampler, uv, slice, dx * blur, dy * blur);
+            var p = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx * blur, dy * blur).a;
+            var lip = 0.0;
+            var bank = vec2<f32>(0.0);
+            if moving {
+                // A softened copy of the press mask reaches just outside the
+                // sole. Only that outer fringe can push up a bank of mud.
+                let near = 1.0 - smoothstep(0.002, 0.008, max(length(across), length(along)));
+                let wider = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 4.1).a;
+                let edge = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 2.45).a;
+                lip = smoothstep(0.018, 0.32, wider) * (1.0 - smoothstep(0.08, 0.72, edge));
+                lip *= margin * clamp(0.06 + 1.36 * clod + 0.52 * crumbs, 0.0, 1.0);
+                // The two slopes of the ridge face opposite ways. Read the
+                // direction across the sole in ground coordinates. Only
+                // the floor needs this normal, never the canvas.
+                if colour && lip > 0.0 {
+                    let step_x = m[0] * k_uv * 0.009;
+                    let step_y = m[1] * k_uv * 0.009;
+                    let gx = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv + step_x, slice, 4.1).a
+                        - textureSampleLevel(stamp_pictures, ground_surface_sampler, uv - step_x, slice, 4.1).a;
+                    let gy = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv + step_y, slice, 4.1).a
+                        - textureSampleLevel(stamp_pictures, ground_surface_sampler, uv - step_y, slice, 4.1).a;
+                    let slope = vec2<f32>(gx, gy);
+                    bank = slope * inverseSqrt(0.018 + dot(slope, slope))
+                        * lip * (1.45 * smoothstep(0.14, 0.48, wider) - 0.72);
+                }
+                let slumped = textureSampleLevel(stamp_data, ground_surface_sampler, uv, slice, 2.35);
+                d = mix(d, slumped, near * (0.50 + 0.64 * extra + 0.26 * crumbs));
+                p = mix(edge, p, 0.38) * margin;
+            }
+            var dz = (d.b - 0.5) * 2.0 * metres;
+            if moving {
+                // A boot can press 24 mm into soft ground. Some of the soil
+                // remains in the tread and the rest rises beside the sole.
+                dz = (1.41 * dz + metres * (0.29 * crumbs + 0.21 * (clod - 0.5)) * p) * margin;
+                dz = clamp(dz + min(0.014, 1.15 * metres) * lip, -1.2 * metres, 0.014);
+                out.rim = max(out.rim, lip);
+            }
+            let wins = select(dz > out.dz, dz < out.dz, out.dz < 0.0 || dz < 0.0);
+            if wins { out.dz = dz; }
             out.press = max(out.press, p);
-            out.age = max(out.age, extra * p);
-            if colour {
+            if moving { out.boot = max(out.boot, p); }
+            if colour && moving && dz < 0.0 && p > 0.0 {
+                let info = stamps[s + 7u];
+                var fill = f32((info >> 22u) & 511u) / 511.0;
+                if (info >> 31u) == 0u {
+                    let age = now - f32(info & 4194303u) * 0.001;
+                    let left = 1.0 - clamp(select(age, age + 3600.0, age < -1800.0) * 0.25, 0.0, 1.0);
+                    fill *= 1.0 - left * left;
+                }
+                if fill > 0.0 {
+                    water = max(water, -1.2 * metres * (1.0 - fill));
+                }
+            }
+            if !moving {
+                animal_age = max(animal_age, extra * p);
+                animal_dz = min(animal_dz, dz);
+            }
+            if colour && wins {
                 // The picture's tilt, back from the stamp's turn to the
                 // ground's, flatter as the print is shallower.
                 let n = d.rg * 2.0 - 1.0;
                 let back = transpose(m) * half;
-                out.tilt += (back * n) * clamp(metres / 0.015, 0.2, 1.0) * 0.75 * (1.0 - 0.5 * extra);
+                out.tilt = bank + (back * n) * clamp(metres / 0.015, 0.2, 1.0) * 0.75 * (1.0 - 0.5 * extra);
             }
         } else {
             stamp_piece(&out, uv, slice, dx, dy, m, c, half, metres, extra, colour);
@@ -226,6 +320,10 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool,
             }
         }
     }
+    if out.dz < 0.0 { out.rim = 0.0; }
+    let animal = mix(0.5, 1.0, animal_age) * smoothstep(0.004, 0.014, -animal_dz);
+    out.water_depth = max(0.0, water - out.dz);
+    out.pool = max(animal, smoothstep(0.0, 0.0045, out.water_depth));
     return out;
 }
 

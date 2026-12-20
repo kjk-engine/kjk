@@ -119,7 +119,7 @@ pub const GROUND_STAMP_PICTURES: Handle<Image> =
 pub const GROUND_STAMP_DATA: Handle<Image> = uuid_handle!("7c9e40b6-3d5f-4ba8-901c-9e6d4f8b0a35");
 
 /// The words of the buffer's header.
-const HEADER_WORDS: usize = 12;
+const HEADER_WORDS: usize = 13;
 /// The words of one stamp in the buffer.
 const STAMP_WORDS: usize = 8;
 /// The most stamps one area may hold.
@@ -138,6 +138,7 @@ pub enum StampKind {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileToml {
+    footprints: Option<Boots>,
     pictures: String,
     #[serde(default = "default_index")]
     index_m: f32,
@@ -332,9 +333,19 @@ pub struct Along {
     pub seed: u32,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Boots {
+    pub tags: Vec<String>,
+    pub depth: [f32; 2],
+    pub soft: std::collections::BTreeMap<String, f32>,
+    pub wet: String,
+}
+
 /// An area's stamps file, with its pictures' list.
 #[derive(Clone, Debug)]
 pub struct Stamps {
+    boots: Option<(Boots, Expr, Vec<usize>)>,
     pub file: PathBuf,
     pub index_m: f32,
     /// How far over the mud's mean height the pieces rest, in metres.
@@ -460,7 +471,25 @@ impl Stamps {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let boots = if let Some(b) = parsed.footprints {
+            let ids = pick("footprints", &b.tags)?;
+            if b.depth[0] > b.depth[1]
+                || b.depth[0] < 0.0
+                || b.depth[1] > 1.0
+                || !b.depth.iter().all(|d| d.is_finite())
+            {
+                return Err("invalid footprint depth range".into());
+            }
+            if b.soft.values().any(|s| !(0.0..=1.0).contains(s)) {
+                return Err("footprint softness must be between 0 and 1".into());
+            }
+            let wet = Expr::parse(&b.wet, &names)?;
+            Some((b, wet, ids))
+        } else {
+            None
+        };
         Ok(Stamps {
+            boots,
             file: file.to_path_buf(),
             along,
             index_m: parsed.index_m,
@@ -585,6 +614,7 @@ pub struct Stamp {
 
 /// The placed stamps of an area and their pictures.
 pub struct StampSet {
+    pub(crate) boots: Option<(Boots, Vec<u8>, Vec<usize>)>,
     pub stamps: Vec<Stamp>,
     pub pictures: Vec<Picture>,
     pub index_m: f32,
@@ -818,7 +848,24 @@ impl StampSet {
             stamps.file.display(),
             clock.elapsed().as_millis()
         );
+        let boots = stamps.boots.as_ref().map(|(rule, wet, ids)| {
+            let map = measures
+                .cells
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let Some(m) = m else { return 0 };
+                    let p = measures.min
+                        + (Vec2::new((i % measures.width) as f32, (i / measures.width) as f32)
+                            + 0.5)
+                            * measures.cell;
+                    (wet.eval(&stamps.slots(m, p), p).clamp(0.0, 1.0) * 255.0).round() as u8
+                })
+                .collect();
+            (rule.clone(), map, ids.clone())
+        });
         Ok(StampSet {
+            boots,
             stamps: out,
             pictures: stamps.pictures.clone(),
             index_m: stamps.index_m,
@@ -844,7 +891,7 @@ impl StampSet {
     /// entry in the list of numbers, with one more at the end; the list;
     /// and the stamps, `STAMP_WORDS` each.
     pub fn buffer(&self) -> Vec<u8> {
-        if self.stamps.is_empty() && self.sown.is_empty() {
+        if self.stamps.is_empty() && self.sown.is_empty() && self.boots.is_none() {
             return no_stamps();
         }
         let mut lo = Vec2::splat(f32::MAX);
@@ -891,6 +938,7 @@ impl StampSet {
             cells_at as u32,
             ids_at as u32,
             stamps_at as u32,
+            0,
             0,
             0,
             0,
@@ -988,6 +1036,10 @@ impl StampSet {
             words.extend_from_slice(&pictures);
             words[11] = words.len() as u32;
             words.extend_from_slice(&g.chance);
+        }
+        if self.boots.is_some() {
+            words[12] = words.len() as u32;
+            words.resize(words.len() + crate::footprints::WORDS, 0);
         }
         words.iter().flat_map(|w| w.to_le_bytes()).collect()
     }
@@ -1157,7 +1209,7 @@ fn lay_along(stamps: &Stamps, rule: &Along, k: usize, root: &crate::floor_pieces
     }
 }
 
-fn half_pair(a: f32, b: f32) -> u32 {
+pub(crate) fn half_pair(a: f32, b: f32) -> u32 {
     f32_to_f16(a) as u32 | (f32_to_f16(b) as u32) << 16
 }
 

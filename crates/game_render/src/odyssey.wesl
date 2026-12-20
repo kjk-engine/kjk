@@ -42,7 +42,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_bed, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
+    GroundPixel, ground_bed, ground_boot, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -1387,6 +1387,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     }
 }
+@if(GROUND_LAYERS && !ROCK_WALL && ENHANCED_LIGHTING && WET_SURFACE) {
+    // Disturbed mud absorbs the coat that the rain puts on the trail.
+    // Water seeping back through the tread restores a smoother surface.
+    if ground_on && ground_boot > 0.0 && pbr_on {
+        let pressed_soil = ground_boot * (1.0 - ground_stamp_out);
+        let rough = mix(0.56, 0.36, ground_pool_out);
+        pbr.roughness = mix(pbr.roughness, max(pbr.roughness, rough), pressed_soil);
+        coat.x *= 1.0 - pressed_soil * (0.97 - 0.06 * ground_pool_out);
+    }
+}
 @if(WATER_WET) {
     // Ground that the water field holds wet, such as the rock round a fall,
     // is darker and smoother (odyssey_water_wet.wesl).
@@ -2342,6 +2352,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let slick = 1.0 - smoothstep(0.36, 0.77, ground_px.roughness);
             let facet = smoothstep(0.48, 0.92, sky_ray.y);
             let grain = mix(0.014, 0.092, slick * facet) * (1.0 - 0.48 * deep_soil);
+            // The cloudy water scatters some canopy light even when the
+            // sharp reflection misses the sky. The grooves fill first.
+            let seep = ground_boot * ground_pool_out * (1.0 - ground_stamp_out);
+            let crest = ground_rim * (1.0 - ground_stamp_out);
+            pbr_spec += incident * (0.008 * seep * broad + crest * (0.005 + 0.12 * broad * broad * broad));
             let film = mix(0.009, grain, nearby * (1.0 - ground_stamp_out));
             pbr_spec += soil_share * incident * (film * share * broad * broad);
             // The two sides of a ring face different parts of the sky.
@@ -2817,6 +2832,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 * ground.wander.w * clamp(weather.rain.z, 0.0, 1.0);
             let peak = max(0.0, dot(pbr_spec, LUMA) - 0.012);
             pbr_spec /= 1.0 + 34.0 * soil_share * wet_grain * peak;
+            // Fine sediment diffuses the sharp overhead reflection. A low
+            // view still sees the reflection on the surface of the water.
+            let overhead = smoothstep(0.28, 0.85, dot(geom_normal, view_dir));
+            pbr_spec *= 1.0 - 0.58 * overhead * ground_pool_out * ground_boot * (1.0 - ground_stamp_out);
         }
 }
         if surface_vis < 0.999 {
@@ -3492,6 +3511,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     * smoothstep(0.70, 0.88, shade_normal.y);
                 ssr_refl = max(ssr_refl, 0.62 * cover);
                 ssr_rough = mix(ssr_rough, min(ssr_rough, 0.15), cover);
+            }
+}
+@if(GROUND_LAYERS && !ROCK_WALL) {
+            // Both the rain film and the pool see the sky. Limit their
+            // combined reflection where the boot stirred up fine soil.
+            // At a grazing angle the surface reflects more of the sky.
+            if ground_on && ground_boot > 0.0 {
+                let boot = ground_boot * (1.0 - ground_stamp_out);
+                let grazing = pow(1.0 - clamp(dot(geom_normal, view_dir), 0.0, 1.0), 3.0);
+                let mirror = mix(0.03, 0.085, ground_pool_out) + 0.36 * grazing;
+                ssr_refl = mix(ssr_refl, min(ssr_refl, mirror), boot);
+                let muddy = mix(0.48, 0.36, ground_pool_out) - 0.15 * grazing;
+                ssr_rough = mix(ssr_rough, max(ssr_rough, muddy), boot);
             }
 }
 @if(GROUND_LAYERS && !BARK && !OWN_SURFACE) {

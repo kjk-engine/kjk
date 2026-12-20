@@ -179,6 +179,9 @@ fn draw(
     let (Some(frame), Some(pipeline)) = (frame, pipeline) else {
         return off(&mut drawn);
     };
+    if let Some(stamps) = buffers.get(&GROUND_STAMPS) {
+        crate::footprints::write(&frame.prints, &queue, &stamps.buffer);
+    }
     if !frame.on {
         return off(&mut drawn);
     }
@@ -215,6 +218,7 @@ fn draw(
         .collect();
     let from_params = Some((ground_params.buffer.id(), stamps.buffer.id()));
     let again = drawn.corners.is_none()
+        || frame.prints.clear
         || drawn.from != from
         || drawn.from_params != from_params
         || drawn.generation != frame.generation;
@@ -229,6 +233,9 @@ fn draw(
         if before != Some(*corner) {
             new_tiles(frame.side, level as u32, *corner, before, &mut tiles);
         }
+    }
+    if !again && !frame.prints.dirty.is_empty() {
+        crate::footprints::tiles(&frame, &mut tiles);
     }
     if !tiles.is_empty() {
         let bytes = HEADER_BYTES + TILE_BYTES * tiles.len() as u64;

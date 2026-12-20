@@ -1213,7 +1213,7 @@ impl AreaGround {
                 self.ground.wet_hollows,
             ),
             stamps: match &self.stamps {
-                Some(s) if !s.stamps.is_empty() => Vec4::new(
+                Some(s) if !s.stamps.is_empty() || s.boots.is_some() => Vec4::new(
                     1.0,
                     self.cover
                         .as_ref()
@@ -1352,6 +1352,7 @@ pub struct CanvasParams {
 #[derive(Resource, Clone, Debug, Default, bevy::render::extract_resource::ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct GroundCanvasFrame {
+    pub prints: crate::footprints::Changes,
     /// Whether the floor reads a canvas: the area has a ground whose
     /// surfaces have pictures, and none of its layers grows only in shade.
     pub on: bool,
@@ -1754,7 +1755,11 @@ impl Plugin for GroundPlugin {
             )
             .add_systems(
                 PostUpdate,
-                plan_canvas.after(bevy::transform::TransformSystems::Propagate),
+                (
+                    plan_canvas.after(bevy::transform::TransformSystems::Propagate),
+                    crate::footprints::update,
+                )
+                    .chain(),
             );
     }
 }

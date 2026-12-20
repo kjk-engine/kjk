@@ -3831,6 +3831,9 @@ pub struct Cast {
     /// humanoid, used as fallback footsteps (`ambience::PosedFeet`) when a clip
     /// lacks `snd_Footstep` events.
     pub posed_feet: BTreeMap<SimId, [f32; 2]>,
+    pub(crate) walkers: BTreeMap<SimId, crate::footprints::Walker>,
+    /// Only these characters have a fresh pose on every frame.
+    near_feet: Vec<SimId>,
     /// Entities whose active locomotion clip defines authored `snd_Footstep`
     /// events (`ambience::ClipStepWalkers`), so fallback foot trackers stay off.
     pub clip_step_walkers: std::collections::BTreeSet<SimId>,
@@ -3964,6 +3967,8 @@ impl Cast {
             #[cfg(feature = "probes")]
             talking_pinned: false,
             body_clips: BTreeMap::new(),
+            walkers: BTreeMap::new(),
+            near_feet: Vec::new(),
             posed_feet: BTreeMap::new(),
             clip_step_walkers: std::collections::BTreeSet::new(),
             worn: Vec::new(),
@@ -5246,6 +5251,8 @@ impl Cast {
             })
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.near_feet.clear();
+        self.near_feet.extend(me);
         let every_frame = POSED - usize::from(me.is_some());
         // Whether a sphere of `radius` about a character's middle meets
         // the view.
@@ -5273,6 +5280,7 @@ impl Cast {
             let shows = distance <= NEAR_POSED || seen(at, CASTS_RADIUS);
             if close < every_frame && distance <= POSE_RANGE && shows {
                 close += 1;
+                self.near_feet.push(id);
                 posed.push(id);
             } else if in_view < POSED_IN_VIEW && seen(at, IN_VIEW_RADIUS) {
                 if !small(distance, height) {
@@ -5653,6 +5661,7 @@ impl Cast {
         }
         self.body_clips.clear();
         self.posed_feet.clear();
+        self.walkers.clear();
         self.clip_step_walkers.clear();
         self.worn.clear();
         let seat_bodies: Vec<SimId> = newest.map_or_else(Vec::new, |newest| {
@@ -5677,6 +5686,23 @@ impl Cast {
                     None => continue,
                 },
             };
+            // Some biped creatures also have leg chains for planting.
+            if at.alive
+                && matches!(member.body.look, Look::Retargeted { .. })
+                && let Some(legs) = &member.body.legs
+            {
+                let [x, y, _] = at.state.velocity;
+                self.walkers.insert(
+                    id,
+                    crate::footprints::Walker {
+                        at: soles(at.origin).truncate(),
+                        grounded: at.state.ground.is_some(),
+                        run: x.hypot(y) * UNIT > 3.0,
+                        scale: legs.boot_scale(),
+                        feet: None,
+                    },
+                );
+            }
             let blasted = blasted(&at, ms);
             if at.alive && blasted.is_none() {
                 self.ragdolls.rise(id);
@@ -6056,7 +6082,7 @@ impl Cast {
                     self.clip_step_walkers.insert(id);
                 }
                 if at.alive
-                    && !has_clip_steps
+                    && (full || !has_clip_steps)
                     && let Some(legs) = &member.body.legs
                     && let Some(lifts) = member.figure.feet.clip_lifts(legs).or_else(|| {
                         crate::foot_plant::legs_clip_lifts(
@@ -6067,7 +6093,16 @@ impl Cast {
                         )
                     })
                 {
-                    self.posed_feet.insert(id, lifts);
+                    if !has_clip_steps {
+                        self.posed_feet.insert(id, lifts);
+                    }
+                    if full
+                        && self.near_feet.contains(&id)
+                        && let Some(walker) = self.walkers.get_mut(&id)
+                    {
+                        walker.feet =
+                            legs.soles(&member.body.nodes, member.body.root, transforms, lifts);
+                    }
                 }
                 if Some(id) == me {
                     mine = posed;
