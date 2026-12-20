@@ -327,7 +327,7 @@ struct BgJob {
 
 struct BgQueue {
     jobs: VecDeque<BgJob>,
-    active: Vec<(u64, CellKey, Arc<AtomicBool>)>,
+    active: Vec<(u64, CellKey, bool, Arc<AtomicBool>)>,
     shutdown: bool,
 }
 
@@ -364,14 +364,23 @@ pub struct StreamLoader {
     handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
+static GLOBAL_STREAM_LOADER: OnceLock<Arc<StreamLoader>> = OnceLock::new();
+
 impl StreamLoader {
     /// Returns the process-wide `StreamLoader` sized from `HardwareBudget`.
     pub fn global() -> &'static Arc<StreamLoader> {
-        static GLOBAL: OnceLock<Arc<StreamLoader>> = OnceLock::new();
-        GLOBAL.get_or_init(|| {
+        GLOBAL_STREAM_LOADER.get_or_init(|| {
             let budget = HardwareBudget::current();
             Self::new(budget.bg_workers)
         })
+    }
+
+    /// Shuts down the process-wide `StreamLoader` if it was initialized,
+    /// without lazily spawning it during CLI exit (N1).
+    pub fn shutdown_global_if_initialized() {
+        if let Some(loader) = GLOBAL_STREAM_LOADER.get() {
+            loader.shutdown();
+        }
     }
 
     /// Creates a new `StreamLoader` with `bg_workers` persistent background
@@ -541,17 +550,15 @@ impl StreamLoader {
         F: FnOnce(Option<WarmScene>, TaskBudget) + Send + 'static,
     {
         self.fg_submitted.fetch_add(1, Ordering::Relaxed);
-        // H2: Bump fg_epoch first so no in-flight background worker can publish
-        // a stale WarmScene after this P0 begins. Take any *already finished*
-        // matching WarmScene, then cancel ALL background jobs (including an
-        // unfinished matching scene build so P0 never duplicates CPU/RAM).
-        self.fg_epoch.fetch_add(1, Ordering::AcqRel);
-
+        // H2 + N5: Serialize fg_epoch bump and warm_scene take under the same
+        // warm_scene mutex as run_bg_warm's publish check, making a
+        // check-then-publish leak impossible.
         let warm_slot = Arc::clone(&self.warm_scene);
         let warm = {
             let mut slot = warm_slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.fg_epoch.fetch_add(1, Ordering::AcqRel);
             match slot.take() {
                 Some(entry) if entry.key == key && entry.created.elapsed() <= WARM_SCENE_TTL => {
                     Some(entry)
@@ -563,7 +570,10 @@ impl StreamLoader {
                 None => None,
             }
         };
-        self.cancel_background_except(None);
+        // N4: Cancel all queued jobs and all active background jobs EXCEPT an
+        // already-running sim-only (`!want_scene`) area build for this exact
+        // key so AreaCache's 80% hand-off can reuse nearly-finished work.
+        self.cancel_background_for_foreground(&key);
 
         let bg_panicked = Arc::clone(&self.bg_panicked);
         std::thread::Builder::new()
@@ -646,6 +656,23 @@ impl StreamLoader {
         }
     }
 
+    /// Returns the texture bytes retained in the parked `WarmScene`'s
+    /// `SpeculativeScratch` (invariant: `Some(0)` after N6).
+    #[cfg(feature = "probes")]
+    pub fn warm_scene_scratch_texture_bytes(&self) -> Option<usize> {
+        let slot = self
+            .warm_scene
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.as_ref().map(|entry| {
+            entry
+                .scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .texture_bytes()
+        })
+    }
+
     /// Drops any expired warm scene off the main thread.
     pub fn expire_stale_warm_scene(&self) {
         let mut slot = self
@@ -683,7 +710,7 @@ impl StreamLoader {
                     false
                 }
             });
-            for (_, key, cancel) in &q.active {
+            for (_, key, _, cancel) in &q.active {
                 if keep_key.is_none_or(|k| k != key) {
                     cancel.store(true, Ordering::Release);
                 }
@@ -699,6 +726,34 @@ impl StreamLoader {
         {
             drop_off_thread(old);
         }
+    }
+
+    /// Cancels all queued jobs and all active background jobs except a running
+    /// sim-only (`!want_scene`) job for `fg_key` so `AreaCache`'s 80% hand-off
+    /// can finish instead of throwing away nearly-complete collision/nav work
+    /// (N4), while still cancelling matching scene builds so P0 never duplicates
+    /// Stage 2 CPU/RAM (H2).
+    fn cancel_background_for_foreground(&self, fg_key: &CellKey) {
+        let (lock, cv) = &*self.queue;
+        let mut q = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.jobs.retain(|job| {
+            job.cancel.store(true, Ordering::Release);
+            job.done.store(true, Ordering::Release);
+            let _ = job.tx.send(WarmOutcome::Cancelled {
+                key: job.target.key.clone(),
+                elapsed_ms: job.enqueued.elapsed().as_secs_f64() * 1000.0,
+                max_cancel_stretch_us: 0,
+            });
+            false
+        });
+        for (_, key, want_scene, cancel) in &q.active {
+            if key != fg_key || *want_scene {
+                cancel.store(true, Ordering::Release);
+            }
+        }
+        cv.notify_all();
     }
 
     /// Cancels ALL background tickets and drops any staged warm scene off-thread
@@ -763,8 +818,12 @@ fn bg_worker_loop(
                         });
                         continue;
                     }
-                    q.active
-                        .push((job.id, job.target.key.clone(), Arc::clone(&job.cancel)));
+                    q.active.push((
+                        job.id,
+                        job.target.key.clone(),
+                        job.target.want_scene,
+                        Arc::clone(&job.cancel),
+                    ));
                     break Some(job);
                 }
                 if q.shutdown {
@@ -884,9 +943,12 @@ fn run_bg_warm(
     }
 
     // Stage 2: Optional speculative LoadedScene (only on Standard/High and when
-    // requested + live MemAvailable has headroom).
+    // requested + live MemAvailable has headroom + no P0 transition began).
     let mut scene_warmed = false;
-    if target.want_scene && HardwareBudget::current().has_memory_headroom() {
+    if target.want_scene
+        && fg_epoch.load(Ordering::Acquire) == start_fg_epoch
+        && HardwareBudget::current().has_memory_headroom()
+    {
         if check_fault(FaultPhase::Scene, cancel) {
             return WarmOutcome::Cancelled {
                 key,
@@ -901,32 +963,42 @@ fn run_bg_warm(
             .build_scene_from_ir(&resolver, &ir, area_idx)
         {
             Ok((scene, scene_ms)) => {
-                // B1 + H2: Refuse storing if cancelled, tainted, or a P0
-                // foreground transition began while this scene was building.
-                if cancel.load(Ordering::Acquire)
-                    || rules::task_budget::is_tainted_or_cancelled()
-                    || fg_epoch.load(Ordering::Acquire) != start_fg_epoch
-                {
-                    drop_off_thread(scene);
-                    drop_off_thread(scratch);
-                    return WarmOutcome::Cancelled {
-                        key,
-                        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
-                        max_cancel_stretch_us: budget.max_stretch_us(),
-                    };
-                }
-                let entry = WarmScene {
-                    key: key.clone(),
-                    inputs,
-                    scene,
-                    scene_ms,
-                    created: Instant::now(),
-                    scratch,
-                };
-                let replaced = warm_scene
+                // N6: Release scratch textures now that LoadedScene owns its
+                // copy so a parked WarmScene never doubles texture RAM; keep
+                // parsed_models / model_irs / model_fx for M6 promotion.
+                scratch
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .replace(entry);
+                    .drop_textures();
+                // B1 + H2 + N5: Repeat cancel, taint and fg_epoch checks while
+                // holding the warm_scene mutex (the same lock spawn_foreground
+                // holds when bumping fg_epoch and taking warm_scene).
+                let replaced = {
+                    let mut slot = warm_scene
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if cancel.load(Ordering::Acquire)
+                        || rules::task_budget::is_tainted_or_cancelled()
+                        || fg_epoch.load(Ordering::Acquire) != start_fg_epoch
+                    {
+                        drop(slot);
+                        drop_off_thread(scene);
+                        drop_off_thread(scratch);
+                        return WarmOutcome::Cancelled {
+                            key,
+                            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                            max_cancel_stretch_us: budget.max_stretch_us(),
+                        };
+                    }
+                    slot.replace(WarmScene {
+                        key: key.clone(),
+                        inputs,
+                        scene,
+                        scene_ms,
+                        created: Instant::now(),
+                        scratch,
+                    })
+                };
                 if let Some(old) = replaced {
                     drop_off_thread(old);
                 }

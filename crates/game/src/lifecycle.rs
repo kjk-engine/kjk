@@ -541,17 +541,19 @@ impl Installer {
         Arc::as_ptr(self.install.level_data()) as usize
     }
 
-    /// O(1) directory-level stamp of `override/` (directory & subfolder mtimes
-    /// + indexed entry count) without stat-ing individual loose files (B2/L4).
+    /// Cheap stamp of `override/` (directory mtimes + entry count, plus per-file
+    /// `(len, mtime)` when `files.len() <= 2048` so in-place modder edits
+    /// invalidate a parked `WarmScene` while 50k-file packs stay O(dirs), B2/N8).
     ///
     /// Explicit hot-reloads also bump `viewer::forget_generation()`.
     pub fn loose_override_stamp(&self) -> u64 {
+        const MAX_INDIVIDUAL_STATS: usize = 2048;
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         let files = self.install.index.files_in("override");
         hash = (hash ^ files.len() as u64).wrapping_mul(0x0100_0000_01b3);
         let mut dirs: std::collections::BTreeSet<&std::path::Path> =
             std::collections::BTreeSet::new();
-        for (_, path) in files {
+        for (_, path) in &files {
             if let Some(parent) = path.parent() {
                 dirs.insert(parent);
             }
@@ -562,6 +564,18 @@ impl Installer {
                 && let Ok(since) = mod_time.duration_since(std::time::UNIX_EPOCH)
             {
                 hash = (hash ^ since.as_nanos() as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        if files.len() <= MAX_INDIVIDUAL_STATS {
+            for (_, path) in files {
+                if let Ok(meta) = std::fs::metadata(path) {
+                    hash = (hash ^ meta.len()).wrapping_mul(0x0100_0000_01b3);
+                    if let Ok(mod_time) = meta.modified()
+                        && let Ok(since) = mod_time.duration_since(std::time::UNIX_EPOCH)
+                    {
+                        hash = (hash ^ since.as_nanos() as u64).wrapping_mul(0x0100_0000_01b3);
+                    }
+                }
             }
         }
         hash
@@ -625,10 +639,14 @@ impl Installer {
         let resref = &ir.areas[area].resref;
         let (scene, sound) = if rules::task_budget::is_background() {
             let helper = rules::task_budget::try_acquire_one_helper();
-            if let Some(_permit) = helper {
+            if let Some(permit) = helper {
                 let inherited = rules::task_budget::current();
                 std::thread::scope(|scope| {
+                    // N10: Move `permit` into the sound thread so the helper
+                    // slot returns to WorkerSemaphore as soon as ambience::preread
+                    // finishes instead of being held across the entire scene build.
                     let sound = scope.spawn(move || {
+                        let _permit = permit;
                         let _g = inherited
                             .as_ref()
                             .map(rules::task_budget::TaskBudget::enter);

@@ -117,28 +117,22 @@ impl HardwareBudget {
             .min(area_from_total)
             .clamp(96 * MIB, 512 * MIB) as usize;
 
-        // Keep at least 128 MiB per texture LRU so A <-> B revisits of a large
-        // area don't thrash decoded textures on every crossing.
+        // Keep at least 192 MiB per texture LRU (matching the Potato preset
+        // floor, N3) so A <-> B revisits of a large area never thrash decoded
+        // textures on real 8 GiB machines.
         let tex_from_avail = (mem_avail / 100).saturating_mul(4);
         let tex_from_total = (mem_total / 100).saturating_mul(5);
         let tex_cap = tex_from_avail
             .min(tex_from_total)
-            .clamp(128 * MIB, 384 * MIB) as usize;
+            .clamp(192 * MIB, 384 * MIB) as usize;
 
+        // Model/FX cache floors never dip below the Potato preset (N3).
         let (parsed_models_bytes, model_irs_bytes, model_fx_bytes) = if mem_total <= 8 * GIB {
-            (32 * MIB as usize, 64 * MIB as usize, 16 * MIB as usize)
+            (48 * MIB as usize, 96 * MIB as usize, 24 * MIB as usize)
         } else if mem_total <= 20 * GIB {
-            (64 * MIB as usize, 128 * MIB as usize, 32 * MIB as usize)
-        } else {
             (96 * MIB as usize, 192 * MIB as usize, 48 * MIB as usize)
-        };
-
-        // Background thread budget derives strictly from available_parallelism.
-        let bg_workers = match cores {
-            0..=4 => 1,
-            5..=8 => 2,
-            9..=12 => 3,
-            _ => 4,
+        } else {
+            (192 * MIB as usize, 384 * MIB as usize, 64 * MIB as usize)
         };
 
         let tier = if cores <= 4 || mem_total <= 8 * GIB || mem_avail < 3 * GIB {
@@ -149,9 +143,28 @@ impl HardwareBudget {
             StreamingTier::High
         };
 
-        let default_speculative = mem_avail >= 2560 * MIB && cores >= 5;
+        // Background thread budget: Potato is strictly capped at 1 worker even
+        // on 8-core / 8 GiB laptops (N2).
+        let bg_workers = if tier == StreamingTier::Potato {
+            1
+        } else {
+            match cores {
+                0..=4 => 1,
+                5..=8 => 2,
+                9..=12 => 3,
+                _ => 4,
+            }
+        };
+
+        // Speculative preloading and background scene builds are disabled by
+        // default on Potato tier (including 8 GiB / 8-core machines, N2).
+        let default_speculative =
+            tier != StreamingTier::Potato && mem_avail >= 2560 * MIB && cores >= 5;
         let speculative_exits = preload_override.unwrap_or(default_speculative);
-        let speculative_render = speculative_exits && mem_avail >= 2560 * MIB && cores >= 5;
+        let speculative_render = speculative_exits
+            && tier != StreamingTier::Potato
+            && mem_avail >= 2560 * MIB
+            && cores >= 5;
 
         HardwareBudget {
             tier,
@@ -347,11 +360,21 @@ pub fn verify_invariants() -> Result<(), String> {
             let b = HardwareBudget::from_system(total, avail, cores, None, None);
             if b.area_cache_bytes < 96 * MIB as usize
                 || b.area_cache_bytes > 512 * MIB as usize
-                || b.texture_lru_bytes < 128 * MIB as usize
+                || b.texture_lru_bytes < 192 * MIB as usize
                 || b.texture_lru_bytes > 384 * MIB as usize
+                || b.parsed_models_bytes < 48 * MIB as usize
+                || b.model_irs_bytes < 96 * MIB as usize
+                || b.model_fx_bytes < 24 * MIB as usize
                 || !(1..=4).contains(&b.bg_workers)
             {
                 return Err(format!("budget out of range for {gib}GiB/{cores}c"));
+            }
+            if b.tier == StreamingTier::Potato
+                && (b.bg_workers != 1 || b.speculative_exits || b.speculative_render)
+            {
+                return Err(format!(
+                    "Potato tier invariant failed for {gib}GiB/{cores}c: {b:?}"
+                ));
             }
             if cores <= 4
                 && (b.bg_workers != 1 || b.tier != StreamingTier::Potato || b.speculative_render)
@@ -361,6 +384,20 @@ pub fn verify_invariants() -> Result<(), String> {
                 ));
             }
         }
+    }
+    // N2/N3: 8 GiB / 8-core machine must classify as Potato with 1 bg worker,
+    // speculative preloads off, and full Potato cache floors.
+    let laptop_8g = HardwareBudget::from_system(8 * GIB, 6 * GIB, 8, None, None);
+    if laptop_8g.tier != StreamingTier::Potato
+        || laptop_8g.bg_workers != 1
+        || laptop_8g.speculative_exits
+        || laptop_8g.speculative_render
+        || laptop_8g.texture_lru_bytes < 192 * MIB as usize
+        || laptop_8g.parsed_models_bytes < 48 * MIB as usize
+        || laptop_8g.model_irs_bytes < 96 * MIB as usize
+        || laptop_8g.model_fx_bytes < 24 * MIB as usize
+    {
+        return Err(format!("8GiB/8c Potato invariant failed: {laptop_8g:?}"));
     }
     let deck = HardwareBudget::from_system(16 * GIB, 12 * GIB, 8, None, None);
     if deck.tier != StreamingTier::Standard || deck.bg_workers != 2 || !deck.speculative_render {

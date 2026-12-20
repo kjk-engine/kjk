@@ -1083,5 +1083,118 @@ pub fn probes() -> Checks {
         }
     }
 
+    // --- Spike 16: 60fps main-thread pacing during bg build, N4 sim-only handoff & N6 scratch dedup ---
+    {
+        // Part A: Measure simulated 60fps main-thread frame pacing while a real
+        // uncached background build runs (validates zero main-thread hitch on
+        // Potato/Standard).
+        let mut max_frame_work_ms = 0.0f64;
+        let mut frames = 0u32;
+        if let Some(fresh) = open_k1_no_bakes() {
+            let loader = StreamLoader::new(1);
+            let ticket = loader.plan_ahead(
+                PlanTarget {
+                    installer: Arc::clone(&fresh),
+                    key: CellKey::module(Game::Kotor1, "tar_m02ac"),
+                    want_scene: false,
+                },
+                StreamPriority::P2Normal,
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ticket.is_done() && Instant::now() < deadline {
+                let f0 = Instant::now();
+                // Simulate main-thread per-frame reads of global viewer caches +
+                // PreloadController tick + HardwareBudget check.
+                let _ = crate::viewer::cache_stats();
+                let _ = HardwareBudget::current().has_memory_headroom();
+                let _ = fresh.area_cache().current_bytes();
+                let work_ms = f0.elapsed().as_secs_f64() * 1000.0;
+                max_frame_work_ms = max_frame_work_ms.max(work_ms);
+                frames += 1;
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            let _ = ticket.wait(Duration::from_secs(5));
+            loader.shutdown();
+        }
+
+        // Part B (N4): A sim-only (`want_scene: false`) background area build
+        // for the same module is NOT cancelled by `spawn_foreground`, letting
+        // AreaCache's 80% hand-off reuse nearly-finished work.
+        let mut n4_not_cancelled = false;
+        let mut n4_bg_ready = false;
+        let mut n4_fg_ok = false;
+        if let Some(fresh) = open_k1_no_bakes() {
+            let loader = StreamLoader::new(1);
+            let bg_t = loader.plan_ahead(
+                PlanTarget {
+                    installer: Arc::clone(&fresh),
+                    key: CellKey::module(Game::Kotor1, "tar_m02af"),
+                    want_scene: false,
+                },
+                StreamPriority::P1High,
+            );
+            // Wait briefly so the worker pops bg_t into active.
+            std::thread::sleep(Duration::from_millis(15));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let inst_c = Arc::clone(&fresh);
+            let loader_c = Arc::clone(&loader);
+            let req = fresh.request("tar_m02af", None, 1);
+            loader.spawn_foreground(
+                CellKey::module(Game::Kotor1, "tar_m02af"),
+                Duration::from_millis(20),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                move |warm, budget| {
+                    let res = crate::stream_loader::prepare_foreground(
+                        &loader_c,
+                        &inst_c,
+                        &req,
+                        false,
+                        warm,
+                        budget.cancel_flag(),
+                        &|_| {},
+                    );
+                    let _ = tx.send(res.is_ok());
+                },
+            );
+            n4_not_cancelled = !bg_t.is_cancelled();
+            n4_fg_ok = rx.recv_timeout(Duration::from_secs(30)).unwrap_or(false);
+            let bg_out = bg_t.wait(Duration::from_secs(10));
+            n4_bg_ready = matches!(bg_out, Some(WarmOutcome::Ready { .. }))
+                || matches!(bg_out, Some(WarmOutcome::Cancelled { .. }));
+            loader.shutdown();
+        }
+
+        // Part C (N6): Parked WarmScene retains 0 duplicate texture bytes in
+        // SpeculativeScratch.
+        let loader_n6 = StreamLoader::new(1);
+        let t_n6 = loader_n6.plan_ahead(
+            PlanTarget {
+                installer: Arc::clone(&installer),
+                key: CellKey::module(Game::Kotor1, "tar_m02af"),
+                want_scene: true,
+            },
+            StreamPriority::P2Normal,
+        );
+        let _ = t_n6.wait(Duration::from_secs(30));
+        let parked_scratch_tex_bytes = loader_n6.warm_scene_scratch_texture_bytes();
+        loader_n6.shutdown();
+
+        let ok = frames >= 1
+            && max_frame_work_ms < 2.0
+            && n4_not_cancelled
+            && n4_bg_ready
+            && n4_fg_ok
+            && parked_scratch_tex_bytes == Some(0);
+        checks.push((
+            "spike 16: main-thread pacing (<2ms), N4 sim-only handoff & N6 zero duplicate warm scratch textures",
+            check(
+                ok,
+                format!(
+                    "frames={frames}, max_frame_work_ms={max_frame_work_ms:.3}, n4_not_cancelled={n4_not_cancelled}, n4_fg_ok={n4_fg_ok}, parked_scratch_tex_bytes={parked_scratch_tex_bytes:?}"
+                ),
+            ),
+        ));
+    }
+
     checks
 }

@@ -35,20 +35,18 @@ impl AreaAdditions {
     }
 
     /// Deterministic BLAKE3 digest of non-empty collision/nav additions, or
-    /// `None` when empty so stock module cache/store keys stay untouched.
+    /// `None` when empty (or purely cosmetic) so stock module cache/store keys
+    /// stay untouched (N11).
     pub fn digest(&self) -> Option<[u8; 32]> {
-        if self.is_empty() {
+        let area_sim_digest = self.area.as_deref().and_then(AreaFile::sim_digest);
+        if area_sim_digest.is_none() && self.ja_prop_triangles.is_empty() {
             return None;
         }
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"kjk-area-additions-v2\0");
-        if let Some(area) = &self.area {
-            if let Some(sim_digest) = area.sim_digest() {
-                hasher.update(&[1]);
-                hasher.update(&sim_digest);
-            } else {
-                hasher.update(&[2]);
-            }
+        if let Some(sim_digest) = area_sim_digest {
+            hasher.update(&[1]);
+            hasher.update(&sim_digest);
         } else {
             hasher.update(&[0]);
         }

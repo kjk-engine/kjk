@@ -485,9 +485,11 @@ impl InFlightArea {
     }
 
     fn finish(&self, result: Result<Area, PlanError>) {
-        if let Ok(mut guard) = self.state.lock()
-            && matches!(*guard, InFlightState::Running)
-        {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*guard, InFlightState::Running) {
             *guard = InFlightState::Done(result);
             self.cv.notify_all();
         }

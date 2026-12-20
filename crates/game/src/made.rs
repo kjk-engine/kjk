@@ -744,10 +744,24 @@ impl Made {
             .cloned()
             .collect();
         for (name, mut texture) in prop.textures {
-            if !fx_keep.contains(name.as_str()) {
+            let keep = fx_keep.contains(name.as_str());
+            if !keep {
                 crate::viewer::strip_texture_pixels(&mut texture);
             }
-            scene.textures.entry(name).or_insert(texture);
+            // N7: If an area mesh previously inserted and stripped this texture
+            // name, replace the stripped entry when a runtime prop emitter
+            // needs its live pixels.
+            match scene.textures.entry(name) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(texture);
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot)
+                    if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
+                {
+                    slot.insert(texture);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+            }
         }
         (roots[0], first..scene.models.len())
     }
@@ -1147,10 +1161,23 @@ fn spawned(
         .cloned()
         .collect();
     for (name, mut texture) in textures {
-        if !fx_keep.contains(name.as_str()) {
+        let keep = fx_keep.contains(name.as_str());
+        if !keep {
             crate::viewer::strip_texture_pixels(&mut texture);
         }
-        scene.textures.entry(name).or_insert(texture);
+        // N7: Replace a previously stripped entry if a runtime creature's
+        // emitter/effect now needs its live pixels.
+        match scene.textures.entry(name) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(texture);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot)
+                if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
+            {
+                slot.insert(texture);
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {}
+        }
     }
     (view, arms, body, first..scene.models.len())
 }

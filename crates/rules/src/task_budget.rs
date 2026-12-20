@@ -9,7 +9,7 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Counting permit pool capping total concurrent background runnable threads
@@ -25,6 +25,9 @@ use std::time::{Duration, Instant};
 pub struct WorkerSemaphore {
     avail: AtomicUsize,
     max_total: usize,
+    waiters: AtomicUsize,
+    wait_lock: Mutex<()>,
+    wait_cv: Condvar,
 }
 
 impl WorkerSemaphore {
@@ -33,6 +36,9 @@ impl WorkerSemaphore {
         Arc::new(Self {
             avail: AtomicUsize::new(max_total),
             max_total,
+            waiters: AtomicUsize::new(0),
+            wait_lock: Mutex::new(()),
+            wait_cv: Condvar::new(),
         })
     }
 
@@ -75,6 +81,39 @@ impl WorkerSemaphore {
             }
         }
     }
+
+    /// Acquires 1 runnable-thread permit, waiting briefly on a condvar if all
+    /// permits are currently held by another active background job's helpers,
+    /// or returning an empty permit immediately if `cancel` is signalled (N10).
+    pub fn acquire_one_cancellable(self: &Arc<Self>, cancel: &AtomicBool) -> WorkerPermits {
+        let fast = self.try_acquire(1);
+        if fast.count == 1 || cancel.load(Ordering::Acquire) {
+            return fast;
+        }
+        struct WaiterGuard<'a>(&'a AtomicUsize);
+        impl Drop for WaiterGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        self.waiters.fetch_add(1, Ordering::AcqRel);
+        let _wg = WaiterGuard(&self.waiters);
+        let mut guard = self
+            .wait_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            let permit = self.try_acquire(1);
+            if permit.count == 1 || cancel.load(Ordering::Acquire) {
+                return permit;
+            }
+            let (next, _) = self
+                .wait_cv
+                .wait_timeout(guard, Duration::from_millis(10))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = next;
+        }
+    }
 }
 
 /// RAII guard returning acquired runnable-thread permits on drop.
@@ -101,6 +140,14 @@ impl Drop for WorkerPermits {
         if self.count > 0 {
             self.sem.avail.fetch_add(self.count, Ordering::Release);
             self.count = 0;
+            if self.sem.waiters.load(Ordering::Acquire) > 0 {
+                let _g = self
+                    .sem
+                    .wait_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.sem.wait_cv.notify_all();
+            }
         }
     }
 }
@@ -164,7 +211,7 @@ impl TaskBudget {
     /// Automatically reserves 1 root slot from `semaphore` for the lifetime of
     /// this ticket (and its clones).
     pub fn background(cancel: Arc<AtomicBool>, semaphore: Arc<WorkerSemaphore>) -> Self {
-        let root_slot = Arc::new(semaphore.try_acquire(1));
+        let root_slot = Arc::new(semaphore.acquire_one_cancellable(&cancel));
         Self {
             cancel,
             tainted: Arc::new(AtomicBool::new(false)),
@@ -542,6 +589,27 @@ pub fn verify_invariants() -> Result<(), String> {
             return Err(format!(
                 "expected 2 workers after second ticket dropped, got {w2}"
             ));
+        }
+    }
+    // 5. Second background ticket blocks on 1-slot semaphore until released (N10).
+    {
+        let sem = WorkerSemaphore::new(1);
+        let b1 = TaskBudget::background(Arc::new(AtomicBool::new(false)), Arc::clone(&sem));
+        let acquired = Arc::new(AtomicBool::new(false));
+        let acquired_c = Arc::clone(&acquired);
+        let sem_c = Arc::clone(&sem);
+        let handle = std::thread::spawn(move || {
+            let _b2 = TaskBudget::background(Arc::new(AtomicBool::new(false)), sem_c);
+            acquired_c.store(true, Ordering::Release);
+        });
+        std::thread::sleep(Duration::from_millis(15));
+        if acquired.load(Ordering::Acquire) {
+            return Err("second background ticket bypassed 1-slot semaphore".into());
+        }
+        drop(b1);
+        let _ = handle.join();
+        if !acquired.load(Ordering::Acquire) || sem.available() != 1 {
+            return Err("second background ticket did not acquire/release slot".into());
         }
     }
     Ok(())

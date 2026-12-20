@@ -1184,6 +1184,55 @@ pub(crate) struct SpeculativeScratch {
     model_fx: HashMap<ModelFxKey, Arc<ModelFx>>,
     textures: HashMap<TextureKey, Arc<TextureIr>>,
     companion_textures: HashMap<TextureKey, Arc<TextureIr>>,
+    texture_bytes: usize,
+    texture_budget_bytes: usize,
+}
+
+impl SpeculativeScratch {
+    fn with_texture_budget(texture_budget_bytes: usize) -> Self {
+        Self {
+            texture_budget_bytes,
+            ..Self::default()
+        }
+    }
+
+    fn insert_texture(&mut self, key: TextureKey, tex: Arc<TextureIr>) {
+        if self.textures.contains_key(&key) {
+            return;
+        }
+        let bytes = texture_byte_size(&tex);
+        if self.texture_bytes.saturating_add(bytes) <= self.texture_budget_bytes {
+            self.texture_bytes = self.texture_bytes.saturating_add(bytes);
+            self.textures.insert(key, tex);
+        }
+    }
+
+    fn insert_companion_texture(&mut self, key: TextureKey, tex: Arc<TextureIr>) {
+        if self.companion_textures.contains_key(&key) {
+            return;
+        }
+        let bytes = texture_byte_size(&tex);
+        if self.texture_bytes.saturating_add(bytes) <= self.texture_budget_bytes {
+            self.texture_bytes = self.texture_bytes.saturating_add(bytes);
+            self.companion_textures.insert(key, tex);
+        }
+    }
+
+    /// Releases cached decoded textures once Stage 2 finishes building
+    /// `LoadedScene` so a parked `WarmScene` never holds a duplicate copy of
+    /// every scene texture for up to 30 s (N6).
+    pub(crate) fn drop_textures(&mut self) {
+        self.textures.clear();
+        self.textures.shrink_to_fit();
+        self.companion_textures.clear();
+        self.companion_textures.shrink_to_fit();
+        self.texture_bytes = 0;
+    }
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn texture_bytes(&self) -> usize {
+        self.texture_bytes
+    }
 }
 
 /// Counts any global viewer-cache insert that occurred while speculative mode
@@ -1202,7 +1251,11 @@ pub(crate) fn enter_speculative_cache() -> (
     rules::task_budget::BudgetGuard,
     Arc<Mutex<SpeculativeScratch>>,
 ) {
-    let scratch = Arc::new(Mutex::new(SpeculativeScratch::default()));
+    // N6: Cap in-flight scratch texture bytes to half the texture LRU budget
+    // so even 4K-modded areas never balloon RAM during Stage 2.
+    let budget = (crate::hardware_budget::HardwareBudget::current().texture_lru_bytes / 2)
+        .max(64 * 1024 * 1024);
+    let scratch = Arc::new(Mutex::new(SpeculativeScratch::with_texture_budget(budget)));
     let guard = rules::task_budget::enter_speculative_scratch(
         Arc::clone(&scratch) as Arc<dyn std::any::Any + Send + Sync>
     );
@@ -1561,8 +1614,7 @@ pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
             scratch
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .textures
-                .insert(key, Arc::clone(&arc));
+                .insert_texture(key, Arc::clone(&arc));
         } else {
             if is_speculative_cache_active() {
                 GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
@@ -1644,8 +1696,7 @@ pub fn companion_texture_arc(
             scratch
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .companion_textures
-                .insert(key, Arc::clone(&arc));
+                .insert_companion_texture(key, Arc::clone(&arc));
         } else {
             if is_speculative_cache_active() {
                 GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);

@@ -343,6 +343,9 @@ pub fn import(discovery: &Discovery, game: &str, force: bool, module: &str) -> E
         };
         let (live, live_ms, _) = timed(&installer)?;
         let (first, first_ms, _) = timed(&with)?;
+        // N1: Wait for the background area-v7 bake writer to commit before
+        // reopening a fresh installer to verify store readback.
+        session::flush_pending_bakes(std::time::Duration::from_secs(5));
         let again = Installer::new(discovery, game, anims.clone())?;
         let (stored, stored_ms, from_store) = timed(&again)?;
         let digest = |level: &sim::Level| level.scripts().map(|library| library.digest());
