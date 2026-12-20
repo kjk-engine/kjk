@@ -37,7 +37,7 @@ use crate::room_light_fit::{linear, parallel};
 use crate::room_lights::{self, Owner, Placement, Reader};
 
 mod gpu;
-pub(crate) use gpu::{GpuOptions, Sun};
+pub(crate) use gpu::{GpuOptions, LevelsOf, Sun};
 
 /// How many new texels lie along one stored texel's side.
 const SCALE: usize = 4;

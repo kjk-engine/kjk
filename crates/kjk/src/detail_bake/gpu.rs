@@ -250,6 +250,29 @@ pub(crate) struct GpuOptions {
     /// Minimum linear radiance floor in deep crevices for set `b` `.klm`
     /// lightmaps (0.0 leaves unlit dark corners as 3-bounce GI leaves them).
     pub ambient_floor: f32,
+    /// Each room is held to a share of its own level, worked out in this
+    /// bake, in place of a levels file from a first bake.
+    pub levels_of: Option<LevelsOf>,
+}
+
+/// How a bake holds its rooms to their own levels (`GpuOptions::levels_of`).
+/// A share module used to bake twice: a first bake reported each room's
+/// level, and a second bake was held to a share of it. That level needs no
+/// ray of the lights. It is the mean of the stored lightmaps over the
+/// room's counted texels (`original`), the same with each texel counted by
+/// its own stored level (`lit`), or the level of the live look, whose light
+/// is the lights' without shadows (`live`). On tat_m18aa and 401dxn the
+/// levels of the held bake, which lets the placeables block the wall rays,
+/// were those of the first bake to the last of the four decimals the log
+/// gives (20 December 2026).
+pub(crate) struct LevelsOf {
+    /// `original`, `lit` or `live`.
+    pub of: String,
+    pub share: f32,
+    /// The most a room aims at.
+    pub ceiling: Option<f32>,
+    /// Where the rooms' aims are written, as a levels file.
+    pub out: Option<std::path::PathBuf>,
 }
 
 /// An area's sun and sky for set `b`. The games' files hold neither. The
@@ -1797,6 +1820,10 @@ pub(super) fn bake_lights(
     let shown_a: Vec<Vec3> = (0..count)
         .map(|i| stored_level(base[i] + added[i] * rooms_a.scale[points[i].map]))
         .collect();
+    // Each room's level in the game today: the mean of its stored
+    // lightmaps over its counted texels, their colour, and its level where
+    // it is lit (`original_levels`).
+    let original = original_levels(&maps, &points, &counted, &stored_at);
     // `b`: the lamps alone. No texel of the stored lightmaps is copied into
     // it. Each room's scale still takes one number from them: the room's
     // target level comes from its stored level, and with `--weigh` each
@@ -1832,6 +1859,24 @@ pub(super) fn bake_lights(
         };
         let factor = B_MEAN / mean(&|i| stored_level(unshadowed[i])).max(1e-6);
         let mut stated = read_levels(options.levels.as_deref())?;
+        if let Some(levels_of) = &options.levels_of {
+            let own = own_levels(levels_of, &original, &rooms_a);
+            if let Some(path) = &levels_of.out {
+                let mut text = format!(
+                    "# {} of the {} level of each room of module {}, and at most {}.\n",
+                    levels_of.share,
+                    levels_of.of,
+                    area.resref,
+                    levels_of.ceiling.map_or_else(|| "none".to_string(), |most| most.to_string())
+                );
+                for (room, level) in &own {
+                    let _ = writeln!(text, "{room} {level:.4}");
+                }
+                std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+            }
+            outln!("{}: {} room levels worked out in this bake", area.resref, own.len());
+            stated.extend(own);
+        }
         // The levels of the area's light file come before the --levels
         // file's (`fitted_lights::remaster_levels`).
         let remastered = game_render::fitted_lights::remaster_levels(
@@ -2519,20 +2564,6 @@ pub(super) fn bake_lights(
             b.after,
             b.scale
         );
-    }
-    // Each room's level in the game today: the mean of its stored
-    // lightmaps over the same texels. Only this one number for each room is
-    // reported, for a levels file to aim at. No texel of `b` reads it.
-    // `lit` is the level where the game lights the room: the same mean
-    // with each texel counted by its own stored level (`GpuOptions::weigh`).
-    let mut original: std::collections::BTreeMap<String, (Vec3, usize, f32, f32)> = Default::default();
-    for &i in &counted {
-        let room = (original.entry(room_name(&maps[points[i].map]))).or_insert((Vec3::ZERO, 0, 0.0, 0.0));
-        let stored = stored_at(&points[i]);
-        room.0 += stored;
-        room.1 += 1;
-        room.2 += luma(stored) * luma(stored);
-        room.3 += luma(stored);
     }
     let _ = writeln!(
         report,
@@ -3483,6 +3514,62 @@ fn room_name(map: &Stored) -> String {
         Some(prop) => prop.room.clone(),
         None => room_of_name(&map.name),
     }
+}
+
+/// Each room's level in the game today, by its name: the sum of its stored
+/// lightmaps over its counted texels, how many there are, the sum of their
+/// levels' squares and the sum of their levels. Its original level is the
+/// mean, and its `lit` level is the mean with each texel counted by its own
+/// stored level (`GpuOptions::weigh`). The report gives them, for a levels
+/// file to aim at, and `own_levels` reads them. No texel of `b` reads them.
+#[allow(clippy::type_complexity)]
+fn original_levels(
+    maps: &[Stored],
+    points: &[Point],
+    counted: &[usize],
+    stored_at: &dyn Fn(&Point) -> Vec3,
+) -> std::collections::BTreeMap<String, (Vec3, usize, f32, f32)> {
+    let mut original: std::collections::BTreeMap<String, (Vec3, usize, f32, f32)> = Default::default();
+    for &i in counted {
+        let room = (original.entry(room_name(&maps[points[i].map]))).or_insert((Vec3::ZERO, 0, 0.0, 0.0));
+        let stored = stored_at(&points[i]);
+        room.0 += stored;
+        room.1 += 1;
+        room.2 += luma(stored) * luma(stored);
+        room.3 += luma(stored);
+    }
+    original
+}
+
+/// Each room's aim under `GpuOptions::levels_of`, by its name in lower
+/// case, as a first bake's log and a levels file would give it. The level
+/// is rounded to the four decimals the log prints. It is then times the
+/// share, at most the ceiling, and rounded to the four decimals of a levels
+/// file (`studio_core::levels::levels_from_log` and `write_levels`).
+#[allow(clippy::type_complexity)]
+fn own_levels(
+    levels_of: &LevelsOf,
+    original: &std::collections::BTreeMap<String, (Vec3, usize, f32, f32)>,
+    rooms_a: &RoomLevels,
+) -> std::collections::BTreeMap<String, f32> {
+    let levels: Vec<(String, f32)> = match levels_of.of.as_str() {
+        "original" => (original.iter())
+            .map(|(name, (sum, texels, _, _))| (name.clone(), luma(*sum / *texels as f32)))
+            .collect(),
+        "lit" => (original.iter())
+            .map(|(name, (_, _, squares, lumas))| (name.clone(), squares / lumas.max(1e-9)))
+            .collect(),
+        _ => rooms_a.rooms.iter().map(|room| (room.name.clone(), room.target)).collect(),
+    };
+    let rounded = |level: f32| format!("{level:.4}").parse::<f32>().unwrap_or(level);
+    (levels.into_iter())
+        .filter(|(name, _)| !name.contains(' '))
+        .map(|(name, level)| {
+            let aimed = levels_of.share * rounded(level);
+            let aimed = levels_of.ceiling.map_or(aimed, |most| aimed.min(most));
+            (name.to_ascii_lowercase(), rounded(aimed))
+        })
+        .collect()
 }
 
 /// The stated levels of `GpuOptions::levels`, by room.
