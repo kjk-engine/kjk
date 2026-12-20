@@ -1964,7 +1964,7 @@ fn light_objects(
         }
         let origin_ref = render_origin.as_deref();
         let to_game_pt = |p: Vec3| match origin_ref {
-            Some(o) => to_game_world(p, o),
+            Some(o) => to_game_world(p, Some(o)),
             None => to_game(p),
         };
         for (model, at) in &placed {

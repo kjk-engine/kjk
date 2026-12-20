@@ -88,7 +88,7 @@ impl Lookup<'_> {
     /// no probe with light is near.
     fn at(&self, at: Vec3) -> Option<Vec3> {
         let at = match self.origin {
-            Some(origin) => to_game_world(at, origin),
+            Some(origin) => to_game_world(at, Some(origin)),
             None => light_probes::to_game(at),
         };
         let room = self.culling.fight.room_of(&self.loaded.rooms, at);

@@ -221,6 +221,7 @@ fn play(
     presented: Res<PresentedSnapshot>,
     swap: Option<Res<SceneSwap>>,
     primary: PrimaryScene,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     cameras: Query<&GlobalTransform, crate::lifecycle_view::SceneCamera>,
     mut paced: ResMut<Paced>,
     mut bursts: ResMut<Bursts>,
@@ -246,7 +247,7 @@ fn play(
     let eye = cameras
         .iter()
         .next()
-        .map(|camera| crate::scene::game_to_bevy().inverse() * camera.translation());
+        .map(|camera| crate::scene::to_game_world(camera.translation(), origin.as_deref()));
     let Paced { next, names, .. } = &mut *paced;
     for ((effect, next), &name) in effects.iter().zip(next.iter_mut()).zip(names.iter()) {
         let near = eye.is_none_or(|eye| eye.distance(Vec3::from_array(effect.at)) <= REACH);

@@ -2680,9 +2680,12 @@ fn draw(
         Option<Res<crate::bolt_hits::BoltHits>>,
     ),
     (mut rearms, mut retired, mut fire, mut made, mut wardrobe, mut fading): Handovers,
-    swap: Res<SceneSwap>,
-    mut request: ResMut<CameraRequest>,
-    primary: PrimaryScene,
+    (swap, mut request, primary, origin): (
+        Res<SceneSwap>,
+        ResMut<CameraRequest>,
+        PrimaryScene,
+        Option<Res<crate::scene::RenderOrigin>>,
+    ),
     (time, (screen, clash), kotor): Pace,
     mut view: ResMut<View>,
     (mut hitboxes, mut guns, (mut roots, mut heights, mut heads), mut eyes, mut own_remote): (
@@ -3004,7 +3007,7 @@ fn draw(
         .next()
         .and_then(|(entity, projection)| Some((*transforms.get(entity).ok()?, projection)));
     let eye = camera.map_or(Vec3::ZERO, |(t, _)| {
-        game_to_bevy().inverse() * t.translation
+        crate::scene::to_game_world(t.translation, origin.as_deref())
     });
     let sees = camera.map(|(t, projection)| projection.compute_frustum(&GlobalTransform::from(t)));
     let zoom = camera.and_then(|(_, projection)| match projection {
@@ -3334,10 +3337,9 @@ fn draw(
                     pull_backs: &scene.pull_backs,
                     models: &scene.cutscene_models,
                     drawn: &|node| {
-                        globals
-                            .get(node)
-                            .ok()
-                            .map(|placed| game_to_bevy().inverse() * placed.translation())
+                        globals.get(node).ok().map(|placed| {
+                            crate::scene::to_game_world(placed.translation(), origin.as_deref())
+                        })
                     },
                 },
             )
@@ -3524,6 +3526,7 @@ fn draw(
         (photo, talk, first, watching),
         (camera_soles, fov, shaken),
         (mod_pose, time.elapsed_secs(), rig_shot, eye_m),
+        origin.as_deref(),
         wall_trace,
         &mut transforms,
         &mut cameras,
@@ -6518,6 +6521,7 @@ fn place_camera(
         Option<session::mod_hooks::CameraShot>,
         [f32; 3],
     ),
+    origin: Option<&crate::scene::RenderOrigin>,
     wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
     transforms: &mut Query<&mut Transform>,
     cameras: &mut Query<(Entity, &mut Projection), SceneCamera>,
@@ -6571,11 +6575,14 @@ fn place_camera(
     for (entity, mut projection) in cameras.iter_mut() {
         if let Ok(mut transform) = transforms.get_mut(entity) {
             let (forward, _, up) = sim::math::angle_vectors(angles);
-            *transform = Transform::from_translation(rotation * Vec3::from_array(location))
-                .looking_to(
-                    rotation * Vec3::from_array(forward),
-                    rotation * Vec3::from_array(up),
-                );
+            *transform = Transform::from_translation(crate::scene::to_bevy_world(
+                Vec3::from_array(location),
+                origin,
+            ))
+            .looking_to(
+                rotation * Vec3::from_array(forward),
+                rotation * Vec3::from_array(up),
+            );
         }
         if let Projection::Perspective(perspective) = &mut *projection {
             perspective.fov = fov.to_radians();

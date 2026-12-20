@@ -61,7 +61,7 @@ impl RenderCell {
         self.0
     }
 
-    pub const fn raw(self) -> u64 {
+    pub const fn raw(self) -> u32 {
         self.0.0
     }
 }
@@ -143,7 +143,7 @@ pub struct CellAreaData {
 pub struct CellSceneEntry {
     pub cell: RenderCell,
     pub key: Option<CellKey>,
-    pub sim_cell: Option<sim_core::id::CellId>,
+    pub sim_cell: Option<sim::CellId>,
     pub scene: Box<LoadedScene>,
     /// Cell world origin in unshifted game-space millimetres (`[x, y, z]`, +Z up).
     pub origin_mm: [i64; 3],
@@ -256,7 +256,7 @@ pub struct ActiveScenes {
     primary: Option<RenderCell>,
     primary_rev: u64,
     structure_rev: u64,
-    next_fallback_slot: u64,
+    next_fallback_slot: u32,
     pending_teardowns: Vec<PendingTeardown>,
     pending_added: Vec<CellAdded>,
     pending_removed: Vec<CellRemoved>,
@@ -321,6 +321,10 @@ impl ActiveScenes {
 
     pub fn get(&self, cell: RenderCell) -> Option<&LoadedScene> {
         self.entries.get(&cell).map(|e| e.scene.as_ref())
+    }
+
+    pub fn scene_of(&self, cell: RenderCell) -> Option<&LoadedScene> {
+        self.get(cell)
     }
 
     pub fn get_mut(&mut self, cell: RenderCell) -> Option<&mut LoadedScene> {
@@ -435,7 +439,7 @@ impl ActiveScenes {
         &mut self,
         cell: RenderCell,
         key: Option<CellKey>,
-        sim_cell: Option<sim_core::id::CellId>,
+        sim_cell: Option<sim::CellId>,
         scene: Box<LoadedScene>,
         origin_mm: [i64; 3],
     ) -> Option<RenderCell> {
@@ -514,7 +518,7 @@ impl ActiveScenes {
     pub fn promote_primary(
         &mut self,
         cell: RenderCell,
-        sim_cell: Option<sim_core::id::CellId>,
+        sim_cell: Option<sim::CellId>,
         demote_old_to_hidden: bool,
         immediate_old_teardown: bool,
     ) -> Option<RenderCell> {
@@ -749,7 +753,7 @@ pub fn set_primary_scene_world_with_meta(
     world: &mut World,
     scene: Box<LoadedScene>,
     key: Option<CellKey>,
-    sim_cell: Option<sim_core::id::CellId>,
+    sim_cell: Option<sim::CellId>,
 ) -> RenderCell {
     let slot = world
         .get_resource_mut::<StreamSlotAllocator>()

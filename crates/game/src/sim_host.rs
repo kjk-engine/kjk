@@ -575,7 +575,7 @@ pub struct SceneSwap {
     pub scene: bool,
     /// Module archive resolver already opened off-thread by `Installer::prepare`,
     /// handed straight to `dialogue_view` to avoid main-thread archive opens.
-    pub resolver: Option<Arc<vfs::Resolver>>,
+    pub resolver: Option<Arc<vfs::resolver::Resolver>>,
 }
 
 /// The loading screen's state, for the view that draws it

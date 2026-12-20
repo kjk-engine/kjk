@@ -365,7 +365,7 @@ fn scene_camera_with_origin(scene: &LoadedScene, origin: Option<&RenderOrigin>) 
     };
     let mut transform = camera_transform(&pose);
     if let Some(origin) = origin {
-        transform.translation = to_bevy_world(Vec3::from_array(pose.position), origin);
+        transform.translation = to_bevy_world(Vec3::from_array(pose.position), Some(origin));
     }
     (
         camera_view(),
@@ -417,7 +417,7 @@ pub fn apply_camera_request(
     for (mut transform, mut fly, mut projection) in &mut cameras {
         let mut next = camera_transform(&pose);
         if let Some(origin) = origin.as_deref() {
-            next.translation = to_bevy_world(Vec3::from_array(pose.position), origin);
+            next.translation = to_bevy_world(Vec3::from_array(pose.position), Some(origin));
         }
         *transform = next;
         fly.yaw = pose.yaw;
@@ -449,7 +449,7 @@ pub fn eye_of(camera: &GlobalTransform) -> Eye {
 pub fn eye_of_with_origin(camera: &GlobalTransform, origin: Option<&RenderOrigin>) -> Eye {
     let to_game = crate::scene::game_to_bevy().inverse();
     let eye = match origin {
-        Some(origin) => to_game_world(camera.translation(), origin) / asset_ja::UNIT,
+        Some(origin) => to_game_world(camera.translation(), Some(origin)) / asset_ja::UNIT,
         None => to_game * camera.translation() / asset_ja::UNIT,
     };
     Eye {

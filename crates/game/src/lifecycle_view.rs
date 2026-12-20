@@ -1003,13 +1003,13 @@ fn doors_with(
         let Some(fx) = door.fx.clone().filter(|fx| !fx.surfaces.is_empty()) else {
             continue;
         };
-        let placed = &scene.0.models[door.model];
+        let placed = &scene.models[door.model];
         if door.lit.is_none() && shown.is_some() {
             let nodes = models.iter().find(|model| model.index == door.model);
             door.lit = nodes.and_then(|model| {
                 looks.own_materials(
                     (&fx, &placed.ir, &model.nodes),
-                    &crate::model_fx::glows(&placed.ir, &scene.0.textures),
+                    &crate::model_fx::glows(&placed.ir, &scene.textures),
                 )
             });
         }

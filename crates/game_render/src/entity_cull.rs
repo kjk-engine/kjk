@@ -187,7 +187,7 @@ fn game_box(
     let affine = global.affine();
     let center_bevy = affine.transform_point3(Vec3::from(aabb.center));
     let center = match origin {
-        Some(origin) => to_game_world(center_bevy, origin),
+        Some(origin) => to_game_world(center_bevy, Some(origin)),
         None => to_game * center_bevy,
     };
     let half = abs_to_game * abs(Mat3::from(affine.matrix3)) * Vec3::from(aabb.half_extents);
@@ -389,7 +389,7 @@ fn cull(
             "peak_frame_entity_draws": tally.peak.1,
             "now": {
                 "eye": match origin_ref {
-                    Some(origin) => to_game_world(eye.translation(), origin).to_array(),
+                    Some(origin) => to_game_world(eye.translation(), Some(origin)).to_array(),
                     None => (game_to_bevy().inverse() * eye.translation()).to_array(),
                 },
                 "room_draws": room_draws,

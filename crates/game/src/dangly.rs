@@ -664,6 +664,7 @@ fn sway(
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (held, mut last_held): (Res<AnimationTime>, Local<Option<f32>>),
     wind: Res<Wind>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     mut totals: Local<SwayTotals>,
 ) {
     let started = Instant::now();
@@ -684,7 +685,6 @@ fn sway(
         }
     } else {
         let dt = dt.clamp(DT_MIN, DT_MAX);
-        let to_game = game_to_bevy().inverse();
         for (mut dangly, global, mesh) in &mut danglies {
             if mesh.id() != dangly.mesh || dangly.solved {
                 continue;
@@ -699,7 +699,8 @@ fn sway(
                 dangly.last = Some((place, turn));
                 continue;
             }
-            let blowing = game_to_bevy() * wind.at(to_game * place, dt);
+            let blowing =
+                game_to_bevy() * wind.at(crate::scene::to_game_world(place, origin.as_deref()), dt);
             let stepped = dangly.step((place, turn, scale), dt, blowing);
             if !stepped && !dangly.moving {
                 continue;

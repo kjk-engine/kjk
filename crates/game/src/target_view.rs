@@ -1206,9 +1206,16 @@ pub(crate) fn project(
                 .zip(roots.as_deref())
                 .and_then(|(id, roots)| roots.0.get(&id).copied());
             body.or_else(|| {
-                let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
-                object_model(menu, scene, made.as_deref(), (&models, &children))
-                    .map(|(entity, _)| entity)
+                let (menu, (primary_cell, scene)) =
+                    targeted.menu_model.zip(primary.cell().zip(primary.get()))?;
+                object_model(
+                    menu,
+                    scene,
+                    primary_cell,
+                    made.as_deref(),
+                    (&models, &children),
+                )
+                .map(|(entity, _)| entity)
             })
         })
         .map(|root| (root, target.hostile));

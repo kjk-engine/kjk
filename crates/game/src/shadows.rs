@@ -1632,7 +1632,7 @@ fn unseen_from(
         return UVec4::ZERO;
     };
     let at = match origin {
-        Some(origin) => crate::scene::to_game_world(low, origin),
+        Some(origin) => crate::scene::to_game_world(low, Some(origin)),
         None => crate::scene::game_to_bevy().inverse() * low,
     };
     culling

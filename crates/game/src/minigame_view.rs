@@ -437,15 +437,18 @@ fn load_with(
             if drawn.ghosts.len() >= wanted {
                 return;
             }
+            let Some(scene) = primary.get() else {
+                return;
+            };
             let mut spawning = Spawning {
                 spawner: models.spawner(
                     (&drawn.ghost_textures, None),
-                    scene.0.area_light(),
+                    scene.area_light(),
                     Batch::default(),
                 ),
                 hazes: &mut hazes,
                 textures: &drawn.ghost_textures,
-                lit: scene.0.lit,
+                lit: scene.lit,
                 root,
                 seed: drawn.ghosts.len() as u32 + 1,
                 commands: &mut commands,

@@ -491,7 +491,12 @@ fn keep(
 /// the dump.
 fn hold(
     mut held: ResMut<Held>,
-    (now, at, room): (Res<WeatherNow>, Res<ControlledAt>, Res<ControlledRoom>),
+    (now, at, room, origin): (
+        Res<WeatherNow>,
+        Res<ControlledAt>,
+        Res<ControlledRoom>,
+        Option<Res<scene::RenderOrigin>>,
+    ),
     profile: Option<Res<crate::weather_air::AreaProfile>>,
     cameras: Query<Entity, SceneCamera>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
@@ -518,7 +523,7 @@ fn hold(
             let to_game = game_to_bevy().inverse();
             let ahead = to_game * (eye.rotation * Vec3::NEG_Z);
             (
-                (to_game * eye.translation).truncate(),
+                scene::to_game_world(eye.translation, origin.as_deref()).truncate(),
                 f32::atan2(-ahead.x, ahead.y),
             )
         });

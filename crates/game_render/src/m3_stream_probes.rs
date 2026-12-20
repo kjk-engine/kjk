@@ -352,7 +352,7 @@ fn open_k1_installer() -> Result<Option<Installer>, String> {
 fn dummy_scene_swap(
     generation: u32,
     session_generation: u32,
-    resolver: Option<Arc<vfs::Resolver>>,
+    resolver: Option<Arc<vfs::resolver::Resolver>>,
 ) -> SceneSwap {
     SceneSwap {
         generation,
@@ -445,7 +445,7 @@ fn spike_m3_1_identity_handles_and_zero_spurious_resets() -> Result<String, Stri
         scenes.replace_primary(
             a,
             Some(CellKey::module(Game::Kotor1, "cell_a")),
-            Some(sim_core::id::CellId(0)),
+            Some(sim::CellId(0)),
             Box::new(scene_a),
             [0, 0, 0],
         );
@@ -540,7 +540,7 @@ fn spike_m3_1_identity_handles_and_zero_spurious_resets() -> Result<String, Stri
     // Promote Cell B while gated system is skipped for 5 frames, then re-enable it.
     {
         let mut scenes = app.world_mut().resource_mut::<ActiveScenes>();
-        scenes.promote_primary(cell_b, Some(sim_core::id::CellId(1)), true, false);
+        scenes.promote_primary(cell_b, Some(sim::CellId(1)), true, false);
     }
     for _ in 0..5 {
         app.update();
@@ -1723,7 +1723,7 @@ fn spike_m3_13_fast_aba_revisit_mid_teardown() -> Result<String, String> {
         scenes.replace_primary(
             a1,
             Some(key_a.clone()),
-            Some(sim_core::id::CellId(0)),
+            Some(sim::CellId(0)),
             Box::new(mk_a()),
             [0, 0, 0],
         );
@@ -1739,7 +1739,7 @@ fn spike_m3_13_fast_aba_revisit_mid_teardown() -> Result<String, String> {
     // Promote B and begin sliced teardown of A1.
     app.world_mut()
         .resource_mut::<ActiveScenes>()
-        .promote_primary(cell_b, Some(sim_core::id::CellId(1)), false, false);
+        .promote_primary(cell_b, Some(sim::CellId(1)), false, false);
     app.update();
     if app.world().resource::<CellTeardownQueue>().is_empty() {
         return Err("M3-13: expected A1 to still be draining mid-teardown!".into());
@@ -1754,7 +1754,7 @@ fn spike_m3_13_fast_aba_revisit_mid_teardown() -> Result<String, String> {
         let mut scenes = app.world_mut().remove_resource::<ActiveScenes>().unwrap();
         let a2 = scenes.allocate_cell(Some(&mut alloc));
         scenes.mount_hidden(a2, Some(key_a), Box::new(mk_a()), [0, 0, 0]);
-        scenes.promote_primary(a2, Some(sim_core::id::CellId(0)), true, false);
+        scenes.promote_primary(a2, Some(sim::CellId(0)), true, false);
         app.world_mut().insert_resource(alloc);
         app.world_mut().insert_resource(scenes);
         a2
