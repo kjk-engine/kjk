@@ -68,6 +68,8 @@ var<private> wall_hit_normal: vec3<f32>;
 // A ground piece's own surface (`OWN_SURFACE`), which takes the rock's place.
 var<private> wall_own: WallLayer;
 var<private> wall_foot_share: f32;
+// Drained share of the wet bank, zero on the floor and on bare rock.
+var<private> wall_porous: f32;
 // The floor's soil fallback when an area has no ground file.
 const WALL_FOOT_SOIL: vec3<f32> = vec3<f32>(0.0185, 0.0131, 0.0055);
 
@@ -140,7 +142,10 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     let bank_shoulder = smoothstep(0.23, 0.46, contact) * (1.0 - smoothstep(0.72, 0.96, contact));
     let fragments = ground_value_noise(flat_game * 5.3 + vec2<f32>(world.y * 3.2, 0.0));
     let bank_drift = ground_value_noise(flat_game * 1.6) - 0.5;
-    let deposit = wall.params.blend.x * bank_shoulder * (0.37 * bank_drift + 0.19 * (fragments - 0.5));
+    // Contact spans twice the local bank height. Carry mud higher
+    // into recesses without coating the cliff where contact saturates.
+    let deposit = wall.params.blend.x * bank_shoulder
+        * (0.14 + 0.60 * bank_drift + 0.39 * (fragments - 0.5) + 0.32 * (0.5 - height));
     let foot = 1.0 - smoothstep(0.45, 0.78, contact - 0.2 * ragged - 0.15 * (0.5 - height) - deposit);
 }
     let has_floor = ground.blend.z > 0.5;
@@ -311,7 +316,7 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     // Foot of the wall: run the exact ground shader (`ground_surface_at`) so
     // the soil bank matches the path's own track mud, soil, moss and leaves
     // seamlessly, with a subtle dark crease where the rock rises out of it.
-    let crease = smoothstep(0.30, 0.48, contact) * (1.0 - smoothstep(0.48, 0.68, contact));
+    var crease = smoothstep(0.30, 0.48, contact) * (1.0 - smoothstep(0.48, 0.68, contact));
     wall_foot_share = 0.0;
     if has_floor && foot > 0.001 {
         wall_foot_share = foot;
@@ -321,13 +326,19 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         // At the toe the displaced wall meets the floor at an angle.
         // Ease the relief and wet highlights onto the ramp together.
         // Leave vertical faces and overhangs in their original frame.
-        let toe = (1.0 - smoothstep(0.025, 0.22, contact)) * smoothstep(0.25, 0.75, face.y);
+        let toe = (1.0 - smoothstep(0.05, 0.34, contact)) * smoothstep(0.10, 0.60, face.y);
         bed_face = normalize(mix(face, vec3<f32>(0.0, 1.0, 0.0), toe));
         // Debris settles in pockets on the shoulder. Keep the floor's
         // original scatter at the join and avoid stretching it up cliffs.
         let pocket = smoothstep(0.27, 0.73, ground_value_noise(flat_game * 1.85));
-        debris = wall.params.blend.x * pocket * smoothstep(0.04, 0.19, contact)
-            * (1.0 - smoothstep(0.24, 0.35, contact)) * smoothstep(0.38, 0.83, face.y) * foot;
+        // Gentle ledges far above the floor can also have contact 0.36.
+        let ledge = smoothstep(0.29, 0.36, contact) * smoothstep(0.62, 0.91, face.y);
+        let bank = wall.params.blend.x * smoothstep(0.02, 0.16, contact) * foot * (1.0 - ledge);
+        debris = bank * mix(0.24, 1.0, pocket) * smoothstep(0.21, 0.65, face.y);
+        // Keep the crease only in hollows where the cliff is exposed.
+        crease *= 1.0 - 0.88 * bank;
+        let grain = ground_value_noise(flat_game * 31.0 + vec2<f32>(world.y * 9.0, 0.0));
+        wall_porous = bank * mix(0.42, 1.0, smoothstep(0.12, 0.81, grain + 0.23 * pocket));
 }
         let floor_px = ground_surface_at(
             world,
@@ -340,8 +351,10 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
             smoothstep(0.35, 0.75, bed_face.y),
             debris,
         );
-        let floor_normal = ground_shading_normal(bed_face, floor_px.normal);
-        out.colour = mix(out.colour, floor_px.colour, foot);
+        let relief = floor_px.normal * (1.0 + 0.48 * wall_porous);
+        let floor_normal = ground_shading_normal(bed_face, relief);
+        // Damp grains stay dark even where the continuous film drains.
+        out.colour = mix(out.colour, floor_px.colour * (1.0 - 0.24 * wall_porous), foot);
         out.roughness = mix(out.roughness, floor_px.roughness, foot);
         out.occlusion = mix(out.occlusion, floor_px.occlusion, foot);
         normal = normalize(mix(normal, floor_normal, foot));

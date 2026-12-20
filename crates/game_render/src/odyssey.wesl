@@ -46,7 +46,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
-    wall, wall_foot_share, wall_hit_normal, wall_own, wall_surface, WallLayer
+    wall, wall_foot_share, wall_porous, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
 @if(GROUND_LAYERS && ROCK_WALL && BARK) import kjk::odyssey_rock_wall::{
     bark_foot_share, bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp,
@@ -1393,6 +1393,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if waterline.y > 0.002 {
             base = vec4<f32>(mix(base.rgb, vec3<f32>(0.8, 0.84, 0.86), waterline.y), base.a);
         }
+    }
+}
+@if(WET_SURFACE && GROUND_LAYERS && ROCK_WALL && !BARK && !OWN_SURFACE) {
+    // The top of the bank drains between the grains. Keep the lower
+    // edge saturated and narrow the continuous coat to the wet pockets.
+    if wall_porous > 0.0 {
+        pbr.roughness = mix(pbr.roughness, max(pbr.roughness, 0.43), wall_porous);
+        wet_film.x *= 1.0 - 0.80 * wall_porous;
+        coat.x *= 1.0 - 0.80 * wall_porous;
+        coat.y = mix(coat.y, max(coat.y, 0.33), wall_porous);
     }
 }
 @if(DETAIL_NORMAL) {
@@ -3469,13 +3479,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
 }
 @if(GROUND_LAYERS && ROCK_WALL && !BARK && !OWN_SURFACE) {
-            // Grazing sky reflections on a raised bank break into small
-            // glints. Preserve the level wet floor and the exposed cliff.
-            let grazing_bank = wall.params.blend.x * wall_foot_share
-                * (1.0 - smoothstep(0.12, 0.59, abs(dot(geom_normal, view_dir))))
-                * (1.0 - smoothstep(0.85, 0.99, geom_normal.y));
-            ssr_refl *= 1.0 - 0.76 * grazing_bank;
-            ssr_rough = mix(ssr_rough, max(ssr_rough, 0.31), grazing_bank);
+            // Break the sky reflection where runoff leaves porous soil.
+            ssr_refl *= 1.0 - 0.88 * wall_porous;
+            ssr_rough = mix(ssr_rough, max(ssr_rough, 0.36), wall_porous);
 }
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 var r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
