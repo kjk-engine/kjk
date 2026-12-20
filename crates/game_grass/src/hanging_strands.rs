@@ -48,6 +48,55 @@ pub(crate) struct StrandCache {
     bake_mtime: Option<SystemTime>,
     rules_mtime: Option<SystemTime>,
     last_stat_secs: f32,
+    contacts_visible: bool,
+    contacts: Vec<u32>,
+}
+
+// Keep a sparse footprint of the bottom of the woody mesh in its own frame.
+// The scaled and rotated points below use exactly the instance's basis.
+fn footprint(mesh: &ObjVariant) -> Vec<Vec3> {
+    let mut samples: Vec<Vec3> = Vec::new();
+    for &pos in &mesh.positions {
+        let p = Vec3::from_array(pos);
+        if p.z.abs() < 0.033 && samples.iter().all(|q| q.distance_squared(p) > 0.076 * 0.076) {
+            samples.push(p);
+        }
+    }
+    samples
+}
+
+// One linked list per hash bucket. Collisions are harmless because the
+// shader tests distance and orientation in world space before shading.
+fn contact(data: &mut Vec<u32>, p: Vec3, n: Vec3, radius: f32) {
+    const MASK: u32 = (1 << 17) - 1;
+    if data.is_empty() {
+        data.resize(MASK as usize + 2, 0);
+        data[0] = MASK;
+    }
+    let r = radius.clamp(0.04, 0.24);
+    let lo = ((p - Vec3::splat(r)) * 2.0).floor().as_ivec3();
+    let hi = ((p + Vec3::splat(r)) * 2.0).floor().as_ivec3();
+    let at = data.len() as u32;
+    // At most eight half-metre cells intersect this sample.
+    if data.len() + 20 > kjk_game::surface_walls::WALL_ROOT_WORDS {
+        return;
+    }
+    let byte = |v: f32| ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let packed = u32::from_le_bytes([byte(n.x), byte(n.y), byte(n.z), (r * 1000.0).round() as u8]);
+    data.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits(), packed]);
+    for z in lo.z..=hi.z {
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let key = (x as u32).wrapping_mul(73856093)
+                    ^ (y as u32).wrapping_mul(19349663)
+                    ^ (z as u32).wrapping_mul(83492791);
+                let bucket = 1 + (key & MASK) as usize;
+                let next = data[bucket];
+                data[bucket] = data.len() as u32;
+                data.extend([at, next]);
+            }
+        }
+    }
 }
 
 /// GPU layout of one vertex inside `HangLeafShapes` (`3 * vec4<f32>`).
@@ -77,6 +126,7 @@ struct StemTextures {
 }
 
 struct KindLeafAssets {
+    root_points: Vec<Vec<Vec3>>,
     shape_buf: Handle<ShaderBuffer>,
     max_corners: usize,
     variant_count: usize,
@@ -110,6 +160,7 @@ pub(crate) fn sync_strands(
             for e in &old {
                 commands.entity(e).try_despawn();
             }
+            kjk_game::surface_walls::upload_root_contacts(&mut buffers, &[]);
             *cache = StrandCache::default();
         }
         return;
@@ -143,8 +194,19 @@ pub(crate) fn sync_strands(
         }
     }
 
-    let rebuild =
-        scene.is_changed() || cache.spawned_enhanced != Some(enhanced) || disk_changed;
+    let visible = enhanced && display.as_deref().is_none_or(|d| d.grass)
+        && !matches!(*view, HangingView::Measure(_));
+    let rebuild = scene.is_changed() || cache.spawned_enhanced != Some(enhanced) || disk_changed;
+    if rebuild || cache.contacts_visible != visible {
+        cache.contacts_visible = visible;
+        if rebuild {
+            cache.contacts.clear();
+        }
+        kjk_game::surface_walls::upload_root_contacts(
+            &mut buffers,
+            if visible { &cache.contacts } else { &[] },
+        );
+    }
 
     if rebuild {
         for e in &old {
@@ -179,7 +241,15 @@ pub(crate) fn sync_strands(
                     &mut materials,
                     &mut images,
                     &mut buffers,
+                    &mut cache.contacts,
                 );
+                if cache.contacts.len() + 20 > kjk_game::surface_walls::WALL_ROOT_WORDS {
+                    bevy::log::warn!("hanging root contact grid full, some contacts omitted");
+                }
+                bevy::log::info!("hanging root contacts: {} words", cache.contacts.len());
+                if visible {
+                    kjk_game::surface_walls::upload_root_contacts(&mut buffers, &cache.contacts);
+                }
                 bevy::log::info!(
                     "hanging strands: spawned {} strands ({} joints, {stem_batches} stem batches) + {leaf_clusters} leaf clusters ({leaf_chunks} chunks)",
                     bake.strands.len(),
@@ -403,6 +473,7 @@ fn spawn_strands_and_leaves(
     materials: &mut Assets<GrassMaterial>,
     images: &mut Assets<Image>,
     buffers: &mut Assets<ShaderBuffer>,
+    contacts: &mut Vec<u32>,
 ) -> (usize, usize, usize) {
     let area_light = loaded.area_light();
     let (fog_color, fog_range, fogged) = match area_light.fog {
@@ -499,6 +570,11 @@ fn spawn_strands_and_leaves(
                     &mut tex_cache,
                 );
                 Some(KindLeafAssets {
+                    root_points: if kind.name == "ivy-fork" {
+                        variants.iter().map(footprint).collect()
+                    } else {
+                        Vec::new()
+                    },
                     shape_buf,
                     max_corners,
                     variant_count: variants.len(),
@@ -1020,6 +1096,15 @@ fn spawn_strands_and_leaves(
         };
         let p = Vec3::from_array(h.position) + n * h.standoff_m;
         let variant = (hash_u32(h.seed ^ 0x2545_f491) as usize) % assets.variant_count;
+        if let Some(points) = assets.root_points.get(variant) {
+            let x_dir = y_dir.cross(z_dir).normalize();
+            for point in points {
+                let centre = p + (x_dir * point.x + y_dir * point.y + z_dir * point.z) * h.scale;
+                contact(contacts, centre, n, 0.092 * h.scale);
+            }
+        } else if kind.name == "rim-spill" || kind.name == "crack-fern" {
+            contact(contacts, p, n, (0.105 * h.scale).min(0.225));
+        }
         let sky_packed = h.sky.clamp(0.0, 0.995);
         let cell_x = (p.x / LEAF_CHUNK_M).floor() as i32;
         let cell_y = (p.y / LEAF_CHUNK_M).floor() as i32;
