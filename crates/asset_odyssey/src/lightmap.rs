@@ -585,6 +585,12 @@ pub struct HybridProbeSet {
 
 /// Encodes a `HybridProbeSet` into a compact deflate-compressed `KJP1` binary buffer.
 pub fn encode_hybrid_probes(set: &HybridProbeSet) -> io::Result<Vec<u8>> {
+    encode_hybrid_probes_at(set, KLM_DEFLATE)
+}
+
+/// `encode_hybrid_probes` at deflate `level` (`KLM_DEFLATE` or
+/// `KLM_DEFLATE_FAST`). The file holds the same probes at any level.
+pub fn encode_hybrid_probes_at(set: &HybridProbeSet, level: u8) -> io::Result<Vec<u8>> {
     let mut raw = Vec::with_capacity(64 + set.probes.len() * HYBRID_PROBE_BYTES);
     let sun_flags = u8::from(set.sun1.is_some()) | (u8::from(set.sun2.is_some()) << 1);
     raw.push(sun_flags);
@@ -651,7 +657,7 @@ pub fn encode_hybrid_probes(set: &HybridProbeSet) -> io::Result<Vec<u8>> {
         raw.extend_from_slice(&map_idx.to_le_bytes());
         raw.extend_from_slice(&texel.to_le_bytes());
     }
-    let compressed = miniz_oxide::deflate::compress_to_vec(&raw, 6);
+    let compressed = miniz_oxide::deflate::compress_to_vec(&raw, level);
     let mut out = Vec::with_capacity(8 + compressed.len());
     out.extend_from_slice(&HYBRID_PROBES_MAGIC);
     out.extend_from_slice(&set.format.to_le_bytes());
