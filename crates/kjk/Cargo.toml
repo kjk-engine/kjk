@@ -60,6 +60,7 @@ rules.workspace = true
 net.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml = "1"
 saves.workspace = true
 image.workspace = true
 # `kjk detail-bake --gpu`: its own device with ray queries, the same wgpu

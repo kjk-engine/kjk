@@ -23,18 +23,27 @@
 [ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,21p' "$0"; exit 2; }
 module=$1 game=$2 label=${3:-$(date +%m%d-%H%M)} folder=${4:-bake-$1}
 . "$(dirname "$0")/bake-env.sh" "$folder"
-set -- $(python -I - "$ROOT/data/lights/bake.toml" "$module" <<'PY'
+# The area's light file in the profile's mods may set the bake in its [bake]
+# table, as kjk Studio reads it. kjk prints that table in bake.toml's layout,
+# and it then takes the place of data/lights/bake.toml.
+SETTINGS=$ROOT/data/lights/bake.toml
+"$KJK" detail-bake "$module" --game "$game" --bake-settings > "$HERE/settings-$label.toml" 2> "$HERE/settings-$label.log" || { tail -3 "$HERE/settings-$label.log"; exit 1; }
+if [ -s "$HERE/settings-$label.toml" ]; then
+  SETTINGS=$HERE/settings-$label.toml
+  echo "$module takes its bake settings from its light file"
+fi
+set -- $(python -I - "$SETTINGS" "$module" <<'PY'
 import sys, tomllib
 path, module = sys.argv[1], sys.argv[2]
 data = tomllib.load(open(path, 'rb'))
-entry = data.get('modules', {}).get(module, data['default'])
+entry = data.get('modules', {}).get(module, data.get('default'))
 if 'levels' in entry:
     print('levels', entry['levels'], entry.get('of', 'original'), entry.get('scale', 1.0))
 else:
     print('share', entry['share'], entry.get('ceiling', 'none'), entry.get('of', 'original'))
 PY
 )
-KJK_BAKE_SUN=$(python -I - "$ROOT/data/lights/bake.toml" "$module" <<'PY'
+KJK_BAKE_SUN=$(python -I - "$SETTINGS" "$module" <<'PY'
 import sys, tomllib
 data = tomllib.load(open(sys.argv[1], 'rb'))
 sun = data.get('modules', {}).get(sys.argv[2], {}).get('sun')
@@ -42,13 +51,13 @@ if sun:
     print(' '.join(str(number) for key in ('toward', 'colour', 'sky', 'toward2', 'colour2') for number in sun.get(key, [])), sun.get('width', ''))
 PY
 )
-KJK_BAKE_SKYLIGHTS=$(python -I - "$ROOT/data/lights/bake.toml" "$module" <<'PY'
+KJK_BAKE_SKYLIGHTS=$(python -I - "$SETTINGS" "$module" <<'PY'
 import sys, tomllib
 data = tomllib.load(open(sys.argv[1], 'rb'))
 print(' '.join(data.get('modules', {}).get(sys.argv[2], {}).get('sun', {}).get('skylights', [])))
 PY
 )
-KJK_BAKE_EVEN=$(python -I - "$ROOT/data/lights/bake.toml" "$module" <<'PY'
+KJK_BAKE_EVEN=$(python -I - "$SETTINGS" "$module" <<'PY'
 import sys, tomllib
 data = tomllib.load(open(sys.argv[1], 'rb'))
 entry = data.get('modules', {}).get(sys.argv[2], {})
@@ -92,7 +101,7 @@ esac
 # A module whose entry has `dark_unlit = true` gets `unlit.txt` in its set,
 # and the game then shows its rooms' surfaces with no lightmap dark.
 status=$?
-if python -I -c "import tomllib,sys;sys.exit(0 if tomllib.load(open(sys.argv[1],'rb')).get('modules',{}).get(sys.argv[2],{}).get('dark_unlit') else 1)" "$ROOT/data/lights/bake.toml" "$module"; then
+if python -I -c "import tomllib,sys;sys.exit(0 if tomllib.load(open(sys.argv[1],'rb')).get('modules',{}).get(sys.argv[2],{}).get('dark_unlit') else 1)" "$SETTINGS" "$module"; then
   for set_ in "$HERE/bake/$label"/*/b; do [ -d "$set_" ] && echo "dark" > "$set_/unlit.txt"; done
 fi
 exit $status

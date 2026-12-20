@@ -84,7 +84,7 @@ pub(crate) struct DetailBakeArgs {
     /// The fitted lights to bake from: a file the game writes when
     /// KJK_FITTED_DUMP names it. Every bake needs it, and a bake that
     /// stays open (--serve) takes it with each request
-    #[arg(long, required_unless_present_any = ["fingerprint", "stamp", "serve"])]
+    #[arg(long, required_unless_present_any = ["fingerprint", "stamp", "serve", "bake_settings"])]
     pub(crate) lights: Option<std::path::PathBuf>,
     /// The bake always runs on the graphics card. The flag is still
     /// taken, so older command lines keep working
@@ -242,6 +242,12 @@ pub(crate) struct DetailBakeArgs {
     /// a whole bake's
     #[arg(long)]
     pub(crate) b_only: bool,
+    /// Bake nothing. Print the bake settings of the module's light file
+    /// (its [bake] table, in a mod of the profile) as data/lights/bake.toml
+    /// lays them out, under [modules.<module>], or nothing where the light
+    /// file has none. tools/light-kinds/bake.sh reads them before bake.toml
+    #[arg(long)]
+    pub(crate) bake_settings: bool,
     /// Stay open for the module and bake once for each request on the
     /// input, reusing what did not change. --lights, --out, --levels and
     /// --levels-out come with each request (`detail_bake::serve`)
@@ -297,8 +303,12 @@ pub(crate) fn detail_bake(
         gpu_fields,
         b_only,
         serve,
+        bake_settings,
         out,
     } = args;
+    if bake_settings {
+        return detail_bake::print_bake_settings(&discover(), &module, game.as_deref(), profile);
+    }
     if fingerprint || stamp.is_some() {
         return detail_bake::fingerprint(&discover(), &module, game.as_deref(), profile, stamp.as_deref());
     }

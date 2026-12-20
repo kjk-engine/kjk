@@ -164,6 +164,45 @@ fn bake_module(
     bake_areas((install, &resolver, &built, &mut reader), lights, options, out, &mut kept)
 }
 
+/// Runs `kjk detail-bake --bake-settings`: prints the `[bake]` table of
+/// the module's light file under `[modules.<module>]`, as
+/// `data/lights/bake.toml` lays out an entry, or nothing where the light
+/// file has none. `tools/light-kinds/bake.sh` then reads it in place of
+/// `bake.toml`, as kjk Studio does (`studio_core::levels::light_file_entry`).
+pub fn print_bake_settings(
+    discovery: &Discovery,
+    module: &str,
+    game: Option<&str>,
+    profile: Option<&LoadedProfile>,
+) -> ExitCode {
+    let module = module.to_ascii_lowercase();
+    let (_, install) = match install_with(discovery, &module, game, profile) {
+        Ok(found) => found,
+        Err(error) => {
+            eprintln!("detail-bake: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let area_data = kjk_game::area_data::AreaData::load(install.level_data(), &module);
+    let Some(text) = area_data.light_file() else {
+        return ExitCode::SUCCESS;
+    };
+    let Ok(document) = text.parse::<toml::Table>() else {
+        eprintln!("detail-bake: the light file of {module} is not TOML");
+        return ExitCode::FAILURE;
+    };
+    let Some(bake) = document.get("bake").filter(|bake| bake.is_table()) else {
+        return ExitCode::SUCCESS;
+    };
+    let mut modules = toml::Table::new();
+    modules.insert(module.clone(), bake.clone());
+    let mut settings = toml::Table::new();
+    settings.insert("modules".into(), toml::Value::Table(modules));
+    let out = settings.to_string();
+    outln!("{out}");
+    ExitCode::SUCCESS
+}
+
 /// A map by places in the area, which the bake only looks up: its hasher is
 /// much faster than the standard one's, and the lookups are the same.
 type FastMap<K, V> = bevy::platform::collections::HashMap<K, V>;
