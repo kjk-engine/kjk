@@ -55,7 +55,7 @@ fn draw(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) l
         let relief = max(ground.blend.w, 1.0e-4);
         let mud = -(1.0 - height) * relief;
         let rest = -0.5 * relief;
-        let st = stamps_at(game, across, along, false);
+        let st = stamps_at(game, across, along, false, 0.0);
         let pressed = mud + (rest - mud) * 0.85 * st.press + st.dz;
         relief_height = clamp(1.0 + pressed / relief, 0.0, 1.0);
         let scale = ground.stamps.y;

@@ -105,7 +105,7 @@ fn stamp_hash(cell: vec2<i32>, seed: u32, draw: u32) -> vec4<f32> {
 // The stamps at `game` (game X and Y), with the pixel's footprint `across`
 // by `along`. With `colour` false only the heights are read, as the canvas's
 // pass needs.
-fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool) -> StampsAt {
+fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, debris: f32) -> StampsAt {
     var out = StampsAt(0.0, 0.0, vec2<f32>(0.0), 0.0, -1.0e9, vec2<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), vec2<f32>(0.0), 0.5, 0u, 0.0);
     let width = stamps[0];
     let height = stamps[1];
@@ -198,7 +198,9 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool)
                     continue;
                 }
                 let chance = f32((stamps[chances + u32(gc.y) * gw + u32(gc.x)] >> byte) & 0xffu) / 255.0;
-                if h.x >= chance {
+                // Reuse the same cells and pictures as the path. Only
+                // the heaped bank retains more grit and leaf fragments.
+                if h.x >= mix(chance, max(chance, 0.82), debris) {
                     continue;
                 }
                 let h2 = stamp_hash(cell_at, seed, 1u);

@@ -270,6 +270,7 @@ impl BarkToml {
             shape_step_m: 0.2,
             bank_width_m: 0.0,
             bank_height_m: 0.0,
+            bank_heaps: 0.0,
         };
         Ok(Bark {
             rock,

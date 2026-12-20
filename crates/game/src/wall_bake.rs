@@ -23,6 +23,8 @@
 //! line in the log (and in kjk Studio's agent link) says why and how to
 //! bake them again.
 
+mod heaps;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -176,6 +178,18 @@ impl AreaKey {
             textures: *names.finalize().as_bytes(),
             rooms: *meshes.finalize().as_bytes(),
         }
+    }
+
+    // Only opt-in bakes depend on the extra shaping pass.
+    fn heaped(mut self, amount: f32) -> Self {
+        if amount > 0.0 {
+            let mut h = blake3::Hasher::new();
+            h.update(&self.numbers);
+            h.update(b"soil heaps 1");
+            h.update(&amount.to_le_bytes());
+            self.numbers = *h.finalize().as_bytes();
+        }
+        self
     }
 
     /// The parts of `self` that differ from `other`, in words.
@@ -420,6 +434,7 @@ pub struct Report {
 /// floor's, the room meshes and the candidates.
 struct Inputs<'a> {
     shape: Shape,
+    bank_heaps: f32,
     textures: Vec<String>,
     except: Vec<String>,
     floor: Vec<String>,
@@ -446,6 +461,7 @@ impl<'a> Inputs<'a> {
             .collect();
         Ok(Inputs {
             shape,
+            bank_heaps: rock.bank_heaps,
             floor: area_data.ground().map_or_else(Vec::new, |g| g.textures),
             rooms: room_meshes(rooms, models),
             candidates: candidates(rooms, models, area_data, &textures, &rock.except),
@@ -467,6 +483,7 @@ impl<'a> Inputs<'a> {
             rooms,
         )
         .holding(&self.holds)
+        .heaped(self.bank_heaps)
     }
 
     /// The candidates by their key, each key once, in order.
@@ -585,7 +602,13 @@ pub fn bake_rooms(
     let area = area.walkable(&walk).holding(inputs.holds.clone());
     let build_ms = started.elapsed().as_secs_f64() * 1000.0;
     let shaping = Instant::now();
-    let shaped = area.shape_all(&targets);
+    let mut shaped = area.shape_all(&targets);
+    if inputs.bank_heaps > 0.0 && inputs.shape.bank_width > 0.0 {
+        let scale = inputs.bank_heaps * inputs.shape.bank_height.min(0.55);
+        for (wall, target) in shaped.iter_mut().zip(&targets) {
+            heaps::displace(wall, target.to_game, scale);
+        }
+    }
     let kept: Vec<Vec<f32>> = targets
         .iter()
         .map(|t| area.contacts(t.part, t.to_game))
@@ -1255,7 +1278,8 @@ impl WallShapes {
             floor,
             room_meshes(rooms, models).into_iter(),
         )
-        .holding(&trunk_holds(rooms, models, area_data));
+        .holding(&trunk_holds(rooms, models, area_data))
+        .heaped(rock.bank_heaps);
         let again = format!("Bake them with `kjk bake-walls {area} --profile PROFILE.toml`.");
         let shown = shown(files);
         let (bake, note) = match files {

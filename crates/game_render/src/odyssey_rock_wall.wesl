@@ -310,12 +310,18 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     if has_floor && foot > 0.001 {
         wall_foot_share = foot;
         var bed_face = face;
+        var debris = 0.0;
 @if(!BARK && !OWN_SURFACE) {
         // At the toe the displaced wall meets the floor at an angle.
         // Ease the relief and wet highlights onto the ramp together.
         // Leave vertical faces and overhangs in their original frame.
         let toe = (1.0 - smoothstep(0.025, 0.22, contact)) * smoothstep(0.25, 0.75, face.y);
         bed_face = normalize(mix(face, vec3<f32>(0.0, 1.0, 0.0), toe));
+        // Debris settles in pockets on the shoulder. Keep the floor's
+        // original scatter at the join and avoid stretching it up cliffs.
+        let pocket = smoothstep(0.27, 0.73, ground_value_noise(flat_game * 1.85));
+        debris = wall.params.blend.x * pocket * smoothstep(0.04, 0.19, contact)
+            * (1.0 - smoothstep(0.24, 0.35, contact)) * smoothstep(0.38, 0.83, face.y) * foot;
 }
         let floor_px = ground_surface_at(
             world,
@@ -326,6 +332,7 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
             bed_face,
             eye,
             smoothstep(0.35, 0.75, bed_face.y),
+            debris,
         );
         let floor_normal = ground_shading_normal(bed_face, floor_px.normal);
         out.colour = mix(out.colour, floor_px.colour, foot);
