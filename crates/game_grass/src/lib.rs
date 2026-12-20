@@ -774,7 +774,7 @@ fn spawn(
     let grass_on = display.is_none_or(|display| display.grass);
     let primary_cell = scenes.primary_cell();
 
-    for (cell, entry) in scenes.iter() {
+    for (&cell, entry) in scenes.iter() {
         let Some(root) = entry.root else {
             continue;
         };
@@ -810,9 +810,6 @@ fn spawn(
                 Visibility::Hidden
             };
             let lightmap = patch.lightmap.as_ref().and_then(|name| {
-                if let Some(shared) = loaded.images.get(name) {
-                    return Some(shared.clone());
-                }
                 let texture = loaded.textures.get(name)?;
                 Some(
                     lightmaps

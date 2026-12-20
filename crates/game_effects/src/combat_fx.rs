@@ -505,7 +505,7 @@ fn seed(a: u32, b: u32) -> Rng {
     kjk_game::view_rng::ja_seed(a, b.wrapping_mul(0x85eb_ca6b))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
@@ -535,10 +535,11 @@ fn draw(
         Option<ResMut<HookVisuals>>,
         ResMut<BlasterShots>,
     ),
-    (rooms, mut level, doors): (
+    (rooms, mut level, doors, origin): (
         Option<Res<kjk_game::shadows::RoomSurfaces>>,
         Local<DrawnLevel>,
         Res<kjk_game::sim_host::PresentedDoors>,
+        Option<Res<kjk_game::scene::RenderOrigin>>,
     ),
 ) {
     let Some(mut drawn) = drawn else { return };
@@ -782,8 +783,9 @@ fn draw(
     let Some(camera) = cameras.iter().next() else {
         return;
     };
-    let eye = kjk_game::scene_camera::eye_of(camera);
-    let to_bevy = |p: Vec3| game_to_bevy() * (p * UNIT);
+    let origin_ref = origin.as_deref();
+    let eye = kjk_game::scene_camera::eye_of_with_origin(camera, origin_ref);
+    let to_bevy = |p: Vec3| kjk_game::scene::to_bevy_world(p * UNIT, origin_ref);
     // The host's copies of own bolts: each drawn as far off as the own bolt
     // was when it took over, closing; none for one that stopped.
     let mut offsets: BTreeMap<SimId, Option<Vec3>> = BTreeMap::new();

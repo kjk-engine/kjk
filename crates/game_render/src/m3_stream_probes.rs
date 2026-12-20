@@ -60,7 +60,7 @@ use kjk_game::scene::{
     ActiveScenes, AreaFogColor, BLOCKS_ON_GPU, CellMember, Culling, DDGI_FAR_CELLS_PER_BLOCK,
     DDGI_NEAR_CELLS_PER_BLOCK, DormantCell, FlyCamera, Headless, KeepSceneTexturePixels,
     LiveBlades, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PrimaryScene, PrimarySceneRev, RenderCell,
-    RenderOrigin, SceneEntity, SceneLights, SceneRoot, SharedImages, TEXTURE_SIDE, TeardownPolicy,
+    RenderOrigin, SceneEntity, SceneLights, SceneRoot, TEXTURE_SIDE, TeardownPolicy,
     current_anisotropy, reset_upload_fallback_count, set_anisotropy_for_probe,
     set_primary_scene_world, texture_side, to_bevy_world, to_game_world, upload_fallback_count,
 };
@@ -132,6 +132,9 @@ fn make_rgba_tex(width: u32, height: u32, fill: [u8; 4]) -> TextureIr {
         height,
         encoding: Encoding::Rgba8,
         mips: vec![mip0],
+        frames: Vec::new(),
+        frame_mips: Vec::new(),
+        faces: Vec::new(),
         cube: false,
         facts: TextureFacts::default(),
     }
@@ -285,7 +288,6 @@ fn build_m3_spawn_app(gpu_class: GpuStreamingClass, policy: TeardownPolicy) -> A
     .init_resource::<RoomQueries>()
     .init_resource::<SceneTextures>()
     .init_resource::<AnimatedMaterials>()
-    .init_resource::<SharedImages>()
     .init_resource::<SceneLights>()
     .init_resource::<AreaLights>()
     .init_resource::<FittedVolumeLights>()
@@ -303,8 +305,7 @@ fn build_m3_spawn_app(gpu_class: GpuStreamingClass, policy: TeardownPolicy) -> A
     .init_resource::<SwaySlots>()
     .init_resource::<Draping>()
     .init_resource::<Combing>()
-    .init_resource::<kjk_game::pipelines::WarmupModule>()
-    .init_resource::<kjk_game::scene::VariantImages>();
+    .init_resource::<kjk_game::pipelines::WarmupModule>();
 
     {
         let mut buffers = app
@@ -325,9 +326,7 @@ fn build_m3_spawn_app(gpu_class: GpuStreamingClass, policy: TeardownPolicy) -> A
     }
 
     init_streaming_resources(&mut app);
-    app.insert_resource(gpu_class.clone());
-    app.insert_resource(AssetTexturePool::new(gpu_class.dormant_pool_budget_bytes));
-    app.insert_resource(CellVramLedger::new(gpu_class.vram_soft_budget_bytes));
+    app.insert_resource(gpu_class);
     add_spawn_systems(&mut app);
     app
 }
@@ -762,8 +761,8 @@ fn spike_m3_4_teardown_queue_budgets_dead_slots_and_deferred_ledger() -> Result<
     let b_still_in_ledger = app
         .world()
         .resource::<CellVramLedger>()
-        .slot_bytes(cell_b.slot())
-        > 0;
+        .slot(cell_b.slot())
+        .is_some();
     let b_in_dead_rays = app
         .world()
         .resource::<DeadRaySlots>()
@@ -840,8 +839,8 @@ fn spike_m3_4_teardown_queue_budgets_dead_slots_and_deferred_ledger() -> Result<
     if app
         .world()
         .resource::<CellVramLedger>()
-        .slot_bytes(cell_b.slot())
-        != 0
+        .slot(cell_b.slot())
+        .is_some()
     {
         return Err("H4: CellVramLedger still held Cell B after teardown completed!".into());
     }
@@ -928,28 +927,42 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
     app.update();
 
     // Snapshot 15+ area-wide globals for Cell A.
-    let snap = |world: &mut World| {
-        (
-            world.resource::<PrimarySceneRev>().0,
-            world.resource::<Culling>().bounds().len(),
-            world.resource::<PrimaryStreamSlot>().0,
-            world.resource::<PrimaryRaySlot>().0,
-            kjk_game::light_mode::in_shaders(),
-            world.resource::<FittedVolumeLights>().0.len(),
-            world.resource::<LiveBlades>().0.len(),
-            world.resource::<SceneLights>().all.len(),
-            world.resource::<RoomSurfaces>().0.len(),
-            world
-                .resource::<kjk_game::pipelines::WarmupModule>()
-                .0
-                .clone(),
-            world.resource::<AreaFogColor>().0,
-            world.resource::<ClearColor>().0,
-            world
-                .query_filtered::<Entity, With<SceneRoot>>()
-                .iter(world)
-                .count(),
-        )
+    #[derive(Debug, PartialEq)]
+    struct AreaSnap {
+        rev: u64,
+        cull_rooms: usize,
+        primary_slot: kjk_game::vram_pool::StreamSlot,
+        ray_slot: kjk_game::vram_pool::StreamSlot,
+        fitted_in_shaders: bool,
+        fitted_vol: usize,
+        blades: usize,
+        lights: usize,
+        surfaces: usize,
+        warmup: Option<String>,
+        fog: [f32; 3],
+        clear: Color,
+        scene_roots: usize,
+    }
+    let snap = |world: &mut World| AreaSnap {
+        rev: world.resource::<PrimarySceneRev>().0,
+        cull_rooms: world.resource::<Culling>().bounds().len(),
+        primary_slot: world.resource::<PrimaryStreamSlot>().0,
+        ray_slot: world.resource::<PrimaryRaySlot>().0,
+        fitted_in_shaders: kjk_game::light_mode::in_shaders(),
+        fitted_vol: world.resource::<FittedVolumeLights>().0.len(),
+        blades: world.resource::<LiveBlades>().0.len(),
+        lights: world.resource::<SceneLights>().all.len(),
+        surfaces: world.resource::<RoomSurfaces>().0.len(),
+        warmup: world
+            .resource::<kjk_game::pipelines::WarmupModule>()
+            .0
+            .clone(),
+        fog: world.resource::<AreaFogColor>().0,
+        clear: world.resource::<ClearColor>().0,
+        scene_roots: world
+            .query_filtered::<Entity, With<SceneRoot>>()
+            .iter(world)
+            .count(),
     };
     let before = snap(app.world_mut());
 
@@ -1024,13 +1037,13 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
     app.update();
 
     let after_promote = snap(app.world_mut());
-    if after_promote.0 <= before.0
-        || after_promote.1 != 3
-        || after_promote.2 != cell_b.slot()
-        || after_promote.3 != cell_b.slot()
-        || after_promote.7 != 1
-        || after_promote.10 != [0.9, 0.8, 0.7]
-        || after_promote.12 != 1
+    if after_promote.rev <= before.rev
+        || after_promote.cull_rooms != 3
+        || after_promote.primary_slot != cell_b.slot()
+        || after_promote.ray_slot != cell_b.slot()
+        || after_promote.lights != 1
+        || after_promote.fog != [0.9, 0.8, 0.7]
+        || after_promote.scene_roots != 1
     {
         return Err(format!(
             "promote_primary(Cell B) failed to switch area globals cleanly: {after_promote:?}"
@@ -1550,7 +1563,7 @@ fn spike_m3_8_render_origin_lockstep_shift() -> Result<String, String> {
 
     // 7. Verify `fog_grid` `prev_vfw * T(+shift)` reprojection identity (`< 1e-4`).
     let old_cam = Transform::from_translation(cam_start).looking_at(Vec3::ZERO, Vec3::Y);
-    let prev_vfw_old = old_cam.compute_matrix().inverse();
+    let prev_vfw_old = old_cam.to_matrix().inverse();
     let prev_vfw_new = prev_vfw_old * Mat4::from_translation(shift_bevy);
     let sample_old = Vec3::new(3.0, 1.5, -2.0);
     let sample_new = sample_old - shift_bevy;
@@ -1935,17 +1948,14 @@ fn spike_m3_14_interrupting_teardown_chaos() -> Result<String, String> {
             .query_filtered::<Entity, With<SceneEntity>>()
             .iter(app.world())
             .count();
-        let ledger_bytes = app
-            .world()
-            .resource::<CellVramLedger>()
-            .slot_bytes(cell.slot());
+        let ledger_slots = app.world().resource::<CellVramLedger>().slot_count();
         if !app.world().resource::<CellTeardownQueue>().is_empty()
             || remaining_members != 0
             || remaining_scene_ents != 0
-            || ledger_bytes != 0
+            || ledger_slots != 0
         {
             return Err(format!(
-                "M3-14(1): post-uninstall leak (queue_empty={}, members={remaining_members}, scene_ents={remaining_scene_ents}, ledger_bytes={ledger_bytes})!",
+                "M3-14(1): post-uninstall leak (queue_empty={}, members={remaining_members}, scene_ents={remaining_scene_ents}, ledger_slots={ledger_slots})!",
                 app.world().resource::<CellTeardownQueue>().is_empty()
             ));
         }
@@ -2088,9 +2098,11 @@ fn spike_m3_14_interrupting_teardown_chaos() -> Result<String, String> {
 // M3-15: Potato max_resident_render_cells == 1, Sim-Only Install & DormantCell Picking Exclusion
 // ---------------------------------------------------------------------------
 fn spike_m3_15_potato_cap_sim_only_and_dormant_picking() -> Result<String, String> {
-    let potato = HardwareBudget::for_tier(StreamingTier::Potato, 4, 8192);
-    let standard = HardwareBudget::for_tier(StreamingTier::Standard, 8, 16384);
-    let high = HardwareBudget::for_tier(StreamingTier::High, 16, 32768);
+    let potato =
+        HardwareBudget::from_system(8 * GIB, 4 * GIB, 4, Some(StreamingTier::Potato), None);
+    let standard =
+        HardwareBudget::from_system(16 * GIB, 10 * GIB, 8, Some(StreamingTier::Standard), None);
+    let high = HardwareBudget::from_system(32 * GIB, 24 * GIB, 16, Some(StreamingTier::High), None);
     if potato.max_resident_render_cells != 1
         || standard.max_resident_render_cells != 2
         || high.max_resident_render_cells != 3

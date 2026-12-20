@@ -41,7 +41,7 @@ use kjk_game::particle_light::sprite_takes_light;
 use kjk_game::particle_light::{ParticleLight, SpriteLight};
 use kjk_game::quad_batch::Batch;
 use kjk_game::scene::SceneEntity;
-use kjk_game::scene_camera::{Eye, eye_of};
+use kjk_game::scene_camera::Eye;
 use kjk_game::surface::Surface;
 use kjk_game::viewer::{Effect, EffectBlend, Effects};
 
@@ -510,6 +510,16 @@ pub(crate) struct View {
 impl View {
     /// The view of a scene camera.
     pub(crate) fn of(camera: &GlobalTransform, projection: &Projection, info: &Camera) -> View {
+        Self::of_with_origin(camera, projection, info, None)
+    }
+
+    /// The view of a scene camera placed in shifted Bevy space (`origin`).
+    pub(crate) fn of_with_origin(
+        camera: &GlobalTransform,
+        projection: &Projection,
+        info: &Camera,
+        origin: Option<&kjk_game::scene::RenderOrigin>,
+    ) -> View {
         let to_game = kjk_game::scene::game_to_bevy().inverse();
         let (fov_y, aspect) = match projection {
             Projection::Perspective(p) => (p.fov, p.aspect_ratio),
@@ -518,7 +528,7 @@ impl View {
         let size = info
             .physical_viewport_size()
             .map_or((640.0, 480.0), |s| (s.x as f32, s.y as f32));
-        let Eye { eye, left, up } = eye_of(camera);
+        let Eye { eye, left, up } = kjk_game::scene_camera::eye_of_with_origin(camera, origin);
         View {
             eye,
             forward: to_game * camera.forward().as_vec3(),
@@ -578,12 +588,13 @@ impl Puff {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw_effects(
     time: Res<Time>,
     held: Res<AnimationTime>,
     drawn: Option<ResMut<EffectMeshes>>,
     cameras: Query<(&GlobalTransform, &Projection, &Camera), kjk_game::lifecycle_view::SceneCamera>,
+    origin: Option<Res<kjk_game::scene::RenderOrigin>>,
     mut stores: SprayStores,
     room_light: ParticleLight,
     mut shader_vis: Query<(
@@ -603,8 +614,9 @@ fn draw_effects(
     // The client frame showing: the last one by now.
     let frame = effects.frame_ms.max(1.0);
     let now = effects.frame_origin_ms + ((at - effects.frame_origin_ms) / frame).floor() * frame;
-    let to_bevy = |p: Vec3| kjk_game::scene::game_to_bevy() * (p * UNIT);
-    let view = View::of(camera, projection, camera_info);
+    let origin_ref = origin.as_deref();
+    let to_bevy = |p: Vec3| kjk_game::scene::to_bevy_world(p * UNIT, origin_ref);
+    let view = View::of_with_origin(camera, projection, camera_info, origin_ref);
     let mut batches: BTreeMap<String, Batch> = BTreeMap::new();
     let mut refraction = Batch::default();
     let mut refraction_indices: Vec<u32> = Vec::new();

@@ -164,8 +164,7 @@ impl Plugin for ScenePlugin {
                 // loading-screen swaps, sliced for seamless background evictions).
                 (
                     apply_render_origin_rebase,
-                    spawn_cells.in_set(SceneSpawn),
-                    activate_area,
+                    (spawn_cells, activate_area).chain().in_set(SceneSpawn),
                     crate::cell_streamer::tick_cell_teardown_queue,
                     crate::warmup::start
                         .in_set(kjk_game::pipelines::WarmupStart)
@@ -403,12 +402,32 @@ impl AnimatedMaterials {
 
     #[cfg(feature = "probes")]
     pub(crate) fn push_dummy_mode_swapped(&mut self, cell: RenderCell, count: usize) {
+        let lighting = kjk_game::lights::Lighting {
+            self_illum: [0.0; 3],
+            ambient: [1.0; 3],
+            diffuse: [1.0; 3],
+            alpha: 1.0,
+            is_static: false,
+            is_room: false,
+            room_flat: false,
+            fogged: false,
+        };
+        let area = kjk_game::lights::AreaLight::ambient([1.0; 3]);
         for _ in 0..count {
+            let mat = OdysseyMaterial::new(
+                Vec4::ONE,
+                None,
+                None,
+                None,
+                kjk_game::surface::Surface::Opaque,
+                &lighting,
+                &area,
+            );
             self.mode_swapped.push(ModeSwapped {
                 cell,
                 id: AssetId::default(),
-                classic: OdysseyMaterial::default(),
-                enhanced: OdysseyMaterial::default(),
+                classic: mat.clone(),
+                enhanced: mat,
                 classic_flipbook: None,
                 enhanced_flipbook: None,
                 rescaled_diffuse: None,
@@ -444,15 +463,6 @@ impl AnimatedMaterials {
     /// How many materials scroll and flip (`facts`).
     pub fn counts(&self) -> (usize, usize) {
         (self.scrolling.len(), self.flipbooks.len())
-    }
-
-    /// How many animated/mode-swapped entries belong to `cell` (for M3-4 spikes).
-    pub fn cell_counts(&self, cell: RenderCell) -> (usize, usize, usize) {
-        (
-            self.scrolling.iter().filter(|(c, ..)| *c == cell).count(),
-            self.flipbooks.iter().filter(|(c, ..)| *c == cell).count(),
-            self.mode_swapped.iter().filter(|e| e.cell == cell).count(),
-        )
     }
 }
 
@@ -3753,8 +3763,7 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
             Update,
             (
                 apply_render_origin_rebase,
-                spawn_cells.in_set(SceneSpawn),
-                activate_area,
+                (spawn_cells, activate_area).chain().in_set(SceneSpawn),
                 crate::cell_streamer::tick_cell_teardown_queue,
             )
                 .chain(),

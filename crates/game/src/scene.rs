@@ -2364,7 +2364,7 @@ pub(crate) fn restore_menu_camera(world: &mut World) {
 /// menu camera, and resets the scene's and the lighting's state on return to
 /// the menu. The rendering hub resets its own caches after it
 /// (`teardown::Step::Scene`).
-pub(crate) fn uninstall(world: &mut World) {
+pub fn uninstall(world: &mut World) {
     if let Some(mut active) = world.get_resource_mut::<ActiveScenes>() {
         active.clear_all();
         let next_rev = active.primary_rev();
