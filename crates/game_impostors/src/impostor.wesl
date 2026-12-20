@@ -242,7 +242,11 @@ fn seen(grid: vec2<f32>, at: vec3<f32>, eye: vec3<f32>) -> Seen {
     let dy = dpdy(first.xy);
     let colour = textureSampleGrad(color_atlas, atlas_sampler, uv.xy, dx, dy);
     let surface = textureSampleGrad(normal_atlas, atlas_sampler, uv.xy, dx, dy);
-    return Seen(vec4<f32>(colour.rgb, colour.a * uv.z), surface.xyz * 2.0 - 1.0, surface.a * 2.0 - 1.0);
+    // Express the sampled surface in the current camera's frame. The
+    // depths of two oblique atlas views are otherwise not comparable.
+    let point = moved + dir * ((surface.a * 2.0 - 1.0) * radius - height);
+    let depth = dot(point, normalize(o)) / radius;
+    return Seen(vec4<f32>(colour.rgb, colour.a * uv.z), surface.xyz * 2.0 - 1.0, depth);
 }
 
 struct Blend {
@@ -258,13 +262,17 @@ fn blended(in: Varyings) -> Blend {
     let a = seen(in.view_a, in.at, in.eye);
     let b = seen(in.view_b, in.at, in.eye);
     let c = seen(in.view_c, in.at, in.eye);
-    let w = in.weights;
-    let cover = a.color.a * w.x + b.color.a * w.y + c.color.a * w.z;
-    let rgb = (a.color.rgb * (a.color.a * w.x) + b.color.rgb * (b.color.a * w.y) + c.color.rgb * (c.color.a * w.z))
-        / max(cover, 1e-4);
-    let n = a.normal * (a.color.a * w.x) + b.normal * (b.color.a * w.y) + c.normal * (c.color.a * w.z);
-    let depth = (a.depth * (a.color.a * w.x) + b.depth * (b.color.a * w.y) + c.depth * (c.color.a * w.z))
-        / max(cover, 1e-4);
+    // Keep silhouettes continuous across frame boundaries. For shading,
+    // a nearer leaf obscures a deeper branch, even where a neighbouring
+    // view sees past the leaf. Blend similar depths normally.
+    let coverage = vec3<f32>(a.color.a, b.color.a, c.color.a) * in.weights;
+    let cover = coverage.x + coverage.y + coverage.z;
+    let depths = vec3<f32>(a.depth, b.depth, c.depth);
+    let weights = coverage * exp2(5.0 * clamp(depths, vec3<f32>(-1.0), vec3<f32>(1.0)));
+    let w = weights / max(weights.x + weights.y + weights.z, 1e-5);
+    let rgb = a.color.rgb * w.x + b.color.rgb * w.y + c.color.rgb * w.z;
+    let n = a.normal * w.x + b.normal * w.y + c.normal * w.z;
+    let depth = dot(depths, w);
     return Blend(vec4<f32>(rgb, cover), normalize(n + vec3<f32>(0.0, 0.0, 1e-5)), depth);
 }
 
@@ -360,11 +368,16 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let to_eye = normalize(in.eye - in.at);
     let reflected = reflect(-to_eye, look.normal);
     let exposed = top * inside * params.light.w;
-    let sheen = smoothstep(0.50, 0.99, reflected.z) * exposed;
+    // A thin film on a leaf reflects more of the sky at grazing angles.
+    // Keep a narrow lobe for the brightest patch of overcast sky.
+    let grazing = 1.0 - clamp(dot(to_eye, look.normal), 0.0, 1.0);
+    let fresnel = 0.02 + 0.98 * pow(grazing, 5.0);
+    let sheen = (0.19 * smoothstep(0.63, 0.99, reflected.z)
+        + fresnel * smoothstep(0.36, 0.90, reflected.z)) * exposed;
     let rain = select(0.0, clamp(rain_map_params.weather.z, 0.0, 1.0),
         rain_map_params.weather.w > 0.5);
     let wet = params.light.rgb * vec3<f32>(0.75, 0.89, 0.98)
-        * (0.003 * exposed + 0.115 * rain * sheen);
+        * (0.003 * exposed + 0.69 * rain * sheen);
     if linear_main {
         colour += wet;
     } else {
