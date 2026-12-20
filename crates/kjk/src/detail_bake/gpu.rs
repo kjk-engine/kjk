@@ -38,10 +38,10 @@ use super::{
 use crate::light_probes::Level;
 use crate::room_lights::Reader;
 
-/// How long the bake waits for the graphics card to finish one submission
-/// before it fails. The owner's Windows card does a whole bake in about 13
-/// seconds in all, and one submission of `CHUNK` places takes well under a
-/// second, so a wait of 30 seconds means the card is stuck.
+/// How long the bake waits for the graphics card to finish one pass before
+/// it fails. The owner's Windows card does a whole bake in about 13 seconds
+/// in all, and one pass over every texel takes well under that, so a wait of
+/// 30 seconds means the card is stuck.
 const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How many shadow rays each light casts from a texel in the new bake.
@@ -406,7 +406,7 @@ struct Timer {
 
 /// The most passes of one submission that are timed. A pass beyond it is
 /// not timed.
-const TIMED_MOST: u32 = 64;
+const TIMED_MOST: u32 = 512;
 
 /// The graphics card, opened for the bake.
 struct Gpu {
@@ -747,9 +747,9 @@ impl Passes<'_> {
     ) -> Result<(), String> {
         for first in (from..from + count).step_by(CHUNK) {
             let size = CHUNK.min(from + count - first);
-            self.dispatch(mode, (first, size, from + count), (samples, rays, seed), toward, width)?;
+            self.dispatch(mode, (first, size, from + count), (samples, rays, seed), toward, width);
         }
-        Ok(())
+        self.finish(mode, (from, from + count))
     }
 
     /// `run`, with the way to the sun for `MODE_SKY` and half the sun's
@@ -765,23 +765,36 @@ impl Passes<'_> {
     ) -> Result<(), String> {
         for first in (0..count).step_by(CHUNK) {
             let size = CHUNK.min(count - first);
-            self.dispatch(mode, (first, size, count), (samples, rays, seed), toward, width)?;
+            self.dispatch(mode, (first, size, count), (samples, rays, seed), toward, width);
+        }
+        self.finish(mode, (0, count))
+    }
+
+    /// Waits for the chunks of a pass over the places `from` to `end`. The
+    /// chunks are submitted one after the other with no wait between them,
+    /// so the card is kept busy and works at its full speed. Each chunk is
+    /// still a submission of its own, short enough for the two seconds
+    /// Windows gives a submission.
+    fn finish(&self, mode: u32, (from, end): (usize, usize)) -> Result<(), String> {
+        let step = format!("the {} pass over places {from} to {end}", mode_name(mode));
+        self.gpu.wait(&step)?;
+        if let Some(seconds) = self.gpu.took()? {
+            eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
         }
         Ok(())
     }
 
-    /// One chunk of a pass: `size` places from `first`, of the `end` the
-    /// pass works on.
+    /// Submits one chunk of a pass: `size` places from `first`, of the `end`
+    /// the pass works on. `finish` waits for it.
     fn dispatch(
         &self,
         mode: u32,
-        (first, size, end): (usize, usize, usize),
+        (first, size, _end): (usize, usize, usize),
         (samples, rays, seed): (u32, u32, u32),
         toward: Vec3,
         width: f32,
-    ) -> Result<(), String> {
+    ) {
         {
-            let count = end;
             let mut params = word_bytes(&[
                 first as u32,
                 size as u32,
@@ -811,17 +824,7 @@ impl Passes<'_> {
             }
             self.gpu.resolve_timestamps(&mut encoder);
             self.gpu.queue.submit([encoder.finish()]);
-            let step = format!(
-                "the {} pass over places {first} to {} of {count}",
-                mode_name(mode),
-                first + size
-            );
-            self.gpu.wait(&step)?;
-            if let Some(seconds) = self.gpu.took()? {
-                eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
-            }
         }
-        Ok(())
     }
 
     fn write_fields(&self, a: &[[f32; 4]], b: &[[f32; 4]]) {
