@@ -1,7 +1,8 @@
 //! The sound device the mix plays on, and the stream it opens there.
 //!
-//! On macOS the system's default device and its own default stream are
-//! used as kira picks them.
+//! On macOS the system's default device is used with its own default
+//! stream, in 32-bit floats. A stream on the default device follows the
+//! system's default device by itself.
 //!
 //! On Windows the default device is used at its own rate and channel
 //! count, and Windows converts kjk's samples to the device's format. A
@@ -16,33 +17,34 @@
 //! Windows opens by default is written only one device period ahead,
 //! usually 10 ms. A game that keeps every core busy then makes the device
 //! run dry many times a second, and the player hears a constant crackle
-//! over a faint mix.
+//! over a faint mix. A device that refuses a stream written that far ahead
+//! is written with its own buffer instead, in the same sample type.
 //!
 //! Linux sound goes through ALSA, and
 //! ALSA's defaults go wrong in a few ways there, so the stream is chosen
 //! here instead (`linux`):
 //!
-//! - kira always writes 32-bit float samples. A device whose preferred
-//!   format is 16- or 32-bit integers cannot open a float stream with the
-//!   settings it reports as its default, so a float configuration the device
-//!   supports is looked for, and another device (`pipewire`, `pulse`,
-//!   `default`) when this one has none.
+//! - A device whose preferred format is 16- or 32-bit integers cannot open
+//!   a float stream with the settings it reports as its default, so a float
+//!   configuration the device supports is looked for, and another device
+//!   (`pipewire`, `pulse`, `default`) when this one has none.
 //! - Each period is asked to be `LINUX_PERIOD` frames, within what the
 //!   device allows. Very short periods on PipeWire's and PulseAudio's ALSA
 //!   plugins run dry under a game's load and crackle.
-//! - The device is named to kira, which then stops asking ALSA for the
-//!   default device every half second. Each such ask opens the device again
-//!   while the game plays on it, and a different answer restarts the stream.
 //!
-//! Each choice is tried in turn (`candidates`), down to kira's own defaults,
-//! so a device that refuses one still plays.
+//! Each choice is tried in turn (`choices`), down to the default device's
+//! own stream in 32-bit floats, so a device that refuses one still plays.
+//! The choices are made again each time the stream opens again
+//! (`openings`), so a new default device gets a stream of its own rate,
+//! channel count and sample type.
 
-use kira::backend::cpal::CpalBackendSettings;
 use kira::backend::cpal::cpal::traits::{DeviceTrait, HostTrait};
 use kira::backend::cpal::cpal::{
-    BufferSize, Device, SampleFormat, StreamConfig, SupportedBufferSize, SupportedStreamConfig,
-    SupportedStreamConfigRange,
+    self, BufferSize, Device, SampleFormat, StreamConfig, SupportedBufferSize,
+    SupportedStreamConfig, SupportedStreamConfigRange,
 };
+
+use crate::output::Opening;
 
 /// The frames in each period of a Linux stream: about 21 ms at 48 kHz.
 pub const LINUX_PERIOD: u32 = 1024;
@@ -55,56 +57,110 @@ pub const WINDOWS_AHEAD_MS: u32 = 40;
 /// convert samples to what the hardware takes.
 const ALSA_FALLBACKS: [&str; 3] = ["pipewire", "pulse", "default"];
 
-/// One way to open the sound device: the device and stream settings, and
-/// the type of the samples kjk writes to it.
+/// One way to open the sound device: the device (the system's default when
+/// `None`), the stream's settings (the device's own when `None`), and the
+/// type of the samples kjk writes to it.
 #[derive(Clone)]
 pub struct Choice {
-    pub settings: CpalBackendSettings,
+    pub device: Option<Device>,
+    pub config: Option<StreamConfig>,
     pub format: SampleFormat,
 }
 
 impl Choice {
-    /// `settings` written in 32-bit floats, as kira's own stream writes.
-    fn float(settings: CpalBackendSettings) -> Choice {
+    /// A stream on `device` with `config`, written in 32-bit floats.
+    fn float(device: Option<Device>, config: Option<StreamConfig>) -> Choice {
         Choice {
-            settings,
+            device,
+            config,
             format: SampleFormat::F32,
         }
     }
 }
 
-/// The device settings to try, best first. The last one is always kira's
-/// own defaults.
-pub fn candidates() -> Vec<Choice> {
-    let mut candidates = if cfg!(target_os = "linux") {
+/// The ways to open the sound device, best first, as the devices are now.
+/// The last one is always the default device's own stream in 32-bit floats.
+pub fn choices() -> Vec<Choice> {
+    let mut choices = if cfg!(target_os = "linux") {
         linux()
     } else if cfg!(target_os = "windows") {
-        windows()
+        cpal::default_host()
+            .default_output_device()
+            .and_then(|device| device.default_output_config().ok())
+            .map_or_else(Vec::new, |default| windows(&default))
     } else {
         Vec::new()
     };
-    candidates.push(Choice::float(CpalBackendSettings::default()));
-    candidates
+    choices.push(Choice::float(None, None));
+    choices
 }
 
-/// The Windows choice: the default device's own stream, written
-/// `WINDOWS_AHEAD_MS` ahead, in `windows_format`. No device is named, so the
-/// mix still moves to a new default device when the player changes it.
-fn windows() -> Vec<Choice> {
-    let host = kira::backend::cpal::cpal::default_host();
-    let Some(default) = host
-        .default_output_device()
-        .and_then(|device| device.default_output_config().ok())
-    else {
-        return Vec::new();
+/// The Windows choices for a default device whose own stream is `default`:
+/// that stream written `WINDOWS_AHEAD_MS` ahead, in `windows_format`, then
+/// the same with the device's own buffer. No device is named, so each
+/// stream opens on the device that is the default when it opens.
+pub fn windows(default: &SupportedStreamConfig) -> Vec<Choice> {
+    let format = windows_format(default.channels());
+    let ahead = ahead(default);
+    let own_buffer = StreamConfig {
+        buffer_size: BufferSize::Default,
+        ..ahead
     };
-    vec![Choice {
-        settings: CpalBackendSettings {
+    [ahead, own_buffer]
+        .into_iter()
+        .map(|config| Choice {
             device: None,
-            config: Some(ahead(&default)),
-        },
-        format: windows_format(default.channels()),
-    }]
+            config: Some(config),
+            format,
+        })
+        .collect()
+}
+
+/// The streams to try for `choices()`, best first, each described for the
+/// log, and why the choices left out cannot open. Two choices that come to
+/// the same stream are tried once.
+pub(crate) fn openings() -> (Vec<Opening>, Vec<String>) {
+    let mut openings: Vec<Opening> = Vec::new();
+    let mut refusals = Vec::new();
+    for choice in choices() {
+        match resolve(&choice) {
+            Ok(opening) => {
+                let tried = openings.iter().any(|other| {
+                    other.config == opening.config
+                        && other.format == opening.format
+                        && other.described == opening.described
+                });
+                if !tried {
+                    openings.push(opening);
+                }
+            }
+            Err(refusal) => refusals.push(refusal),
+        }
+    }
+    (openings, refusals)
+}
+
+/// The stream `choice` opens as the devices are now: the device's own
+/// stream where `choice` leaves it to the device, described for the log.
+fn resolve(choice: &Choice) -> Result<Opening, String> {
+    let device = match &choice.device {
+        Some(device) => device.clone(),
+        None => cpal::default_host()
+            .default_output_device()
+            .ok_or("no default sound device")?,
+    };
+    let own = device.default_output_config();
+    let config = match (choice.config, &own) {
+        (Some(config), _) => config,
+        (None, Ok(own)) => own.config(),
+        (None, Err(error)) => return Err(error.to_string()),
+    };
+    Ok(Opening {
+        device: choice.device.clone(),
+        config,
+        format: choice.format,
+        described: describe(&device, own.ok().as_ref(), &config, choice.format),
+    })
 }
 
 /// The type of the samples kjk writes to a Windows device with `channels`
@@ -127,23 +183,18 @@ fn ahead(default: &SupportedStreamConfig) -> StreamConfig {
     }
 }
 
-/// The device a mix opened with `choice` plays on, for the log: its
-/// name, the format it mixes in, and the stream kjk writes to it.
-pub fn describe(choice: &Choice) -> String {
-    let settings = &choice.settings;
-    let device = settings
-        .device
-        .clone()
-        .or_else(|| kira::backend::cpal::cpal::default_host().default_output_device());
-    let Some(device) = device else {
-        return "no default device".into();
-    };
+/// The device a stream plays on, for the log: its name, the format it
+/// mixes in (`own`), and the stream kjk writes to it.
+fn describe(
+    device: &Device,
+    own: Option<&SupportedStreamConfig>,
+    stream: &StreamConfig,
+    format: SampleFormat,
+) -> String {
     let name = device
         .description()
         .map(|description| description.name().to_string())
         .unwrap_or_else(|error| format!("(no name: {error})"));
-    let own = device.default_output_config().ok();
-    let stream = settings.config.or_else(|| own.map(|own| own.config()));
     let own = own.map_or_else(
         || "unknown".to_string(),
         |own| {
@@ -155,27 +206,21 @@ pub fn describe(choice: &Choice) -> String {
             )
         },
     );
-    let stream = stream.map_or_else(
-        || "unknown".to_string(),
-        |stream| {
-            let buffer = match stream.buffer_size {
-                BufferSize::Fixed(frames) => format!("{frames} frames"),
-                BufferSize::Default => "the device's own size".to_string(),
-            };
-            format!(
-                "{} {} Hz, {} channels, buffer {buffer}",
-                choice.format, stream.sample_rate, stream.channels
-            )
-        },
-    );
-    format!("device \"{name}\" mixes in {own}; kjk writes {stream}")
+    let buffer = match stream.buffer_size {
+        BufferSize::Fixed(frames) => format!("{frames} frames"),
+        BufferSize::Default => "the device's own size".to_string(),
+    };
+    format!(
+        "device \"{name}\" mixes in {own}; kjk writes {format} {} Hz, {} channels, buffer {buffer}",
+        stream.sample_rate, stream.channels
+    )
 }
 
 /// The Linux choices: a float stream with `LINUX_PERIOD`-frame periods on
 /// the default device (or a fallback device), then the same stream with the
 /// device's own period.
 fn linux() -> Vec<Choice> {
-    let host = kira::backend::cpal::cpal::default_host();
+    let host = cpal::default_host();
     let default = host.default_output_device();
     let others = host
         .output_devices()
@@ -206,15 +251,9 @@ fn linux() -> Vec<Choice> {
         buffer_size: BufferSize::Default,
         ..config
     };
-    let mut choices = vec![Choice::float(CpalBackendSettings {
-        device: Some(device.clone()),
-        config: Some(config),
-    })];
+    let mut choices = vec![Choice::float(Some(device.clone()), Some(config))];
     if own_period != config {
-        choices.push(Choice::float(CpalBackendSettings {
-            device: Some(device),
-            config: Some(own_period),
-        }));
+        choices.push(Choice::float(Some(device), Some(own_period)));
     }
     choices
 }

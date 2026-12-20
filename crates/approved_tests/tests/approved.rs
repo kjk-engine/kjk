@@ -142,6 +142,17 @@ fn sound_device_layouts() {
     probed("sound device", &audio::probes::device_layouts(), 45);
 }
 
+/// `audio::probes::device_switches`: the mix on a made-up sound system
+/// whose default device changes, goes away, comes back, refuses streams,
+/// reports errors or stops asking for sound. The mix moves to each new
+/// default device at its rate, channel count and sample type, keeps its
+/// pitch, and opens one new stream for each change.
+#[test]
+fn sound_device_switches() {
+    approved_tests::init_stage_plugins();
+    probed("sound device switch", &audio::probes::device_switches(), 13);
+}
+
 /// `bink::probes`: the movie decoder's parts, without a movie. The Huffman
 /// trees are whole, bits are read least significant first, both inverse
 /// DCTs give what their definitions give, a header's audio track reads, and
