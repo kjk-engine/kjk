@@ -170,6 +170,7 @@ impl Plugin for ScenePlugin {
             )
             .init_resource::<Culling>()
             .init_resource::<SceneTextures>()
+            .init_resource::<BakedLightMeshes>()
             .init_resource::<ControlledRoom>()
             .init_resource::<ControlledAt>()
             .init_resource::<SceneLights>()
@@ -495,6 +496,9 @@ struct StaticMergeKey {
 struct StaticMerge<'a> {
     /// The part's index among the model's meshes.
     part_index: usize,
+    /// Whether the part's vertex light comes from the bake, and whether it
+    /// is a room's light per corner (`BakedLightMeshes`).
+    lit: Option<bool>,
     /// Which nodes can move (`dynamic_nodes`).
     dynamic: &'a [bool],
     /// Every node's rest pose (`node_rest_transforms`).
@@ -507,6 +511,9 @@ struct StaticMerge<'a> {
 /// A static part waiting in a merge bucket, its vertex data copied out.
 struct PendingStaticPart {
     part_index: usize,
+    /// Whether its vertex light comes from the bake, and whether it is a
+    /// room's light per corner.
+    lit: Option<bool>,
     node: usize,
     material: Handle<OdysseyMaterial>,
     usage: RenderAssetUsages,
@@ -1115,6 +1122,20 @@ pub(crate) struct Spawner<'t> {
     /// (`placeable_light`). Each of its meshes with light for every vertex
     /// takes it as its vertex colour.
     pub vertex_light: Option<std::sync::Arc<kjk_game::placeable_light::BakedPlaceable>>,
+    /// The number in the scene of the model `vertex_light` belongs to.
+    pub light_model: usize,
+    /// The meshes that carry light from the bake in their vertices
+    /// (`BakedLightMeshes`).
+    pub light_meshes: BakedLightMeshes,
+    /// Whether those meshes keep their data in main memory
+    /// (`KeepBakeLitMeshes`).
+    pub keep_lit: bool,
+    /// Whether the part being spawned keeps its data so.
+    keep_part: bool,
+    /// The part being spawned when its light comes from the bake: its index
+    /// among the model's meshes, and whether it is a room's light per
+    /// corner.
+    lit_part: Option<(usize, bool)>,
     /// Whether rigid static sub-meshes of this non-room model may merge intra-model.
     pub merge_prop: bool,
     /// Whether external systems (`own_fx`, hooked children) reference this room's `SceneModel.nodes`.
@@ -1390,6 +1411,11 @@ impl<'t> Spawner<'t> {
             bakes: false,
             unowned: false,
             vertex_light: None,
+            light_model: 0,
+            light_meshes: BakedLightMeshes::default(),
+            keep_lit: false,
+            keep_part: false,
+            lit_part: None,
             merge_prop: false,
             room_referenced: false,
             stunt_nodes: std::collections::HashSet::new(),
@@ -1685,6 +1711,15 @@ impl<'t> Spawner<'t> {
         } else {
             Vec::new()
         };
+        if self.keep_lit && room_flat_light.iter().any(Option::is_some) {
+            self.light_meshes.rooms.insert(
+                self.light_model,
+                RoomCorners {
+                    draw: draw.to_vec(),
+                    trunks: trunks.clone(),
+                },
+            );
+        }
         for (part_index, part) in draw.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
@@ -1780,9 +1815,19 @@ impl<'t> Spawner<'t> {
                 .then(|| self.refined_for_falls(part, to_game()))
                 .flatten();
             let part = refined.as_ref().unwrap_or(part);
-            let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
+            // Whether the part's light comes from the bake, and whether it is
+            // a room's light per corner (`BakedLightMeshes`).
+            let mut lit = light.as_ref().map(|_| false);
+            let light = light.or_else(|| {
+                let flat = room_flat_light.get_mut(part_index)?.take();
+                lit = flat.as_ref().map(|_| true);
+                flat
+            });
+            self.lit_part = lit.map(|room| (part_index, room));
+            self.keep_part = self.keep_lit && lit.is_some();
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
+                lit,
                 dynamic: &dyn_nodes,
                 rest: &rest_xforms,
                 room: room_merge,
@@ -1796,6 +1841,13 @@ impl<'t> Spawner<'t> {
                 (light, contact),
                 merge,
             ) {
+                if let Some(room) = lit {
+                    self.light_meshes.meshes.push(VertexLitMesh {
+                        mesh,
+                        model: self.light_model,
+                        parts: vec![LitRange { part: part_index, first: 0, corners: None, room }],
+                    });
+                }
                 parts.push(crate::shadow_tiles::SpawnedPart {
                     part: part_index,
                     entity,
@@ -1816,9 +1868,31 @@ impl<'t> Spawner<'t> {
             // (`shadow_tiles::bake`) reads it, and a merged model is never baked.
             let part_index = first.part_index;
             let cacheable = bucket.iter().all(|p| !p.has_vertex_light);
+            // Where each part's vertices lie in the merged mesh, for the
+            // parts the bake lit (`BakedLightMeshes`).
+            let mut first_vertex = 0;
+            let mut lit_parts = Vec::new();
+            for part in &bucket {
+                if let Some(room) = part.lit {
+                    lit_parts.push(LitRange {
+                        part: part.part_index,
+                        first: first_vertex,
+                        corners: None,
+                        room,
+                    });
+                }
+                first_vertex += part.positions.len();
+            }
             let merged = merge_static_parts(&bucket, &rest_xforms);
             let (mesh, _) =
                 self.add_cached_mesh(stores, merged, first.usage, false, false, cacheable);
+            if !lit_parts.is_empty() {
+                self.light_meshes.meshes.push(VertexLitMesh {
+                    mesh: mesh.id(),
+                    model: self.light_model,
+                    parts: lit_parts,
+                });
+            }
             if bucket.len() > 1 {
                 let (parts, draws) = match room_merge {
                     true => (
@@ -1983,7 +2057,10 @@ impl<'t> Spawner<'t> {
             );
         let tally = &mut self.tally;
         let textures = &self.textures;
-        let usage = mesh_usage(placed, part, self.bakes);
+        let usage = match self.keep_part {
+            true => RenderAssetUsages::default(),
+            false => mesh_usage(placed, part, self.bakes),
+        };
         let texture = part
             .texture
             .as_deref()
@@ -2728,6 +2805,7 @@ impl<'t> Spawner<'t> {
                 .or_default()
                 .push(PendingStaticPart {
                     part_index: merge.part_index,
+                    lit: merge.lit.filter(|_| light.is_some()),
                     node: part.node,
                     material: material.clone(),
                     usage,
@@ -2783,9 +2861,20 @@ impl<'t> Spawner<'t> {
                             .collect();
                         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
                     }
+                    let mesh = stores.meshes.add(mesh);
+                    if let (Some(_), Some((part, room))) = (&light, self.lit_part) {
+                        let mut seen = std::collections::BTreeSet::new();
+                        let corners: Vec<u32> =
+                            piece.iter().copied().filter(|&corner| seen.insert(corner)).collect();
+                        self.light_meshes.meshes.push(VertexLitMesh {
+                            mesh: mesh.id(),
+                            model: self.light_model,
+                            parts: vec![LitRange { part, first: 0, corners: Some(corners), room }],
+                        });
+                    }
                     let child = commands
                         .spawn((
-                            Mesh3d(stores.meshes.add(mesh)),
+                            Mesh3d(mesh),
                             MeshMaterial3d(material.clone()),
                             local_xform,
                         ))
@@ -3312,6 +3401,62 @@ fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
     commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
 }
 
+/// A mesh of the scene whose vertices carry the bake's light of a
+/// placeable (`placeable_light::BakedPlaceable`), in their colours.
+#[derive(Clone, Debug)]
+pub struct VertexLitMesh {
+    pub mesh: AssetId<Mesh>,
+    /// The placeable's model, by its number in the scene.
+    pub model: usize,
+    /// Each lit part of the model in the mesh.
+    pub parts: Vec<LitRange>,
+}
+
+/// A part of a model whose vertices carry light from the bake, in a mesh
+/// (`VertexLitMesh`).
+#[derive(Clone, Debug)]
+pub struct LitRange {
+    /// Its index among the model's meshes.
+    pub part: usize,
+    /// Its first vertex in the mesh.
+    pub first: usize,
+    /// The part's vertex of each vertex of the mesh from `first`, for a
+    /// piece of a see-through mesh. `None` when they are the part's
+    /// vertices in their order.
+    pub corners: Option<Vec<u32>>,
+    /// Whether it is a room's light per corner (`room_flat_light`), and not
+    /// a placeable's light (`placeable_light`).
+    pub room: bool,
+}
+
+/// What a room's light per corner is made from (`room_flat_light::light`),
+/// besides the lightmaps: the meshes the room is drawn with and its
+/// generated trunks.
+#[derive(Clone)]
+pub struct RoomCorners {
+    pub draw: Vec<asset_odyssey::model::MeshIr>,
+    pub trunks: Option<std::sync::Arc<Vec<Option<kjk_game::replacement::Trunk>>>>,
+}
+
+/// The meshes of the scene that carry light from the bake in their
+/// vertices, so a new bake of the same scene can be put in their place
+/// without spawning the scene again (`bake_swap`).
+#[derive(Resource, Clone, Default)]
+pub struct BakedLightMeshes {
+    pub meshes: Vec<VertexLitMesh>,
+    /// The rooms whose meshes carry a light per corner, which the spawner
+    /// reads from the baked lightmaps (`room_flat_light`), by the room's
+    /// model's number in the scene.
+    pub rooms: BTreeMap<usize, RoomCorners>,
+}
+
+/// Present when the meshes that carry the bake's light of a placeable keep
+/// their data in main memory, so a new bake can be put in their vertices'
+/// colours (`bake_swap`). kjk Studio asks for it. The game does not, and
+/// those meshes keep their data on the graphics card only.
+#[derive(Resource, Default)]
+pub struct KeepBakeLitMeshes;
+
 /// The handles of the textures that the spawner loaded for the scene, by
 /// name, from the scene's spawn to the start of the warm-up. A system that
 /// spawns with the scene, after `SceneSpawn` and before the warm-up
@@ -3336,7 +3481,11 @@ pub(crate) fn spawn_scene(
     old: Query<Entity, With<SceneEntity>>,
     (mut culling, mut queries): (ResMut<Culling>, ResMut<kjk_game::room_queries::RoomQueries>),
     mut assets: ModelAssets,
-    mut scene_textures: ResMut<SceneTextures>,
+    (mut scene_textures, mut light_meshes, keep_lit): (
+        ResMut<SceneTextures>,
+        ResMut<BakedLightMeshes>,
+        Option<Res<KeepBakeLitMeshes>>,
+    ),
     mut facts: ResMut<DumpFacts>,
     mut warmup_module: Option<ResMut<kjk_game::pipelines::WarmupModule>>,
 ) {
@@ -3385,6 +3534,7 @@ pub(crate) fn spawn_scene(
             .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.maps.share();
     }
     spawner.in_scene_textures = true;
+    spawner.keep_lit = keep_lit.is_some();
     if let Some(ground) = &loaded.ground {
         spawner.ground = ground.ground.textures.clone();
     }
@@ -3689,6 +3839,7 @@ pub(crate) fn spawn_scene(
         spawner.merge_prop = !is_room && placeables.contains(&index) && !doors.contains(&index);
         spawner.room_referenced = referenced_models.contains(&index);
         spawner.vertex_light = loaded.probes.placeables.get(&index).cloned();
+        spawner.light_model = index;
         let (model_root, nodes) = spawner.placed(
             &mut commands,
             &mut stores,
@@ -3734,6 +3885,8 @@ pub(crate) fn spawn_scene(
     spawner.merge_prop = false;
     spawner.room_referenced = false;
     spawner.vertex_light = None;
+    spawner.keep_part = false;
+    spawner.lit_part = None;
     let tally = &spawner.tally;
     let refused: Vec<String> = loaded
         .models
@@ -3894,6 +4047,7 @@ pub(crate) fn spawn_scene(
     facts
         .0
         .insert("blades".into(), serde_json::json!(loaded.blades.len()));
+    *light_meshes = std::mem::take(&mut spawner.light_meshes);
     scene_textures.0 = spawner
         .textures
         .iter()
