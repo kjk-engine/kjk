@@ -99,7 +99,7 @@ impl Plugin for LandingFxPlugin {
 
 fn sound(
     presented: Res<PresentedSnapshot>,
-    swap: Res<SceneSwap>,
+    (swap, scene): (Res<SceneSwap>, Option<Res<crate::scene::SceneContent>>),
     mut falls: ResMut<Falls>,
     (mut cues, mut bursts): (ResMut<Cues>, ResMut<Bursts>),
 ) {
@@ -110,6 +110,7 @@ fn sound(
             ..Falls::default()
         };
     }
+    let area_ground = scene.as_ref().and_then(|s| s.0.ground.as_deref());
     for snapshot in &presented.1 {
         for entity in &snapshot.entities {
             let Some(player) = &entity.player else {
@@ -123,7 +124,7 @@ fn sound(
                     entity,
                     player,
                     was,
-                    (snapshot, &swap.level),
+                    (snapshot, &swap.level, area_ground),
                     (&mut cues.0, &mut bursts.0),
                 );
             }
@@ -137,7 +138,7 @@ fn landed(
     entity: &EntityState,
     player: &MotionState,
     (speed, takeoff): (f32, f32),
-    (snapshot, level): (&Snapshot, &Level),
+    (snapshot, level, area_ground): (&Snapshot, &Level, Option<&crate::ground::AreaGround>),
     (cues, bursts): (&mut Vec<Cue>, &mut Vec<Burst>),
 ) {
     let ev = player.events;
@@ -182,7 +183,7 @@ fn landed(
         }
     }
     if -speed >= DUST_SPEED
-        && let Some((effect, ground, normal)) = ground(level, snapshot, at)
+        && let Some((effect, ground, normal)) = ground(level, snapshot, area_ground, at)
     {
         bursts.push(Burst {
             effect,
@@ -210,8 +211,15 @@ fn jump_eased(force: f32, z: f32, takeoff: f32, level: u8) -> f32 {
 }
 
 /// The landing effect for the ground under `at` (units), where it was met
-/// and its facing; none off dirt, sand, snow, mud and gravel.
-fn ground(level: &Level, snapshot: &Snapshot, at: Vec3) -> Option<(&'static str, Vec3, Vec3)> {
+/// and its facing; none off dirt, sand, snow, mud and gravel. The ground
+/// is the dust the area's ground names there (`ground_query`), else the
+/// walkmesh's.
+fn ground(
+    level: &Level,
+    snapshot: &Snapshot,
+    area_ground: Option<&crate::ground::AreaGround>,
+    at: Vec3,
+) -> Option<(&'static str, Vec3, Vec3)> {
     let states = level.states_in(snapshot);
     let met = level.with_unremembered(states.as_deref(), |world| {
         world.trace(
@@ -224,9 +232,11 @@ fn ground(level: &Level, snapshot: &Snapshot, at: Vec3) -> Option<(&'static str,
     if met.fraction >= 1.0 || met.start_solid {
         return None;
     }
-    let &(_, effect) = DUSTS
-        .iter()
-        .find(|(ground, _)| *ground == met.surface.ground)?;
+    let kind = area_ground
+        .and_then(|g| crate::ground_query::ground_at(g, (at * UNIT).truncate(), 0.0))
+        .and_then(|here| here.dust)
+        .unwrap_or(met.surface.ground);
+    let &(_, effect) = DUSTS.iter().find(|(ground, _)| *ground == kind)?;
     let normal = Vec3::from_array(met.plane.normal)
         .try_normalize()
         .unwrap_or(Vec3::Z);

@@ -260,51 +260,27 @@ impl List {
 
 fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<Print> {
     let set = g.stamps.as_ref()?;
-    let (rule, wet, ids) = set.boots.as_ref()?;
+    let (rule, _, ids) = set.boots.as_ref()?;
     let sole = step.sole;
-    let m = &g.mask;
-    let c = ((sole.at - m.min) / m.cell).floor().as_ivec2();
-    if c.x as usize >= m.width || c.y as usize >= m.height {
-        return None;
-    }
-    let i = c.y as usize * m.width + c.x as usize;
-    let weights = &m.data[i * 4..i * 4 + 4];
-    // The print takes the look of the strongest layer under the foot.
-    let look_at = g
-        .ground
-        .layers
-        .iter()
-        .zip(weights)
-        .fold((0, 0), |best, (l, &w)| if w > best.1 { (l.print, w) } else { best })
-        .0;
+    // The ground query (`ground_query`) says what lies under the foot: the
+    // softness, the wetness and the print look of the strongest layer.
+    let here = crate::ground_query::ground_at(g, sole.at, pool)?;
+    let look_at = here.print;
     let look = g.ground.prints[look_at].1;
     if pool > look.pool_m {
         return None;
     }
-    let total = weights.iter().map(|&v| v as f32).sum::<f32>();
-    let soft = g
-        .ground
-        .layers
-        .iter()
-        .zip(weights)
-        .map(|(l, &w)| w as f32 * rule.soft.get(&l.name).copied().or(l.soft).unwrap_or(0.))
-        .sum::<f32>()
-        / total.max(1.);
     let depth = (if step.run || step.landing {
         look.run
     } else {
         look.walk
     })
     .clamp(rule.depth[0], rule.depth[1])
-        * soft;
+        * here.soft;
     if depth < 0.25 {
         return None;
     }
-    let wet = if pool > 0. {
-        1.
-    } else {
-        *wet.get(i)? as f32 / 255.
-    };
+    let wet = here.wet;
     let name = if step.run && !step.landing && step.variant.is_multiple_of(4) {
         "print_boot_toe_push".to_owned()
     } else {

@@ -1162,6 +1162,7 @@ fn play(
         footsteps(
             ambience,
             (&swap.level, &instances),
+            scene.as_ref().and_then(|s| s.0.ground.as_deref()),
             current,
             StepPoseContext {
                 clip_steps: asked,
@@ -1777,6 +1778,7 @@ struct StepPoseContext<'a> {
 fn footsteps(
     ambience: &mut Ambience,
     (level, instances): (&sim::Level, &Instances),
+    ground: Option<&crate::ground::AreaGround>,
     current: &Snapshot,
     step_context: StepPoseContext<'_>,
     (loops, cues): (&mut Loops, &mut Cues),
@@ -1902,8 +1904,14 @@ fn footsteps(
         if floor.fraction >= 1.0 {
             continue;
         }
-        // A humanoid's step is JA's for the ground it looks like.
+        // A humanoid's step is JA's for the ground it looks like: the
+        // sound the area's ground names there (`ground_query`), else the
+        // walkmesh's.
         let humanoid = matches!(rows.get(&entity.id.0), Some(&(SOFT | HARD)));
+        let looks_like = ground
+            .and_then(|g| crate::ground_query::ground_at(g, at.truncate(), 0.0))
+            .and_then(|here| here.sound)
+            .unwrap_or(floor.surface.ground);
         let running = entity.player.as_ref().is_some_and(|player| {
             let [vx, vy, _] = player.velocity;
             vx * vx + vy * vy >= RUNNING * RUNNING
@@ -1913,7 +1921,7 @@ fn footsteps(
         // KOTOR's steps are.
         if humanoid
             && let Some(name) =
-                crate::ja_footsteps::step(floor.surface.ground, running, rng.roll_between(1, 4))
+                crate::ja_footsteps::step(looks_like, running, rng.roll_between(1, 4))
         {
             cues.0.push(Cue {
                 entity: Some(entity.id),
