@@ -9,8 +9,9 @@
 //! sets the module:
 //!
 //! - a module with a levels file bakes once, held to that file;
-//! - a module with a share bakes twice: once to measure each room's level,
-//!   then held to the share of it (`studio_core::levels::levels_from_log`).
+//! - a module with a share bakes once too, held to the share of each room's
+//!   level, which the bake works out itself (`--levels-of`). The scripts
+//!   bake such a module twice, and the levels are the same.
 //!
 //! The bake lands where the scripts put theirs,
 //! `target/light-kinds/game/bake-<module>/bake/<label>`, with its dump,
@@ -143,14 +144,17 @@ impl BakeJob {
     }
 }
 
+/// Where a bake's rooms take their levels from.
+enum Levels<'a> {
+    /// A levels file.
+    File(&'a Path),
+    /// A share of each room's own level, which the bake works out itself
+    /// and writes to the file.
+    Share(f32, &'a Path),
+}
+
 /// One `kjk detail-bake --gpu` into `out`, with its output in `log`.
-fn detail_bake(
-    plan: &Plan,
-    levels: Option<&Path>,
-    weigh: bool,
-    out: &Path,
-    log: &Path,
-) -> Result<String, String> {
+fn detail_bake(plan: &Plan, levels: &Levels, weigh: bool, out: &Path, log: &Path) -> Result<String, String> {
     let mut bake = std::process::Command::new(&plan.program);
     bake.arg(crate::child::profile_arg(&plan.profile));
     bake.arg("detail-bake");
@@ -162,7 +166,7 @@ fn detail_bake(
     if let Some(skylights) = &plan.entry.skylights {
         bake.args(["--skylights", skylights]);
     }
-    if levels.is_some() {
+    {
         if !plan.entry.even {
             bake.arg("--no-even");
         }
@@ -189,8 +193,18 @@ fn detail_bake(
             bake.arg("--stored-backdrop");
         }
     }
-    if let Some(levels) = levels {
-        bake.arg("--levels").arg(levels);
+    match levels {
+        Levels::File(path) => {
+            bake.arg("--levels").arg(path);
+        }
+        Levels::Share(share, path) => {
+            bake.args(["--levels-of", &plan.entry.of]);
+            bake.arg("--share").arg(share.to_string());
+            if let Some(ceiling) = plan.entry.ceiling {
+                bake.arg("--ceiling").arg(ceiling.to_string());
+            }
+            bake.arg("--levels-out").arg(path);
+        }
     }
     bake.arg("--out").arg(out);
     // The module last, after the options' end.
@@ -225,6 +239,7 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
     let levels_path = plan.folder.join(format!("levels-{label}.txt"));
     let weigh = plan.entry.of == "lit";
     // The levels file is read from inside the light data alone.
+    let mut levels = Levels::File(&levels_path);
     match (plan.entry.levels_file()?, plan.entry.share) {
         _ if plan.own_levels.is_some() => {
             let levels = (plan.own_levels.clone()).unwrap_or_else(std::collections::BTreeMap::new);
@@ -269,51 +284,8 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
             say(format!("Baking (targets from {file})…"));
         }
         (None, Some(share)) => {
-            struct RemoveDirOnDrop(PathBuf);
-            impl Drop for RemoveDirOnDrop {
-                fn drop(&mut self) {
-                    let _ = std::fs::remove_dir_all(&self.0);
-                }
-            }
-            say("Pass 1/2: measuring room brightness…".into());
-            let first = bakes.join(format!("{label}-first"));
-            // Clean up the pass-1 scratch directory even if Pass 1 fails or cancels (finding 51).
-            let _clean_first = RemoveDirOnDrop(first.clone());
-            let log = detail_bake(
-                plan,
-                None,
-                false,
-                &first,
-                &plan.folder.join(format!("first-{label}.log")),
-            )?;
-            let levels = studio_core::levels::levels_from_log(
-                &log,
-                &plan.entry.of,
-                share,
-                plan.entry.ceiling,
-            );
-            drop(_clean_first);
-            if levels.is_empty() {
-                return Err(format!(
-                    "Pass 1 returned no {} room brightness values.",
-                    plan.entry.of
-                ));
-            }
-            let text = studio_core::levels::write_levels(
-                None,
-                &levels,
-                &format!(
-                    "{share} of the {} level of each room of module {}, and at most {}.",
-                    plan.entry.of,
-                    plan.module,
-                    plan.entry
-                        .ceiling
-                        .map_or_else(|| "none".to_string(), |most| most.to_string())
-                ),
-            );
-            std::fs::write(&levels_path, text)
-                .map_err(|error| format!("{}: {error}", levels_path.display()))?;
-            say(format!("Pass 2/2: baking ({} rooms)…", levels.len()));
+            levels = Levels::Share(share, &levels_path);
+            say(format!("Baking ({share} of each room's {} level)…", plan.entry.of));
         }
         (None, None) => {
             return Err(format!(
@@ -325,7 +297,7 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
     let out = bakes.join(label);
     let log = detail_bake(
         plan,
-        Some(&levels_path),
+        &levels,
         weigh,
         &out,
         &plan.folder.join(format!("bake-{label}.log")),
